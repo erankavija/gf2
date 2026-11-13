@@ -1343,6 +1343,47 @@ mod tests {
         }
     }
 
+    fn check_frame_fold(fns: &BchEncodeFns) {
+        let mut seeded = Seeded(0x2b69_68d3_0000_0017);
+        for redundancy in [1usize, 10, 63, 64, 65, 192, 256, 257, 318] {
+            let words = redundancy.div_ceil(64);
+            let low = seeded.bits(redundancy);
+            let mut scratch = vec![0; words];
+            let barrett = fold_barrett_constant(&low, redundancy, &mut scratch);
+            for frames in [0usize, 1, 3, 7, 63, 64, 65] {
+                for blocks_per_frame in [0usize, 1, 2, 4] {
+                    let blocks: Vec<_> = (0..frames * blocks_per_frame)
+                        .map(|_| seeded.next()).collect();
+                    // Nonzero initial remainders also exercise continuation.
+                    let mut expected: Vec<_> = (0..frames)
+                        .flat_map(|_| seeded.bits(redundancy)).collect();
+                    let mut actual = expected.clone();
+                    for frame in 0..frames {
+                        fold_blocks_scalar(
+                            &mut expected[frame * words..(frame + 1) * words],
+                            &low, redundancy, barrett,
+                            &blocks[frame * blocks_per_frame..(frame + 1) * blocks_per_frame],
+                        );
+                    }
+                    (fns.fold_frames)(&mut actual, &low, redundancy, barrett, &blocks, frames);
+                    assert_eq!(actual, expected,
+                        "{} r={redundancy} frames={frames} blocks={blocks_per_frame}", fns.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn portable_frame_fold_matches_independent_remainders() {
+        check_frame_fold(&scalar());
+    }
+
+    #[test]
+    fn detected_frame_fold_matches_independent_remainders() {
+        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        check_frame_fold(&fns);
+    }
+
     /// Drives `fns`'s chunk fold over one frame with `accumulators`
     /// accumulators: blocks from the highest degrees down, the top one
     /// zero-padded, zero blocks above it to a whole chunk, in runs of `runs`

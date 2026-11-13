@@ -4001,6 +4001,36 @@ mod tests {
     }
 
     #[test]
+    fn frame_group_overrides_preserve_codewords_and_reuse_scratch() {
+        let code = binary_narrow_sense(7, 0b10000011, 21);
+        for forced in [false, true] {
+            let restore = force_scalar_encode_kernels(forced);
+            for &layout in LAYOUTS {
+                let plan = code.systematic_plan(layout);
+                let messages = seeded_bit_batch(code.k(), 65, 17);
+                let expected = bit_serial_batch(&code, &messages, layout);
+                for group in [1, 3, 17, 64, 65] {
+                    let selectors = STRUCTURAL_SELECTORS.clone()
+                        .with_clmul_fold_frames(NonZeroUsize::new(group).unwrap());
+                    assert_eq!(selectors.clmul_fold_frames().unwrap().get(), group);
+                    let mut registers = BitVec::registers(&plan);
+                    BitVec::reset_family(EncodeFamily::ClmulFold, &plan, &selectors, &mut registers);
+                    let shape = register_shape(&registers);
+                    let mut output = vec![BitVec::ones(code.n()); messages.len()];
+                    BitVec::encode_batch_family(EncodeFamily::ClmulFold, &plan,
+                        &messages, &mut registers, &mut output).unwrap();
+                    assert_eq!(output, expected, "group={group}, {layout:?}");
+                    BitVec::reset_family(EncodeFamily::ClmulFold, &plan, &selectors, &mut registers);
+                    assert_eq!(register_shape(&registers), shape);
+                }
+            }
+            force_scalar_encode_kernels(restore);
+        }
+        assert_eq!(clmul_fold_frames(63, 64).get(), BITSLICE_LANES);
+        assert!(clmul_fold_frames(32768, 32768).get() < BITSLICE_LANES);
+    }
+
+    #[test]
     fn the_default_fold_run_is_the_whole_message() {
         let code = binary_narrow_sense(7, 0b10000011, 21);
         let layout = SystematicLayout::default();
