@@ -204,16 +204,24 @@ pub fn force_scalar_residual_shift(forced: bool) -> bool {
 }
 
 /// Whether [`select`] is free to take the kernel route.
-#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+#[cfg(all(feature = "simd", not(kani), any(test, feature = "test-support")))]
 #[inline]
 fn kernel_route_enabled() -> bool {
     !FORCE_SCALAR_RESIDUAL_SHIFT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(all(feature = "simd", not(any(test, feature = "test-support"))))]
+#[cfg(all(feature = "simd", not(kani), not(any(test, feature = "test-support"))))]
 #[inline(always)]
 fn kernel_route_enabled() -> bool {
     true
+}
+
+/// Kani cannot model the `cpuid` inline assembly behind processor-feature
+/// detection, so proofs check the portable funnel.
+#[cfg(all(feature = "simd", kani))]
+#[inline(always)]
+fn kernel_route_enabled() -> bool {
+    false
 }
 
 #[cfg(test)]
