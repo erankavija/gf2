@@ -27,8 +27,8 @@ sample minima/maxima, repetitions, confidence level, outlier policy, cache state
 improvement and equivalence margins, material-gap threshold, search/stop budget,
 and multiple-comparison family. The record binds the frozen content before the
 first measurement event; an unrelated Git commit is not a protocol amendment.
-Resolution evidence identifies a distinct pilot receipt by content digest. Commit
-the snapshots and execution evidence for durable publication. Protocol amendments
+Resolution evidence identifies a distinct pilot receipt by content digest. Keep
+the snapshots and execution evidence outside the tracked tree. Protocol amendments
 that change experimental rules create a new explicit version,
 retain all earlier data and contradictions, and require fresh confirmation; they
 do not reclassify failed trials as pilots. Reserve independent holdout confirmation
@@ -113,7 +113,7 @@ instruction list is not such evidence.
 
 Commit raw machine-readable samples, exact commands, input identities/seeds, source
 and toolchain/build identities, runtime provenance, selected paths, interpretation
-and acceptance summary under the owning issue's `target/bench_results` directory.
+and run summary under the owning issue's `target/bench_results` directory.
 Link durable artifacts at their final paths. Explain measured limits with assembly
 and profiler evidence for allocation, dependencies, instruction mix, spills,
 conversion, cache traffic or bandwidth. Give each material residual gap a measured

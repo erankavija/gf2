@@ -112,19 +112,19 @@ ledger. The adoption and comparator contracts are in
 canonical staged untimed lifecycle. `run-family-campaign.py` uses the same
 arguments for bounded timed sessions and refuses them outside the benchmark
 window. Both resume interrupted work. The shared Rust runner owns checkpoint,
-execution-log and finalization validation; its acceptance command writes the
-summary tables.
+execution-log and finalization checks. Finalization writes `run-summary.json`
+from the statistics computed during that run.
 
 `freeze-confirmation.py --help` lists the freeze arguments. Supply the pilot
-addendum, accepted pilot directory, fixed freeze timestamp, output addendum and
+addendum, completed pilot directory, fixed freeze timestamp, output addendum and
 derivation path under `target/`. It derives resolution from every pilot cell,
 including cells omitted from confirmation, and refuses invalid margins.
 Generate the confirmation plan in that output directory with `--confirmation`;
 the generator preserves the frozen addendum.
 
-`closing-table.py` projects preserved comparator receipts, their acceptance
+`closing-table.py` projects preserved comparator receipts, their run
 summaries and prepared quality records into a Markdown table under `target/`.
-It keeps historical pilots separate, preserves candidate-oriented evaluator
+It keeps historical pilots separate, preserves candidate-oriented runner
 labels and reports losing-cell closures without claiming confirmation. The
 closing record for @/issue/5f401907 gives the reproduction command and
 interprets the gf2-time/AFF3CT-time ratios.

@@ -2,7 +2,7 @@
 //! resamples the *paired execution* (one fresh baseline child and one fresh
 //! candidate child, run adjacently in a seed-determined order) and reports a
 //! percentile bootstrap interval for the ratio of medians. Everything here is
-//! deterministic given its seed so an independent acceptance pass recomputes
+//! deterministic given its seed so a repeated computation reproduces
 //! the same interval from the same raw samples.
 
 use serde::{Deserialize, Serialize};
@@ -238,22 +238,8 @@ pub fn paired_bootstrap_speedup(
     })
 }
 
-/// Confidence-parameterized interval of protocol versions 1 and 2; version 3
-/// and later pass their corrected alpha to [`paired_bootstrap_speedup`].
-pub fn paired_bootstrap_speedup_legacy(
-    pairs: &[PairedObservation],
-    resamples: u32,
-    confidence: f64,
-    seed: u64,
-) -> Result<BootstrapInterval, AbError> {
-    if !(0.5..1.0).contains(&confidence) {
-        return Err(AbError("confidence must lie in [0.5, 1)".into()));
-    }
-    paired_bootstrap_speedup(pairs, resamples, 1.0 - confidence, seed)
-}
-
 /// Pairs to bootstrap under one seed at several two-sided error rates: the
-/// request `benchmark-acceptance --bootstrap` decodes.
+/// request `benchmark-statistics --bootstrap` decodes.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BootstrapRequest {

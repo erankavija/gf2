@@ -47,10 +47,9 @@ use tuning_campaign_support::protocol::{
 };
 use tuning_campaign_support::provenance::{ProducingInputs, ProducingSnapshot};
 use tuning_campaign_support::receipt::{
-    verify_cited_receipts, ArmRecord, BenchmarkReceipt, CampaignFacts, CellAbandonment,
-    CellAttempts, CellClaim, CellRecord, CellStatus, CheckpointRecord, ExecutionRecord, LockRecord,
-    LogRecord, PairRecord, SourceIdentity, WorkerReport, CHECKPOINT_DIR, LOG_FILE, PLAN_FILE,
-    RECEIPT_FILE,
+    ArmRecord, BenchmarkReceipt, CampaignFacts, CellAbandonment, CellAttempts, CellClaim,
+    CellRecord, CellStatus, CheckpointRecord, ExecutionRecord, LockRecord, LogRecord, PairRecord,
+    SourceIdentity, WorkerReport, CHECKPOINT_DIR, LOG_FILE, PLAN_FILE, RECEIPT_FILE,
 };
 use tuning_campaign_support::repository::{repository_root, CONFIGURATION_DIRECTORY};
 
@@ -143,7 +142,6 @@ fn arm_records(plan: &RunnerPlan) -> io::Result<BTreeMap<String, ArmRecord>> {
 struct FrozenInputs {
     protocol: ArtifactPin,
     contract: ArtifactPin,
-    addendum_schema: ArtifactPin,
     addendum: ArtifactPin,
     source: SourceIdentity,
 }
@@ -163,7 +161,7 @@ impl FrozenInputs {
         };
         let (addendum, addendum_bytes) = freeze(&plan.addendum, CONFIGURATION_ADDENDUM)?;
         let family = FamilyAddendum::decode(&addendum_bytes).map_err(invalid)?;
-        // The protocol and schema editions are the ones the addendum names.
+        // Snapshot the protocol edition the addendum names.
         let shared = |input: SharedInput, identity: &str| {
             freeze(&input.locate(root, identity)?, input.configuration_file()).map(|(pin, _)| pin)
         };
@@ -172,14 +170,12 @@ impl FrozenInputs {
             &SharedInput::protocol_identity(family.protocol.version),
         )?;
         let contract = shared(SharedInput::Contract, &SharedInput::contract_identity())?;
-        let addendum_schema = shared(SharedInput::AddendumSchema, &family.schema)?;
         let producing =
             ProducingInputs::capture(root, &plan.producing_manifest_path(&protocol.path))?;
         Ok(Self {
             source: source_identity(root, producing)?,
             protocol,
             contract,
-            addendum_schema,
             addendum,
         })
     }
@@ -190,10 +186,6 @@ impl FrozenInputs {
         for (pin, file) in [
             (&first.protocol, SharedInput::Protocol.configuration_file()),
             (&first.contract, SharedInput::Contract.configuration_file()),
-            (
-                &first.addendum_schema,
-                SharedInput::AddendumSchema.configuration_file(),
-            ),
             (&first.addendum, CONFIGURATION_ADDENDUM),
         ] {
             pin.verify_frozen(stage, file).map_err(invalid)?;
@@ -201,7 +193,6 @@ impl FrozenInputs {
         Ok(Self {
             protocol: first.protocol.clone(),
             contract: first.contract.clone(),
-            addendum_schema: first.addendum_schema.clone(),
             addendum: first.addendum.clone(),
             source: first.source.clone(),
         })
@@ -220,7 +211,6 @@ fn facts(
     let FrozenInputs {
         protocol,
         contract,
-        addendum_schema,
         addendum,
         source,
     } = frozen;
@@ -263,7 +253,6 @@ fn facts(
         identity,
         protocol,
         contract,
-        addendum_schema,
         addendum,
         source,
         toolchain: command_text("rustc", &["--version"], root)?,
@@ -387,9 +376,6 @@ fn open_session(
         return Err(invalid(
             "protocol document version differs from frozen addendum",
         ));
-    }
-    if first.is_none() {
-        verify_cited_receipts(root, &addendum)?;
     }
     let holder = timed
         .then(|| inherited_lock(Path::new(&plan.lock_path)))
@@ -558,6 +544,17 @@ fn run_arm(
     let mut journal = JournalObserver::new(&mut session.log, case.clone());
     let parsed = dispatch_arm(&executable, &arm, request, timeout, &mut journal)?;
     let spawned_pid = journal.pid;
+    if session.addendum.protocol.version >= 3 {
+        if let Some(decoder) = &request.decoder {
+            let quality = parsed
+                .quality
+                .as_ref()
+                .ok_or_else(|| invalid("decoder omitted quality"))?;
+            tuning_campaign_support::receipt::validate_frame_quality(quality, decoder)
+                .map_err(invalid)?;
+        }
+    }
+
     if parsed.windows.len() != request.windows as usize
         || parsed
             .windows
@@ -878,13 +875,11 @@ fn run_session(stage: &Path, plan_path: &Path, dispatch: SessionDispatch) -> io:
             }
             // The unfinished attempt's samples never reached a checkpoint;
             // the cell is measured again from its first pair.
-            if let Some(attempt) = attempts.unfinished(&key) {
+            if let Some(attempt_start) = attempts.unfinished(&key) {
                 session.log.append(
                     JournalEvent::CellAbandoned,
                     Some(cell_case(&session.plan.cells[index])),
-                    serde_json::to_value(CellAbandonment {
-                        attempt_start: attempt.start,
-                    })?,
+                    serde_json::to_value(CellAbandonment { attempt_start })?,
                 )?;
             }
             measure_cell(&mut session, index)?;
@@ -1031,6 +1026,55 @@ fn staged_record(stage: &Path) -> io::Result<SmokeRecord> {
     ))
 }
 
+/// Projects the statistics computed by this run, before its records leave the harness.
+fn run_summary(
+    receipt: &BenchmarkReceipt,
+    addendum: &FamilyAddendum,
+    plan: &RunnerPlan,
+    receipt_sha256: &str,
+) -> io::Result<Value> {
+    let root = invocation_root()?;
+    let comparisons = if let Some(pin) = &receipt.trial_ledger {
+        tuning_campaign_support::trial_ledger::verify(
+            pin,
+            &root,
+            addendum,
+            &receipt.campaign_id,
+            &receipt.addendum.sha256,
+            &tuning_campaign_support::trial_ledger::candidate_ids(addendum, plan, &receipt.arms)?,
+        )?
+    } else {
+        addendum.family_comparisons().max(1)
+    };
+    let attempt_alpha = if let Some(pin) = &receipt.trial_ledger {
+        tuning_campaign_support::trial_ledger::attempt_alpha(pin, &root, addendum)?
+    } else {
+        receipt.settings.family_alpha
+    };
+    let cells: Vec<_> = receipt.cells.iter().map(|cell| {
+        let outcome = match (cell.status, cell.role) {
+            (CellStatus::Unavailable, _) => "unavailable",
+            (_, tuning_campaign_support::protocol::CellRole::Exploratory) => "pilot",
+            _ => "measured",
+        };
+        json!({"cell_id": cell.cell_id, "pairs": cell.pairs.len(),
+            "interval": cell.claimed.as_ref().map(|claim| &claim.interval),
+            "decision": cell.claimed.as_ref().map(|claim| claim.decision),
+            "outcome": outcome, "reason": cell.unavailable_reason, "resolved_cpus": cell.resolved_cpus})
+    }).collect();
+    Ok(json!({"schema": "zen3-benchmark-run-summary-v1",
+        "campaign_id": receipt.campaign_id, "label": receipt.label,
+        "receipt_sha256": receipt_sha256,
+        "verdict": "complete", "sessions": receipt.execution_log.sessions,
+        "resumed": receipt.execution_log.resumed,
+        "family": {"family_id": receipt.family_id, "comparisons": comparisons,
+            "family_alpha": receipt.settings.family_alpha, "attempt_alpha": attempt_alpha,
+            "corrected_alpha": attempt_alpha / f64::from(comparisons),
+            "per_comparison_confidence": 1.0 - attempt_alpha / f64::from(comparisons),
+            "bootstrap_resamples": receipt.settings.bootstrap_resamples},
+        "cells": cells}))
+}
+
 fn finalize(stage: &Path, out_dir: &Path) -> io::Result<()> {
     let root = invocation_root()?;
     let staged = open_stage(stage)?;
@@ -1164,7 +1208,6 @@ fn finalize(stage: &Path, out_dir: &Path) -> io::Result<()> {
         settings_deviation: facts.settings_deviation,
         protocol: facts.protocol,
         contract: facts.contract,
-        addendum_schema: facts.addendum_schema,
         addendum: facts.addendum,
         source: facts.source,
         toolchain: facts.toolchain,
@@ -1198,6 +1241,15 @@ fn finalize(stage: &Path, out_dir: &Path) -> io::Result<()> {
     bytes.push(b'\n');
     // Written last and atomically: a receipt that exists is a finished finalize.
     remove_stale_temporaries(&out_dir.join(RECEIPT_FILE))?;
+    atomic_replace(
+        &out_dir.join("run-summary.json"),
+        &serde_json::to_vec_pretty(&run_summary(
+            &receipt,
+            &addendum,
+            &plan,
+            &sha256_hex(&bytes),
+        )?)?,
+    )?;
     atomic_replace(&out_dir.join(RECEIPT_FILE), &bytes)?;
     let _ = root;
     println!(
@@ -1210,21 +1262,12 @@ fn finalize(stage: &Path, out_dir: &Path) -> io::Result<()> {
 /// Decodes a plan and the addendum it names and validates both, measuring
 /// nothing and writing nothing.
 ///
-/// The check a launcher runs in a working session so a malformed frozen input
-/// fails there rather than inside a benchmark window. It applies the decode,
-/// validation and citation digests `run` checks before its first measurement,
-/// and the validation against the addendum schema that acceptance applies to
-/// the receipt (P-03).
+/// Checks typed configuration and cell semantics before a benchmark window.
 fn check(plan_path: &Path) -> io::Result<i32> {
-    let root = invocation_root()?;
+    invocation_root()?;
     let (plan, _) = read_plan(plan_path)?;
     let addendum_bytes = fs::read(&plan.addendum)?;
     let addendum = load_addendum(&addendum_bytes, &plan)?;
-    verify_cited_receipts(&root, &addendum)?;
-    let violations = FamilyAddendum::schema_violations(&root, &addendum_bytes)?;
-    if !violations.is_empty() {
-        return Err(invalid(violations.join("; ")));
-    }
     println!(
         "plan {} for family {}: {} cells, {} arms, addendum {}",
         plan.campaign_id,

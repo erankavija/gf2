@@ -70,7 +70,6 @@ def output_path(path):
 
 def build_tools():
     command = ["cargo", "+1.95", "build", "--locked",
-               "--release", "-p", "tuning-campaign-support", "--bin", "benchmark-ab-runner",
-               "--bin", "benchmark-acceptance"]
+               "--release", "-p", "tuning-campaign-support", "--bin", "benchmark-ab-runner"]
     subprocess.run(command, cwd=ROOT, check=True)
     return ROOT / "target/release/benchmark-ab-runner"

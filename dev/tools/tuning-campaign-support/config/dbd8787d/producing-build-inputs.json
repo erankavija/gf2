@@ -100,7 +100,6 @@
     "crates/gf2-kernels-simd/src/x86/transpose.rs",
     "dev/scripts/ccx1-bench-flock.sh",
     "dev/scripts/tuning-extent-campaign.sh",
-    "dev/scripts/validate-tuning-extent-campaign.py",
     "dev/tools/tuning-campaign-support/config/dbd8787d/campaign-declaration.json",
     "dev/tools/tuning-campaign-support/src/bin/tuning-extent-campaign-driver.rs",
     "dev/tools/tuning-campaign-support/src/campaign.rs",
@@ -291,7 +290,6 @@
     "crates/gf2-kernels-simd/src/x86/transpose.rs",
     "dev/scripts/ccx1-bench-flock.sh",
     "dev/scripts/tuning-extent-campaign.sh",
-    "dev/scripts/validate-tuning-extent-campaign.py",
     "dev/tools/tuning-campaign-support/Cargo.toml",
     "dev/tools/tuning-campaign-support/config/dbd8787d/campaign-declaration.json",
     "dev/tools/tuning-campaign-support/src/abtest.rs",
@@ -305,7 +303,6 @@
     "dev/tools/tuning-campaign-support/src/protocol.rs",
     "dev/tools/tuning-campaign-support/src/provenance.rs",
     "dev/tools/tuning-campaign-support/src/receipt.rs",
-    "dev/tools/tuning-campaign-support/src/schema.rs",
     "dev/tools/tuning-campaign-support/src/seed.rs",
     "dev/tools/tuning-campaign-support/src/statistics.rs",
     "dev/tools/tuning-campaign-support/src/timing.rs",
@@ -315,7 +312,6 @@
     "dev/tools/tuning-profile-compose/Cargo.toml",
     "dev/tools/tuning-profile-compose/src/main.rs",
     "experiments/tuning-calibration/Cargo.toml",
-    "experiments/tuning-calibration/benches/core.rs",
-    "scripts/cargo-budget.sh"
+    "experiments/tuning-calibration/benches/core.rs"
   ]
 }

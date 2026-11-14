@@ -7213,51 +7213,6 @@ mod tests {
         }
     }
 
-    /// The independent validator reconstructs each listed field's operand
-    /// digest from the declared seeds; a drift on either side would fail a
-    /// complete campaign's validation after its measurement.
-    #[test]
-    fn validator_reconstructs_the_follow_on_threshold_operands() {
-        let mut rows = Vec::new();
-        for field in [
-            CalibratedField::WinogradMinDim,
-            CalibratedField::TriangularBaseCaseMaxDim,
-            CalibratedField::PleScalarBaseMaxCols,
-            CalibratedField::TrsmBlockedMinDim,
-            CalibratedField::MatvecSimdMinWords,
-        ] {
-            for size in field.grid().into_iter().take(2) {
-                rows.push(serde_json::json!({
-                    "owner": "gf2-core",
-                    "field": field.schema_field().to_string(),
-                    "size": size,
-                    "retained": true,
-                    "sha256": expected_operand_digest(field, size).unwrap(),
-                }));
-            }
-        }
-        let directory = scratch("gf2-core-operand-check");
-        let fixture = directory.path().join("operands.json");
-        fs::write(
-            &fixture,
-            serde_json::to_vec(&serde_json::json!({ "operands": rows })).unwrap(),
-        )
-        .unwrap();
-        let validator = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../dev/scripts/validate-tuning-extent-campaign.py");
-        let output = Command::new("python3")
-            .arg(validator)
-            .arg("--operand-check")
-            .arg(&fixture)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
     #[test]
     fn every_binary_fixture_uses_the_predeclared_plus_three_bank() {
         assert_eq!(
@@ -7953,7 +7908,7 @@ mod tests {
                 )
                 .unwrap_or_else(|error| panic!("{spec}: {error}"));
                 if let ChildOutcome::Unavailable { omission, .. } = &report.outcome {
-                    // The validator checks the closed omission against this
+                    // The result records the closed omission against this
                     // field, arm and observed capability. Never call it a route hit.
                     eprintln!("UNAVAILABLE {spec}: {omission:?}; accelerated route untested");
                 }

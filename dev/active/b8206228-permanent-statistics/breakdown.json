@@ -455,7 +455,7 @@
         "footprint": {
           "creates": [
             "mod.rs",
-            "schema.rs",
+            "removed permanent-campaign schema module",
             "README.md"
           ],
           "touches": [
