@@ -1,7 +1,6 @@
-//! The gf2 arm binary of the cutover comparison, built by `cutover.sh` as the
-//! `bch_cutover` example of `gf2-coding` inside an archive of one revision:
-//! `harness.rs` is `src/cutover/harness.rs` and `api.rs` is that revision's
-//! adapter, `cutover/pre.rs` or `src/cutover/current.rs`.
+//! Current gf2 adapter binary, built by `cutover.sh` as the `bch_cutover`
+//! example. `harness.rs` supplies the shared cells and timing; `api.rs` is
+//! `src/cutover/current.rs`.
 
 // The current adapter also exports helpers the external arms use.
 #[allow(dead_code)]

@@ -6,7 +6,7 @@ mod test_vectors;
 
 use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, DvbT2BchCode, DvbT2BchDecoder};
 use gf2_coding::bch::BchDecodeOutcome;
-use gf2_coding::traits::block::{BlockCode, BlockEncoder};
+use gf2_coding::traits::block::{BatchEncoder, BlockCode, BlockEncoder};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use test_vectors::{test_vectors_available, test_vectors_path, TestVectorSet};
@@ -30,6 +30,16 @@ fn test_bch_encoding_tp04_to_tp05() {
 
     let tp04 = vectors.tp04.as_ref().expect("TP04 not found");
     let tp05 = vectors.tp05.as_ref().expect("TP05 not found");
+
+    let messages: Vec<_> = tp04
+        .frame(0)
+        .iter()
+        .map(|block| block.data.clone())
+        .collect();
+    let batch = bch.encode_batch(&messages).expect("the TP04 batch encodes");
+    for (encoded, expected) in batch.iter().zip(tp05.frame(0)) {
+        assert_eq!(*encoded, expected.data, "batch TP04 to TP05 conformance");
+    }
 
     let mut successes = 0;
     let mut failures = 0;

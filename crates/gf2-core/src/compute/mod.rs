@@ -3,6 +3,7 @@
 //! and the index-ordered parallel batch dispatch [`for_each_partition`].
 
 pub mod backend;
+mod caches;
 pub mod cpu;
 #[cfg(feature = "parallel")]
 pub mod field;
@@ -25,5 +26,6 @@ pub const SOA_PARALLEL_MIN_LEN: usize = 2 * SOA_PARALLEL_CHUNK_LEN;
 mod batch_tests;
 
 pub use backend::ComputeBackend;
+pub use caches::HostCaches;
 pub use cpu::CpuBackend;
 pub use partition::{for_each_partition, partition_offset, PartitionDispatch};

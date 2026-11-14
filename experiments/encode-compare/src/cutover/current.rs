@@ -1,15 +1,12 @@
-//! The current revision's arm of the cutover comparison: the canonical
-//! construction model's batch encoder and generator materialization, in the
-//! descending layout the pre-cutover encoder writes.
-//!
-//! `cutover.sh` also compiles this file as the `api` module of an example in
-//! an archive of the current revision, so it names its harness as
-//! `super::harness`.
+//! Current BCH adapter in the declared descending systematic layout.
+//! Owning and caller-buffer batch contracts are timed separately, with all
+//! preparation outside the measured calls. `cutover.sh` also builds this
+//! adapter as an example with `super::harness`.
 
 use super::harness::{digest, Arm, Cell, Config, Frame, Prepared, Row, Workload};
 use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, DvbT2BchCode, FrameSize};
 use gf2_coding::bch::{BinaryBchCode, DesignedDistance, LayoutView, SystematicLayout};
-use gf2_coding::traits::block::{BlockCode, BlockEncoder, GeneratorMatrixAccess};
+use gf2_coding::traits::block::{BatchEncoder, BlockCode, BlockEncoder, GeneratorMatrixAccess};
 use gf2_coding::CodeRate;
 use gf2_core::field::extension::BinaryPrimeExt;
 use gf2_core::gf2m::Gf2mField;
@@ -17,11 +14,12 @@ use gf2_core::{BitMatrix, BitVec};
 
 const LAYOUT: SystematicLayout = SystematicLayout::MessageParityDescending;
 
-/// The gf2 revision this crate builds against, labelled by `revision`.
+/// The current gf2 adapter, labelled with its source identity.
 pub struct Gf2 {
     pub revision: String,
 }
 
+#[derive(Clone)]
 enum Code {
     Primitive(LayoutView<BinaryPrimeExt, BitVec, BitMatrix>),
     Dvb(DvbT2BchCode),
@@ -59,31 +57,49 @@ fn build(row: &Row) -> Code {
     code
 }
 
+enum Workspace {
+    Primitive(<LayoutView<BinaryPrimeExt, BitVec, BitMatrix> as BatchEncoder>::EncodeWorkspace),
+    Dvb(<DvbT2BchCode as BatchEncoder>::EncodeWorkspace),
+}
+
 struct Encode {
     code: Code,
+    workspace: Option<Workspace>,
     messages: Vec<BitVec>,
     codewords: Vec<BitVec>,
 }
 
 impl Config for Encode {
     fn label(&self) -> String {
-        match self.code {
-            Code::Primitive(_) => "BchCode::encode_batch".to_owned(),
-            Code::Dvb(_) => "DvbT2BchCode::encode per message".to_owned(),
-        }
+        let owner = match self.code {
+            Code::Primitive(_) => "LayoutView",
+            Code::Dvb(_) => "DvbT2BchCode",
+        };
+        let entry = if self.workspace.is_some() {
+            "encode_batch_into (D-7)"
+        } else {
+            "encode_batch (owning)"
+        };
+        format!("BatchEncoder::{entry} on {owner}")
     }
 
     fn call(&mut self) {
-        self.codewords = match &self.code {
-            Code::Primitive(view) => view
-                .code()
-                .encode_batch(std::hint::black_box(&self.messages), LAYOUT)
+        let messages = std::hint::black_box(&self.messages);
+        match (&self.code, &mut self.workspace) {
+            (Code::Primitive(code), Some(Workspace::Primitive(workspace))) => code
+                .encode_batch_into(messages, workspace, &mut self.codewords)
                 .expect("a validated batch"),
-            Code::Dvb(code) => std::hint::black_box(&self.messages)
-                .iter()
-                .map(|message| code.encode(message).expect("a message of length k"))
-                .collect(),
-        };
+            (Code::Dvb(code), Some(Workspace::Dvb(workspace))) => code
+                .encode_batch_into(messages, workspace, &mut self.codewords)
+                .expect("a validated batch"),
+            (Code::Primitive(code), None) => {
+                self.codewords = code.encode_batch(messages).expect("a validated batch")
+            }
+            (Code::Dvb(code), None) => {
+                self.codewords = code.encode_batch(messages).expect("a validated batch")
+            }
+            _ => unreachable!("workspace matches prepared code"),
+        }
     }
 
     fn output_digest(&mut self) -> u64 {
@@ -141,18 +157,36 @@ impl Arm for Gf2 {
 
     fn configs<'a>(&'a self, cell: &Cell, messages: &'a [Vec<u64>]) -> Vec<Prepared<'a>> {
         let code = build(cell.row);
-        let config: Box<dyn Config> = match cell.workload {
-            Workload::W1 => Box::new(Encode {
-                code,
-                messages: messages
-                    .iter()
-                    .map(|words| BitVec::from_words(words.clone(), cell.row.k))
-                    .collect(),
-                codewords: Vec::new(),
-            }),
-            Workload::W2 => Box::new(Materialize { code, matrix: None }),
-        };
-        vec![Ok(config)]
+        match cell.workload {
+            Workload::W1 => [true, false]
+                .into_iter()
+                .map(|reuse| {
+                    let code = code.clone();
+                    let workspace = if reuse {
+                        Some(match &code {
+                            Code::Primitive(code) => Workspace::Primitive(
+                                code.encode_workspace().expect("workspace preparation"),
+                            ),
+                            Code::Dvb(code) => Workspace::Dvb(
+                                code.encode_workspace().expect("workspace preparation"),
+                            ),
+                        })
+                    } else {
+                        None
+                    };
+                    Ok(Box::new(Encode {
+                        code,
+                        workspace,
+                        messages: messages
+                            .iter()
+                            .map(|words| BitVec::from_words(words.clone(), cell.row.k))
+                            .collect(),
+                        codewords: vec![BitVec::zeros(cell.row.n); messages.len()],
+                    }) as Box<dyn Config>)
+                })
+                .collect(),
+            Workload::W2 => vec![Ok(Box::new(Materialize { code, matrix: None }))],
+        }
     }
 }
 

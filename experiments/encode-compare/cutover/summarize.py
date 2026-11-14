@@ -3,11 +3,10 @@
 Usage: summarize.py <rounds.tsv>
 
 A configuration's rate is work bits per second in each round it was timed;
-a row reports the median and the min..max over rounds. The current revision
-is the reference: the pre-cutover row's verdict is `slower` when every current
-round is below every pre-cutover round, `faster` when every one is above, and
-`within spread` otherwise. An external library's row is its fastest
-configuration by median, with the same verdict read from gf2's side. A
+a row reports the median and the min..max over rounds. Each current entry
+is compared with each external library's fastest configuration by median.
+A verdict is `gf2 slower` when all current rates are below all external
+rates, `gf2 faster` when all are above, and `within spread` otherwise. A
 configuration whose output digest differs from the current revision's on the
 cell is reported and left out; the script then exits 1.
 """
@@ -61,6 +60,8 @@ def main(path):
         reference = current[0][3] if current else None
         best = OrderedDict()
         for role, arm, config, entry in entries:
+            if role not in ("current", "external"):
+                raise ValueError(f"unknown comparison role {role}")
             if not entry["rates"]:
                 status = ", ".join(sorted(entry["statuses"]))
                 print(f"| {name} | {arm} | {config} | - | - | - | {status} |")
@@ -69,23 +70,27 @@ def main(path):
                 differs = True
                 print(f"| {name} | {arm} | {config} | - | - | - | output differs |")
                 continue
-            median = statistics.median(entry["rates"])
-            if role != "external":
-                best[(role, arm)] = (config, entry, median)
-            elif (role, arm) not in best or median > best[(role, arm)][2]:
-                best[(role, arm)] = (config, entry, median)
-        for (role, arm), (config, entry, median) in best.items():
+            if role == "external":
+                median = statistics.median(entry["rates"])
+                if arm not in best or median > best[arm][2]:
+                    best[arm] = (config, entry, median)
+        if not current:
+            for arm, (config, entry, median) in best.items():
+                spread = f"{min(entry['rates']):.1f}..{max(entry['rates']):.1f}"
+                print(f"| {name} | {arm} | {config} (fastest) | {median:.1f} | {spread} | - | - |")
+        for _, arm, config, entry in current:
+            if reference is not None and entry["digests"] != reference["digests"]:
+                continue
             rates = entry["rates"]
+            median = statistics.median(rates)
             spread = f"{min(rates):.1f}..{max(rates):.1f}"
-            if role == "current" or reference is None:
-                ratio, judged = "-", "-"
-            else:
-                ratio = f"{statistics.median(reference['rates']) / median:.2f}"
-                judged = verdict(reference["rates"], rates)
-            label = config + (" (fastest)" if role == "external" else "")
-            print(
-                f"| {name} | {arm} | {label} | {median:.1f} | {spread} | {ratio} | {judged} |"
-            )
+            print(f"| {name} | {arm} | {config} | {median:.1f} | {spread} | - | - |")
+            for external, (external_config, other, other_median) in best.items():
+                ratio = median / other_median
+                judged = verdict(rates, other["rates"])
+                other_spread = f"{min(other['rates']):.1f}..{max(other['rates']):.1f}"
+                label = f"{external_config} (fastest), versus {config}"
+                print(f"| {name} | {external} | {label} | {other_median:.1f} | {other_spread} | {ratio:.2f} | {judged} |")
     return 1 if differs else 0
 
 

@@ -10,8 +10,8 @@ pub use coordinate_map::CoordinateMap;
 
 use crate::error::CodeError;
 use crate::traits::block::{
-    BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix,
-    SymbolSequence,
+    batch_outputs, validate_batch, validate_symbol_field, BatchEncoder, BlockCode, BlockEncoder,
+    GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix, SymbolSequence,
 };
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{FieldIdentity, FieldVec, FiniteField};
@@ -747,18 +747,11 @@ where
         }
 
         let zero = self.symbol_zero();
+        validate_symbol_field(&zero, message)?;
+        validate_symbol_field(&zero, codeword)?;
         match &self.data {
             ShortenedData::RankDerived { generator } => {
-                for column in 0..self.n() {
-                    let mut value = zero.zero_like();
-                    for row in 0..self.k() {
-                        let message_symbol = message
-                            .get(row)
-                            .expect("validated shortened message length");
-                        value += generator.get(row, column) * message_symbol;
-                    }
-                    codeword.set(column, value)?;
-                }
+                encode_rank(generator, &zero, message, codeword)?;
             }
             ShortenedData::SystematicRestriction {
                 message_runs,
@@ -778,6 +771,333 @@ where
             }
         }
         Ok(())
+    }
+}
+
+/// Prepared batch scratch for [`Shortened`].
+///
+/// Systematic restriction stages bounded mother-message/codeword tiles and an
+/// immutable zero message, costing `O(T (k_m + n_m) + k_m)` symbols plus mother
+/// scratch. Staging is zero between calls, so compatible restrictions with
+/// different removed positions reuse it. Rank-derived encoding stores only
+/// shape and field witnesses and uses the code's existing dense generator.
+/// Construct through [`BatchEncoder::encode_workspace`] or
+/// [`Shortened::encode_workspace_with_batch_capacity`].
+pub struct ShortenedEncodeWorkspace<C: BatchEncoder> {
+    mother_k: usize,
+    mother_n: usize,
+    zero: C::Symbol,
+    staging: ShortenedStaging<C>,
+}
+
+enum ShortenedStaging<C: BatchEncoder> {
+    RankDerived {
+        k: usize,
+        n: usize,
+    },
+    Systematic {
+        mother_workspace: C::EncodeWorkspace,
+        messages: Vec<C::Symbols>,
+        codewords: Vec<C::Symbols>,
+        zero_message: C::Symbols,
+    },
+}
+
+impl<C: BatchEncoder + BlockEncoder> Shortened<C> {
+    /// Prepares a caller-selected nonzero mother staging capacity.
+    ///
+    /// Systematic construction zeroes staging once and prepares mother scratch;
+    /// its storage is `O(T (k_m + n_m) + k_m)` symbols plus mother scratch.
+    /// Rank-derived construction needs only shape/field witnesses.
+    ///
+    /// # Errors
+    ///
+    /// Propagates mother preparation errors and returns [`CodeError::ShapeMismatch`]
+    /// for capacities whose storage arithmetic is not allocator-representable.
+    ///
+    /// # Panics
+    ///
+    /// Allocation failure follows Rust allocator behavior.
+    pub fn encode_workspace_with_batch_capacity(
+        &self,
+        capacity: std::num::NonZeroUsize,
+    ) -> Result<ShortenedEncodeWorkspace<C>, C::EncodeError> {
+        let zero = self.symbol_zero();
+        let staging = match &self.data {
+            ShortenedData::RankDerived { .. } => ShortenedStaging::RankDerived {
+                k: self.k(),
+                n: self.n(),
+            },
+            ShortenedData::SystematicRestriction { .. } => {
+                let cap = capacity.get();
+                let fits = |elements: usize, bytes: usize| {
+                    elements
+                        .checked_mul(bytes)
+                        .is_some_and(|size| size <= isize::MAX as usize)
+                };
+                if !fits(cap, std::mem::size_of::<C::Symbols>())
+                    || !fits(self.mother.k(), std::mem::size_of::<C::Symbol>().max(1))
+                    || !fits(self.mother.n(), std::mem::size_of::<C::Symbol>().max(1))
+                    || self
+                        .mother
+                        .k()
+                        .checked_add(self.mother.n())
+                        .and_then(|n| n.checked_mul(cap))
+                        .is_none()
+                {
+                    return Err(
+                        batch_workspace_shape(self.mother.k(), self.mother.n(), cap, 0).into(),
+                    );
+                }
+                let mut mother_workspace = self.mother.encode_workspace()?;
+                let messages: Vec<_> = (0..cap)
+                    .map(|_| C::Symbols::zeroed(self.mother.k(), &zero))
+                    .collect();
+                let mut codewords: Vec<_> = (0..cap)
+                    .map(|_| C::Symbols::zeroed(self.mother.n(), &zero))
+                    .collect();
+                // Prepare installed mother overrides before caller-buffer timing.
+                self.mother
+                    .encode_batch_into(&messages, &mut mother_workspace, &mut codewords)?;
+                ShortenedStaging::Systematic {
+                    mother_workspace,
+                    messages,
+                    codewords,
+                    zero_message: C::Symbols::zeroed(self.mother.k(), &zero),
+                }
+            }
+        };
+        Ok(ShortenedEncodeWorkspace {
+            mother_k: self.mother.k(),
+            mother_n: self.mother.n(),
+            zero,
+            staging,
+        })
+    }
+
+    fn validate_encode_workspace(
+        &self,
+        workspace: &mut ShortenedEncodeWorkspace<C>,
+    ) -> Result<(), C::EncodeError> {
+        if workspace.mother_k != self.mother.k() || workspace.mother_n != self.mother.n() {
+            return Err(batch_workspace_shape(
+                self.mother.k(),
+                self.mother.n(),
+                workspace.mother_k,
+                workspace.mother_n,
+            )
+            .into());
+        }
+        if C::Symbol::field_id_hint().is_none() {
+            let expected = self.symbol_zero().field_id();
+            let found = workspace.zero.field_id();
+            if expected != found {
+                return Err(CodeError::FieldMismatch { expected, found }.into());
+            }
+        }
+        match (&self.data, &mut workspace.staging) {
+            (ShortenedData::RankDerived { .. }, ShortenedStaging::RankDerived { k, n })
+                if *k == self.k() && *n == self.n() =>
+            {
+                Ok(())
+            }
+            (
+                ShortenedData::SystematicRestriction { .. },
+                ShortenedStaging::Systematic {
+                    mother_workspace,
+                    messages,
+                    codewords,
+                    zero_message,
+                },
+            ) => {
+                if messages.is_empty() || zero_message.len() != self.mother.k() {
+                    return Err(batch_workspace_shape(
+                        self.mother.k(),
+                        self.mother.n(),
+                        zero_message.len(),
+                        0,
+                    )
+                    .into());
+                }
+                validate_batch(&self.mother, messages, codewords)?;
+                validate_symbol_field(&self.symbol_zero(), zero_message)?;
+                self.mother
+                    .encode_batch_into(&[], mother_workspace, &mut [])
+            }
+            _ => Err(batch_workspace_shape(self.k(), self.n(), 0, 0).into()),
+        }
+    }
+}
+
+fn batch_workspace_shape(k: usize, n: usize, actual_k: usize, actual_n: usize) -> CodeError {
+    CodeError::ShapeMismatch {
+        expected_rows: k,
+        expected_cols: n,
+        actual_rows: actual_k,
+        actual_cols: actual_n,
+    }
+}
+
+fn encode_rank<F: FieldIdentity, S: SymbolSequence<F>>(
+    generator: &FieldMatrix<F>,
+    zero: &F,
+    message: &S,
+    output: &mut S,
+) -> Result<(), CodeError> {
+    for column in 0..output.len() {
+        let mut value = zero.zero_like();
+        for row in 0..message.len() {
+            value += generator.get(row, column)
+                * message
+                    .get(row)
+                    .expect("validated shortened message length");
+        }
+        output.set(column, value)?;
+    }
+    Ok(())
+}
+
+impl<C: BatchEncoder + BlockEncoder> BatchEncoder for Shortened<C> {
+    type EncodeWorkspace = ShortenedEncodeWorkspace<C>;
+    type EncodeError = C::EncodeError;
+
+    /// Prepares the mother's preferred bounded tile; explicit capacity is available
+    /// through [`Self::encode_workspace_with_batch_capacity`]. Construction and
+    /// errors are those of that method.
+    fn encode_workspace(&self) -> Result<Self::EncodeWorkspace, Self::EncodeError> {
+        self.encode_workspace_with_batch_capacity(self.encode_batch_granularity())
+    }
+
+    fn encode_batch_granularity(&self) -> std::num::NonZeroUsize {
+        self.mother.encode_batch_granularity()
+    }
+
+    /// Validates the complete batch and scratch before writes, then copies kept
+    /// runs through bounded mother tiles without allocating staging or clearing removed
+    /// coordinates per message. Written message runs are restored even on mother
+    /// errors; outputs may be partial after execution errors.
+    ///
+    /// # Complexity
+    ///
+    /// Systematic restriction costs `O(k_s + n_s)` adaptation per message plus
+    /// one mother encode. Rank-derived encoding costs `O(k_s n_s)` field
+    /// operations using the stored generator, without mother encoding. Validation
+    /// adds `O(batch + T)` shape checks and first-symbol field identity checks.
+    /// Allocation behavior beyond staging is the mother's contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns shape, field or workspace errors before writes and propagates
+    /// mother execution errors with reusable staging.
+    fn encode_batch_into(
+        &self,
+        messages: &[Self::Symbols],
+        workspace: &mut Self::EncodeWorkspace,
+        codewords: &mut [Self::Symbols],
+    ) -> Result<(), Self::EncodeError> {
+        validate_batch(self, messages, codewords)?;
+        self.validate_encode_workspace(workspace)?;
+        match (&self.data, &mut workspace.staging) {
+            (ShortenedData::RankDerived { generator }, ShortenedStaging::RankDerived { .. }) => {
+                for (message, output) in messages.iter().zip(codewords) {
+                    encode_rank(generator, &self.symbol_zero(), message, output)?;
+                }
+            }
+            (
+                ShortenedData::SystematicRestriction {
+                    message_runs,
+                    codeword_runs,
+                    ..
+                },
+                ShortenedStaging::Systematic {
+                    mother_workspace,
+                    messages: staged,
+                    codewords: encoded,
+                    zero_message,
+                },
+            ) => {
+                let capacity = staged.len();
+                for (inputs, outputs) in messages
+                    .chunks(capacity)
+                    .zip(codewords.chunks_mut(capacity))
+                {
+                    let active = inputs.len();
+                    for (input, message) in inputs.iter().zip(staged.iter_mut()) {
+                        for run in message_runs.iter() {
+                            message.copy_range(run.mother, input, run.derived, run.len)?;
+                        }
+                    }
+                    let result = self.mother.encode_batch_into(
+                        &staged[..active],
+                        mother_workspace,
+                        &mut encoded[..active],
+                    );
+                    for message in &mut staged[..active] {
+                        for run in message_runs.iter() {
+                            message.copy_range(run.mother, zero_message, run.mother, run.len)?;
+                        }
+                    }
+                    result?;
+                    for (output, mother_output) in outputs.iter_mut().zip(encoded.iter()) {
+                        for run in codeword_runs.iter() {
+                            output.copy_range(run.derived, mother_output, run.mother, run.len)?;
+                        }
+                    }
+                }
+            }
+            _ => unreachable!("workspace derivation was validated"),
+        }
+        Ok(())
+    }
+
+    fn encode_batch(
+        &self,
+        messages: &[Self::Symbols],
+    ) -> Result<Vec<Self::Symbols>, Self::EncodeError> {
+        if messages.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(capacity) =
+            std::num::NonZeroUsize::new(messages.len().min(self.encode_batch_granularity().get()))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut outputs = batch_outputs(self, messages.len());
+        let mut workspace = self.encode_workspace_with_batch_capacity(capacity)?;
+        self.encode_batch_into(messages, &mut workspace, &mut outputs)?;
+        Ok(outputs)
+    }
+
+    fn encode_batch_parallel(
+        &self,
+        messages: &[Self::Symbols],
+        workers: std::num::NonZeroUsize,
+    ) -> Result<Vec<Self::Symbols>, Self::EncodeError>
+    where
+        Self: Sync,
+        Self::Symbol: Send + Sync,
+        Self::Symbols: Send + Sync,
+        Self::EncodeWorkspace: Send,
+        Self::EncodeError: Send,
+    {
+        if messages.is_empty() {
+            return Ok(Vec::new());
+        }
+        let partitions = workers.get().min(messages.len());
+        let preferred = self.encode_batch_granularity().get();
+        let mut workspaces: Vec<_> = (0..partitions)
+            .map(|p| {
+                let len = gf2_core::compute::partition_offset(messages.len(), partitions, p + 1)
+                    - gf2_core::compute::partition_offset(messages.len(), partitions, p);
+                self.encode_workspace_with_batch_capacity(
+                    std::num::NonZeroUsize::new(len.min(preferred))
+                        .expect("active partition is nonempty"),
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        let mut outputs = batch_outputs(self, messages.len());
+        self.encode_batch_parallel_into(messages, &mut workspaces, &mut outputs)?;
+        Ok(outputs)
     }
 }
 
@@ -1662,6 +1982,200 @@ mod tests {
             }
             Ok(self.k() <= self.n())
         }
+    }
+
+    impl<F: FieldIdentity + 'static> crate::traits::block::BatchEncoder for DenseTestCode<F> {
+        type EncodeWorkspace = bool;
+        type EncodeError = CodeError;
+        fn encode_workspace(&self) -> Result<bool, CodeError> {
+            Ok(false)
+        }
+        fn encode_batch_granularity(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::new(3).unwrap()
+        }
+        fn encode_batch_into(
+            &self,
+            messages: &[Self::Symbols],
+            fail: &mut bool,
+            outputs: &mut [Self::Symbols],
+        ) -> Result<(), CodeError> {
+            crate::traits::block::validate_batch(self, messages, outputs)?;
+            if !messages.is_empty() && std::mem::take(fail) {
+                return Err(CodeError::ShapeMismatch {
+                    expected_rows: 0,
+                    expected_cols: 0,
+                    actual_rows: 1,
+                    actual_cols: 1,
+                });
+            }
+            for (message, output) in messages.iter().zip(outputs) {
+                self.encode_into(message, output)?;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn shortened_batch_runs_clear_after_error_and_allow_changed_restrictions() {
+        use crate::traits::block::BatchEncoder;
+        let mother = DenseTestCode {
+            generator: fp5_matrix(
+                4,
+                5,
+                &[1, 0, 0, 0, 1, 0, 1, 0, 0, 2, 0, 0, 1, 0, 3, 0, 0, 0, 1, 4],
+            ),
+            zero: Fp::<5>::new(0),
+        };
+        let first = Shortened::new(mother.clone(), [0, 2]).unwrap();
+        let second = Shortened::new(mother.clone(), [1, 3]).unwrap();
+        let nested = Shortened::new(first.clone(), [0]).unwrap();
+        for code in [&first, &second] {
+            crate::traits::block::conformance::batch_encoder_contract(
+                code,
+                |i| FieldVec::from(vec![Fp::<5>::new(i as u64 % 5); code.k()]),
+                |m| code.encode(m).unwrap(),
+            );
+        }
+        crate::traits::block::conformance::batch_encoder_contract(
+            &nested,
+            |i| FieldVec::from(vec![Fp::<5>::new(i as u64 % 5); nested.k()]),
+            |m| nested.encode(m).unwrap(),
+        );
+        assert!(first
+            .encode_workspace_with_batch_capacity(std::num::NonZeroUsize::new(usize::MAX).unwrap())
+            .is_err());
+        for workspace in first
+            .encode_workspaces(std::num::NonZeroUsize::new(4).unwrap())
+            .unwrap()
+        {
+            match workspace.staging {
+                ShortenedStaging::Systematic {
+                    messages,
+                    codewords,
+                    ..
+                } => {
+                    assert_eq!(messages.len(), 3);
+                    assert_eq!(codewords.len(), 3);
+                }
+                _ => panic!("systematic staging expected"),
+            }
+        }
+        for capacity in [1, 5] {
+            let mut scratch = first
+                .encode_workspace_with_batch_capacity(
+                    std::num::NonZeroUsize::new(capacity).unwrap(),
+                )
+                .unwrap();
+            let messages = vec![FieldVec::from(vec![Fp::<5>::new(2); 2]); 7];
+            let mut outputs = vec![FieldVec::zeros(3); 7];
+            first
+                .encode_batch_into(&messages, &mut scratch, &mut outputs)
+                .unwrap();
+            assert_eq!(
+                outputs,
+                messages
+                    .iter()
+                    .map(|m| first.encode(m).unwrap())
+                    .collect::<Vec<_>>()
+            );
+        }
+        let mut scratch = first.encode_workspace().unwrap();
+        let messages = vec![FieldVec::from(vec![Fp::<5>::new(1); 2]); 5];
+        let mut outputs = vec![FieldVec::zeros(3); 5];
+        if let ShortenedStaging::Systematic {
+            mother_workspace, ..
+        } = &mut scratch.staging
+        {
+            *mother_workspace = true;
+        }
+        assert!(first
+            .encode_batch_into(&messages, &mut scratch, &mut outputs)
+            .is_err());
+        second
+            .encode_batch_into(&messages, &mut scratch, &mut outputs)
+            .unwrap();
+        assert_eq!(
+            outputs,
+            messages
+                .iter()
+                .map(|m| second.encode(m).unwrap())
+                .collect::<Vec<_>>()
+        );
+        if let ShortenedStaging::Systematic { messages, .. } = &scratch.staging {
+            for message in messages {
+                assert!(message.as_slice().iter().all(FiniteField::is_zero));
+            }
+        } else {
+            panic!("systematic staging expected");
+        }
+        let rank = Shortened::new(mother.clone(), [4]).unwrap();
+        crate::traits::block::conformance::batch_encoder_contract(
+            &rank,
+            |i| FieldVec::from(vec![Fp::<5>::new(i as u64 % 5); rank.k()]),
+            |m| rank.encode(m).unwrap(),
+        );
+        let zero = Shortened::new(mother, 0..5).unwrap();
+        crate::traits::block::conformance::batch_encoder_contract(
+            &zero,
+            |_| FieldVec::zeros(0),
+            |m| zero.encode(m).unwrap(),
+        );
+    }
+
+    #[test]
+    fn shortened_batch_rejects_runtime_fields_and_foreign_scratch_atomically() {
+        use gf2_core::field::FieldPoly;
+        use gf2_core::gfpn::QuotientField;
+        let field = |constant| {
+            QuotientField::new(
+                Fp::<3>::new(0),
+                FieldPoly::new(vec![
+                    Fp::<3>::new(constant),
+                    Fp::<3>::new(1),
+                    Fp::<3>::new(1),
+                ]),
+            )
+            .unwrap()
+        };
+        let first_field = field(2);
+        let second_field = QuotientField::new(
+            Fp::<3>::new(0),
+            FieldPoly::new(vec![Fp::<3>::new(1), Fp::<3>::new(0), Fp::<3>::new(1)]),
+        )
+        .unwrap();
+        let mother = |field: &QuotientField<Fp<3>>| {
+            use gf2_core::field::extension::FieldExtension;
+            let zero = field.ext_zero();
+            let one = zero.one_like();
+            let mut generator = FieldMatrix::new(2, 3, zero.clone());
+            generator.set(0, 0, one.clone());
+            generator.set(1, 1, one.clone());
+            generator.set(0, 2, one.clone());
+            generator.set(1, 2, one);
+            DenseTestCode { generator, zero }
+        };
+        let code = Shortened::new(mother(&first_field), [0]).unwrap();
+        let other = Shortened::new(mother(&second_field), [0]).unwrap();
+        let mut own = code.encode_workspace().unwrap();
+        let mut foreign = other.encode_workspace().unwrap();
+        assert!(code.encode_batch_into(&[], &mut foreign, &mut []).is_err());
+        let valid = FieldVec::from(vec![code.symbol_zero().one_like()]);
+        let bad = FieldVec::from(vec![other.symbol_zero().one_like()]);
+        let mut outputs = vec![code.encode(&valid).unwrap(); 2];
+        let unchanged = outputs.clone();
+        assert!(code
+            .encode_batch_into(&[valid.clone(), bad], &mut own, &mut outputs)
+            .is_err());
+        assert_eq!(outputs, unchanged);
+        outputs[1] = FieldVec::zeros_from(code.n(), &other.symbol_zero());
+        let unchanged = outputs.clone();
+        assert!(code
+            .encode_batch_into(&[valid.clone(), valid.clone()], &mut own, &mut outputs)
+            .is_err());
+        assert_eq!(outputs, unchanged);
+        outputs[1] = FieldVec::zeros_from(code.n(), &code.symbol_zero());
+        code.encode_batch_into(&[valid.clone(), valid], &mut own, &mut outputs)
+            .unwrap();
     }
 
     fn fp5_matrix(rows: usize, cols: usize, values: &[u8]) -> FieldMatrix<Fp<5>> {

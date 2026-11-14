@@ -8,9 +8,9 @@ use bch_workloads::record;
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::bch::encode::EncodeFamily;
 use gf2_coding::bch::spec::{BinaryBchCode, DesignedDistance};
-use gf2_coding::bch::SystematicLayout;
 use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
+use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder as CanonicalEncoder;
 use gf2_coding::traits::BlockEncoder;
 use gf2_coding::CodeRate;
@@ -97,19 +97,14 @@ fn bench_bch_batch(c: &mut Criterion) {
             code.n(),
             k,
             *batch_size,
-            "BchCode::encode_batch",
-            code.selected_encode_family(SystematicLayout::default(), *batch_size),
+            "BatchEncoder::encode_batch",
+            code.selected_encode_family(*batch_size),
         );
         group.bench_with_input(
             BenchmarkId::from_parameter(batch_size),
             batch_size,
             |b, _| {
-                b.iter(|| {
-                    black_box(
-                        code.encode_batch(black_box(&messages), SystematicLayout::default())
-                            .unwrap(),
-                    )
-                });
+                b.iter(|| black_box(code.encode_batch(black_box(&messages)).unwrap()));
             },
         );
     }
@@ -176,15 +171,15 @@ fn bench_bch_sequential_vs_batch(c: &mut Criterion) {
         k,
         batch_size,
         "BlockEncoder::encode",
-        code.selected_encode_family(SystematicLayout::default(), 1),
+        code.selected_encode_family(1),
     );
     record_bch(
         "bch_sequential_vs_batch/batch_operation".to_owned(),
         code.n(),
         k,
         batch_size,
-        "BchCode::encode_batch",
-        code.selected_encode_family(SystematicLayout::default(), batch_size),
+        "BatchEncoder::encode_batch",
+        code.selected_encode_family(batch_size),
     );
 
     group.bench_function("sequential_loop", |b| {
@@ -199,12 +194,7 @@ fn bench_bch_sequential_vs_batch(c: &mut Criterion) {
     });
 
     group.bench_function("batch_operation", |b| {
-        b.iter(|| {
-            black_box(
-                code.encode_batch(black_box(&messages), SystematicLayout::default())
-                    .unwrap(),
-            )
-        });
+        b.iter(|| black_box(code.encode_batch(black_box(&messages)).unwrap()));
     });
 
     group.finish();

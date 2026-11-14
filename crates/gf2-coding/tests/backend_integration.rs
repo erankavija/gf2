@@ -1,10 +1,10 @@
 //! The LDPC and BCH batch paths agree with per-item encoding and decoding.
 
 use gf2_coding::bch::spec::{BinaryBchCode, DesignedDistance};
-use gf2_coding::bch::SystematicLayout;
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::pooled_decode;
+use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder as CanonicalBlockEncoder;
 use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
 use gf2_core::field::extension::BinaryPrimeExt;
@@ -91,7 +91,7 @@ fn test_bch_encode_batch_matches_single_encoding() {
         .collect();
 
     let codewords = code
-        .encode_batch(&messages, SystematicLayout::default())
+        .encode_batch(&messages)
         .expect("every message has k bits");
 
     assert_eq!(codewords.len(), 100);
