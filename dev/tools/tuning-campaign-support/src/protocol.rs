@@ -56,7 +56,7 @@ pub struct SharedSettings {
     pub quality_confidence: f64,
 }
 
-/// Frozen settings shared by the versioned evaluators.
+/// Frozen settings shared by every protocol version.
 pub const SHARED_SETTINGS: SharedSettings = SharedSettings {
     family_alpha: 0.05,
     bootstrap_resamples: 10_000,

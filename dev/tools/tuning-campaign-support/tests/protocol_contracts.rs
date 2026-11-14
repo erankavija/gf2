@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tuning_campaign_support::abtest::{
-    bonferroni_confidence, decide, pair_orders, paired_bootstrap_speedup, ArmOrder,
+    bonferroni_confidence, bootstrap_seed, decide, pair_orders, paired_bootstrap_speedup, ArmOrder,
     BootstrapInterval, Decision, Margins, PairedObservation, SplitMix64,
 };
 use tuning_campaign_support::host::{CoreArm, HostObservation};
 use tuning_campaign_support::journal::{ExecutionLog, JournalEvent, JournalRecord};
+use tuning_campaign_support::outcome::{
+    claim, qualifies, summarize_cell, CellOutcome, CellSummary, OutcomeContext,
+};
 use tuning_campaign_support::protocol::{
     sha256_hex, ArmBuilds, Batching, BuildIdentity, CacheState, CellDeclaration, CellObjective,
     CellRole, CodeIdentity, CodewordSource, ComplexityBudget, DecoderArmKind, DecoderCell,
@@ -23,7 +26,10 @@ use tuning_campaign_support::protocol::{
     SHARED_PRODUCING_MANIFEST, SHARED_SETTINGS,
 };
 use tuning_campaign_support::provenance::ProducingInputs;
-use tuning_campaign_support::receipt::{BenchmarkReceipt, LOG_FILE, RECEIPT_FILE};
+use tuning_campaign_support::receipt::{
+    ArmQuality, BenchmarkReceipt, CellRecord, CellStatus, DecoderArmSettings, DecoderQualityRecord,
+    ExecutionRecord, IterationDistribution, PairRecord, WindowRecord, LOG_FILE, RECEIPT_FILE,
+};
 use tuning_campaign_support::repository::{repository_root, CONFIGURATION_DIRECTORY};
 use tuning_campaign_support::scratch::Scratch;
 
@@ -739,6 +745,17 @@ fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
     assert_eq!(summary["verdict"], "complete");
     assert_eq!(summary["sessions"], 3);
     assert_eq!(summary["receipt_sha256"], sha256_hex(&receipt_bytes));
+    assert_eq!(summary["qualifies"], false, "a pilot never qualifies");
+    for cell in summary["cells"].as_array().unwrap() {
+        let measured = cell["outcome"] == "pilot";
+        assert!(measured || cell["outcome"] == "unavailable", "{cell}");
+        assert_eq!(cell["interval"].is_object(), measured, "{cell}");
+        assert_eq!(
+            cell["total_windows"],
+            if measured { 24 } else { 0 },
+            "{cell}"
+        );
+    }
     let receipt = BenchmarkReceipt::decode(&fs::read(out.join(RECEIPT_FILE)).unwrap()).unwrap();
     assert_eq!(
         receipt.source.producing.manifest_path,
@@ -777,6 +794,347 @@ fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
     assert!(records
         .iter()
         .any(|record| record.event == JournalEvent::LockHold));
+}
+
+/// One single-session timed pilot of `family`'s only cell, whose candidate arm
+/// runs with `fault` as its `GF2_SMOKE_FAULT`; finalizes when the run completes.
+fn fault_pilot(name: &str, family: FamilyAddendum, fault: &str) -> (std::process::Output, Value) {
+    let root = scratch(name);
+    let repo = root.join("repo");
+    stage_repo(&repo);
+    stage_runner_producing(&repo);
+    stage_current(&repo);
+    fs::write(repo.join("family-ledger.jsonl"), b"").unwrap();
+    write_addendum(&repo, &family);
+    git(&repo, &["init", "-q"]);
+    let lock = root.join("bench.lock");
+    fs::write(&lock, b"").unwrap();
+    let workload = env!("CARGO_BIN_EXE_ab-smoke-workload");
+    let arm = |passes: &str, fault: &str| {
+        let mut environment = BTreeMap::from([("GF2_SMOKE_PASSES", passes)]);
+        if !fault.is_empty() {
+            environment.insert("GF2_SMOKE_FAULT", fault);
+        }
+        json!({
+            "build": "conservative-portable",
+            "description": format!("xor-fold {passes} pass"),
+            "executable": workload,
+            "arguments": [],
+            "environment": environment,
+            "rustflags": null,
+            "tuning_profile": null
+        })
+    };
+    let plan = json!({
+        "schema": "zen3-benchmark-plan-v1",
+        "campaign_id": name,
+        "producing_manifest": "producing-inputs.json",
+        "issue": "f547c394",
+        "label": "pilot",
+        "campaign_seed": 5,
+        "addendum": ADDENDUM_DOC,
+        "lock_path": lock,
+        "wrapper": "flock",
+        "timing_override": {"windows_per_execution": 2, "window_target_ms": 1},
+        "arms": {"baseline": arm("2", ""), "candidate": arm("1", fault)},
+        "cells": [{"cell_id": family.cells[0].cell_id, "baseline_arm": "baseline",
+            "candidate_arm": "candidate", "case": {"words": 1024, "seed": 1}, "pilot_pairs": 6}],
+        "max_cells_per_session": null
+    });
+    let plan_path = root.join("plan.json");
+    fs::write(&plan_path, serde_json::to_vec_pretty(&plan).unwrap()).unwrap();
+    let stage = root.join("stage");
+    let runner = env!("CARGO_BIN_EXE_benchmark-ab-runner");
+    let run = Command::new("flock")
+        .arg("-x")
+        .arg(&lock)
+        .args(["taskset", "-c", "0", runner, "run"])
+        .arg(&stage)
+        .arg(&plan_path)
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    if !run.status.success() {
+        return (run, Value::Null);
+    }
+    let out = repo.join("receipts/out");
+    let finalize = Command::new(runner)
+        .arg("finalize")
+        .arg(&stage)
+        .arg(&out)
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert_exit(&finalize, 0);
+    let summary = serde_json::from_slice(&fs::read(out.join("run-summary.json")).unwrap()).unwrap();
+    (run, summary)
+}
+
+fn fault_family(cell: CellDeclaration) -> FamilyAddendum {
+    let mut family = addendum(vec![cell]);
+    family.protocol.version = PROTOCOL_VERSION;
+    family.schema = ADDENDUM_SCHEMA_ID.into();
+    family.effect.measurement_resolution = None;
+    family.effect.resolution_evidence = None;
+    family.family_wise.ledger_path = Some("family-ledger.jsonl".into());
+    family
+}
+
+fn pilot_cell() -> CellDeclaration {
+    cell(
+        "pilot",
+        CellObjective::Improvement,
+        CellRole::Exploratory,
+        CoreArm::SingleCore,
+    )
+}
+
+#[test]
+fn a_pilot_without_effect_margins_keeps_its_interval() {
+    let mut family = fault_family(pilot_cell());
+    family.effect.worthwhile_speedup = None;
+    let (run, summary) = fault_pilot("unresolved-margin-pilot", family, "");
+    assert_exit(&run, 0);
+    let cell = &summary["cells"][0];
+    assert_eq!(cell["outcome"], "pilot", "{summary}");
+    assert_eq!(cell["decision"], Value::Null);
+    assert_eq!(cell["interval"]["pairs"], 6, "{summary}");
+    assert!(
+        cell["interval"]["lower"].as_f64().unwrap() <= cell["interval"]["upper"].as_f64().unwrap()
+    );
+}
+
+#[test]
+fn timed_results_that_break_the_declared_execution_contract_refuse() {
+    let mut cold = pilot_cell();
+    cold.cache_state = CacheState::Cold;
+    cold.cold_calls = Some(64);
+    let mut decoded = pilot_cell();
+    decoded.decoder = Some(decoder(DecoderArmKind::MatchedAlgorithm));
+    for (fault, declared, message) in [
+        ("calibrate", &cold, "calibrat"),
+        ("cold-calls", &cold, "cold_calls"),
+        ("cache-state", &cold, "cache state"),
+        ("workers", &cold, "workers"),
+        ("cpus", &cold, "CPUs"),
+        ("iteration-cap", &decoded, "matched-algorithm"),
+        ("stopping", &decoded, "matched-algorithm"),
+    ] {
+        let (run, _) = fault_pilot(
+            &format!("fault-{fault}"),
+            fault_family(declared.clone()),
+            fault,
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{fault}: the run accepted the fault");
+        assert!(stderr.contains(message), "{fault}: {stderr}");
+    }
+    let (run, summary) = fault_pilot("fault-none-cold", fault_family(cold), "");
+    assert_exit(&run, 0);
+    assert_eq!(summary["cells"][0]["outcome"], "pilot");
+}
+
+/// A measured cell of `declared` whose every execution reports `baseline` or
+/// `candidate` nanoseconds per window, one call each, claimed as the runner claims it.
+fn measured_cell(
+    family: &FamilyAddendum,
+    declared: &CellDeclaration,
+    baseline: &[u64],
+    candidate: &[u64],
+    quality: Option<DecoderQualityRecord>,
+) -> CellRecord {
+    let execution = |arm: &str, windows: &[u64]| {
+        let mut values: Vec<f64> = windows.iter().map(|ns| *ns as f64).collect();
+        ExecutionRecord {
+            quality: None,
+            calibrated: Some(true),
+            arm: arm.into(),
+            pid: 1,
+            windows: windows
+                .iter()
+                .map(|ns| WindowRecord {
+                    calls: 1,
+                    elapsed_ns: *ns,
+                })
+                .collect(),
+            ns_per_call: tuning_campaign_support::abtest::median(&mut values).unwrap(),
+            cache_state_applied: declared.cache_state,
+            workers_observed: declared.workers.declared,
+            cpus_observed: vec![0],
+            selected_path: None,
+            conversion: None,
+            elapsed_ns: 1,
+        }
+    };
+    let seed = bootstrap_seed(5, &declared.cell_id);
+    let pairs: Vec<PairRecord> = pair_orders(seed, 24)
+        .into_iter()
+        .enumerate()
+        .map(|(index, order)| PairRecord {
+            index: index as u32,
+            order,
+            baseline: execution("baseline", baseline),
+            candidate: execution("candidate", candidate),
+        })
+        .collect();
+    let claimed = claim(
+        &pairs,
+        family.margins(declared),
+        SHARED_SETTINGS.bootstrap_resamples,
+        0.05,
+        seed,
+    )
+    .unwrap();
+    CellRecord {
+        cell_id: declared.cell_id.clone(),
+        key: declared.cell_id.clone(),
+        role: declared.role,
+        baseline_arm: "baseline".into(),
+        candidate_arm: "candidate".into(),
+        core_arm: declared.core_arm,
+        resolved_cpus: vec![0],
+        status: CellStatus::Measured,
+        unavailable_reason: None,
+        pairs,
+        claimed: Some(claimed),
+        decoder_quality: quality,
+        checkpoint_sha256: None,
+    }
+}
+
+fn confirmatory_family(declared: CellDeclaration) -> FamilyAddendum {
+    let mut family = addendum(vec![declared]);
+    family.protocol.version = PROTOCOL_VERSION;
+    family.schema = ADDENDUM_SCHEMA_ID.into();
+    family
+}
+
+fn outcome_of(family: &FamilyAddendum, cell: &CellRecord) -> CellSummary {
+    summarize_cell(
+        cell,
+        &OutcomeContext {
+            addendum: family,
+            settings: SHARED_SETTINGS,
+            settings_deviation: false,
+            campaign_seed: 5,
+            corrected_alpha: 0.05,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn one_extreme_window_in_every_five_makes_a_confirmatory_cell_unstable() {
+    let declared = cell(
+        "confirm",
+        CellObjective::Improvement,
+        CellRole::Confirmatory,
+        CoreArm::SingleCore,
+    );
+    let family = confirmatory_family(declared.clone());
+    let quiet = measured_cell(&family, &declared, &[200; 5], &[100; 5], None);
+    let summary = outcome_of(&family, &quiet);
+    assert_eq!(summary.outcome, CellOutcome::Pass);
+    assert_eq!(summary.decision, Some(Decision::Improved));
+    let disturbed = measured_cell(
+        &family,
+        &declared,
+        &[200, 200, 200, 200, 2000],
+        &[100, 100, 100, 100, 1000],
+        None,
+    );
+    assert_eq!(
+        disturbed.claimed.as_ref().unwrap().decision,
+        Some(Decision::Improved),
+        "medians leave the speed decision unchanged"
+    );
+    let summary = outcome_of(&family, &disturbed);
+    assert_eq!((summary.flagged_windows, summary.total_windows), (48, 240));
+    assert_eq!(summary.outcome, CellOutcome::Unstable);
+    assert_ne!(summary.decision, Some(Decision::Improved));
+    assert!(!qualifies(&family, &[summary]));
+}
+
+fn arm_quality(decoder: &DecoderCell, frame_bit_errors: Vec<u64>) -> ArmQuality {
+    let frames = frame_bit_errors.len() as u64;
+    let frame_errors = frame_bit_errors.iter().filter(|e| **e != 0).count() as u64;
+    let bit_errors = frame_bit_errors.iter().sum::<u64>();
+    let bits = frames * decoder.code.k;
+    let fer = tuning_campaign_support::abtest::wilson_interval_95(frame_errors, frames).unwrap();
+    let ber = tuning_campaign_support::abtest::frame_ber_interval(
+        &frame_bit_errors,
+        decoder.code.k,
+        0.95,
+    )
+    .unwrap();
+    ArmQuality {
+        frame_bit_errors,
+        frames,
+        frame_errors,
+        bits,
+        bit_errors,
+        fer: frame_errors as f64 / frames as f64,
+        fer_interval: [fer.0, fer.1],
+        ber: bit_errors as f64 / bits as f64,
+        ber_interval: [ber.0, ber.1],
+        interval_method: "frame-hoeffding-95+fer-wilson-95".into(),
+        iterations: IterationDistribution {
+            mean: 1.0,
+            p50: 1,
+            p90: 1,
+            max: 1,
+        },
+        memory_bytes: 0,
+        latency_ns_p50: 0,
+        settings: DecoderArmSettings {
+            precision: decoder.precision,
+            schedule: decoder.schedule,
+            normalization: decoder.normalization.clone(),
+            iteration_cap: decoder.iteration_cap,
+            stopping: decoder.stopping.clone(),
+            batch_size: decoder.batching.batch_size,
+        },
+    }
+}
+
+#[test]
+fn a_faster_decoder_with_degraded_fer_is_not_improved() {
+    let mut declared = cell(
+        "decoder",
+        CellObjective::Improvement,
+        CellRole::Confirmatory,
+        CoreArm::SingleCore,
+    );
+    let decoder = decoder(DecoderArmKind::FastestQualityCompatible);
+    declared.decoder = Some(decoder.clone());
+    let family = confirmatory_family(declared.clone());
+    let frames = decoder.input.frames as usize;
+    let quality = |baseline: u64, candidate: u64| DecoderQualityRecord {
+        baseline: arm_quality(&decoder, vec![baseline; frames]),
+        candidate: arm_quality(&decoder, vec![candidate; frames]),
+    };
+    let compatible = measured_cell(
+        &family,
+        &declared,
+        &[200; 5],
+        &[100; 5],
+        Some(quality(1, 0)),
+    );
+    let summary = outcome_of(&family, &compatible);
+    assert_eq!(summary.quality_compatible, Some(true));
+    assert_eq!(summary.outcome, CellOutcome::Pass);
+    let degraded = measured_cell(
+        &family,
+        &declared,
+        &[200; 5],
+        &[100; 5],
+        Some(quality(0, 1)),
+    );
+    let summary = outcome_of(&family, &degraded);
+    assert_eq!(summary.quality_compatible, Some(false));
+    assert_eq!(summary.outcome, CellOutcome::QualityIncompatible);
+    assert_ne!(summary.decision, Some(Decision::Improved));
+    assert!(!qualifies(&family, &[summary]));
 }
 
 #[test]
@@ -1197,6 +1555,7 @@ fn interrupted_campaign(name: &str) -> InterruptedCampaign {
     family.effect.resolution_evidence = None;
     fs::write(repo.join("family-ledger.jsonl"), b"").unwrap();
     stage_current(&repo);
+    fs::write(repo.join("family-ledger.jsonl"), b"").unwrap();
     write_addendum(&repo, &family);
     git(&repo, &["init", "-q"]);
     let lock = root.join("bench.lock");

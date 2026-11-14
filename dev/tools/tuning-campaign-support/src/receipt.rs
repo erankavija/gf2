@@ -260,13 +260,16 @@ pub enum CellStatus {
     Unavailable,
 }
 
-/// The runner's own statistical claim for a cell.
+/// The runner's own statistical claim for a cell: the speedup interval of
+/// every measured cell and, once the family's margins resolve, their decision.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellClaim {
     pub interval: BootstrapInterval,
-    pub decision: Decision,
-    pub margins: Margins,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Decision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margins: Option<Margins>,
 }
 
 /// Decoder quality of both arms.
@@ -443,8 +446,100 @@ pub fn validate_frame_quality(
     if !close(arm.ber, arm.bit_errors as f64 / arm.bits as f64) {
         return Err("BER point differs from error counts".into());
     }
+    if !close(arm.fer, arm.frame_errors as f64 / arm.frames as f64) {
+        return Err("FER point differs from frame error counts".into());
+    }
     if arm.interval_method != "frame-hoeffding-95+fer-wilson-95" {
         return Err("versioned protocol requires frame-independent BER intervals".into());
+    }
+    let fer =
+        crate::abtest::wilson_interval_95(arm.frame_errors, arm.frames).map_err(|error| error.0)?;
+    let ber = crate::abtest::frame_ber_interval(
+        &arm.frame_bit_errors,
+        decoder.code.k,
+        crate::protocol::SHARED_SETTINGS.quality_confidence,
+    )
+    .map_err(|error| error.0)?;
+    if [fer.0, fer.1, ber.0, ber.1]
+        .iter()
+        .zip(arm.fer_interval.iter().chain(&arm.ber_interval))
+        .any(|(expected, reported)| !close(*expected, *reported))
+    {
+        return Err("BER/FER intervals differ from the frame evidence".into());
+    }
+    Ok(())
+}
+
+/// Checks that a matched-algorithm arm reports exactly the declared decoder
+/// settings, stopping contract and iteration cap included (P-19). A
+/// fastest-quality-compatible arm chooses its own settings.
+pub fn validate_decoder_settings(
+    arm: &ArmQuality,
+    decoder: &crate::protocol::DecoderCell,
+) -> Result<(), String> {
+    let declared = DecoderArmSettings {
+        precision: decoder.precision,
+        schedule: decoder.schedule,
+        normalization: decoder.normalization.clone(),
+        iteration_cap: decoder.iteration_cap,
+        stopping: decoder.stopping.clone(),
+        batch_size: decoder.batching.batch_size,
+    };
+    if decoder.arm_kind == crate::protocol::DecoderArmKind::MatchedAlgorithm
+        && arm.settings != declared
+    {
+        return Err(format!(
+            "matched-algorithm arm reports settings {:?}, declared {declared:?}",
+            arm.settings
+        ));
+    }
+    Ok(())
+}
+
+/// Checks one fresh timed execution against its cell declaration (P-17): the
+/// applied cache state, a cold cell's uncalibrated frozen call count, the
+/// observed workers and CPUs, and reported conversion costs.
+pub fn validate_timed_execution(
+    execution: &ExecutionRecord,
+    declared: &crate::protocol::CellDeclaration,
+    resolved_cpus: &[u32],
+) -> Result<(), String> {
+    if execution.cache_state_applied != declared.cache_state {
+        return Err(format!(
+            "applied cache state {:?}, declared {:?}",
+            execution.cache_state_applied, declared.cache_state
+        ));
+    }
+    if declared.cache_state == CacheState::Cold {
+        if execution.calibrated != Some(false) {
+            return Err("cold execution calibrated its call count".into());
+        }
+        if declared.cold_calls.is_none()
+            || execution
+                .windows
+                .iter()
+                .any(|window| Some(window.calls) != declared.cold_calls)
+        {
+            return Err(format!(
+                "cold execution windows differ from the frozen cold_calls {:?}",
+                declared.cold_calls
+            ));
+        }
+    }
+    if execution.workers_observed != declared.workers.declared {
+        return Err(format!(
+            "observed {} workers, declared {}",
+            execution.workers_observed, declared.workers.declared
+        ));
+    }
+    if execution.cpus_observed != resolved_cpus {
+        return Err(format!(
+            "observed CPUs {:?}, resolved {resolved_cpus:?}",
+            execution.cpus_observed
+        ));
+    }
+    if declared.conversion_costs_included && execution.conversion.is_none() {
+        return Err("execution reports no conversion costs".into());
     }
     Ok(())
 }

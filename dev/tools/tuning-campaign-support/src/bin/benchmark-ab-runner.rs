@@ -25,10 +25,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use tuning_campaign_support::abtest::{
-    bootstrap_seed, decide, median, pair_orders, paired_bootstrap_speedup, ArmOrder,
-    PairedObservation,
-};
+use tuning_campaign_support::abtest::{bootstrap_seed, median, pair_orders, ArmOrder};
 use tuning_campaign_support::arm::{
     dispatch_arm, validate_cell, ArmRequest, CellValidation, JournalObserver, PairPosition,
     SmokeRecord,
@@ -41,15 +38,17 @@ use tuning_campaign_support::journal::{
     atomic_replace, remove_stale_temporaries, CheckpointStore, ExecutionLog, JournalEvent,
     JournalRecord, ResumeIdentity, TerminalState,
 };
+use tuning_campaign_support::outcome::{claim, qualifies, summarize_cell, OutcomeContext};
 use tuning_campaign_support::protocol::{
     sha256_hex, ArtifactPin, CellDeclaration, FamilyAddendum, PlanCell, RunnerPlan, SharedInput,
     CONFIGURATION_ADDENDUM, RUNNER_LIFECYCLE_SCHEMA,
 };
 use tuning_campaign_support::provenance::{ProducingInputs, ProducingSnapshot};
 use tuning_campaign_support::receipt::{
-    ArmRecord, BenchmarkReceipt, CampaignFacts, CellAbandonment, CellAttempts, CellClaim,
-    CellRecord, CellStatus, CheckpointRecord, ExecutionRecord, LockRecord, LogRecord, PairRecord,
-    SourceIdentity, WorkerReport, CHECKPOINT_DIR, LOG_FILE, PLAN_FILE, RECEIPT_FILE,
+    validate_decoder_settings, validate_timed_execution, ArmRecord, BenchmarkReceipt,
+    CampaignFacts, CellAbandonment, CellAttempts, CellRecord, CellStatus, CheckpointRecord,
+    ExecutionRecord, LockRecord, LogRecord, PairRecord, SourceIdentity, WorkerReport,
+    CHECKPOINT_DIR, LOG_FILE, PLAN_FILE, RECEIPT_FILE,
 };
 use tuning_campaign_support::repository::{repository_root, CONFIGURATION_DIRECTORY};
 
@@ -687,6 +686,11 @@ fn measure_pairs(
                         ArmOrder::BaselineFirst => (first_record, second_record),
                         ArmOrder::CandidateFirst => (second_record, first_record),
                     };
+                    for execution in [&baseline_record, &candidate_record] {
+                        validate_timed_execution(execution, declared, &cpus).map_err(|error| {
+                            invalid(format!("pair {pair} arm {}: {error}", execution.arm))
+                        })?;
+                    }
                     if declared.decoder.is_some() {
                         let quality = tuning_campaign_support::receipt::DecoderQualityRecord {
                             baseline: baseline_record
@@ -698,6 +702,11 @@ fn measure_pairs(
                                 .clone()
                                 .ok_or_else(|| invalid("candidate decoder omitted quality"))?,
                         };
+                        if let Some(decoder) = &declared.decoder {
+                            for arm in [&quality.baseline, &quality.candidate] {
+                                validate_decoder_settings(arm, decoder).map_err(invalid)?;
+                            }
+                        }
                         if record.decoder_quality.as_ref().is_some_and(|prior| {
                             if session.addendum.protocol.version >= 3 {
                                 !prior.baseline.same_decoder_evidence(&quality.baseline)
@@ -721,14 +730,6 @@ fn measure_pairs(
             })();
             set_affinity(session.affinity.cpus())?;
             outcome?;
-            let observations: Vec<_> = record
-                .pairs
-                .iter()
-                .map(|pair| PairedObservation {
-                    baseline_ns_per_call: pair.baseline.ns_per_call,
-                    candidate_ns_per_call: pair.candidate.ns_per_call,
-                })
-                .collect();
             let comparisons = if let Some(pin) = &session.facts.trial_ledger {
                 tuning_campaign_support::trial_ledger::verify(
                     pin,
@@ -755,21 +756,16 @@ fn measure_pairs(
                 settings.family_alpha
             };
             let corrected_alpha = alpha / f64::from(comparisons);
-            let interval = paired_bootstrap_speedup(
-                &observations,
-                settings.bootstrap_resamples,
-                corrected_alpha,
-                cell_seed,
-            )
-            .map_err(invalid)?;
-            if let Some(margins) = session.addendum.margins(declared) {
-                let decision = decide(&interval, &margins).map_err(invalid)?;
-                record.claimed = Some(CellClaim {
-                    interval,
-                    decision,
-                    margins,
-                });
-            }
+            record.claimed = Some(
+                claim(
+                    &record.pairs,
+                    session.addendum.margins(declared),
+                    settings.bootstrap_resamples,
+                    corrected_alpha,
+                    cell_seed,
+                )
+                .map_err(invalid)?,
+            );
         }
     }
     Ok(record)
@@ -1051,26 +1047,29 @@ fn run_summary(
     } else {
         receipt.settings.family_alpha
     };
-    let cells: Vec<_> = receipt.cells.iter().map(|cell| {
-        let outcome = match (cell.status, cell.role) {
-            (CellStatus::Unavailable, _) => "unavailable",
-            (_, tuning_campaign_support::protocol::CellRole::Exploratory) => "pilot",
-            _ => "measured",
-        };
-        json!({"cell_id": cell.cell_id, "pairs": cell.pairs.len(),
-            "interval": cell.claimed.as_ref().map(|claim| &claim.interval),
-            "decision": cell.claimed.as_ref().map(|claim| claim.decision),
-            "outcome": outcome, "reason": cell.unavailable_reason, "resolved_cpus": cell.resolved_cpus})
-    }).collect();
+    let corrected_alpha = attempt_alpha / f64::from(comparisons);
+    let context = OutcomeContext {
+        addendum,
+        settings: receipt.settings,
+        settings_deviation: receipt.settings_deviation,
+        campaign_seed: receipt.campaign_seed,
+        corrected_alpha,
+    };
+    let cells = receipt
+        .cells
+        .iter()
+        .map(|cell| summarize_cell(cell, &context).map_err(invalid))
+        .collect::<io::Result<Vec<_>>>()?;
     Ok(json!({"schema": "zen3-benchmark-run-summary-v1",
         "campaign_id": receipt.campaign_id, "label": receipt.label,
         "receipt_sha256": receipt_sha256,
-        "verdict": "complete", "sessions": receipt.execution_log.sessions,
+        "verdict": "complete", "qualifies": qualifies(addendum, &cells),
+        "sessions": receipt.execution_log.sessions,
         "resumed": receipt.execution_log.resumed,
         "family": {"family_id": receipt.family_id, "comparisons": comparisons,
             "family_alpha": receipt.settings.family_alpha, "attempt_alpha": attempt_alpha,
-            "corrected_alpha": attempt_alpha / f64::from(comparisons),
-            "per_comparison_confidence": 1.0 - attempt_alpha / f64::from(comparisons),
+            "corrected_alpha": corrected_alpha,
+            "per_comparison_confidence": 1.0 - corrected_alpha,
             "bootstrap_resamples": receipt.settings.bootstrap_resamples},
         "cells": cells}))
 }

@@ -21,8 +21,9 @@ reproducibility. Git metadata is informational.
 executing an arm. `smoke PLAN` exercises the same child interface without timing.
 `run STAGE PLAN` performs bounded timing under the benchmark wrapper, and
 `finalize STAGE OUT` writes the fresh receipt and `run-summary.json`. The summary
-projects the run's computed intervals and decisions. Records remain outside the
-tracked tree under `target/` or `.agents/`.
+projects each cell's interval, decision and outcome (`outcome::summarize_cell`)
+and whether the run qualifies. Records remain outside the tracked tree under
+`target/` or `.agents/`.
 
 The runner does not reopen prior receipts or compare committed measurements.
 `benchmark-statistics --bootstrap` computes intervals from caller-supplied pairs;
@@ -80,9 +81,9 @@ pair $i$. Values above 1 favour the candidate. The interval is the percentile
 bootstrap [Efron1979] [EfronTibshirani1993]: draw $n$ pairs with replacement
 $B$ times, recompute $\hat{s}$ on each draw, sort the replicates and take the
 nearest-rank quantiles at $\alpha_c/2$ and $1 - \alpha_c/2$, where $\alpha_c$
-is the declared corrected per-comparison error rate below. The runner and
-evaluator pass that alpha directly to rank selection; they do not reconstruct
-it from a displayed confidence. Resampling whole pairs keeps the
+is the declared corrected per-comparison error rate below. The runner passes
+that alpha directly to rank selection; it does not reconstruct it from a
+displayed confidence. Resampling whole pairs keeps the
 pairing intact. The generator is xoshiro256** seeded through SplitMix64
 [BlackmanVigna2021] [Steele2014], implemented in `dev/tools/tuning-campaign-support/src/abtest.rs` without an external
 dependency, so the interval is bit-reproducible from the raw samples and the
@@ -116,6 +117,37 @@ tied to consumer benefit and to its pilot-measured resolution. Every declared
 worthwhile speedup, equivalence margin, and material-gap threshold strictly
 exceeds one plus that resolution; equality rejects (P-03).
 
+## Run outcomes
+
+Every measured cell carries its interval, including a pilot whose margins are
+unresolved. The runner refuses a timed execution whose applied cache state,
+cold calibration or cold call count, observed workers, observed CPUs or missing
+conversion costs contradict the declaration (P-17), a decoder arm whose quality
+counts, points or intervals contradict its frame evidence (P-18), and a
+matched-algorithm arm whose reported settings differ from the declaration
+(P-19). The summary then classifies each cell, in this order:
+
+- `unavailable` without samples, and `pilot` for an exploratory cell;
+- `not-confirmatory` under a settings deviation, an unresolved setting, or
+  bootstrap endpoints that fail the resolution check below;
+- `unstable` above `max_flagged_fraction`;
+- `quality-incompatible` for a fastest-quality-compatible decoder arm whose
+  paired same-frame upper bound on FER(candidate) minus `fer_ratio_max` times
+  FER(baseline), at the corrected alpha (`abtest::paired_fer_upper`), is
+  positive;
+- otherwise the decision outcome above.
+
+An `unstable` or `quality-incompatible` cell reports no decision. A run
+qualifies when it records every declared cell, holds a non-exploratory cell,
+and every non-exploratory cell passes.
+
+Ten thousand draws do not guarantee an arbitrary endpoint resolution. For each
+non-exploratory cell a second bootstrap stream (the cell seed XOR
+`outcome::ENDPOINT_CHECK_STREAM`) must move both endpoints by at most the
+frozen measurement resolution relative to the estimate, and each tail must hold
+at least `receipt::MIN_TAIL_DRAWS` expected draws at the corrected alpha. This
+is a numerical stability diagnostic, not a bound on bootstrap coverage.
+
 ## Frozen shared settings
 
 These values are `SHARED_SETTINGS` in `src/protocol.rs`; the test
@@ -125,7 +157,7 @@ the code.
 | Setting | Value | Justification |
 |---|---|---|
 | `family_alpha` | `0.05` | Two-sided family-wise error rate; the conventional level, applied per family rather than per cell. |
-| `bootstrap_resamples` | `10000` | Fixed computational budget [EfronTibshirani1993], not a universal resolution guarantee. P-20 checks endpoint stability and tail support as described below. |
+| `bootstrap_resamples` | `10000` | Fixed computational budget [EfronTibshirani1993], not a universal resolution guarantee. Run outcomes state the endpoint stability and tail support check. |
 | `confirmatory_pairs` | `24` | Four counterbalanced blocks of six pairs, fixed before confirmation. Warm/streaming windows have a nominal total target of 24 seconds (24 pairs, two arms, five windows of 100 ms), excluding calibration and startup; calibration is approximate and this is not a duration cap. Fixed-call cold windows have workload-dependent duration. The child timeout bounds each child. |
 | `pilot_min_pairs` | `6` | One counterbalanced block; the smallest pilot that still estimates a resolution. |
 | `pilot_max_pairs` | `24` | Pilots never exceed a confirmatory sample so they cannot masquerade as confirmation. |

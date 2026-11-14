@@ -1,7 +1,10 @@
 //! Synthetic arm for protocol smoke runs: XOR-folds a seeded buffer. It exists
 //! to prove the receipt pipeline end to end and measures nothing that is
 //! claimed as a performance result. It reads the canonical child-v2 request on
-//! stdin and writes exactly one result line.
+//! stdin and writes exactly one result line. `GF2_SMOKE_FAULT` names one
+//! contract violation a timed execution reports, so tests drive the runner's
+//! checks of fresh results: `calibrate`, `cold-calls`, `cache-state`,
+//! `workers`, `cpus`, `iteration-cap` or `stopping`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,7 +14,7 @@ use std::time::Duration;
 use tuning_campaign_support::abtest::SplitMix64;
 use tuning_campaign_support::abtest::{frame_ber_interval, wilson_interval_95};
 use tuning_campaign_support::host::CpuAffinity;
-use tuning_campaign_support::protocol::DecoderCell;
+use tuning_campaign_support::protocol::{DecoderCell, StoppingKind};
 use tuning_campaign_support::receipt::{ArmQuality, DecoderArmSettings, IterationDistribution};
 use tuning_campaign_support::timing::{execution_windows_fixed_or_calibrated, FIXTURE_BANKS};
 use tuning_campaign_support::transport;
@@ -133,10 +136,14 @@ fn main() {
         Vec::new()
     };
     black_box(sink);
-    let cpus_observed = CpuAffinity::observe()
+    let mut cpus_observed = CpuAffinity::observe()
         .map(|affinity| affinity.cpus().to_vec())
         .unwrap_or_default();
-    let result = Result_ {
+    let fault = std::env::var("GF2_SMOKE_FAULT")
+        .ok()
+        .filter(|_| timed)
+        .unwrap_or_default();
+    let mut result = Result_ {
         schema: "zen3-benchmark-arm-result-v1".into(),
         windows: samples
             .iter()
@@ -147,12 +154,37 @@ fn main() {
             .collect(),
         cache_state_applied: request.cache_state.clone(),
         workers_observed: 1,
-        cpus_observed,
+        cpus_observed: Vec::new(),
         selected_path: Some("xor-fold-scalar".into()),
         conversion: None,
         quality: request.decoder.as_ref().map(synthetic_quality),
         calibrated: timed && request.cold_calls.is_none(),
     };
+    match fault.as_str() {
+        "" => {}
+        "calibrate" => result.calibrated = true,
+        "cold-calls" => result.windows[0].calls += 1,
+        "cache-state" => result.cache_state_applied = "streaming".into(),
+        "workers" => result.workers_observed += 1,
+        "cpus" => cpus_observed.push(u32::MAX),
+        "iteration-cap" | "stopping" => {
+            let settings = &mut result
+                .quality
+                .as_mut()
+                .expect("the settings faults need a decoder cell")
+                .settings;
+            if fault == "iteration-cap" {
+                settings.iteration_cap += 1;
+            } else {
+                settings.stopping.kind = StoppingKind::Fixed;
+            }
+        }
+        other => {
+            eprintln!("ab-smoke-workload: unknown GF2_SMOKE_FAULT {other:?}");
+            std::process::exit(2);
+        }
+    }
+    result.cpus_observed = cpus_observed;
     if let Err(error) = transport::write_result_line(io::stdout().lock(), &result) {
         eprintln!("ab-smoke-workload: {error}");
         std::process::exit(1);

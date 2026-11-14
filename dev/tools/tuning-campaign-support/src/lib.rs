@@ -9,6 +9,7 @@ pub mod arm;
 pub mod campaign;
 pub mod host;
 pub mod journal;
+pub mod outcome;
 pub mod process;
 pub mod protocol;
 pub mod provenance;
