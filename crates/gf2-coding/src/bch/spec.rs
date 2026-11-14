@@ -646,6 +646,7 @@ where
         &self.packed_low
     }
 
+    /// The content identity an encode workspace of this code carries.
     pub(crate) fn encode_stamp(&self) -> EncodeStamp {
         self.encode_stamp
     }

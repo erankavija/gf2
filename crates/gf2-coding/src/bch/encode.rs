@@ -370,8 +370,9 @@ pub enum EncodeFamily {
     /// Barrett steps. The products of a chunk are independent, so $L$, which
     /// [`gf2_kernels_simd::bch_encode::fold_accumulators`] derives from the
     /// multiplier's latency and issue rate, keeps the multiplier busy. Wider
-    /// generators fold one block at a time, reducing $R x^{64} + B x^{r}$ by
-    /// one Barrett quotient and one product with the generator. Either way it
+    /// generators, and messages of fewer than $L$ blocks, fold one block at a
+    /// time, reducing $R x^{64} + B x^{r}$ by one Barrett quotient and one
+    /// product with the generator. Either way it
     /// is about $\lceil r/64 \rceil$ carry-less multiplies per 64 message
     /// coefficients, against one shift and one conditional generator
     /// exclusive-or per coefficient in the reference.
@@ -1291,8 +1292,11 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     fold,
                     ..
                 } = registers;
-                let accumulators =
-                    fold_accumulators_for(redundancy, selectors.clmul_fold_accumulators());
+                let accumulators = fold_accumulators_for(
+                    redundancy,
+                    plan.dimension(),
+                    selectors.clmul_fold_accumulators(),
+                );
                 let run_blocks = selectors
                     .clmul_fold_run_blocks()
                     .unwrap_or(clmul_fold_run_blocks(plan.dimension()));
@@ -1710,26 +1714,41 @@ fn fold_body_words(accumulators: usize, words: usize, run: usize) -> usize {
 /// Words of [`EncodeRegisters::fold`] ahead of the chunk constants.
 const FOLD_HEADER_WORDS: usize = 3;
 
-/// The accumulator count [`EncodeFamily::ClmulFold`] folds chunks into by
-/// default at `redundancy` $r$, or `None` above the
-/// [`FOLD_UNROLLED_WORDS`](bch_encode::FOLD_UNROLLED_WORDS) remainder words
-/// the chunk fold unrolls, where the fold runs one block at a time.
+/// The accumulator count [`EncodeFamily::ClmulFold`] prepares by default for
+/// a code of redundancy $r$ and dimension $k$, zero where the fold runs one
+/// block at a time.
 ///
-/// The count is [`bch_encode::fold_accumulators`] for the kernel bundle this
-/// process encodes with: the larger of $W + 1$, the fewest accumulators that
-/// hold a chunk's products unreduced, and
-/// $\lceil \text{in\_flight} / W \rceil$, the fewest whose $L W$
-/// independent products per chunk cover the multiplier's latency, with
-/// $W = \lceil r/64 \rceil$ and `in_flight` the bundle's
+/// The chunk fold's accumulator count $L$ is
+/// [`bch_encode::fold_accumulators`] for the kernel bundle this process
+/// encodes with: the larger of $W + 1$, the fewest accumulators that hold a
+/// chunk's products unreduced, and $\lceil \text{in\_flight} / W \rceil$, the
+/// fewest whose $L W$ independent products per chunk cover the multiplier's
+/// latency, with $W = \lceil r/64 \rceil$ and `in_flight` the bundle's
 /// [`fold_in_flight`](bch_encode::BchEncodeFns::fold_in_flight), its
-/// multiply's latency times its issue rate.
+/// multiply's latency times its issue rate. The fold runs one block at a time
+/// above the [`FOLD_UNROLLED_WORDS`](bch_encode::FOLD_UNROLLED_WORDS)
+/// remainder words the chunk fold unrolls, and wherever a message has fewer
+/// blocks than accumulators, $\lceil k/64 \rceil < L$: such a message never
+/// fills one chunk, so the chunk fold would pad it with zero blocks and pay
+/// the accumulator's final reduction on top.
 /// [`EncodeSelectors::with_clmul_fold_accumulators`] overrides it.
 ///
 /// # Panics
 ///
 /// Panics when `redundancy` is zero.
 #[must_use]
-pub fn clmul_fold_accumulators(redundancy: usize) -> Option<NonZeroUsize> {
+pub fn clmul_fold_accumulators(redundancy: usize, dimension: usize) -> usize {
+    fold_accumulators_for(redundancy, dimension, None)
+}
+
+/// The chunk fold's accumulator count $L$ at `redundancy`, or `None` above
+/// the [`FOLD_UNROLLED_WORDS`](bch_encode::FOLD_UNROLLED_WORDS) remainder
+/// words it unrolls.
+///
+/// # Panics
+///
+/// Panics when `redundancy` is zero.
+fn fold_chunk_accumulators(redundancy: usize) -> Option<NonZeroUsize> {
     assert!(
         redundancy > 0,
         "a fold needs a generator of positive degree"
@@ -1745,21 +1764,29 @@ pub fn clmul_fold_accumulators(redundancy: usize) -> Option<NonZeroUsize> {
 }
 
 /// The accumulator count [`EncodeFamily::ClmulFold`] prepares at
-/// `redundancy` under the caller's `requested` count: `requested` clamped to
-/// the admissible $W + 1$ to
-/// [`FOLD_MAX_ACCUMULATORS`](bch_encode::FOLD_MAX_ACCUMULATORS), or
-/// [`clmul_fold_accumulators`] without one, and zero where the fold runs one
-/// block at a time.
-fn fold_accumulators_for(redundancy: usize, requested: Option<NonZeroUsize>) -> usize {
-    let Some(structural) = clmul_fold_accumulators(redundancy) else {
+/// `redundancy` and `dimension` under the caller's `requested` count: zero
+/// for a request of zero, a positive request clamped to the admissible
+/// $W + 1$ to [`FOLD_MAX_ACCUMULATORS`](bch_encode::FOLD_MAX_ACCUMULATORS),
+/// [`clmul_fold_accumulators`] without a request, and zero whatever the
+/// request above the widths the chunk fold unrolls. Zero is the fold that
+/// runs one block at a time.
+///
+/// # Panics
+///
+/// Panics when `redundancy` is zero.
+fn fold_accumulators_for(redundancy: usize, dimension: usize, requested: Option<usize>) -> usize {
+    let Some(chunk) = fold_chunk_accumulators(redundancy) else {
         return 0;
     };
-    requested.map_or(structural.get(), |count| {
-        count.get().clamp(
+    match requested {
+        None if dimension.div_ceil(64) < chunk.get() => 0,
+        None => chunk.get(),
+        Some(0) => 0,
+        Some(count) => count.clamp(
             redundancy.div_ceil(64) + 1,
             bch_encode::FOLD_MAX_ACCUMULATORS,
-        )
-    })
+        ),
+    }
 }
 
 /// Words a prepared buffer of `body` words holds with its [`prepared_for`]
@@ -2376,7 +2403,8 @@ pub(crate) fn encode_stamp<X: FieldExtension>(
 /// [`CodeError::BufferLengthMismatch`] when `codewords` does not have one
 /// entry per message, or when a message or codeword buffer has the wrong
 /// length, and [`CodeError::FieldMismatch`] for a message whose symbols carry
-/// a foreign field identity. The first rejected message decides.
+/// a foreign field identity. The first rejected message decides. Whether the
+/// symbol type carries its field identity is decided once for the batch.
 fn validate_batch<F, S>(
     plan: &SystematicPlan<'_, F>,
     messages: &[S],
@@ -3677,8 +3705,12 @@ mod tests {
         for (code, shortened) in &codes {
             for &layout in LAYOUTS {
                 let plan = code.systematic_plan(layout);
-                let accumulators = fold_accumulators_for(plan.redundancy(), None);
-                assert_eq!(accumulators == 0, plan.redundancy() > 256);
+                let accumulators = fold_accumulators_for(plan.redundancy(), plan.dimension(), None);
+                assert_eq!(
+                    accumulators == 0,
+                    fold_chunk_accumulators(plan.redundancy())
+                        .is_none_or(|chunk| plan.dimension().div_ceil(64) < chunk.get())
+                );
                 let mut messages = seeded_bit_batch(code.k(), 3, plan.redundancy() as u64);
                 let mut frame = seeded_bits(code.k(), 0x5EED);
                 for user in 0..*shortened {
@@ -3758,7 +3790,7 @@ mod tests {
         for (code, words) in codes.iter().zip(widths) {
             for &layout in LAYOUTS {
                 let plan = code.systematic_plan(layout);
-                let structural = clmul_fold_accumulators(plan.redundancy())
+                let structural = fold_chunk_accumulators(plan.redundancy())
                     .expect("the chunk fold unrolls this width")
                     .get();
                 assert!(structural > words && structural <= bch_encode::FOLD_MAX_ACCUMULATORS);
@@ -3766,8 +3798,8 @@ mod tests {
                 let expected = bit_serial_batch(code, &messages, layout);
                 let run = clmul_fold_run_blocks(plan.dimension());
                 for count in words + 1..=bch_encode::FOLD_MAX_ACCUMULATORS {
-                    let requested = NonZeroUsize::new(count).expect("a positive count");
-                    let accumulators = fold_accumulators_for(plan.redundancy(), Some(requested));
+                    let accumulators =
+                        fold_accumulators_for(plan.redundancy(), plan.dimension(), Some(count));
                     assert_eq!(accumulators, count);
                     let mut registers = BitVec::registers(&plan);
                     {
@@ -3805,23 +3837,31 @@ mod tests {
                         );
                     }
                 }
-                // Counts outside the admissible range clamp onto it.
+                // Positive counts outside the admissible range clamp onto it,
+                // and zero selects the block fold.
                 assert_eq!(
-                    fold_accumulators_for(plan.redundancy(), Some(NonZeroUsize::MIN)),
+                    fold_accumulators_for(plan.redundancy(), plan.dimension(), Some(1)),
                     words + 1
                 );
                 assert_eq!(
-                    fold_accumulators_for(plan.redundancy(), Some(NonZeroUsize::MAX)),
+                    fold_accumulators_for(plan.redundancy(), plan.dimension(), Some(usize::MAX)),
                     bch_encode::FOLD_MAX_ACCUMULATORS
+                );
+                assert_eq!(
+                    fold_accumulators_for(plan.redundancy(), plan.dimension(), Some(0)),
+                    0
                 );
             }
         }
         // A width the chunk fold does not unroll folds one block at a time
         // whatever the request.
         let wide = binary_narrow_sense(10, 0b100_0000_1001, 61);
-        assert_eq!(clmul_fold_accumulators(BlockCode::redundancy(&wide)), None);
         assert_eq!(
-            fold_accumulators_for(BlockCode::redundancy(&wide), NonZeroUsize::new(8)),
+            clmul_fold_accumulators(BlockCode::redundancy(&wide), wide.k()),
+            0
+        );
+        assert_eq!(
+            fold_accumulators_for(BlockCode::redundancy(&wide), wide.k(), Some(8)),
             0
         );
     }
@@ -3834,7 +3874,7 @@ mod tests {
         let structural = fold_run_shape(&registers).expect("a prepared fold");
         let selectors = STRUCTURAL_SELECTORS
             .clone()
-            .with_clmul_fold_accumulators(NonZeroUsize::new(5).expect("positive"))
+            .with_clmul_fold_accumulators(5)
             .with_clmul_fold_run_blocks(NonZeroUsize::new(11).expect("positive"));
         BitVec::reset_family(EncodeFamily::ClmulFold, &plan, &selectors, &mut registers);
         assert_eq!(fold_run_shape(&registers), Some((5, 15)));
@@ -3847,13 +3887,91 @@ mod tests {
         assert_eq!(fold_run_shape(&registers), Some(structural));
     }
 
+    /// Codewords under `selectors`' fold preparation, with the accumulator
+    /// count it prepared.
+    fn fold_batch_under(
+        plan: &SystematicPlan<'_, Fp<2>>,
+        selectors: &EncodeSelectors,
+        messages: &[BitVec],
+    ) -> (usize, Vec<BitVec>) {
+        let mut registers = BitVec::registers(plan);
+        BitVec::reset_family(EncodeFamily::ClmulFold, plan, selectors, &mut registers);
+        let accumulators = fold_run_shape(&registers).expect("a prepared fold").0;
+        let codewords = messages
+            .iter()
+            .map(|message| {
+                let mut codeword = BitVec::ones(plan.length());
+                BitVec::encode_systematic_family(
+                    EncodeFamily::ClmulFold,
+                    plan,
+                    message,
+                    &mut registers,
+                    &mut codeword,
+                )
+                .expect("prepared registers encode a k-bit message");
+                codeword
+            })
+            .collect();
+        (accumulators, codewords)
+    }
+
+    #[test]
+    fn a_message_shorter_than_one_chunk_takes_the_block_fold() {
+        // B1, BCH(15, 5), and B2, BCH(127, 64): one message block each,
+        // fewer than the W + 1 accumulators any chunk holds.
+        let codes = [
+            binary_narrow_sense(4, 0b10011, 7),
+            binary_narrow_sense(7, 0b10000011, 21),
+        ];
+        for forced in [false, true] {
+            let restore = force_scalar_encode_kernels(forced);
+            for code in &codes {
+                for &layout in LAYOUTS {
+                    let plan = code.systematic_plan(layout);
+                    let chunk = fold_chunk_accumulators(plan.redundancy())
+                        .expect("the chunk fold unrolls this width")
+                        .get();
+                    assert!(plan.dimension().div_ceil(64) < chunk);
+                    let messages = seeded_bit_batch(code.k(), 65, plan.redundancy() as u64 + 11);
+                    let (structural, structural_bytes) =
+                        fold_batch_under(&plan, STRUCTURAL_SELECTORS, &messages);
+                    let zero = STRUCTURAL_SELECTORS.clone().with_clmul_fold_accumulators(0);
+                    let (zero_count, zero_bytes) = fold_batch_under(&plan, &zero, &messages);
+                    let forced_chunk = STRUCTURAL_SELECTORS
+                        .clone()
+                        .with_clmul_fold_accumulators(chunk);
+                    let (chunk_count, chunk_bytes) =
+                        fold_batch_under(&plan, &forced_chunk, &messages);
+                    let context = format!(
+                        "n = {}, {layout:?}, {} kernels",
+                        code.n(),
+                        selected_encode_kernels()
+                    );
+                    assert_eq!(
+                        (structural, zero_count, chunk_count),
+                        (0, 0, chunk),
+                        "{context}"
+                    );
+                    assert_eq!(structural_bytes, chunk_bytes, "{context}");
+                    assert_eq!(zero_bytes, chunk_bytes, "{context}");
+                    assert_eq!(
+                        chunk_bytes,
+                        bit_serial_batch(code, &messages, layout),
+                        "{context}"
+                    );
+                }
+            }
+            force_scalar_encode_kernels(restore);
+        }
+    }
+
     #[test]
     fn the_default_fold_run_is_the_whole_message() {
         let code = binary_narrow_sense(7, 0b10000011, 21);
         let layout = SystematicLayout::default();
         let plan = code.systematic_plan(layout);
         let registers = BitVec::registers(&plan);
-        let chunk = fold_accumulators_for(plan.redundancy(), None).max(1);
+        let chunk = fold_accumulators_for(plan.redundancy(), plan.dimension(), None).max(1);
         assert_eq!(
             registers.fold[2] as usize,
             plan.dimension().div_ceil(64).next_multiple_of(chunk)
