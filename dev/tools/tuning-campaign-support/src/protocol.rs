@@ -14,7 +14,7 @@ use std::path::Path;
 pub const PROTOCOL_ID: &str = "zen3-benchmark-protocol";
 /// Protocol version described by this module and the committed document.
 pub const PROTOCOL_VERSION: u32 = 4;
-/// First protocol version that freezes its settings: versioned cold cells fix
+/// First protocol version that freezes its settings: from it, cold cells fix
 /// `cold_calls` and execute uncalibrated; version 1 cold cells calibrate.
 pub const FROZEN_PROTOCOL_VERSION: u32 = 2;
 /// Schema identity carried by every addendum.
