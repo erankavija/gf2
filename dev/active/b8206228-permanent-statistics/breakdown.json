@@ -1166,7 +1166,7 @@
         "worker_sized_reason": "One document stating decisions already grounded in measurement fits one focused cycle.",
         "footprint": {
           "creates": [
-            "protocol.md"
+            "experiments/permanent-statistics/protocol.md"
           ]
         }
       }
