@@ -309,7 +309,6 @@ Recorded results stay in their issues. Other interface-audit matches need no edi
 `crates/gf2-coding/benches/linear_codes.rs` contains benchmark names;
 `crates/gf2-core/src/compute/mod.rs`, `crates/gf2-core/src/compute/partition.rs`
 and `crates/gf2-sim/src/parallel/mod.rs` supply/use the shared partition primitive.
-`dev/active/b4b4b9ee-tech-debt-2026-06-30/handoff-5.md`,
 `dev/active/d77176e5-competitive-benchmarking/progress.json` and the charter
 remain records of decisions/evidence.
 
