@@ -69,7 +69,7 @@ pub const FOLD_ACCUMULATORS: usize = 5;
 /// conservative one.
 pub const INSTALLED_DECODE: (usize, usize, usize) = (4, 1 << 20, 3);
 
-/// Admission threshold relative to the host cache budget.
+/// Admission threshold relative to an injected cache budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TileAdmission {
     Closed,
@@ -454,6 +454,15 @@ fn encoded_envelope(selectors: CodingSelectors) -> PreparedEnvelope {
 pub fn execute_child(case: FreshProcessCase) -> serde_json::Value {
     match case {
         FreshProcessCase::TileCapacity(family, admission) => {
+            #[cfg(feature = "parallel")]
+            {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(1)
+                    .build()
+                    .unwrap()
+                    .install(|| execute_tile_capacity_child(family, admission))
+            }
+            #[cfg(not(feature = "parallel"))]
             execute_tile_capacity_child(family, admission)
         }
         FreshProcessCase::FamilyContract(family, scalar) => {
@@ -1204,8 +1213,12 @@ fn execute_tile_capacity_child(
     let mother_k = mother_n - params.m;
     let bytes = 8 * (mother_k.div_ceil(64) + mother_n.div_ceil(64));
     let group = NonZeroUsize::new(BITSLICE_LANES).unwrap();
-    let cache_bytes = gf2_core::compute::HostCaches::detect().l2;
-    let cap = group.get().max((cache_bytes / 2) / bytes);
+    // The injected budget admits a second, partial group on every host. The
+    // query below shares production's pure tile calculation, and its result
+    // sizes real staging through the caller's capacity override.
+    let cap = group.get() + 7;
+    let cache_bytes = 2 * bytes * cap;
+    assert!(cap > group.get(), "at-cap coverage must exceed one group");
     let threshold = match admission {
         TileAdmission::Closed => usize::MAX,
         TileAdmission::AtCap => cap,
@@ -1232,12 +1245,20 @@ fn execute_tile_capacity_child(
     let mut workers = code
         .encode_workspaces(NonZeroUsize::new(3).unwrap())
         .unwrap();
-    assert_eq!(code.encode_batch_granularity(), tile);
-    assert_eq!(default.batch_capacity(), Some(tile));
+    let host_tile = test_support::bch_encode_tile_capacity(
+        gf2_core::compute::HostCaches::detect().l2,
+        bytes,
+        group,
+        true,
+        threshold,
+    );
+    assert_eq!(code.encode_batch_granularity(), host_tile);
+    assert_eq!(default.batch_capacity(), Some(host_tile));
     for worker in &workers {
-        assert_eq!(worker.batch_capacity(), Some(tile));
+        assert_eq!(worker.batch_capacity(), Some(host_tile));
     }
     let mut chosen = code.encode_workspace_with_batch_capacity(tile).unwrap();
+    assert_eq!(chosen.batch_capacity(), Some(tile));
     let messages: Vec<_> = (0..tile.get() + 1)
         .map(|i| gf2_core::BitVec::random_seeded(code.k(), i as u64))
         .collect();
@@ -1262,7 +1283,8 @@ fn execute_tile_capacity_child(
         .unwrap();
     assert_eq!(outputs, expected);
     if admission == TileAdmission::AtCap {
-        assert!(tile.get() >= threshold);
+        assert_eq!(tile.get(), cap);
+        assert!(tile.get() > group.get());
         // Full tiles use the same active-family selection as an equally sized
         // whole mother batch; the short final tile is checked above too.
         let mother_messages = vec![gf2_core::BitVec::zeros(mother_k); tile.get()];

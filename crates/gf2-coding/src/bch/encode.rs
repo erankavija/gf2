@@ -857,8 +857,8 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     /// families whose storage already exists, so no selection can reach the
     /// allocator. Each family is prepared under the structural selectors, so
     /// the buffers are a function of the plan alone and building them reads
-    /// no profile; a batch under an installed fold override reshapes the fold
-    /// buffer once, on its first call.
+    /// no profile. Workspace construction prepares any installed fold override
+    /// before the first encode.
     ///
     /// # Complexity
     ///
@@ -2182,9 +2182,9 @@ where
     /// # Complexity
     ///
     /// That of [`encode_systematic_into`](Self::encode_systematic_into),
-    /// without its $O(r)$ register reset, with a family preparation that
-    /// finds the workspace prepared unless an installed fold override
-    /// reshapes it, plus a constant-time workspace identity comparison.
+    /// without its $O(r)$ register reset, plus a constant-time workspace identity
+    /// comparison. Workspace construction prepares family storage, including
+    /// installed fold overrides.
     pub fn encode_systematic_with(
         &self,
         message: &S,
