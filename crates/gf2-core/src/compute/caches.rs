@@ -1,5 +1,7 @@
 //! Shared host-cache detection for structural working-set budgets.
 
+use std::sync::OnceLock;
+
 /// Per-core cache sizes in bytes.
 #[derive(Clone, Copy, Debug)]
 pub struct HostCaches {
@@ -21,11 +23,18 @@ impl HostCaches {
     /// CPU 0's first-level data and second-level caches, each unreadable field
     /// taken from the conservative fallback.
     ///
-    /// Reads Linux sysfs metadata in time proportional to the cache entries.
+    /// The first query reads Linux sysfs metadata in time proportional to the
+    /// cache entries; subsequent queries return the process-wide cached value
+    /// in constant time without file I/O or allocation.
     /// Missing or unreadable metadata uses conservative cache sizes. This
     /// query returns fallback values rather than errors and has
     /// no input-dependent panics; allocations follow Rust allocator behavior.
     pub fn detect() -> Self {
+        static CACHES: OnceLock<HostCaches> = OnceLock::new();
+        *CACHES.get_or_init(Self::detect_uncached)
+    }
+
+    fn detect_uncached() -> Self {
         let mut caches = Self::FALLBACK;
         let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu/cpu0/cache") else {
             return caches;

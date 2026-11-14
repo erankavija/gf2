@@ -69,7 +69,7 @@ pub const FOLD_ACCUMULATORS: usize = 5;
 /// conservative one.
 pub const INSTALLED_DECODE: (usize, usize, usize) = (4, 1 << 20, 3);
 
-/// Admission threshold relative to a synthetic cache budget.
+/// Admission threshold relative to the host cache budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TileAdmission {
     Closed,
@@ -578,9 +578,8 @@ fn execute_conservative_child() -> serde_json::Value {
 /// built and after a batch under them.
 ///
 /// Installation comes first because constructing the code's splitting field
-/// resolves the process. A workspace built under the installed overrides
-/// still holding the structural shape is the witness that building it reads
-/// no profile; the batch is where the overrides take effect.
+/// resolves the process. Workspace construction prepares the installed shape
+/// before the first caller-buffer encode.
 fn execute_fold_overrides_child() -> serde_json::Value {
     let mut selectors = selectors_admitting_the_clmul_family();
     selectors.encode = selectors
@@ -600,9 +599,11 @@ fn execute_fold_overrides_child() -> serde_json::Value {
         .map(|index| BitVec::random_seeded(code.k(), index as u64 + 1))
         .collect();
     let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
-    gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
-        .encode_batch_into(&messages, &mut workspace, &mut codewords)
-        .expect("a validated batch encodes");
+    let (result, allocations) = thread_allocations::count(|| {
+        code.encode_batch_into(&messages, &mut workspace, &mut codewords)
+    });
+    result.expect("a validated batch encodes");
+    assert!(allocations.is_zero(), "{allocations:?}");
     let encoded = test_support::encode_fold_run(&workspace)
         .expect("a workspace keeps the fold family prepared");
     let reference = reference_codewords(&code, layout, &messages);
@@ -947,15 +948,7 @@ fn execute_dvb_batch_child(family: EncodeFamily, scalar: bool) -> serde_json::Va
     use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, FrameSize};
     use gf2_coding::traits::block::{BatchEncoder, BlockCode, BlockEncoder};
     use gf2_coding::CodeRate;
-    let encode = match family {
-        EncodeFamily::REFERENCE => EncodeSelectors::try_new(CLOSED, CLOSED, CLOSED, CLOSED),
-        EncodeFamily::TableRemainder => EncodeSelectors::try_new(0, 0, CLOSED, CLOSED),
-        EncodeFamily::BitsliceInterleaved => EncodeSelectors::try_new(CLOSED, CLOSED, 1, CLOSED),
-        EncodeFamily::ClmulFold => EncodeSelectors::try_new(CLOSED, CLOSED, CLOSED, 0),
-        _ => unreachable!("registered family"),
-    }
-    .unwrap();
-    gf2_core::tuning::install(compiled_envelope(with_conservative_decode(encode))).unwrap();
+    gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
     let previous = test_support::force_scalar_encode_kernels(scalar);
     for frame in [FrameSize::Short, FrameSize::Normal] {
         for rate in [
@@ -1182,6 +1175,14 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
                     &view,
                     |i| BitVec::random_seeded(code.k(), i as u64),
                     |m| view.encode(m).unwrap(),
+                    BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
+                        extension: BinaryPrimeExt::new(Gf2mField::new(2, 0b111)).unwrap(),
+                        designed_distance: DesignedDistance::try_from(3).unwrap(),
+                    })
+                    .unwrap()
+                    .encode_workspace()
+                    .unwrap(),
+                    None,
                 );
             }
         }
@@ -1203,8 +1204,8 @@ fn execute_tile_capacity_child(
     let mother_k = mother_n - params.m;
     let bytes = 8 * (mother_k.div_ceil(64) + mother_n.div_ceil(64));
     let group = NonZeroUsize::new(BITSLICE_LANES).unwrap();
-    let cap = group.get() + 7;
-    let cache_bytes = 2 * bytes * cap;
+    let cache_bytes = gf2_core::compute::HostCaches::detect().l2;
+    let cap = group.get().max((cache_bytes / 2) / bytes);
     let threshold = match admission {
         TileAdmission::Closed => usize::MAX,
         TileAdmission::AtCap => cap,
@@ -1231,14 +1232,22 @@ fn execute_tile_capacity_child(
     let mut workers = code
         .encode_workspaces(NonZeroUsize::new(3).unwrap())
         .unwrap();
+    assert_eq!(code.encode_batch_granularity(), tile);
+    assert_eq!(default.batch_capacity(), Some(tile));
+    for worker in &workers {
+        assert_eq!(worker.batch_capacity(), Some(tile));
+    }
     let mut chosen = code.encode_workspace_with_batch_capacity(tile).unwrap();
     let messages: Vec<_> = (0..tile.get() + 1)
         .map(|i| gf2_core::BitVec::random_seeded(code.k(), i as u64))
         .collect();
     let expected: Vec<_> = messages.iter().map(|m| code.encode(m).unwrap()).collect();
     let mut outputs = vec![gf2_core::BitVec::zeros(code.n()); messages.len()];
-    // Stay below the synthetic admission threshold to witness table/fold too.
+    // Stay below admission to witness the table/fold fallback too.
     assert_eq!(code.mother().selected_encode_family(1), family);
+    if admission != TileAdmission::AtCap {
+        assert_eq!(code.mother().selected_encode_family(tile.get()), family);
+    }
     for scratch in [&mut default, &mut chosen] {
         for len in [1, tile.get(), tile.get() + 1] {
             let (result, allocations) = thread_allocations::count(|| {

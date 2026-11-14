@@ -803,6 +803,19 @@ enum ShortenedStaging<C: BatchEncoder> {
     },
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl<C: BatchEncoder> ShortenedEncodeWorkspace<C> {
+    /// Returns the prepared mother staging capacity, or `None` for rank-derived scratch.
+    pub fn batch_capacity(&self) -> Option<std::num::NonZeroUsize> {
+        match &self.staging {
+            ShortenedStaging::Systematic { messages, .. } => {
+                std::num::NonZeroUsize::new(messages.len())
+            }
+            ShortenedStaging::RankDerived { .. } => None,
+        }
+    }
+}
+
 impl<C: BatchEncoder + BlockEncoder> Shortened<C> {
     /// Prepares a caller-selected nonzero mother staging capacity.
     ///
@@ -849,16 +862,13 @@ impl<C: BatchEncoder + BlockEncoder> Shortened<C> {
                         batch_workspace_shape(self.mother.k(), self.mother.n(), cap, 0).into(),
                     );
                 }
-                let mut mother_workspace = self.mother.encode_workspace()?;
+                let mother_workspace = self.mother.encode_workspace()?;
                 let messages: Vec<_> = (0..cap)
                     .map(|_| C::Symbols::zeroed(self.mother.k(), &zero))
                     .collect();
-                let mut codewords: Vec<_> = (0..cap)
+                let codewords: Vec<_> = (0..cap)
                     .map(|_| C::Symbols::zeroed(self.mother.n(), &zero))
                     .collect();
-                // Prepare installed mother overrides before caller-buffer timing.
-                self.mother
-                    .encode_batch_into(&messages, &mut mother_workspace, &mut codewords)?;
                 ShortenedStaging::Systematic {
                     mother_workspace,
                     messages,
@@ -1057,11 +1067,9 @@ impl<C: BatchEncoder + BlockEncoder> BatchEncoder for Shortened<C> {
         if messages.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(capacity) =
+        let capacity =
             std::num::NonZeroUsize::new(messages.len().min(self.encode_batch_granularity().get()))
-        else {
-            return Ok(Vec::new());
-        };
+                .expect("a nonempty batch and nonzero granularity give nonzero capacity");
         let mut outputs = batch_outputs(self, messages.len());
         let mut workspace = self.encode_workspace_with_batch_capacity(capacity)?;
         self.encode_batch_into(messages, &mut workspace, &mut outputs)?;
@@ -1886,6 +1894,10 @@ mod tests {
     use gf2_core::{BitMatrix, BitVec};
     use proptest::prelude::*;
 
+    thread_local! {
+        static MOTHER_BATCH_MESSAGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     #[derive(Clone, Debug)]
     struct DenseTestCode<F: FiniteField> {
         generator: FieldMatrix<F>,
@@ -2000,6 +2012,7 @@ mod tests {
             outputs: &mut [Self::Symbols],
         ) -> Result<(), CodeError> {
             crate::traits::block::validate_batch(self, messages, outputs)?;
+            MOTHER_BATCH_MESSAGES.with(|count| count.set(count.get() + messages.len()));
             if !messages.is_empty() && std::mem::take(fail) {
                 return Err(CodeError::ShapeMismatch {
                     expected_rows: 0,
@@ -2012,6 +2025,25 @@ mod tests {
                 self.encode_into(message, output)?;
             }
             Ok(())
+        }
+    }
+
+    #[test]
+    fn shortened_workspace_preparation_encodes_no_mother_messages() {
+        let mother = DenseTestCode {
+            generator: fp5_matrix(2, 3, &[1, 0, 1, 0, 1, 2]),
+            zero: Fp::<5>::new(0),
+        };
+        let code = Shortened::new(mother, [0]).unwrap();
+        MOTHER_BATCH_MESSAGES.set(0);
+        let _workspace = code.encode_workspace().unwrap();
+        assert_eq!(MOTHER_BATCH_MESSAGES.get(), 0);
+        for len in [1, 3, 4] {
+            MOTHER_BATCH_MESSAGES.set(0);
+            let messages = vec![FieldVec::from(vec![Fp::<5>::new(2)]); len];
+            let outputs = code.encode_batch(&messages).unwrap();
+            assert_eq!(MOTHER_BATCH_MESSAGES.get(), len);
+            assert_eq!(outputs, vec![code.encode(&messages[0]).unwrap(); len]);
         }
     }
 
@@ -2034,12 +2066,16 @@ mod tests {
                 code,
                 |i| FieldVec::from(vec![Fp::<5>::new(i as u64 % 5); code.k()]),
                 |m| code.encode(m).unwrap(),
+                incompatible_batch_workspace(code),
+                None,
             );
         }
         crate::traits::block::conformance::batch_encoder_contract(
             &nested,
             |i| FieldVec::from(vec![Fp::<5>::new(i as u64 % 5); nested.k()]),
             |m| nested.encode(m).unwrap(),
+            incompatible_batch_workspace(&nested),
+            None,
         );
         assert!(first
             .encode_workspace_with_batch_capacity(std::num::NonZeroUsize::new(usize::MAX).unwrap())
@@ -2113,13 +2149,25 @@ mod tests {
             &rank,
             |i| FieldVec::from(vec![Fp::<5>::new(i as u64 % 5); rank.k()]),
             |m| rank.encode(m).unwrap(),
+            incompatible_batch_workspace(&rank),
+            None,
         );
         let zero = Shortened::new(mother, 0..5).unwrap();
         crate::traits::block::conformance::batch_encoder_contract(
             &zero,
             |_| FieldVec::zeros(0),
             |m| zero.encode(m).unwrap(),
+            incompatible_batch_workspace(&zero),
+            None,
         );
+    }
+
+    fn incompatible_batch_workspace<C: BatchEncoder + BlockEncoder>(
+        code: &Shortened<C>,
+    ) -> ShortenedEncodeWorkspace<C> {
+        let mut workspace = code.encode_workspace().unwrap();
+        workspace.mother_n += 1;
+        workspace
     }
 
     #[test]
@@ -2156,6 +2204,18 @@ mod tests {
         };
         let code = Shortened::new(mother(&first_field), [0]).unwrap();
         let other = Shortened::new(mother(&second_field), [0]).unwrap();
+        crate::traits::block::conformance::batch_encoder_contract(
+            &code,
+            |i| {
+                FieldVec::from(vec![code
+                    .symbol_zero()
+                    .from_prime_coords(&[i as u64 % 3, 0])
+                    .unwrap()])
+            },
+            |m| code.encode(m).unwrap(),
+            other.encode_workspace().unwrap(),
+            Some(other.symbol_zero()),
+        );
         let mut own = code.encode_workspace().unwrap();
         let mut foreign = other.encode_workspace().unwrap();
         assert!(code.encode_batch_into(&[], &mut foreign, &mut []).is_err());

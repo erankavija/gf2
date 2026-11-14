@@ -811,7 +811,10 @@ pub mod block {
 
         /// Checks owning, reused and parallel batch results against `oracle` at
         /// batch lengths 0, 1, 63, 64 and 65, including changed inputs and atomic
-        /// shape rejection. `message` supplies a distinct valid input per index.
+        /// shape, field and workspace rejection. `message` supplies a distinct
+        /// valid input per index. `incompatible_workspace` must be rejected even
+        /// on empty calls. Runtime-field carriers supply `foreign_zero` from a
+        /// different field presentation; statically typed fields pass `None`.
         ///
         /// # Panics
         ///
@@ -825,6 +828,8 @@ pub mod block {
             code: &C,
             message: impl Fn(usize) -> C::Symbols,
             oracle: impl Fn(&C::Symbols) -> C::Symbols,
+            mut incompatible_workspace: C::EncodeWorkspace,
+            foreign_zero: Option<C::Symbol>,
         ) where
             C: BatchEncoder + Sync,
             C::Symbol: Send + Sync,
@@ -833,6 +838,7 @@ pub mod block {
             C::EncodeError: Send,
         {
             use std::num::NonZeroUsize;
+            assert!(C::Symbol::field_id_hint().is_some() || foreign_zero.is_some());
             let mut workspace = code.encode_workspace().unwrap();
             let mut pools: Vec<_> = [1, 3, 66]
                 .into_iter()
@@ -841,6 +847,57 @@ pub mod block {
                         .unwrap()
                 })
                 .collect();
+            assert!(code
+                .encode_batch_into(&[], &mut incompatible_workspace, &mut [])
+                .is_err());
+            let valid = vec![message(0), message(1)];
+            let mut outputs: Vec<_> = valid.iter().map(&oracle).collect();
+            let unchanged = outputs.clone();
+            assert!(code
+                .encode_batch_into(&valid, &mut incompatible_workspace, &mut outputs)
+                .is_err());
+            assert_eq!(outputs, unchanged);
+            let mut invalid_workers = code
+                .encode_workspaces(NonZeroUsize::new(2).unwrap())
+                .unwrap();
+            invalid_workers.push(incompatible_workspace);
+            assert!(code
+                .encode_batch_parallel_into(&[], &mut invalid_workers, &mut [])
+                .is_err());
+            // The incompatible workspace is an excess worker for this batch.
+            assert!(code
+                .encode_batch_parallel_into(&valid, &mut invalid_workers, &mut outputs)
+                .is_err());
+            assert_eq!(outputs, unchanged);
+            if let Some(foreign_zero) = foreign_zero {
+                assert_ne!(foreign_zero.field_id(), code.symbol_zero().field_id());
+                let mut foreign_messages = valid.clone();
+                foreign_messages[1] = C::Symbols::zeroed(code.k(), &foreign_zero);
+                for parallel in [false, true] {
+                    let result = if parallel {
+                        code.encode_batch_parallel_into(
+                            &foreign_messages,
+                            &mut pools[1],
+                            &mut outputs,
+                        )
+                    } else {
+                        code.encode_batch_into(&foreign_messages, &mut workspace, &mut outputs)
+                    };
+                    assert!(result.is_err());
+                    assert_eq!(outputs, unchanged);
+                }
+                outputs[1] = C::Symbols::zeroed(code.n(), &foreign_zero);
+                let unchanged = outputs.clone();
+                for parallel in [false, true] {
+                    let result = if parallel {
+                        code.encode_batch_parallel_into(&valid, &mut pools[1], &mut outputs)
+                    } else {
+                        code.encode_batch_into(&valid, &mut workspace, &mut outputs)
+                    };
+                    assert!(result.is_err());
+                    assert_eq!(outputs, unchanged);
+                }
+            }
             for len in [0, 1, 63, 64, 65] {
                 let mut messages: Vec<_> = (0..len).map(&message).collect();
                 for _ in 0..2 {

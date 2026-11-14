@@ -13,8 +13,7 @@
 //!
 //! # Examples
 //!
-//! A parallel batch encode: one workspace per worker, allocated once, and an
-//! output slice the caller owns.
+//! A batch encode with a workspace allocated once and caller-owned outputs.
 //!
 //! ```
 //! use gf2_coding::bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
@@ -22,7 +21,6 @@
 //! use gf2_core::field::extension::BinaryPrimeExt;
 //! use gf2_core::gf2m::Gf2mField;
 //! use gf2_core::BitVec;
-//! use std::num::NonZeroUsize;
 //!
 //! let extension = BinaryPrimeExt::new(Gf2mField::new(5, 0b100101))?;
 //! let code = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
@@ -35,9 +33,8 @@
 //!     .collect();
 //! let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
 //!
-//! let workers = NonZeroUsize::new(4).expect("four is nonzero");
-//! let mut workspaces = code.encode_workspaces(workers).expect("encode workspace preparation");
-//! LayoutView::new(code.clone(), layout).encode_batch_parallel_into(&messages, &mut workspaces, &mut codewords)?;
+//! let mut workspace = code.encode_workspace()?;
+//! code.encode_batch_into(&messages, &mut workspace, &mut codewords)?;
 //!
 //! // Input order, and the same bytes the single-message path produces.
 //! for (message, codeword) in messages.iter().zip(&codewords) {
@@ -574,8 +571,8 @@ where
 }
 
 /// The encode selectors of the process-wide coding section. Reading them
-/// resolves the process's tuning authority, which is why only encode entry
-/// points call this and building registers never does.
+/// resolves the process's tuning authority. Encode entry points and workspace
+/// construction call this; representation-level register construction does not.
 fn active_encode_selectors() -> &'static EncodeSelectors {
     crate::tuning::active().section.encode()
 }
@@ -903,11 +900,11 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     /// A family whose step reads precomputed state builds that state here
     /// rather than per message, shaped by `selectors`' caller overrides.
     /// [`registers`](Self::registers) runs it for every available family
-    /// under the structural selectors when it builds the buffers, so building
-    /// a workspace resolves no profile. Every encode entry point runs it for
-    /// the selected family under the active selectors before its first
-    /// message: over a workspace it finds the buffers prepared unless an
-    /// installed override reshapes them, and the entry points that own no
+    /// under the structural selectors when it builds the buffers. Workspace
+    /// construction also prepares installed fold overrides. Every encode entry
+    /// point runs it for the selected family under the active selectors before
+    /// its first message: over a workspace it finds the buffers prepared, and
+    /// the entry points that own no
     /// workspace prepare scratch their thread keeps. The default
     /// implementation does nothing, which is what [`EncodeFamily::REFERENCE`]
     /// needs.
@@ -2149,7 +2146,15 @@ where
 
     fn prepare_encode_workspace(&self, layout: SystematicLayout) -> BchEncodeWorkspace<S::Word> {
         let plan = self.systematic_plan(layout);
-        let registers = S::registers(&plan);
+        let mut registers = S::registers(&plan);
+        if S::family_available(EncodeFamily::ClmulFold, &plan) {
+            S::reset_family(
+                EncodeFamily::ClmulFold,
+                &plan,
+                active_encode_selectors(),
+                &mut registers,
+            );
+        }
         BchEncodeWorkspace {
             stamp: self.encode_stamp(),
             registers,
@@ -2672,10 +2677,9 @@ where
 }
 
 /// Batch encoding uses the declared layout and content-compatible prepared
-/// registers. Construction prepares all available structural families. An
-/// installed fold override may reshape scratch once. Packed binary reuse
-/// allocates nothing under structural selectors; other fields retain their
-/// arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
+/// registers. Construction prepares all available structural families and
+/// installed fold overrides. Packed binary reuse allocates nothing; other fields
+/// retain their arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
 /// workspaces; each encode has its selected family's arithmetic cost.
 impl<X, S, M> BatchEncoder for BchCode<X, S, M>
 where
@@ -2728,10 +2732,9 @@ where
 }
 
 /// Batch encoding uses the declared layout and content-compatible prepared
-/// registers. Construction prepares all available structural families. An
-/// installed fold override may reshape scratch once. Packed binary reuse
-/// allocates nothing under structural selectors; other fields retain their
-/// arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
+/// registers. Construction prepares all available structural families and
+/// installed fold overrides. Packed binary reuse allocates nothing; other fields
+/// retain their arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
 /// workspaces; each encode has its selected family's arithmetic cost.
 impl<X, S, M> BatchEncoder for LayoutView<X, S, M>
 where
@@ -2838,10 +2841,13 @@ mod tests {
     #[test]
     fn batch_contract_in_declared_bch_layouts() {
         let code = binary_narrow_sense(4, 0b10011, 3);
+        let other = binary_narrow_sense(4, 0b10011, 5);
         conformance::batch_encoder_contract(
             &code,
             |i| BitVec::random_seeded(code.k(), i as u64),
             |m| code.encode(m).unwrap(),
+            other.encode_workspace().unwrap(),
+            None,
         );
         for layout in [
             SystematicLayout::MessageParityAscending,
@@ -2852,8 +2858,37 @@ mod tests {
                 &view,
                 |i| BitVec::random_seeded(code.k(), i as u64),
                 |m| view.encode(m).unwrap(),
+                other.encode_workspace().unwrap(),
+                None,
             );
         }
+    }
+
+    #[test]
+    fn batch_contract_over_gf5() {
+        let code = gf5_code(5);
+        let other = gf5_code(3);
+        let alphabet: Vec<_> = (0..5).map(Fp::<5>::new).collect();
+        conformance::batch_encoder_contract(
+            &code,
+            |i| seeded_symbols(&alphabet, code.k(), i as u64),
+            |m| code.encode(m).unwrap(),
+            other.encode_workspace().unwrap(),
+            None,
+        );
+    }
+
+    #[test]
+    fn batch_contract_on_short_frame_dvb_t2() {
+        let code = dvb_t2_bch_code(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+        let other = dvb_t2_bch_code(FrameSize::Normal, CodeRate::Rate1_2).unwrap();
+        conformance::batch_encoder_contract(
+            &code,
+            |i| BitVec::random_seeded(code.k(), i as u64),
+            |m| code.encode(m).unwrap(),
+            other.encode_workspace().unwrap(),
+            None,
+        );
     }
 
     #[test]

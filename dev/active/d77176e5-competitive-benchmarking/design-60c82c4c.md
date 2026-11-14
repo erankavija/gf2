@@ -12,7 +12,8 @@ Every number here is an indication: host fraktaali (AMD Ryzen 9 5900X),
 the tracked tree over the public API; it times the call the cutover adapter
 `experiments/encode-compare/src/cutover/current.rs` times
 (`BatchEncoder::encode_batch`, descending layout) and also
-`BatchEncoder::encode_batch_into` under installed family selectors over one workspace with preallocated codewords.
+the family kernels, measured on the former family entry point
+`encode_batch_family_into` over one workspace with preallocated codewords.
 The comparator side ran one round of the external arm of
 `experiments/encode-compare/cutover.sh` (`encode-compare cutover round 1`,
 `CUTOVER_CELLS=W1/B1,W1/B2`). Counters are `perf stat -e cycles:u,instructions:u`,
@@ -31,7 +32,8 @@ carry-less multiplies.
 
 ## Profile
 
-`BatchEncoder::encode_batch_into` under installed family selectors, `clmul-fold`, B2, batch 4096: 295 cycles and
+The `clmul-fold` indication is measured on the former family entry point
+`encode_batch_family_into`, B2, batch 4096: 295 cycles and
 1120 instructions per message (IPC 3.8, so instruction- and stall-bound rather
 than memory-bound). The causes, with their share of `cycles:u`, are
 numbered below:

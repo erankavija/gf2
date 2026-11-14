@@ -158,11 +158,25 @@ fn parallel_errors_finish_all_partitions_in_input_order_without_allocating() {
     let messages: Vec<_> = (0..65).map(|i| BitVec::from_words(vec![i], 8)).collect();
     let mut outputs = vec![BitVec::zeros(8); messages.len()];
     let mut scratch = [true; 3];
-    let _ = code.encode_batch_parallel_into(&messages, &mut scratch, &mut outputs);
-    code.0.store(0, Ordering::SeqCst);
-    let (result, allocations) = thread_allocations::count(|| {
-        code.encode_batch_parallel_into(&messages, &mut scratch, &mut outputs)
-    });
+    let measure = || {
+        let _ = code.encode_batch_parallel_into(&messages, &mut scratch, &mut outputs);
+        code.0.store(0, Ordering::SeqCst);
+        thread_allocations::count(|| {
+            code.encode_batch_parallel_into(&messages, &mut scratch, &mut outputs)
+        })
+    };
+    // All partitions and error stores must execute on the counted thread.
+    #[cfg(feature = "parallel")]
+    let (result, allocations) = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(measure);
+    #[cfg(not(feature = "parallel"))]
+    let (result, allocations) = {
+        let mut measure = measure;
+        measure()
+    };
     assert!(allocations.is_zero(), "{allocations:?}");
     assert_eq!(code.0.load(Ordering::SeqCst), 3);
     assert_eq!(
