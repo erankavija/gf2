@@ -497,12 +497,15 @@ pub fn validate_decoder_settings(
 }
 
 /// Checks one fresh timed execution against its cell declaration (P-17): the
-/// applied cache state, a cold cell's uncalibrated frozen call count, the
-/// observed workers and CPUs, and reported conversion costs.
+/// applied cache state, the observed workers and CPUs, and reported conversion
+/// costs. For `protocol_version` at least [`crate::protocol::FROZEN_PROTOCOL_VERSION`] a cold
+/// cell must also execute uncalibrated at its frozen `cold_calls`; version 1
+/// cold cells calibrate like warm ones.
 pub fn validate_timed_execution(
     execution: &ExecutionRecord,
     declared: &crate::protocol::CellDeclaration,
     resolved_cpus: &[u32],
+    protocol_version: u32,
 ) -> Result<(), String> {
     if execution.cache_state_applied != declared.cache_state {
         return Err(format!(
@@ -510,7 +513,9 @@ pub fn validate_timed_execution(
             execution.cache_state_applied, declared.cache_state
         ));
     }
-    if declared.cache_state == CacheState::Cold {
+    if declared.cache_state == CacheState::Cold
+        && protocol_version >= crate::protocol::FROZEN_PROTOCOL_VERSION
+    {
         if execution.calibrated != Some(false) {
             return Err("cold execution calibrated its call count".into());
         }

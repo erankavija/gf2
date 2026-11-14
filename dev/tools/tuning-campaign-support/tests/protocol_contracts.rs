@@ -22,13 +22,14 @@ use tuning_campaign_support::protocol::{
     DecoderInput, EffectRule, FamilyAddendum, FamilyIdentity, FamilyPurpose, FamilyWise, Frozen,
     Holdout, MetricKind, Normalization, NormalizationKind, Precision, ProtocolRef,
     QualityTolerance, ResolutionEvidence, Scaling, Schedule, SearchBudget, SharedInput, Stopping,
-    StoppingKind, WorkerDeclaration, Workload, ADDENDUM_SCHEMA_ID, PROTOCOL_ID, PROTOCOL_VERSION,
-    SHARED_PRODUCING_MANIFEST, SHARED_SETTINGS,
+    StoppingKind, WorkerDeclaration, Workload, ADDENDUM_SCHEMA_ID, FROZEN_PROTOCOL_VERSION,
+    PROTOCOL_ID, PROTOCOL_VERSION, SHARED_PRODUCING_MANIFEST, SHARED_SETTINGS,
 };
 use tuning_campaign_support::provenance::ProducingInputs;
 use tuning_campaign_support::receipt::{
-    ArmQuality, BenchmarkReceipt, CellRecord, CellStatus, DecoderArmSettings, DecoderQualityRecord,
-    ExecutionRecord, IterationDistribution, PairRecord, WindowRecord, LOG_FILE, RECEIPT_FILE,
+    validate_timed_execution, ArmQuality, BenchmarkReceipt, CellRecord, CellStatus,
+    DecoderArmSettings, DecoderQualityRecord, ExecutionRecord, IterationDistribution, PairRecord,
+    WindowRecord, LOG_FILE, RECEIPT_FILE,
 };
 use tuning_campaign_support::repository::{repository_root, CONFIGURATION_DIRECTORY};
 use tuning_campaign_support::scratch::Scratch;
@@ -2519,5 +2520,84 @@ fn protocol_document_matches_shared_settings() {
     }
     for (name, value, _) in SHARED_SETTINGS.table() {
         assert_eq!(found.get(name), Some(&value), "protocol.md row for {name}");
+    }
+}
+
+fn cold_execution(declared: &CellDeclaration, calibrated: bool) -> ExecutionRecord {
+    ExecutionRecord {
+        quality: None,
+        calibrated: Some(calibrated),
+        arm: "baseline".into(),
+        pid: 1,
+        windows: vec![WindowRecord {
+            calls: 7,
+            elapsed_ns: 1,
+        }],
+        ns_per_call: 1.0,
+        cache_state_applied: declared.cache_state,
+        workers_observed: declared.workers.declared,
+        cpus_observed: vec![0],
+        selected_path: None,
+        conversion: None,
+        elapsed_ns: 1,
+    }
+}
+
+#[test]
+fn cold_execution_requirements_start_at_the_frozen_protocol_version() {
+    let mut declared = cell(
+        "cold",
+        CellObjective::Improvement,
+        CellRole::Confirmatory,
+        CoreArm::SingleCore,
+    );
+    declared.cache_state = CacheState::Cold;
+    let calibrated = cold_execution(&declared, true);
+    assert_eq!(declared.cache_state, CacheState::Cold);
+    // Version 1 cold cells calibrate and declare no `cold_calls`.
+    assert_eq!(
+        validate_timed_execution(&calibrated, &declared, &[0], 1),
+        Ok(())
+    );
+    assert!(
+        validate_timed_execution(&calibrated, &declared, &[0], FROZEN_PROTOCOL_VERSION)
+            .unwrap_err()
+            .contains("calibrated")
+    );
+    declared.cold_calls = Some(7);
+    let frozen = cold_execution(&declared, false);
+    assert_eq!(
+        validate_timed_execution(&frozen, &declared, &[0], FROZEN_PROTOCOL_VERSION),
+        Ok(())
+    );
+    // The cache-state check holds for every version.
+    let mut warm = cold_execution(&declared, true);
+    warm.cache_state_applied = CacheState::Warm;
+    assert!(validate_timed_execution(&warm, &declared, &[0], 1).is_err());
+}
+
+#[test]
+fn committed_version_one_addendum_cold_cells_pass_execution_validation() {
+    let path = repository_root()
+        .unwrap()
+        .join("dev/tools/tuning-campaign-support")
+        .join("config")
+        .join("addendum-popcount-5ff212e5.json");
+    let family = FamilyAddendum::decode(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(family.protocol.version, 1);
+    let cold: Vec<_> = family
+        .cells
+        .iter()
+        .filter(|declared| declared.cache_state == CacheState::Cold)
+        .collect();
+    assert!(!cold.is_empty());
+    for declared in cold {
+        let execution = cold_execution(declared, true);
+        assert_eq!(
+            validate_timed_execution(&execution, declared, &[0], family.protocol.version),
+            Ok(()),
+            "{}",
+            declared.cell_id
+        );
     }
 }

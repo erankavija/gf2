@@ -379,7 +379,7 @@ fn open_session(
     let holder = timed
         .then(|| inherited_lock(Path::new(&plan.lock_path)))
         .transpose()?;
-    if addendum.protocol.version >= 2 {
+    if addendum.protocol.version >= tuning_campaign_support::protocol::FROZEN_PROTOCOL_VERSION {
         if !tuning_campaign_support::protocol::freeze_precedes(
             &addendum.frozen,
             &facts
@@ -687,7 +687,13 @@ fn measure_pairs(
                         ArmOrder::CandidateFirst => (second_record, first_record),
                     };
                     for execution in [&baseline_record, &candidate_record] {
-                        validate_timed_execution(execution, declared, &cpus).map_err(|error| {
+                        validate_timed_execution(
+                            execution,
+                            declared,
+                            &cpus,
+                            session.addendum.protocol.version,
+                        )
+                        .map_err(|error| {
                             invalid(format!("pair {pair} arm {}: {error}", execution.arm))
                         })?;
                     }
