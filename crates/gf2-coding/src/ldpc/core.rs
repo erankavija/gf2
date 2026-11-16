@@ -5,9 +5,16 @@ use crate::ldpc::edge_layout::EdgeLayout;
 use crate::ldpc::min_sum::{min_sum_check_row, MinSumRule};
 use crate::llr::Llr;
 pub use crate::traits::DecodeOutcome;
+use crate::error::CodeError;
+use crate::ldpc::encoding::{PreprocessError, RuEncodeWorkspace, RuEncodingMatrices};
+use crate::traits::block::{validate_batch, BatchEncoder, BlockCode};
+use crate::traits::EncodeStamp;
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use gf2_core::gfp::Fp;
 use gf2_core::sparse::SpBitMatrixDual;
 use gf2_core::BitVec;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, OnceLock};
 
 /// An LDPC code defined by its sparse m × n parity-check matrix.
 #[derive(Debug, Clone)]
@@ -25,6 +32,8 @@ pub struct LdpcCode {
     /// Cached systematic column positions: the k column indices in the full
     /// codeword that carry message bits.
     cached_systematic_cols: std::sync::Arc<std::sync::Mutex<Option<Vec<usize>>>>,
+    /// Encoder preparation, built once and shared by clones.
+    prepared_encoder: Arc<OnceLock<Result<EncoderImpl, PreprocessError>>>,
 }
 
 impl LdpcCode {
@@ -39,6 +48,7 @@ impl LdpcCode {
             m,
             cached_generator: std::sync::Arc::new(std::sync::Mutex::new(None)),
             cached_systematic_cols: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            prepared_encoder: Arc::new(OnceLock::new()),
         }
     }
 
@@ -1084,29 +1094,299 @@ impl IterativeSoftDecoder for LdpcDecoder {
     }
 }
 
-/// Internal encoder implementation selected at construction time.
-enum EncoderImpl {
-    /// Staircase accumulator for dual-diagonal IRA codes (e.g. DVB-T2).
-    /// O(edges) construction and encoding; no matrix densification.
-    Ira(std::sync::Arc<crate::ldpc::encoding::IraEncoder>),
-    /// RREF-based encoder, used when the parity region is not dual-diagonal.
-    Ru(std::sync::Arc<crate::ldpc::encoding::RuEncodingMatrices>),
+/// Prepared encoder of one parity-check matrix, chosen once per code.
+#[derive(Clone, Debug)]
+struct EncoderImpl {
+    /// Content stamp of the parity-check matrix it encodes.
+    stamp: EncodeStamp,
+    kind: EncoderKind,
 }
 
-impl Clone for EncoderImpl {
-    fn clone(&self) -> Self {
+#[derive(Clone)]
+enum EncoderKind {
+    /// Staircase accumulator for dual-diagonal IRA codes (e.g. DVB-T2).
+    /// O(edges) construction and encoding; no matrix densification.
+    Ira(Arc<crate::ldpc::encoding::IraEncoder>),
+    /// RREF-based encoder, used when the parity region is not dual-diagonal.
+    Ru(Arc<RuEncodingMatrices>),
+}
+
+impl std::fmt::Debug for EncoderKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Ira(_) => "EncoderKind::Ira",
+            Self::Ru(_) => "EncoderKind::Ru",
+        })
+    }
+}
+
+/// The shared fallible builder: the IRA staircase accumulator when the parity
+/// region is dual-diagonal, else RREF preprocessing, taken from `cache` when
+/// one is given.
+fn build_encoder(
+    code: &LdpcCode,
+    cache: Option<&crate::ldpc::encoding::EncodingCache>,
+) -> Result<EncoderImpl, PreprocessError> {
+    let h = code.parity_check_matrix();
+    let k = code.k();
+    let kind = if code.m + k == code.n && crate::ldpc::encoding::ira::has_dual_diagonal_parity(h, k)
+    {
+        EncoderKind::Ira(Arc::new(crate::ldpc::encoding::IraEncoder::new(h, k)))
+    } else if let Some(cache) = cache {
+        let key = crate::ldpc::encoding::CacheKey::from_params(code.n(), k, h);
+        EncoderKind::Ru(cache.get_or_compute(key, h)?)
+    } else {
+        EncoderKind::Ru(Arc::new(RuEncodingMatrices::preprocess(h)?))
+    };
+    Ok(EncoderImpl {
+        stamp: code.encode_stamp(),
+        kind,
+    })
+}
+
+/// Failure of LDPC batch encoding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LdpcEncodeError {
+    /// A message, codeword or batch failed generic validation.
+    Code(CodeError),
+    /// Encoder preparation of the parity-check matrix failed.
+    Preprocess(PreprocessError),
+    /// A workspace was prepared for a parity-check matrix of other content.
+    WorkspaceMismatch {
+        /// Stamp of the encoding code.
+        expected_stamp: u64,
+        /// Stamp carried by the workspace.
+        actual_stamp: u64,
+    },
+}
+
+impl std::fmt::Display for LdpcEncodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Ira(a) => Self::Ira(a.clone()),
-            Self::Ru(a) => Self::Ru(a.clone()),
+            Self::Code(error) => write!(f, "LDPC encoding rejected its buffers: {error}"),
+            Self::Preprocess(error) => write!(f, "LDPC encoder preparation failed: {error}"),
+            Self::WorkspaceMismatch {
+                expected_stamp,
+                actual_stamp,
+            } => write!(
+                f,
+                "LDPC encode workspace stamp {actual_stamp:#018x} differs from the code's \
+                 {expected_stamp:#018x}"
+            ),
         }
     }
 }
 
-impl std::fmt::Debug for EncoderImpl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl std::error::Error for LdpcEncodeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Ira(_) => f.write_str("EncoderImpl::Ira"),
-            Self::Ru(_) => f.write_str("EncoderImpl::Ru"),
+            Self::Code(error) => Some(error),
+            Self::Preprocess(error) => Some(error),
+            Self::WorkspaceMismatch { .. } => None,
+        }
+    }
+}
+
+impl From<CodeError> for LdpcEncodeError {
+    fn from(error: CodeError) -> Self {
+        Self::Code(error)
+    }
+}
+
+impl From<PreprocessError> for LdpcEncodeError {
+    fn from(error: PreprocessError) -> Self {
+        Self::Preprocess(error)
+    }
+}
+
+/// Batch-encoding scratch of an [`LdpcCode`]: the code's shared preparation
+/// and worker-local scratch.
+///
+/// Compatible with every code of equal parity-check content, however it was
+/// built. IRA scratch is the syndrome and accumulated parity, `m` bits each;
+/// RREF scratch is an [`RuEncodeWorkspace`].
+#[derive(Clone)]
+pub struct LdpcEncodeWorkspace {
+    stamp: EncodeStamp,
+    scratch: LdpcScratch,
+}
+
+#[derive(Clone)]
+enum LdpcScratch {
+    Ira {
+        encoder: Arc<crate::ldpc::encoding::IraEncoder>,
+        syndrome: BitVec,
+        parity: BitVec,
+    },
+    Ru {
+        matrices: Arc<RuEncodingMatrices>,
+        workspace: RuEncodeWorkspace,
+    },
+}
+
+impl std::fmt::Debug for LdpcEncodeWorkspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut fields = f.debug_struct("LdpcEncodeWorkspace");
+        fields.field("stamp", &self.stamp);
+        match &self.scratch {
+            LdpcScratch::Ira { syndrome, .. } => fields.field("ira_scratch_bits", &syndrome.len()),
+            LdpcScratch::Ru { workspace, .. } => fields.field("ru", workspace),
+        };
+        fields.finish()
+    }
+}
+
+impl LdpcEncodeWorkspace {
+    /// The RREF scratch, to configure its backend; `None` on the IRA path.
+    pub fn ru_workspace_mut(&mut self) -> Option<&mut RuEncodeWorkspace> {
+        match &mut self.scratch {
+            LdpcScratch::Ira { .. } => None,
+            LdpcScratch::Ru { workspace, .. } => Some(workspace),
+        }
+    }
+}
+
+impl LdpcCode {
+    /// Stamps the dimensions, field and CSR content of H in O(m + nnz).
+    fn encode_stamp(&self) -> EncodeStamp {
+        let mut stamp = EncodeStamp::new();
+        stamp.mix(self.n as u64);
+        stamp.mix(self.m as u64);
+        stamp.field(&BlockCode::symbol_field_id(self));
+        for row in 0..self.m {
+            let columns = self.h.row_iter(row);
+            stamp.mix(columns.len() as u64);
+            for col in columns {
+                stamp.mix(col as u64);
+            }
+        }
+        stamp
+    }
+
+    /// The preparation shared by this code and its clones, built on first use
+    /// by [`build_encoder`].
+    fn prepared_encoder(
+        &self,
+        cache: Option<&crate::ldpc::encoding::EncodingCache>,
+    ) -> Result<&EncoderImpl, PreprocessError> {
+        self.prepared_encoder
+            .get_or_init(|| build_encoder(self, cache))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Worker workspaces over one preparation; RREF workers share one backend.
+    fn workspaces_from(prepared: &EncoderImpl, m: usize, workers: usize) -> Vec<LdpcEncodeWorkspace> {
+        let backend: Option<Arc<dyn gf2_core::compute::ComputeBackend>> = match prepared.kind {
+            EncoderKind::Ira(_) => None,
+            EncoderKind::Ru(_) => Some(Arc::new(gf2_core::compute::CpuBackend::new())),
+        };
+        (0..workers)
+            .map(|_| LdpcEncodeWorkspace {
+                stamp: prepared.stamp,
+                scratch: match &prepared.kind {
+                    EncoderKind::Ira(encoder) => LdpcScratch::Ira {
+                        encoder: encoder.clone(),
+                        syndrome: BitVec::zeros(m),
+                        parity: BitVec::zeros(m),
+                    },
+                    EncoderKind::Ru(matrices) => {
+                        let mut workspace = matrices
+                            .encode_workspace()
+                            .expect("RREF workspace construction is infallible");
+                        if let Some(backend) = &backend {
+                            workspace.set_backend(backend.clone());
+                        }
+                        LdpcScratch::Ru {
+                            matrices: matrices.clone(),
+                            workspace,
+                        }
+                    }
+                },
+            })
+            .collect()
+    }
+}
+
+impl BlockCode for LdpcCode {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Fp<2> {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        LdpcCode::k(self)
+    }
+
+    fn n(&self) -> usize {
+        self.n
+    }
+}
+
+/// Batch encoding equal to [`LdpcEncoder`]'s scalar encoding, in its layout.
+///
+/// Preparation runs once per code and is shared by its clones and by every
+/// workspace: O(nnz(H)) for the IRA accumulator or O(m·n·min(m, n)) for RREF
+/// row reduction, plus an O(m + nnz(H)) content stamp. A workspace accepts any
+/// code of equal parity-check content. Validation costs O(b) for `b` messages.
+/// IRA encodes O(nnz(H) + n) per message with O(m) scratch bits and `_into`
+/// allocates nothing; RREF encoding is that of [`RuEncodingMatrices`]'
+/// [`BatchEncoder`] implementation, whose backend allocates parity storage.
+impl BatchEncoder for LdpcCode {
+    type EncodeWorkspace = LdpcEncodeWorkspace;
+    type EncodeError = LdpcEncodeError;
+
+    fn encode_workspace(&self) -> Result<LdpcEncodeWorkspace, LdpcEncodeError> {
+        self.encode_workspaces(NonZeroUsize::MIN)
+            .map(|mut workers| workers.remove(0))
+    }
+
+    /// Prepares the code once, then `workers` scratch sets sharing it.
+    fn encode_workspaces(
+        &self,
+        workers: NonZeroUsize,
+    ) -> Result<Vec<LdpcEncodeWorkspace>, LdpcEncodeError> {
+        let prepared = self.prepared_encoder(None)?;
+        Ok(Self::workspaces_from(prepared, self.m, workers.get()))
+    }
+
+    /// # Errors
+    ///
+    /// [`LdpcEncodeError::Preprocess`] when the code cannot be prepared,
+    /// [`LdpcEncodeError::WorkspaceMismatch`] for scratch of other content, and
+    /// [`LdpcEncodeError::Code`] for mismatched counts or lengths.
+    fn encode_batch_into(
+        &self,
+        messages: &[BitVec],
+        workspace: &mut LdpcEncodeWorkspace,
+        codewords: &mut [BitVec],
+    ) -> Result<(), LdpcEncodeError> {
+        let expected = self.prepared_encoder(None)?.stamp;
+        if workspace.stamp != expected {
+            return Err(LdpcEncodeError::WorkspaceMismatch {
+                expected_stamp: expected.value(),
+                actual_stamp: workspace.stamp.value(),
+            });
+        }
+        validate_batch(self, messages, codewords)?;
+        match &mut workspace.scratch {
+            LdpcScratch::Ira {
+                encoder,
+                syndrome,
+                parity,
+            } => {
+                for (message, codeword) in messages.iter().zip(codewords) {
+                    encoder.encode_with(message, syndrome, parity, codeword);
+                }
+                Ok(())
+            }
+            LdpcScratch::Ru {
+                matrices,
+                workspace,
+            } => Ok(matrices.encode_batch_into(messages, workspace, codewords)?),
         }
     }
 }
@@ -1117,29 +1397,34 @@ impl std::fmt::Debug for EncoderImpl {
 /// systematic columns `0..k` and a dual-diagonal parity region), construction
 /// uses the linear-time IRA staircase accumulator in O(nnz), with no matrix
 /// densification and no RREF. Any other code uses the RREF-based
-/// preprocessing of [`RuEncodingMatrices`](crate::ldpc::encoding::RuEncodingMatrices).
+/// preprocessing of [`RuEncodingMatrices`].
 ///
 /// The codeword carries the message, in order, at the columns that
 /// right-to-left pivoting of H leaves without a pivot: columns `0..k` when the
 /// last `m` columns of H are linearly independent. [`LdpcDecoder`]'s
 /// `decode_iterative` returns the bits at those columns.
 ///
+/// The encoder seeds its code's shared preparation, so batch encoding through
+/// [`BatchEncoder`] on the encoder or any clone of its code reuses it.
+///
 /// # Examples
 ///
 /// ```
 /// use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
-/// use gf2_coding::traits::BlockEncoder;
+/// use gf2_coding::traits::block::BatchEncoder;
 /// use gf2_coding::CodeRate;
 /// use gf2_core::BitVec;
 ///
 /// let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-/// let encoder = LdpcEncoder::new(code.clone());
+/// let encoder = LdpcEncoder::try_new(code.clone())?;
 ///
-/// let message = BitVec::zeros(encoder.k());
-/// let codeword = encoder.encode(&message);
+/// let messages = vec![BitVec::zeros(code.k()); 4];
+/// let mut workspace = encoder.encode_workspace()?;
+/// let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
+/// encoder.encode_batch_into(&messages, &mut workspace, &mut codewords)?;
 ///
-/// assert_eq!(codeword.len(), encoder.n());
-/// assert!(code.is_valid_codeword(&codeword));
+/// assert!(codewords.iter().all(|codeword| code.is_valid_codeword(codeword)));
+/// # Ok::<(), gf2_coding::ldpc::LdpcEncodeError>(())
 /// ```
 pub struct LdpcEncoder {
     code: LdpcCode,
@@ -1149,12 +1434,23 @@ pub struct LdpcEncoder {
 impl LdpcEncoder {
     /// Returns `true` when this encoder uses the IRA staircase accumulator.
     pub fn is_ira(&self) -> bool {
-        matches!(self.impl_, EncoderImpl::Ira(_))
+        matches!(self.impl_.kind, EncoderKind::Ira(_))
     }
 
-    /// Creates a new LDPC encoder: the IRA staircase accumulator, constructed
-    /// in O(nnz), when the parity region is dual-diagonal, and RREF
-    /// preprocessing otherwise.
+    /// Creates an encoder: the IRA staircase accumulator, constructed in
+    /// O(nnz), when the parity region is dual-diagonal, and RREF
+    /// preprocessing in O(m·n·min(m, n)) otherwise. A code whose preparation
+    /// already ran, directly or through a clone, reuses it.
+    ///
+    /// # Errors
+    ///
+    /// [`LdpcEncodeError::Preprocess`] when RREF preprocessing rejects H.
+    pub fn try_new(code: LdpcCode) -> Result<Self, LdpcEncodeError> {
+        let impl_ = code.prepared_encoder(None)?.clone();
+        Ok(Self { code, impl_ })
+    }
+
+    /// Creates an encoder as [`Self::try_new`] does, panicking on failure.
     ///
     /// For multiple encoders of the same non-IRA configuration, prefer
     /// [`LdpcEncoder::with_cache`] to amortise the RREF cost.
@@ -1163,71 +1459,24 @@ impl LdpcEncoder {
     ///
     /// Panics if the parity-check matrix preprocessing fails (non-IRA path).
     pub fn new(code: LdpcCode) -> Self {
-        let impl_ = Self::build_impl(&code);
-        Self { code, impl_ }
-    }
-
-    /// If the code has standard systematic layout (cols 0..k) and
-    /// dual-diagonal parity, build the linear-time IRA encoder. Returns
-    /// `None` for codes that need the generic RREF path.
-    ///
-    /// Shared by [`Self::new`] and [`Self::with_cache`].
-    fn try_build_ira(code: &LdpcCode) -> Option<EncoderImpl> {
-        let h = code.parity_check_matrix();
-        let k = code.k();
-        if crate::ldpc::encoding::ira::has_dual_diagonal_parity(h, k) {
-            let ira = crate::ldpc::encoding::IraEncoder::new(h, k);
-            Some(EncoderImpl::Ira(std::sync::Arc::new(ira)))
-        } else {
-            None
-        }
-    }
-
-    /// Build the encoder implementation for a code: prefer the IRA path when
-    /// it applies, else fall through to a freshly-preprocessed RREF encoder.
-    fn build_impl(code: &LdpcCode) -> EncoderImpl {
-        Self::try_build_ira(code).unwrap_or_else(|| {
-            let h = code.parity_check_matrix();
-            let ru = crate::ldpc::encoding::RuEncodingMatrices::preprocess(h)
-                .expect("Failed to preprocess LDPC code for encoding");
-            EncoderImpl::Ru(std::sync::Arc::new(ru))
-        })
+        Self::try_new(code).expect("Failed to preprocess LDPC code for encoding")
     }
 
     /// Creates a new LDPC encoder that takes RREF preprocessing results from
     /// `cache`, computing and inserting them on a miss.
     ///
-    /// Codes on the IRA path (e.g. DVB-T2) skip the RREF; the cache is only
-    /// consulted for other codes.
+    /// Codes on the IRA path (e.g. DVB-T2) skip the RREF, and a code whose
+    /// preparation already ran reuses it; the cache is consulted otherwise.
     ///
     /// # Panics
     ///
     /// Panics if the parity-check matrix preprocessing fails.
     pub fn with_cache(code: LdpcCode, cache: &crate::ldpc::encoding::EncodingCache) -> Self {
-        let impl_ = Self::try_build_ira(&code).unwrap_or_else(|| {
-            let h = code.parity_check_matrix();
-            let key = crate::ldpc::encoding::CacheKey::from_params(code.n(), code.k(), h);
-            let ru = cache
-                .get_or_compute(key, h)
-                .expect("Failed to preprocess LDPC code for encoding");
-            EncoderImpl::Ru(ru)
-        });
-
+        let impl_ = code
+            .prepared_encoder(Some(cache))
+            .expect("Failed to preprocess LDPC code for encoding")
+            .clone();
         Self { code, impl_ }
-    }
-}
-
-impl LdpcEncoder {
-    /// Encodes multiple messages in batch: sequentially on the IRA path, and
-    /// through `CpuBackend::batch_matvec_transpose` on the RREF path.
-    pub fn encode_batch(&self, messages: &[BitVec]) -> Vec<BitVec> {
-        match &self.impl_ {
-            EncoderImpl::Ira(ira) => messages.iter().map(|m| ira.encode(m)).collect(),
-            EncoderImpl::Ru(ru) => {
-                let backend = gf2_core::compute::CpuBackend::new();
-                ru.encode_batch(messages, &backend)
-            }
-        }
     }
 }
 
@@ -1241,18 +1490,71 @@ impl crate::traits::BlockEncoder for LdpcEncoder {
     }
 
     fn encode(&self, message: &BitVec) -> BitVec {
+        let k = crate::traits::BlockEncoder::k(self);
         assert_eq!(
             message.len(),
-            self.k(),
+            k,
             "Message length {} must equal k = {}",
             message.len(),
-            self.k()
+            k
         );
 
-        match &self.impl_ {
-            EncoderImpl::Ira(ira) => ira.encode(message),
-            EncoderImpl::Ru(ru) => ru.encode(message),
+        match &self.impl_.kind {
+            EncoderKind::Ira(ira) => ira.encode(message),
+            EncoderKind::Ru(ru) => ru.encode(message),
         }
+    }
+}
+
+impl BlockCode for LdpcEncoder {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Fp<2> {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        crate::traits::BlockEncoder::k(self)
+    }
+
+    fn n(&self) -> usize {
+        crate::traits::BlockEncoder::n(self)
+    }
+}
+
+/// Batch encoding of the encoder's code, as [`LdpcCode`]'s [`BatchEncoder`]
+/// implementation; the encoder's preparation is the code's shared one.
+impl BatchEncoder for LdpcEncoder {
+    type EncodeWorkspace = LdpcEncodeWorkspace;
+    type EncodeError = LdpcEncodeError;
+
+    fn encode_workspace(&self) -> Result<LdpcEncodeWorkspace, LdpcEncodeError> {
+        self.code.encode_workspace()
+    }
+
+    /// Builds `workers` scratch sets over the encoder's preparation.
+    fn encode_workspaces(
+        &self,
+        workers: NonZeroUsize,
+    ) -> Result<Vec<LdpcEncodeWorkspace>, LdpcEncodeError> {
+        Ok(LdpcCode::workspaces_from(
+            &self.impl_,
+            self.code.m,
+            workers.get(),
+        ))
+    }
+
+    /// # Errors
+    ///
+    /// As [`LdpcCode`]'s [`BatchEncoder::encode_batch_into`].
+    fn encode_batch_into(
+        &self,
+        messages: &[BitVec],
+        workspace: &mut LdpcEncodeWorkspace,
+        codewords: &mut [BitVec],
+    ) -> Result<(), LdpcEncodeError> {
+        self.code.encode_batch_into(messages, workspace, codewords)
     }
 }
 
@@ -1525,16 +1827,10 @@ mod decoder_tests {
         })
         .collect();
 
-        let codewords = encoder.encode_batch(&messages);
+        let codewords = encoder.encode_batch(&messages).unwrap();
 
-        assert_eq!(codewords.len(), 4);
-        for (msg, cw) in messages.iter().zip(codewords.iter()) {
-            let expected = encoder.encode(msg);
-            assert_eq!(cw.len(), expected.len());
-            for i in 0..cw.len() {
-                assert_eq!(cw.get(i), expected.get(i));
-            }
-        }
+        let expected: Vec<BitVec> = messages.iter().map(|msg| encoder.encode(msg)).collect();
+        assert_eq!(codewords, expected);
     }
 
     #[test]
@@ -1570,7 +1866,7 @@ mod decoder_tests {
         let encoder = LdpcEncoder::new(code.clone());
 
         let empty_messages: Vec<BitVec> = vec![];
-        let codewords = encoder.encode_batch(&empty_messages);
+        let codewords = encoder.encode_batch(&empty_messages).unwrap();
         assert_eq!(codewords.len(), 0);
 
         let empty_llrs: Vec<Vec<Llr>> = vec![];
@@ -2313,5 +2609,74 @@ mod decoder_proptests {
             prop_assert_eq!(result_nms.decoded_bits.count_ones(), 0);
             prop_assert_eq!(result_oms.decoded_bits.count_ones(), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod encoder_preparation_tests {
+    use super::*;
+
+    fn ira_code() -> LdpcCode {
+        let k = 4;
+        let mut edges = vec![(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 3), (3, 0), (3, 3)];
+        edges.extend([(0, k), (1, k), (1, k + 1), (2, k + 1), (2, k + 2), (3, k + 2), (3, k + 3)]);
+        LdpcCode::from_edges(4, 8, &edges)
+    }
+
+    fn rref_code() -> LdpcCode {
+        LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 1), (1, 2)])
+    }
+
+    /// The address of the preparation a workspace or encoder holds.
+    fn kind_address(kind: &EncoderKind) -> *const () {
+        match kind {
+            EncoderKind::Ira(encoder) => Arc::as_ptr(encoder).cast(),
+            EncoderKind::Ru(matrices) => Arc::as_ptr(matrices).cast(),
+        }
+    }
+
+    fn scratch_address(workspace: &LdpcEncodeWorkspace) -> *const () {
+        match &workspace.scratch {
+            LdpcScratch::Ira { encoder, .. } => Arc::as_ptr(encoder).cast(),
+            LdpcScratch::Ru { matrices, .. } => Arc::as_ptr(matrices).cast(),
+        }
+    }
+
+    #[test]
+    fn one_preparation_serves_clones_encoders_and_workers() {
+        for code in [ira_code(), rref_code()] {
+            let clone = code.clone();
+            let workers = clone
+                .encode_workspaces(NonZeroUsize::new(3).unwrap())
+                .unwrap();
+            let encoder = LdpcEncoder::new(code.clone());
+            let more = encoder
+                .encode_workspaces(NonZeroUsize::new(2).unwrap())
+                .unwrap();
+            let single = code.encode_workspace().unwrap();
+            assert!(Arc::ptr_eq(&code.prepared_encoder, &clone.prepared_encoder));
+            let reference = scratch_address(&single);
+            assert_eq!(kind_address(&encoder.impl_.kind), reference);
+            for workspace in workers.iter().chain(&more) {
+                assert_eq!(scratch_address(workspace), reference);
+            }
+        }
+    }
+
+    #[test]
+    fn an_encoder_seeds_its_code_preparation() {
+        let code = rref_code();
+        assert!(code.prepared_encoder.get().is_none());
+        let cache = crate::ldpc::encoding::EncodingCache::new();
+        let encoder = LdpcEncoder::with_cache(code.clone(), &cache);
+        assert_eq!(cache.stats().entries, 1);
+        let seeded = code.prepared_encoder.get().unwrap().as_ref().unwrap();
+        assert_eq!(kind_address(&seeded.kind), kind_address(&encoder.impl_.kind));
+
+        // A prepared code skips a later cache.
+        let later = crate::ldpc::encoding::EncodingCache::new();
+        let again = LdpcEncoder::with_cache(code.clone(), &later);
+        assert_eq!(later.stats().entries, 0);
+        assert_eq!(kind_address(&again.impl_.kind), kind_address(&encoder.impl_.kind));
     }
 }

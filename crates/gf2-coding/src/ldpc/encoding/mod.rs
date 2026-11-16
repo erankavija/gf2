@@ -7,7 +7,7 @@ mod richardson_urbanke;
 pub use cache::{CacheEntryFiles, CacheKey, CacheStats, EncodingCache};
 pub(crate) use ira::IraEncoder;
 pub(crate) use richardson_urbanke::SystematicReduction;
-pub use richardson_urbanke::{PreprocessError, RuEncodingMatrices};
+pub use richardson_urbanke::{PreprocessError, RuEncodeWorkspace, RuEncodingMatrices};
 
 use gf2_core::sparse::SpBitMatrixDual;
 

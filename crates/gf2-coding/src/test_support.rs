@@ -275,7 +275,8 @@ pub fn ldpc_batch_frames() -> Vec<Vec<Llr>> {
     let mut rng = StdRng::seed_from_u64(0x5cb7_4f81);
     (0..LDPC_BATCH_FRAMES)
         .map(|f| {
-            let codeword = encoder.encode(&BitVec::random(encoder.k(), &mut rng));
+            let k = crate::traits::BlockEncoder::k(&encoder);
+            let codeword = encoder.encode(&BitVec::random(k, &mut rng));
             let sigma = SIGMAS[f % SIGMAS.len()];
             let channel = AwgnChannel::from_variance(sigma * sigma);
             let scale = 2.0 / channel.variance();

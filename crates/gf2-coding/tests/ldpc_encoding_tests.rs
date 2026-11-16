@@ -1,7 +1,19 @@
-//! LDPC systematic encoding: codeword validity and systematic form.
+//! LDPC systematic encoding: codeword validity, systematic form, and the
+//! shared batch-encoding contract of `LdpcCode`, `LdpcEncoder` and
+//! `RuEncodingMatrices`.
 
-use gf2_coding::ldpc::LdpcCode;
+use gf2_coding::ldpc::encoding::{PreprocessError, RuEncodingMatrices};
+use gf2_coding::ldpc::{LdpcCode, LdpcEncodeError, LdpcEncoder};
+use gf2_coding::traits::block::conformance::batch_encoder_contract;
+use gf2_coding::traits::block::BatchEncoder;
 use gf2_core::BitVec;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use thread_allocations::{count, CountingAllocator};
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 fn simple_ldpc_7_4() -> LdpcCode {
     let edges = vec![
@@ -219,4 +231,303 @@ fn test_ldpc_encode_decode_roundtrip_simple() {
         recovered_message, message,
         "Roundtrip should recover original message"
     );
+}
+
+/// A dual-diagonal (IRA) code with `k` information columns; `twist` moves one
+/// information edge, giving a different code of equal size.
+fn ira_code(k: usize, m: usize, twist: bool) -> LdpcCode {
+    let mut edges = Vec::new();
+    for p in 0..m {
+        for j in 0..3 {
+            let col = (p * 5 + j * 7 + usize::from(twist && p == 0 && j == 0)) % k;
+            edges.push((p, col));
+        }
+        edges.push((p, k + p));
+        if p > 0 {
+            edges.push((p, k + p - 1));
+        }
+    }
+    LdpcCode::from_edges(m, k + m, &edges)
+}
+
+/// A full-rank `m x n` code with seeded rows. A zero rightmost column, when
+/// `displaced`, carries a message bit, so message bits are not at `0..k`.
+fn rref_code(m: usize, n: usize, seed: u64, displaced: bool) -> LdpcCode {
+    let mut state = seed;
+    let mut edges = Vec::new();
+    let width = if displaced { n - 1 } else { n };
+    for row in 0..m {
+        for _ in 0..n / 2 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            edges.push((row, (state >> 33) as usize % width));
+        }
+    }
+    LdpcCode::from_edges(m, n, &edges)
+}
+
+fn message(k: usize, index: usize) -> BitVec {
+    BitVec::random_seeded(k, 0x9a1b_24fc ^ index as u64)
+}
+
+fn scalar(encoder: &LdpcEncoder) -> impl Fn(&BitVec) -> BitVec + '_ {
+    |message| gf2_coding::traits::BlockEncoder::encode(encoder, message)
+}
+
+/// Runs the shared contract on the code and its encoder, each rejecting the
+/// workspace of `other`, a different code of equal size.
+fn ldpc_contract(code: &LdpcCode, other: &LdpcCode) {
+    assert_eq!((code.m(), code.n()), (other.m(), other.n()));
+    let encoder = LdpcEncoder::try_new(code.clone()).unwrap();
+    let k = code.k();
+    batch_encoder_contract(
+        code,
+        |i| message(k, i),
+        scalar(&encoder),
+        other.encode_workspace().unwrap(),
+        None,
+    );
+    batch_encoder_contract(
+        &encoder,
+        |i| message(k, i),
+        scalar(&encoder),
+        other.encode_workspace().unwrap(),
+        None,
+    );
+}
+
+fn ru_contract(code: &LdpcCode, other: &LdpcCode) {
+    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let foreign = RuEncodingMatrices::preprocess(other.parity_check_matrix()).unwrap();
+    let k = code.k();
+    batch_encoder_contract(
+        &ru,
+        |i| message(k, i),
+        |message| ru.encode(message),
+        foreign.encode_workspace().unwrap(),
+        None,
+    );
+}
+
+#[test]
+fn batch_contract_on_an_ira_code() {
+    let (code, other) = (ira_code(70, 66, false), ira_code(70, 66, true));
+    assert!(LdpcEncoder::new(code.clone()).is_ira());
+    ldpc_contract(&code, &other);
+}
+
+#[test]
+fn batch_contract_on_the_dvb_t2_short_rate_1_2_code() {
+    use gf2_coding::bch::CodeRate;
+    let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
+    let other = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
+    let encoder = LdpcEncoder::try_new(code.clone()).unwrap();
+    assert!(encoder.is_ira());
+    let k = code.k();
+    let foreign = ira_code(code.k(), code.m(), false);
+    batch_encoder_contract(
+        &encoder,
+        |i| message(k, i),
+        scalar(&encoder),
+        foreign.encode_workspace().unwrap(),
+        None,
+    );
+    let codewords = other.encode_batch(&[message(k, 0)]).unwrap();
+    assert!(code.is_valid_codeword(&codewords[0]));
+}
+
+#[test]
+fn batch_contract_on_a_non_ira_code_with_prefix_message_columns() {
+    use gf2_coding::traits::GeneratorMatrixAccess;
+    let (code, other) = (rref_code(20, 70, 1, false), rref_code(20, 70, 2, false));
+    assert!(!LdpcEncoder::new(code.clone()).is_ira());
+    assert!(GeneratorMatrixAccess::is_systematic(&code));
+    ldpc_contract(&code, &other);
+    ru_contract(&code, &other);
+}
+
+#[test]
+fn batch_contract_on_non_prefix_systematic_columns() {
+    use gf2_coding::traits::GeneratorMatrixAccess;
+    let (code, other) = (rref_code(20, 70, 3, true), rref_code(20, 70, 4, true));
+    assert!(!GeneratorMatrixAccess::is_systematic(&code));
+    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    assert_ne!(ru.systematic_cols(), (0..code.k()).collect::<Vec<_>>());
+    ldpc_contract(&code, &other);
+    ru_contract(&code, &other);
+}
+
+#[test]
+fn preprocessing_errors_surface_as_errors() {
+    // Two equal rows: rank 1 below m = 2, and no dual-diagonal parity.
+    let deficient = LdpcCode::from_edges(2, 5, &[(0, 0), (0, 3), (1, 0), (1, 3)]);
+    // m = n: no message dimension to prepare.
+    let square = LdpcCode::from_edges(3, 3, &[(0, 0), (1, 1), (2, 2)]);
+    for (code, expected) in [
+        (deficient, PreprocessError::RankDeficient),
+        (square, PreprocessError::InvalidDimensions),
+    ] {
+        let error = LdpcEncodeError::Preprocess(expected.clone());
+        assert_eq!(LdpcEncoder::try_new(code.clone()).err(), Some(error.clone()));
+        assert_eq!(code.encode_workspace().err(), Some(error.clone()));
+        assert_eq!(
+            code.encode_workspaces(NonZeroUsize::new(3).unwrap()).err(),
+            Some(error.clone())
+        );
+        let messages = [BitVec::zeros(code.k())];
+        assert_eq!(code.encode_batch(&messages).err(), Some(error.clone()));
+        assert_eq!(
+            code.encode_batch_parallel(&messages, NonZeroUsize::new(2).unwrap())
+                .err(),
+            Some(error)
+        );
+        assert_eq!(
+            RuEncodingMatrices::preprocess(code.parity_check_matrix()).err(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn equal_codes_share_workspaces_and_equal_sized_codes_do_not() {
+    for (first, twin, other) in [
+        (
+            ira_code(40, 24, false),
+            ira_code(40, 24, false),
+            ira_code(40, 24, true),
+        ),
+        (
+            rref_code(16, 48, 5, false),
+            rref_code(16, 48, 5, false),
+            rref_code(16, 48, 6, false),
+        ),
+    ] {
+        let messages: Vec<_> = (0..5).map(|i| message(first.k(), i)).collect();
+        let expected = first.encode_batch(&messages).unwrap();
+        let mut outputs = vec![BitVec::zeros(first.n()); messages.len()];
+        let mut workspace = twin.encode_workspace().unwrap();
+        first
+            .encode_batch_into(&messages, &mut workspace, &mut outputs)
+            .unwrap();
+        assert_eq!(outputs, expected);
+
+        let mut foreign = other.encode_workspace().unwrap();
+        let untouched = vec![BitVec::zeros(first.n()); messages.len()];
+        let mut outputs = untouched.clone();
+        assert!(matches!(
+            first.encode_batch_into(&messages, &mut foreign, &mut outputs),
+            Err(LdpcEncodeError::WorkspaceMismatch { .. })
+        ));
+        assert_eq!(outputs, untouched);
+    }
+}
+
+/// A CPU backend that counts its batch transpose products.
+struct CountingBackend {
+    inner: gf2_core::compute::CpuBackend,
+    batch_products: AtomicUsize,
+}
+
+impl gf2_core::compute::ComputeBackend for CountingBackend {
+    fn name(&self) -> &str {
+        "counting-cpu"
+    }
+    fn kernel_backend(&self) -> &dyn gf2_core::kernels::Backend {
+        self.inner.kernel_backend()
+    }
+    fn matmul(&self, a: &gf2_core::BitMatrix, b: &gf2_core::BitMatrix) -> gf2_core::BitMatrix {
+        self.inner.matmul(a, b)
+    }
+    fn rref(
+        &self,
+        matrix: &gf2_core::BitMatrix,
+        pivot_from_right: bool,
+    ) -> gf2_core::alg::rref::RrefResult {
+        self.inner.rref(matrix, pivot_from_right)
+    }
+    fn matvec(&self, matrix: &gf2_core::BitMatrix, vector: &BitVec) -> BitVec {
+        self.inner.matvec(matrix, vector)
+    }
+    fn matvec_transpose(&self, matrix: &gf2_core::BitMatrix, vector: &BitVec) -> BitVec {
+        self.inner.matvec_transpose(matrix, vector)
+    }
+    fn batch_matvec(&self, matrix: &gf2_core::BitMatrix, vectors: &[BitVec]) -> Vec<BitVec> {
+        self.inner.batch_matvec(matrix, vectors)
+    }
+    fn batch_matvec_transpose(
+        &self,
+        matrix: &gf2_core::BitMatrix,
+        vectors: &[BitVec],
+    ) -> Vec<BitVec> {
+        self.batch_products.fetch_add(1, Ordering::Relaxed);
+        self.inner.batch_matvec_transpose(matrix, vectors)
+    }
+}
+
+#[test]
+fn rref_batches_dispatch_one_product_on_the_configured_backend() {
+    let code = rref_code(16, 48, 7, true);
+    let encoder = LdpcEncoder::new(code.clone());
+    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let messages: Vec<_> = (0..9).map(|i| message(code.k(), i)).collect();
+    let expected: Vec<_> = messages.iter().map(scalar(&encoder)).collect();
+    let backend = Arc::new(CountingBackend {
+        inner: gf2_core::compute::CpuBackend::new(),
+        batch_products: AtomicUsize::new(0),
+    });
+
+    let mut ru_workspace = ru.encode_workspace().unwrap();
+    ru_workspace.set_backend(backend.clone());
+    let mut ldpc_workspace = code.encode_workspace().unwrap();
+    ldpc_workspace
+        .ru_workspace_mut()
+        .expect("a non-IRA code has RREF scratch")
+        .set_backend(backend.clone());
+    let mut outputs = vec![BitVec::zeros(code.n()); messages.len()];
+    for round in 1..=2 {
+        ru.encode_batch_into(&messages, &mut ru_workspace, &mut outputs)
+            .unwrap();
+        assert_eq!(outputs, expected);
+        encoder
+            .encode_batch_into(&messages, &mut ldpc_workspace, &mut outputs)
+            .unwrap();
+        assert_eq!(outputs, expected);
+        assert_eq!(backend.batch_products.load(Ordering::Relaxed), 2 * round);
+    }
+    ru.encode_batch_into(&[], &mut ru_workspace, &mut [])
+        .unwrap();
+    assert_eq!(backend.batch_products.load(Ordering::Relaxed), 4);
+
+    let mut ira = ira_code(40, 24, false).encode_workspace().unwrap();
+    assert!(ira.ru_workspace_mut().is_none());
+}
+
+#[test]
+fn ira_batch_into_reuse_allocates_nothing() {
+    use gf2_coding::bch::CodeRate;
+    for code in [
+        ira_code(70, 66, false),
+        LdpcCode::dvb_t2_short(CodeRate::Rate1_2),
+    ] {
+        let encoder = LdpcEncoder::new(code.clone());
+        let expected_for = |messages: &[BitVec]| -> Vec<BitVec> {
+            messages.iter().map(scalar(&encoder)).collect()
+        };
+        let mut workspace = encoder.encode_workspace().unwrap();
+        for len in [0, 1, 63, 64, 65] {
+            let messages: Vec<_> = (0..len).map(|i| message(code.k(), i)).collect();
+            let expected = expected_for(&messages);
+            let mut outputs = vec![BitVec::zeros(code.n()); len];
+            for _ in 0..2 {
+                let (result, counts) = count(|| {
+                    encoder.encode_batch_into(&messages, &mut workspace, &mut outputs)
+                });
+                result.unwrap();
+                assert_eq!(counts.allocations, 0, "batch length {len}");
+                assert_eq!(counts.reallocations, 0, "batch length {len}");
+                assert_eq!(outputs, expected);
+            }
+        }
+    }
 }

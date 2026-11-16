@@ -12,7 +12,7 @@ use gf2_core::gf2m::Gf2mField;
 use gf2_core::BitVec;
 
 #[test]
-fn test_ldpc_encoder_uses_backend_for_batch() {
+fn test_ldpc_encoder_batch_matches_single_encoding() {
     let edges = vec![(0, 0), (0, 1), (0, 2)];
     let code = LdpcCode::from_edges(1, 3, &edges);
     let encoder = LdpcEncoder::new(code);
@@ -26,16 +26,10 @@ fn test_ldpc_encoder_uses_backend_for_batch() {
         })
         .collect();
 
-    let codewords = encoder.encode_batch(&messages);
+    let codewords = encoder.encode_batch(&messages).expect("k-bit messages");
 
-    assert_eq!(codewords.len(), 100);
-    for (msg, cw) in messages.iter().zip(codewords.iter()) {
-        let expected = encoder.encode(msg);
-        assert_eq!(cw.len(), expected.len());
-        for i in 0..cw.len() {
-            assert_eq!(cw.get(i), expected.get(i));
-        }
-    }
+    let expected: Vec<BitVec> = messages.iter().map(|msg| encoder.encode(msg)).collect();
+    assert_eq!(codewords, expected);
 }
 
 #[test]
@@ -119,15 +113,14 @@ fn test_ldpc_batch_operations_are_deterministic() {
         })
         .collect();
 
-    let codewords1 = encoder.encode_batch(&messages);
-    let codewords2 = encoder.encode_batch(&messages);
-
-    assert_eq!(codewords1.len(), codewords2.len());
-    for (cw1, cw2) in codewords1.iter().zip(codewords2.iter()) {
-        assert_eq!(cw1.len(), cw2.len());
-        for i in 0..cw1.len() {
-            assert_eq!(cw1.get(i), cw2.get(i));
-        }
+    let codewords1 = encoder.encode_batch(&messages).expect("k-bit messages");
+    let mut workspace = encoder.encode_workspace().expect("a full-rank code");
+    let mut codewords2 = vec![BitVec::zeros(4); messages.len()];
+    for _ in 0..2 {
+        encoder
+            .encode_batch_into(&messages, &mut workspace, &mut codewords2)
+            .expect("k-bit messages");
+        assert_eq!(codewords1, codewords2);
     }
 }
 
@@ -138,8 +131,12 @@ fn test_backend_batch_operations_empty_input() {
     let encoder = LdpcEncoder::new(code.clone());
 
     let empty_messages: Vec<BitVec> = vec![];
-    let codewords = encoder.encode_batch(&empty_messages);
+    let codewords = encoder.encode_batch(&empty_messages).expect("empty batch");
     assert_eq!(codewords.len(), 0);
+    let mut workspace = encoder.encode_workspace().expect("a full-rank code");
+    encoder
+        .encode_batch_into(&empty_messages, &mut workspace, &mut [])
+        .expect("empty batch");
 
     let empty_llrs: Vec<Vec<Llr>> = vec![];
     let results = pooled_decode(&code, &empty_llrs, 10);
@@ -156,15 +153,8 @@ fn test_backend_batch_single_item() {
     msg.push_bit(true);
     msg.push_bit(false);
 
-    let messages = vec![msg.clone()];
-    let codewords = encoder.encode_batch(&messages);
-
-    assert_eq!(codewords.len(), 1);
-    let expected = encoder.encode(&msg);
-    assert_eq!(codewords[0].len(), expected.len());
-    for i in 0..codewords[0].len() {
-        assert_eq!(codewords[0].get(i), expected.get(i));
-    }
+    let codewords = encoder.encode_batch(&[msg.clone()]).expect("a k-bit message");
+    assert_eq!(codewords, vec![encoder.encode(&msg)]);
 }
 
 #[test]
@@ -185,14 +175,11 @@ fn test_ldpc_batch_parallel_correctness() {
         })
         .collect();
 
-    let codewords = encoder.encode_batch(&messages);
+    let workers = std::num::NonZeroUsize::new(4).expect("nonzero");
+    let codewords = encoder
+        .encode_batch_parallel(&messages, workers)
+        .expect("k-bit messages");
 
-    assert_eq!(codewords.len(), 1000);
-    for (msg, cw) in messages.iter().zip(codewords.iter()) {
-        let expected = encoder.encode(msg);
-        assert_eq!(cw.len(), expected.len());
-        for i in 0..cw.len() {
-            assert_eq!(cw.get(i), expected.get(i));
-        }
-    }
+    let expected: Vec<BitVec> = messages.iter().map(|msg| encoder.encode(msg)).collect();
+    assert_eq!(codewords, expected);
 }

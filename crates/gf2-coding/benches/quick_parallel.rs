@@ -14,7 +14,9 @@ use gf2_coding::llr::Llr;
 #[cfg(feature = "parallel")]
 use gf2_coding::pooled::PooledBatchDecoder;
 #[cfg(feature = "parallel")]
-use gf2_coding::traits::{BatchSoftDecoder, BlockEncoder, DecodeOutcome};
+use gf2_coding::traits::block::BatchEncoder;
+#[cfg(feature = "parallel")]
+use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 #[cfg(feature = "parallel")]
 use gf2_coding::CodeRate;
 #[cfg(feature = "parallel")]
@@ -43,15 +45,22 @@ fn bench_ldpc_encode_quick(c: &mut Criterion) {
         None => LdpcEncoder::new(code.clone()),
     };
 
-    let message = BitVec::zeros(encoder.k());
+    let message = BitVec::zeros(code.k());
     let batch_size = 10;
     let messages: Vec<_> = (0..batch_size).map(|_| message.clone()).collect();
+    let mut workspace = encoder.encode_workspace().expect("a prepared encoder");
+    let mut codewords = vec![BitVec::zeros(code.n()); batch_size];
 
     let mut group = c.benchmark_group("ldpc_encode_quick");
-    group.throughput(Throughput::Bytes((encoder.k() * batch_size) as u64 / 8));
+    group.throughput(Throughput::Bytes((code.k() * batch_size) as u64 / 8));
 
     group.bench_function("encode_batch_10", |b| {
-        b.iter(|| black_box(encoder.encode_batch(black_box(&messages))));
+        b.iter(|| {
+            encoder
+                .encode_batch_into(black_box(&messages), &mut workspace, &mut codewords)
+                .expect("k-bit messages");
+            black_box(&codewords);
+        });
     });
 
     group.finish();
