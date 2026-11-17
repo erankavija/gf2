@@ -318,12 +318,12 @@ def merge_heads(cwd):
 
 
 def merged_paths(heads, cwd):
-    """Staged paths that equal their blob in every one of `heads`."""
+    """Staged paths that equal their blob in any of `heads`."""
     if not heads:
         return frozenset()
     differ = [set(git("diff", "--cached", "--name-only", "-z", head, cwd=cwd).split("\0")) for head in heads]
     staged = set(git("diff", "--cached", "--name-only", "-z", "HEAD", cwd=cwd).split("\0"))
-    return frozenset(staged - set.union(*differ))
+    return frozenset(staged - set.intersection(*differ))
 
 
 def ratchet_faults(config, cwd):
@@ -336,7 +336,14 @@ def ratchet_faults(config, cwd):
     heads = merge_heads(cwd)
     keys = ("max_file_bytes", "max_commit_added_bytes")
     staged = git("rev-parse", f":{CONFIG}", cwd=cwd).strip()
-    taken = any(git("rev-parse", f"{head}:{CONFIG}", cwd=cwd).strip() == staged for head in heads)
+    taken = False
+    for head in heads:
+        try:
+            if git("rev-parse", f"{head}:{CONFIG}", cwd=cwd).strip() == staged:
+                taken = True
+                break
+        except subprocess.CalledProcessError:
+            continue
     faults = []
     for ref in (["HEAD"] if not taken else []) + heads:
         try:
@@ -566,6 +573,7 @@ reason = "fixture"
             run("reset", "-q", "--hard", "HEAD")
 
         merge_cases(repo, run, write, config)
+        merge_edge_cases(repo, run, write, config)
 
         write("big.lock", 4100)
         assert_faults(check_staged(repo), [], "small append to an excepted large file")
@@ -644,6 +652,40 @@ def merge_cases(repo, run, write, config):
     assert_faults(check_staged(repo), ["rises above"], "a merge keeping limits that rise above the merged parent")
     run("merge", "--abort")
     run("reset", "-q", "--hard", base)
+
+
+def merge_edge_cases(repo, run, write, config):
+    base = run("rev-parse", "HEAD").strip()
+    main = run("rev-parse", "--abbrev-ref", "HEAD").strip()
+    run("checkout", "-qb", "pre-budget")
+    run("rm", "-q", CONFIG)
+    run("commit", "-qm", "before budget", "--no-verify")
+    run("branch", "legacy")
+    write(CONFIG, 0, config)
+    run("commit", "-qm", "add budget", "--no-verify")
+    run("checkout", "-q", "legacy")
+    write("legacy.bin", 900)
+    run("commit", "-qm", "legacy change", "--no-verify")
+    run("checkout", "-q", "pre-budget")
+    run("merge", "-q", "--no-commit", "--no-ff", "legacy")
+    assert_faults(check_staged(repo), [], "merge a parent without budget configuration")
+    write(CONFIG, 0, config.replace("max_file_bytes = 1000", "max_file_bytes = 2000"))
+    assert_faults(check_staged(repo), ["rises above"], "missing parent budget does not bypass HEAD's limits")
+    run("merge", "--abort")
+
+    for branch in ("octopus-a", "octopus-b"):
+        run("checkout", "-qb", branch, base)
+        for index in range(2):
+            write(f"{branch}-{index}", 900)
+        run("commit", "-qm", branch, "--no-verify")
+    run("checkout", "-q", main)
+    run("merge", "-q", "--no-commit", "--no-ff", "octopus-a", "octopus-b")
+    assert len(merge_heads(repo)) == 2
+    assert_faults(check_staged(repo), [], "octopus merge takes unchanged content from either parent")
+    for index in range(3):
+        write(f"merge-only-{index}", 900)
+    assert_faults(check_staged(repo), ["adds"], "octopus merge still counts its own additions")
+    run("merge", "--abort")
 
 
 def assert_faults(faults, expected, name):
