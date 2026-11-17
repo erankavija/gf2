@@ -67,6 +67,8 @@ done
 # smoke-latest.csv symlink). The symlink path is the canonical handle.
 REPO_ROOT="$(git -C "${HERE}" rev-parse --show-toplevel 2>/dev/null || dirname "${HERE}")"
 OUT_DIR="${GF2_BENCH_OUT:-${REPO_ROOT}/target/reference-benchmarks}"
+mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 LATEST_CSV="${OUT_DIR}/results/smoke-latest.csv"
 if [[ ! -L "${LATEST_CSV}" && ! -f "${LATEST_CSV}" ]]; then
     echo "[smoke.sh] expected smoke-latest.csv missing; aborting" >&2
@@ -165,7 +167,7 @@ echo "[smoke.sh] running ntl_flint_smoke equality oracle" >&2
 #
 #   1. The gf2-core Cargo example `gf2pow32_smoke_emit_expected` runs
 #      `FieldMatrix<Gf2mWide<1, _>>::gemm` from current gf2-core code on
-#      seeded n=16 inputs and writes `benchmarks/expected/gf2pow32_smoke_n16.bin`.
+#      seeded n=16 inputs and writes into the benchmark output directory.
 #   2. The C++ smoke loads the file and asserts byte-equality between
 #      NTL output and gf2-core ground-truth.
 #
@@ -178,13 +180,14 @@ if [[ "${GF2_SKIP_NTL_GF2POW32_SMOKE:-0}" -eq 0 ]]; then
     (cd "$(dirname "${HERE}")" && \
         cargo run --release -p gf2-coding --example gf2pow32_smoke_emit_expected \
             --features bench-csv -- \
-            --output benchmarks/expected/gf2pow32_smoke_n16.bin)
+            --output "${OUT_DIR}/gf2pow32_smoke_n16.bin")
     echo "[smoke.sh] running ntl_gf2pow32_smoke (gf2-core ↔ NTL)" >&2
     "${RUNTIME}" run --rm \
         --security-opt label=disable \
         -v "${HERE}:/work${MOUNT_OPTS}" \
+        -v "${OUT_DIR}:/reference-benchmarks${MOUNT_OPTS}" \
         "${IMAGE_TAG}" \
-        bash -c "set -e; cd /work/reference && make ntl_gf2pow32_smoke >/dev/null && ./ntl_gf2pow32_smoke --expected /work/expected/gf2pow32_smoke_n16.bin" \
+        bash -c "set -e; cd /work/reference && make ntl_gf2pow32_smoke >/dev/null && ./ntl_gf2pow32_smoke --expected /reference-benchmarks/gf2pow32_smoke_n16.bin" \
         >&2
 fi
 # === b13799ac GF(2^32) NTL bitwise-equality smoke end ===
@@ -210,8 +213,8 @@ fi
 # Cross-equality oracle for sparse cells at n=16 (issues 47698404,
 # 96fde7c7; the comparable-semantics requirement). Compares fflas-ffpack `fspmv` / `fspmm` and
 # LinBox `apply` / `GaussDomain::NoReordering` to the gf2-core
-# ground-truth output recorded in
-# `benchmarks/expected/sparse_smoke_n16.bin` for every (op, field) cell
+# ground-truth output recorded in the benchmark output directory for
+# every (op, field) cell
 # the sparse harnesses claim to cover. Exits non-zero on bitwise
 # mismatch.
 #
@@ -226,14 +229,15 @@ if [[ "${GF2_SKIP_SPARSE_SMOKE:-0}" -eq 0 ]]; then
     (cd "$(dirname "${HERE}")" && \
         cargo run --release -p gf2-coding --example sparse_smoke_emit_expected \
             --features bench-csv -- \
-            --output benchmarks/expected/sparse_smoke_n16.bin)
+            --output "${OUT_DIR}/sparse_smoke_n16.bin")
 
     echo "[smoke.sh] running sparse_smoke (sparse cross-equality oracle)" >&2
     "${RUNTIME}" run --rm \
         --security-opt label=disable \
         -v "${HERE}:/work${MOUNT_OPTS}" \
+        -v "${OUT_DIR}:/reference-benchmarks${MOUNT_OPTS}" \
         "${IMAGE_TAG}" \
-        bash -c "set -e; cd /work/reference && make sparse_smoke >/dev/null && ./sparse_smoke --expected /work/expected/sparse_smoke_n16.bin" \
+        bash -c "set -e; cd /work/reference && make sparse_smoke >/dev/null && ./sparse_smoke --expected /reference-benchmarks/sparse_smoke_n16.bin" \
         >&2
 fi
 # === 47698404 + 96fde7c7 sparse cross-equality oracle end ===
