@@ -2,9 +2,10 @@
 """Refuses copied inputs, raw single-host output and oversized files in git.
 
 Enforces `@/inv/committed-evidence-budget`. Limits and exceptions live in
-`tracked-budget.toml`; limits may only fall. Under `tree_headroom_bytes`, a
-change of `max_tree_bytes` sets it to the measured tree plus that headroom,
-and the commit that first declares the headroom may raise it so. A JSON, TOML or YAML document
+`tracked-budget.toml`; limits may only fall. The configuration carries no
+tree limit and is refused when it declares one. A merge that takes a parent's
+configuration byte for byte is judged against the other parents only, and its
+commit-added size excludes the paths it takes from them. A JSON, TOML or YAML document
 the path rules admit under `record_documents` is also read, and refused when any member name
 matches `record_members`, the vocabulary of an execution record, or, under
 `workflow_documents`, `workflow_record_members`. A Markdown document under
@@ -260,20 +261,24 @@ def size_faults(sizes, config):
 
 
 def tree_faults(sizes, config, read):
-    total = sum(sizes.values())
     faults = path_faults(sizes, config) + size_faults(sizes, config)
     faults += record_faults(sizes, config, read) + markdown_faults(sizes, config, read)
     faults += table_faults(sizes, config, read)
-    if total > config["max_tree_bytes"]:
-        faults.append(f"tree: {total} bytes exceeds {config['max_tree_bytes']}")
     return faults
 
 
-def added_bytes(old, new, cwd):
+REMOVED_KEYS = ("max_tree_bytes", "tree_headroom_bytes")
+
+
+def config_faults(config):
+    return [f"{CONFIG}: removed key {key}" for key in REMOVED_KEYS if key in config]
+
+
+def added_bytes(old, new, cwd, skip=frozenset()):
     """Growth between two trees, and the new size of each added or modified path.
 
     `new` empty means the index. A modified file counts only its growth, so an
-    append to a large log costs what it appends.
+    append to a large log costs what it appends. Paths in `skip` are not counted.
     """
     args = ["diff", "--raw", "--no-abbrev", "--no-renames", "-z"]
     args += ["--cached", old] if not new else [old, new]
@@ -281,7 +286,7 @@ def added_bytes(old, new, cwd):
     changes = [
         (fields[i].split()[2], fields[i].split()[3], fields[i + 1])
         for i in range(0, len(fields) - 1, 2)
-        if fields[i].split()[4] != "D"
+        if fields[i].split()[4] != "D" and fields[i + 1] not in skip
     ]
     if not changes:
         return 0, {}
@@ -300,39 +305,45 @@ def added_bytes(old, new, cwd):
     return total, {change[2]: sizes[2 * i + 1] for i, change in enumerate(changes)}
 
 
-def change_faults(old, new, config, label, cwd):
-    total, _ = added_bytes(old, new, cwd)
+def change_faults(old, new, config, label, cwd, skip=frozenset()):
+    total, _ = added_bytes(old, new, cwd, skip)
     limit = config["max_commit_added_bytes"]
     return [f"{label}: adds {total} bytes, limit {limit}"] if total > limit else []
 
 
-def ratchet_faults(config, cwd, tree_bytes):
-    """Limits may only fall against HEAD; a tree limit change meets the headroom.
+def merge_heads(cwd):
+    """Commits being merged into HEAD, empty outside a merge."""
+    path = Path(cwd, git("rev-parse", "--git-path", "MERGE_HEAD", cwd=cwd).strip())
+    return path.read_text().split() if path.exists() else []
 
-    Once HEAD declares `tree_headroom_bytes`, the headroom is fixed: a change
-    or a removal is refused, so the raise its first declaration permits
-    happens once.
+
+def merged_paths(heads, cwd):
+    """Staged paths that equal their blob in every one of `heads`."""
+    differ = [set(git("diff", "--cached", "--name-only", "-z", head, cwd=cwd).split("\0")) for head in heads]
+    staged = set(git("diff", "--cached", "--name-only", "-z", "HEAD", cwd=cwd).split("\0"))
+    return frozenset(staged - set.union(*differ)) if differ else frozenset()
+
+
+def ratchet_faults(config, cwd):
+    """Limits may only fall against HEAD.
+
+    A merge is also compared with each commit it merges. When its configuration
+    equals one of them byte for byte it took that commit's limits, which that
+    line already ratcheted, and the comparison with HEAD is skipped.
     """
-    try:
-        old_config = read_config("HEAD", cwd)
-    except subprocess.CalledProcessError:
-        return []
+    heads = merge_heads(cwd)
+    keys = ("max_file_bytes", "max_commit_added_bytes")
+    staged = git("rev-parse", f":{CONFIG}", cwd=cwd).strip()
+    taken = any(git("rev-parse", f"{head}:{CONFIG}", cwd=cwd).strip() == staged for head in heads)
     faults = []
-    keys = ["max_file_bytes", "max_commit_added_bytes"]
-    headroom = config.get("tree_headroom_bytes")
-    if "tree_headroom_bytes" in old_config and headroom != old_config["tree_headroom_bytes"]:
-        faults.append(f"{CONFIG}: tree_headroom_bytes changes from HEAD's "
-                      f"{old_config['tree_headroom_bytes']}; the headroom is fixed")
-    if headroom is None or "tree_headroom_bytes" in old_config:
-        keys.append("max_tree_bytes")
-    for key in keys:
-        if key in old_config and config.get(key, 0) > old_config[key]:
-            faults.append(f"{CONFIG}: {key} rises above HEAD's {old_config[key]}")
-    if headroom is not None and config["max_tree_bytes"] != old_config["max_tree_bytes"]:
-        target = tree_bytes + headroom
-        if config["max_tree_bytes"] != target:
-            faults.append(f"{CONFIG}: max_tree_bytes changes to {config['max_tree_bytes']}, "
-                          f"not the measured tree plus tree_headroom_bytes, {target}")
+    for ref in (["HEAD"] if not taken else []) + heads:
+        try:
+            old_config = read_config(ref, cwd)
+        except subprocess.CalledProcessError:
+            continue
+        for key in keys:
+            if key in old_config and config.get(key, 0) > old_config[key]:
+                faults.append(f"{CONFIG}: {key} rises above {ref[:9]}'s {old_config[key]}")
     return faults
 
 
@@ -340,10 +351,12 @@ def check_staged(cwd):
     config = read_config("", cwd)
     sizes = tree_sizes(git("write-tree", cwd=cwd).strip(), cwd)
     head = "HEAD" if has_head(cwd) else EMPTY_TREE
+    skip = merged_paths(merge_heads(cwd), cwd)
     return (
-        tree_faults(sizes, config, reader("", cwd))
-        + change_faults(head, "", config, "staged change", cwd)
-        + ratchet_faults(config, cwd, sum(sizes.values()))
+        config_faults(config)
+        + tree_faults(sizes, config, reader("", cwd))
+        + change_faults(head, "", config, "staged change", cwd, skip)
+        + ratchet_faults(config, cwd)
     )
 
 
@@ -372,6 +385,7 @@ def check_range(revisions, cwd):
         config = read_config(commits[-1], cwd)
     except subprocess.CalledProcessError:
         return faults
+    faults += config_faults(config)
     for commit in commits:
         parents = git("rev-list", "--parents", "-n1", commit, cwd=cwd).split()[1:]
         parent = parents[0] if parents else EMPTY_TREE
@@ -447,7 +461,8 @@ def policy_faults(config):
 
 def head_faults(cwd):
     config = read_config("HEAD", cwd)
-    return tree_faults(tree_sizes("HEAD", cwd), config, reader("HEAD", cwd)) + policy_faults(config)
+    return (config_faults(config) + tree_faults(tree_sizes("HEAD", cwd), config, reader("HEAD", cwd))
+            + policy_faults(config))
 
 
 def self_test():
@@ -469,7 +484,6 @@ def self_test():
     config = """
 max_file_bytes = 1000
 max_commit_added_bytes = 2500
-max_tree_bytes = 10000
 forbidden_paths = ['(^|/)inputs/', '\\.log$', '(^|/)receipt\\.json$', '(^|/)(execution|journal)[^/]*\\.jsonl$', '^dev/(bench_results|benchmarks|simulation_results|archive)/', '^dev/active/(?!(.*/)?Cargo\\.toml$).*\\.toml$', '\\.jsonl$', '(^|/)runs\\.json$', '(^|/)summary\\.(csv|tsv)$']
 record_documents = '.*\\.json$'
 record_members = ['ran_at', 'wall_seconds', 'measured_at']
@@ -538,15 +552,16 @@ reason = "fixture"
             ("table outside the roots", lambda: write("table.tsv", 0, "cell\twall_ns\na\t3\n"), "result table columns"),
             ("frozen run configuration", lambda: write("dev/active/x/campaign.toml", 0, "seed = 1\n"), "forbidden path"),
             ("commit size", lambda: [write(f"f{i}", 900) for i in range(3)], "adds"),
-            ("tree size", lambda: write("big.lock", 9000), "tree:"),
-            ("raised limit", lambda: write(CONFIG, 0, config.replace("10000", "20000")), "rises"),
+            ("raised limit", lambda: write(CONFIG, 0, config.replace("max_file_bytes = 1000", "max_file_bytes = 2000")), "rises"),
+            ("tree limit key", lambda: write(CONFIG, 0, "max_tree_bytes = 99999\n" + config), "removed key"),
+            ("tree headroom key", lambda: write(CONFIG, 0, "tree_headroom_bytes = 1\n" + config), "removed key"),
         ]
         for name, change, expected in cases:
             change()
             assert_faults(check_staged(repo), [expected], name)
             run("reset", "-q", "--hard", "HEAD")
 
-        headroom_cases(repo, run, write, config)
+        merge_cases(repo, run, write, config)
 
         write("big.lock", 4100)
         assert_faults(check_staged(repo), [], "small append to an excepted large file")
@@ -586,62 +601,45 @@ reason = "fixture"
     return 0
 
 
-def headroom_cases(repo, run, write, config):
-    """The tree limit under `tree_headroom_bytes`, from its first declaration on."""
-    def staged_tree():
-        return sum(tree_sizes(git("write-tree", cwd=repo).strip(), repo).values())
+def merge_cases(repo, run, write, config):
+    """A merge that takes a parent's limits or content is judged against the others."""
+    def merge(other):
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", other], cwd=repo, capture_output=True)
 
-    # A limit below the tree plus headroom, so the declaration raises it.
-    config = config.replace("max_tree_bytes = 10000", "max_tree_bytes = 7000")
-    write(CONFIG, 0, config)
-    run("commit", "-qm", "lower", "--no-verify")
+    def lowered(value):
+        return config.replace("max_file_bytes = 1000", f"max_file_bytes = {value}")
 
-    def declare(offset=0):
-        text = "tree_headroom_bytes = 2400\n" + config
-        for _ in range(3):
-            write(CONFIG, 0, text)
-            target = staged_tree() + 2400 + offset
-            text = "tree_headroom_bytes = 2400\n" + config.replace("max_tree_bytes = 7000", f"max_tree_bytes = {target}")
-        write(CONFIG, 0, text)
-        return target
+    base = run("rev-parse", "HEAD").strip()
+    main = run("rev-parse", "--abbrev-ref", "HEAD").strip()
+    run("branch", "-q", "side")
+    write(CONFIG, 0, lowered(950))
+    for i in range(3):
+        write(f"brought{i}", 900)
+    run("commit", "-qm", "main lowers and adds", "--no-verify")
+    run("checkout", "-q", "side")
+    write(CONFIG, 0, lowered(920))
+    run("commit", "-qm", "side lowers", "--no-verify")
 
-    target = declare()
-    assert target > 7000, target
-    assert_faults(check_staged(repo), [], "first declaration raises the limit to tree plus headroom")
-    run("reset", "-q", "--hard", "HEAD")
-    declare(offset=5)
-    assert_faults(check_staged(repo), ["not the measured tree plus"], "first declaration off the headroom")
-    run("reset", "-q", "--hard", "HEAD")
-    target = declare()
-    run("commit", "-qm", "headroom", "--no-verify")
-    write("big.lock", 4000 + 2000)
-    assert_faults(check_staged(repo), [], "a commit inside the headroom")
-    run("reset", "-q", "--hard", "HEAD")
-    write("big.lock", 4000 + 2401)
-    assert_faults(check_staged(repo), ["tree:"], "a commit beyond the headroom")
-    run("reset", "-q", "--hard", "HEAD")
-    current = Path(repo, CONFIG).read_text()
-    write(CONFIG, 0, current.replace(f"max_tree_bytes = {target}", f"max_tree_bytes = {target + 1}"))
-    assert_faults(check_staged(repo), ["rises"], "a raise after the declaration")
-    run("reset", "-q", "--hard", "HEAD")
-    write(CONFIG, 0, current.replace("tree_headroom_bytes = 2400\n", ""))
-    assert_faults(check_staged(repo), ["the headroom is fixed"], "a removal of the headroom")
-    run("reset", "-q", "--hard", "HEAD")
-    write(CONFIG, 0, current.replace("tree_headroom_bytes = 2400", "tree_headroom_bytes = 2300"))
-    assert_faults(check_staged(repo), ["the headroom is fixed"], "a change of the headroom")
-    run("reset", "-q", "--hard", "HEAD")
-    write("big.lock", 1000)
-    text = current
-    for _ in range(3):
-        write(CONFIG, 0, text)
-        lowered = staged_tree() + 2400
-        text = current.replace(f"max_tree_bytes = {target}", f"max_tree_bytes = {lowered}")
-    write(CONFIG, 0, text)
-    assert lowered < target, (lowered, target)
-    assert_faults(check_staged(repo), [], "a lowering to the tree plus headroom")
-    write(CONFIG, 0, current.replace(f"max_tree_bytes = {target}", f"max_tree_bytes = {lowered - 7}"))
-    assert_faults(check_staged(repo), ["not the measured tree plus"], "a lowering below the headroom")
-    run("reset", "-q", "--hard", "HEAD~2")
+    merge(main)
+    run("checkout", "-q", main, "--", CONFIG)
+    assert_faults(check_staged(repo), [], "a merge taking the other parent's limits and content")
+    write(CONFIG, 0, lowered(940))
+    assert_faults(check_staged(repo), ["rises above"], "a merge raising a limit above both parents")
+    write(CONFIG, 0, lowered(920))
+    assert_faults(check_staged(repo), [], "a merge keeping HEAD's lower limits")
+    for i in range(3):
+        write(f"new{i}", 900)
+    assert_faults(check_staged(repo), ["adds"], "a merge adding content of its own")
+    run("merge", "--abort")
+
+    run("checkout", "-q", main)
+    merge("side")
+    run("checkout", "-q", "side", "--", CONFIG)
+    assert_faults(check_staged(repo), [], "a merge taking the side's lower limits")
+    run("checkout", "-q", main, "--", CONFIG)
+    assert_faults(check_staged(repo), ["rises above"], "a merge keeping limits that rise above the merged parent")
+    run("merge", "--abort")
+    run("reset", "-q", "--hard", base)
 
 
 def assert_faults(faults, expected, name):
