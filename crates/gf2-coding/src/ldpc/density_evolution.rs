@@ -23,14 +23,13 @@
 //! # Ok::<(), gf2_coding::ldpc::density_evolution::DeError>(())
 //! ```
 
+use gf2_core::rng::splitmix64;
 use rand::distributions::{Distribution, Uniform};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use rand_distr::StandardNormal;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
-use std::collections::hash_map::DefaultHasher;
 use std::fmt;
-use std::hash::{Hash, Hasher};
 
 /// Samples per independently seeded block; fixes the reproducibility partition.
 pub const DE_SAMPLE_BLOCK_SIZE: usize = 1024;
@@ -718,7 +717,7 @@ impl Ensemble {
     }
 }
 
-#[derive(Clone, Copy, Hash)]
+#[derive(Clone, Copy)]
 enum Phase {
     Channel,
     Check,
@@ -741,17 +740,19 @@ impl SampleStreams {
         sample: impl Fn(&mut StdRng) -> f64 + Sync,
     ) {
         let fill_block = |(block_index, block): (usize, &mut [f64])| {
-            let mut key = DefaultHasher::new();
-            (
-                self.seed,
+            // A specified mix keeps block streams stable across toolchains and targets.
+            let mut key = self.seed;
+            for word in [
                 self.snr_bits,
-                iteration,
-                type_index,
-                phase,
-                block_index,
-            )
-                .hash(&mut key);
-            let mut rng = StdRng::seed_from_u64(key.finish());
+                iteration as u64,
+                type_index as u64,
+                phase as u64,
+                block_index as u64,
+            ] {
+                key ^= word;
+                splitmix64(&mut key);
+            }
+            let mut rng = StdRng::seed_from_u64(splitmix64(&mut key));
             for output in block {
                 *output = sample(&mut rng);
             }
