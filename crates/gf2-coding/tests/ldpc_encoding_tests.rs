@@ -295,6 +295,10 @@ fn ldpc_contract(code: &LdpcCode, other: &LdpcCode) {
         other.encode_workspace().unwrap(),
         None,
     );
+    let messages: Vec<_> = (0..65).map(|i| message(k, i)).collect();
+    for codeword in code.encode_batch(&messages).unwrap() {
+        assert!(code.is_valid_codeword(&codeword));
+    }
 }
 
 fn ru_contract(code: &LdpcCode, other: &LdpcCode) {
@@ -315,6 +319,7 @@ fn batch_contract_on_an_ira_code() {
     let (code, other) = (ira_code(70, 66, false), ira_code(70, 66, true));
     assert!(LdpcEncoder::new(code.clone()).is_ira());
     ldpc_contract(&code, &other);
+    ru_contract(&code, &other);
 }
 
 #[test]
@@ -369,7 +374,10 @@ fn preprocessing_errors_surface_as_errors() {
         (square, PreprocessError::InvalidDimensions),
     ] {
         let error = LdpcEncodeError::Preprocess(expected.clone());
-        assert_eq!(LdpcEncoder::try_new(code.clone()).err(), Some(error.clone()));
+        assert_eq!(
+            LdpcEncoder::try_new(code.clone()).err(),
+            Some(error.clone())
+        );
         assert_eq!(code.encode_workspace().err(), Some(error.clone()));
         assert_eq!(
             code.encode_workspaces(NonZeroUsize::new(3).unwrap()).err(),
@@ -520,9 +528,8 @@ fn ira_batch_into_reuse_allocates_nothing() {
             let expected = expected_for(&messages);
             let mut outputs = vec![BitVec::zeros(code.n()); len];
             for _ in 0..2 {
-                let (result, counts) = count(|| {
-                    encoder.encode_batch_into(&messages, &mut workspace, &mut outputs)
-                });
+                let (result, counts) =
+                    count(|| encoder.encode_batch_into(&messages, &mut workspace, &mut outputs));
                 result.unwrap();
                 assert_eq!(counts.allocations, 0, "batch length {len}");
                 assert_eq!(counts.reallocations, 0, "batch length {len}");

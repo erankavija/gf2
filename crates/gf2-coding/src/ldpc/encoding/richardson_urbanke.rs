@@ -420,7 +420,10 @@ impl BatchEncoder for RuEncodingMatrices {
     }
 
     /// Builds `workers` workspaces that share one [`CpuBackend`].
-    fn encode_workspaces(&self, workers: NonZeroUsize) -> Result<Vec<RuEncodeWorkspace>, CodeError> {
+    fn encode_workspaces(
+        &self,
+        workers: NonZeroUsize,
+    ) -> Result<Vec<RuEncodeWorkspace>, CodeError> {
         let backend: Arc<dyn ComputeBackend> = Arc::new(CpuBackend::new());
         Ok((0..workers.get())
             .map(|_| self.workspace_on(backend.clone()))

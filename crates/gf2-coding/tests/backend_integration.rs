@@ -153,7 +153,9 @@ fn test_backend_batch_single_item() {
     msg.push_bit(true);
     msg.push_bit(false);
 
-    let codewords = encoder.encode_batch(&[msg.clone()]).expect("a k-bit message");
+    let codewords = encoder
+        .encode_batch(&[msg.clone()])
+        .expect("a k-bit message");
     assert_eq!(codewords, vec![encoder.encode(&msg)]);
 }
 

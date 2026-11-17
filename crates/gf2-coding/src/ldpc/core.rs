@@ -1,13 +1,13 @@
 //! LDPC codes over sparse parity-check matrices: code construction,
 //! belief-propagation decoding and systematic encoding.
 
+use crate::error::CodeError;
 use crate::ldpc::edge_layout::EdgeLayout;
+use crate::ldpc::encoding::{PreprocessError, RuEncodeWorkspace, RuEncodingMatrices};
 use crate::ldpc::min_sum::{min_sum_check_row, MinSumRule};
 use crate::llr::Llr;
-pub use crate::traits::DecodeOutcome;
-use crate::error::CodeError;
-use crate::ldpc::encoding::{PreprocessError, RuEncodeWorkspace, RuEncodingMatrices};
 use crate::traits::block::{validate_batch, BatchEncoder, BlockCode};
+pub use crate::traits::DecodeOutcome;
 use crate::traits::EncodeStamp;
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
 use gf2_core::gfp::Fp;
@@ -1277,35 +1277,35 @@ impl LdpcCode {
     }
 
     /// Worker workspaces over one preparation; RREF workers share one backend.
-    fn workspaces_from(prepared: &EncoderImpl, m: usize, workers: usize) -> Vec<LdpcEncodeWorkspace> {
-        let backend: Option<Arc<dyn gf2_core::compute::ComputeBackend>> = match prepared.kind {
-            EncoderKind::Ira(_) => None,
-            EncoderKind::Ru(_) => Some(Arc::new(gf2_core::compute::CpuBackend::new())),
+    fn workspaces_from(
+        prepared: &EncoderImpl,
+        m: usize,
+        workers: NonZeroUsize,
+    ) -> Result<Vec<LdpcEncodeWorkspace>, LdpcEncodeError> {
+        let scratch: Vec<LdpcScratch> = match &prepared.kind {
+            EncoderKind::Ira(encoder) => (0..workers.get())
+                .map(|_| LdpcScratch::Ira {
+                    encoder: encoder.clone(),
+                    syndrome: BitVec::zeros(m),
+                    parity: BitVec::zeros(m),
+                })
+                .collect(),
+            EncoderKind::Ru(matrices) => matrices
+                .encode_workspaces(workers)?
+                .into_iter()
+                .map(|workspace| LdpcScratch::Ru {
+                    matrices: matrices.clone(),
+                    workspace,
+                })
+                .collect(),
         };
-        (0..workers)
-            .map(|_| LdpcEncodeWorkspace {
+        Ok(scratch
+            .into_iter()
+            .map(|scratch| LdpcEncodeWorkspace {
                 stamp: prepared.stamp,
-                scratch: match &prepared.kind {
-                    EncoderKind::Ira(encoder) => LdpcScratch::Ira {
-                        encoder: encoder.clone(),
-                        syndrome: BitVec::zeros(m),
-                        parity: BitVec::zeros(m),
-                    },
-                    EncoderKind::Ru(matrices) => {
-                        let mut workspace = matrices
-                            .encode_workspace()
-                            .expect("RREF workspace construction is infallible");
-                        if let Some(backend) = &backend {
-                            workspace.set_backend(backend.clone());
-                        }
-                        LdpcScratch::Ru {
-                            matrices: matrices.clone(),
-                            workspace,
-                        }
-                    }
-                },
+                scratch,
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -1350,7 +1350,7 @@ impl BatchEncoder for LdpcCode {
         workers: NonZeroUsize,
     ) -> Result<Vec<LdpcEncodeWorkspace>, LdpcEncodeError> {
         let prepared = self.prepared_encoder(None)?;
-        Ok(Self::workspaces_from(prepared, self.m, workers.get()))
+        Self::workspaces_from(prepared, self.m, workers)
     }
 
     /// # Errors
@@ -1538,11 +1538,7 @@ impl BatchEncoder for LdpcEncoder {
         &self,
         workers: NonZeroUsize,
     ) -> Result<Vec<LdpcEncodeWorkspace>, LdpcEncodeError> {
-        Ok(LdpcCode::workspaces_from(
-            &self.impl_,
-            self.code.m,
-            workers.get(),
-        ))
+        LdpcCode::workspaces_from(&self.impl_, self.code.m, workers)
     }
 
     /// # Errors
@@ -2618,8 +2614,25 @@ mod encoder_preparation_tests {
 
     fn ira_code() -> LdpcCode {
         let k = 4;
-        let mut edges = vec![(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 3), (3, 0), (3, 3)];
-        edges.extend([(0, k), (1, k), (1, k + 1), (2, k + 1), (2, k + 2), (3, k + 2), (3, k + 3)]);
+        let mut edges = vec![
+            (0, 0),
+            (0, 1),
+            (1, 1),
+            (1, 2),
+            (2, 2),
+            (2, 3),
+            (3, 0),
+            (3, 3),
+        ];
+        edges.extend([
+            (0, k),
+            (1, k),
+            (1, k + 1),
+            (2, k + 1),
+            (2, k + 2),
+            (3, k + 2),
+            (3, k + 3),
+        ]);
         LdpcCode::from_edges(4, 8, &edges)
     }
 
@@ -2671,12 +2684,18 @@ mod encoder_preparation_tests {
         let encoder = LdpcEncoder::with_cache(code.clone(), &cache);
         assert_eq!(cache.stats().entries, 1);
         let seeded = code.prepared_encoder.get().unwrap().as_ref().unwrap();
-        assert_eq!(kind_address(&seeded.kind), kind_address(&encoder.impl_.kind));
+        assert_eq!(
+            kind_address(&seeded.kind),
+            kind_address(&encoder.impl_.kind)
+        );
 
         // A prepared code skips a later cache.
         let later = crate::ldpc::encoding::EncodingCache::new();
         let again = LdpcEncoder::with_cache(code.clone(), &later);
         assert_eq!(later.stats().entries, 0);
-        assert_eq!(kind_address(&again.impl_.kind), kind_address(&encoder.impl_.kind));
+        assert_eq!(
+            kind_address(&again.impl_.kind),
+            kind_address(&encoder.impl_.kind)
+        );
     }
 }
