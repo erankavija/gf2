@@ -642,13 +642,28 @@ fn a_cache_key_collision_never_shares_matrices() {
         Err(LdpcEncodeError::WorkspaceMismatch { .. })
     ));
 
-    // The source stamp survives a save and reload: the colliding entry is
-    // recomputed for the matrix it was not prepared from.
+    // The persisted entry is the second code's. After a reload, codes that
+    // were never prepared reach the cache: the second code's stamp matches and
+    // takes the reloaded entry, and the first code's mismatches and replaces it.
     let dir = gf2_core::test_scratch::scratch("gf2-ldpc-cache-collision");
     cache.save_to_directory(dir.path()).unwrap();
     let reloaded = EncodingCache::from_directory(dir.path()).unwrap();
-    for code in [&first, &second] {
+    let persisted = reloaded.get(&key(&second)).expect("the saved entry");
+    let (fresh_first, fresh_second) = colliding_codes();
+    let (twin_first, twin_second) = colliding_codes();
+    for (code, twin, hits) in [
+        (fresh_second, twin_second, true),
+        (fresh_first, twin_first, false),
+    ] {
+        // A separately built twin, so `code` stays unprepared until the cache.
+        let independent = LdpcEncoder::new(twin);
+        let reference: Vec<_> = messages.iter().map(scalar(&independent)).collect();
         let encoder = LdpcEncoder::with_cache(code.clone(), &reloaded);
-        valid(code, &encoder.encode_batch(&messages).unwrap());
+        let entry = reloaded.get(&key(&code)).expect("an entry under the key");
+        assert_eq!(Arc::ptr_eq(&entry, &persisted), hits, "hit {hits}");
+        let codewords = code.encode_batch(&messages).unwrap();
+        valid(&code, &codewords);
+        assert_eq!(codewords, reference);
+        assert_eq!(encoder.encode_batch(&messages).unwrap(), reference);
     }
 }
