@@ -29,6 +29,8 @@ Optimization never relaxes mathematical or standards conformance.
 - D-12: The cutover abandons stale branches and cleans the rest with a removal-only commit; supersedes the cleaning rule of D-10.
 - D-13: The tracked tree limit falls with a fixed headroom above the measured tree size.
 - D-14: The history rewrite carries every open-issue branch, and its commit map stays outside both repositories.
+- D-15: The tracked tree has no size limit; the file, commit and content rules carry the evidence budget; supersedes D-13.
+- D-16: Sessions push the tracker only; the code repository is pushed by the owner.
 
 ## Decision Details
 
@@ -241,4 +243,34 @@ Optimization never relaxes mathematical or standards conformance.
   lookup table to be read stays unresolved for a reader.
 - **Reasoning:** After the references are rewritten no tracked text depends
   on the map, so `@/inv/resolvable-references` holds without it.
+- **Date:** 2026-11-17
+
+### D-15: No tree limit
+
+- **Chosen:** `scripts/tracked-budget.toml` carries no tree limit. The file
+  limit, the commit limit and the path and content rules of
+  `scripts/check-tracked-budget.py` enforce `@/inv/committed-evidence-budget`.
+  Supersedes D-13. Refusals by a hook, checker or gate that name no defect in
+  the change under test are reported to the steward and reviewed with the
+  owner.
+- **Rejected:** The fixed headroom of D-13: the limit could not rise, four
+  landings used 38 kB of the 256 kB on 2026-11-17, and source growth would
+  have been refused within days.
+- **Rejected:** A limit that an owner-marked commit may raise: the ratchet
+  adds a step to ordinary growth and keeps the limit file a merge conflict
+  between branches.
+- **Reasoning:** The budget exists to keep evidence out of the tree. The
+  tree limit also refused merges of `main` into branches that held an earlier
+  limit, and it capped source code, which the invariant does not restrict.
+- **Date:** 2026-11-17
+
+### D-16: Sessions push the tracker only
+
+- **Chosen:** A steward, lead or worker session never pushes the code
+  repository. The steward pushes the tracker to its home after an accepted
+  landing. The owner pushes the code repository.
+- **Rejected:** A steward push of `main` after each accepted landing: the
+  owner decides what leaves the host and when.
+- **Reasoning:** Publication of code is an owner action, as D-2 states for
+  crates.io.
 - **Date:** 2026-11-17
