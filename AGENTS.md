@@ -78,8 +78,10 @@ contract is mathematical or implemented by several backends.
 - Public APIs need rustdoc stating purpose, panics, safety conditions, and
   non-obvious complexity.
 
-The ordinary fast tier has a default fifteen-second per-test kill (sixty under
-`BUSY_HOST_OVERRIDE=1`) and a sixty-second suite budget. Tests expected to exceed it use a descriptive `#[ignore = "slow: ..."]`
+The ordinary fast tier reports a test past fifteen seconds as slow and does
+not kill it. The quiet-host epic gate `test-budgets` uses the `budget` profile
+with a default fifteen-second per-test kill and a sixty-second suite budget.
+Tests expected to exceed that budget use a descriptive `#[ignore = "slow: ..."]`
 or `#[ignore = "sim: ..."]`; normal agent work never opts into ignored tests.
 The slow tier uses
 `cargo nextest run --workspace $(./scripts/cargo-features.sh) --release --profile slow --run-ignored ignored-only`
@@ -150,7 +152,7 @@ mechanical documentation check resolves.
 - **benchmark-backed-performance** — Measurements have two tiers. An indication is a short run on a few pinned cores at any time; it guides the next change, is labelled an indication, and supports no stated result. A result comes from the benchmark window and names the harness, configuration and host that reproduce it. Estimates are identified as estimates.
 - **performance-deliverable** — Throughput of field arithmetic, kernels and decoders is a deliverable beside correctness. A comparison against another implementation uses that implementation's fastest configuration at matched error rate; a result against a weaker configuration is labelled as such.
 - **structural-performance-defaults** — Default routes, thresholds and block sizes derive from the code's structure and the selected backend's vector width and cache sizes. A host measurement motivates a default and is cited as an example; a default that names a host, a benchmark cell or a measured constant without its structural form is a defect. Every such default is caller-overridable.
-- **test-tier-budgets** — Every test respects its tier's configured time budget: release-mode fast-tier tests within the per-test and suite budgets, ignored slow and simulation tests within the nightly budget or through an explicitly serialized or host-gated execution path; slower work carries a descriptive ignore tier.
+- **test-tier-budgets** — Fast-tier task runs report slow tests without killing them; the quiet-host epic gate enforces their per-test and suite budgets through the budget profile. Ignored slow and simulation tests respect the nightly budget or an explicitly serialized or host-gated execution path; slower work carries a descriptive ignore tier.
 - **convention-convergence** — A shared convention or abstraction has one form: work that finds it harmful or ill-fitting changes it at its source, or reports the mismatch as a blocking concern before proceeding. A local parallel variant, a private helper duplicating a shared mechanism, or a bypass around an abstraction is a defect unless it is a named, cited exception with a tracked convergence condition.
 - **present-tense-prose** — Permanent artifacts state the system's current behavior and limits. Change history lives in commit messages and issue history; plans, deferrals and non-goals live in JIT issues.
 - **library-first-generality** — Generic behavior lands as a reusable API in the layer-appropriate library crate, and binaries, simulations, and orchestration stay thin consumers. An experiment's protocol, constants, records, validation and orchestration live with that experiment outside the library crates and consume library APIs.
