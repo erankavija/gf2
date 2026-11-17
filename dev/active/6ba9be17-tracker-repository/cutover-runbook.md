@@ -15,14 +15,14 @@ and is outside this runbook.
 Every command runs from the top level of the primary checkout unless a step
 names another directory. The shell may be `sh`, `bash` or `zsh`; commands quote
 every expansion. The cutover tool (task `@/issue/e610f5c4`) is retired after
-its run; commit `c0ea7b369` holds it in this directory, and its docstring
+its run; commit `6c886acb5` holds it in this directory, and its docstring
 there is the reference for each subcommand's arguments, refusals and
 exit statuses (0 done, 1 failed or action needed, 2 refused). It is the forward
 path only; the rollback is git. A shell function runs it from that commit:
 
 ```sh
 epic=dev/active/6ba9be17-tracker-repository
-cutover() { git show "c0ea7b369:$epic/cutover.py" | python3 -B - "$@"; }
+cutover() { git show "6c886acb5:$epic/cutover.py" | python3 -B - "$@"; }
 ```
 
 The issue-load check runs in the checkout whose `.jit/` it reads. It runs
@@ -172,11 +172,11 @@ subcommand or starts the [rollback](#rollback).
   `scripts/tracker-snapshot`, `scripts/check-landing`, the reference checker
   that resolves tracker references through the data root, the `landed` gate
   and the `code-task` preset are on `main` or on the branches step 0 merges.
-- The port of branch-only tracker edits is on `main` (gf2-f6, `97b8e84a9`).
+- The port of branch-only tracker edits is on `main` (gf2-f6; `@/issue/6ba9be17`, 2026-11-16).
 - `<abandon-list>` (rechecked by gf2-f6 right before the window) and
   `<survivor-list>` exist as files.
-- `.jit/references.toml` names the upstream Sionna files as full URLs (on
-  `main` at `d378754e3`), so the reference checker passes after step 6's
+- `.jit/references.toml` names the upstream Sionna files as full URLs (`@/issue/6889e6e6`,
+  2026-11-16), so the reference checker passes after step 6's
   code-side commit drops its exception.
 - The steward's "go" message has arrived and the owner has confirmed.
 - The quiet window is announced to every active session through the steward,
@@ -561,7 +561,7 @@ A branch lands in the order `landing-link` in [plan.md](plan.md) fixes:
    `scripts/tracker-env jit gate evaluate <issue> <gate>` from its worktree.
 2. Run the landing check, `scripts/tracker-env scripts/check-landing <issue> <tip>`.
 3. Merge into `main`.
-4. Evaluate the merged-tree gate.
+4. Complete the merged-tree step of the landing flow in `dev/index.md`.
 5. Run `scripts/tracker-snapshot`.
 6. Evaluate the `landed` gate, which a code-producing issue carries through
    the `code-task` preset.

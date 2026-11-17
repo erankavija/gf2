@@ -122,10 +122,11 @@ mechanical documentation check resolves.
   whole subject line is at most 71 characters. A commit that implements or
   serves an issue carries `jit:<short-id>` as its scope. Work with no issue
   carries `jit:none`.
-- The rule binds every commit that enters `main`: merge commits
-  (`chore(jit:<id>): merge ...`), tracker state commits and salvage commits
-  included. Reword a private branch before it merges; the history of `main`
-  is immutable.
+- The rule binds every commit that enters `main`, merge commits
+  (`chore(jit:<id>): merge ...`) and salvage commits included. Tracker
+  snapshot commits are made in the tracker repository and never enter `main`.
+  Reword a private branch before it merges; the history of `main` is
+  immutable.
 - A pull request or handoff names the JIT item, behavior change, verification run,
   and evidence links. Contributors follow the
   [Rust Code of Conduct](https://www.rust-lang.org/policies/code-of-conduct).
@@ -153,7 +154,7 @@ mechanical documentation check resolves.
 - **convention-convergence** — A shared convention or abstraction has one form: work that finds it harmful or ill-fitting changes it at its source, or reports the mismatch as a blocking concern before proceeding. A local parallel variant, a private helper duplicating a shared mechanism, or a bypass around an abstraction is a defect unless it is a named, cited exception with a tracked convergence condition.
 - **present-tense-prose** — Permanent artifacts state the system's current behavior and limits. Change history lives in commit messages and issue history; plans, deferrals and non-goals live in JIT issues.
 - **library-first-generality** — Generic behavior lands as a reusable API in the layer-appropriate library crate, and binaries, simulations, and orchestration stay thin consumers. An experiment's protocol, constants, records, validation and orchestration live with that experiment outside the library crates and consume library APIs.
-- **committed-evidence-budget** — Measurements, receipts, execution logs, result tables, copied source and inputs, and third-party archives are never committed; the repository holds harnesses and their configuration, and a run writes outside the tracked tree. A decision record may state the measured values its pre-registered rule decides on, labelled with the host; receipts, logs and result tables stay outside the tree. `scripts/check-tracked-budget.py` enforces this and the file, commit and tree limits, which only fall.
+- **committed-evidence-budget** — Measurements, receipts, execution logs, result tables, copied source and inputs, and third-party archives are never committed; the repository holds harnesses and their configuration, and a run writes outside the tracked tree. A decision record may state the measured values its pre-registered rule decides on, labelled with the host; receipts, logs and result tables stay outside the tree. `scripts/check-tracked-budget.py` enforces this and the file, commit and tree limits: the file and commit limits only fall, and the tree limit falls, with a fixed headroom above the measured size (owner decision, 2026-11-16).
 - **no-deferred-defects** — Quality defects surfaced while implementing a change are fixed in that change or filed as a tracked issue before completion; a TODO or FIXME marker without a tracked issue is a defect.
 - **resolvable-references** — Tracked text names only what a fresh clone resolves, alone or with the tracker checkout mounted at `.jit/`: no host-local path and no repository path that does not exist. `scripts/check-references.py` enforces this.
 - **falsification-preserved** — Data that contradicts a criterion, hypothesis, or cited claim is recorded together with the contradiction; silent rework of the falsified statement is a defect.
@@ -169,15 +170,15 @@ mechanical documentation check resolves.
 ## JIT workflow
 
 - `.jit/` is the checkout of the tracker repository; the code repository ignores it. A fresh clone mounts it with `scripts/tracker-bootstrap <path-or-url>`. On a host with a mounted tracker, its home is `git -C .jit remote get-url origin`; a fresh clone on that host mounts it with `scripts/tracker-bootstrap "$(git -C <primary-checkout>/.jit remote get-url origin)"`.
-- Run jit from a linked worktree through `scripts/tracker-env jit ...`. The entry point sets `JIT_DATA_DIR` to the primary checkout's `.jit/`, where such a worktree finds the store's files, and `JIT_WORKTREE_ROOT` to the worktree.
+- Run jit from a linked worktree through `scripts/tracker-env jit ...`. The entry point sets `JIT_DATA_DIR` to the primary checkout's `.jit/`, where such a worktree finds the store's files, and `JIT_WORKTREE_ROOT` to the worktree. A gate run there records the caller's `JIT_AGENT_ID`, otherwise the holder of the issue's active lease, otherwise `agent:<worktree name>`.
+- jit limits each agent's indefinite leases by `[coordination] max_indefinite_leases_per_agent`, read from `.jit/config.toml`, which leaves it unset, so jit's default of two applies; `jit config show` prints the effective value. A lead holding more issues takes finite leases and extends each with `jit claim renew` before it expires; an indefinite lease needs a `jit claim heartbeat` within jit's claim stale threshold.
 - Skill scripts that require `.jit` under their root run against the primary checkout.
 - Read `.jit/reference/content-standards.md` before authoring issues or planning documents.
 - Derive hierarchy, templates, gates, namespaces, and documentation paths from repository configuration.
 - A label means what its `[namespaces.<ns>]` declaration in `.jit/config.toml` says it means; read that declaration before judging what a label on an issue claims.
 - Use `jit issue status`, `jit query available`, and the dependency graph to select and sequence work.
 - Link a document that exists only on a branch with `jit doc add` pinned to a branch commit (`--commit`), and re-link it unpinned when it lands.
-- A branch lands only after `scripts/check-landing <issue> <tip>` passes.
-- A code-producing issue carries the `landed` gate through the `code-task` preset; the lead evaluates it after the merged-tree gate.
-- A lead runs `scripts/tracker-snapshot` after each landing, and the steward at the end of a session. `scripts/tracker-snapshot` commits locally; `git -C .jit push origin main` then keeps the home current.
+- A branch lands by the landing flow in `dev/index.md`, which defines each step, including the merged-tree step. A code-producing issue carries the `landed` gate through the `code-task` preset.
+- A lead runs `scripts/tracker-snapshot` after each landing, and the steward at the end of a session. `scripts/tracker-snapshot --push` also pushes the store to its home; without `--push` it commits locally, and `git -C .jit push origin main` sends the commits.
 - Run the configured gates before completing an issue; a passing review placeholder is advisory evidence only.
 <!-- jit:profile-sim-research-guidance:end -->
