@@ -319,7 +319,7 @@
     },
     {
      "short_id": "f970febd",
-     "status": "rework 1 after Claude Opus review (F1 k<2Z constructor wrap, F2 all-witness slow test, F3-F6)",
+     "status": "done; merged ea0612bf4, merged-tree cargo-ci passed, landed",
      "branch": "worktree-agent-f970febd",
      "dispatches": [
       {
@@ -338,12 +338,35 @@
        "model": "gpt-6.1-sol",
        "effort": "high",
        "task": "rework 1, same tier: findings are specification gaps, not capability"
+      },
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "re-review: PASS"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "code-review gate: PASS, 0 findings"
       }
      ]
     },
     {
      "short_id": "9a1b24fc",
-     "status": "branch B waits for f970febd landing"
+     "status": "branch B rework dispatched (merge main, finish REQ-05/06 LDPC/RU); reviewer Codex",
+     "branch": "worktree-agent-9a1b24fc-b",
+     "dispatches": [
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "branch B rework: trait integration across core.rs and RU, alternation after Codex f970febd"
+      }
+     ]
+    },
+    {
+     "short_id": "b88f2240",
+     "status": "brief drafted; dispatches (Codex gpt-6.1-sol high) when the cargo slot frees"
     }
    ]
   }
