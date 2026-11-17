@@ -15,6 +15,8 @@ import unittest
 HARNESS = Path(__file__).with_name("cargo-ci-pair.sh")
 STUB = r'''#!/usr/bin/env python3
 import json, os, pathlib, signal, subprocess
+if os.environ.get("CARGO_CI_STEPS") == "^$":
+    raise SystemExit(0)
 root = pathlib.Path.cwd()
 target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
 warm = (target / "cache").exists()
@@ -128,6 +130,13 @@ class PairTest(unittest.TestCase):
                          [[arm, phase] for arm in ("before", "after") for phase in ("cold", "warm")])
         self.assertEqual(list(shared.iterdir()), [shared / "foreign"])
         self.assertEqual((shared / "foreign").read_text(), "untouched")
+        self.assert_removed()
+
+    def test_inherited_step_filter_cannot_skip_ci(self):
+        result = self.run_pair(CARGO_CI_STEPS="^$")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(list(self.out.rglob("step.log"))), 4,
+                         "inherited CARGO_CI_STEPS skipped CI steps")
         self.assert_removed()
 
     def test_separate_process_group(self):
