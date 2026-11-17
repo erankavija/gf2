@@ -46,9 +46,9 @@
 //
 //     ntl_gf2pow32_smoke --expected <path-to-gf2pow32_smoke_n16.bin>
 //
-// Default path is `benchmarks/expected/gf2pow32_smoke_n16.bin` (relative
-// to PWD); override via `--expected` or the `GF2_GF2POW32_SMOKE_EXPECTED`
-// environment variable.
+// Default path is `/reference-benchmarks/gf2pow32_smoke_n16.bin` in the
+// benchmark container; override via `--expected` or
+// `GF2_GF2POW32_SMOKE_EXPECTED`.
 //
 // Exit status:
 //
@@ -174,11 +174,9 @@ bool read_u32_block(std::ifstream& f, std::vector<uint32_t>& out, size_t count) 
 int main(int argc, char** argv) {
     init_gf2pow32();
 
-    // Default file location (relative to PWD); overridable via
-    // `--expected` or the `GF2_GF2POW32_SMOKE_EXPECTED` env var so
-    // run.sh / smoke.sh can invoke the binary inside the container with
-    // a `/work/expected/...` path.
-    std::string expected_path = "benchmarks/expected/gf2pow32_smoke_n16.bin";
+    // The output directory is mounted at `/reference-benchmarks`; callers
+    // can override this path with `--expected` or the environment variable.
+    std::string expected_path = "/reference-benchmarks/gf2pow32_smoke_n16.bin";
     if (const char* env = std::getenv("GF2_GF2POW32_SMOKE_EXPECTED")) {
         expected_path = env;
     }
@@ -188,7 +186,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             std::fprintf(stderr,
                          "usage: ntl_gf2pow32_smoke [--expected <path>]\n"
-                         "  default path: benchmarks/expected/gf2pow32_smoke_n16.bin\n"
+                         "  default path: /reference-benchmarks/gf2pow32_smoke_n16.bin\n"
                          "  env var GF2_GF2POW32_SMOKE_EXPECTED is also honoured.\n");
             return 0;
         }
