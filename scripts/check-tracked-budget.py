@@ -319,9 +319,11 @@ def merge_heads(cwd):
 
 def merged_paths(heads, cwd):
     """Staged paths that equal their blob in every one of `heads`."""
+    if not heads:
+        return frozenset()
     differ = [set(git("diff", "--cached", "--name-only", "-z", head, cwd=cwd).split("\0")) for head in heads]
     staged = set(git("diff", "--cached", "--name-only", "-z", "HEAD", cwd=cwd).split("\0"))
-    return frozenset(staged - set.union(*differ)) if differ else frozenset()
+    return frozenset(staged - set.union(*differ))
 
 
 def ratchet_faults(config, cwd):
@@ -515,8 +517,10 @@ reason = "fixture"
             run("add", path)
 
         write(CONFIG, 0, config)
+        assert_faults(check_staged(repo), [], "initial commit")
         write("old.bin", 900)
         write("big.lock", 4000)
+        assert_faults(check_staged(repo), ["adds"], "initial commit size")
         run("commit", "-qm", "base", "--no-verify")
         at_head = lambda: tree_faults(tree_sizes("HEAD", repo), read_config("HEAD", repo), reader("HEAD", repo))
         assert_faults(at_head(), [], "tree")
