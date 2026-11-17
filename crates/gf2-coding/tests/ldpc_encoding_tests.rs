@@ -2,7 +2,7 @@
 //! shared batch-encoding contract of `LdpcCode`, `LdpcEncoder` and
 //! `RuEncodingMatrices`.
 
-use gf2_coding::ldpc::encoding::{PreprocessError, RuEncodingMatrices};
+use gf2_coding::ldpc::encoding::{CacheKey, EncodingCache, PreprocessError, RuEncodingMatrices};
 use gf2_coding::ldpc::{LdpcCode, LdpcEncodeError, LdpcEncoder};
 use gf2_coding::traits::block::conformance::batch_encoder_contract;
 use gf2_coding::traits::block::BatchEncoder;
@@ -46,14 +46,21 @@ fn all_4_bit_messages() -> Vec<BitVec> {
 #[test]
 fn test_ru_preprocess_simple_ldpc() {
     use gf2_coding::ldpc::LdpcEncoder;
-    use gf2_coding::traits::BlockEncoder;
 
     let code = simple_ldpc_7_4();
 
     let encoder = LdpcEncoder::new(code.clone());
 
-    assert_eq!(encoder.n(), 7, "n should be 7");
-    assert_eq!(encoder.k(), 4, "k should be 4 (7-3)");
+    assert_eq!(
+        gf2_coding::traits::BlockEncoder::n(&encoder),
+        7,
+        "n should be 7"
+    );
+    assert_eq!(
+        gf2_coding::traits::BlockEncoder::k(&encoder),
+        4,
+        "k should be 4 (7-3)"
+    );
 }
 
 #[test]
@@ -411,8 +418,9 @@ fn equal_codes_share_workspaces_and_equal_sized_codes_do_not() {
             rref_code(16, 48, 6, false),
         ),
     ] {
+        // `first` stays unprepared: it encodes with the twin's preparation.
         let messages: Vec<_> = (0..5).map(|i| message(first.k(), i)).collect();
-        let expected = first.encode_batch(&messages).unwrap();
+        let expected = twin.encode_batch(&messages).unwrap();
         let mut outputs = vec![BitVec::zeros(first.n()); messages.len()];
         let mut workspace = twin.encode_workspace().unwrap();
         first
@@ -536,5 +544,111 @@ fn ira_batch_into_reuse_allocates_nothing() {
                 assert_eq!(outputs, expected);
             }
         }
+    }
+}
+
+#[test]
+fn validation_against_an_unprepared_equal_code_allocates_nothing() {
+    for (receiver, twin, ira) in [
+        (ira_code(70, 66, false), ira_code(70, 66, false), true),
+        (
+            rref_code(16, 48, 8, true),
+            rref_code(16, 48, 8, true),
+            false,
+        ),
+    ] {
+        let messages: Vec<_> = (0..65).map(|i| message(twin.k(), i)).collect();
+        let expected = twin.encode_batch(&messages).unwrap();
+        let mut workspace = twin.encode_workspace().unwrap();
+        let mut outputs = vec![BitVec::zeros(twin.n()); messages.len()];
+        let (result, counts) = count(|| receiver.encode_batch_into(&[], &mut workspace, &mut []));
+        result.unwrap();
+        assert_eq!(counts.allocations, 0, "empty call, IRA {ira}");
+        let (result, counts) =
+            count(|| receiver.encode_batch_into(&messages, &mut workspace, &mut outputs));
+        result.unwrap();
+        if ira {
+            assert_eq!(counts.allocations, 0, "first non-empty IRA call");
+        }
+        assert_eq!(outputs, expected);
+    }
+}
+
+/// Two 2 × 104 matrices whose `CacheKey`s collide: equal dimensions and edge
+/// counts, and equal first 100 edges (row 0, columns 0..100). Row 1 holds
+/// {100, 102} in the first and {101, 102} in the second.
+fn colliding_codes() -> (LdpcCode, LdpcCode) {
+    let build = |second: usize| {
+        let mut edges: Vec<_> = (0..100).map(|col| (0, col)).collect();
+        edges.extend([(1, second), (1, 102)]);
+        LdpcCode::from_edges(2, 104, &edges)
+    };
+    (build(100), build(101))
+}
+
+/// Every unit message, which includes the one that sets column 100.
+fn unit_messages(k: usize) -> Vec<BitVec> {
+    (0..k)
+        .map(|i| {
+            let mut message = BitVec::zeros(k);
+            message.set(i, true);
+            message
+        })
+        .collect()
+}
+
+#[test]
+fn a_cache_key_collision_never_shares_matrices() {
+    let (first, second) = colliding_codes();
+    let key =
+        |code: &LdpcCode| CacheKey::from_params(code.n(), code.k(), code.parity_check_matrix());
+    assert_eq!(key(&first), key(&second));
+    let messages = unit_messages(second.k());
+    let valid = |code: &LdpcCode, codewords: &[BitVec]| {
+        assert!(codewords
+            .iter()
+            .all(|codeword| code.is_valid_codeword(codeword)));
+    };
+
+    let cache = EncodingCache::new();
+    let first_encoder = LdpcEncoder::with_cache(first.clone(), &cache);
+    let encoder = LdpcEncoder::with_cache(second.clone(), &cache);
+    let expected: Vec<_> = messages.iter().map(scalar(&encoder)).collect();
+    valid(&second, &expected);
+    valid(
+        &first,
+        &messages
+            .iter()
+            .map(scalar(&first_encoder))
+            .collect::<Vec<_>>(),
+    );
+
+    assert_eq!(encoder.encode_batch(&messages).unwrap(), expected);
+    assert_eq!(second.encode_batch(&messages).unwrap(), expected);
+    assert_eq!(second.clone().encode_batch(&messages).unwrap(), expected);
+    let fresh = colliding_codes().1;
+    let mut workspace = fresh.encode_workspace().unwrap();
+    let mut outputs = vec![BitVec::zeros(second.n()); messages.len()];
+    second
+        .encode_batch_into(&messages, &mut workspace, &mut outputs)
+        .unwrap();
+    assert_eq!(outputs, expected);
+    assert!(matches!(
+        second.encode_batch_into(
+            &messages,
+            &mut first.encode_workspace().unwrap(),
+            &mut outputs
+        ),
+        Err(LdpcEncodeError::WorkspaceMismatch { .. })
+    ));
+
+    // The source stamp survives a save and reload: the colliding entry is
+    // recomputed for the matrix it was not prepared from.
+    let dir = gf2_core::test_scratch::scratch("gf2-ldpc-cache-collision");
+    cache.save_to_directory(dir.path()).unwrap();
+    let reloaded = EncodingCache::from_directory(dir.path()).unwrap();
+    for code in [&first, &second] {
+        let encoder = LdpcEncoder::with_cache(code.clone(), &reloaded);
+        valid(code, &encoder.encode_batch(&messages).unwrap());
     }
 }

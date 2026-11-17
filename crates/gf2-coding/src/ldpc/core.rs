@@ -34,6 +34,9 @@ pub struct LdpcCode {
     cached_systematic_cols: std::sync::Arc<std::sync::Mutex<Option<Vec<usize>>>>,
     /// Encoder preparation, built once and shared by clones.
     prepared_encoder: Arc<OnceLock<Result<EncoderImpl, PreprocessError>>>,
+    /// Content stamp of H, computed at construction so that workspace checks
+    /// never prepare or allocate.
+    code_stamp: EncodeStamp,
 }
 
 impl LdpcCode {
@@ -41,7 +44,7 @@ impl LdpcCode {
     /// parity-check matrix.
     pub fn from_edges(m: usize, n: usize, edges: &[(usize, usize)]) -> Self {
         let h = SpBitMatrixDual::from_coo(m, n, edges);
-        Self {
+        let mut code = Self {
             h,
             qc: None,
             n,
@@ -49,7 +52,10 @@ impl LdpcCode {
             cached_generator: std::sync::Arc::new(std::sync::Mutex::new(None)),
             cached_systematic_cols: std::sync::Arc::new(std::sync::Mutex::new(None)),
             prepared_encoder: Arc::new(OnceLock::new()),
-        }
+            code_stamp: EncodeStamp::new(),
+        };
+        code.code_stamp = code.encode_stamp();
+        code
     }
 
     /// Returns the codeword length (number of variable nodes).
@@ -1139,7 +1145,7 @@ fn build_encoder(
         EncoderKind::Ru(Arc::new(RuEncodingMatrices::preprocess(h)?))
     };
     Ok(EncoderImpl {
-        stamp: code.encode_stamp(),
+        stamp: code.code_stamp,
         kind,
     })
 }
@@ -1248,19 +1254,10 @@ impl LdpcEncodeWorkspace {
 }
 
 impl LdpcCode {
-    /// Stamps the dimensions, field and CSR content of H in O(m + nnz).
+    /// Stamps the field and the complete content of H in O(m + nnz).
     fn encode_stamp(&self) -> EncodeStamp {
-        let mut stamp = EncodeStamp::new();
-        stamp.mix(self.n as u64);
-        stamp.mix(self.m as u64);
+        let mut stamp = crate::ldpc::encoding::parity_check_stamp(&self.h);
         stamp.field(&BlockCode::symbol_field_id(self));
-        for row in 0..self.m {
-            let columns = self.h.row_iter(row);
-            stamp.mix(columns.len() as u64);
-            for col in columns {
-                stamp.mix(col as u64);
-            }
-        }
         stamp
     }
 
@@ -1328,10 +1325,12 @@ impl BlockCode for LdpcCode {
 
 /// Batch encoding equal to [`LdpcEncoder`]'s scalar encoding, in its layout.
 ///
-/// Preparation runs once per code and is shared by its clones and by every
-/// workspace: O(nnz(H)) for the IRA accumulator or O(m·n·min(m, n)) for RREF
-/// row reduction, plus an O(m + nnz(H)) content stamp. A workspace accepts any
-/// code of equal parity-check content. Validation costs O(b) for `b` messages.
+/// Construction stamps the content of H in O(m + nnz(H)). Preparation runs
+/// once per code and is shared by its clones and by every workspace: O(nnz(H))
+/// for the IRA accumulator or O(m·n·min(m, n)) for RREF row reduction. A
+/// workspace accepts any code of equal parity-check content, which encodes
+/// with the workspace's preparation and never prepares itself. Validation
+/// costs O(b) for `b` messages.
 /// IRA encodes O(nnz(H) + n) per message with O(m) scratch bits and `_into`
 /// allocates nothing; RREF encoding is that of [`RuEncodingMatrices`]'
 /// [`BatchEncoder`] implementation, whose backend allocates parity storage.
@@ -1353,10 +1352,12 @@ impl BatchEncoder for LdpcCode {
         Self::workspaces_from(prepared, self.m, workers)
     }
 
+    /// Compares the workspace's stamp with the code's, without preparing the
+    /// code, then encodes with the workspace's preparation.
+    ///
     /// # Errors
     ///
-    /// [`LdpcEncodeError::Preprocess`] when the code cannot be prepared,
-    /// [`LdpcEncodeError::WorkspaceMismatch`] for scratch of other content, and
+    /// [`LdpcEncodeError::WorkspaceMismatch`] for scratch of other content and
     /// [`LdpcEncodeError::Code`] for mismatched counts or lengths.
     fn encode_batch_into(
         &self,
@@ -1364,7 +1365,7 @@ impl BatchEncoder for LdpcCode {
         workspace: &mut LdpcEncodeWorkspace,
         codewords: &mut [BitVec],
     ) -> Result<(), LdpcEncodeError> {
-        let expected = self.prepared_encoder(None)?.stamp;
+        let expected = self.code_stamp;
         if workspace.stamp != expected {
             return Err(LdpcEncodeError::WorkspaceMismatch {
                 expected_stamp: expected.value(),

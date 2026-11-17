@@ -11,6 +11,23 @@ pub use richardson_urbanke::{PreprocessError, RuEncodeWorkspace, RuEncodingMatri
 
 use gf2_core::sparse::SpBitMatrixDual;
 
+/// Stamps the dimensions and every row's columns of `h` in O(m + nnz): the
+/// complete identity of a parity-check matrix, unlike [`CacheKey`]'s partial
+/// hash.
+pub(crate) fn parity_check_stamp(h: &SpBitMatrixDual) -> crate::traits::EncodeStamp {
+    let mut stamp = crate::traits::EncodeStamp::new();
+    stamp.mix(h.cols() as u64);
+    stamp.mix(h.rows() as u64);
+    for row in 0..h.rows() {
+        let columns = h.row_iter(row);
+        stamp.mix(columns.len() as u64);
+        for col in columns {
+            stamp.mix(col as u64);
+        }
+    }
+    stamp
+}
+
 /// The codeword positions of the message bits of the code with parity-check
 /// matrix `h`, ascending: the `message_cols` of its [`SystematicReduction`].
 /// The encoders of this module place message bit `i` at entry `i`, and

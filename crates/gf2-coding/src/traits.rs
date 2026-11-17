@@ -42,6 +42,10 @@ impl EncodeStamp {
     pub(crate) fn value(self) -> u64 {
         self.0
     }
+    /// The stamp whose [`Self::value`] is `value`, at a parsing boundary.
+    pub(crate) fn from_value(value: u64) -> Self {
+        Self(value)
+    }
 }
 
 pub mod block {
