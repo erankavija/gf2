@@ -18,10 +18,11 @@
 //! Each GF(2^32) element is a polynomial of degree < 32 stored as a little-endian `u32`, the
 //! byte-level protocol of `gf2pow32_constants.h`.
 
+mod support;
+
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
-use std::process::Command;
 
 use gf2_core::bench_seed::{derive_seed, splitmix64};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
@@ -83,22 +84,6 @@ fn write_u32_le_block<W: Write>(w: &mut W, data: &[u32]) -> std::io::Result<()> 
     Ok(())
 }
 
-fn repository_root() -> io::Result<PathBuf> {
-    let output = Command::new("git")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["rev-parse", "--show-toplevel"])
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "git rev-parse --show-toplevel failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let root = String::from_utf8(output.stdout)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(PathBuf::from(root.strip_suffix('\n').unwrap_or(&root)))
-}
-
 fn parse_args() -> io::Result<PathBuf> {
     let mut args = std::env::args().skip(1);
     let mut out = None;
@@ -117,7 +102,7 @@ fn parse_args() -> io::Result<PathBuf> {
     }
     match out {
         Some(path) => Ok(path),
-        None => Ok(repository_root()?.join("target/reference-benchmarks/gf2pow32_smoke_n16.bin")),
+        None => support::reference_benchmark_output("gf2pow32_smoke_n16.bin"),
     }
 }
 

@@ -46,10 +46,11 @@
 //! (the bit value). For GF(p) the `val` field is the canonical
 //! representative in `[0, p)`.
 
+mod support;
+
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
-use std::process::Command;
 
 use gf2_core::bench_seed::{derive_seed, splitmix64};
 use gf2_core::field::matrix::FieldMatrix;
@@ -128,29 +129,13 @@ impl Args {
         }
         let output = match output {
             Some(path) => path,
-            None => repository_root()?.join("target/reference-benchmarks/sparse_smoke_n16.bin"),
+            None => support::reference_benchmark_output("sparse_smoke_n16.bin")?,
         };
         Ok(Args {
             master_seed,
             output,
         })
     }
-}
-
-fn repository_root() -> io::Result<PathBuf> {
-    let output = Command::new("git")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["rev-parse", "--show-toplevel"])
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "git rev-parse --show-toplevel failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let root = String::from_utf8(output.stdout)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(PathBuf::from(root.strip_suffix('\n').unwrap_or(&root)))
 }
 
 fn parse_u64(s: &str) -> u64 {
