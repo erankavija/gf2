@@ -5,7 +5,7 @@ experimental = ["wrapper-scripts"]
 slow-timeout = { period = "10s", terminate-after = 1 }
 
 # The 15 s fast-tier budget accommodates CPU-bound tests under workspace
-# contention. Dropping LTO in `ci-test` favors build parallelism; benchmark
+# contention. Disabling LTO in `ci-test` favors build parallelism; benchmark
 # work continues to use `release`. Two gf2-algebra permanent cross-checks sit
 # at the top (bipedal5 and bipedal7 `test_cross_check_n14`) and neither is
 # covered by the gf2-sim override below.
