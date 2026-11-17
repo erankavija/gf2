@@ -76,13 +76,13 @@ linbox_sparse_bench: linbox_sparse_bench.cpp
 # LinBox's GaussDomain uses OpenMP-parallelised inner loops on this host.
 #
 # Runtime dependency (jit:96fde7c7): the binary loads
-# `benchmarks/expected/sparse_smoke_n16.bin` at startup and asserts
+# `/reference-benchmarks/sparse_smoke_n16.bin` at startup and asserts
 # byte-equality between the candidate output and the gf2-core
 # ground-truth recorded there. The ground-truth file is regenerated
-# on every `benchmarks/smoke.sh` run via:
+# on every `benchmarks/smoke.sh` run via the emitter's repository-root
+# default:
 #   cargo run --release -p gf2-coding \
-#     --example sparse_smoke_emit_expected --features bench-csv \
-#     -- --output benchmarks/expected/sparse_smoke_n16.bin
+#     --example sparse_smoke_emit_expected --features bench-csv
 # The path can be overridden via `--expected PATH` or the
 # `GF2_SPARSE_SMOKE_EXPECTED` env var. Use `./sparse_smoke --self-test`
 # to verify the file structure parses without running candidates.
@@ -107,7 +107,7 @@ ntl_flint_smoke: ntl_flint_smoke.cpp
 
 # GF(2^32) bitwise-equality oracle (jit:b13799ac, R2 rewrite). Direct
 # gf2-core ↔ NTL byte-equality check at n=16: loads the ground-truth
-# file `benchmarks/expected/gf2pow32_smoke_n16.bin` emitted by the
+# file `/reference-benchmarks/gf2pow32_smoke_n16.bin` emitted by the
 # Cargo example `gf2pow32_smoke_emit_expected` and asserts byte-equality
 # between NTL `mat_GF2E::mul` output and the gf2-core ground-truth.
 # Linked against NTL only.

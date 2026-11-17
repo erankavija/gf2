@@ -32,7 +32,7 @@ static inline uint64_t splitmix64(uint64_t& state) {
 
 // ─── Ground-truth file loader (mechanism (b) per jit:96fde7c7) ──────────────
 
-// One per-cell record from the binary `benchmarks/expected/sparse_smoke_n16.bin`
+// One per-cell record from `/reference-benchmarks/sparse_smoke_n16.bin`
 // emitted by the `sparse_smoke_emit_expected` Cargo example. The format is
 // documented at the top of that file.
 struct ExpectedCell {
@@ -45,7 +45,7 @@ using ExpectedTable = std::map<std::string, ExpectedCell>;
 
 static const char* kGroundTruthPathEnv = "GF2_SPARSE_SMOKE_EXPECTED";
 static const char* kGroundTruthDefaultPath =
-    "benchmarks/expected/sparse_smoke_n16.bin";
+    "/reference-benchmarks/sparse_smoke_n16.bin";
 
 // Magic bytes — must match the emitter's `MAGIC` constant.
 static const char kMagic[8] = {'G', 'F', '2', 'S', 'M', 'K', '0', '1'};
@@ -71,10 +71,9 @@ static bool load_expected(const std::string& path, ExpectedTable& out) {
     if (!f) {
         std::fprintf(stderr,
                      "[sparse_smoke] FAIL ground-truth file missing at %s; "
-                     "regenerate via `cargo run --release -p gf2-coding "
-                     "--example sparse_smoke_emit_expected --features bench-csv "
-                     "-- --output %s`\n",
-                     path.c_str(), path.c_str());
+                     "regenerate with `./benchmarks/smoke.sh` or pass "
+                     "--expected PATH\n",
+                     path.c_str());
         return false;
     }
     std::vector<uint8_t> buf((std::istreambuf_iterator<char>(f)),

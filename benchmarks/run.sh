@@ -36,8 +36,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(git -C "${HERE}" rev-parse --show-toplevel 2>/dev/null || dirname "${HERE}")"
 OUT_DIR="${GF2_BENCH_OUT:-${REPO_ROOT}/target/reference-benchmarks}"
+mkdir -p "${OUT_DIR}/results"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 RESULTS_DIR="${OUT_DIR}/results"
-mkdir -p "${RESULTS_DIR}"
 
 # ---- argument parsing ---------------------------------------------------
 RUNTIME="${GF2_RUNTIME:-podman}"
@@ -346,13 +347,14 @@ if [[ "${RUN_SMOKE_EQUALITY}" -eq 1 ]]; then
         (cd "$(dirname "${HERE}")" && \
             cargo run --release -p gf2-coding --example gf2pow32_smoke_emit_expected \
                 --features bench-csv -- \
-                --output benchmarks/expected/gf2pow32_smoke_n16.bin)
+                --output "${OUT_DIR}/gf2pow32_smoke_n16.bin")
         echo "[run.sh] running ntl_gf2pow32_smoke (gf2-core ↔ NTL) inside ${IMAGE_TAG}" >&2
         "${RUNTIME}" run --rm \
             --security-opt label=disable \
             -v "${HERE}:/work${MOUNT_OPTS}" \
+            -v "${OUT_DIR}:/reference-benchmarks${MOUNT_OPTS}" \
             "${IMAGE_TAG}" \
-            bash -c "${COMPILE_CMD} && /work/reference/ntl_gf2pow32_smoke --expected /work/expected/gf2pow32_smoke_n16.bin"
+            bash -c "${COMPILE_CMD} && /work/reference/ntl_gf2pow32_smoke --expected /reference-benchmarks/gf2pow32_smoke_n16.bin"
     fi
 fi
 
