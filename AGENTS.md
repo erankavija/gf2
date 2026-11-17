@@ -25,7 +25,7 @@ results. Optimization never relaxes mathematical or standards conformance.
 - For focused work, keep the `ci-test` profile and select a package or test
   expression, for example
   `cargo nextest run -p gf2-core --cargo-profile ci-test --profile ci`.
-- Build benchmarks under `--release`; `ci-test` drops LTO.
+- Build benchmarks under `--release`; `ci-test` disables LTO to shorten test compile time.
 - Check formatting with `cargo fmt --all -- --check` and lint with
   `cargo clippy --workspace --all-targets $(./scripts/cargo-features.sh) --features tuning-profile -- -D warnings`.
 - Build API documentation with `cargo doc --workspace $(./scripts/cargo-features.sh doc) --no-deps`;
