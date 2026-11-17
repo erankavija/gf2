@@ -11,7 +11,7 @@
 //! search interval, not statistical uncertainty. In particular, a population
 //! should resolve the target error probability with many samples. A plain
 //! degree-distribution model can miss a structured ensemble's fixed points
-//! (@/issue/3461a52a). This module performs no decoder-default selection.
+//! (@/issue/3461a52a).
 //!
 //! ```
 //! use gf2_coding::ldpc::density_evolution::{DeConfig, Ensemble};
@@ -26,7 +26,17 @@
 use rand::distributions::{Distribution, Uniform};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use rand_distr::StandardNormal;
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+use std::collections::hash_map::DefaultHasher;
 use std::fmt;
+use std::hash::{Hash, Hasher};
+
+/// Samples per independently seeded block; fixes the reproducibility partition.
+pub const DE_SAMPLE_BLOCK_SIZE: usize = 1024;
+
+/// Maximum geometric bracket expansions per factor in [`Ensemble::optimal_factor`].
+pub const DE_MAX_BRACKET_EXPANSIONS: usize = 8;
 
 /// Index of an edge population in an [`Ensemble`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,7 +135,8 @@ pub enum DeStoppingRule {
 /// fixed `de-configuration` values of @/issue/3461a52a; every field is overridable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeConfig {
-    /// Seed of a sequential `rand` 0.8 `StdRng` stream, restarted at each SNR.
+    /// Seed for independent `rand` 0.8 `StdRng` sample-block streams, keyed by
+    /// SNR, iteration, edge (or APP variable) type, phase and block index.
     pub seed: u64,
     /// Number of samples in each edge population and each variable-type APP.
     pub sample_count: usize,
@@ -133,14 +144,17 @@ pub struct DeConfig {
     pub factor_grid: Vec<f64>,
     /// Maximum width in dB of the returned failing/passing threshold interval.
     pub threshold_precision_db: f64,
-    /// Finite increasing `[lower, upper]` SNR bracket in dB; lower must fail,
-    /// upper must reach the target at each searched factor.
+    /// Finite increasing `[lower, upper]` SNR bracket in dB; lower must fail
+    /// and upper must reach the target for [`Ensemble::threshold`].
+    /// [`Ensemble::optimal_factor`] expands this bracket separately per factor.
     pub threshold_bracket_db: [f64; 2],
     /// Iteration stopping rule.
     pub stopping_rule: DeStoppingRule,
     /// Positive maximum number of flooding iterations.
     pub iteration_cap: usize,
-    /// Target node-averaged bit error probability, strictly between zero and 0.5.
+    /// Target bit error over non-known nodes, strictly between zero and 0.5:
+    /// weighted APP error divided by `sum(weight * (1 - channel.known))`.
+    /// Punctured nodes contribute to this population; known nodes do not.
     pub target_bit_error_probability: f64,
 }
 
@@ -252,15 +266,16 @@ impl fmt::Display for DeError {
 
 impl std::error::Error for DeError {}
 
-/// Final densities and node-averaged bit error probability at one SNR.
+/// Final densities and non-known-node bit error probability at one SNR.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeEvolution {
-    /// Error probability after the final iteration, averaging all variable
-    /// nodes (including punctured and known nodes); zero LLR contributes 1/2.
+    /// Error probability after the final iteration over non-known nodes,
+    /// including punctured nodes; zero LLR contributes 1/2.
     pub bit_error_probability: f64,
-    /// Final APP error probability per variable type in construction order.
+    /// Final unconditional APP error per variable type in construction order,
+    /// including its known fraction. Zero-weight types are skipped and report 0.
     pub variable_bit_error_probabilities: Vec<f64>,
-    /// Node-averaged APP error after each iteration; its length is the number
+    /// Non-known-node APP error after each iteration; its length is the number
     /// of completed iterations. The initial channel-only state is excluded.
     pub error_history: Vec<f64>,
     /// Whether any completed iteration had error strictly below the target.
@@ -346,6 +361,7 @@ impl Routes {
 #[derive(Debug, Clone)]
 pub struct Ensemble {
     rate: f64,
+    non_known_mass: f64,
     variables: Vec<VariableType>,
     variable_routes: Vec<Routes>,
     check_routes: Vec<Routes>,
@@ -355,7 +371,8 @@ impl Ensemble {
     /// Validates and compiles weighted node sockets into edge-perspective routes.
     ///
     /// Returns an error for invalid rate/weights/mixes/indices, unused edge types,
-    /// or unequal variable/check edge-type fractions. Isolated variable nodes
+    /// unequal variable/check edge-type fractions, or zero non-known mass.
+    /// Isolated variable nodes
     /// are supported; checks must have at least one socket. A degree-one check
     /// sends zero, matching the flooding decoder's empty-input convention.
     /// Route storage is at most quadratic in a node's degree.
@@ -402,6 +419,15 @@ impl Ensemble {
         for c in &mut checks {
             c.weight /= check_weight;
         }
+        let non_known_mass: f64 = variables
+            .iter()
+            .map(|v| v.weight * (1.0 - v.channel.known))
+            .sum();
+        if non_known_mass <= 0.0 {
+            return Err(DeError::InvalidEnsemble(
+                "non-known variable mass must be positive",
+            ));
+        }
         let variable_routes = (0..edge_type_count)
             .map(|e| {
                 Routes::new(
@@ -424,6 +450,7 @@ impl Ensemble {
             .collect();
         Ok(Self {
             rate,
+            non_known_mass,
             variables,
             variable_routes,
             check_routes,
@@ -466,13 +493,17 @@ impl Ensemble {
     /// Evolves channel-initialized populations at `eb_n0_db` and NMS `factor`.
     ///
     /// For a fixed binary and configuration, results are bit-identical regardless
-    /// of worker count: sampling uses a sequential seeded stream and no thread
-    /// pools. Invalid configuration, factor or nonrepresentable channel variance
-    /// returns an error. There are no message saturation bounds.
+    /// of worker count or the `parallel` feature: each [`DE_SAMPLE_BLOCK_SIZE`]
+    /// block has an independent stream keyed by seed, SNR, iteration, type and
+    /// phase. With `parallel`, blocks run in the current Rayon pool; otherwise
+    /// the same blocks run sequentially. Invalid configuration, factor or
+    /// nonrepresentable channel variance returns an error. There are no
+    /// message saturation bounds.
     ///
     /// For population size N, E edge types, V variable types, maximum degree D,
-    /// and T node types, each iteration costs O(N (E (D + log T) + V D));
-    /// population storage is O(N E), in addition to compiled ensemble routes.
+    /// and T node types, each iteration costs O(N (E (D + log T) + V (D + 1)));
+    /// message storage is O(N E), with two populations of 8-byte `f64` messages
+    /// per edge type, plus an N-element APP scratch buffer and compiled routes.
     pub fn evolve(
         &self,
         config: &DeConfig,
@@ -490,23 +521,25 @@ impl Ensemble {
             ));
         }
         let sigma = (2.0 * mean).sqrt();
-        let mut rng = StdRng::seed_from_u64(config.seed);
+        let streams = SampleStreams {
+            seed: config.seed,
+            snr_bits: eb_n0_db.to_bits(),
+        };
         let index = Uniform::new(0, config.sample_count);
         let mut variable_to_check: Vec<Vec<f64>> = self
             .variable_routes
             .iter()
-            .map(|routes| {
-                (0..config.sample_count)
-                    .map(|_| {
-                        routes
-                            .sample(&mut rng)
-                            .channel
-                            .sample(&mut rng, mean, sigma)
-                    })
-                    .collect()
+            .enumerate()
+            .map(|(edge, routes)| {
+                let mut population = vec![0.0; config.sample_count];
+                streams.fill(&mut population, 0, edge, Phase::Channel, |rng| {
+                    routes.sample(rng).channel.sample(rng, mean, sigma)
+                });
+                population
             })
             .collect();
         let mut check_to_variable = vec![vec![0.0; config.sample_count]; self.check_routes.len()];
+        let mut app_errors = vec![0.0; config.sample_count];
         let mut result = DeEvolution {
             bit_error_probability: 0.0,
             variable_bit_error_probabilities: vec![0.0; self.variables.len()],
@@ -515,52 +548,72 @@ impl Ensemble {
             variable_to_check: Vec::new(),
             check_to_variable: Vec::new(),
         };
-        for _ in 0..config.iteration_cap {
-            for (routes, population) in self.check_routes.iter().zip(&mut check_to_variable) {
-                for output in population {
-                    let route = routes.sample(&mut rng);
-                    *output = nms_message(
+        for iteration in 0..config.iteration_cap {
+            for (edge, (routes, population)) in self
+                .check_routes
+                .iter()
+                .zip(&mut check_to_variable)
+                .enumerate()
+            {
+                streams.fill(population, iteration, edge, Phase::Check, |rng| {
+                    let route = routes.sample(rng);
+                    nms_message(
                         factor,
                         route
                             .sockets
                             .iter()
-                            .map(|edge| variable_to_check[edge.0][index.sample(&mut rng)]),
-                    );
-                }
+                            .map(|edge| variable_to_check[edge.0][index.sample(rng)]),
+                    )
+                });
             }
-            for (routes, population) in self.variable_routes.iter().zip(&mut variable_to_check) {
-                for output in population {
-                    let route = routes.sample(&mut rng);
-                    let mut llr = route.channel.sample(&mut rng, mean, sigma);
+            for (edge, (routes, population)) in self
+                .variable_routes
+                .iter()
+                .zip(&mut variable_to_check)
+                .enumerate()
+            {
+                streams.fill(population, iteration, edge, Phase::Variable, |rng| {
+                    let route = routes.sample(rng);
+                    let mut llr = route.channel.sample(rng, mean, sigma);
                     for edge in &route.sockets {
-                        llr += check_to_variable[edge.0][index.sample(&mut rng)];
+                        llr += check_to_variable[edge.0][index.sample(rng)];
                     }
-                    *output = llr;
-                }
+                    llr
+                });
             }
             let mut probability = 0.0;
-            for (variable, error) in self
+            for (variable_type, (variable, error)) in self
                 .variables
                 .iter()
                 .zip(&mut result.variable_bit_error_probabilities)
+                .enumerate()
             {
-                let mut errors = 0.0;
-                for _ in 0..config.sample_count {
-                    let mut llr = variable.channel.sample(&mut rng, mean, sigma);
-                    for edge in &variable.sockets {
-                        llr += check_to_variable[edge.0][index.sample(&mut rng)];
-                    }
-                    errors += if llr < 0.0 {
-                        1.0
-                    } else if llr == 0.0 {
-                        0.5
-                    } else {
-                        0.0
-                    };
+                if variable.weight == 0.0 || variable.channel.known == 1.0 {
+                    continue;
                 }
-                *error = errors / config.sample_count as f64;
+                streams.fill(
+                    &mut app_errors,
+                    iteration,
+                    variable_type,
+                    Phase::App,
+                    |rng| {
+                        let mut llr = variable.channel.sample(rng, mean, sigma);
+                        for edge in &variable.sockets {
+                            llr += check_to_variable[edge.0][index.sample(rng)];
+                        }
+                        if llr < 0.0 {
+                            1.0
+                        } else if llr == 0.0 {
+                            0.5
+                        } else {
+                            0.0
+                        }
+                    },
+                );
+                *error = app_errors.iter().sum::<f64>() / config.sample_count as f64;
                 probability += variable.weight * *error;
             }
+            probability /= self.non_known_mass;
             result.bit_error_probability = probability;
             result.error_history.push(probability);
             result.reached_target |= probability < config.target_bit_error_probability;
@@ -575,15 +628,40 @@ impl Ensemble {
 
     /// Bisects the declared SNR bracket, returning its passing endpoint as the
     /// threshold estimate. Both endpoints are checked; an unbracketed threshold
-    /// returns an error. Each evaluation restarts the configured seed.
+    /// returns an error. The target is weighted APP error divided by the
+    /// non-known mass `sum(weight * (1 - channel.known))`, including punctured
+    /// nodes. Each SNR uses independently keyed, reproducible sampling streams.
     ///
     /// Costs O(log2(bracket width / precision)) evolution evaluations plus
     /// endpoints, with at most the declared iteration cap per evaluation.
     pub fn threshold(&self, config: &DeConfig, factor: f64) -> Result<DeThreshold, DeError> {
+        self.threshold_with_expansion(config, factor, 0)
+    }
+
+    fn threshold_with_expansion(
+        &self,
+        config: &DeConfig,
+        factor: f64,
+        max_expansions: usize,
+    ) -> Result<DeThreshold, DeError> {
         config.validate()?;
         let [mut lower, mut upper] = config.threshold_bracket_db;
-        let lower_reached_target = self.evolve(config, factor, lower)?.reached_target;
-        let upper_reached_target = self.evolve(config, factor, upper)?.reached_target;
+        let mut lower_reached_target = self.evolve(config, factor, lower)?.reached_target;
+        let mut upper_reached_target = self.evolve(config, factor, upper)?.reached_target;
+        for _ in 0..max_expansions {
+            if !lower_reached_target && upper_reached_target {
+                break;
+            }
+            let width = upper - lower;
+            if lower_reached_target {
+                lower -= width;
+                lower_reached_target = self.evolve(config, factor, lower)?.reached_target;
+            }
+            if !upper_reached_target {
+                upper += width;
+                upper_reached_target = self.evolve(config, factor, upper)?.reached_target;
+            }
+        }
         if lower_reached_target || !upper_reached_target {
             return Err(DeError::UnbracketedThreshold {
                 factor,
@@ -612,14 +690,18 @@ impl Ensemble {
     }
 
     /// Returns every grid threshold and the smallest passing threshold, breaking
-    /// exact ties toward the smaller factor. An invalid bracket at any factor
-    /// returns an error. Cost is the sum of the per-factor threshold searches.
+    /// exact ties toward the smaller factor. For each factor, a passing lower
+    /// endpoint moves down by the current bracket width and a failing upper
+    /// endpoint moves up by that width, for at most [`DE_MAX_BRACKET_EXPANSIONS`]
+    /// rounds. An unbracketed threshold after that limit, or an SNR outside
+    /// finite channel arithmetic, returns an error.
+    /// Cost is the sum of the per-factor searches, including expansion endpoints.
     pub fn optimal_factor(&self, config: &DeConfig) -> Result<DeOptimum, DeError> {
         config.validate()?;
         let per_factor: Vec<_> = config
             .factor_grid
             .iter()
-            .map(|&factor| self.threshold(config, factor))
+            .map(|&factor| self.threshold_with_expansion(config, factor, DE_MAX_BRACKET_EXPANSIONS))
             .collect::<Result<_, _>>()?;
         let optimal = *per_factor
             .iter()
@@ -633,6 +715,57 @@ impl Ensemble {
             optimal,
             per_factor,
         })
+    }
+}
+
+#[derive(Clone, Copy, Hash)]
+enum Phase {
+    Channel,
+    Check,
+    Variable,
+    App,
+}
+
+struct SampleStreams {
+    seed: u64,
+    snr_bits: u64,
+}
+
+impl SampleStreams {
+    fn fill(
+        &self,
+        population: &mut [f64],
+        iteration: usize,
+        type_index: usize,
+        phase: Phase,
+        sample: impl Fn(&mut StdRng) -> f64 + Sync,
+    ) {
+        let fill_block = |(block_index, block): (usize, &mut [f64])| {
+            let mut key = DefaultHasher::new();
+            (
+                self.seed,
+                self.snr_bits,
+                iteration,
+                type_index,
+                phase,
+                block_index,
+            )
+                .hash(&mut key);
+            let mut rng = StdRng::seed_from_u64(key.finish());
+            for output in block {
+                *output = sample(&mut rng);
+            }
+        };
+        #[cfg(feature = "parallel")]
+        population
+            .par_chunks_mut(DE_SAMPLE_BLOCK_SIZE)
+            .enumerate()
+            .for_each(fill_block);
+        #[cfg(not(feature = "parallel"))]
+        population
+            .chunks_mut(DE_SAMPLE_BLOCK_SIZE)
+            .enumerate()
+            .for_each(fill_block);
     }
 }
 

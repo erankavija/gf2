@@ -20,6 +20,151 @@ fn regular() -> Ensemble {
 }
 
 #[test]
+fn isolated_known_nodes_do_not_dilute_threshold_error() {
+    let with_known = Ensemble::new(
+        0.5,
+        1,
+        vec![
+            VariableType {
+                weight: 1.0,
+                sockets: vec![EdgeType(0); 3],
+                channel: ChannelMix::GAUSSIAN,
+            },
+            VariableType {
+                weight: 7.0,
+                sockets: vec![],
+                channel: ChannelMix::KNOWN,
+            },
+        ],
+        vec![CheckType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0); 6],
+        }],
+    )
+    .unwrap();
+    let config = config();
+    assert_eq!(
+        regular().threshold(&config, 0.75).unwrap(),
+        with_known.threshold(&config, 0.75).unwrap()
+    );
+}
+
+#[test]
+fn ensemble_without_unknown_mass_is_rejected() {
+    assert!(matches!(
+        Ensemble::new(
+            0.5,
+            1,
+            vec![
+                VariableType {
+                    weight: 1.0,
+                    sockets: vec![EdgeType(0); 3],
+                    channel: ChannelMix::KNOWN,
+                },
+                VariableType {
+                    weight: 0.0,
+                    sockets: vec![],
+                    channel: ChannelMix::GAUSSIAN,
+                },
+            ],
+            vec![CheckType {
+                weight: 1.0,
+                sockets: vec![EdgeType(0); 6],
+            }],
+        ),
+        Err(DeError::InvalidEnsemble(_))
+    ));
+}
+
+#[test]
+fn zero_weight_variable_has_no_app_samples_or_error_contribution() {
+    let ensemble = Ensemble::new(
+        0.5,
+        1,
+        vec![
+            VariableType {
+                weight: 1.0,
+                sockets: vec![EdgeType(0); 3],
+                channel: ChannelMix::GAUSSIAN,
+            },
+            VariableType {
+                weight: 0.0,
+                sockets: vec![],
+                channel: ChannelMix::ERASED,
+            },
+        ],
+        vec![CheckType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0); 6],
+        }],
+    )
+    .unwrap();
+    let expected = regular().evolve(&config(), 0.75, 1.5).unwrap();
+    let mut actual = ensemble.evolve(&config(), 0.75, 1.5).unwrap();
+    assert_eq!(actual.variable_bit_error_probabilities.pop(), Some(0.0));
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn optimal_factor_expands_brackets_for_extreme_grid_factors() {
+    let ensemble = regular();
+    let mut config = config();
+    let central = ensemble.threshold(&config, 0.75).unwrap();
+    config.threshold_bracket_db = [central.failing_eb_n0_db, central.passing_eb_n0_db];
+    config.factor_grid = vec![0.75, 0.1, 1.0];
+    assert!(matches!(
+        ensemble.threshold(&config, 0.1),
+        Err(DeError::UnbracketedThreshold { .. })
+    ));
+    let result = ensemble.optimal_factor(&config).unwrap();
+    assert_eq!(result.per_factor.len(), 3);
+    for threshold in result.per_factor {
+        assert!(threshold.passing_eb_n0_db - threshold.failing_eb_n0_db <= 0.1);
+        assert!(
+            !ensemble
+                .evolve(&config, threshold.factor, threshold.failing_eb_n0_db)
+                .unwrap()
+                .reached_target
+        );
+        assert!(
+            ensemble
+                .evolve(&config, threshold.factor, threshold.passing_eb_n0_db)
+                .unwrap()
+                .reached_target
+        );
+    }
+
+    config.factor_grid = vec![0.75];
+    config.threshold_bracket_db = [8.0, 9.0];
+    let result = ensemble.optimal_factor(&config).unwrap();
+    assert!(result.optimal.failing_eb_n0_db < 8.0);
+
+    // Even geometric expansion cannot move this bracket far enough in its limit.
+    config.threshold_bracket_db = [8.0, 8.000_001];
+    assert!(matches!(
+        ensemble.optimal_factor(&config),
+        Err(DeError::UnbracketedThreshold { .. })
+    ));
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn evolution_is_identical_with_one_and_four_workers() {
+    let mut config = config();
+    config.sample_count = 4097;
+    config.stopping_rule = DeStoppingRule::IterationCap;
+    let ensemble = regular();
+    let evolve = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| ensemble.evolve(&config, 0.75, 1.5).unwrap())
+    };
+    assert_eq!(evolve(1), evolve(4));
+}
+
+#[test]
 fn identical_inputs_give_identical_populations_and_thresholds() {
     let ensemble = regular();
     let config = config();
@@ -49,14 +194,23 @@ fn identical_inputs_give_identical_populations_and_thresholds() {
 }
 
 fn homogeneous(channel: ChannelMix) -> Ensemble {
+    let mut variables = vec![VariableType {
+        weight: 1.0,
+        sockets: vec![EdgeType(0); 3],
+        channel,
+    }];
+    if channel == ChannelMix::KNOWN {
+        // Keep a non-known error population without changing the known edges.
+        variables.push(VariableType {
+            weight: 1.0,
+            sockets: vec![],
+            channel: ChannelMix::ERASED,
+        });
+    }
     Ensemble::new(
         0.5,
         1,
-        vec![VariableType {
-            weight: 1.0,
-            sockets: vec![EdgeType(0); 3],
-            channel,
-        }],
+        variables,
         vec![CheckType {
             weight: 1.0,
             sockets: vec![EdgeType(0); 6],
@@ -71,10 +225,13 @@ fn erased_and_known_channel_limits_are_exact() {
     config.stopping_rule = DeStoppingRule::IterationCap;
     for (channel, probability, density) in [
         (ChannelMix::ERASED, 0.5, 0.0),
-        (ChannelMix::KNOWN, 0.0, f64::INFINITY),
+        (ChannelMix::KNOWN, 0.5, f64::INFINITY),
     ] {
         let result = homogeneous(channel).evolve(&config, 0.75, 0.0).unwrap();
         assert_eq!(result.bit_error_probability, probability);
+        if channel == ChannelMix::KNOWN {
+            assert_eq!(result.variable_bit_error_probabilities, vec![0.0, 0.5]);
+        }
         assert_eq!(
             result.error_history,
             vec![probability; config.iteration_cap]
@@ -222,8 +379,7 @@ fn mixed_channel_and_socket_multiplicity_have_correct_weights() {
     assert!((result.variable_bit_error_probabilities[0] - 0.5 / 16.0).abs() < 0.005);
     assert_eq!(result.variable_bit_error_probabilities[1], 0.0);
     assert!(
-        (result.bit_error_probability - result.variable_bit_error_probabilities[0] / 7.0).abs()
-            < 1e-15
+        (result.bit_error_probability - result.variable_bit_error_probabilities[0]).abs() < 1e-15
     );
 
     let mixed = Ensemble::new(
@@ -245,7 +401,8 @@ fn mixed_channel_and_socket_multiplicity_have_correct_weights() {
     )
     .unwrap();
     let result = mixed.evolve(&config, 0.75, 0.0).unwrap();
-    assert!((result.bit_error_probability - 0.125).abs() < 0.01);
+    assert!((result.variable_bit_error_probabilities[0] - 0.125).abs() < 0.01);
+    assert!((result.bit_error_probability - 0.5).abs() < 0.04);
     assert!(result.check_to_variable[0].iter().all(|&llr| llr == 0.0));
 }
 
