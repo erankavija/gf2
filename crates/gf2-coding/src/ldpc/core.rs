@@ -42,6 +42,9 @@ pub struct LdpcCode {
 impl LdpcCode {
     /// Creates an LDPC code from the (check, variable) edges of an m × n
     /// parity-check matrix.
+    ///
+    /// Beyond building H, construction stamps its content for batch-workspace
+    /// checks in one O(m + nnz(H)) traversal.
     pub fn from_edges(m: usize, n: usize, edges: &[(usize, usize)]) -> Self {
         let h = SpBitMatrixDual::from_coo(m, n, edges);
         let mut code = Self {
