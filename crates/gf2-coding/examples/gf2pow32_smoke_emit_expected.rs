@@ -18,8 +18,10 @@
 //! Each GF(2^32) element is a polynomial of degree < 32 stored as a little-endian `u32`, the
 //! byte-level protocol of `gf2pow32_constants.h`.
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::PathBuf;
+use std::process::Command;
 
 use gf2_core::bench_seed::{derive_seed, splitmix64};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
@@ -81,13 +83,31 @@ fn write_u32_le_block<W: Write>(w: &mut W, data: &[u32]) -> std::io::Result<()> 
     Ok(())
 }
 
-fn parse_args() -> String {
+fn repository_root() -> io::Result<PathBuf> {
+    let output = Command::new("git")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["rev-parse", "--show-toplevel"])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "git rev-parse --show-toplevel failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let root = String::from_utf8(output.stdout)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(PathBuf::from(root.strip_suffix('\n').unwrap_or(&root)))
+}
+
+fn parse_args() -> io::Result<PathBuf> {
     let mut args = std::env::args().skip(1);
-    let mut out = String::from("benchmarks/expected/gf2pow32_smoke_n16.bin");
+    let mut out = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--output" => {
-                out = args.next().expect("--output requires a path argument");
+                out = Some(PathBuf::from(
+                    args.next().expect("--output requires a path argument"),
+                ));
             }
             other if other.starts_with("--") => {
                 panic!("unknown flag: {other}");
@@ -95,11 +115,14 @@ fn parse_args() -> String {
             _ => {}
         }
     }
-    out
+    match out {
+        Some(path) => Ok(path),
+        None => Ok(repository_root()?.join("target/reference-benchmarks/gf2pow32_smoke_n16.bin")),
+    }
 }
 
 fn main() -> std::io::Result<()> {
-    let path = parse_args();
+    let path = parse_args()?;
 
     let db = PrimitivePolynomialDatabase::standard(32)
         .expect("primitive_polys.rs::standard(32) must return Some — Rust SSOT");
@@ -120,6 +143,12 @@ fn main() -> std::io::Result<()> {
     let c = gemm(&a, &b);
     let c_bytes = matrix_to_u32(&c, N);
 
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
     let f = File::create(&path)?;
     let mut w = BufWriter::new(f);
     w.write_all(MAGIC)?;
@@ -133,8 +162,9 @@ fn main() -> std::io::Result<()> {
     w.flush()?;
 
     eprintln!(
-        "[gf2pow32_smoke_emit_expected] wrote {path} \
-         (n={N}, a_seed=0x{a_seed:016x}, b_seed=0x{b_seed:016x}, conway=0x{db:x})"
+        "[gf2pow32_smoke_emit_expected] wrote {} \
+         (n={N}, a_seed=0x{a_seed:016x}, b_seed=0x{b_seed:016x}, conway=0x{db:x})",
+        path.display()
     );
     Ok(())
 }

@@ -49,6 +49,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
+use std::process::Command;
 
 use gf2_core::bench_seed::{derive_seed, splitmix64};
 use gf2_core::field::matrix::FieldMatrix;
@@ -92,19 +93,19 @@ struct Args {
 }
 
 impl Args {
-    fn parse() -> Self {
+    fn parse() -> io::Result<Self> {
         let argv: Vec<String> = std::env::args().collect();
         let mut master_seed = DEFAULT_MASTER_SEED;
-        let mut output = PathBuf::from("benchmarks/expected/sparse_smoke_n16.bin");
+        let mut output = None;
         let mut i = 1;
         while i < argv.len() {
             match argv[i].as_str() {
                 "--output" => {
-                    output = PathBuf::from(
+                    output = Some(PathBuf::from(
                         argv.get(i + 1)
                             .expect("--output requires an argument")
                             .clone(),
-                    );
+                    ));
                     i += 2;
                 }
                 "--master-seed" => {
@@ -118,18 +119,38 @@ impl Args {
                          [--output PATH] [--master-seed N]\n\
                          \n\
                          Defaults: master_seed=0x{DEFAULT_MASTER_SEED:016x}, \
-                         output=benchmarks/expected/sparse_smoke_n16.bin"
+                         output=target/reference-benchmarks/sparse_smoke_n16.bin (repository root)"
                     );
                     std::process::exit(0);
                 }
                 other => panic!("Unknown argument: {other}"),
             }
         }
-        Args {
+        let output = match output {
+            Some(path) => path,
+            None => repository_root()?.join("target/reference-benchmarks/sparse_smoke_n16.bin"),
+        };
+        Ok(Args {
             master_seed,
             output,
-        }
+        })
     }
+}
+
+fn repository_root() -> io::Result<PathBuf> {
+    let output = Command::new("git")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["rev-parse", "--show-toplevel"])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "git rev-parse --show-toplevel failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let root = String::from_utf8(output.stdout)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(PathBuf::from(root.strip_suffix('\n').unwrap_or(&root)))
 }
 
 fn parse_u64(s: &str) -> u64 {
@@ -851,7 +872,7 @@ fn collect_cells(master_seed: u64) -> Vec<Cell> {
 }
 
 fn main() -> io::Result<()> {
-    let args = Args::parse();
+    let args = Args::parse()?;
     eprintln!(
         "[sparse_smoke_emit_expected] master_seed=0x{:016x} output={}",
         args.master_seed,
