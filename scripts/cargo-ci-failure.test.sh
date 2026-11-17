@@ -80,7 +80,7 @@ out=$(check test "$TMP/test.out" 'FAIL .*a::broken' 'tail')
 has "$out" 'assertion failed'
 out=$(check setup "$TMP/setup.out" 'error: setup script failed' 'Starting 3')
 has "$out" 'SETUP FAIL'
-out=$(check plain "$TMP/plain.out" 'last 3 log lines' 'l2')
+out=$(check plain "$TMP/plain.out" 'last 3 log lines' '^l2$')
 has "$out" '^l5$'
 
 # Failure labels incl. compound and retry forms, an unknown future label, and
