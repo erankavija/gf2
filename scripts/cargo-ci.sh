@@ -27,10 +27,9 @@ set -euo pipefail
 # `dev/scripts/ccx1-bench-flock.sh`, which this script never takes.
 SCALAR_LANE="$(dirname "$0")/scalar-lane-tests.sh"
 
-# BUSY_HOST_OVERRIDE=1 selects the `ci-busy` nextest profile, whose per-test
-# kill absorbs host contention beyond what the `ci` tier budget is sized for.
+# Task gates report slow tests; the quiet-host epic gate selects the kill budget.
 NEXTEST_CI_PROFILE=ci
-[ -n "${BUSY_HOST_OVERRIDE:-}" ] && NEXTEST_CI_PROFILE=ci-busy
+[ "${CARGO_CI_BUDGET:-0}" = 1 ] && NEXTEST_CI_PROFILE=budget
 
 # CARGO_CI_STEPS is a PCRE over step names; only the matching steps run, so
 # `CARGO_CI_STEPS='^doc$' ./scripts/cargo-ci.sh` re-runs the doc step. A
@@ -292,6 +291,8 @@ run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-t
 run_step tracker-lifecycle-self-test sh scripts/tracker-lifecycle.test.sh
 run_step tuning-campaign-launcher-syntax bash -n dev/scripts/tuning-extent-campaign.sh
 run_step gpu-lock-wrapper bash scripts/nextest-gpu-lock.test.sh
+run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
+run_step test-budgets-gate bash scripts/test-budgets-gate.test.sh
 run_step failure-report-self-test bash scripts/cargo-ci-failure.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
