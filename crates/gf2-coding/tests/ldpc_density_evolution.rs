@@ -1,0 +1,345 @@
+use gf2_coding::ldpc::density_evolution::{
+    ChannelMix, CheckType, DeConfig, DeError, DeStoppingRule, EdgeType, Ensemble, VariableType,
+};
+
+fn config() -> DeConfig {
+    DeConfig {
+        seed: 3461,
+        sample_count: 1024,
+        factor_grid: vec![0.75, 1.0],
+        threshold_precision_db: 0.1,
+        threshold_bracket_db: [-4.0, 8.0],
+        stopping_rule: DeStoppingRule::TargetOrCap,
+        iteration_cap: 8,
+        target_bit_error_probability: 0.01,
+    }
+}
+
+fn regular() -> Ensemble {
+    Ensemble::degree_distributions(&[(3, 1.0)], &[(6, 1.0)]).unwrap()
+}
+
+#[test]
+fn identical_inputs_give_identical_populations_and_thresholds() {
+    let ensemble = regular();
+    let config = config();
+    assert_eq!(
+        ensemble.evolve(&config, 0.75, 1.5).unwrap(),
+        ensemble.evolve(&config, 0.75, 1.5).unwrap()
+    );
+    let first = ensemble.optimal_factor(&config).unwrap();
+    assert_eq!(first, ensemble.optimal_factor(&config).unwrap());
+    assert_eq!(first.per_factor.len(), config.factor_grid.len());
+    for threshold in &first.per_factor {
+        assert!(first.optimal.passing_eb_n0_db <= threshold.passing_eb_n0_db);
+        assert!(threshold.passing_eb_n0_db - threshold.failing_eb_n0_db <= 0.1);
+        assert!(
+            !ensemble
+                .evolve(&config, threshold.factor, threshold.failing_eb_n0_db)
+                .unwrap()
+                .reached_target
+        );
+        assert!(
+            ensemble
+                .evolve(&config, threshold.factor, threshold.passing_eb_n0_db)
+                .unwrap()
+                .reached_target
+        );
+    }
+}
+
+fn homogeneous(channel: ChannelMix) -> Ensemble {
+    Ensemble::new(
+        0.5,
+        1,
+        vec![VariableType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0); 3],
+            channel,
+        }],
+        vec![CheckType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0); 6],
+        }],
+    )
+    .unwrap()
+}
+
+#[test]
+fn erased_and_known_channel_limits_are_exact() {
+    let mut config = config();
+    config.stopping_rule = DeStoppingRule::IterationCap;
+    for (channel, probability, density) in [
+        (ChannelMix::ERASED, 0.5, 0.0),
+        (ChannelMix::KNOWN, 0.0, f64::INFINITY),
+    ] {
+        let result = homogeneous(channel).evolve(&config, 0.75, 0.0).unwrap();
+        assert_eq!(result.bit_error_probability, probability);
+        assert_eq!(
+            result.error_history,
+            vec![probability; config.iteration_cap]
+        );
+        for population in result
+            .variable_to_check
+            .iter()
+            .chain(&result.check_to_variable)
+        {
+            assert!(population.iter().all(|&value| value == density));
+        }
+    }
+}
+
+#[test]
+fn typed_check_recovers_punctured_variable_from_known_neighbor() {
+    // A degree-two check transfers certainty from edge 0 to edge 1.
+    let ensemble = Ensemble::new(
+        0.5,
+        2,
+        vec![
+            VariableType {
+                weight: 1.0,
+                sockets: vec![EdgeType(0)],
+                channel: ChannelMix::KNOWN,
+            },
+            VariableType {
+                weight: 1.0,
+                sockets: vec![EdgeType(1)],
+                channel: ChannelMix::ERASED,
+            },
+        ],
+        vec![CheckType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0), EdgeType(1)],
+        }],
+    )
+    .unwrap();
+    let result = ensemble.evolve(&config(), 0.75, 0.0).unwrap();
+    assert_eq!(result.variable_bit_error_probabilities, vec![0.0, 0.0]);
+    assert!(result.check_to_variable[0].iter().all(|&x| x == 0.0));
+    assert!(result.check_to_variable[1]
+        .iter()
+        .all(|&x| x == f64::INFINITY));
+    assert!(result.variable_to_check[1].iter().all(|&x| x == 0.0));
+}
+
+#[test]
+fn awgn_error_probability_falls_with_eb_n0() {
+    let mut config = config();
+    config.sample_count = 8192;
+    config.stopping_rule = DeStoppingRule::IterationCap;
+    let ensemble = regular();
+    let low = ensemble.evolve(&config, 0.75, -2.0).unwrap();
+    let high = ensemble.evolve(&config, 0.75, 4.0).unwrap();
+    assert!(low.bit_error_probability > 0.05);
+    assert!(high.bit_error_probability < low.bit_error_probability / 10.0);
+}
+
+#[test]
+fn equal_thresholds_prefer_smallest_factor_regardless_of_grid_order() {
+    let mut config = config();
+    config.factor_grid = vec![1.0, 0.75, 0.5];
+    config.threshold_precision_db = 12.0;
+    let result = regular().optimal_factor(&config).unwrap();
+    assert_eq!(result.optimal.factor, 0.5);
+    assert_eq!(
+        result
+            .per_factor
+            .iter()
+            .map(|t| t.factor)
+            .collect::<Vec<_>>(),
+        config.factor_grid
+    );
+    assert!(result.per_factor.iter().all(|t| t.passing_eb_n0_db == 8.0));
+}
+
+#[test]
+fn irregular_edge_distribution_matches_node_weighted_ensemble() {
+    let distribution = Ensemble::degree_distributions(&[(2, 0.5), (4, 0.5)], &[(6, 1.0)]).unwrap();
+    // Two degree-2 nodes and one degree-4 node have equal edge fractions.
+    let nodes = Ensemble::new(
+        5.0 / 9.0,
+        1,
+        vec![
+            VariableType {
+                weight: 2.0,
+                sockets: vec![EdgeType(0); 2],
+                channel: ChannelMix::GAUSSIAN,
+            },
+            VariableType {
+                weight: 1.0,
+                sockets: vec![EdgeType(0); 4],
+                channel: ChannelMix::GAUSSIAN,
+            },
+        ],
+        vec![CheckType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0); 6],
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        distribution.evolve(&config(), 0.75, 1.0).unwrap(),
+        nodes.evolve(&config(), 0.75, 1.0).unwrap()
+    );
+}
+
+#[test]
+fn mixed_channel_and_socket_multiplicity_have_correct_weights() {
+    // The degree-two check passes the known
+    // fraction (3/4 of sockets) on; a degree-two erased variable then has APP
+    // zero only when both incoming messages were erased: (1/4)^2.
+    let ensemble = Ensemble::new(
+        0.5,
+        1,
+        vec![
+            VariableType {
+                weight: 1.0,
+                sockets: vec![EdgeType(0); 2],
+                channel: ChannelMix::ERASED,
+            },
+            VariableType {
+                weight: 6.0,
+                sockets: vec![EdgeType(0)],
+                channel: ChannelMix::KNOWN,
+            },
+        ],
+        vec![CheckType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0); 2],
+        }],
+    )
+    .unwrap();
+    let mut config = config();
+    config.sample_count = 16_384;
+    config.iteration_cap = 1;
+    let result = ensemble.evolve(&config, 0.75, 0.0).unwrap();
+    let known_fraction = result.check_to_variable[0]
+        .iter()
+        .filter(|v| v.is_infinite())
+        .count() as f64
+        / config.sample_count as f64;
+    assert!((known_fraction - 0.75).abs() < 0.02);
+    assert!((result.variable_bit_error_probabilities[0] - 0.5 / 16.0).abs() < 0.005);
+    assert_eq!(result.variable_bit_error_probabilities[1], 0.0);
+    assert!(
+        (result.bit_error_probability - result.variable_bit_error_probabilities[0] / 7.0).abs()
+            < 1e-15
+    );
+
+    let mixed = Ensemble::new(
+        0.5,
+        1,
+        vec![VariableType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0)],
+            channel: ChannelMix {
+                gaussian: 0.0,
+                erased: 0.25,
+                known: 0.75,
+            },
+        }],
+        vec![CheckType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0)],
+        }],
+    )
+    .unwrap();
+    let result = mixed.evolve(&config, 0.75, 0.0).unwrap();
+    assert!((result.bit_error_probability - 0.125).abs() < 0.01);
+    assert!(result.check_to_variable[0].iter().all(|&llr| llr == 0.0));
+}
+
+#[test]
+fn gaussian_channel_has_natural_log_llr_mean_and_variance() {
+    let ensemble = Ensemble::new(
+        0.5,
+        1,
+        vec![VariableType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0)],
+            channel: ChannelMix::GAUSSIAN,
+        }],
+        vec![CheckType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0)],
+        }],
+    )
+    .unwrap();
+    let mut config = config();
+    config.sample_count = 16_384;
+    config.iteration_cap = 1;
+    let result = ensemble.evolve(&config, 0.75, 0.0).unwrap();
+    let llrs = &result.variable_to_check[0];
+    let mean = llrs.iter().sum::<f64>() / llrs.len() as f64;
+    let variance = llrs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / llrs.len() as f64;
+    assert!((mean - 2.0).abs() < 0.06);
+    assert!((variance - 4.0).abs() < 0.15);
+    // Q(sqrt(2 R Eb/N0)) = Q(1) for rate 1/2 at 0 dB.
+    assert!((result.bit_error_probability - 0.158655).abs() < 0.01);
+}
+
+#[test]
+fn fixed_configuration_declares_grid_and_precisions() {
+    let dvb = DeConfig::dvb_t2(1024, 50, 1e-4, [0.0, 5.0]);
+    let nr = DeConfig::nr(1024, 50, 1e-4, [0.0, 5.0]);
+    assert_eq!(dvb.seed, 3461);
+    assert_eq!(dvb.factor_grid.first(), Some(&0.5));
+    assert_eq!(dvb.factor_grid.last(), Some(&1.0));
+    assert!(dvb
+        .factor_grid
+        .windows(2)
+        .all(|w| w[1] - w[0] <= 0.025 + 1e-15));
+    assert_eq!(dvb.threshold_precision_db, 0.05);
+    assert_eq!(nr.threshold_precision_db, 0.1);
+}
+
+#[test]
+fn rejects_invalid_inputs_and_unbracketed_searches() {
+    let ensemble = regular();
+    let mut config = config();
+    config.sample_count = 0;
+    assert!(matches!(
+        ensemble.evolve(&config, 0.75, 1.0),
+        Err(DeError::InvalidConfig(_))
+    ));
+    config.sample_count = 1024;
+    assert!(matches!(
+        ensemble.evolve(&config, 0.0, 1.0),
+        Err(DeError::InvalidFactor)
+    ));
+    assert!(ensemble.evolve(&config, 0.75, f64::NAN).is_err());
+    config.threshold_bracket_db = [8.0, 9.0];
+    assert!(matches!(
+        ensemble.threshold(&config, 0.75),
+        Err(DeError::UnbracketedThreshold { .. })
+    ));
+    assert!(Ensemble::degree_distributions(&[(0, 1.0)], &[(6, 1.0)]).is_err());
+    assert!(Ensemble::degree_distributions(&[(6, 1.0)], &[(3, 1.0)]).is_err());
+    assert!(Ensemble::new(
+        0.5,
+        2,
+        vec![VariableType {
+            weight: 1.0,
+            sockets: vec![EdgeType(0)],
+            channel: ChannelMix::GAUSSIAN,
+        }],
+        vec![CheckType {
+            weight: 1.0,
+            sockets: vec![EdgeType(1)]
+        }]
+    )
+    .is_err());
+}
+
+#[test]
+#[ignore = "slow: population DE of regular (3,6), cap 200, against the 1.212 dB discrete-DE estimate"]
+fn regular_3_6_nms_threshold_matches_discrete_de() {
+    let config = DeConfig::dvb_t2(262_144, 200, 1e-4, [1.0, 1.4]);
+    let start = std::time::Instant::now();
+    let threshold = regular().threshold(&config, 0.75).unwrap();
+    eprintln!(
+        "regular (3,6) NMS 0.75: {threshold:?}; elapsed {:?}",
+        start.elapsed()
+    );
+    assert!((threshold.passing_eb_n0_db - 1.212).abs() <= config.threshold_precision_db);
+}
