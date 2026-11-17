@@ -68,7 +68,7 @@ fn point(
     let max_frames = setting("GF2_LAYERED_FER_FRAMES", 200_000);
     let target_errors = setting("GF2_LAYERED_FER_ERRORS", 100);
     let algorithm = flooding_algorithm(&layered);
-    let k = encoder.k();
+    let k = gf2_coding::traits::BlockEncoder::k(encoder);
     let rate = k as f64 / code.n() as f64;
     let variance = 1.0 / (2.0 * rate * 10f64.powf(ebn0_db / 10.0));
     let errors = [AtomicUsize::new(0), AtomicUsize::new(0)];
@@ -98,7 +98,10 @@ fn point(
                         let stream = ((first + chunk) as u64) << 20;
                         let mut rng = StdRng::seed_from_u64(seed ^ stream);
                         for _ in 0..CHUNK {
-                            let message = BitVec::random(encoder.k(), &mut rng);
+                            let message = BitVec::random(
+                                gf2_coding::traits::BlockEncoder::k(encoder),
+                                &mut rng,
+                            );
                             let codeword = encoder.encode(&message);
                             let llrs: Vec<Llr> = (0..codeword.len())
                                 .map(|i| {

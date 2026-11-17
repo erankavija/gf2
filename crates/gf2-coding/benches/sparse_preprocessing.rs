@@ -27,8 +27,8 @@ fn main() {
     println!("✓ Encoder created in {:.2}s", elapsed.as_secs_f64());
     println!();
 
-    let k = encoder.k();
-    let n = encoder.n();
+    let k = gf2_coding::traits::BlockEncoder::k(&encoder);
+    let n = gf2_coding::traits::BlockEncoder::n(&encoder);
     let g_size = k * n;
 
     let estimated_nnz = g_size / 2;
@@ -46,7 +46,7 @@ fn main() {
     println!();
 
     use gf2_core::BitVec;
-    let message = BitVec::zeros(encoder.k());
+    let message = BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
 
     println!("Benchmarking encoding speed (100 iterations)...");
     let start = Instant::now();
@@ -56,7 +56,8 @@ fn main() {
     let encode_elapsed = start.elapsed();
 
     let per_encode = encode_elapsed.as_secs_f64() / 100.0;
-    let throughput_mbps = (encoder.n() as f64 / 1_000_000.0) / per_encode;
+    let throughput_mbps =
+        (gf2_coding::traits::BlockEncoder::n(&encoder) as f64 / 1_000_000.0) / per_encode;
 
     println!("  Time per encode: {:.3} ms", per_encode * 1000.0);
     println!("  Throughput: {:.1} Mbps", throughput_mbps);

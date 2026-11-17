@@ -117,8 +117,8 @@ fn use_cache(cache_dir: &Path) {
         println!(
             "  DVB-T2 {} (n={}, k={}): {:?}",
             name,
-            encoder.n(),
-            encoder.k(),
+            gf2_coding::traits::BlockEncoder::n(&encoder),
+            gf2_coding::traits::BlockEncoder::k(&encoder),
             create_time
         );
 
@@ -131,15 +131,15 @@ fn use_cache(cache_dir: &Path) {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
     let encoder = LdpcEncoder::with_cache(code, &cache);
 
-    let message = gf2_core::BitVec::zeros(encoder.k());
+    let message = gf2_core::BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
     let encode_start = Instant::now();
     let _codeword = encoder.encode(&message);
     let encode_time = encode_start.elapsed();
 
     println!(
         "✓ Encoded {} bits → {} bits in {:?}",
-        encoder.k(),
-        encoder.n(),
+        gf2_coding::traits::BlockEncoder::k(&encoder),
+        gf2_coding::traits::BlockEncoder::n(&encoder),
         encode_time
     );
 

@@ -28,10 +28,12 @@ fn bench_ldpc_encode_single(c: &mut Criterion) {
         None => LdpcEncoder::new(code.clone()),
     };
 
-    let message = BitVec::zeros(encoder.k());
+    let message = BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
 
     let mut group = c.benchmark_group("ldpc_encode_single");
-    group.throughput(Throughput::Bytes(encoder.k() as u64 / 8));
+    group.throughput(Throughput::Bytes(
+        gf2_coding::traits::BlockEncoder::k(&encoder) as u64 / 8,
+    ));
 
     group.bench_function("dvb_t2_normal_rate_3_5", |b| {
         b.iter(|| black_box(encoder.encode(black_box(&message))));

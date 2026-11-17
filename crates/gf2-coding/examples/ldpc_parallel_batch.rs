@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::new(base, 16));
     let encoder = LdpcEncoder::new(code.clone());
     let messages: Vec<BitVec> = (0..64)
-        .map(|seed| BitVec::random_seeded(encoder.k(), seed))
+        .map(|seed| BitVec::random_seeded(gf2_coding::traits::BlockEncoder::k(&encoder), seed))
         .collect();
     let frames: Vec<Vec<Llr>> = messages
         .iter()

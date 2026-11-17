@@ -23,9 +23,19 @@ fn main() {
     let mut decoder = LdpcDecoder::new(code);
 
     println!("Testing DVB-T2 Short Rate 3/5:");
-    println!("  n = {} (codeword length)", encoder.n());
-    println!("  k = {} (message length)", encoder.k());
-    println!("  r = {} (parity length)\n", encoder.n() - encoder.k());
+    println!(
+        "  n = {} (codeword length)",
+        gf2_coding::traits::BlockEncoder::n(&encoder)
+    );
+    println!(
+        "  k = {} (message length)",
+        gf2_coding::traits::BlockEncoder::k(&encoder)
+    );
+    println!(
+        "  r = {} (parity length)\n",
+        gf2_coding::traits::BlockEncoder::n(&encoder)
+            - gf2_coding::traits::BlockEncoder::k(&encoder)
+    );
 
     println!("Test 1: Error-free roundtrip");
     test_roundtrip(&encoder, &mut decoder, 0);
@@ -42,21 +52,21 @@ fn test_roundtrip(encoder: &LdpcEncoder, decoder: &mut LdpcDecoder, num_errors: 
     use rand::Rng;
 
     let mut rng = rand::thread_rng();
-    let mut message = gf2_core::BitVec::zeros(encoder.k());
-    for i in 0..encoder.k() {
+    let mut message = gf2_core::BitVec::zeros(gf2_coding::traits::BlockEncoder::k(encoder));
+    for i in 0..gf2_coding::traits::BlockEncoder::k(encoder) {
         if rng.gen_bool(0.5) {
             message.set(i, true);
         }
     }
 
     let codeword = encoder.encode(&message);
-    assert_eq!(codeword.len(), encoder.n());
+    assert_eq!(codeword.len(), gf2_coding::traits::BlockEncoder::n(encoder));
 
     let mut received = codeword.clone();
     if num_errors > 0 {
         let mut error_positions = Vec::new();
         while error_positions.len() < num_errors {
-            let pos = rng.gen_range(0..encoder.n());
+            let pos = rng.gen_range(0..gf2_coding::traits::BlockEncoder::n(encoder));
             if !error_positions.contains(&pos) {
                 error_positions.push(pos);
             }
@@ -68,7 +78,7 @@ fn test_roundtrip(encoder: &LdpcEncoder, decoder: &mut LdpcDecoder, num_errors: 
     }
 
     // Use finite values for numerical stability
-    let llrs: Vec<Llr> = (0..encoder.n())
+    let llrs: Vec<Llr> = (0..gf2_coding::traits::BlockEncoder::n(encoder))
         .map(|i| Llr::new(if received.get(i) { -10.0 } else { 10.0 }))
         .collect();
 
@@ -78,8 +88,8 @@ fn test_roundtrip(encoder: &LdpcEncoder, decoder: &mut LdpcDecoder, num_errors: 
         let decoded_cw = result.decoded_bits;
 
         // Extract message bits (first k bits for systematic code)
-        let mut decoded_msg = gf2_core::BitVec::zeros(encoder.k());
-        for i in 0..encoder.k() {
+        let mut decoded_msg = gf2_core::BitVec::zeros(gf2_coding::traits::BlockEncoder::k(encoder));
+        for i in 0..gf2_coding::traits::BlockEncoder::k(encoder) {
             decoded_msg.set(i, decoded_cw.get(i));
         }
 

@@ -13,7 +13,7 @@ fn main() {
 
     let encoder = LdpcEncoder::with_cache(code, &cache);
 
-    let k = encoder.k();
+    let k = gf2_coding::traits::BlockEncoder::k(&encoder);
     let message = BitVec::zeros(k);
 
     for _ in 0..1000 {
