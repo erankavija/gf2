@@ -354,19 +354,56 @@
     },
     {
      "short_id": "9a1b24fc",
-     "status": "branch B rework dispatched (merge main, finish REQ-05/06 LDPC/RU); reviewer Codex",
+     "status": "B rework 1 at 783fb2716 (B1 cache stamp, B2 unprepared validation, B3 dimension calls); Codex re-review running; merge of main waits for D-15 limit removal",
      "branch": "worktree-agent-9a1b24fc-b",
      "dispatches": [
       {
        "vendor": "claude",
        "model": "opus",
        "task": "branch B rework: trait integration across core.rs and RU, alternation after Codex f970febd"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "review: FAIL B1-B3"
+      },
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "rework 1 (same worker, context kept)"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "re-review"
       }
      ]
     },
     {
      "short_id": "b88f2240",
-     "status": "brief drafted; dispatches (Codex gpt-6.1-sol high) when the cargo slot frees"
+     "status": "e770076e3 reviewed PASS (Claude Opus) with F1-F5; rework 1 for F1 error population and F2 block substreams before results are pinned",
+     "branch": "worktree-agent-b88f2240",
+     "dispatches": [
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "implementation"
+      },
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "review: PASS, 5 non-blocking"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "rework 1"
+      }
+     ]
     }
    ]
   }
@@ -412,14 +449,17 @@
   "9a1b24fc": 3,
   "3461a52a": 3,
   "9a1b24fc-A": 2,
-  "f970febd": 1
+  "f970febd": 1,
+  "9a1b24fc-b": 1,
+  "b88f2240": 1
  },
  "surfaced_pitfalls": [
   "The window runner waits for a quiet host only before its first job; a single-core job queued after a multi-worker job starts in that job's load tail. Order single-core lines first or add a per-job quiet wait. Tracked as bb28cf4f.",
   "Gate runs on the main checkout stall the other lead's merges; a fast-tier test timed out at 15 s under three concurrent worker builds. Run cargo-ci when worker builds are idle.",
   "jit doc add scans linked documents for assets by default; use --skip-scan for pinned historical pages",
   "The window runs under the systemd user manager: PATH=/usr/local/bin:/usr/bin and no ROCM_PATH. hipcc then omits the ROCm include directory (93df507a fixes the build script).",
-  "6379e04e code-review F1 (advisory, pre-existing): the allocation witness in crates/gf2-coding/tests/support/fresh_tuning_process.rs checks buffer shape only; 9a1b24fc branch A replaces it with the counting allocator."
+  "6379e04e code-review F1 (advisory, pre-existing): the allocation witness in crates/gf2-coding/tests/support/fresh_tuning_process.rs checks buffer shape only; 9a1b24fc branch A replaces it with the counting allocator.",
+  "2026-11-17: the tracked-budget hook refused merging main into branches older than 93d6c6998; resolved by charter D-15 (no tree limit)."
  ],
  "started_at": "2026-11-12T00:00:00Z",
  "decisions": [
