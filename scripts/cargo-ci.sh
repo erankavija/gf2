@@ -304,15 +304,17 @@ run_step clippy cargo clippy --workspace --all-targets $FEAT_FLAGS --features tu
 run_step fmt    cargo fmt --all -- --check
 
 # The shared doc mode keeps doc and doctest features independent of the host.
+# The three doc steps build under `ci-test` so they reuse the test build's
+# artifacts and skip release-mode LTO.
 DOC_FEAT_FLAGS=$("$CARGO_FEATURES" doc)
-run_step doc     env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --release --no-deps $DOC_FEAT_FLAGS
-run_step doctest cargo test --doc --workspace --release $DOC_FEAT_FLAGS
+run_step doc     env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --profile ci-test --no-deps $DOC_FEAT_FLAGS
+run_step doctest cargo test --doc --workspace --profile ci-test $DOC_FEAT_FLAGS
 
 # Documents every gf2-coding item the workspace feature selection above leaves
 # out. The `hip` feature compiles only where hipcc exists, so hosts without it
 # document the remaining features.
 CODING_DOC_FEAT_FLAGS=$("$CARGO_FEATURES" simd,parallel,visualization,bench-csv,sim-observability,tuning-profile,test-support)
-run_step doc-coding env RUSTDOCFLAGS="-D warnings" cargo doc -p gf2-coding --release --no-deps $CODING_DOC_FEAT_FLAGS
+run_step doc-coding env RUSTDOCFLAGS="-D warnings" cargo doc -p gf2-coding --profile ci-test --no-deps $CODING_DOC_FEAT_FLAGS
 
 # The gf2_tuning_baked cfg is not a Cargo feature, so --all-features never
 # builds it; this scoped step executes the
