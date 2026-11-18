@@ -19,7 +19,7 @@ target, a Cargo path (a TOML basic or literal string), a Rust include or a
 path-named data member's string belongs to that extractor alone; the data
 check leaves to `CARGO_PATH` exactly the strings it extracts. Each reference
 is normalized once, from its extractor's base, into a repository path; its
-membership, store and branch lookups, ignore rules, exception match and
+membership, store and commit lookups, ignore rules, exception match and
 fault text all use that path, and an inline name's fault
 names its own-directory reading. A `..` that climbs above the root resolves
 nowhere: it faults as written and no ignore rule or planned path excuses it.
@@ -56,36 +56,47 @@ identifier of the projection between the `jit:invariants` markers of
 `AGENTS.md`, with or without the tracker store.
 
 A tracker reference is a path under `.jit/` named in text. The data root is
-`JIT_DATA_DIR` when set, otherwise `.jit` under the repository root, and the
-store is mounted when the data root holds `index.json`. The files of the store
+`JIT_DATA_DIR` when set, otherwise `.jit` under the repository root. A linked
+worktree has no store of its own: a plain run there checks no tracker prose,
+refuses a `.jit` of the worktree's own as a stale or worktree-local store, and
+its no-store note names the `scripts/tracker-env` form, which sets
+`JIT_DATA_DIR` to the primary checkout's store. Through that form the
+shared store's prose is judged against the worktree's own tree, which can be
+older than the store: merge `main` first. The CI contract's plain run in
+a worktree thus judges the code tree alone, not the shared store's state.
+The store is mounted when the data root holds `index.json`. The files of the store
 are the tracked and the untracked unignored files of the git repository that
 contains the data root, whether that is the code repository or the store's own.
 With the store mounted a tracker reference must name one of them or a path the
 ignore rules of the store's repository cover; the code repository's ignore
 rules excuse no tracker reference. Equivalent spellings, with `.` and `..`
 components crossing into or out of `.jit/`, normalize to one path and so use
-the same files, branch trees and ignore rules. Without a store,
+the same files and ignore rules. Without a store,
 as on a fresh clone or a CI runner, tracker references pass and the checker
 prints how many it left unchecked; every other check runs.
 
-When the data root is `.jit` under the repository root, the files of the store
-are scanned as `.jit/` paths, so issue records and archive records are checked
-under their exception entries whichever repository tracks them. When the data
-root lies elsewhere, as for a linked worktree sharing the primary checkout's
-store, that prose is written against other branches: issue records and archive
-records are skipped with a printed count. In an issue record, a tracker path
+The files of the mounted store are scanned as `.jit/` paths wherever the data
+root lies, including outside a linked worktree. Issue records and archive
+records are checked under their exception entries whichever repository tracks
+them. In an issue record, a tracker path
 in prose or a document entry resolves only against the mounted store's files
 or its ignore rules. A pinned document link to a repository path resolves in
-that commit's tree; an unpinned repository link, a document asset and a
-repository path of the prose resolve in the checkout or in the tree of a local
-branch head, which all checkouts of the host share.
+that commit's tree; its assets resolve there or in the checkout. An unpinned
+repository link, its assets and an unqualified repository path of issue or archive
+prose resolve only in the checkout.
+Issue and archive prose accepts `<commit>:<path>` when the prefix has 7–40 hex
+digits. A normalized repository path resolves in the uniquely named ancestor
+commit's tree. A normalized tracker path follows the usual store rules.
+Shorter prefixes retain plain-path rules.
+Local branches play no part in resolution or exceptions:
+references are judged as in a fresh clone at the same tree with the same store.
 
 Every exception is an entry of `reference-exceptions.toml` beside this script,
 with its reason; `path` is a glob or a list of globs. An entry with `planned`
-excuses only paths that never existed: a path some commit deleted or moved
-away is a removed path, not a planned one. An entry with `history = "closed"` excuses nothing by
-itself; it lets a closed issue's prose name evidence and invariants the tree no
-longer holds. The code holds two limits of its own. A file over
+excuses paths to come in open issues, except paths deleted or moved away in
+the checkout's history (commits reachable from `HEAD`). An entry with
+`history = "closed"` excuses nothing by itself; it lets a closed issue's prose
+name evidence and invariants the tree no longer holds. The code holds two limits of its own. A file over
 `MAX_TEXT_BYTES` (4 MiB) is not read, since no tracked text file approaches
 it. A fault whose target git ignores is run output and passes, except a bare
 evidence name, which has no location for the ignore rules to match; a tracker
@@ -123,7 +134,11 @@ TEMP_WRITER = re.compile(
     r"|\b(?:tee|mktemp|flock|mkdir|touch)\s+(?:-[\w]+\s+)*)\s*[`\"']?$"
 )
 ROOTS = r"(?:\.agents|\.cargo|\.config|\.github|\.jit|benchmarks|contrib|crates|dev|docs|experiments|packages|proofs|scripts)"
-REPOSITORY_PATH = re.compile(rf"(?<![\w./+~}}-])/?({ROOTS}/[\w.+=-]+(?:/[\w.+=-]+)*)")
+PATH_COMPONENTS = r"[\w.+=-]+(?:/[\w.+=-]+)*"
+REPOSITORY_PATH = re.compile(rf"(?<![\w./+~}}-])/?({ROOTS}/{PATH_COMPONENTS})")
+QUALIFIED_PATH = re.compile(
+    rf"(?<![\w./+~}}-])([0-9a-fA-F]{{7,40}}):/?((?:{ROOTS}/|(?:\.\.?/)+){PATH_COMPONENTS})/?"
+)
 RELATIVE_PATH = re.compile(r"(?<![\w./+-])((?:\.\./)+[\w.+=-]+(?:/[\w.+=-]+)*)")
 INLINE_PATH = re.compile(r"`((?!10\.\d)[\w.+=-]+(?:/[\w.+=-]+)*/[\w+=-]+\.\w+)`")
 MARKDOWN_LINK = re.compile(r"\]\((?!https?:|mailto:|#)([^)#\s]+)")
@@ -169,8 +184,6 @@ PROJECTION = re.compile(r"<!-- jit:invariants:begin -->(.*?)<!-- jit:invariants:
 PROJECTED_ID = re.compile(r"^- \*\*([\w-]+)\*\*", re.MULTILINE)
 STORE = ".jit"
 STORE_INDEX = "index.json"
-# Issue records and archive records: the prose a shared store holds for every branch.
-STORE_RECORD = re.compile(r"\.jit/(?:issues/[^/]+\.json|archive-evidence/.+)$")
 TARGET_DIR = re.compile(r"(?<![\w.-])target/")
 WRITER_SUFFIXES = (".rs", ".py", ".sh", ".c", ".cpp", ".h", ".hip")
 # A string literal whose last path component is a file name.
@@ -280,6 +293,7 @@ def faults_in(
     written: frozenset[str] = frozenset(),
     invariants: frozenset[str] | None = None,
     owned: dict[int, list[tuple[int, int]]] | None = None,
+    trees: Trees | None = None,
 ) -> list[str]:
     """`base` is the directory relative references resolve against.
 
@@ -291,6 +305,7 @@ def faults_in(
     A match inside the span of a Markdown link target, a Cargo path, a Rust
     include or an `owned` value belongs to that extractor alone, so each
     reference resolves once from the base its own syntax names.
+    `trees` enables ancestor-qualified repository paths in store prose only.
     """
     faults = []
     markdown = base is not None or path.endswith(".md")
@@ -315,6 +330,20 @@ def faults_in(
             if applies
             for match in pattern.finditer(line)
         ] + [span for span, _ in cargo] + owned.get(number, [])
+        historical = []
+        if trees is not None:
+            for match in QUALIFIED_PATH.finditer(line):
+                revision, spelling = match.groups()
+                spelling = _trimmed(spelling)
+                target = _reference("", spelling)
+                historical.append(match.span())
+                if target is None:
+                    faults.append(f"{path}:{number}: {revision}:{spelling} — commit does not hold the path")
+                elif _tracker(target):
+                    faults += unresolved(spelling, target)
+                elif reason := trees.prose_fault(revision, target):
+                    faults.append(f"{path}:{number}: {revision}:{target} — {reason}")
+            spans += historical
         if prose and evidence:
             faults += [
                 f"{path}:{number}: {name}"
@@ -374,7 +403,10 @@ def faults_in(
                     continue
                 if not _resolves(inline, base, known):
                     faults += unresolved(inline, _reference(base, inline))
-            for link in MARKDOWN_LINK.findall(line):
+            for match in MARKDOWN_LINK.finditer(line):
+                if _within(match.span(1), historical):
+                    continue
+                link = match.group(1)
                 if not TEMPLATE.search(link):
                     faults += unresolved(link, _reference("" if link.startswith("/") else base, link))
     # Extractors that read one spelling yield the same resolved path.
@@ -608,25 +640,17 @@ def issue_faults(
     A link is a document entry's `path` and the `resolved_path` of each of its
     non-external assets; git-ignored build output such as `target/doc` passes.
     With `trees`, a repository link pinned to a commit resolves in that commit's
-    tree, and an unpinned repository link or a repository path of the prose also
-    in a local branch head's tree. A tracker path resolves only against the store.
+    tree; other links and unqualified prose paths resolve only in the checkout.
+    A tracker path resolves only against the store.
 
     `history` skips the evidence-name and invariant checks of its prose.
     """
     issue = json.loads(text)
     prose = "\n".join(filter(None, [issue.get("description"), issue.get("context") if isinstance(issue.get("context"), str) else None]))
-    faults = [
-        fault
-        for fault in faults_in(
-            path, prose, known, base="", evidence=not history, written=written, invariants=invariants
-        )
-        if trees is None
-        or (target := fault.rsplit(": ", 1)[1]).startswith("@/")
-        or target == "host-local path"
-        or not _canonical(target)
-        or _tracker(target)
-        or not trees.on_branch(target)
-    ]
+    faults = faults_in(
+        path, prose, known, base="", evidence=not history, written=written, invariants=invariants,
+        trees=trees,
+    )
 
     def resolves(target: str | None, commit: str | None, pinned: bool = False) -> bool:
         if target is None:
@@ -635,7 +659,7 @@ def issue_faults(
             return target in known
         if pinned and commit:
             return trees.holds([commit], target)
-        return target in known or trees.on_branch(target) or bool(commit and trees.holds([commit], target))
+        return target in known
 
     for document in issue.get("documents", []):
         target = _reference("", document["path"])
@@ -650,7 +674,8 @@ def issue_faults(
         if asset.get("asset_type") != "external"
         and (spelling := str(asset.get("resolved_path", "")).rstrip("/"))
         and not TEMPLATE.search(spelling)
-        and not resolves(target := _reference("", spelling), document.get("commit"))
+        and not resolves(target := _reference("", spelling), None)
+        and not resolves(target, document.get("commit"), pinned=True)
     ]
     return faults
 
@@ -660,8 +685,47 @@ class Trees:
 
     def __init__(self, root: Path):
         self.root = root
-        self._heads: list[str] | None = None
-        self._branch: dict[str, bool] = {}
+        self.commits: dict[str, tuple[str | None, str | None]] = {}
+        self.removal_parents: dict[str, str] = {}
+
+    def prose_fault(self, revision: str, target: str) -> str | None:
+        """The reason a hexadecimal commit-qualified prose path does not resolve."""
+        if revision not in self.commits:
+            # Object prefixes bypass local refs with hexadecimal names.
+            commits = [
+                candidate
+                for candidate in git(self.root, "rev-parse", f"--disambiguate={revision.lower()}").split()
+                if git(self.root, "cat-file", "-t", candidate).strip() == "commit"
+            ]
+            if len(commits) != 1:
+                reason = ("ambiguous abbreviated commit" if len(commits) > 1
+                          else "commit does not hold the path")
+                self.commits[revision] = (None, reason)
+            else:
+                commit = commits[0]
+                ancestor = subprocess.run(
+                    ["git", "-C", str(self.root), "merge-base", "--is-ancestor", commit, "HEAD"],
+                    capture_output=True,
+                )
+                if ancestor.returncode not in (0, 1):
+                    ancestor.check_returncode()
+                self.commits[revision] = (
+                    commit, None if ancestor.returncode == 0 else "commit not an ancestor of HEAD"
+                )
+        commit, reason = self.commits[revision]
+        if reason:
+            return reason
+        return None if self.holds([commit], target) else "commit does not hold the path"
+
+    def removal_parent(self, target: str) -> str:
+        """The short SHA of the parent of the last deletion of `target` in HEAD's history."""
+        if target not in self.removal_parents:
+            parents = git(
+                self.root, "log", "HEAD", "--no-renames", "--diff-filter=D", "-1",
+                "--format=%P", "--", target,
+            ).split()
+            self.removal_parents[target] = git(self.root, "rev-parse", "--short", parents[0]).strip()
+        return self.removal_parents[target]
 
     def holds(self, revisions: list[str], target: str) -> bool:
         """Whether any of `revisions` holds the normalized repository path `target`."""
@@ -674,14 +738,6 @@ class Trees:
         ).stdout.splitlines()
         # A present object prints its size last; a missing one `missing`.
         return any(line.rsplit(" ", 1)[-1].isdigit() for line in lines)
-
-    def on_branch(self, target: str) -> bool:
-        if self._heads is None:
-            refs = git(self.root, "for-each-ref", "--format=%(objectname)", "refs/heads")
-            self._heads = sorted(set(refs.split()))
-        if target not in self._branch:
-            self._branch[target] = self.holds(self._heads, target)
-        return self._branch[target]
 
 
 def _evidence_kind(name: str) -> bool:
@@ -1064,11 +1120,12 @@ def _named(token: str, base: str) -> str | None:
 
 
 def excepted(
-    root: Path, fault: str, exceptions: list[dict[str, str]], removed: frozenset[str] = frozenset()
+    root: Path, fault: str, exceptions: list[dict[str, str]], removed: frozenset[str] = frozenset(),
+    *, text: str | None = None,
 ) -> bool:
     """An entry exempts its files; with `planned`, only paths of files to come.
 
-    `removed` holds every path a commit deleted and its directories; such a
+    `removed` holds paths deleted in checkout history and their directories; such a
     path is not to come. A `history` entry exempts no fault (`history`).
     """
     path, target = fault.split(":", 1)[0], fault.rsplit(": ", 1)[1]
@@ -1083,7 +1140,7 @@ def excepted(
                 _canonical(target)
                 and target.startswith(tuple(planned))
                 and target.rstrip("/") not in removed
-                and _open_issue(root, path)
+                and _open_issue(root, path, text)
             ):
                 return True
     return False
@@ -1096,8 +1153,8 @@ def _matches(path: str, entry: dict) -> bool:
 
 
 def removed_paths(root: Path) -> frozenset[str]:
-    """Paths any commit of any ref deleted or moved away, with their directories."""
-    deleted = git(root, "log", "--all", "--no-renames", "--diff-filter=D", "--name-only", "--format=").split("\n")
+    """Paths checkout history deleted or moved away, with their directories."""
+    deleted = git(root, "log", "HEAD", "--no-renames", "--diff-filter=D", "--name-only", "--format=").split("\n")
     return frozenset(resolvable_set([path for path in deleted if path]))
 
 
@@ -1109,9 +1166,28 @@ def invariant_ids(root: Path) -> frozenset[str]:
 
 
 def data_root(root: Path, environ=os.environ) -> Path:
-    """`JIT_DATA_DIR` when set, otherwise `.jit` under the repository root."""
+    """`JIT_DATA_DIR` when set, otherwise `.jit` under the checkout; refuses one in a linked worktree."""
     value = environ.get("JIT_DATA_DIR")
-    return Path(value).absolute() if value else root / STORE
+    if value:
+        return Path(value).absolute()
+    local = root / STORE
+    if not linked_worktree(root):
+        return local
+    if local.exists():
+        raise SystemExit(
+            "check-references: the linked worktree holds a .jit of its own, a stale or "
+            "worktree-local store; remove it or run `scripts/tracker-env python3 scripts/check-references.py`"
+        )
+    return local
+
+
+def linked_worktree(root: Path) -> bool:
+    """Whether `root` is a linked worktree: its git directory is not the common one."""
+    try:
+        own, common = git(root, "rev-parse", "--git-dir", "--git-common-dir").splitlines()
+    except subprocess.CalledProcessError:
+        return False
+    return (root / own).resolve() != (root / common).resolve()
 
 
 def _tracker(target: str) -> bool:
@@ -1135,7 +1211,7 @@ class Store:
         if not self.mounted:
             return
         try:
-            self.top = Path(git(data, "rev-parse", "--show-toplevel").strip())
+            self.top = Path(git(data, "rev-parse", "--show-toplevel").removesuffix("\n"))
         except subprocess.CalledProcessError:
             self.files = sorted(str(p.relative_to(data)) for p in data.rglob("*") if p.is_file())
             return
@@ -1167,7 +1243,7 @@ class Unchecked(set):
         return super().__contains__(target)
 
 
-def history(root: Path, path: str, exceptions: list[dict[str, str]]) -> bool:
+def history(root: Path, path: str, exceptions: list[dict[str, str]], text: str | None = None) -> bool:
     """Whether an entry with `history = "closed"` marks the issue at `path` as history.
 
     A closed issue's prose then may name evidence and invariants the
@@ -1176,11 +1252,11 @@ def history(root: Path, path: str, exceptions: list[dict[str, str]]) -> bool:
     return any(
         entry.get("history") == "closed" and _matches(path, entry)
         for entry in exceptions
-    ) and not _open_issue(root, path)
+    ) and not _open_issue(root, path, text)
 
 
-def _open_issue(root: Path, path: str) -> bool:
-    return json.loads((root / path).read_text()).get("state") in OPEN_STATES
+def _open_issue(root: Path, path: str, text: str | None = None) -> bool:
+    return json.loads((root / path).read_text() if text is None else text).get("state") in OPEN_STATES
 
 
 def ignored(root: Path, target: str) -> bool:
@@ -1208,7 +1284,10 @@ def scan(
     if fnmatch.fnmatch(path, ".jit/issues/*.json"):
         return issue_faults(path, text, known, written, invariants, is_history, trees)
     owned, deferred = data_ownership(path, text) if path.endswith(DATA_SUFFIXES) else ({}, Counter())
-    faults = faults_in(path, text, known, written=written, invariants=invariants, owned=owned)
+    faults = faults_in(
+        path, text, known, written=written, invariants=invariants, owned=owned,
+        trees=trees if path.startswith(".jit/archive-evidence/") else None,
+    )
     if path.endswith(DATA_SUFFIXES):
         faults += [
             fault
@@ -1223,10 +1302,9 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
 
     `notes` receives the counts of what the checker left unchecked.
     """
-    data = root / STORE if data is None else data
+    data = data_root(root) if data is None else data
     notes = [] if notes is None else notes
     store = Store(data)
-    local = data.resolve() == (root / STORE).resolve()
     tracked = git(root, "ls-files", "-z").split("\0")[:-1]
     files = {path: root / path for path in tracked}
     if store.mounted:
@@ -1236,13 +1314,9 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
         known = Unchecked(resolvable_set(tracked))
     # `_reference` names the repository root `.`.
     known.add(".")
-    skipped = set()
-    if local and store.mounted:
+    if store.mounted:
         files = {path: file for path, file in files.items() if not _tracker(path)}
         files.update({f"{STORE}/{path}": data / path for path in store.files})
-    elif not local:
-        skipped = {path for path in [*files, *(f"{STORE}/{p}" for p in store.files)] if STORE_RECORD.match(path)}
-        files = {path: file for path, file in files.items() if path not in skipped}
     config = root / EXCEPTIONS
     configuration = tomllib.loads(config.read_text()) if config.exists() else {}
     exceptions = configuration.get('exception', [])
@@ -1277,34 +1351,43 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
             is_ignored,
             written,
             invariants,
-            fnmatch.fnmatch(path, ".jit/issues/*.json") and history(root, path, exceptions),
+            fnmatch.fnmatch(path, ".jit/issues/*.json") and history(root, path, exceptions, text),
             trees,
         )
         # A bare evidence name has no location, so git's ignore rules do not
         # excuse it; any other bare name git ignores is run output.
-        faults += [
+        accepted = [
             fault for fault in dict.fromkeys(found)
-            if not excepted(root, fault, exceptions, removed)
+            if not excepted(root, fault, exceptions, removed, text=text)
             and not (
                 not (target := fault.rsplit(": ", 1)[1]).startswith("@/")
                 and ("/" in target or not _evidence_kind(target))
                 and is_ignored(target)
             )
         ]
+        for fault in accepted:
+            location, target = fault.rsplit(": ", 1)
+            if (
+                (fnmatch.fnmatch(path, ".jit/issues/*.json") or path.startswith(".jit/archive-evidence/"))
+                and not location.endswith(":0")
+                and not _tracker(target)
+                and target in removed
+            ):
+                fault += (f" — removed in history; write it as "
+                          f"`{trees.removal_parent(target)}:{target}`")
+            faults.append(fault)
     if not store.mounted:
         notes.append(
             f"check-references: {len(known.tracker)} tracker reference(s) left unchecked: "
             "no store index at the data root"
-        )
-    if skipped:
-        notes.append(
-            f"check-references: skipped the prose of {len(skipped)} issue and archive record(s): "
-            "the data root lies outside the checkout"
+            + ("; a linked worktree runs it as `scripts/tracker-env python3 scripts/check-references.py`"
+               if linked_worktree(root) else "")
         )
     return faults
 
 
 def self_test() -> None:
+    historical_self_test()
     helpers = {'publish_atomic': 0}
     sources = {'src/helpers.rs': (
         'fn publish_atomic(path: &Path) {}\n'
@@ -1544,6 +1627,7 @@ def self_test() -> None:
         }))
         git(root, "add", ".")
         git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "b", "--no-verify")
+        removed_parent = git(root, "rev-parse", "--short", "HEAD^").strip()
         notes = []
         faults = check(root, root / ".jit", notes)
     assert not notes, notes
@@ -1610,9 +1694,11 @@ def self_test() -> None:
     assert not any(f.startswith(".jit/issues/e.json") for f in faults), faults
     bare = [f.split(": ", 1)[1] for f in faults if f.startswith("docs/bare.md:")]
     assert bare == ["absent-name.rs", "docs/notes/absent-note.txt", "table.csv", "fix.patch"], bare
-    assert ".jit/issues/p.json:1: crates/removed.rs" in faults, faults
+    assert (".jit/issues/p.json:1: crates/removed.rs — removed in history; "
+            f"write it as `{removed_parent}:crates/removed.rs`") in faults, faults
     assert not any("crates/planned.rs" in f for f in faults), faults
-    assert ".jit/issues/p.json:1: crates/moved.rs" in faults, faults
+    assert (".jit/issues/p.json:1: crates/moved.rs — removed in history; "
+            f"write it as `{removed_parent}:crates/moved.rs`") in faults, faults
     assert "notes/suffix.md:1: notes/sub/local.md" in faults, faults
     assert not any(f.startswith("docs/sub/deep.md") for f in faults), faults
     assert [f for f in faults if f.startswith("dev/plan.json")] == [
@@ -1620,6 +1706,7 @@ def self_test() -> None:
     ], faults
     assert not any("absent_outside.rs" in f for f in faults), faults
     layout_self_test()
+    worktree_self_test()
 
 
 PROJECTION_TEXT = "# Agents\n<!-- jit:invariants:begin -->\n{ids}<!-- jit:invariants:end -->\n"
@@ -1629,6 +1716,103 @@ def _commit(root: Path, message: str) -> str:
     git(root, "add", "-A")
     git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", message, "--no-verify")
     return git(root, "rev-parse", "HEAD").strip()
+
+
+def historical_self_test() -> None:
+    """Store prose can pin paths to ancestors, including removed directories."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        git(root, "init", "-q", "-b", "main")
+        (root / ".gitignore").write_text("/.jit/\n")
+        (root / "README.md").write_text("")
+        empty = _commit(root, "empty")
+        (root / "benchmarks/expected").mkdir(parents=True)
+        (root / "benchmarks/expected/values.csv").write_text("values\n")
+        (root / STORE).mkdir()
+        (root / STORE / "missing.json").write_text("{}")
+        git(root, "add", "-f", ".jit/missing.json")
+        parent = _commit(root, "held")
+        short = git(root, "rev-parse", "--short", parent).strip()
+        git(root, "rm", "-qr", "benchmarks", STORE)
+        _commit(root, "removed")
+        git(root, "checkout", "-q", "-b", "feature")
+        (root / "dev").mkdir()
+        (root / "dev/branch-only.md").write_text("")
+        branch = _commit(root, "branch only")
+        git(root, "checkout", "-q", "main")
+        # A local ref whose name is hexadecimal cannot redirect an object prefix.
+        git(root, "branch", short, branch)
+        data = root / STORE
+        (data / "issues").mkdir(parents=True)
+        git(data, "init", "-q", "-b", "main")
+        (data / "archive-evidence").mkdir()
+        (data / STORE_INDEX).write_text("{}")
+        (data / ".gitignore").write_text("/scratch/\n")
+
+        def found(prose: str, archive: bool = False) -> list[str]:
+            path = ".jit/archive-evidence/test.json" if archive else ".jit/issues/test.json"
+            (root / path).write_text(json.dumps({"state": "ready", "description": prose}))
+            faults = check(root, data)
+            (root / path).unlink()
+            return faults
+
+        for archive in (False, True):
+            path = ".jit/archive-evidence/test.json" if archive else ".jit/issues/test.json"
+            for target in (
+                ".jit/index.json", "docs/../.jit/index.json", "./.jit/index.json", ".jit/scratch/temporary.txt",
+            ):
+                assert not found(f"`{short}:{target}`", archive), target
+                assert not found(f"`{branch}:{target}`", archive), target
+                if not archive:
+                    assert not found(f"[reference]({short}:{target})"), target
+            assert found(f"`{short}:docs/../.jit/missing.json`", archive) == [
+                f"{path}:1: .jit/missing.json"
+            ]
+            for target in ("benchmarks/expected", "benchmarks/expected/", "benchmarks/expected/values.csv"):
+                normalized = target.rstrip("/")
+                faults = found(f"`{target}`", archive)
+                assert faults == [
+                    f"{path}:1: {normalized} — removed in history; write it as `{short}:{normalized}`"
+                ], (target, faults)
+                for revision in (parent, short):
+                    for prose in (f"`{revision}:{target}`", f"see {revision}:{target}"):
+                        assert not found(prose, archive), (revision, target)
+                    if not archive:
+                        assert not found(f"[reference]({revision}:{target})"), (revision, target)
+                assert found(f"`{branch}:{target}`", archive) == [
+                    f"{path}:1: {branch}:{normalized} — commit not an ancestor of HEAD"
+                ]
+                assert found(f"`{empty}:{target}`", archive) == [
+                    f"{path}:1: {empty}:{normalized} — commit does not hold the path"
+                ]
+                # A four-character prefix is deliberately not a commit form.
+                assert found(f"`{parent[:4]}:{target}`", archive) == found(f"`{target}`", archive)
+            for target in (
+                "benchmarks/expected/./values.csv",
+                "benchmarks/../benchmarks/expected/values.csv",
+                "./benchmarks/expected/values.csv",
+                "././benchmarks/expected/values.csv",
+                ".jit/../benchmarks/expected/values.csv",
+            ):
+                assert not found(f"`{short}:{target}`", archive), target
+                assert not found(f"see {short}:{target}", archive), target
+                if not archive:
+                    assert not found(f"[reference]({short}:{target})"), target
+            assert found(f"`{empty}:./benchmarks/expected/values.csv`", archive) == [
+                f"{path}:1: {empty}:benchmarks/expected/values.csv — commit does not hold the path"
+            ]
+            for escaping in (
+                "benchmarks/../../benchmarks/expected/values.csv", "./../benchmarks/expected/values.csv",
+            ):
+                assert found(f"`{short}:{escaping}`", archive) == [
+                    f"{path}:1: {short}:{escaping} — commit does not hold the path"
+                ]
+            assert found(f"`{short}:benchmarks/expected` and `benchmarks/expected`", archive) == [
+                f"{path}:1: benchmarks/expected — removed in history; "
+                f"write it as `{short}:benchmarks/expected`"
+            ]
+        (root / "README.md").write_text(f"`{parent}:benchmarks/expected`\n")
+        assert check(root, data) == ["README.md:1: benchmarks/expected"]
 
 
 ROUTE_CASES = {
@@ -1900,6 +2084,10 @@ def layout_self_test() -> None:
             },
             "pinned": {"state": "done", "documents": [{"path": document, "commit": feature}]},
             "unpinned": {"state": "done", "documents": [{"path": document, "commit": None}]},
+            "asset": {"state": "done", "documents": [{
+                "path": "docs/refs.md", "commit": feature,
+                "assets": [{"asset_type": "local", "resolved_path": document}],
+            }]},
             "stale-pin": {"state": "done", "documents": [{"path": document, "commit": main}]},
             "nowhere": {"state": "done", "documents": [{"path": "dev/nowhere.md", "commit": None}]},
         })
@@ -1909,10 +2097,12 @@ def layout_self_test() -> None:
             "docs/refs.md:1: .jit/absent.json",
             "docs/refs.md:2: @/inv/gone-rule",
             ".jit/issues/kept.json:1: docs/missing.md",
+            ".jit/issues/kept.json:1: dev/branch-only.md",
             ".jit/issues/missing-tracker.json:1: .jit/branch-only.toml",
             ".jit/issues/missing-tracker.json:0: .jit/branch-only.toml",
             ".jit/issues/pinned-tracker.json:0: .jit/pinned-only.toml",
             ".jit/issues/stale-pin.json:0: dev/branch-only.md",
+            ".jit/issues/unpinned.json:0: dev/branch-only.md",
             ".jit/issues/nowhere.json:0: dev/nowhere.md",
             ".jit/archive-evidence/c.json:1: dev/archived-away.md",
         ]), faults
@@ -1981,13 +2171,16 @@ def layout_self_test() -> None:
         (root / ".jit/issues").mkdir(parents=True)
         (root / ".jit/issues/tracked.json").write_text(json.dumps({"description": "dev/gone.md"}))
         _commit(root, "main")
-        data = Path(directory) / "shared/.jit"
+        data = Path(directory) / "shared store "
         store(data, {"kept": {"state": "ready", "description": "names docs/missing.md"}})
         notes = []
         faults = check(root, data, notes)
-        assert sorted(faults) == ["docs/refs.md:1: .jit/absent.json", "docs/refs.md:2: @/inv/gone-rule"], faults
-        assert notes == ["check-references: skipped the prose of 4 issue and archive record(s): "
-                         "the data root lies outside the checkout"], notes
+        assert sorted(faults) == sorted([
+            "docs/refs.md:1: .jit/absent.json", "docs/refs.md:2: @/inv/gone-rule",
+            ".jit/issues/kept.json:1: docs/missing.md",
+            ".jit/archive-evidence/c.json:1: dev/archived-away.md",
+        ]), faults
+        assert not notes, notes
 
         # No store: tracker references pass and are counted.
         root = Path(directory) / "bare"
@@ -2020,6 +2213,88 @@ def layout_self_test() -> None:
     assert data_root(root, {"JIT_DATA_DIR": "/shared/.jit"}) == Path("/shared/.jit")
 
 
+def worktree_self_test() -> None:
+    """A plain run gives guidance, and `JIT_DATA_DIR` mounts the shared store."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "primary checkout "
+        root.mkdir()
+        git(root, "init", "-q", "-b", "main")
+        (root / ".gitignore").write_text("/.jit/\n")
+        (root / "README.md").write_text("See .jit/index.json and .jit/missing.json\n")
+        (root / "scripts").mkdir()
+        (root / EXCEPTIONS).write_text(
+            '[[exception]]\npath = ".jit/issues/*"\nhistory = "closed"\n'
+            '[[exception]]\npath = ".jit/issues/*"\nplanned = ["docs/"]\n'
+        )
+        _commit(root, "main")
+        data = root / STORE
+        data.mkdir()
+        git(data, "init", "-q", "-b", "main")
+        (data / STORE_INDEX).write_text("{}")
+        (data / "issues").mkdir()
+        for name, state, prose in (
+            ("open", "ready", "@/inv/missing-open; docs/planned.md; docs/branch-only.md; "
+             "docs/removed-on-branch.md; dev/branch-only.md"),
+            ("closed", "done", "@/inv/missing-closed; docs/missing.md"),
+        ):
+            (data / f"issues/{name}.json").write_text(json.dumps({
+                "state": state, "description": prose,
+            }))
+        (data / "archive-evidence").mkdir()
+        (data / "archive-evidence/record.json").write_text(json.dumps({
+            "source": "docs/archive-missing.md", "description": "docs/branch-only.md",
+        }))
+        _commit(data, "store")
+        linked = Path(directory) / "linked checkout "
+        git(root, "worktree", "add", "-q", "--detach", str(linked))
+        expected = sorted([
+            "README.md:1: .jit/missing.json",
+            ".jit/issues/open.json:1: @/inv/missing-open",
+            ".jit/issues/open.json:1: dev/branch-only.md",
+            ".jit/issues/closed.json:1: docs/missing.md",
+            ".jit/archive-evidence/record.json:1: docs/archive-missing.md",
+            ".jit/archive-evidence/record.json:1: docs/branch-only.md",
+        ])
+
+        def same_faults() -> None:
+            for checkout in (root, linked):
+                notes = []
+                faults = check(checkout, data, notes)
+                assert sorted(faults) == expected, (checkout, faults)
+                assert not notes, notes
+
+        same_faults()
+        assert data_root(linked, {}) == linked / ".jit", data_root(linked, {})
+        assert data_root(linked, {"JIT_DATA_DIR": str(data)}) == data
+        plain = subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve())],
+            cwd=linked, env={**os.environ, "JIT_DATA_DIR": ""}, capture_output=True, text=True,
+        )
+        assert plain.returncode == 0 and "scripts/tracker-env" in plain.stdout, plain
+        (linked / ".jit").mkdir()
+        try:
+            data_root(linked, {})
+            raise AssertionError("a worktree-local .jit is refused")
+        except SystemExit as refusal:
+            assert "of its own" in str(refusal), refusal
+        (linked / ".jit").rmdir()
+        git(root, "checkout", "-q", "-b", "feature")
+        (root / "docs").mkdir()
+        (root / "dev").mkdir()
+        for name in ("docs/branch-only.md", "docs/removed-on-branch.md", "dev/branch-only.md"):
+            (root / name).write_text("")
+        _commit(root, "feature")
+        git(root, "checkout", "-q", "main")
+        same_faults()
+        git(root, "checkout", "-q", "feature")
+        git(root, "rm", "-q", "docs/removed-on-branch.md")
+        _commit(root, "feature deletion")
+        git(root, "checkout", "-q", "main")
+        same_faults()
+        git(root, "branch", "-D", "feature")
+        same_faults()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
@@ -2027,7 +2302,7 @@ def main() -> int:
         self_test()
         print("check-references: self-test ok")
         return 0
-    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").removesuffix("\n"))
     notes = []
     faults = check(root, data_root(root), notes)
     for fault in faults:
