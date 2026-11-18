@@ -82,6 +82,10 @@ impl ChannelMix {
             && (self.gaussian + self.erased + self.known - 1.0).abs() <= 1e-12
     }
 
+    fn non_known(self) -> f64 {
+        self.gaussian + self.erased
+    }
+
     fn sample(self, rng: &mut StdRng, mean: f64, sigma: f64) -> f64 {
         let state = if self.gaussian == 1.0 {
             0.0
@@ -152,7 +156,7 @@ pub struct DeConfig {
     /// Positive maximum number of flooding iterations.
     pub iteration_cap: usize,
     /// Target bit error over non-known nodes, strictly between zero and 0.5:
-    /// weighted APP error divided by `sum(weight * (1 - channel.known))`.
+    /// weighted APP error divided by the total Gaussian and erased node mass.
     /// Punctured nodes contribute to this population; known nodes do not.
     pub target_bit_error_probability: f64,
 }
@@ -371,9 +375,10 @@ impl Ensemble {
     ///
     /// Returns an error for invalid rate/weights/mixes/indices, unused edge types,
     /// unequal variable/check edge-type fractions, or zero non-known mass.
-    /// Isolated variable nodes
-    /// are supported; checks must have at least one socket. A degree-one check
-    /// sends zero, matching the flooding decoder's empty-input convention.
+    /// Positive weights that underflow to zero during normalization return
+    /// an error. Isolated variable nodes are supported. Checks must have at
+    /// least one socket. A degree-one check sends zero, matching the flooding
+    /// decoder's empty-input convention.
     /// Route storage is at most quadratic in a node's degree.
     pub fn new(
         rate: f64,
@@ -413,15 +418,20 @@ impl Ensemble {
         let variable_weight: f64 = variables.iter().map(|v| v.weight).sum();
         let check_weight: f64 = checks.iter().map(|c| c.weight).sum();
         for v in &mut variables {
-            v.weight /= variable_weight;
+            v.weight = weight_fraction(v.weight, variable_weight)?;
         }
         for c in &mut checks {
-            c.weight /= check_weight;
+            c.weight = weight_fraction(c.weight, check_weight)?;
         }
-        let non_known_mass: f64 = variables
-            .iter()
-            .map(|v| v.weight * (1.0 - v.channel.known))
-            .sum();
+        let mut non_known_mass = 0.0;
+        for variable in &variables {
+            let non_known = variable.channel.non_known();
+            let mass = variable.weight * non_known;
+            if mass == 0.0 && variable.weight > 0.0 && non_known > 0.0 {
+                return Err(DeError::InvalidEnsemble("non-known node mass underflows"));
+            }
+            non_known_mass += mass;
+        }
         if non_known_mass <= 0.0 {
             return Err(DeError::InvalidEnsemble(
                 "non-known variable mass must be positive",
@@ -587,16 +597,23 @@ impl Ensemble {
                 .zip(&mut result.variable_bit_error_probabilities)
                 .enumerate()
             {
-                if variable.weight == 0.0 || variable.channel.known == 1.0 {
+                let non_known = variable.channel.non_known();
+                if variable.weight == 0.0 || non_known == 0.0 {
                     continue;
                 }
+                let gaussian = variable.channel.gaussian / non_known;
+                let conditional = ChannelMix {
+                    gaussian,
+                    erased: 1.0 - gaussian,
+                    known: 0.0,
+                };
                 streams.fill(
                     &mut app_errors,
                     iteration,
                     variable_type,
                     Phase::App,
                     |rng| {
-                        let mut llr = variable.channel.sample(rng, mean, sigma);
+                        let mut llr = conditional.sample(rng, mean, sigma);
                         for edge in &variable.sockets {
                             llr += check_to_variable[edge.0][index.sample(rng)];
                         }
@@ -609,10 +626,11 @@ impl Ensemble {
                         }
                     },
                 );
-                *error = app_errors.iter().sum::<f64>() / config.sample_count as f64;
-                probability += variable.weight * *error;
+                let conditional_error = app_errors.iter().sum::<f64>() / config.sample_count as f64;
+                *error = non_known * conditional_error;
+                let mass_fraction = (variable.weight * non_known) / self.non_known_mass;
+                probability += mass_fraction * conditional_error;
             }
-            probability /= self.non_known_mass;
             result.bit_error_probability = probability;
             result.error_history.push(probability);
             result.reached_target |= probability < config.target_bit_error_probability;
@@ -628,8 +646,8 @@ impl Ensemble {
     /// Bisects the declared SNR bracket, returning its passing endpoint as the
     /// threshold estimate. Both endpoints are checked; an unbracketed threshold
     /// returns an error. The target is weighted APP error divided by the
-    /// non-known mass `sum(weight * (1 - channel.known))`, including punctured
-    /// nodes. Each SNR uses independently keyed, reproducible sampling streams.
+    /// non-known mass `sum(weight * (channel.gaussian + channel.erased))`.
+    /// Each SNR uses independently keyed, reproducible sampling streams.
     ///
     /// Costs O(log2(bracket width / precision)) evolution evaluations plus
     /// endpoints, with at most the declared iteration cap per evaluation.
@@ -749,8 +767,7 @@ impl SampleStreams {
                 phase as u64,
                 block_index as u64,
             ] {
-                key ^= word;
-                splitmix64(&mut key);
+                key = splitmix64(&mut key) ^ word;
             }
             let mut rng = StdRng::seed_from_u64(splitmix64(&mut key));
             for output in block {
@@ -772,6 +789,16 @@ impl SampleStreams {
 
 fn valid_factor(factor: f64) -> bool {
     factor.is_finite() && factor > 0.0 && factor <= 1.0
+}
+
+fn weight_fraction(weight: f64, total: f64) -> Result<f64, DeError> {
+    let fraction = weight / total;
+    if weight > 0.0 && fraction == 0.0 {
+        return Err(DeError::InvalidEnsemble(
+            "positive weight fraction underflows",
+        ));
+    }
+    Ok(fraction)
 }
 
 fn validate_nodes<'a>(
@@ -802,7 +829,7 @@ fn validate_nodes<'a>(
         ));
     }
     for weight in &mut edges {
-        *weight /= total_edges;
+        *weight = weight_fraction(*weight, total_edges)?;
     }
     Ok(edges)
 }
@@ -819,10 +846,13 @@ fn degree_weights(distribution: &[(usize, f64)]) -> Result<Vec<f64>, DeError> {
             "degrees must be positive and edge weights nonnegative with positive finite total",
         ));
     }
-    Ok(distribution
+    distribution
         .iter()
-        .map(|&(d, w)| w / total / d as f64)
-        .collect())
+        .map(|&(degree, weight)| {
+            let edge_fraction = weight_fraction(weight, total)?;
+            weight_fraction(edge_fraction, degree as f64)
+        })
+        .collect()
 }
 
 fn nms_message(factor: f64, inputs: impl ExactSizeIterator<Item = f64>) -> f64 {

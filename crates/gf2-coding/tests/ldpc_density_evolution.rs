@@ -341,7 +341,7 @@ fn irregular_edge_distribution_matches_node_weighted_ensemble() {
 }
 
 #[test]
-fn mixed_channel_and_socket_multiplicity_have_correct_weights() {
+fn socket_multiplicity_weights_check_messages_and_app_errors() {
     // The degree-two check passes the known
     // fraction (3/4 of sockets) on; a degree-two erased variable then has APP
     // zero only when both incoming messages were erased: (1/4)^2.
@@ -381,47 +381,108 @@ fn mixed_channel_and_socket_multiplicity_have_correct_weights() {
     assert!(
         (result.bit_error_probability - result.variable_bit_error_probabilities[0]).abs() < 1e-15
     );
+}
 
-    let mixed = Ensemble::new(
-        0.5,
-        1,
-        vec![VariableType {
-            weight: 1.0,
-            sockets: vec![EdgeType(0)],
-            channel: ChannelMix {
-                gaussian: 0.0,
-                erased: 0.25,
-                known: 0.75,
-            },
-        }],
-        vec![CheckType {
-            weight: 1.0,
-            sockets: vec![EdgeType(0)],
-        }],
-    )
-    .unwrap();
-    let result = mixed.evolve(&config, 0.75, 0.0).unwrap();
-    assert!((result.variable_bit_error_probabilities[0] - 0.125).abs() < 0.01);
-    assert!((result.bit_error_probability - 0.5).abs() < 0.04);
-    assert!(result.check_to_variable[0].iter().all(|&llr| llr == 0.0));
+fn degree_one_types(types: &[(f64, ChannelMix)]) -> Result<Ensemble, DeError> {
+    let variables = types
+        .iter()
+        .enumerate()
+        .map(|(i, &(weight, channel))| VariableType {
+            weight,
+            sockets: vec![EdgeType(i)],
+            channel,
+        })
+        .collect();
+    let checks = types
+        .iter()
+        .enumerate()
+        .map(|(i, &(weight, _))| CheckType {
+            weight,
+            sockets: vec![EdgeType(i)],
+        })
+        .collect();
+    Ensemble::new(0.5, types.len(), variables, checks)
+}
+
+#[test]
+fn gaussian_blocks_differ_across_edge_types() {
+    use gf2_coding::ldpc::density_evolution::DE_SAMPLE_BLOCK_SIZE;
+
+    let ensemble = degree_one_types(&[(1.0, ChannelMix::GAUSSIAN); 2]).unwrap();
+    let config = DeConfig::nr(14 * DE_SAMPLE_BLOCK_SIZE, 1, 0.1, [-1.0, 1.0]);
+    let result = ensemble.evolve(&config, 0.75, 0.0).unwrap();
+    assert!(
+        result.variable_to_check[0][13 * DE_SAMPLE_BLOCK_SIZE..]
+            != result.variable_to_check[1][..DE_SAMPLE_BLOCK_SIZE]
+    );
+}
+
+#[test]
+fn rare_erased_channel_has_exact_conditional_and_per_type_errors() {
+    let rare = ChannelMix {
+        gaussian: 0.0,
+        erased: 0.001,
+        known: 0.999,
+    };
+    let ensemble = degree_one_types(&[(1.0, rare)]).unwrap();
+    let config = DeConfig::nr(100, 1, 0.1, [-1.0, 1.0]);
+    let result = ensemble.evolve(&config, 0.75, 0.0).unwrap();
+    assert_eq!(result.bit_error_probability, 0.5);
+    assert_eq!(result.variable_bit_error_probabilities, [0.0005]);
+    assert!(!result.reached_target);
+}
+
+#[test]
+fn conditional_errors_are_weighted_by_non_known_node_mass() {
+    let config = DeConfig::nr(1024, 1, 0.1, [-1.0, 1.0]);
+    let unknown = ChannelMix {
+        gaussian: 0.25,
+        erased: 0.75,
+        known: 0.0,
+    };
+    let reference = degree_one_types(&[(1.0, unknown)])
+        .unwrap()
+        .evolve(&config, 0.75, 0.0)
+        .unwrap()
+        .bit_error_probability;
+
+    // Equal non-known node mass, with distinct conditional error probabilities.
+    let fraction = 1.0 / 1024.0;
+    let rare = ChannelMix {
+        gaussian: unknown.gaussian * fraction,
+        erased: unknown.erased * fraction,
+        known: 1.0 - fraction,
+    };
+    let result = degree_one_types(&[(1.0, rare), (fraction, ChannelMix::ERASED)])
+        .unwrap()
+        .evolve(&config, 0.75, 0.0)
+        .unwrap();
+    assert_eq!(
+        result.variable_bit_error_probabilities,
+        [reference * fraction, 0.5]
+    );
+    assert_eq!(result.bit_error_probability, (reference + 0.5) / 2.0);
+}
+
+#[test]
+fn rejects_unrepresentable_positive_weight_ratios() {
+    let types = [
+        (1e-300, ChannelMix::GAUSSIAN),
+        (1e100, ChannelMix::GAUSSIAN),
+    ];
+    assert!(matches!(
+        degree_one_types(&types),
+        Err(DeError::InvalidEnsemble(_))
+    ));
+    assert!(matches!(
+        Ensemble::degree_distributions(&[(2, 1e-300), (3, 1e100)], &[(6, 1.0)]),
+        Err(DeError::InvalidEnsemble(_))
+    ));
 }
 
 #[test]
 fn gaussian_channel_has_natural_log_llr_mean_and_variance() {
-    let ensemble = Ensemble::new(
-        0.5,
-        1,
-        vec![VariableType {
-            weight: 1.0,
-            sockets: vec![EdgeType(0)],
-            channel: ChannelMix::GAUSSIAN,
-        }],
-        vec![CheckType {
-            weight: 1.0,
-            sockets: vec![EdgeType(0)],
-        }],
-    )
-    .unwrap();
+    let ensemble = degree_one_types(&[(1.0, ChannelMix::GAUSSIAN)]).unwrap();
     let mut config = config();
     config.sample_count = 16_384;
     config.iteration_cap = 1;
