@@ -42,13 +42,15 @@ pub const GRANULES_PER_TASK: NonZeroUsize = NonZeroUsize::MIN;
 /// [`EncodeFamily::ClmulFold`](crate::bch::encode::EncodeFamily::ClmulFold).
 /// They compose with, and never override, the representation availability the
 /// kernels report, so no selector value can select a family that cannot run.
-/// `clmul_fold_run_blocks` and `clmul_fold_accumulators` are a caller's
-/// overrides of the fold's run length and accumulator count, never part of a
-/// profile; without them the fold takes
+/// `clmul_fold_run_blocks`, `clmul_fold_accumulators` and `clmul_fold_frames`
+/// override the structural run length, accumulator count and frame-group size.
+/// These overrides stay outside the serialized profile; by default the fold takes
 /// [`clmul_fold_run_blocks`](crate::bch::encode::clmul_fold_run_blocks) of the
 /// code's dimension and
 /// [`clmul_fold_accumulators`](crate::bch::encode::clmul_fold_accumulators) of
-/// its redundancy and dimension. Workspace construction prepares the installed
+/// its redundancy and dimension, and
+/// [`clmul_fold_frames`](crate::bch::encode::clmul_fold_frames) of the same
+/// shape and host L1 cache. Workspace construction prepares the installed
 /// fold overrides; encoding reads them with the family it selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodeSelectors {
@@ -58,6 +60,7 @@ pub struct EncodeSelectors {
     clmul_fold_min_batch: usize,
     clmul_fold_run_blocks: Option<NonZeroUsize>,
     clmul_fold_accumulators: Option<usize>,
+    clmul_fold_frames: Option<NonZeroUsize>,
 }
 
 impl EncodeSelectors {
@@ -82,6 +85,7 @@ impl EncodeSelectors {
             clmul_fold_min_batch,
             clmul_fold_run_blocks: None,
             clmul_fold_accumulators: None,
+            clmul_fold_frames: None,
         })
     }
 
@@ -115,6 +119,19 @@ impl EncodeSelectors {
     #[must_use]
     pub const fn with_clmul_fold_accumulators(mut self, accumulators: usize) -> Self {
         self.clmul_fold_accumulators = Some(accumulators);
+        self
+    }
+
+    /// Sets the frame-group size for the fold that runs one block at a time.
+    ///
+    /// The default [`clmul_fold_frames`](crate::bch::encode::clmul_fold_frames)
+    /// keeps the group's scratch in L1. Workspace storage scales with the
+    /// requested size and construction can panic if it is unrepresentable.
+    /// The chunk fold's workspace and the encoded codewords are independent of
+    /// this setting.
+    #[must_use]
+    pub const fn with_clmul_fold_frames(mut self, frames: NonZeroUsize) -> Self {
+        self.clmul_fold_frames = Some(frames);
         self
     }
 
@@ -158,6 +175,13 @@ impl EncodeSelectors {
     #[must_use]
     pub const fn clmul_fold_accumulators(&self) -> Option<usize> {
         self.clmul_fold_accumulators
+    }
+
+    /// Returns the caller's block-fold frame-group size, or `None` for
+    /// [`clmul_fold_frames`](crate::bch::encode::clmul_fold_frames).
+    #[must_use]
+    pub const fn clmul_fold_frames(&self) -> Option<NonZeroUsize> {
+        self.clmul_fold_frames
     }
 }
 
@@ -293,6 +317,7 @@ impl CodingSelectors {
             clmul_fold_min_batch: CLMUL_FOLD_MIN_BATCH,
             clmul_fold_run_blocks: None,
             clmul_fold_accumulators: None,
+            clmul_fold_frames: None,
         },
         decode: DecodeSelectors::CONSERVATIVE,
     };

@@ -114,6 +114,26 @@ pub type BchBitsliceReduceFn = fn(&mut [u64], &[u64], &[u64]);
 /// machine registers for the register widths [`FOLD_UNROLLED_WORDS`] bounds.
 pub type BchFoldBlocksFn = fn(&mut [u64], &[u64], usize, u64, &[u64]);
 
+/// Folds equal-length runs for independent frames under the same generator.
+///
+/// Both buffers are frame-major: each frame has one packed remainder in
+/// `registers` and a run of message blocks in `blocks`, each using the packing
+/// of [`BchFoldBlocksFn`]. Existing remainders are advanced in place, so a
+/// caller can continue a frame with another run. An empty run leaves them
+/// unchanged.
+///
+/// # Panics
+///
+/// Panics for zero redundancy, a generator or remainder buffer of the wrong
+/// length, or a block buffer that cannot be split evenly across the frames.
+/// With zero frames, both buffers must be empty.
+///
+/// # Complexity
+///
+/// One Barrett quotient and one carry-less product per remainder word per
+/// block, with independent chains interleaved up to the multiplier's depth.
+pub type BchFoldFramesFn = fn(&mut [u64], &[u64], usize, u64, &[u64], usize);
+
 /// Register words up to which a fold run keeps the remainder in machine
 /// registers, unrolled by width; a wider remainder folds one block at a time
 /// through memory. Four words cover every generator of degree up to 256.
@@ -295,6 +315,8 @@ pub struct BchEncodeFns {
     /// Folds a run of 64-degree message blocks into one frame's packed
     /// remainder.
     pub fold_blocks: BchFoldBlocksFn,
+    /// Advances independent packed remainders through equal-length runs.
+    pub fold_frames: BchFoldFramesFn,
     /// Folds whole chunks of message blocks into an unreduced accumulator.
     pub fold_chunks: BchFoldChunksFn,
     /// Independent carry-less multiplies `fold_chunks` needs in flight to
@@ -501,6 +523,7 @@ pub fn scalar() -> BchEncodeFns {
         transpose_lane_block: crate::transpose::transpose_64x64_scalar,
         bitslice_reduce: bitslice_reduce_scalar,
         fold_blocks: fold_blocks_scalar,
+        fold_frames: fold_frames_scalar,
         fold_chunks: fold_chunks_scalar,
         fold_in_flight: FOLD_SCALAR_IN_FLIGHT,
         name: "scalar",
@@ -526,6 +549,7 @@ fn detect_x86() -> Option<BchEncodeFns> {
         transpose_lane_block: transpose.transpose_64x64,
         bitslice_reduce: bitslice_reduce_avx2_safe,
         fold_blocks: fold_blocks_pclmul_safe,
+        fold_frames: fold_frames_pclmul_safe,
         fold_chunks: fold_chunks_pclmul_safe,
         fold_in_flight: FOLD_PCLMUL_IN_FLIGHT,
         name: "avx2-pclmul",
@@ -556,6 +580,24 @@ fn fold_blocks_pclmul_safe(
     // kernel decides the buffer geometry itself.
     unsafe {
         crate::x86::bch_encode::fold_blocks_pclmul(register, low, redundancy, barrett, blocks);
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn fold_frames_pclmul_safe(
+    registers: &mut [u64],
+    low: &[u64],
+    redundancy: usize,
+    barrett: u64,
+    blocks: &[u64],
+    frames: usize,
+) {
+    // SAFETY: detect_x86 establishes PCLMULQDQ and SSE4.1 before publishing
+    // this pointer. The shared kernel checks the buffer geometry.
+    unsafe {
+        crate::x86::bch_encode::fold_frames_pclmul(
+            registers, low, redundancy, barrett, blocks, frames,
+        );
     }
 }
 
@@ -617,7 +659,7 @@ fn packed_tail_mask(redundancy: usize) -> u64 {
 /// coefficients of $T \oplus q \cdot g_{\text{low}}$, one carry-less product
 /// per word of `low`.
 #[inline(always)]
-pub(crate) fn fold_block_over<M>(
+fn fold_block_over<M>(
     mul: M,
     register: &mut [u64],
     low: &[u64],
@@ -627,16 +669,7 @@ pub(crate) fn fold_block_over<M>(
 ) where
     M: Fn(u64, u64) -> u128,
 {
-    let words = redundancy.div_ceil(64);
-    assert!(
-        redundancy > 0,
-        "a fold needs a generator of positive degree"
-    );
-    assert_eq!(
-        (register.len(), low.len()),
-        (words, words),
-        "a fold runs over {words} packed words at redundancy {redundancy}"
-    );
+    let words = low.len();
 
     // t: the 64 coefficients the register is about to carry past x^r, plus
     // the block entering there. Below 64 coefficients the register cannot
@@ -685,7 +718,16 @@ pub(crate) fn fold_blocks_over<M>(
         2 => fold_blocks_words::<M, 2>(mul, register, low, redundancy, barrett, blocks),
         3 => fold_blocks_words::<M, 3>(mul, register, low, redundancy, barrett, blocks),
         4 => fold_blocks_words::<M, 4>(mul, register, low, redundancy, barrett, blocks),
-        _ => {
+        words => {
+            assert!(
+                redundancy > 0,
+                "a fold needs a generator of positive degree"
+            );
+            assert_eq!(
+                (register.len(), low.len()),
+                (words, words),
+                "a fold runs over {words} packed words at redundancy {redundancy}"
+            );
             for &block in blocks {
                 fold_block_over(&mul, register, low, redundancy, barrett, block);
             }
@@ -718,37 +760,228 @@ fn fold_blocks_words<M, const W: usize>(
     let low: [u64; W] = low.try_into().expect("checked above");
     let mut reg: [u64; W] = (&*register).try_into().expect("checked above");
     let tail = packed_tail_mask(redundancy);
-    // r lies in (64 (W - 1), 64 W], so the 64 coefficients leaving the
-    // register, from r - 64 up, sit in its top two words: constant indices
-    // keep the array in machine registers.
     let shift = redundancy % 64;
     for &block in blocks {
-        let leaving = if shift == 0 {
-            reg[W - 1]
-        } else if W == 1 {
-            reg[0] << (64 - shift)
-        } else {
-            (reg[W.saturating_sub(2)] >> shift) | (reg[W - 1] << (64 - shift))
-        };
-        let quotient_input = leaving ^ block;
-        let quotient = quotient_input ^ ((mul(quotient_input, barrett) >> 64) as u64);
-        let products: [u128; W] = core::array::from_fn(|index| mul(quotient, low[index]));
-        // R x^64 + q g_low, built whole rather than shifted in place: an
-        // in-place shift compiles to an overlapping copy whose reload misses
-        // store forwarding once per block.
-        let previous = reg;
-        reg = core::array::from_fn(|index| {
-            let shifted = if index == 0 { 0 } else { previous[index - 1] };
-            let carry = if index == 0 {
-                0
-            } else {
-                (products[index - 1] >> 64) as u64
-            };
-            shifted ^ products[index] as u64 ^ carry
-        });
-        reg[W - 1] &= tail;
+        let input = fold_quotient_input(&reg, shift, block);
+        let quotient = input ^ ((mul(input, barrett) >> 64) as u64);
+        reg = fold_remainder_words(&mul, reg, &low, tail, quotient);
     }
     register.copy_from_slice(&reg);
+}
+
+#[inline(always)]
+fn fold_quotient_input<const W: usize>(register: &[u64; W], shift: usize, block: u64) -> u64 {
+    // The leaving coefficients sit in the top two words. Constant indices
+    // keep them in machine registers.
+    let leaving = if shift == 0 {
+        register[W - 1]
+    } else if W == 1 {
+        register[0] << (64 - shift)
+    } else {
+        (register[W.saturating_sub(2)] >> shift) | (register[W - 1] << (64 - shift))
+    };
+    leaving ^ block
+}
+
+#[inline(always)]
+fn fold_remainder_words<M, const W: usize>(
+    mul: &M,
+    previous: [u64; W],
+    low: &[u64; W],
+    tail: u64,
+    quotient: u64,
+) -> [u64; W]
+where
+    M: Fn(u64, u64) -> u128,
+{
+    let products: [u128; W] = core::array::from_fn(|index| mul(quotient, low[index]));
+    // Build R x^64 + q g_low whole to avoid the overlapping shift's reload.
+    let mut remainder = core::array::from_fn(|index| {
+        if index == 0 {
+            products[0] as u64
+        } else {
+            previous[index - 1] ^ products[index] as u64 ^ (products[index - 1] >> 64) as u64
+        }
+    });
+    remainder[W - 1] &= tail;
+    remainder
+}
+
+/// [`BchFoldFramesFn`] over the portable carry-less multiply.
+///
+/// The arguments, panics and complexity are those of [`BchFoldFramesFn`].
+pub fn fold_frames_scalar(
+    registers: &mut [u64],
+    low: &[u64],
+    redundancy: usize,
+    barrett: u64,
+    blocks: &[u64],
+    frames: usize,
+) {
+    fold_frames_over::<_, false>(
+        crate::clmul_scalar::clmul_u64_scalar,
+        registers,
+        low,
+        redundancy,
+        barrett,
+        blocks,
+        frames,
+    );
+}
+
+#[inline(always)]
+pub(crate) fn fold_frames_over<M, const ACCELERATED: bool>(
+    mul: M,
+    registers: &mut [u64],
+    low: &[u64],
+    redundancy: usize,
+    barrett: u64,
+    blocks: &[u64],
+    frames: usize,
+) where
+    M: Fn(u64, u64) -> u128,
+{
+    let words = redundancy.div_ceil(64);
+    assert!(words > 0, "a fold needs a generator of positive degree");
+    assert_eq!(low.len(), words, "wrong generator width");
+    assert_eq!(
+        Some(registers.len()),
+        frames.checked_mul(words),
+        "wrong frame remainder shape"
+    );
+    if frames == 0 {
+        assert!(blocks.is_empty(), "a run without frames must be empty");
+        return;
+    }
+    assert!(blocks.len().is_multiple_of(frames), "unequal frame runs");
+    let blocks_per_frame = blocks.len() / frames;
+    if blocks_per_frame == 0 {
+        return;
+    }
+
+    macro_rules! width {
+        ($words:literal) => {
+            if ACCELERATED {
+                fold_frames_words::<_, $words, { FOLD_PCLMUL_IN_FLIGHT.div_ceil(1 + $words) }>(
+                    &mul,
+                    registers,
+                    low,
+                    redundancy,
+                    barrett,
+                    blocks,
+                    blocks_per_frame,
+                );
+            } else {
+                fold_frames_words::<_, $words, FOLD_SCALAR_IN_FLIGHT>(
+                    &mul,
+                    registers,
+                    low,
+                    redundancy,
+                    barrett,
+                    blocks,
+                    blocks_per_frame,
+                );
+            }
+        };
+    }
+    match words {
+        1 => width!(1),
+        2 => width!(2),
+        3 => width!(3),
+        4 => width!(4),
+        _ => {
+            for index in 0..blocks_per_frame {
+                for (register, &block) in registers
+                    .chunks_exact_mut(words)
+                    .zip(blocks[index..].iter().step_by(blocks_per_frame))
+                {
+                    fold_block_over(&mul, register, low, redundancy, barrett, block);
+                }
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn fold_frames_words<M, const W: usize, const F: usize>(
+    mul: &M,
+    registers: &mut [u64],
+    low: &[u64],
+    redundancy: usize,
+    barrett: u64,
+    blocks: &[u64],
+    blocks_per_frame: usize,
+) where
+    M: Fn(u64, u64) -> u128,
+{
+    let (registers, _) = registers.as_chunks_mut::<W>();
+    let (groups, remainder) = registers.as_chunks_mut::<F>();
+    let low: &[u64; W] = low.try_into().expect("checked generator width");
+    let shift = redundancy % 64;
+    let tail = packed_tail_mask(redundancy);
+    if blocks_per_frame == 1 {
+        let (full, partial) = blocks.as_chunks::<F>();
+        for (registers, frame_blocks) in groups.iter_mut().zip(full) {
+            fold_frame_step(mul, registers, low, barrett, shift, tail, |frame| {
+                frame_blocks[frame]
+            });
+        }
+        for (register, &block) in remainder.iter_mut().zip(partial) {
+            fold_frame_step(
+                mul,
+                core::array::from_mut(register),
+                low,
+                barrett,
+                shift,
+                tail,
+                |_| block,
+            );
+        }
+        return;
+    }
+
+    let span = blocks_per_frame * F;
+    let (full, partial) = blocks.split_at(groups.len() * span);
+    for (registers, frame_blocks) in groups.iter_mut().zip(full.chunks_exact(span)) {
+        let mut state = *registers;
+        for index in 0..blocks_per_frame {
+            fold_frame_step(mul, &mut state, low, barrett, shift, tail, |frame| {
+                frame_blocks[frame * blocks_per_frame + index]
+            });
+        }
+        *registers = state;
+    }
+    for (register, frame) in remainder
+        .iter_mut()
+        .zip(partial.chunks_exact(blocks_per_frame))
+    {
+        let mut state = [*register];
+        for &block in frame {
+            fold_frame_step(mul, &mut state, low, barrett, shift, tail, |_| block);
+        }
+        *register = state[0];
+    }
+}
+
+#[inline(always)]
+fn fold_frame_step<M, const W: usize, const F: usize>(
+    mul: &M,
+    registers: &mut [[u64; W]; F],
+    low: &[u64; W],
+    barrett: u64,
+    shift: usize,
+    tail: u64,
+    block: impl Fn(usize) -> u64,
+) where
+    M: Fn(u64, u64) -> u128,
+{
+    let quotients: [u64; F] = core::array::from_fn(|frame| {
+        let input = fold_quotient_input(&registers[frame], shift, block(frame));
+        input ^ ((mul(input, barrett) >> 64) as u64)
+    });
+    for (register, quotient) in registers.iter_mut().zip(quotients) {
+        *register = fold_remainder_words(mul, *register, low, tail, quotient);
+    }
 }
 
 /// Portable carry-less-multiply fold of a run of 64-degree message blocks.
@@ -1124,6 +1357,7 @@ mod tests {
             is_x86_feature_detected!("avx2")
                 && is_x86_feature_detected!("pclmulqdq")
                 && is_x86_feature_detected!("sse4.1")
+                && is_x86_feature_detected!("ssse3")
         };
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         let complete = false;
@@ -1131,7 +1365,7 @@ mod tests {
         assert_eq!(
             detect().map(|fns| fns.name),
             complete.then_some("avx2-pclmul"),
-            "the bundle is published exactly under `avx2 && pclmulqdq && sse4.1`"
+            "the bundle is published exactly under its full feature predicate"
         );
         assert_eq!(
             scalar().name,
@@ -1341,6 +1575,53 @@ mod tests {
                 fns.name
             );
         }
+    }
+
+    fn check_frame_fold(fns: &BchEncodeFns) {
+        let mut seeded = Seeded(0x2b69_68d3_0000_0017);
+        for redundancy in [1usize, 10, 63, 64, 65, 192, 256, 257, 318] {
+            let words = redundancy.div_ceil(64);
+            let low = seeded.bits(redundancy);
+            let mut scratch = vec![0; words];
+            let barrett = fold_barrett_constant(&low, redundancy, &mut scratch);
+            for frames in [0usize, 1, 3, 7, 63, 64, 65] {
+                for blocks_per_frame in [0usize, 1, 2, 4] {
+                    let blocks: Vec<_> = (0..frames * blocks_per_frame)
+                        .map(|_| seeded.next())
+                        .collect();
+                    // Nonzero initial remainders also exercise continuation.
+                    let mut expected: Vec<_> =
+                        (0..frames).flat_map(|_| seeded.bits(redundancy)).collect();
+                    let mut actual = expected.clone();
+                    for frame in 0..frames {
+                        fold_blocks_scalar(
+                            &mut expected[frame * words..(frame + 1) * words],
+                            &low,
+                            redundancy,
+                            barrett,
+                            &blocks[frame * blocks_per_frame..(frame + 1) * blocks_per_frame],
+                        );
+                    }
+                    (fns.fold_frames)(&mut actual, &low, redundancy, barrett, &blocks, frames);
+                    assert_eq!(
+                        actual, expected,
+                        "{} r={redundancy} frames={frames} blocks={blocks_per_frame}",
+                        fns.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn portable_frame_fold_matches_independent_remainders() {
+        check_frame_fold(&scalar());
+    }
+
+    #[test]
+    fn detected_frame_fold_matches_independent_remainders() {
+        let fns = crate::contract::require_detected("bch_encode::detect()", detect());
+        check_frame_fold(&fns);
     }
 
     /// Drives `fns`'s chunk fold over one frame with `accumulators`

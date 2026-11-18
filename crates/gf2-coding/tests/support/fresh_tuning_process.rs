@@ -122,7 +122,7 @@ pub enum FreshProcessCase {
     BitsliceInterleavedEncoded,
     /// A compiled envelope admitting the carry-less-multiply fold family,
     /// with the buffer shapes watched across repeated batches.
-    ClmulFoldAllocation,
+    ClmulFoldAllocation(bool),
     /// Selectors admitting the carry-less-multiply fold family, carried
     /// through the owner codec's canonical JSON.
     #[cfg(feature = "tuning-profile")]
@@ -165,8 +165,14 @@ impl FreshProcessCase {
         if let Self::FamilyContract(family, scalar) = self {
             return format!("family-contract:{}:{}", family.name(), scalar);
         }
+        if let Self::ClmulFoldAllocation(scalar) = self {
+            return format!("clmul-fold-allocation:{scalar}");
+        }
         match self {
-            Self::DvbBatch(..) | Self::FamilyContract(..) | Self::TileCapacity(..) => {
+            Self::DvbBatch(..)
+            | Self::FamilyContract(..)
+            | Self::TileCapacity(..)
+            | Self::ClmulFoldAllocation(_) => {
                 unreachable!()
             }
             Self::ConservativeDefault => "conservative-default",
@@ -177,7 +183,6 @@ impl FreshProcessCase {
             Self::BitsliceInterleavedAllocation => "bitslice-interleaved-allocation",
             #[cfg(feature = "tuning-profile")]
             Self::BitsliceInterleavedEncoded => "bitslice-interleaved-encoded",
-            Self::ClmulFoldAllocation => "clmul-fold-allocation",
             #[cfg(feature = "tuning-profile")]
             Self::ClmulFoldEncoded => "clmul-fold-encoded",
             Self::ClmulFoldOverrides => "clmul-fold-overrides",
@@ -220,6 +225,11 @@ impl FreshProcessCase {
                     scalar.parse().map_err(|_| "invalid scalar flag")?,
                 ));
             }
+            if let Some(scalar) = name.strip_prefix("clmul-fold-allocation:") {
+                return Ok(Self::ClmulFoldAllocation(
+                    scalar.parse().map_err(|_| "invalid scalar flag")?,
+                ));
+            }
             if let Some(rest) = name.strip_prefix("dvb-batch:") {
                 let (family, scalar) = rest.split_once(':').ok_or("invalid DVB case")?;
                 return Ok(Self::DvbBatch(
@@ -237,7 +247,6 @@ impl FreshProcessCase {
             Some("bitslice-interleaved-allocation") => Ok(Self::BitsliceInterleavedAllocation),
             #[cfg(feature = "tuning-profile")]
             Some("bitslice-interleaved-encoded") => Ok(Self::BitsliceInterleavedEncoded),
-            Some("clmul-fold-allocation") => Ok(Self::ClmulFoldAllocation),
             #[cfg(feature = "tuning-profile")]
             Some("clmul-fold-encoded") => Ok(Self::ClmulFoldEncoded),
             Some("clmul-fold-overrides") => Ok(Self::ClmulFoldOverrides),
@@ -489,10 +498,19 @@ pub fn execute_child(case: FreshProcessCase) -> serde_json::Value {
         FreshProcessCase::BitsliceInterleavedEncoded => {
             execute_install_child(encoded_envelope(selectors_admitting_the_bitslice_family()))
         }
-        FreshProcessCase::ClmulFoldAllocation => execute_allocation_child(
-            selectors_admitting_the_clmul_family(),
-            EncodeFamily::ClmulFold,
-        ),
+        FreshProcessCase::ClmulFoldAllocation(scalar) => {
+            let previous = test_support::force_scalar_encode_kernels(scalar);
+            let mut selectors = family_selectors(EncodeFamily::ClmulFold);
+            let group_override = scalar.then(|| NonZeroUsize::new(17).unwrap());
+            if let Some(group) = group_override {
+                assert_eq!(test_support::selected_encode_kernel(), "scalar");
+                selectors.encode = selectors.encode.with_clmul_fold_frames(group);
+            }
+            let result = execute_allocation_child(selectors, EncodeFamily::ClmulFold);
+            check_frame_fold_allocations(group_override);
+            test_support::force_scalar_encode_kernels(previous);
+            result
+        }
         #[cfg(feature = "tuning-profile")]
         FreshProcessCase::ClmulFoldEncoded => {
             execute_install_child(encoded_envelope(selectors_admitting_the_clmul_family()))
@@ -1053,22 +1071,70 @@ fn reference_codewords(
         .collect()
 }
 
+// W1 B1 and B2, both shorter than one chunk-fold accumulator group.
+const SHORT_FOLD_ROWS: [(usize, u64, u64); 2] = [(4, 0b10011, 7), (7, 0b10000011, 21)];
+
+fn binary_narrow_sense((degree, modulus, distance): (usize, u64, u64)) -> BinaryBchCode {
+    BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
+        extension: BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap(),
+        designed_distance: DesignedDistance::try_from(distance).unwrap(),
+    })
+    .unwrap()
+}
+
+fn check_frame_fold_allocations(group_override: Option<NonZeroUsize>) {
+    use gf2_coding::bch::encode::LayoutView;
+
+    for code in SHORT_FOLD_ROWS.map(binary_narrow_sense) {
+        assert_eq!(clmul_fold_accumulators(code.n() - code.k(), code.k()), 0);
+        for layout in [
+            SystematicLayout::MessageParityAscending,
+            SystematicLayout::MessageParityDescending,
+        ] {
+            let view = LayoutView::new(code.clone(), layout);
+            let group = view.encode_batch_granularity().get();
+            if let Some(overridden) = group_override {
+                assert_eq!(group, overridden.get());
+            }
+            for batch in [1, group - 1, group, group + 1] {
+                assert_eq!(view.selected_encode_family(batch), EncodeFamily::ClmulFold);
+                let messages: Vec<_> = (0..batch)
+                    .map(|i| BitVec::random_seeded(code.k(), i as u64 + 1))
+                    .collect();
+                let mut output = vec![BitVec::ones(code.n()); batch];
+                let mut workspace = view.encode_workspace().unwrap();
+                let shape = test_support::encode_workspace_shape(&workspace);
+                for _ in 0..2 {
+                    let (result, requests) = thread_allocations::count(|| {
+                        view.encode_batch_into(&messages, &mut workspace, &mut output)
+                    });
+                    result.unwrap();
+                    assert!(
+                        requests.is_zero(),
+                        "n={}, batch={batch}: {requests:?}",
+                        code.n()
+                    );
+                    assert_eq!(test_support::encode_workspace_shape(&workspace), shape);
+                }
+            }
+        }
+    }
+}
+
 fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_json::Value {
     use gf2_coding::bch::encode::LayoutView;
     use gf2_coding::traits::block::BlockEncoder;
     gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
     let previous = test_support::force_scalar_encode_kernels(scalar);
-    let shapes = [
+    let shapes = SHORT_FOLD_ROWS.into_iter().chain([
         (3, 0b1011, 3),
         (4, 0b10011, 5),
         (14, 0b100000000101011, 25),
         (16, 0b10000000000101101, 25),
         (4, 0b10011, 1),
         (4, 0b10011, 3),
-        (4, 0b10011, 7),
         (4, 0b10011, 15),
         (4, 0b10011, 16),
-        (7, 0b10000011, 21),
         (8, 0b100011101, 9),
         (8, 0b100011101, 17),
         (13, 0b10000000011011, 11),
@@ -1078,17 +1144,8 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
         (7, 0b10000011, 65),
         (8, 0b100011101, 61),
         (9, 0b1000010001, 87),
-    ];
-    let mut codes: Vec<_> = shapes
-        .into_iter()
-        .map(|(degree, modulus, distance)| {
-            BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-                extension: BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap(),
-                designed_distance: DesignedDistance::try_from(distance).unwrap(),
-            })
-            .unwrap()
-        })
-        .collect();
+    ]);
+    let mut codes: Vec<_> = shapes.map(binary_narrow_sense).collect();
     for (degree, modulus, distance) in [(4, 0b10011, 2), (7, 0b10000011, 22), (8, 0b100011101, 18)]
     {
         codes.push(
@@ -1120,6 +1177,18 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
             };
             if code.n() <= 255 {
                 lengths.extend([16, 256, 4096]);
+            }
+            if selected == EncodeFamily::ClmulFold
+                && clmul_fold_accumulators(code.n() - code.k(), code.k()) == 0
+            {
+                let group = view.encode_batch_granularity().get();
+                assert_eq!(
+                    group,
+                    gf2_coding::bch::encode::clmul_fold_frames(code.n() - code.k(), code.k()).get()
+                );
+                lengths.extend([group - 1, group, group + 1]);
+                lengths.sort_unstable();
+                lengths.dedup();
             }
             for len in lengths {
                 let messages: Vec<_> = (0..len)

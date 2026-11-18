@@ -2,6 +2,7 @@
 
 mod batch;
 mod core;
+pub mod density_evolution;
 pub mod dvb_t2;
 mod edge_layout;
 pub mod encoding;

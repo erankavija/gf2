@@ -128,6 +128,43 @@ pub(crate) unsafe fn fold_blocks_pclmul(
     );
 }
 
+/// PCLMULQDQ implementation of [`crate::bch_encode::BchFoldFramesFn`].
+///
+/// # Safety
+///
+/// The caller must establish PCLMULQDQ and SSE4.1 support. The BCH bundle's
+/// detector checks both features before publishing this kernel.
+///
+/// # Panics
+///
+/// Panics for the buffer geometry violations listed by
+/// [`crate::bch_encode::BchFoldFramesFn`].
+///
+/// # Complexity
+///
+/// One PCLMULQDQ instruction for the quotient and one per remainder word for
+/// each block. The shared loop groups independent frames by multiplier depth.
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+pub(crate) unsafe fn fold_frames_pclmul(
+    registers: &mut [u64],
+    low: &[u64],
+    redundancy: usize,
+    barrett: u64,
+    blocks: &[u64],
+    frames: usize,
+) {
+    crate::bch_encode::fold_frames_over::<_, true>(
+        // SAFETY: the outer function requires exactly the features this multiply uses.
+        |a, b| unsafe { crate::x86::clmul::clmul_u64(a, b) },
+        registers,
+        low,
+        redundancy,
+        barrett,
+        blocks,
+        frames,
+    );
+}
+
 /// PCLMULQDQ lane of `crate::bch_encode::BchFoldChunksFn`: folds whole chunks
 /// of message blocks into an unreduced accumulator.
 ///
