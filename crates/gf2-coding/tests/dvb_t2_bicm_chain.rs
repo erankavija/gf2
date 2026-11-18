@@ -243,7 +243,6 @@ fn test_bicm_roundtrip_short_rate1_2_256qam() {
 }
 
 #[test]
-#[ignore = "slow: Normal-frame BICM roundtrip exceeds 5 s fast-tier budget"]
 fn test_bicm_roundtrip_normal_rate1_2_16qam() {
     run_full_bicm_roundtrip(
         CodeRate::Rate1_2,
@@ -253,7 +252,6 @@ fn test_bicm_roundtrip_normal_rate1_2_16qam() {
 }
 
 #[test]
-#[ignore = "slow: Normal-frame BICM roundtrip exceeds 5 s fast-tier budget"]
 fn test_bicm_roundtrip_normal_rate1_2_64qam() {
     run_full_bicm_roundtrip(
         CodeRate::Rate1_2,
@@ -263,7 +261,6 @@ fn test_bicm_roundtrip_normal_rate1_2_64qam() {
 }
 
 #[test]
-#[ignore = "slow: Normal-frame BICM roundtrip exceeds 5 s fast-tier budget"]
 fn test_bicm_roundtrip_normal_rate2_3_16qam() {
     run_full_bicm_roundtrip(
         CodeRate::Rate2_3,
@@ -273,7 +270,6 @@ fn test_bicm_roundtrip_normal_rate2_3_16qam() {
 }
 
 #[test]
-#[ignore = "slow: Normal-frame BICM roundtrip exceeds 5 s fast-tier budget"]
 fn test_bicm_roundtrip_normal_rate2_3_64qam() {
     run_full_bicm_roundtrip(
         CodeRate::Rate2_3,
@@ -283,7 +279,6 @@ fn test_bicm_roundtrip_normal_rate2_3_64qam() {
 }
 
 #[test]
-#[ignore = "slow: Normal-frame BICM roundtrip exceeds 5 s fast-tier budget"]
 fn test_bicm_roundtrip_normal_rate3_4_16qam() {
     run_full_bicm_roundtrip(
         CodeRate::Rate3_4,
@@ -293,7 +288,6 @@ fn test_bicm_roundtrip_normal_rate3_4_16qam() {
 }
 
 #[test]
-#[ignore = "slow: Normal-frame BICM roundtrip exceeds 5 s fast-tier budget"]
 fn test_bicm_roundtrip_normal_rate3_4_64qam() {
     run_full_bicm_roundtrip(
         CodeRate::Rate3_4,
