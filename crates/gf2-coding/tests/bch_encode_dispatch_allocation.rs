@@ -86,10 +86,12 @@ fn a_selected_bit_sliced_family_allocates_nothing_over_a_workspace() {
 
 #[test]
 fn a_selected_fold_family_allocates_nothing_over_a_workspace() {
-    assert_allocation_free(
-        fresh::FreshProcessCase::ClmulFoldAllocation,
-        EncodeFamily::ClmulFold,
-    );
+    for scalar in [false, true] {
+        assert_allocation_free(
+            fresh::FreshProcessCase::ClmulFoldAllocation(scalar),
+            EncodeFamily::ClmulFold,
+        );
+    }
 }
 
 #[test]
