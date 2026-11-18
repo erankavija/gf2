@@ -4,18 +4,17 @@ experimental = ["wrapper-scripts"]
 [profile.default]
 slow-timeout = { period = "10s", terminate-after = 1 }
 
-# The 15 s fast-tier budget accommodates CPU-bound tests under workspace
-# contention. Dropping LTO in `ci-test` favors build parallelism; benchmark
-# work continues to use `release`. Two gf2-algebra permanent cross-checks sit
-# at the top (bipedal5 and bipedal7 `test_cross_check_n14`) and neither is
-# covered by the gf2-sim override below.
-#
-# Workspace builds and parallel test binaries contend for CPU and accelerator
-# resources. The profile gives fast-tier tests room for that contention while
-# retaining the fast-tier contract.
+# `ci-test` disables LTO to favor build parallelism. Benchmarks use `release`.
+# Task runs report slow tests; the quiet-host epic gate enforces their budgets.
 [profile.ci]
-slow-timeout = { period = "15s", terminate-after = 1 }
+slow-timeout = { period = "15s" }
 fail-fast = false
+
+# Overrides below keep the same thresholds in both profiles: only budget kills.
+[profile.budget]
+inherits = "ci"
+slow-timeout = { period = "15s", terminate-after = 1 }
+global-timeout = "60s"
 
 # The gf2-sim typestate compile-fail guard (issue 81d05bab) uses `trybuild`,
 # which spawns a *fresh* `cargo` compile of the wrong-order example to assert it
@@ -23,17 +22,26 @@ fail-fast = false
 # now gated behind `RUN_TRYBUILD` and skips by default (CI runs it in a dedicated
 # step pinned to the MSRV toolchain — see `.github/workflows/ci.yml`). This
 # override is defensive: should it ever run under nextest (RUN_TRYBUILD=1), the
-# compiler-spawning invocation needs a realistic timeout; no other test changes.
+# compiler-spawning invocation needs a longer reporting threshold. Budget keeps
+# its termination threshold, subject to the suite limit.
 [[profile.ci.overrides]]
 filter = 'test(typestate_rejects_out_of_order_calls)'
-slow-timeout = { period = "90s", terminate-after = 1 }
+slow-timeout = { period = "90s" }
 
 # CPU-bound sim regression guards can starve when the workspace test suite runs
-# in parallel. Give these tests a larger per-test ceiling while keeping them in
-# the fast tier; every other test keeps the profile budget above.
+# in parallel. Report these tests at their existing larger threshold; budget enforces
+# that threshold while ci continues waiting.
 # (dvb_t2_regression and stage_driven_byte_identity are also
 # in the gpu-serial group below; nextest merges the two overrides.)
 [[profile.ci.overrides]]
+filter = 'package(gf2-sim) and (binary(dvb_t2_regression) or binary(pipeline_run_cpu) or binary(preset_vs_graph_byte_identity) or binary(stage_driven_byte_identity))'
+slow-timeout = { period = "20s" }
+
+[[profile.budget.overrides]]
+filter = 'test(typestate_rejects_out_of_order_calls)'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
+[[profile.budget.overrides]]
 filter = 'package(gf2-sim) and (binary(dvb_t2_regression) or binary(pipeline_run_cpu) or binary(preset_vs_graph_byte_identity) or binary(stage_driven_byte_identity))'
 slow-timeout = { period = "20s", terminate-after = 1 }
 
@@ -54,17 +62,6 @@ slow-timeout = { period = "20s", terminate-after = 1 }
 # cross-checks each want the whole machine, and nextest's default parallelism
 # can make them contend with each other and their own rayon pools. The two
 # groups never overlap on a single test.
-# `scripts/cargo-ci.sh` runs this profile when BUSY_HOST_OVERRIDE is set: a
-# host shared with other sessions' builds and tests kills fast-tier tests at
-# the `ci` cap while they pass in isolation. The catch-all override outranks
-# the inherited per-binary caps, which are all shorter.
-[profile.ci-busy]
-inherits = "ci"
-
-[[profile.ci-busy.overrides]]
-filter = 'all()'
-slow-timeout = { period = "60s", terminate-after = 1 }
-
 [test-groups]
 gpu-serial = { max-threads = 1 }
 slow-serial = { max-threads = 1 }
