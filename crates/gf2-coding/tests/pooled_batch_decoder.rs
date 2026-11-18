@@ -49,7 +49,10 @@ fn frames_of(count: usize) -> Vec<Vec<Llr>> {
     (0..count)
         .map(|f| SIGMAS[f % SIGMAS.len()])
         .map(|sigma| {
-            let codeword = encoder.encode(&BitVec::random(encoder.k(), &mut rng));
+            let codeword = encoder.encode(&BitVec::random(
+                gf2_coding::traits::BlockEncoder::k(&encoder),
+                &mut rng,
+            ));
             let channel = AwgnChannel::from_variance(sigma * sigma);
             let scale = 2.0 / channel.variance();
             (0..codeword.len())

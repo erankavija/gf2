@@ -37,6 +37,9 @@ pub type DvbT2MotherCode = LayoutView<BinaryPrimeExt, BitVec, BitMatrix>;
 
 /// The DVB-T2 outer BCH code: the mother code of its frame size shortened on
 /// its leading message coordinates.
+/// Batch encoding uses [`crate::traits::block::BatchEncoder`] with bounded,
+/// reusable mother staging. Systematic adaptation costs $O(n)$ per message
+/// plus one mother encode; scratch is independent of the caller's batch length.
 pub type DvbT2BchCode = Shortened<DvbT2MotherCode>;
 
 /// Builds the mother code the configuration of `params` shortens.

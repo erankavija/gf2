@@ -414,8 +414,11 @@ fn the_default_guard_multiple_reproduces_the_multiple_two_scale() {
 /// from `seed`.
 fn awgn_frame(encoder: &LdpcEncoder, n: usize, ebn0: f64, seed: u64) -> (BitVec, Vec<Llr>) {
     let mut rng = StdRng::seed_from_u64(seed);
-    let codeword = encoder.encode(&BitVec::random(encoder.k(), &mut rng));
-    let rate = encoder.k() as f64 / n as f64;
+    let codeword = encoder.encode(&BitVec::random(
+        gf2_coding::traits::BlockEncoder::k(encoder),
+        &mut rng,
+    ));
+    let rate = gf2_coding::traits::BlockEncoder::k(encoder) as f64 / n as f64;
     let channel = AwgnChannel::from_variance(1.0 / (2.0 * rate * 10f64.powf(ebn0 / 10.0)));
     let gain = 2.0 / channel.variance();
     let llrs = (0..n)
@@ -483,7 +486,10 @@ fn termination_follows_the_syndrome_and_the_cap() {
 fn termination_case(case: &Case) {
     let encoder = LdpcEncoder::new(case.code.clone());
     let mut rng = StdRng::seed_from_u64(0xa11);
-    let codeword = encoder.encode(&BitVec::random(encoder.k(), &mut rng));
+    let codeword = encoder.encode(&BitVec::random(
+        gf2_coding::traits::BlockEncoder::k(&encoder),
+        &mut rng,
+    ));
     let clean: Vec<Llr> = (0..codeword.len())
         .map(|i| Llr::new(if codeword.get(i) { -4.0 } else { 4.0 }))
         .collect();
@@ -595,8 +601,11 @@ fn any_valid_partition_decodes() {
 fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, seed: u64) {
     let encoder = LdpcEncoder::new(code.clone());
     let mut rng = StdRng::seed_from_u64(seed);
-    let codeword = encoder.encode(&BitVec::random(encoder.k(), &mut rng));
-    let rate = encoder.k() as f64 / code.n() as f64;
+    let codeword = encoder.encode(&BitVec::random(
+        gf2_coding::traits::BlockEncoder::k(&encoder),
+        &mut rng,
+    ));
+    let rate = gf2_coding::traits::BlockEncoder::k(&encoder) as f64 / code.n() as f64;
     let channel = AwgnChannel::from_variance(1.0 / (2.0 * rate * 10f64.powf(0.6)));
     let gain = 2.0 / channel.variance();
     let symbol = |i: usize| if codeword.get(i) { -1.0 } else { 1.0 };

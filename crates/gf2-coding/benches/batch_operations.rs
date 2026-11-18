@@ -8,9 +8,9 @@ use bch_workloads::record;
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::bch::encode::EncodeFamily;
 use gf2_coding::bch::spec::{BinaryBchCode, DesignedDistance};
-use gf2_coding::bch::SystematicLayout;
 use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
+use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder as CanonicalEncoder;
 use gf2_coding::traits::BlockEncoder;
 use gf2_coding::CodeRate;
@@ -37,20 +37,27 @@ fn bench_ldpc_batch_backend(c: &mut Criterion) {
         None => LdpcEncoder::new(code.clone()),
     };
 
-    let message = BitVec::zeros(encoder.k());
+    let message = BitVec::zeros(code.k());
+    let mut workspace = encoder.encode_workspace().expect("a prepared encoder");
 
     let mut group = c.benchmark_group("ldpc_batch_with_backend");
 
     for batch_size in [1, 10, 50, 100, 202].iter() {
         let messages: Vec<_> = (0..*batch_size).map(|_| message.clone()).collect();
-        let total_bits = encoder.k() * batch_size;
+        let mut codewords = vec![BitVec::zeros(code.n()); *batch_size];
+        let total_bits = code.k() * batch_size;
 
         group.throughput(Throughput::Bytes(total_bits as u64 / 8));
         group.bench_with_input(
             BenchmarkId::from_parameter(batch_size),
             batch_size,
             |b, _| {
-                b.iter(|| black_box(encoder.encode_batch(black_box(&messages))));
+                b.iter(|| {
+                    encoder
+                        .encode_batch_into(black_box(&messages), &mut workspace, &mut codewords)
+                        .expect("k-bit messages");
+                    black_box(&codewords);
+                });
             },
         );
     }
@@ -97,19 +104,14 @@ fn bench_bch_batch(c: &mut Criterion) {
             code.n(),
             k,
             *batch_size,
-            "BchCode::encode_batch",
-            code.selected_encode_family(SystematicLayout::default(), *batch_size),
+            "BatchEncoder::encode_batch",
+            code.selected_encode_family(*batch_size),
         );
         group.bench_with_input(
             BenchmarkId::from_parameter(batch_size),
             batch_size,
             |b, _| {
-                b.iter(|| {
-                    black_box(
-                        code.encode_batch(black_box(&messages), SystematicLayout::default())
-                            .unwrap(),
-                    )
-                });
+                b.iter(|| black_box(code.encode_batch(black_box(&messages)).unwrap()));
             },
         );
     }
@@ -126,12 +128,12 @@ fn bench_ldpc_sequential_vs_batch(c: &mut Criterion) {
     };
 
     let batch_size = 50;
-    let messages: Vec<_> = (0..batch_size)
-        .map(|_| BitVec::zeros(encoder.k()))
-        .collect();
+    let messages: Vec<_> = (0..batch_size).map(|_| BitVec::zeros(code.k())).collect();
+    let mut workspace = encoder.encode_workspace().expect("a prepared encoder");
+    let mut codewords = vec![BitVec::zeros(code.n()); batch_size];
 
     let mut group = c.benchmark_group("ldpc_sequential_vs_batch");
-    group.throughput(Throughput::Bytes((encoder.k() * batch_size) as u64 / 8));
+    group.throughput(Throughput::Bytes((code.k() * batch_size) as u64 / 8));
 
     group.bench_function("sequential_loop", |b| {
         b.iter(|| {
@@ -145,7 +147,12 @@ fn bench_ldpc_sequential_vs_batch(c: &mut Criterion) {
     });
 
     group.bench_function("batch_operation", |b| {
-        b.iter(|| black_box(encoder.encode_batch(black_box(&messages))));
+        b.iter(|| {
+            encoder
+                .encode_batch_into(black_box(&messages), &mut workspace, &mut codewords)
+                .expect("k-bit messages");
+            black_box(&codewords);
+        });
     });
 
     group.finish();
@@ -176,15 +183,15 @@ fn bench_bch_sequential_vs_batch(c: &mut Criterion) {
         k,
         batch_size,
         "BlockEncoder::encode",
-        code.selected_encode_family(SystematicLayout::default(), 1),
+        code.selected_encode_family(1),
     );
     record_bch(
         "bch_sequential_vs_batch/batch_operation".to_owned(),
         code.n(),
         k,
         batch_size,
-        "BchCode::encode_batch",
-        code.selected_encode_family(SystematicLayout::default(), batch_size),
+        "BatchEncoder::encode_batch",
+        code.selected_encode_family(batch_size),
     );
 
     group.bench_function("sequential_loop", |b| {
@@ -199,12 +206,7 @@ fn bench_bch_sequential_vs_batch(c: &mut Criterion) {
     });
 
     group.bench_function("batch_operation", |b| {
-        b.iter(|| {
-            black_box(
-                code.encode_batch(black_box(&messages), SystematicLayout::default())
-                    .unwrap(),
-            )
-        });
+        b.iter(|| black_box(code.encode_batch(black_box(&messages)).unwrap()));
     });
 
     group.finish();

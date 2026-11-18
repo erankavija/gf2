@@ -630,7 +630,10 @@ mod imp {
             let encoder = LdpcEncoder::new(code.clone());
             (0..count)
                 .map(|f| {
-                    let codeword = encoder.encode(&BitVec::random_seeded(encoder.k(), f as u64));
+                    let codeword = encoder.encode(&BitVec::random_seeded(
+                        gf2_coding::traits::BlockEncoder::k(&encoder),
+                        f as u64,
+                    ));
                     (0..codeword.len())
                         .map(|i| {
                             let sent = if codeword.get(i) { -2.0 } else { 2.0 };

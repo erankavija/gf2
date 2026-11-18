@@ -203,8 +203,8 @@ fn generator_matrix_rows_are_the_encoded_unit_messages() {
     for (label, code) in codes {
         let generator = code.generator_matrix();
         let encoder = LdpcEncoder::new(code);
-        for i in 0..encoder.k() {
-            let mut unit = BitVec::zeros(encoder.k());
+        for i in 0..gf2_coding::traits::BlockEncoder::k(&encoder) {
+            let mut unit = BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
             unit.set(i, true);
             assert_eq!(
                 generator.row_as_bitvec(i),

@@ -6,6 +6,7 @@
 //! `gf2_kernels_simd::gf256_region`, selected by [`crate::gf256_region`],
 //! multiply through them.
 
+use crate::compute::HostCaches;
 use gf2_kernels_simd::gf256_region::{GemmBlock, SplitTable};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -98,62 +99,6 @@ impl Gf256GemmBlocking {
     pub const fn tile(self) -> usize {
         self.tile.get()
     }
-}
-
-/// Per-core cache sizes in bytes.
-#[derive(Clone, Copy, Debug)]
-struct HostCaches {
-    l1d: usize,
-    l2: usize,
-    line: usize,
-}
-
-impl HostCaches {
-    const FALLBACK: Self = Self {
-        l1d: 32 << 10,
-        l2: 256 << 10,
-        line: 64,
-    };
-
-    /// CPU 0's first-level data and second-level caches, each field that
-    /// cannot be read taken from [`Self::FALLBACK`].
-    fn detect() -> Self {
-        let mut caches = Self::FALLBACK;
-        let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu/cpu0/cache") else {
-            return caches;
-        };
-        for entry in entries.flatten() {
-            let read = |name: &str| {
-                std::fs::read_to_string(entry.path().join(name))
-                    .map(|text| text.trim().to_owned())
-                    .ok()
-            };
-            let Some(size) = read("size").as_deref().and_then(parse_cache_size) else {
-                continue;
-            };
-            match (read("level").as_deref(), read("type").as_deref()) {
-                (Some("1"), Some("Data")) => {
-                    caches.l1d = size;
-                    if let Some(line) = read("coherency_line_size").and_then(|l| l.parse().ok()) {
-                        caches.line = line;
-                    }
-                }
-                (Some("2"), Some("Unified" | "Data")) => caches.l2 = size,
-                _ => {}
-            }
-        }
-        caches
-    }
-}
-
-/// Bytes of a sysfs cache size such as `32K` or `1M`.
-fn parse_cache_size(text: &str) -> Option<usize> {
-    let (digits, scale) = match text.as_bytes().last()? {
-        b'K' => (&text[..text.len() - 1], 1 << 10),
-        b'M' => (&text[..text.len() - 1], 1 << 20),
-        _ => (text, 1),
-    };
-    digits.parse::<usize>().ok()?.checked_mul(scale)
 }
 
 /// Builds the split tables for the reduction polynomial whose low eight bits
@@ -740,15 +685,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn sysfs_cache_sizes_parse_with_their_suffix() {
-        assert_eq!(parse_cache_size("32K"), Some(32 << 10));
-        assert_eq!(parse_cache_size("1M"), Some(1 << 20));
-        assert_eq!(parse_cache_size("512"), Some(512));
-        assert_eq!(parse_cache_size("K"), None);
-        assert_eq!(parse_cache_size(""), None);
     }
 
     #[test]

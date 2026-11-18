@@ -297,40 +297,13 @@ Imports, Result handling, constructor calls and timed labels use `BatchEncoder`.
 `docs/reference/performance-evidence.md` names `BatchEncoder::encode_batch_into`
 on `LayoutView`/`DvbT2BchCode` for D-7 and `BatchEncoder::encode_batch` for owning
 output. Preparation, view cloning and profile installation stay outside timing.
-REQ-06 sweeps every tracked file that names or describes the pre-cutover arm,
-except the named records below. Branch A removes the arm and its `pre` role;
-all swept prose describes current behaviour. Re-run this tracked-content search
-at A's integration and classify every hit; the generated inventory below is its
-file-level projection, including record-only and unrelated receipt matches:
-
-```sh
-git grep -n -i -E 'pre\.rs|pre-cutover|CUTOVER_PRE_REVISION|legacy encoder|gf2 revision|each revision|any gf2|git archive|gf2 [[:xdigit:]]{8}|cutover::pre|mod[[:space:]]+pre([[:space:]]|;)|arms=\(pre|^[[:space:]]*pre\)|"pre"|`pre`'
-```
-
-The revision-name expression covers the pinned gf2 name without embedding a
-revision identifier. Generated search: 81 matching lines across 32 files.
-
-| Hit file | Decision |
-|---|---|
-| `.jit/events.jsonl`, `.jit/archive-evidence/` and `.jit/issues/` (13 files) | Keep as record: tracker configuration/evidence; unchanged. |
-| `dev/active/2caf738d-1-0/handoff-5.md` | Keep as record: steward handoff; unchanged. |
-| `dev/active/ae03bcd0-general-bch/breakdown.json` | Keep as record: manifest of accepted work. |
-| `dev/active/ae03bcd0-general-bch/handoff-8.md` | Keep as record: lead handoff and evidence decisions. |
-| `dev/active/ae03bcd0-general-bch/oracle/run.sh` | Keep as record producer: oracle receipt metadata, no comparison arm. |
-| `dev/active/ae03bcd0-general-bch/plan.md` | Keep as record: accepted plan and decisions; unchanged. |
-| `dev/active/ae03bcd0-general-bch/progress.json` | Keep as record: decisions and evidence; unchanged. |
-| `dev/active/d77176e5-competitive-benchmarking/design-60c82c4c.md` | Sweep A: remove comparison-against-`encode_batch` clause; use trait rows. |
-| `dev/active/d77176e5-competitive-benchmarking/design-9a1b24fc.md` | Sweep A: this prescription governs all arm references here. |
-| `dev/scripts/bench-window/queue.tsv` | Sweep A: remove `fd9d5416` command and comment; preserve done-marker keys. |
-| `docs/reference/performance-evidence.md` | Sweep A: current trait entry points versus external arms only. |
-| `experiments/encode-compare/README.md` | Sweep A: single current adapter/build; remove per-revision extraction and layout rationale. |
-| `experiments/encode-compare/cutover.sh` | Sweep A: remove `CUTOVER_PRE_REVISION`, its build/run/digest and role; document current-only extraction. |
-| `experiments/encode-compare/cutover/main.rs` | Sweep A: document only the current adapter. |
-| `experiments/encode-compare/cutover/pre.rs` | Sweep A: delete the arm. |
-| `experiments/encode-compare/cutover/summarize.py` | Sweep A: current/external rows and verdicts only. |
-| `experiments/encode-compare/src/cutover/current.rs` | Sweep A: declare layout directly; use the trait. |
-| `experiments/encode-compare/src/cutover/harness.rs` | Sweep A: current/external roles only; remove cross-revision claims, layout rationale and pinned-name example. |
-| `experiments/encode-compare/src/cutover/mod.rs` | Sweep A: current adapter and external arms only. |
+REQ-06 audits the current adapter and external comparison roles. The current
+adapter uses the trait under its declared layout, and each timed output contract
+has its own row. Extraction and preparation occur outside timing. Historical
+tracker data, accepted manifests, handoffs, oracle receipt producers and
+recorded plans remain records; current source, interface plans and documentation
+state current behavior. The benchmark queue retains every unrelated command
+and done-marker key unchanged.
 
 Recorded results stay in their issues. Other interface-audit matches need no edit:
 `crates/gf2-coding/benches/linear_codes.rs` contains benchmark names;

@@ -16,7 +16,7 @@ night-window table of @/issue/fd9d5416 supersedes the rates.
 
 AFF3CT's fastest configuration (`Encoder_BCH` int8 at batch 1,
 `Encoder_BCH_inter` int32 above) takes 55, 13.9, 13.3 and 12.4 ns per message
-at batch 1, 16, 256 and 4096. gf2's `encode_batch` takes 145 ns at batch 1 and
+at batch 1, 16, 256 and 4096. gf2's `BatchEncoder::encode_batch` takes 145 ns at batch 1 and
 83 ns above. Over a workspace at batch 4096, `clmul-fold` takes 66 ns,
 `bitslice-interleaved` 41 ns and `poly-remainder-scalar` 61 ns. The driver's
 lean single-block Barrett loop takes 4.5 ns per message at batch 4096.
@@ -72,12 +72,12 @@ coefficient is degree 0, 1 and $k - 1 = 4$.
 ## Target and routes
 
 Charter decision D-7 (`dev/research/2caf738d-charter.md`) makes the counted
-cell `encode_batch_into` with a reused workspace, since AFF3CT writes into
-caller-provided buffers; the allocating `encode_batch` is reported beside it
+cell `BatchEncoder::encode_batch_into` with a reused workspace, since AFF3CT writes into
+caller-provided buffers; the allocating `BatchEncoder::encode_batch` is reported beside it
 as its own row with no 1.0 requirement. The target route is therefore the B2
 design's route (a), and the planned harness step is that design's: after the
 night window, `experiments/encode-compare/src/cutover/current.rs` times
-`encode_batch_into` beside `encode_batch`, each its own row, with labels
+`BatchEncoder::encode_batch_into` beside `BatchEncoder::encode_batch`, each its own row, with labels
 citing D-7.
 
 Route (b) is secondary: under D-4 the allocating default gets the cheap fixes
@@ -91,11 +91,11 @@ inline `BitVec` storage (b1, the recommendation) or by the matrix-returning
 
 | Path after the change | Estimate, ns per message | vs AFF3CT (13.9 ns at batch 16, 12.4 at 4096) |
 | --- | --- | --- |
-| (a) `encode_batch_into`, batch $\ge 16$, D-7 cell | 7 to 10 | 1.2 to 2.0 |
-| (a) `encode_batch_into`, batch 1, D-7 cell (harness clock read included) | 45 to 55 against 55 | 1.0 to 1.2 |
-| (b) `encode_batch` after changes 1 to 6 and @/issue/c6b20bec, batch 16 | 16 to 19 | 0.73 to 0.87 |
+| (a) `BatchEncoder::encode_batch_into`, batch $\ge 16$, D-7 cell | 7 to 10 | 1.2 to 2.0 |
+| (a) `BatchEncoder::encode_batch_into`, batch 1, D-7 cell (harness clock read included) | 45 to 55 against 55 | 1.0 to 1.2 |
+| (b) `BatchEncoder::encode_batch` after changes 1 to 6 and @/issue/c6b20bec, batch 16 | 16 to 19 | 0.73 to 0.87 |
 | (b) same, batch 256 and 4096 | 24 to 28 | 0.45 to 0.55 |
-| (b1) `encode_batch` with inline `BitVec` storage, batch $\ge 16$ | 8 to 12 | 1.0 to 1.7 |
+| (b1) `BatchEncoder::encode_batch` with inline `BitVec` storage, batch $\ge 16$ | 8 to 12 | 1.0 to 1.7 |
 | (b2) `encode_batch_matrix`, batch $\ge 16$ | 7 to 12 | 1.0 to 2.0 |
 | (b), (b1), (b2), batch 1 | 55 to 70 against 55 | 0.8 to 1.0 |
 

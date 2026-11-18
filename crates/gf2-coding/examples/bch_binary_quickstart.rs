@@ -8,6 +8,7 @@ use gf2_coding::bch::{
     BchDecodeOutcome, BinaryBchCode, BinaryBchDecoder, DenseBchCode, DesignedDistance,
     SystematicLayout,
 };
+use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::{BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess};
 use gf2_core::field::extension::BinaryPrimeExt;
 use gf2_core::field::matrix::FieldMatrix;
@@ -62,8 +63,8 @@ pub fn main() -> Result<()> {
     let messages: Vec<BitVec> = (0..256)
         .map(|seed| BitVec::random_seeded(code.k(), seed))
         .collect();
-    let family = code.selected_encode_family(layout, messages.len());
-    let codewords = code.encode_batch(&messages, layout)?;
+    let family = code.selected_encode_family(messages.len());
+    let codewords = code.encode_batch(&messages)?;
     println!("batch of {} encoded with family {family}", messages.len());
     for (message, codeword) in messages.iter().zip(&codewords) {
         assert_eq!(*codeword, code.encode(message)?);

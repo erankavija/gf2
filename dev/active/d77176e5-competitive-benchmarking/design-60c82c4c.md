@@ -11,7 +11,8 @@ Every number here is an indication: host fraktaali (AMD Ryzen 9 5900X),
 `-C target-cpu=native`, rustc 1.97.0. The gf2 side ran a driver built outside
 the tracked tree over the public API; it times the call the cutover adapter
 `experiments/encode-compare/src/cutover/current.rs` times
-(`BchCode::encode_batch`, descending layout) and also
+(`BatchEncoder::encode_batch`, descending layout) and also
+the family kernels, measured on the former family entry point
 `encode_batch_family_into` over one workspace with preallocated codewords.
 The comparator side ran one round of the external arm of
 `experiments/encode-compare/cutover.sh` (`encode-compare cutover round 1`,
@@ -31,7 +32,8 @@ carry-less multiplies.
 
 ## Profile
 
-`encode_batch_family_into`, `clmul-fold`, B2, batch 4096: 295 cycles and
+The `clmul-fold` indication is measured on the former family entry point
+`encode_batch_family_into`, B2, batch 4096: 295 cycles and
 1120 instructions per message (IPC 3.8, so instruction- and stall-bound rather
 than memory-bound). The causes, with their share of `cycles:u`, are
 numbered below:
@@ -148,20 +150,15 @@ are safe Rust outside the kernel crate.
 Charter decision D-7 (`dev/research/2caf738d-charter.md`) fixes the counted
 cell: it times the gf2 entry point whose output contract equals the
 reference's. bchlib and AFF3CT write into caller-provided buffers, so REQ-02
-reads `BchCode::encode_batch_into` with a reused workspace and preallocated
+reads `BatchEncoder::encode_batch_into` with a reused workspace and preallocated
 codewords. The allocating `encode_batch` is reported beside it as its own row
 and carries no 1.0 requirement; D-4 of the same charter still asks that the
 allocating default be fast, which route (b) covers.
 
-After the night window of @/issue/fd9d5416, the current arm of the cutover
-harness gains `encode_batch_into` as a second configuration in
-`experiments/encode-compare/src/cutover/current.rs`, beside `encode_batch`.
-The two configuration labels cite D-7: the `_into` row as the D-7 cell, the
-allocating row as reported beside it. `experiments/encode-compare/cutover/summarize.py`
-today reduces an arm to its fastest configuration and takes the first current
-configuration as the ratio reference; it then reports each current
-configuration as its own row with its own ratio and verdict, and the
-pre-cutover comparison stays against `encode_batch`.
+The current harness reports `BatchEncoder::encode_batch_into` with reused
+scratch as the D-7 row and `BatchEncoder::encode_batch` as the owning row.
+Each current configuration is compared separately with each external library's
+fastest configuration, with its own ratio and verdict.
 
 ## Route (a), the target: `encode_batch_into`
 

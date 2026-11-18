@@ -10,6 +10,7 @@
 //! above this convention; it never changes the polynomial the construction
 //! derives.
 
+use crate::traits::EncodeStamp;
 use core::marker::PhantomData;
 use core::num::NonZeroU64;
 
@@ -332,9 +333,8 @@ where
     /// coefficient is nonzero, packed little-endian; the packed encoder's
     /// register words, derived once rather than per encode.
     packed_low: Box<[u64]>,
-    /// The [`encode_stamp`](crate::bch::encode::encode_stamp) every encode
-    /// workspace of this code carries.
-    encode_stamp: u64,
+    /// Content identity compared by encode workspaces.
+    encode_stamp: EncodeStamp,
     defining_set: Box<[RootExponent]>,
     distance_bound: BchDistanceBound,
     correction_radius: usize,
@@ -646,8 +646,8 @@ where
         &self.packed_low
     }
 
-    /// The fingerprint an encode workspace of this code carries.
-    pub(crate) fn encode_stamp(&self) -> u64 {
+    /// The content identity an encode workspace of this code carries.
+    pub(crate) fn encode_stamp(&self) -> EncodeStamp {
         self.encode_stamp
     }
 
@@ -1181,8 +1181,13 @@ where
     let correction_radius = distance_bound.consecutive_root_count / 2;
 
     let packed_low = crate::bch::encode::packed_low_words(&generator, degree);
-    let encode_stamp =
-        crate::bch::encode::encode_stamp(length, dimension, &derived.extension, &defining_set);
+    let encode_stamp = crate::bch::encode::encode_stamp(
+        length,
+        dimension,
+        &derived.extension,
+        &defining_set,
+        &generator,
+    );
     Ok(BchCode {
         extension: derived.extension,
         root: derived.root,

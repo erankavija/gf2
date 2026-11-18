@@ -5,6 +5,7 @@ use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
+use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::{BatchSoftDecoder, BlockEncoder, DecodeOutcome, IterativeSoftDecoder};
 use gf2_coding::{CodeRate, DecoderConfig};
 use gf2_core::BitVec;
@@ -27,10 +28,12 @@ fn bench_ldpc_encode_single(c: &mut Criterion) {
         None => LdpcEncoder::new(code.clone()),
     };
 
-    let message = BitVec::zeros(encoder.k());
+    let message = BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
 
     let mut group = c.benchmark_group("ldpc_encode_single");
-    group.throughput(Throughput::Bytes(encoder.k() as u64 / 8));
+    group.throughput(Throughput::Bytes(
+        gf2_coding::traits::BlockEncoder::k(&encoder) as u64 / 8,
+    ));
 
     group.bench_function("dvb_t2_normal_rate_3_5", |b| {
         b.iter(|| black_box(encoder.encode(black_box(&message))));
@@ -47,19 +50,26 @@ fn bench_ldpc_encode_batch(c: &mut Criterion) {
         None => LdpcEncoder::new(code.clone()),
     };
 
-    let message = BitVec::zeros(encoder.k());
+    let message = BitVec::zeros(code.k());
+    let mut workspace = encoder.encode_workspace().expect("a prepared encoder");
 
     let mut group = c.benchmark_group("ldpc_encode_batch");
 
     for batch_size in [10, 50, 100, 202].iter() {
         let messages: Vec<_> = (0..*batch_size).map(|_| message.clone()).collect();
+        let mut codewords = vec![BitVec::zeros(code.n()); *batch_size];
 
-        group.throughput(Throughput::Bytes((encoder.k() * batch_size) as u64 / 8));
+        group.throughput(Throughput::Bytes((code.k() * batch_size) as u64 / 8));
         group.bench_with_input(
             BenchmarkId::from_parameter(batch_size),
             batch_size,
             |b, _| {
-                b.iter(|| black_box(encoder.encode_batch(black_box(&messages))));
+                b.iter(|| {
+                    encoder
+                        .encode_batch_into(black_box(&messages), &mut workspace, &mut codewords)
+                        .expect("k-bit messages");
+                    black_box(&codewords);
+                });
             },
         );
     }

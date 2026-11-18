@@ -29,7 +29,7 @@ fn key_of(h: &SpBitMatrixDual) -> CacheKey {
 
 /// Asserts that `dir` holds exactly the [`CacheKey::entry_files`] of `keys`,
 /// with each parity file sized by its k × (n − k) row words and each column
-/// file by its n decimal column indices.
+/// file by its n decimal column indices and its 16-digit source stamp line.
 fn assert_entry_files(dir: &Path, cache: &EncodingCache, keys: &[CacheKey]) {
     let expected: BTreeSet<PathBuf> = keys
         .iter()
@@ -59,8 +59,9 @@ fn assert_entry_files(dir: &Path, cache: &EncodingCache, keys: &[CacheKey]) {
         let n = matrices.n();
         let digits = (n - 1).to_string().len();
         let columns_len = len(&files.columns);
+        let stamp_line = 17;
         assert!(
-            (2 * n..=n * (digits + 1)).contains(&columns_len),
+            (2 * n + stamp_line..=n * (digits + 1) + stamp_line).contains(&columns_len),
             "{}: {columns_len} bytes for {n} column indices",
             files.columns.display()
         );

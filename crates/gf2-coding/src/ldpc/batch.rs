@@ -91,7 +91,7 @@ pub enum DecodedWord {
 ///
 /// // Eleven frames: one full wave and a final wave of three.
 /// let codewords: Vec<BitVec> = (0..11)
-///     .map(|seed| encoder.encode(&BitVec::random_seeded(encoder.k(), seed)))
+///     .map(|seed| encoder.encode(&BitVec::random_seeded(gf2_coding::traits::BlockEncoder::k(&encoder), seed)))
 ///     .collect();
 /// let frames: Vec<Vec<Llr>> = codewords
 ///     .iter()
@@ -635,7 +635,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(SEED);
         (0..FRAMES)
             .map(|_| {
-                let message = BitVec::random(encoder.k(), &mut rng);
+                let message = BitVec::random(crate::traits::BlockEncoder::k(&encoder), &mut rng);
                 let codeword = encoder.encode(&message);
                 let llrs = (0..codeword.len())
                     .map(|i| Llr::new(if codeword.get(i) { -10.0 } else { 10.0 }))

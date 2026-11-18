@@ -48,8 +48,8 @@ pub const GRANULES_PER_TASK: NonZeroUsize = NonZeroUsize::MIN;
 /// [`clmul_fold_run_blocks`](crate::bch::encode::clmul_fold_run_blocks) of the
 /// code's dimension and
 /// [`clmul_fold_accumulators`](crate::bch::encode::clmul_fold_accumulators) of
-/// its redundancy and dimension. An encode entry point reads them with the
-/// family it selects, so building a workspace resolves no profile.
+/// its redundancy and dimension. Workspace construction prepares the installed
+/// fold overrides; encoding reads them with the family it selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodeSelectors {
     table_remainder_min_redundancy: usize,

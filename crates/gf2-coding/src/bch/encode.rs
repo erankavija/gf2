@@ -13,33 +13,28 @@
 //!
 //! # Examples
 //!
-//! A parallel batch encode: one workspace per worker, allocated once, and an
-//! output slice the caller owns.
+//! A batch encode with a workspace allocated once and caller-owned outputs.
 //!
 //! ```
-//! use gf2_coding::bch::encode::SystematicLayout;
 //! use gf2_coding::bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
-//! use gf2_coding::traits::block::BlockEncoder;
+//! use gf2_coding::traits::block::{BatchEncoder, BlockEncoder};
 //! use gf2_core::field::extension::BinaryPrimeExt;
 //! use gf2_core::gf2m::Gf2mField;
 //! use gf2_core::BitVec;
-//! use std::num::NonZeroUsize;
 //!
 //! let extension = BinaryPrimeExt::new(Gf2mField::new(5, 0b100101))?;
 //! let code = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
 //!     extension,
 //!     designed_distance: DesignedDistance::try_from(7)?,
 //! })?;
-//! let layout = SystematicLayout::default();
 //!
 //! let messages: Vec<BitVec> = (0..64)
 //!     .map(|seed| BitVec::random_seeded(code.k(), seed))
 //!     .collect();
 //! let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
 //!
-//! let workers = NonZeroUsize::new(4).expect("four is nonzero");
-//! let mut workspaces = code.encode_workspaces(workers);
-//! code.encode_batch_parallel_into(&messages, layout, &mut workspaces, &mut codewords)?;
+//! let mut workspace = code.encode_workspace()?;
+//! code.encode_batch_into(&messages, &mut workspace, &mut codewords)?;
 //!
 //! // Input order, and the same bytes the single-message path produces.
 //! for (message, codeword) in messages.iter().zip(&codewords) {
@@ -55,16 +50,19 @@ use std::slice;
 use std::sync::OnceLock;
 
 use gf2_core::compute::{for_each_partition, PartitionDispatch};
-use gf2_core::field::extension::{FieldExtension, FieldId, FieldIdentity};
+use gf2_core::field::extension::{FieldExtension, FieldIdentity};
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::{packed_window, BitVec};
 use gf2_kernels_simd::bch_encode::{self, BchEncodeFns, BITSLICE_LANES};
 
 use crate::bch::error::BchError;
-use crate::bch::spec::{BchCode, RootExponent};
+use crate::bch::spec::BchCode;
 use crate::error::CodeError;
-use crate::traits::block::{BlockCode, BlockEncoder, SymbolMatrix, SymbolSequence};
+use crate::traits::block::{
+    validate_symbol_field, BatchEncoder, BlockCode, BlockEncoder, SymbolMatrix, SymbolSequence,
+};
+use crate::traits::EncodeStamp;
 use crate::transform::CoordinateMap;
 use crate::tuning::EncodeSelectors;
 
@@ -573,8 +571,8 @@ where
 }
 
 /// The encode selectors of the process-wide coding section. Reading them
-/// resolves the process's tuning authority, which is why only encode entry
-/// points call this and building registers never does.
+/// resolves the process's tuning authority. Encode entry points and workspace
+/// construction call this; representation-level register construction does not.
 fn active_encode_selectors() -> &'static EncodeSelectors {
     crate::tuning::active().section.encode()
 }
@@ -592,7 +590,7 @@ const STRUCTURAL_SELECTORS: &EncodeSelectors = &crate::tuning::CodingSelectors::
 /// overwritten in place afterwards, which is what makes an encode that owns
 /// them allocation-free.
 ///
-/// Build these through [`BchCode::encode_workspace`], which pairs them with
+/// Build these through [`BatchEncoder::encode_workspace`], which pairs them with
 /// the fingerprint of the code they were derived from;
 /// [`SystematicKernel::registers`] is the representation-specific half a
 /// kernel supplies.
@@ -650,17 +648,17 @@ pub struct EncodeRegisters<W> {
 ///
 /// A workspace pairs one representation's [`EncodeRegisters`] with a
 /// fingerprint of the code that built them. Allocate it once with
-/// [`BchCode::encode_workspace`] and pass the same value to every
+/// [`BatchEncoder::encode_workspace`] and pass the same value to every
 /// [`encode_systematic_with`](BchCode::encode_systematic_with) or
-/// [`encode_batch_into`](BchCode::encode_batch_into) call: the buffers are
-/// sized there and only overwritten afterwards, so the per-message path
-/// touches no allocator. An encode rejects a workspace built by another code
+/// [`encode_batch_into`](BatchEncoder::encode_batch_into) call: the buffers are
+/// sized there and only overwritten afterwards. Packed binary structural
+/// encoding allocates nothing; other fields retain their arithmetic costs. An encode rejects a workspace built by another code
 /// with [`BchError::WorkspaceMismatch`], and one workspace serves every
 /// [`SystematicLayout`] of its code.
 #[derive(Clone, Debug)]
 pub struct BchEncodeWorkspace<W> {
     /// Fingerprint of the producing code, checked on every encode.
-    stamp: u64,
+    stamp: EncodeStamp,
     registers: EncodeRegisters<W>,
 }
 
@@ -671,7 +669,7 @@ impl<W> BchEncodeWorkspace<W> {
     /// an encode reports [`BchError::WorkspaceMismatch`] carrying both
     /// fingerprints otherwise.
     pub fn code_stamp(&self) -> u64 {
-        self.stamp
+        self.stamp.value()
     }
 
     /// Returns the buffers the recurrence runs over.
@@ -859,8 +857,8 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     /// families whose storage already exists, so no selection can reach the
     /// allocator. Each family is prepared under the structural selectors, so
     /// the buffers are a function of the plan alone and building them reads
-    /// no profile; a batch under an installed fold override reshapes the fold
-    /// buffer once, on its first call.
+    /// no profile. Workspace construction prepares any installed fold override
+    /// before the first encode.
     ///
     /// # Complexity
     ///
@@ -902,11 +900,11 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     /// A family whose step reads precomputed state builds that state here
     /// rather than per message, shaped by `selectors`' caller overrides.
     /// [`registers`](Self::registers) runs it for every available family
-    /// under the structural selectors when it builds the buffers, so building
-    /// a workspace resolves no profile. Every encode entry point runs it for
-    /// the selected family under the active selectors before its first
-    /// message: over a workspace it finds the buffers prepared unless an
-    /// installed override reshapes them, and the entry points that own no
+    /// under the structural selectors when it builds the buffers. Workspace
+    /// construction also prepares installed fold overrides. Every encode entry
+    /// point runs it for the selected family under the active selectors before
+    /// its first message: over a workspace it finds the buffers prepared, and
+    /// the entry points that own no
     /// workspace prepare scratch their thread keeps. The default
     /// implementation does nothing, which is what [`EncodeFamily::REFERENCE`]
     /// needs.
@@ -1036,7 +1034,7 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     /// # Complexity
     ///
     /// That of the family a batch of one selects, plus the $O(r)$ reset and
-    /// that family's preparation, which [`BchCode::encode_workspace`] pays
+    /// that family's preparation, which [`BatchEncoder::encode_workspace`] pays
     /// once for a whole sequence instead.
     fn encode_systematic_into(
         plan: &SystematicPlan<'_, F>,
@@ -2129,7 +2127,8 @@ where
         // reports the length; the kernel decides them again because it is a
         // public entry point of its own.
         plan.validate_lengths(message.len(), codeword.len())?;
-        validate_symbol_field(&plan, message)?;
+        validate_symbol_field(plan.symbol_zero(), message)?;
+        validate_symbol_field(plan.symbol_zero(), codeword)?;
         S::encode_systematic_into(&plan, message, codeword)
     }
 
@@ -2145,46 +2144,21 @@ where
         Ok(codeword)
     }
 
-    /// Allocates the scratch one systematic encode needs.
-    ///
-    /// Build this once and pass the same value to every
-    /// [`encode_systematic_with`](Self::encode_systematic_with) or
-    /// [`encode_batch_into`](Self::encode_batch_into) call: the buffers are
-    /// sized and filled here and only overwritten afterwards, so the
-    /// per-message path neither allocates nor pays the $O(r)$ reset the
-    /// entry points that take no workspace pay per call. The workspace serves
-    /// every [`SystematicLayout`] of this code. An installed fold override
-    /// whose run or accumulator count differs from the structural one resizes
-    /// the fold buffer once, on the first encode that applies it.
-    ///
-    /// # Complexity
-    ///
-    /// Two allocations, together $O(r)$ words.
-    pub fn encode_workspace(&self) -> BchEncodeWorkspace<S::Word> {
+    fn prepare_encode_workspace(&self, layout: SystematicLayout) -> BchEncodeWorkspace<S::Word> {
+        let plan = self.systematic_plan(layout);
+        let mut registers = S::registers(&plan);
+        if S::family_available(EncodeFamily::ClmulFold, &plan) {
+            S::reset_family(
+                EncodeFamily::ClmulFold,
+                &plan,
+                active_encode_selectors(),
+                &mut registers,
+            );
+        }
         BchEncodeWorkspace {
             stamp: self.encode_stamp(),
-            registers: S::registers(&self.systematic_plan(SystematicLayout::default())),
+            registers,
         }
-    }
-
-    /// Allocates one workspace per worker for a parallel batch encode.
-    ///
-    /// The length of the result is the worker count
-    /// [`encode_batch_parallel_into`](Self::encode_batch_parallel_into) reads:
-    /// each worker owns one of these and shares none of it.
-    ///
-    /// # Complexity
-    ///
-    /// `workers` times [`encode_workspace`](Self::encode_workspace).
-    pub fn encode_workspaces(&self, workers: NonZeroUsize) -> Vec<BchEncodeWorkspace<S::Word>> {
-        let stamp = self.encode_stamp();
-        let plan = self.systematic_plan(SystematicLayout::default());
-        (0..workers.get())
-            .map(|_| BchEncodeWorkspace {
-                stamp,
-                registers: S::registers(&plan),
-            })
-            .collect()
     }
 
     /// Encodes `message` under `layout` into the caller's buffer, reusing
@@ -2208,10 +2182,9 @@ where
     /// # Complexity
     ///
     /// That of [`encode_systematic_into`](Self::encode_systematic_into),
-    /// without its $O(r)$ register reset, with a family preparation that
-    /// finds the workspace prepared unless an installed fold override
-    /// reshapes it, plus one word comparison against the code's stored
-    /// workspace fingerprint.
+    /// without its $O(r)$ register reset, plus a constant-time workspace identity
+    /// comparison. Workspace construction prepares family storage, including
+    /// installed fold overrides.
     pub fn encode_systematic_with(
         &self,
         message: &S,
@@ -2222,74 +2195,35 @@ where
         self.validate_workspaces(slice::from_ref(workspace))?;
         let plan = self.systematic_plan(layout);
         plan.validate_lengths(message.len(), codeword.len())?;
-        validate_symbol_field(&plan, message)?;
+        validate_symbol_field(plan.symbol_zero(), message)?;
+        validate_symbol_field(plan.symbol_zero(), codeword)?;
         let (family, selectors) = select_family::<X::Base, S>(&plan, 1);
         S::reset_family(family, &plan, selectors, &mut workspace.registers);
         S::encode_systematic_family(family, &plan, message, &mut workspace.registers, codeword)?;
         Ok(())
     }
 
-    /// Encodes every message of `messages` into the matching position of
-    /// `codewords`, reusing one `workspace`.
-    ///
-    /// The algorithm family comes from the batch length and the active
-    /// profile, through the walk over [`EncodeFamily::preference`]. It is a
-    /// family this code's representation makes available, so the family error
-    /// [`encode_batch_family_into`](Self::encode_batch_family_into) can
-    /// report is unreachable from here.
-    ///
-    /// # Errors
-    ///
-    /// - [`BchError::WorkspaceMismatch`] when `workspace` was built by another
-    ///   code.
-    /// - [`BchError::Code`] wrapping [`CodeError::BufferLengthMismatch`] when
-    ///   `codewords` does not have one entry per message, when a message does
-    ///   not hold $k$ symbols, or when a codeword buffer does not hold $n$,
-    ///   and [`CodeError::FieldMismatch`] for a message whose symbols carry a
-    ///   foreign field identity.
-    ///
-    /// Every message is decided before the first is encoded, so a rejected
-    /// batch leaves `codewords` untouched.
-    ///
-    /// # Complexity
-    ///
-    /// One reduction per message in the selected family, with the workspace
-    /// check and the family's preparation each paid once.
-    pub fn encode_batch_into(
-        &self,
-        messages: &[S],
-        layout: SystematicLayout,
-        workspace: &mut BchEncodeWorkspace<S::Word>,
-        codewords: &mut [S],
-    ) -> Result<(), BchError> {
+    fn preferred_encode_tile(&self, layout: SystematicLayout, cache_bytes: usize) -> NonZeroUsize {
         let plan = self.systematic_plan(layout);
-        let (family, _) = select_family::<X::Base, S>(&plan, messages.len());
-        self.encode_batch_family_into(family, messages, layout, workspace, codewords)
+        let available = S::family_available(EncodeFamily::BitsliceInterleaved, &plan);
+        let group = NonZeroUsize::new(if available { BITSLICE_LANES } else { 1 })
+            .expect("structural frame group is nonzero");
+        let bytes = plan
+            .dimension()
+            .div_ceil(64)
+            .saturating_add(plan.length().div_ceil(64))
+            .saturating_mul(8);
+        preferred_batch_tile(
+            cache_bytes,
+            bytes,
+            group,
+            available,
+            active_encode_selectors().bitslice_interleaved_min_batch(),
+        )
     }
 
-    /// Encodes every message of `messages` under an explicitly named
-    /// `family`, reusing one `workspace`.
-    ///
-    /// [`encode_batch_into`](Self::encode_batch_into) is this method with the
-    /// family taken from the active profile. Naming one is what a
-    /// differential check between two families needs; the codewords are the
-    /// same bytes whichever family writes them.
-    ///
-    /// # Errors
-    ///
-    /// - [`BchError::EncodeFamilyUnavailable`] when this code's
-    ///   representation does not implement `family` for this plan, decided
-    ///   before any output symbol is written.
-    /// - Otherwise the errors of
-    ///   [`encode_batch_into`](Self::encode_batch_into).
-    ///
-    /// # Complexity
-    ///
-    /// One reduction per message in `family`, with the workspace check and
-    /// the family's preparation each paid once.
-    pub fn encode_batch_family_into(
+    fn encode_batch_in_layout(
         &self,
-        family: EncodeFamily,
         messages: &[S],
         layout: SystematicLayout,
         workspace: &mut BchEncodeWorkspace<S::Word>,
@@ -2297,11 +2231,8 @@ where
     ) -> Result<(), BchError> {
         self.validate_workspaces(slice::from_ref(workspace))?;
         let plan = self.systematic_plan(layout);
-        if !S::family_available(family, &plan) {
-            return Err(BchError::EncodeFamilyUnavailable { family });
-        }
         validate_batch(&plan, messages, codewords)?;
-        let selectors = active_encode_selectors();
+        let (family, selectors) = select_family::<X::Base, S>(&plan, messages.len());
         encode_partition(
             family,
             selectors,
@@ -2313,58 +2244,28 @@ where
         Ok(())
     }
 
-    /// Decides whether this code's representation implements `family` under
-    /// `layout`.
-    ///
-    /// [`EncodeFamily::REFERENCE`] is available for every code; the families
-    /// beyond it depend on the representation and on the plan's shape.
-    pub fn encode_family_available(&self, family: EncodeFamily, layout: SystematicLayout) -> bool {
-        S::family_available(family, &self.systematic_plan(layout))
+    /// Reports whether `family` is available in the code's default layout.
+    pub fn encode_family_available(&self, family: EncodeFamily) -> bool {
+        S::family_available(family, &self.systematic_plan(SystematicLayout::default()))
     }
 
-    /// Reports the family the batch entry points select for a batch of
-    /// `batch_len` messages under `layout`.
-    ///
-    /// The report is the selection itself, not a prediction of it: the batch
-    /// entry points resolve the same active profile through the same walk
-    /// over [`EncodeFamily::preference`].
-    pub fn selected_encode_family(
-        &self,
-        layout: SystematicLayout,
-        batch_len: usize,
-    ) -> EncodeFamily {
-        select_family::<X::Base, S>(&self.systematic_plan(layout), batch_len).0
+    /// Reports the selected family for `batch_len` in the code's default layout.
+    pub fn selected_encode_family(&self, batch_len: usize) -> EncodeFamily {
+        select_family::<X::Base, S>(
+            &self.systematic_plan(SystematicLayout::default()),
+            batch_len,
+        )
+        .0
     }
 
-    /// Encodes every message of `messages` into a new vector of codewords.
-    ///
-    /// The result is in input order and holds one codeword per message; the
-    /// empty batch produces the empty vector.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the [`CodeError`] that
-    /// [`encode_systematic_into`](Self::encode_systematic_into) reports for a
-    /// message this code does not encode.
-    ///
-    /// This is the entry point that allocates its own result, so it is the
-    /// one batch path whose scratch is the calling thread's rather than a
-    /// caller's workspace. The selected family's state is prepared over that
-    /// scratch, which sizes it on the thread's first batch in this family
-    /// and reuses it afterwards; a caller that wants the whole path free of
-    /// the allocator uses
-    /// [`encode_batch_into`](Self::encode_batch_into) with a workspace.
-    ///
-    /// # Complexity
-    ///
-    /// One reduction per message in the selected family over the calling
-    /// thread's scratch registers, plus that family's preparation and the
-    /// output vector.
-    pub fn encode_batch(
+    fn encode_owned_in_layout(
         &self,
         messages: &[S],
         layout: SystematicLayout,
-    ) -> Result<Vec<S>, CodeError> {
+    ) -> Result<Vec<S>, BchError> {
+        if messages.is_empty() {
+            return Ok(Vec::new());
+        }
         let plan = self.systematic_plan(layout);
         let mut codewords = vec![S::zeroed(plan.length(), plan.symbol_zero()); messages.len()];
         validate_batch(&plan, messages, &codewords)?;
@@ -2383,39 +2284,7 @@ where
         Ok(codewords)
     }
 
-    /// Encodes `messages` into `codewords` across `workspaces.len()` workers.
-    ///
-    /// The batch is split into one contiguous partition per workspace, and
-    /// each worker encodes its own partition into the matching positions of
-    /// `codewords`. The output is therefore in input order, and identical for
-    /// every worker count. The family is selected once for the whole batch,
-    /// from the message count. One workspace runs the batch on the calling
-    /// thread; more split across the rayon pool under the `parallel` feature
-    /// and run in index order on the calling thread without it.
-    ///
-    /// The split is balanced to within one message, so every workspace up to
-    /// the batch length receives a non-empty partition whether or not the
-    /// workspace count divides the batch. A workspace count above the batch
-    /// length leaves the surplus workspaces unused.
-    ///
-    /// # Errors
-    ///
-    /// - [`BchError::WorkspaceMismatch`] when any workspace was built by
-    ///   another code.
-    /// - [`BchError::Code`] wrapping [`CodeError::BufferLengthMismatch`] when
-    ///   `workspaces` is empty, when `codewords` does not have one entry per
-    ///   message, when a message does not hold $k$ symbols, or when a codeword
-    ///   buffer does not hold $n$, and [`CodeError::FieldMismatch`] for a
-    ///   message whose symbols carry a foreign field identity.
-    ///
-    /// Every argument is decided before the first message is encoded, so a
-    /// rejected batch leaves `codewords` untouched.
-    ///
-    /// # Complexity
-    ///
-    /// One recurrence per message, spread over the partitions, plus one
-    /// workspace check per workspace.
-    pub fn encode_batch_parallel_into(
+    fn encode_parallel_in_layout(
         &self,
         messages: &[S],
         layout: SystematicLayout,
@@ -2425,7 +2294,7 @@ where
     where
         X::Base: Send + Sync,
         S: Send + Sync,
-        S::Word: Send,
+        BchEncodeWorkspace<S::Word>: Send,
     {
         if workspaces.is_empty() {
             return Err(CodeError::BufferLengthMismatch {
@@ -2442,50 +2311,6 @@ where
         Ok(())
     }
 
-    /// Encodes `messages` across `workers` workers into a new vector of
-    /// codewords.
-    ///
-    /// This is [`encode_batch_parallel_into`](Self::encode_batch_parallel_into)
-    /// with the workspaces and the output allocated for the caller, and
-    /// carries the same ordering and worker-count guarantees.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the [`CodeError`] that
-    /// [`encode_systematic_into`](Self::encode_systematic_into) reports for a
-    /// message this code does not encode.
-    ///
-    /// # Complexity
-    ///
-    /// One recurrence per message spread over `workers` partitions, plus
-    /// `workers` workspaces and the output vector.
-    pub fn encode_batch_parallel(
-        &self,
-        messages: &[S],
-        layout: SystematicLayout,
-        workers: NonZeroUsize,
-    ) -> Result<Vec<S>, CodeError>
-    where
-        X::Base: Send + Sync,
-        S: Send + Sync,
-        S::Word: Send,
-    {
-        let plan = self.systematic_plan(layout);
-        let mut codewords = vec![S::zeroed(plan.length(), plan.symbol_zero()); messages.len()];
-        validate_batch(&plan, messages, &codewords)?;
-        let (family, selectors) = select_family::<X::Base, S>(&plan, messages.len());
-        let mut workspaces = self.encode_workspaces(workers);
-        encode_partitions(
-            family,
-            selectors,
-            &plan,
-            messages,
-            &mut workspaces,
-            &mut codewords,
-        );
-        Ok(codewords)
-    }
-
     fn validate_workspaces(
         &self,
         workspaces: &[BchEncodeWorkspace<S::Word>],
@@ -2494,8 +2319,8 @@ where
         for workspace in workspaces {
             if workspace.stamp != expected_stamp {
                 return Err(BchError::WorkspaceMismatch {
-                    expected_stamp,
-                    actual_stamp: workspace.stamp,
+                    expected_stamp: expected_stamp.value(),
+                    actual_stamp: workspace.stamp.value(),
                 });
             }
         }
@@ -2544,63 +2369,35 @@ where
     }
 }
 
-/// Fingerprints a code for an encode workspace: the dimensions, the
-/// presentations of the base and splitting fields, and the defining set,
-/// which together fix the generator the registers carry (FNV-1a).
-///
-/// The field presentations have to be there. A defining set names root
-/// exponents, not roots, so two presentations of one splitting field
-/// carry the same exponents at the same dimensions while their generators
-/// over the base field differ; the moduli are what separates them. A code is
-/// immutable, so construction computes this once and every workspace check
-/// compares the stored value.
-///
-/// # Complexity
-///
-/// $O(|D|)$ mixing steps for the defining set $D$, plus the moduli of both
-/// field towers.
+/// Construction computes this content identity once; validation only compares it.
+/// Generator coefficients distinguish equal exponent sets interpreted relative
+/// to explicit roots in different Frobenius orbits.
 pub(crate) fn encode_stamp<X: FieldExtension>(
     length: usize,
     dimension: usize,
     extension: &X,
-    defining_set: &[RootExponent],
-) -> u64 {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut hash = OFFSET;
-    let mut mix = |value: u64| {
-        hash ^= value;
-        hash = hash.wrapping_mul(PRIME);
-    };
-    mix(length as u64);
-    mix(dimension as u64);
-    mix_field_presentation(&mut mix, extension.base_id());
-    mix_field_presentation(&mut mix, extension.ext_id());
-    mix(defining_set.len() as u64);
+    defining_set: &[crate::bch::spec::RootExponent],
+    generator: &FieldPoly<X::Base>,
+) -> EncodeStamp {
+    let mut stamp = EncodeStamp::new();
+    stamp.mix(length as u64);
+    stamp.mix(dimension as u64);
+    stamp.field(extension.base_id());
+    stamp.field(extension.ext_id());
+    stamp.mix(defining_set.len() as u64);
     for exponent in defining_set {
-        mix(exponent.get());
+        stamp.mix(exponent.get());
     }
-    hash
-}
-
-/// Mixes a field presentation into a fingerprint: its characteristic and
-/// absolute degree, then every modulus of its tower, lowest coordinate first.
-///
-/// The moduli separate two presentations of one field size, which the
-/// characteristic and degree alone cannot.
-fn mix_field_presentation(mix: &mut impl FnMut(u64), id: &FieldId) {
-    mix(id.characteristic());
-    mix(id.degree() as u64);
-    let mut node = Some(id);
-    while let Some(current) = node {
-        if let Some(modulus) = current.modulus() {
-            mix(modulus.coefficients().len() as u64);
-            for &coordinate in modulus.coefficients() {
-                mix(coordinate);
-            }
+    stamp.mix(generator.len() as u64);
+    let mut coordinates = Vec::new();
+    for coefficient in generator.iter() {
+        coefficient.write_prime_coords(&mut coordinates);
+        stamp.mix(coordinates.len() as u64);
+        for &coordinate in &coordinates {
+            stamp.mix(coordinate);
         }
-        node = current.base();
     }
+    stamp
 }
 
 /// Decides that a whole batch is one this plan encodes, before any codeword
@@ -2622,20 +2419,13 @@ where
     F: FieldIdentity,
     S: SystematicKernel<F>,
 {
-    if codewords.len() != messages.len() {
-        return Err(CodeError::BufferLengthMismatch {
-            expected: messages.len(),
-            actual: codewords.len(),
-        });
-    }
-    let typed = F::field_id_hint().is_some();
-    for (message, codeword) in messages.iter().zip(codewords) {
-        plan.validate_lengths(message.len(), codeword.len())?;
-        if !typed {
-            validate_runtime_symbol_field(plan, message)?;
-        }
-    }
-    Ok(())
+    crate::traits::block::validate_batch_shape(
+        plan.dimension(),
+        plan.length(),
+        plan.symbol_zero(),
+        messages,
+        codewords,
+    )
 }
 
 /// Encodes one worker's contiguous partition under `family`, after
@@ -2684,7 +2474,7 @@ fn encode_partitions<F, S>(
 ) where
     F: FieldIdentity + Send + Sync,
     S: SystematicKernel<F> + Send + Sync,
-    S::Word: Send,
+    BchEncodeWorkspace<S::Word>: Send,
 {
     let dispatch = if cfg!(feature = "parallel") {
         PartitionDispatch::Pool
@@ -2706,46 +2496,6 @@ fn encode_partitions<F, S>(
             );
         },
     );
-}
-
-/// Decides that a message's symbols come from the code's own field.
-///
-/// A symbol type whose identity follows from the type alone cannot carry
-/// another field, so the check costs nothing there. A runtime carrier reports
-/// the identity of its first symbol, which is the identity of a well-formed
-/// sequence; a sequence mixing two presentations of one field size is caller
-/// error with unspecified results.
-fn validate_symbol_field<F, S>(plan: &SystematicPlan<'_, F>, message: &S) -> Result<(), CodeError>
-where
-    F: FieldIdentity,
-    S: SymbolSequence<F>,
-{
-    if F::field_id_hint().is_some() {
-        return Ok(());
-    }
-    validate_runtime_symbol_field(plan, message)
-}
-
-/// The check [`validate_symbol_field`] runs for a symbol type whose identity
-/// is a runtime value.
-fn validate_runtime_symbol_field<F, S>(
-    plan: &SystematicPlan<'_, F>,
-    message: &S,
-) -> Result<(), CodeError>
-where
-    F: FieldIdentity,
-    S: SymbolSequence<F>,
-{
-    let Some(symbol) = message.get(0) else {
-        return Ok(());
-    };
-    let expected = plan.symbol_zero().field_id();
-    let found = symbol.field_id();
-    if expected == found {
-        Ok(())
-    } else {
-        Err(CodeError::FieldMismatch { expected, found })
-    }
 }
 
 impl<X, S, M> BlockEncoder for BchCode<X, S, M>
@@ -2926,6 +2676,153 @@ where
     }
 }
 
+/// Batch encoding uses the declared layout and content-compatible prepared
+/// registers. Construction prepares all available structural families and
+/// installed fold overrides. Packed binary reuse allocates nothing; other fields
+/// retain their arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
+/// workspaces; each encode has its selected family's arithmetic cost.
+impl<X, S, M> BatchEncoder for BchCode<X, S, M>
+where
+    X: FieldExtension,
+    S: SystematicKernel<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    type EncodeWorkspace = BchEncodeWorkspace<S::Word>;
+    type EncodeError = BchError;
+
+    fn encode_workspace(&self) -> Result<Self::EncodeWorkspace, BchError> {
+        Ok(self.prepare_encode_workspace(SystematicLayout::default()))
+    }
+
+    fn encode_batch_granularity(&self) -> NonZeroUsize {
+        self.preferred_encode_tile(
+            SystematicLayout::default(),
+            gf2_core::compute::HostCaches::detect().l2,
+        )
+    }
+
+    fn encode_batch_into(
+        &self,
+        messages: &[S],
+        workspace: &mut Self::EncodeWorkspace,
+        codewords: &mut [S],
+    ) -> Result<(), BchError> {
+        self.encode_batch_in_layout(messages, SystematicLayout::default(), workspace, codewords)
+    }
+
+    fn encode_batch(&self, messages: &[S]) -> Result<Vec<S>, BchError> {
+        self.encode_owned_in_layout(messages, SystematicLayout::default())
+    }
+
+    fn encode_batch_parallel_into(
+        &self,
+        messages: &[S],
+        workspaces: &mut [Self::EncodeWorkspace],
+        codewords: &mut [S],
+    ) -> Result<(), BchError>
+    where
+        Self: Sync,
+        Self::Symbol: Send + Sync,
+        Self::Symbols: Send + Sync,
+        Self::EncodeWorkspace: Send,
+        Self::EncodeError: Send,
+    {
+        self.encode_parallel_in_layout(messages, SystematicLayout::default(), workspaces, codewords)
+    }
+}
+
+/// Batch encoding uses the declared layout and content-compatible prepared
+/// registers. Construction prepares all available structural families and
+/// installed fold overrides. Packed binary reuse allocates nothing; other fields
+/// retain their arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
+/// workspaces; each encode has its selected family's arithmetic cost.
+impl<X, S, M> BatchEncoder for LayoutView<X, S, M>
+where
+    X: FieldExtension,
+    S: SystematicKernel<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    type EncodeWorkspace = BchEncodeWorkspace<S::Word>;
+    type EncodeError = BchError;
+
+    fn encode_workspace(&self) -> Result<Self::EncodeWorkspace, BchError> {
+        Ok(self.code.prepare_encode_workspace(self.layout))
+    }
+
+    fn encode_batch_granularity(&self) -> NonZeroUsize {
+        self.code
+            .preferred_encode_tile(self.layout, gf2_core::compute::HostCaches::detect().l2)
+    }
+
+    fn encode_batch_into(
+        &self,
+        messages: &[S],
+        workspace: &mut Self::EncodeWorkspace,
+        codewords: &mut [S],
+    ) -> Result<(), BchError> {
+        self.code
+            .encode_batch_in_layout(messages, self.layout, workspace, codewords)
+    }
+
+    fn encode_batch(&self, messages: &[S]) -> Result<Vec<S>, BchError> {
+        self.code.encode_owned_in_layout(messages, self.layout)
+    }
+
+    fn encode_batch_parallel_into(
+        &self,
+        messages: &[S],
+        workspaces: &mut [Self::EncodeWorkspace],
+        codewords: &mut [S],
+    ) -> Result<(), BchError>
+    where
+        Self: Sync,
+        Self::Symbol: Send + Sync,
+        Self::Symbols: Send + Sync,
+        Self::EncodeWorkspace: Send,
+        Self::EncodeError: Send,
+    {
+        self.code
+            .encode_parallel_in_layout(messages, self.layout, workspaces, codewords)
+    }
+}
+
+impl<X, S, M> LayoutView<X, S, M>
+where
+    X: FieldExtension,
+    S: SystematicKernel<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    /// Reports whether `family` is available in the declared layout.
+    pub fn encode_family_available(&self, family: EncodeFamily) -> bool {
+        S::family_available(family, &self.plan())
+    }
+
+    /// Reports the selected family for `batch_len` in the declared layout.
+    pub fn selected_encode_family(&self, batch_len: usize) -> EncodeFamily {
+        select_family::<X::Base, S>(&self.plan(), batch_len).0
+    }
+}
+
+fn batch_tile_cap(cache_bytes: usize, staging_bytes: usize, group: NonZeroUsize) -> usize {
+    group.get().max((cache_bytes / 2) / staging_bytes.max(1))
+}
+
+pub(crate) fn preferred_batch_tile(
+    cache_bytes: usize,
+    staging_bytes: usize,
+    group: NonZeroUsize,
+    bitslice_available: bool,
+    threshold: usize,
+) -> NonZeroUsize {
+    let cap = batch_tile_cap(cache_bytes, staging_bytes, group);
+    let tile = if bitslice_available && threshold != usize::MAX && threshold <= cap {
+        group.get().max(threshold)
+    } else {
+        group.get()
+    };
+    NonZeroUsize::new(tile).expect("tile holds at least one structural group")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2940,6 +2837,85 @@ mod tests {
     use gf2_core::gfp::Fp;
     use gf2_core::gfpn::{QuotientElement, QuotientField};
     use proptest::prelude::*;
+
+    #[test]
+    fn batch_contract_in_declared_bch_layouts() {
+        let code = binary_narrow_sense(4, 0b10011, 3);
+        let other = binary_narrow_sense(4, 0b10011, 5);
+        conformance::batch_encoder_contract(
+            &code,
+            |i| BitVec::random_seeded(code.k(), i as u64),
+            |m| code.encode(m).unwrap(),
+            other.encode_workspace().unwrap(),
+            None,
+        );
+        for layout in [
+            SystematicLayout::MessageParityAscending,
+            SystematicLayout::MessageParityDescending,
+        ] {
+            let view = LayoutView::new(code.clone(), layout);
+            conformance::batch_encoder_contract(
+                &view,
+                |i| BitVec::random_seeded(code.k(), i as u64),
+                |m| view.encode(m).unwrap(),
+                other.encode_workspace().unwrap(),
+                None,
+            );
+        }
+    }
+
+    #[test]
+    fn batch_contract_over_gf5() {
+        let code = gf5_code(5);
+        let other = gf5_code(3);
+        let alphabet: Vec<_> = (0..5).map(Fp::<5>::new).collect();
+        conformance::batch_encoder_contract(
+            &code,
+            |i| seeded_symbols(&alphabet, code.k(), i as u64),
+            |m| code.encode(m).unwrap(),
+            other.encode_workspace().unwrap(),
+            None,
+        );
+    }
+
+    #[test]
+    fn batch_contract_on_short_frame_dvb_t2() {
+        let code = dvb_t2_bch_code(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+        let other = dvb_t2_bch_code(FrameSize::Normal, CodeRate::Rate1_2).unwrap();
+        conformance::batch_encoder_contract(
+            &code,
+            |i| BitVec::random_seeded(code.k(), i as u64),
+            |m| code.encode(m).unwrap(),
+            other.encode_workspace().unwrap(),
+            None,
+        );
+    }
+
+    #[test]
+    fn cache_tile_cap_honours_open_thresholds_only_within_the_cap() {
+        let group = NonZeroUsize::new(BITSLICE_LANES).unwrap();
+        let bytes = 128;
+        let cache = 2 * bytes * (BITSLICE_LANES + 7);
+        let cap = batch_tile_cap(cache, bytes, group);
+        assert_eq!(cap, BITSLICE_LANES + 7);
+        assert_eq!(
+            preferred_batch_tile(cache, bytes, group, true, usize::MAX).get(),
+            group.get()
+        );
+        assert_eq!(
+            preferred_batch_tile(cache, bytes, group, true, cap).get(),
+            cap
+        );
+        assert_eq!(
+            preferred_batch_tile(cache, bytes, group, true, cap + 1).get(),
+            group.get()
+        );
+        assert_eq!(
+            preferred_batch_tile(cache, bytes, group, false, cap).get(),
+            group.get()
+        );
+        assert_eq!(batch_tile_cap(0, 0, group), group.get());
+    }
 
     /// The binary parameter points the construction suite pins, as
     /// `(m, primitive polynomial, n, k, t)`.
@@ -3490,7 +3466,8 @@ mod tests {
         messages: &[S],
         layout: SystematicLayout,
     ) where
-        X: FieldExtension,
+        X: FieldExtension + Sync,
+        X::Ext: Sync,
         X::Base: Send + Sync,
         S: SystematicKernel<X::Base> + Send + Sync,
         S::Word: Send,
@@ -3505,7 +3482,9 @@ mod tests {
             })
             .collect();
 
-        let mut workspace = code.encode_workspace();
+        let mut workspace = code
+            .encode_workspace()
+            .expect("encode workspace preparation");
         let mut buffer = S::zeroed(code.n(), &zero);
         for (message, want) in messages.iter().zip(&expected) {
             code.encode_systematic_with(message, layout, &mut workspace, &mut buffer)
@@ -3526,7 +3505,8 @@ mod tests {
         }
 
         let mut codewords = vec![S::zeroed(code.n(), &zero); messages.len()];
-        code.encode_batch_into(messages, layout, &mut workspace, &mut codewords)
+        LayoutView::new(code.clone(), layout)
+            .encode_batch_into(messages, &mut workspace, &mut codewords)
             .expect("a validated batch encodes");
         assert_eq!(
             codewords, expected,
@@ -3534,7 +3514,8 @@ mod tests {
         );
 
         assert_eq!(
-            code.encode_batch(messages, layout)
+            LayoutView::new(code.clone(), layout)
+                .encode_batch(messages)
                 .expect("a validated batch encodes"),
             expected,
             "the allocating batch must match message by message"
@@ -3542,15 +3523,19 @@ mod tests {
 
         for workers in worker_counts() {
             assert_eq!(
-                code.encode_batch_parallel(messages, layout, workers)
+                LayoutView::new(code.clone(), layout)
+                    .encode_batch_parallel(messages, workers)
                     .expect("a validated batch encodes"),
                 expected,
                 "the allocating parallel batch must match at {workers} workers"
             );
 
             let mut codewords = vec![S::zeroed(code.n(), &zero); messages.len()];
-            let mut workspaces = code.encode_workspaces(workers);
-            code.encode_batch_parallel_into(messages, layout, &mut workspaces, &mut codewords)
+            let mut workspaces = code
+                .encode_workspaces(workers)
+                .expect("encode workspace preparation");
+            LayoutView::new(code.clone(), layout)
+                .encode_batch_parallel_into(messages, &mut workspaces, &mut codewords)
                 .expect("a validated batch encodes");
             assert_eq!(
                 codewords, expected,
@@ -3632,21 +3617,6 @@ mod tests {
                 assert_every_path_agrees(code, &messages, layout);
             }
         }
-    }
-
-    /// Encodes into buffers that hold ones, so an assembly that skips a
-    /// coordinate is observable.
-    fn batch_under(
-        code: &BinaryBchCode,
-        family: EncodeFamily,
-        messages: &[BitVec],
-        layout: SystematicLayout,
-    ) -> Vec<BitVec> {
-        let mut codewords = vec![BitVec::ones(code.n()); messages.len()];
-        let mut workspace = code.encode_workspace();
-        code.encode_batch_family_into(family, messages, layout, &mut workspace, &mut codewords)
-            .expect("an available family encodes a validated batch");
-        codewords
     }
 
     /// One bit write per coordinate through the layout mapping: the
@@ -3731,113 +3701,6 @@ mod tests {
                         "k = {dimension}, r = {redundancy}, under {layout:?}"
                     );
                     assert_zero_tail_padding(&placed);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_family_assembles_the_bit_serial_reference_codeword() {
-        // The boundary codes of the kernel-family suite, as (k, r), then the
-        // parameter points the construction suite pins.
-        let mut codes = vec![
-            binary_narrow_sense(4, 0b10011, 16),
-            binary_narrow_sense(4, 0b10011, 15),
-            binary_narrow_sense(4, 0b10011, 1),
-            binary_first_root(4, 0b10011, 0, 2),
-            binary_narrow_sense(7, 0b10000011, 21),
-            binary_first_root(7, 0b10000011, 0, 22),
-            BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-                extension: BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
-                designed_distance: DesignedDistance::try_from(17).expect("positive"),
-            })
-            .expect("a valid GF(2^8) narrow-sense spec"),
-            BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
-                extension: BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
-                first_root: RootExponent::from(0),
-                designed_distance: DesignedDistance::try_from(18).expect("positive"),
-            })
-            .expect("a valid GF(2^8) first-root spec"),
-        ];
-        let shapes = [
-            (0usize, 15usize),
-            (1, 14),
-            (15, 0),
-            (14, 1),
-            (64, 63),
-            (63, 64),
-            (191, 64),
-            (190, 65),
-        ];
-        for (code, shape) in codes.iter().zip(shapes) {
-            assert_eq!((code.k(), BlockCode::redundancy(code)), shape);
-        }
-        codes.extend(
-            BINARY_POINTS
-                .iter()
-                .map(|&(m, modulus, _, _, t)| binary_narrow_sense(m, modulus, 2 * t as u64 + 1)),
-        );
-
-        for code in &codes {
-            let redundancy = BlockCode::redundancy(code);
-            for &family in EncodeFamily::REGISTERED {
-                for &layout in LAYOUTS {
-                    if !code.encode_family_available(family, layout) {
-                        continue;
-                    }
-                    for batch in [0usize, 1, 63, 64, 65, 129] {
-                        let messages = seeded_bit_batch(code.k(), batch, redundancy as u64 + 1);
-                        let expected = bit_serial_batch(code, &messages, layout);
-                        let placed = batch_under(code, family, &messages, layout);
-                        assert_eq!(
-                            placed,
-                            expected,
-                            "{family} at k = {}, r = {redundancy}, batch {batch}, under {layout:?}",
-                            code.k()
-                        );
-                        placed.iter().for_each(assert_zero_tail_padding);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_family_skips_leading_zero_coefficients_exactly() {
-        // Zero runs at either end of the user coordinates are the highest
-        // message degrees under one layout or the other, the coefficients a
-        // shortened message carries and the fold and table reductions skip
-        // while the remainder is zero.
-        let codes = [
-            binary_narrow_sense(7, 0b10000011, 21),
-            BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-                extension: BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
-                designed_distance: DesignedDistance::try_from(17).expect("positive"),
-            })
-            .expect("a valid GF(2^8) narrow-sense spec"),
-        ];
-        for code in &codes {
-            let k = code.k();
-            for zeros in [0usize, 1, 31, 32, 33, 63, 64, 65, k - 1, k] {
-                let zeros = zeros.min(k);
-                let mut messages = seeded_bit_batch(k, 3, zeros as u64 + 7);
-                for message in &mut messages {
-                    for i in 0..zeros {
-                        message.set(i, false);
-                        message.set(k - 1 - i, false);
-                    }
-                }
-                for &family in EncodeFamily::REGISTERED {
-                    for &layout in LAYOUTS {
-                        if !code.encode_family_available(family, layout) {
-                            continue;
-                        }
-                        assert_eq!(
-                            batch_under(code, family, &messages, layout),
-                            bit_serial_batch(code, &messages, layout),
-                            "{family} at k = {k}, {zeros} zero coefficients, under {layout:?}"
-                        );
-                    }
                 }
             }
         }
@@ -4154,86 +4017,27 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_families_hold_at_the_word_boundaries() {
-        // A zero-dimensional code, then the redundancies 0, 1, 63, 64, and
-        // 65: no message degree at all, an empty register, one bit, one word
-        // short, exactly one word, and one bit into a second word. The
-        // dimensions 64 and 190 put the message's own word boundary in the
-        // same cells, and the batch ladder crosses the family's lane width in
-        // every one of them.
-        let codes = [
-            binary_narrow_sense(4, 0b10011, 16),
-            binary_narrow_sense(4, 0b10011, 1),
-            binary_first_root(4, 0b10011, 0, 2),
-            binary_narrow_sense(7, 0b10000011, 21),
-            BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-                extension: BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
-                designed_distance: DesignedDistance::try_from(17).expect("positive"),
-            })
-            .expect("a valid GF(2^8) narrow-sense spec"),
-            BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
-                extension: BinaryPrimeExt::new(Gf2mField::gf256()).expect("a primitive modulus"),
-                first_root: RootExponent::from(0),
-                designed_distance: DesignedDistance::try_from(18).expect("positive"),
-            })
-            .expect("a valid GF(2^8) first-root spec"),
-        ];
-        // (k, r) of each code above.
-        let shapes = [
-            (0usize, 15usize),
-            (15, 0),
-            (14, 1),
-            (64, 63),
-            (191, 64),
-            (190, 65),
-        ];
-
-        for (code, (dimension, redundancy)) in codes.iter().zip(shapes) {
-            assert_eq!(
-                (code.k(), BlockCode::redundancy(code)),
-                (dimension, redundancy)
-            );
-            for family in [EncodeFamily::BitsliceInterleaved, EncodeFamily::ClmulFold] {
-                for &layout in LAYOUTS {
-                    if !code.encode_family_available(family, layout) {
-                        assert_eq!(redundancy, 0, "only a parity-free plan withholds {family}");
-                        continue;
-                    }
-                    for batch in [0usize, 1, 63, 64, 65, 129] {
-                        let messages = seeded_bit_batch(code.k(), batch, redundancy as u64 + 1);
-                        assert_eq!(
-                            batch_under(code, family, &messages, layout),
-                            batch_under(code, EncodeFamily::REFERENCE, &messages, layout),
-                            "{family} at r = {redundancy}, batch {batch}, under {layout:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn a_batch_keeps_its_input_order_at_every_worker_count() {
         let code = binary_narrow_sense(6, 0b1000011, 7);
         let messages = seeded_bit_batch(code.k(), 37, 0xAE03_BCD0);
         let reversed: Vec<BitVec> = messages.iter().rev().cloned().collect();
         let layout = SystematicLayout::default();
 
-        let sequential = code
-            .encode_batch(&messages, layout)
+        let sequential = LayoutView::new(code.clone(), layout)
+            .encode_batch(&messages)
             .expect("a validated batch encodes");
 
         for workers in worker_counts() {
-            let parallel = code
-                .encode_batch_parallel(&messages, layout, workers)
+            let parallel = LayoutView::new(code.clone(), layout)
+                .encode_batch_parallel(&messages, workers)
                 .expect("a validated batch encodes");
             assert_eq!(
                 parallel, sequential,
                 "byte equality must hold at {workers} workers"
             );
 
-            let reversed_out = code
-                .encode_batch_parallel(&reversed, layout, workers)
+            let reversed_out = LayoutView::new(code.clone(), layout)
+                .encode_batch_parallel(&reversed, workers)
                 .expect("a validated batch encodes");
             let expected: Vec<BitVec> = sequential.iter().rev().cloned().collect();
             assert_eq!(
@@ -4252,8 +4056,8 @@ mod tests {
         let layout = SystematicLayout::default();
         for count in [0usize, 1, 2, 3, 5, 8, 13] {
             let messages = seeded_bit_batch(code.k(), count, count as u64 + 1);
-            let expected = code
-                .encode_batch(&messages, layout)
+            let expected = LayoutView::new(code.clone(), layout)
+                .encode_batch(&messages)
                 .expect("a validated batch encodes");
             assert_eq!(expected.len(), count);
             for workers in worker_counts()
@@ -4261,7 +4065,8 @@ mod tests {
                 .chain([NonZeroUsize::new(16).expect("sixteen is nonzero")])
             {
                 assert_eq!(
-                    code.encode_batch_parallel(&messages, layout, workers)
+                    LayoutView::new(code.clone(), layout)
+                        .encode_batch_parallel(&messages, workers)
                         .expect("a validated batch encodes"),
                     expected,
                     "a {count}-message batch at {workers} workers"
@@ -4280,14 +4085,17 @@ mod tests {
 
         for (count, workers) in [(6usize, 4usize), (7, 3), (37, 8), (5, 5), (9, 2), (13, 4)] {
             let messages = seeded_bit_batch(code.k(), count, count as u64 * 31 + workers as u64);
-            let expected = code
-                .encode_batch(&messages, layout)
+            let expected = LayoutView::new(code.clone(), layout)
+                .encode_batch(&messages)
                 .expect("a validated batch encodes");
             let workers = NonZeroUsize::new(workers).expect("a positive worker count");
 
-            let mut workspaces = code.encode_workspaces(workers);
+            let mut workspaces = code
+                .encode_workspaces(workers)
+                .expect("encode workspace preparation");
             let mut codewords = vec![BitVec::zeros(code.n()); count];
-            code.encode_batch_parallel_into(&messages, layout, &mut workspaces, &mut codewords)
+            LayoutView::new(code.clone(), layout)
+                .encode_batch_parallel_into(&messages, &mut workspaces, &mut codewords)
                 .expect("a validated batch encodes");
             assert_eq!(
                 codewords, expected,
@@ -4309,10 +4117,13 @@ mod tests {
 
             let mut partitions: Vec<std::ops::Range<usize>> = Vec::with_capacity(workers.get());
             for worker in 0..workers.get() {
-                let mut workspaces = code.encode_workspaces(workers);
+                let mut workspaces = code
+                    .encode_workspaces(workers)
+                    .expect("encode workspace preparation");
                 workspaces[worker].registers.low.fill(0);
                 let mut codewords = vec![BitVec::zeros(code.n()); count];
-                code.encode_batch_parallel_into(&messages, layout, &mut workspaces, &mut codewords)
+                LayoutView::new(code.clone(), layout)
+                    .encode_batch_parallel_into(&messages, &mut workspaces, &mut codewords)
                     .expect("a validated batch encodes");
 
                 let written: Vec<usize> = (0..count)
@@ -4361,8 +4172,8 @@ mod tests {
         let messages = seeded_bit_batch(code.k(), 4, 3);
         let layout = SystematicLayout::default();
 
-        let codewords = code
-            .encode_batch_parallel(&messages, layout, NonZeroUsize::new(3).expect("three"))
+        let codewords = LayoutView::new(code.clone(), layout)
+            .encode_batch_parallel(&messages, NonZeroUsize::new(3).expect("three"))
             .expect("a validated batch encodes");
         assert_eq!(codewords, messages, "k = n batches the messages unchanged");
     }
@@ -4422,7 +4233,8 @@ mod tests {
         }
 
         let messages = seeded_bit_batch(code.k(), 16, 5);
-        code.encode_batch(&messages, SystematicLayout::default())
+        LayoutView::new(code.clone(), SystematicLayout::default())
+            .encode_batch(&messages)
             .expect("a validated batch encodes");
         assert_eq!(
             scratch_shape::<u64>().as_ref(),
@@ -4476,7 +4288,9 @@ mod tests {
         for round in 0..4u64 {
             for code in &codes {
                 let message = seeded_bits(code.k(), round | 1);
-                let mut workspace = code.encode_workspace();
+                let mut workspace = code
+                    .encode_workspace()
+                    .expect("encode workspace preparation");
                 let mut expected = BitVec::zeros(code.n());
                 code.encode_systematic_with(&message, layout, &mut workspace, &mut expected)
                     .expect("a k-bit message encodes with its own workspace");
@@ -4499,8 +4313,8 @@ mod tests {
         // each other nor read each other's registers.
         let code = binary_narrow_sense(6, 0b1000011, 7);
         let messages = seeded_bit_batch(code.k(), 24, 0x8F68_699B);
-        let expected = code
-            .encode_batch(&messages, SystematicLayout::default())
+        let expected = LayoutView::new(code.clone(), SystematicLayout::default())
+            .encode_batch(&messages)
             .expect("a validated batch encodes");
 
         std::thread::scope(|scope| {
@@ -4523,7 +4337,9 @@ mod tests {
     #[test]
     fn repeated_encodes_reuse_one_workspace() {
         let code = binary_narrow_sense(7, 0b10000011, 21);
-        let mut workspace = code.encode_workspace();
+        let mut workspace = code
+            .encode_workspace()
+            .expect("encode workspace preparation");
         let shape = buffer_shape(&workspace);
         let mut codeword = BitVec::zeros(code.n());
 
@@ -4543,7 +4359,8 @@ mod tests {
         let messages = seeded_bit_batch(code.k(), 16, 5);
         let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
         for &layout in LAYOUTS {
-            code.encode_batch_into(&messages, layout, &mut workspace, &mut codewords)
+            LayoutView::new(code.clone(), layout)
+                .encode_batch_into(&messages, &mut workspace, &mut codewords)
                 .expect("a validated batch encodes");
             assert_eq!(
                 buffer_shape(&workspace),
@@ -4554,59 +4371,19 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_is_prepared_for_every_family_before_its_first_batch() {
-        // The redundancy makes the table family available, so the workspace
-        // carries its reduction tables, and the bit-sliced family's lane
-        // scratch, from the moment it is built. The first batch under it must
-        // therefore find every buffer it needs already sized: the shape read
-        // before any encode has to survive the first call.
-        let code = binary_narrow_sense(8, 0b100011101, 9);
-        let layout = SystematicLayout::default();
-        assert!(code.encode_family_available(EncodeFamily::TableRemainder, layout));
-
-        let mut workspace = code.encode_workspace();
-        let shape = buffer_shape(&workspace);
-        assert!(
-            !workspace.registers().tables.is_empty() && !workspace.registers().lanes.is_empty(),
-            "building a workspace prepares the families its code can run"
-        );
-
-        let messages = seeded_bit_batch(code.k(), 16, 0x177B_DC85);
-        let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
-        for round in 0..8 {
-            for &family in EncodeFamily::REGISTERED {
-                if !code.encode_family_available(family, layout) {
-                    continue;
-                }
-                for &layout in LAYOUTS {
-                    code.encode_batch_family_into(
-                        family,
-                        &messages,
-                        layout,
-                        &mut workspace,
-                        &mut codewords,
-                    )
-                    .expect("an available family encodes a validated batch");
-                    assert_eq!(
-                        buffer_shape(&workspace),
-                        shape,
-                        "{family} moved or grew a workspace buffer on round {round}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn a_workspace_without_a_second_family_carries_no_table_storage() {
         // The redundancy is below the block width the table family reduces
         // in, so the workspace pays no table storage for a family it cannot
         // run; the bit-sliced family it can run carries its own scratch.
         let code = binary_narrow_sense(4, 0b10011, 7);
         let layout = SystematicLayout::default();
-        assert!(!code.encode_family_available(EncodeFamily::TableRemainder, layout));
-        assert!(code.encode_family_available(EncodeFamily::BitsliceInterleaved, layout));
-        let workspace = code.encode_workspace();
+        assert!(!LayoutView::new(code.clone(), layout)
+            .encode_family_available(EncodeFamily::TableRemainder));
+        assert!(LayoutView::new(code.clone(), layout)
+            .encode_family_available(EncodeFamily::BitsliceInterleaved));
+        let workspace = code
+            .encode_workspace()
+            .expect("encode workspace preparation");
         assert!(workspace.registers().tables.is_empty());
         assert!(!workspace.registers().lanes.is_empty());
     }
@@ -4670,7 +4447,7 @@ mod tests {
         // an encode under that family prepares.
         let code = binary_narrow_sense(8, 0b100011101, 9);
         let layout = SystematicLayout::default();
-        let family = code.selected_encode_family(layout, 1);
+        let family = LayoutView::new(code.clone(), layout).selected_encode_family(1);
         assert!(matches!(
             family,
             EncodeFamily::TableRemainder | EncodeFamily::ClmulFold
@@ -4678,7 +4455,9 @@ mod tests {
 
         let message = seeded_bits(code.k(), 5);
         let expected = code.encode_systematic(&message, layout).unwrap();
-        let mut workspace = code.encode_workspace();
+        let mut workspace = code
+            .encode_workspace()
+            .expect("encode workspace preparation");
         let mut codeword = BitVec::zeros(code.n());
         code.encode_systematic_with(&message, layout, &mut workspace, &mut codeword)
             .expect("a prepared workspace encodes");
@@ -4706,7 +4485,9 @@ mod tests {
     fn a_field_generic_workspace_is_reused_too() {
         let code = gf5_code(5);
         let alphabet: Vec<Fp<5>> = (0..5).map(Fp::<5>::new).collect();
-        let mut workspace = code.encode_workspace();
+        let mut workspace = code
+            .encode_workspace()
+            .expect("encode workspace preparation");
         let shape = buffer_shape(&workspace);
         let mut codeword = FieldVec::zeros_from(code.n(), &Fp::<5>::new(0));
 
@@ -4724,6 +4505,42 @@ mod tests {
     }
 
     #[test]
+    fn equal_geometry_with_different_generators_rejects_workspace() {
+        use crate::bch::spec::{BchLength, RootSelection};
+        use gf2_core::field::FiniteFieldExt;
+        let build = |root| {
+            BinaryBchCode::construct(BchSpec::NonPrimitiveConsecutive {
+                extension: BinaryPrimeExt::new(Gf2mField::new(11, 0b100000000101)).unwrap(),
+                length: BchLength::try_from(23).unwrap(),
+                root,
+                first_root: RootExponent::from(1),
+                designed_distance: DesignedDistance::try_from(5).unwrap(),
+            })
+            .unwrap()
+        };
+        let code = build(RootSelection::Canonical);
+        let equal = build(RootSelection::Canonical);
+        let other = build(RootSelection::Explicit(code.root().pow(5)));
+        assert_eq!(code.defining_set(), other.defining_set());
+        assert_ne!(code.generator(), other.generator());
+        let mut workspace = code.encode_workspace().unwrap();
+        let messages = vec![BitVec::random_seeded(code.k(), 1)];
+        let mut outputs = vec![BitVec::zeros(code.n())];
+        equal
+            .encode_batch_into(&messages, &mut workspace, &mut outputs)
+            .unwrap();
+        assert_eq!(outputs, equal.encode_batch(&messages).unwrap());
+        let unchanged = outputs.clone();
+        assert!(other
+            .encode_batch_into(&[], &mut workspace, &mut [])
+            .is_err());
+        assert!(other
+            .encode_batch_into(&messages, &mut workspace, &mut outputs)
+            .is_err());
+        assert_eq!(outputs, unchanged);
+    }
+
+    #[test]
     fn a_foreign_encode_workspace_is_rejected() {
         // Two primitive presentations of GF(16). The codes share their
         // dimensions, their defining set, their base field, and their buffer
@@ -4734,8 +4551,12 @@ mod tests {
         assert_eq!((code_a.n(), code_a.k()), (code_b.n(), code_b.k()));
         assert_eq!(code_a.defining_set(), code_b.defining_set());
 
-        let workspace_a = code_a.encode_workspace();
-        let mut foreign = code_b.encode_workspace();
+        let workspace_a = code_a
+            .encode_workspace()
+            .expect("encode workspace preparation");
+        let mut foreign = code_b
+            .encode_workspace()
+            .expect("encode workspace preparation");
         assert_eq!(
             buffer_shape(&workspace_a)
                 .iter()
@@ -4764,7 +4585,12 @@ mod tests {
                 if expected_stamp != actual_stamp
         ));
 
-        let mut own = code_a.encode_workspace();
+        assert!(code_a
+            .encode_batch_into(&[], &mut foreign, &mut [])
+            .is_err());
+        let mut own = code_a
+            .encode_workspace()
+            .expect("encode workspace preparation");
         assert!(code_a
             .encode_systematic_with(
                 &message,
@@ -4777,22 +4603,19 @@ mod tests {
         let messages = vec![message];
         let mut codewords = vec![BitVec::zeros(code_a.n())];
         assert!(matches!(
-            code_a.encode_batch_into(
+            LayoutView::new(code_a.clone(), SystematicLayout::default()).encode_batch_into(
                 &messages,
-                SystematicLayout::default(),
                 &mut foreign,
-                &mut codewords,
+                &mut codewords
             ),
             Err(BchError::WorkspaceMismatch { .. })
         ));
-        let mut foreign_batch = code_b.encode_workspaces(NonZeroUsize::new(2).expect("two"));
+        let mut foreign_batch = code_b
+            .encode_workspaces(NonZeroUsize::new(2).expect("two"))
+            .expect("encode workspace preparation");
         assert!(matches!(
-            code_a.encode_batch_parallel_into(
-                &messages,
-                SystematicLayout::default(),
-                &mut foreign_batch,
-                &mut codewords,
-            ),
+            LayoutView::new(code_a.clone(), SystematicLayout::default())
+                .encode_batch_parallel_into(&messages, &mut foreign_batch, &mut codewords),
             Err(BchError::WorkspaceMismatch { .. })
         ));
         assert_eq!(
@@ -4807,7 +4630,9 @@ mod tests {
         let code = binary_narrow_sense(4, 0b10011, 5);
         let layout = SystematicLayout::default();
         let message = BitVec::zeros(code.k());
-        let mut workspace = code.encode_workspace();
+        let mut workspace = code
+            .encode_workspace()
+            .expect("encode workspace preparation");
 
         let mismatch = |expected, actual| CodeError::BufferLengthMismatch { expected, actual };
 
@@ -4830,25 +4655,32 @@ mod tests {
         let messages = vec![message.clone(), message.clone()];
         let mut codewords = vec![BitVec::zeros(code.n())];
         assert_eq!(
-            code.encode_batch_into(&messages, layout, &mut workspace, &mut codewords),
+            LayoutView::new(code.clone(), layout).encode_batch_into(
+                &messages,
+                &mut workspace,
+                &mut codewords
+            ),
             Err(BchError::Code(mismatch(2, 1)))
         );
         assert_eq!(
-            code.encode_batch(&[BitVec::zeros(code.k() + 1)], layout),
-            Err(mismatch(7, 8))
+            LayoutView::new(code.clone(), layout).encode_batch(&[BitVec::zeros(code.k() + 1)]),
+            Err(BchError::Code(mismatch(7, 8)))
         );
         assert_eq!(
-            code.encode_batch_parallel(
+            LayoutView::new(code.clone(), layout).encode_batch_parallel(
                 &[BitVec::zeros(code.k() + 1)],
-                layout,
                 NonZeroUsize::new(2).expect("two")
             ),
-            Err(mismatch(7, 8))
+            Err(BchError::Code(mismatch(7, 8)))
         );
 
         let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
         assert_eq!(
-            code.encode_batch_parallel_into(&messages, layout, &mut [], &mut codewords),
+            LayoutView::new(code.clone(), layout).encode_batch_parallel_into(
+                &messages,
+                &mut [],
+                &mut codewords
+            ),
             Err(BchError::Code(mismatch(1, 0)))
         );
 
@@ -4872,20 +4704,18 @@ mod tests {
         let mut message = FieldVec::zeros_from(code.k(), &BlockCode::symbol_zero(&code));
         message.set(0, foreign.clone());
 
-        let expected = Err(CodeError::FieldMismatch {
+        let expected = Err(BchError::Code(CodeError::FieldMismatch {
             expected: BlockCode::symbol_zero(&code).field_id(),
             found: foreign.field_id(),
-        });
+        }));
         assert_eq!(
-            code.encode_batch(&[message.clone()], SystematicLayout::default()),
+            LayoutView::new(code.clone(), SystematicLayout::default())
+                .encode_batch(&[message.clone()]),
             expected
         );
         assert_eq!(
-            code.encode_batch_parallel(
-                &[message],
-                SystematicLayout::default(),
-                NonZeroUsize::new(2).expect("two")
-            ),
+            LayoutView::new(code.clone(), SystematicLayout::default())
+                .encode_batch_parallel(&[message], NonZeroUsize::new(2).expect("two")),
             expected
         );
     }
@@ -4894,22 +4724,33 @@ mod tests {
     fn the_empty_batch_encodes_to_the_empty_result() {
         let code = binary_narrow_sense(4, 0b10011, 5);
         let layout = SystematicLayout::default();
-        let mut workspace = code.encode_workspace();
+        let mut workspace = code
+            .encode_workspace()
+            .expect("encode workspace preparation");
 
-        assert_eq!(code.encode_batch(&[], layout), Ok(Vec::new()));
+        assert_eq!(
+            LayoutView::new(code.clone(), layout).encode_batch(&[]),
+            Ok(Vec::new())
+        );
         for workers in worker_counts() {
             assert_eq!(
-                code.encode_batch_parallel(&[], layout, workers),
+                LayoutView::new(code.clone(), layout).encode_batch_parallel(&[], workers),
                 Ok(Vec::new())
             );
         }
         assert_eq!(
-            code.encode_batch_into(&[], layout, &mut workspace, &mut []),
+            LayoutView::new(code.clone(), layout).encode_batch_into(&[], &mut workspace, &mut []),
             Ok(())
         );
-        let mut workspaces = code.encode_workspaces(NonZeroUsize::new(4).expect("four"));
+        let mut workspaces = code
+            .encode_workspaces(NonZeroUsize::new(4).expect("four"))
+            .expect("encode workspace preparation");
         assert_eq!(
-            code.encode_batch_parallel_into(&[], layout, &mut workspaces, &mut []),
+            LayoutView::new(code.clone(), layout).encode_batch_parallel_into(
+                &[],
+                &mut workspaces,
+                &mut []
+            ),
             Ok(())
         );
     }

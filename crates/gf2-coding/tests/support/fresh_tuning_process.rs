@@ -4,6 +4,10 @@
 //! started from the test binary. This mirrors the algebra owner's protocol at
 //! `crates/gf2-algebra/tests/support/fresh_tuning_process.rs`.
 
+#[global_allocator]
+static ALLOCATOR: thread_allocations::CountingAllocator = thread_allocations::CountingAllocator;
+
+use gf2_coding::traits::block::BatchEncoder;
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::process::{Command, Stdio};
@@ -65,9 +69,40 @@ pub const FOLD_ACCUMULATORS: usize = 5;
 /// conservative one.
 pub const INSTALLED_DECODE: (usize, usize, usize) = (4, 1 << 20, 3);
 
+/// Admission threshold relative to an injected cache budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileAdmission {
+    Closed,
+    AtCap,
+    AboveCap,
+}
+impl TileAdmission {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::AtCap => "at-cap",
+            Self::AboveCap => "above-cap",
+        }
+    }
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "closed" => Some(Self::Closed),
+            "at-cap" => Some(Self::AtCap),
+            "above-cap" => Some(Self::AboveCap),
+            _ => None,
+        }
+    }
+}
+
 /// One named scenario of the protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FreshProcessCase {
+    /// Chosen-cache admission and bounded staging under a fallback family.
+    TileCapacity(EncodeFamily, TileAdmission),
+    /// The full shortened DVB-T2 batch contract under one installed family.
+    DvbBatch(EncodeFamily, bool),
+    /// Mother-code differential cases under one installed family.
+    FamilyContract(EncodeFamily, bool),
     /// No installation: the conservative section governs.
     ConservativeDefault,
     /// A programmatically compiled envelope admitting the table family.
@@ -120,8 +155,20 @@ pub enum FreshProcessCase {
 }
 
 impl FreshProcessCase {
-    fn name(self) -> &'static str {
+    fn name(self) -> String {
+        if let Self::TileCapacity(family, admission) = self {
+            return format!("tile-capacity:{}:{}", family.name(), admission.name());
+        }
+        if let Self::DvbBatch(family, scalar) = self {
+            return format!("dvb-batch:{}:{}", family.name(), scalar);
+        }
+        if let Self::FamilyContract(family, scalar) = self {
+            return format!("family-contract:{}:{}", family.name(), scalar);
+        }
         match self {
+            Self::DvbBatch(..) | Self::FamilyContract(..) | Self::TileCapacity(..) => {
+                unreachable!()
+            }
             Self::ConservativeDefault => "conservative-default",
             Self::TableRemainderCompiled => "table-remainder-compiled",
             Self::TableRemainderAllocation => "table-remainder-allocation",
@@ -144,6 +191,7 @@ impl FreshProcessCase {
             #[cfg(feature = "tuning-profile")]
             Self::MeasuredOwnerQc => "measured-owner-qc",
         }
+        .to_owned()
     }
 
     fn canonical_json(self) -> String {
@@ -156,6 +204,29 @@ impl FreshProcessCase {
             .ok_or("fresh-process case is not an object")?;
         if object.len() != 1 {
             return Err("fresh-process case has unexpected fields".to_owned());
+        }
+        if let Some(name) = object.get("case").and_then(serde_json::Value::as_str) {
+            if let Some(rest) = name.strip_prefix("tile-capacity:") {
+                let (family, admission) = rest.split_once(':').ok_or("invalid tile case")?;
+                return Ok(Self::TileCapacity(
+                    EncodeFamily::from_name(family).ok_or("unknown family")?,
+                    TileAdmission::parse(admission).ok_or("unknown admission")?,
+                ));
+            }
+            if let Some(rest) = name.strip_prefix("family-contract:") {
+                let (family, scalar) = rest.split_once(':').ok_or("invalid family case")?;
+                return Ok(Self::FamilyContract(
+                    EncodeFamily::from_name(family).ok_or("unknown family")?,
+                    scalar.parse().map_err(|_| "invalid scalar flag")?,
+                ));
+            }
+            if let Some(rest) = name.strip_prefix("dvb-batch:") {
+                let (family, scalar) = rest.split_once(':').ok_or("invalid DVB case")?;
+                return Ok(Self::DvbBatch(
+                    EncodeFamily::from_name(family).ok_or("unknown family")?,
+                    scalar.parse().map_err(|_| "invalid scalar flag")?,
+                ));
+            }
         }
         match object.get("case").and_then(serde_json::Value::as_str) {
             Some("conservative-default") => Ok(Self::ConservativeDefault),
@@ -382,6 +453,22 @@ fn encoded_envelope(selectors: CodingSelectors) -> PreparedEnvelope {
 /// Panics when the profile install or a case assertion fails.
 pub fn execute_child(case: FreshProcessCase) -> serde_json::Value {
     match case {
+        FreshProcessCase::TileCapacity(family, admission) => {
+            #[cfg(feature = "parallel")]
+            {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(1)
+                    .build()
+                    .unwrap()
+                    .install(|| execute_tile_capacity_child(family, admission))
+            }
+            #[cfg(not(feature = "parallel"))]
+            execute_tile_capacity_child(family, admission)
+        }
+        FreshProcessCase::FamilyContract(family, scalar) => {
+            execute_family_contract_child(family, scalar)
+        }
+        FreshProcessCase::DvbBatch(family, scalar) => execute_dvb_batch_child(family, scalar),
         FreshProcessCase::ConservativeDefault => execute_conservative_child(),
         FreshProcessCase::TableRemainderCompiled => {
             execute_install_child(compiled_envelope(selectors_admitting_the_table_family()))
@@ -439,8 +526,11 @@ const WORKERS: &[usize] = &[1, 2, 6, 7];
 /// family nor the bytes it writes.
 fn encode_and_compare(code: &BinaryBchCode) -> (EncodeFamily, bool) {
     let layout = SystematicLayout::default();
-    let selected = code.selected_encode_family(layout, BATCH);
-    let mut agrees = selected == code.selected_encode_family(layout, LANE_GROUP_BATCH);
+    let selected = gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
+        .selected_encode_family(BATCH);
+    let mut agrees = selected
+        == gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
+            .selected_encode_family(LANE_GROUP_BATCH);
     for length in [BATCH, LANE_GROUP_BATCH] {
         agrees &= encode_and_compare_at(code, length);
     }
@@ -455,25 +545,16 @@ fn encode_and_compare_at(code: &BinaryBchCode, length: usize) -> bool {
         .map(|index| BitVec::random_seeded(code.k(), index as u64 + 1))
         .collect();
 
-    let mut reference = vec![BitVec::zeros(code.n()); messages.len()];
-    let mut workspace = code.encode_workspace();
-    code.encode_batch_family_into(
-        EncodeFamily::REFERENCE,
-        &messages,
-        layout,
-        &mut workspace,
-        &mut reference,
-    )
-    .expect("the reference family is available for every code");
+    let reference = reference_codewords(code, layout, &messages);
 
-    let mut agrees = code
-        .encode_batch(&messages, layout)
+    let mut agrees = gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
+        .encode_batch(&messages)
         .expect("a validated batch encodes")
         == reference;
     for &workers in WORKERS {
         let workers = NonZeroUsize::new(workers).expect("a positive worker count");
-        agrees &= code
-            .encode_batch_parallel(&messages, layout, workers)
+        agrees &= gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
+            .encode_batch_parallel(&messages, workers)
             .expect("a validated batch encodes")
             == reference;
     }
@@ -482,7 +563,10 @@ fn encode_and_compare_at(code: &BinaryBchCode, length: usize) -> bool {
 
 fn execute_conservative_child() -> serde_json::Value {
     let code = corpus_row_b3();
-    assert!(code.encode_family_available(EncodeFamily::TableRemainder, SystematicLayout::default()));
+    assert!(
+        gf2_coding::bch::encode::LayoutView::new(code.clone(), SystematicLayout::default())
+            .encode_family_available(EncodeFamily::TableRemainder)
+    );
     let (selected, agrees) = encode_and_compare(&code);
     let active = tuning::active();
     assert_eq!(active.section, &CodingTuning::CONSERVATIVE);
@@ -503,9 +587,8 @@ fn execute_conservative_child() -> serde_json::Value {
 /// built and after a batch under them.
 ///
 /// Installation comes first because constructing the code's splitting field
-/// resolves the process. A workspace built under the installed overrides
-/// still holding the structural shape is the witness that building it reads
-/// no profile; the batch is where the overrides take effect.
+/// resolves the process. Workspace construction prepares the installed shape
+/// before the first caller-buffer encode.
 fn execute_fold_overrides_child() -> serde_json::Value {
     let mut selectors = selectors_admitting_the_clmul_family();
     selectors.encode = selectors
@@ -516,27 +599,49 @@ fn execute_fold_overrides_child() -> serde_json::Value {
 
     let code = corpus_row_b3();
     let layout = SystematicLayout::default();
-    let mut workspace = code.encode_workspace();
+    let mut workspace = code
+        .encode_workspace()
+        .expect("encode workspace preparation");
     let built =
         test_support::encode_fold_run(&workspace).expect("a workspace prepares the fold family");
     let messages: Vec<BitVec> = (0..BATCH)
         .map(|index| BitVec::random_seeded(code.k(), index as u64 + 1))
         .collect();
     let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
-    code.encode_batch_into(&messages, layout, &mut workspace, &mut codewords)
-        .expect("a validated batch encodes");
+    let (result, allocations) = thread_allocations::count(|| {
+        code.encode_batch_into(&messages, &mut workspace, &mut codewords)
+    });
+    result.expect("a validated batch encodes");
+    assert!(allocations.is_zero(), "{allocations:?}");
     let encoded = test_support::encode_fold_run(&workspace)
         .expect("a workspace keeps the fold family prepared");
-    let mut reference = vec![BitVec::zeros(code.n()); messages.len()];
-    code.encode_batch_family_into(
-        EncodeFamily::REFERENCE,
-        &messages,
-        layout,
-        &mut code.encode_workspace(),
-        &mut reference,
-    )
-    .expect("the reference family is available for every code");
-    let (selected, agrees) = encode_and_compare(&code);
+    let reference = reference_codewords(&code, layout, &messages);
+    let (selected, mut agrees) = encode_and_compare(&code);
+    {
+        use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, FrameSize};
+        use gf2_coding::traits::block::{BlockCode, BlockEncoder};
+        let shortened = dvb_t2_bch_code(FrameSize::Short, gf2_coding::CodeRate::Rate1_2).unwrap();
+        let mut workspace = shortened.encode_workspace().unwrap();
+        for len in [1, BATCH, 65] {
+            let messages: Vec<_> = (0..len)
+                .map(|i| BitVec::random_seeded(shortened.k(), i as u64))
+                .collect();
+            let reference: Vec<_> = messages
+                .iter()
+                .map(|m| shortened.encode(m).unwrap())
+                .collect();
+            let mut output = vec![BitVec::zeros(shortened.n()); len];
+            let (result, allocations) = thread_allocations::count(|| {
+                shortened.encode_batch_into(&messages, &mut workspace, &mut output)
+            });
+            result.unwrap();
+            assert!(
+                allocations.is_zero(),
+                "installed overrides are prepared: {allocations:?}"
+            );
+            agrees &= output == reference;
+        }
+    }
     serde_json::json!({
         "family": selected.name(),
         "agrees_with_reference": agrees && codewords == reference,
@@ -582,7 +687,8 @@ fn execute_allocation_child(
     let code = corpus_row_b3();
     let layout = SystematicLayout::default();
     assert_eq!(
-        code.selected_encode_family(layout, BATCH),
+        gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
+            .selected_encode_family(BATCH),
         expected,
         "this case is only evidence while {expected} is the selected family"
     );
@@ -592,7 +698,9 @@ fn execute_allocation_child(
         .collect();
     let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
 
-    let mut workspace = code.encode_workspace();
+    let mut workspace = code
+        .encode_workspace()
+        .expect("encode workspace preparation");
     let built = test_support::encode_workspace_shape(&workspace);
     let prepared = match expected {
         EncodeFamily::BitsliceInterleaved => !workspace.registers().lanes.is_empty(),
@@ -600,26 +708,33 @@ fn execute_allocation_child(
         _ => !workspace.registers().tables.is_empty(),
     };
     let mut workspace_stable = prepared;
+    let mut allocation_free = true;
     for _ in 0..8 {
-        code.encode_batch_into(&messages, layout, &mut workspace, &mut codewords)
-            .expect("a validated batch encodes");
+        let (result, allocations) = thread_allocations::count(|| {
+            code.encode_batch_into(&messages, &mut workspace, &mut codewords)
+        });
+        result.expect("a validated batch encodes");
+        allocation_free &= allocations.is_zero();
         workspace_stable &= test_support::encode_workspace_shape(&workspace) == built;
     }
 
-    code.encode_batch(&messages, layout)
+    gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
+        .encode_batch(&messages)
         .expect("a validated batch encodes");
     let sized = test_support::encode_scratch_shape::<u64>()
         .expect("the first packed batch sizes this thread's scratch");
     let mut scratch_stable = true;
     for _ in 0..8 {
-        code.encode_batch(&messages, layout)
+        gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
+            .encode_batch(&messages)
             .expect("a validated batch encodes");
         scratch_stable &= test_support::encode_scratch_shape::<u64>().as_ref() == Some(&sized);
     }
 
     serde_json::json!({
-        "family": code.selected_encode_family(layout, BATCH).name(),
+        "family": gf2_coding::bch::encode::LayoutView::new(code.clone(), layout).selected_encode_family(BATCH).name(),
         "workspace_shape_stable_from_creation": workspace_stable,
+        "allocation_free": allocation_free,
         "scratch_shape_stable_after_first_batch": scratch_stable,
         "resolution": "installed",
     })
@@ -836,4 +951,350 @@ pub fn emit_result(value: serde_json::Value) {
         "{RESULT_PREFIX}{}",
         serde_json::to_string(&value).expect("structured result is serializable")
     );
+}
+
+fn execute_dvb_batch_child(family: EncodeFamily, scalar: bool) -> serde_json::Value {
+    use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, FrameSize};
+    use gf2_coding::traits::block::{BatchEncoder, BlockCode, BlockEncoder};
+    use gf2_coding::CodeRate;
+    gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
+    let previous = test_support::force_scalar_encode_kernels(scalar);
+    for frame in [FrameSize::Short, FrameSize::Normal] {
+        for rate in [
+            CodeRate::Rate1_2,
+            CodeRate::Rate3_5,
+            CodeRate::Rate2_3,
+            CodeRate::Rate3_4,
+            CodeRate::Rate4_5,
+            CodeRate::Rate5_6,
+        ] {
+            let code = dvb_t2_bch_code(frame, rate).unwrap();
+            let mut workspace = code.encode_workspace().unwrap();
+            assert_eq!(code.mother().selected_encode_family(65), family);
+            for len in [0, 1, 63, 64, 65] {
+                let messages: Vec<_> = (0..len)
+                    .map(|i| match i % 8 {
+                        0 => BitVec::zeros(code.k()),
+                        1 => BitVec::ones(code.k()),
+                        2 => BitVec::random_seeded(code.k(), i as u64),
+                        other => {
+                            let mut m = BitVec::zeros(code.k());
+                            let bit = [0, 1, 63, 64, code.k() - 1][other - 3];
+                            m.set(bit, true);
+                            m
+                        }
+                    })
+                    .collect();
+                let expected: Vec<_> = messages.iter().map(|m| code.encode(m).unwrap()).collect();
+                let mut outputs = vec![BitVec::zeros(code.n()); len];
+                for _ in 0..2 {
+                    let (result, allocations) = thread_allocations::count(|| {
+                        code.encode_batch_into(&messages, &mut workspace, &mut outputs)
+                    });
+                    result.unwrap();
+                    assert!(
+                        allocations.is_zero(),
+                        "{family}, {frame:?}, {rate:?}, {len}: {allocations:?}"
+                    );
+                    assert_eq!(outputs, expected);
+                    for output in &outputs {
+                        if output.len() % 64 != 0 {
+                            assert_eq!(output.words().last().unwrap() >> (output.len() % 64), 0);
+                        }
+                    }
+                }
+                assert_eq!(code.encode_batch(&messages).unwrap(), expected);
+                let capacity = NonZeroUsize::new(3).unwrap();
+                let mut tile = code.encode_workspace_with_batch_capacity(capacity).unwrap();
+                code.encode_batch_into(&messages, &mut tile, &mut outputs)
+                    .unwrap();
+                assert_eq!(outputs, expected);
+            }
+        }
+    }
+    test_support::force_scalar_encode_kernels(previous);
+    serde_json::json!({"family": family.name(), "matrix": true})
+}
+
+fn family_selectors(family: EncodeFamily) -> CodingSelectors {
+    let encode = match family {
+        EncodeFamily::REFERENCE => EncodeSelectors::try_new(CLOSED, CLOSED, CLOSED, CLOSED),
+        EncodeFamily::TableRemainder => EncodeSelectors::try_new(0, 0, CLOSED, CLOSED),
+        EncodeFamily::BitsliceInterleaved => EncodeSelectors::try_new(CLOSED, CLOSED, 0, CLOSED),
+        EncodeFamily::ClmulFold => EncodeSelectors::try_new(CLOSED, CLOSED, CLOSED, 0),
+        _ => unreachable!("registered family"),
+    }
+    .unwrap();
+    with_conservative_decode(encode)
+}
+
+fn reference_codewords(
+    code: &BinaryBchCode,
+    layout: SystematicLayout,
+    messages: &[BitVec],
+) -> Vec<BitVec> {
+    use gf2_coding::bch::encode::SystematicKernel;
+    use gf2_core::gfp::Fp;
+    let plan = code.systematic_plan(layout);
+    let mut registers = <BitVec as SystematicKernel<Fp<2>>>::registers(&plan);
+    messages
+        .iter()
+        .map(|message| {
+            let mut output = BitVec::zeros(code.n());
+            <BitVec as SystematicKernel<Fp<2>>>::encode_systematic_with(
+                &plan,
+                message,
+                &mut registers,
+                &mut output,
+            )
+            .unwrap();
+            output
+        })
+        .collect()
+}
+
+fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_json::Value {
+    use gf2_coding::bch::encode::LayoutView;
+    use gf2_coding::traits::block::BlockEncoder;
+    gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
+    let previous = test_support::force_scalar_encode_kernels(scalar);
+    let shapes = [
+        (3, 0b1011, 3),
+        (4, 0b10011, 5),
+        (14, 0b100000000101011, 25),
+        (16, 0b10000000000101101, 25),
+        (4, 0b10011, 1),
+        (4, 0b10011, 3),
+        (4, 0b10011, 7),
+        (4, 0b10011, 15),
+        (4, 0b10011, 16),
+        (7, 0b10000011, 21),
+        (8, 0b100011101, 9),
+        (8, 0b100011101, 17),
+        (13, 0b10000000011011, 11),
+        (10, 0b10000001001, 57),
+        (6, 0b1000011, 17),
+        (6, 0b1000011, 11),
+        (7, 0b10000011, 65),
+        (8, 0b100011101, 61),
+        (9, 0b1000010001, 87),
+    ];
+    let mut codes: Vec<_> = shapes
+        .into_iter()
+        .map(|(degree, modulus, distance)| {
+            BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
+                extension: BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap(),
+                designed_distance: DesignedDistance::try_from(distance).unwrap(),
+            })
+            .unwrap()
+        })
+        .collect();
+    for (degree, modulus, distance) in [(4, 0b10011, 2), (7, 0b10000011, 22), (8, 0b100011101, 18)]
+    {
+        codes.push(
+            BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
+                extension: BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap(),
+                first_root: gf2_coding::bch::spec::RootExponent::from(0),
+                designed_distance: DesignedDistance::try_from(distance).unwrap(),
+            })
+            .unwrap(),
+        );
+    }
+    for code in codes {
+        for layout in [
+            SystematicLayout::MessageParityAscending,
+            SystematicLayout::MessageParityDescending,
+        ] {
+            let view = LayoutView::new(code.clone(), layout);
+            let selected = if view.encode_family_available(family) {
+                family
+            } else {
+                EncodeFamily::REFERENCE
+            };
+            assert_eq!(view.selected_encode_family(65), selected);
+            let wide = code.n() > 8191;
+            let mut lengths = if wide {
+                vec![0, 1, 16, 63, 64, 65]
+            } else {
+                vec![0, 1, 63, 64, 65, 129, 257]
+            };
+            if code.n() <= 255 {
+                lengths.extend([16, 256, 4096]);
+            }
+            for len in lengths {
+                let messages: Vec<_> = (0..len)
+                    .map(|i| {
+                        let mut message = BitVec::random_seeded(code.k(), i as u64 + 7);
+                        if i % 3 == 0 {
+                            message = BitVec::zeros(code.k());
+                        }
+                        if i % 3 == 1 {
+                            message = BitVec::ones(code.k());
+                        }
+                        message
+                    })
+                    .collect();
+                let reference = reference_codewords(&code, layout, &messages);
+                assert_eq!(view.encode_batch(&messages).unwrap(), reference);
+                let mut workspace = view.encode_workspace().unwrap();
+                let mut outputs = vec![BitVec::ones(code.n()); len];
+                view.encode_batch_into(&messages, &mut workspace, &mut outputs)
+                    .unwrap();
+                assert_eq!(outputs, reference);
+                for output in &outputs {
+                    if output.len() % 64 != 0 {
+                        assert_eq!(output.words().last().unwrap() >> (output.len() % 64), 0);
+                    }
+                }
+
+                for &workers in if wide { &[1, 3][..] } else { &[1, 3, 66][..] } {
+                    assert_eq!(
+                        view.encode_batch_parallel(&messages, NonZeroUsize::new(workers).unwrap())
+                            .unwrap(),
+                        reference
+                    );
+                }
+            }
+            for bit in [0, 1, 63, 64, code.k().saturating_sub(1)] {
+                if bit >= code.k() {
+                    continue;
+                }
+                for user in [bit, code.k() - 1 - bit] {
+                    let mut message = BitVec::zeros(code.k());
+                    message.set(user, true);
+                    assert_eq!(
+                        view.encode_batch(&[message.clone()]).unwrap(),
+                        reference_codewords(&code, layout, &[message])
+                    );
+                }
+            }
+            for zeros in [0usize, 1, 31, 32, 33, 63, 64, 65, code.k()] {
+                let mut message = BitVec::random_seeded(code.k(), zeros as u64 + 1);
+                for bit in 0..zeros.min(code.k()) {
+                    message.set(bit, false);
+                    message.set(code.k() - 1 - bit, false);
+                }
+                assert_eq!(
+                    view.encode_batch(&[message.clone()]).unwrap(),
+                    reference_codewords(&code, layout, &[message])
+                );
+            }
+            if !wide {
+                gf2_coding::traits::block::conformance::batch_encoder_contract(
+                    &view,
+                    |i| BitVec::random_seeded(code.k(), i as u64),
+                    |m| view.encode(m).unwrap(),
+                    BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
+                        extension: BinaryPrimeExt::new(Gf2mField::new(2, 0b111)).unwrap(),
+                        designed_distance: DesignedDistance::try_from(3).unwrap(),
+                    })
+                    .unwrap()
+                    .encode_workspace()
+                    .unwrap(),
+                    None,
+                );
+            }
+        }
+    }
+    test_support::force_scalar_encode_kernels(previous);
+    serde_json::json!({"contract":true})
+}
+
+fn execute_tile_capacity_child(
+    family: EncodeFamily,
+    admission: TileAdmission,
+) -> serde_json::Value {
+    use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, DvbBchParams, FrameSize};
+    use gf2_coding::traits::block::{BlockCode, BlockEncoder};
+    use gf2_coding::CodeRate;
+    use gf2_kernels_simd::bch_encode::BITSLICE_LANES;
+    let params = DvbBchParams::for_code(FrameSize::Short, CodeRate::Rate1_2);
+    let mother_n = (1usize << params.field_m) - 1;
+    let mother_k = mother_n - params.m;
+    let bytes = 8 * (mother_k.div_ceil(64) + mother_n.div_ceil(64));
+    let group = NonZeroUsize::new(BITSLICE_LANES).unwrap();
+    // The injected budget admits a second, partial group on every host. The
+    // query below shares production's pure tile calculation, and its result
+    // sizes real staging through the caller's capacity override.
+    let cap = group.get() + 7;
+    let cache_bytes = 2 * bytes * cap;
+    assert!(cap > group.get(), "at-cap coverage must exceed one group");
+    let threshold = match admission {
+        TileAdmission::Closed => usize::MAX,
+        TileAdmission::AtCap => cap,
+        TileAdmission::AboveCap => cap + 1,
+    };
+    let tile = test_support::bch_encode_tile_capacity(cache_bytes, bytes, group, true, threshold);
+    assert_eq!(
+        tile.get(),
+        if admission == TileAdmission::AtCap {
+            cap
+        } else {
+            group.get()
+        }
+    );
+    let encode = match family {
+        EncodeFamily::TableRemainder => EncodeSelectors::try_new(0, 0, threshold, CLOSED),
+        EncodeFamily::ClmulFold => EncodeSelectors::try_new(CLOSED, CLOSED, threshold, 0),
+        _ => unreachable!("fallback families"),
+    }
+    .unwrap();
+    gf2_core::tuning::install(compiled_envelope(with_conservative_decode(encode))).unwrap();
+    let code = dvb_t2_bch_code(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+    let mut default = code.encode_workspace().unwrap();
+    let mut workers = code
+        .encode_workspaces(NonZeroUsize::new(3).unwrap())
+        .unwrap();
+    let host_tile = test_support::bch_encode_tile_capacity(
+        gf2_core::compute::HostCaches::detect().l2,
+        bytes,
+        group,
+        true,
+        threshold,
+    );
+    assert_eq!(code.encode_batch_granularity(), host_tile);
+    assert_eq!(default.batch_capacity(), Some(host_tile));
+    for worker in &workers {
+        assert_eq!(worker.batch_capacity(), Some(host_tile));
+    }
+    let mut chosen = code.encode_workspace_with_batch_capacity(tile).unwrap();
+    assert_eq!(chosen.batch_capacity(), Some(tile));
+    let messages: Vec<_> = (0..tile.get() + 1)
+        .map(|i| gf2_core::BitVec::random_seeded(code.k(), i as u64))
+        .collect();
+    let expected: Vec<_> = messages.iter().map(|m| code.encode(m).unwrap()).collect();
+    let mut outputs = vec![gf2_core::BitVec::zeros(code.n()); messages.len()];
+    // Stay below admission to witness the table/fold fallback too.
+    assert_eq!(code.mother().selected_encode_family(1), family);
+    if admission != TileAdmission::AtCap {
+        assert_eq!(code.mother().selected_encode_family(tile.get()), family);
+    }
+    for scratch in [&mut default, &mut chosen] {
+        for len in [1, tile.get(), tile.get() + 1] {
+            let (result, allocations) = thread_allocations::count(|| {
+                code.encode_batch_into(&messages[..len], scratch, &mut outputs[..len])
+            });
+            result.unwrap();
+            assert!(allocations.is_zero(), "{allocations:?}");
+            assert_eq!(outputs[..len], expected[..len]);
+        }
+    }
+    code.encode_batch_parallel_into(&messages, &mut workers, &mut outputs)
+        .unwrap();
+    assert_eq!(outputs, expected);
+    if admission == TileAdmission::AtCap {
+        assert_eq!(tile.get(), cap);
+        assert!(tile.get() > group.get());
+        // Full tiles use the same active-family selection as an equally sized
+        // whole mother batch; the short final tile is checked above too.
+        let mother_messages = vec![gf2_core::BitVec::zeros(mother_k); tile.get()];
+        let whole = code.mother().encode_batch(&mother_messages).unwrap();
+        let mut workspace = code.mother().encode_workspace().unwrap();
+        let mut into = vec![gf2_core::BitVec::zeros(mother_n); tile.get()];
+        code.mother()
+            .encode_batch_into(&mother_messages, &mut workspace, &mut into)
+            .unwrap();
+        assert_eq!(into, whole);
+    }
+    serde_json::json!({"capacity_contract":true})
 }
