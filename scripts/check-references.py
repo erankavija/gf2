@@ -137,7 +137,7 @@ ROOTS = r"(?:\.agents|\.cargo|\.config|\.github|\.jit|benchmarks|contrib|crates|
 PATH_COMPONENTS = r"[\w.+=-]+(?:/[\w.+=-]+)*"
 REPOSITORY_PATH = re.compile(rf"(?<![\w./+~}}-])/?({ROOTS}/{PATH_COMPONENTS})")
 QUALIFIED_PATH = re.compile(
-    rf"(?<![\w./+~}}-])([0-9a-fA-F]{{7,40}}):/?((?:{ROOTS}/|(?:\.\.?/)+){PATH_COMPONENTS})/?"
+    rf"(?<![\w./+~}}-])([0-9a-fA-F]{{7,40}}):/?({PATH_COMPONENTS})/?"
 )
 RELATIVE_PATH = re.compile(r"(?<![\w./+-])((?:\.\./)+[\w.+=-]+(?:/[\w.+=-]+)*)")
 INLINE_PATH = re.compile(r"`((?!10\.\d)[\w.+=-]+(?:/[\w.+=-]+)*/[\w+=-]+\.\w+)`")
@@ -1728,6 +1728,7 @@ def historical_self_test() -> None:
         empty = _commit(root, "empty")
         (root / "benchmarks/expected").mkdir(parents=True)
         (root / "benchmarks/expected/values.csv").write_text("values\n")
+        (root / "Cargo.toml").write_text("")
         (root / STORE).mkdir()
         (root / STORE / "missing.json").write_text("{}")
         git(root, "add", "-f", ".jit/missing.json")
@@ -1758,6 +1759,13 @@ def historical_self_test() -> None:
 
         for archive in (False, True):
             path = ".jit/archive-evidence/test.json" if archive else ".jit/issues/test.json"
+            for spelling in ("`{}:{}`", "[reference]({}:{})"):
+                if archive and spelling.startswith("["):
+                    continue
+                assert not found(spelling.format(short, "Cargo.toml"), archive)
+                assert found(spelling.format(short, "missing-review-file.toml"), archive) == [
+                    f"{path}:1: {short}:missing-review-file.toml — commit does not hold the path"
+                ]
             for target in (
                 ".jit/index.json", "docs/../.jit/index.json", "./.jit/index.json", ".jit/scratch/temporary.txt",
             ):
