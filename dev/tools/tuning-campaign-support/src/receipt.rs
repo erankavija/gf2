@@ -1,11 +1,11 @@
 //! Fresh benchmark run records, resume facts and child quality checks.
 
-use crate::abtest::{ArmOrder, BootstrapInterval, Decision, Margins};
+use crate::abtest::{wilson_interval_95, ArmOrder, BootstrapInterval, Decision, Margins};
 use crate::host::{CoreArm, HostObservation};
 use crate::journal::{JournalEvent, JournalRecord, ResumeIdentity};
 use crate::protocol::{
-    ArtifactPin, BuildIdentity, CacheState, CellRole, Normalization, Precision, ReceiptLabel,
-    Schedule, SharedSettings, Stopping,
+    ArtifactPin, BuildIdentity, CacheState, CellRole, DecoderCell, Normalization, Precision,
+    ReceiptLabel, Schedule, SharedSettings, Stopping, FROZEN_PROTOCOL_VERSION,
 };
 use crate::provenance::ProducingSnapshot;
 use serde::{Deserialize, Serialize};
@@ -420,13 +420,34 @@ impl CellAttempts {
     }
 }
 
+/// Checks fresh decoder quality against the aggregate or frame-level evidence
+/// required by the campaign's protocol version.
+pub fn validate_decoder_quality(
+    arm: &ArmQuality,
+    decoder: &DecoderCell,
+    protocol_version: u32,
+) -> Result<(), String> {
+    if protocol_version >= FROZEN_PROTOCOL_VERSION {
+        return validate_frame_quality(arm, decoder);
+    }
+    if arm.interval_method != "wilson-95" {
+        return Err("version 1 requires aggregate Wilson BER/FER intervals".into());
+    }
+    let fer = wilson_interval_95(arm.frame_errors, arm.frames).map_err(|error| error.0)?;
+    let ber = wilson_interval_95(arm.bit_errors, arm.bits).map_err(|error| error.0)?;
+    if !close(arm.fer, arm.frame_errors as f64 / arm.frames as f64) {
+        return Err("FER point differs from aggregate counts".into());
+    }
+    if !quality_intervals_match(arm, fer, ber) {
+        return Err("BER/FER intervals differ from aggregate evidence".into());
+    }
+    Ok(())
+}
+
 /// Checks versioned quality denominators, frame counts, points and interval method
 /// against the frozen code/input contract. BER counts information bits (`k`).
 /// Each frame vector slot corresponds to the same recorded input in both arms.
-pub fn validate_frame_quality(
-    arm: &ArmQuality,
-    decoder: &crate::protocol::DecoderCell,
-) -> Result<(), String> {
+pub fn validate_frame_quality(arm: &ArmQuality, decoder: &DecoderCell) -> Result<(), String> {
     if arm.frames != decoder.input.frames || arm.frame_bit_errors.len() as u64 != arm.frames {
         return Err("frame count differs from frozen input".into());
     }
@@ -452,22 +473,24 @@ pub fn validate_frame_quality(
     if arm.interval_method != "frame-hoeffding-95+fer-wilson-95" {
         return Err("versioned protocol requires frame-independent BER intervals".into());
     }
-    let fer =
-        crate::abtest::wilson_interval_95(arm.frame_errors, arm.frames).map_err(|error| error.0)?;
+    let fer = wilson_interval_95(arm.frame_errors, arm.frames).map_err(|error| error.0)?;
     let ber = crate::abtest::frame_ber_interval(
         &arm.frame_bit_errors,
         decoder.code.k,
         crate::protocol::SHARED_SETTINGS.quality_confidence,
     )
     .map_err(|error| error.0)?;
-    if [fer.0, fer.1, ber.0, ber.1]
-        .iter()
-        .zip(arm.fer_interval.iter().chain(&arm.ber_interval))
-        .any(|(expected, reported)| !close(*expected, *reported))
-    {
+    if !quality_intervals_match(arm, fer, ber) {
         return Err("BER/FER intervals differ from the frame evidence".into());
     }
     Ok(())
+}
+
+fn quality_intervals_match(arm: &ArmQuality, fer: (f64, f64), ber: (f64, f64)) -> bool {
+    [fer.0, fer.1, ber.0, ber.1]
+        .into_iter()
+        .zip(arm.fer_interval.into_iter().chain(arm.ber_interval))
+        .all(|(expected, reported)| close(expected, reported))
 }
 
 /// Checks that a matched-algorithm arm reports exactly the declared decoder

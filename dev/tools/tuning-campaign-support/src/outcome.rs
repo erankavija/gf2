@@ -8,7 +8,7 @@ use crate::abtest::{
 };
 use crate::protocol::{
     CellDeclaration, CellObjective, CellRole, DecoderArmKind, DecoderCell, FamilyAddendum,
-    SharedSettings,
+    SharedSettings, FROZEN_PROTOCOL_VERSION,
 };
 use crate::receipt::{
     tail_supported, CellClaim, CellRecord, CellStatus, DecoderQualityRecord, PairRecord,
@@ -122,21 +122,29 @@ pub fn cell_flagged_windows(cell: &CellRecord, factor: f64) -> Result<(usize, us
     Ok((flagged, total))
 }
 
-/// Whether a fastest-quality-compatible candidate's paired FER upper bound at
-/// the per-comparison confidence establishes the declared `fer_ratio_max`
-/// (P-19); `None` for any other decoder arm kind.
+/// Whether a fastest-quality-compatible candidate meets the declared FER
+/// tolerance (P-19). Version 1 compares aggregate Wilson upper bounds.
+/// Later versions use the paired upper bound at the per-comparison confidence.
+/// Returns `None` for other decoder arm kinds.
 pub fn quality_compatible(
     quality: &DecoderQualityRecord,
     decoder: &DecoderCell,
+    protocol_version: u32,
     corrected_alpha: f64,
 ) -> Result<Option<bool>, AbError> {
     if decoder.arm_kind != DecoderArmKind::FastestQualityCompatible {
         return Ok(None);
     }
+    let ratio = decoder.quality_tolerance.fer_ratio_max;
+    if protocol_version < FROZEN_PROTOCOL_VERSION {
+        return Ok(Some(
+            quality.candidate.fer_interval[1] <= ratio * quality.baseline.fer_interval[1],
+        ));
+    }
     crate::abtest::paired_fer_upper(
         &quality.baseline.frame_bit_errors,
         &quality.candidate.frame_bit_errors,
-        decoder.quality_tolerance.fer_ratio_max,
+        ratio,
         1.0 - corrected_alpha,
     )
     .map(|upper| Some(upper <= 0.0))
@@ -177,8 +185,13 @@ pub fn summarize_cell(cell: &CellRecord, context: &OutcomeContext) -> Result<Cel
         cell_flagged_windows(cell, context.settings.flagged_window_factor)
             .map_err(|error| error.to_string())?;
     if let (Some(decoder), Some(quality)) = (&declared.decoder, &cell.decoder_quality) {
-        summary.quality_compatible = quality_compatible(quality, decoder, context.corrected_alpha)
-            .map_err(|error| error.to_string())?;
+        summary.quality_compatible = quality_compatible(
+            quality,
+            decoder,
+            context.addendum.protocol.version,
+            context.corrected_alpha,
+        )
+        .map_err(|error| error.to_string())?;
     }
     if declared.role != CellRole::Exploratory {
         summary.endpoints_resolved = Some(endpoints_resolved(cell, claim, context)?);

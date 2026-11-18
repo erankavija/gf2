@@ -45,10 +45,10 @@ use tuning_campaign_support::protocol::{
 };
 use tuning_campaign_support::provenance::{ProducingInputs, ProducingSnapshot};
 use tuning_campaign_support::receipt::{
-    validate_decoder_settings, validate_timed_execution, ArmRecord, BenchmarkReceipt,
-    CampaignFacts, CellAbandonment, CellAttempts, CellRecord, CellStatus, CheckpointRecord,
-    ExecutionRecord, LockRecord, LogRecord, PairRecord, SourceIdentity, WorkerReport,
-    CHECKPOINT_DIR, LOG_FILE, PLAN_FILE, RECEIPT_FILE,
+    validate_decoder_quality, validate_decoder_settings, validate_timed_execution, ArmRecord,
+    BenchmarkReceipt, CampaignFacts, CellAbandonment, CellAttempts, CellRecord, CellStatus,
+    CheckpointRecord, ExecutionRecord, LockRecord, LogRecord, PairRecord, SourceIdentity,
+    WorkerReport, CHECKPOINT_DIR, LOG_FILE, PLAN_FILE, RECEIPT_FILE,
 };
 use tuning_campaign_support::repository::{repository_root, CONFIGURATION_DIRECTORY};
 
@@ -543,15 +543,13 @@ fn run_arm(
     let mut journal = JournalObserver::new(&mut session.log, case.clone());
     let parsed = dispatch_arm(&executable, &arm, request, timeout, &mut journal)?;
     let spawned_pid = journal.pid;
-    if session.addendum.protocol.version >= 3 {
-        if let Some(decoder) = &request.decoder {
-            let quality = parsed
-                .quality
-                .as_ref()
-                .ok_or_else(|| invalid("decoder omitted quality"))?;
-            tuning_campaign_support::receipt::validate_frame_quality(quality, decoder)
-                .map_err(invalid)?;
-        }
+    if let Some(decoder) = &request.decoder {
+        let quality = parsed
+            .quality
+            .as_ref()
+            .ok_or_else(|| invalid("decoder omitted quality"))?;
+        validate_decoder_quality(quality, decoder, session.addendum.protocol.version)
+            .map_err(invalid)?;
     }
 
     if parsed.windows.len() != request.windows as usize

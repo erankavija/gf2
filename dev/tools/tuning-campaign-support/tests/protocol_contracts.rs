@@ -797,14 +797,26 @@ fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
         .any(|record| record.event == JournalEvent::LockHold));
 }
 
-/// One single-session timed pilot of `family`'s only cell, whose candidate arm
-/// runs with `fault` as its `GF2_SMOKE_FAULT`; finalizes when the run completes.
-fn fault_pilot(name: &str, family: FamilyAddendum, fault: &str) -> (std::process::Output, Value) {
+/// One single-session timed pilot of `family`'s only cell, followed by
+/// finalization if the run succeeds. Each arm receives its fixture setting.
+fn fault_pilot(
+    name: &str,
+    family: FamilyAddendum,
+    faults: [&str; 2],
+) -> (std::process::Output, Value) {
     let root = scratch(name);
     let repo = root.join("repo");
     stage_repo(&repo);
     stage_runner_producing(&repo);
-    stage_current(&repo);
+    match family.protocol.version {
+        1 => {}
+        2 => put(
+            &repo,
+            PROTOCOL_DOC,
+            b"# Zen 3 benchmark protocol\n\nProtocol `zen3-benchmark-protocol` version 2.\n",
+        ),
+        _ => stage_current(&repo),
+    }
     fs::write(repo.join("family-ledger.jsonl"), b"").unwrap();
     write_addendum(&repo, &family);
     git(&repo, &["init", "-q"]);
@@ -837,7 +849,7 @@ fn fault_pilot(name: &str, family: FamilyAddendum, fault: &str) -> (std::process
         "lock_path": lock,
         "wrapper": "flock",
         "timing_override": {"windows_per_execution": 2, "window_target_ms": 1},
-        "arms": {"baseline": arm("2", ""), "candidate": arm("1", fault)},
+        "arms": {"baseline": arm("2", faults[0]), "candidate": arm("1", faults[1])},
         "cells": [{"cell_id": family.cells[0].cell_id, "baseline_arm": "baseline",
             "candidate_arm": "candidate", "case": {"words": 1024, "seed": 1}, "pilot_pairs": 6}],
         "max_cells_per_session": null
@@ -894,7 +906,7 @@ fn pilot_cell() -> CellDeclaration {
 fn a_pilot_without_effect_margins_keeps_its_interval() {
     let mut family = fault_family(pilot_cell());
     family.effect.worthwhile_speedup = None;
-    let (run, summary) = fault_pilot("unresolved-margin-pilot", family, "");
+    let (run, summary) = fault_pilot("unresolved-margin-pilot", family, ["", ""]);
     assert_exit(&run, 0);
     let cell = &summary["cells"][0];
     assert_eq!(cell["outcome"], "pilot", "{summary}");
@@ -924,15 +936,64 @@ fn timed_results_that_break_the_declared_execution_contract_refuse() {
         let (run, _) = fault_pilot(
             &format!("fault-{fault}"),
             fault_family(declared.clone()),
-            fault,
+            ["", fault],
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(!run.status.success(), "{fault}: the run accepted the fault");
         assert!(stderr.contains(message), "{fault}: {stderr}");
     }
-    let (run, summary) = fault_pilot("fault-none-cold", fault_family(cold), "");
+    let (run, summary) = fault_pilot("fault-none-cold", fault_family(cold), ["", ""]);
     assert_exit(&run, 0);
     assert_eq!(summary["cells"][0]["outcome"], "pilot");
+}
+
+#[test]
+fn v1_aggregate_decoder_quality_is_classified_during_finalization() {
+    let mut declared = pilot_cell();
+    declared.decoder = Some(decoder(DecoderArmKind::FastestQualityCompatible));
+    let mut family = addendum(vec![declared]);
+    family.family.purpose = FamilyPurpose::DecoderFamily;
+    let fault = "aggregate-v1-interval";
+    let (run, _) = fault_pilot(fault, family.clone(), ["aggregate-v1", fault]);
+    assert!(
+        !run.status.success(),
+        "the run accepted an invalid aggregate interval"
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("BER/FER intervals differ"),
+        "{run:?}"
+    );
+    for (candidate, compatible) in [("aggregate-v1", true), ("degraded-aggregate-v1", false)] {
+        let (run, summary) = fault_pilot(candidate, family.clone(), ["aggregate-v1", candidate]);
+        assert_exit(&run, 0);
+        assert_eq!(
+            summary["cells"][0]["quality_compatible"], compatible,
+            "{summary}"
+        );
+    }
+}
+
+#[test]
+fn v2_timed_decoder_results_require_consistent_frame_quality() {
+    let mut declared = pilot_cell();
+    declared.decoder = Some(decoder(DecoderArmKind::MatchedAlgorithm));
+    let mut family = fault_family(declared);
+    family.family.purpose = FamilyPurpose::DecoderFamily;
+    family.protocol.version = 2;
+    family.schema = "zen3-benchmark-addendum-v2".into();
+    let (run, _) = fault_pilot("valid-v2-frame-quality", family.clone(), ["", ""]);
+    assert_exit(&run, 0);
+    for (fault, message) in [
+        ("frame-count", "frame count differs"),
+        ("bit-denominator", "bit denominator differs"),
+        ("aggregate-errors", "aggregate error counts differ"),
+        ("quality-interval", "BER/FER intervals differ"),
+    ] {
+        let (run, _) = fault_pilot(fault, family.clone(), ["", fault]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{fault}: the run accepted the fault");
+        assert!(stderr.contains(message), "{fault}: {stderr}");
+    }
 }
 
 /// A measured cell of `declared` whose every execution reports `baseline` or
