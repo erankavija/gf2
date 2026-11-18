@@ -4,6 +4,7 @@
 use crate::error::CodeError;
 use crate::ldpc::edge_layout::EdgeLayout;
 use crate::ldpc::encoding::{PreprocessError, RuEncodeWorkspace, RuEncodingMatrices};
+use crate::ldpc::flooding_profile::FloodingProfile;
 use crate::ldpc::min_sum::{min_sum_check_row, MinSumRule};
 use crate::llr::Llr;
 use crate::traits::block::{validate_batch, BatchEncoder, BlockCode};
@@ -22,6 +23,7 @@ pub struct LdpcCode {
     /// Sparse parity-check matrix in dual representation
     h: SpBitMatrixDual,
     qc: Option<std::sync::Arc<QuasiCyclicLdpc>>,
+    pub(super) flooding_profile: Option<FloodingProfile>,
     /// Number of variable nodes (codeword length)
     n: usize,
     /// Number of check nodes (parity checks)
@@ -50,6 +52,7 @@ impl LdpcCode {
         let mut code = Self {
             h,
             qc: None,
+            flooding_profile: None,
             n,
             m,
             cached_generator: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -59,6 +62,12 @@ impl LdpcCode {
         };
         code.code_stamp = code.encode_stamp();
         code
+    }
+
+    /// Standard flooding-normalization identity retained by the constructors.
+    /// Returns `None` for codes constructed from raw parity-check matrices.
+    pub fn flooding_profile(&self) -> Option<FloodingProfile> {
+        self.flooding_profile
     }
 
     /// Returns the codeword length (number of variable nodes).
@@ -100,20 +109,28 @@ impl LdpcCode {
         &self.h
     }
 
-    /// Creates an LDPC code from a quasi-cyclic structure.
+    /// Creates an LDPC code from a quasi-cyclic structure, transferring its
+    /// standard constructor provenance to the code's authoritative flooding
+    /// profile. The retained QC structure contains only matrix structure.
     pub fn from_quasi_cyclic(qc: &QuasiCyclicLdpc) -> Self {
         let edges = qc.to_edges();
         let m = qc.expanded_rows();
         let n = qc.expanded_cols();
         let mut code = Self::from_edges(m, n, &edges);
-        code.qc = Some(std::sync::Arc::new(qc.clone()));
+        code.flooding_profile = qc.constructor_profile;
+        let mut structure = qc.clone();
+        structure.constructor_profile = None;
+        code.qc = Some(std::sync::Arc::new(structure));
         code
     }
 
     /// The QC description retained by [`Self::from_quasi_cyclic`],
     /// [`Self::attach_quasi_cyclic`] or the DVB-T2 constructors.
     ///
-    /// Returns `None` for other codes; structure is not inferred from edges.
+    /// [`Self::flooding_profile`] is authoritative. Constructor provenance is
+    /// cleared from this structure, so rebuilding it with [`Self::from_quasi_cyclic`]
+    /// produces a code with `None` as its profile. Returns `None` for codes
+    /// whose QC structure has been dropped or was never attached.
     pub fn quasi_cyclic(&self) -> Option<&QuasiCyclicLdpc> {
         self.qc.as_deref()
     }
@@ -145,7 +162,9 @@ impl LdpcCode {
             sorted(&lifted) == sorted(&self.h)
         });
         if equal {
-            self.qc = Some(std::sync::Arc::new(qc.clone()));
+            let mut structure = qc.clone();
+            structure.constructor_profile = None;
+            self.qc = Some(std::sync::Arc::new(structure));
         }
         equal
     }
@@ -157,20 +176,17 @@ impl LdpcCode {
         use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params};
 
         let params = params::DvbParams::for_code(params::FrameSize::Short, rate);
-        let table = match rate {
-            crate::bch::CodeRate::Rate1_2 => dvb_t2_matrices::SHORT_RATE_1_2_TABLE,
-            crate::bch::CodeRate::Rate3_5 => dvb_t2_matrices::SHORT_RATE_3_5_TABLE,
-            crate::bch::CodeRate::Rate2_3 => dvb_t2_matrices::SHORT_RATE_2_3_TABLE,
-            crate::bch::CodeRate::Rate3_4 => dvb_t2_matrices::SHORT_RATE_3_4_TABLE,
-            crate::bch::CodeRate::Rate4_5 => dvb_t2_matrices::SHORT_RATE_4_5_TABLE,
-            crate::bch::CodeRate::Rate5_6 => dvb_t2_matrices::SHORT_RATE_5_6_TABLE,
-        };
+        let table = dvb_t2_matrices::code_table(params::FrameSize::Short, rate);
 
         let edges = builder::build_dvb_edges(table, &params);
         let mut code = Self::from_edges(params.m, params.n, &edges);
         code.qc = Some(std::sync::Arc::new(builder::build_dvb_quasi_cyclic(
             table, &params,
         )));
+        code.flooding_profile = Some(FloodingProfile::DvbT2 {
+            frame_size: params::FrameSize::Short,
+            rate,
+        });
         code
     }
 
@@ -181,20 +197,17 @@ impl LdpcCode {
         use crate::ldpc::dvb_t2::{builder, dvb_t2_matrices, params};
 
         let params = params::DvbParams::for_code(params::FrameSize::Normal, rate);
-        let table = match rate {
-            crate::bch::CodeRate::Rate1_2 => dvb_t2_matrices::NORMAL_RATE_1_2_TABLE,
-            crate::bch::CodeRate::Rate3_5 => dvb_t2_matrices::NORMAL_RATE_3_5_TABLE,
-            crate::bch::CodeRate::Rate2_3 => dvb_t2_matrices::NORMAL_RATE_2_3_TABLE,
-            crate::bch::CodeRate::Rate3_4 => dvb_t2_matrices::NORMAL_RATE_3_4_TABLE,
-            crate::bch::CodeRate::Rate4_5 => dvb_t2_matrices::NORMAL_RATE_4_5_TABLE,
-            crate::bch::CodeRate::Rate5_6 => dvb_t2_matrices::NORMAL_RATE_5_6_TABLE,
-        };
+        let table = dvb_t2_matrices::code_table(params::FrameSize::Normal, rate);
 
         let edges = builder::build_dvb_edges(table, &params);
         let mut code = Self::from_edges(params.m, params.n, &edges);
         code.qc = Some(std::sync::Arc::new(builder::build_dvb_quasi_cyclic(
             table, &params,
         )));
+        code.flooding_profile = Some(FloodingProfile::DvbT2 {
+            frame_size: params::FrameSize::Normal,
+            rate,
+        });
         code
     }
 
@@ -408,7 +421,7 @@ impl QcCirculant {
 /// non-overlapping. Lifted row `r` is parity check [`Self::row_order`]`[r]` and
 /// lifted column `c` is variable [`Self::col_order`]`[c]` of the code; both
 /// orders are the identity unless set by [`Self::with_orders`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct QuasiCyclicLdpc {
     base_rows: usize,
     base_cols: usize,
@@ -418,7 +431,22 @@ pub struct QuasiCyclicLdpc {
     /// `None` is the identity.
     row_order: Option<Vec<usize>>,
     col_order: Option<Vec<usize>>,
+    // Transferred to LdpcCode during construction; equality compares structure.
+    pub(super) constructor_profile: Option<FloodingProfile>,
 }
+
+impl PartialEq for QuasiCyclicLdpc {
+    fn eq(&self, other: &Self) -> bool {
+        self.base_rows == other.base_rows
+            && self.base_cols == other.base_cols
+            && self.expansion_factor == other.expansion_factor
+            && self.circulants == other.circulants
+            && self.row_order == other.row_order
+            && self.col_order == other.col_order
+    }
+}
+
+impl Eq for QuasiCyclicLdpc {}
 
 impl QuasiCyclicLdpc {
     /// Creates the structure of a base matrix whose entries are `-1` for a zero
@@ -519,11 +547,13 @@ impl QuasiCyclicLdpc {
             circulants,
             row_order: None,
             col_order: None,
+            constructor_profile: None,
         }
     }
 
     /// Maps lifted row `r` to parity check `row_order[r]` and lifted column
     /// `c` to variable `col_order[c]`.
+    /// A non-identity column order clears standard constructor provenance.
     ///
     /// # Panics
     ///
@@ -543,6 +573,9 @@ impl QuasiCyclicLdpc {
         }
         self.row_order = normalized(row_order, self.expanded_rows(), "Row");
         self.col_order = normalized(col_order, self.expanded_cols(), "Column");
+        if self.col_order.is_some() {
+            self.constructor_profile = None;
+        }
         self
     }
 

@@ -25,7 +25,7 @@ results. Optimization never relaxes mathematical or standards conformance.
 - For focused work, keep the `ci-test` profile and select a package or test
   expression, for example
   `cargo nextest run -p gf2-core --cargo-profile ci-test --profile ci`.
-- Build benchmarks under `--release`; `ci-test` drops LTO.
+- Build benchmarks under `--release`; `ci-test` disables LTO to shorten test compile time.
 - Check formatting with `cargo fmt --all -- --check` and lint with
   `cargo clippy --workspace --all-targets $(./scripts/cargo-features.sh) --features tuning-profile -- -D warnings`.
 - Build API documentation with `cargo doc --workspace $(./scripts/cargo-features.sh doc) --no-deps`;
@@ -78,8 +78,10 @@ contract is mathematical or implemented by several backends.
 - Public APIs need rustdoc stating purpose, panics, safety conditions, and
   non-obvious complexity.
 
-The ordinary fast tier has a default fifteen-second per-test kill (sixty under
-`BUSY_HOST_OVERRIDE=1`) and a sixty-second suite budget. Tests expected to exceed it use a descriptive `#[ignore = "slow: ..."]`
+The ordinary fast tier reports a test past fifteen seconds as slow and does
+not kill it. The quiet-host epic gate `test-budgets` uses the `budget` profile
+with a default fifteen-second per-test kill and a sixty-second suite budget.
+Tests expected to exceed that budget use a descriptive `#[ignore = "slow: ..."]`
 or `#[ignore = "sim: ..."]`; normal agent work never opts into ignored tests.
 The slow tier uses
 `cargo nextest run --workspace $(./scripts/cargo-features.sh) --release --profile slow --run-ignored ignored-only`
@@ -122,10 +124,11 @@ mechanical documentation check resolves.
   whole subject line is at most 71 characters. A commit that implements or
   serves an issue carries `jit:<short-id>` as its scope. Work with no issue
   carries `jit:none`.
-- The rule binds every commit that enters `main`: merge commits
-  (`chore(jit:<id>): merge ...`), tracker state commits and salvage commits
-  included. Reword a private branch before it merges; the history of `main`
-  is immutable.
+- The rule binds every commit that enters `main`, merge commits
+  (`chore(jit:<id>): merge ...`) and salvage commits included. Tracker
+  snapshot commits are made in the tracker repository and never enter `main`.
+  Reword a private branch before it merges; the history of `main` is
+  immutable.
 - A pull request or handoff names the JIT item, behavior change, verification run,
   and evidence links. Contributors follow the
   [Rust Code of Conduct](https://www.rust-lang.org/policies/code-of-conduct).
@@ -149,11 +152,11 @@ mechanical documentation check resolves.
 - **benchmark-backed-performance** — Measurements have two tiers. An indication is a short run on a few pinned cores at any time; it guides the next change, is labelled an indication, and supports no stated result. A result comes from the benchmark window and names the harness, configuration and host that reproduce it. Estimates are identified as estimates.
 - **performance-deliverable** — Throughput of field arithmetic, kernels and decoders is a deliverable beside correctness. A comparison against another implementation uses that implementation's fastest configuration at matched error rate; a result against a weaker configuration is labelled as such.
 - **structural-performance-defaults** — Default routes, thresholds and block sizes derive from the code's structure and the selected backend's vector width and cache sizes. A host measurement motivates a default and is cited as an example; a default that names a host, a benchmark cell or a measured constant without its structural form is a defect. Every such default is caller-overridable.
-- **test-tier-budgets** — Every test respects its tier's configured time budget: release-mode fast-tier tests within the per-test and suite budgets, ignored slow and simulation tests within the nightly budget or through an explicitly serialized or host-gated execution path; slower work carries a descriptive ignore tier.
+- **test-tier-budgets** — Fast-tier task runs report slow tests without killing them; the quiet-host epic gate enforces their per-test and suite budgets through the budget profile. Ignored slow and simulation tests respect the nightly budget or an explicitly serialized or host-gated execution path; slower work carries a descriptive ignore tier.
 - **convention-convergence** — A shared convention or abstraction has one form: work that finds it harmful or ill-fitting changes it at its source, or reports the mismatch as a blocking concern before proceeding. A local parallel variant, a private helper duplicating a shared mechanism, or a bypass around an abstraction is a defect unless it is a named, cited exception with a tracked convergence condition.
 - **present-tense-prose** — Permanent artifacts state the system's current behavior and limits. Change history lives in commit messages and issue history; plans, deferrals and non-goals live in JIT issues.
 - **library-first-generality** — Generic behavior lands as a reusable API in the layer-appropriate library crate, and binaries, simulations, and orchestration stay thin consumers. An experiment's protocol, constants, records, validation and orchestration live with that experiment outside the library crates and consume library APIs.
-- **committed-evidence-budget** — Measurements, receipts, execution logs, result tables, copied source and inputs, and third-party archives are never committed; the repository holds harnesses and their configuration, and a run writes outside the tracked tree. A decision record may state the measured values its pre-registered rule decides on, labelled with the host; receipts, logs and result tables stay outside the tree. `scripts/check-tracked-budget.py` enforces this and the file, commit and tree limits, which only fall.
+- **committed-evidence-budget** — Measurements, receipts, execution logs, result tables, copied source and inputs, and third-party archives are never committed; the repository holds harnesses and their configuration, and a run writes outside the tracked tree. A decision record may state the measured values its pre-registered rule decides on, labelled with the host; receipts, logs and result tables stay outside the tree. `scripts/check-tracked-budget.py` enforces this and the file and commit limits, which only fall.
 - **no-deferred-defects** — Quality defects surfaced while implementing a change are fixed in that change or filed as a tracked issue before completion; a TODO or FIXME marker without a tracked issue is a defect.
 - **resolvable-references** — Tracked text names only what a fresh clone resolves, alone or with the tracker checkout mounted at `.jit/`: no host-local path and no repository path that does not exist. `scripts/check-references.py` enforces this.
 - **falsification-preserved** — Data that contradicts a criterion, hypothesis, or cited claim is recorded together with the contradiction; silent rework of the falsified statement is a defect.
@@ -169,15 +172,15 @@ mechanical documentation check resolves.
 ## JIT workflow
 
 - `.jit/` is the checkout of the tracker repository; the code repository ignores it. A fresh clone mounts it with `scripts/tracker-bootstrap <path-or-url>`. On a host with a mounted tracker, its home is `git -C .jit remote get-url origin`; a fresh clone on that host mounts it with `scripts/tracker-bootstrap "$(git -C <primary-checkout>/.jit remote get-url origin)"`.
-- Run jit from a linked worktree through `scripts/tracker-env jit ...`. The entry point sets `JIT_DATA_DIR` to the primary checkout's `.jit/`, where such a worktree finds the store's files, and `JIT_WORKTREE_ROOT` to the worktree.
+- Run jit from a linked worktree through `scripts/tracker-env jit ...`. The entry point sets `JIT_DATA_DIR` to the primary checkout's `.jit/`, where such a worktree finds the store's files, and `JIT_WORKTREE_ROOT` to the worktree. A gate run there records the caller's `JIT_AGENT_ID`, otherwise the holder of the issue's active lease, otherwise `agent:<worktree name>`.
+- jit limits each agent's indefinite leases by `[coordination] max_indefinite_leases_per_agent`, read from `.jit/config.toml`, which leaves it unset, so jit's default of two applies; `jit config show` prints the effective value. A lead holding more issues takes finite leases and extends each with `jit claim renew` before it expires; an indefinite lease needs a `jit claim heartbeat` within jit's claim stale threshold.
 - Skill scripts that require `.jit` under their root run against the primary checkout.
 - Read `.jit/reference/content-standards.md` before authoring issues or planning documents.
 - Derive hierarchy, templates, gates, namespaces, and documentation paths from repository configuration.
 - A label means what its `[namespaces.<ns>]` declaration in `.jit/config.toml` says it means; read that declaration before judging what a label on an issue claims.
 - Use `jit issue status`, `jit query available`, and the dependency graph to select and sequence work.
 - Link a document that exists only on a branch with `jit doc add` pinned to a branch commit (`--commit`), and re-link it unpinned when it lands.
-- A branch lands only after `scripts/check-landing <issue> <tip>` passes.
-- A code-producing issue carries the `landed` gate through the `code-task` preset; the lead evaluates it after the merged-tree gate.
-- A lead runs `scripts/tracker-snapshot` after each landing, and the steward at the end of a session. `scripts/tracker-snapshot` commits locally; `git -C .jit push origin main` then keeps the home current.
+- A branch lands by the landing flow in `dev/index.md`, which defines each step, including the merged-tree step. A code-producing issue carries the `landed` gate through the `code-task` preset.
+- A lead runs `scripts/tracker-snapshot` after each landing, and the steward at the end of a session. `scripts/tracker-snapshot --push` also pushes the store to its home; without `--push` it commits locally, and `git -C .jit push origin main` sends the commits.
 - Run the configured gates before completing an issue; a passing review placeholder is advisory evidence only.
 <!-- jit:profile-sim-research-guidance:end -->

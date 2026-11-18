@@ -27,10 +27,9 @@ set -euo pipefail
 # `dev/scripts/ccx1-bench-flock.sh`, which this script never takes.
 SCALAR_LANE="$(dirname "$0")/scalar-lane-tests.sh"
 
-# BUSY_HOST_OVERRIDE=1 selects the `ci-busy` nextest profile, whose per-test
-# kill absorbs host contention beyond what the `ci` tier budget is sized for.
+# Task gates report slow tests; the quiet-host epic gate selects the kill budget.
 NEXTEST_CI_PROFILE=ci
-[ -n "${BUSY_HOST_OVERRIDE:-}" ] && NEXTEST_CI_PROFILE=ci-busy
+[ "${CARGO_CI_BUDGET:-0}" = 1 ] && NEXTEST_CI_PROFILE=budget
 
 # CARGO_CI_STEPS is a PCRE over step names; only the matching steps run, so
 # `CARGO_CI_STEPS='^doc$' ./scripts/cargo-ci.sh` re-runs the doc step. A
@@ -292,6 +291,8 @@ run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-t
 run_step tracker-lifecycle-self-test sh scripts/tracker-lifecycle.test.sh
 run_step tuning-campaign-launcher-syntax bash -n dev/scripts/tuning-extent-campaign.sh
 run_step gpu-lock-wrapper bash scripts/nextest-gpu-lock.test.sh
+run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
+run_step test-budgets-gate bash scripts/test-budgets-gate.test.sh
 run_step failure-report-self-test bash scripts/cargo-ci-failure.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
@@ -304,15 +305,17 @@ run_step clippy cargo clippy --workspace --all-targets $FEAT_FLAGS --features tu
 run_step fmt    cargo fmt --all -- --check
 
 # The shared doc mode keeps doc and doctest features independent of the host.
+# The three doc steps build under `ci-test` so they reuse the test build's
+# artifacts and skip release-mode LTO.
 DOC_FEAT_FLAGS=$("$CARGO_FEATURES" doc)
-run_step doc     env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --release --no-deps $DOC_FEAT_FLAGS
-run_step doctest cargo test --doc --workspace --release $DOC_FEAT_FLAGS
+run_step doc     env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --profile ci-test --no-deps $DOC_FEAT_FLAGS
+run_step doctest cargo test --doc --workspace --profile ci-test $DOC_FEAT_FLAGS
 
 # Documents every gf2-coding item the workspace feature selection above leaves
 # out. The `hip` feature compiles only where hipcc exists, so hosts without it
 # document the remaining features.
 CODING_DOC_FEAT_FLAGS=$("$CARGO_FEATURES" simd,parallel,visualization,bench-csv,sim-observability,tuning-profile,test-support)
-run_step doc-coding env RUSTDOCFLAGS="-D warnings" cargo doc -p gf2-coding --release --no-deps $CODING_DOC_FEAT_FLAGS
+run_step doc-coding env RUSTDOCFLAGS="-D warnings" cargo doc -p gf2-coding --profile ci-test --no-deps $CODING_DOC_FEAT_FLAGS
 
 # The gf2_tuning_baked cfg is not a Cargo feature, so --all-features never
 # builds it; this scoped step executes the

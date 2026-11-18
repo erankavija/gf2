@@ -1693,57 +1693,15 @@ impl<const R: usize, C: ConstQuotientConfig<R>> ConstSimpleExtension for ConstQu
     }
 }
 
-// Every declaration here is decided by `prove_irreducible` and registered in
-// the shared conformance harness (`field/axiom_tests.rs`), which imports them,
-// so no in-tree compile-time quotient rests on its declaration alone. The one
-// exception is deliberately reducible and is named only by the rejection test.
-
-// The GF(9) carrier is the harness's own `Gf9`, so the compile-time tower
-// declaration below and the harness's runtime `quotient_gf81()` extend one
-// base type rather than two spellings of the same field.
 #[cfg(test)]
-use crate::field::axiom_tests::{Gf9, Gf9Config};
+#[path = "../../tests/support/quotient_fields.rs"]
+mod test_fields;
 #[cfg(test)]
 use crate::gfp::Fp;
 #[cfg(test)]
-use crate::gfpn::QuadraticExt;
-
-/// GF(2⁴) as GF(2)[x]/(x⁴ + x + 1), a non-binomial modulus: x⁴ − β is
-/// reducible over GF(2) for both values of β, so no binomial tower presents
-/// this field.
-#[cfg(test)]
-pub(crate) struct Gf16QuotientConfig;
-
-#[cfg(test)]
-impl ConstQuotientConfig<4> for Gf16QuotientConfig {
-    type BaseField = Fp<2>;
-    const MODULUS: [Fp<2>; 4] = [Fp::new(1), Fp::new(1), Fp::new(0), Fp::new(0)];
-}
-
-/// GF(5³) as GF(5)[x]/(x³ + x + 1); the polynomial has no root in GF(5), and a
-/// cubic without roots is irreducible.
-#[cfg(test)]
-pub(crate) struct Gf125QuotientConfig;
-
-#[cfg(test)]
-impl ConstQuotientConfig<3> for Gf125QuotientConfig {
-    type BaseField = Fp<5>;
-    const MODULUS: [Fp<5>; 3] = [Fp::new(1), Fp::new(1), Fp::new(0)];
-}
-
-/// GF(3⁴) as GF(9)[y]/(y² − (1 + u)), the tower-base case: the declared
-/// coefficients live in a non-prime base, and −(1 + u) = 2 + 2u over GF(3).
-#[cfg(test)]
-pub(crate) struct Gf81QuotientConfig;
-
-#[cfg(test)]
-impl ConstQuotientConfig<2> for Gf81QuotientConfig {
-    type BaseField = Gf9;
-    const MODULUS: [Gf9; 2] = [
-        QuadraticExt::new(Fp::<3>::new(2), Fp::<3>::new(2)),
-        QuadraticExt::new(Fp::<3>::new(0), Fp::<3>::new(0)),
-    ];
-}
+pub(crate) use test_fields::{
+    Gf125QuotientConfig, Gf16QuotientConfig, Gf81QuotientConfig, Gf9, Gf9Config,
+};
 
 /// A deliberately reducible declaration: x⁴ + 1 = (x + 1)⁴ over GF(2). It
 /// satisfies every trait bound and is not a field, which is exactly what the
@@ -1769,23 +1727,14 @@ pub(crate) type ConstGf81 = ConstQuotient<2, Gf81QuotientConfig>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field::axiom_tests::{fp_strategy, quadratic_strategy};
     use crate::field::extension::{
-        canonical_generator, convert_element, convert_into_const, minimal_polynomial, Basis,
-        CertificateBasis, ExtensionCertificate, FieldError, FieldExtension, FieldId, FieldIdentity,
-        ModulusId,
+        convert_element, convert_into_const, Basis, CertificateBasis, ExtensionCertificate,
+        FieldError, FieldExtension, FieldId, FieldIdentity, ModulusId,
     };
     use crate::field::irreducibility::prove_irreducible;
-    use crate::field::{ConstField, FieldPoly, FiniteField};
+    use crate::field::{ConstField, FieldPoly};
     use crate::gfp::Fp;
     use crate::gfpn::{ExtConfig, QuadraticExt};
-    use proptest::prelude::*;
-    use proptest::test_runner::{Config as ProptestConfig, TestRunner};
-
-    /// Per-property case budget for the differential suite. Lower than the
-    /// axiom harness's budget because every case drives a relative Frobenius,
-    /// an inversion, and a minimal-polynomial orbit in both carriers.
-    const DIFFERENTIAL_CASES: u32 = 64;
 
     fn gf16_modulus() -> FieldPoly<Fp<2>> {
         FieldPoly::new(vec![
@@ -2016,118 +1965,6 @@ mod tests {
         );
     }
 
-    proptest! {
-        #[test]
-        fn sampled_nonzero_elements_have_multiplicative_inverses(index in 1u64..16) {
-            let field = gf16();
-            let element = field
-                .element((0..4).map(|bit| Fp::new((index >> bit) & 1)).collect())
-                .unwrap();
-            let inverse = element.inv().expect("a non-zero field element is invertible");
-            prop_assert!((element * inverse).is_one());
-        }
-    }
-
-    /// Checks the three obligations that make the compile-time and runtime
-    /// carriers of one declaration the same field.
-    ///
-    /// 1. Identity agreement: the compile-time hint is the runtime identity.
-    /// 2. Coordinate agreement: corresponding elements write equal canonical
-    ///    coordinates.
-    /// 3. Observable equivalence: `convert_element` commutes with addition,
-    ///    subtraction, multiplication, inversion, `pow`, the relative
-    ///    Frobenius, `minimal_polynomial`, and `canonical_generator`.
-    fn assert_forms_agree<const R: usize, C>(base: BoxedStrategy<C::BaseField>)
-    where
-        C: ConstQuotientConfig<R> + 'static,
-        C::BaseField: 'static,
-    {
-        let runtime =
-            ConstQuotient::<R, C>::runtime_field().expect("the declaration is irreducible");
-        let extension = ConstQuotient::<R, C>::extension().expect("the declaration is irreducible");
-
-        assert_eq!(
-            <ConstQuotient<R, C> as FieldIdentity>::field_id_hint(),
-            Some(runtime.ext_id().clone()),
-            "the compile-time hint must name the runtime presentation"
-        );
-        assert_eq!(extension.ext_id(), runtime.ext_id());
-        assert_eq!(extension.base_id(), runtime.base_id());
-        assert_eq!(extension.certificate().basis(), CertificateBasis::Proved);
-        assert_eq!(extension.relative_degree(), R);
-
-        let transport = |value: &ConstQuotient<R, C>| {
-            convert_element(value, &runtime.ext_zero())
-                .expect("both carriers name one algebraic field")
-        };
-
-        let (const_generator, const_order) =
-            canonical_generator(&extension).expect("a finite field has a cyclic unit group");
-        let (runtime_generator, runtime_order) =
-            canonical_generator(&runtime).expect("a finite field has a cyclic unit group");
-        assert_eq!(const_order.order(), runtime_order.order());
-        assert_eq!(transport(&const_generator), runtime_generator);
-
-        let coefficients = proptest::collection::vec(base, R);
-        let strategy = (coefficients.clone(), coefficients, 0u64..64u64, 0u32..8u32);
-        TestRunner::new(ProptestConfig::with_cases(DIFFERENTIAL_CASES))
-            .run(&strategy, |(left, right, exponent, steps)| {
-                let a = ConstQuotient::<R, C>::reduce(&left);
-                let b = ConstQuotient::<R, C>::reduce(&right);
-                let a_runtime = runtime
-                    .element(left)
-                    .expect("the strategy draws base-field coefficients");
-                let b_runtime = runtime
-                    .element(right)
-                    .expect("the strategy draws base-field coefficients");
-
-                let mut const_coords = Vec::new();
-                let mut runtime_coords = Vec::new();
-                a.write_prime_coords(&mut const_coords);
-                a_runtime.write_prime_coords(&mut runtime_coords);
-                prop_assert_eq!(&const_coords, &runtime_coords);
-
-                prop_assert_eq!(transport(&a), a_runtime.clone());
-                prop_assert_eq!(
-                    convert_into_const::<_, ConstQuotient<R, C>>(&a_runtime).unwrap(),
-                    a
-                );
-
-                prop_assert_eq!(transport(&(a + b)), a_runtime.clone() + b_runtime.clone());
-                prop_assert_eq!(transport(&(a - b)), a_runtime.clone() - b_runtime.clone());
-                prop_assert_eq!(transport(&(a * b)), a_runtime.clone() * b_runtime.clone());
-                prop_assert_eq!(a.inv().map(|x| transport(&x)), a_runtime.inv());
-                prop_assert_eq!(transport(&a.pow(exponent)), a_runtime.pow(exponent));
-                prop_assert_eq!(
-                    transport(&extension.relative_frobenius(&a, steps)),
-                    runtime.relative_frobenius(&a_runtime, steps)
-                );
-                prop_assert_eq!(
-                    minimal_polynomial(&extension, &a).unwrap(),
-                    minimal_polynomial(&runtime, &a_runtime).unwrap()
-                );
-                Ok(())
-            })
-            .expect("the two carriers of one field are observably equivalent");
-    }
-
-    #[test]
-    fn const_and_runtime_forms_agree_on_gf16() {
-        assert_forms_agree::<4, Gf16QuotientConfig>(fp_strategy::<2>());
-    }
-
-    #[test]
-    fn const_and_runtime_forms_agree_on_gf125() {
-        assert_forms_agree::<3, Gf125QuotientConfig>(fp_strategy::<5>());
-    }
-
-    #[test]
-    fn const_and_runtime_forms_agree_on_gf81_over_gf9() {
-        assert_forms_agree::<2, Gf81QuotientConfig>(quadratic_strategy::<Gf9Config>(
-            fp_strategy::<3>(),
-        ));
-    }
-
     #[test]
     fn const_validation_rejects_a_reducible_declaration() {
         assert!(matches!(
@@ -2237,58 +2074,6 @@ mod tests {
                 found: 2
             })
         );
-    }
-    /// Checks that reduction depends only on the class of its input: adding any
-    /// multiple of the modulus leaves the stored vector unchanged, and the
-    /// stored vector always has exactly `relative_degree()` entries.
-    ///
-    /// The cofactor is drawn independently of the coefficient vector, so the
-    /// property covers inputs both below and above the modulus degree.
-    fn assert_reduction_is_invariant<const R: usize, C>(base: BoxedStrategy<C::BaseField>)
-    where
-        C: ConstQuotientConfig<R> + 'static,
-        C::BaseField: 'static,
-    {
-        /// Case budget for the invariance property. Each case runs two
-        /// divisions and one polynomial product, so it affords more cases than
-        /// the differential suite.
-        const INVARIANCE_CASES: u32 = 96;
-
-        let field = ConstQuotient::<R, C>::runtime_field().expect("the declaration is irreducible");
-        let modulus = ConstQuotient::<R, C>::modulus();
-        let strategy = (
-            proptest::collection::vec(base.clone(), 0..=2 * R),
-            proptest::collection::vec(base, 0..=R),
-        );
-        TestRunner::new(ProptestConfig::with_cases(INVARIANCE_CASES))
-            .run(&strategy, |(coefficients, cofactor)| {
-                let reduced = field
-                    .element(coefficients.clone())
-                    .expect("the strategy draws base-field coefficients");
-                prop_assert_eq!(reduced.coefficients().len(), field.relative_degree());
-
-                let shifted =
-                    &FieldPoly::new(coefficients) + &(&FieldPoly::new(cofactor) * &modulus);
-                let shifted_reduced = field
-                    .element(shifted.iter().cloned().collect())
-                    .expect("polynomial arithmetic stays in the base field");
-                prop_assert_eq!(
-                    shifted_reduced.coefficients().len(),
-                    field.relative_degree()
-                );
-                prop_assert_eq!(reduced, shifted_reduced);
-                Ok(())
-            })
-            .expect("reduction depends only on the class of its input");
-    }
-
-    #[test]
-    fn reduction_is_invariant_under_multiples_of_the_modulus() {
-        assert_reduction_is_invariant::<4, Gf16QuotientConfig>(fp_strategy::<2>());
-        assert_reduction_is_invariant::<3, Gf125QuotientConfig>(fp_strategy::<5>());
-        assert_reduction_is_invariant::<2, Gf81QuotientConfig>(quadratic_strategy::<Gf9Config>(
-            fp_strategy::<3>(),
-        ));
     }
 
     /// Checks that `elements()` is indexed by the canonical index: the element

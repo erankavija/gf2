@@ -33,10 +33,8 @@ check() { # name log pattern-present pattern-absent
 }
 has() { grep -qE -- "$2" <<<"$1" || fail "missing /$2/ in: $1"; }
 
-# nextest 0.9.133 (65e806bd5): errors.rs emits "\nCaused by:\n";
-# confirmed in the installed cargo-nextest binary (strings), since fetching
-# that source is unavailable. The metadata/JSON diagnostics below also occur
-# in its strings. The setup lines use the literal formats in
+# nextest 0.9.133 (65e806bd5): errors.rs emits "\nCaused by:\n".
+# The setup lines use the literal formats in
 # write_setup_script_status_line + short_status_str in the pinned source:
 # https://raw.githubusercontent.com/nextest-rs/nextest/cargo-nextest-0.9.133/nextest-runner/src/reporter/displayer/imp.rs
 # DisplayScriptInstance prints "id: command". Keep whitespace verbatim.
@@ -82,7 +80,7 @@ out=$(check test "$TMP/test.out" 'FAIL .*a::broken' 'tail')
 has "$out" 'assertion failed'
 out=$(check setup "$TMP/setup.out" 'error: setup script failed' 'Starting 3')
 has "$out" 'SETUP FAIL'
-out=$(check plain "$TMP/plain.out" 'last 3 log lines' 'l2')
+out=$(check plain "$TMP/plain.out" 'last 3 log lines' '^l2$')
 has "$out" '^l5$'
 
 # Failure labels incl. compound and retry forms, an unknown future label, and

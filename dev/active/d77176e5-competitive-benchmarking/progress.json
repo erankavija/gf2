@@ -1,7 +1,7 @@
 {
  "epic_id": "d77176e5-eff3-4212-b24d-d475328b1090",
  "epic_short_id": "d77176e5",
- "current_wave": 4,
+ "current_wave": 5,
  "waves": [
   {
    "wave_number": 1,
@@ -59,17 +59,17 @@
     },
     {
      "short_id": "ebfaff31",
-     "status": "done; doc-review passed at 8f30ed4f0 after reworks 2 (Claude Sonnet) and 3 (Codex gpt-6-luna xhigh: narrow doc fixes)",
+     "status": "done; doc-review passed at 5cc4f27eb after reworks 2 (Claude Sonnet) and 3 (Codex gpt-6-luna xhigh: narrow doc fixes)",
      "branch": "worktree-agent-ebfaff31"
     },
     {
      "short_id": "a6039c72",
-     "status": "gates passed at a6b8921f0; window line queued 2026-11-13",
+     "status": "gates passed at 370cbf603; window line queued 2026-11-13",
      "branch": "worktree-agent-a6039c72"
     },
     {
      "short_id": "60c82c4c",
-     "status": "designs merged 75ea2c792 and linked; broken down into 6379e04e, 7fbd1042, 4443de83",
+     "status": "designs merged fbc669688 and linked; broken down into 6379e04e, 7fbd1042, 4443de83",
      "branch": "worktree-agent-60c82c4c"
     },
     {
@@ -84,7 +84,7 @@
     },
     {
      "short_id": "c6b20bec",
-     "status": "done; merged ff3223f20",
+     "status": "done; merged f52137331",
      "branch": "worktree-agent-c6b20bec"
     },
     {
@@ -204,11 +204,11 @@
    "issues": [
     {
      "short_id": "6379e04e",
-     "status": "done; merged dc1b537f4, code-review passed (Codex)"
+     "status": "done; merged 2654e358c, code-review passed (Codex)"
     },
     {
      "short_id": "9a1b24fc",
-     "status": "branch A Claude review passed round 3 (90eb89c4f); cargo-ci after the window, then land; gate F1 is branch B scope",
+     "status": "branch A Claude review passed round 3 (ef302cbde); cargo-ci after the window, then land; gate F1 is branch B scope",
      "branch": "worktree-agent-9a1b24fc",
      "dispatches": [
       {
@@ -253,7 +253,7 @@
     },
     {
      "short_id": "3461a52a",
-     "status": "plan-review passed at 844492b60 (attempt 4); planning merged; 15 issues filed; stays open for the window curves and validation",
+     "status": "plan-review passed at 865531ddd (attempt 4); planning merged; 15 issues filed; stays open for the window curves and validation",
      "branch": "worktree-agent-3461a52a",
      "dispatches": [
       {
@@ -308,6 +308,115 @@
      "status": "filed: converge code fingerprints, after 9a1b24fc"
     }
    ]
+  },
+  {
+   "wave_number": 5,
+   "note": "Session 9 (lead gf2-a4, steward gf2-29). One cargo worker at a time; f970febd before 9a1b24fc B (shared ldpc/core.rs). Wound down 2026-11-17 by owner order; see handoff-10.",
+   "issues": [
+    {
+     "short_id": "3461a52a",
+     "status": "window curves and falsification recorded; open until 0e84343d and 5abf489d"
+    },
+    {
+     "short_id": "f970febd",
+     "status": "done; merged ea0612bf4, merged-tree cargo-ci passed, landed",
+     "branch": "worktree-agent-f970febd",
+     "dispatches": [
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "implementation: multi-file contract type"
+      },
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "review: FAIL, 2 blocking"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "rework 1, same tier: findings are specification gaps, not capability"
+      },
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "re-review: PASS"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "code-review gate: PASS, 0 findings"
+      }
+     ]
+    },
+    {
+     "short_id": "9a1b24fc",
+     "status": "parked: B content done at 92ed406f7 (Codex review round 3 PASS); merge of main blocked until D-15 tree-limit removal; then reword ef302cbde, gates, land A+B",
+     "branch": "worktree-agent-9a1b24fc-b",
+     "dispatches": [
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "branch B rework: trait integration across core.rs and RU, alternation after Codex f970febd"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "review: FAIL B1-B3"
+      },
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "rework 1 (same worker, context kept)"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "re-review"
+      },
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "rework 2 (B4 test, N1 rustdoc)"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "re-review round 3: PASS"
+      }
+     ]
+    },
+    {
+     "short_id": "b88f2240",
+     "status": "parked at 6261b8c45: rework 1 plus lead SplitMix64 convergence; checks green (indication); needs Claude re-review, merge main, gates",
+     "branch": "worktree-agent-b88f2240",
+     "dispatches": [
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "implementation"
+      },
+      {
+       "vendor": "claude",
+       "model": "opus",
+       "task": "review: PASS, 5 non-blocking"
+      },
+      {
+       "vendor": "codex",
+       "model": "gpt-6.1-sol",
+       "effort": "high",
+       "task": "rework 1"
+      }
+     ]
+    }
+   ]
   }
  ],
  "created_during_execution": [
@@ -350,14 +459,18 @@
   "ebfaff31": 3,
   "9a1b24fc": 3,
   "3461a52a": 3,
-  "9a1b24fc-A": 2
+  "9a1b24fc-A": 2,
+  "f970febd": 1,
+  "9a1b24fc-b": 2,
+  "b88f2240": 1
  },
  "surfaced_pitfalls": [
   "The window runner waits for a quiet host only before its first job; a single-core job queued after a multi-worker job starts in that job's load tail. Order single-core lines first or add a per-job quiet wait. Tracked as bb28cf4f.",
   "Gate runs on the main checkout stall the other lead's merges; a fast-tier test timed out at 15 s under three concurrent worker builds. Run cargo-ci when worker builds are idle.",
   "jit doc add scans linked documents for assets by default; use --skip-scan for pinned historical pages",
   "The window runs under the systemd user manager: PATH=/usr/local/bin:/usr/bin and no ROCM_PATH. hipcc then omits the ROCm include directory (93df507a fixes the build script).",
-  "6379e04e code-review F1 (advisory, pre-existing): the allocation witness in crates/gf2-coding/tests/support/fresh_tuning_process.rs checks buffer shape only; 9a1b24fc branch A replaces it with the counting allocator."
+  "6379e04e code-review F1 (advisory, pre-existing): the allocation witness in crates/gf2-coding/tests/support/fresh_tuning_process.rs checks buffer shape only; 9a1b24fc branch A replaces it with the counting allocator.",
+  "2026-11-17: the tracked-budget hook refused merging main into branches older than 93d6c6998; resolved by charter D-15 (no tree limit)."
  ],
  "started_at": "2026-11-12T00:00:00Z",
  "decisions": [

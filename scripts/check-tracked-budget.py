@@ -2,7 +2,10 @@
 """Refuses copied inputs, raw single-host output and oversized files in git.
 
 Enforces `@/inv/committed-evidence-budget`. Limits and exceptions live in
-`tracked-budget.toml`; limits may only fall. A JSON, TOML or YAML document
+`tracked-budget.toml`; limits may only fall. The configuration carries no
+tree limit and is refused when it declares one. A merge that takes a parent's
+configuration byte for byte is judged against the other parents only, and its
+commit-added size excludes the paths it takes from them. A JSON, TOML or YAML document
 the path rules admit under `record_documents` is also read, and refused when any member name
 matches `record_members`, the vocabulary of an execution record, or, under
 `workflow_documents`, `workflow_record_members`. A Markdown document under
@@ -258,20 +261,24 @@ def size_faults(sizes, config):
 
 
 def tree_faults(sizes, config, read):
-    total = sum(sizes.values())
     faults = path_faults(sizes, config) + size_faults(sizes, config)
     faults += record_faults(sizes, config, read) + markdown_faults(sizes, config, read)
     faults += table_faults(sizes, config, read)
-    if total > config["max_tree_bytes"]:
-        faults.append(f"tree: {total} bytes exceeds {config['max_tree_bytes']}")
     return faults
 
 
-def added_bytes(old, new, cwd):
+REMOVED_KEYS = ("max_tree_bytes", "tree_headroom_bytes")
+
+
+def config_faults(config):
+    return [f"{CONFIG}: removed key {key}" for key in REMOVED_KEYS if key in config]
+
+
+def added_bytes(old, new, cwd, skip=frozenset()):
     """Growth between two trees, and the new size of each added or modified path.
 
     `new` empty means the index. A modified file counts only its growth, so an
-    append to a large log costs what it appends.
+    append to a large log costs what it appends. Paths in `skip` are not counted.
     """
     args = ["diff", "--raw", "--no-abbrev", "--no-renames", "-z"]
     args += ["--cached", old] if not new else [old, new]
@@ -279,7 +286,7 @@ def added_bytes(old, new, cwd):
     changes = [
         (fields[i].split()[2], fields[i].split()[3], fields[i + 1])
         for i in range(0, len(fields) - 1, 2)
-        if fields[i].split()[4] != "D"
+        if fields[i].split()[4] != "D" and fields[i + 1] not in skip
     ]
     if not changes:
         return 0, {}
@@ -298,22 +305,54 @@ def added_bytes(old, new, cwd):
     return total, {change[2]: sizes[2 * i + 1] for i, change in enumerate(changes)}
 
 
-def change_faults(old, new, config, label, cwd):
-    total, _ = added_bytes(old, new, cwd)
+def change_faults(old, new, config, label, cwd, skip=frozenset()):
+    total, _ = added_bytes(old, new, cwd, skip)
     limit = config["max_commit_added_bytes"]
     return [f"{label}: adds {total} bytes, limit {limit}"] if total > limit else []
 
 
+def merge_heads(cwd):
+    """Commits being merged into HEAD, empty outside a merge."""
+    path = Path(cwd, git("rev-parse", "--git-path", "MERGE_HEAD", cwd=cwd).strip())
+    return path.read_text().split() if path.exists() else []
+
+
+def merged_paths(heads, cwd):
+    """Staged paths that equal their blob in any of `heads`."""
+    if not heads:
+        return frozenset()
+    differ = [set(git("diff", "--cached", "--name-only", "-z", head, cwd=cwd).split("\0")) for head in heads]
+    staged = set(git("diff", "--cached", "--name-only", "-z", "HEAD", cwd=cwd).split("\0"))
+    return frozenset(staged - set.intersection(*differ))
+
+
 def ratchet_faults(config, cwd):
-    """Limits may only fall against HEAD."""
-    try:
-        old_config = read_config("HEAD", cwd)
-    except subprocess.CalledProcessError:
-        return []
+    """Limits may only fall against HEAD.
+
+    A merge is also compared with each commit it merges. When its configuration
+    equals one of them byte for byte it took that commit's limits, which that
+    line already ratcheted, and the comparison with HEAD is skipped.
+    """
+    heads = merge_heads(cwd)
+    keys = ("max_file_bytes", "max_commit_added_bytes")
+    staged = git("rev-parse", f":{CONFIG}", cwd=cwd).strip()
+    taken = False
+    for head in heads:
+        try:
+            if git("rev-parse", f"{head}:{CONFIG}", cwd=cwd).strip() == staged:
+                taken = True
+                break
+        except subprocess.CalledProcessError:
+            continue
     faults = []
-    for key in ("max_tree_bytes", "max_file_bytes", "max_commit_added_bytes"):
-        if config[key] > old_config[key]:
-            faults.append(f"{CONFIG}: {key} rises above HEAD's {old_config[key]}")
+    for ref in (["HEAD"] if not taken else []) + heads:
+        try:
+            old_config = read_config(ref, cwd)
+        except subprocess.CalledProcessError:
+            continue
+        for key in keys:
+            if key in old_config and config.get(key, 0) > old_config[key]:
+                faults.append(f"{CONFIG}: {key} rises above {ref[:9]}'s {old_config[key]}")
     return faults
 
 
@@ -321,9 +360,11 @@ def check_staged(cwd):
     config = read_config("", cwd)
     sizes = tree_sizes(git("write-tree", cwd=cwd).strip(), cwd)
     head = "HEAD" if has_head(cwd) else EMPTY_TREE
+    skip = merged_paths(merge_heads(cwd), cwd)
     return (
-        tree_faults(sizes, config, reader("", cwd))
-        + change_faults(head, "", config, "staged change", cwd)
+        config_faults(config)
+        + tree_faults(sizes, config, reader("", cwd))
+        + change_faults(head, "", config, "staged change", cwd, skip)
         + ratchet_faults(config, cwd)
     )
 
@@ -353,6 +394,7 @@ def check_range(revisions, cwd):
         config = read_config(commits[-1], cwd)
     except subprocess.CalledProcessError:
         return faults
+    faults += config_faults(config)
     for commit in commits:
         parents = git("rev-list", "--parents", "-n1", commit, cwd=cwd).split()[1:]
         parent = parents[0] if parents else EMPTY_TREE
@@ -428,7 +470,8 @@ def policy_faults(config):
 
 def head_faults(cwd):
     config = read_config("HEAD", cwd)
-    return tree_faults(tree_sizes("HEAD", cwd), config, reader("HEAD", cwd)) + policy_faults(config)
+    return (config_faults(config) + tree_faults(tree_sizes("HEAD", cwd), config, reader("HEAD", cwd))
+            + policy_faults(config))
 
 
 def self_test():
@@ -450,7 +493,6 @@ def self_test():
     config = """
 max_file_bytes = 1000
 max_commit_added_bytes = 2500
-max_tree_bytes = 10000
 forbidden_paths = ['(^|/)inputs/', '\\.log$', '(^|/)receipt\\.json$', '(^|/)(execution|journal)[^/]*\\.jsonl$', '^dev/(bench_results|benchmarks|simulation_results|archive)/', '^dev/active/(?!(.*/)?Cargo\\.toml$).*\\.toml$', '\\.jsonl$', '(^|/)runs\\.json$', '(^|/)summary\\.(csv|tsv)$']
 record_documents = '.*\\.json$'
 record_members = ['ran_at', 'wall_seconds', 'measured_at']
@@ -482,8 +524,10 @@ reason = "fixture"
             run("add", path)
 
         write(CONFIG, 0, config)
+        assert_faults(check_staged(repo), [], "initial commit")
         write("old.bin", 900)
         write("big.lock", 4000)
+        assert_faults(check_staged(repo), ["adds"], "initial commit size")
         run("commit", "-qm", "base", "--no-verify")
         at_head = lambda: tree_faults(tree_sizes("HEAD", repo), read_config("HEAD", repo), reader("HEAD", repo))
         assert_faults(at_head(), [], "tree")
@@ -519,13 +563,17 @@ reason = "fixture"
             ("table outside the roots", lambda: write("table.tsv", 0, "cell\twall_ns\na\t3\n"), "result table columns"),
             ("frozen run configuration", lambda: write("dev/active/x/campaign.toml", 0, "seed = 1\n"), "forbidden path"),
             ("commit size", lambda: [write(f"f{i}", 900) for i in range(3)], "adds"),
-            ("tree size", lambda: write("big.lock", 9000), "tree:"),
-            ("raised limit", lambda: write(CONFIG, 0, config.replace("10000", "20000")), "rises"),
+            ("raised limit", lambda: write(CONFIG, 0, config.replace("max_file_bytes = 1000", "max_file_bytes = 2000")), "rises"),
+            ("tree limit key", lambda: write(CONFIG, 0, "max_tree_bytes = 99999\n" + config), "removed key"),
+            ("tree headroom key", lambda: write(CONFIG, 0, "tree_headroom_bytes = 1\n" + config), "removed key"),
         ]
         for name, change, expected in cases:
             change()
             assert_faults(check_staged(repo), [expected], name)
             run("reset", "-q", "--hard", "HEAD")
+
+        merge_cases(repo, run, write, config)
+        merge_edge_cases(repo, run, write, config)
 
         write("big.lock", 4100)
         assert_faults(check_staged(repo), [], "small append to an excepted large file")
@@ -563,6 +611,81 @@ reason = "fixture"
         assert_faults(at_head(), ["execution record"], "tree record")
     print("check-tracked-budget: self-test passed")
     return 0
+
+
+def merge_cases(repo, run, write, config):
+    """A merge that takes a parent's limits or content is judged against the others."""
+    def merge(other):
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", other], cwd=repo, capture_output=True)
+
+    def lowered(value):
+        return config.replace("max_file_bytes = 1000", f"max_file_bytes = {value}")
+
+    base = run("rev-parse", "HEAD").strip()
+    main = run("rev-parse", "--abbrev-ref", "HEAD").strip()
+    run("branch", "-q", "side")
+    write(CONFIG, 0, lowered(950))
+    for i in range(3):
+        write(f"brought{i}", 900)
+    run("commit", "-qm", "main lowers and adds", "--no-verify")
+    run("checkout", "-q", "side")
+    write(CONFIG, 0, lowered(920))
+    run("commit", "-qm", "side lowers", "--no-verify")
+
+    merge(main)
+    run("checkout", "-q", main, "--", CONFIG)
+    assert_faults(check_staged(repo), [], "a merge taking the other parent's limits and content")
+    write(CONFIG, 0, lowered(940))
+    assert_faults(check_staged(repo), ["rises above"], "a merge raising a limit above both parents")
+    write(CONFIG, 0, lowered(920))
+    assert_faults(check_staged(repo), [], "a merge keeping HEAD's lower limits")
+    for i in range(3):
+        write(f"new{i}", 900)
+    assert_faults(check_staged(repo), ["adds"], "a merge adding content of its own")
+    run("merge", "--abort")
+
+    run("checkout", "-q", main)
+    merge("side")
+    run("checkout", "-q", "side", "--", CONFIG)
+    assert_faults(check_staged(repo), [], "a merge taking the side's lower limits")
+    run("checkout", "-q", main, "--", CONFIG)
+    assert_faults(check_staged(repo), ["rises above"], "a merge keeping limits that rise above the merged parent")
+    run("merge", "--abort")
+    run("reset", "-q", "--hard", base)
+
+
+def merge_edge_cases(repo, run, write, config):
+    base = run("rev-parse", "HEAD").strip()
+    main = run("rev-parse", "--abbrev-ref", "HEAD").strip()
+    run("checkout", "-qb", "pre-budget")
+    run("rm", "-q", CONFIG)
+    run("commit", "-qm", "before budget", "--no-verify")
+    run("branch", "legacy")
+    write(CONFIG, 0, config)
+    run("commit", "-qm", "add budget", "--no-verify")
+    run("checkout", "-q", "legacy")
+    write("legacy.bin", 900)
+    run("commit", "-qm", "legacy change", "--no-verify")
+    run("checkout", "-q", "pre-budget")
+    run("merge", "-q", "--no-commit", "--no-ff", "legacy")
+    assert_faults(check_staged(repo), [], "merge a parent without budget configuration")
+    write(CONFIG, 0, config.replace("max_file_bytes = 1000", "max_file_bytes = 2000"))
+    assert_faults(check_staged(repo), ["rises above"], "missing parent budget does not bypass HEAD's limits")
+    run("merge", "--abort")
+
+    for branch in ("octopus-a", "octopus-b"):
+        run("checkout", "-qb", branch, base)
+        for index in range(2):
+            write(f"{branch}-{index}", 900)
+        run("commit", "-qm", branch, "--no-verify")
+    run("checkout", "-q", main)
+    run("merge", "-q", "--no-commit", "--no-ff", "octopus-a", "octopus-b")
+    assert len(merge_heads(repo)) == 2
+    assert_faults(check_staged(repo), [], "octopus merge takes unchanged content from either parent")
+    for index in range(3):
+        write(f"merge-only-{index}", 900)
+    assert_faults(check_staged(repo), ["adds"], "octopus merge still counts its own additions")
+    run("merge", "--abort")
 
 
 def assert_faults(faults, expected, name):

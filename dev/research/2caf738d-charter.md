@@ -27,6 +27,10 @@ Optimization never relaxes mathematical or standards conformance.
 - D-10: The tracker cutover runs alone, before the history rewrite; supersedes the timing of D-8.
 - D-11: A commit for work with no JIT issue carries the scope `jit:none`.
 - D-12: The cutover abandons stale branches and cleans the rest with a removal-only commit; supersedes the cleaning rule of D-10.
+- D-13: The tracked tree limit falls with a fixed headroom above the measured tree size.
+- D-14: The history rewrite carries every open-issue branch, and its commit map stays outside both repositories.
+- D-15: The tracked tree has no size limit; the file, commit and content rules carry the evidence budget; supersedes D-13.
+- D-16: Sessions push the tracker only; the code repository is pushed by the owner.
 
 ## Decision Details
 
@@ -181,7 +185,7 @@ Optimization never relaxes mathematical or standards conformance.
 
 - **Chosen:** A commit for work with no JIT issue carries the scope
   `jit:none`. The rewrite rewords earlier subjects of that kind to it,
-  `49c78483d` included.
+  `a33af036b` included.
 - **Rejected:** Free-form scopes such as `skills`: a reader cannot tell a
   missing issue from an intended one.
 - **Rejected:** Attaching such commits to the nearest epic: the commit then
@@ -209,3 +213,64 @@ Optimization never relaxes mathematical or standards conformance.
   tree of a branch unchanged; abandoning landed branches removes refs nobody
   resumes.
 - **Date:** 2026-11-15
+
+### D-13: The tree limit keeps a fixed headroom
+
+- **Chosen:** A change of the tracked tree limit sets it to the measured tree
+  size plus a fixed headroom of 256 kB, stated in
+  `scripts/tracked-budget.toml`. One reset to that form was made when the
+  headroom was declared; after it the limit only falls.
+- **Rejected:** A limit that only falls from the measured size: the tree is
+  not shrinking, so the next ordinary documentation commit was refused.
+- **Rejected:** Rounding to a coarse unit: the headroom would vary between
+  nothing and the unit.
+- **Reasoning:** The budget exists to keep evidence out of the tree
+  (`@/inv/committed-evidence-budget`); a fixed margin admits handoffs and
+  design text between two lowerings without weakening that.
+- **Date:** 2026-11-16
+
+### D-14: The rewrite carries open work and commits no map
+
+- **Chosen:** The history rewrite carries every surviving branch of an open
+  issue as a rewritten ref and deletes the branches of done issues and the
+  branches without an issue. Its map from old to new commit IDs is archived
+  outside both repositories, named by its digest. References to old IDs are
+  rewritten after the rewrite: mechanically where an ID maps one-to-one, by
+  reviewed low-tier workers for commits the rewrite pruned.
+- **Rejected:** A committed map in the code tree: its smallest useful form
+  exceeded the tree budget.
+- **Rejected:** A committed map in the tracker repository: text that needs a
+  lookup table to be read stays unresolved for a reader.
+- **Reasoning:** After the references are rewritten no tracked text depends
+  on the map, so `@/inv/resolvable-references` holds without it.
+- **Date:** 2026-11-17
+
+### D-15: No tree limit
+
+- **Chosen:** `scripts/tracked-budget.toml` carries no tree limit. The file
+  limit, the commit limit and the path and content rules of
+  `scripts/check-tracked-budget.py` enforce `@/inv/committed-evidence-budget`.
+  Supersedes D-13. Refusals by a hook, checker or gate that name no defect in
+  the change under test are reported to the steward and reviewed with the
+  owner.
+- **Rejected:** The fixed headroom of D-13: the limit could not rise, four
+  landings used 38 kB of the 256 kB on 2026-11-17, and source growth would
+  have been refused within days.
+- **Rejected:** A limit that an owner-marked commit may raise: the ratchet
+  adds a step to ordinary growth and keeps the limit file a merge conflict
+  between branches.
+- **Reasoning:** The budget exists to keep evidence out of the tree. The
+  tree limit also refused merges of `main` into branches that held an earlier
+  limit, and it capped source code, which the invariant does not restrict.
+- **Date:** 2026-11-17
+
+### D-16: Sessions push the tracker only
+
+- **Chosen:** A steward, lead or worker session never pushes the code
+  repository. The steward pushes the tracker to its home after an accepted
+  landing. The owner pushes the code repository.
+- **Rejected:** A steward push of `main` after each accepted landing: the
+  owner decides what leaves the host and when.
+- **Reasoning:** Publication of code is an owner action, as D-2 states for
+  crates.io.
+- **Date:** 2026-11-17

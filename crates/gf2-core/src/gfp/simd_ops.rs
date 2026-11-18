@@ -2899,6 +2899,8 @@ mod tests {
         });
     }
 
+    // These properties call the internal GEMM and matvec-packing entry points
+    // and read the SIMD dispatch table to check when each path accepts input.
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
 

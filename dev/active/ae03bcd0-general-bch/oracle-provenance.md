@@ -91,8 +91,9 @@ predeclared inputs.
 
 B4 is the DVB-T2 normal-frame mother code. Its field polynomial, its
 correction radius $t = 12$, and hence $\delta = 2t + 1 = 25$ come from
-`DvbBchParams::for_code(FrameSize::Normal, ...)`, which carries ETSI EN 302 755
-Table 6b [Etsi2015]. Its redundancy $\deg g = 192$ is the standard's normal-frame
+`DvbBchParams::for_code(FrameSize::Normal, ...)`, which uses $g_1(x)$ from
+Table 7(a) and the correction radius from Table 6(a) of ETSI EN 302 755
+[Etsi2015]. Its redundancy $\deg g = 192$ is the Table 6(a) normal-frame
 BCH parity length. N4 is the Reed-Solomon row: its splitting field is its symbol
 field, so its extension witness is the degree-one extension of the selected
 $\mathrm{GF}(2^{8})$.
