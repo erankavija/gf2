@@ -20,7 +20,7 @@ fn load_normal_r35() -> Option<(LdpcCode, Arc<RuEncodingMatrices>)> {
         .expect("generator cache directory exists but failed to load");
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
-    let key = CacheKey::from_params(code.n(), code.k(), code.parity_check_matrix());
+    let key = CacheKey::from_code(&code);
     let matrices = cache.get(&key).unwrap_or_else(|| {
         panic!(
             "generator cache at {} has no entry for DVB-T2 Normal Rate3/5; \

@@ -4,6 +4,7 @@ use crate::bch::encode::{SystematicLayout, SystematicPlan};
 use crate::bch::error::BchError;
 use crate::bch::spec::BinaryBchCode;
 use crate::error::CodeError;
+use crate::CodeFingerprint;
 use gf2_core::field::extension::FieldExtension;
 use gf2_core::field::{FieldPoly, FiniteField, FiniteFieldExt};
 use gf2_core::gf2m::{Gf2mElement_, UintExt};
@@ -71,7 +72,7 @@ impl BchDecodeOutcome {
 #[derive(Clone, Debug)]
 pub struct BchDecodeWorkspace<V: UintExt = u64> {
     /// Fingerprint of the producing decoder's code, checked on every decode.
-    code_stamp: u64,
+    fingerprint: CodeFingerprint,
     /// Syndrome values, one per evaluation exponent of the decoder.
     syndromes: Vec<Gf2mElement_<V>>,
     /// Error-locator coefficients in ascending degree order.
@@ -333,7 +334,7 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     /// witnessed run of length $r$ and radius $t$.
     pub fn workspace(&self) -> BchDecodeWorkspace<V> {
         BchDecodeWorkspace {
-            code_stamp: self.code_stamp(),
+            fingerprint: self.code.fingerprint(),
             syndromes: vec![self.zero.clone(); self.syndrome_points.len()],
             locator: vec![self.zero.clone(); self.run_length + 1],
             previous: vec![self.zero.clone(); self.run_length + 1],
@@ -543,37 +544,12 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
         }
     }
 
-    /// Fingerprints this decoder's code: length, radius, and the exact
-    /// syndrome evaluation points, which encode the root, the witnessed run,
-    /// and the field presentation together (FNV-1a).
-    fn code_stamp(&self) -> u64 {
-        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-        const PRIME: u64 = 0x0000_0100_0000_01b3;
-        let mut hash = OFFSET;
-        let mut mix = |value: u64| {
-            hash ^= value;
-            hash = hash.wrapping_mul(PRIME);
-        };
-        mix(self.code.n() as u64);
-        mix(self.run_length as u64);
-        mix(self.radius as u64);
-        // The field presentation itself: raw point values coincide across
-        // presentations for low-degree points (x and x^2 reduce nowhere), so
-        // the modulus and degree must enter the stamp.
-        let field = self.zero.field();
-        mix(field.degree() as u64);
-        mix(field.primitive_polynomial().as_u64_truncated());
-        for point in self.syndrome_points.iter() {
-            mix(point.value().as_u64_truncated());
-        }
-        hash
-    }
-
     fn validate(&self, length: usize, workspace: &BchDecodeWorkspace<V>) -> Result<(), BchError> {
-        if workspace.code_stamp != self.code_stamp() {
+        let expected_stamp = self.code.fingerprint();
+        if workspace.fingerprint != expected_stamp {
             return Err(BchError::WorkspaceMismatch {
-                expected_stamp: self.code_stamp(),
-                actual_stamp: workspace.code_stamp,
+                expected_stamp,
+                actual_stamp: workspace.fingerprint,
             });
         }
         let mismatch = |expected: usize, actual: usize| {
@@ -1295,14 +1271,22 @@ mod canonical_decoder_tests {
 
     #[test]
     fn a_foreign_workspace_is_rejected_even_with_matching_buffer_lengths() {
-        // Two distinct primitive presentations of the same (n, delta) give
-        // decoders with identical buffer geometry; the stamp must still tell
-        // them apart.
-        // At designed distance 3 (t = 1) the syndrome points x, x^2 have
-        // identical raw values in every degree-4 presentation, so only the
-        // modulus separates the stamps.
-        let code_a = narrow_sense(4, 0b10011, 3);
+        use crate::traits::block::BatchEncoder;
+
+        // These presentations have the same size and identical raw syndrome
+        // point values. The code fingerprint also includes their moduli.
+        let build = || narrow_sense(4, 0b10011, 3);
+        let code_a = build();
         let code_b = narrow_sense(4, 0b11001, 3);
+        assert_eq!((code_a.n(), code_a.k()), (code_b.n(), code_b.k()));
+        crate::fingerprint::assert_fingerprint_contract(build, code_b.clone(), |code| {
+            let workspace = BinaryBchDecoder::new(code).workspace();
+            assert_eq!(
+                workspace.fingerprint,
+                code.encode_workspace().unwrap().code_fingerprint(),
+            );
+            workspace.fingerprint
+        });
         let decoder_a = BinaryBchDecoder::new(&code_a);
         let decoder_b = BinaryBchDecoder::new(&code_b);
         let mut foreign = decoder_b.workspace();
@@ -1313,7 +1297,8 @@ mod canonical_decoder_tests {
             Err(BchError::WorkspaceMismatch { expected_stamp, actual_stamp })
                 if expected_stamp != actual_stamp
         ));
-        let mut own = decoder_a.workspace();
+        let twin = build();
+        let mut own = BinaryBchDecoder::new(&twin).workspace();
         assert!(decoder_a.correct_in_place(&mut received, &mut own).is_ok());
     }
 

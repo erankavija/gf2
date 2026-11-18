@@ -574,10 +574,10 @@ fn validation_against_an_unprepared_equal_code_allocates_nothing() {
     }
 }
 
-/// Two 2 × 104 matrices whose `CacheKey`s collide: equal dimensions and edge
+/// Two 2 × 104 matrices whose v1 partial hashes collided: equal dimensions and edge
 /// counts, and equal first 100 edges (row 0, columns 0..100). Row 1 holds
 /// {100, 102} in the first and {101, 102} in the second.
-fn colliding_codes() -> (LdpcCode, LdpcCode) {
+fn same_size_codes() -> (LdpcCode, LdpcCode) {
     let build = |second: usize| {
         let mut edges: Vec<_> = (0..100).map(|col| (0, col)).collect();
         edges.extend([(1, second), (1, 102)]);
@@ -598,11 +598,10 @@ fn unit_messages(k: usize) -> Vec<BitVec> {
 }
 
 #[test]
-fn a_cache_key_collision_never_shares_matrices() {
-    let (first, second) = colliding_codes();
-    let key =
-        |code: &LdpcCode| CacheKey::from_params(code.n(), code.k(), code.parity_check_matrix());
-    assert_eq!(key(&first), key(&second));
+fn same_size_ldpc_codes_keep_independent_cache_entries_and_workspaces() {
+    let (first, second) = same_size_codes();
+    let key = CacheKey::from_code;
+    assert_ne!(key(&first), key(&second));
     let messages = unit_messages(second.k());
     let valid = |code: &LdpcCode, codewords: &[BitVec]| {
         assert!(codewords
@@ -626,7 +625,7 @@ fn a_cache_key_collision_never_shares_matrices() {
     assert_eq!(encoder.encode_batch(&messages).unwrap(), expected);
     assert_eq!(second.encode_batch(&messages).unwrap(), expected);
     assert_eq!(second.clone().encode_batch(&messages).unwrap(), expected);
-    let fresh = colliding_codes().1;
+    let fresh = same_size_codes().1;
     let mut workspace = fresh.encode_workspace().unwrap();
     let mut outputs = vec![BitVec::zeros(second.n()); messages.len()];
     second
@@ -642,25 +641,21 @@ fn a_cache_key_collision_never_shares_matrices() {
         Err(LdpcEncodeError::WorkspaceMismatch { .. })
     ));
 
-    // The persisted entry is the second code's. After a reload, codes that
-    // were never prepared reach the cache: the second code's stamp matches and
-    // takes the reloaded entry, and the first code's mismatches and replaces it.
+    // Independently built unprepared codes reuse their own persisted entries.
     let dir = gf2_core::test_scratch::scratch("gf2-ldpc-cache-collision");
     cache.save_to_directory(dir.path()).unwrap();
     let reloaded = EncodingCache::from_directory(dir.path()).unwrap();
-    let persisted = reloaded.get(&key(&second)).expect("the saved entry");
-    let (fresh_first, fresh_second) = colliding_codes();
-    let (twin_first, twin_second) = colliding_codes();
-    for (code, twin, hits) in [
-        (fresh_second, twin_second, true),
-        (fresh_first, twin_first, false),
-    ] {
+    assert_eq!(reloaded.stats().entries, 2);
+    let (fresh_first, fresh_second) = same_size_codes();
+    let (twin_first, twin_second) = same_size_codes();
+    for (code, twin) in [(fresh_second, twin_second), (fresh_first, twin_first)] {
+        let persisted = reloaded.get(&key(&code)).expect("a saved entry");
         // A separately built twin, so `code` stays unprepared until the cache.
         let independent = LdpcEncoder::new(twin);
         let reference: Vec<_> = messages.iter().map(scalar(&independent)).collect();
         let encoder = LdpcEncoder::with_cache(code.clone(), &reloaded);
         let entry = reloaded.get(&key(&code)).expect("an entry under the key");
-        assert_eq!(Arc::ptr_eq(&entry, &persisted), hits, "hit {hits}");
+        assert!(Arc::ptr_eq(&entry, &persisted));
         let codewords = code.encode_batch(&messages).unwrap();
         valid(&code, &codewords);
         assert_eq!(codewords, reference);

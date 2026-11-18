@@ -18,6 +18,7 @@ pub mod drm;
 pub mod dvb_t2_bicm_harness;
 pub mod error;
 pub mod fading;
+mod fingerprint;
 pub mod gldpc;
 pub mod grand;
 pub mod info_theory;
@@ -41,6 +42,7 @@ pub use bch::CodeRate;
 pub use channel::AwgnChannel;
 pub use convolutional::{ConvolutionalDecoder, ConvolutionalEncoder};
 pub use error::{Capability, CodeCapability, CodeError, RepresentationId};
+pub use fingerprint::CodeFingerprint;
 pub use ldpc::{
     CirculantMatrix, DecoderAlgorithm, DecoderConfig, LdpcCode, LdpcDecoder, QuasiCyclicLdpc,
 };

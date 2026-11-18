@@ -62,9 +62,9 @@ use crate::error::CodeError;
 use crate::traits::block::{
     validate_symbol_field, BatchEncoder, BlockCode, BlockEncoder, SymbolMatrix, SymbolSequence,
 };
-use crate::traits::EncodeStamp;
 use crate::transform::CoordinateMap;
 use crate::tuning::EncodeSelectors;
+use crate::CodeFingerprint;
 
 /// The coordinate layout a systematic encoding presents to a caller.
 ///
@@ -658,7 +658,7 @@ pub struct EncodeRegisters<W> {
 #[derive(Clone, Debug)]
 pub struct BchEncodeWorkspace<W> {
     /// Fingerprint of the producing code, checked on every encode.
-    stamp: EncodeStamp,
+    fingerprint: CodeFingerprint,
     registers: EncodeRegisters<W>,
 }
 
@@ -668,8 +668,8 @@ impl<W> BchEncodeWorkspace<W> {
     /// Two workspaces are interchangeable exactly when this value agrees;
     /// an encode reports [`BchError::WorkspaceMismatch`] carrying both
     /// fingerprints otherwise.
-    pub fn code_stamp(&self) -> u64 {
-        self.stamp.value()
+    pub fn code_fingerprint(&self) -> CodeFingerprint {
+        self.fingerprint
     }
 
     /// Returns the buffers the recurrence runs over.
@@ -2156,7 +2156,7 @@ where
             );
         }
         BchEncodeWorkspace {
-            stamp: self.encode_stamp(),
+            fingerprint: self.fingerprint(),
             registers,
         }
     }
@@ -2315,12 +2315,12 @@ where
         &self,
         workspaces: &[BchEncodeWorkspace<S::Word>],
     ) -> Result<(), BchError> {
-        let expected_stamp = self.encode_stamp();
+        let expected_stamp = self.fingerprint();
         for workspace in workspaces {
-            if workspace.stamp != expected_stamp {
+            if workspace.fingerprint != expected_stamp {
                 return Err(BchError::WorkspaceMismatch {
-                    expected_stamp: expected_stamp.value(),
-                    actual_stamp: workspace.stamp.value(),
+                    expected_stamp,
+                    actual_stamp: workspace.fingerprint,
                 });
             }
         }
@@ -2367,37 +2367,6 @@ where
         }
         Ok(message)
     }
-}
-
-/// Construction computes this content identity once; validation only compares it.
-/// Generator coefficients distinguish equal exponent sets interpreted relative
-/// to explicit roots in different Frobenius orbits.
-pub(crate) fn encode_stamp<X: FieldExtension>(
-    length: usize,
-    dimension: usize,
-    extension: &X,
-    defining_set: &[crate::bch::spec::RootExponent],
-    generator: &FieldPoly<X::Base>,
-) -> EncodeStamp {
-    let mut stamp = EncodeStamp::new();
-    stamp.mix(length as u64);
-    stamp.mix(dimension as u64);
-    stamp.field(extension.base_id());
-    stamp.field(extension.ext_id());
-    stamp.mix(defining_set.len() as u64);
-    for exponent in defining_set {
-        stamp.mix(exponent.get());
-    }
-    stamp.mix(generator.len() as u64);
-    let mut coordinates = Vec::new();
-    for coefficient in generator.iter() {
-        coefficient.write_prime_coords(&mut coordinates);
-        stamp.mix(coordinates.len() as u64);
-        for &coordinate in &coordinates {
-            stamp.mix(coordinate);
-        }
-    }
-    stamp
 }
 
 /// Decides that a whole batch is one this plan encodes, before any codeword

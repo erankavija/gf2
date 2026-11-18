@@ -14,40 +14,6 @@ use std::any::{Any, TypeId};
 use std::fmt;
 use std::sync::Arc;
 
-/// Content identity shared by encode workspaces; numeric values are reporting boundaries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct EncodeStamp(u64);
-
-impl EncodeStamp {
-    pub(crate) fn new() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
-    }
-    pub(crate) fn mix(&mut self, value: u64) {
-        self.0 = (self.0 ^ value).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    pub(crate) fn field(&mut self, id: &FieldId) {
-        self.mix(id.characteristic());
-        self.mix(id.degree() as u64);
-        let mut node = Some(id);
-        while let Some(current) = node {
-            if let Some(modulus) = current.modulus() {
-                self.mix(modulus.coefficients().len() as u64);
-                for &coordinate in modulus.coefficients() {
-                    self.mix(coordinate);
-                }
-            }
-            node = current.base();
-        }
-    }
-    pub(crate) fn value(self) -> u64 {
-        self.0
-    }
-    /// The stamp whose [`Self::value`] is `value`, at a parsing boundary.
-    pub(crate) fn from_value(value: u64) -> Self {
-        Self(value)
-    }
-}
-
 pub mod block {
     //! The canonical static block-code interfaces.
     //! A code declares its symbol field through [`BlockCode::Symbol`] and its

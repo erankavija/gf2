@@ -9,8 +9,8 @@ use crate::ldpc::min_sum::{min_sum_check_row, MinSumRule};
 use crate::llr::Llr;
 use crate::traits::block::{validate_batch, BatchEncoder, BlockCode};
 pub use crate::traits::DecodeOutcome;
-use crate::traits::EncodeStamp;
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use crate::CodeFingerprint;
 use gf2_core::gfp::Fp;
 use gf2_core::sparse::SpBitMatrixDual;
 use gf2_core::BitVec;
@@ -36,9 +36,9 @@ pub struct LdpcCode {
     cached_systematic_cols: std::sync::Arc<std::sync::Mutex<Option<Vec<usize>>>>,
     /// Encoder preparation, built once and shared by clones.
     prepared_encoder: Arc<OnceLock<Result<EncoderImpl, PreprocessError>>>,
-    /// Content stamp of H, computed at construction so that workspace checks
+    /// Fingerprint of H, computed at construction so workspace checks
     /// never prepare or allocate.
-    code_stamp: EncodeStamp,
+    fingerprint: CodeFingerprint,
 }
 
 impl LdpcCode {
@@ -49,7 +49,8 @@ impl LdpcCode {
     /// checks in one O(m + nnz(H)) traversal.
     pub fn from_edges(m: usize, n: usize, edges: &[(usize, usize)]) -> Self {
         let h = SpBitMatrixDual::from_coo(m, n, edges);
-        let mut code = Self {
+        Self {
+            fingerprint: crate::ldpc::encoding::parity_check_fingerprint(&h),
             h,
             qc: None,
             flooding_profile: None,
@@ -58,10 +59,7 @@ impl LdpcCode {
             cached_generator: std::sync::Arc::new(std::sync::Mutex::new(None)),
             cached_systematic_cols: std::sync::Arc::new(std::sync::Mutex::new(None)),
             prepared_encoder: Arc::new(OnceLock::new()),
-            code_stamp: EncodeStamp::new(),
-        };
-        code.code_stamp = code.encode_stamp();
-        code
+        }
     }
 
     /// Standard flooding-normalization identity retained by the constructors.
@@ -1139,8 +1137,8 @@ impl IterativeSoftDecoder for LdpcDecoder {
 /// Prepared encoder of one parity-check matrix, chosen once per code.
 #[derive(Clone, Debug)]
 struct EncoderImpl {
-    /// Content stamp of the parity-check matrix it encodes.
-    stamp: EncodeStamp,
+    /// Fingerprint of the parity-check matrix it encodes.
+    fingerprint: CodeFingerprint,
     kind: EncoderKind,
 }
 
@@ -1175,13 +1173,12 @@ fn build_encoder(
     {
         EncoderKind::Ira(Arc::new(crate::ldpc::encoding::IraEncoder::new(h, k)))
     } else if let Some(cache) = cache {
-        let key = crate::ldpc::encoding::CacheKey::from_params(code.n(), k, h);
-        EncoderKind::Ru(cache.get_or_compute(key, h)?)
+        EncoderKind::Ru(cache.get_or_compute_for_code(code)?)
     } else {
         EncoderKind::Ru(Arc::new(RuEncodingMatrices::preprocess(h)?))
     };
     Ok(EncoderImpl {
-        stamp: code.code_stamp,
+        fingerprint: code.fingerprint,
         kind,
     })
 }
@@ -1196,10 +1193,10 @@ pub enum LdpcEncodeError {
     Preprocess(PreprocessError),
     /// A workspace was prepared for a parity-check matrix of other content.
     WorkspaceMismatch {
-        /// Stamp of the encoding code.
-        expected_stamp: u64,
-        /// Stamp carried by the workspace.
-        actual_stamp: u64,
+        /// Fingerprint of the encoding code.
+        expected_stamp: CodeFingerprint,
+        /// Fingerprint carried by the workspace.
+        actual_stamp: CodeFingerprint,
     },
 }
 
@@ -1250,7 +1247,7 @@ impl From<PreprocessError> for LdpcEncodeError {
 /// RREF scratch is an [`RuEncodeWorkspace`].
 #[derive(Clone)]
 pub struct LdpcEncodeWorkspace {
-    stamp: EncodeStamp,
+    fingerprint: CodeFingerprint,
     scratch: LdpcScratch,
 }
 
@@ -1270,7 +1267,7 @@ enum LdpcScratch {
 impl std::fmt::Debug for LdpcEncodeWorkspace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut fields = f.debug_struct("LdpcEncodeWorkspace");
-        fields.field("stamp", &self.stamp);
+        fields.field("fingerprint", &self.fingerprint);
         match &self.scratch {
             LdpcScratch::Ira { syndrome, .. } => fields.field("ira_scratch_bits", &syndrome.len()),
             LdpcScratch::Ru { workspace, .. } => fields.field("ru", workspace),
@@ -1290,11 +1287,8 @@ impl LdpcEncodeWorkspace {
 }
 
 impl LdpcCode {
-    /// Stamps the field and the complete content of H in O(m + nnz).
-    fn encode_stamp(&self) -> EncodeStamp {
-        let mut stamp = crate::ldpc::encoding::parity_check_stamp(&self.h);
-        stamp.field(&BlockCode::symbol_field_id(self));
-        stamp
+    pub(crate) fn fingerprint(&self) -> CodeFingerprint {
+        self.fingerprint
     }
 
     /// The preparation shared by this code and its clones, built on first use
@@ -1335,7 +1329,7 @@ impl LdpcCode {
         Ok(scratch
             .into_iter()
             .map(|scratch| LdpcEncodeWorkspace {
-                stamp: prepared.stamp,
+                fingerprint: prepared.fingerprint,
                 scratch,
             })
             .collect())
@@ -1388,7 +1382,7 @@ impl BatchEncoder for LdpcCode {
         Self::workspaces_from(prepared, self.m, workers)
     }
 
-    /// Compares the workspace's stamp with the code's, without preparing the
+    /// Compares the workspace's fingerprint with the code's, without preparing the
     /// code, then encodes with the workspace's preparation.
     ///
     /// # Errors
@@ -1401,11 +1395,11 @@ impl BatchEncoder for LdpcCode {
         workspace: &mut LdpcEncodeWorkspace,
         codewords: &mut [BitVec],
     ) -> Result<(), LdpcEncodeError> {
-        let expected = self.code_stamp;
-        if workspace.stamp != expected {
+        let expected = self.fingerprint;
+        if workspace.fingerprint != expected {
             return Err(LdpcEncodeError::WorkspaceMismatch {
-                expected_stamp: expected.value(),
-                actual_stamp: workspace.stamp.value(),
+                expected_stamp: expected,
+                actual_stamp: workspace.fingerprint,
             });
         }
         validate_batch(self, messages, codewords)?;
@@ -2677,6 +2671,16 @@ mod encoder_preparation_tests {
         LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 1), (1, 2)])
     }
 
+    #[test]
+    fn ldpc_workspaces_carry_the_parity_check_fingerprint() {
+        let different = LdpcCode::from_edges(2, 4, &[(0, 0), (0, 2), (1, 1), (1, 2)]);
+        crate::fingerprint::assert_fingerprint_contract(rref_code, different, |code| {
+            let workspace = code.encode_workspace().unwrap();
+            assert_eq!(code.fingerprint(), workspace.fingerprint);
+            workspace.fingerprint
+        });
+    }
+
     /// The address of the preparation a workspace or encoder holds.
     fn kind_address(kind: &EncoderKind) -> *const () {
         match kind {
@@ -2711,6 +2715,27 @@ mod encoder_preparation_tests {
                 assert_eq!(scratch_address(workspace), reference);
             }
         }
+    }
+
+    #[test]
+    fn an_independent_code_prepares_from_the_reloaded_cache_entry() {
+        use crate::ldpc::encoding::{CacheKey, EncodingCache};
+
+        let original = rref_code();
+        let cache = EncodingCache::new();
+        cache
+            .get_or_compute(original.parity_check_matrix())
+            .unwrap();
+        let dir = gf2_core::test_scratch::scratch("gf2-ldpc-cached-preparation");
+        cache.save_to_directory(dir.path()).unwrap();
+        let reloaded = EncodingCache::from_directory(dir.path()).unwrap();
+        let code = rref_code();
+        let persisted = reloaded.get(&CacheKey::from_code(&code)).unwrap();
+        let encoder = LdpcEncoder::with_cache(code, &reloaded);
+        assert_eq!(
+            kind_address(&encoder.impl_.kind),
+            Arc::as_ptr(&persisted).cast()
+        );
     }
 
     #[test]

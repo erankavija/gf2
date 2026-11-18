@@ -11,21 +11,20 @@ pub use richardson_urbanke::{PreprocessError, RuEncodeWorkspace, RuEncodingMatri
 
 use gf2_core::sparse::SpBitMatrixDual;
 
-/// Stamps the dimensions and every row's columns of `h` in O(m + nnz): the
-/// complete identity of a parity-check matrix, unlike [`CacheKey`]'s partial
-/// hash.
-pub(crate) fn parity_check_stamp(h: &SpBitMatrixDual) -> crate::traits::EncodeStamp {
-    let mut stamp = crate::traits::EncodeStamp::new();
-    stamp.mix(h.cols() as u64);
-    stamp.mix(h.rows() as u64);
+/// Fingerprints the dimensions and every row's columns in O(m + nnz).
+/// This is the complete identity recorded by the v1 cache writer.
+pub(crate) fn parity_check_fingerprint(h: &SpBitMatrixDual) -> crate::CodeFingerprint {
+    let mut fingerprint = crate::CodeFingerprint::new();
+    fingerprint.mix(h.cols() as u64);
+    fingerprint.mix(h.rows() as u64);
     for row in 0..h.rows() {
         let columns = h.row_iter(row);
-        stamp.mix(columns.len() as u64);
+        fingerprint.mix(columns.len() as u64);
         for col in columns {
-            stamp.mix(col as u64);
+            fingerprint.mix(col as u64);
         }
     }
-    stamp
+    fingerprint
 }
 
 /// The codeword positions of the message bits of the code with parity-check
