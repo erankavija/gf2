@@ -1,6 +1,18 @@
 //! Seed-reproducible 64-bit linear-congruential generator with the MMIX
-//! constants of `@/citation/Knuth1997`, for simulation, test and benchmark
-//! data. It is unsuitable for cryptographic use.
+//! constants of `@/citation/Knuth1997`, and the SplitMix64 step of
+//! `@/citation/Vigna2015` for seed derivation, for simulation, test and
+//! benchmark data. Neither is suitable for cryptographic use.
+
+/// Advances `state` by one SplitMix64 step (`@/citation/Vigna2015`) and
+/// returns the output word.
+#[inline]
+pub fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
 
 /// LCG state.
 pub struct Lcg {
