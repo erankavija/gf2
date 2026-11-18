@@ -1,7 +1,19 @@
 //! Opt-in cache of preprocessed LDPC encoding matrices.
+//!
+//! The v2 format names each pair `v2_n{n}_k{k}_h{fingerprint}` using the
+//! complete parity-check fingerprint in hexadecimal. The `.gf2` file holds the
+//! parity part. The `.cols` file lists the message and parity columns, one line
+//! each.
+//!
+//! The v1 migration reads unversioned `n{n}_k{k}_h{partial}`
+//! pairs when their column file contains the complete identity on its third
+//! line. Lookups use that identity. Unstamped entries and duplicate v1
+//! candidates for the same identity are cache misses. A v2 pair takes
+//! precedence, and saving writes v2 pairs. The v1 reader's removal is tracked
+//! by @/issue/f1a2b794 once maintained directories use v2.
 
-use super::{parity_check_stamp, PreprocessError, RuEncodingMatrices};
-use crate::traits::EncodeStamp;
+use super::{parity_check_fingerprint, PreprocessError, RuEncodingMatrices};
+use crate::{CodeFingerprint, LdpcCode};
 use gf2_core::io::IoError;
 use gf2_core::{sparse::SpBitMatrixDual, BitMatrix};
 use std::collections::HashMap;
@@ -29,33 +41,42 @@ impl std::fmt::Display for CacheIoError {
 
 impl std::error::Error for CacheIoError {}
 
-/// Cache key for LDPC encoding matrices: the code dimensions and a hash of the
-/// parity-check matrix's dimensions, edge count and first 100 edges.
+/// The complete identity of a binary LDPC parity-check matrix and its cache file dimensions.
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
 pub struct CacheKey {
-    /// Codeword length
     n: usize,
-    /// Message dimension
     k: usize,
-    /// Structural hash of parity-check matrix
-    matrix_hash: u64,
+    fingerprint: CodeFingerprint,
 }
 
 impl CacheKey {
-    /// Create cache key from code parameters and parity-check matrix.
-    pub fn from_params(n: usize, k: usize, h: &SpBitMatrixDual) -> Self {
+    /// Builds the key by fingerprinting every parity-check row in O(m + nnz).
+    #[must_use]
+    pub fn from_matrix(h: &SpBitMatrixDual) -> Self {
         Self {
-            n,
-            k,
-            matrix_hash: compute_matrix_hash(h),
+            n: h.cols(),
+            k: h.cols().saturating_sub(h.rows()),
+            fingerprint: parity_check_fingerprint(h),
         }
     }
 
-    /// The files of this key's entry in the cache directory `dir`, named
-    /// `n{codeword_length}_k{message_length}_h{hash}` with the extension of
-    /// each file kind.
+    /// Returns the key of an LDPC code in constant time.
+    #[must_use]
+    pub fn from_code(code: &LdpcCode) -> Self {
+        Self {
+            n: code.n(),
+            k: code.k(),
+            fingerprint: code.fingerprint(),
+        }
+    }
+
+    /// Returns the v2 files of this key's entry in `dir`.
+    #[must_use]
     pub fn entry_files(&self, dir: &Path) -> CacheEntryFiles {
-        let stem = dir.join(format!("n{}_k{}_h{:x}", self.n, self.k, self.matrix_hash));
+        let stem = dir.join(format!(
+            "{V2_PREFIX}n{}_k{}_h{:016x}",
+            self.n, self.k, self.fingerprint
+        ));
         CacheEntryFiles {
             parity: stem.with_extension(PARITY_EXTENSION),
             columns: stem.with_extension(COLUMNS_EXTENSION),
@@ -63,6 +84,7 @@ impl CacheKey {
     }
 }
 
+const V2_PREFIX: &str = "v2_";
 const PARITY_EXTENSION: &str = "gf2";
 const COLUMNS_EXTENSION: &str = "cols";
 
@@ -71,82 +93,61 @@ const COLUMNS_EXTENSION: &str = "cols";
 pub struct CacheEntryFiles {
     /// The k × (n − k) parity part, in the binary `BitMatrix` format.
     pub parity: PathBuf,
-    /// The column selection and source: the k message columns on the first
-    /// line and the n − k parity columns on the second, as space-separated
-    /// decimals, and on the third the complete content stamp of the
-    /// parity-check matrix the entry was prepared from, in hexadecimal.
+    /// The message columns and then the parity columns, as two lines of
+    /// space-separated decimal indices.
     pub columns: PathBuf,
 }
 
-/// Cache of preprocessed LDPC encoding matrices, keyed by [`CacheKey`].
-///
-/// Thread-safe; each entry is an `Arc<RuEncodingMatrices>` with the complete
-/// content stamp of the parity-check matrix it was prepared from. A key is a
-/// partial hash, so [`Self::get_or_compute`] compares that stamp and
-/// recomputes on a collision.
+/// Thread-safe cache of preprocessed LDPC encoding matrices keyed by the
+/// complete parity-check identity.
 #[derive(Default)]
 pub struct EncodingCache {
-    cache: RwLock<HashMap<CacheKey, CacheEntry>>,
-}
-
-/// Prepared matrices and the stamp of the parity-check matrix they encode.
-struct CacheEntry {
-    source: EncodeStamp,
-    matrices: Arc<RuEncodingMatrices>,
+    cache: RwLock<HashMap<CacheKey, Arc<RuEncodingMatrices>>>,
 }
 
 impl EncodingCache {
-    /// Create a new empty cache.
+    /// Creates an empty cache.
     pub fn new() -> Self {
-        Self {
-            cache: RwLock::new(HashMap::new()),
-        }
+        Self::default()
     }
 
-    /// Look up encoding matrices without computing them on a miss, for a
-    /// caller that treats a miss as an error, e.g. when verifying a cache
-    /// loaded from disk with [`Self::from_directory`]. The entry may come from
-    /// another parity-check matrix whose key collides with `key`;
-    /// [`Self::get_or_compute`] verifies the source.
+    /// Looks up matrices by their complete identity without preprocessing.
     pub fn get(&self, key: &CacheKey) -> Option<Arc<RuEncodingMatrices>> {
-        let cache_read = self.cache.read().unwrap();
-        cache_read.get(key).map(|entry| Arc::clone(&entry.matrices))
+        self.cache.read().unwrap().get(key).cloned()
     }
 
-    /// Returns the cached matrices for `key` when they were prepared from a
-    /// matrix of `h`'s complete content, compared by an O(m + nnz) stamp.
-    /// Otherwise preprocesses `h` at the cost of
-    /// [`RuEncodingMatrices::preprocess`] and caches the result under `key`,
-    /// replacing an entry of a colliding matrix.
+    /// Returns the cached matrices for `h`, preprocessing it on a miss.
+    /// The lookup fingerprints `h` in O(m + nnz).
     ///
     /// # Errors
     ///
-    /// Returns `PreprocessError` if Gaussian elimination fails (e.g., rank deficient matrix).
+    /// Returns [`PreprocessError`] if preprocessing fails.
     pub fn get_or_compute(
+        &self,
+        h: &SpBitMatrixDual,
+    ) -> Result<Arc<RuEncodingMatrices>, PreprocessError> {
+        self.get_or_compute_keyed(CacheKey::from_matrix(h), h)
+    }
+
+    pub(crate) fn get_or_compute_for_code(
+        &self,
+        code: &LdpcCode,
+    ) -> Result<Arc<RuEncodingMatrices>, PreprocessError> {
+        self.get_or_compute_keyed(CacheKey::from_code(code), code.parity_check_matrix())
+    }
+
+    fn get_or_compute_keyed(
         &self,
         key: CacheKey,
         h: &SpBitMatrixDual,
     ) -> Result<Arc<RuEncodingMatrices>, PreprocessError> {
-        let source = parity_check_stamp(h);
-        {
-            let cache_read = self.cache.read().unwrap();
-            if let Some(entry) = cache_read.get(&key).filter(|entry| entry.source == source) {
-                return Ok(Arc::clone(&entry.matrices));
-            }
+        if let Some(matrices) = self.get(&key) {
+            return Ok(matrices);
         }
-
         let matrices = Arc::new(RuEncodingMatrices::preprocess(h)?);
-
-        let mut cache_write = self.cache.write().unwrap();
-        cache_write.insert(
-            key,
-            CacheEntry {
-                source,
-                matrices: Arc::clone(&matrices),
-            },
-        );
-
-        Ok(matrices)
+        Ok(Arc::clone(
+            self.cache.write().unwrap().entry(key).or_insert(matrices),
+        ))
     }
 
     /// Preprocesses the encoding matrices of every DVB-T2 frame size and code
@@ -154,7 +155,6 @@ impl EncodingCache {
     pub fn precompute_dvb_t2(&self) {
         use crate::bch::CodeRate;
         use crate::ldpc::dvb_t2::FrameSize;
-        use crate::ldpc::LdpcCode;
 
         let configs = [
             (FrameSize::Short, CodeRate::Rate1_2),
@@ -183,8 +183,7 @@ impl EncodingCache {
                 FrameSize::Normal => LdpcCode::dvb_t2_normal(*rate),
             };
 
-            let key = CacheKey::from_params(code.n(), code.k(), code.parity_check_matrix());
-            let _ = self.get_or_compute(key, code.parity_check_matrix());
+            let _ = self.get_or_compute_for_code(&code);
 
             let elapsed = start.elapsed();
             eprintln!("done in {:.1}s", elapsed.as_secs_f64());
@@ -222,20 +221,15 @@ impl EncodingCache {
 
         let cache_read = self.cache.read().unwrap();
 
-        for (key, entry) in cache_read.iter() {
+        for (key, matrices) in cache_read.iter() {
             let files = key.entry_files(path);
-            let matrices = &entry.matrices;
             matrices
                 .parity_part()
                 .save_to_file(&files.parity)
                 .map_err(CacheIoError::Gf2IoError)?;
             std::fs::write(
                 &files.columns,
-                format_columns(
-                    matrices.systematic_cols(),
-                    matrices.parity_cols(),
-                    entry.source,
-                ),
+                format_columns(matrices.systematic_cols(), matrices.parity_cols()),
             )
             .map_err(CacheIoError::IoError)?;
         }
@@ -243,73 +237,88 @@ impl EncodingCache {
         Ok(())
     }
 
-    /// Loads every entry of the directory `path` whose
-    /// [`CacheKey::entry_files`] are both present. Other files and a parity
-    /// file without its column selection are skipped, so
-    /// [`Self::get_or_compute`] rebuilds that entry.
+    /// Loads complete entry pairs from `path`. An absent column file is a
+    /// cache miss. Stamped, unambiguous v1 pairs can satisfy lookups by their
+    /// complete identity and are saved in the v2 format.
     ///
     /// # Errors
     ///
-    /// Returns error if the directory does not exist or cannot be read, or a
-    /// file is corrupted.
+    /// Returns an error if the directory or a recognized pair cannot be read,
+    /// or if a complete v2 pair contains invalid data.
     pub fn from_directory(path: &Path) -> Result<Self, CacheIoError> {
-        let cache = Self::new();
-
-        if !path.exists() {
-            return Err(CacheIoError::IoError(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("Directory does not exist: {}", path.display()),
-            )));
-        }
-
         let entries = std::fs::read_dir(path).map_err(CacheIoError::IoError)?;
+        let mut current = HashMap::new();
+        let mut legacy = cache_v1::Candidates::default();
 
         for entry in entries {
-            let entry = entry.map_err(CacheIoError::IoError)?;
-            let filepath = entry.path();
-
+            let filepath = entry.map_err(CacheIoError::IoError)?.path();
             if filepath.extension().and_then(|s| s.to_str()) != Some(PARITY_EXTENSION) {
                 continue;
             }
-
-            if let Some(filename) = filepath.file_stem().and_then(|s| s.to_str()) {
-                if let Some((n, k, hash)) = parse_cache_filename(filename) {
-                    let key = CacheKey {
-                        n,
-                        k,
-                        matrix_hash: hash,
-                    };
-                    let files = key.entry_files(path);
-                    let columns = match std::fs::read_to_string(&files.columns) {
-                        Ok(text) => text,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                        Err(error) => return Err(CacheIoError::IoError(error)),
-                    };
-                    let (systematic_cols, parity_cols, source) = parse_columns(&columns, n, k)
-                        .ok_or_else(|| {
-                            CacheIoError::IoError(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!("invalid column selection for {filename}"),
-                            ))
-                        })?;
-                    let parity_matrix = BitMatrix::load_from_file(&files.parity)
-                        .map_err(CacheIoError::Gf2IoError)?;
-
-                    let matrices = Arc::new(RuEncodingMatrices::from_components(
-                        k,
-                        n,
-                        parity_matrix,
-                        systematic_cols,
-                        parity_cols,
-                    ));
-
-                    let mut cache_write = cache.cache.write().unwrap();
-                    cache_write.insert(key, CacheEntry { source, matrices });
+            let Some(stem) = filepath.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some((n, k, fingerprint)) = parse_filename(stem) else {
+                continue;
+            };
+            let columns = match std::fs::read_to_string(filepath.with_extension(COLUMNS_EXTENSION))
+            {
+                Ok(text) => text,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(CacheIoError::IoError(error)),
+            };
+            let mut lines = columns.lines();
+            let invalid = || {
+                CacheIoError::IoError(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid cache entry {stem}"),
+                ))
+            };
+            let Some((systematic_cols, parity_cols)) = parse_columns(&mut lines, n, k) else {
+                if fingerprint.is_some() {
+                    return Err(invalid());
                 }
+                continue;
+            };
+            let is_v2 = fingerprint.is_some();
+            let fingerprint = if let Some(fingerprint) = fingerprint {
+                if lines.next().is_some() {
+                    return Err(invalid());
+                }
+                fingerprint
+            } else {
+                let Some(fingerprint) = cache_v1::complete_fingerprint(lines) else {
+                    continue;
+                };
+                fingerprint
+            };
+            let parity_matrix =
+                BitMatrix::load_from_file(&filepath).map_err(CacheIoError::Gf2IoError)?;
+            if (parity_matrix.rows(), parity_matrix.cols()) != (k, n - k) {
+                if is_v2 {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            let key = CacheKey { n, k, fingerprint };
+            let matrices = Arc::new(RuEncodingMatrices::from_components(
+                k,
+                n,
+                parity_matrix,
+                systematic_cols,
+                parity_cols,
+            ));
+            if is_v2 {
+                current.insert(key, matrices);
+            } else {
+                legacy.insert(key, matrices);
             }
         }
 
-        Ok(cache)
+        legacy.merge_into(&mut current);
+        Ok(Self {
+            cache: RwLock::new(current),
+        })
     }
 
     /// Runs [`Self::precompute_dvb_t2`] on a fresh cache and saves it to
@@ -333,35 +342,7 @@ pub struct CacheStats {
     pub entries: usize,
 }
 
-/// Hashes the matrix dimensions, edge count and first 100 edges in row-major
-/// order; matrices that agree on those collide.
-fn compute_matrix_hash(h: &SpBitMatrixDual) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = DefaultHasher::new();
-
-    h.rows().hash(&mut hasher);
-    h.cols().hash(&mut hasher);
-    h.nnz().hash(&mut hasher);
-
-    let mut edge_count = 0;
-    'outer: for row in 0..h.rows() {
-        for col in h.row_iter(row) {
-            (row, col).hash(&mut hasher);
-            edge_count += 1;
-            if edge_count >= 100 {
-                break 'outer;
-            }
-        }
-    }
-
-    hasher.finish()
-}
-
-/// The systematic columns on the first line and the parity columns on the
-/// second, space-separated, and the source stamp in hexadecimal on the third.
-fn format_columns(systematic: &[usize], parity: &[usize], source: EncodeStamp) -> String {
+fn format_columns(systematic: &[usize], parity: &[usize]) -> String {
     let line = |columns: &[usize]| {
         columns
             .iter()
@@ -369,18 +350,14 @@ fn format_columns(systematic: &[usize], parity: &[usize], source: EncodeStamp) -
             .collect::<Vec<_>>()
             .join(" ")
     };
-    format!(
-        "{}\n{}\n{:016x}\n",
-        line(systematic),
-        line(parity),
-        source.value()
-    )
+    format!("{}\n{}\n", line(systematic), line(parity))
 }
 
-/// Parses [`format_columns`] output; `None` unless it lists `k` systematic and
-/// `n - k` parity columns that together cover `0..n` once, then a source stamp.
-fn parse_columns(text: &str, n: usize, k: usize) -> Option<(Vec<usize>, Vec<usize>, EncodeStamp)> {
-    let mut lines = text.lines();
+fn parse_columns(
+    lines: &mut std::str::Lines<'_>,
+    n: usize,
+    k: usize,
+) -> Option<(Vec<usize>, Vec<usize>)> {
     let mut column_line = || -> Option<Vec<usize>> {
         lines
             .next()?
@@ -389,28 +366,77 @@ fn parse_columns(text: &str, n: usize, k: usize) -> Option<(Vec<usize>, Vec<usiz
             .collect()
     };
     let (systematic, parity) = (column_line()?, column_line()?);
-    let source = EncodeStamp::from_value(u64::from_str_radix(lines.next()?.trim(), 16).ok()?);
+    if systematic.len() != k || parity.len() != n - k {
+        return None;
+    }
     let mut seen = vec![false; n];
     for &column in systematic.iter().chain(&parity) {
         if column >= n || std::mem::replace(&mut seen[column], true) {
             return None;
         }
     }
-    (systematic.len() == k && parity.len() == n - k).then_some((systematic, parity, source))
+    Some((systematic, parity))
 }
 
-/// Parses `n{n}_k{k}_h{hash}` with the hash in hexadecimal.
-fn parse_cache_filename(filename: &str) -> Option<(usize, usize, u64)> {
-    let parts: Vec<&str> = filename.split('_').collect();
-    if parts.len() != 3 {
+/// The optional fingerprint is present for v2, whose key is in its filename.
+fn parse_filename(stem: &str) -> Option<(usize, usize, Option<CodeFingerprint>)> {
+    if let Some(stem) = stem.strip_prefix(V2_PREFIX) {
+        let (n, k, hash) = split_stem(stem)?;
+        let fingerprint = CodeFingerprint::from_hex(hash)?;
+        if stem == format!("n{n}_k{k}_h{fingerprint:016x}") {
+            return Some((n, k, Some(fingerprint)));
+        }
         return None;
     }
+    let (n, k) = cache_v1::dimensions(stem)?;
+    Some((n, k, None))
+}
 
-    let n = parts[0].strip_prefix('n')?.parse().ok()?;
-    let k = parts[1].strip_prefix('k')?.parse().ok()?;
-    let hash = u64::from_str_radix(parts[2].strip_prefix('h')?, 16).ok()?;
+fn split_stem(stem: &str) -> Option<(usize, usize, &str)> {
+    let (n, rest) = stem.strip_prefix('n')?.split_once("_k")?;
+    let (k, hash) = rest.split_once("_h")?;
+    let (n, k) = (n.parse().ok()?, k.parse().ok()?);
+    (k <= n).then_some((n, k, hash))
+}
 
-    Some((n, k, hash))
+// Cache format v1. Retire once maintained cache directories use v2 (@/issue/f1a2b794).
+mod cache_v1 {
+    use super::*;
+
+    pub(super) fn dimensions(stem: &str) -> Option<(usize, usize)> {
+        let (n, k, partial) = split_stem(stem)?;
+        // The historical filename hash varies by toolchain. The third line
+        // of the column file is the complete source identity.
+        (!partial.is_empty()
+            && partial.len() <= 16
+            && partial.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some((n, k))
+    }
+
+    pub(super) fn complete_fingerprint(mut lines: std::str::Lines<'_>) -> Option<CodeFingerprint> {
+        let fingerprint = CodeFingerprint::from_hex(lines.next()?.trim())?;
+        lines.next().is_none().then_some(fingerprint)
+    }
+
+    #[derive(Default)]
+    pub(super) struct Candidates(HashMap<CacheKey, Option<Arc<RuEncodingMatrices>>>);
+
+    impl Candidates {
+        pub(super) fn insert(&mut self, key: CacheKey, matrices: Arc<RuEncodingMatrices>) {
+            self.0
+                .entry(key)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(matrices));
+        }
+
+        pub(super) fn merge_into(self, current: &mut HashMap<CacheKey, Arc<RuEncodingMatrices>>) {
+            for (key, matrices) in self.0 {
+                if let Some(matrices) = matrices {
+                    current.entry(key).or_insert(matrices);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -445,12 +471,10 @@ mod tests {
     fn test_cache_hit() {
         let cache = EncodingCache::new();
         let h = simple_hamming_h();
-        let key = CacheKey::from_params(7, 4, &h);
-
-        let m1 = cache.get_or_compute(key.clone(), &h).unwrap();
+        let m1 = cache.get_or_compute(&h).unwrap();
         assert_eq!(cache.stats().entries, 1);
 
-        let m2 = cache.get_or_compute(key, &h).unwrap();
+        let m2 = cache.get_or_compute(&h).unwrap();
         assert_eq!(cache.stats().entries, 1);
 
         assert!(Arc::ptr_eq(&m1, &m2));
@@ -461,7 +485,6 @@ mod tests {
         let cache = EncodingCache::new();
 
         let h1 = simple_hamming_h();
-        let k1 = CacheKey::from_params(7, 4, &h1);
 
         let edges2 = vec![
             (0, 0),
@@ -494,10 +517,9 @@ mod tests {
             (3, 8),
         ];
         let h2 = SpBitMatrixDual::from_coo(4, 15, &edges2);
-        let k2 = CacheKey::from_params(15, 11, &h2);
 
-        let _m1 = cache.get_or_compute(k1, &h1).unwrap();
-        let _m2 = cache.get_or_compute(k2, &h2).unwrap();
+        let _m1 = cache.get_or_compute(&h1).unwrap();
+        let _m2 = cache.get_or_compute(&h2).unwrap();
 
         assert_eq!(cache.stats().entries, 2);
     }
@@ -506,9 +528,7 @@ mod tests {
     fn test_cache_clear() {
         let cache = EncodingCache::new();
         let h = simple_hamming_h();
-        let key = CacheKey::from_params(7, 4, &h);
-
-        let _m = cache.get_or_compute(key, &h).unwrap();
+        let _m = cache.get_or_compute(&h).unwrap();
         assert_eq!(cache.stats().entries, 1);
 
         cache.clear();
@@ -516,26 +536,16 @@ mod tests {
     }
 
     #[test]
-    fn test_matrix_hash_deterministic() {
-        let h1 = simple_hamming_h();
-        let h2 = simple_hamming_h();
-
-        let hash1 = compute_matrix_hash(&h1);
-        let hash2 = compute_matrix_hash(&h2);
-
-        assert_eq!(hash1, hash2);
-    }
-
-    #[test]
-    fn test_matrix_hash_different() {
-        let h1 = simple_hamming_h();
-
-        let edges2 = vec![(0, 0), (0, 1), (1, 1), (1, 2)];
-        let h2 = SpBitMatrixDual::from_coo(2, 3, &edges2);
-
-        let hash1 = compute_matrix_hash(&h1);
-        let hash2 = compute_matrix_hash(&h2);
-
-        assert_ne!(hash1, hash2);
+    fn cache_and_workspaces_use_the_complete_parity_check_fingerprint() {
+        let distinct =
+            SpBitMatrixDual::from_coo(3, 7, &[(0, 0), (0, 1), (1, 1), (1, 2), (2, 3), (2, 6)]);
+        crate::fingerprint::assert_fingerprint_contract(simple_hamming_h, distinct, |h| {
+            CacheKey::from_matrix(h).fingerprint
+        });
+        let code = LdpcCode::from_edges(2, 3, &[(0, 0), (0, 1), (1, 0), (1, 2)]);
+        assert_eq!(
+            CacheKey::from_code(&code),
+            CacheKey::from_matrix(code.parity_check_matrix()),
+        );
     }
 }

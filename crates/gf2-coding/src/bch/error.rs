@@ -4,6 +4,7 @@
 
 use crate::bch::encode::EncodeFamily;
 use crate::error::CodeError;
+use crate::CodeFingerprint;
 use gf2_core::field::extension::FieldError;
 use gf2_core::field::modulus_select::ModulusSelectionError;
 use std::fmt;
@@ -29,9 +30,9 @@ pub enum BchError {
     /// A workspace was built for a different code than the one using it.
     WorkspaceMismatch {
         /// Fingerprint of the decoder's own code.
-        expected_stamp: u64,
+        expected_stamp: CodeFingerprint,
         /// Fingerprint carried by the supplied workspace.
-        actual_stamp: u64,
+        actual_stamp: CodeFingerprint,
     },
     /// An explicitly named encoding family is one this code's representation
     /// does not implement for its plan.

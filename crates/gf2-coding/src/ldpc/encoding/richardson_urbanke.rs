@@ -2,7 +2,7 @@
 
 use crate::error::CodeError;
 use crate::traits::block::{validate_batch, BatchEncoder, BlockCode};
-use crate::traits::EncodeStamp;
+use crate::CodeFingerprint;
 use gf2_core::alg::rref::rref;
 use gf2_core::compute::{ComputeBackend, CpuBackend};
 use gf2_core::gfp::Fp;
@@ -100,8 +100,8 @@ pub struct RuEncodingMatrices {
     parity_cols: Vec<usize>,
     /// Whether this is a systematic code
     is_systematic: bool,
-    /// Content stamp over the dimensions, `P` and both column maps.
-    stamp: EncodeStamp,
+    /// Content fingerprint over the dimensions, `P` and both column maps.
+    fingerprint: CodeFingerprint,
 }
 
 impl RuEncodingMatrices {
@@ -299,7 +299,7 @@ impl RuEncodingMatrices {
         Self::assemble(k, n, parity_matrix, systematic_cols, parity_cols)
     }
 
-    /// Stamps validated components in O(k⌈r/64⌉ + n).
+    /// Fingerprints validated components in O(k⌈r/64⌉ + n).
     fn assemble(
         k: usize,
         n: usize,
@@ -307,17 +307,17 @@ impl RuEncodingMatrices {
         systematic_cols: Vec<usize>,
         parity_cols: Vec<usize>,
     ) -> Self {
-        let mut stamp = EncodeStamp::new();
+        let mut fingerprint = CodeFingerprint::new();
         for value in [k, n, parity_matrix.rows(), parity_matrix.cols()] {
-            stamp.mix(value as u64);
+            fingerprint.mix(value as u64);
         }
         for row in 0..parity_matrix.rows() {
             for &word in parity_matrix.row_words(row) {
-                stamp.mix(word);
+                fingerprint.mix(word);
             }
         }
         for &col in systematic_cols.iter().chain(&parity_cols) {
-            stamp.mix(col as u64);
+            fingerprint.mix(col as u64);
         }
         Self {
             k,
@@ -327,7 +327,7 @@ impl RuEncodingMatrices {
             systematic_cols,
             parity_cols,
             is_systematic: true,
-            stamp,
+            fingerprint,
         }
     }
 
@@ -344,7 +344,7 @@ impl RuEncodingMatrices {
     /// Prepares scratch that runs its batch products on `backend`.
     fn workspace_on(&self, backend: Arc<dyn ComputeBackend>) -> RuEncodeWorkspace {
         RuEncodeWorkspace {
-            stamp: self.stamp,
+            fingerprint: self.fingerprint,
             k: self.k,
             n: self.n,
             backend,
@@ -352,14 +352,14 @@ impl RuEncodingMatrices {
     }
 }
 
-/// Batch-encoding scratch of one [`RuEncodingMatrices`]: its content stamp,
+/// Batch-encoding scratch of one [`RuEncodingMatrices`]: its content fingerprint,
 /// dimensions and the [`ComputeBackend`] that runs the batch parity product.
 ///
 /// A workspace is compatible with every [`RuEncodingMatrices`] of equal
 /// dimensions, parity part and column maps, however it was built.
 #[derive(Clone)]
 pub struct RuEncodeWorkspace {
-    stamp: EncodeStamp,
+    fingerprint: CodeFingerprint,
     k: usize,
     n: usize,
     backend: Arc<dyn ComputeBackend>,
@@ -376,7 +376,7 @@ impl RuEncodeWorkspace {
 impl fmt::Debug for RuEncodeWorkspace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RuEncodeWorkspace")
-            .field("stamp", &self.stamp)
+            .field("fingerprint", &self.fingerprint)
             .field("k", &self.k)
             .field("n", &self.n)
             .field("backend", &self.backend.name())
@@ -440,7 +440,7 @@ impl BatchEncoder for RuEncodingMatrices {
         workspace: &mut RuEncodeWorkspace,
         codewords: &mut [BitVec],
     ) -> Result<(), CodeError> {
-        if workspace.stamp != self.stamp {
+        if workspace.fingerprint != self.fingerprint {
             return Err(CodeError::ShapeMismatch {
                 expected_rows: self.k,
                 expected_cols: self.n,
@@ -481,6 +481,20 @@ mod tests {
             (2, 6),
         ];
         SpBitMatrixDual::from_coo(3, 7, &edges)
+    }
+
+    #[test]
+    fn ru_workspaces_fingerprint_parity_and_columns() {
+        let build = |first_parity, parity_cols| {
+            let mut parity = BitMatrix::zeros(1, 2);
+            parity.set(0, first_parity, true);
+            RuEncodingMatrices::from_components(1, 3, parity, vec![0], parity_cols)
+        };
+        let same = || build(0, vec![1, 2]);
+        let fingerprint = |code: &RuEncodingMatrices| code.encode_workspace().unwrap().fingerprint;
+        for different in [build(1, vec![1, 2]), build(0, vec![2, 1])] {
+            crate::fingerprint::assert_fingerprint_contract(same, different, fingerprint);
+        }
     }
 
     #[test]
