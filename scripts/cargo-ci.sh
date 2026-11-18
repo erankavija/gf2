@@ -294,6 +294,7 @@ run_step gpu-lock-wrapper bash scripts/nextest-gpu-lock.test.sh
 run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
 run_step test-budgets-gate bash scripts/test-budgets-gate.test.sh
 run_step failure-report-self-test bash scripts/cargo-ci-failure.test.sh
+run_step cargo-features-self-test sh scripts/cargo-features.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
 run_step tuning-lifecycle-cargo cargo test -p gf2-core --profile ci-test --no-default-features --test tuning_process_lifecycle

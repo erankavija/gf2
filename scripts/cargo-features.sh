@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prints the Cargo feature flags of a workspace command on this host:
-# `--all-features` where ROCm `hipcc` is on PATH or at /opt/rocm/bin/hipcc,
+# `--all-features` where the HIP build can find `hipcc`,
 # otherwise `--features FEATURES` (default: the workspace set below), since the
 # `hip` features build `gf2-kernels-hip`, whose build script runs hipcc.
 #
@@ -13,7 +13,8 @@ if [ "${1:-}" = doc ]; then
   exit 0
 fi
 
-if command -v hipcc >/dev/null 2>&1 || [ -x /opt/rocm/bin/hipcc ]; then
+script_dir=$(command -p dirname "$0")
+if /bin/sh "$script_dir/../crates/gf2-kernels-hip/find-rocm.sh" >/dev/null; then
   echo "--all-features"
 else
   echo "--features ${1:-simd,parallel,visualization}"

@@ -11,8 +11,8 @@ const GFX_TARGETS: &[&str] = &[
 ];
 
 fn main() {
-    let rocm_path = env::var("ROCM_PATH").unwrap_or_else(|_| "/opt/rocm".to_string());
-    let hipcc = format!("{rocm_path}/bin/hipcc");
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let (rocm_path, hipcc) = find_rocm(&manifest_dir);
 
     // The static library is compiled for gfx1030 only; the `hip` feature adds
     // the BCH syndrome and permanent kernels.
@@ -45,7 +45,9 @@ fn main() {
 
     // gfx1030 blobs must compile. A hipcc failure for any other arch is
     // reported through `cargo:warning` and that arch is skipped.
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    // `kernels/` is not watched: `compile_arch_blobs` writes its `.co` output
+    // there, so watching the directory would invalidate every build. Each
+    // `.cpp` source in it is watched individually by `compile_arch_blobs`.
     let kernels_root = manifest_dir.join("kernels");
     let compiled = compile_arch_blobs(&hipcc, &rocm_path, &kernels_root);
 
@@ -75,14 +77,32 @@ fn main() {
         println!("cargo:rerun-if-changed=hip/permanent/gray_update_micro.hip");
         println!("cargo:rerun-if-changed=hip/permanent/horizontal_product_micro.hip");
     }
-    // `kernels/` is not watched: `compile_arch_blobs` writes its `.co` output
-    // there, so watching the directory would invalidate every build. Each
-    // `.cpp` source in it is watched individually by `compile_arch_blobs`.
-    println!("cargo:rerun-if-env-changed=ROCM_PATH");
-
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     println!("cargo:rustc-env=GF2_ROCM_LIB_PATH={lib_path}");
     let _ = out_dir; // suppress unused warning
+}
+
+fn find_rocm(manifest_dir: &Path) -> (String, String) {
+    let resolver = manifest_dir.join("find-rocm.sh");
+    println!("cargo:rerun-if-changed={}", resolver.display());
+    println!("cargo:rerun-if-env-changed=ROCM_PATH");
+    println!("cargo:rerun-if-env-changed=PATH");
+    let output = Command::new("/bin/sh")
+        .arg(resolver)
+        .output()
+        .expect("failed to run the ROCm compiler resolver");
+    assert!(
+        output.status.success(),
+        "hipcc not found in the ROCm installation or on PATH"
+    );
+    let resolved = String::from_utf8(output.stdout).expect("ROCm paths must be UTF-8");
+    let (rocm_path, hipcc) = resolved
+        .split_once('\0')
+        .expect("missing path separator in ROCm compiler resolver output");
+    let hipcc = hipcc
+        .strip_suffix('\0')
+        .expect("unterminated compiler path in ROCm compiler resolver output");
+    (rocm_path.to_owned(), hipcc.to_owned())
 }
 
 /// Returns the targets for which every source compiled in this build, in
