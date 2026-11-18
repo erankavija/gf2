@@ -8,7 +8,8 @@ use gf2_kernels_hip::{extract_h_cols, GpuBcjrBatch};
 use std::time::Instant;
 
 #[test]
-fn bench_gpu_vs_cpu_batch64() {
+#[ignore = "slow: 100 GPU and 100 CPU iterations of 64 BCJR decodes; requires a gfx1030 device"]
+fn test_gpu_cpu_batch64_throughput() {
     let code = DrmCode::drm_32_21();
     let h = code.parity_check();
     let h_cols = extract_h_cols(h);
