@@ -32,8 +32,9 @@ materialization, over the rows of [`src/cutover/harness.rs`](src/cutover/harness
 It extracts the current committed sources under `target/` and builds the
 `bch_cutover` example from [`cutover/main.rs`](cutover/main.rs), the harness and
 [`src/cutover/current.rs`](src/cutover/current.rs). W1 times
-`BatchEncoder::encode_batch_into` with prepared scratch and caller outputs for
-D-7, and `BatchEncoder::encode_batch` with owning outputs as a separate row.
+`BatchEncoder::encode_batch_into` with a reused workspace and preallocated
+codewords, and `BatchEncoder::encode_batch` with owning outputs. Charter D-7
+counts the caller-buffer row.
 Both `LayoutView` and `DvbT2BchCode` declare descending `[message | parity]`
 coordinates. W2 calls `generator_matrix`.
 The external arms
@@ -45,8 +46,10 @@ int8 and int32 on W1, and M4RI version 20260122 (`@/citation/AlbrechtBard2026`;
 on W2. AFF3CT 4.7.0 has no generator-matrix entry point, so the AFF3CT W2 arm
 is harness-composed: it encodes the unit messages in waves and packs each
 codeword into the zeroed packed matrix inside the timed call, the output
-contract gf2's timed `generator_matrix` meets. The table reports each library's fastest configuration per cell. Every configuration's
-output digest must equal the current revision's. Rounds of all arms
-interleave, and a row gives the median and range over rounds; a configuration
-whose projected call exceeds `CUTOVER_CALL_BUDGET_S` is reported as a
-projection and not run.
+contract gf2's timed `generator_matrix` meets. Each gf2 row carries a ratio
+and verdict against each external arm's fastest valid configuration in that
+cell. The table also reports those external configurations. Timed
+configurations must produce a stable digest over the interleaved rounds and
+match the gf2 digest when one is available. A row gives the median and range
+over rounds. Calls projected to exceed `CUTOVER_CALL_BUDGET_S` are reported
+as projections.
