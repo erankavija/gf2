@@ -93,8 +93,8 @@ ISA-L, M4RI and M4RIE install into one prefix, `$GF2_EXT_ROOT/6c6b09b1/prefix`.
   [Reference builds](#reference-builds); in the cutover comparison also AFF3CT
   `Encoder_BCH` and `Encoder_BCH_inter` at int8 and int32 and, for
   generator-matrix materialization, M4RI `mzd_echelonize_m4ri` and
-  `mzd_echelonize_pluq`. A table row reports the fastest configuration of each
-  cell.
+  `mzd_echelonize_pluq`. Each cutover gf2 row gives a ratio and verdict
+  against each external arm's fastest valid configuration in that cell.
 - **gf2 path, `compare.sh bch`:** `DvbT2BchCode::encode_into` over the
   rate-$1/2$ outer codes $(7200, 7032)$ and $(32400, 32208)$
   (`@/citation/Etsi2015`), cycling a pool of $1$ or $256$ distinct messages.

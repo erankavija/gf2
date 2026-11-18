@@ -76,9 +76,9 @@ impl Config for Encode {
             Code::Dvb(_) => "DvbT2BchCode",
         };
         let entry = if self.workspace.is_some() {
-            "encode_batch_into (D-7)"
+            "encode_batch_into (D-7 counted cell)"
         } else {
-            "encode_batch (owning)"
+            "encode_batch (D-7 allocating row)"
         };
         format!("BatchEncoder::{entry} on {owner}")
     }
@@ -146,6 +146,35 @@ impl Config for Materialize {
     }
 }
 
+fn encode_configs(cell: &Cell, messages: &[Vec<u64>]) -> [Encode; 2] {
+    let code = build(cell.row);
+    let workspace = match &code {
+        Code::Primitive(code) => {
+            Workspace::Primitive(code.encode_workspace().expect("workspace preparation"))
+        }
+        Code::Dvb(code) => Workspace::Dvb(code.encode_workspace().expect("workspace preparation")),
+    };
+    let codewords = vec![BitVec::zeros(cell.row.n); messages.len()];
+    let messages: Vec<_> = messages
+        .iter()
+        .map(|words| BitVec::from_words(words.clone(), cell.row.k))
+        .collect();
+    [
+        Encode {
+            code: code.clone(),
+            workspace: Some(workspace),
+            messages: messages.clone(),
+            codewords,
+        },
+        Encode {
+            code,
+            workspace: None,
+            messages,
+            codewords: Vec::new(),
+        },
+    ]
+}
+
 impl Arm for Gf2 {
     fn role(&self) -> &'static str {
         "current"
@@ -156,36 +185,15 @@ impl Arm for Gf2 {
     }
 
     fn configs<'a>(&'a self, cell: &Cell, messages: &'a [Vec<u64>]) -> Vec<Prepared<'a>> {
-        let code = build(cell.row);
         match cell.workload {
-            Workload::W1 => [true, false]
+            Workload::W1 => encode_configs(cell, messages)
                 .into_iter()
-                .map(|reuse| {
-                    let code = code.clone();
-                    let workspace = if reuse {
-                        Some(match &code {
-                            Code::Primitive(code) => Workspace::Primitive(
-                                code.encode_workspace().expect("workspace preparation"),
-                            ),
-                            Code::Dvb(code) => Workspace::Dvb(
-                                code.encode_workspace().expect("workspace preparation"),
-                            ),
-                        })
-                    } else {
-                        None
-                    };
-                    Ok(Box::new(Encode {
-                        code,
-                        workspace,
-                        messages: messages
-                            .iter()
-                            .map(|words| BitVec::from_words(words.clone(), cell.row.k))
-                            .collect(),
-                        codewords: vec![BitVec::zeros(cell.row.n); messages.len()],
-                    }) as Box<dyn Config>)
-                })
+                .map(|config| Ok(Box::new(config) as Box<dyn Config>))
                 .collect(),
-            Workload::W2 => vec![Ok(Box::new(Materialize { code, matrix: None }))],
+            Workload::W2 => vec![Ok(Box::new(Materialize {
+                code: build(cell.row),
+                matrix: None,
+            }))],
         }
     }
 }
@@ -209,4 +217,60 @@ pub fn generator_coefficients(row: &Row) -> Vec<u8> {
     (0..=r)
         .map(|degree| u8::from(codeword.get(row.n - 1 - degree)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::harness::{messages, BATCHES, ROWS};
+    use super::*;
+
+    #[test]
+    fn w1_batch_configurations_agree() {
+        for row in &ROWS {
+            for &batch in BATCHES.iter().take(2) {
+                let cell = Cell {
+                    workload: Workload::W1,
+                    row,
+                    batch,
+                };
+                let input = messages(row, batch);
+                let [mut counted, mut allocating] = encode_configs(&cell, &input);
+                assert!(
+                    counted.label().contains("D-7 counted cell"),
+                    "{}",
+                    cell.id()
+                );
+                assert!(
+                    allocating.label().contains("D-7 allocating row"),
+                    "{}",
+                    cell.id()
+                );
+
+                counted.call();
+                allocating.call();
+                assert_eq!(counted.codewords, allocating.codewords, "{}", cell.id());
+
+                let bit = !counted.messages[0].get(0);
+                counted.messages[0].set(0, bit);
+                allocating.messages[0].set(0, bit);
+                counted.call();
+                allocating.call();
+                assert_eq!(counted.codewords, allocating.codewords, "{}", cell.id());
+                assert_eq!(counted.codewords[0].get(0), bit, "{}", cell.id());
+            }
+        }
+    }
+
+    #[test]
+    fn summary_smoke() {
+        let status = std::process::Command::new("python3")
+            .arg("-B")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/cutover/test_summarize.py"
+            ))
+            .status()
+            .expect("run the cutover summary tests");
+        assert!(status.success(), "cutover summary tests failed");
+    }
 }
