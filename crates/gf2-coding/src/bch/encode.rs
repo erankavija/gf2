@@ -374,9 +374,9 @@ pub enum EncodeFamily {
     /// coefficients, against one shift and one conditional generator
     /// exclusive-or per coefficient in the reference.
     ///
-    /// The reduction is per message, so a batch buys it nothing beyond
-    /// amortizing the constants its preparation derives. The kernels
-    /// are [`gf2_kernels_simd::bch_encode`]'s: its PCLMULQDQ fold where the
+    /// The block fold advances groups of independent frames in lockstep
+    /// with one dispatch per group's staged run. The kernels are
+    /// [`gf2_kernels_simd::bch_encode`]'s: its PCLMULQDQ fold where the
     /// host detects the features that module names, and its portable
     /// carry-less multiply otherwise. Both write the same bits.
     ClmulFold,
@@ -489,7 +489,7 @@ pub const TABLE_REMAINDER_MIN_BATCH: usize = 1;
 pub const BITSLICE_INTERLEAVED_MIN_BATCH: usize = bch_encode::BITSLICE_LANES;
 
 /// Default minimum batch length at which [`EncodeFamily::ClmulFold`] is
-/// selected: one, since the fold reduces each message on its own.
+/// selected: one, since the block fold accepts a partial frame group.
 ///
 /// A profile's `encode.clmul_fold_min_batch` moves the boundary; the
 /// selected codewords are the same bytes either way.
@@ -637,10 +637,10 @@ pub struct EncodeRegisters<W> {
     ///
     /// [`EncodeFamily::ClmulFold`] is the family that reads it, and it holds
     /// the word [`gf2_kernels_simd::bch_encode::fold_barrett_constant`]
-    /// derives from the plan's generator, the accumulator count and run
-    /// length, the chunk constants, and the run the message's blocks are
-    /// staged in, followed by the redundancy and low coefficients they were
-    /// derived for. It stays empty when no available family folds.
+    /// derives from the plan's generator, the fold geometry, and either
+    /// chunk constants and a message-block run or a lockstep group's staged
+    /// blocks and remainders. The redundancy and low coefficients follow
+    /// the scratch. This buffer is empty when no available family folds.
     pub fold: Vec<W>,
 }
 
@@ -1249,7 +1249,8 @@ impl SystematicKernel<Fp<2>> for BitVec {
     /// over, and the constants and message-block run
     /// [`EncodeFamily::ClmulFold`] folds through, for the accumulator count
     /// and run length `selectors` override or, without overrides, for
-    /// [`clmul_fold_accumulators`] and [`clmul_fold_run_blocks`].
+    /// [`clmul_fold_accumulators`] and [`clmul_fold_run_blocks`]. The block
+    /// fold also prepares staging for [`clmul_fold_frames`] frames.
     ///
     /// Each buffer is cleared and resized rather than replaced, so preparing
     /// registers that already carry storage of this length reaches no
@@ -1297,7 +1298,12 @@ impl SystematicKernel<Fp<2>> for BitVec {
                 let run_blocks = selectors
                     .clmul_fold_run_blocks()
                     .unwrap_or(clmul_fold_run_blocks(plan.dimension()));
-                packed_build_fold(redundancy, accumulators, run_blocks, low, register, fold);
+                let frames = if accumulators == 0 {
+                    fold_frame_group(plan, selectors)
+                } else {
+                    NonZeroUsize::MIN
+                };
+                packed_build_fold(plan, accumulators, run_blocks, frames, low, register, fold);
             }
             EncodeFamily::ClmulFold => {}
         }
@@ -1354,12 +1360,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
             EncodeFamily::ClmulFold if redundancy > 0 => {
                 plan.validate_lengths(message.len(), codeword.len())?;
                 validate_registers(words, registers)?;
-                let header =
-                    |index: usize| registers.fold.get(index).map_or(0, |&word| word as usize);
-                validate_prepared(
-                    prepared_len(fold_body_words(header(1), words, header(2)), words),
-                    registers.fold.len(),
-                )?;
+                validate_fold_buffer(plan, &registers.fold)?;
                 let EncodeRegisters {
                     register,
                     low,
@@ -1374,13 +1375,10 @@ impl SystematicKernel<Fp<2>> for BitVec {
         }
     }
 
-    /// Runs [`EncodeFamily::BitsliceInterleaved`] over whole lane groups of
-    /// the batch, and every other family one message at a time.
-    ///
-    /// The lane groups are cut from `messages` alone, so a partition of a
-    /// larger batch groups only its own frames and a final group shorter than
-    /// the lane width runs with its unfilled lanes carrying zeros. Both write
-    /// the bits the reference writes.
+    /// Runs [`EncodeFamily::BitsliceInterleaved`] over lane groups and the
+    /// block fold over groups of independent frame remainders. Other routes
+    /// encode one message at a time. Groups are cut from this partition; a
+    /// partial group writes the same codewords as the reference.
     ///
     /// # Errors
     ///
@@ -1394,8 +1392,10 @@ impl SystematicKernel<Fp<2>> for BitVec {
     ///
     /// $O(k r)$ word operations per lane group of
     /// [`gf2_kernels_simd::bch_encode::BITSLICE_LANES`] frames, plus
-    /// $O(k / 64 + \lceil r/64 \rceil)$ bit-block transposes per group and
-    /// $O(n / 64)$ word writes per message.
+    /// $O(k / 64 + \lceil r/64 \rceil)$ bit-block transposes per group.
+    /// The block fold stages $O(k/64)$ words and performs
+    /// $O((k/64)(1 + \lceil r/64 \rceil))$ carry-less products per frame.
+    /// Both write $O(n/64)$ words per frame from reusable storage.
     fn encode_batch_family(
         family: EncodeFamily,
         plan: &SystematicPlan<'_, Fp<2>>,
@@ -1404,7 +1404,8 @@ impl SystematicKernel<Fp<2>> for BitVec {
         codewords: &mut [Self],
     ) -> Result<(), CodeError> {
         let redundancy = plan.redundancy();
-        if family != EncodeFamily::BitsliceInterleaved || redundancy == 0 {
+        let block_fold = family == EncodeFamily::ClmulFold && registers.fold.get(1) == Some(&0);
+        if redundancy == 0 || (family != EncodeFamily::BitsliceInterleaved && !block_fold) {
             return encode_each_message::<Fp<2>, Self>(
                 family, plan, messages, registers, codewords,
             );
@@ -1414,11 +1415,22 @@ impl SystematicKernel<Fp<2>> for BitVec {
             plan.validate_lengths(message.len(), codeword.len())?;
         }
         validate_registers(redundancy.div_ceil(64), registers)?;
-        validate_prepared(
-            bch_encode::bitslice_scratch_words(redundancy),
-            registers.lanes.len(),
-        )?;
-        packed_bitslice_batch(plan, messages, &mut registers.lanes, codewords);
+        if block_fold {
+            validate_fold_buffer(plan, &registers.fold)?;
+            packed_fold_frames(
+                plan,
+                messages,
+                &registers.low,
+                &mut registers.fold,
+                codewords,
+            );
+        } else {
+            validate_prepared(
+                bch_encode::bitslice_scratch_words(redundancy),
+                registers.lanes.len(),
+            )?;
+            packed_bitslice_batch(plan, messages, &mut registers.lanes, codewords);
+        }
         Ok(())
     }
 }
@@ -1698,18 +1710,57 @@ fn fold_run_capacity(blocks: NonZeroUsize, accumulators: usize) -> usize {
     blocks.get().next_multiple_of(accumulators.max(1))
 }
 
-/// Words [`EncodeFamily::ClmulFold`] keeps in [`EncodeRegisters::fold`] ahead
-/// of its [`prepared_for`] stamp for `accumulators` accumulators of a
-/// `words`-word remainder and a run of `run` blocks: the Barrett constant its
-/// finishing step reduces through, the accumulator count, the run length, the
-/// [`fold_chunk_constants`](bch_encode::fold_chunk_constants), and the run
-/// the message's blocks are staged in.
-fn fold_body_words(accumulators: usize, words: usize, run: usize) -> usize {
-    FOLD_HEADER_WORDS + accumulators * words + run
+/// The structural frame-group size of the block fold.
+///
+/// A group's packed remainders and message blocks fit in L1 data cache when
+/// possible, with at most [`BITSLICE_LANES`] frames and at least one.
+/// [`EncodeSelectors::with_clmul_fold_frames`] overrides this size.
+/// The first call can query host cache metadata; later calls are constant time.
+///
+/// This calculation accepts zero redundancy or dimension without panicking.
+#[must_use]
+pub fn clmul_fold_frames(redundancy: usize, dimension: usize) -> NonZeroUsize {
+    let frame_words = (redundancy.div_ceil(64) + dimension.div_ceil(64)).max(1);
+    let l1_words = gf2_core::compute::HostCaches::detect().l1d / size_of::<u64>();
+    NonZeroUsize::new((l1_words / frame_words).clamp(1, BITSLICE_LANES))
+        .expect("at least one frame")
 }
 
-/// Words of [`EncodeRegisters::fold`] ahead of the chunk constants.
-const FOLD_HEADER_WORDS: usize = 3;
+fn fold_frame_group<F: FiniteField>(
+    plan: &SystematicPlan<'_, F>,
+    selectors: &EncodeSelectors,
+) -> NonZeroUsize {
+    selectors
+        .clmul_fold_frames()
+        .unwrap_or_else(|| clmul_fold_frames(plan.redundancy(), plan.dimension()))
+}
+
+fn fold_body_words(
+    plan: &SystematicPlan<'_, Fp<2>>,
+    accumulators: usize,
+    run: usize,
+    frames: usize,
+) -> usize {
+    let words = plan.redundancy().div_ceil(64);
+    FOLD_HEADER_WORDS
+        + if accumulators == 0 {
+            frames * (words + run) + plan.length().div_ceil(64)
+        } else {
+            accumulators * words + run
+        }
+}
+
+/// Barrett constant, accumulator count, run length and frame-group size.
+const FOLD_HEADER_WORDS: usize = 4;
+
+fn validate_fold_buffer(plan: &SystematicPlan<'_, Fp<2>>, fold: &[u64]) -> Result<(), CodeError> {
+    let header = |index: usize| fold.get(index).map_or(0, |&word| word as usize);
+    let body = fold_body_words(plan, header(1), header(2), header(3));
+    validate_prepared(
+        prepared_len(body, plan.redundancy().div_ceil(64)),
+        fold.len(),
+    )
+}
 
 /// The accumulator count [`EncodeFamily::ClmulFold`] prepares by default for
 /// a code of redundancy $r$ and dimension $k$, zero where the fold runs one
@@ -1820,26 +1871,32 @@ fn stamp_prepared(buffer: &mut Vec<u64>, body: usize, redundancy: usize, low: &[
 /// Barrett division runs over `register`, whose contents carry no meaning
 /// outside an encode, so the constants cost no scratch of their own.
 fn packed_build_fold(
-    redundancy: usize,
+    plan: &SystematicPlan<'_, Fp<2>>,
     accumulators: usize,
     run_blocks: NonZeroUsize,
+    frames: NonZeroUsize,
     low: &[u64],
     register: &mut [u64],
     fold: &mut Vec<u64>,
 ) {
+    let redundancy = plan.redundancy();
     let run = fold_run_capacity(run_blocks, accumulators);
-    let body = fold_body_words(accumulators, low.len(), run);
+    let frames = frames.get();
+    let body = fold_body_words(plan, accumulators, run, frames);
     if prepared_for(fold, body, redundancy, low)
-        && fold[1] == accumulators as u64
-        && fold[2] == run as u64
+        && fold[1..FOLD_HEADER_WORDS] == [accumulators as u64, run as u64, frames as u64]
     {
         return;
     }
     fold.clear();
     fold.resize(body, 0);
-    fold[0] = bch_encode::fold_barrett_constant(low, redundancy, register);
-    fold[1] = accumulators as u64;
-    fold[2] = run as u64;
+    let barrett = bch_encode::fold_barrett_constant(low, redundancy, register);
+    fold[..FOLD_HEADER_WORDS].copy_from_slice(&[
+        barrett,
+        accumulators as u64,
+        run as u64,
+        frames as u64,
+    ]);
     if accumulators > 0 {
         let constants = FOLD_HEADER_WORDS..FOLD_HEADER_WORDS + accumulators * low.len();
         bch_encode::fold_chunk_constants(low, redundancy, accumulators, &mut fold[constants]);
@@ -1880,13 +1937,7 @@ fn packed_fold_reduce(
     // A zero remainder stays zero through zero blocks, so the fold starts at
     // the block holding the highest nonzero coefficient; a shortened
     // message's removed coordinates are all above it.
-    let highest = match plan.layout() {
-        SystematicLayout::MessageParityAscending => message.find_last_set(),
-        SystematicLayout::MessageParityDescending => message
-            .find_first_set()
-            .map(|user| plan.dimension() - 1 - user),
-    };
-    let Some(highest) = highest else {
+    let Some(highest) = highest_message_degree(plan, message) else {
         return;
     };
     // Blocks start at the dimension's top partial block and run 64 degrees
@@ -1926,6 +1977,138 @@ fn packed_fold_reduce(
     if accumulators > 0 {
         bch_encode::fold_accumulator_finish(&fns, state, register, low, redundancy, barrett);
     }
+}
+
+fn highest_message_degree(plan: &SystematicPlan<'_, Fp<2>>, message: &BitVec) -> Option<usize> {
+    match plan.layout() {
+        SystematicLayout::MessageParityAscending => message.find_last_set(),
+        SystematicLayout::MessageParityDescending => message
+            .find_first_set()
+            .map(|user| plan.dimension() - 1 - user),
+    }
+}
+
+fn packed_fold_frames(
+    plan: &SystematicPlan<'_, Fp<2>>,
+    messages: &[BitVec],
+    low: &[u64],
+    fold: &mut [u64],
+    codewords: &mut [BitVec],
+) {
+    let redundancy = plan.redundancy();
+    let dimension = plan.dimension();
+    let words = low.len();
+    let barrett = fold[0];
+    let run = fold[2] as usize;
+    let capacity = fold[3] as usize;
+    let (remainders, scratch) = fold[FOLD_HEADER_WORDS..].split_at_mut(capacity * words);
+    let (blocks, scratch) = scratch.split_at_mut(capacity * run);
+    let assembled = &mut scratch[..plan.length().div_ceil(64)];
+    let kernel = encode_kernels().fold_frames;
+
+    for (messages, codewords) in messages
+        .chunks(capacity)
+        .zip(codewords.chunks_mut(capacity))
+    {
+        let frames = messages.len();
+        let remainders = &mut remainders[..frames * words];
+        remainders.fill(0);
+        let mut remaining = dimension.div_ceil(64);
+        if remaining == 1 {
+            let blocks = &mut blocks[..frames];
+            match plan.layout() {
+                SystematicLayout::MessageParityAscending => {
+                    for (block, message) in blocks.iter_mut().zip(messages) {
+                        *block = message.words()[0];
+                    }
+                }
+                SystematicLayout::MessageParityDescending => {
+                    for (block, message) in blocks.iter_mut().zip(messages) {
+                        *block = message.words()[0].reverse_bits() >> (64 - dimension);
+                    }
+                }
+            }
+            kernel(remainders, low, redundancy, barrett, blocks, frames);
+        } else {
+            // Leading zeros for the whole group leave all registers unchanged.
+            remaining = messages
+                .iter()
+                .filter_map(|message| highest_message_degree(plan, message))
+                .max()
+                .map_or(0, |degree| degree / 64 + 1);
+            while remaining > 0 {
+                let take = remaining.min(run);
+                let blocks = &mut blocks[..frames * take];
+                for (frame, message) in blocks.chunks_exact_mut(take).zip(messages) {
+                    for (index, block) in frame.iter_mut().enumerate() {
+                        let degree = 64 * (remaining - index - 1);
+                        let count = (dimension - degree).min(64);
+                        *block = packed_message_window(plan, message.words(), degree, count);
+                    }
+                }
+                kernel(remainders, low, redundancy, barrett, blocks, frames);
+                remaining -= take;
+            }
+        }
+        for ((message, codeword), remainder) in messages
+            .iter()
+            .zip(codewords)
+            .zip(remainders.chunks_exact(words))
+        {
+            packed_place_fold_codeword(plan, message.words(), remainder, assembled, codeword);
+        }
+    }
+}
+
+fn packed_place_fold_codeword(
+    plan: &SystematicPlan<'_, Fp<2>>,
+    message: &[u64],
+    parity: &[u64],
+    assembled: &mut [u64],
+    codeword: &mut BitVec,
+) {
+    let dimension = plan.dimension();
+    let redundancy = plan.redundancy();
+    let shift = dimension % 64;
+    if let ([message], [parity]) = (message, parity) {
+        let parity = match plan.layout() {
+            SystematicLayout::MessageParityAscending => *parity,
+            SystematicLayout::MessageParityDescending => parity.reverse_bits() >> (64 - redundancy),
+        };
+        let words = if shift == 0 {
+            [*message, parity]
+        } else {
+            [*message | (parity << shift), parity >> (64 - shift)]
+        };
+        codeword.write_bits(0, &words, plan.length());
+        return;
+    }
+
+    let (prefix, suffix) = assembled.split_at_mut(dimension / 64);
+    prefix.copy_from_slice(&message[..prefix.len()]);
+    let mut carry = if shift == 0 { 0 } else { message[prefix.len()] };
+    for (index, word) in suffix.iter_mut().enumerate() {
+        let placed = index * 64;
+        let window = match plan.layout() {
+            SystematicLayout::MessageParityAscending => parity.get(index).copied().unwrap_or(0),
+            SystematicLayout::MessageParityDescending if placed < redundancy => {
+                reversed_parity_window(parity, redundancy, placed)
+            }
+            SystematicLayout::MessageParityDescending => 0,
+        };
+        *word = carry | (window << shift);
+        carry = if shift == 0 {
+            0
+        } else {
+            window >> (64 - shift)
+        };
+    }
+    codeword.write_bits(0, assembled, plan.length());
+}
+
+fn reversed_parity_window(parity: &[u64], redundancy: usize, placed: usize) -> u64 {
+    let count = (redundancy - placed).min(64);
+    packed_window(parity, redundancy - placed - count).reverse_bits() >> (64 - count)
 }
 
 /// The kernel bundle this process encodes with.
@@ -2059,8 +2242,7 @@ fn packed_place_codeword(
             let mut placed = 0;
             while placed < redundancy {
                 let count = (redundancy - placed).min(64);
-                let window = packed_window(register, redundancy - placed - count).reverse_bits()
-                    >> (64 - count);
+                let window = reversed_parity_window(register, redundancy, placed);
                 codeword.write_bits(dimension + placed, slice::from_ref(&window), count);
                 placed += count;
             }
@@ -2208,17 +2390,44 @@ where
         let available = S::family_available(EncodeFamily::BitsliceInterleaved, &plan);
         let group = NonZeroUsize::new(if available { BITSLICE_LANES } else { 1 })
             .expect("structural frame group is nonzero");
+        let selectors = active_encode_selectors();
         let bytes = plan
             .dimension()
             .div_ceil(64)
             .saturating_add(plan.length().div_ceil(64))
             .saturating_mul(8);
+        if S::family_available(EncodeFamily::ClmulFold, &plan)
+            && fold_accumulators_for(
+                plan.redundancy(),
+                plan.dimension(),
+                selectors.clmul_fold_accumulators(),
+            ) == 0
+        {
+            let fold_group = fold_frame_group(&plan, selectors);
+            let tile = preferred_batch_tile(
+                cache_bytes,
+                bytes,
+                fold_group,
+                true,
+                selectors.clmul_fold_min_batch(),
+            );
+            if select_family_resolved(
+                selectors,
+                plan.redundancy(),
+                tile.get(),
+                encode_kernels_accelerated(),
+                |family| S::family_available(family, &plan),
+            ) == EncodeFamily::ClmulFold
+            {
+                return tile;
+            }
+        }
         preferred_batch_tile(
             cache_bytes,
             bytes,
             group,
             available,
-            active_encode_selectors().bitslice_interleaved_min_batch(),
+            selectors.bitslice_interleaved_min_batch(),
         )
     }
 
@@ -2811,11 +3020,11 @@ pub(crate) fn preferred_batch_tile(
     cache_bytes: usize,
     staging_bytes: usize,
     group: NonZeroUsize,
-    bitslice_available: bool,
+    available: bool,
     threshold: usize,
 ) -> NonZeroUsize {
     let cap = batch_tile_cap(cache_bytes, staging_bytes, group);
-    let tile = if bitslice_available && threshold != usize::MAX && threshold <= cap {
+    let tile = if available && threshold != usize::MAX && threshold <= cap {
         group.get().max(threshold)
     } else {
         group.get()
@@ -3770,9 +3979,10 @@ mod tests {
                             ..
                         } = &mut registers;
                         packed_build_fold(
-                            plan.redundancy(),
+                            &plan,
                             accumulators,
                             blocks,
+                            NonZeroUsize::MIN,
                             low,
                             register,
                             fold,
@@ -3845,9 +4055,10 @@ mod tests {
                             ..
                         } = &mut registers;
                         packed_build_fold(
-                            plan.redundancy(),
+                            &plan,
                             accumulators,
                             run,
+                            NonZeroUsize::MIN,
                             low,
                             register,
                             fold,
@@ -4002,26 +4213,54 @@ mod tests {
 
     #[test]
     fn frame_group_overrides_preserve_codewords_and_reuse_scratch() {
-        let code = binary_narrow_sense(7, 0b10000011, 21);
+        let short = binary_narrow_sense(7, 0b10000011, 21);
+        let multi_block = binary_narrow_sense(9, 0b1000010001, 87);
+        assert_eq!(multi_block.k(), 193);
         for forced in [false, true] {
             let restore = force_scalar_encode_kernels(forced);
-            for &layout in LAYOUTS {
-                let plan = code.systematic_plan(layout);
-                let messages = seeded_bit_batch(code.k(), 65, 17);
-                let expected = bit_serial_batch(&code, &messages, layout);
-                for group in [1, 3, 17, 64, 65] {
-                    let selectors = STRUCTURAL_SELECTORS.clone()
-                        .with_clmul_fold_frames(NonZeroUsize::new(group).unwrap());
-                    assert_eq!(selectors.clmul_fold_frames().unwrap().get(), group);
-                    let mut registers = BitVec::registers(&plan);
-                    BitVec::reset_family(EncodeFamily::ClmulFold, &plan, &selectors, &mut registers);
-                    let shape = register_shape(&registers);
-                    let mut output = vec![BitVec::ones(code.n()); messages.len()];
-                    BitVec::encode_batch_family(EncodeFamily::ClmulFold, &plan,
-                        &messages, &mut registers, &mut output).unwrap();
-                    assert_eq!(output, expected, "group={group}, {layout:?}");
-                    BitVec::reset_family(EncodeFamily::ClmulFold, &plan, &selectors, &mut registers);
-                    assert_eq!(register_shape(&registers), shape);
+            for code in [&short, &multi_block] {
+                for &layout in LAYOUTS {
+                    let plan = code.systematic_plan(layout);
+                    let messages = seeded_bit_batch(code.k(), 65, 17);
+                    let expected = bit_serial_batch(code, &messages, layout);
+                    for group in [1, 3, 17, 64, 65] {
+                        let selectors = STRUCTURAL_SELECTORS
+                            .clone()
+                            .with_clmul_fold_frames(NonZeroUsize::new(group).unwrap())
+                            .with_clmul_fold_run_blocks(NonZeroUsize::MIN);
+                        assert_eq!(selectors.clmul_fold_frames().unwrap().get(), group);
+                        let mut registers = BitVec::registers(&plan);
+                        BitVec::reset_family(
+                            EncodeFamily::ClmulFold,
+                            &plan,
+                            &selectors,
+                            &mut registers,
+                        );
+                        let shape = register_shape(&registers);
+                        assert_eq!(registers.fold[3] as usize, group);
+                        let mut output = vec![BitVec::ones(code.n()); messages.len()];
+                        BitVec::encode_batch_family(
+                            EncodeFamily::ClmulFold,
+                            &plan,
+                            &messages,
+                            &mut registers,
+                            &mut output,
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            output,
+                            expected,
+                            "k={}, group={group}, {layout:?}",
+                            code.k()
+                        );
+                        BitVec::reset_family(
+                            EncodeFamily::ClmulFold,
+                            &plan,
+                            &selectors,
+                            &mut registers,
+                        );
+                        assert_eq!(register_shape(&registers), shape);
+                    }
                 }
             }
             force_scalar_encode_kernels(restore);

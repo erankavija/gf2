@@ -7,50 +7,7 @@
 #[path = "support/fresh_tuning_process.rs"]
 mod fresh;
 
-use gf2_coding::bch::encode::{clmul_fold_accumulators, clmul_fold_frames, EncodeFamily, SystematicLayout};
-use gf2_coding::bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
-use gf2_coding::traits::block::BlockCode;
-use gf2_coding::test_support;
-use gf2_core::field::extension::BinaryPrimeExt;
-use gf2_core::gf2m::Gf2mField;
-use gf2_core::BitVec;
-use thread_allocations::{count, CountingAllocator};
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-
-#[test]
-fn lockstep_fold_allocates_nothing_including_the_first_workspace_call() {
-    for forced in [false, true] {
-        let restore = test_support::force_scalar_encode_kernels(forced);
-        for (degree, modulus, distance) in [(4, 0b10011, 7), (7, 0b10000011, 21)] {
-            let code = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-                extension: BinaryPrimeExt::new(Gf2mField::new(degree, modulus)).unwrap(),
-                designed_distance: DesignedDistance::try_from(distance).unwrap(),
-            }).unwrap();
-            let redundancy = code.n() - code.k();
-            assert_eq!(clmul_fold_accumulators(redundancy, code.k()), 0);
-            let group = clmul_fold_frames(redundancy, code.k()).get();
-            for layout in [SystematicLayout::MessageParityAscending, SystematicLayout::MessageParityDescending] {
-                for batch in [1, group - 1, group, group + 1] {
-                    let messages: Vec<_> = (0..batch)
-                        .map(|index| BitVec::random_seeded(code.k(), index as u64 + 1)).collect();
-                    let mut output = vec![BitVec::ones(code.n()); batch];
-                    let mut workspace = code.encode_workspace();
-                    let shape = test_support::encode_workspace_shape(&workspace);
-                    for _ in 0..2 {
-                        let (result, requests) = count(|| code.encode_batch_family_into(
-                            EncodeFamily::ClmulFold, &messages, layout, &mut workspace, &mut output));
-                        result.unwrap();
-                        assert!(requests.is_zero(), "n={}, batch={batch}: {requests:?}", code.n());
-                        assert_eq!(test_support::encode_workspace_shape(&workspace), shape);
-                    }
-                }
-            }
-        }
-        test_support::force_scalar_encode_kernels(restore);
-    }
-}
+use gf2_coding::bch::encode::EncodeFamily;
 
 fn check_dvb(family: EncodeFamily, scalar: bool) {
     let report =
@@ -129,10 +86,12 @@ fn a_selected_bit_sliced_family_allocates_nothing_over_a_workspace() {
 
 #[test]
 fn a_selected_fold_family_allocates_nothing_over_a_workspace() {
-    assert_allocation_free(
-        fresh::FreshProcessCase::ClmulFoldAllocation,
-        EncodeFamily::ClmulFold,
-    );
+    for scalar in [false, true] {
+        assert_allocation_free(
+            fresh::FreshProcessCase::ClmulFoldAllocation(scalar),
+            EncodeFamily::ClmulFold,
+        );
+    }
 }
 
 #[test]
