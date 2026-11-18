@@ -78,6 +78,17 @@ the store edit and the merge, the documentation check and repository
 validation in the primary checkout read `main`'s copy as stale, and nobody
 repairs it there in that window, with `jit validate --fix` or otherwise.
 
+## Test budgets
+
+Task-level `scripts/cargo-ci.sh` runs nextest's `ci` profile, which reports slow
+fast-tier tests without killing them. `scripts/test-budgets-gate.sh` waits for
+a quiet host and runs the nextest steps with `CARGO_CI_BUDGET=1`, selecting
+`budget`: a default fifteen-second per-test kill and a sixty-second suite
+limit per invocation, with the configured per-binary exceptions. If foreign
+work makes the host busy during a run, the gate retries after it becomes quiet.
+The gate runner bounds the wait; a sustained busy host produces an error, not
+a test-budget verdict. GPU locking and thread reservations apply in both profiles.
+
 ## Epic documents: `active/`
 
 `active/<epic-short-id>-<slug>/` holds the prose and code of one open epic, per

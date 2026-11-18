@@ -22,6 +22,7 @@ use crate::gfp::Fp;
 #[cfg(test)]
 use crate::gfpn::quotient::{
     ConstGf125, ConstGf16, ConstGf81, Gf125QuotientConfig, Gf16QuotientConfig, Gf81QuotientConfig,
+    Gf9, Gf9Config,
 };
 #[cfg(test)]
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
@@ -1342,24 +1343,6 @@ impl ExtConfig for Gf343Config {
     type BaseField = Fp<7>;
     const NON_RESIDUE: Fp<7> = Fp::<7>::new(3);
 }
-
-/// GF(3²) as GF(3)[u]/(u² + 1); the squares modulo 3 are {0, 1}, so −1 = 2 is
-/// a non-residue.
-///
-/// Visible to the crate because the compile-time quotient declarations in
-/// `gfpn::quotient` extend this same carrier, so both quotient forms of
-/// GF(3⁴) sit over one base type.
-#[cfg(test)]
-pub(crate) struct Gf9Config;
-
-#[cfg(test)]
-impl ExtConfig for Gf9Config {
-    type BaseField = Fp<3>;
-    const NON_RESIDUE: Fp<3> = Fp::<3>::new(2);
-}
-
-#[cfg(test)]
-pub(crate) type Gf9 = QuadraticExt<Gf9Config>;
 
 /// GF(3⁴) as GF(3²)[y]/(y² − (1 + u)).
 ///

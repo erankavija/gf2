@@ -803,7 +803,10 @@ mod tests {
         let mut state = 0x2545_f491_4f6c_dd1du64;
         let mut llrs = Vec::with_capacity(frames * code.n());
         for frame in 0..frames {
-            let codeword = encoder.encode(&BitVec::random_seeded(encoder.k(), frame as u64));
+            let codeword = encoder.encode(&BitVec::random_seeded(
+                gf2_coding::traits::BlockEncoder::k(&encoder),
+                frame as u64,
+            ));
             let spread = 1.0 + frame as f32 * 0.6;
             for position in 0..codeword.len() {
                 state = state

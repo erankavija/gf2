@@ -619,13 +619,10 @@ where
 #[cfg(feature = "parallel")]
 type ProductDecodeFn = Box<dyn FnMut(&[gf2_coding::llr::Llr]) -> gf2_coding::traits::DecoderResult>;
 
-/// SplitMix64 finalizer.
+/// One SplitMix64 step from state `x`.
 #[cfg(feature = "parallel")]
-fn splitmix64(x: u64) -> u64 {
-    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
+fn splitmix64(mut x: u64) -> u64 {
+    gf2_core::rng::splitmix64(&mut x)
 }
 
 /// RNG seed of frame `frame_idx` at SNR point `point_idx`: a hash of the three

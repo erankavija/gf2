@@ -289,7 +289,12 @@ fn cpu_ldpc_decode_is_worker_and_route_invariant() {
 
     let mut source = AwgnLlrSource::new(0x86d9_260e);
     let sent: Vec<BitVec> = (0..LLR_FRAMES)
-        .map(|f| encoder.encode(&BitVec::random_seeded(encoder.k(), f as u64)))
+        .map(|f| {
+            encoder.encode(&BitVec::random_seeded(
+                gf2_coding::traits::BlockEncoder::k(&encoder),
+                f as u64,
+            ))
+        })
         .collect();
     let llrs: Vec<Vec<Llr>> = sent
         .iter()

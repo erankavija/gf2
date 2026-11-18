@@ -469,7 +469,7 @@ fn main() {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
     let encoder = LdpcEncoder::new(code.clone());
     let degrees = column_degrees(&code);
-    let k = encoder.k();
+    let k = gf2_coding::traits::BlockEncoder::k(&encoder);
     let rate = k as f64 / code.n() as f64;
     let chunks = args.frames.div_ceil(CHUNK);
     for &ebn0 in &args.ebn0 {

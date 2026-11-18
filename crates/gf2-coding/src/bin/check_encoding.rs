@@ -11,7 +11,7 @@ fn main() {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate3_5);
     let encoder = LdpcEncoder::with_cache(code.clone(), &cache);
 
-    let msg = gf2_core::BitVec::zeros(encoder.k());
+    let msg = gf2_core::BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
     let cw = encoder.encode(&msg);
 
     let is_valid = code.is_valid_codeword(&cw);

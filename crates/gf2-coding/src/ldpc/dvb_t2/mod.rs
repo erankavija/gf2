@@ -9,6 +9,7 @@ pub mod bit_interleaver;
 pub(crate) mod builder;
 pub mod cell_mapper;
 pub mod concat;
+pub mod density_evolution;
 pub(crate) mod dvb_t2_matrices;
 pub(crate) mod params;
 

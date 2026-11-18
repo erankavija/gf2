@@ -9,9 +9,7 @@
 #![cfg(any(test, feature = "test-support"))]
 
 use crate::bch::dvb_t2::{DvbBchParams, FrameSize};
-use crate::bch::encode::{
-    BchEncodeWorkspace, EncodeFamily, EncodeRegisters, SystematicKernel, SystematicLayout,
-};
+use crate::bch::encode::{BchEncodeWorkspace, EncodeRegisters, SystematicKernel, SystematicLayout};
 use crate::bch::matrix::{CachedMatrices, MatrixFill};
 use crate::bch::spec::{
     BchCode, BchLength, BinaryBchCode, DenseBchCode, DesignedDistance, RootExponent, RootSelection,
@@ -22,6 +20,7 @@ use crate::ldpc::QcRouteBounds;
 use crate::ldpc::{BatchRoute, LaneBackend, LdpcCode, LdpcEncoder, QuasiCyclicLdpc};
 use crate::llr::Llr;
 use crate::product::ExtendedBchComponent;
+use crate::traits::block::BatchEncoder;
 use crate::traits::block::{
     BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix,
     SymbolSequence,
@@ -128,10 +127,29 @@ where
 /// previous setting.
 ///
 /// One switch covers the whole bundle, so forcing it exercises the fallback
-/// arm of both [`EncodeFamily::BitsliceInterleaved`] and
-/// [`EncodeFamily::ClmulFold`] whatever the host detects.
+/// arm of both [`crate::bch::encode::EncodeFamily::BitsliceInterleaved`] and
+/// [`crate::bch::encode::EncodeFamily::ClmulFold`] whatever the host detects.
 pub fn force_scalar_encode_kernels(forced: bool) -> bool {
     crate::bch::encode::force_scalar_encode_kernels(forced)
+}
+
+/// Computes the BCH staging tile from chosen cache bytes and the active
+/// threshold inputs, without detecting the host or preparing scratch.
+/// This constant-time query cannot fail or panic.
+pub fn bch_encode_tile_capacity(
+    cache_bytes: usize,
+    staging_bytes: usize,
+    group: std::num::NonZeroUsize,
+    bitslice_available: bool,
+    threshold: usize,
+) -> std::num::NonZeroUsize {
+    crate::bch::encode::preferred_batch_tile(
+        cache_bytes,
+        staging_bytes,
+        group,
+        bitslice_available,
+        threshold,
+    )
 }
 
 /// The name of the kernel bundle a batch encode would run now,
@@ -257,7 +275,8 @@ pub fn ldpc_batch_frames() -> Vec<Vec<Llr>> {
     let mut rng = StdRng::seed_from_u64(0x5cb7_4f81);
     (0..LDPC_BATCH_FRAMES)
         .map(|f| {
-            let codeword = encoder.encode(&BitVec::random(encoder.k(), &mut rng));
+            let k = crate::traits::BlockEncoder::k(&encoder);
+            let codeword = encoder.encode(&BitVec::random(k, &mut rng));
             let sigma = SIGMAS[f % SIGMAS.len()];
             let channel = AwgnChannel::from_variance(sigma * sigma);
             let scale = 2.0 / channel.variance();
@@ -537,6 +556,34 @@ pub trait BchCorpusVisitor {
         X::Base: Send + Sync + 'static,
         S: SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync;
+
+    /// Handles the same row when its code and register storage support batch
+    /// parallelism. The default does nothing; serial visitors need no extra
+    /// bounds. Called after `visit`, with no additional code construction.
+    fn visit_parallel<X, S, M>(&mut self, _row: &BchCorpusRow, _code: &BchCode<X, S, M>)
+    where
+        X: FieldExtension + Sync,
+        X::Ext: Sync,
+        X::Base: Send + Sync + 'static,
+        S: SystematicKernel<X::Base> + Send + Sync,
+        S::Word: Send,
+        M: MatrixFill<X::Base> + Send + Sync,
+    {
+    }
+}
+
+fn visit_corpus_row<V, X, S, M>(visitor: &mut V, row: &BchCorpusRow, code: &BchCode<X, S, M>)
+where
+    V: BchCorpusVisitor,
+    X: FieldExtension + Sync,
+    X::Ext: Sync,
+    X::Base: Send + Sync + 'static,
+    S: SystematicKernel<X::Base> + Send + Sync,
+    S::Word: Send,
+    M: MatrixFill<X::Base> + Send + Sync,
+{
+    visitor.visit(row, code);
+    visitor.visit_parallel(row, code);
 }
 
 /// Constructs every predeclared corpus row and hands it to `visitor` in
@@ -561,7 +608,8 @@ pub fn visit_bch_corpus<V: BchCorpusVisitor>(visitor: &mut V) {
     };
 
     for (id, degree, distance) in [("B1", 4, 7), ("B2", 7, 21), ("B3", 8, 9)] {
-        visitor.visit(
+        visit_corpus_row(
+            visitor,
             &BchCorpusRow {
                 id,
                 construction: "primitive_narrow_sense_auto",
@@ -576,7 +624,8 @@ pub fn visit_bch_corpus<V: BchCorpusVisitor>(visitor: &mut V) {
     let etsi = BinaryPrimeExt::<u64>::new(Gf2mField::new(dvb.field_m, dvb.primitive_poly))
         .expect("the ETSI normal-frame polynomial is primitive");
     let dvb_distance = 2 * dvb.t as u64 + 1;
-    visitor.visit(
+    visit_corpus_row(
+        visitor,
         &BchCorpusRow {
             id: "B4",
             construction: "primitive_narrow_sense",
@@ -588,7 +637,8 @@ pub fn visit_bch_corpus<V: BchCorpusVisitor>(visitor: &mut V) {
     );
 
     // GF(3) symbols, length 13 dividing |GF(27)*| = 26 properly.
-    visitor.visit(
+    visit_corpus_row(
+        visitor,
         &BchCorpusRow {
             id: "N1",
             construction: "consecutive_roots_auto",
@@ -606,7 +656,8 @@ pub fn visit_bch_corpus<V: BchCorpusVisitor>(visitor: &mut V) {
     );
 
     // GF(5) symbols, length 31 dividing |GF(125)*| = 124 properly.
-    visitor.visit(
+    visit_corpus_row(
+        visitor,
         &BchCorpusRow {
             id: "N2",
             construction: "consecutive_roots_auto",
@@ -627,7 +678,8 @@ pub fn visit_bch_corpus<V: BchCorpusVisitor>(visitor: &mut V) {
     // |GF(81)*| = 80 properly.
     let gf9_modulus = select_modulus(&Fp::<3>::zero(), 2).expect("a GF(9) modulus");
     let gf9 = QuotientField::new(Fp::<3>::zero(), gf9_modulus).expect("GF(9)");
-    visitor.visit(
+    visit_corpus_row(
+        visitor,
         &BchCorpusRow {
             id: "N3",
             construction: "consecutive_roots_auto",
@@ -648,7 +700,8 @@ pub fn visit_bch_corpus<V: BchCorpusVisitor>(visitor: &mut V) {
     // witness is the degree-one extension of the selected GF(2^8).
     let gf256 = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 8)
         .expect("the registry GF(2^8) selection");
-    visitor.visit(
+    visit_corpus_row(
+        visitor,
         &BchCorpusRow {
             id: "N4",
             construction: "primitive_narrow_sense",
@@ -1046,10 +1099,8 @@ where
 ///
 /// The paths are the trait encoder, the layout-explicit entry point, the
 /// caller-workspace entry point, the allocating and caller-buffer batch entry
-/// points, and every registered [`EncodeFamily`] the representation makes
-/// available under the plan. The workspace buffer shape is captured before and
-/// after the encodes, which witnesses that the repeated path reached no
-/// allocator.
+/// points under the active family. Pointer stability witnesses storage reuse;
+/// allocation freedom is checked separately with the counting allocator.
 ///
 /// # Panics
 ///
@@ -1058,8 +1109,7 @@ where
 ///
 /// # Complexity
 ///
-/// One reduction per message and per available family, each $O(k r)$ base-field
-/// operations.
+/// A constant number of reductions per message under the active family.
 pub fn bch_encoding_contract<X, S, M>(code: &BchCode<X, S, M>, messages: &[S])
 where
     X: FieldExtension,
@@ -1067,7 +1117,9 @@ where
     M: SymbolMatrix<X::Base>,
 {
     let layout = SystematicLayout::default();
-    let mut workspace = code.encode_workspace();
+    let mut workspace = code
+        .encode_workspace()
+        .expect("encode workspace preparation");
     let shape_before = encode_workspace_shape(&workspace);
 
     let expected: Vec<S> = messages
@@ -1105,7 +1157,7 @@ where
     }
 
     let batch = code
-        .encode_batch(messages, layout)
+        .encode_batch(messages)
         .expect("the allocating batch path encodes");
     assert_eq!(
         batch, expected,
@@ -1113,30 +1165,17 @@ where
     );
 
     let mut buffered = vec![S::zeroed(code.n(), &BlockCode::symbol_zero(code)); messages.len()];
-    code.encode_batch_into(messages, layout, &mut workspace, &mut buffered)
+    code.encode_batch_into(messages, &mut workspace, &mut buffered)
         .expect("the caller-buffer batch path encodes");
     assert_eq!(
         buffered, expected,
         "the caller-buffer batch path writes the per-message codewords"
     );
 
-    let plan_families: Vec<EncodeFamily> = EncodeFamily::REGISTERED
-        .iter()
-        .copied()
-        .filter(|&family| code.encode_family_available(family, layout))
-        .collect();
     assert!(
-        plan_families.contains(&EncodeFamily::REFERENCE),
-        "the reference family is available for every plan"
+        code.encode_family_available(code.selected_encode_family(messages.len())),
+        "the active family is available"
     );
-    for family in plan_families {
-        code.encode_batch_family_into(family, messages, layout, &mut workspace, &mut buffered)
-            .unwrap_or_else(|error| panic!("family {family:?} encodes: {error}"));
-        assert_eq!(
-            buffered, expected,
-            "family {family:?} writes the reference family's codewords"
-        );
-    }
 
     assert_eq!(
         encode_workspace_shape(&workspace),

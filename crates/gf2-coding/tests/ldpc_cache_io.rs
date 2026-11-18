@@ -24,7 +24,7 @@ const MESSAGES: u64 = 8;
 const PARITY_HEADER_BOUND: usize = 1024;
 
 fn key_of(h: &SpBitMatrixDual) -> CacheKey {
-    CacheKey::from_params(h.cols(), h.cols() - h.rows(), h)
+    CacheKey::from_matrix(h)
 }
 
 /// Asserts that `dir` holds exactly the [`CacheKey::entry_files`] of `keys`,
@@ -75,7 +75,7 @@ fn assert_reload_encodes_like_a_fresh_build(name: &str, h: &SpBitMatrixDual) -> 
     let temp_dir = scratch("gf2-ldpc-cache-io");
     let key = key_of(h);
     let cache = EncodingCache::new();
-    cache.get_or_compute(key.clone(), h).expect("preprocess");
+    cache.get_or_compute(h).expect("preprocess");
     cache.save_to_directory(temp_dir.path()).unwrap();
     assert_entry_files(temp_dir.path(), &cache, std::slice::from_ref(&key));
 
@@ -98,6 +98,109 @@ fn assert_reload_encodes_like_a_fresh_build(name: &str, h: &SpBitMatrixDual) -> 
 /// A hand-built code with an all-zero last column, which no pivot can take.
 fn hand_built_code() -> SpBitMatrixDual {
     SpBitMatrixDual::from_coo(2, 5, &[(0, 0), (0, 2), (1, 1), (1, 2), (1, 3)])
+}
+
+// The third-line complete fingerprint recorded by the v1 writer for
+// hand_built_code(). The partial filename hash is independent of it.
+const LEGACY_HAND_BUILT_FINGERPRINT: &str = "28f444b04f3ba23d";
+
+fn write_v1_pair(dir: &Path, partial_hash: &str, fingerprint: Option<&str>) {
+    let stem = dir.join(format!("n5_k3_h{partial_hash}"));
+    let matrices = RuEncodingMatrices::preprocess(&hand_built_code()).unwrap();
+    matrices
+        .parity_part()
+        .save_to_file(stem.with_extension("gf2"))
+        .unwrap();
+    let line = |columns: &[usize]| {
+        columns
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut columns = format!(
+        "{}\n{}\n",
+        line(matrices.systematic_cols()),
+        line(matrices.parity_cols())
+    );
+    if let Some(fingerprint) = fingerprint {
+        columns.push_str(fingerprint);
+        columns.push('\n');
+    }
+    std::fs::write(stem.with_extension("cols"), columns).unwrap();
+}
+
+#[test]
+fn complete_legacy_identity_migrates_to_the_current_cache() {
+    let legacy = scratch("gf2-ldpc-v1");
+    write_v1_pair(legacy.path(), "42", Some(LEGACY_HAND_BUILT_FINGERPRINT));
+    let cache = EncodingCache::from_directory(legacy.path()).unwrap();
+
+    let h = hand_built_code();
+    let key = key_of(&h);
+    let migrated = cache
+        .get(&key)
+        .expect("the complete legacy identity matches");
+    let fresh = RuEncodingMatrices::preprocess(&h).unwrap();
+    let message = BitVec::ones(fresh.k());
+    assert_eq!(migrated.encode(&message), fresh.encode(&message));
+
+    let other = SpBitMatrixDual::from_coo(2, 5, &[(0, 0), (0, 2), (1, 1), (1, 2), (1, 4)]);
+    assert!(
+        cache.get(&key_of(&other)).is_none(),
+        "same size, different parity checks"
+    );
+
+    let current = scratch("gf2-ldpc-v2");
+    cache.save_to_directory(current.path()).unwrap();
+    let files = key.entry_files(current.path());
+    assert!(files
+        .parity
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("v2_"));
+    assert_entry_files(current.path(), &cache, std::slice::from_ref(&key));
+    let reloaded = EncodingCache::from_directory(current.path()).unwrap();
+    assert_eq!(
+        reloaded.get(&key).unwrap().encode(&message),
+        fresh.encode(&message)
+    );
+}
+
+#[test]
+fn legacy_entry_without_a_complete_identity_is_a_miss() {
+    for fingerprint in [None, Some("unparseable")] {
+        let legacy = scratch("gf2-ldpc-v1");
+        write_v1_pair(legacy.path(), "42", fingerprint);
+        let cache = EncodingCache::from_directory(legacy.path()).unwrap();
+        assert!(cache.get(&key_of(&hand_built_code())).is_none());
+        assert_eq!(cache.stats().entries, 0);
+    }
+}
+
+#[test]
+fn duplicate_legacy_candidates_are_a_miss_until_a_current_entry_exists() {
+    let legacy = scratch("gf2-ldpc-v1");
+    for partial_hash in ["42", "43"] {
+        write_v1_pair(
+            legacy.path(),
+            partial_hash,
+            Some(LEGACY_HAND_BUILT_FINGERPRINT),
+        );
+    }
+    let h = hand_built_code();
+    let key = key_of(&h);
+    let cache = EncodingCache::from_directory(legacy.path()).unwrap();
+    assert!(cache.get(&key).is_none());
+    assert_eq!(cache.stats().entries, 0);
+
+    cache.get_or_compute(&h).unwrap();
+    cache.save_to_directory(legacy.path()).unwrap();
+    let reloaded = EncodingCache::from_directory(legacy.path()).unwrap();
+    assert!(reloaded.get(&key).is_some());
+    assert_eq!(reloaded.stats().entries, 1);
 }
 
 #[test]
@@ -148,15 +251,16 @@ fn test_cache_load_is_fast() {
     let cache1 = EncodingCache::new();
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
     let h = code.parity_check_matrix();
-    cache1.get_or_compute(key_of(h), h).expect("preprocess");
+    cache1.get_or_compute(h).expect("preprocess");
     cache1.save_to_directory(temp_dir.path()).unwrap();
 
     let start = std::time::Instant::now();
     let cache2 = EncodingCache::from_directory(temp_dir.path()).unwrap();
     let load_time = start.elapsed();
 
+    let key = CacheKey::from_code(&code);
     let start = std::time::Instant::now();
-    let matrices = cache2.get(&key_of(h));
+    let matrices = cache2.get(&key);
     let lookup_time = start.elapsed();
     assert!(matrices.is_some(), "entry must be present after load");
 
@@ -202,7 +306,7 @@ fn test_load_dvb_t2_cache() {
 
     for (frame_size, rate, code) in ldpc_dvb_t2_codes() {
         let start = std::time::Instant::now();
-        let matrices = cache.get(&key_of(code.parity_check_matrix()));
+        let matrices = cache.get(&CacheKey::from_code(&code));
         let duration = start.elapsed();
 
         println!("{:?} {:?}: {:?}", frame_size, rate, duration);
@@ -236,7 +340,7 @@ fn test_entry_without_column_selection_is_not_loaded() {
     let h = hand_built_code();
     let key = key_of(&h);
     let cache = EncodingCache::new();
-    cache.get_or_compute(key.clone(), &h).expect("preprocess");
+    cache.get_or_compute(&h).expect("preprocess");
     cache.save_to_directory(temp_dir.path()).unwrap();
     std::fs::remove_file(key.entry_files(temp_dir.path()).columns).unwrap();
     let reloaded = EncodingCache::from_directory(temp_dir.path()).unwrap();

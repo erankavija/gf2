@@ -24,8 +24,8 @@ fn main() {
     );
     println!(
         "   Parameters: n={}, k={}\n",
-        encoder_no_cache.n(),
-        encoder_no_cache.k()
+        gf2_coding::traits::BlockEncoder::n(&encoder_no_cache),
+        gf2_coding::traits::BlockEncoder::k(&encoder_no_cache)
     );
 
     println!("2. With cache (first call):");
@@ -54,7 +54,7 @@ fn main() {
 
     println!("4. Encoding performance (all encoders work the same):");
 
-    let message = BitVec::zeros(encoder_no_cache.k());
+    let message = BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder_no_cache));
 
     let start = Instant::now();
     let codeword = encoder_no_cache.encode(&message);

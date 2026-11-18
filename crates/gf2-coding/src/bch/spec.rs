@@ -25,6 +25,7 @@ use gf2_core::{BitMatrix, BitVec};
 use crate::bch::error::BchError;
 use crate::error::CodeError;
 use crate::traits::block::{BlockCode, SymbolMatrix, SymbolSequence};
+use crate::CodeFingerprint;
 
 /// A nonzero caller-supplied cyclic-code length.
 ///
@@ -332,9 +333,8 @@ where
     /// coefficient is nonzero, packed little-endian; the packed encoder's
     /// register words, derived once rather than per encode.
     packed_low: Box<[u64]>,
-    /// The [`encode_stamp`](crate::bch::encode::encode_stamp) every encode
-    /// workspace of this code carries.
-    encode_stamp: u64,
+    /// Content identity shared by BCH encoder and decoder workspaces.
+    fingerprint: CodeFingerprint,
     defining_set: Box<[RootExponent]>,
     distance_bound: BchDistanceBound,
     correction_radius: usize,
@@ -646,9 +646,8 @@ where
         &self.packed_low
     }
 
-    /// The fingerprint an encode workspace of this code carries.
-    pub(crate) fn encode_stamp(&self) -> u64 {
-        self.encode_stamp
+    pub(crate) fn fingerprint(&self) -> CodeFingerprint {
+        self.fingerprint
     }
 
     /// Returns the closed defining set in ascending exponent order.
@@ -1181,8 +1180,14 @@ where
     let correction_radius = distance_bound.consecutive_root_count / 2;
 
     let packed_low = crate::bch::encode::packed_low_words(&generator, degree);
-    let encode_stamp =
-        crate::bch::encode::encode_stamp(length, dimension, &derived.extension, &defining_set);
+    let fingerprint = code_fingerprint(
+        length,
+        dimension,
+        &derived.extension,
+        &derived.root,
+        &defining_set,
+        &generator,
+    );
     Ok(BchCode {
         extension: derived.extension,
         root: derived.root,
@@ -1190,12 +1195,41 @@ where
         dimension,
         generator,
         packed_low,
-        encode_stamp,
+        fingerprint,
         defining_set,
         distance_bound,
         correction_radius,
         representation: PhantomData,
     })
+}
+
+fn code_fingerprint<X: FieldExtension>(
+    length: usize,
+    dimension: usize,
+    extension: &X,
+    root: &X::Ext,
+    defining_set: &[RootExponent],
+    generator: &FieldPoly<X::Base>,
+) -> CodeFingerprint {
+    let mut fingerprint = CodeFingerprint::new();
+    fingerprint.mix(length as u64);
+    fingerprint.mix(dimension as u64);
+    fingerprint.field(extension.base_id());
+    fingerprint.field(extension.ext_id());
+    // The decoder interprets the defining exponents relative to this root.
+    let mut coordinates = Vec::new();
+    root.write_prime_coords(&mut coordinates);
+    fingerprint.coordinates(&coordinates);
+    fingerprint.mix(defining_set.len() as u64);
+    for exponent in defining_set {
+        fingerprint.mix(exponent.get());
+    }
+    fingerprint.mix(generator.len() as u64);
+    for coefficient in generator.iter() {
+        coefficient.write_prime_coords(&mut coordinates);
+        fingerprint.coordinates(&coordinates);
+    }
+    fingerprint
 }
 
 /// Finds the canonical longest cyclic run of consecutive exponents.

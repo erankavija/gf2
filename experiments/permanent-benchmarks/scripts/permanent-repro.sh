@@ -31,8 +31,11 @@
 #   - Python 3 (REQUIRED): drives the S3 CSV assembly, the T27 plot step
 #     (matplotlib 3.10.x), and the provenance.json rewrite. The script
 #     fail-fast aborts if python3 is unavailable.
-#   - ROCm / hipcc for GPU steps S5 and S1g (auto-skipped if absent or
-#     GF2_PERMANENT_REPRO_SKIP_GPU=1 is set)
+#   - ROCm and a compatible GPU for steps S5 and S1g. The HIP build's
+#     resolver checks for an executable hipcc under ROCM_PATH/bin (by
+#     default /opt/rocm/bin), then on PATH. A relative ROCM_PATH is resolved
+#     from crates/gf2-kernels-hip. The script skips GPU steps if no compiler
+#     is found or GF2_PERMANENT_REPRO_SKIP_GPU=1 is set.
 #
 # Runtime depends on the selected CPU, GPU, and optional offline workloads.
 #
@@ -103,8 +106,8 @@ skip_gpu=0
 if [[ "${GF2_PERMANENT_REPRO_SKIP_GPU:-0}" == "1" ]]; then
     echo "=== GF2_PERMANENT_REPRO_SKIP_GPU=1 set — GPU steps S5 and S1g will be skipped ==="
     skip_gpu=1
-elif ! command -v hipcc &>/dev/null; then
-    echo "=== hipcc not found on PATH — GPU steps S5 and S1g will be skipped ==="
+elif ! /bin/sh "${REPO_ROOT}/crates/gf2-kernels-hip/find-rocm.sh" >/dev/null; then
+    echo "=== hipcc not found — GPU steps S5 and S1g will be skipped ==="
     echo "    (Set GF2_PERMANENT_REPRO_SKIP_GPU=1 to suppress this message)"
     skip_gpu=1
 fi
@@ -128,13 +131,8 @@ fi
 
 echo ""
 echo "=== step 1: workspace build ==="
-# IMPORTANT: do NOT use --all-features. gf2-algebra's `hip` feature
-# (crates/gf2-algebra/Cargo.toml) pulls in gf2-kernels-hip, whose
-# build.rs unconditionally invokes /opt/rocm/bin/hipcc — that breaks
-# the CPU-only / GF2_PERMANENT_REPRO_SKIP_GPU=1 path at build time,
-# before any GPU-skip logic runs. We therefore build an explicit
-# non-hip CPU feature set. `hip` is added to the GPU harness builds
-# (steps 4a/4b) only when GPU steps are actually enabled.
+# The workspace build uses CPU features so it can run without hipcc.
+# The GPU harness builds (steps 4a/4b) add `hip` when GPU steps are enabled.
 #
 # CPU feature set: gf2-algebra default is [simd, parallel, f5, f7];
 # the criterion bench needs `test-support` (and `simd`), the examples

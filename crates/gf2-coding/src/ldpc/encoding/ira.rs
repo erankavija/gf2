@@ -98,30 +98,40 @@ impl IraEncoder {
             info.len(),
             self.k
         );
+        let mut syndrome = BitVec::zeros(self.m);
+        let mut parity = BitVec::zeros(self.m);
+        let mut codeword = BitVec::zeros(self.n);
+        self.encode_with(info, &mut syndrome, &mut parity, &mut codeword);
+        codeword
+    }
 
-        let mut s = vec![false; self.m];
+    /// Writes the codeword of `info` into `codeword`, using `syndrome` and
+    /// `parity` as scratch, in O(nnz + n) without allocating.
+    ///
+    /// The caller supplies `info.len() == k`, `codeword.len() == n` and
+    /// `syndrome.len() == parity.len() == m`; other lengths panic or leave
+    /// unspecified bits.
+    pub(crate) fn encode_with(
+        &self,
+        info: &BitVec,
+        syndrome: &mut BitVec,
+        parity: &mut BitVec,
+        codeword: &mut BitVec,
+    ) {
         for (p, vars) in self.check_info_vars.iter().enumerate() {
             let mut acc = false;
             for &v in vars {
                 acc ^= info.get(v);
             }
-            s[p] = acc;
+            syndrome.set(p, acc);
         }
-
-        let mut par = vec![false; self.m];
-        par[0] = s[0];
-        for p in 1..self.m {
-            par[p] = s[p] ^ par[p - 1];
+        let mut accumulated = false;
+        for p in 0..self.m {
+            accumulated ^= syndrome.get(p);
+            parity.set(p, accumulated);
         }
-
-        let mut cw = BitVec::with_capacity(self.n);
-        for i in 0..self.k {
-            cw.push_bit(info.get(i));
-        }
-        for &bit in &par {
-            cw.push_bit(bit);
-        }
-        cw
+        codeword.copy_bits(0, info, 0, self.k);
+        codeword.copy_bits(self.k, parity, 0, self.m);
     }
 
     /// Returns the codeword length n.

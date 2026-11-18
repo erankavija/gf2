@@ -26,18 +26,18 @@ AFF3CT's static library and compiles bchlib from the trees `GF2_SRSRAN_ROOT`,
 `GF2_AFF3CT_ROOT` and `GF2_BCHLIB_ROOT` name, all `-O3 -march=native`; gf2
 builds with `-C target-cpu=native`.
 
-[`cutover.sh`](cutover.sh) times the BCH cutover (@/issue/fd9d5416): gf2 at
-the pre-cutover revision and at HEAD, and the external baselines, on the
-epic's two workloads, W1 batch encoding at batch 1, 16, 256 and 4096 and W2
-generator-matrix materialization, over the five rows of
-[`src/cutover/harness.rs`](src/cutover/harness.rs). Each revision is extracted
-with `git archive` under `target/` and builds the `bch_cutover` example of
-`gf2-coding` from [`cutover/main.rs`](cutover/main.rs), the harness and its
-adapter: [`cutover/pre.rs`](cutover/pre.rs) over the legacy
-`BchEncoder::encode_batch` and `BchCode::generator_matrix`, and
-[`src/cutover/current.rs`](src/cutover/current.rs) over `BchCode::encode_batch`,
-the shipped DVB-T2 encoder and `generator_matrix`. Both write the descending
-`[message | parity]` layout, the legacy encoder's only one. The external arms
+[`cutover.sh`](cutover.sh) compares the current gf2 BCH encoders with external
+baselines on W1 batch encoding at batch 1, 16, 256 and 4096 and W2 generator
+materialization, over the rows of [`src/cutover/harness.rs`](src/cutover/harness.rs).
+It extracts the current committed sources under `target/` and builds the
+`bch_cutover` example from [`cutover/main.rs`](cutover/main.rs), the harness and
+[`src/cutover/current.rs`](src/cutover/current.rs). W1 times
+`BatchEncoder::encode_batch_into` with a reused workspace and preallocated
+codewords, and `BatchEncoder::encode_batch` with owning outputs. Charter D-7
+counts the caller-buffer row.
+Both `LayoutView` and `DvbT2BchCode` declare descending `[message | parity]`
+coordinates. W2 calls `generator_matrix`.
+The external arms
 are bchlib (`@/citation/Bchlib2026`; runtime and const-parameter builds) and
 AFF3CT (`@/citation/Cassagne2019`) `Encoder_BCH` and `Encoder_BCH_inter` at
 int8 and int32 on W1, and M4RI version 20260122 (`@/citation/AlbrechtBard2026`;
@@ -46,8 +46,10 @@ int8 and int32 on W1, and M4RI version 20260122 (`@/citation/AlbrechtBard2026`;
 on W2. AFF3CT 4.7.0 has no generator-matrix entry point, so the AFF3CT W2 arm
 is harness-composed: it encodes the unit messages in waves and packs each
 codeword into the zeroed packed matrix inside the timed call, the output
-contract gf2's timed `generator_matrix` meets. The table reports each library's fastest configuration per cell. Every configuration's
-output digest must equal the current revision's. Rounds of all arms
-interleave, and a row gives the median and range over rounds; a configuration
-whose projected call exceeds `CUTOVER_CALL_BUDGET_S` is reported as a
-projection and not run.
+contract gf2's timed `generator_matrix` meets. Each gf2 row carries a ratio
+and verdict against each external arm's fastest valid configuration in that
+cell. The table also reports those external configurations. Timed
+configurations must produce a stable digest over the interleaved rounds and
+match the gf2 digest when one is available. A row gives the median and range
+over rounds. Calls projected to exceed `CUTOVER_CALL_BUDGET_S` are reported
+as projections.

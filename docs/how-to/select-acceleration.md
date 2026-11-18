@@ -35,9 +35,7 @@ detect in every build. The `avx2` and `avx512` features of `gf2-kernels-simd`
 gate no code. To pin scalar code on a SIMD-capable host, build `gf2-core` with
 `default-features = false` and no dependency enabling `gf2-core/simd` (for
 `gf2-coding`, `default-features = false` as well), construct the demapper with
-`FastGrayQamDemapper::new_with_scalar_kernel`, and for BCH encoding either
-name a portable family per call with `BchCode::encode_batch_family_into`
-(`EncodeFamily::TableRemainder` or `EncodeFamily::REFERENCE`) or install a
+`FastGrayQamDemapper::new_with_scalar_kernel`, and for BCH encoding install a
 coding tuning section whose `bitslice_interleaved_min_batch` and
 `clmul_fold_min_batch` are `usize::MAX`. The default section selects those two
 families, which run the detected BCH encode kernels.
@@ -123,6 +121,12 @@ let prepared = PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance 
     .build()?;
 tuning::install(prepared)?;
 ```
+
+Construct the code and its `LayoutView` after installation. Import
+`gf2_coding::traits::block::BatchEncoder`, prepare scratch with
+`code.encode_workspace()?`, and call `code.encode_batch_into(&messages,
+&mut workspace, &mut codewords)?`. `selected_encode_family(batch_len)` reports
+the family in that code's declared layout; no encode call forces a family.
 
 ### Route LDPC batch decoding
 

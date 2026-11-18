@@ -7,9 +7,25 @@ mod richardson_urbanke;
 pub use cache::{CacheEntryFiles, CacheKey, CacheStats, EncodingCache};
 pub(crate) use ira::IraEncoder;
 pub(crate) use richardson_urbanke::SystematicReduction;
-pub use richardson_urbanke::{PreprocessError, RuEncodingMatrices};
+pub use richardson_urbanke::{PreprocessError, RuEncodeWorkspace, RuEncodingMatrices};
 
 use gf2_core::sparse::SpBitMatrixDual;
+
+/// Fingerprints the dimensions and every row's columns in O(m + nnz).
+/// This is the complete identity recorded by the v1 cache writer.
+pub(crate) fn parity_check_fingerprint(h: &SpBitMatrixDual) -> crate::CodeFingerprint {
+    let mut fingerprint = crate::CodeFingerprint::new();
+    fingerprint.mix(h.cols() as u64);
+    fingerprint.mix(h.rows() as u64);
+    for row in 0..h.rows() {
+        let columns = h.row_iter(row);
+        fingerprint.mix(columns.len() as u64);
+        for col in columns {
+            fingerprint.mix(col as u64);
+        }
+    }
+    fingerprint
+}
 
 /// The codeword positions of the message bits of the code with parity-check
 /// matrix `h`, ascending: the `message_cols` of its [`SystematicReduction`].

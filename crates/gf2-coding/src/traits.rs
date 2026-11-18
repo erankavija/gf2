@@ -18,7 +18,7 @@ pub mod block {
     //! The canonical static block-code interfaces.
     //! A code declares its symbol field through [`BlockCode::Symbol`] and its
     //! storage through [`BlockCode::Symbols`]; the capability traits
-    //! [`BlockEncoder`], [`GeneratorMatrixAccess`], and
+    //! [`BlockEncoder`], [`BatchEncoder`], [`GeneratorMatrixAccess`], and
     //! [`ParityCheckMatrixAccess`] refine it. A code over `GF(2)` selects
     //! `Fp<2>` with [`BitVec`] and [`BitMatrix`] and is then recognized by the
     //! marker traits [`BinaryBlockCode`], [`BinaryGeneratorMatrixAccess`], and
@@ -375,6 +375,265 @@ pub mod block {
         }
     }
 
+    /// Batch encoding in the declared symbol field and coordinate layout.
+    ///
+    /// Results preserve input order and equal scalar encoding. Implementors
+    /// validate all shapes, runtime fields and workspace compatibility before
+    /// writes, including on empty reused calls. Execution errors may leave any
+    /// subset of outputs written; scratch remains reusable. Mixed field
+    /// presentations within one sequence are caller error with unspecified results.
+    ///
+    /// Implementors state preparation, compatibility, encode complexity and
+    /// allocation costs. The defaults allocate owning outputs and workspaces;
+    /// output reuse alone promises no allocation bound. Empty owning calls
+    /// return without staging allocation.
+    ///
+    /// # Errors
+    ///
+    /// Propagates preparation and encoding errors. Shape and field rejection
+    /// leaves outputs untouched. Parallel reuse requires at least one workspace,
+    /// even for an empty batch, and reports the earliest partition's execution
+    /// error after all partitions finish.
+    ///
+    /// # Panics
+    ///
+    /// Valid calls do not panic apart from documented backend behavior and
+    /// Rust allocator failure.
+    pub trait BatchEncoder: BlockCode {
+        /// Prepared scratch, reusable for compatible codes and changed inputs.
+        type EncodeWorkspace;
+        /// Preparation, validation and execution failure.
+        type EncodeError: std::error::Error + From<CodeError>;
+
+        /// Prepares scratch for repeated caller-buffer encoding.
+        ///
+        /// # Errors
+        ///
+        /// Reports code-specific preparation or unrepresentable storage errors.
+        /// Preparation and storage complexity are implementation-specific.
+        fn encode_workspace(&self) -> Result<Self::EncodeWorkspace, Self::EncodeError>;
+
+        /// Prepares independent scratch for each worker.
+        ///
+        /// # Errors
+        ///
+        /// Propagates workspace construction errors. Costs `workers` workspace
+        /// constructions and one vector allocation unless overridden.
+        fn encode_workspaces(
+            &self,
+            workers: std::num::NonZeroUsize,
+        ) -> Result<Vec<Self::EncodeWorkspace>, Self::EncodeError> {
+            (0..workers.get())
+                .map(|_| self.encode_workspace())
+                .collect()
+        }
+
+        /// Preferred bounded staging tile, one unless an implementation groups frames.
+        /// This query does not prepare scratch or encode messages.
+        fn encode_batch_granularity(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MIN
+        }
+
+        /// Encodes in input order into newly constructed outputs.
+        ///
+        /// # Errors
+        ///
+        /// Propagates preparation and `_into` errors. Costs output construction,
+        /// workspace preparation, validation and the encodes.
+        fn encode_batch(
+            &self,
+            messages: &[Self::Symbols],
+        ) -> Result<Vec<Self::Symbols>, Self::EncodeError> {
+            if messages.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut outputs = batch_outputs(self, messages.len());
+            let mut workspace = self.encode_workspace()?;
+            self.encode_batch_into(messages, &mut workspace, &mut outputs)?;
+            Ok(outputs)
+        }
+
+        /// Encodes into sized caller outputs using prepared scratch.
+        ///
+        /// # Errors
+        ///
+        /// Validates every argument before writes, including scratch on an empty
+        /// call. Execution errors permit partial output and leave scratch reusable.
+        /// Costs validation plus encodes; implementations document tighter bounds.
+        fn encode_batch_into(
+            &self,
+            messages: &[Self::Symbols],
+            workspace: &mut Self::EncodeWorkspace,
+            codewords: &mut [Self::Symbols],
+        ) -> Result<(), Self::EncodeError>;
+
+        /// Allocates outputs and worker scratch, then encodes contiguous partitions.
+        ///
+        /// # Errors
+        ///
+        /// Propagates preparation and parallel `_into` errors. Costs output and
+        /// worker construction, batch and worker validation, dispatch and encodes.
+        fn encode_batch_parallel(
+            &self,
+            messages: &[Self::Symbols],
+            workers: std::num::NonZeroUsize,
+        ) -> Result<Vec<Self::Symbols>, Self::EncodeError>
+        where
+            Self: Sync,
+            Self::Symbol: Send + Sync,
+            Self::Symbols: Send + Sync,
+            Self::EncodeWorkspace: Send,
+            Self::EncodeError: Send,
+        {
+            if messages.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut outputs = batch_outputs(self, messages.len());
+            let mut workspaces = self.encode_workspaces(workers)?;
+            self.encode_batch_parallel_into(messages, &mut workspaces, &mut outputs)?;
+            Ok(outputs)
+        }
+
+        /// Encodes contiguous partitions into caller outputs using worker scratch.
+        ///
+        /// Under `parallel`, partitions run in the pool; otherwise they run on
+        /// the calling thread. All workspaces are validated before dispatch,
+        /// including excess workers and empty batches. Error transport allocates
+        /// nothing and selects the lowest input partition start.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`CodeError::BufferLengthMismatch`] for empty scratch or bad
+        /// dimensions, field mismatches, and implementation-specific workspace or
+        /// execution errors. Costs batch and worker validation, dispatch and encodes.
+        fn encode_batch_parallel_into(
+            &self,
+            messages: &[Self::Symbols],
+            workspaces: &mut [Self::EncodeWorkspace],
+            codewords: &mut [Self::Symbols],
+        ) -> Result<(), Self::EncodeError>
+        where
+            Self: Sync,
+            Self::Symbol: Send + Sync,
+            Self::Symbols: Send + Sync,
+            Self::EncodeWorkspace: Send,
+            Self::EncodeError: Send,
+        {
+            if workspaces.is_empty() {
+                return Err(CodeError::BufferLengthMismatch {
+                    expected: 1,
+                    actual: 0,
+                }
+                .into());
+            }
+            validate_batch(self, messages, codewords)?;
+            for workspace in workspaces.iter_mut() {
+                self.encode_batch_into(&[], workspace, &mut [])?;
+            }
+            let failure = std::sync::Mutex::new(None::<(usize, Self::EncodeError)>);
+            gf2_core::compute::for_each_partition(
+                batch_partition_dispatch(),
+                codewords,
+                workspaces,
+                |workspace, range, outputs| {
+                    let start = range.start;
+                    if let Err(error) = self.encode_batch_into(&messages[range], workspace, outputs)
+                    {
+                        let mut first = failure.lock().expect("batch error mutex is not poisoned");
+                        if first.as_ref().is_none_or(|(index, _)| start < *index) {
+                            *first = Some((start, error));
+                        }
+                    }
+                },
+            );
+            match failure
+                .into_inner()
+                .expect("batch error mutex is not poisoned")
+            {
+                Some((_, error)) => Err(error),
+                None => Ok(()),
+            }
+        }
+    }
+
+    pub(crate) fn batch_partition_dispatch() -> gf2_core::compute::PartitionDispatch {
+        if cfg!(feature = "parallel") {
+            gf2_core::compute::PartitionDispatch::Pool
+        } else {
+            gf2_core::compute::PartitionDispatch::CallingThread
+        }
+    }
+
+    pub(crate) fn batch_outputs<C: BlockCode + ?Sized>(code: &C, count: usize) -> Vec<C::Symbols> {
+        (0..count)
+            .map(|_| C::Symbols::zeroed(code.n(), &code.symbol_zero()))
+            .collect()
+    }
+
+    pub(crate) fn validate_batch<C: BlockCode + ?Sized>(
+        code: &C,
+        messages: &[C::Symbols],
+        outputs: &[C::Symbols],
+    ) -> Result<(), CodeError> {
+        validate_batch_shape(code.k(), code.n(), &code.symbol_zero(), messages, outputs)
+    }
+
+    pub(crate) fn validate_batch_shape<F: FieldIdentity, S: SymbolSequence<F>>(
+        k: usize,
+        n: usize,
+        zero: &F,
+        messages: &[S],
+        outputs: &[S],
+    ) -> Result<(), CodeError> {
+        if messages.len() != outputs.len() {
+            return Err(CodeError::BufferLengthMismatch {
+                expected: messages.len(),
+                actual: outputs.len(),
+            });
+        }
+        let runtime_field = F::field_id_hint().is_none().then(|| zero.field_id());
+        for (message, output) in messages.iter().zip(outputs) {
+            for (expected, actual) in [(k, message.len()), (n, output.len())] {
+                if expected != actual {
+                    return Err(CodeError::BufferLengthMismatch { expected, actual });
+                }
+            }
+            if let Some(expected) = &runtime_field {
+                validate_runtime_symbol_field(expected, message)?;
+                validate_runtime_symbol_field(expected, output)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Typed fields need no scan; a runtime sequence carries its first symbol's
+    /// field identity. Mixing presentations within one sequence is caller error.
+    pub(crate) fn validate_symbol_field<F: FieldIdentity, S: SymbolSequence<F>>(
+        zero: &F,
+        symbols: &S,
+    ) -> Result<(), CodeError> {
+        if F::field_id_hint().is_some() {
+            return Ok(());
+        }
+        validate_runtime_symbol_field(&zero.field_id(), symbols)
+    }
+
+    fn validate_runtime_symbol_field<F: FieldIdentity, S: SymbolSequence<F>>(
+        expected: &FieldId,
+        symbols: &S,
+    ) -> Result<(), CodeError> {
+        if let Some(symbol) = symbols.get(0) {
+            let found = symbol.field_id();
+            if *expected != found {
+                return Err(CodeError::FieldMismatch {
+                    expected: expected.clone(),
+                    found,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Provides a canonical generator matrix.
     pub trait GeneratorMatrixAccess: BlockCode {
         /// The matrix representation used for the generator.
@@ -521,6 +780,147 @@ pub mod block {
         use super::*;
         use crate::error::RepresentationId;
         use crate::traits::compat::binary_v1;
+
+        /// Checks owning, reused and parallel batch results against `oracle` at
+        /// batch lengths 0, 1, 63, 64 and 65, including changed inputs and atomic
+        /// shape, field and workspace rejection. `message` supplies a distinct
+        /// valid input per index. `incompatible_workspace` must be rejected even
+        /// on empty calls. Runtime-field carriers supply `foreign_zero` from a
+        /// different field presentation; statically typed fields pass `None`.
+        ///
+        /// # Panics
+        ///
+        /// Panics when encoding fails or departs from the batch contract.
+        ///
+        /// # Complexity
+        ///
+        /// A bounded number of batches per length and worker count, plus scalar
+        /// oracle calls and output construction.
+        pub fn batch_encoder_contract<C>(
+            code: &C,
+            message: impl Fn(usize) -> C::Symbols,
+            oracle: impl Fn(&C::Symbols) -> C::Symbols,
+            mut incompatible_workspace: C::EncodeWorkspace,
+            foreign_zero: Option<C::Symbol>,
+        ) where
+            C: BatchEncoder + Sync,
+            C::Symbol: Send + Sync,
+            C::Symbols: Send + Sync,
+            C::EncodeWorkspace: Send,
+            C::EncodeError: Send,
+        {
+            use std::num::NonZeroUsize;
+            assert!(C::Symbol::field_id_hint().is_some() || foreign_zero.is_some());
+            let mut workspace = code.encode_workspace().unwrap();
+            let mut pools: Vec<_> = [1, 3, 66]
+                .into_iter()
+                .map(|workers| {
+                    code.encode_workspaces(NonZeroUsize::new(workers).unwrap())
+                        .unwrap()
+                })
+                .collect();
+            assert!(code
+                .encode_batch_into(&[], &mut incompatible_workspace, &mut [])
+                .is_err());
+            let valid = vec![message(0), message(1)];
+            let mut outputs: Vec<_> = valid.iter().map(&oracle).collect();
+            let unchanged = outputs.clone();
+            assert!(code
+                .encode_batch_into(&valid, &mut incompatible_workspace, &mut outputs)
+                .is_err());
+            assert_eq!(outputs, unchanged);
+            let mut invalid_workers = code
+                .encode_workspaces(NonZeroUsize::new(2).unwrap())
+                .unwrap();
+            invalid_workers.push(incompatible_workspace);
+            assert!(code
+                .encode_batch_parallel_into(&[], &mut invalid_workers, &mut [])
+                .is_err());
+            // The incompatible workspace is an excess worker for this batch.
+            assert!(code
+                .encode_batch_parallel_into(&valid, &mut invalid_workers, &mut outputs)
+                .is_err());
+            assert_eq!(outputs, unchanged);
+            if let Some(foreign_zero) = foreign_zero {
+                assert_ne!(foreign_zero.field_id(), code.symbol_zero().field_id());
+                let mut foreign_messages = valid.clone();
+                foreign_messages[1] = C::Symbols::zeroed(code.k(), &foreign_zero);
+                for parallel in [false, true] {
+                    let result = if parallel {
+                        code.encode_batch_parallel_into(
+                            &foreign_messages,
+                            &mut pools[1],
+                            &mut outputs,
+                        )
+                    } else {
+                        code.encode_batch_into(&foreign_messages, &mut workspace, &mut outputs)
+                    };
+                    assert!(result.is_err());
+                    assert_eq!(outputs, unchanged);
+                }
+                outputs[1] = C::Symbols::zeroed(code.n(), &foreign_zero);
+                let unchanged = outputs.clone();
+                for parallel in [false, true] {
+                    let result = if parallel {
+                        code.encode_batch_parallel_into(&valid, &mut pools[1], &mut outputs)
+                    } else {
+                        code.encode_batch_into(&valid, &mut workspace, &mut outputs)
+                    };
+                    assert!(result.is_err());
+                    assert_eq!(outputs, unchanged);
+                }
+            }
+            for len in [0, 1, 63, 64, 65] {
+                let mut messages: Vec<_> = (0..len).map(&message).collect();
+                for _ in 0..2 {
+                    let expected: Vec<_> = messages.iter().map(&oracle).collect();
+                    assert_eq!(code.encode_batch(&messages).unwrap(), expected);
+                    let mut outputs = vec![C::Symbols::zeroed(code.n(), &code.symbol_zero()); len];
+                    code.encode_batch_into(&messages, &mut workspace, &mut outputs)
+                        .unwrap();
+                    assert_eq!(outputs, expected);
+                    assert_eq!(
+                        code.encode_batch_parallel(&messages, NonZeroUsize::new(3).unwrap())
+                            .unwrap(),
+                        expected
+                    );
+                    for scratch in &mut pools {
+                        code.encode_batch_parallel_into(&messages, scratch, &mut outputs)
+                            .unwrap();
+                        assert_eq!(outputs, expected);
+                    }
+                    assert!(code
+                        .encode_batch_parallel_into(&messages, &mut [], &mut outputs)
+                        .is_err());
+                    messages.reverse();
+                }
+            }
+            let messages = vec![
+                message(0),
+                C::Symbols::zeroed(code.k() + 1, &code.symbol_zero()),
+            ];
+            let mut outputs = vec![oracle(&messages[0]); 2];
+            let unchanged = outputs.clone();
+            assert!(code
+                .encode_batch_into(&messages, &mut workspace, &mut outputs)
+                .is_err());
+            assert_eq!(outputs, unchanged);
+            let valid = vec![message(1), message(2)];
+            assert!(code
+                .encode_batch_into(&valid, &mut workspace, &mut outputs[..1])
+                .is_err());
+            assert_eq!(outputs, unchanged);
+            outputs[1] = C::Symbols::zeroed(code.n() + 1, &code.symbol_zero());
+            let unchanged = outputs.clone();
+            assert!(code
+                .encode_batch_into(&valid, &mut workspace, &mut outputs)
+                .is_err());
+            assert_eq!(outputs, unchanged);
+            outputs[1] = C::Symbols::zeroed(code.n(), &code.symbol_zero());
+            code.encode_batch_into(&valid, &mut workspace, &mut outputs)
+                .unwrap();
+            assert_eq!(outputs, valid.iter().map(oracle).collect::<Vec<_>>());
+        }
 
         /// Asserts the [`SymbolSequence`] storage contract for `S` at the
         /// word-boundary lengths 0, 1, 63, 64, and 65.

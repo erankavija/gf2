@@ -1,9 +1,16 @@
 //! Systematic LDPC encoding from a dense parity matrix.
 
+use crate::error::CodeError;
+use crate::traits::block::{validate_batch, BatchEncoder, BlockCode};
+use crate::CodeFingerprint;
 use gf2_core::alg::rref::rref;
+use gf2_core::compute::{ComputeBackend, CpuBackend};
+use gf2_core::gfp::Fp;
 use gf2_core::sparse::SpBitMatrixDual;
 use gf2_core::{BitMatrix, BitVec};
 use std::fmt;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 /// Error types for encoding preprocessing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +100,8 @@ pub struct RuEncodingMatrices {
     parity_cols: Vec<usize>,
     /// Whether this is a systematic code
     is_systematic: bool,
+    /// Content fingerprint over the dimensions, `P` and both column maps.
+    fingerprint: CodeFingerprint,
 }
 
 impl RuEncodingMatrices {
@@ -170,15 +179,7 @@ impl RuEncodingMatrices {
             nnz, density
         );
 
-        Ok(Self {
-            k,
-            n,
-            r: m,
-            parity_matrix: p,
-            systematic_cols: message_cols,
-            parity_cols,
-            is_systematic: true,
-        })
+        Ok(Self::assemble(k, n, p, message_cols, parity_cols))
     }
 
     /// Encodes `message` (length k) into the length-n codeword that carries the
@@ -197,58 +198,9 @@ impl RuEncodingMatrices {
         );
 
         let parity = self.parity_matrix.matvec_transpose(message);
-
         let mut codeword = BitVec::zeros(self.n);
-
-        for (i, &col) in self.systematic_cols.iter().enumerate() {
-            codeword.set(col, message.get(i));
-        }
-
-        for (j, &col) in self.parity_cols.iter().enumerate() {
-            codeword.set(col, parity.get(j));
-        }
-
+        self.scatter(message, &parity, &mut codeword);
         codeword
-    }
-
-    /// Encodes each message as [`Self::encode`] does, computing the parities
-    /// through `backend.batch_matvec_transpose`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if any message length doesn't equal k.
-    pub fn encode_batch(
-        &self,
-        messages: &[BitVec],
-        backend: &dyn gf2_core::compute::ComputeBackend,
-    ) -> Vec<BitVec> {
-        for msg in messages {
-            assert_eq!(msg.len(), self.k, "Message length must be k = {}", self.k);
-        }
-
-        if messages.is_empty() {
-            return vec![];
-        }
-
-        let parities = backend.batch_matvec_transpose(&self.parity_matrix, messages);
-
-        messages
-            .iter()
-            .zip(parities.iter())
-            .map(|(message, parity)| {
-                let mut codeword = BitVec::zeros(self.n);
-
-                for (i, &col) in self.systematic_cols.iter().enumerate() {
-                    codeword.set(col, message.get(i));
-                }
-
-                for (j, &col) in self.parity_cols.iter().enumerate() {
-                    codeword.set(col, parity.get(j));
-                }
-
-                codeword
-            })
-            .collect()
     }
 
     /// Returns the codeword length n.
@@ -344,15 +296,169 @@ impl RuEncodingMatrices {
         assert_eq!(systematic_cols.len(), k, "Must have k systematic columns");
         assert_eq!(parity_cols.len(), r, "Must have r parity columns");
 
+        Self::assemble(k, n, parity_matrix, systematic_cols, parity_cols)
+    }
+
+    /// Fingerprints validated components in O(k⌈r/64⌉ + n).
+    fn assemble(
+        k: usize,
+        n: usize,
+        parity_matrix: BitMatrix,
+        systematic_cols: Vec<usize>,
+        parity_cols: Vec<usize>,
+    ) -> Self {
+        let mut fingerprint = CodeFingerprint::new();
+        for value in [k, n, parity_matrix.rows(), parity_matrix.cols()] {
+            fingerprint.mix(value as u64);
+        }
+        for row in 0..parity_matrix.rows() {
+            for &word in parity_matrix.row_words(row) {
+                fingerprint.mix(word);
+            }
+        }
+        for &col in systematic_cols.iter().chain(&parity_cols) {
+            fingerprint.mix(col as u64);
+        }
         Self {
             k,
             n,
-            r,
+            r: n - k,
             parity_matrix,
             systematic_cols,
             parity_cols,
             is_systematic: true,
+            fingerprint,
         }
+    }
+
+    /// Writes the message and `parity` at their column maps of `codeword`.
+    fn scatter(&self, message: &BitVec, parity: &BitVec, codeword: &mut BitVec) {
+        for (i, &col) in self.systematic_cols.iter().enumerate() {
+            codeword.set(col, message.get(i));
+        }
+        for (j, &col) in self.parity_cols.iter().enumerate() {
+            codeword.set(col, parity.get(j));
+        }
+    }
+
+    /// Prepares scratch that runs its batch products on `backend`.
+    fn workspace_on(&self, backend: Arc<dyn ComputeBackend>) -> RuEncodeWorkspace {
+        RuEncodeWorkspace {
+            fingerprint: self.fingerprint,
+            k: self.k,
+            n: self.n,
+            backend,
+        }
+    }
+}
+
+/// Batch-encoding scratch of one [`RuEncodingMatrices`]: its content fingerprint,
+/// dimensions and the [`ComputeBackend`] that runs the batch parity product.
+///
+/// A workspace is compatible with every [`RuEncodingMatrices`] of equal
+/// dimensions, parity part and column maps, however it was built.
+#[derive(Clone)]
+pub struct RuEncodeWorkspace {
+    fingerprint: CodeFingerprint,
+    k: usize,
+    n: usize,
+    backend: Arc<dyn ComputeBackend>,
+}
+
+impl RuEncodeWorkspace {
+    /// Runs later batch products on `backend`; workers built together share
+    /// one backend until each is reconfigured.
+    pub fn set_backend(&mut self, backend: Arc<dyn ComputeBackend>) {
+        self.backend = backend;
+    }
+}
+
+impl fmt::Debug for RuEncodeWorkspace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RuEncodeWorkspace")
+            .field("fingerprint", &self.fingerprint)
+            .field("k", &self.k)
+            .field("n", &self.n)
+            .field("backend", &self.backend.name())
+            .finish()
+    }
+}
+
+impl BlockCode for RuEncodingMatrices {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Fp<2> {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        self.k
+    }
+
+    fn n(&self) -> usize {
+        self.n
+    }
+}
+
+/// Batch encoding in the layout of [`RuEncodingMatrices::systematic_cols`] and
+/// [`RuEncodingMatrices::parity_cols`], equal to [`RuEncodingMatrices::encode`].
+///
+/// Preparation is [`RuEncodingMatrices::preprocess`] or
+/// [`RuEncodingMatrices::from_components`]; a workspace costs O(1) and starts
+/// on [`CpuBackend`]. Validation costs O(b) for `b` messages. Each `_into` call
+/// dispatches one [`ComputeBackend::batch_matvec_transpose`] and scatters its
+/// parities: on the dense CPU backend O(k⌈(n−k)/64⌉ + n) per message, with
+/// O(b(n−k)) transient parity bits that the backend allocates. Other backends
+/// carry their own product costs and panic contracts.
+impl BatchEncoder for RuEncodingMatrices {
+    type EncodeWorkspace = RuEncodeWorkspace;
+    type EncodeError = CodeError;
+
+    fn encode_workspace(&self) -> Result<RuEncodeWorkspace, CodeError> {
+        Ok(self.workspace_on(Arc::new(CpuBackend::new())))
+    }
+
+    /// Builds `workers` workspaces that share one [`CpuBackend`].
+    fn encode_workspaces(
+        &self,
+        workers: NonZeroUsize,
+    ) -> Result<Vec<RuEncodeWorkspace>, CodeError> {
+        let backend: Arc<dyn ComputeBackend> = Arc::new(CpuBackend::new());
+        Ok((0..workers.get())
+            .map(|_| self.workspace_on(backend.clone()))
+            .collect())
+    }
+
+    /// # Errors
+    ///
+    /// [`CodeError::BufferLengthMismatch`] for mismatched counts or lengths and
+    /// [`CodeError::ShapeMismatch`] for scratch of other content.
+    fn encode_batch_into(
+        &self,
+        messages: &[BitVec],
+        workspace: &mut RuEncodeWorkspace,
+        codewords: &mut [BitVec],
+    ) -> Result<(), CodeError> {
+        if workspace.fingerprint != self.fingerprint {
+            return Err(CodeError::ShapeMismatch {
+                expected_rows: self.k,
+                expected_cols: self.n,
+                actual_rows: workspace.k,
+                actual_cols: workspace.n,
+            });
+        }
+        validate_batch(self, messages, codewords)?;
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let parities = workspace
+            .backend
+            .batch_matvec_transpose(&self.parity_matrix, messages);
+        for ((message, parity), codeword) in messages.iter().zip(&parities).zip(codewords) {
+            self.scatter(message, parity, codeword);
+        }
+        Ok(())
     }
 }
 
@@ -375,6 +481,20 @@ mod tests {
             (2, 6),
         ];
         SpBitMatrixDual::from_coo(3, 7, &edges)
+    }
+
+    #[test]
+    fn ru_workspaces_fingerprint_parity_and_columns() {
+        let build = |first_parity, parity_cols| {
+            let mut parity = BitMatrix::zeros(1, 2);
+            parity.set(0, first_parity, true);
+            RuEncodingMatrices::from_components(1, 3, parity, vec![0], parity_cols)
+        };
+        let same = || build(0, vec![1, 2]);
+        let fingerprint = |code: &RuEncodingMatrices| code.encode_workspace().unwrap().fingerprint;
+        for different in [build(1, vec![1, 2]), build(0, vec![2, 1])] {
+            crate::fingerprint::assert_fingerprint_contract(same, different, fingerprint);
+        }
     }
 
     #[test]

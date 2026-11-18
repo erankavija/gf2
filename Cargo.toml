@@ -59,7 +59,9 @@ codegen-units = 1
 # receipts. See `@/inv/benchmark-backed-performance`.
 [profile.ci-test]
 inherits = "release"
-lto = false
+# Cargo's `false` still runs thin-local LTO; `"off"` disables it for test compile time.
+# The `release` and `bench` profiles keep their LTO settings.
+lto = "off"
 codegen-units = 16
 # Tests that assert a `debug_assert!` fires are `cfg(debug_assertions)`-gated,
 # so an optimized profile compiles them out. Before this profile existed they
