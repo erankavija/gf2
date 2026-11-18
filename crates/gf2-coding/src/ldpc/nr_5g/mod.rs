@@ -5,6 +5,7 @@
 mod batch;
 pub(crate) mod bg1;
 pub(crate) mod bg2;
+pub mod density_evolution;
 mod encode;
 pub mod interleaver;
 pub mod lifting;
