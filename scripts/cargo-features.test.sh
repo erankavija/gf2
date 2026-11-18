@@ -56,3 +56,28 @@ check_resolution 'configured prefix takes precedence' "$scratch/custom install" 
   env PATH="$scratch/path install/bin" ROCM_PATH="$scratch/custom install"
 check_resolution 'PATH symlink selects the installed prefix' "$scratch/path install" \
   env PATH="$scratch/link/bin" ROCM_PATH="$scratch/missing"
+
+# Exercise both relative lookups from the workspace root, where Cargo is run.
+workspace="$scratch/workspace"
+crate="$workspace/crates/gf2-kernels-hip"
+mkdir -p "$workspace/scripts" "$crate"
+cp "$features" "$workspace/scripts/"
+cp "$resolver" "$crate/"
+ln -s "$scratch/custom install" "$crate/prefix"
+ln -s "$scratch/path install" "$crate/path-prefix"
+ln -s "$scratch/custom install" "$workspace/workspace-only"
+(
+  cd "$workspace"
+  features=./scripts/cargo-features.sh
+  resolver=./crates/gf2-kernels-hip/find-rocm.sh
+  check 'crate-relative ROCM_PATH from workspace' --all-features \
+    env PATH="$scratch/empty" ROCM_PATH=prefix "$features"
+  check 'crate-relative PATH from workspace' --all-features \
+    env PATH=path-prefix/bin ROCM_PATH=missing "$features"
+  check 'workspace-only relative prefix and PATH' '--features simd,parallel,visualization' \
+    env PATH=workspace-only/bin ROCM_PATH=workspace-only "$features"
+  check_resolution 'relative ROCM_PATH resolves an absolute compiler' "$crate/prefix" \
+    env PATH="$scratch/empty" ROCM_PATH=prefix
+  check_resolution 'relative PATH resolves the installed prefix' "$scratch/path install" \
+    env PATH=path-prefix/bin ROCM_PATH=missing
+)
