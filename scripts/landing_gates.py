@@ -1,12 +1,16 @@
 """Gate reading shared by scripts/check-landing and scripts/check-landed.
 
-Runs `jit ... --json` from PATH with the caller's environment, classifies a
-gate definition by how its verdict is reached, and follows a reused verdict to
-the run that executed the checker.
+Runs `jit ... --json` from PATH with the caller's environment, reads gate
+definitions from the store's `gates.toml`, classifies a definition by how its
+verdict is reached, and follows a reused verdict to the run that executed the
+checker. The store is `JIT_DATA_DIR` when set, otherwise `.jit` under the
+checkout's top level.
 """
 
 import json
+import os
 import subprocess
+import tomllib
 from dataclasses import dataclass
 from enum import Enum
 
@@ -145,6 +149,32 @@ def jit(*args):
 
 def git(*args):
     return run(["git", *args])
+
+
+def data_root():
+    explicit = os.environ.get("JIT_DATA_DIR")
+    if explicit:
+        return explicit
+    status, out, err = git("rev-parse", "--show-toplevel")
+    if status != 0:
+        raise JitUnavailable(f"cannot locate the store: {err.strip()}")
+    return os.path.join(out.strip(), ".jit")
+
+
+def gate_definition(key):
+    """Returns the `[[gates]]` entry of `key` from the store's `gates.toml`."""
+    path = os.path.join(data_root(), "gates.toml")
+    try:
+        with open(path, "rb") as f:
+            registry = tomllib.load(f)
+    except OSError as error:
+        raise JitUnavailable(f"cannot read {path}: {error}") from error
+    except tomllib.TOMLDecodeError as error:
+        raise JitError(None, f"{path} is not valid TOML: {error}") from error
+    for entry in registry.get("gates", []):
+        if isinstance(entry, dict) and entry.get("key") == key.value:
+            return entry
+    raise JitError(None, f"{path} defines no gate {key.value!r}")
 
 
 def gate_kind(definition):

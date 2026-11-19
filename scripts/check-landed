@@ -3,9 +3,10 @@
 
     JIT_ISSUE_ID=<issue> check-landed
 
-jit sets JIT_ISSUE_ID when it runs the gate. Reads the issue's required gates,
-their definitions and the latest run of each through `jit ... --json` from
-PATH, with the caller's environment. Git runs in the current checkout.
+jit sets JIT_ISSUE_ID when it runs the gate. Reads the issue's required gates
+and the latest run of each through `jit ... --json` from PATH, with the
+caller's environment, and their definitions from the store's `gates.toml`.
+Git runs in the current checkout.
 
 Each other required gate whose checker is an executed command is judged by
 the run that executed the checker (the origin of a reused verdict): it is on
@@ -18,7 +19,7 @@ Exit statuses:
     0   every judged commit is on main, or no commit was judged
     1   not landed: a judged gate has no run, its run records no commit, or
         the commit is not an ancestor of main
-    2   jit is unavailable or failed, or the issue does not exist
+    2   jit or the store is unavailable or failed, or the issue does not exist
     64  usage error: arguments given or JIT_ISSUE_ID unset
 """
 
@@ -34,6 +35,7 @@ from landing_gates import (
     JitError,
     JitUnavailable,
     executing_run,
+    gate_definition,
     gate_kind,
     git,
     is_reused,
@@ -74,7 +76,7 @@ def check(issue_id):
         key = parse_gate_key(gate["key"])
         if key.kind is GateKeyKind.LANDED:
             continue
-        kind = gate_kind(jit("gate", "show", key.value))
+        kind = gate_kind(gate_definition(key))
         if kind is not GateKind.EXECUTED:
             label = GateLabel.STORE_JUDGED if kind is GateKind.BUILTIN else GateLabel.ATTESTED
             print(f"  {key.value}: {label.value}; imposes no condition")

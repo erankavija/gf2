@@ -10,8 +10,8 @@ import shutil
 import tempfile
 
 from landing_gates_fixture import (
-    ISSUE, Harness, attested, builtin, executed, expect_status, fixture, not_run,
-    report, reply, reused, run_id)
+    DEFINITIONS, ISSUE, Harness, attested, builtin, executed, expect_status, fixture,
+    gates_toml, not_run, report, reply, reused, run_id)
 from landing_gates import RunStatus
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landed")
@@ -122,6 +122,18 @@ def run_cases(h):
                    "details": {"issue_id": ISSUE}}}, rc=3)}
     result = h.check(not_found, env=ISSUE_ENV)
     expect_status("issue not found", result, 2, "issue not found", absent=(LANDED,))
+
+    # Gate definitions come from the store's gates.toml.
+    h.write_gates("[[gates]\n")
+    expect_status("malformed registry", check(all_kinds), 2, "not valid TOML",
+                  absent=(LANDED,))
+    h.write_gates(gates_toml({k: v for k, v in DEFINITIONS.items() if k != "val"}))
+    expect_status("gate not in registry", check(all_kinds), 2, "defines no gate 'val'",
+                  absent=(LANDED,))
+    h.write_gates(gates_toml(DEFINITIONS))
+    no_store = {**ISSUE_ENV, "JIT_DATA_DIR": os.path.join(h.store, "absent")}
+    expect_status("store missing", check(all_kinds, env=no_store), 2,
+                  "cannot read", absent=(LANDED,))
 
 
 if __name__ == "__main__":

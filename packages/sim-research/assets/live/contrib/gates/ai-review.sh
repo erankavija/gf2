@@ -25,16 +25,25 @@ set -euo pipefail
 #   1. Applying the profile installs this script, executable, at
 #      contrib/gates/ai-review.sh. Working from a source checkout instead,
 #      copy it there yourself and `chmod +x contrib/gates/ai-review.sh`.
-#   2. Define the gate:
-#        jit gate define ai-review \
-#          --title "AI Code Review" \
-#          --description "AI-powered code review" \
-#          --mode auto --stage postcheck \
-#          --pass-context \
-#          --prompt "Review the implementation for correctness and style." \
-#          --checker-command "./contrib/gates/ai-review.sh" \
-#          --env REVIEWER_AGENT="your-reviewer-command" \
-#          --timeout 120
+#   2. Define the gate in .jit/gates.toml, then run `jit validate`:
+#        [[gates]]
+#        version = 1
+#        key = "ai-review"
+#        title = "AI Code Review"
+#        description = "AI-powered code review"
+#        stage = "postcheck"
+#        mode = "auto"
+#        priority = 100
+#
+#        [gates.checker]
+#        type = "exec"
+#        command = "./contrib/gates/ai-review.sh"
+#        timeout_seconds = 120
+#        pass_context = true
+#        prompt = "Review the implementation for correctness and style."
+#
+#        [gates.checker.env]
+#        REVIEWER_AGENT = "your-reviewer-command"
 #   3. Run: jit gate evaluate <issue> ai-review
 
 if [ -z "${JIT_CONTEXT_FILE:-}" ]; then

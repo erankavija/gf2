@@ -1,15 +1,14 @@
 # The generic domain vocabulary a repository needs to be usable: a four-level
 # type hierarchy, the label namespace registry, the addressable item kinds, the
-# strategic types, the validation defaults, and the documentation-area
-# classification. Everything here is a declaration an adopter may edit after
-# application; the package carries no asset, no gate, no template and no rule,
-# so it states what a repository's vocabulary is and nothing about how its work
-# is sequenced.
+# strategic types and the validation defaults. Everything here is a
+# declaration an adopter may edit after application; the package carries no
+# asset, no gate, no template and no rule, so it states what a repository's
+# vocabulary is and nothing about how its work is sequenced.
 
 [profile]
 manifest-version = 2
 id = "jit-default"
-version = "1.0.3"
+version = "1.0.4"
 compatible-jit = ">=1.0.0, <2.0.0"
 
 # =============================================================================
@@ -41,7 +40,7 @@ target = "type-hierarchy-types"
 identity = "task"
 value = 4
 
-# Types shown by `jit query strategic`.
+# Types the strategic issue filter selects.
 
 [[contribution]]
 kind = "set-string"
@@ -299,82 +298,6 @@ link-namespaces = ["enforces"]
 scope = "project"
 source = { toml = ".jit/gates.toml", table = "gates", id-field = "key", text-field = "description" }
 source-of-truth = "registry-first"
-
-# =============================================================================
-# DOCUMENTATION LIFECYCLE
-# =============================================================================
-# Where development documents live, and what archiving one does. An artifact
-# under a managed path MOVES under the archive root when its owning issue is
-# archived; an artifact under a permanent path is COPIED there and keeps its
-# source. Paths match by prefix: a directory entry classifies everything
-# beneath it, a file entry classifies that one file. The development-root files
-# below are named one at a time because an entry for the root itself would
-# cover every area under it.
-#
-# The issue-scoped areas are a separate question: an area listed there
-# organizes its artifacts one directory per issue, and every other area stays
-# flat. An area is named whole — a path inside one is not itself an area — and
-# adoption is independent of the classification above, so a flat managed area
-# still archives its artifacts normally and only the naming differs.
-#
-# Reclassify freely: these are the adopter's areas, not engine policy.
-
-[[contribution]]
-kind = "scalar"
-target = "documentation-development-root"
-value = "dev"
-
-[[contribution]]
-kind = "scalar"
-target = "documentation-archive-root"
-value = "dev/archive"
-
-# Revision-specific work products of terminal issues: archiving the owning
-# issue takes them with it.
-
-[[contribution]]
-kind = "set-string"
-target = "documentation-managed-paths"
-value = "dev/active"
-
-[[contribution]]
-kind = "set-string"
-target = "documentation-managed-paths"
-value = "dev/studies"
-
-[[contribution]]
-kind = "set-string"
-target = "documentation-managed-paths"
-value = "dev/benchmarks"
-
-# Living documentation, a configured item-kind source, or documented
-# invocation paths: each keeps its source where readers and configuration
-# already point. The trailing entries are the development-root files that
-# belong to no area, classified one path at a time.
-
-[[contribution]]
-kind = "set-string"
-target = "documentation-permanent-paths"
-value = "dev/index.md"
-
-[[contribution]]
-kind = "set-string"
-target = "documentation-permanent-paths"
-value = "dev/authoring-conventions.md"
-
-# Areas whose contents are per-issue work products, so one issue owns a whole
-# directory. The remaining areas hold living documentation, dated records, or
-# generated output that no single issue owns, and stay flat.
-
-[[contribution]]
-kind = "set-string"
-target = "documentation-issue-scoped-areas"
-value = "dev/active"
-
-[[contribution]]
-kind = "set-string"
-target = "documentation-issue-scoped-areas"
-value = "dev/studies"
 
 # =============================================================================
 # WHAT THIS PACKAGE LEAVES TO THE ADOPTER

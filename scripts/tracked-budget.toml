@@ -10,7 +10,7 @@ forbidden_paths = [
   '(^|/)outcomes?[^/]*\.(json|md|txt|csv|tsv|yaml|yml|toml)$',
   '\.(out|stdout|stderr)(\.[^/]*)?$',
   '(^|/)(stdout|stderr|output|timeline|scope)[^/]*\.txt$',
-  '^dev/(active|research)/(?!.*(\.(md|py|rs|sh|h|hip|g|toml|lock)|/progress\.json|/[^/]*breakdown\.json)$)',
+  '^dev/research/(?!.*(\.(md|py|rs|sh|h|hip|g|toml|lock)|/progress\.json|/[^/]*breakdown\.json)$)',
   '^dev/studies/',
   '^experiments/[^/]+/results/',
   '(^|/)(execution|journal)[^/]*\.(log|jsonl|txt|csv|tsv)$',
@@ -20,9 +20,6 @@ forbidden_paths = [
   '(^|/)summary\.(csv|tsv)$',
   '^dev/(bench_results|benchmarks|simulation_results|archive)/',
   '\.asm\.txt$',
-  # A TOML file under dev/active is a frozen run configuration unless it is
-  # a build or tool manifest.
-  '^dev/active/(?!(.*/)?(Cargo|rust-toolchain|rustfmt|clippy|deny|pyproject|lakefile|nextest)\.toml$).*\.toml$',
   # The tracker is its own repository, mounted at .jit/.
   '^\.jit/',
 ]
@@ -48,7 +45,7 @@ record_members = [
   'host',
   'passed',
 ]
-workflow_documents = '^dev/(active|research)/'
+workflow_documents = '^dev/research/'
 workflow_record_members = [
   '(\w+_)?(sha256|digest)',
   '(\w+_)?(binary|executable)(_\w+)?',
@@ -90,28 +87,6 @@ reason = "curves transcribed or digitized from published figures: external confo
 [[exception]]
 path = "experiments/permanent-statistics/data/scheinerman2024-*.csv"
 reason = "published target values of Scheinerman 2024: external conformance data; owner ruling 2026-11-12"
-
-# Dated session records state the tree and the values of their date and stay
-# unedited; owner ruling 2026-11-12.
-[[exception]]
-path = "dev/active/*/handoff*.md"
-reason = "dated session record; owner ruling 2026-11-12"
-
-[[exception]]
-path = "dev/active/*/sessions/*"
-reason = "dated session record; owner ruling 2026-11-12"
-
-[[exception]]
-path = "dev/active/*/session-*-prompts/*"
-reason = "dated session record; owner ruling 2026-11-12"
-
-[[exception]]
-path = "dev/active/*/dispatch-*.md"
-reason = "dated session record; owner ruling 2026-11-12"
-
-[[exception]]
-path = "dev/active/*/rework-*.md"
-reason = "dated session record; owner ruling 2026-11-12"
 
 [[exception]]
 path = "experiments/permanent-statistics/tests/fixtures/analysis/*/execution.jsonl"

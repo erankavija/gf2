@@ -1,7 +1,7 @@
 [profile]
 manifest-version = 2
 id = "sim-research"
-version = "1.2.7"
+version = "1.2.8"
 compatible-jit = ">=1.0.0, <2.0.0"
 
 [[dependency]]
@@ -366,13 +366,6 @@ exclude = [
     "proofs/build",
     "proofs/scratch",
     "crates/gf2-core/benchmarks-cpp/build",
-    "dev/active/**/handoff*.md",
-    "dev/active/**/findings.md",
-    "dev/active/**/verification.md",
-    "dev/active/**/investigation.md",
-    "dev/active/**/dispatch-*.md",
-    "dev/active/**/rework-*.md",
-    "dev/active/**/progress.json",
 ]
 
 [[contribution]]
@@ -579,7 +572,6 @@ gates = ["repo-validate", "doc-review", "holistic-review"]
 role = "planning"
 type = "planning"
 gates = ["plan-review"]
-doc_area = "dev/active"
 doc = "{container.dir}/plan.md"
 description = "Plan {container.title} ({container.short_id}) against every hard success criterion, write the concise design at {doc} and its authoritative sibling breakdown manifest, and link both to this planning issue.\n\n## Success Criteria\n\n- [hard] REQ-01: The concise plan at {doc} and its authoritative sibling breakdown manifest exist, are linked to this issue, and pass the manifest validation, render check, and batch-create dry run.\n- [hard] REQ-02: The plan-review gate passes on this issue."
 

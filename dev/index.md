@@ -1,7 +1,7 @@
 # gf2 development directory
 
-`dev/` holds gf2's developer documentation, working documents and
-development tooling. An experiment's code,
+`dev/` holds gf2's developer documentation and development tooling; issue
+documents live in the tracker, under [Issue documents](#issue-documents). An experiment's code,
 protocol and configuration live at
 [`experiments/<name>/`](../experiments/). Permanent documentation is indexed at
 [`docs/index.md`](../docs/index.md), and [`AGENTS.md`](../AGENTS.md) is the
@@ -10,10 +10,6 @@ engineering contract for all of them.
 The [eBCH OSD](../experiments/osd-ebch/README.md) and
 [DVB-T2 AWGN](../experiments/dvb-t2-awgn/README.md) campaign crates live under
 `experiments/`.
-
-The `[documentation]` table of [`.jit/config.toml`](../.jit/config.toml)
-declares the development root, the issue-scoped area and the permanent paths.
-`jit config get documentation` prints it.
 
 ## Tracker checkout
 
@@ -36,8 +32,8 @@ The workflow rules are in the JIT workflow section of
   `jit claim heartbeat` within jit's claim stale threshold.
 - Skill scripts that require `.jit` under their root run against the primary
   checkout.
-- A document existing only on a branch is linked with `jit doc add --commit
-  <branch-commit>` and re-linked unpinned when it lands.
+- A code-repository document existing only on a branch is linked with
+  `jit doc add --commit <branch-commit>` and re-linked unpinned when it lands.
   Issue prose names a path removed from `main` as `<commit>:<path>` with a commit on `main` that holds it, and the checker's fault prints that spelling.
 - A branch lands by the [landing flow](#landing-flow). A code-producing issue
   carries the `landed` gate (`code-task` preset).
@@ -90,19 +86,19 @@ work makes the host busy during a run, the gate retries after it becomes quiet.
 The gate runner bounds the wait; a sustained busy host produces an error, not
 a test-budget verdict. GPU locking and thread reservations apply in both profiles.
 
-## Epic documents: `active/`
+## Issue documents
 
-`active/<epic-short-id>-<slug>/` holds the prose and code of one open epic, per
-`@/inv/document-placement`, and `active/<issue-short-id>/` those of one open
-issue outside an epic. The epic id resolves the directory, and `jit doc add`
-links each document to its owning issue:
+Each issue owns one document directory in the tracker,
+`.jit/docs/<short-id>-<slug>/`, per `@/inv/document-placement`. The slug is
+given when the issue is created (`jit issue create --slug`) and never changes.
+Every file in the directory is one of the issue's documents; `jit doc add`
+links only documents elsewhere. `jit doc dir <id>` prints the directory:
 
 ```bash
-mkdir -p "$(jit doc dir <epic-id> dev/active)"
-jit doc add <issue-id> <path>
+mkdir -p "$(jit doc dir <issue-id>)"
 ```
 
-`scripts/check-tracked-budget.py` refuses other file kinds there.
+`scripts/tracker-snapshot` commits the directory with the rest of the store.
 
 ## Operational directories
 

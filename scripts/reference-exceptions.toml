@@ -18,15 +18,11 @@ planned = ["crates/", "experiments/", "docs/", "scripts/", "benchmarks/", "proof
 reason = "open issues name files they plan to create"
 
 [[exception]]
-path = ".jit/archive-evidence/*"
-reason = "archive records of completed containers state the paths their documents moved from and to"
-
-[[exception]]
 path = "dev/reference_data/osd_ebch_128_64_fossorier1994.md"
 reason = "provenance record names the retrieved upstream file"
 
 [[exception]]
-path = "dev/active/ae03bcd0-general-bch/oracle-provenance.md"
+path = ".jit/docs/ae03bcd0-general-bch/oracle-provenance.md"
 reason = "names the package metadata file of the GAP installations the oracle loads"
 
 [[exception]]
@@ -47,9 +43,9 @@ reason = "installable rule packs name paths of the projects that adopt them"
 
 [[exception]]
 path = [
-  "dev/active/b8206228-permanent-statistics/45ecf975/history-rewrite-runbook.md",
-  "dev/active/b8206228-permanent-statistics/45ecf975/rewrite_paths.py",
-  "dev/active/b8206228-permanent-statistics/45ecf975/rewrite_tools_test.py",
+  ".jit/docs/45ecf975-experiment-separation/history-rewrite-runbook.md",
+  ".jit/docs/45ecf975-experiment-separation/rewrite_paths.py",
+  ".jit/docs/45ecf975-experiment-separation/rewrite_tools_test.py",
 ]
 reason = "history rewrite runbook, its path filter and the filter's self-test name the paths and backups the rewrite handles; remove when 45ecf975 closes"
 
@@ -78,26 +74,26 @@ path = "dev/tools/tuning-campaign-support/config/dbd8787d/producing-build-inputs
 reason = "input list of finished campaign dbd8787d; the campaign validator reads it under the digest the run recorded, so it keeps the files the run built from"
 
 # Dated session records state the tree at their date; owner ruling 2026-11-12.
-# The entries name the session-record forms under dev/active: handoffs, session
+# The entries name the session-record forms in issue document directories: handoffs, session
 # notes, per-session prompt directories, and dispatch and rework prompts.
 [[exception]]
-path = "dev/active/*/handoff*.md"
+path = ".jit/docs/*/handoff*.md"
 reason = "dated session record; owner ruling 2026-11-12"
 
 [[exception]]
-path = "dev/active/*/sessions/*"
+path = ".jit/docs/*/sessions/*"
 reason = "dated session record; owner ruling 2026-11-12"
 
 [[exception]]
-path = "dev/active/*/session-*-prompts/*"
+path = ".jit/docs/*/session-*-prompts/*"
 reason = "dated session record; owner ruling 2026-11-12"
 
 [[exception]]
-path = "dev/active/*/dispatch-*.md"
+path = ".jit/docs/*/dispatch-*.md"
 reason = "dated session record; owner ruling 2026-11-12"
 
 [[exception]]
-path = "dev/active/*/rework-*.md"
+path = ".jit/docs/*/rework-*.md"
 reason = "dated session record; owner ruling 2026-11-12"
 
 [[exception]]
@@ -114,3 +110,28 @@ reason = "pre-registered protocols of finished campaigns; the campaign identity 
 [[exception]]
 path = ".jit/issues/7cc591a0-86e2-4d3c-837b-604cb9dda162.json"
 reason = "its criterion forbids hardcoding the host's /tmp directory and must name that directory as written"
+
+[[exception]]
+path = ".jit/issues/096f2ba3-20d2-4d5f-b454-80258350874a.json"
+reason = "names the archive evidence records the tracker format held until jit removed them"
+
+[[exception]]
+path = [
+  ".jit/docs/45ecf975-experiment-separation/0fe85425-audit.md",
+  ".jit/docs/45ecf975-experiment-separation/plan.md",
+  ".jit/docs/6ba9be17-tracker-repository/breakdown.json",
+  ".jit/docs/6ba9be17-tracker-repository/investigation.md",
+  ".jit/docs/ae03bcd0-general-bch/breakdown.json",
+  ".jit/docs/ae03bcd0-general-bch/extension-design.md",
+  ".jit/docs/b4b4b9ee-tech-debt-2026-06-30/progress.json",
+  ".jit/docs/b8206228-permanent-statistics/README.md",
+  ".jit/docs/b8206228-permanent-statistics/progress.json",
+]
+reason = "planning records written before issue documents moved into the tracker name their former location"
+
+[[exception]]
+path = [
+  ".jit/docs/45ecf975-experiment-separation/5f33fb28-inventory.md",
+  ".jit/docs/d77176e5-competitive-benchmarking/findings-b8157e14.md",
+]
+reason = "name untracked build output under a code checkout's target/ directory"

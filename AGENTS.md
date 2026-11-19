@@ -165,7 +165,7 @@ mechanical documentation check resolves.
 - **ergonomic-defaults** — Constructing a standard's code and decoding with defaults selects the fastest conforming path the host supports. Defaults follow the field's standard conventions, deviations are optional parameters, and where the algorithm permits the library adapts to its input instead of asking the caller.
 - **non-obvious-comments** — Comments and rustdoc carry only what the code leaves non-obvious, in the shortest form that conveys it. A rustdoc example shows a workflow a researcher would copy, including constructing a standard's code and its decoder; examples for accessors and direct field mappings are a defect.
 - **researcher-audience** — Permanent documentation addresses researchers evaluating or adopting gf2: it assumes relevant technical competence and states capabilities and measured results in neutral technical terms.
-- **document-placement** — Every permanent page under `docs/` other than `docs/index.md` lives in exactly one of `tutorials/`, `how-to/`, `concepts/`, or `reference/`. Active development documents live under `dev/active/<epic-short-id>-<slug>/`, linked to their owning issues with `jit doc`. Every `AGENTS.md` governs its directory subtree and stays at or below 200 lines.
+- **document-placement** — Every permanent page under `docs/` other than `docs/index.md` lives in exactly one of `tutorials/`, `how-to/`, `concepts/`, or `reference/`. An issue's development documents live in its document directory under `.jit/docs/`, named by its short id and the slug given when the issue is created. Every `AGENTS.md` governs its directory subtree and stays at or below 200 lines.
 - **no-dev-path-coupling** — Code that locates development artifacts at run time resolves them through one configured repository root or by content identity; a hard-coded `dev/` location, a historical-path allow-list, or a path that depends on the caller's directory depth is a defect. Paths a build system requires literally, such as Cargo manifest dependencies and workspace members, are outside this rule.
 <!-- jit:invariants:end -->
 
@@ -179,7 +179,7 @@ mechanical documentation check resolves.
 - Derive hierarchy, templates, gates, namespaces, and documentation paths from repository configuration.
 - A label means what its `[namespaces.<ns>]` declaration in `.jit/config.toml` says it means; read that declaration before judging what a label on an issue claims.
 - Use `jit issue status`, `jit query available`, and the dependency graph to select and sequence work.
-- Link a document that exists only on a branch with `jit doc add` pinned to a branch commit (`--commit`), and re-link it unpinned when it lands.
+- Save an issue's documents in the directory `jit doc dir <id>` prints, under `.jit/docs/`, and create every issue with a slug (`--slug`). `jit doc add` links only documents outside that directory; one that exists only on a branch is pinned to a branch commit (`--commit`) and re-linked unpinned when it lands.
 - A branch lands by the landing flow in `dev/index.md`, which defines each step, including the merged-tree step. A code-producing issue carries the `landed` gate through the `code-task` preset.
 - A lead runs `scripts/tracker-snapshot` after each landing, and the steward at the end of a session. `scripts/tracker-snapshot --push` also pushes the store to its home; without `--push` it commits locally, and `git -C .jit push origin main` sends the commits.
 - Run the configured gates before completing an issue; a passing review placeholder is advisory evidence only.

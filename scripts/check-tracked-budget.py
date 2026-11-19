@@ -412,25 +412,24 @@ def check_range(revisions, cwd):
 def policy_faults(config):
     """The repository's own rules refuse each artifact kind and admit source."""
     refused = (
-        "dev/active/x/oracle/gap.out", "experiments/a/run.stdout", "dev/x/receipt.yaml",
-        "dev/active/x/receipt.toml", "dev/active/x/outcome.txt", "dev/active/x/config.json",
-        "dev/active/x/campaign.toml",
-        "dev/active/x/execution.log", "experiments/a/results/table.md", "dev/research/x/table.csv",
+        "dev/x/oracle/gap.out", "experiments/a/run.stdout", "dev/x/receipt.yaml",
+        "dev/x/receipt.toml", "dev/x/outcome.txt", "dev/research/x/config.json",
+        "dev/x/execution.log", "experiments/a/results/table.md", "dev/research/x/table.csv",
         "dev/studies/x/findings.md", "dev/archive/x/plan.md", "dev/bench_results/x.md",
         "dev/tools/x/trial-ledger.jsonl", "experiments/a/runs/r/shards/q3.jsonl", "experiments/a/runs.json",
         "experiments/a/summary.csv", "experiments/a/run.journal.jsonl",
     )
     admitted = (
-        "crates/a/src/lib.rs", "dev/active/x/handoff.md", "dev/active/x/progress.json",
-        "dev/active/x/tool/Cargo.toml", "crates/a/tests/compile_fail/b.stderr",
+        "crates/a/src/lib.rs", "dev/research/x/notes.md", "dev/research/x/progress.json",
+        "crates/a/tests/compile_fail/b.stderr",
         "dev/research/x/hip/kernel.hip",
     )
     faults = [f"admits {path}" for path in refused if not path_faults([path], config)]
     faults += [f"refuses {path}" for path in admitted if path_faults([path], config)]
     record = '{"waves": [{"ran_at": "t", "wall_seconds": 1, "binary_sha256": "a", "receipts": []}]}'
     workflow = '{"started_at": "t", "completed_at": "t", "status": "done", "waves": []}'
-    if len(record_faults(["dev/active/x/progress.json"], config, lambda _: record)) != 1:
-        faults.append("admits an execution record in dev/active/x/progress.json")
+    if len(record_faults(["dev/research/x/progress.json"], config, lambda _: record)) != 1:
+        faults.append("admits an execution record in dev/research/x/progress.json")
     if record_faults(["dev/research/x/progress.json"], config, lambda _: workflow):
         faults.append("refuses workflow state in dev/research/x/progress.json")
     measured = '{"sections": {"a": {"measured_at": "t", "host": "h"}}}'
@@ -463,8 +462,8 @@ def policy_faults(config):
         "| Kernel | Shared bytes per block |\n|---|---:|\n| three-plane | 24n |\n| control | 576 |\n\n"
         "| Step | Time |\n|---|---|\n| build | before the window |\n\n- `binary_sha256`: the executable's digest\n"
     )
-    if markdown_faults(["dev/active/x/plan.md"], config, lambda _: prose):
-        faults.append("refuses design prose in dev/active/x/plan.md")
+    if markdown_faults(["dev/research/x/plan.md"], config, lambda _: prose):
+        faults.append("refuses design prose in dev/research/x/plan.md")
     return faults
 
 
@@ -493,10 +492,10 @@ def self_test():
     config = """
 max_file_bytes = 1000
 max_commit_added_bytes = 2500
-forbidden_paths = ['(^|/)inputs/', '\\.log$', '(^|/)receipt\\.json$', '(^|/)(execution|journal)[^/]*\\.jsonl$', '^dev/(bench_results|benchmarks|simulation_results|archive)/', '^dev/active/(?!(.*/)?Cargo\\.toml$).*\\.toml$', '\\.jsonl$', '(^|/)runs\\.json$', '(^|/)summary\\.(csv|tsv)$']
+forbidden_paths = ['(^|/)inputs/', '\\.log$', '(^|/)receipt\\.json$', '(^|/)(execution|journal)[^/]*\\.jsonl$', '^dev/(bench_results|benchmarks|simulation_results|archive)/', '\\.jsonl$', '(^|/)runs\\.json$', '(^|/)summary\\.(csv|tsv)$']
 record_documents = '.*\\.json$'
 record_members = ['ran_at', 'wall_seconds', 'measured_at']
-workflow_documents = '^dev/(active|research)/'
+workflow_documents = '^dev/research/'
 workflow_record_members = ['(\\w+_)?sha256']
 markdown_documents = '.*\\.md$'
 receipt_title = '\\b(receipts?|results)\\b'
@@ -542,12 +541,12 @@ reason = "fixture"
             ("execution stream", lambda: write("a/execution.jsonl", 1), "forbidden path"),
             ("journal", lambda: write("a/journal.jsonl", 1), "forbidden path"),
             ("measurement directory", lambda: write("/".join(["dev", "benchmarks", "a.csv"]), 1), "forbidden path"),
-            ("run record", lambda: write("dev/active/x/progress.json", 0, '{"waves": [{"run": {"ran_at": "t"}}]}'), "execution record"),
+            ("run record", lambda: write("dev/x/progress.json", 0, '{"waves": [{"run": {"ran_at": "t"}}]}'), "execution record"),
             ("run digest", lambda: write("dev/research/x/progress.json", 0, '{"binary_sha256": "ab"}'), "execution record"),
-            ("unreadable document", lambda: write("dev/active/x/progress.json", 0, "{"), "not JSON"),
-            ("receipt title", lambda: write("dev/active/x/run.md", 0, "---\ntitle: Run receipt\n---\n"), "receipt title"),
+            ("unreadable document", lambda: write("dev/x/progress.json", 0, "{"), "not JSON"),
+            ("receipt title", lambda: write("dev/x/run.md", 0, "---\ntitle: Run receipt\n---\n"), "receipt title"),
             ("record line", lambda: write("dev/research/x/README.md", 0, "- ran_at: 2026-08-10T12:00:00Z\n"), "record line"),
-            ("result table", lambda: write("dev/active/x/notes.md", 0, "| Cell | GB/s |\n|---|---:|\n| a | 1.33 |\n| b | 0.98 |\n"), "result table"),
+            ("result table", lambda: write("dev/x/notes.md", 0, "| Cell | GB/s |\n|---|---:|\n| a | 1.33 |\n| b | 0.98 |\n"), "result table"),
             ("scientific table", lambda: write("experiments/a/README.md", 0, "| SNR | BER |\n|---|---|\n| 1 | 1.2e-5 |\n| 2 | 3.4 × 10^-6 |\n"), "result table"),
             ("results title", lambda: write("crates/a/notes.md", 0, "# Decoder results\n"), "receipt title"),
             ("crate record", lambda: write("crates/a/data/profile.json", 0, '{"sections": {"a": {"measured_at": "t"}}}'), "execution record"),
@@ -561,7 +560,6 @@ reason = "fixture"
             ("record outside the roots", lambda: write("scripts/a.json", 0, '{"wall_seconds": 1}'), "execution record"),
             ("receipt outside the roots", lambda: write("docs/a.md", 0, "| Cell | GB/s |\n|---|---:|\n| a | 1.3 |\n"), "result table"),
             ("table outside the roots", lambda: write("table.tsv", 0, "cell\twall_ns\na\t3\n"), "result table columns"),
-            ("frozen run configuration", lambda: write("dev/active/x/campaign.toml", 0, "seed = 1\n"), "forbidden path"),
             ("commit size", lambda: [write(f"f{i}", 900) for i in range(3)], "adds"),
             ("raised limit", lambda: write(CONFIG, 0, config.replace("max_file_bytes = 1000", "max_file_bytes = 2000")), "rises"),
             ("tree limit key", lambda: write(CONFIG, 0, "max_tree_bytes = 99999\n" + config), "removed key"),
@@ -578,15 +576,14 @@ reason = "fixture"
         write("big.lock", 4100)
         assert_faults(check_staged(repo), [], "small append to an excepted large file")
         run("reset", "-q", "--hard", "HEAD")
-        write("dev/active/x/progress.json", 0, '{"started_at": "t", "completed_at": "t", "status": "done", "notes": "ran_at"}')
+        write("dev/research/x/progress.json", 0, '{"started_at": "t", "completed_at": "t", "status": "done", "notes": "ran_at"}')
         assert_faults(check_staged(repo), [], "workflow state")
         run("reset", "-q", "--hard", "HEAD")
-        write("dev/active/x/plan.md", 0, "# Plan\n\n| Cell | GB/s |\n|---|---|\n| a | after tuning |\n\nran_at: when the run started\n")
+        write("dev/research/x/plan.md", 0, "# Plan\n\n| Cell | GB/s |\n|---|---|\n| a | after tuning |\n\nran_at: when the run started\n")
         write("crates/a/data/pin.json", 0, '{"envelope": {"path": "a.json", "sha256": "ab"}}')
         write("crates/a/data/vectors.csv", 0, "index,codeword\n0,0101\n")
-        write("dev/active/x/tool/Cargo.toml", 0, "[package]\n")
         write("experiments/demo/tests/fixtures/curve.csv", 0, "snr,BER\n1,0.1\n")
-        assert_faults(check_staged(repo), [], "prose, a configuration pin, test data and a manifest")
+        assert_faults(check_staged(repo), [], "prose, a configuration pin and test data")
         run("reset", "-q", "--hard", "HEAD")
         write("/".join(["experiments", "demo", "tests", "fixtures", "execution.jsonl"]), 1)
         write("/".join(["experiments", "demo", "tests", "fixtures", "receipt.json"]), 1)
@@ -597,14 +594,14 @@ reason = "fixture"
         run("commit", "-qm", "bad", "--no-verify")
         assert_faults(check_range("HEAD~1..HEAD", repo), ["forbidden path"], "range")
         assert_faults(check_range("HEAD~2..HEAD~1", repo), [], "clean range")
-        write("dev/active/x/progress.json", 0, '{"wall_seconds": 3}')
+        write("dev/x/progress.json", 0, '{"wall_seconds": 3}')
         run("commit", "-qm", "record", "--no-verify")
         assert_faults(check_range("HEAD~1..HEAD", repo), ["execution record"], "range record")
         write("dev/research/x/notes.md", 0, "# Receipt\n")
         run("commit", "-qm", "receipt", "--no-verify")
         assert_faults(check_range("HEAD~1..HEAD", repo), ["receipt"], "range receipt")
         run("reset", "-q", "--hard", "HEAD~1")
-        run("rm", "-q", "dev/active/x/progress.json", "a/inputs/c.rs")
+        run("rm", "-q", "dev/x/progress.json", "a/inputs/c.rs")
         run("commit", "-qm", "drop record", "--no-verify")
         assert_faults(at_head(), [], "tree after the record left")
         run("reset", "-q", "--hard", "HEAD~1")

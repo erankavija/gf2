@@ -76,15 +76,15 @@ as on a fresh clone or a CI runner, tracker references pass and the checker
 prints how many it left unchecked; every other check runs.
 
 The files of the mounted store are scanned as `.jit/` paths wherever the data
-root lies, including outside a linked worktree. Issue records and archive
-records are checked under their exception entries whichever repository tracks
-them. In an issue record, a tracker path
-in prose or a document entry resolves only against the mounted store's files
-or its ignore rules. A pinned document link to a repository path resolves in
-that commit's tree; its assets resolve there or in the checkout. An unpinned
-repository link, its assets and an unqualified repository path of issue or archive
-prose resolve only in the checkout.
-Issue and archive prose accepts `<commit>:<path>` when the prefix has 7–40 hex
+root lies, including outside a linked worktree. Issue records are checked under
+their exception entries whichever repository tracks them. In an issue record, a
+tracker path in prose or a document entry resolves only against the mounted
+store's files or its ignore rules. A pinned document link to a repository
+path resolves in that commit's tree; its assets resolve there or in the
+checkout. An unpinned
+repository link, its assets and an unqualified repository path of issue prose
+resolve only in the checkout.
+Issue prose accepts `<commit>:<path>` when the prefix has 7–40 hex
 digits. A normalized repository path resolves in the uniquely named ancestor
 commit's tree. A normalized tracker path follows the usual store rules.
 Shorter prefixes retain plain-path rules.
@@ -1286,7 +1286,6 @@ def scan(
     owned, deferred = data_ownership(path, text) if path.endswith(DATA_SUFFIXES) else ({}, Counter())
     faults = faults_in(
         path, text, known, written=written, invariants=invariants, owned=owned,
-        trees=trees if path.startswith(".jit/archive-evidence/") else None,
     )
     if path.endswith(DATA_SUFFIXES):
         faults += [
@@ -1368,7 +1367,7 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
         for fault in accepted:
             location, target = fault.rsplit(": ", 1)
             if (
-                (fnmatch.fnmatch(path, ".jit/issues/*.json") or path.startswith(".jit/archive-evidence/"))
+                fnmatch.fnmatch(path, ".jit/issues/*.json")
                 and not location.endswith(":0")
                 and not _tracker(target)
                 and target in removed
@@ -1532,13 +1531,6 @@ def self_test() -> None:
                 {"asset_type": "external", "resolved_path": "https://example.invalid/x.pdf"},
             ]}],
         }))
-        (root / ".jit/archive-evidence/container").mkdir(parents=True)
-        (root / ".jit/archive-evidence/container/c.json").write_text(json.dumps({
-            "source": "dev/active/archived-away/plan.md",
-        }))
-        (root / ".jit/archive-evidence/unlisted.json").write_text(json.dumps({
-            "source": "dev/active/unlisted-away/plan.md",
-        }))
         (root / "docs/dot.md").write_text("run ./scripts/absent.sh\n")
         (root / "docs/rooted.md").write_text("[a](/docs/absent.md) [b](/docs/good.md)\n")
         (root / "src").mkdir()
@@ -1603,7 +1595,6 @@ def self_test() -> None:
         (root / "scripts/kept.sh").write_text("")
         (root / "scripts/reference-exceptions.toml").write_text(
             '[[exception]]\npath = ".jit/issues/p*"\nplanned = ["crates/"]\nreason = "plans"\n'
-            '[[exception]]\npath = ".jit/archive-evidence/container/*"\nreason = "history"\n'
             '[[exception]]\npath = ".jit/issues/[a-e].json"\nhistory = "closed"\nreason = "history"\n'
             '[[exception]]\npath = ["docs/listed-a.md", "docs/listed-b.md"]\nreason = "listed"\n'
         )
@@ -1655,8 +1646,6 @@ def self_test() -> None:
     assert not any("docs/good.md" in f and "inline" in f for f in faults), faults
     assert any("dev/gone/file.json" in f for f in faults), faults
     assert not any("ignored.md" in f for f in faults), faults
-    archive = [f for f in faults if f.startswith(".jit/archive-evidence/")]
-    assert archive == [".jit/archive-evidence/unlisted.json:1: dev/active/unlisted-away/plan.md"], archive
     unwritten = [f.split(": ", 1)[1] for f in faults if f.startswith("docs/written.md:")]
     assert unwritten == ["joined.log", "interpolated.log", "targeted.log",
                          "const-read.log", "tuple.log", "fixed.log"], unwritten
@@ -1746,79 +1735,72 @@ def historical_self_test() -> None:
         data = root / STORE
         (data / "issues").mkdir(parents=True)
         git(data, "init", "-q", "-b", "main")
-        (data / "archive-evidence").mkdir()
         (data / STORE_INDEX).write_text("{}")
         (data / ".gitignore").write_text("/scratch/\n")
 
-        def found(prose: str, archive: bool = False) -> list[str]:
-            path = ".jit/archive-evidence/test.json" if archive else ".jit/issues/test.json"
+        path = ".jit/issues/test.json"
+
+        def found(prose: str) -> list[str]:
             (root / path).write_text(json.dumps({"state": "ready", "description": prose}))
             faults = check(root, data)
             (root / path).unlink()
             return faults
 
-        for archive in (False, True):
-            path = ".jit/archive-evidence/test.json" if archive else ".jit/issues/test.json"
-            for spelling in ("`{}:{}`", "[reference]({}:{})"):
-                if archive and spelling.startswith("["):
-                    continue
-                assert not found(spelling.format(short, "Cargo.toml"), archive)
-                assert found(spelling.format(short, "missing-review-file.toml"), archive) == [
-                    f"{path}:1: {short}:missing-review-file.toml — commit does not hold the path"
-                ]
-            for target in (
-                ".jit/index.json", "docs/../.jit/index.json", "./.jit/index.json", ".jit/scratch/temporary.txt",
-            ):
-                assert not found(f"`{short}:{target}`", archive), target
-                assert not found(f"`{branch}:{target}`", archive), target
-                if not archive:
-                    assert not found(f"[reference]({short}:{target})"), target
-            assert found(f"`{short}:docs/../.jit/missing.json`", archive) == [
-                f"{path}:1: .jit/missing.json"
+        for spelling in ("`{}:{}`", "[reference]({}:{})"):
+            assert not found(spelling.format(short, "Cargo.toml"))
+            assert found(spelling.format(short, "missing-review-file.toml")) == [
+                f"{path}:1: {short}:missing-review-file.toml — commit does not hold the path"
             ]
-            for target in ("benchmarks/expected", "benchmarks/expected/", "benchmarks/expected/values.csv"):
-                normalized = target.rstrip("/")
-                faults = found(f"`{target}`", archive)
-                assert faults == [
-                    f"{path}:1: {normalized} — removed in history; write it as `{short}:{normalized}`"
-                ], (target, faults)
-                for revision in (parent, short):
-                    for prose in (f"`{revision}:{target}`", f"see {revision}:{target}"):
-                        assert not found(prose, archive), (revision, target)
-                    if not archive:
-                        assert not found(f"[reference]({revision}:{target})"), (revision, target)
-                assert found(f"`{branch}:{target}`", archive) == [
-                    f"{path}:1: {branch}:{normalized} — commit not an ancestor of HEAD"
-                ]
-                assert found(f"`{empty}:{target}`", archive) == [
-                    f"{path}:1: {empty}:{normalized} — commit does not hold the path"
-                ]
-                # A four-character prefix is deliberately not a commit form.
-                assert found(f"`{parent[:4]}:{target}`", archive) == found(f"`{target}`", archive)
-            for target in (
-                "benchmarks/expected/./values.csv",
-                "benchmarks/../benchmarks/expected/values.csv",
-                "./benchmarks/expected/values.csv",
-                "././benchmarks/expected/values.csv",
-                ".jit/../benchmarks/expected/values.csv",
-            ):
-                assert not found(f"`{short}:{target}`", archive), target
-                assert not found(f"see {short}:{target}", archive), target
-                if not archive:
-                    assert not found(f"[reference]({short}:{target})"), target
-            assert found(f"`{empty}:./benchmarks/expected/values.csv`", archive) == [
-                f"{path}:1: {empty}:benchmarks/expected/values.csv — commit does not hold the path"
+        for target in (
+            ".jit/index.json", "docs/../.jit/index.json", "./.jit/index.json", ".jit/scratch/temporary.txt",
+        ):
+            assert not found(f"`{short}:{target}`"), target
+            assert not found(f"`{branch}:{target}`"), target
+            assert not found(f"[reference]({short}:{target})"), target
+        assert found(f"`{short}:docs/../.jit/missing.json`") == [
+            f"{path}:1: .jit/missing.json"
+        ]
+        for target in ("benchmarks/expected", "benchmarks/expected/", "benchmarks/expected/values.csv"):
+            normalized = target.rstrip("/")
+            faults = found(f"`{target}`")
+            assert faults == [
+                f"{path}:1: {normalized} — removed in history; write it as `{short}:{normalized}`"
+            ], (target, faults)
+            for revision in (parent, short):
+                for prose in (f"`{revision}:{target}`", f"see {revision}:{target}"):
+                    assert not found(prose), (revision, target)
+                assert not found(f"[reference]({revision}:{target})"), (revision, target)
+            assert found(f"`{branch}:{target}`") == [
+                f"{path}:1: {branch}:{normalized} — commit not an ancestor of HEAD"
             ]
-            for escaping in (
-                "benchmarks/../../benchmarks/expected/values.csv", "./../benchmarks/expected/values.csv",
-            ):
-                assert found(f"`{short}:{escaping}`", archive) == [
-                    f"{path}:1: {short}:{escaping} — commit does not hold the path"
-                ]
-            assert found(f"`{short}:benchmarks/expected` and `benchmarks/expected`", archive) == [
-                f"{path}:1: benchmarks/expected — removed in history; "
-                f"write it as `{short}:benchmarks/expected`"
+            assert found(f"`{empty}:{target}`") == [
+                f"{path}:1: {empty}:{normalized} — commit does not hold the path"
             ]
+            # A four-character prefix is deliberately not a commit form.
+            assert found(f"`{parent[:4]}:{target}`") == found(f"`{target}`")
+        for target in (
+            "benchmarks/expected/./values.csv",
+            "benchmarks/../benchmarks/expected/values.csv",
+            "./benchmarks/expected/values.csv",
+            "././benchmarks/expected/values.csv",
+            ".jit/../benchmarks/expected/values.csv",
+        ):
+            assert not found(f"`{short}:{target}`"), target
+            assert not found(f"see {short}:{target}"), target
+            assert not found(f"[reference]({short}:{target})"), target
+        assert found(f"`{empty}:./benchmarks/expected/values.csv`") == [
+            f"{path}:1: {empty}:benchmarks/expected/values.csv — commit does not hold the path"
+        ]
+        for escaping in (
+            "benchmarks/../../benchmarks/expected/values.csv", "./../benchmarks/expected/values.csv",
+        ):
+            assert found(f"`{short}:{escaping}`") == [
+                f"{path}:1: {short}:{escaping} — commit does not hold the path"
+            ]
+        assert found(f"`{short}:benchmarks/expected` and `benchmarks/expected`") == [
+            f"{path}:1: benchmarks/expected — removed in history; "
+            f"write it as `{short}:benchmarks/expected`"
+        ]
         (root / "README.md").write_text(f"`{parent}:benchmarks/expected`\n")
         assert check(root, data) == ["README.md:1: benchmarks/expected"]
 
@@ -2055,8 +2037,6 @@ def layout_self_test() -> None:
         (data / "issues").mkdir()
         for name, issue in issues.items():
             (data / f"issues/{name}.json").write_text(json.dumps(issue))
-        (data / "archive-evidence").mkdir()
-        (data / "archive-evidence/c.json").write_text(json.dumps({"source": "dev/archived-away.md"}))
         _commit(data, "store")
         # Untracked and unignored, so a file of the store.
         (data / "issues/untracked.json").write_text(json.dumps({"state": "done"}))
@@ -2112,7 +2092,6 @@ def layout_self_test() -> None:
             ".jit/issues/stale-pin.json:0: dev/branch-only.md",
             ".jit/issues/unpinned.json:0: dev/branch-only.md",
             ".jit/issues/nowhere.json:0: dev/nowhere.md",
-            ".jit/archive-evidence/c.json:1: dev/archived-away.md",
         ]), faults
         assert not notes, notes
 
@@ -2169,7 +2148,6 @@ def layout_self_test() -> None:
             notes = []
             faults = check(root, data, notes)
             assert ".jit/issues/kept.json:1: docs/missing.md" in faults, faults
-            assert ".jit/archive-evidence/c.json:1: dev/archived-away.md" in faults, faults
             assert not notes, notes
 
         # The store outside the root, named by the data root.
@@ -2186,7 +2164,6 @@ def layout_self_test() -> None:
         assert sorted(faults) == sorted([
             "docs/refs.md:1: .jit/absent.json", "docs/refs.md:2: @/inv/gone-rule",
             ".jit/issues/kept.json:1: docs/missing.md",
-            ".jit/archive-evidence/c.json:1: dev/archived-away.md",
         ]), faults
         assert not notes, notes
 
@@ -2248,10 +2225,6 @@ def worktree_self_test() -> None:
             (data / f"issues/{name}.json").write_text(json.dumps({
                 "state": state, "description": prose,
             }))
-        (data / "archive-evidence").mkdir()
-        (data / "archive-evidence/record.json").write_text(json.dumps({
-            "source": "docs/archive-missing.md", "description": "docs/branch-only.md",
-        }))
         _commit(data, "store")
         linked = Path(directory) / "linked checkout "
         git(root, "worktree", "add", "-q", "--detach", str(linked))
@@ -2260,8 +2233,6 @@ def worktree_self_test() -> None:
             ".jit/issues/open.json:1: @/inv/missing-open",
             ".jit/issues/open.json:1: dev/branch-only.md",
             ".jit/issues/closed.json:1: docs/missing.md",
-            ".jit/archive-evidence/record.json:1: docs/archive-missing.md",
-            ".jit/archive-evidence/record.json:1: docs/branch-only.md",
         ])
 
         def same_faults() -> None:

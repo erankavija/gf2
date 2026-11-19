@@ -18,14 +18,8 @@
 #   X" must carry exactly one `ppc-kernel:X` label. Lead wires the label
 #   when defining/dispatching the issue.
 #
-# Lead registers this gate post-merge with:
-#
-#   jit gate define criterion-1-5x \
-#       --title "Criterion 1.5x speedup" \
-#       --description "geomean speedup vs pinned baseline >= 1.5x for the kernel named by ppc-kernel:<id>" \
-#       --mode auto --stage postcheck \
-#       --pass-context \
-#       --checker-command "./scripts/criterion-1.5x.sh"
+# The `criterion-1-5x` entry of `.jit/gates.toml` runs this script with
+# `pass_context = true`.
 #
 # Exit codes (forwarded transparently from ppc-compare.sh):
 #   0 — geomean speedup >= 1.5x (PASS)
