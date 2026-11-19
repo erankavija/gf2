@@ -64,11 +64,42 @@ run_commit() {
   two gate status "$1" "$2" --json | python3 -c 'import json, sys; print(json.load(sys.stdin).get("commit"))'
 }
 
-two gate define ci --title ci --description 'stand-in for cargo-ci' \
-  --checker-command true -q
-two gate define landed --title landed --description 'code is on main' \
-  --checker-command scripts/check-landed -q
-cat >>"$CODE/.jit/gates.toml" <<'EOF'
+cat >"$CODE/.jit/gates.toml" <<'EOF'
+[[gates]]
+version = 1
+key = "ci"
+title = "ci"
+description = "stand-in for cargo-ci"
+stage = "postcheck"
+mode = "auto"
+priority = 100
+
+[gates.checker]
+type = "exec"
+command = "true"
+timeout_seconds = 300
+pass_context = false
+env = {}
+
+[gates.reserved]
+
+[[gates]]
+version = 1
+key = "landed"
+title = "landed"
+description = "code is on main"
+stage = "postcheck"
+mode = "auto"
+priority = 100
+
+[gates.checker]
+type = "exec"
+command = "scripts/check-landed"
+timeout_seconds = 300
+pass_context = false
+env = {}
+
+[gates.reserved]
 
 [[gates]]
 version = 1

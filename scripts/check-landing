@@ -3,9 +3,10 @@
 
     check-landing <issue> <revision>
 
-Reads the issue's required gates, their definitions and the latest run of each
-through `jit ... --json` from PATH, with the caller's environment; run it
-through `scripts/tracker-env` from a linked worktree. Git runs in the current
+Reads the issue's required gates and the latest run of each through
+`jit ... --json` from PATH, with the caller's environment, and their
+definitions from the store's `gates.toml`; run it through
+`scripts/tracker-env` from a linked worktree. Git runs in the current
 checkout.
 
 A gate whose checker is an executed command counts when its latest run passed
@@ -19,7 +20,7 @@ is skipped and listed as judged after the merge.
 Exit statuses:
     0   every required verdict counts for the revision
     1   refused: a run did not pass, records no commit, or does not count
-    2   jit is unavailable or failed, or the issue does not exist
+    2   jit or the store is unavailable or failed, or the issue does not exist
     64  usage error or a revision git cannot resolve
 """
 
@@ -35,6 +36,7 @@ from landing_gates import (
     JitUnavailable,
     RunStatus,
     executing_run,
+    gate_definition,
     gate_kind,
     git,
     is_reused,
@@ -149,7 +151,7 @@ def judge_gate(issue_id, key, commit, revision):
     """Returns (counts, label, detail) for one required gate."""
     if key.kind is GateKeyKind.LANDED:
         return True, GateLabel.JUDGED_AFTER_MERGE, None
-    definition = jit("gate", "show", key.value)
+    definition = gate_definition(key)
     run = parse_gate_run(jit("gate", "status", issue_id, key.value))
     kind = gate_kind(definition)
     status = parse_run_status(run.get("status"))

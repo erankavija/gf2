@@ -1,7 +1,8 @@
 """Recorded jit output and a scratch harness for the landing scripts' self-tests.
 
-A stand-in `jit` on PATH replays `--json` output shaped like jit 1.0.0's;
-scratch git history lives under $TMPDIR. jit itself never runs.
+A stand-in `jit` on PATH replays `--json` output shaped like jit 1.0.0's, a
+scratch store holds `gates.toml`, and scratch git history lives under $TMPDIR.
+jit itself never runs.
 """
 
 import json
@@ -34,31 +35,31 @@ sys.stdout.write(reply["out"])
 sys.exit(reply["rc"])
 """
 
-# Gate definitions as `jit gate show <key> --json` prints them.
+# Gate definitions as `gates.toml` entries.
 DEFINITIONS = {
     "ci": {
         "checker": {"command": "./ci.sh", "env": {}, "pass_context": False,
-                    "timeout_seconds": 30, "type": CheckerType.EXEC.value, "working_dir": None},
+                    "timeout_seconds": 30, "type": CheckerType.EXEC.value},
         "description": "ci",
         "inputs": {"exclude": ["src/**/skip*.md", "**/target"], "roots": ["src"]},
-        "key": "ci", "message": "Gate ci: ci", "mode": GateMode.AUTO.value, "priority": 100,
+        "key": "ci", "mode": GateMode.AUTO.value, "priority": 100,
         "reserved": {}, "stage": "postcheck", "title": "ci", "version": 1,
     },
     "plain": {
         "checker": {"command": "./plain.sh", "env": {}, "pass_context": False,
-                    "timeout_seconds": 30, "type": CheckerType.EXEC.value, "working_dir": None},
-        "description": "plain", "key": "plain", "message": "Gate plain: plain",
+                    "timeout_seconds": 30, "type": CheckerType.EXEC.value},
+        "description": "plain", "key": "plain",
         "mode": GateMode.AUTO.value, "priority": 100, "reserved": {}, "stage": "postcheck",
         "title": "plain", "version": 1,
     },
     "att": {
-        "description": "att", "key": "att", "message": "Gate att: att",
+        "description": "att", "key": "att",
         "mode": GateMode.MANUAL.value, "priority": 100, "reserved": {}, "stage": "postcheck",
         "title": "att", "version": 1,
     },
     "val": {
         "checker": {"type": CheckerType.ISSUE_VALIDATION.value}, "description": "val", "key": "val",
-        "message": "Gate val: val", "mode": GateMode.AUTO.value, "priority": 100, "reserved": {},
+        "mode": GateMode.AUTO.value, "priority": 100, "reserved": {},
         "stage": "postcheck", "title": "val", "version": 1,
     },
 }
@@ -130,6 +131,23 @@ def not_run(key):
     }
 
 
+def toml_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, str)):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(v) for v in value) + "]"
+    return "{" + ", ".join(f"{k} = {toml_value(v)}" for k, v in value.items()) + "}"
+
+
+def gates_toml(definitions):
+    """Serializes `definitions` as the `[[gates]]` array of a registry."""
+    return "".join(
+        "[[gates]]\n" + "".join(f"{k} = {toml_value(v)}\n" for k, v in d.items()) + "\n"
+        for d in definitions.values())
+
+
 def reply(data, rc=0):
     return {"out": json.dumps(data, indent=2) + "\n", "rc": rc}
 
@@ -137,8 +155,8 @@ def reply(data, rc=0):
 def fixture(runs, history=None, ref=ISSUE[:8]):
     """Calls for an issue, shown as `ref`, requiring the gates in `runs`.
 
-    `runs` maps a gate key to its latest run; the `landed` gate's definition
-    and run are absent, so a script that queries them fails.
+    `runs` maps a gate key to its latest run; the `landed` gate's run is
+    absent, so a script that queries it fails.
     """
     issue = {
         "assignee": None, "id": ISSUE, "short_id": ISSUE[:8], "state": "ready",
@@ -154,7 +172,6 @@ def fixture(runs, history=None, ref=ISSUE[:8]):
     for key, run in runs.items():
         if parse_gate_key(key).kind is GateKeyKind.LANDED:
             continue
-        calls[f"gate show {key} --json"] = reply(DEFINITIONS[key])
         calls[f"gate status {ISSUE} {key} --json"] = reply(run)
     for key, results in (history or {}).items():
         calls[f"gate status {SOURCE_ISSUE} --all --gate {key} --json"] = reply(
@@ -165,7 +182,8 @@ def fixture(runs, history=None, ref=ISSUE[:8]):
 class Harness:
     """Runs `script` in a scratch repository with the stand-in jit on PATH.
 
-    The caller's git and JIT_* settings are dropped.
+    The caller's git and JIT_* settings are dropped; JIT_DATA_DIR names the
+    scratch store.
     """
 
     def __init__(self, tmp, script):
@@ -173,8 +191,11 @@ class Harness:
         self.repo = os.path.join(tmp, "repo")
         self.bin = os.path.join(tmp, "bin")
         self.bare_bin = os.path.join(tmp, "bare-bin")
+        self.store = os.path.join(tmp, "store")
         os.makedirs(self.bin)
         os.makedirs(self.bare_bin)
+        os.makedirs(self.store)
+        self.write_gates(gates_toml(DEFINITIONS))
         stand_in = os.path.join(self.bin, "jit")
         with open(stand_in, "w") as f:
             f.write(STAND_IN.format(python=sys.executable))
@@ -185,6 +206,10 @@ class Harness:
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("GIT_", "JIT_")) and k != "PATH"}
         self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def write_gates(self, text):
+        with open(os.path.join(self.store, "gates.toml"), "w") as f:
+            f.write(text)
 
     def git(self, *args):
         return subprocess.run(
@@ -208,7 +233,7 @@ class Harness:
     def check(self, calls, *args, jit_on_path=True, env=None):
         with open(os.path.join(self.bin, "fixture.json"), "w") as f:
             json.dump(calls, f)
-        env = {**self.env, **(env or {}),
+        env = {**self.env, "JIT_DATA_DIR": self.store, **(env or {}),
                "PATH": self.bin if jit_on_path else self.bare_bin}
         proc = subprocess.run([sys.executable, "-B", self.script, *args],
                               cwd=self.repo, env=env, capture_output=True, text=True)

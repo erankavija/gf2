@@ -11,8 +11,8 @@ import sys
 import tempfile
 
 from landing_gates_fixture import (
-    ISSUE, Harness, attested, builtin, executed, expect_status, fixture, not_run,
-    report, reply, reused, run_id)
+    DEFINITIONS, ISSUE, Harness, attested, builtin, executed, expect_status, fixture,
+    gates_toml, not_run, report, reply, reused, run_id)
 from landing_gates import RunStatus
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landing")
@@ -156,9 +156,22 @@ def run_cases(h):
     result = h.check(not_found, short, base)
     expect_status("issue not found", result, 2, "issue not found", absent=(SUCCESS,))
     broken = fixture(all_kinds)
-    broken["gate show val --json"] = {"out": "not json\n", "rc": 0}
+    broken[f"gate status {ISSUE} val --json"] = {"out": "not json\n", "rc": 0}
     result = h.check(broken, short, base)
     expect_status("jit garbage", result, 2, "no JSON object", absent=(SUCCESS,))
+
+    # Gate definitions come from the store's gates.toml.
+    h.write_gates("[[gates]\n")
+    result = h.check(fixture(all_kinds), short, base)
+    expect_status("malformed registry", result, 2, "not valid TOML", absent=(SUCCESS,))
+    h.write_gates(gates_toml({k: v for k, v in DEFINITIONS.items() if k != "val"}))
+    result = h.check(fixture(all_kinds), short, base)
+    expect_status("gate not in registry", result, 2, "defines no gate 'val'", absent=(SUCCESS,))
+    h.write_gates(gates_toml(DEFINITIONS))
+    no_store = {"JIT_DATA_DIR": os.path.join(h.store, "absent")}
+    result = h.check(fixture(all_kinds), short, base, env=no_store)
+    expect_status("store missing", result, 2,
+                  "cannot read", absent=(SUCCESS,))
     result = h.check({}, short, base)
     expect_status("jit fails", result, 2, "exited 97", absent=(SUCCESS,))
 
