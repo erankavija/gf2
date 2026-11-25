@@ -124,11 +124,20 @@ def builtin(n, status=RunStatus.PASSED):
 
 
 def not_run(key):
-    return {
-        "issue_id": ISSUE, "key": key,
-        "message": f"Gate '{key}' has not been run yet for issue {ISSUE}."
-                   " Use 'jit gate evaluate' to run it.",
-    }
+    """The entry jit lists for a required gate without a run record."""
+    return {"key": key, "status": RunStatus.PENDING.value}
+
+
+def envelope(results, issue=ISSUE):
+    """A `jit gate status ... --json` reply listing `results`."""
+    return {"count": len(results),
+            "message": f"{len(results)} gate result(s) listed for issue {issue}",
+            "results": results}
+
+
+def latest(run):
+    """The reply of `jit gate status <issue> <key> --json`; None lists no entry."""
+    return reply(envelope([] if run is None else [run]))
 
 
 def toml_value(value):
@@ -155,8 +164,10 @@ def reply(data, rc=0):
 def fixture(runs, history=None, ref=ISSUE[:8]):
     """Calls for an issue, shown as `ref`, requiring the gates in `runs`.
 
-    `runs` maps a gate key to its latest run; the `landed` gate's run is
-    absent, so a script that queries it fails.
+    `runs` maps a gate key to its latest run, or to None for a reply that
+    lists no entry; the `landed` gate's run is absent, so a script that
+    queries it fails. `history` maps a gate key to the source issue's runs,
+    newest first.
     """
     issue = {
         "assignee": None, "id": ISSUE, "short_id": ISSUE[:8], "state": "ready",
@@ -165,17 +176,17 @@ def fixture(runs, history=None, ref=ISSUE[:8]):
             {"exit_code": r.get("exit_code"), "key": k,
              "last_run_at": r.get("started_at"),
              "status": r.get("status", RunStatus.PENDING.value)}
-            for k, r in runs.items()
+            for k, r in ((k, r or {}) for k, r in runs.items())
         ],
     }
     calls = {f"issue show {ref} --json": reply(issue)}
     for key, run in runs.items():
         if parse_gate_key(key).kind is GateKeyKind.LANDED:
             continue
-        calls[f"gate status {ISSUE} {key} --json"] = reply(run)
+        calls[f"gate status {ISSUE} {key} --json"] = latest(run)
     for key, results in (history or {}).items():
         calls[f"gate status {SOURCE_ISSUE} --all --gate {key} --json"] = reply(
-            {"count": len(results), "results": results})
+            envelope(results, SOURCE_ISSUE))
     return calls
 
 

@@ -11,7 +11,7 @@ import tempfile
 
 from landing_gates_fixture import (
     DEFINITIONS, ISSUE, Harness, attested, builtin, executed, expect_status, fixture,
-    gates_toml, not_run, report, reply, reused, run_id)
+    gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import RunStatus
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landed")
@@ -85,6 +85,16 @@ def run_cases(h):
     expect_status("never run", result, 1, "check-landed: not landed: ci\n",
                   "ci: not landed: has no run, so no commit is recorded",
                   absent=(LANDED,))
+    result = check(dict(all_kinds, ci=None))
+    expect_status("no entry listed", result, 1, "check-landed: not landed: ci\n",
+                  "ci: not landed: has no run, so no commit is recorded",
+                  absent=(LANDED,))
+
+    # The superseded single-object reply is refused at the jit boundary.
+    calls = fixture(all_kinds, ref=ISSUE)
+    calls[f"gate status {ISSUE} ci --json"] = reply(executed("ci", merged, 1))
+    expect_status("single-object reply", h.check(calls, env=ISSUE_ENV), 2,
+                  "printed no results list", absent=(LANDED,))
 
     # REQ-01, REQ-06: a reused verdict is judged by the run that executed it.
     history = {"ci": [reused("ci", run_id(10), 11), executed("ci", merged, 10)]}

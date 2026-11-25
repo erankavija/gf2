@@ -61,7 +61,8 @@ is_available() {
   return 1
 }
 run_commit() {
-  two gate status "$1" "$2" --json | python3 -c 'import json, sys; print(json.load(sys.stdin).get("commit"))'
+  two gate status "$1" "$2" --json |
+    python3 -c 'import json, sys; [run] = json.load(sys.stdin)["results"]; print(run.get("commit"))'
 }
 
 cat >"$CODE/.jit/gates.toml" <<'EOF'
