@@ -16,8 +16,8 @@ store-judged; neither records a commit, so neither imposes a condition. An
 issue without an executed-command gate passes with no commit judged.
 
 Run records are machine-local, since the tracker ignores `.jit/gate-runs`:
-on a machine that did not write a gate's run, jit lists the run without its
-record and the gate has no run here.
+on a machine that did not write an executed-command gate's run, jit lists
+the run without its record, so the gate has no run here.
 
 Exit statuses:
     0   every judged commit is on main, or no commit was judged
@@ -54,9 +54,10 @@ MAIN = "refs/heads/main"
 
 def judge_executed(issue_id, key):
     """Returns (on main, detail) for an executed-command gate."""
-    run = parse_gate_run(jit("gate", "status", issue_id, key.value))
-    if run is None:
+    gate = parse_gate_run(jit("gate", "status", issue_id, key.value))
+    if not gate.recorded:
         return False, "has no run, so no commit is recorded"
+    run = gate.fields
     executed = executing_run(key, run)
     if executed is None:
         return False, (
