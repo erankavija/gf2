@@ -2,8 +2,8 @@
   Gf2Core.Proofs.BchSystematicEncoding — obligation O-5 (issue 94597a51): systematic BCH
   encoding, field-generic and packed binary, writes under every declared layout a codeword
   that is a multiple of the generator and carries the message in its first `k` coordinates.
-  Production path, refinement anchors, assumptions (A-11, A-12, A-13) and proof-route notes:
-  issue 64fd3afd, section O-5.
+  Production path, refinement anchors, assumptions-register rows A-11, A-12 and A-13, and
+  proof-route notes: section O-5 of `.jit/docs/64fd3afd/proof-sketch.md`.
 -/
 import Mathlib.Algebra.Polynomial.Div
 import Gf2Core.Proofs.BchGenerator
@@ -153,8 +153,10 @@ theorem rem_self (g m : B[X]) (k : ℕ) : rem g m k k = 0 := by
 
 /-- **L5.3 (the recurrence).** `s_j = (X * s_{j+1} + X ^ ρ * m_j) mod g`.
 
-Anchor: `binary_encoding_agrees_with_the_legacy_encoder`
-(`crates/gf2-coding/src/bch/encode.rs`). -/
+Anchors: `prop_binary_encoding_produces_codewords`,
+`prop_prime_base_encoding_produces_codewords` and
+`prop_extension_base_encoding_produces_codewords`
+(`crates/gf2-coding/src/bch/encode.rs`), through `assert_encodes_a_codeword`. -/
 theorem rem_succ {g : B[X]} (hg : g.Monic) (m : B[X]) {k j : ℕ} (hj : j < k) :
     rem g m k j = (X * rem g m k (j + 1) + X ^ g.natDegree * C (m.coeff j)) %ₘ g := by
   rw [rem, rem]
@@ -182,8 +184,10 @@ def stepReg (g : B[X]) (R : ℕ → B) (a : B) : ℕ → B := fun i =>
 /-- **L5.3 (the closed-form step).** Reducing `X * s + X ^ ρ * a` modulo a monic `g` of degree
 `ρ ≥ 1` is the production update on the coefficients of `s`.
 
-Anchor: `binary_encoding_agrees_with_the_legacy_encoder`
-(`crates/gf2-coding/src/bch/encode.rs`). -/
+Anchors: `prop_binary_encoding_produces_codewords`,
+`prop_prime_base_encoding_produces_codewords` and
+`prop_extension_base_encoding_produces_codewords`
+(`crates/gf2-coding/src/bch/encode.rs`), through `assert_encodes_a_codeword`. -/
 theorem coeff_step {g : B[X]} (hg : g.Monic) (hρ : 0 < g.natDegree) {s : B[X]}
     (hs : s.degree < g.degree) (a : B) :
     ((X * s + X ^ g.natDegree * C a) %ₘ g).coeff = stepReg g s.coeff a := by
@@ -239,8 +243,10 @@ theorem regRun_congr (g : B[X]) {msg msg' : ℕ → B} {k : ℕ} (h : ∀ d < k,
 
 /-- **L5.3 (the loop invariant).** After `t` iterations the register holds `s_{k-t}`.
 
-Anchor: `binary_encoding_agrees_with_the_legacy_encoder`
-(`crates/gf2-coding/src/bch/encode.rs`). -/
+Anchors: `prop_binary_encoding_produces_codewords`,
+`prop_prime_base_encoding_produces_codewords` and
+`prop_extension_base_encoding_produces_codewords`
+(`crates/gf2-coding/src/bch/encode.rs`), through `assert_encodes_a_codeword`. -/
 theorem regRun_eq_rem {g : B[X]} (hg : g.Monic) (hρ : 0 < g.natDegree) (m : B[X]) (k : ℕ) :
     ∀ t ≤ k, regRun g m.coeff k t = (rem g m k (k - t)).coeff
   | 0, _ => by
@@ -255,8 +261,10 @@ theorem regRun_eq_rem {g : B[X]} (hg : g.Monic) (hρ : 0 < g.natDegree) (m : B[X
 /-- **L5.3, the register after the loop.** The register holds `X ^ ρ * m mod g`, so the written
 parity symbol `-R_i` is the coefficient of `X ^ i` in `p`.
 
-Anchor: `binary_encoding_agrees_with_the_legacy_encoder`
-(`crates/gf2-coding/src/bch/encode.rs`). -/
+Anchors: `prop_binary_encoding_produces_codewords`,
+`prop_prime_base_encoding_produces_codewords` and
+`prop_extension_base_encoding_produces_codewords`
+(`crates/gf2-coding/src/bch/encode.rs`), through `assert_encodes_a_codeword`. -/
 theorem regRun_full {g : B[X]} (hg : g.Monic) (hρ : 0 < g.natDegree) {m : B[X]} {k : ℕ}
     (hm : m.degree < (k : WithBot ℕ)) :
     regRun g m.coeff k k = ((X ^ g.natDegree * m) %ₘ g).coeff := by
@@ -301,7 +309,8 @@ def messageAt (d : ℕ) : ℕ := userAt L n k (n - k + d)
 
 variable {L n k}
 
-/-- **L5.4.** The ascending branch form is the sketch's rotation `(u + ρ) mod n`.
+/-- **L5.4.** The ascending branch form is the rotation `(u + ρ) mod n` of section O-5 of
+`.jit/docs/64fd3afd/proof-sketch.md`.
 
 Anchor: `the_layout_mapping_is_a_bijection_placing_the_message_first`
 (`crates/gf2-coding/src/bch/encode.rs`). -/
