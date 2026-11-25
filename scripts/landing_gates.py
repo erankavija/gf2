@@ -112,15 +112,16 @@ def parse_gate_key(value):
 
 
 def parse_gate_run(reply, run_id=None):
-    """Returns one entry of a `jit gate status ... --json` reply, or None.
+    """Returns one run record of a `jit gate status ... --json` reply, or None.
 
-    The reply is the envelope `{count, message, results}`; an entry is a run
-    record or, for a gate without one, its key and status. Returns the entry
-    whose `run_id` is `run_id` when one is given, otherwise the latest entry,
-    which is the first: the latest view lists the one entry a gate's state
-    names and the history view lists runs newest first. The order decides
-    because an entry without a run record carries no timestamp. Run
-    vocabularies of every entry are validated.
+    The reply is the envelope `{count, message, results}`. Without `run_id`
+    it is the latest view of one gate, whose single entry is the run the
+    gate's state names; that entry is a run record when it carries `origin`,
+    otherwise only `key`, `status` and possibly `run_id` of a record absent
+    from this machine, and then the gate has no recorded run. With `run_id`
+    it is a history view, newest first, and the result is the record with
+    that id. A latest view that lists no entry is an error, since jit lists
+    one for every gate. Run vocabularies of every entry are validated.
     """
     results = reply.get("results")
     if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
@@ -135,7 +136,9 @@ def parse_gate_run(reply, run_id=None):
         parse_run_derivation((entry.get("origin") or {}).get("derivation"))
     if run_id is not None:
         return next((r for r in results if r.get("run_id") == run_id), None)
-    return results[0] if results else None
+    if not results:
+        raise JitError(None, "jit gate status listed no entry for the gate")
+    return results[0] if "origin" in results[0] else None
 
 
 def run(argv):

@@ -85,10 +85,14 @@ def run_cases(h):
     expect_status("never run", result, 1, "check-landed: not landed: ci\n",
                   "ci: not landed: has no run, so no commit is recorded",
                   absent=(LANDED,))
-    result = check(dict(all_kinds, ci=None))
-    expect_status("no entry listed", result, 1, "check-landed: not landed: ci\n",
+    # A run whose record another machine wrote is listed without its record.
+    result = check(dict(all_kinds, ci=not_run("ci", run_id(1), RunStatus.PASSED)))
+    expect_status("record absent", result, 1, "check-landed: not landed: ci\n",
                   "ci: not landed: has no run, so no commit is recorded",
                   absent=(LANDED,))
+    # jit lists an entry for every gate, so an empty list is an error.
+    expect_status("no entry listed", check(dict(all_kinds, ci=None)), 2,
+                  "listed no entry for the gate", absent=(LANDED,))
 
     # The superseded single-object reply is refused at the jit boundary.
     calls = fixture(all_kinds, ref=ISSUE)

@@ -116,14 +116,21 @@ def run_cases(h):
     result = h.check(fixture(dict(all_kinds, att=not_run("att"))), short, base)
     expect_status("manual never run", result, 1, "att: refused", "has no run",
                   "no commit applies", absent=(SUCCESS,))
-    for label, ci in (("executed never run", not_run("ci")), ("no entry listed", None)):
+    # A run whose record another machine wrote is listed without its record.
+    absent_record = not_run("ci", run_id(1), RunStatus.PASSED)
+    for label, ci in (("executed never run", not_run("ci")), ("record absent", absent_record)):
         result = h.check(fixture(dict(all_kinds, ci=ci)), short, base)
         expect_status(label, result, 1, "ci: refused", "has no run",
                       "recorded commit none", f"expected {base}",
                       "differing input paths", absent=(SUCCESS,))
-    result = h.check(fixture(dict(all_kinds, att=None)), short, base)
-    expect_status("manual no entry listed", result, 1, "att: refused", "has no run",
+    result = h.check(fixture(dict(all_kinds, att=not_run("att", run_id(3), RunStatus.PASSED))),
+                     short, base)
+    expect_status("manual record absent", result, 1, "att: refused", "has no run",
                   "no commit applies", absent=(SUCCESS,))
+    # jit lists an entry for every gate, so an empty list is an error.
+    result = h.check(fixture(dict(all_kinds, ci=None)), short, base)
+    expect_status("no entry listed", result, 2, "listed no entry for the gate",
+                  absent=(SUCCESS,))
 
     # REQ-03: a reused verdict is judged by the run that executed the checker.
     source = executed("ci", base, 10)

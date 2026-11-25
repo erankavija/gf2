@@ -74,8 +74,8 @@ def executed(key, commit, n, status=RunStatus.PASSED):
         "by": "auto:executor", "command": DEFINITIONS[key]["checker"]["command"],
         "completed_at": "2026-11-15T16:56:20.547212530+00:00", "duration_ms": 100,
         "evaluation_stability": "stable", "exit_code": 0 if status is RunStatus.PASSED else 1,
-        "key": key, "message": f"Gate '{key}': {status.value}",
-        "origin": {"derivation": RunDerivation.EXECUTED.value}, "run_id": run_id(n),
+        "key": key, "origin": {"derivation": RunDerivation.EXECUTED.value},
+        "run_id": run_id(n),
         "stage": "postcheck", "started_at": "2026-11-15T16:56:20.446969674+00:00",
         "status": status.value, "stderr": "", "stdout": "",
     }
@@ -89,7 +89,6 @@ def reused(key, source_run, n, status=RunStatus.PASSED):
         "by": "auto:executor", "command": DEFINITIONS[key]["checker"]["command"],
         "completed_at": "2026-11-15T16:56:25.983604318+00:00", "duration_ms": 0,
         "evaluation_stability": "stable", "key": key,
-        "message": f"Gate '{key}': {status.value}",
         "origin": {"derivation": RunDerivation.REUSED.value, "source_issue": SOURCE_ISSUE,
                    "source_run": source_run},
         "run_id": run_id(n), "stage": "postcheck",
@@ -102,8 +101,7 @@ def attested(n, status=RunStatus.PASSED):
     return {
         "by": "human:tester", "command": "",
         "completed_at": "2026-11-15T16:56:20.685430347+00:00",
-        "evaluation_stability": "stable", "key": "att",
-        "message": f"Gate 'att': {status.value}", "origin": {"derivation": RunDerivation.ATTESTED.value},
+        "evaluation_stability": "stable", "key": "att", "origin": {"derivation": RunDerivation.ATTESTED.value},
         "run_id": run_id(n), "stage": "postcheck",
         "started_at": "2026-11-15T16:56:20.685430347+00:00", "status": status.value,
         "stderr": "",
@@ -116,16 +114,23 @@ def builtin(n, status=RunStatus.PASSED):
         "completed_at": "2026-11-15T16:56:20.675045339+00:00", "duration_ms": 1,
         "evaluation_stability": "stable", "exit_code": 0 if status is RunStatus.PASSED else 1,
         "findings": {"findings": [], "summary": "Built-in validation", "verdict": "pass"},
-        "key": "val", "message": f"Gate 'val': {status.value}",
+        "key": "val",
         "origin": {"derivation": RunDerivation.EXECUTED.value}, "run_id": run_id(n),
         "stage": "postcheck", "started_at": "2026-11-15T16:56:20.673611481+00:00",
         "status": status.value, "stderr": "",
     }
 
 
-def not_run(key):
-    """The entry jit lists for a required gate without a run record."""
-    return {"key": key, "status": RunStatus.PENDING.value}
+def not_run(key, absent_run=None, status=RunStatus.PENDING):
+    """The entry jit lists for a gate without a run record.
+
+    `absent_run` is the run id the gate's state names when its record is
+    missing from this machine.
+    """
+    entry = {"key": key, "status": status.value}
+    if absent_run is not None:
+        entry["run_id"] = absent_run
+    return entry
 
 
 def envelope(results, issue=ISSUE):
@@ -136,7 +141,10 @@ def envelope(results, issue=ISSUE):
 
 
 def latest(run):
-    """The reply of `jit gate status <issue> <key> --json`; None lists no entry."""
+    """The reply of `jit gate status <issue> <key> --json`.
+
+    None lists no entry, which jit never prints for this view.
+    """
     return reply(envelope([] if run is None else [run]))
 
 
