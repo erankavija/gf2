@@ -152,7 +152,7 @@ def judge_gate(issue_id, key, commit, revision):
     if key.kind is GateKeyKind.LANDED:
         return True, GateLabel.JUDGED_AFTER_MERGE, None
     definition = gate_definition(key)
-    run = parse_gate_run(jit("gate", "status", issue_id, key.value))
+    run = parse_gate_run(jit("gate", "status", issue_id, key.value)) or {}
     kind = gate_kind(definition)
     status = parse_run_status(run.get("status"))
     if kind is GateKind.EXECUTED:

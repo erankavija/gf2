@@ -111,11 +111,31 @@ def parse_gate_key(value):
     return GateKey(value, kind)
 
 
-def parse_gate_run(run):
-    """Validates run vocabularies at the jit JSON boundary."""
-    parse_run_status(run.get("status"))
-    parse_run_derivation((run.get("origin") or {}).get("derivation"))
-    return run
+def parse_gate_run(reply, run_id=None):
+    """Returns one entry of a `jit gate status ... --json` reply, or None.
+
+    The reply is the envelope `{count, message, results}`; an entry is a run
+    record or, for a gate without one, its key and status. Returns the entry
+    whose `run_id` is `run_id` when one is given, otherwise the latest entry,
+    which is the first: the latest view lists the one entry a gate's state
+    names and the history view lists runs newest first. The order decides
+    because an entry without a run record carries no timestamp. Run
+    vocabularies of every entry are validated.
+    """
+    results = reply.get("results")
+    if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+        raise JitError(None, "jit gate status printed no results list")
+    if reply.get("count") != len(results):
+        raise JitError(
+            None,
+            f"jit gate status counted {reply.get('count')!r} of {len(results)} results",
+        )
+    for entry in results:
+        parse_run_status(entry.get("status"))
+        parse_run_derivation((entry.get("origin") or {}).get("derivation"))
+    if run_id is not None:
+        return next((r for r in results if r.get("run_id") == run_id), None)
+    return results[0] if results else None
 
 
 def run(argv):
@@ -211,11 +231,7 @@ def executing_run(key, run):
             if err.code == "ISSUE_NOT_FOUND":
                 return None
             raise
-        run = next(
-            (r for r in history.get("results", []) if r.get("run_id") == source[1]),
-            None,
-        )
+        run = parse_gate_run(history, source[1])
         if run is None:
             return None
-        parse_gate_run(run)
     return run
