@@ -153,10 +153,12 @@ theorem rem_self (g m : B[X]) (k : ℕ) : rem g m k k = 0 := by
 
 /-- **L5.3 (the recurrence).** `s_j = (X * s_{j+1} + X ^ ρ * m_j) mod g`.
 
-Anchors: `prop_binary_encoding_produces_codewords`,
-`prop_prime_base_encoding_produces_codewords` and
-`prop_extension_base_encoding_produces_codewords`
-(`crates/gf2-coding/src/bch/encode.rs`), through `assert_encodes_a_codeword`. -/
+Anchors: `the_field_register_holds_each_prefix_remainder_over_each_base_field`
+(`crates/gf2-coding/src/bch/encode.rs`), which compares the production register after every iteration
+with `s_{k-t}` and each iteration with the closed-form update and with the reduction of
+`X * s + X ^ ρ * a`, over GF(2), GF(5) and GF(9); end to end,
+`prop_binary_encoding_produces_codewords`, `prop_prime_base_encoding_produces_codewords` and
+`prop_extension_base_encoding_produces_codewords`, through `assert_encodes_a_codeword`. -/
 theorem rem_succ {g : B[X]} (hg : g.Monic) (m : B[X]) {k j : ℕ} (hj : j < k) :
     rem g m k j = (X * rem g m k (j + 1) + X ^ g.natDegree * C (m.coeff j)) %ₘ g := by
   rw [rem, rem]
@@ -184,10 +186,12 @@ def stepReg (g : B[X]) (R : ℕ → B) (a : B) : ℕ → B := fun i =>
 /-- **L5.3 (the closed-form step).** Reducing `X * s + X ^ ρ * a` modulo a monic `g` of degree
 `ρ ≥ 1` is the production update on the coefficients of `s`.
 
-Anchors: `prop_binary_encoding_produces_codewords`,
-`prop_prime_base_encoding_produces_codewords` and
-`prop_extension_base_encoding_produces_codewords`
-(`crates/gf2-coding/src/bch/encode.rs`), through `assert_encodes_a_codeword`. -/
+Anchors: `the_field_register_holds_each_prefix_remainder_over_each_base_field`
+(`crates/gf2-coding/src/bch/encode.rs`), which compares the production register after every iteration
+with `s_{k-t}` and each iteration with the closed-form update and with the reduction of
+`X * s + X ^ ρ * a`, over GF(2), GF(5) and GF(9); end to end,
+`prop_binary_encoding_produces_codewords`, `prop_prime_base_encoding_produces_codewords` and
+`prop_extension_base_encoding_produces_codewords`, through `assert_encodes_a_codeword`. -/
 theorem coeff_step {g : B[X]} (hg : g.Monic) (hρ : 0 < g.natDegree) {s : B[X]}
     (hs : s.degree < g.degree) (a : B) :
     ((X * s + X ^ g.natDegree * C a) %ₘ g).coeff = stepReg g s.coeff a := by
@@ -243,10 +247,12 @@ theorem regRun_congr (g : B[X]) {msg msg' : ℕ → B} {k : ℕ} (h : ∀ d < k,
 
 /-- **L5.3 (the loop invariant).** After `t` iterations the register holds `s_{k-t}`.
 
-Anchors: `prop_binary_encoding_produces_codewords`,
-`prop_prime_base_encoding_produces_codewords` and
-`prop_extension_base_encoding_produces_codewords`
-(`crates/gf2-coding/src/bch/encode.rs`), through `assert_encodes_a_codeword`. -/
+Anchors: `the_field_register_holds_each_prefix_remainder_over_each_base_field`
+(`crates/gf2-coding/src/bch/encode.rs`), which compares the production register after every iteration
+with `s_{k-t}` and each iteration with the closed-form update and with the reduction of
+`X * s + X ^ ρ * a`, over GF(2), GF(5) and GF(9); end to end,
+`prop_binary_encoding_produces_codewords`, `prop_prime_base_encoding_produces_codewords` and
+`prop_extension_base_encoding_produces_codewords`, through `assert_encodes_a_codeword`. -/
 theorem regRun_eq_rem {g : B[X]} (hg : g.Monic) (hρ : 0 < g.natDegree) (m : B[X]) (k : ℕ) :
     ∀ t ≤ k, regRun g m.coeff k t = (rem g m k (k - t)).coeff
   | 0, _ => by
@@ -261,10 +267,12 @@ theorem regRun_eq_rem {g : B[X]} (hg : g.Monic) (hρ : 0 < g.natDegree) (m : B[X
 /-- **L5.3, the register after the loop.** The register holds `X ^ ρ * m mod g`, so the written
 parity symbol `-R_i` is the coefficient of `X ^ i` in `p`.
 
-Anchors: `prop_binary_encoding_produces_codewords`,
-`prop_prime_base_encoding_produces_codewords` and
-`prop_extension_base_encoding_produces_codewords`
-(`crates/gf2-coding/src/bch/encode.rs`), through `assert_encodes_a_codeword`. -/
+Anchors: `the_field_register_holds_each_prefix_remainder_over_each_base_field`
+(`crates/gf2-coding/src/bch/encode.rs`), which compares the production register after every iteration
+with `s_{k-t}` and each iteration with the closed-form update and with the reduction of
+`X * s + X ^ ρ * a`, over GF(2), GF(5) and GF(9); end to end,
+`prop_binary_encoding_produces_codewords`, `prop_prime_base_encoding_produces_codewords` and
+`prop_extension_base_encoding_produces_codewords`, through `assert_encodes_a_codeword`. -/
 theorem regRun_full {g : B[X]} (hg : g.Monic) (hρ : 0 < g.natDegree) {m : B[X]} {k : ℕ}
     (hm : m.degree < (k : WithBot ℕ)) :
     regRun g m.coeff k k = ((X ^ g.natDegree * m) %ₘ g).coeff := by
@@ -573,8 +581,10 @@ theorem getLsbD_low_mask {r : ℕ} (hr : r < 64) (j : ℕ) :
 /-- Bit `j` of the top word survives the mask exactly when its degree is below `ρ`, in both
 branches of `packed_tail_mask`, the `ρ mod 64 = 0` branch included.
 
-Anchor: `the_packed_path_holds_at_the_word_boundaries`
-(`crates/gf2-coding/src/bch/encode.rs`). -/
+Anchors: `the_packed_step_is_the_closed_form_update_at_the_word_boundaries`
+(`crates/gf2-coding/src/bch/encode.rs`), which runs `packed_step` on arbitrary clean registers at
+`ρ = 1, 63, 64, 65` and checks every bit of every word, and the mask bit by bit for
+`ρ ≤ 130`; end to end, `the_packed_path_holds_at_the_word_boundaries`. -/
 theorem getLsbD_tailMask {ρ : ℕ} (hρ : 0 < ρ) {j : ℕ} (hj : j < 64) :
     (tailMask ρ).getLsbD j = decide (64 * ((ρ + 63) / 64 - 1) + j < ρ) := by
   unfold tailMask
@@ -648,8 +658,10 @@ theorem bit_shift {W : ℕ} (reg : ℕ → BitVec 64) {i : ℕ} (hi : i < 64 * W
 /-- Bit `i < 64 W` of a packed step: the shifted bit, cleared from degree `ρ` on by the mask,
 plus the feedback times the low-coefficient bit.
 
-Anchor: `the_packed_path_holds_at_the_word_boundaries`
-(`crates/gf2-coding/src/bch/encode.rs`). -/
+Anchors: `the_packed_step_is_the_closed_form_update_at_the_word_boundaries`
+(`crates/gf2-coding/src/bch/encode.rs`), which runs `packed_step` on arbitrary clean registers at
+`ρ = 1, 63, 64, 65` and checks every bit of every word, and the mask bit by bit for
+`ρ ≤ 130`; end to end, `the_packed_path_holds_at_the_word_boundaries`. -/
 theorem bit_step {ρ : ℕ} (hρ : 0 < ρ) (reg low : ℕ → BitVec 64) (sym : Bool) {i : ℕ}
     (hi : i < 64 * ((ρ + 63) / 64)) :
     bit (step ((ρ + 63) / 64) reg low (ρ - 1) (tailMask ρ) sym) i =
@@ -676,8 +688,10 @@ theorem bit_step {ρ : ℕ} (hρ : 0 < ρ) (reg low : ℕ → BitVec 64) (sym : 
 /-- **L5.6, the mask's invariant.** A packed step keeps the register clear from degree `ρ` on,
 in both branches of `packed_tail_mask`.
 
-Anchor: `the_packed_path_holds_at_the_word_boundaries`
-(`crates/gf2-coding/src/bch/encode.rs`). -/
+Anchors: `the_packed_step_is_the_closed_form_update_at_the_word_boundaries`
+(`crates/gf2-coding/src/bch/encode.rs`), which runs `packed_step` on arbitrary clean registers at
+`ρ = 1, 63, 64, 65` and checks every bit of every word, and the mask bit by bit for
+`ρ ≤ 130`; end to end, `the_packed_path_holds_at_the_word_boundaries`. -/
 theorem clean_step (g : (ZMod 2)[X]) (hρ : 0 < g.natDegree) {reg low : ℕ → BitVec 64}
     (hlow : LowSpec g ((g.natDegree + 63) / 64) low) (sym : Bool) :
     Clean g.natDegree ((g.natDegree + 63) / 64)
@@ -689,8 +703,10 @@ theorem clean_step (g : (ZMod 2)[X]) (hρ : 0 < g.natDegree) {reg low : ℕ → 
 /-- **L5.6, one step.** On the coefficients below `ρ`, the packed word update is the
 field-generic update `stepReg` over `𝔽₂`: negation is the identity and subtraction is XOR.
 
-Anchor: `the_packed_path_agrees_with_the_field_generic_reference`
-(`crates/gf2-coding/src/bch/encode.rs`). -/
+Anchors: `the_packed_step_is_the_closed_form_update_at_the_word_boundaries`
+(`crates/gf2-coding/src/bch/encode.rs`), which runs `packed_step` on arbitrary clean registers at
+`ρ = 1, 63, 64, 65` and checks every bit of every word, and the mask bit by bit for
+`ρ ≤ 130`; end to end, `the_packed_path_agrees_with_the_field_generic_reference`. -/
 theorem readout_step (g : (ZMod 2)[X]) (hρ : 0 < g.natDegree) (reg : ℕ → BitVec 64)
     {low : ℕ → BitVec 64} (hlow : LowSpec g ((g.natDegree + 63) / 64) low) (sym : Bool) :
     readout g.natDegree
@@ -721,8 +737,10 @@ def run (g : (ZMod 2)[X]) (low : ℕ → BitVec 64) (msg : ℕ → Bool) (k : �
 /-- **L5.6, the loop.** The packed register's coefficients after `t` iterations are the
 field-generic register's, and the register stays clear from degree `ρ` on.
 
-Anchor: `the_packed_path_agrees_with_the_field_generic_reference`
-(`crates/gf2-coding/src/bch/encode.rs`). -/
+Anchors: `the_packed_register_holds_each_prefix_remainder_at_the_word_boundaries`
+(`crates/gf2-coding/src/bch/encode.rs`), which reads the production register after every iteration
+at `ρ = 0, 1, 63, 64, 65` and checks it against `s_{k-t}` and clean from degree `ρ` on; end
+to end, `the_packed_path_agrees_with_the_field_generic_reference`. -/
 theorem readout_run (g : (ZMod 2)[X]) (hρ : 0 < g.natDegree) {low : ℕ → BitVec 64}
     (hlow : LowSpec g ((g.natDegree + 63) / 64) low) (msg : ℕ → Bool) (k : ℕ) :
     ∀ t, readout g.natDegree (run g low msg k t) = regRun g (fun d => toZ (msg d)) k t ∧
