@@ -27,6 +27,10 @@ pub enum BchError {
     /// A BCH decoder received a buffer or erased value that failed generic
     /// code validation.
     Decode(CodeError),
+    /// A GPU-assisted decoding path met a device failure that
+    /// [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable) rejects.
+    #[cfg(feature = "hip")]
+    Device(gf2_kernels_hip::HipError),
     /// A workspace was built for a different code than the one using it.
     WorkspaceMismatch {
         /// Fingerprint of the decoder's own code.
@@ -121,6 +125,8 @@ impl fmt::Display for BchError {
             }
             Self::Code(error) => write!(formatter, "BCH code validation failed: {error}"),
             Self::Decode(error) => write!(formatter, "BCH decode input failed validation: {error}"),
+            #[cfg(feature = "hip")]
+            Self::Device(error) => write!(formatter, "BCH device decoding failed: {error}"),
             Self::WorkspaceMismatch {
                 expected_stamp,
                 actual_stamp,
@@ -200,6 +206,8 @@ impl std::error::Error for BchError {
             Self::Field(error) => Some(error),
             Self::ModulusSelection(error) => Some(error),
             Self::Code(error) | Self::Decode(error) => Some(error),
+            #[cfg(feature = "hip")]
+            Self::Device(error) => Some(error),
             _ => None,
         }
     }
@@ -244,6 +252,14 @@ mod tests {
             actual: 14,
         });
         assert!(decode.source().is_some());
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn bch_error_preserves_the_device_source() {
+        let device = BchError::Device(gf2_kernels_hip::HipError::NoDevice);
+        assert!(device.source().is_some());
+        assert!(!device.to_string().is_empty());
     }
 
     #[test]

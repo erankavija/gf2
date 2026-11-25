@@ -39,7 +39,7 @@ use std::ffi::c_void;
 use std::ptr;
 
 /// Error type for HIP operations.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HipError {
     /// A HIP API call failed with a non-zero `hipError_t` code.
     Hip {
