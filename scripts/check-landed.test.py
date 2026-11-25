@@ -90,6 +90,17 @@ def run_cases(h):
     expect_status("record absent", result, 1, "check-landed: not landed: ci\n",
                   "ci: not landed: has no run, so no commit is recorded",
                   absent=(LANDED,))
+    # Manual and built-in gates impose no condition, with or without a record.
+    result = check(dict(all_kinds, att=not_run("att", run_id(3), RunStatus.PASSED),
+                        val=not_run("val", run_id(4), RunStatus.PASSED)))
+    expect_status("no-commit gates record absent", result, 0, LANDED,
+                  "att: attested; imposes no condition",
+                  "val: store-judged; imposes no condition")
+    # jit lists a gate the issue does not require as pending, never as passed.
+    calls = fixture(all_kinds, ref=ISSUE)
+    calls[f"gate status {ISSUE} ci --json"] = latest(not_run("ci"))
+    expect_status("unrequired gate", h.check(calls, env=ISSUE_ENV), 1,
+                  "ci: not landed: has no run, so no commit is recorded", absent=(LANDED,))
     # jit lists an entry for every gate, so an empty list is an error.
     expect_status("no entry listed", check(dict(all_kinds, ci=None)), 2,
                   "listed no entry for the gate", absent=(LANDED,))

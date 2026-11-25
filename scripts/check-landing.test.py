@@ -123,9 +123,26 @@ def run_cases(h):
         expect_status(label, result, 1, "ci: refused", "has no run",
                       "recorded commit none", f"expected {base}",
                       "differing input paths", absent=(SUCCESS,))
-    result = h.check(fixture(dict(all_kinds, att=not_run("att", run_id(3), RunStatus.PASSED))),
+    # A gate that records no commit is judged by the status jit lists for it,
+    # with or without its run record on this machine.
+    for label, key, entry, detail in (
+            ("manual record absent", "att", not_run("att", run_id(3), RunStatus.PASSED),
+             f"att: attested: run {run_id(3)} passed; its record is not on this machine"),
+            ("manual passed, no run id", "att", not_run("att", status=RunStatus.PASSED),
+             "att: attested: passed; its record is not on this machine"),
+            ("built-in record absent", "val", not_run("val", run_id(4), RunStatus.PASSED),
+             f"val: store-judged: run {run_id(4)} passed; its record is not on this machine")):
+        result = h.check(fixture(dict(all_kinds, **{key: entry})), short, base)
+        expect_status(label, result, 0, SUCCESS, detail)
+    result = h.check(fixture(dict(all_kinds, val=not_run("val", run_id(4), RunStatus.FAILED))),
                      short, base)
-    expect_status("manual record absent", result, 1, "att: refused", "has no run",
+    expect_status("built-in failed, record absent", result, 1, "val: refused",
+                  f"latest run {run_id(4)} is failed", absent=(SUCCESS,))
+    # jit lists a gate the issue does not require as pending: never passed.
+    unrequired = fixture(all_kinds)
+    unrequired[f"gate status {ISSUE} att --json"] = latest(not_run("att"))
+    result = h.check(unrequired, short, base)
+    expect_status("unrequired gate", result, 1, "att: refused", "has no run",
                   "no commit applies", absent=(SUCCESS,))
     # jit lists an entry for every gate, so an empty list is an error.
     result = h.check(fixture(dict(all_kinds, ci=None)), short, base)
