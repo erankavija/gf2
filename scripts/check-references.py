@@ -84,10 +84,12 @@ path resolves in that commit's tree; its assets resolve there or in the
 checkout. An unpinned
 repository link, its assets and an unqualified repository path of issue prose
 resolve only in the checkout.
-Issue prose accepts `<commit>:<path>` when the prefix has 7–40 hex
-digits. A normalized repository path resolves in the uniquely named ancestor
-commit's tree. A normalized tracker path follows the usual store rules.
-Shorter prefixes retain plain-path rules.
+Issue prose and a Markdown document of the store accept `<commit>:<path>`
+when the prefix has 7–40 hex digits. A normalized repository path resolves in
+the uniquely named ancestor commit's tree. A normalized tracker path follows
+the usual store rules. Shorter prefixes retain plain-path rules. In both, a
+plain repository path removed in `HEAD`'s history faults with the qualified
+spelling to write.
 Local branches play no part in resolution or exceptions:
 references are judged as in a fresh clone at the same tree with the same store.
 
@@ -305,7 +307,8 @@ def faults_in(
     A match inside the span of a Markdown link target, a Cargo path, a Rust
     include or an `owned` value belongs to that extractor alone, so each
     reference resolves once from the base its own syntax names.
-    `trees` enables ancestor-qualified repository paths in store prose only.
+    `trees` enables ancestor-qualified repository paths; `scan` passes it
+    for issue records and tracker Markdown documents (`_qualified_prose`).
     """
     faults = []
     markdown = base is not None or path.endswith(".md")
@@ -1271,6 +1274,11 @@ def ignored(root: Path, target: str) -> bool:
     )
 
 
+def _qualified_prose(path: str) -> bool:
+    """Whether `path` is store prose that may name `<commit>:<path>`."""
+    return fnmatch.fnmatch(path, ".jit/issues/*.json") or (_tracker(path) and path.endswith(".md"))
+
+
 def scan(
     path: str,
     text: str,
@@ -1286,6 +1294,7 @@ def scan(
     owned, deferred = data_ownership(path, text) if path.endswith(DATA_SUFFIXES) else ({}, Counter())
     faults = faults_in(
         path, text, known, written=written, invariants=invariants, owned=owned,
+        trees=trees if _qualified_prose(path) else None,
     )
     if path.endswith(DATA_SUFFIXES):
         faults += [
@@ -1367,7 +1376,7 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
         for fault in accepted:
             location, target = fault.rsplit(": ", 1)
             if (
-                fnmatch.fnmatch(path, ".jit/issues/*.json")
+                _qualified_prose(path)
                 and not location.endswith(":0")
                 and not _tracker(target)
                 and target in removed
@@ -1708,7 +1717,7 @@ def _commit(root: Path, message: str) -> str:
 
 
 def historical_self_test() -> None:
-    """Store prose can pin paths to ancestors, including removed directories."""
+    """Issue prose and tracker Markdown pin paths to ancestors, removed ones included."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         git(root, "init", "-q", "-b", "main")
@@ -1801,6 +1810,26 @@ def historical_self_test() -> None:
             f"{path}:1: benchmarks/expected — removed in history; "
             f"write it as `{short}:benchmarks/expected`"
         ]
+        # A tracker Markdown document follows the rule of issue prose.
+        (data / "docs").mkdir()
+        document = data / "docs/restored.md"
+        stored = ".jit/docs/restored.md"
+        values = "benchmarks/expected/values.csv"
+        document.write_text(
+            f"`{short}:{values}`\n[values]({parent}:{values})\n`{values}`\n"
+            f"`{branch}:{values}`\n`{empty}:{values}`\n`{short}:missing-review-file.toml`\n"
+        )
+        assert sorted(check(root, data)) == sorted([
+            f"{stored}:3: {values} — removed in history; write it as `{short}:{values}`",
+            f"{stored}:4: {branch}:{values} — commit not an ancestor of HEAD",
+            f"{stored}:5: {empty}:{values} — commit does not hold the path",
+            f"{stored}:6: {short}:missing-review-file.toml — commit does not hold the path",
+        ]), check(root, data)
+        document.unlink()
+        # Other store files keep plain-path rules.
+        (data / "docs/restored.txt").write_text(f"{short}:{values}\n")
+        assert check(root, data) == [f".jit/docs/restored.txt:1: {values}"], check(root, data)
+        (data / "docs/restored.txt").unlink()
         (root / "README.md").write_text(f"`{parent}:benchmarks/expected`\n")
         assert check(root, data) == ["README.md:1: benchmarks/expected"]
 
