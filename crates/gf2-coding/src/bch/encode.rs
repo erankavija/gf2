@@ -3352,10 +3352,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_packed_path_holds_at_the_word_boundaries() {
-        // Redundancies 0, 1, 63, 64, and 65: the register is empty, one bit,
-        // one word short, exactly one word, and one bit into a second word.
+    /// Binary codes whose redundancies 0, 1, 63, 64, and 65 leave the packed
+    /// register empty, one bit, one word short, exactly one word, and one bit
+    /// into a second word.
+    fn word_boundary_codes() -> [(BinaryBchCode, usize); 5] {
         let codes = [
             binary_narrow_sense(4, 0b10011, 1),
             binary_first_root(4, 0b10011, 0, 2),
@@ -3372,16 +3372,289 @@ mod tests {
             })
             .expect("a valid GF(2^8) first-root spec"),
         ];
+        let cases = codes.map(|code| {
+            let redundancy = BlockCode::redundancy(&code);
+            (code, redundancy)
+        });
+        assert_eq!(
+            cases.each_ref().map(|(_, redundancy)| *redundancy),
+            [0, 1, 63, 64, 65],
+            "each boundary case must exercise the redundancy it names"
+        );
+        cases
+    }
 
-        for (code, redundancy) in codes.iter().zip([0usize, 1, 63, 64, 65]) {
-            assert_eq!(
-                BlockCode::redundancy(code),
-                redundancy,
-                "the boundary case must exercise the redundancy it names"
-            );
-            let message = seeded_bits(code.k(), redundancy as u64 + 1);
+    #[test]
+    fn the_packed_path_holds_at_the_word_boundaries() {
+        for (code, redundancy) in &word_boundary_codes() {
+            let message = seeded_bits(code.k(), *redundancy as u64 + 1);
             for &layout in LAYOUTS {
                 assert_encodes_a_codeword(code, &message, layout);
+            }
+        }
+    }
+
+    /// The coefficients below `redundancy` of `coefficients mod generator`.
+    fn remainder_coefficients<F: FiniteField>(
+        coefficients: Vec<F>,
+        generator: &FieldPoly<F>,
+        redundancy: usize,
+        zero: &F,
+    ) -> Vec<F> {
+        let (_, remainder) = FieldPoly::new(coefficients).div_rem(generator);
+        (0..redundancy)
+            .map(|degree| remainder.coeff_or_zero(degree, zero))
+            .collect()
+    }
+
+    /// The message coefficients in degree order, `m_d` at index `d`.
+    fn message_by_degree<F: FiniteField>(plan: &SystematicPlan<'_, F>, user: &[F]) -> Vec<F> {
+        (0..plan.dimension())
+            .map(|degree| user[plan.message_at(degree)].clone())
+            .collect()
+    }
+
+    /// A message whose recurrence ends in the state the full message's
+    /// recurrence holds after `t` iterations.
+    ///
+    /// The loop runs from degree $k-1$ down, so the message $m$ shifted down
+    /// by $k-t$ first feeds $k-t$ zero symbols, which keep the cleared
+    /// register clear, and then exactly the symbols $m_{k-1}, \ldots, m_{k-t}$.
+    fn prefix_message<F: FiniteField>(
+        plan: &SystematicPlan<'_, F>,
+        degrees: &[F],
+        t: usize,
+    ) -> Vec<F> {
+        let k = plan.dimension();
+        let mut user = vec![plan.symbol_zero().clone(); k];
+        for degree in 0..t {
+            user[plan.message_at(degree)] = degrees[degree + k - t].clone();
+        }
+        user
+    }
+
+    /// The state $s_{k-t} = x^r \sum_{i<t} m_{k-t+i} x^i \bmod g$.
+    fn prefix_remainder<F: FiniteField>(
+        plan: &SystematicPlan<'_, F>,
+        degrees: &[F],
+        t: usize,
+    ) -> Vec<F> {
+        let (k, redundancy, zero) = (plan.dimension(), plan.redundancy(), plan.symbol_zero());
+        let mut coefficients = vec![zero.clone(); redundancy + t];
+        coefficients[redundancy..].clone_from_slice(&degrees[k - t..]);
+        remainder_coefficients(coefficients, plan.generator, redundancy, zero)
+    }
+
+    /// The coefficients of $(x s + x^r a) \bmod g$ for a state $s$ of degree
+    /// below $r$.
+    fn reduced_step<F: FiniteField>(
+        plan: &SystematicPlan<'_, F>,
+        state: &[F],
+        symbol: &F,
+    ) -> Vec<F> {
+        let (redundancy, zero) = (plan.redundancy(), plan.symbol_zero());
+        let mut coefficients = vec![zero.clone(); redundancy + 1];
+        coefficients[1..].clone_from_slice(state);
+        coefficients[redundancy] = coefficients[redundancy].clone() + symbol;
+        remainder_coefficients(coefficients, plan.generator, redundancy, zero)
+    }
+
+    /// Decides the step and loop invariant of the field-generic recurrence:
+    /// after every iteration `t` the production register holds $s_{k-t}$,
+    /// and each iteration takes the closed-form update
+    /// $R'_0 = -f g_0$, $R'_i = R_{i-1} - f g_i$ with $f = R_{r-1} + a$,
+    /// which is the reduction of $x R + x^r a$.
+    fn assert_field_register_follows_the_recurrence<F: FieldIdentity + 'static>(
+        plan: &SystematicPlan<'_, F>,
+        message: &FieldVec<F>,
+    ) {
+        let (k, redundancy, zero) = (plan.dimension(), plan.redundancy(), plan.symbol_zero());
+        assert!(redundancy > 0, "the fixture must run the recurrence");
+        let degrees = message_by_degree(plan, message.as_slice());
+        let observe = |t: usize| {
+            let mut prefix = FieldVec::with_capacity(k);
+            for symbol in prefix_message(plan, &degrees, t) {
+                prefix.push(symbol);
+            }
+            let mut registers = <FieldVec<F> as SystematicKernel<F>>::registers(plan);
+            let mut codeword = <FieldVec<F> as SymbolSequence<F>>::zeroed(plan.length(), zero);
+            <FieldVec<F> as SystematicKernel<F>>::encode_systematic_with(
+                plan,
+                &prefix,
+                &mut registers,
+                &mut codeword,
+            )
+            .expect("a k-symbol prefix encodes");
+            registers.register
+        };
+
+        let mut previous = observe(0);
+        assert!(
+            previous.iter().all(|c| c.is_zero()),
+            "the loop starts cleared"
+        );
+        for t in 1..=k {
+            let register = observe(t);
+            assert_eq!(
+                register,
+                prefix_remainder(plan, &degrees, t),
+                "s_(k-t) at t = {t}"
+            );
+
+            let symbol = &degrees[k - t];
+            let feedback = previous[redundancy - 1].clone() + symbol;
+            let mut closed = vec![-(feedback.clone() * plan.low_coefficient(0))];
+            for index in 1..redundancy {
+                closed.push(
+                    previous[index - 1].clone() - feedback.clone() * plan.low_coefficient(index),
+                );
+            }
+            assert_eq!(register, closed, "the closed-form step at t = {t}");
+            assert_eq!(
+                register,
+                reduced_step(plan, &previous, symbol),
+                "x s + x^r a mod g at t = {t}"
+            );
+            previous = register;
+        }
+    }
+
+    #[test]
+    fn the_field_register_holds_each_prefix_remainder_over_each_base_field() {
+        let binary: Vec<Fp<2>> = (0..2).map(Fp::<2>::new).collect();
+        for code in [
+            dense_binary_narrow_sense(4, 0b10011, 5),
+            dense_binary_narrow_sense(7, 0b10000011, 21),
+        ] {
+            for &layout in LAYOUTS {
+                let message = seeded_symbols(&binary, code.k(), code.n() as u64);
+                assert_field_register_follows_the_recurrence(
+                    &code.systematic_plan(layout),
+                    &message,
+                );
+            }
+        }
+
+        let code = gf5_code(5);
+        let alphabet: Vec<Fp<5>> = (0..5).map(Fp::<5>::new).collect();
+        for &layout in LAYOUTS {
+            let message = seeded_symbols(&alphabet, code.k(), 5);
+            assert_field_register_follows_the_recurrence(&code.systematic_plan(layout), &message);
+        }
+
+        let code = gf9_base_code(4);
+        let alphabet = gf9().elements().expect("GF(9) is enumerable");
+        for &layout in LAYOUTS {
+            let message = seeded_symbols(&alphabet, code.k(), 9);
+            assert_field_register_follows_the_recurrence(&code.systematic_plan(layout), &message);
+        }
+    }
+
+    /// Bit `i` of a packed register.
+    fn packed_bit(register: &[u64], i: usize) -> bool {
+        (register[i / 64] >> (i % 64)) & 1 == 1
+    }
+
+    #[test]
+    fn the_packed_step_is_the_closed_form_update_at_the_word_boundaries() {
+        for redundancy in 1..=130usize {
+            let mask = packed_tail_mask(redundancy);
+            for bit in 0..64 {
+                let kept = redundancy % 64 == 0 || bit < redundancy % 64;
+                assert_eq!(
+                    mask >> bit & 1 == 1,
+                    kept,
+                    "tail mask bit {bit} at r = {redundancy}"
+                );
+            }
+        }
+
+        for (code, redundancy) in &word_boundary_codes() {
+            let redundancy = *redundancy;
+            if redundancy == 0 {
+                continue;
+            }
+            let plan = code.systematic_plan(SystematicLayout::default());
+            let registers = <BitVec as SystematicKernel<Fp<2>>>::registers(&plan);
+            let words = redundancy.div_ceil(64);
+            for seed in 0..8u64 {
+                for symbol in [false, true] {
+                    let before = BitVec::random_seeded(redundancy, seed).words().to_vec();
+                    let mut after = before.clone();
+                    packed_step(
+                        &mut after,
+                        &registers.low,
+                        redundancy - 1,
+                        packed_tail_mask(redundancy),
+                        symbol,
+                    );
+
+                    let feedback = packed_bit(&before, redundancy - 1) != symbol;
+                    for i in 0..64 * words {
+                        let expected = i < redundancy
+                            && ((i > 0 && packed_bit(&before, i - 1))
+                                != (feedback && plan.low_coefficient(i).is_one()));
+                        assert_eq!(
+                            packed_bit(&after, i),
+                            expected,
+                            "bit {i} at r = {redundancy}, seed {seed}"
+                        );
+                    }
+
+                    let state: Vec<Fp<2>> = (0..redundancy)
+                        .map(|i| Fp::<2>::new(u64::from(packed_bit(&before, i))))
+                        .collect();
+                    let reduced = reduced_step(&plan, &state, &Fp::<2>::new(u64::from(symbol)));
+                    for (i, coefficient) in reduced.iter().enumerate() {
+                        assert_eq!(
+                            packed_bit(&after, i),
+                            coefficient.is_one(),
+                            "x s + x^r a mod g bit {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_packed_register_holds_each_prefix_remainder_at_the_word_boundaries() {
+        for (code, redundancy) in &word_boundary_codes() {
+            let redundancy = *redundancy;
+            for &layout in LAYOUTS {
+                let plan = code.systematic_plan(layout);
+                let message = seeded_bits(code.k(), redundancy as u64 + 3);
+                let user: Vec<Fp<2>> = (0..code.k())
+                    .map(|i| Fp::<2>::new(u64::from(message.get(i))))
+                    .collect();
+                let degrees = message_by_degree(&plan, &user);
+                for t in 0..=code.k() {
+                    let mut prefix = BitVec::zeros(code.k());
+                    for (i, symbol) in prefix_message(&plan, &degrees, t).iter().enumerate() {
+                        prefix.set(i, symbol.is_one());
+                    }
+                    let mut registers = <BitVec as SystematicKernel<Fp<2>>>::registers(&plan);
+                    let mut codeword = BitVec::zeros(code.n());
+                    <BitVec as SystematicKernel<Fp<2>>>::encode_systematic_with(
+                        &plan,
+                        &prefix,
+                        &mut registers,
+                        &mut codeword,
+                    )
+                    .expect("a k-bit prefix encodes");
+
+                    let register = &registers.register;
+                    assert_eq!(register.len(), redundancy.div_ceil(64));
+                    let expected = prefix_remainder(&plan, &degrees, t);
+                    for i in 0..64 * register.len() {
+                        let bit = expected.get(i).is_some_and(|c| c.is_one());
+                        assert_eq!(
+                            packed_bit(register, i),
+                            bit,
+                            "bit {i} at t = {t}, r = {redundancy}"
+                        );
+                    }
+                }
             }
         }
     }
