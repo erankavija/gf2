@@ -10,6 +10,7 @@ diagnostic output. FAIL records summarize per step and Eb/N0.
 """
 
 import collections
+import json
 import pathlib
 import re
 import statistics
@@ -148,7 +149,12 @@ def main():
     here = pathlib.Path(__file__).resolve().parent
     repo = subprocess.run(["git", "-C", str(here), "rev-parse", "--show-toplevel"],
                           check=True, capture_output=True, text=True).stdout.strip()
-    annotator = pathlib.Path(repo) / "target/release/dvb_t2_aff3ct_point"
+    # The diagnosis script builds the annotator into Cargo's target directory,
+    # which a configured `build.target-dir` or CARGO_TARGET_DIR may move.
+    metadata = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+        cwd=repo, check=True, capture_output=True, text=True).stdout
+    annotator = pathlib.Path(json.loads(metadata)["target_directory"]) / "release/dvb_t2_aff3ct_point"
     if len(sys.argv) > 1:
         root = pathlib.Path(sys.argv[1])
     else:
