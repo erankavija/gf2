@@ -13,22 +13,29 @@
 //!
 //! # Allocation
 //!
-//! An encode over a workspace, its first one included, or over the calling
-//! thread's scratch once that thread has encoded in the code's word type,
-//! reaches no allocator: building the registers prepares every buffer an
-//! encode writes, and symbol-field identity checks build no identity. The
-//! packed binary path works in `u64` words; the field-generic path overwrites
-//! symbols in place through [`FiniteField::mul_add_assign`],
+//! [`BchCode::encode_systematic_with`] and the workspace
+//! [`BatchEncoder::encode_batch_into`] make zero heap allocations for the
+//! whole call, input validation included, on every call from the first, once
+//! the code, the workspace and the caller's symbols exist. Building a code, a
+//! workspace, a field descriptor or an element may allocate and carries the
+//! one-time state: a runtime field builds its identity when its descriptor is
+//! constructed, and a workspace holds every buffer an encode writes.
+//!
+//! The contract covers every `gf2-core` symbol field that can carry a BCH
+//! code except one: prime fields, runtime binary extensions, `QuadraticExt`,
+//! `CubicExt`, compile-time and runtime quotient fields and their towers, and
+//! symbols built through a separately constructed descriptor of the code's
+//! field. The exception is [`Gf2mWide`](gf2_core::gf2m::Gf2mWide), whose
+//! multiplication allocates its product and reduction buffers: an RS code of
+//! designed distance 17 over `Gf2mWide<1, _>` with $m = 8$ requested 11268
+//! allocations for one `encode_systematic_with`. @/issue/e48a4651 makes that
+//! multiplication allocation-free.
+//! The field-generic path meets it through [`FiniteField::mul_add_assign`],
 //! [`FiniteField::neg_assign`] and [`Clone::clone_from`] with scratch the
-//! registers hold. This holds for every `gf2-core` symbol field except
-//! [`Gf2mWide`](gf2_core::gf2m::Gf2mWide), whose multiplication allocates
-//! its product buffer: prime fields, runtime and compile-time binary and odd
-//! extensions, and runtime quotient fields and their towers, whichever
-//! descriptor of the code's field built the message. A symbol type that owns
-//! heap storage and keeps the default bodies of those methods allocates per
-//! operation. Constructing a runtime `GF(2^m)` descriptor builds its
-//! identity, and constructing a workspace resolves the process's encode
-//! selectors, so neither one-time step falls to an encode.
+//! registers hold, so a symbol type that owns heap storage and keeps the
+//! default bodies of those methods allocates per operation. The entry points
+//! that take no workspace run over the calling thread's scratch, which that
+//! thread's first encode in a word type allocates.
 //!
 //! # Examples
 //!
@@ -2959,8 +2966,15 @@ where
     /// [`encode_systematic_into`](Self::encode_systematic_into) writes, under
     /// the same family, [`selected_encode_family`](Self::selected_encode_family)
     /// for a batch of one; this path differs only in owning no buffers of its
-    /// own, and the workspace arrives prepared for that family. It reaches
-    /// no allocator under the [module's allocation contract](self#allocation).
+    /// own, and the workspace arrives prepared for that family.
+    ///
+    /// The call is allocation-free: it makes zero heap allocations for the whole call, input
+    /// validation included, on every call from the first, once the code, the
+    /// workspace and the caller's symbols exist. Building those may allocate.
+    /// [`Gf2mWide`](gf2_core::gf2m::Gf2mWide) symbols are the one exception:
+    /// their multiplication allocates (@/issue/e48a4651). The
+    /// [module's allocation contract](self#allocation) lists the covered
+    /// symbol fields.
     ///
     /// # Errors
     ///
@@ -3489,6 +3503,15 @@ where
         )
     }
 
+    /// Encodes `messages` over `workspace` in the default layout.
+    ///
+    /// The call is allocation-free: it makes zero heap allocations for the whole call, input
+    /// validation included, on every call from the first, once the code, the
+    /// workspace and the caller's symbols exist. Building those may allocate.
+    /// [`Gf2mWide`](gf2_core::gf2m::Gf2mWide) symbols are the one exception:
+    /// their multiplication allocates (@/issue/e48a4651). The
+    /// [module's allocation contract](self#allocation) lists the covered
+    /// symbol fields.
     fn encode_batch_into(
         &self,
         messages: &[S],
@@ -3542,6 +3565,15 @@ where
             .preferred_encode_tile(self.layout, gf2_core::compute::HostCaches::detect().l2)
     }
 
+    /// Encodes `messages` over `workspace` in the declared layout.
+    ///
+    /// The call is allocation-free: it makes zero heap allocations for the whole call, input
+    /// validation included, on every call from the first, once the code, the
+    /// workspace and the caller's symbols exist. Building those may allocate.
+    /// [`Gf2mWide`](gf2_core::gf2m::Gf2mWide) symbols are the one exception:
+    /// their multiplication allocates (@/issue/e48a4651). The
+    /// [module's allocation contract](self#allocation) lists the covered
+    /// symbol fields.
     fn encode_batch_into(
         &self,
         messages: &[S],
