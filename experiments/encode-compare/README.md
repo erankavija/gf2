@@ -65,3 +65,93 @@ configurations must produce a stable digest over the interleaved rounds and
 match the current gf2 digest when one is available. A row gives the median and range
 over rounds. Calls projected to exceed `CUTOVER_CALL_BUDGET_S` are reported
 as projections.
+
+[`selection.sh`](selection.sh) runs the pinned external-baseline selection
+campaign (@/issue/9b8ba003). Its contract is @/issue/4e732b56's
+`workload-selection` §§ 1–8 and `findings` §§ 3–5 and 7. It reuses the cutover
+arms and full cell definitions; `CUTOVER_CELLS` and `CUTOVER_CALL_BUDGET_S`
+do not affect it. Every cell runs at one worker. Thread-count environment
+variables for Rayon, OpenMP, OpenBLAS and MKL are set explicitly to one.
+
+| Candidate | W1 coverage (every batch in the contract) | W2 coverage | Configurations |
+|---|---|---|---|
+| bchlib | B2, T2S, T2N; B1 and B3 skip because the message is not byte-aligned | Skip: no survey route | Runtime and matching const-parameter build |
+| AFF3CT | All rows | All rows | Scalar and interleaved, each at int8 and int32 |
+| M4RI | Skip: matrix multiplication is not a systematic W1 survey baseline | All rows | M4RI and PLUQ echelonization |
+| IT++ 4.3.1 | B1, B2, B3; T2S and T2N skip because IT++ requires a primitive length | Skip: no survey route | Native systematic batch `BCH::encode` |
+
+IT++ is enabled at build time with `GF2_ITPP_ROOT`, an install prefix
+containing `$GF2_ITPP_ROOT/include/itpp` and
+`$GF2_ITPP_ROOT/lib/libitpp.so`. The shim uses `-O3
+-march=native`, matching the survey's library build. The other prefixes are
+the same as for `cutover.sh`; srsRAN is needed to build the combined external
+binary, although the selection campaign never measures its LDPC arm.
+
+Messages use the cutover harness's SplitMix64 generator, root seed
+`0xAE03BCD0`, for every W1 arm, including IT++. W2 is deterministic and
+seed-free: it materializes the basis or cyclic generator. IT++ chooses its
+own primitive polynomial, so its output is checked for stability within its
+own configuration, and its rates are labelled equal-shape comparisons.
+The other candidates must agree on the packed output digest for each cell.
+
+One unit is one cell × candidate × round and contains every available
+configuration of that candidate. Each configuration has two untimed warmup
+calls and repeats for at least the cutover harness's minimum repetition
+time. W1 reuses native buffers; W2 allocates the packed matrix in each timed
+call. Candidate order rotates between rounds. The table reports each
+configuration's median and range over rounds and chooses each candidate's
+fastest configuration by median. Per-cell winners carry the margin over
+the next candidate. The row-selection lines use the largest W1 batch and
+the W2 materialization cell. These lines provide evidence for the issue
+record; they do not change the epic's comparison cells or baseline choices.
+
+`SELECTION_ROUNDS` defaults to 7. `SELECTION_UNIT_TIMEOUT_S` defaults to
+3600 seconds for the entire unit, including preparation and all its
+configurations; a timed-out unit is an explicit failure, never a projected
+measurement. `SELECTION_MAX_UNITS` bounds the number of new units in one
+invocation. Exit 75 means the invocation reached this bound with units
+pending; resume with the same settings and run directory. Failed units
+also remain pending. Exit 0 means the campaign is complete. The window
+runner therefore cannot mistake a bounded partial run for completion.
+
+`SELECTION_RUN_DIR` defaults to
+`target/encode-compare/selection/indication` or
+`target/encode-compare/selection/window`. It holds one exclusively locked,
+append-only `execution.jsonl`, using `experiments-common::ExecutionLog`,
+and derived `record.json`, `configuration.json` and `table.md` projections.
+Interrupted JSON appends are ignored on replay; complete units are never
+rerun. Each invocation records the shared `RunRecord`: the running binary's
+SHA-256 (including the native shims, bchlib builds and statically linked
+code), build flags, configuration SHA-256, seed, generator and observed
+CPU/accelerator facts. The configuration also pins the AFF3CT archive and
+every loaded shared library's SHA-256, verifies that the loaded M4RI and
+IT++ libraries match the supplied prefixes, and records hostname, kernel,
+CPU governors and actual affinity. Changed identity requires a new run
+directory; source revision is only a rebuild pointer and does not invalidate
+evidence. No receipt, log or table belongs in the tracked tree.
+
+For an indication, set the staged prefixes and run one full round:
+
+```sh
+export GF2_SRSRAN_ROOT="$GF2_EXT_ROOT/c077a88b/srsran"
+export GF2_AFF3CT_ROOT="$GF2_EXT_ROOT/c077a88b/aff3ct"
+export GF2_BCHLIB_ROOT="$GF2_EXT_ROOT/040bc2b8/bchlib"
+export GF2_M4RI_ROOT="$GF2_EXT_ROOT/6c6b09b1/prefix"
+export GF2_ITPP_ROOT="$GF2_EXT_ROOT/9b8ba003/prefix"
+SELECTION_CORES=2-5 SELECTION_ROUNDS=1 \
+  SELECTION_RUN_DIR="$PWD/target/encode-compare/selection/indication-one-round" \
+  bash experiments/encode-compare/selection.sh
+```
+
+Indications are unlocked and labelled as such. `SELECTION_CORES` defaults
+to `2-5`; `SELECTION_CELLS` optionally limits indications by comma-separated
+cell-ID prefixes. A full-round indication's logged unit wall times provide
+the measurement part of a window estimate: scale their sum by the window's
+round count, convert to minutes, then add build and orchestration margin.
+A partial indication cannot estimate unmeasured cells without an explicitly
+labelled extrapolation. The queue entry for @/issue/9b8ba003 in
+[`queue.tsv`](../../dev/scripts/bench-window/queue.tsv) records the indication
+and window estimate.
+Window mode uses the same host lock wrapper as `cutover.sh` and requires
+the full cell inventory. `--measure` uses an already built binary; in window
+mode this internal entry point is called by the lock wrapper.

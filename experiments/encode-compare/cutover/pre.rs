@@ -6,7 +6,7 @@
 //! archive of the pre-cutover revision; it does not build against the current
 //! one, whose legacy surface is removed.
 
-use super::harness::{digest, Arm, Cell, Config, Frame, Prepared, Row, Workload};
+use super::harness::{digest, Arm, Cell, Config, ConfigurationLabel, Frame, Prepared, Row, Workload};
 use gf2_coding::bch::dvb_t2::FrameSize;
 use gf2_coding::bch::{BchCode, BchEncoder};
 use gf2_coding::traits::GeneratorMatrixAccess;
@@ -46,8 +46,8 @@ struct Encode {
 }
 
 impl Config for Encode {
-    fn label(&self) -> String {
-        "BchEncoder::encode_batch".to_owned()
+    fn label(&self) -> ConfigurationLabel {
+        "BchEncoder::encode_batch".into()
     }
 
     fn call(&mut self) {
@@ -72,8 +72,8 @@ struct Materialize {
 }
 
 impl Config for Materialize {
-    fn label(&self) -> String {
-        "BchCode::generator_matrix".to_owned()
+    fn label(&self) -> ConfigurationLabel {
+        "BchCode::generator_matrix".into()
     }
 
     fn call(&mut self) {

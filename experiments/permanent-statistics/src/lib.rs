@@ -6,8 +6,6 @@
 pub mod rare_event;
 pub mod sampler;
 
-mod execution_log;
-
 /// RNG implementation shared by permanent experiments.
 pub fn sampler_rng() -> experiments_common::RngIdentity {
     experiments_common::RngIdentity {

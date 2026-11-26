@@ -9,6 +9,8 @@
 //! `encode-compare cutover round <n>` runs one round of the external arms of
 //! the BCH cutover comparison, [`cutover`]. With `--digests <path>...` it
 //! prints the SHA-256 of itself and of each path.
+//! `encode-compare selection <run-directory>` runs or resumes the pinned
+//! external-baseline campaign; `selection.sh` sets its thread counts and affinity.
 
 use encode_compare::bch::{BchCell, Gf2BchArm, BCH_CELLS};
 use encode_compare::nr::{Gf2NrArm, NrCell, NR_CELLS};
@@ -20,6 +22,8 @@ use std::ffi::{c_char, c_void, CString};
 use std::sync::Arc;
 
 mod cutover;
+mod itpp;
+mod selection;
 
 /// Declares the entry points of one bchlib build of `cpp/bchlib.c` and
 /// names them as a [`BchlibBuild`].
@@ -593,6 +597,8 @@ fn main() {
         Some("nr") => nr(),
         Some("bch") => bch(),
         Some("cutover") => cutover::main(),
+        Some("selection") => selection::main(),
+        Some("selection-unit") => selection::unit_main(),
         Some("--digests") => {
             experiments_common::write_executable_digests(
                 &mut std::io::stdout(),
@@ -601,7 +607,7 @@ fn main() {
             .expect("every digested file is readable");
         }
         _ => {
-            eprintln!("usage: encode-compare nr|bch|cutover round <n>|--digests <path>...");
+            eprintln!("usage: encode-compare nr|bch|cutover round <n>|selection <run-directory>|--digests <path>...");
             std::process::exit(2);
         }
     }

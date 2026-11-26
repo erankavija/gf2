@@ -7,9 +7,10 @@ use std::fmt;
 use std::fs::File;
 use std::path::Path;
 
-use crate::execution_log::{self, ExecutionLog};
 use crate::sampler::{FieldOrder, MatrixAddress, StreamIndex, StreamPurpose, STREAM_INDEX_LIMIT};
-use experiments_common::{create_durable, publish_atomic, RunIdentity, RunRecord, Sha256Digest};
+use experiments_common::{
+    create_durable, publish_atomic, ExecutionLog, RunIdentity, RunRecord, Sha256Digest,
+};
 use gf2_algebra::permanent::SupportedPrimeField;
 use gf2_core::gfp::Fp;
 use gf2_sim::checkpoint::{
@@ -93,7 +94,24 @@ impl Configuration {
     }
 }
 
-use execution_log::field_order;
+mod field_order {
+    use crate::sampler::FieldOrder;
+    use serde::Deserialize;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &FieldOrder, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(value.as_u64())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FieldOrder, D::Error> {
+        match u8::deserialize(deserializer)? {
+            3 => Ok(FieldOrder::F3),
+            5 => Ok(FieldOrder::F5),
+            7 => Ok(FieldOrder::F7),
+            _ => Err(serde::de::Error::custom("field order must be 3, 5, or 7")),
+        }
+    }
+}
 
 /// A sampling, configuration, persistence, or reduction failure.
 #[derive(Debug)]

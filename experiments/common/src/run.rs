@@ -14,6 +14,7 @@ use crate::repository::RepositoryRoot;
 #[serde(rename_all = "snake_case")]
 pub enum RngAlgorithm {
     ChaCha20,
+    SplitMix64,
 }
 
 /// Random-number generator implementation of a run.
