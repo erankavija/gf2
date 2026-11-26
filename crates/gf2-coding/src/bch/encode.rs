@@ -336,6 +336,9 @@ pub enum EncodeFamily {
     /// generator degree is, against one shift and one conditional
     /// generator XOR per coefficient in the reference. The tables are a
     /// function of the generator alone and are built once per batch call.
+    /// Under [`SystematicLayout::MessageParityDescending`] the step runs in
+    /// the reflected domain over reflected tables, reading message words in
+    /// their stored bit order.
     TableRemainder,
 
     /// Bit-sliced interleaved reduction, advancing
@@ -369,7 +372,13 @@ pub enum EncodeFamily {
     /// multiplier's latency and issue rate, keeps the multiplier busy. Wider
     /// generators, and messages of fewer than $L$ blocks, fold one block at a
     /// time, reducing $R x^{64} + B x^{r}$ by one Barrett quotient and one
-    /// product with the generator. Either way it
+    /// product with the generator. Under
+    /// [`SystematicLayout::MessageParityDescending`] both folds run in the
+    /// reflected domain, over $g^*(x) = x^r g(1/x)$, so message words enter
+    /// and parity leaves in their stored bit order: the chunk fold through the
+    /// same kernels with reflected constants, the block fold through
+    /// [`gf2_kernels_simd::bch_encode::BchFoldReflectedFn`], one frame at a
+    /// time. Either way it
     /// is about $\lceil r/64 \rceil$ carry-less multiplies per 64 message
     /// coefficients, against one shift and one conditional generator
     /// exclusive-or per coefficient in the reference.
@@ -637,9 +646,10 @@ pub struct EncodeRegisters<W> {
     ///
     /// [`EncodeFamily::ClmulFold`] is the family that reads it, and it holds
     /// the word [`gf2_kernels_simd::bch_encode::fold_barrett_constant`]
-    /// derives from the plan's generator, the fold geometry, and either
-    /// chunk constants and a message-block run or a lockstep group's staged
-    /// blocks and remainders. The redundancy and low coefficients follow
+    /// derives from the plan's generator, the fold geometry, and either the
+    /// chunk constants of the generator and of its reflection, with a
+    /// message-block run, or a lockstep group's staged blocks and
+    /// remainders. The redundancy and low coefficients follow
     /// the scratch. This buffer is empty when no available family folds.
     pub fold: Vec<W>,
 }
@@ -1262,8 +1272,9 @@ impl SystematicKernel<Fp<2>> for BitVec {
     /// $O(1024 \lceil r/64 \rceil)$ word writes per table preparation,
     /// against a batch's $O(m k \lceil r/64 \rceil)$ reduction, $O(r)$ words
     /// for the lane-group scratch, and $O(\lceil r/64 \rceil)$ word
-    /// operations over 64 division steps for the Barrett constant plus one
-    /// per degree up to $x^{64(2L-1)}$ for the fold's chunk constants.
+    /// operations over 64 division steps for each Barrett constant plus one
+    /// per degree up to $x^{64(2L-1)}$ and down to $x^{-(64L + r)}$ for the
+    /// fold's chunk constants.
     fn reset_family(
         family: EncodeFamily,
         plan: &SystematicPlan<'_, Fp<2>>,
@@ -1275,7 +1286,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
             EncodeFamily::PolyRemainderScalar => {}
             EncodeFamily::TableRemainder if redundancy >= TABLE_REMAINDER_BLOCK_BITS => {
                 let EncodeRegisters { low, tables, .. } = registers;
-                packed_build_tables(redundancy, low, tables);
+                packed_build_tables(plan.layout(), redundancy, low, tables);
             }
             EncodeFamily::TableRemainder => {}
             EncodeFamily::BitsliceInterleaved if redundancy > 0 => {
@@ -1341,10 +1352,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                 plan.validate_lengths(message.len(), codeword.len())?;
                 validate_registers(words, registers)?;
                 validate_prepared(
-                    prepared_len(
-                        TABLE_REMAINDER_TABLES * TABLE_REMAINDER_ENTRIES * words,
-                        words,
-                    ),
+                    prepared_len(table_body_words(plan.layout(), words), words),
                     registers.tables.len(),
                 )?;
                 let EncodeRegisters {
@@ -1353,8 +1361,15 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     tables,
                     ..
                 } = registers;
-                packed_table_reduce(plan, message, register, low, tables);
-                packed_place_codeword(plan, message, register, codeword);
+                match plan.layout() {
+                    SystematicLayout::MessageParityAscending => {
+                        packed_table_reduce(plan, message, register, low, tables);
+                    }
+                    SystematicLayout::MessageParityDescending => {
+                        packed_reflected_table_reduce(plan, message, register, tables);
+                    }
+                }
+                packed_place_parity_run(plan, message, register, codeword);
                 Ok(())
             }
             EncodeFamily::ClmulFold if redundancy > 0 => {
@@ -1367,8 +1382,26 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     fold,
                     ..
                 } = registers;
-                packed_fold_reduce(plan, message, register, low, fold);
-                packed_place_codeword(plan, message, register, codeword);
+                if plan.layout() == SystematicLayout::MessageParityDescending {
+                    if fold[1] > 0 {
+                        packed_reflected_fold_reduce(plan, message, register, fold);
+                    } else {
+                        let fns = encode_kernels();
+                        let words = register.len();
+                        let (head, tail) = fold.split_at_mut(FOLD_HEADER_WORDS + words + 1);
+                        let run = &mut tail[..head[2] as usize];
+                        let block_fold = ReflectedBlockFold {
+                            fold: fns.fold_reflected,
+                            generator: &head[FOLD_HEADER_WORDS..],
+                            inverse: head[4],
+                        };
+                        block_fold.reduce(plan, message, run, register);
+                    }
+                    packed_place_parity_run(plan, message, register, codeword);
+                } else {
+                    packed_fold_reduce(plan, message, register, low, fold);
+                    packed_place_codeword(plan, message, register, codeword);
+                }
                 Ok(())
             }
             _ => Self::encode_systematic_with(plan, message, registers, codeword),
@@ -1614,23 +1647,111 @@ fn packed_table_reduce(
     }
 }
 
-/// Builds the reduction tables of [`EncodeFamily::TableRemainder`]: entry
-/// $v$ of table $t$ is $v x^{r + 8t} \bmod g$, packed like the register.
+/// Reduces a [`SystematicLayout::MessageParityDescending`] message through
+/// the reflected tables, leaving in `register` the parity in user order.
 ///
-/// The entries are linear in the byte value, so a power-of-two entry is the
-/// previous one multiplied by $x$ and every other entry is the exclusive or
-/// of two entries already written.
-fn packed_build_tables(redundancy: usize, low: &[u64], tables: &mut Vec<u64>) {
+/// As for [`ReflectedBlockFold::reduce`], the stored message words are
+/// $m^*$, the parity in user order is $m^* x^{-k} \bmod g^*$, and block $t$
+/// reads user coordinates from $32t - d$ with
+/// $d = 32 \lceil k/32 \rceil - k$. A step is
+/// $S \leftarrow (S + c)\, x^{-32}$: the low 32 coefficients of $S + c$
+/// index the tables and the rest shift down by 32. Blocks below the first
+/// nonzero one are skipped.
+fn packed_reflected_table_reduce(
+    plan: &SystematicPlan<'_, Fp<2>>,
+    message: &BitVec,
+    register: &mut [u64],
+    tables: &[u64],
+) {
+    register.fill(0);
+    let Some(first) = message.find_first_set() else {
+        return;
+    };
+    let words = register.len();
+    let dimension = plan.dimension();
+    let shift = dimension.next_multiple_of(TABLE_REMAINDER_BLOCK_BITS) - dimension;
+    let blocks = (dimension + shift) / TABLE_REMAINDER_BLOCK_BITS;
+    let coefficients = message.words();
+    for block in (first + shift) / TABLE_REMAINDER_BLOCK_BITS..blocks {
+        let incoming = if block == 0 {
+            coefficients[0] << shift
+        } else {
+            packed_window(coefficients, TABLE_REMAINDER_BLOCK_BITS * block - shift)
+        };
+        let folded = (register[0] ^ incoming) as u32;
+        let block_bits = TABLE_REMAINDER_BLOCK_BITS as u32;
+        for word in 0..words - 1 {
+            register[word] =
+                (register[word] >> block_bits) | (register[word + 1] << (64 - block_bits));
+        }
+        register[words - 1] >>= block_bits;
+        for table in 0..TABLE_REMAINDER_TABLES {
+            let slice =
+                (folded >> (TABLE_REMAINDER_TABLE_BITS * table)) as usize % TABLE_REMAINDER_ENTRIES;
+            let entry = (table * TABLE_REMAINDER_ENTRIES + slice) * words;
+            for (offset, accumulator) in register.iter_mut().enumerate() {
+                *accumulator ^= tables[entry + offset];
+            }
+        }
+    }
+}
+
+/// Words the reduction tables of `layout` take for a register of `words`
+/// words: the ascending tables, or the reflected ones and one trailing word
+/// that marks their orientation. The lengths differ, so tables prepared for
+/// one layout fail the other's [`prepared_for`] and length checks.
+fn table_body_words(layout: SystematicLayout, words: usize) -> usize {
+    let tables = TABLE_REMAINDER_TABLES * TABLE_REMAINDER_ENTRIES * words;
+    match layout {
+        SystematicLayout::MessageParityAscending => tables,
+        SystematicLayout::MessageParityDescending => tables + 1,
+    }
+}
+
+/// Builds the reduction tables of [`EncodeFamily::TableRemainder`] for
+/// `layout`: [`packed_build_ascending_tables`] or
+/// [`packed_build_reflected_tables`].
+fn packed_build_tables(
+    layout: SystematicLayout,
+    redundancy: usize,
+    low: &[u64],
+    tables: &mut Vec<u64>,
+) {
     let words = low.len();
-    let top = redundancy - 1;
-    let tail = packed_tail_mask(redundancy);
-    let body = TABLE_REMAINDER_TABLES * TABLE_REMAINDER_ENTRIES * words;
+    let body = table_body_words(layout, words);
     if prepared_for(tables, body, redundancy, low) {
         return;
     }
 
     tables.clear();
+    // Room for either orientation, so a buffer that alternates layouts is
+    // allocated once.
+    tables.reserve(prepared_len(
+        table_body_words(SystematicLayout::MessageParityDescending, words),
+        words,
+    ));
     tables.resize(body, 0);
+    match layout {
+        SystematicLayout::MessageParityAscending => {
+            packed_build_ascending_tables(redundancy, low, tables);
+        }
+        SystematicLayout::MessageParityDescending => {
+            let entries = body - 1;
+            packed_build_reflected_tables(redundancy, low, &mut tables[..entries]);
+        }
+    }
+    stamp_prepared(tables, body, redundancy, low);
+}
+
+/// Builds the ascending tables: entry $v$ of table $t$ is
+/// $v x^{r + 8t} \bmod g$, packed like the register.
+///
+/// A power-of-two entry is the previous one multiplied by $x$, and
+/// [`packed_fill_table`] writes the rest.
+fn packed_build_ascending_tables(redundancy: usize, low: &[u64], tables: &mut [u64]) {
+    let words = low.len();
+    let top = redundancy - 1;
+    let tail = packed_tail_mask(redundancy);
     for table in 0..TABLE_REMAINDER_TABLES {
         let base = table * TABLE_REMAINDER_ENTRIES * words;
         // The entry for value 1 carries x^{r + 8t}: that is x^r for the first
@@ -1656,19 +1777,58 @@ fn packed_build_tables(redundancy: usize, low: &[u64], tables: &mut Vec<u64>) {
             tables.copy_within(source..source + words, target);
             packed_step(&mut tables[target..target + words], low, top, tail, false);
         }
-        for value in 2..TABLE_REMAINDER_ENTRIES {
-            if value.is_power_of_two() {
-                continue;
-            }
-            let target = base + value * words;
-            let rest = base + (value & (value - 1)) * words;
-            let lowest = base + (1 << value.trailing_zeros()) * words;
-            for offset in 0..words {
-                tables[target + offset] = tables[rest + offset] ^ tables[lowest + offset];
-            }
+        packed_fill_table(
+            &mut tables[base..base + TABLE_REMAINDER_ENTRIES * words],
+            words,
+        );
+    }
+}
+
+/// Writes every entry of one reduction table from its power-of-two entries:
+/// the entries are linear in the byte value.
+fn packed_fill_table(table: &mut [u64], words: usize) {
+    for value in 2..TABLE_REMAINDER_ENTRIES {
+        if value.is_power_of_two() {
+            continue;
+        }
+        let target = value * words;
+        let rest = (value & (value - 1)) * words;
+        let lowest = (1 << value.trailing_zeros()) * words;
+        for offset in 0..words {
+            table[target + offset] = table[rest + offset] ^ table[lowest + offset];
         }
     }
-    stamp_prepared(tables, body, redundancy, low);
+}
+
+/// Builds the reflected-domain tables of [`EncodeFamily::TableRemainder`]:
+/// entry $v$ of table $t$ is $v x^{8t - 32} \bmod g^*$, packed like the
+/// register, with $g^*(x) = x^r g(1/x)$. Its power-of-two entries are
+/// $x^{-32}$ to $x^{-1}$, one [`packed_step_down`] apart.
+fn packed_build_reflected_tables(redundancy: usize, low: &[u64], tables: &mut [u64]) {
+    let words = low.len();
+    let top = redundancy - 1;
+    // Entry 0 of the first table is zero once built; it holds g*'s low
+    // coefficients while the powers are stepped.
+    let (reflected, entries) = tables.split_at_mut(words);
+    packed_reflected_low(low, redundancy, reflected);
+    let mut previous = None::<usize>;
+    for exponent in 1..=TABLE_REMAINDER_BLOCK_BITS {
+        // x^{-exponent} is bit 32 - exponent of the 32-bit block.
+        let bit = TABLE_REMAINDER_BLOCK_BITS - exponent;
+        let table = bit / TABLE_REMAINDER_TABLE_BITS;
+        let value = 1usize << (bit % TABLE_REMAINDER_TABLE_BITS);
+        let target = (table * TABLE_REMAINDER_ENTRIES + value) * words - words;
+        match previous {
+            None => entries[target] = 1,
+            Some(source) => entries.copy_within(source..source + words, target),
+        }
+        packed_step_down(&mut entries[target..target + words], reflected, top);
+        previous = Some(target);
+    }
+    reflected.fill(0);
+    for table in tables.chunks_exact_mut(TABLE_REMAINDER_ENTRIES * words) {
+        packed_fill_table(table, words);
+    }
 }
 
 /// Sizes the lane-group scratch [`EncodeFamily::BitsliceInterleaved`]
@@ -1746,12 +1906,32 @@ fn fold_body_words(
         + if accumulators == 0 {
             frames * (words + run) + plan.length().div_ceil(64)
         } else {
-            accumulators * words + run
+            run
         }
+        + fold_constant_words(accumulators, words)
 }
 
-/// Barrett constant, accumulator count, run length and frame-group size.
-const FOLD_HEADER_WORDS: usize = 4;
+/// Barrett constant, accumulator count, run length, frame-group size, the
+/// reflected generator's constant, and the dimension the reflected constants
+/// are derived for. The reflected constant is the Barrett constant of $g^*$
+/// for the chunk fold and [`fold_reflected_inverse`](bch_encode::fold_reflected_inverse)
+/// of $g^*$ for the block fold.
+const FOLD_HEADER_WORDS: usize = 6;
+
+/// Words the fold's constants take after the header for `accumulators`
+/// accumulators over `words` remainder words. The chunk fold holds the
+/// ascending fold's
+/// [`fold_chunk_constants`](bch_encode::fold_chunk_constants), the reflected
+/// fold's step and finish constants, and the low coefficients of $g^*$; the
+/// block fold holds $g^*$ whole in `words + 1` words. Both orientations are
+/// prepared together, so one buffer serves every layout of its code.
+fn fold_constant_words(accumulators: usize, words: usize) -> usize {
+    if accumulators == 0 {
+        words + 1
+    } else {
+        (3 * accumulators + 1) * words
+    }
+}
 
 fn validate_fold_buffer(plan: &SystematicPlan<'_, Fp<2>>, fold: &[u64]) -> Result<(), CodeError> {
     let header = |index: usize| fold.get(index).map_or(0, |&word| word as usize);
@@ -1884,24 +2064,124 @@ fn packed_build_fold(
     let frames = frames.get();
     let body = fold_body_words(plan, accumulators, run, frames);
     if prepared_for(fold, body, redundancy, low)
-        && fold[1..FOLD_HEADER_WORDS] == [accumulators as u64, run as u64, frames as u64]
+        && fold[1..4] == [accumulators as u64, run as u64, frames as u64]
+        && fold[5] == plan.dimension() as u64
     {
         return;
     }
     fold.clear();
     fold.resize(body, 0);
     let barrett = bch_encode::fold_barrett_constant(low, redundancy, register);
+    let words = low.len();
+    let reflected_constant = if accumulators == 0 {
+        let generator = &mut fold[FOLD_HEADER_WORDS..][..words + 1];
+        packed_reflected_low(low, redundancy, &mut generator[..words]);
+        // The x^r coefficient of g*.
+        generator[redundancy / 64] |= 1 << (redundancy % 64);
+        bch_encode::fold_reflected_inverse(generator[0])
+    } else {
+        let mut reflected = [0u64; bch_encode::FOLD_UNROLLED_WORDS];
+        let reflected = &mut reflected[..words];
+        packed_reflected_low(low, redundancy, reflected);
+        let reflected_barrett = bch_encode::fold_barrett_constant(reflected, redundancy, register);
+        let constants = &mut fold[FOLD_HEADER_WORDS..];
+        let (ascending, constants) = constants.split_at_mut(accumulators * words);
+        bch_encode::fold_chunk_constants(low, redundancy, accumulators, ascending);
+        let (steps, constants) = constants.split_at_mut(2 * accumulators * words);
+        packed_reflected_fold_constants(reflected, redundancy, plan.dimension(), steps);
+        constants[..words].copy_from_slice(reflected);
+        reflected_barrett
+    };
     fold[..FOLD_HEADER_WORDS].copy_from_slice(&[
         barrett,
         accumulators as u64,
         run as u64,
         frames as u64,
+        reflected_constant,
+        plan.dimension() as u64,
     ]);
-    if accumulators > 0 {
-        let constants = FOLD_HEADER_WORDS..FOLD_HEADER_WORDS + accumulators * low.len();
-        bch_encode::fold_chunk_constants(low, redundancy, accumulators, &mut fold[constants]);
-    }
     stamp_prepared(fold, body, redundancy, low);
+}
+
+/// Writes the low coefficients of the reflected generator
+/// $g^*(x) = x^r g(1/x)$ for a generator `low` of degree `redundancy`, in the
+/// packing of `low`.
+///
+/// The reflected paths need $g(0) = 1$, which every BCH generator has: its
+/// roots are nonzero. For another generator their parity is unspecified.
+fn packed_reflected_low(low: &[u64], redundancy: usize, reflected: &mut [u64]) {
+    reflected.fill(0);
+    // g*_0 is the monic leading coefficient of g.
+    reflected[0] = 1;
+    for degree in 1..redundancy {
+        let source = redundancy - degree;
+        reflected[degree / 64] |= ((low[source / 64] >> (source % 64)) & 1) << (degree % 64);
+    }
+}
+
+/// Multiplies the packed remainder `running`, of degree below $r$ = `top` + 1,
+/// by $x^{-1}$ modulo $g^*$, whose low coefficients are `reflected`:
+/// $g^*(0) = 1$, so adding $g^*$ when the constant coefficient is set makes
+/// the polynomial divisible by $x$.
+fn packed_step_down(running: &mut [u64], reflected: &[u64], top: usize) {
+    let words = running.len();
+    let carry = running[0] & 1 == 1;
+    if carry {
+        for (slot, coefficient) in running.iter_mut().zip(reflected) {
+            *slot ^= *coefficient;
+        }
+    }
+    for word in 0..words - 1 {
+        running[word] = (running[word] >> 1) | (running[word + 1] << 63);
+    }
+    running[words - 1] >>= 1;
+    // The x^r term of g* lands at x^{r-1}.
+    running[top / 64] |= u64::from(carry) << (top % 64);
+}
+
+/// Writes the constants the reflected chunk fold multiplies by for
+/// `steps.len() / (2 W)` accumulators $L$, with $W$ the word count of
+/// `reflected`: run $i$ of the first $L$ gets $x^{64(i-L)} \bmod g^*$, and
+/// run $i$ of the second $L$ gets $x^{64(i-L) + d - r} \bmod g^*$ with
+/// $d = 64 \lceil k/64 \rceil - k$, for $k$ the `dimension`.
+///
+/// $g^*(0) = 1$ makes $x$ invertible modulo $g^*$, and [`packed_step_down`]
+/// steps the running power.
+///
+/// # Complexity
+///
+/// $O(\lceil r/64 \rceil)$ word operations per degree down to
+/// $x^{-(64L + r)}$, paid once per generator.
+fn packed_reflected_fold_constants(
+    reflected: &[u64],
+    redundancy: usize,
+    dimension: usize,
+    steps: &mut [u64],
+) {
+    let words = reflected.len();
+    let accumulators = steps.len() / (2 * words);
+    let shortfall = dimension.next_multiple_of(64) - dimension;
+    let top = redundancy - 1;
+    // (negated exponent, run index), visited in ascending order of the first.
+    let mut targets = [(0usize, 0usize); 2 * bch_encode::FOLD_MAX_ACCUMULATORS];
+    let targets = &mut targets[..2 * accumulators];
+    for index in 0..accumulators {
+        let step = 64 * (accumulators - index);
+        targets[index] = (step, index);
+        targets[accumulators + index] = (step + redundancy - shortfall, accumulators + index);
+    }
+    targets.sort_unstable();
+    let mut running = [0u64; bch_encode::FOLD_UNROLLED_WORDS];
+    let running = &mut running[..words];
+    running[0] = 1;
+    let mut exponent = 0;
+    for &(target, index) in targets.iter() {
+        while exponent < target {
+            packed_step_down(running, reflected, top);
+            exponent += 1;
+        }
+        steps[index * words..(index + 1) * words].copy_from_slice(running);
+    }
 }
 
 /// Reduces $x^r m(x)$ modulo the generator 64 message degrees at a time,
@@ -1930,8 +2210,9 @@ fn packed_fold_reduce(
     let barrett = fold[0];
     let accumulators = fold[1] as usize;
     let capacity = fold[2] as usize;
-    let (head, tail) = fold.split_at_mut(FOLD_HEADER_WORDS + accumulators * low.len());
-    let constants = &head[FOLD_HEADER_WORDS..];
+    let (head, tail) =
+        fold.split_at_mut(FOLD_HEADER_WORDS + fold_constant_words(accumulators, low.len()));
+    let constants = &head[FOLD_HEADER_WORDS..][..accumulators * low.len()];
     let run = &mut tail[..capacity];
     register.fill(0);
     // A zero remainder stays zero through zero blocks, so the fold starts at
@@ -1979,6 +2260,133 @@ fn packed_fold_reduce(
     }
 }
 
+/// Reduces a [`SystematicLayout::MessageParityDescending`] message through
+/// the chunk fold in the reflected domain, leaving in `register` the parity
+/// in user order: bit $j$ is user coordinate $k + j$.
+///
+/// The message words read as they are stored are the reflected polynomial
+/// $m^*(x) = x^{k-1} m(1/x)$, and reflecting
+/// $x^r m = q g + p$ gives $m^* = q^* g^* + x^k p^*$ with
+/// $p^*(x) = x^{r-1} p(1/x)$, the parity in user order; so
+/// $p^* = m^* x^{-k} \bmod g^*$. With $P_J$ the message words below $J$, the
+/// accumulator holds $Z_J \equiv P_J x^{64(L-J)}$, and a chunk of the $L$
+/// words from $J$ advances it as $Z_{J+L} = Z_J x^{-64L} + C$: the chunk
+/// kernel's recurrence over the step constants of
+/// [`packed_reflected_fold_constants`], with each chunk staged in reverse word
+/// order, as the kernel takes its highest word first. After the last word,
+/// one zero chunk over the finish constants multiplies by
+/// $x^{d - 64L - r}$, and
+/// [`fold_accumulator_finish`](bch_encode::fold_accumulator_finish) over
+/// $g^*$ multiplies by $x^r$ and reduces. Words below the first nonzero one
+/// leave the accumulator zero, so the chunks start at most $L - 1$ words
+/// below it, those words reading as zero.
+fn packed_reflected_fold_reduce(
+    plan: &SystematicPlan<'_, Fp<2>>,
+    message: &BitVec,
+    register: &mut [u64],
+    fold: &mut [u64],
+) {
+    let redundancy = plan.redundancy();
+    let words = register.len();
+    let fns = encode_kernels();
+    let accumulators = fold[1] as usize;
+    let capacity = fold[2] as usize;
+    let barrett = fold[4];
+    let (head, tail) =
+        fold.split_at_mut(FOLD_HEADER_WORDS + fold_constant_words(accumulators, words));
+    let (steps, reflected) =
+        head[FOLD_HEADER_WORDS + accumulators * words..].split_at(accumulators * words);
+    let (finish, reflected_low) = reflected.split_at(accumulators * words);
+    let run = &mut tail[..capacity];
+    register.fill(0);
+    let Some(first) = message.find_first_set() else {
+        return;
+    };
+    let coefficients = message.words();
+    let first = first / 64;
+    let staged = (coefficients.len() - first).next_multiple_of(accumulators);
+    // Staged position `s` reads message word `first + s - pad`.
+    let pad = staged - (coefficients.len() - first);
+    let mut state = [0u64; bch_encode::FOLD_MAX_ACCUMULATORS];
+    let state = &mut state[..accumulators];
+    let mut position = 0;
+    while position < staged {
+        let take = run.len().min(staged - position);
+        for chunk in run[..take].chunks_exact_mut(accumulators) {
+            if position >= pad {
+                let start = first + position - pad;
+                let source = &coefficients[start..start + accumulators];
+                for (slot, &word) in chunk.iter_mut().zip(source.iter().rev()) {
+                    *slot = word;
+                }
+            } else {
+                for (slot, offset) in chunk.iter_mut().zip((0..accumulators).rev()) {
+                    *slot = (position + offset)
+                        .checked_sub(pad)
+                        .map_or(0, |index| coefficients[first + index]);
+                }
+            }
+            position += accumulators;
+        }
+        (fns.fold_chunks)(state, steps, &run[..take]);
+    }
+    let zero = [0u64; bch_encode::FOLD_MAX_ACCUMULATORS];
+    (fns.fold_chunks)(state, finish, &zero[..accumulators]);
+    bch_encode::fold_accumulator_finish(&fns, state, register, reflected_low, redundancy, barrett);
+}
+
+/// The reflected block fold of a
+/// [`SystematicLayout::MessageParityDescending`] message: `fold` over the
+/// whole reflected generator $g^*$ in `generator` and its `inverse` modulo
+/// $x^{64}$.
+struct ReflectedBlockFold<'a> {
+    fold: bch_encode::BchFoldReflectedFn,
+    generator: &'a [u64],
+    inverse: u64,
+}
+
+impl ReflectedBlockFold<'_> {
+    /// Leaves in `register` the parity of `message` in user order, staging
+    /// its blocks in `run`.
+    ///
+    /// The message words are $m^*(x) = x^{k-1} m(1/x)$, and the parity in
+    /// user order is $p^* = m^* x^{-k} \bmod g^*$, as for
+    /// [`packed_reflected_fold_reduce`]. Block $t$ reads user coordinates
+    /// from $64t - d$, $d = 64 \lceil k/64 \rceil - k$, so the blocks are
+    /// those of $m^* x^d$, of length $64 \lceil k/64 \rceil$, and the
+    /// kernel's division by $x^{64}$ per block leaves $m^* x^{-k}$. Blocks
+    /// below the first nonzero one leave the remainder zero and are skipped.
+    fn reduce(
+        &self,
+        plan: &SystematicPlan<'_, Fp<2>>,
+        message: &BitVec,
+        run: &mut [u64],
+        register: &mut [u64],
+    ) {
+        register.fill(0);
+        let Some(first) = message.find_first_set() else {
+            return;
+        };
+        let dimension = plan.dimension();
+        let shift = dimension.next_multiple_of(64) - dimension;
+        let blocks = (dimension + shift) / 64;
+        let coefficients = message.words();
+        let mut block = (first + shift) / 64;
+        while block < blocks {
+            let take = run.len().min(blocks - block);
+            for (slot, index) in run[..take].iter_mut().zip(block..) {
+                *slot = if index == 0 {
+                    coefficients[0] << shift
+                } else {
+                    packed_window(coefficients, 64 * index - shift)
+                };
+            }
+            (self.fold)(register, self.generator, self.inverse, &run[..take]);
+            block += take;
+        }
+    }
+}
+
 fn highest_message_degree(plan: &SystematicPlan<'_, Fp<2>>, message: &BitVec) -> Option<usize> {
     match plan.layout() {
         SystematicLayout::MessageParityAscending => message.find_last_set(),
@@ -2001,9 +2409,25 @@ fn packed_fold_frames(
     let barrett = fold[0];
     let run = fold[2] as usize;
     let capacity = fold[3] as usize;
-    let (remainders, scratch) = fold[FOLD_HEADER_WORDS..].split_at_mut(capacity * words);
+    let (head, body) = fold.split_at_mut(FOLD_HEADER_WORDS + words + 1);
+    let (remainders, scratch) = body.split_at_mut(capacity * words);
     let (blocks, scratch) = scratch.split_at_mut(capacity * run);
     let assembled = &mut scratch[..plan.length().div_ceil(64)];
+    if plan.layout() == SystematicLayout::MessageParityDescending {
+        // Each frame folds on its own in the reflected domain.
+        let block_fold = ReflectedBlockFold {
+            fold: encode_kernels().fold_reflected,
+            generator: &head[FOLD_HEADER_WORDS..],
+            inverse: head[4],
+        };
+        let register = &mut remainders[..words];
+        let run = &mut blocks[..run];
+        for (message, codeword) in messages.iter().zip(codewords) {
+            block_fold.reduce(plan, message, run, register);
+            packed_place_fold_codeword(plan, message.words(), register, assembled, codeword);
+        }
+        return;
+    }
     let kernel = encode_kernels().fold_frames;
 
     for (messages, codewords) in messages
@@ -2016,17 +2440,8 @@ fn packed_fold_frames(
         let mut remaining = dimension.div_ceil(64);
         if remaining == 1 {
             let blocks = &mut blocks[..frames];
-            match plan.layout() {
-                SystematicLayout::MessageParityAscending => {
-                    for (block, message) in blocks.iter_mut().zip(messages) {
-                        *block = message.words()[0];
-                    }
-                }
-                SystematicLayout::MessageParityDescending => {
-                    for (block, message) in blocks.iter_mut().zip(messages) {
-                        *block = message.words()[0].reverse_bits() >> (64 - dimension);
-                    }
-                }
+            for (block, message) in blocks.iter_mut().zip(messages) {
+                *block = message.words()[0];
             }
             kernel(remainders, low, redundancy, barrett, blocks, frames);
         } else {
@@ -2060,6 +2475,8 @@ fn packed_fold_frames(
     }
 }
 
+/// [`packed_place_parity_run`] assembled whole in `assembled` and written
+/// once.
 fn packed_place_fold_codeword(
     plan: &SystematicPlan<'_, Fp<2>>,
     message: &[u64],
@@ -2068,15 +2485,10 @@ fn packed_place_fold_codeword(
     codeword: &mut BitVec,
 ) {
     let dimension = plan.dimension();
-    let redundancy = plan.redundancy();
     let shift = dimension % 64;
     if let ([message], [parity]) = (message, parity) {
-        let parity = match plan.layout() {
-            SystematicLayout::MessageParityAscending => *parity,
-            SystematicLayout::MessageParityDescending => parity.reverse_bits() >> (64 - redundancy),
-        };
         let words = if shift == 0 {
-            [*message, parity]
+            [*message, *parity]
         } else {
             [*message | (parity << shift), parity >> (64 - shift)]
         };
@@ -2088,14 +2500,7 @@ fn packed_place_fold_codeword(
     prefix.copy_from_slice(&message[..prefix.len()]);
     let mut carry = if shift == 0 { 0 } else { message[prefix.len()] };
     for (index, word) in suffix.iter_mut().enumerate() {
-        let placed = index * 64;
-        let window = match plan.layout() {
-            SystematicLayout::MessageParityAscending => parity.get(index).copied().unwrap_or(0),
-            SystematicLayout::MessageParityDescending if placed < redundancy => {
-                reversed_parity_window(parity, redundancy, placed)
-            }
-            SystematicLayout::MessageParityDescending => 0,
-        };
+        let window = parity.get(index).copied().unwrap_or(0);
         *word = carry | (window << shift);
         carry = if shift == 0 {
             0
@@ -2231,12 +2636,12 @@ fn packed_place_codeword(
 ) {
     let dimension = plan.dimension();
     let redundancy = plan.redundancy();
-    codeword.write_bits(0, message.words(), dimension);
     match plan.layout() {
         SystematicLayout::MessageParityAscending => {
-            codeword.write_bits(dimension, register, redundancy);
+            packed_place_parity_run(plan, message, register, codeword);
         }
         SystematicLayout::MessageParityDescending => {
+            codeword.write_bits(0, message.words(), dimension);
             // Coordinate $k + j$ carries parity degree $r - 1 - j$, so each
             // placed window is the register's matching window reversed.
             let mut placed = 0;
@@ -2248,6 +2653,18 @@ fn packed_place_codeword(
             }
         }
     }
+}
+
+/// Writes the systematic codeword of `message` from `parity` held in user
+/// order: bit $j$ of `parity` lands at user coordinate $k + j$.
+fn packed_place_parity_run(
+    plan: &SystematicPlan<'_, Fp<2>>,
+    message: &BitVec,
+    parity: &[u64],
+    codeword: &mut BitVec,
+) {
+    codeword.write_bits(0, message.words(), plan.dimension());
+    codeword.write_bits(plan.dimension(), parity, plan.redundancy());
 }
 
 impl<X, S, M> BchCode<X, S, M>
@@ -4351,6 +4768,270 @@ mod tests {
             fold_accumulators_for(BlockCode::redundancy(&wide), wide.k(), Some(8)),
             0
         );
+    }
+
+    /// The twelve DVB-T2 outer codes, short frames first.
+    fn dvb_t2_codes() -> Vec<crate::bch::dvb_t2::DvbT2BchCode> {
+        let rates = [
+            CodeRate::Rate1_2,
+            CodeRate::Rate3_5,
+            CodeRate::Rate2_3,
+            CodeRate::Rate3_4,
+            CodeRate::Rate4_5,
+            CodeRate::Rate5_6,
+        ];
+        [FrameSize::Short, FrameSize::Normal]
+            .into_iter()
+            .flat_map(|frame| {
+                rates.map(|rate| dvb_t2_bch_code(frame, rate).expect("a DVB-T2 code"))
+            })
+            .collect()
+    }
+
+    /// Messages whose first set bit sits at, and on either side of, each word
+    /// boundary and the last coordinate, beside seeded full messages and the
+    /// zero message.
+    fn boundary_messages(dimension: usize, seed: u64) -> Vec<BitVec> {
+        let mut messages = seeded_bit_batch(dimension, 3, seed);
+        messages.push(BitVec::zeros(dimension));
+        let mut firsts = vec![dimension - 1, dimension.saturating_sub(2)];
+        for boundary in (64..dimension).step_by(64).take(3) {
+            firsts.extend([boundary - 1, boundary, boundary + 1]);
+        }
+        firsts.extend([dimension.saturating_sub(65), dimension.saturating_sub(64)]);
+        for (index, first) in firsts
+            .into_iter()
+            .filter(|&first| first < dimension)
+            .enumerate()
+        {
+            let mut message = seeded_bits(dimension, seed ^ (index as u64 + 1));
+            for user in 0..first {
+                message.set(user, false);
+            }
+            message.set(first, true);
+            messages.push(message);
+            let mut single = BitVec::zeros(dimension);
+            single.set(first, true);
+            messages.push(single);
+        }
+        messages
+    }
+
+    /// The fold family's codewords under registers prepared for
+    /// `accumulators`, on the kernel bundle the caller selected.
+    fn fold_codewords(
+        plan: &SystematicPlan<'_, Fp<2>>,
+        accumulators: usize,
+        messages: &[BitVec],
+    ) -> Vec<BitVec> {
+        family_codewords(plan, EncodeFamily::ClmulFold, accumulators, messages)
+    }
+
+    /// `family`'s single-message codewords under structurally prepared
+    /// registers, the fold's prepared for `accumulators`.
+    fn family_codewords(
+        plan: &SystematicPlan<'_, Fp<2>>,
+        family: EncodeFamily,
+        accumulators: usize,
+        messages: &[BitVec],
+    ) -> Vec<BitVec> {
+        let mut registers = BitVec::registers(plan);
+        if family == EncodeFamily::ClmulFold {
+            let EncodeRegisters {
+                register,
+                low,
+                fold,
+                ..
+            } = &mut registers;
+            packed_build_fold(
+                plan,
+                accumulators,
+                clmul_fold_run_blocks(plan.dimension()),
+                NonZeroUsize::MIN,
+                low,
+                register,
+                fold,
+            );
+        }
+        messages
+            .iter()
+            .map(|message| {
+                let mut codeword = BitVec::ones(plan.length());
+                BitVec::encode_systematic_family(
+                    family,
+                    plan,
+                    message,
+                    &mut registers,
+                    &mut codeword,
+                )
+                .expect("prepared registers encode a k-bit message");
+                assert_zero_tail_padding(&codeword);
+                codeword
+            })
+            .collect()
+    }
+
+    /// The bit-serial reference over `plan`.
+    fn bit_serial_codewords(plan: &SystematicPlan<'_, Fp<2>>, messages: &[BitVec]) -> Vec<BitVec> {
+        let mut registers = BitVec::registers(plan);
+        messages
+            .iter()
+            .map(|message| {
+                packed_serial_reduce(plan, message, &mut registers.register, &registers.low);
+                let mut codeword = BitVec::ones(plan.length());
+                bit_serial_codeword(plan, message, &registers.register, &mut codeword);
+                codeword
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_dvb_t2_code_encodes_the_bit_serial_codeword_on_every_bundle() {
+        for forced in [false, true] {
+            let restore = force_scalar_encode_kernels(forced);
+            let kernels = selected_encode_kernels();
+            for code in dvb_t2_codes() {
+                let mother = code.mother();
+                let plan = mother.plan();
+                assert_eq!(plan.layout(), SystematicLayout::MessageParityDescending);
+                let shortened = mother.k() - code.k();
+                let messages = boundary_messages(code.k(), code.k() as u64);
+                let staged: Vec<BitVec> = messages
+                    .iter()
+                    .map(|message| {
+                        let mut staged = BitVec::zeros(mother.k());
+                        for user in 0..code.k() {
+                            staged.set(shortened + user, message.get(user));
+                        }
+                        staged
+                    })
+                    .collect();
+                let expected = bit_serial_codewords(&plan, &staged);
+                let context = format!("n = {}, k = {}, {kernels} kernels", code.n(), code.k());
+
+                let accumulators = fold_accumulators_for(plan.redundancy(), plan.dimension(), None);
+                assert!(accumulators > 0, "{context}");
+                for count in [0, accumulators] {
+                    assert_eq!(
+                        fold_codewords(&plan, count, &staged),
+                        expected,
+                        "{count} accumulators, {context}"
+                    );
+                }
+                assert_eq!(
+                    family_codewords(&plan, EncodeFamily::TableRemainder, 0, &staged),
+                    expected,
+                    "table remainder, {context}"
+                );
+                let mut registers = BitVec::registers(&plan);
+                {
+                    let EncodeRegisters {
+                        register,
+                        low,
+                        fold,
+                        ..
+                    } = &mut registers;
+                    packed_build_fold(
+                        &plan,
+                        0,
+                        NonZeroUsize::MIN,
+                        NonZeroUsize::new(3).expect("positive"),
+                        low,
+                        register,
+                        fold,
+                    );
+                }
+                let mut batch = vec![BitVec::ones(plan.length()); staged.len()];
+                BitVec::encode_batch_family(
+                    EncodeFamily::ClmulFold,
+                    &plan,
+                    &staged,
+                    &mut registers,
+                    &mut batch,
+                )
+                .expect("prepared registers encode the batch");
+                assert_eq!(batch, expected, "frames fold, {context}");
+                for (message, mother_codeword) in messages.iter().zip(&expected) {
+                    let codeword = code.encode(message).expect("a k-bit message encodes");
+                    for user in 0..code.n() {
+                        assert_eq!(
+                            codeword.get(user),
+                            mother_codeword.get(shortened + user),
+                            "coordinate {user}, {context}"
+                        );
+                    }
+                }
+            }
+            force_scalar_encode_kernels(restore);
+        }
+    }
+
+    #[test]
+    fn the_reflected_paths_hold_at_the_word_boundaries() {
+        // Generators of every chunk-fold width and two wider ones, with a set
+        // constant coefficient, at dimensions either side of a table block, a
+        // word and a chunk, so the last message word carries 1, 31 to 33, 63
+        // or 64 coordinates and the first chunk starts below word zero.
+        let mut rng_state = 0x9D1C_580C_u64;
+        let mut next = || {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            rng_state & 1 == 1
+        };
+        for forced in [false, true] {
+            let restore = force_scalar_encode_kernels(forced);
+            for redundancy in [
+                1usize, 2, 31, 32, 33, 63, 64, 65, 128, 129, 192, 255, 256, 257, 320,
+            ] {
+                let mut coefficients: Vec<Fp<2>> = (0..=redundancy)
+                    .map(|_| Fp::<2>::new(u64::from(next())))
+                    .collect();
+                coefficients[0] = Fp::<2>::new(1);
+                coefficients[redundancy] = Fp::<2>::new(1);
+                let generator = FieldPoly::new(coefficients);
+                let packed_low = packed_low_words(&generator, redundancy);
+                // Above four words only the block fold runs.
+                let chunk = fold_chunk_accumulators(redundancy).map(NonZeroUsize::get);
+                let mut counts = vec![0];
+                let mut dimensions = vec![1, 31, 32, 33, 63, 64, 65, 127, 128, 129, 1000];
+                if let Some(chunk) = chunk {
+                    counts.extend([chunk, bch_encode::FOLD_MAX_ACCUMULATORS]);
+                    dimensions.extend([64 * chunk - 1, 64 * chunk, 64 * chunk + 1]);
+                }
+                for dimension in dimensions {
+                    let plan = SystematicPlan {
+                        generator: &generator,
+                        packed_low: &packed_low,
+                        zero: Fp::<2>::new(0),
+                        length: dimension + redundancy,
+                        dimension,
+                        layout: SystematicLayout::MessageParityDescending,
+                    };
+                    let messages = boundary_messages(dimension, (dimension * redundancy) as u64);
+                    let expected = bit_serial_codewords(&plan, &messages);
+                    let context = format!(
+                        "k = {dimension}, r = {redundancy}, {} kernels",
+                        selected_encode_kernels()
+                    );
+                    for &count in &counts {
+                        assert_eq!(
+                            fold_codewords(&plan, count, &messages),
+                            expected,
+                            "{count} accumulators, {context}"
+                        );
+                    }
+                    if redundancy >= TABLE_REMAINDER_BLOCK_BITS {
+                        assert_eq!(
+                            family_codewords(&plan, EncodeFamily::TableRemainder, 0, &messages),
+                            expected,
+                            "table remainder, {context}"
+                        );
+                    }
+                }
+            }
+            force_scalar_encode_kernels(restore);
+        }
     }
 
     #[test]
