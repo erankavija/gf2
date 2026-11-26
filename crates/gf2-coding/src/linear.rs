@@ -1000,9 +1000,10 @@ mod generator_matrix_access_tests {
     }
 
     #[test]
-    fn test_linear_code_is_systematic() {
+    fn test_hamming_is_not_systematic_in_the_v1_layout() {
+        // The message coordinates are the non-power-of-two columns, not the first k.
         let code = LinearBlockCode::hamming(3);
-        assert!(code.is_systematic());
+        assert!(!code.is_systematic());
     }
 
     #[test]
@@ -1029,7 +1030,7 @@ mod generator_matrix_access_tests {
 
             assert_eq!(g.rows(), code.k());
             assert_eq!(g.cols(), code.n());
-            assert!(code.is_systematic());
+            assert!(!code.is_systematic());
         }
     }
 }
