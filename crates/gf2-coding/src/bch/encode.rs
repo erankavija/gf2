@@ -16,14 +16,19 @@
 //! An encode over a workspace, its first one included, or over the calling
 //! thread's scratch once that thread has encoded in the code's word type,
 //! reaches no allocator: building the registers prepares every buffer an
-//! encode writes. The
+//! encode writes, and symbol-field identity checks build no identity. The
 //! packed binary path works in `u64` words; the field-generic path overwrites
 //! symbols in place through [`FiniteField::mul_add_assign`],
 //! [`FiniteField::neg_assign`] and [`Clone::clone_from`] with scratch the
-//! registers hold, which allocates for no field in `gf2-core`, runtime
-//! quotient fields and their towers included, whichever descriptor of the
-//! code's field built the message. A symbol type that owns heap storage and keeps
-//! the default bodies of those methods allocates per operation.
+//! registers hold. This holds for every `gf2-core` symbol field except
+//! [`Gf2mWide`](gf2_core::gf2m::Gf2mWide), whose multiplication allocates
+//! its product buffer: prime fields, runtime and compile-time binary and odd
+//! extensions, and runtime quotient fields and their towers, whichever
+//! descriptor of the code's field built the message. A symbol type that owns
+//! heap storage and keeps the default bodies of those methods allocates per
+//! operation. Constructing a runtime `GF(2^m)` descriptor builds its
+//! identity, and constructing a workspace resolves the process's encode
+//! selectors, so neither one-time step falls to an encode.
 //!
 //! # Examples
 //!
