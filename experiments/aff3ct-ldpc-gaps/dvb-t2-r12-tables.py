@@ -5,34 +5,16 @@ Usage: dvb-t2-r12-tables.py [LOG_DIR]
 
 LOG_DIR defaults to target/aff3ct-ldpc-gaps/dvb-t2-r12-diagnosis of the
 repository holding this script. Each table row names the log line it comes
-from. Frame error rates carry their 95% Wilson score interval: the harness's
-own for gf2 POINT records, recomputed from the frame and error counts for
-AFF3CT result rows. FAIL records summarize per step and Eb/N0.
+from. Frame error rates carry their 95% Wilson score interval from the Rust
+diagnostic output. FAIL records summarize per step and Eb/N0.
 """
 
 import collections
-import math
 import pathlib
 import re
 import statistics
 import subprocess
 import sys
-
-# AFF3CT rows carry counts only, so this mirrors
-# gf2_stats::intervals::wilson_interval until @/issue/7f9751af moves it to the
-# Rust side.
-Z95 = 1.959963984540054
-
-
-def wilson95(errors, frames):
-    p = errors / frames
-    z2 = Z95 * Z95
-    centre = p + z2 / (2 * frames)
-    half = Z95 * math.sqrt(p * (1 - p) / frames + z2 / (4 * frames * frames))
-    denominator = 1 + z2 / frames
-    low = 0.0 if errors == 0 else (centre - half) / denominator
-    high = 1.0 if errors == frames else (centre + half) / denominator
-    return low, high
 
 
 def fields(line):
@@ -65,7 +47,15 @@ def project(path):
         elif "||" in line and command and "aff3ct" in command:
             cells = [c.strip() for c in line.replace("||", "|").split("|")]
             ebn0, frames, errors = cells[1], int(cells[2]), int(cells[4])
-            low, high = wilson95(errors, frames)
+            interval = fields(line).get("fer_wilson95")
+            if interval is None:
+                raise SystemExit(
+                    f"{path}:{number}: AFF3CT result row is missing fer_wilson95"
+                )
+            low, high = (
+                float(value)
+                for value in interval.strip("[]").split(",")
+            )
             seed = re.search(r"--sim-seed (\S+)", command).group(1)
             decoder = " ".join(re.findall(r"(?:--enc-type|-D|--dec-implem|--dec-norm|-i) \S+", command))
             rows.append((number, "AFF3CT", ebn0, decoder, frames, errors, f"{errors / frames:.3e}",
