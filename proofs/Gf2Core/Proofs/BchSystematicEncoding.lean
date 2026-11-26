@@ -176,8 +176,9 @@ theorem rem_zero (g : B[X]) {m : B[X]} {k : ℕ} (hm : m.degree < (k : WithBot �
 /-- One step of the production register update, on the coefficient function `R` of the register
 and the entering message symbol `a`: the feedback `fb = R_{ρ-1} + a`, then
 `R'_0 = -(fb * g_0)` and `R'_i = R_{i-1} - fb * g_i` for `0 < i < ρ`
-(`crates/gf2-coding/src/bch/encode.rs`). The descending `index` loop reads each
-`R_{i-1}` before it is rewritten, so it is the simultaneous update written here. -/
+(`crates/gf2-coding/src/bch/encode.rs`). The production forms `-fb` once, rotates the
+register one place so slot `i` holds `R_{i-1}` and clears slot `0`, then adds `(-fb) * g_i` to
+every slot, which is the simultaneous update written here. -/
 def stepReg (g : B[X]) (R : ℕ → B) (a : B) : ℕ → B := fun i =>
   if i = 0 then -((R (g.natDegree - 1) + a) * g.coeff 0)
   else if i < g.natDegree then R (i - 1) - (R (g.natDegree - 1) + a) * g.coeff i

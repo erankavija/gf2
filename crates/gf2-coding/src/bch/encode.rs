@@ -11,6 +11,32 @@
 //! message occupies the internal coordinates $n-k$ to $n-1$, and the parity
 //! occupies $0$ to $n-k-1$.
 //!
+//! # Allocation
+//!
+//! [`BchCode::encode_systematic_with`] and the workspace
+//! [`BatchEncoder::encode_batch_into`] make zero heap allocations for the
+//! whole call, input validation included, on every call from the first, once
+//! the code, the workspace and the caller's symbols exist. Building a code, a
+//! workspace, a field descriptor or an element may allocate and carries the
+//! one-time state: a runtime field builds its identity when its descriptor is
+//! constructed, and a workspace holds every buffer an encode writes.
+//!
+//! The contract covers every `gf2-core` symbol field that can carry a BCH
+//! code except one: prime fields, runtime binary extensions, `QuadraticExt`,
+//! `CubicExt`, compile-time and runtime quotient fields and their towers, and
+//! symbols built through a separately constructed descriptor of the code's
+//! field. The exception is [`Gf2mWide`](gf2_core::gf2m::Gf2mWide), whose
+//! multiplication allocates its product and reduction buffers: an RS code of
+//! designed distance 17 over `Gf2mWide<1, _>` with $m = 8$ requested 11268
+//! allocations for one `encode_systematic_with`. @/issue/e48a4651 makes that
+//! multiplication allocation-free.
+//! The field-generic path meets it through [`FiniteField::mul_add_assign`],
+//! [`FiniteField::neg_assign`] and [`Clone::clone_from`] with scratch the
+//! registers hold, so a symbol type that owns heap storage and keeps the
+//! default bodies of those methods allocates per operation. The entry points
+//! that take no workspace run over the calling thread's scratch, which that
+//! thread's first encode in a word type allocates.
+//!
 //! # Examples
 //!
 //! A batch encode with a workspace allocated once and caller-owned outputs.
@@ -107,7 +133,7 @@ pub struct SystematicPlan<'a, F: FiniteField> {
     generator: &'a FieldPoly<F>,
     /// [`packed_low_words`] of `generator`.
     packed_low: &'a [u64],
-    zero: F,
+    zero: &'a F,
     length: usize,
     dimension: usize,
     layout: SystematicLayout,
@@ -140,8 +166,8 @@ impl<'a, F: FiniteField> SystematicPlan<'a, F> {
     }
 
     /// Returns the zero witness of the code-symbol field.
-    pub fn symbol_zero(&self) -> &F {
-        &self.zero
+    pub fn symbol_zero(&self) -> &'a F {
+        self.zero
     }
 
     /// Returns the internal coordinate presented at `user`.
@@ -284,7 +310,7 @@ impl<'a, F: FiniteField> SystematicPlan<'a, F> {
     /// redundancy, which is the form [`EncodeRegisters::low`] holds the low
     /// coefficients in.
     fn low_coefficient(&self, degree: usize) -> &F {
-        self.generator.try_coeff(degree).unwrap_or(&self.zero)
+        self.generator.try_coeff(degree).unwrap_or(self.zero)
     }
 }
 
@@ -652,6 +678,16 @@ pub struct EncodeRegisters<W> {
     /// remainders. The redundancy and low coefficients follow
     /// the scratch. This buffer is empty when no available family folds.
     pub fold: Vec<W>,
+
+    /// Element scratch of the field-generic recurrence: the negated feedback
+    /// symbol and the product scratch its
+    /// [`mul_add_assign`](FiniteField::mul_add_assign) steps write through.
+    ///
+    /// [`SystematicKernel::reset_registers`] sizes it, the product scratch
+    /// to its full nested depth, and every encode overwrites it before
+    /// reading, so a caller never initializes it. The
+    /// packed binary representation leaves it empty.
+    pub scratch: Vec<W>,
 }
 
 /// The reusable scratch one code's systematic encoding needs.
@@ -661,8 +697,9 @@ pub struct EncodeRegisters<W> {
 /// [`BatchEncoder::encode_workspace`] and pass the same value to every
 /// [`encode_systematic_with`](BchCode::encode_systematic_with) or
 /// [`encode_batch_into`](BatchEncoder::encode_batch_into) call: the buffers are
-/// sized there and only overwritten afterwards. Packed binary structural
-/// encoding allocates nothing; other fields retain their arithmetic costs. An encode rejects a workspace built by another code
+/// sized there and only overwritten afterwards, so an encode over it reaches
+/// no allocator under the [module's allocation contract](self#allocation).
+/// An encode rejects a workspace built by another code
 /// with [`BchError::WorkspaceMismatch`], and one workspace serves every
 /// [`SystematicLayout`] of its code.
 #[derive(Clone, Debug)]
@@ -754,6 +791,7 @@ where
                         tables: Vec::new(),
                         lanes: Vec::new(),
                         fold: Vec::new(),
+                        scratch: Vec::new(),
                     }),
                 });
                 scratch.len() - 1
@@ -780,6 +818,7 @@ pub(crate) fn register_shape<W>(registers: &EncodeRegisters<W>) -> Vec<(usize, u
         &registers.tables,
         &registers.lanes,
         &registers.fold,
+        &registers.scratch,
     ]
     .into_iter()
     .map(|buffer| (buffer.as_ptr() as usize, buffer.len(), buffer.capacity()))
@@ -827,8 +866,9 @@ pub(crate) fn encode_scratch_shape<W: 'static>() -> Option<Vec<(usize, usize, us
 /// the reference recurrence stated at the [module level](self).
 ///
 /// [`encode_systematic_with`](Self::encode_systematic_with) is the primitive:
-/// it runs the reference recurrence over registers the caller owns and
-/// allocates nothing. [`encode_systematic_into`](Self::encode_systematic_into)
+/// it runs the reference recurrence over registers the caller owns, under the
+/// [module's allocation contract](self#allocation).
+/// [`encode_systematic_into`](Self::encode_systematic_into)
 /// is the form that takes no workspace, and runs over the calling thread's
 /// scratch registers. A representation that implements an algorithm family
 /// beyond the reference declares it through
@@ -881,6 +921,7 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
             tables: Vec::new(),
             lanes: Vec::new(),
             fold: Vec::new(),
+            scratch: Vec::new(),
         };
         Self::reset_registers(plan, &mut registers);
         for &family in EncodeFamily::REGISTERED {
@@ -1088,6 +1129,10 @@ where
     Ok(())
 }
 
+/// The elements [`EncodeRegisters::scratch`] holds for the field-generic
+/// recurrence: the negated feedback symbol and a product scratch.
+const FIELD_SCRATCH_ELEMENTS: usize = 2;
+
 /// Decides that a family's precomputed buffer holds the `expected` words
 /// [`SystematicKernel::reset_family`] gives it for the plan being encoded
 /// under.
@@ -1130,6 +1175,16 @@ impl<F: FieldIdentity + 'static> SystematicKernel<F> for FieldVec<F> {
         for (degree, slot) in registers.low.iter_mut().enumerate() {
             slot.clone_from(plan.low_coefficient(degree));
         }
+        registers
+            .scratch
+            .resize_with(FIELD_SCRATCH_ELEMENTS, || zero.clone());
+        // One multiply-add of zeros sizes the product scratch to its full
+        // nested depth, so the first encode reaches no allocator either.
+        let [feedback, product] = &mut registers.scratch[..] else {
+            unreachable!("the scratch was just sized")
+        };
+        feedback.clone_from(zero);
+        feedback.mul_add_assign(zero, zero, product);
     }
 
     /// Runs the shift-register recurrence over base-field elements.
@@ -1142,7 +1197,7 @@ impl<F: FieldIdentity + 'static> SystematicKernel<F> for FieldVec<F> {
     /// # Complexity
     ///
     /// $O(k r)$ field multiply-adds over the caller's $r$-element register,
-    /// with no allocation.
+    /// in place under the [module's allocation contract](self#allocation).
     fn encode_systematic_with(
         plan: &SystematicPlan<'_, F>,
         message: &Self,
@@ -1153,36 +1208,51 @@ impl<F: FieldIdentity + 'static> SystematicKernel<F> for FieldVec<F> {
 
         let redundancy = plan.redundancy();
         validate_registers(redundancy, registers)?;
-        let EncodeRegisters { register, low, .. } = registers;
+        validate_prepared(FIELD_SCRATCH_ELEMENTS, registers.scratch.len())?;
+        let EncodeRegisters {
+            register,
+            low,
+            scratch,
+            ..
+        } = registers;
+        let [negated_feedback, product] = &mut scratch[..] else {
+            unreachable!("the scratch length was validated")
+        };
 
         // Reduce x^r m(x) modulo g one message degree at a time, highest
-        // first: the feedback symbol is the register's top coefficient plus
-        // the message coefficient entering it.
+        // first: R_i <- R_{i-1} - f g_i with f = R_{r-1} + a, written as a
+        // move and a multiply-add by -f so no step builds a fresh element.
+        let zero = plan.symbol_zero();
         if redundancy > 0 {
-            let zero = plan.symbol_zero();
             for slot in register.iter_mut() {
                 slot.clone_from(zero);
             }
             for degree in (0..plan.dimension()).rev() {
                 let symbol = &message.as_slice()[plan.message_at(degree)];
-                let feedback = register[redundancy - 1].clone() + symbol;
-                for index in (1..redundancy).rev() {
-                    register[index] = register[index - 1].clone() - feedback.clone() * &low[index];
+                negated_feedback.clone_from(&register[redundancy - 1]);
+                *negated_feedback += symbol;
+                negated_feedback.neg_assign();
+                register.rotate_right(1);
+                register[0].clone_from(zero);
+                for (slot, coefficient) in register.iter_mut().zip(low.iter()) {
+                    slot.mul_add_assign(negated_feedback, coefficient, product);
                 }
-                register[0] = -(feedback * &low[0]);
             }
         }
 
-        for (user, symbol) in message.as_slice().iter().enumerate() {
-            codeword.set(user, symbol.clone());
+        let dimension = plan.dimension();
+        let output = codeword.as_mut_slice();
+        for (slot, symbol) in output.iter_mut().zip(message.as_slice()) {
+            slot.clone_from(symbol);
         }
-        for user in plan.dimension()..plan.length() {
+        for (user, slot) in output.iter_mut().enumerate().skip(dimension) {
             let parity = plan.internal_at(user);
             debug_assert!(
                 parity < redundancy,
                 "a systematic layout carries the coordinates above k onto the parity degrees"
             );
-            codeword.set(user, -register[parity].clone());
+            slot.clone_from(&register[parity]);
+            slot.neg_assign();
         }
         Ok(())
     }
@@ -2810,7 +2880,7 @@ where
         SystematicPlan {
             generator: self.generator(),
             packed_low: self.packed_low(),
-            zero: BlockCode::symbol_zero(self),
+            zero: self.symbol_zero_ref(),
             length: self.n(),
             dimension: self.k(),
             layout,
@@ -2824,8 +2894,8 @@ where
     /// `codeword` is written.
     ///
     /// The encode runs over the calling thread's scratch registers, so
-    /// the call allocates nothing once that thread has encoded in this code's
-    /// word type.
+    /// the call reaches no allocator once that thread has encoded in this
+    /// code's word type, under the [module's allocation contract](self#allocation).
     ///
     /// # Errors
     ///
@@ -2897,6 +2967,14 @@ where
     /// the same family, [`selected_encode_family`](Self::selected_encode_family)
     /// for a batch of one; this path differs only in owning no buffers of its
     /// own, and the workspace arrives prepared for that family.
+    ///
+    /// The call is allocation-free: it makes zero heap allocations for the whole call, input
+    /// validation included, on every call from the first, once the code, the
+    /// workspace and the caller's symbols exist. Building those may allocate.
+    /// [`Gf2mWide`](gf2_core::gf2m::Gf2mWide) symbols are the one exception:
+    /// their multiplication allocates (@/issue/e48a4651). The
+    /// [module's allocation contract](self#allocation) lists the covered
+    /// symbol fields.
     ///
     /// # Errors
     ///
@@ -3337,7 +3415,7 @@ where
         SystematicPlan {
             generator: self.code.generator(),
             packed_low: self.code.packed_low(),
-            zero: BlockCode::symbol_zero(&self.code),
+            zero: self.code.symbol_zero_ref(),
             length: self.code.n(),
             dimension: self.code.k(),
             layout: self.layout,
@@ -3402,8 +3480,8 @@ where
 
 /// Batch encoding uses the declared layout and content-compatible prepared
 /// registers. Construction prepares all available structural families and
-/// installed fold overrides. Packed binary reuse allocates nothing; other fields
-/// retain their arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
+/// installed fold overrides. Reuse follows the
+/// [module's allocation contract](self#allocation). Validation costs $O(b+w)$ for $b$ messages and $w$
 /// workspaces; each encode has its selected family's arithmetic cost.
 impl<X, S, M> BatchEncoder for BchCode<X, S, M>
 where
@@ -3425,6 +3503,15 @@ where
         )
     }
 
+    /// Encodes `messages` over `workspace` in the default layout.
+    ///
+    /// The call is allocation-free: it makes zero heap allocations for the whole call, input
+    /// validation included, on every call from the first, once the code, the
+    /// workspace and the caller's symbols exist. Building those may allocate.
+    /// [`Gf2mWide`](gf2_core::gf2m::Gf2mWide) symbols are the one exception:
+    /// their multiplication allocates (@/issue/e48a4651). The
+    /// [module's allocation contract](self#allocation) lists the covered
+    /// symbol fields.
     fn encode_batch_into(
         &self,
         messages: &[S],
@@ -3457,8 +3544,8 @@ where
 
 /// Batch encoding uses the declared layout and content-compatible prepared
 /// registers. Construction prepares all available structural families and
-/// installed fold overrides. Packed binary reuse allocates nothing; other fields
-/// retain their arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
+/// installed fold overrides. Reuse follows the
+/// [module's allocation contract](self#allocation). Validation costs $O(b+w)$ for $b$ messages and $w$
 /// workspaces; each encode has its selected family's arithmetic cost.
 impl<X, S, M> BatchEncoder for LayoutView<X, S, M>
 where
@@ -3478,6 +3565,15 @@ where
             .preferred_encode_tile(self.layout, gf2_core::compute::HostCaches::detect().l2)
     }
 
+    /// Encodes `messages` over `workspace` in the declared layout.
+    ///
+    /// The call is allocation-free: it makes zero heap allocations for the whole call, input
+    /// validation included, on every call from the first, once the code, the
+    /// workspace and the caller's symbols exist. Building those may allocate.
+    /// [`Gf2mWide`](gf2_core::gf2m::Gf2mWide) symbols are the one exception:
+    /// their multiplication allocates (@/issue/e48a4651). The
+    /// [module's allocation contract](self#allocation) lists the covered
+    /// symbol fields.
     fn encode_batch_into(
         &self,
         messages: &[S],
@@ -4675,10 +4771,11 @@ mod tests {
             for &redundancy in &boundaries {
                 for &layout in LAYOUTS {
                     let packed_low = packed_low_words(&generator, redundancy);
+                    let zero = Fp::<2>::new(0);
                     let plan = SystematicPlan {
                         generator: &generator,
                         packed_low: &packed_low,
-                        zero: Fp::<2>::new(0),
+                        zero: &zero,
                         length: dimension + redundancy,
                         dimension,
                         layout,
@@ -5240,7 +5337,7 @@ mod tests {
                     let plan = SystematicPlan {
                         generator: &generator,
                         packed_low: &packed_low,
-                        zero: Fp::<2>::new(0),
+                        zero: &Fp::<2>::new(0),
                         length: dimension + redundancy,
                         dimension,
                         layout: SystematicLayout::MessageParityDescending,
@@ -5829,6 +5926,7 @@ mod tests {
             tables: Vec::new(),
             lanes: Vec::new(),
             fold: Vec::new(),
+            scratch: Vec::new(),
         };
         BitVec::reset_registers(&plan, &mut registers);
 

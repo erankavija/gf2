@@ -106,6 +106,7 @@ pub fn test_field_axioms_with_cases<F: FiniteField + Debug>(
 
     check_distributivity(&mut runner(cases), &strategy);
     check_zero_annihilation(&mut runner(cases), &strategy);
+    check_in_place_arithmetic(&mut runner(cases), &strategy);
 
     check_characteristic(&mut runner(cases), &strategy, characteristic);
 
@@ -396,6 +397,55 @@ fn check_zero_annihilation<F: FiniteField + Debug>(
         .expect("zero annihilation");
 }
 
+/// `mul_add_assign`, `neg_assign`, `clone_from` and `+=` agree with the
+/// value-returning operators, whatever `scratch` held before, including a
+/// scratch reused across calls and operands equal to the target.
+fn check_in_place_arithmetic<F: FiniteField + Debug>(
+    runner: &mut TestRunner,
+    strategy: &BoxedStrategy<F>,
+) {
+    runner
+        .run(
+            &(
+                strategy.clone(),
+                strategy.clone(),
+                strategy.clone(),
+                strategy.clone(),
+            ),
+            |(a, b, c, d)| {
+                let mut scratch = d.clone();
+                let mut target = c.clone();
+                target.mul_add_assign(&a, &b, &mut scratch);
+                let once = c.clone() + a.clone() * b.clone();
+                prop_assert_eq!(&target, &once, "c.mul_add_assign(a, b) != c + a*b");
+                target.mul_add_assign(&b, &a, &mut scratch);
+                prop_assert_eq!(
+                    &target,
+                    &(once + b.clone() * a.clone()),
+                    "a reused scratch changes mul_add_assign"
+                );
+
+                let mut square = a.clone();
+                square.mul_add_assign(&a, &a, &mut scratch);
+                prop_assert_eq!(square, a.clone() + a.clone() * a.clone(), "a + a*a");
+
+                let mut negated = a.clone();
+                negated.neg_assign();
+                prop_assert_eq!(negated, -a.clone(), "a.neg_assign() != -a");
+
+                let mut copy = b.clone();
+                copy.clone_from(&a);
+                prop_assert_eq!(&copy, &a, "clone_from");
+
+                let mut sum = a.clone();
+                sum += &b;
+                prop_assert_eq!(sum, a + b, "a += &b != a + b");
+                Ok(())
+            },
+        )
+        .expect("in-place arithmetic");
+}
+
 /// Compute `scalar * elem` using double-and-add in O(log scalar) additions.
 fn scalar_mul<F: FiniteField>(elem: &F, scalar: u64) -> F {
     let mut result = elem.zero_like();
@@ -564,6 +614,32 @@ fn check_freshman_dream<F: FiniteField + Debug>(
             Ok(())
         })
         .expect("Freshman's dream");
+}
+
+/// Elements of one GF(2^m) drawn from two separately constructed
+/// descriptors, so every law mixes descriptors.
+#[cfg(test)]
+fn gf2m_two_descriptor_strategy(left: &Gf2mField, right: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
+    let (left, right) = (left.clone(), right.clone());
+    let max_val = (1u64 << left.degree()) - 1;
+    (any::<bool>(), 0..=max_val)
+        .prop_map(move |(use_right, v)| {
+            if use_right {
+                right.element(v)
+            } else {
+                left.element(v)
+            }
+        })
+        .boxed()
+}
+
+#[test]
+fn test_gf2_8_two_descriptor_field_axioms() {
+    let (left, right) = (
+        Gf2mField::new(8, 0b1_0001_1101),
+        Gf2mField::new(8, 0b1_0001_1101),
+    );
+    test_field_axioms(gf2m_two_descriptor_strategy(&left, &right), 2);
 }
 
 #[test]
@@ -945,6 +1021,11 @@ fn check_identity_hint_agrees<F: FieldIdentity>(
 ) {
     runner
         .run(strategy, |a| {
+            prop_assert_eq!(
+                F::has_field_id_hint(),
+                F::field_id_hint().is_some(),
+                "has_field_id_hint() disagrees with field_id_hint()"
+            );
             if let Some(hint) = F::field_id_hint() {
                 prop_assert_eq!(hint, a.field_id(), "field_id_hint() != field_id()");
             }
@@ -1409,6 +1490,21 @@ fn test_quotient_gf81_over_gf9_field_axioms() {
     let field = quotient_gf81();
     test_field_axioms(
         quotient_strategy(&field, quadratic_strategy::<Gf9Config>(fp_strategy::<3>())),
+        3,
+    );
+}
+
+/// A runtime quotient over a runtime quotient, so the in-place overrides
+/// recurse through a base that owns heap storage.
+#[test]
+fn test_quotient_gf81_over_runtime_gf9_field_axioms() {
+    use crate::field::modulus_select::select_modulus;
+    let gf9_modulus = select_modulus(&Fp::<3>::zero(), 2).expect("a GF(9) modulus");
+    let gf9 = QuotientField::new(Fp::<3>::zero(), gf9_modulus).expect("GF(9)");
+    let gf81_modulus = select_modulus(&gf9.ext_zero(), 2).expect("a GF(81) modulus over GF(9)");
+    let gf81 = QuotientField::new(gf9.ext_zero(), gf81_modulus).expect("GF(81) over GF(9)");
+    test_field_axioms(
+        quotient_strategy(&gf81, quotient_strategy(&gf9, fp_strategy::<3>())),
         3,
     );
 }

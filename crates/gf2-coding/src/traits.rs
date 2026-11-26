@@ -84,6 +84,16 @@ pub mod block {
         /// Returns a copy of the symbol at `index`, or `None` when out of range.
         fn get(&self, index: usize) -> Option<F>;
 
+        /// Returns the field identity of the symbol at `index`, or `None`
+        /// when out of range.
+        ///
+        /// The default reads a copy through [`get`](Self::get); a sequence
+        /// that stores elements overrides it to borrow, which keeps identity
+        /// checks free of element copies.
+        fn field_id_at(&self, index: usize) -> Option<FieldId> {
+            self.get(index).map(|symbol| symbol.field_id())
+        }
+
         /// Stores a symbol at `index`.
         ///
         /// Validates only the index; field identity of the stored symbol is
@@ -182,6 +192,10 @@ pub mod block {
 
         fn get(&self, index: usize) -> Option<F> {
             self.as_slice().get(index).cloned()
+        }
+
+        fn field_id_at(&self, index: usize) -> Option<FieldId> {
+            self.as_slice().get(index).map(FieldIdentity::field_id)
         }
 
         fn set(&mut self, index: usize, value: F) -> Result<(), CodeError> {
@@ -593,7 +607,7 @@ pub mod block {
                 actual: outputs.len(),
             });
         }
-        let runtime_field = F::field_id_hint().is_none().then(|| zero.field_id());
+        let runtime_field = (!F::has_field_id_hint()).then(|| zero.field_id());
         for (message, output) in messages.iter().zip(outputs) {
             for (expected, actual) in [(k, message.len()), (n, output.len())] {
                 if expected != actual {
@@ -614,7 +628,7 @@ pub mod block {
         zero: &F,
         symbols: &S,
     ) -> Result<(), CodeError> {
-        if F::field_id_hint().is_some() {
+        if F::has_field_id_hint() {
             return Ok(());
         }
         validate_runtime_symbol_field(&zero.field_id(), symbols)
@@ -624,8 +638,7 @@ pub mod block {
         expected: &FieldId,
         symbols: &S,
     ) -> Result<(), CodeError> {
-        if let Some(symbol) = symbols.get(0) {
-            let found = symbol.field_id();
+        if let Some(found) = symbols.field_id_at(0) {
             if *expected != found {
                 return Err(CodeError::FieldMismatch {
                     expected: expected.clone(),
@@ -812,7 +825,7 @@ pub mod block {
             C::EncodeError: Send,
         {
             use std::num::NonZeroUsize;
-            assert!(C::Symbol::field_id_hint().is_some() || foreign_zero.is_some());
+            assert!(C::Symbol::has_field_id_hint() || foreign_zero.is_some());
             let mut workspace = code.encode_workspace().unwrap();
             let mut pools: Vec<_> = [1, 3, 66]
                 .into_iter()
