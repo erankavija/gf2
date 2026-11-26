@@ -1,16 +1,18 @@
-//! Identity, repository-root, and durable-publish mechanics shared by the gf2
-//! experiments.
+//! Identity, repository-root, durable-publish and execution-log mechanics
+//! shared by the gf2 experiments.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 #[cfg(test)]
 mod build_profile;
+mod execution_log;
 mod identity;
 mod publish;
 mod repository;
 mod run;
 
+pub use execution_log::ExecutionLog;
 pub use identity::{
     write_executable_digests, ArtifactPath, GitRevision, IdentityError, Sha256Digest,
 };
