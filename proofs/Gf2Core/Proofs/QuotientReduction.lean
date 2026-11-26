@@ -1,7 +1,8 @@
 /-
-  Gf2Core.Proofs.QuotientReduction — obligation O-2 of the algebraic-foundations
-  proof sketch (issue 32f53280): quotient reduction preserves the represented
-  field element.
+  Gf2Core.Proofs.QuotientReduction — obligation O-2 (issue 32f53280) of the
+  algebraic-foundations proof sketch, section O-2 of
+  `.jit/docs/64fd3afd/proof-sketch.md`: quotient reduction preserves the
+  represented field element.
 
   Binding mode: abstract model plus refinement, with an extracted base-carrier
   instance. Section 1 states the model over Mathlib: a field `B`, a monic
@@ -13,14 +14,16 @@
 
   That instance carries the hypothesis `P ≠ 2`, inherent to Montgomery
   arithmetic, so the extracted instantiation covers odd prime bases only
-  (assumptions-register row A-06). The Section 1 model is stated at an arbitrary
+  (row A-06 of the assumptions register in
+  `.jit/docs/64fd3afd/proof-sketch.md`). The Section 1 model is stated at an arbitrary
   `[Field B]` and so covers `p = 2` as well.
 
   Every lemma names its refinement anchor: an executable Rust check that decides
   the same statement on the production path
   `crates/gf2-core/src/gfpn/quotient.rs`. The anchors live in that module's own
-  test module and in the shared conformance harness
-  `crates/gf2-core/src/field/axiom_tests.rs`. Two of them carry claims no other
+  test module, in its property tests
+  `crates/gf2-core/tests/gfpn_quotient_properties.rs`, and in the shared
+  conformance harness `crates/gf2-core/src/field/axiom_tests.rs`. Two of them carry claims no other
   check decides: `reduction_is_invariant_under_multiples_of_the_modulus` pins
   invariance of reduction under multiples of the modulus, and
   `canonical_index_decodes_to_its_prime_coordinates` pins the canonical index
@@ -169,7 +172,7 @@ Production path: `QuotientField::element`
 (`crates/gf2-core/src/field/poly.rs`) and keep the remainder.
 
 Refinement anchor: `reduction_is_invariant_under_multiples_of_the_modulus`
-(`crates/gf2-core/src/gfpn/quotient.rs`), which draws a coefficient vector
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`), which draws a coefficient vector
 `a` and a cofactor `h` and checks that `a` and `a + h · f` reduce to one stored
 vector of exactly `relative_degree()` entries. -/
 theorem dvd_sub_pad_red (hf : f.Monic) (a : B[X]) : f ∣ a - pad f (red f a) := by
@@ -180,7 +183,7 @@ theorem dvd_sub_pad_red (hf : f.Monic) (a : B[X]) : f ∣ a - pad f (red f a) :=
 the `r` stored slots.
 
 Refinement anchor: `reduction_is_invariant_under_multiples_of_the_modulus`
-(`crates/gf2-core/src/gfpn/quotient.rs`), whose length assertion pins the
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`), whose length assertion pins the
 stored vector at exactly `relative_degree()` entries. -/
 theorem degree_pad_red_lt (hf : f.Monic) (a : B[X]) :
     (pad f (red f a)).degree < f.degree := by
@@ -191,7 +194,7 @@ theorem degree_pad_red_lt (hf : f.Monic) (a : B[X]) :
 class of its input.
 
 Refinement anchor: `reduction_is_invariant_under_multiples_of_the_modulus`
-(`crates/gf2-core/src/gfpn/quotient.rs`). -/
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`). -/
 theorem cls_red (hf : f.Monic) (a : B[X]) : cls f (red f a) = AdjoinRoot.mk f a := by
   rw [cls, pad_red hf, mk_modByMonic]
 
@@ -326,7 +329,7 @@ Production path: `QuotientElement`'s `Add`
 (`crates/gf2-core/src/gfpn/quotient.rs`).
 
 Refinement anchors: the addition case of `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`) and the field-law registrations
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`) and the field-law registrations
 `test_quotient_gf125_field_axioms`
 (`crates/gf2-core/src/field/axiom_tests.rs`) and
 `test_quotient_gf81_over_gf9_field_axioms`. -/
@@ -342,7 +345,7 @@ Production path: `QuotientElement::multiply`
 vectors and folds the high terms.
 
 Refinement anchors: the multiplication case of `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`) and the field-law registrations
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`) and the field-law registrations
 `test_quotient_gf125_field_axioms`
 (`crates/gf2-core/src/field/axiom_tests.rs`) and
 `test_quotient_gf81_over_gf9_field_axioms`. -/
@@ -354,7 +357,7 @@ theorem red_mul (hf : f.Monic) (a b : B[X]) : red f (a * b) = vmul f (red f a) (
 /-- **L2.3 (the class map is additive).**
 
 Refinement anchor: the addition case of `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`). -/
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`). -/
 theorem cls_vadd (x y : Fin f.natDegree → B) :
     cls f (vadd f x y) = cls f x + cls f y := by
   rw [cls, pad_vadd, map_add, cls, cls]
@@ -362,7 +365,7 @@ theorem cls_vadd (x y : Fin f.natDegree → B) :
 /-- **L2.3 (the class map is multiplicative).**
 
 Refinement anchor: the multiplication case of `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`). -/
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`). -/
 theorem cls_vmul (hf : f.Monic) (x y : Fin f.natDegree → B) :
     cls f (vmul f x y) = cls f x * cls f y := by
   rw [vmul, cls_red hf, map_mul, cls, cls]
@@ -434,7 +437,7 @@ Production path: the fold of `QuotientElement::multiply`
 (`crates/gf2-core/src/gfpn/quotient.rs`).
 
 Refinement anchors: the multiplication case of `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`) and the field-law registrations
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`) and the field-law registrations
 `test_quotient_gf125_field_axioms`
 (`crates/gf2-core/src/field/axiom_tests.rs`) and
 `test_quotient_gf81_over_gf9_field_axioms`. -/
@@ -463,7 +466,7 @@ padded stored product `⊗`. This is the loop `QuotientElement::multiply`
 (`crates/gf2-core/src/gfpn/quotient.rs`) runs, offsets and all.
 
 Refinement anchors: the multiplication case of `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`) and the field-law registrations
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`) and the field-law registrations
 `test_quotient_gf125_field_axioms`
 (`crates/gf2-core/src/field/axiom_tests.rs`) and
 `test_quotient_gf81_over_gf9_field_axioms`. -/
@@ -538,7 +541,7 @@ steps is exactly the residue of the product, so `ConstQuotient::multiply`
 (`crates/gf2-core/src/gfpn/quotient.rs`) and `QuotientElement::multiply` agree on every pair of operands.
 
 Refinement anchor: `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`), driven by
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`), driven by
 `const_and_runtime_forms_agree_on_gf16`, `..._on_gf125` and
 `..._on_gf81_over_gf9`. -/
 theorem hornerLoop_eq_modByMonic (hf : f.Monic) {a b : B[X]}
@@ -554,7 +557,7 @@ convolve-and-fold loop of `QuotientElement::multiply` produce one
 polynomial, hence one stored vector.
 
 Refinement anchor: `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`), driven by
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`), driven by
 `const_and_runtime_forms_agree_on_gf16`, `..._on_gf125` and
 `..._on_gf81_over_gf9`. -/
 theorem hornerLoop_eq_foldDown (hf : f.Monic) (hr : 0 < f.natDegree)
@@ -590,7 +593,7 @@ the runtime `relative_degree()` slots are one width and
 bridges without reshaping.
 
 Refinement anchor: `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`), whose `relative_degree` assertion
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`), whose `relative_degree` assertion
 compares the two widths. -/
 theorem natDegree_constModulus (R : ℕ) (m : Fin R → B) :
     (constModulus R m).natDegree = R := by
@@ -623,7 +626,7 @@ implementation both carriers use; `QuotientElement::inverse_euclid` and
 layout.
 
 Refinement anchors: `sampled_nonzero_elements_have_multiplicative_inverses`
-(`crates/gf2-core/src/gfpn/quotient.rs`) and the `inv` case of
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`) and the `inv` case of
 `assert_forms_agree`. -/
 theorem existsUnique_inverse_residue (hf : f.Monic) (hirr : Irreducible f) {v : B[X]}
     (hv : ¬ f ∣ v) :
@@ -670,7 +673,7 @@ Production path: `QuotientField::order`
 identity metadata.
 
 Refinement anchor: `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`), whose identity assertions pin the
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`), whose identity assertions pin the
 same `FieldId` on both carriers. -/
 theorem card_adjoinRoot [Finite B] (hf : f.Monic) :
     Nat.card (AdjoinRoot f) = Nat.card B ^ f.natDegree := by
@@ -866,9 +869,10 @@ blocks, and `QuotientField::element_from_prime_coords`, which splits
 them back with `chunks_exact`.
 
 Refinement anchors: the coordinate-agreement case of `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`),
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`),
 `const_quotient_coordinates_round_trip_through_the_runtime_carrier`
-and `tower_coordinates_vary_the_base_coordinate_fastest`
+(`crates/gf2-core/src/gfpn/quotient.rs`) and
+`tower_coordinates_vary_the_base_coordinate_fastest`
 (`crates/gf2-core/src/field/extension.rs`) for the `dB > 1` ordering. -/
 theorem flatten_apply {r dB : ℕ} (C : Fin r → Fin dB → ℕ) (i : Fin r) (j : Fin dB) :
     flatten C (finProdFinEquiv (i, j)) = C i j := by
@@ -968,7 +972,8 @@ instantiates at the one base carrier the Charon/Aeneas pipeline extracts
 transparently, `gfp::Fp<P>` in its Lean form `FpVal P`. The `Field` instance is
 the transferred one from `Gf2Core.Proofs.FpField`; it carries the hypothesis
 `P ≠ 2`, inherent to Montgomery arithmetic with `R = 2^64`, so this
-instantiation covers odd prime bases only (assumptions-register row A-06). The
+instantiation covers odd prime bases only (row A-06 of the assumptions register in
+`.jit/docs/64fd3afd/proof-sketch.md`). The
 Section 1 statements themselves hold at every `[Field B]`, characteristic two
 included.
 
@@ -1011,9 +1016,9 @@ Production path: `QuotientField::element`
 (`crates/gf2-core/src/gfpn/quotient.rs`) over an `Fp<P>` base.
 
 Refinement anchors: `reduction_is_invariant_under_multiples_of_the_modulus`
-(`crates/gf2-core/src/gfpn/quotient.rs`) and
-`identity_is_structural_across_instances_and_presentations`, whose
-GF(125) row has an `Fp<5>` base. -/
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`) and
+`identity_is_structural_across_instances_and_presentations`
+(`crates/gf2-core/src/gfpn/quotient.rs`), whose GF(125) row has an `Fp<5>` base. -/
 theorem fpVal_reduction_laws (hP : ValidPrime P) (hP2 : P.val ≠ 2) :
     letI := FpField.FpVal.instField hP hP2
     ∀ (f : Polynomial (FpVal P)), f.Monic →
@@ -1032,7 +1037,7 @@ Production path: `QuotientElement`'s `Add`
 (`crates/gf2-core/src/gfpn/quotient.rs`) and `QuotientElement::multiply` over an `Fp<P>` base.
 
 Refinement anchors: the addition and multiplication cases of `assert_forms_agree`
-(`crates/gf2-core/src/gfpn/quotient.rs`) and
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`) and
 `test_quotient_gf125_field_axioms`
 (`crates/gf2-core/src/field/axiom_tests.rs`). -/
 theorem fpVal_hom_laws (hP : ValidPrime P) (hP2 : P.val ≠ 2) :
@@ -1057,7 +1062,7 @@ Production path: `ConstQuotient::multiply`
 (`crates/gf2-core/src/gfpn/quotient.rs`) against `QuotientElement::multiply` over an `Fp<P>` base.
 
 Refinement anchors: `const_and_runtime_forms_agree_on_gf125`
-(`crates/gf2-core/src/gfpn/quotient.rs`) and
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`) and
 `const_and_runtime_forms_agree_on_gf16`. -/
 theorem fpVal_horner_agrees (hP : ValidPrime P) (hP2 : P.val ≠ 2) :
     letI := FpField.FpVal.instField hP hP2
@@ -1075,7 +1080,7 @@ Production path: `euclid_inverse`
 (`crates/gf2-core/src/gfpn/quotient.rs`) over an `Fp<P>` base.
 
 Refinement anchors: `sampled_nonzero_elements_have_multiplicative_inverses`
-(`crates/gf2-core/src/gfpn/quotient.rs`) and the `inv` case of
+(`crates/gf2-core/tests/gfpn_quotient_properties.rs`) and the `inv` case of
 `assert_forms_agree`. -/
 theorem fpVal_inverse (hP : ValidPrime P) (hP2 : P.val ≠ 2) :
     letI := FpField.FpVal.instField hP hP2
