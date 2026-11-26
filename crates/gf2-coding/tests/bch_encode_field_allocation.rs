@@ -1,6 +1,8 @@
-//! Allocation witness: from the first call over a freshly built workspace,
-//! `encode_systematic_with` and the workspace `encode_batch_into` reach no
-//! allocator over every supported base-field representation.
+//! Allocation witness for the field-generic and packed encoders: from the
+//! first call over a freshly built workspace, `encode_systematic_with` and the
+//! workspace `encode_batch_into` reach no allocator, validation included, over
+//! every symbol-field representation of the shared conformance roster that
+//! can carry a BCH code. A failure names the first allocating call site.
 
 use gf2_coding::bch::encode::{SystematicKernel, SystematicLayout};
 use gf2_coding::bch::spec::{
@@ -10,11 +12,14 @@ use gf2_coding::traits::block::{BatchEncoder, BlockCode, SymbolMatrix};
 use gf2_core::field::extension::{BinaryPrimeExt, FieldExtension, TrivialExt};
 use gf2_core::field::modulus_select::{select_modulus, SelectExtension};
 use gf2_core::field::{ConstField, FieldVec};
-use gf2_core::gf2m::{Gf2mElement, Gf2mField};
+use gf2_core::gf2m::{Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig};
 use gf2_core::gfp::Fp;
-use gf2_core::gfpn::{CubicExt, ExtConfig, QuadraticExt, QuotientElement, QuotientField};
+use gf2_core::gfpn::{
+    ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
+    QuotientField,
+};
 use gf2_core::BitVec;
-use thread_allocations::{count, CountingAllocator};
+use thread_allocations::{count_traced, CountingAllocator, Counts};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -49,15 +54,22 @@ fn field_messages<F: Clone + gf2_core::field::extension::FieldIdentity + 'static
         .collect()
 }
 
-/// Counts the first `encode_systematic_with` and the first workspace
+/// The requests of one measured call and the backtrace of its first.
+struct Measured {
+    counts: Counts,
+    site: Option<String>,
+}
+
+/// Measures the first `encode_systematic_with` and the first workspace
 /// `encode_batch_into` over freshly built workspaces, then checks both against
 /// the allocating paths on messages `make` builds afresh, so the measured
 /// calls run on inputs whose identities nothing has queried.
-fn assert_first_encodes_allocation_free<X, S, M>(
+fn measure_first_encodes<X, S, M>(
     name: &str,
     code: &BchCode<X, S, M>,
     make: impl Fn() -> Vec<S>,
-) where
+) -> (Measured, Measured)
+where
     X: FieldExtension,
     S: SystematicKernel<X::Base>,
     M: SymbolMatrix<X::Base>,
@@ -70,28 +82,85 @@ fn assert_first_encodes_allocation_free<X, S, M>(
     let mut codeword = S::zeroed(code.n(), &zero);
     let mut codewords = vec![S::zeroed(code.n(), &zero); messages.len()];
 
-    let (result, single) = count(|| {
+    let (result, counts, site) = count_traced(|| {
         code.encode_systematic_with(&messages[1], layout, &mut single_workspace, &mut codeword)
     });
     result.expect("single encode");
-    let (result, batch) =
-        count(|| code.encode_batch_into(&messages, &mut batch_workspace, &mut codewords));
+    let single = Measured { counts, site };
+    let (result, counts, site) =
+        count_traced(|| code.encode_batch_into(&messages, &mut batch_workspace, &mut codewords));
     result.expect("batch encode");
+    let batch = Measured { counts, site };
 
-    assert!(
-        single.is_zero(),
-        "{name}: encode_systematic_with requested {single:?}"
-    );
-    assert!(
-        batch.is_zero(),
-        "{name}: encode_batch_into requested {batch:?}"
-    );
     let expected: Vec<S> = make()
         .iter()
         .map(|message| code.encode_systematic(message, layout).expect("encodes"))
         .collect();
     assert_eq!(codeword, expected[1], "{name}: single codeword");
     assert_eq!(codewords, expected, "{name}: batch codewords");
+    (single, batch)
+}
+
+/// Asserts that both measured calls of [`measure_first_encodes`] reached no
+/// allocator, naming the first allocating call site otherwise.
+fn assert_first_encodes_allocation_free<X, S, M>(
+    name: &str,
+    code: &BchCode<X, S, M>,
+    make: impl Fn() -> Vec<S>,
+) where
+    X: FieldExtension,
+    S: SystematicKernel<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    let (single, batch) = measure_first_encodes(name, code, make);
+    for (method, measured) in [
+        ("encode_systematic_with", single),
+        ("encode_batch_into", batch),
+    ] {
+        assert!(
+            measured.counts.is_zero(),
+            "{name}: {method} requested {:?}, first at\n{}",
+            measured.counts,
+            call_site(measured.site)
+        );
+    }
+}
+
+/// The workspace frames of a first-request backtrace.
+fn call_site(trace: Option<String>) -> String {
+    trace
+        .map(|trace| {
+            trace
+                .lines()
+                .filter(|line| line.contains("gf2_"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// GF(2^8) under x^8 + x^4 + x^3 + x^2 + 1 as a compile-time field.
+struct Gf256Cfg;
+
+impl Gf2mWideConfig<1> for Gf256Cfg {
+    const M: usize = 8;
+    const MODULUS: [u64; 1] = [0x1d];
+}
+
+/// GF(9) as GF(3)[x]/(x^2 + 1), a compile-time quotient.
+struct Gf9QuotientCfg;
+
+impl ConstQuotientConfig<2> for Gf9QuotientCfg {
+    type BaseField = Fp<3>;
+    const MODULUS: [Fp<3>; 2] = [Fp::<3>::new(1), Fp::<3>::new(0)];
+}
+
+/// GF(81) as GF(9)[z]/(z^2 - (1 + y)), a compile-time tower over [`Gf9Cfg`].
+struct Gf81Cfg;
+
+impl ExtConfig for Gf81Cfg {
+    type BaseField = QuadraticExt<Gf9Cfg>;
+    const NON_RESIDUE: QuadraticExt<Gf9Cfg> = QuadraticExt::new(Fp::<3>::new(1), Fp::<3>::new(1));
 }
 
 /// GF(9) as GF(3)[y]/(y^2 - 2).
@@ -112,15 +181,23 @@ impl ExtConfig for Gf343Cfg {
 
 /// Reed-Solomon parameters over a compile-time field: the splitting field
 /// is the symbol field.
-fn const_rs<F>(name: &str, alphabet: impl Fn() -> Vec<F>, designed: u64)
+fn const_rs<F>(designed: u64) -> DenseBchCode<TrivialExt<F>>
 where
     F: ConstField + gf2_core::field::extension::FieldIdentity + 'static,
 {
-    let code = DenseBchCode::<TrivialExt<F>>::primitive_narrow_sense(
+    DenseBchCode::<TrivialExt<F>>::primitive_narrow_sense(
         TrivialExt::new(F::zero()),
         distance(designed),
     )
-    .expect("a Reed-Solomon code");
+    .expect("a Reed-Solomon code")
+}
+
+/// [`assert_first_encodes_allocation_free`] over [`const_rs`].
+fn assert_const_rs<F>(name: &str, alphabet: impl Fn() -> Vec<F>, designed: u64)
+where
+    F: ConstField + gf2_core::field::extension::FieldIdentity + 'static,
+{
+    let code = const_rs::<F>(designed);
     let k = code.k();
     assert_first_encodes_allocation_free(name, &code, || field_messages(&alphabet(), k));
 }
@@ -153,7 +230,49 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
     });
 
     // Compile-time extension fields as symbol fields.
-    const_rs::<QuadraticExt<Gf9Cfg>>(
+    // Gf2mWide multiplication allocates its product and reduction buffers
+    // on every call, so this case asserts a nonzero count; @/issue/e48a4651
+    // makes that multiplication allocation-free and flips it to zero.
+    let wide = const_rs::<Gf2mWide<1, Gf256Cfg>>(17);
+    let k = wide.k();
+    let (single, batch) = measure_first_encodes("Gf2mWide GF(2^8)", &wide, || {
+        field_messages(
+            &(0..256)
+                .map(Gf2mWide::<1, Gf256Cfg>::from_u64)
+                .collect::<Vec<_>>(),
+            k,
+        )
+    });
+    assert!(
+        !single.counts.is_zero() && !batch.counts.is_zero(),
+        "Gf2mWide GF(2^8) multiplication now reaches no allocator: \
+         assert zero here and close @/issue/e48a4651's criterion"
+    );
+    assert_const_rs::<ConstQuotient<2, Gf9QuotientCfg>>(
+        "ConstQuotient GF(9)",
+        || {
+            (0..9)
+                .map(|v| ConstQuotient::new([Fp::<3>::new(v % 3), Fp::<3>::new(v / 3)]))
+                .collect()
+        },
+        3,
+    );
+    assert_const_rs::<QuadraticExt<Gf81Cfg>>(
+        "QuadraticExt GF(81) over QuadraticExt GF(9)",
+        || {
+            (0..81)
+                .map(|v| {
+                    let digit = |d: u32| Fp::<3>::new(v / 3u64.pow(d) % 3);
+                    QuadraticExt::new(
+                        QuadraticExt::new(digit(0), digit(1)),
+                        QuadraticExt::new(digit(2), digit(3)),
+                    )
+                })
+                .collect()
+        },
+        5,
+    );
+    assert_const_rs::<QuadraticExt<Gf9Cfg>>(
         "QuadraticExt GF(9)",
         || {
             (0..9)
@@ -162,7 +281,7 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
         },
         3,
     );
-    const_rs::<CubicExt<Gf343Cfg>>(
+    assert_const_rs::<CubicExt<Gf343Cfg>>(
         "CubicExt GF(343)",
         || {
             (0..343)
