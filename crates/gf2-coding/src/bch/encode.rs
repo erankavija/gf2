@@ -645,9 +645,9 @@ pub struct EncodeRegisters<W> {
     /// a block at a time.
     ///
     /// [`EncodeFamily::ClmulFold`] is the family that reads it, and it holds
-    /// the word [`gf2_kernels_simd::bch_encode::fold_barrett_constant`]
-    /// derives from the plan's generator, the fold geometry, and either the
-    /// chunk constants of the generator and of its reflection, with a
+    /// a reduction constant derived from the plan's generator, or from its
+    /// reflection under [`SystematicLayout::MessageParityDescending`], the
+    /// fold geometry, and either that generator's chunk constants with a
     /// message-block run, or a lockstep group's staged blocks and
     /// remainders. The redundancy and low coefficients follow
     /// the scratch. This buffer is empty when no available family folds.
@@ -1352,9 +1352,17 @@ impl SystematicKernel<Fp<2>> for BitVec {
                 plan.validate_lengths(message.len(), codeword.len())?;
                 validate_registers(words, registers)?;
                 validate_prepared(
-                    prepared_len(table_body_words(plan.layout(), words), words),
+                    prepared_len(table_body_words(words), words),
                     registers.tables.len(),
                 )?;
+                // Tables prepared for the other layout are re-derived in
+                // place, at the same length.
+                packed_build_tables(
+                    plan.layout(),
+                    redundancy,
+                    &registers.low,
+                    &mut registers.tables,
+                );
                 let EncodeRegisters {
                     register,
                     low,
@@ -1376,6 +1384,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                 plan.validate_lengths(message.len(), codeword.len())?;
                 validate_registers(words, registers)?;
                 validate_fold_buffer(plan, &registers.fold)?;
+                ensure_fold_layout(plan, registers);
                 let EncodeRegisters {
                     register,
                     low,
@@ -1393,7 +1402,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                         let block_fold = ReflectedBlockFold {
                             fold: fns.fold_reflected,
                             generator: &head[FOLD_HEADER_WORDS..],
-                            inverse: head[4],
+                            inverse: head[0],
                         };
                         block_fold.reduce(plan, message, run, register);
                     }
@@ -1450,6 +1459,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
         validate_registers(redundancy.div_ceil(64), registers)?;
         if block_fold {
             validate_fold_buffer(plan, &registers.fold)?;
+            ensure_fold_layout(plan, registers);
             packed_fold_frames(
                 plan,
                 messages,
@@ -1748,16 +1758,12 @@ fn reflected_table_slices(
     }
 }
 
-/// Words the reduction tables of `layout` take for a register of `words`
-/// words: the ascending tables, or the reflected ones and one trailing word
-/// that marks their orientation. The lengths differ, so tables prepared for
-/// one layout fail the other's [`prepared_for`] and length checks.
-fn table_body_words(layout: SystematicLayout, words: usize) -> usize {
-    let tables = TABLE_REMAINDER_TABLES * TABLE_REMAINDER_ENTRIES * words;
-    match layout {
-        SystematicLayout::MessageParityAscending => tables,
-        SystematicLayout::MessageParityDescending => tables + 1,
-    }
+/// Words the reduction tables take for a register of `words` words: one
+/// orientation's tables and a trailing [`prepared_layout_tag`] naming the layout
+/// they serve, the same under every layout so that a buffer keeps its shape
+/// across layouts.
+fn table_body_words(words: usize) -> usize {
+    TABLE_REMAINDER_TABLES * TABLE_REMAINDER_ENTRIES * words + 1
 }
 
 /// Builds the reduction tables of [`EncodeFamily::TableRemainder`] for
@@ -1770,28 +1776,24 @@ fn packed_build_tables(
     tables: &mut Vec<u64>,
 ) {
     let words = low.len();
-    let body = table_body_words(layout, words);
-    if prepared_for(tables, body, redundancy, low) {
+    let body = table_body_words(words);
+    let tag = prepared_layout_tag(layout);
+    if prepared_for(tables, body, redundancy, low) && tables[body - 1] == tag {
         return;
     }
 
     tables.clear();
-    // Room for either orientation, so a buffer that alternates layouts is
-    // allocated once.
-    tables.reserve(prepared_len(
-        table_body_words(SystematicLayout::MessageParityDescending, words),
-        words,
-    ));
     tables.resize(body, 0);
+    let entries = &mut tables[..body - 1];
     match layout {
         SystematicLayout::MessageParityAscending => {
-            packed_build_ascending_tables(redundancy, low, tables);
+            packed_build_ascending_tables(redundancy, low, entries);
         }
         SystematicLayout::MessageParityDescending => {
-            let entries = body - 1;
-            packed_build_reflected_tables(redundancy, low, &mut tables[..entries]);
+            packed_build_reflected_tables(redundancy, low, entries);
         }
     }
+    tables[body - 1] = tag;
     stamp_prepared(tables, body, redundancy, low);
 }
 
@@ -1963,25 +1965,57 @@ fn fold_body_words(
         + fold_constant_words(accumulators, words)
 }
 
-/// Barrett constant, accumulator count, run length, frame-group size, the
-/// reflected generator's constant, and the dimension the reflected constants
-/// are derived for. The reflected constant is the Barrett constant of $g^*$
-/// for the chunk fold and [`fold_reflected_inverse`](bch_encode::fold_reflected_inverse)
+/// The reduction constant, accumulator count, run length, frame-group size,
+/// the dimension the constants are derived for, and the layout they serve,
+/// [`prepared_layout_tag`]. The reduction constant is
+/// [`fold_barrett_constant`](bch_encode::fold_barrett_constant) of $g$
+/// under [`SystematicLayout::MessageParityAscending`]; under
+/// [`SystematicLayout::MessageParityDescending`] it is that of $g^*$ for the
+/// chunk fold and [`fold_reflected_inverse`](bch_encode::fold_reflected_inverse)
 /// of $g^*$ for the block fold.
 const FOLD_HEADER_WORDS: usize = 6;
 
-/// Words the fold's constants take after the header for `accumulators`
-/// accumulators over `words` remainder words. The chunk fold holds the
-/// ascending fold's
-/// [`fold_chunk_constants`](bch_encode::fold_chunk_constants), the reflected
-/// fold's step and finish constants, and the low coefficients of $g^*$; the
-/// block fold holds $g^*$ whole in `words + 1` words. Both orientations are
-/// prepared together, so one buffer serves every layout of its code.
+/// The word naming the layout a prepared fold or table buffer serves.
+fn prepared_layout_tag(layout: SystematicLayout) -> u64 {
+    match layout {
+        SystematicLayout::MessageParityAscending => 0,
+        SystematicLayout::MessageParityDescending => 1,
+    }
+}
+
+/// Words the fold's constant region takes after the header for
+/// `accumulators` accumulators over `words` remainder words, the same under
+/// every layout so that a buffer keeps its shape across layouts. The
+/// descending layout fills it: the reflected step and finish constants and
+/// the low coefficients of $g^*$ for the chunk fold, and $g^*$ whole in
+/// `words + 1` words for the block fold. The ascending chunk fold uses its
+/// first `accumulators * words` words for the
+/// [`fold_chunk_constants`](bch_encode::fold_chunk_constants) of $g$, and
+/// the ascending block fold none.
 fn fold_constant_words(accumulators: usize, words: usize) -> usize {
     if accumulators == 0 {
         words + 1
     } else {
-        (3 * accumulators + 1) * words
+        (2 * accumulators + 1) * words
+    }
+}
+
+/// Re-derives the fold constants in place when `fold` was prepared for the
+/// other layout, keeping its geometry: the buffers have one shape under
+/// every layout, so one set of registers serves them all without
+/// allocating.
+fn ensure_fold_layout(plan: &SystematicPlan<'_, Fp<2>>, registers: &mut EncodeRegisters<u64>) {
+    let EncodeRegisters {
+        register,
+        low,
+        fold,
+        ..
+    } = registers;
+    if fold[5] != prepared_layout_tag(plan.layout()) {
+        let accumulators = fold[1] as usize;
+        let run = NonZeroUsize::new(fold[2] as usize).expect("a prepared run is positive");
+        let frames = NonZeroUsize::new(fold[3] as usize).expect("a prepared group is positive");
+        packed_build_fold(plan, accumulators, run, frames, low, register, fold);
     }
 }
 
@@ -2116,41 +2150,52 @@ fn packed_build_fold(
     let frames = frames.get();
     let body = fold_body_words(plan, accumulators, run, frames);
     if prepared_for(fold, body, redundancy, low)
-        && fold[1..4] == [accumulators as u64, run as u64, frames as u64]
-        && fold[5] == plan.dimension() as u64
+        && fold[1..FOLD_HEADER_WORDS]
+            == [
+                accumulators as u64,
+                run as u64,
+                frames as u64,
+                plan.dimension() as u64,
+                prepared_layout_tag(plan.layout()),
+            ]
     {
         return;
     }
     fold.clear();
     fold.resize(body, 0);
-    let barrett = bch_encode::fold_barrett_constant(low, redundancy, register);
     let words = low.len();
-    let reflected_constant = if accumulators == 0 {
-        let generator = &mut fold[FOLD_HEADER_WORDS..][..words + 1];
-        packed_reflected_low(low, redundancy, &mut generator[..words]);
-        // The x^r coefficient of g*.
-        generator[redundancy / 64] |= 1 << (redundancy % 64);
-        bch_encode::fold_reflected_inverse(generator[0])
-    } else {
-        let mut reflected = [0u64; bch_encode::FOLD_UNROLLED_WORDS];
-        let reflected = &mut reflected[..words];
-        packed_reflected_low(low, redundancy, reflected);
-        let reflected_barrett = bch_encode::fold_barrett_constant(reflected, redundancy, register);
-        let constants = &mut fold[FOLD_HEADER_WORDS..];
-        let (ascending, constants) = constants.split_at_mut(accumulators * words);
-        bch_encode::fold_chunk_constants(low, redundancy, accumulators, ascending);
-        let (steps, constants) = constants.split_at_mut(2 * accumulators * words);
-        packed_reflected_fold_constants(reflected, redundancy, plan.dimension(), steps);
-        constants[..words].copy_from_slice(reflected);
-        reflected_barrett
+    let constants = &mut fold[FOLD_HEADER_WORDS..];
+    let constant = match (plan.layout(), accumulators) {
+        (SystematicLayout::MessageParityAscending, 0) => {
+            bch_encode::fold_barrett_constant(low, redundancy, register)
+        }
+        (SystematicLayout::MessageParityAscending, _) => {
+            let ascending = &mut constants[..accumulators * words];
+            bch_encode::fold_chunk_constants(low, redundancy, accumulators, ascending);
+            bch_encode::fold_barrett_constant(low, redundancy, register)
+        }
+        (SystematicLayout::MessageParityDescending, 0) => {
+            let generator = &mut constants[..words + 1];
+            packed_reflected_low(low, redundancy, &mut generator[..words]);
+            // The x^r coefficient of g*.
+            generator[redundancy / 64] |= 1 << (redundancy % 64);
+            bch_encode::fold_reflected_inverse(generator[0])
+        }
+        (SystematicLayout::MessageParityDescending, _) => {
+            let (steps, reflected) = constants.split_at_mut(2 * accumulators * words);
+            let reflected = &mut reflected[..words];
+            packed_reflected_low(low, redundancy, reflected);
+            packed_reflected_fold_constants(reflected, redundancy, plan.dimension(), steps);
+            bch_encode::fold_barrett_constant(reflected, redundancy, register)
+        }
     };
     fold[..FOLD_HEADER_WORDS].copy_from_slice(&[
-        barrett,
+        constant,
         accumulators as u64,
         run as u64,
         frames as u64,
-        reflected_constant,
         plan.dimension() as u64,
+        prepared_layout_tag(plan.layout()),
     ]);
     stamp_prepared(fold, body, redundancy, low);
 }
@@ -2343,11 +2388,10 @@ fn packed_reflected_fold_reduce(
     let fns = encode_kernels();
     let accumulators = fold[1] as usize;
     let capacity = fold[2] as usize;
-    let barrett = fold[4];
+    let barrett = fold[0];
     let (head, tail) =
         fold.split_at_mut(FOLD_HEADER_WORDS + fold_constant_words(accumulators, words));
-    let (steps, reflected) =
-        head[FOLD_HEADER_WORDS + accumulators * words..].split_at(accumulators * words);
+    let (steps, reflected) = head[FOLD_HEADER_WORDS..].split_at(accumulators * words);
     let (finish, reflected_low) = reflected.split_at(accumulators * words);
     let run = &mut tail[..capacity];
     register.fill(0);
@@ -2468,7 +2512,7 @@ fn packed_fold_frames(
     let barrett = fold[0];
     let run = fold[2] as usize;
     let capacity = fold[3] as usize;
-    let (head, body) = fold.split_at_mut(FOLD_HEADER_WORDS + words + 1);
+    let (head, body) = fold.split_at_mut(FOLD_HEADER_WORDS + fold_constant_words(0, words));
     let (remainders, scratch) = body.split_at_mut(capacity * words);
     let (blocks, scratch) = scratch.split_at_mut(capacity * run);
     let assembled = &mut scratch[..plan.length().div_ceil(64)];
@@ -2477,7 +2521,7 @@ fn packed_fold_frames(
         // of frames in lockstep from the group's lowest nonzero block.
         let fold = encode_kernels().fold_reflected;
         let generator = &head[FOLD_HEADER_WORDS..];
-        let inverse = head[4];
+        let inverse = barrett;
         let shift = dimension.next_multiple_of(64) - dimension;
         let total = (dimension + shift) / 64;
         for (messages, codewords) in messages
