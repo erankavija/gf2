@@ -3,7 +3,8 @@
 # its code is on main, with the real jit over a scratch code repository whose
 # one store two leads share: lead one in a linked worktree without a store,
 # lead two in the primary checkout, both through scripts/tracker-env. A
-# trivial executed-command gate stands in for cargo-ci.
+# trivial executed-command gate stands in for cargo-ci. The stand-in jit
+# replies of scripts/landing_gates_fixture.py are checked against this jit.
 # Usage: sh scripts/check-landed.test.sh; exits 0 on success or, printing the
 # reason, when jit is not on PATH; 1 on failure.
 set -eu
@@ -60,8 +61,36 @@ is_available() {
   case " $(available) " in *" $1 "*) return 0 ;; esac
   return 1
 }
+# The stand-in replies of scripts/landing_gates_fixture.py against this jit:
+# $1 issue, $2 gate, $3 `pending` before a run or `run` after one.
+contract() {
+  latest=$(two gate status "$1" "$2" --json)
+  history=$(two gate status "$1" --all --gate "$2" --json)
+  PYTHONPATH="$ROOT/scripts" python3 -B -c '
+import json, sys
+from landing_gates_fixture import envelope, executed, not_run
+latest, history, form = json.loads(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3]
+expect = envelope([not_run(sys.argv[4])] if form == "pending" else [executed("ci", "0" * 40, 1)])
+problems = []
+if sorted(latest) != sorted(expect) or latest["count"] != 1 or len(latest["results"]) != 1:
+    problems.append(f"latest envelope {sorted(latest)} count {latest.get("count")}")
+entry = latest["results"][0]
+if form == "pending" and entry != expect["results"][0]:
+    problems.append(f"entry without a run {entry}")
+if form == "run":
+    if sorted(entry) != sorted(expect["results"][0]):
+        problems.append(f"run fields {sorted(entry)}, fixture {sorted(expect["results"][0])}")
+    if not history["results"] or history["results"][0]["run_id"] != entry["run_id"]:
+        problems.append("history does not list the latest run first")
+if sorted(history) != sorted(expect) or history["count"] != len(history["results"]):
+    problems.append(f"history envelope {sorted(history)}")
+print("; ".join(problems) or "ok")
+' "$latest" "$history" "$3" "$2"
+}
+
 run_commit() {
-  two gate status "$1" "$2" --json | python3 -c 'import json, sys; print(json.load(sys.stdin).get("commit"))'
+  two gate status "$1" "$2" --json |
+    python3 -c 'import json, sys; [run] = json.load(sys.stdin)["results"]; print(run.get("commit"))'
 }
 
 cat >"$CODE/.jit/gates.toml" <<'EOF'
@@ -129,10 +158,12 @@ land() {
   git -C "$ONE" commit -qam "change $1"
   tip=$(git -C "$ONE" rev-parse HEAD)
 
+  expect "$1: ci reply before a run" "$(contract "$issue" ci pending)" ok
   for gate in $2; do
     one gate evaluate "$issue" "$gate" -q || fail "$1: gate $gate failed"
   done
   one gate evaluate "$issue" ci -q || fail "$1: ci failed"
+  expect "$1: ci reply after a run" "$(contract "$issue" ci run)" ok
   expect "$1: ci commit" "$(run_commit "$issue" ci)" "$tip"
   one issue update "$issue" --state done -q >/dev/null 2>&1 || :
   expect "$1: state after the last ordinary gate" "$(state "$issue")" gated
@@ -152,6 +183,12 @@ land() {
 }
 
 land ci-only ''
+# A gate the issue does not require is listed as pending, without a run.
+expect 'unrequired gate reply' "$(contract "$issue" val pending)" ok
+missing=$(two gate status 00000000-0000-4000-8000-000000000000 ci --json || :)
+expect 'missing issue reply' \
+  "$(printf '%s' "$missing" | python3 -c 'import json, sys; print(json.load(sys.stdin)["error"]["code"])')" \
+  ISSUE_NOT_FOUND
 land built-in val
 
 echo 'check-landed integration test passed'
