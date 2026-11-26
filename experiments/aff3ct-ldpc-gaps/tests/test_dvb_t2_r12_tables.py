@@ -13,27 +13,37 @@ tables = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(tables)
 
 
-class LegacyProjectionTests(unittest.TestCase):
-    def test_legacy_projection_matches_runtime_annotation(self):
-        repo = subprocess.run(
-            ["git", "-C", str(SCRIPT.parent), "rev-parse", "--show-toplevel"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        annotator = pathlib.Path(repo) / "target/release/dvb_t2_aff3ct_point"
-        self.assertTrue(
-            annotator.is_file(),
-            "build the annotator with: cargo build --release -p aff3ct-ldpc-gaps "
-            "--bin dvb_t2_aff3ct_point",
-        )
+# A stand-in for the Rust annotator: the projection's contract with it is one
+# output line per input line, result rows gaining `fer_wilson95=[low,high]`.
+# The interval itself is the Rust binary's, tested beside it.
+STUB_ANNOTATOR = """#!/usr/bin/env python3
+import sys
+for line in sys.stdin.read().splitlines():
+    if line.lstrip().startswith("||"):
+        cells = [c.strip() for c in line.replace("||", "|").split("|")]
+        line = f"{line} fer_wilson95=[{int(cells[4]) / 1000:.3e},{int(cells[2]) / 1000:.3e}]"
+    print(line)
+"""
 
+
+class LegacyProjectionTests(unittest.TestCase):
+    def test_legacy_rows_take_the_annotator_interval_in_one_batch(self):
         legacy_rows = [
             "|| 1.2 | 100 | 32400 | 5 | 5.00% ||",
             "|| 1.5 | 10 | 32400 | 0 | 0.00% ||",
         ]
         with tempfile.TemporaryDirectory() as temp:
-            log = pathlib.Path(temp) / "legacy.log"
+            temp = pathlib.Path(temp)
+            annotator = temp / "annotator"
+            calls = temp / "calls"
+            annotator.write_text(
+                STUB_ANNOTATOR.replace(
+                    "import sys\n",
+                    f"import sys\nopen({str(calls)!r}, 'a').write('call\\n')\n",
+                )
+            )
+            annotator.chmod(0o755)
+            log = temp / "legacy.log"
             log.write_text(
                 "COMMAND /usr/bin/aff3ct --sim-seed 7\n"
                 f"{legacy_rows[0]}\n"
@@ -43,29 +53,15 @@ class LegacyProjectionTests(unittest.TestCase):
             projected = io.StringIO()
             with contextlib.redirect_stdout(projected):
                 tables.project(log, annotator)
+            self.assertEqual(calls.read_text().count("call"), 1)
 
         table_rows = projected.getvalue().splitlines()
-        for line_number, legacy_row in zip((2, 4), legacy_rows):
-            runtime = subprocess.run(
-                [str(annotator)],
-                input=f"{legacy_row}\n",
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
-            low, high = (
-                float(value)
-                for value in tables.fields(runtime)["fer_wilson95"].strip("[]").split(",")
-            )
+        for line_number, expected in ((2, "[5.000e-03, 1.000e-01]"), (4, "[0.000e+00, 1.000e-02]")):
             table_row = next(
-                line
-                for line in table_rows
-                if line.startswith(f"| {line_number} | AFF3CT |")
+                line for line in table_rows if line.startswith(f"| {line_number} | AFF3CT |")
             )
-            projected_interval = [
-                cell.strip() for cell in table_row.strip("|").split("|")
-            ][7]
-            self.assertEqual(projected_interval, f"[{low:.3e}, {high:.3e}]")
+            interval = [cell.strip() for cell in table_row.strip("|").split("|")][7]
+            self.assertEqual(interval, expected)
 
     def test_missing_annotator_error_names_log_line_and_build_command(self):
         row = "|| 1.2 | 100 | 32400 | 5 | 5.00% ||"
