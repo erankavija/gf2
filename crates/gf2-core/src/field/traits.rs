@@ -422,10 +422,13 @@ pub trait FiniteField:
 
     /// Sets `self` to `self + a * b`.
     ///
-    /// `scratch` is working storage whose value on return is unspecified. A
-    /// representation whose elements own heap storage forms the product in
-    /// it, so a loop that keeps one scratch element reaches no allocator once
-    /// that element has held a product. The default ignores `scratch`.
+    /// `scratch` is working storage. On return it holds unspecified contents,
+    /// which a representation that owns heap storage may leave outside its
+    /// element invariants, so it is a field value again only after it is
+    /// assigned, for example through `clone_from`. Such a representation
+    /// forms the product in it, so a loop that keeps one scratch element
+    /// reaches no allocator once that element has served a call. The default
+    /// ignores `scratch`.
     ///
     /// # Panics
     ///

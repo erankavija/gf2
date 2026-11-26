@@ -985,12 +985,14 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         usize::MAX
     }
 
-    /// Forms `a * b` in `scratch` by Horner's rule over `a` with the
-    /// reduction interleaved, so `scratch` needs capacity for `r + 2` base
-    /// coefficients and ends holding `a * b`. Every base-field step is the
-    /// base field's own `mul_add_assign`, so the call reaches no allocator
-    /// when the base field's in-place arithmetic does not and `scratch` has
-    /// held a product of this degree.
+    /// Forms `a * b` by Horner's rule over `a` with the reduction
+    /// interleaved, in `r` accumulator coefficients of `scratch` followed by
+    /// two base-field slots of its own. `scratch` keeps all `r + 2`
+    /// coefficients on return, so a nested base reuses its storage too; it
+    /// is working storage until it is next assigned. Every base-field step is
+    /// the base field's own `mul_add_assign`, so the call reaches no
+    /// allocator when the base field's in-place arithmetic does not and
+    /// `scratch` has served a call of this degree.
     ///
     /// # Panics
     ///
@@ -1002,6 +1004,7 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         let params = &a.params;
         let (degree, zero) = (params.degree, &params.base_zero);
         let buffer = &mut scratch.coefficients;
+        buffer.truncate(degree + 2);
         buffer.resize_with(degree + 2, || zero.clone());
         let (accumulator, rest) = buffer.split_at_mut(degree);
         let [top, product] = rest else {
@@ -1028,7 +1031,6 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         for (target, term) in self.coefficients.iter_mut().zip(accumulator.iter()) {
             *target += term;
         }
-        buffer.truncate(degree);
         if !Arc::ptr_eq(&scratch.params, params) {
             scratch.params = Arc::clone(params);
         }
