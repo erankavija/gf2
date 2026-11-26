@@ -6,7 +6,7 @@ use gf2_coding::bch::encode::{SystematicKernel, SystematicLayout};
 use gf2_coding::bch::spec::{
     BchCode, BchLength, BinaryBchCode, DenseBchCode, DesignedDistance, RootExponent,
 };
-use gf2_coding::traits::block::{BatchEncoder, BlockCode, SymbolMatrix, SymbolSequence};
+use gf2_coding::traits::block::{BatchEncoder, BlockCode, SymbolMatrix};
 use gf2_core::field::extension::{BinaryPrimeExt, FieldExtension, TrivialExt};
 use gf2_core::field::modulus_select::{select_modulus, SelectExtension};
 use gf2_core::field::{ConstField, FieldVec};
@@ -148,26 +148,12 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
     let messages = field_messages(&alphabet, quotient.k());
     assert_reuse_allocation_free("GF(9)", &quotient, &messages);
 
-    // Messages from a separately constructed descriptor of the same identity
-    // encode to the same codewords; that path may allocate.
+    // Messages built through a separately constructed descriptor of the same
+    // field encode allocation-free to the same codewords.
     let separate = QuotientField::new(Fp::<3>::zero(), gf9_modulus).expect("GF(9) again");
     let foreign_alphabet = separate.elements().expect("GF(9) enumerates");
     assert_eq!(foreign_alphabet, alphabet, "one identity, one enumeration");
     let foreign = field_messages(&foreign_alphabet, quotient.k());
-    let mut workspace = quotient.encode_workspace().expect("a workspace");
-    let zero = quotient.symbol_zero();
-    let mut codewords =
-        vec![<FieldVec<_> as SymbolSequence<_>>::zeroed(quotient.n(), &zero); MESSAGES];
-    quotient
-        .encode_batch_into(&foreign, &mut workspace, &mut codewords)
-        .expect("a foreign-descriptor batch encodes");
-    let expected: Vec<_> = messages
-        .iter()
-        .map(|message| {
-            quotient
-                .encode_systematic(message, SystematicLayout::default())
-                .expect("encodes")
-        })
-        .collect();
-    assert_eq!(codewords, expected);
+    assert_eq!(foreign, messages, "the same messages by value");
+    assert_reuse_allocation_free("GF(9), separate descriptor", &quotient, &foreign);
 }
