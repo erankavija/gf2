@@ -70,7 +70,7 @@ pub fn write_result(result: &ArmResult) -> Result<(), String> {
 
 /// Wilson score interval at 95% for `successes` out of `trials`.
 ///
-/// Returns the whole unit interval for an empty sample.
+/// Returns the whole unit interval for an empty sample or invalid counts.
 #[must_use]
 pub fn wilson_interval_95(successes: u64, trials: u64) -> [f64; 2] {
     let (lower, upper) = tuning_campaign_support::abtest::wilson_interval_95(successes, trials)
@@ -248,7 +248,24 @@ pub fn timed_batch_start(bank: usize, batch: usize, frames: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::timed_batch_start;
+    use tuning_campaign_support::abtest::wilson_interval_95;
     use tuning_campaign_support::timing::FIXTURE_BANKS;
+
+    #[test]
+    fn wilson_interval_delegation_preserves_endpoints_and_invalid_count_behavior() {
+        for (errors, trials) in [(0, 1), (0, 10), (1, 1), (2, 2)] {
+            let expected = wilson_interval_95(errors, trials).unwrap();
+            assert_eq!(
+                super::wilson_interval_95(errors, trials),
+                [expected.0, expected.1],
+                "for {errors}/{trials}"
+            );
+        }
+        assert_eq!(super::wilson_interval_95(0, 1)[0], 0.0);
+        assert_eq!(super::wilson_interval_95(1, 1)[1], 1.0);
+        assert_eq!(super::wilson_interval_95(0, 0), [0.0, 1.0]);
+        assert_eq!(super::wilson_interval_95(2, 1), [0.0, 1.0]);
+    }
 
     #[test]
     fn quality_retains_frame_order_and_uses_independent_frame_uncertainty() {

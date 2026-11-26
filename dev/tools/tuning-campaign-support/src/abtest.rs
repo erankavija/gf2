@@ -381,12 +381,7 @@ pub fn wilson_interval_95(errors: u64, trials: u64) -> Result<(f64, f64), AbErro
     if trials == 0 || errors > trials {
         return Err(AbError("invalid binomial counts".into()));
     }
-    let n = trials as f64;
-    let p = errors as f64 / n;
-    let z2 = Z_95 * Z_95;
-    let center = (p + z2 / (2.0 * n)) / (1.0 + z2 / n);
-    let half = Z_95 * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt() / (1.0 + z2 / n);
-    Ok(((center - half).max(0.0), (center + half).min(1.0)))
+    Ok(gf2_stats::intervals::wilson_interval(errors, trials, Z_95))
 }
 
 /// Distribution-free interval for a bounded mean, using independent observations.
@@ -457,6 +452,7 @@ pub fn paired_fer_upper(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gf2_stats::intervals::wilson_interval;
 
     #[test]
     fn xoshiro_matches_the_reference_first_output() {
@@ -497,5 +493,44 @@ mod tests {
         assert!(lower < 0.05 && 0.05 < upper);
         assert_eq!(wilson_interval_95(0, 10).unwrap().0, 0.0);
         assert!(wilson_interval_95(11, 10).is_err());
+    }
+
+    #[test]
+    fn wilson_interval_delegation_preserves_endpoints_and_count_errors() {
+        for (errors, trials) in [(0, 1), (0, 10), (1, 1), (2, 2)] {
+            assert_eq!(
+                wilson_interval_95(errors, trials).unwrap(),
+                wilson_interval(errors, trials, Z_95),
+                "for {errors}/{trials}"
+            );
+        }
+        assert_eq!(wilson_interval_95(0, 1).unwrap().0, 0.0);
+        assert_eq!(wilson_interval_95(1, 1).unwrap().1, 1.0);
+        assert_eq!(
+            wilson_interval_95(0, 0),
+            Err(AbError("invalid binomial counts".into()))
+        );
+        assert_eq!(
+            wilson_interval_95(2, 1),
+            Err(AbError("invalid binomial counts".into()))
+        );
+    }
+
+    #[test]
+    fn wilson_interval_keeps_frozen_printed_values() {
+        assert_eq!(Z_95, 1.959_963_984_540_054);
+        for ((errors, trials), expected, printed) in [
+            ((0, 10), (0.0, 0.277_532_799_862_889_2), "0.000e0,2.775e-1"),
+            (
+                (5, 100),
+                (0.021_543_679_154_367_96, 0.111_750_469_231_919_13),
+                "2.154e-2,1.118e-1",
+            ),
+            ((10, 10), (0.722_467_200_137_110_7, 1.0), "7.225e-1,1.000e0"),
+        ] {
+            let actual = wilson_interval_95(errors, trials).unwrap();
+            assert_eq!(actual, expected, "for {errors}/{trials}");
+            assert_eq!(format!("{:.3e},{:.3e}", actual.0, actual.1), printed);
+        }
     }
 }
