@@ -653,6 +653,10 @@ impl<F: FieldIdentity> QuotientElement<F> {
         result
     }
 
+    /// Equal identities fix the base field, the modulus in canonical
+    /// coordinates and the polynomial basis, so compatible operands store
+    /// interchangeable coefficients and the in-place operations read them
+    /// directly whichever descriptor built them.
     fn assert_compatible(&self, other: &Self) {
         assert!(
             self.params.field_id == other.params.field_id,
@@ -798,16 +802,11 @@ impl<F: FieldIdentity> AddAssign for QuotientElement<F> {
 }
 
 impl<F: FieldIdentity> AddAssign<&Self> for QuotientElement<F> {
-    /// Adds in place when both operands share one descriptor; operands of
-    /// one identity under distinct descriptors take the allocating
-    /// canonicalizing path of `+`.
+    /// Adds coefficient-wise in place, in `O(r)` base-field additions.
     fn add_assign(&mut self, rhs: &Self) {
-        if Arc::ptr_eq(&self.params, &rhs.params) {
-            for (left, right) in self.coefficients.iter_mut().zip(&rhs.coefficients) {
-                *left += right;
-            }
-        } else {
-            *self = &*self + rhs;
+        self.assert_compatible(rhs);
+        for (left, right) in self.coefficients.iter_mut().zip(&rhs.coefficients) {
+            *left += right;
         }
     }
 }
@@ -991,13 +990,15 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
     /// coefficients and ends holding `a * b`. Every base-field step is the
     /// base field's own `mul_add_assign`, so the call reaches no allocator
     /// when the base field's in-place arithmetic does not and `scratch` has
-    /// held a product of this degree. Operands under distinct descriptors of
-    /// one identity take the allocating path of `*` and `+`.
+    /// held a product of this degree.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different algebraic fields, as `*`
+    /// and `+` do.
     fn mul_add_assign(&mut self, a: &Self, b: &Self, scratch: &mut Self) {
-        if !(Arc::ptr_eq(&self.params, &a.params) && Arc::ptr_eq(&a.params, &b.params)) {
-            *self += a.multiply(b);
-            return;
-        }
+        self.assert_compatible(a);
+        a.assert_compatible(b);
         let params = &a.params;
         let (degree, zero) = (params.degree, &params.base_zero);
         let buffer = &mut scratch.coefficients;
