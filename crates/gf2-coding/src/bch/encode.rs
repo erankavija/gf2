@@ -19,10 +19,9 @@
 //! symbols in place through [`FiniteField::mul_add_assign`],
 //! [`FiniteField::neg_assign`] and [`Clone::clone_from`] with scratch the
 //! registers hold, which allocates for no field in `gf2-core`, runtime
-//! quotient fields included. A symbol type that owns heap storage and keeps
-//! the default bodies of those methods allocates per operation. Quotient
-//! symbols built from a separately constructed descriptor of the code's field
-//! encode to the same codeword and allocate.
+//! quotient fields and their towers included, whichever descriptor of the
+//! code's field built the message. A symbol type that owns heap storage and keeps
+//! the default bodies of those methods allocates per operation.
 //!
 //! # Examples
 //!
