@@ -1819,6 +1819,33 @@ mod tests {
         QuotientField::new(Fp::<2>::zero(), gf16_modulus()).unwrap()
     }
 
+    /// Operands of one identity under distinct descriptors take the
+    /// canonicalizing path of the in-place operations and agree with the
+    /// value-returning operators.
+    #[test]
+    fn in_place_operations_agree_across_distinct_descriptors() {
+        let (left, right) = (gf16(), gf16());
+        let element = |field: &QuotientField<Fp<2>>, bits: [u64; 4]| {
+            field.element(bits.map(Fp::new).to_vec()).unwrap()
+        };
+        let a = element(&left, [1, 0, 1, 1]);
+        let b = element(&right, [0, 1, 1, 0]);
+        let c = element(&right, [1, 1, 0, 1]);
+        let mut scratch = element(&left, [0, 0, 0, 1]);
+
+        let mut target = c.clone();
+        target.mul_add_assign(&a, &b, &mut scratch);
+        assert_eq!(target, c.clone() + a.clone() * b.clone());
+
+        let mut sum = a.clone();
+        sum += &c;
+        assert_eq!(sum, a.clone() + c.clone());
+
+        let mut copy = c.clone();
+        copy.clone_from(&a);
+        assert_eq!(copy, a);
+    }
+
     #[test]
     fn validating_construction_rejects_reducible_modulus() {
         let reducible = FieldPoly::new(vec![
