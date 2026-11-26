@@ -1,6 +1,6 @@
-//! Allocation witness: after workspace warm-up, `encode_systematic_with` and
-//! the workspace `encode_batch_into` reach no allocator over every supported
-//! base-field representation.
+//! Allocation witness: from the first call over a freshly built workspace,
+//! `encode_systematic_with` and the workspace `encode_batch_into` reach no
+//! allocator over every supported base-field representation.
 
 use gf2_coding::bch::encode::{SystematicKernel, SystematicLayout};
 use gf2_coding::bch::spec::{
@@ -49,8 +49,9 @@ fn field_messages<F: Clone + gf2_core::field::extension::FieldIdentity + 'static
         .collect()
 }
 
-/// Warms a workspace, then counts one `encode_systematic_with` and one
-/// workspace `encode_batch_into`, checking both against the allocating paths.
+/// Counts the first `encode_systematic_with` and the first workspace
+/// `encode_batch_into` over freshly built workspaces, checking both against
+/// the allocating paths.
 fn assert_reuse_allocation_free<X, S, M>(name: &str, code: &BchCode<X, S, M>, messages: &[S])
 where
     X: FieldExtension,
@@ -63,20 +64,18 @@ where
         .iter()
         .map(|message| code.encode_systematic(message, layout).expect("encodes"))
         .collect();
-    let mut workspace = code.encode_workspace().expect("a workspace");
+    // Each measured call is the first encode over a freshly built workspace.
+    let mut single_workspace = code.encode_workspace().expect("a workspace");
+    let mut batch_workspace = code.encode_workspace().expect("a workspace");
     let mut codeword = S::zeroed(code.n(), &zero);
     let mut codewords = vec![S::zeroed(code.n(), &zero); messages.len()];
 
-    code.encode_systematic_with(&messages[0], layout, &mut workspace, &mut codeword)
-        .expect("warm-up single encode");
-    code.encode_batch_into(messages, &mut workspace, &mut codewords)
-        .expect("warm-up batch encode");
-
-    let (result, single) =
-        count(|| code.encode_systematic_with(&messages[1], layout, &mut workspace, &mut codeword));
+    let (result, single) = count(|| {
+        code.encode_systematic_with(&messages[1], layout, &mut single_workspace, &mut codeword)
+    });
     result.expect("single encode");
     let (result, batch) =
-        count(|| code.encode_batch_into(messages, &mut workspace, &mut codewords));
+        count(|| code.encode_batch_into(messages, &mut batch_workspace, &mut codewords));
     result.expect("batch encode");
 
     assert!(
