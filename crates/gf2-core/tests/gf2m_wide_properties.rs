@@ -2,6 +2,8 @@
 
 mod tests {
     use gf2_core::gf2m::wide::clmul_wide_slice_portable;
+    #[cfg(feature = "test-support")]
+    use gf2_core::gf2m::wide::force_scalar_clmul_wide;
     use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
     use proptest::prelude::*;
 
@@ -381,5 +383,79 @@ mod tests {
                     "SIMD/scalar m571 disagreement for a={:?}, b={:?}", a, b);
             }
         }
+    }
+
+    /// Products at the degrees beside every word boundary the type supports
+    /// equal the portable schoolbook reduced by shift-and-XOR, on the
+    /// dispatched lanes and on the forced portable one. Barrett reduction is
+    /// exact for any modulus of degree `m`, so the moduli need not be
+    /// irreducible.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_mul_matches_reference_at_word_boundaries() {
+        macro_rules! check {
+            ($n:literal, $m:literal, $modulus:expr) => {{
+                struct Cfg;
+                impl Gf2mWideConfig<$n> for Cfg {
+                    const M: usize = $m;
+                    const MODULUS: [u64; $n] = $modulus;
+                }
+                let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ ($m as u64);
+                let mut word = || {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    state ^ (state >> 29)
+                };
+                let mut operands = vec![
+                    Gf2mWide::<$n, Cfg>::zero(),
+                    Gf2mWide::<$n, Cfg>::one(),
+                    Gf2mWide::<$n, Cfg>::new([u64::MAX; $n]),
+                ];
+                for _ in 0..24 {
+                    operands.push(Gf2mWide::<$n, Cfg>::new(std::array::from_fn(|_| word())));
+                }
+                for forced in [false, true] {
+                    let restore = force_scalar_clmul_wide(forced);
+                    for a in &operands {
+                        for b in &operands {
+                            let mut product = [0u64; 2 * $n];
+                            clmul_wide_slice_portable::<$n>(a.words(), b.words(), &mut product);
+                            let expected = reference_reduce_wide::<$n, { 2 * $n }>(
+                                &product,
+                                &Cfg::MODULUS,
+                                $m,
+                            );
+                            assert_eq!(
+                                a * b,
+                                Gf2mWide::from_words(expected),
+                                "m = {}, forced portable = {forced}",
+                                $m
+                            );
+                        }
+                    }
+                    force_scalar_clmul_wide(restore);
+                }
+            }};
+        }
+        check!(1, 1, [1]);
+        check!(1, 2, [3]);
+        check!(1, 8, [0x1d]);
+        check!(1, 63, [3]);
+        check!(1, 64, [0x1b]);
+        check!(2, 65, [(1 << 18) | 1, 0]);
+        check!(2, 127, [3, 0]);
+        check!(2, 128, [0x87, 0]);
+        check!(3, 129, [0x21, 0, 0]);
+        check!(3, 192, [0x87, 0, 0]);
+        check!(4, 193, [0x8001, 0, 0, 0]);
+        check!(4, 256, [0x425, 0, 0, 0]);
+        check!(9, 571, [0x425, 0, 0, 0, 0, 0, 0, 0, 0]);
+        check!(9, 576, [0x8001, 0, 0, 0, 0, 0, 0, 0, u64::MAX >> 1]);
+        check!(
+            16,
+            1024,
+            [0x80043, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
     }
 }
