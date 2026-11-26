@@ -72,7 +72,8 @@ aff() {
     echo "COMMAND taskset -c $cpus ${command[*]}"
     # The result row is the last row of the progress display.
     taskset -c "$cpus" "${command[@]}" 2>&1 | tr '\r' '\n' |
-        grep -E '^\(EE\)|\|\|' | grep -v '^#' | tail -n 1
+        grep -E '^\(EE\)|\|\|' | grep -v '^#' | tail -n 1 |
+        "$target/release/dvb_t2_aff3ct_point"
 }
 
 step() {
@@ -156,7 +157,7 @@ step() {
 }
 
 CARGO_NET_OFFLINE=true cargo build --locked --release -p aff3ct-ldpc-gaps \
-    --bin dvb_t2_fer_diag --bin export_alist >&2
+    --bin dvb_t2_fer_diag --bin dvb_t2_aff3ct_point --bin export_alist >&2
 mkdir -p "$out"
 for name in "$@"; do
     step "$name" 2>&1 | tee -a "$out/$name.log"

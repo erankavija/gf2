@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+gf2-stats = { path = "../../../crates/gf2-stats" }
 serde = { workspace = true }
 # `float_roundtrip`: journal records, checkpoint units and receipts are
 # re-encoded and compared byte for byte, so every f64 must parse back to the
