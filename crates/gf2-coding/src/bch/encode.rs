@@ -5291,7 +5291,7 @@ mod tests {
                     let plan = SystematicPlan {
                         generator: &generator,
                         packed_low: &packed_low,
-                        zero: Fp::<2>::new(0),
+                        zero: &Fp::<2>::new(0),
                         length: dimension + redundancy,
                         dimension,
                         layout: SystematicLayout::MessageParityDescending,
