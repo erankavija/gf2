@@ -434,7 +434,9 @@ pub mod block {
             std::num::NonZeroUsize::MIN
         }
 
-        /// Encodes in input order into newly constructed outputs.
+        /// Encodes in input order, constructing outputs and preparing a workspace per call.
+        /// For repeated encoding or short codes, prepare scratch with [`Self::encode_workspace`]
+        /// and reuse outputs with [`Self::encode_batch_into`].
         ///
         /// # Errors
         ///
