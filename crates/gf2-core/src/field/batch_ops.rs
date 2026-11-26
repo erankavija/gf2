@@ -462,6 +462,13 @@ mod tests {
     }
 
     #[test]
+    fn op_count_satisfies_the_field_laws() {
+        use crate::field::axiom_tests::{fp_strategy, test_field_axioms};
+        use proptest::strategy::Strategy;
+        test_field_axioms(fp_strategy::<65537>().prop_map(OpCount).boxed(), 65537);
+    }
+
+    #[test]
     fn test_op_count_n1() {
         reset_counters();
         let xs = vec![OpCount::new(5)];

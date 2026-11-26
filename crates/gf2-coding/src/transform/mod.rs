@@ -898,7 +898,7 @@ impl<C: BatchEncoder + BlockEncoder> Shortened<C> {
             )
             .into());
         }
-        if C::Symbol::field_id_hint().is_none() {
+        if !C::Symbol::has_field_id_hint() {
             let expected = self.symbol_zero().field_id();
             let found = workspace.zero.field_id();
             if expected != found {

@@ -9,13 +9,14 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "simd")]
 use gf2_kernels_simd::gf2m as simd_gf2m;
 
 use super::barrett::BarrettReducer;
 use super::uint_ext::UintExt;
+use crate::field::extension::FieldId;
 
 /// A binary extension field GF(2^m) with a specified defining polynomial.
 ///
@@ -61,6 +62,10 @@ struct FieldParams_<V: UintExt = u64> {
     #[cfg(feature = "simd")]
     clmul_barrett_fn: Option<simd_gf2m::ClmulBarrettFn>,
     barrett_reducer: Option<BarrettReducer>,
+    /// The field's [`FieldId`], built when the descriptor is constructed so
+    /// no identity lookup allocates. It stays empty only for a defining
+    /// polynomial without its degree-`m` term, whose lookup then panics.
+    field_id: OnceLock<FieldId>,
 }
 
 impl<V: UintExt> PartialEq for FieldParams_<V> {
@@ -86,6 +91,12 @@ pub struct Gf2mElement_<V: UintExt = u64> {
 
 /// Convenience alias: `Gf2mElement` is `Gf2mElement_<u64>`.
 pub type Gf2mElement = Gf2mElement_<u64>;
+
+#[cold]
+#[inline(never)]
+fn same_params<V: UintExt>(left: &FieldParams_<V>, right: &FieldParams_<V>) -> bool {
+    left == right
+}
 
 impl<V: UintExt> Gf2mField_<V> {
     /// Creates a new GF(2^m) field with the specified defining polynomial.
@@ -153,8 +164,17 @@ impl<V: UintExt> Gf2mField_<V> {
                 #[cfg(feature = "simd")]
                 clmul_barrett_fn,
                 barrett_reducer,
+                field_id: OnceLock::new(),
             }),
         }
+        .with_cached_field_id()
+    }
+
+    fn with_cached_field_id(self) -> Self {
+        if let Ok(id) = crate::field::extension::gf2m_field_id(&self) {
+            let _ = self.params.field_id.set(id);
+        }
+        self
     }
 
     /// Returns the extension degree m.
@@ -244,6 +264,7 @@ impl<V: UintExt> Gf2mField_<V> {
                 #[cfg(feature = "simd")]
                 clmul_barrett_fn,
                 barrett_reducer,
+                field_id: self.params.field_id.clone(),
             }),
         }
     }
@@ -722,6 +743,20 @@ impl Gf2mField_ {
 }
 
 impl<V: UintExt> Gf2mElement_<V> {
+    /// Decides whether `rhs` belongs to this element's field. Descriptors are
+    /// compared by pointer first; separately constructed descriptors of one
+    /// field pass on their degree and defining polynomial.
+    #[inline(always)]
+    fn same_field(&self, rhs: &Self) -> bool {
+        Arc::ptr_eq(&self.params, &rhs.params) || same_params(&self.params, &rhs.params)
+    }
+
+    /// The cell caching this element's field identity, shared by every
+    /// element and descriptor of the field.
+    pub(crate) fn field_id_cell(&self) -> &OnceLock<FieldId> {
+        &self.params.field_id
+    }
+
     /// Returns the binary representation of this element.
     pub fn value(&self) -> V {
         self.value
@@ -886,9 +921,14 @@ impl<V: UintExt> Gf2mElement_<V> {
 impl<V: UintExt> Add for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
+    /// Adds by XOR; the sum carries the left operand's descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn add(self, rhs: Self) -> Self::Output {
         assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
+            self.same_field(rhs),
             "Cannot add elements from different fields"
         );
         Gf2mElement_ {
@@ -909,9 +949,15 @@ impl<V: UintExt> Add for Gf2mElement_<V> {
 impl<V: UintExt> Mul for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
+    /// Multiplies through the left operand's descriptor, which the product
+    /// carries.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn mul(self, rhs: Self) -> Self::Output {
         assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
+            self.same_field(rhs),
             "Cannot multiply elements from different fields"
         );
 
@@ -1011,9 +1057,15 @@ impl<V: UintExt> Mul for Gf2mElement_<V> {
 impl<V: UintExt> Div for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
+    /// Divides through the left operand's descriptor, which the quotient
+    /// carries.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields or `rhs` is zero.
     fn div(self, rhs: Self) -> Self::Output {
         assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
+            self.same_field(rhs),
             "Cannot divide elements from different fields"
         );
 
@@ -1065,6 +1117,12 @@ impl<V: UintExt> Neg for Gf2mElement_<V> {
 impl<V: UintExt> Sub for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
+    /// Subtracts as addition; the difference carries the left operand's
+    /// descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn sub(self, rhs: Self) -> Self::Output {
         self + rhs
     }
@@ -1114,9 +1172,14 @@ impl<V: UintExt> Div<&Gf2mElement_<V>> for Gf2mElement_<V> {
 
 // AddAssign — required by FiniteField trait (and Wide: AddAssign bound)
 impl<V: UintExt> AddAssign for Gf2mElement_<V> {
+    /// Adds by XOR in place, keeping `self`'s descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn add_assign(&mut self, rhs: Self) {
         assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
+            self.same_field(&rhs),
             "Cannot add elements from different fields"
         );
         self.value ^= rhs.value;
@@ -1124,9 +1187,14 @@ impl<V: UintExt> AddAssign for Gf2mElement_<V> {
 }
 
 impl<V: UintExt> AddAssign<&Gf2mElement_<V>> for Gf2mElement_<V> {
+    /// Adds by XOR in place, keeping `self`'s descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn add_assign(&mut self, rhs: &Gf2mElement_<V>) {
         assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
+            self.same_field(rhs),
             "Cannot add elements from different fields"
         );
         self.value ^= rhs.value;
@@ -1323,6 +1391,83 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn two_gf16_fields() -> (Gf2mField, Gf2mField) {
+        (Gf2mField::new(4, 0b10011), Gf2mField::new(4, 0b11001))
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn adding_elements_of_different_fields_panics() {
+        let (left, right) = two_gf16_fields();
+        let _ = &left.element(3) + &right.element(5);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn add_assigning_elements_of_different_fields_panics() {
+        let (left, right) = two_gf16_fields();
+        let mut sum = left.element(3);
+        sum += &right.element(5);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn multiplying_elements_of_different_fields_panics() {
+        let (left, right) = two_gf16_fields();
+        let _ = &left.element(3) * &right.element(5);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn dividing_elements_of_different_fields_panics() {
+        let (left, right) = two_gf16_fields();
+        let _ = &left.element(3) / &right.element(5);
+    }
+
+    /// The GF(2^8) batch lanes decline operands from a second descriptor of
+    /// the same field; the scalar path they fall back to gives the matched
+    /// result.
+    #[test]
+    fn batch_paths_agree_across_descriptors_of_one_field() {
+        use crate::field::matrix::{gemm, FieldMatrix};
+        use crate::field::FieldVec;
+        let (left, right) = (Gf2mField::new(8, 0x11d), Gf2mField::new(8, 0x11d));
+        let values = |field: &Gf2mField, seed: u64, len: usize| -> Vec<Gf2mElement> {
+            (0..len as u64)
+                .map(|i| field.element((i * 37 + seed * 11 + 1) & 0xff))
+                .collect()
+        };
+
+        let matched_x = FieldVec::from(values(&left, 2, 40));
+        let mixed_x = FieldVec::from(values(&right, 2, 40));
+        let mut matched = FieldVec::from(values(&left, 1, 40));
+        let mut mixed = matched.clone();
+        let coefficient = left.element(0x53);
+        matched.axpy(&coefficient, &matched_x);
+        mixed.axpy(&coefficient, &mixed_x);
+        assert_eq!(mixed, matched, "axpy");
+
+        let rows = |field: &Gf2mField, seed: u64| -> FieldMatrix<Gf2mElement> {
+            FieldMatrix::from_rows(
+                (0..6)
+                    .map(|row| FieldVec::from(values(field, seed + row, 5)))
+                    .collect(),
+            )
+        };
+        let a = rows(&left, 3);
+        let b_matched = FieldMatrix::from_rows(
+            (0..5)
+                .map(|row| FieldVec::from(values(&left, 7 + row, 4)))
+                .collect(),
+        );
+        let b_mixed = FieldMatrix::from_rows(
+            (0..5)
+                .map(|row| FieldVec::from(values(&right, 7 + row, 4)))
+                .collect(),
+        );
+        assert_eq!(gemm(&a, &b_mixed), gemm(&a, &b_matched), "gemm");
+    }
 
     #[test]
     fn test_field_creation() {

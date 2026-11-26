@@ -326,6 +326,9 @@ where
 {
     extension: X,
     root: X::Ext,
+    /// The extension's base zero, held so an encode borrows it instead of
+    /// building one per call.
+    symbol_zero: X::Base,
     length: usize,
     dimension: usize,
     generator: FieldPoly<X::Base>,
@@ -646,6 +649,11 @@ where
         &self.packed_low
     }
 
+    /// The code-symbol zero, borrowed.
+    pub(crate) fn symbol_zero_ref(&self) -> &X::Base {
+        &self.symbol_zero
+    }
+
     pub(crate) fn fingerprint(&self) -> CodeFingerprint {
         self.fingerprint
     }
@@ -686,7 +694,7 @@ where
     type Symbols = S;
 
     fn symbol_zero(&self) -> Self::Symbol {
-        self.extension.base_zero()
+        self.symbol_zero.clone()
     }
 
     fn k(&self) -> usize {
@@ -1189,6 +1197,7 @@ where
         &generator,
     );
     Ok(BchCode {
+        symbol_zero: derived.extension.base_zero(),
         extension: derived.extension,
         root: derived.root,
         length,

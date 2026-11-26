@@ -408,6 +408,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn runtime_fp7_satisfies_the_field_laws() {
+        use gf2_core::field::axiom_tests::{fp_strategy, test_field_axioms};
+        use proptest::strategy::Strategy;
+        test_field_axioms(fp_strategy::<7>().prop_map(RuntimeFp7).boxed(), 7);
+    }
+
     /// `permanent_ryser` agrees between `Fp<7>` and the non-`ConstField`
     /// `RuntimeFp7` on the same 3×3 matrix.
     #[test]

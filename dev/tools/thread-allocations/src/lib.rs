@@ -4,7 +4,8 @@
 //! parallel.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::backtrace::Backtrace;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
@@ -12,6 +13,8 @@ thread_local! {
     static REALLOCATIONS: Cell<u64> = const { Cell::new(0) };
     static DEALLOCATIONS: Cell<u64> = const { Cell::new(0) };
     static BYTES: Cell<u64> = const { Cell::new(0) };
+    static TRACING: Cell<bool> = const { Cell::new(false) };
+    static FIRST_SITE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Whether the calling thread is counting. False during thread-local teardown,
@@ -24,6 +27,20 @@ fn bump(counter: &'static std::thread::LocalKey<Cell<u64>>, by: u64) {
     let _ = counter.try_with(|cell| cell.set(cell.get() + by));
 }
 
+/// Records the backtrace of the first request inside [`count_traced`].
+/// Counting and tracing are off while the capture runs, so the capture's own
+/// requests are neither counted nor traced.
+fn trace_first_request() {
+    if !TRACING.try_with(Cell::get).unwrap_or(false) {
+        return;
+    }
+    let _ = TRACING.try_with(|flag| flag.set(false));
+    let _ = COUNTING.try_with(|flag| flag.set(false));
+    let site = Backtrace::force_capture().to_string();
+    let _ = FIRST_SITE.try_with(|slot| *slot.borrow_mut() = Some(site));
+    let _ = COUNTING.try_with(|flag| flag.set(true));
+}
+
 /// Global allocator that forwards to [`System`] and records requests made by
 /// threads inside [`count`]. A test binary installs it with
 /// `#[global_allocator]`; without that static, [`count`] reports zeros.
@@ -31,12 +48,15 @@ pub struct CountingAllocator;
 
 // SAFETY: every method forwards to `System` with the caller's arguments
 // unchanged; the counters are thread-local `Cell`s with a `const` initializer
-// and allocate nothing themselves.
+// and allocate nothing themselves. The one traced capture allocates through
+// this allocator re-entrantly with counting and tracing off, so it records
+// nothing and does not recurse into another capture.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if counting() {
             bump(&ALLOCATIONS, 1);
             bump(&BYTES, layout.size() as u64);
+            trace_first_request();
         }
         // SAFETY: forwarded unchanged.
         unsafe { System.alloc(layout) }
@@ -46,6 +66,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         if counting() {
             bump(&ALLOCATIONS, 1);
             bump(&BYTES, layout.size() as u64);
+            trace_first_request();
         }
         // SAFETY: forwarded unchanged.
         unsafe { System.alloc_zeroed(layout) }
@@ -63,6 +84,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         if counting() {
             bump(&REALLOCATIONS, 1);
             bump(&BYTES, new_size as u64);
+            trace_first_request();
         }
         // SAFETY: forwarded unchanged.
         unsafe { System.realloc(ptr, layout, new_size) }
@@ -100,4 +122,15 @@ pub fn count<T>(body: impl FnOnce() -> T) -> (T, Counts) {
         bytes: BYTES.with(Cell::get),
     };
     (value, counts)
+}
+
+/// [`count`], also returning the backtrace of the section's first allocation
+/// or reallocation, or `None` when it requested nothing.
+pub fn count_traced<T>(body: impl FnOnce() -> T) -> (T, Counts, Option<String>) {
+    FIRST_SITE.with(|slot| *slot.borrow_mut() = None);
+    TRACING.with(|flag| flag.set(true));
+    let (value, counts) = count(body);
+    TRACING.with(|flag| flag.set(false));
+    let site = FIRST_SITE.with(|slot| slot.borrow_mut().take());
+    (value, counts, site)
 }

@@ -587,6 +587,13 @@ impl<F: FieldIdentity> Clone for QuotientElement<F> {
             params: Arc::clone(&self.params),
         }
     }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.coefficients.clone_from(&source.coefficients);
+        if !Arc::ptr_eq(&self.params, &source.params) {
+            self.params = Arc::clone(&source.params);
+        }
+    }
 }
 
 impl<F: FieldIdentity> fmt::Debug for QuotientElement<F> {
@@ -646,6 +653,10 @@ impl<F: FieldIdentity> QuotientElement<F> {
         result
     }
 
+    /// Equal identities fix the base field, the modulus in canonical
+    /// coordinates and the polynomial basis, so compatible operands store
+    /// interchangeable coefficients and the in-place operations read them
+    /// directly whichever descriptor built them.
     fn assert_compatible(&self, other: &Self) {
         assert!(
             self.params.field_id == other.params.field_id,
@@ -786,13 +797,17 @@ impl<F: FieldIdentity> Add<&Self> for QuotientElement<F> {
 
 impl<F: FieldIdentity> AddAssign for QuotientElement<F> {
     fn add_assign(&mut self, rhs: Self) {
-        *self = &*self + &rhs;
+        *self += &rhs;
     }
 }
 
 impl<F: FieldIdentity> AddAssign<&Self> for QuotientElement<F> {
+    /// Adds coefficient-wise in place, in `O(r)` base-field additions.
     fn add_assign(&mut self, rhs: &Self) {
-        *self = &*self + rhs;
+        self.assert_compatible(rhs);
+        for (left, right) in self.coefficients.iter_mut().zip(&rhs.coefficients) {
+            *left += right;
+        }
     }
 }
 
@@ -968,6 +983,63 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
 
     fn max_unreduced_additions() -> usize {
         usize::MAX
+    }
+
+    /// Forms `a * b` by Horner's rule over `a` with the reduction
+    /// interleaved, in `r` accumulator coefficients of `scratch` followed by
+    /// two base-field slots of its own. `scratch` keeps all `r + 2`
+    /// coefficients on return, so a nested base reuses its storage too; it
+    /// is working storage until it is next assigned. Every base-field step is
+    /// the base field's own `mul_add_assign`, so the call reaches no
+    /// allocator when the base field's in-place arithmetic does not and
+    /// `scratch` has served a call of this degree.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different algebraic fields, as `*`
+    /// and `+` do.
+    fn mul_add_assign(&mut self, a: &Self, b: &Self, scratch: &mut Self) {
+        self.assert_compatible(a);
+        a.assert_compatible(b);
+        let params = &a.params;
+        let (degree, zero) = (params.degree, &params.base_zero);
+        let buffer = &mut scratch.coefficients;
+        buffer.truncate(degree + 2);
+        buffer.resize_with(degree + 2, || zero.clone());
+        let (accumulator, rest) = buffer.split_at_mut(degree);
+        let [top, product] = rest else {
+            unreachable!("the buffer holds two slots past the degree")
+        };
+        for slot in accumulator.iter_mut() {
+            slot.clone_from(zero);
+        }
+        for left in a.coefficients.iter().rev() {
+            // accumulator <- x * accumulator mod f, using x^r = -(f_0 + ... + f_{r-1} x^{r-1}).
+            top.clone_from(&accumulator[degree - 1]);
+            accumulator.rotate_right(1);
+            accumulator[0].clone_from(zero);
+            if !top.is_zero() {
+                top.neg_assign();
+                for (slot, coefficient) in accumulator.iter_mut().zip(params.modulus.iter()) {
+                    slot.mul_add_assign(top, coefficient, product);
+                }
+            }
+            for (slot, right) in accumulator.iter_mut().zip(&b.coefficients) {
+                slot.mul_add_assign(left, right, product);
+            }
+        }
+        for (target, term) in self.coefficients.iter_mut().zip(accumulator.iter()) {
+            *target += term;
+        }
+        if !Arc::ptr_eq(&scratch.params, params) {
+            scratch.params = Arc::clone(params);
+        }
+    }
+
+    fn neg_assign(&mut self) {
+        for coefficient in &mut self.coefficients {
+            coefficient.neg_assign();
+        }
     }
 }
 
@@ -1638,6 +1710,10 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FieldIdentity for ConstQuotient<
         FieldId::quotient(base_id, const_modulus_id::<R, C>().ok()?, Basis::Polynomial).ok()
     }
 
+    fn has_field_id_hint() -> bool {
+        true
+    }
+
     fn write_prime_coords(&self, out: &mut Vec<u64>) {
         out.clear();
         let mut buffer = Vec::new();
@@ -1748,6 +1824,33 @@ mod tests {
 
     fn gf16() -> QuotientField<Fp<2>> {
         QuotientField::new(Fp::<2>::zero(), gf16_modulus()).unwrap()
+    }
+
+    /// Operands of one identity under distinct descriptors are read in place
+    /// by the in-place operations, which agree with the
+    /// value-returning operators.
+    #[test]
+    fn in_place_operations_agree_across_distinct_descriptors() {
+        let (left, right) = (gf16(), gf16());
+        let element = |field: &QuotientField<Fp<2>>, bits: [u64; 4]| {
+            field.element(bits.map(Fp::new).to_vec()).unwrap()
+        };
+        let a = element(&left, [1, 0, 1, 1]);
+        let b = element(&right, [0, 1, 1, 0]);
+        let c = element(&right, [1, 1, 0, 1]);
+        let mut scratch = element(&left, [0, 0, 0, 1]);
+
+        let mut target = c.clone();
+        target.mul_add_assign(&a, &b, &mut scratch);
+        assert_eq!(target, c.clone() + a.clone() * b.clone());
+
+        let mut sum = a.clone();
+        sum += &c;
+        assert_eq!(sum, a.clone() + c.clone());
+
+        let mut copy = c.clone();
+        copy.clone_from(&a);
+        assert_eq!(copy, a);
     }
 
     #[test]
