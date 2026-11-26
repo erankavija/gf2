@@ -1014,8 +1014,12 @@ impl<const P: u64> FieldIdentity for Fp<P> {
 /// a typed error instead.
 impl<V: UintExt> FieldIdentity for Gf2mElement_<V> {
     fn field_id(&self) -> FieldId {
-        gf2m_field_id(&self.field())
-            .expect("Gf2mField_::new takes a defining polynomial of degree m")
+        self.field_id_cell()
+            .get_or_init(|| {
+                gf2m_field_id(&self.field())
+                    .expect("Gf2mField_::new takes a defining polynomial of degree m")
+            })
+            .clone()
     }
 
     fn write_prime_coords(&self, out: &mut Vec<u64>) {

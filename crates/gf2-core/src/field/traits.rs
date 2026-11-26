@@ -419,6 +419,29 @@ pub trait FiniteField:
     fn simd_ple_panel_lane() -> Option<PlePanelLane> {
         None
     }
+
+    /// Sets `self` to `self + a * b`.
+    ///
+    /// `scratch` is working storage whose value on return is unspecified. A
+    /// representation whose elements own heap storage forms the product in
+    /// it, so a loop that keeps one scratch element reaches no allocator once
+    /// that element has held a product. The default ignores `scratch`.
+    ///
+    /// # Panics
+    ///
+    /// Wherever `+` and `*` panic for these operands.
+    #[inline]
+    fn mul_add_assign(&mut self, a: &Self, b: &Self, scratch: &mut Self) {
+        let _ = scratch;
+        *self += a.clone() * b;
+    }
+
+    /// Sets `self` to `-self`, in place for a representation that owns heap
+    /// storage.
+    #[inline]
+    fn neg_assign(&mut self) {
+        *self = -self.clone();
+    }
 }
 
 /// Extension of [`FiniteField`] for types that are `Copy` and have zero-cost identity constructors.

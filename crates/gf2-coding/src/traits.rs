@@ -84,6 +84,16 @@ pub mod block {
         /// Returns a copy of the symbol at `index`, or `None` when out of range.
         fn get(&self, index: usize) -> Option<F>;
 
+        /// Returns the field identity of the symbol at `index`, or `None`
+        /// when out of range.
+        ///
+        /// The default reads a copy through [`get`](Self::get); a sequence
+        /// that stores elements overrides it to borrow, which keeps identity
+        /// checks free of element copies.
+        fn field_id_at(&self, index: usize) -> Option<FieldId> {
+            self.get(index).map(|symbol| symbol.field_id())
+        }
+
         /// Stores a symbol at `index`.
         ///
         /// Validates only the index; field identity of the stored symbol is
@@ -182,6 +192,10 @@ pub mod block {
 
         fn get(&self, index: usize) -> Option<F> {
             self.as_slice().get(index).cloned()
+        }
+
+        fn field_id_at(&self, index: usize) -> Option<FieldId> {
+            self.as_slice().get(index).map(FieldIdentity::field_id)
         }
 
         fn set(&mut self, index: usize, value: F) -> Result<(), CodeError> {
@@ -622,8 +636,7 @@ pub mod block {
         expected: &FieldId,
         symbols: &S,
     ) -> Result<(), CodeError> {
-        if let Some(symbol) = symbols.get(0) {
-            let found = symbol.field_id();
+        if let Some(found) = symbols.field_id_at(0) {
             if *expected != found {
                 return Err(CodeError::FieldMismatch {
                     expected: expected.clone(),

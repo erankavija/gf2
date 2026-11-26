@@ -107,7 +107,7 @@ pub struct SystematicPlan<'a, F: FiniteField> {
     generator: &'a FieldPoly<F>,
     /// [`packed_low_words`] of `generator`.
     packed_low: &'a [u64],
-    zero: F,
+    zero: &'a F,
     length: usize,
     dimension: usize,
     layout: SystematicLayout,
@@ -140,8 +140,8 @@ impl<'a, F: FiniteField> SystematicPlan<'a, F> {
     }
 
     /// Returns the zero witness of the code-symbol field.
-    pub fn symbol_zero(&self) -> &F {
-        &self.zero
+    pub fn symbol_zero(&self) -> &'a F {
+        self.zero
     }
 
     /// Returns the internal coordinate presented at `user`.
@@ -284,7 +284,7 @@ impl<'a, F: FiniteField> SystematicPlan<'a, F> {
     /// redundancy, which is the form [`EncodeRegisters::low`] holds the low
     /// coefficients in.
     fn low_coefficient(&self, degree: usize) -> &F {
-        self.generator.try_coeff(degree).unwrap_or(&self.zero)
+        self.generator.try_coeff(degree).unwrap_or(self.zero)
     }
 }
 
@@ -642,6 +642,11 @@ pub struct EncodeRegisters<W> {
     /// blocks and remainders. The redundancy and low coefficients follow
     /// the scratch. This buffer is empty when no available family folds.
     pub fold: Vec<W>,
+
+    /// Element scratch of the field-generic recurrence: the feedback symbol
+    /// and the product scratch its fused multiply-adds write through. The
+    /// packed representation leaves it empty.
+    pub scratch: Vec<W>,
 }
 
 /// The reusable scratch one code's systematic encoding needs.
@@ -744,6 +749,7 @@ where
                         tables: Vec::new(),
                         lanes: Vec::new(),
                         fold: Vec::new(),
+                        scratch: Vec::new(),
                     }),
                 });
                 scratch.len() - 1
@@ -770,6 +776,7 @@ pub(crate) fn register_shape<W>(registers: &EncodeRegisters<W>) -> Vec<(usize, u
         &registers.tables,
         &registers.lanes,
         &registers.fold,
+        &registers.scratch,
     ]
     .into_iter()
     .map(|buffer| (buffer.as_ptr() as usize, buffer.len(), buffer.capacity()))
@@ -871,6 +878,7 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
             tables: Vec::new(),
             lanes: Vec::new(),
             fold: Vec::new(),
+            scratch: Vec::new(),
         };
         Self::reset_registers(plan, &mut registers);
         for &family in EncodeFamily::REGISTERED {
@@ -1078,6 +1086,10 @@ where
     Ok(())
 }
 
+/// The elements [`EncodeRegisters::scratch`] holds for the field-generic
+/// recurrence: the negated feedback symbol and a product scratch.
+const FIELD_SCRATCH_ELEMENTS: usize = 2;
+
 /// Decides that a family's precomputed buffer holds the `expected` words
 /// [`SystematicKernel::reset_family`] gives it for the plan being encoded
 /// under.
@@ -1120,6 +1132,9 @@ impl<F: FieldIdentity + 'static> SystematicKernel<F> for FieldVec<F> {
         for (degree, slot) in registers.low.iter_mut().enumerate() {
             slot.clone_from(plan.low_coefficient(degree));
         }
+        registers
+            .scratch
+            .resize_with(FIELD_SCRATCH_ELEMENTS, || zero.clone());
     }
 
     /// Runs the shift-register recurrence over base-field elements.
@@ -1143,36 +1158,51 @@ impl<F: FieldIdentity + 'static> SystematicKernel<F> for FieldVec<F> {
 
         let redundancy = plan.redundancy();
         validate_registers(redundancy, registers)?;
-        let EncodeRegisters { register, low, .. } = registers;
+        validate_prepared(FIELD_SCRATCH_ELEMENTS, registers.scratch.len())?;
+        let EncodeRegisters {
+            register,
+            low,
+            scratch,
+            ..
+        } = registers;
+        let [negated_feedback, product] = &mut scratch[..] else {
+            unreachable!("the scratch length was validated")
+        };
 
         // Reduce x^r m(x) modulo g one message degree at a time, highest
-        // first: the feedback symbol is the register's top coefficient plus
-        // the message coefficient entering it.
+        // first: R_i <- R_{i-1} - f g_i with f = R_{r-1} + a, written as a
+        // move and a multiply-add by -f so no step builds a fresh element.
+        let zero = plan.symbol_zero();
         if redundancy > 0 {
-            let zero = plan.symbol_zero();
             for slot in register.iter_mut() {
                 slot.clone_from(zero);
             }
             for degree in (0..plan.dimension()).rev() {
                 let symbol = &message.as_slice()[plan.message_at(degree)];
-                let feedback = register[redundancy - 1].clone() + symbol;
-                for index in (1..redundancy).rev() {
-                    register[index] = register[index - 1].clone() - feedback.clone() * &low[index];
+                negated_feedback.clone_from(&register[redundancy - 1]);
+                *negated_feedback += symbol;
+                negated_feedback.neg_assign();
+                register.rotate_right(1);
+                register[0].clone_from(zero);
+                for (slot, coefficient) in register.iter_mut().zip(low.iter()) {
+                    slot.mul_add_assign(negated_feedback, coefficient, product);
                 }
-                register[0] = -(feedback * &low[0]);
             }
         }
 
-        for (user, symbol) in message.as_slice().iter().enumerate() {
-            codeword.set(user, symbol.clone());
+        let dimension = plan.dimension();
+        let output = codeword.as_mut_slice();
+        for (slot, symbol) in output.iter_mut().zip(message.as_slice()) {
+            slot.clone_from(symbol);
         }
-        for user in plan.dimension()..plan.length() {
+        for (user, slot) in output.iter_mut().enumerate().skip(dimension) {
             let parity = plan.internal_at(user);
             debug_assert!(
                 parity < redundancy,
                 "a systematic layout carries the coordinates above k onto the parity degrees"
             );
-            codeword.set(user, -register[parity].clone());
+            slot.clone_from(&register[parity]);
+            slot.neg_assign();
         }
         Ok(())
     }
@@ -2264,7 +2294,7 @@ where
         SystematicPlan {
             generator: self.generator(),
             packed_low: self.packed_low(),
-            zero: BlockCode::symbol_zero(self),
+            zero: self.symbol_zero_ref(),
             length: self.n(),
             dimension: self.k(),
             layout,
@@ -2791,7 +2821,7 @@ where
         SystematicPlan {
             generator: self.code.generator(),
             packed_low: self.code.packed_low(),
-            zero: BlockCode::symbol_zero(&self.code),
+            zero: self.code.symbol_zero_ref(),
             length: self.code.n(),
             dimension: self.code.k(),
             layout: self.layout,
@@ -4129,10 +4159,11 @@ mod tests {
             for &redundancy in &boundaries {
                 for &layout in LAYOUTS {
                     let packed_low = packed_low_words(&generator, redundancy);
+                    let zero = Fp::<2>::new(0);
                     let plan = SystematicPlan {
                         generator: &generator,
                         packed_low: &packed_low,
-                        zero: Fp::<2>::new(0),
+                        zero: &zero,
                         length: dimension + redundancy,
                         dimension,
                         layout,
@@ -4911,6 +4942,7 @@ mod tests {
             tables: Vec::new(),
             lanes: Vec::new(),
             fold: Vec::new(),
+            scratch: Vec::new(),
         };
         BitVec::reset_registers(&plan, &mut registers);
 

@@ -9,13 +9,14 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "simd")]
 use gf2_kernels_simd::gf2m as simd_gf2m;
 
 use super::barrett::BarrettReducer;
 use super::uint_ext::UintExt;
+use crate::field::extension::FieldId;
 
 /// A binary extension field GF(2^m) with a specified defining polynomial.
 ///
@@ -61,6 +62,9 @@ struct FieldParams_<V: UintExt = u64> {
     #[cfg(feature = "simd")]
     clmul_barrett_fn: Option<simd_gf2m::ClmulBarrettFn>,
     barrett_reducer: Option<BarrettReducer>,
+    /// The field's [`FieldId`], built on first request so identity checks
+    /// on encode and decode paths share one allocation.
+    field_id: OnceLock<FieldId>,
 }
 
 impl<V: UintExt> PartialEq for FieldParams_<V> {
@@ -153,6 +157,7 @@ impl<V: UintExt> Gf2mField_<V> {
                 #[cfg(feature = "simd")]
                 clmul_barrett_fn,
                 barrett_reducer,
+                field_id: OnceLock::new(),
             }),
         }
     }
@@ -244,6 +249,7 @@ impl<V: UintExt> Gf2mField_<V> {
                 #[cfg(feature = "simd")]
                 clmul_barrett_fn,
                 barrett_reducer,
+                field_id: OnceLock::new(),
             }),
         }
     }
@@ -722,6 +728,12 @@ impl Gf2mField_ {
 }
 
 impl<V: UintExt> Gf2mElement_<V> {
+    /// The cell caching this element's field identity, shared by every
+    /// element and descriptor of the field.
+    pub(crate) fn field_id_cell(&self) -> &OnceLock<FieldId> {
+        &self.params.field_id
+    }
+
     /// Returns the binary representation of this element.
     pub fn value(&self) -> V {
         self.value

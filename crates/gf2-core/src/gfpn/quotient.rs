@@ -587,6 +587,13 @@ impl<F: FieldIdentity> Clone for QuotientElement<F> {
             params: Arc::clone(&self.params),
         }
     }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.coefficients.clone_from(&source.coefficients);
+        if !Arc::ptr_eq(&self.params, &source.params) {
+            self.params = Arc::clone(&source.params);
+        }
+    }
 }
 
 impl<F: FieldIdentity> fmt::Debug for QuotientElement<F> {
@@ -786,13 +793,22 @@ impl<F: FieldIdentity> Add<&Self> for QuotientElement<F> {
 
 impl<F: FieldIdentity> AddAssign for QuotientElement<F> {
     fn add_assign(&mut self, rhs: Self) {
-        *self = &*self + &rhs;
+        *self += &rhs;
     }
 }
 
 impl<F: FieldIdentity> AddAssign<&Self> for QuotientElement<F> {
+    /// Adds in place when both operands share one descriptor; operands of
+    /// one identity under distinct descriptors take the allocating
+    /// canonicalizing path of `+`.
     fn add_assign(&mut self, rhs: &Self) {
-        *self = &*self + rhs;
+        if Arc::ptr_eq(&self.params, &rhs.params) {
+            for (left, right) in self.coefficients.iter_mut().zip(&rhs.coefficients) {
+                *left += right;
+            }
+        } else {
+            *self = &*self + rhs;
+        }
     }
 }
 
@@ -968,6 +984,59 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
 
     fn max_unreduced_additions() -> usize {
         usize::MAX
+    }
+
+    /// Forms `a * b` in `scratch` by Horner's rule over `a` with the
+    /// reduction interleaved, so `scratch` needs capacity for `r + 2` base
+    /// coefficients and ends holding `a * b`. Every base-field step is the
+    /// base field's own `mul_add_assign`, so the call reaches no allocator
+    /// when the base field's in-place arithmetic does not and `scratch` has
+    /// held a product of this degree. Operands under distinct descriptors of
+    /// one identity take the allocating path of `*` and `+`.
+    fn mul_add_assign(&mut self, a: &Self, b: &Self, scratch: &mut Self) {
+        if !(Arc::ptr_eq(&self.params, &a.params) && Arc::ptr_eq(&a.params, &b.params)) {
+            *self += a.multiply(b);
+            return;
+        }
+        let params = &a.params;
+        let (degree, zero) = (params.degree, &params.base_zero);
+        let buffer = &mut scratch.coefficients;
+        buffer.resize_with(degree + 2, || zero.clone());
+        let (accumulator, rest) = buffer.split_at_mut(degree);
+        let [top, product] = rest else {
+            unreachable!("the buffer holds two slots past the degree")
+        };
+        for slot in accumulator.iter_mut() {
+            slot.clone_from(zero);
+        }
+        for left in a.coefficients.iter().rev() {
+            // accumulator <- x * accumulator mod f, using x^r = -(f_0 + ... + f_{r-1} x^{r-1}).
+            top.clone_from(&accumulator[degree - 1]);
+            accumulator.rotate_right(1);
+            accumulator[0].clone_from(zero);
+            if !top.is_zero() {
+                top.neg_assign();
+                for (slot, coefficient) in accumulator.iter_mut().zip(params.modulus.iter()) {
+                    slot.mul_add_assign(top, coefficient, product);
+                }
+            }
+            for (slot, right) in accumulator.iter_mut().zip(&b.coefficients) {
+                slot.mul_add_assign(left, right, product);
+            }
+        }
+        for (target, term) in self.coefficients.iter_mut().zip(accumulator.iter()) {
+            *target += term;
+        }
+        buffer.truncate(degree);
+        if !Arc::ptr_eq(&scratch.params, params) {
+            scratch.params = Arc::clone(params);
+        }
+    }
+
+    fn neg_assign(&mut self) {
+        for coefficient in &mut self.coefficients {
+            coefficient.neg_assign();
+        }
     }
 }
 
