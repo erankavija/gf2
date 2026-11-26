@@ -1704,6 +1704,7 @@ dependencies = [
 name = "tuning-campaign-support"
 version = "0.1.0"
 dependencies = [
+ "gf2-stats",
  "rustix",
  "serde",
  "serde_json",

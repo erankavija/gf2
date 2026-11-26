@@ -128,6 +128,48 @@ pub(crate) unsafe fn fold_blocks_pclmul(
     );
 }
 
+/// PCLMULQDQ lane of `crate::bch_encode::BchFoldReflectedFn`: folds runs of
+/// reflected message blocks into independent frames' reflected remainders.
+///
+/// # Safety
+///
+/// The caller must ensure the `pclmulqdq` and `sse4.1` processor features are
+/// available at runtime; that pair is this function's whole safety condition,
+/// the one `crate::x86::clmul::clmul_u64`, the only intrinsic it reaches,
+/// demands. `crate::bch_encode::detect` publishes a pointer to this kernel
+/// only when both are detected. The buffer geometry is not a safety
+/// condition: the shared body decides it and panics rather than reading out
+/// of bounds.
+///
+/// # Panics
+///
+/// Panics as `crate::bch_encode::fold_reflected_scalar` does.
+///
+/// # Complexity
+///
+/// That of `crate::bch_encode::BchFoldReflectedFn` in `pclmulqdq`
+/// instructions.
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+pub(crate) unsafe fn fold_reflected_pclmul(
+    registers: &mut [u64],
+    generator: &[u64],
+    inverse: u64,
+    blocks: &[u64],
+    frames: usize,
+) {
+    crate::bch_encode::fold_reflected_over::<_, true>(
+        // SAFETY: this closure is reached only from this function's body, and
+        // this function's safety condition is exactly what
+        // `crate::x86::clmul::clmul_u64` requires.
+        |a, b| unsafe { crate::x86::clmul::clmul_u64(a, b) },
+        registers,
+        generator,
+        inverse,
+        blocks,
+        frames,
+    );
+}
+
 /// PCLMULQDQ implementation of [`crate::bch_encode::BchFoldFramesFn`].
 ///
 /// # Safety
