@@ -3,13 +3,10 @@
 //! [`crate::gf2m::Gf2mElement_`]. Elements are `Copy` and carry their
 //! configuration at the type level via a zero-sized [`Gf2mWideConfig`] marker.
 
-use std::any::{Any, TypeId};
-use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
-use std::sync::{Mutex, OnceLock};
 
 use super::barrett::BarrettReducerWide;
 use super::wide_config::Gf2mWideConfig;
@@ -389,79 +386,38 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Neg for Gf2mWide<N, Cfg> {
     }
 }
 
-// `BarrettReducerWide<N>` is derived from `Cfg::MODULUS` and `Cfg::M` and is
-// cached after its first construction. Stable Rust has no generic statics,
-// so one global map from `(TypeId::of::<Cfg>(), N)` holds the reducers,
-// type-erased to `dyn Any`. `N` is part of the key because one marker type
-// may implement `Gf2mWideConfig<N>` for several `N`.
-
-/// Type-erased Barrett reducer stored in the global cache.
-type CachedReducer = Box<dyn Any + Send + Sync>;
-
-/// Cache key `(TypeId::of::<Cfg>(), N)`.
-type BarrettCacheKey = (TypeId, usize);
-
-/// Global cache: `(Cfg, N)` → `BarrettReducerWide<N>` (erased to `Any`).
-static BARRETT_CACHE: OnceLock<Mutex<HashMap<BarrettCacheKey, CachedReducer>>> = OnceLock::new();
-
-/// Returns the [`BarrettReducerWide<N>`] for `Cfg`, constructing and caching it
-/// on the first call for a `(Cfg, N)` pair and cloning the cached value
-/// afterwards.
-///
-/// # Panics
-///
-/// Panics if [`BarrettReducerWide::new`] panics, i.e. if `Cfg` violates the
-/// modulus/degree contract.
-fn get_reducer<const N: usize, Cfg: Gf2mWideConfig<N>>() -> BarrettReducerWide<N> {
-    let cache = BARRETT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (TypeId::of::<Cfg>(), N);
-
-    // The lock is held across check-and-insert so concurrent callers for one
-    // `(Cfg, N)` pair construct the reducer once.
-    let mut guard = cache.lock().expect("Barrett cache mutex poisoned");
-    if let Some(boxed) = guard.get(&key) {
-        // The `(TypeId, N)` key guarantees the boxed reducer was
-        // constructed for this exact `N`; downcast cannot fail.
-        return boxed
-            .downcast_ref::<BarrettReducerWide<N>>()
-            .expect("Barrett cache type mismatch — (TypeId, N) key broken?")
-            .clone();
-    }
-
-    let reducer = BarrettReducerWide::<N>::new(Cfg::MODULUS, Cfg::M as u32);
-    guard.insert(key, Box::new(reducer.clone()));
-    reducer
-}
-
 impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
+    /// The Barrett reducer of `Cfg`, evaluated at compile time for each
+    /// monomorphization; a `Cfg` that violates the degree or modulus contract
+    /// of [`BarrettReducerWide::new`] fails to compile at its first product.
+    const REDUCER: BarrettReducerWide<N> = BarrettReducerWide::new(Cfg::MODULUS, Cfg::M as u32);
+
     /// Multiplies two field elements using carry-less multiplication and
     /// Barrett reduction.
     ///
     /// The unreduced product and the two products inside Barrett reduction all
     /// run through `clmul_wide_dispatch`; see its rustdoc for the exact
-    /// dispatch predicate. Each call heap-allocates its `2 * N`-word scratch
-    /// buffers.
+    /// dispatch predicate. The reducer is a per-`Cfg` constant and every
+    /// scratch buffer lives on the stack, so a product takes no lock and makes
+    /// no heap allocation.
     ///
     /// # Complexity
     ///
     /// Three `N`-word carry-less products through the canonical dispatch.
     #[inline]
     pub fn mul_ref(&self, rhs: &Self) -> Self {
-        // `[u64; 2 * N]` is not expressible on stable Rust, so the product lives
-        // in a `Vec<u64>` and goes through the slice-based helpers.
-        let mut product = vec![0u64; 2 * N];
+        // `[u64; 2 * N]` is not expressible on stable Rust; two N-word rows
+        // flatten to the 2N-word product.
+        let mut product = [[0u64; N]; 2];
         clmul_wide_dispatch::<N>(
             &self.words,
             &rhs.words,
-            &mut product,
+            product.as_flattened_mut(),
             ProductWrite::Overwrite,
         );
 
-        let reducer = get_reducer::<N, Cfg>();
-        let reduced = reducer.reduce_slice(&product);
-
         // The reducer guarantees tail-masking, so `from_words` is safe.
-        Gf2mWide::from_words(reduced)
+        Gf2mWide::from_words(Self::REDUCER.reduce_slice(product.as_flattened()))
     }
 
     /// Computes the multiplicative inverse of `self` as `self^(2^M - 2)`
@@ -1068,7 +1024,8 @@ pub(crate) enum ProductWrite {
 /// # Complexity
 ///
 /// `O(N²)` word products in the kernel's vector lanes at a dispatched width;
-/// `O(N^log2(3))` basecase products through the split otherwise.
+/// `O(N^log2(3))` basecase products through the split otherwise, on at most
+/// `10N` words of stack scratch. No lane allocates.
 #[inline]
 pub(crate) fn clmul_wide_dispatch<const N: usize>(
     a: &[u64; N],
@@ -1131,7 +1088,7 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
         }
     }
 
-    split::clmul_into(a, b, out, ClmulSplit::structural(), write);
+    split::clmul_array_into(a, b, out, ClmulSplit::structural(), write);
 }
 
 /// XOR-folds a kernel's scratch product into the caller's destination.
@@ -1236,8 +1193,8 @@ pub fn clmul_wide_slice_portable<const N: usize>(a: &[u64; N], b: &[u64; N], out
 mod tests {
     use super::*;
 
-    /// One marker type implementing `Gf2mWideConfig<N>` for two `N`: the
-    /// Barrett-reducer cache must keep those instantiations apart.
+    /// One marker type implementing `Gf2mWideConfig<N>` for two `N`: each
+    /// instantiation must reduce by its own modulus.
     struct Gf2mMultiNConfig;
     impl Gf2mWideConfig<1> for Gf2mMultiNConfig {
         // GF(2^64): x^64 + x^4 + x^3 + x + 1 (low bits only; implicit high bit).
@@ -1248,34 +1205,6 @@ mod tests {
         // GF(2^128): x^128 + x^7 + x^2 + x + 1 (low bits only; implicit high bit).
         const M: usize = 128;
         const MODULUS: [u64; 2] = [0x87, 0];
-    }
-
-    /// Many threads asking for the same `(Cfg, N)` reducer all get a working
-    /// instance: covers the single-lock check-and-insert path in `get_reducer`.
-    #[test]
-    fn test_barrett_cache_concurrent_contention_same_key() {
-        use std::thread;
-
-        struct Gf2mConcurrentCfg;
-        impl Gf2mWideConfig<2> for Gf2mConcurrentCfg {
-            const M: usize = 128;
-            const MODULUS: [u64; 2] = [0x87, 0];
-        }
-
-        let handles: Vec<_> = (0..32)
-            .map(|_| {
-                thread::spawn(|| {
-                    let a = <Gf2mWide<2, Gf2mConcurrentCfg> as crate::field::ConstField>::one();
-                    let b = <Gf2mWide<2, Gf2mConcurrentCfg> as crate::field::ConstField>::one();
-                    let c = a * b;
-                    assert!(c.is_one(), "concurrent GF(2^128) identity multiplication");
-                })
-            })
-            .collect();
-        for h in handles {
-            h.join()
-                .expect("thread panicked during concurrent reducer access");
-        }
     }
 
     struct ScalarFallbackGf2m8Cfg;
@@ -1400,16 +1329,20 @@ mod tests {
     }
 
     #[test]
-    fn test_barrett_cache_distinguishes_n_for_same_cfg_type() {
-        let a1 = <Gf2mWide<1, Gf2mMultiNConfig> as crate::field::ConstField>::one();
-        let b1 = <Gf2mWide<1, Gf2mMultiNConfig> as crate::field::ConstField>::one();
-        let c1 = a1 * b1;
-        assert!(c1.is_one(), "GF(2^64) identity multiplication");
+    fn test_reducer_distinguishes_n_for_same_cfg_type() {
+        // x^63 * x = x^64 = x^4 + x^3 + x + 1 in the N = 1 field.
+        let c1 = Gf2mWide::<1, Gf2mMultiNConfig>::from_u64(1 << 63)
+            * Gf2mWide::<1, Gf2mMultiNConfig>::from_u64(2);
+        assert_eq!(c1.words(), &[0x1b], "GF(2^64) reduces by its own modulus");
 
-        let a2 = <Gf2mWide<2, Gf2mMultiNConfig> as crate::field::ConstField>::one();
-        let b2 = <Gf2mWide<2, Gf2mMultiNConfig> as crate::field::ConstField>::one();
-        let c2 = a2 * b2;
-        assert!(c2.is_one(), "GF(2^128) identity multiplication");
+        // x^127 * x = x^128 = x^7 + x^2 + x + 1 in the N = 2 field.
+        let c2 = Gf2mWide::<2, Gf2mMultiNConfig>::new([0, 1 << 63])
+            * Gf2mWide::<2, Gf2mMultiNConfig>::from_u64(2);
+        assert_eq!(
+            c2.words(),
+            &[0x87, 0],
+            "GF(2^128) reduces by its own modulus"
+        );
     }
 
     include!("../../tests/support/gf2m_wide_configs.rs");

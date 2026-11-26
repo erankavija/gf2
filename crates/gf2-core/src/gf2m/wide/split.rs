@@ -73,6 +73,39 @@ struct Plan {
 }
 
 impl Plan {
+    fn new(split: ClmulSplit) -> Self {
+        Self {
+            basecase: split.basecase_words(),
+            leaf: split.leaf_words(),
+            kernels: Kernels::detect(),
+        }
+    }
+
+    /// Scratch words one `n`-word product written as `write` takes: the
+    /// accumulated product beside the split's own.
+    fn total_scratch_words(&self, n: usize, write: ProductWrite) -> usize {
+        let product_words = if write == ProductWrite::Accumulate {
+            2 * n
+        } else {
+            0
+        };
+        product_words + self.scratch_words(n)
+    }
+
+    /// Writes the product of the `n`-word `a` and `b` to `out` as `write`
+    /// says, with `scratch` holding at least
+    /// [`Plan::total_scratch_words`] words.
+    fn run(&self, a: &[u64], b: &[u64], out: &mut [u64], write: ProductWrite, scratch: &mut [u64]) {
+        match write {
+            ProductWrite::Overwrite => karatsuba(a, b, out, scratch, self, false),
+            ProductWrite::Accumulate => {
+                let (product, rest) = scratch.split_at_mut(2 * a.len());
+                karatsuba(a, b, product, rest, self, false);
+                xor(out, product);
+            }
+        }
+    }
+
     /// The aligned split point of an `n`-word operand, `n > leaf`: the
     /// smallest `leaf · 2^j` at least half of `n`, which is below `n`.
     fn aligned_point(&self, n: usize) -> usize {
@@ -203,7 +236,8 @@ fn check_lengths(a: &[u64], b: &[u64], out: &[u64]) {
 }
 
 /// The split product written to `out` as `write` says; lengths as
-/// [`clmul_slice`] checks them.
+/// [`clmul_slice`] checks them. Scratch comes from a per-thread buffer that
+/// grows to the longest operand the thread has multiplied.
 pub(super) fn clmul_into(
     a: &[u64],
     b: &[u64],
@@ -215,35 +249,48 @@ pub(super) fn clmul_into(
     if n == 0 {
         return;
     }
-    let plan = Plan {
-        basecase: split.basecase_words(),
-        leaf: split.leaf_words(),
-        kernels: Kernels::detect(),
-    };
-    let product_words = if write == ProductWrite::Accumulate {
-        2 * n
-    } else {
-        0
-    };
+    let plan = Plan::new(split);
+    let need = plan.total_scratch_words(n, write);
+    if need == 0 {
+        return plan.run(a, b, out, write, &mut []);
+    }
     let mut run = |scratch: &mut Vec<u64>| {
-        let need = product_words + plan.scratch_words(n);
         if scratch.len() < need {
             scratch.resize(need, 0);
         }
-        let (product, rest) = scratch.split_at_mut(product_words);
-        match write {
-            ProductWrite::Overwrite => karatsuba(a, b, out, rest, &plan, false),
-            ProductWrite::Accumulate => {
-                karatsuba(a, b, product, rest, &plan, false);
-                xor(out, product);
-            }
-        }
+        plan.run(a, b, out, write, scratch);
     };
     SCRATCH.with(|cell| match cell.try_borrow_mut() {
         Ok(mut scratch) => run(&mut scratch),
         // A product issued while this thread's scratch is held runs on its own.
         Err(_) => run(&mut Vec::new()),
     });
+}
+
+/// [`clmul_into`] for operands of a width known at compile time, on a stack
+/// scratch of at most `10N` words: no heap allocation.
+pub(super) fn clmul_array_into<const N: usize>(
+    a: &[u64; N],
+    b: &[u64; N],
+    out: &mut [u64],
+    split: ClmulSplit,
+    write: ProductWrite,
+) {
+    if N == 0 {
+        return;
+    }
+    let plan = Plan::new(split);
+    let need = plan.total_scratch_words(N, write);
+    if need == 0 {
+        return plan.run(a, b, out, write, &mut []);
+    }
+    // `2N` product words for accumulation beside `8N` for the split, as
+    // `Plan::scratch_words` bounds it; `[u64; 10 * N]` is not expressible on
+    // stable Rust, so ten N-word rows flatten to it.
+    let mut scratch = [[0u64; N]; 10];
+    let scratch = scratch.as_flattened_mut();
+    debug_assert!(need <= scratch.len());
+    plan.run(a, b, out, write, scratch);
 }
 
 std::thread_local! {

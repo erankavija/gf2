@@ -3,6 +3,9 @@
 //! allocator, on the dispatched lanes and the portable one.
 
 #![cfg(feature = "test-support")]
+// Every operator form is exercised, so the by-reference and spelled-out
+// assignment forms are deliberate.
+#![allow(clippy::op_ref, clippy::assign_op_pattern)]
 
 use gf2_core::field::{ConstField, FiniteField};
 use gf2_core::gf2m::wide::force_scalar_clmul_wide;
