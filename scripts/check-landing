@@ -14,8 +14,11 @@ and the run that executed the checker (the origin of a reused verdict) records
 the revision's commit, or a commit at which the gate's declared inputs are
 identical: `git diff` reports nothing over the input roots less the exclusions.
 A gate without declared inputs counts only for the exact commit. A manual gate
-counts by its attestation, a built-in checker by its pass. The `landed` gate
-is skipped and listed as judged after the merge.
+counts by its attestation, a built-in checker by its pass: the status jit
+lists for the gate, whether or not its run record is on this machine. Run
+records are machine-local, since the tracker ignores `.jit/gate-runs`, so an
+executed-command gate whose run another machine wrote has no run here. The
+`landed` gate is skipped and listed as judged after the merge.
 
 Exit statuses:
     0   every required verdict counts for the revision
@@ -152,23 +155,30 @@ def judge_gate(issue_id, key, commit, revision):
     if key.kind is GateKeyKind.LANDED:
         return True, GateLabel.JUDGED_AFTER_MERGE, None
     definition = gate_definition(key)
-    run = parse_gate_run(jit("gate", "status", issue_id, key.value))
+    gate = parse_gate_run(jit("gate", "status", issue_id, key.value))
     kind = gate_kind(definition)
-    status = parse_run_status(run.get("status"))
+    status = parse_run_status(gate.fields.get("status"))
     if kind is GateKind.EXECUTED:
+        run = gate.fields if gate.recorded else {}
         counts, detail = judge_executed(
             issue_id, key, definition, run, status, commit, revision
         )
         return counts, GateLabel.COUNTS if counts else GateLabel.REFUSED, detail
-    if not run.get("run_id") or status is None:
+    run_id = gate.fields.get("run_id")
+    if status is None or (run_id is None and status is RunStatus.PENDING):
         return False, GateLabel.REFUSED, "has no run; no commit applies"
+    named = f"run {run_id}" if run_id else "entry"
     if status is not RunStatus.PASSED:
         return False, GateLabel.REFUSED, (
-            f"latest run {run['run_id']} is {status.value}; no commit applies"
+            f"latest {named} is {status.value}; no commit applies"
         )
+    label = GateLabel.ATTESTED if kind is GateKind.MANUAL else GateLabel.STORE_JUDGED
+    if not gate.recorded:
+        named = f"run {run_id} " if run_id else ""
+        return True, label, f"{named}passed; its record is not on this machine"
     if kind is GateKind.MANUAL:
-        return True, GateLabel.ATTESTED, f"by {run.get('by', 'unknown')}"
-    return True, GateLabel.STORE_JUDGED, f"run {run['run_id']} passed"
+        return True, label, f"by {gate.fields.get('by', 'unknown')}"
+    return True, label, f"run {run_id} passed"
 
 
 def check(issue_ref, revision):
