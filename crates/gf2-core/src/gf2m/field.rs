@@ -1336,6 +1336,83 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 mod tests {
     use super::*;
 
+    fn two_gf16_fields() -> (Gf2mField, Gf2mField) {
+        (Gf2mField::new(4, 0b10011), Gf2mField::new(4, 0b11001))
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn adding_elements_of_different_fields_panics() {
+        let (left, right) = two_gf16_fields();
+        let _ = &left.element(3) + &right.element(5);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn add_assigning_elements_of_different_fields_panics() {
+        let (left, right) = two_gf16_fields();
+        let mut sum = left.element(3);
+        sum += &right.element(5);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn multiplying_elements_of_different_fields_panics() {
+        let (left, right) = two_gf16_fields();
+        let _ = &left.element(3) * &right.element(5);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn dividing_elements_of_different_fields_panics() {
+        let (left, right) = two_gf16_fields();
+        let _ = &left.element(3) / &right.element(5);
+    }
+
+    /// The GF(2^8) batch lanes decline operands from a second descriptor of
+    /// the same field; the scalar path they fall back to gives the matched
+    /// result.
+    #[test]
+    fn batch_paths_agree_across_descriptors_of_one_field() {
+        use crate::field::matrix::{gemm, FieldMatrix};
+        use crate::field::FieldVec;
+        let (left, right) = (Gf2mField::new(8, 0x11d), Gf2mField::new(8, 0x11d));
+        let values = |field: &Gf2mField, seed: u64, len: usize| -> Vec<Gf2mElement> {
+            (0..len as u64)
+                .map(|i| field.element((i * 37 + seed * 11 + 1) & 0xff))
+                .collect()
+        };
+
+        let matched_x = FieldVec::from(values(&left, 2, 40));
+        let mixed_x = FieldVec::from(values(&right, 2, 40));
+        let mut matched = FieldVec::from(values(&left, 1, 40));
+        let mut mixed = matched.clone();
+        let coefficient = left.element(0x53);
+        matched.axpy(&coefficient, &matched_x);
+        mixed.axpy(&coefficient, &mixed_x);
+        assert_eq!(mixed, matched, "axpy");
+
+        let rows = |field: &Gf2mField, seed: u64| -> FieldMatrix<Gf2mElement> {
+            FieldMatrix::from_rows(
+                (0..6)
+                    .map(|row| FieldVec::from(values(field, seed + row, 5)))
+                    .collect(),
+            )
+        };
+        let a = rows(&left, 3);
+        let b_matched = FieldMatrix::from_rows(
+            (0..5)
+                .map(|row| FieldVec::from(values(&left, 7 + row, 4)))
+                .collect(),
+        );
+        let b_mixed = FieldMatrix::from_rows(
+            (0..5)
+                .map(|row| FieldVec::from(values(&right, 7 + row, 4)))
+                .collect(),
+        );
+        assert_eq!(gemm(&a, &b_mixed), gemm(&a, &b_matched), "gemm");
+    }
+
     #[test]
     fn test_field_creation() {
         let field = Gf2mField::new(4, 0b10011);

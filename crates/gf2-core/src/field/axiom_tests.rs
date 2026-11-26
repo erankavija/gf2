@@ -616,6 +616,32 @@ fn check_freshman_dream<F: FiniteField + Debug>(
         .expect("Freshman's dream");
 }
 
+/// Elements of one GF(2^m) drawn from two separately constructed
+/// descriptors, so every law mixes descriptors.
+#[cfg(test)]
+fn gf2m_two_descriptor_strategy(left: &Gf2mField, right: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
+    let (left, right) = (left.clone(), right.clone());
+    let max_val = (1u64 << left.degree()) - 1;
+    (any::<bool>(), 0..=max_val)
+        .prop_map(move |(use_right, v)| {
+            if use_right {
+                right.element(v)
+            } else {
+                left.element(v)
+            }
+        })
+        .boxed()
+}
+
+#[test]
+fn test_gf2_8_two_descriptor_field_axioms() {
+    let (left, right) = (
+        Gf2mField::new(8, 0b1_0001_1101),
+        Gf2mField::new(8, 0b1_0001_1101),
+    );
+    test_field_axioms(gf2m_two_descriptor_strategy(&left, &right), 2);
+}
+
 #[test]
 fn test_gf2_4_field_axioms() {
     let field = Gf2mField::new(4, 0b10011);

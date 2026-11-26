@@ -10,7 +10,7 @@ use gf2_coding::traits::block::{BatchEncoder, BlockCode, SymbolMatrix};
 use gf2_core::field::extension::{BinaryPrimeExt, FieldExtension, TrivialExt};
 use gf2_core::field::modulus_select::{select_modulus, SelectExtension};
 use gf2_core::field::{ConstField, FieldVec};
-use gf2_core::gf2m::Gf2mElement;
+use gf2_core::gf2m::{Gf2mElement, Gf2mField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{QuotientElement, QuotientField};
 use gf2_core::BitVec;
@@ -176,4 +176,37 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
         .expect("GF(81) enumerates");
     let messages = field_messages(&alphabet, tower.k());
     assert_reuse_allocation_free("GF(81) over GF(9)", &tower, &messages);
+
+    // GF(16) over a runtime GF(4), with messages built through a GF(16) over
+    // a second, separately constructed GF(4).
+    let gf16_over = |gf4: &Gf2mField| {
+        let modulus = select_modulus(&gf4.zero(), 2).expect("a GF(16) modulus over GF(4)");
+        QuotientField::new(gf4.zero(), modulus).expect("GF(16) over GF(4)")
+    };
+    let gf16 = gf16_over(&Gf2mField::new(2, 0b111));
+    let separate = gf16_over(&Gf2mField::new(2, 0b111));
+    let binary_tower =
+        DenseBchCode::<QuotientField<QuotientElement<Gf2mElement>>>::consecutive_roots_auto(
+            gf16.ext_zero(),
+            2,
+            length(17),
+            RootExponent::from(1),
+            distance(3),
+        )
+        .expect("a GF(16)-over-GF(4) code");
+    let own = field_messages(
+        &binary_tower
+            .symbol_zero()
+            .field()
+            .elements()
+            .expect("GF(16) enumerates"),
+        binary_tower.k(),
+    );
+    let foreign = field_messages(
+        &separate.elements().expect("GF(16) enumerates"),
+        binary_tower.k(),
+    );
+    assert_eq!(foreign, own, "the same messages by value");
+    assert_reuse_allocation_free("GF(16) over GF(4)", &binary_tower, &own);
+    assert_reuse_allocation_free("GF(16) over a separate GF(4)", &binary_tower, &foreign);
 }
