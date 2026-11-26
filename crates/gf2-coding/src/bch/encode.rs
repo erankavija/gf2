@@ -656,9 +656,13 @@ pub struct EncodeRegisters<W> {
     /// the scratch. This buffer is empty when no available family folds.
     pub fold: Vec<W>,
 
-    /// Element scratch of the field-generic recurrence: the feedback symbol
-    /// and the product scratch its fused multiply-adds write through. The
-    /// packed representation leaves it empty.
+    /// Element scratch of the field-generic recurrence: the negated feedback
+    /// symbol and the product scratch its
+    /// [`mul_add_assign`](FiniteField::mul_add_assign) steps write through.
+    ///
+    /// [`SystematicKernel::reset_registers`] sizes it and every encode
+    /// overwrites it before reading, so a caller never initializes it. The
+    /// packed binary representation leaves it empty.
     pub scratch: Vec<W>,
 }
 
