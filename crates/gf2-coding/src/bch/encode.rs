@@ -13,8 +13,10 @@
 //!
 //! # Allocation
 //!
-//! An encode over a workspace, or over the calling thread's scratch once that
-//! thread has encoded in the code's word type, reaches no allocator. The
+//! An encode over a workspace, its first one included, or over the calling
+//! thread's scratch once that thread has encoded in the code's word type,
+//! reaches no allocator: building the registers prepares every buffer an
+//! encode writes. The
 //! packed binary path works in `u64` words; the field-generic path overwrites
 //! symbols in place through [`FiniteField::mul_add_assign`],
 //! [`FiniteField::neg_assign`] and [`Clone::clone_from`] with scratch the
@@ -669,8 +671,9 @@ pub struct EncodeRegisters<W> {
     /// symbol and the product scratch its
     /// [`mul_add_assign`](FiniteField::mul_add_assign) steps write through.
     ///
-    /// [`SystematicKernel::reset_registers`] sizes it and every encode
-    /// overwrites it before reading, so a caller never initializes it. The
+    /// [`SystematicKernel::reset_registers`] sizes it, the product scratch
+    /// to its full nested depth, and every encode overwrites it before
+    /// reading, so a caller never initializes it. The
     /// packed binary representation leaves it empty.
     pub scratch: Vec<W>,
 }
@@ -1163,6 +1166,13 @@ impl<F: FieldIdentity + 'static> SystematicKernel<F> for FieldVec<F> {
         registers
             .scratch
             .resize_with(FIELD_SCRATCH_ELEMENTS, || zero.clone());
+        // One multiply-add of zeros sizes the product scratch to its full
+        // nested depth, so the first encode reaches no allocator either.
+        let [feedback, product] = &mut registers.scratch[..] else {
+            unreachable!("the scratch was just sized")
+        };
+        feedback.clone_from(zero);
+        feedback.mul_add_assign(zero, zero, product);
     }
 
     /// Runs the shift-register recurrence over base-field elements.
