@@ -5095,6 +5095,114 @@ mod tests {
         }
     }
 
+    /// `value` multiplied by $x^{power}$ modulo the generator whose low
+    /// coefficients are `low`.
+    fn times_x_power(value: &[u64], low: &[u64], redundancy: usize, power: usize) -> Vec<u64> {
+        let mut value = value.to_vec();
+        for _ in 0..power {
+            packed_step(
+                &mut value,
+                low,
+                redundancy - 1,
+                packed_tail_mask(redundancy),
+                false,
+            );
+        }
+        value
+    }
+
+    #[test]
+    fn a_descending_plan_prepares_the_reflected_tables_and_fold_constants() {
+        let dvb: Vec<BinaryBchCode> = [FrameSize::Short, FrameSize::Normal]
+            .into_iter()
+            .map(|frame| {
+                let code = dvb_t2_bch_code(frame, CodeRate::Rate1_2).expect("a DVB-T2 code");
+                code.mother().code().clone()
+            })
+            .collect();
+        for code in dvb.iter().chain([&binary_narrow_sense(7, 0b10000011, 21)]) {
+            let plan = code.systematic_plan(SystematicLayout::MessageParityDescending);
+            let redundancy = plan.redundancy();
+            let words = redundancy.div_ceil(64);
+            let dimension = plan.dimension();
+            // g*, read off the generator independently of the encoder.
+            let mut coefficients: Vec<Fp<2>> = plan.generator().iter().cloned().collect();
+            coefficients.reverse();
+            let reflected = FieldPoly::new(coefficients);
+            let reflected_low = packed_low_words(&reflected, redundancy);
+            let mut one = vec![0u64; words];
+            one[0] = 1;
+            let context = format!("n = {}", plan.length());
+
+            let registers = BitVec::registers(&plan);
+            let ascending = BitVec::registers(&code.systematic_plan(SystematicLayout::default()));
+            assert_ne!(registers.tables, ascending.tables, "{context}");
+            let tables = &registers.tables;
+            assert_eq!(tables[table_body_words(words) - 1], 1, "{context}");
+            for table in 0..TABLE_REMAINDER_TABLES {
+                for bit in 0..TABLE_REMAINDER_TABLE_BITS {
+                    // Entry 2^bit of table t is x^{8t + bit - 32} mod g*.
+                    let entry = (table * TABLE_REMAINDER_ENTRIES + (1 << bit)) * words;
+                    let power =
+                        TABLE_REMAINDER_BLOCK_BITS - TABLE_REMAINDER_TABLE_BITS * table - bit;
+                    assert_eq!(
+                        times_x_power(
+                            &tables[entry..entry + words],
+                            &reflected_low,
+                            redundancy,
+                            power
+                        ),
+                        one,
+                        "table {table} bit {bit}, {context}"
+                    );
+                }
+            }
+
+            let fold = &registers.fold;
+            let accumulators = fold[1] as usize;
+            assert_eq!(fold[5], 1, "{context}");
+            assert_ne!(fold[..5], ascending.fold[..5], "{context}");
+            let constants = &fold[FOLD_HEADER_WORDS..];
+            if accumulators == 0 {
+                let mut generator = reflected_low.to_vec();
+                generator.push(0);
+                generator[redundancy / 64] |= 1 << (redundancy % 64);
+                assert_eq!(constants[..words + 1], generator[..], "{context}");
+                assert_eq!(
+                    gf2_kernels_simd::clmul_u64_scalar(generator[0], fold[0]) as u64,
+                    1,
+                    "{context}"
+                );
+            } else {
+                let shortfall = dimension.next_multiple_of(64) - dimension;
+                let mut scratch = vec![0u64; words];
+                assert_eq!(
+                    fold[0],
+                    bch_encode::fold_barrett_constant(&reflected_low, redundancy, &mut scratch),
+                    "{context}"
+                );
+                for index in 0..accumulators {
+                    let step = &constants[index * words..(index + 1) * words];
+                    let finish = &constants[(accumulators + index) * words..][..words];
+                    let power = 64 * (accumulators - index);
+                    assert_eq!(times_x_power(step, &reflected_low, redundancy, power), one);
+                    assert_eq!(
+                        times_x_power(
+                            finish,
+                            &reflected_low,
+                            redundancy,
+                            power + redundancy - shortfall
+                        ),
+                        one,
+                        "finish {index}, {context}"
+                    );
+                }
+                let stored = &constants[2 * accumulators * words..][..words];
+                assert_eq!(stored, &reflected_low[..], "{context}");
+            }
+        }
+    }
+
     #[test]
     fn the_reflected_paths_hold_at_the_word_boundaries() {
         // Generators of every chunk-fold width and two wider ones, with a set
