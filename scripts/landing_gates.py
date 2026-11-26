@@ -111,11 +111,48 @@ def parse_gate_key(value):
     return GateKey(value, kind)
 
 
-def parse_gate_run(run):
-    """Validates run vocabularies at the jit JSON boundary."""
-    parse_run_status(run.get("status"))
-    parse_run_derivation((run.get("origin") or {}).get("derivation"))
-    return run
+@dataclass(frozen=True)
+class GateEntry:
+    """One entry of a `jit gate status` reply.
+
+    `fields` is a run record when `recorded`; otherwise it holds only `key`,
+    `status` and, when the gate's state names a run whose record is absent
+    from this machine, `run_id`.
+    """
+
+    fields: dict
+    recorded: bool
+
+
+def parse_gate_run(reply, run_id=None):
+    """Returns one entry of a `jit gate status ... --json` reply as a GateEntry.
+
+    The reply is the envelope `{count, message, results}`. Without `run_id`
+    it is the latest view of one gate, whose single entry is the one the
+    gate's state names; a latest view that lists no entry is an error, since
+    jit lists one for every gate, required or not. With `run_id` it is a
+    history view, newest first, and the result is the entry with that id,
+    or None. An entry is a run record when it carries `origin`. Run
+    vocabularies of every entry are validated.
+    """
+    results = reply.get("results")
+    if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+        raise JitError(None, "jit gate status printed no results list")
+    if reply.get("count") != len(results):
+        raise JitError(
+            None,
+            f"jit gate status counted {reply.get('count')!r} of {len(results)} results",
+        )
+    for entry in results:
+        parse_run_status(entry.get("status"))
+        parse_run_derivation((entry.get("origin") or {}).get("derivation"))
+    if run_id is not None:
+        entry = next((r for r in results if r.get("run_id") == run_id), None)
+    elif results:
+        entry = results[0]
+    else:
+        raise JitError(None, "jit gate status listed no entry for the gate")
+    return None if entry is None else GateEntry(entry, "origin" in entry)
 
 
 def run(argv):
@@ -197,7 +234,8 @@ def is_reused(run):
 
 
 def executing_run(key, run):
-    """Follows reused verdicts to the run that executed the checker, or None."""
+    """Follows a run record's reused verdicts to the run that executed the
+    checker, or None when a record on the way is absent."""
     seen = set()
     while is_reused(run):
         origin = run["origin"]
@@ -211,11 +249,8 @@ def executing_run(key, run):
             if err.code == "ISSUE_NOT_FOUND":
                 return None
             raise
-        run = next(
-            (r for r in history.get("results", []) if r.get("run_id") == source[1]),
-            None,
-        )
-        if run is None:
+        source_run = parse_gate_run(history, source[1])
+        if source_run is None or not source_run.recorded:
             return None
-        parse_gate_run(run)
+        run = source_run.fields
     return run

@@ -12,7 +12,7 @@ import tempfile
 
 from landing_gates_fixture import (
     DEFINITIONS, ISSUE, Harness, attested, builtin, executed, expect_status, fixture,
-    gates_toml, not_run, report, reply, reused, run_id)
+    gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import RunStatus
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landing")
@@ -116,9 +116,37 @@ def run_cases(h):
     result = h.check(fixture(dict(all_kinds, att=not_run("att"))), short, base)
     expect_status("manual never run", result, 1, "att: refused", "has no run",
                   "no commit applies", absent=(SUCCESS,))
-    result = h.check(fixture(dict(all_kinds, ci=not_run("ci"))), short, base)
-    expect_status("executed never run", result, 1, "ci: refused", "has no run",
-                  "recorded commit none", f"expected {base}", "differing input paths",
+    # A run whose record another machine wrote is listed without its record.
+    absent_record = not_run("ci", run_id(1), RunStatus.PASSED)
+    for label, ci in (("executed never run", not_run("ci")), ("record absent", absent_record)):
+        result = h.check(fixture(dict(all_kinds, ci=ci)), short, base)
+        expect_status(label, result, 1, "ci: refused", "has no run",
+                      "recorded commit none", f"expected {base}",
+                      "differing input paths", absent=(SUCCESS,))
+    # A gate that records no commit is judged by the status jit lists for it,
+    # with or without its run record on this machine.
+    for label, key, entry, detail in (
+            ("manual record absent", "att", not_run("att", run_id(3), RunStatus.PASSED),
+             f"att: attested: run {run_id(3)} passed; its record is not on this machine"),
+            ("manual passed, no run id", "att", not_run("att", status=RunStatus.PASSED),
+             "att: attested: passed; its record is not on this machine"),
+            ("built-in record absent", "val", not_run("val", run_id(4), RunStatus.PASSED),
+             f"val: store-judged: run {run_id(4)} passed; its record is not on this machine")):
+        result = h.check(fixture(dict(all_kinds, **{key: entry})), short, base)
+        expect_status(label, result, 0, SUCCESS, detail)
+    result = h.check(fixture(dict(all_kinds, val=not_run("val", run_id(4), RunStatus.FAILED))),
+                     short, base)
+    expect_status("built-in failed, record absent", result, 1, "val: refused",
+                  f"latest run {run_id(4)} is failed", absent=(SUCCESS,))
+    # jit lists a gate the issue does not require as pending: never passed.
+    unrequired = fixture(all_kinds)
+    unrequired[f"gate status {ISSUE} att --json"] = latest(not_run("att"))
+    result = h.check(unrequired, short, base)
+    expect_status("unrequired gate", result, 1, "att: refused", "has no run",
+                  "no commit applies", absent=(SUCCESS,))
+    # jit lists an entry for every gate, so an empty list is an error.
+    result = h.check(fixture(dict(all_kinds, ci=None)), short, base)
+    expect_status("no entry listed", result, 2, "listed no entry for the gate",
                   absent=(SUCCESS,))
 
     # REQ-03: a reused verdict is judged by the run that executed the checker.
@@ -159,6 +187,12 @@ def run_cases(h):
     broken[f"gate status {ISSUE} val --json"] = {"out": "not json\n", "rc": 0}
     result = h.check(broken, short, base)
     expect_status("jit garbage", result, 2, "no JSON object", absent=(SUCCESS,))
+    # The superseded single-object reply is refused at the jit boundary.
+    single = fixture(all_kinds)
+    single[f"gate status {ISSUE} ci --json"] = reply(executed("ci", base, 1))
+    result = h.check(single, short, base)
+    expect_status("single-object reply", result, 2, "printed no results list",
+                  absent=(SUCCESS,))
 
     # Gate definitions come from the store's gates.toml.
     h.write_gates("[[gates]\n")
@@ -176,7 +210,7 @@ def run_cases(h):
     expect_status("jit fails", result, 2, "exited 97", absent=(SUCCESS,))
 
     unknown_status = fixture(all_kinds)
-    unknown_status[f"gate status {ISSUE} ci --json"] = reply(
+    unknown_status[f"gate status {ISSUE} ci --json"] = latest(
         {**executed("ci", base, 1), "status": "mystery-status"}
     )
     result = h.check(unknown_status, short, base)
