@@ -801,8 +801,9 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     ///
     /// # Panics
     ///
-    /// Callers guarantee a nonempty point set and a device-supported
-    /// presentation: this evaluates
+    /// Callers guarantee a nonempty point set, a device-supported
+    /// presentation, and frames [`check_batch_lengths`](Self::check_batch_lengths)
+    /// accepted: this evaluates
     /// [`device_syndromes_supported`](Self::device_syndromes_supported) as an
     /// internal invariant and panics through the field tables or the kernel's
     /// own assertions when it does not hold.
@@ -846,13 +847,7 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
         // model and the device coefficient stream, so a canonical word is
         // already packed: its words are the stream, with no host-side reorder.
         let mut streams: Vec<u64> = Vec::with_capacity(frames.len() * words_per_frame);
-        for (index, frame) in frames.iter().enumerate() {
-            assert_eq!(
-                frame.len(),
-                length,
-                "frame {index} has length {}, expected n = {length}",
-                frame.len()
-            );
+        for frame in frames {
             streams.extend_from_slice(&frame.words()[..words_per_frame]);
         }
 
@@ -891,13 +886,13 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     ///
     /// # Errors
     ///
-    /// Returns [`HipError`](gf2_kernels_hip::HipError) for a device failure
-    /// [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable) rejects: a
-    /// missing device, an unreadable kernel blob, or a raw driver status.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a frame is not `n` coordinates long.
+    /// - [`BchError::Decode`] carrying
+    ///   [`CodeError::BufferLengthMismatch`] for the first frame that is not
+    ///   `n` coordinates long, before any device work.
+    /// - [`BchError::Device`] for a device failure
+    ///   [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable)
+    ///   rejects: a missing device, an unreadable kernel blob, or a raw driver
+    ///   status.
     ///
     /// # Complexity
     ///
@@ -908,7 +903,8 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     pub fn compute_syndromes_batch_gpu(
         &self,
         received: &[BitVec],
-    ) -> Result<Vec<Vec<Gf2mElement_<V>>>, gf2_kernels_hip::HipError> {
+    ) -> Result<Vec<Vec<Gf2mElement_<V>>>, BchError> {
+        self.check_batch_lengths(received)?;
         let points = self.syndrome_points.len();
         if received.is_empty() || points == 0 {
             return Ok(vec![Vec::new(); received.len()]);
@@ -920,7 +916,7 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
         match self.syndromes_on_device(&frames) {
             Ok(evaluated) => Ok(evaluated.chunks_exact(points).map(<[_]>::to_vec).collect()),
             Err(error) if error.is_recoverable() => Ok(self.syndromes_batch_cpu(received)),
-            Err(error) => Err(error),
+            Err(error) => Err(BchError::Device(error)),
         }
     }
 
@@ -946,12 +942,16 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     ///
     /// # Errors
     ///
-    /// Returns [`HipError`](gf2_kernels_hip::HipError) for a device failure in
-    /// either syndrome pass that
-    /// [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable) rejects —
-    /// a missing device, an unreadable kernel blob, or a raw driver status —
-    /// with every entry of `received` holding exactly the word the caller
-    /// passed. A recoverable failure, an exhausted device or an arch this
+    /// - [`BchError::Decode`] carrying
+    ///   [`CodeError::BufferLengthMismatch`] for the first frame that is not
+    ///   `n` coordinates long, before any device work.
+    /// - [`BchError::Device`] for a device failure in either syndrome pass
+    ///   that [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable)
+    ///   rejects: a missing device, an unreadable kernel blob, or a raw driver
+    ///   status.
+    ///
+    /// Either error leaves every entry of `received` holding exactly the word
+    /// the caller passed. A recoverable failure, an exhausted device or an arch this
     /// build carries no kernel blob for, returns no error at all: the batch is
     /// restored and decoded on the CPU path, the safe fallback of
     /// `@/inv/accelerator-safe-fallback`, whose outcomes this path reproduces
@@ -961,11 +961,6 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     /// A presentation the device does not support takes
     /// the same CPU path before any device work, so a valid code the kernel
     /// cannot carry decodes rather than failing.
-    ///
-    /// # Panics
-    ///
-    /// Panics under the same conditions as
-    /// [`compute_syndromes_batch_gpu`](Self::compute_syndromes_batch_gpu).
     ///
     /// # Complexity
     ///
@@ -977,7 +972,8 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     pub fn correct_batch_gpu(
         &self,
         received: &mut [BitVec],
-    ) -> Result<Vec<BchDecodeOutcome>, gf2_kernels_hip::HipError> {
+    ) -> Result<Vec<BchDecodeOutcome>, BchError> {
+        self.check_batch_lengths(received)?;
         let points = self.syndrome_points.len();
         let mut outcomes = vec![BchDecodeOutcome::NoErrors; received.len()];
         if received.is_empty() || points == 0 {
@@ -1028,6 +1024,20 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
         Ok(outcomes)
     }
 
+    /// Rejects the first frame of `received` that is not `n` coordinates
+    /// long, the per-word check of [`correct_in_place`](Self::correct_in_place)
+    /// applied to the whole batch before any of it is evaluated or modified.
+    fn check_batch_lengths(&self, received: &[BitVec]) -> Result<(), BchError> {
+        let expected = self.code.n();
+        match received.iter().find(|frame| frame.len() != expected) {
+            Some(frame) => Err(BchError::Decode(CodeError::BufferLengthMismatch {
+                expected,
+                actual: frame.len(),
+            })),
+            None => Ok(()),
+        }
+    }
+
     /// Reports whether the device syndrome evaluator supports this decoder's
     /// field presentation and evaluation points.
     ///
@@ -1062,23 +1072,13 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     /// [`compute_syndromes_batch_gpu`](Self::compute_syndromes_batch_gpu)
     /// returns.
     ///
-    /// # Panics
-    ///
-    /// Panics if a frame is not `n` coordinates long, the same condition the
-    /// device path asserts on.
+    /// The frames are ones [`check_batch_lengths`](Self::check_batch_lengths)
+    /// accepted.
     fn syndromes_batch_cpu(&self, received: &[BitVec]) -> Vec<Vec<Gf2mElement_<V>>> {
-        let length = self.code.n();
         let mut row = vec![self.zero.clone(); self.syndrome_points.len()];
         received
             .iter()
-            .enumerate()
-            .map(|(index, frame)| {
-                assert_eq!(
-                    frame.len(),
-                    length,
-                    "frame {index} has length {}, expected n = {length}",
-                    frame.len()
-                );
+            .map(|frame| {
                 self.evaluate_syndromes(frame, &mut row);
                 row.clone()
             })
@@ -1139,14 +1139,14 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
         received: &mut [BitVec],
         candidates: &[(usize, Vec<usize>)],
         error: gf2_kernels_hip::HipError,
-    ) -> Result<Vec<BchDecodeOutcome>, gf2_kernels_hip::HipError> {
+    ) -> Result<Vec<BchDecodeOutcome>, BchError> {
         for (index, positions) in candidates {
             flip(&mut received[*index], positions);
         }
         if error.is_recoverable() {
             Ok(self.correct_batch_cpu(received))
         } else {
-            Err(error)
+            Err(BchError::Device(error))
         }
     }
 
@@ -1154,8 +1154,9 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     ///
     /// # Panics
     ///
-    /// Panics if a frame is not `n` coordinates long, which the device pass
-    /// asserts before it can fail into this fallback.
+    /// Panics if a frame is not `n` coordinates long, which
+    /// [`check_batch_lengths`](Self::check_batch_lengths) rules out before any
+    /// path reaches this fallback.
     fn correct_batch_cpu(&self, received: &mut [BitVec]) -> Vec<BchDecodeOutcome> {
         let mut workspace = self.workspace();
         received
@@ -2034,7 +2035,10 @@ mod canonical_decoder_tests {
             );
 
             assert!(
-                matches!(result, Err(HipError::Hip { code: 700, .. })),
+                matches!(
+                    result,
+                    Err(BchError::Device(HipError::Hip { code: 700, .. }))
+                ),
                 "a raw driver status stays explicit"
             );
             assert_eq!(words, frames, "the batch is the caller's own again");
@@ -2149,6 +2153,94 @@ mod canonical_decoder_tests {
             }
         }
 
+        /// Batches holding one frame of length `n - 1` or `n + 1` at the
+        /// first, a middle and the last position, with the index and length
+        /// of that frame. The other frames carry correctable errors, so a
+        /// batch the decoder touched would differ from the one it was given.
+        fn wrong_length_batches(code: &BinaryBchCode) -> Vec<(Vec<BitVec>, usize, usize)> {
+            let frames = population(code);
+            let mut batches = Vec::new();
+            for actual in [code.n() - 1, code.n() + 1] {
+                for index in [0, frames.len() / 2, frames.len() - 1] {
+                    let mut wrong = BitVec::zeros(actual);
+                    flip(&mut wrong, &[0, actual - 1]);
+                    let mut batch = frames.clone();
+                    batch[index] = wrong;
+                    batches.push((batch, index, actual));
+                }
+            }
+            batches
+        }
+
+        /// A device-supported presentation and one only the CPU carries, so
+        /// the rejection is shown ahead of either route.
+        fn length_check_codes() -> [BinaryBchCode; 2] {
+            [narrow_sense(4, 0b10011, 5), table_free_code()]
+        }
+
+        #[test]
+        fn a_wrong_length_frame_is_a_typed_syndrome_batch_error() {
+            for code in length_check_codes() {
+                let decoder = BinaryBchDecoder::new(&code);
+                for (batch, index, actual) in wrong_length_batches(&code) {
+                    let before = batch.clone();
+                    let error = decoder
+                        .compute_syndromes_batch_gpu(&batch)
+                        .expect_err("a frame of the wrong length is rejected");
+                    assert_eq!(
+                        error,
+                        BchError::Decode(CodeError::BufferLengthMismatch {
+                            expected: code.n(),
+                            actual,
+                        }),
+                        "frame {index} of length {actual}"
+                    );
+                    assert_eq!(batch, before);
+                }
+            }
+        }
+
+        #[test]
+        fn a_wrong_length_frame_is_a_typed_correction_batch_error() {
+            for code in length_check_codes() {
+                let decoder = BinaryBchDecoder::new(&code);
+                for (mut batch, index, actual) in wrong_length_batches(&code) {
+                    let before = batch.clone();
+                    let error = decoder
+                        .correct_batch_gpu(&mut batch)
+                        .expect_err("a frame of the wrong length is rejected");
+                    assert_eq!(
+                        error,
+                        BchError::Decode(CodeError::BufferLengthMismatch {
+                            expected: code.n(),
+                            actual,
+                        }),
+                        "frame {index} of length {actual}"
+                    );
+                    assert_eq!(batch, before, "no frame is modified");
+                }
+            }
+        }
+
+        #[test]
+        fn the_first_wrong_length_frame_is_reported() {
+            let code = narrow_sense(4, 0b10011, 5);
+            let decoder = BinaryBchDecoder::new(&code);
+            let mut batch = population(&code);
+            let last = batch.len() - 1;
+            batch[1] = BitVec::zeros(code.n() + 1);
+            batch[last] = BitVec::zeros(code.n() - 1);
+            let expected = BchError::Decode(CodeError::BufferLengthMismatch {
+                expected: code.n(),
+                actual: code.n() + 1,
+            });
+            assert_eq!(
+                decoder.compute_syndromes_batch_gpu(&batch).unwrap_err(),
+                expected
+            );
+            assert_eq!(decoder.correct_batch_gpu(&mut batch).unwrap_err(), expected);
+        }
+
         #[test]
         fn a_first_pass_failure_never_alters_the_batch() {
             let code = narrow_sense(4, 0b10011, 5);
@@ -2158,7 +2250,7 @@ mod canonical_decoder_tests {
 
             let mut words = frames.clone();
             let result = decoder.recover_from_device_error(&mut words, &[], HipError::NoDevice);
-            assert!(matches!(result, Err(HipError::NoDevice)));
+            assert_eq!(result, Err(BchError::Device(HipError::NoDevice)));
             assert_eq!(words, frames);
 
             let outcomes = decoder
