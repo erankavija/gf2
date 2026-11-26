@@ -3,9 +3,8 @@ use super::{
     backend_available, backend_supports_cell, evaluate_determinant, evaluate_shard, invalid,
     Anchor, Backend, CampaignConfig, CampaignError, Cell, Kernel, ShardSpec,
 };
-use crate::execution_log::ExecutionLog;
 use crate::sampler::StreamPurpose;
-use experiments_common::{publish_atomic, RunRecord, Sha256Digest};
+use experiments_common::{publish_atomic, ExecutionLog, RunRecord, Sha256Digest};
 use gf2_algebra::permanent::{
     determinant_singular_probability, try_visit_permanent_anchor_matrices,
 };

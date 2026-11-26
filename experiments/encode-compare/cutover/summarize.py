@@ -3,8 +3,8 @@
 Usage: summarize.py <rounds.tsv>
 
 Report the median and range of rates in Mb/s. Each current configuration
-has a row with its ratio against each external arm's fastest valid
-configuration by median. The verdict compares the two ranges.
+has a row with its ratio against the pre-cutover arm and against each
+external arm's fastest valid configuration by median. The verdict compares the two ranges.
 
 A timed configuration must yield one digest across rounds. If the current
 configurations with stable digests agree, their digest also validates the
@@ -68,9 +68,10 @@ def main(path):
             if role == "current" and len(entry["digests"]) == 1
         }
         current = []
+        pre = []
         best = {}
         for role, arm, config, entry in entries:
-            if role not in ("current", "external"):
+            if role not in ("pre", "current", "external"):
                 raise ValueError(f"unknown comparison role {role}")
             rates = entry["rates"]
             if not rates:
@@ -89,19 +90,25 @@ def main(path):
             median = statistics.median(rates)
             if role == "current":
                 current.append((arm, config, rates, median))
+            elif role == "pre":
+                pre.append((arm, config, rates, median))
             elif arm not in best or median > best[arm][2]:
                 best[arm] = (config, rates, median)
 
         for arm, config, rates, median in current:
             ratios = []
             verdicts = []
-            for external, (_, other_rates, other_median) in best.items():
+            others = [("pre", other[2], other[3]) for other in pre]
+            others += [(name, v[1], v[2]) for name, v in best.items()]
+            for external, other_rates, other_median in others:
                 ratios.append(f"{external}={median / other_median:.2f}")
                 verdicts.append(f"{external}: {verdict(rates, other_rates)}")
             emit_timing(
                 name, arm, config, rates, median,
                 "; ".join(ratios) or "-", "; ".join(verdicts) or "-",
             )
+        for arm, config, rates, median in pre:
+            emit_timing(name, arm, config, rates, median)
         for arm, (config, rates, median) in best.items():
             emit_timing(name, arm, f"{config} (fastest)", rates, median)
     return 1 if differs else 0

@@ -1,7 +1,9 @@
 //! One timing round over the cells of the BCH cutover comparison
-//! (@/issue/fd9d5416), shared by every arm: the current gf2 adapter and the external libraries.
+//! (@/issue/fd9d5416), shared by every arm: the pre-cutover and current gf2 adapters, each built as an
+//! example inside its revision's tree, and the external libraries.
 //!
-//! The harness uses `std` alone. An arm turns a cell into timed configurations; a round builds
+//! The file uses `std` alone, so the same source compiles against any gf2
+//! revision. An arm turns a cell into timed configurations; a round builds
 //! each configuration and digests its first timed call. If that call lasts at
 //! least [`MIN_REP_SECONDS`], it is the reported repetition; otherwise later
 //! calls run for at least that long and supply the reported timing. The smaller
@@ -15,6 +17,8 @@
 //! same digest.
 
 use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
 use std::time::Instant;
 
 /// Least wall time of one timed repetition.
@@ -28,7 +32,7 @@ pub const DEFAULT_CALL_BUDGET_SECONDS: f64 = 10.0;
 pub const SEED: u64 = 0xAE03_BCD0;
 
 /// A DVB-T2 frame size; the rows that carry one are the rate-1/2 outer codes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Frame {
     Short,
     Normal,
@@ -36,7 +40,7 @@ pub enum Frame {
 
 /// One code of the epic's workload contract: a binary narrow-sense BCH code
 /// over $\mathrm{GF}(2^m)$ with the given primitive polynomial.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Row {
     pub name: &'static str,
     pub m: usize,
@@ -104,14 +108,14 @@ pub const BATCHES: [usize; 4] = [1, 16, 256, 4096];
 
 /// W1 encodes a batch of messages; W2 materializes the $k \times n$
 /// systematic generator matrix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Workload {
     W1,
     W2,
 }
 
 /// One measured cell.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cell {
     pub workload: Workload,
     pub row: &'static Row,
@@ -139,10 +143,29 @@ impl Cell {
 
     /// `W1/<row>/B=<batch>` or `W2/<row>`.
     pub fn id(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl fmt::Display for Cell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.workload {
-            Workload::W1 => format!("W1/{}/B={}", self.row.name, self.batch),
-            Workload::W2 => format!("W2/{}", self.row.name),
+            Workload::W1 => write!(f, "W1/{}/B={}", self.row.name, self.batch),
+            Workload::W2 => write!(f, "W2/{}", self.row.name),
         }
+    }
+}
+
+impl FromStr for Cell {
+    type Err = &'static str;
+
+    /// Resolves a full contract cell ID in O(number of contract cells).
+    /// Returns an error for an unknown ID, row or batch size.
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        all_cells()
+            .into_iter()
+            .find(|cell| cell.to_string() == id)
+            .ok_or("unknown cell")
     }
 }
 
@@ -157,6 +180,17 @@ pub fn cells() -> Vec<Cell> {
         .filter(|prefix| !prefix.is_empty())
         .map(str::to_owned)
         .collect();
+    all_cells()
+        .into_iter()
+        .filter(|cell| {
+            let id = cell.id();
+            filter.is_empty() || filter.iter().any(|prefix| id.starts_with(prefix.as_str()))
+        })
+        .collect()
+}
+
+/// The full workload contract, independent of environment filters.
+pub fn all_cells() -> Vec<Cell> {
     ROWS.iter()
         .flat_map(|row| {
             BATCHES
@@ -171,10 +205,6 @@ pub fn cells() -> Vec<Cell> {
                     row,
                     batch: 1,
                 }))
-        })
-        .filter(|cell| {
-            let id = cell.id();
-            filter.is_empty() || filter.iter().any(|prefix| id.starts_with(prefix.as_str()))
         })
         .collect()
 }
@@ -227,10 +257,47 @@ pub fn digest<'a>(rows: usize, bits: usize, vectors: impl IntoIterator<Item = &'
     )
 }
 
+/// An arm's configuration identity, shared by timing and report grouping.
+/// Labels are open-ended because they include build and parameter choices.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConfigurationLabel(String);
+
+impl From<String> for ConfigurationLabel {
+    fn from(label: String) -> Self {
+        Self(label)
+    }
+}
+
+impl From<&str> for ConfigurationLabel {
+    fn from(label: &str) -> Self {
+        Self(label.to_owned())
+    }
+}
+
+impl FromStr for ConfigurationLabel {
+    type Err = std::convert::Infallible;
+
+    fn from_str(label: &str) -> Result<Self, Self::Err> {
+        Ok(label.into())
+    }
+}
+
+impl AsRef<str> for ConfigurationLabel {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ConfigurationLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// One timed configuration of an arm on one cell.
 pub trait Config {
     /// What the configuration runs, e.g. the entry point or the build.
-    fn label(&self) -> String;
+    fn label(&self) -> ConfigurationLabel;
     /// One call: encodes the cell's batch or materializes its generator.
     fn call(&mut self);
     /// [`digest`] of the output the last [`call`](Self::call) wrote.
@@ -238,13 +305,13 @@ pub trait Config {
 }
 
 /// A configuration, or the label and reason of one that is not timed.
-pub type Prepared<'a> = Result<Box<dyn Config + 'a>, (String, String)>;
+pub type Prepared<'a> = Result<Box<dyn Config + 'a>, (ConfigurationLabel, String)>;
 
-/// One implementation: the current gf2 adapter or an external library.
+/// One implementation: a gf2 revision or an external library.
 pub trait Arm {
-    /// `current` or `external`.
+    /// `pre`, `current` or `external`.
     fn role(&self) -> &'static str;
-    /// The implementation's name, e.g. `gf2 HEAD` or `bchlib`.
+    /// The implementation's name, e.g. `gf2 da47ec768` or `bchlib`.
     fn name(&self) -> String;
     /// The configurations this arm times on `cell`, over `messages`.
     fn configs<'a>(&'a self, cell: &Cell, messages: &'a [Vec<u64>]) -> Vec<Prepared<'a>>;
@@ -272,7 +339,7 @@ fn budget_seconds() -> f64 {
 pub fn run_round(arm: &dyn Arm, round: usize) {
     let budget = budget_seconds();
     let largest = BATCHES[BATCHES.len() - 1];
-    let mut per_unit: HashMap<(&'static str, String), f64> = HashMap::new();
+    let mut per_unit: HashMap<(&'static str, ConfigurationLabel), f64> = HashMap::new();
     let mut row_messages: Option<(&'static str, Vec<Vec<u64>>)> = None;
     for cell in cells() {
         if row_messages.as_ref().map(|(name, _)| *name) != Some(cell.row.name) {
@@ -298,7 +365,7 @@ pub fn run_round(arm: &dyn Arm, round: usize) {
             let mut config = match prepared {
                 Ok(config) => config,
                 Err((label, reason)) => {
-                    print(&label, 0, 0.0, 0, &format!("skipped:{reason}"));
+                    print(label.as_ref(), 0, 0.0, 0, &format!("skipped:{reason}"));
                     continue;
                 }
             };
@@ -314,7 +381,13 @@ pub fn run_round(arm: &dyn Arm, round: usize) {
             if let Some(seconds) = known {
                 let projected = seconds * cell.units() as f64;
                 if projected > budget {
-                    print(&label, 0, 0.0, 0, &format!("projected:{projected:.1}"));
+                    print(
+                        label.as_ref(),
+                        0,
+                        0.0,
+                        0,
+                        &format!("projected:{projected:.1}"),
+                    );
                     continue;
                 }
             }
@@ -339,7 +412,7 @@ pub fn run_round(arm: &dyn Arm, round: usize) {
                 .entry(key)
                 .and_modify(|best| *best = best.min(unit))
                 .or_insert(unit);
-            print(&label, calls, seconds, output, "timed");
+            print(label.as_ref(), calls, seconds, output, "timed");
         }
     }
 }

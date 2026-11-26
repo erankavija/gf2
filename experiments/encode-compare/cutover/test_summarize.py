@@ -53,6 +53,26 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(result.stdout.count("fast (fastest)"), 1)
         self.assertNotIn("| slow |", result.stdout)
 
+    def test_pre_cutover_arm_gets_a_ratio_and_a_row(self):
+        result = run_summary(
+            ("pre", "gf2 da47ec768", "BchEncoder::encode_batch", samples(4, 5)),
+            ("current", "gf2", COUNTED, samples(1, 2)),
+            ("external", "bchlib", "fast", samples(2, 3)),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| gf2 da47ec768 | BchEncoder::encode_batch |", result.stdout)
+        self.assertIn("pre=3.33; bchlib=1.80", result.stdout)
+        self.assertIn("pre: gf2 faster; bchlib: within spread", result.stdout)
+
+    def test_pre_cutover_digest_mismatch_is_reported(self):
+        result = run_summary(
+            ("pre", "gf2 da47ec768", "legacy", samples(4, digest="999")),
+            ("current", "gf2", COUNTED, samples(1)),
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("legacy | - | - | - | output differs |", result.stdout)
+        self.assertNotIn("pre=", result.stdout)
+
     def test_projection_leaves_the_timed_current_digest_available(self):
         result = run_summary(
             ("current", "gf2", OWNING, [(0, "0", "projected:11.0")]),

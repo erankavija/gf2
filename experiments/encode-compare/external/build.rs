@@ -2,6 +2,7 @@
 //! `GF2_SRSRAN_ROOT`, `GF2_AFF3CT_ROOT` and `GF2_BCHLIB_ROOT` name, all
 //! `-O3 -march=native`, and, when `GF2_M4RI_ROOT` names an M4RI install
 //! prefix, the M4RI shim, enabling `cfg(gf2_m4ri)`.
+//! `GF2_ITPP_ROOT` optionally enables the IT++ BCH shim and `cfg(gf2_itpp)`.
 //! srsRAN's LDPC translation units are compiled directly, which needs none
 //! of its other layers; AFF3CT links its static library and must see the
 //! definitions that library was built with.
@@ -169,5 +170,25 @@ fn main() {
         println!("cargo:rustc-link-lib=m4ri");
         println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib.display());
         println!("cargo:rustc-cfg=gf2_m4ri");
+    }
+
+    println!("cargo::rustc-check-cfg=cfg(gf2_itpp)");
+    println!("cargo:rerun-if-env-changed=GF2_ITPP_ROOT");
+    if let Ok(prefix) = env::var("GF2_ITPP_ROOT") {
+        let prefix = PathBuf::from(prefix);
+        cc::Build::new()
+            .cpp(true)
+            .file("cpp/itpp_bch.cpp")
+            .include(prefix.join("include"))
+            .flag("-std=c++17")
+            .flag("-O3")
+            .flag("-march=native")
+            .define("NDEBUG", None)
+            .compile("itpp_bch");
+        let lib = prefix.join("lib");
+        println!("cargo:rustc-link-search=native={}", lib.display());
+        println!("cargo:rustc-link-lib=itpp");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib.display());
+        println!("cargo:rustc-cfg=gf2_itpp");
     }
 }
