@@ -159,6 +159,17 @@ pub fn cells() -> Vec<Cell> {
         .filter(|prefix| !prefix.is_empty())
         .map(str::to_owned)
         .collect();
+    all_cells()
+        .into_iter()
+        .filter(|cell| {
+            let id = cell.id();
+            filter.is_empty() || filter.iter().any(|prefix| id.starts_with(prefix.as_str()))
+        })
+        .collect()
+}
+
+/// The full workload contract, independent of environment filters.
+pub fn all_cells() -> Vec<Cell> {
     ROWS.iter()
         .flat_map(|row| {
             BATCHES
@@ -173,10 +184,6 @@ pub fn cells() -> Vec<Cell> {
                     row,
                     batch: 1,
                 }))
-        })
-        .filter(|cell| {
-            let id = cell.id();
-            filter.is_empty() || filter.iter().any(|prefix| id.starts_with(prefix.as_str()))
         })
         .collect()
 }

@@ -37,7 +37,7 @@ fn msb_first(words: &[u64], bits: usize) -> Vec<u8> {
     out
 }
 
-struct Bchlib;
+pub(super) struct Bchlib;
 
 struct BchlibConfig {
     build: BchlibBuild,
@@ -154,7 +154,7 @@ enum Precision {
     I32,
 }
 
-struct Aff3ct;
+pub(super) struct Aff3ct;
 
 struct Aff3ctConfig {
     handle: *mut c_void,
@@ -333,9 +333,9 @@ impl Arm for Aff3ct {
     }
 }
 
-struct M4ri {
+pub(super) struct M4ri {
     /// Generator coefficients per contract row, from gf2's code.
-    generators: Vec<Vec<u8>>,
+    pub(super) generators: Vec<Vec<u8>>,
 }
 
 #[cfg(gf2_m4ri)]
