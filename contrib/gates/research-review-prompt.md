@@ -8,7 +8,7 @@ Do not edit files, mutate issues, pass gates, or request wider permissions. Use 
 
 ## Attribution
 
-Read the context issue, its hard criteria, `cites:` labels, linked documents, and latest prior structured findings. Build the attributable footprint from commits whose messages contain `jit:<short-id>`. If no tagged commit exists, review the issue's linked documents only; do not expand into a repository-wide audit. Read every applicable `AGENTS.md` from the root to each affected path. Resolve citation keys with `jit item show @/citation/<key>`.
+Read the context issue, its hard criteria, `cites:` labels, linked documents, and latest prior structured findings. Build the attributable footprint from commits whose messages contain `jit:<short-id>`. For attribution, a non-merge commit that carries the tag contributes its patch. A merge commit that carries the tag contributes only its combined diff (`git show --cc <merge>`), which shows the conflict resolution the issue's author wrote; changes that reached the branch from the merge's other parent are outside the footprint. If no tagged commit exists, review the issue's linked documents only; do not expand into a repository-wide audit. Read every applicable `AGENTS.md` from the root to each affected path. Resolve citation keys with `jit item show @/citation/<key>`.
 
 ## User decisions
 
