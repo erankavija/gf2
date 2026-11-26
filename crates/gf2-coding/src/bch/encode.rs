@@ -11,6 +11,19 @@
 //! message occupies the internal coordinates $n-k$ to $n-1$, and the parity
 //! occupies $0$ to $n-k-1$.
 //!
+//! # Allocation
+//!
+//! An encode over a workspace, or over the calling thread's scratch once that
+//! thread has encoded in the code's word type, reaches no allocator. The
+//! packed binary path works in `u64` words; the field-generic path overwrites
+//! symbols in place through [`FiniteField::mul_add_assign`],
+//! [`FiniteField::neg_assign`] and [`Clone::clone_from`] with scratch the
+//! registers hold, which allocates for no field in `gf2-core`, runtime
+//! quotient fields included. A symbol type that owns heap storage and keeps
+//! the default bodies of those methods allocates per operation. Quotient
+//! symbols built from a separately constructed descriptor of the code's field
+//! encode to the same codeword and allocate.
+//!
 //! # Examples
 //!
 //! A batch encode with a workspace allocated once and caller-owned outputs.
@@ -656,8 +669,9 @@ pub struct EncodeRegisters<W> {
 /// [`BatchEncoder::encode_workspace`] and pass the same value to every
 /// [`encode_systematic_with`](BchCode::encode_systematic_with) or
 /// [`encode_batch_into`](BatchEncoder::encode_batch_into) call: the buffers are
-/// sized there and only overwritten afterwards. Packed binary structural
-/// encoding allocates nothing; other fields retain their arithmetic costs. An encode rejects a workspace built by another code
+/// sized there and only overwritten afterwards, so an encode over it reaches
+/// no allocator under the [module's allocation contract](self#allocation).
+/// An encode rejects a workspace built by another code
 /// with [`BchError::WorkspaceMismatch`], and one workspace serves every
 /// [`SystematicLayout`] of its code.
 #[derive(Clone, Debug)]
@@ -824,8 +838,9 @@ pub(crate) fn encode_scratch_shape<W: 'static>() -> Option<Vec<(usize, usize, us
 /// the reference recurrence stated at the [module level](self).
 ///
 /// [`encode_systematic_with`](Self::encode_systematic_with) is the primitive:
-/// it runs the reference recurrence over registers the caller owns and
-/// allocates nothing. [`encode_systematic_into`](Self::encode_systematic_into)
+/// it runs the reference recurrence over registers the caller owns, under the
+/// [module's allocation contract](self#allocation).
+/// [`encode_systematic_into`](Self::encode_systematic_into)
 /// is the form that takes no workspace, and runs over the calling thread's
 /// scratch registers. A representation that implements an algorithm family
 /// beyond the reference declares it through
@@ -1147,7 +1162,7 @@ impl<F: FieldIdentity + 'static> SystematicKernel<F> for FieldVec<F> {
     /// # Complexity
     ///
     /// $O(k r)$ field multiply-adds over the caller's $r$-element register,
-    /// with no allocation.
+    /// in place under the [module's allocation contract](self#allocation).
     fn encode_systematic_with(
         plan: &SystematicPlan<'_, F>,
         message: &Self,
@@ -2308,8 +2323,8 @@ where
     /// `codeword` is written.
     ///
     /// The encode runs over the calling thread's scratch registers, so
-    /// the call allocates nothing once that thread has encoded in this code's
-    /// word type.
+    /// the call reaches no allocator once that thread has encoded in this
+    /// code's word type, under the [module's allocation contract](self#allocation).
     ///
     /// # Errors
     ///
@@ -2380,7 +2395,8 @@ where
     /// [`encode_systematic_into`](Self::encode_systematic_into) writes, under
     /// the same family, [`selected_encode_family`](Self::selected_encode_family)
     /// for a batch of one; this path differs only in owning no buffers of its
-    /// own, and the workspace arrives prepared for that family.
+    /// own, and the workspace arrives prepared for that family. It reaches
+    /// no allocator under the [module's allocation contract](self#allocation).
     ///
     /// # Errors
     ///
@@ -2886,8 +2902,8 @@ where
 
 /// Batch encoding uses the declared layout and content-compatible prepared
 /// registers. Construction prepares all available structural families and
-/// installed fold overrides. Packed binary reuse allocates nothing; other fields
-/// retain their arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
+/// installed fold overrides. Reuse follows the
+/// [module's allocation contract](self#allocation). Validation costs $O(b+w)$ for $b$ messages and $w$
 /// workspaces; each encode has its selected family's arithmetic cost.
 impl<X, S, M> BatchEncoder for BchCode<X, S, M>
 where
@@ -2941,8 +2957,8 @@ where
 
 /// Batch encoding uses the declared layout and content-compatible prepared
 /// registers. Construction prepares all available structural families and
-/// installed fold overrides. Packed binary reuse allocates nothing; other fields
-/// retain their arithmetic costs. Validation costs $O(b+w)$ for $b$ messages and $w$
+/// installed fold overrides. Reuse follows the
+/// [module's allocation contract](self#allocation). Validation costs $O(b+w)$ for $b$ messages and $w$
 /// workspaces; each encode has its selected family's arithmetic cost.
 impl<X, S, M> BatchEncoder for LayoutView<X, S, M>
 where
