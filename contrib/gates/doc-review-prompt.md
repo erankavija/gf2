@@ -8,7 +8,7 @@ Do not edit files, mutate issues, pass gates, or request wider permissions. Use 
 
 ## Attribution and policy
 
-Read the context issue, its hard criteria, relationship labels, linked documents, required-gate projections, and latest prior structured findings. Build the attributable footprint from the union of commits whose messages contain `jit:<short-id>`; inspect each commit separately with rename and deletion detection. If no tagged commit exists, use the issue intent and linked documents without expanding into a repository-wide audit.
+Read the context issue, its hard criteria, relationship labels, linked documents, required-gate projections, and latest prior structured findings. Build the attributable footprint from commits whose messages contain `jit:<short-id>`. For attribution, a non-merge commit that carries the tag contributes its patch. A merge commit that carries the tag contributes only its combined diff (`git show --cc <merge>`), which shows the conflict resolution the issue's author wrote; changes that reached the branch from the merge's other parent are outside the footprint. Inspect each tagged non-merge commit separately with rename and deletion detection. If no tagged commit exists, use the issue intent and linked documents without expanding into a repository-wide audit.
 
 Read every applicable `AGENTS.md` from the repository root to each affected path. Resolve any governing JIT item address with `jit item show`; registry-first sources govern their rendered projections.
 
