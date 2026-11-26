@@ -11,7 +11,7 @@ import tempfile
 
 from landing_gates_fixture import (
     DEFINITIONS, ISSUE, Harness, attested, builtin, executed, expect_status, fixture,
-    gates_toml, not_run, report, reply, reused, run_id)
+    gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import RunStatus
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landed")
@@ -85,6 +85,31 @@ def run_cases(h):
     expect_status("never run", result, 1, "check-landed: not landed: ci\n",
                   "ci: not landed: has no run, so no commit is recorded",
                   absent=(LANDED,))
+    # A run whose record another machine wrote is listed without its record.
+    result = check(dict(all_kinds, ci=not_run("ci", run_id(1), RunStatus.PASSED)))
+    expect_status("record absent", result, 1, "check-landed: not landed: ci\n",
+                  "ci: not landed: has no run, so no commit is recorded",
+                  absent=(LANDED,))
+    # Manual and built-in gates impose no condition, with or without a record.
+    result = check(dict(all_kinds, att=not_run("att", run_id(3), RunStatus.PASSED),
+                        val=not_run("val", run_id(4), RunStatus.PASSED)))
+    expect_status("no-commit gates record absent", result, 0, LANDED,
+                  "att: attested; imposes no condition",
+                  "val: store-judged; imposes no condition")
+    # jit lists a gate the issue does not require as pending, never as passed.
+    calls = fixture(all_kinds, ref=ISSUE)
+    calls[f"gate status {ISSUE} ci --json"] = latest(not_run("ci"))
+    expect_status("unrequired gate", h.check(calls, env=ISSUE_ENV), 1,
+                  "ci: not landed: has no run, so no commit is recorded", absent=(LANDED,))
+    # jit lists an entry for every gate, so an empty list is an error.
+    expect_status("no entry listed", check(dict(all_kinds, ci=None)), 2,
+                  "listed no entry for the gate", absent=(LANDED,))
+
+    # The superseded single-object reply is refused at the jit boundary.
+    calls = fixture(all_kinds, ref=ISSUE)
+    calls[f"gate status {ISSUE} ci --json"] = reply(executed("ci", merged, 1))
+    expect_status("single-object reply", h.check(calls, env=ISSUE_ENV), 2,
+                  "printed no results list", absent=(LANDED,))
 
     # REQ-01, REQ-06: a reused verdict is judged by the run that executed it.
     history = {"ci": [reused("ci", run_id(10), 11), executed("ci", merged, 10)]}
