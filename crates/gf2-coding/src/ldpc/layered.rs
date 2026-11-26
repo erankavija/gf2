@@ -24,16 +24,17 @@ pub struct LayeredConfig {
 
 impl LayeredConfig {
     /// The default multiple of the frame's mean channel magnitude `m`, the
-    /// mean of `|L|`, that the cap guard of [`Self::frame_scale`] keeps the
-    /// channel limit at. A consistent Gaussian LLR, mean `μ` and variance `2μ`
-    /// as BPSK over AWGN gives, is symmetric about `μ`, so its share above
-    /// `2μ` equals its share below 0. Its `m = μ(1 - 2Q(√(μ/2))) +
-    /// 2√(μ/π)e^(-μ/4)` exceeds `μ` by the mass below 0 and tends to `μ` as
-    /// sign errors vanish (`m/μ` is 1.05 at `μ = 4`), so at a limit of `2m` the
-    /// guard saturates somewhat fewer inputs than the channel flips. The
-    /// symmetry is exact for BPSK and QPSK over AWGN and approximate for
-    /// higher-order constellations. The DVB-T2 rate 3/4 to 5/6 waterfalls,
-    /// where the fixed scale saturates most inputs, are an example.
+    /// mean of `|L|` over finite nonzero LLRs, that the cap guard of
+    /// [`Self::frame_scale`] keeps the channel limit at. A consistent Gaussian
+    /// LLR, mean `μ` and variance `2μ` as BPSK over AWGN gives, is symmetric
+    /// about `μ`, so its share above `2μ` equals its share below 0. Its
+    /// `m = μ(1 - 2Q(√(μ/2))) + 2√(μ/π)e^(-μ/4)` exceeds `μ` by twice the
+    /// mean negative part, `2E[max(-L, 0)]`, and tends to `μ` as sign errors
+    /// vanish (`m/μ` is 1.05 at `μ = 4`), so at a limit of `2m` the guard
+    /// saturates somewhat fewer inputs than the channel flips. The symmetry
+    /// is exact for BPSK and QPSK over AWGN and approximate for higher-order
+    /// constellations. The DVB-T2 rate 3/4 to 5/6 waterfalls, where the fixed
+    /// scale saturates most inputs, are an example.
     pub const DEFAULT_GUARD_MULTIPLE: f32 = 2.0;
 
     /// A channel LLR `x` quantizes to `round(x * s)` bounded by
