@@ -3,7 +3,9 @@
 //! preparation outside the measured calls. `cutover.sh` also builds this
 //! adapter as an example with `super::harness`.
 
-use super::harness::{digest, Arm, Cell, Config, Frame, Prepared, Row, Workload};
+use super::harness::{
+    digest, Arm, Cell, Config, ConfigurationLabel, Frame, Prepared, Row, Workload,
+};
 use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, DvbT2BchCode, FrameSize};
 use gf2_coding::bch::{BinaryBchCode, DesignedDistance, LayoutView, SystematicLayout};
 use gf2_coding::traits::block::{BatchEncoder, BlockCode, BlockEncoder, GeneratorMatrixAccess};
@@ -70,7 +72,7 @@ struct Encode {
 }
 
 impl Config for Encode {
-    fn label(&self) -> String {
+    fn label(&self) -> ConfigurationLabel {
         let owner = match self.code {
             Code::Primitive(_) => "LayoutView",
             Code::Dvb(_) => "DvbT2BchCode",
@@ -80,7 +82,7 @@ impl Config for Encode {
         } else {
             "encode_batch (D-7 allocating row)"
         };
-        format!("BatchEncoder::{entry} on {owner}")
+        format!("BatchEncoder::{entry} on {owner}").into()
     }
 
     fn call(&mut self) {
@@ -118,10 +120,10 @@ struct Materialize {
 }
 
 impl Config for Materialize {
-    fn label(&self) -> String {
+    fn label(&self) -> ConfigurationLabel {
         match self.code {
-            Code::Primitive(_) => "LayoutView::generator_matrix".to_owned(),
-            Code::Dvb(_) => "DvbT2BchCode::generator_matrix".to_owned(),
+            Code::Primitive(_) => "LayoutView::generator_matrix".into(),
+            Code::Dvb(_) => "DvbT2BchCode::generator_matrix".into(),
         }
     }
 
@@ -236,12 +238,12 @@ mod tests {
                 let input = messages(row, batch);
                 let [mut counted, mut allocating] = encode_configs(&cell, &input);
                 assert!(
-                    counted.label().contains("D-7 counted cell"),
+                    counted.label().as_ref().contains("D-7 counted cell"),
                     "{}",
                     cell.id()
                 );
                 assert!(
-                    allocating.label().contains("D-7 allocating row"),
+                    allocating.label().as_ref().contains("D-7 allocating row"),
                     "{}",
                     cell.id()
                 );

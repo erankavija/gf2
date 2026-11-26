@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use encode_compare::cutover::harness::{self, Arm, Cell, Workload};
+use encode_compare::cutover::harness::{self, Arm, Cell, ConfigurationLabel, Workload};
 use experiments_common::{
     publish_atomic, ExecutionLog, RepositoryRoot, RngAlgorithm, RngIdentity, RunRecord,
     Sha256Digest,
@@ -16,6 +16,47 @@ use experiments_common::{
 use serde::{Deserialize, Serialize};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+mod string_value {
+    use std::fmt::Display;
+    use std::str::FromStr;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<T: Display, S: Serializer>(
+        value: &T,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+
+    pub(super) fn deserialize<'de, T, D>(deserializer: D) -> std::result::Result<T, D::Error>
+    where
+        T: FromStr,
+        T::Err: Display,
+        D: Deserializer<'de>,
+    {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RunMode {
+    Indication,
+    Window,
+}
+
+impl std::fmt::Display for RunMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Indication => "indication",
+            Self::Window => "window",
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,7 +93,7 @@ impl Candidate {
                 generators: harness::ROWS
                     .iter()
                     .map(|row| {
-                        if cell.workload == Workload::W2 && row.name == cell.row.name {
+                        if cell.workload == Workload::W2 && row == cell.row {
                             encode_compare::cutover::current::generator_coefficients(row)
                         } else {
                             Vec::new()
@@ -75,14 +116,16 @@ impl Candidate {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct Unit {
-    cell: String,
+    #[serde(with = "string_value")]
+    cell: Cell,
     candidate: Candidate,
     round: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Sample {
-    configuration: String,
+    #[serde(with = "string_value")]
+    configuration: ConfigurationLabel,
     calls: u64,
     seconds: f64,
     output_digest: Option<u64>,
@@ -91,7 +134,8 @@ struct Sample {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct CellConfiguration {
-    id: String,
+    #[serde(with = "string_value")]
+    id: Cell,
     m: usize,
     primitive: u64,
     t: usize,
@@ -109,7 +153,7 @@ struct Configuration {
     minimum_repetition_seconds: f64,
     warmup_calls: usize,
     workers: usize,
-    mode: String,
+    mode: RunMode,
     /// Actual process affinity, not just a requested core list.
     affinity: String,
     hostname: String,
@@ -162,12 +206,10 @@ fn mapped_libraries() -> Result<BTreeMap<PathBuf, Sha256Digest>> {
             libraries.insert(path.clone(), Sha256Digest::of_file(&path)?);
         }
     }
-    for variable in ["GF2_M4RI_ROOT", "GF2_ITPP_ROOT"] {
-        let library = if variable == "GF2_M4RI_ROOT" {
-            "libm4ri.so"
-        } else {
-            "libitpp.so"
-        };
+    for (variable, library) in [
+        ("GF2_M4RI_ROOT", "libm4ri.so"),
+        ("GF2_ITPP_ROOT", "libitpp.so"),
+    ] {
         let path = fs::canonicalize(
             Path::new(&std::env::var(variable)?)
                 .join("lib")
@@ -199,12 +241,12 @@ fn configuration() -> Result<Configuration> {
         }
     }
     let mode = if std::env::var("GF2_BENCH_WINDOW").as_deref() == Ok("1") {
-        "window"
+        RunMode::Window
     } else {
-        "indication"
+        RunMode::Indication
     };
     let filters = std::env::var("SELECTION_CELLS").unwrap_or_default();
-    if mode == "window" && !filters.is_empty() {
+    if mode == RunMode::Window && !filters.is_empty() {
         return Err("window selection measures the full contract; unset SELECTION_CELLS".into());
     }
     let prefixes: Vec<_> = filters.split(',').filter(|s| !s.is_empty()).collect();
@@ -214,7 +256,7 @@ fn configuration() -> Result<Configuration> {
             prefixes.is_empty() || prefixes.iter().any(|prefix| cell.id().starts_with(*prefix))
         })
         .map(|cell| CellConfiguration {
-            id: cell.id(),
+            id: cell,
             m: cell.row.m,
             primitive: cell.row.prim,
             t: cell.row.t,
@@ -251,7 +293,7 @@ fn configuration() -> Result<Configuration> {
         minimum_repetition_seconds: harness::MIN_REP_SECONDS,
         warmup_calls: 2,
         workers: 1,
-        mode: mode.to_owned(),
+        mode,
         affinity,
         hostname: fs::read_to_string("/proc/sys/kernel/hostname")?
             .trim()
@@ -270,7 +312,7 @@ fn units(configuration: &Configuration) -> Vec<Unit> {
         for cell in &configuration.cells {
             for slot in 0..CANDIDATES.len() {
                 units.push(Unit {
-                    cell: cell.id.clone(),
+                    cell: cell.id,
                     candidate: CANDIDATES[(slot + round - 1) % CANDIDATES.len()],
                     round,
                 });
@@ -344,7 +386,7 @@ fn run() -> Result<bool> {
     let planned = units(&configuration);
     let limit = number("SELECTION_MAX_UNITS", usize::MAX)?;
     let rounds = configuration.rounds;
-    let mode = configuration.mode.clone();
+    let mode = configuration.mode;
     let host = configuration.hostname.clone();
     let timeout = configuration.unit_timeout_seconds.to_string();
     println!("# {mode}; host {host}; harness experiments/encode-compare/selection.sh");
@@ -388,7 +430,8 @@ fn run() -> Result<bool> {
         let output = Command::new("timeout")
             .args(["--signal=TERM", "--kill-after=5s", &timeout])
             .arg(std::env::current_exe()?)
-            .args(["selection-unit", unit.candidate.token(), &unit.cell])
+            .args(["selection-unit", unit.candidate.token()])
+            .arg(unit.cell.to_string())
             .output()?;
         let wall_seconds = start.elapsed().as_secs_f64();
         if !output.status.success() {
@@ -502,7 +545,7 @@ fn measure(candidate: Candidate, cell: &Cell) -> Result<Vec<Sample>> {
     }
     if samples.is_empty() {
         samples.push(Sample {
-            configuration: candidate.token().to_owned(),
+            configuration: candidate.token().into(),
             calls: 0,
             seconds: 0.0,
             output_digest: None,
@@ -522,11 +565,7 @@ pub(super) fn unit_main() {
             .into_iter()
             .find(|candidate| candidate.token() == token)
             .ok_or("unknown candidate")?;
-        let id = std::env::args().nth(3).ok_or("cell required")?;
-        let cell = harness::all_cells()
-            .into_iter()
-            .find(|cell| cell.id() == id)
-            .ok_or("unknown cell")?;
+        let cell: Cell = std::env::args().nth(3).ok_or("cell required")?.parse()?;
         serde_json::to_writer(io::stdout(), &measure(candidate, &cell)?)?;
         Ok(())
     })();
@@ -555,7 +594,7 @@ fn summarize(
     let mut table = String::new();
     let mut invalid = false;
     for cell in harness::all_cells() {
-        let id = cell.id();
+        let id = cell;
         if !planned.iter().any(|unit| unit.cell == id) {
             continue;
         }
@@ -567,7 +606,7 @@ fn summarize(
             .filter(|unit| unit.cell == id)
             .all(|unit| completed.contains_key(unit));
         for candidate in CANDIDATES {
-            let mut configurations: BTreeMap<String, Vec<&Sample>> = BTreeMap::new();
+            let mut configurations: BTreeMap<ConfigurationLabel, Vec<&Sample>> = BTreeMap::new();
             for (_, samples) in completed
                 .iter()
                 .filter(|(unit, _)| unit.cell == id && unit.candidate == candidate)
@@ -579,7 +618,7 @@ fn summarize(
                         .push(sample);
                 }
             }
-            let mut fastest: Option<(f64, String)> = None;
+            let mut fastest: Option<(f64, ConfigurationLabel)> = None;
             for (label, samples) in configurations {
                 let mut rates: Vec<_> = samples
                     .iter()
@@ -689,9 +728,91 @@ fn summarize(
 mod tests {
     use super::*;
 
+    #[test]
+    fn cell_keys_and_modes_preserve_legacy_json_strings() {
+        for cell in harness::all_cells() {
+            let legacy = serde_json::json!({
+                "cell": cell.id(), "candidate": "itpp", "round": 1
+            });
+            let unit: Unit = serde_json::from_value(legacy.clone()).unwrap();
+            assert_eq!(unit.cell, cell);
+            assert_eq!(serde_json::to_value(&unit).unwrap(), legacy);
+            let legacy = serde_json::json!({
+                "id": cell.id(), "m": cell.row.m, "primitive": cell.row.prim,
+                "t": cell.row.t, "n": cell.row.n, "k": cell.row.k, "batch": cell.batch
+            });
+            let configuration: CellConfiguration = serde_json::from_value(legacy.clone()).unwrap();
+            assert_eq!(configuration.id, cell);
+            assert_eq!(serde_json::to_value(&configuration).unwrap(), legacy);
+        }
+        for (mode, legacy) in [
+            (RunMode::Indication, "\"indication\""),
+            (RunMode::Window, "\"window\""),
+        ] {
+            assert_eq!(serde_json::to_string(&mode).unwrap(), legacy);
+            assert_eq!(serde_json::from_str::<RunMode>(legacy).unwrap(), mode);
+        }
+        assert!(serde_json::from_str::<RunMode>("\"unknown\"").is_err());
+        assert!(serde_json::from_value::<Unit>(serde_json::json!({
+            "cell": "W1/unknown/B=1", "candidate": "itpp", "round": 1
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn configuration_labels_preserve_legacy_json_strings() {
+        let legacy = serde_json::json!({
+            "configuration": "BCH::encode systematic native batch (equal shape)",
+            "calls": 1, "seconds": 0.2, "output_digest": 7, "skip": null
+        });
+        let sample: Sample = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(sample).unwrap(), legacy);
+    }
+
+    #[test]
+    fn configuration_hash_input_preserves_legacy_bytes() {
+        let legacy = r#"{
+  "cells": [
+    {
+      "id": "W1/B2/B=4096",
+      "m": 7,
+      "primitive": 131,
+      "t": 10,
+      "n": 127,
+      "k": 64,
+      "batch": 4096
+    }
+  ],
+  "candidates": [
+    "bchlib",
+    "aff3ct",
+    "m4ri",
+    "itpp"
+  ],
+  "rounds": 1,
+  "unit_timeout_seconds": 3600,
+  "minimum_repetition_seconds": 0.2,
+  "warmup_calls": 2,
+  "workers": 1,
+  "mode": "indication",
+  "affinity": "2-5",
+  "hostname": "test",
+  "kernel": "test",
+  "governors": {},
+  "libraries": {}
+}"#;
+        for legacy in [legacy.to_owned(), legacy.replace("indication", "window")] {
+            let configuration: Configuration = serde_json::from_str(&legacy).unwrap();
+            assert_eq!(
+                serde_json::to_vec_pretty(&configuration).unwrap(),
+                legacy.as_bytes()
+            );
+        }
+    }
+
     fn sample(label: &str, seconds: f64, digest: u64) -> Sample {
         Sample {
-            configuration: label.to_owned(),
+            configuration: label.into(),
             calls: 1,
             seconds,
             output_digest: Some(digest),
@@ -703,7 +824,7 @@ mod tests {
         (1..=rounds)
             .flat_map(|round| {
                 CANDIDATES.map(|candidate| Unit {
-                    cell: "W1/B2/B=4096".to_owned(),
+                    cell: "W1/B2/B=4096".parse().unwrap(),
                     candidate,
                     round,
                 })
@@ -721,7 +842,7 @@ mod tests {
                     // IT++ is allowed its own polynomial, but must be stable.
                     Candidate::Itpp => vec![sample("native", 5.0, 99)],
                     Candidate::M4ri => vec![Sample {
-                        configuration: "M4RI".to_owned(),
+                        configuration: "M4RI".into(),
                         calls: 0,
                         seconds: 0.0,
                         output_digest: None,
@@ -754,7 +875,7 @@ mod tests {
         let planned = small_plan(2);
         let mut completed = small_completed(2);
         let changed = Unit {
-            cell: planned[0].cell.clone(),
+            cell: planned[0].cell,
             candidate: Candidate::Itpp,
             round: 2,
         };
@@ -791,11 +912,17 @@ mod tests {
         )
         .unwrap();
         let unit = small_plan(1).remove(0);
-        let accepted = Event::Completed {
-            unit: unit.clone(),
-            samples: vec![sample("const", 1.0, 7)],
-            wall_seconds: 1.0,
-        };
+        let accepted: Event = serde_json::from_value(serde_json::json!({
+            "completed": {
+                "unit": {"cell": "W1/B2/B=4096", "candidate": "bchlib", "round": 1},
+                "samples": [{
+                    "configuration": "const", "calls": 1, "seconds": 1.0,
+                    "output_digest": 7, "skip": null
+                }],
+                "wall_seconds": 1.0
+            }
+        }))
+        .unwrap();
         let failed = Event::Failed {
             unit: small_plan(1).remove(1),
             status: Some(124),
@@ -830,7 +957,7 @@ mod tests {
     fn native_arms_agree_on_small_batches_and_materialization() {
         for cell in harness::all_cells().into_iter().filter(|cell| {
             (cell.workload == Workload::W1 && cell.batch <= 16)
-                || (cell.workload == Workload::W2 && cell.row.name == "B1")
+                || (cell.workload == Workload::W2 && cell.row == &harness::ROWS[0])
         }) {
             let messages = harness::messages(
                 cell.row,

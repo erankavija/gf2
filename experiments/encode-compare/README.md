@@ -81,7 +81,8 @@ variables for Rayon, OpenMP, OpenBLAS and MKL are set explicitly to one.
 | IT++ 4.3.1 | B1, B2, B3; T2S and T2N skip because IT++ requires a primitive length | Skip: no survey route | Native systematic batch `BCH::encode` |
 
 IT++ is enabled at build time with `GF2_ITPP_ROOT`, an install prefix
-containing `include/itpp` and `lib/libitpp.so`. The shim uses `-O3
+containing `$GF2_ITPP_ROOT/include/itpp` and
+`$GF2_ITPP_ROOT/lib/libitpp.so`. The shim uses `-O3
 -march=native`, matching the survey's library build. The other prefixes are
 the same as for `cutover.sh`; srsRAN is needed to build the combined external
 binary, although the selection campaign never measures its LDPC arm.
@@ -148,8 +149,9 @@ cell-ID prefixes. A full-round indication's logged unit wall times provide
 the measurement part of a window estimate: scale their sum by the window's
 round count, convert to minutes, then add build and orchestration margin.
 A partial indication cannot estimate unmeasured cells without an explicitly
-labelled extrapolation. The queue entry for @/issue/9b8ba003 shares the
-cutover run's window and leaves its estimate `TBD` until this indication.
+labelled extrapolation. The queue entry for @/issue/9b8ba003 in
+[`queue.tsv`](../../dev/scripts/bench-window/queue.tsv) records the indication
+and window estimate.
 Window mode uses the same host lock wrapper as `cutover.sh` and requires
 the full cell inventory. `--measure` uses an already built binary; in window
 mode this internal entry point is called by the lock wrapper.

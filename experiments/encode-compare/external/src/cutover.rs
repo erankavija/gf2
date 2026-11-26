@@ -10,7 +10,9 @@
 //! packed matrix is the W2 output contract gf2's timed `generator_matrix` meets.
 
 use super::{from_msb_first, BchlibBuild, BCHLIB_BUILDS};
-use encode_compare::cutover::harness::{self, digest, Arm, Cell, Config, Prepared, Workload};
+use encode_compare::cutover::harness::{
+    self, digest, Arm, Cell, Config, ConfigurationLabel, Prepared, Workload,
+};
 use std::ffi::c_void;
 
 extern "C" {
@@ -50,8 +52,8 @@ struct BchlibConfig {
 }
 
 impl Config for BchlibConfig {
-    fn label(&self) -> String {
-        self.build.label.to_owned()
+    fn label(&self) -> ConfigurationLabel {
+        self.build.label.into()
     }
 
     fn call(&mut self) {
@@ -116,7 +118,7 @@ impl Arm for Bchlib {
             .iter()
             .filter(|build| build.constant.is_none_or(|fixed| fixed == (m, t)))
             .map(|&build| -> Prepared<'a> {
-                let skip = |reason: &str| Err((build.label.to_owned(), reason.to_owned()));
+                let skip = |reason: &str| Err((build.label.into(), reason.to_owned()));
                 if !row.k.is_multiple_of(8) {
                     return skip("bch_encode takes whole message bytes");
                 }
@@ -158,7 +160,7 @@ pub(super) struct Aff3ct;
 
 struct Aff3ctConfig {
     handle: *mut c_void,
-    label: String,
+    label: ConfigurationLabel,
     precision: Precision,
     frames: usize,
     batch: usize,
@@ -186,7 +188,7 @@ impl Aff3ctConfig {
 }
 
 impl Config for Aff3ctConfig {
-    fn label(&self) -> String {
+    fn label(&self) -> ConfigurationLabel {
         self.label.clone()
     }
 
@@ -262,7 +264,7 @@ impl Arm for Aff3ct {
         let mut out = Vec::new();
         for (precision, bits) in [(Precision::I8, "int8"), (Precision::I32, "int32")] {
             for (inter, encoder) in [(0, "Encoder_BCH"), (1, "Encoder_BCH_inter")] {
-                let label = format!("{encoder} {bits}");
+                let label: ConfigurationLabel = format!("{encoder} {bits}").into();
                 let args = (
                     k as i32,
                     n as i32,
@@ -368,10 +370,10 @@ mod m4ri {
     }
 
     impl Config for M4riConfig<'_> {
-        fn label(&self) -> String {
+        fn label(&self) -> ConfigurationLabel {
             match self.method {
-                0 => "mzd_echelonize_m4ri".to_owned(),
-                _ => "mzd_echelonize_pluq".to_owned(),
+                0 => "mzd_echelonize_m4ri".into(),
+                _ => "mzd_echelonize_pluq".into(),
             }
         }
 
@@ -446,7 +448,7 @@ impl Arm for M4ri {
         {
             let _ = &self.generators[index];
             vec![Err((
-                "M4RI".to_owned(),
+                "M4RI".into(),
                 "built without GF2_M4RI_ROOT".to_owned(),
             ))]
         }

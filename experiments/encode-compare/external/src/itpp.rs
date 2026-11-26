@@ -6,7 +6,7 @@ pub(super) struct Itpp;
 
 #[cfg(gf2_itpp)]
 mod enabled {
-    use encode_compare::cutover::harness::{digest, Config};
+    use encode_compare::cutover::harness::{digest, Config, ConfigurationLabel};
     use std::ffi::c_void;
 
     extern "C" {
@@ -49,8 +49,8 @@ mod enabled {
     }
 
     impl Config for ItppConfig {
-        fn label(&self) -> String {
-            "BCH::encode systematic native batch (equal shape)".to_owned()
+        fn label(&self) -> ConfigurationLabel {
+            "BCH::encode systematic native batch (equal shape)".into()
         }
 
         fn call(&mut self) {
@@ -125,7 +125,7 @@ impl Arm for Itpp {
     }
 
     fn configs<'a>(&'a self, cell: &Cell, _messages: &'a [Vec<u64>]) -> Vec<Prepared<'a>> {
-        let skip = |reason: &str| vec![Err(("BCH::encode".to_owned(), reason.to_owned()))];
+        let skip = |reason: &str| vec![Err(("BCH::encode".into(), reason.to_owned()))];
         if cell.workload != Workload::W1 {
             return skip("IT++ survey arm has no W2 materialization route");
         }
