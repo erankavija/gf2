@@ -25,16 +25,22 @@ fn annotate(row: &str) -> Result<String, String> {
     Ok(format!("{row} fer_wilson95=[{lower:.3e},{upper:.3e}]"))
 }
 
+fn annotate_lines(input: &str) -> Result<Vec<String>, String> {
+    input.lines().map(annotate).collect()
+}
+
 fn main() {
     let mut row = String::new();
     if let Err(error) = io::stdin().read_to_string(&mut row) {
         eprintln!("cannot read AFF3CT result row: {error}");
         std::process::exit(1);
     }
-    let row = row.strip_suffix('\n').unwrap_or(&row);
-    let row = row.strip_suffix('\r').unwrap_or(row);
-    match annotate(row) {
-        Ok(row) => println!("{row}"),
+    match annotate_lines(&row) {
+        Ok(rows) => {
+            for row in rows {
+                println!("{row}");
+            }
+        }
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(1);
@@ -44,7 +50,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::annotate;
+    use super::{annotate, annotate_lines};
     use gf2_stats::intervals::wilson_interval;
     use tuning_campaign_support::abtest::Z_95;
 
@@ -65,5 +71,16 @@ mod tests {
     fn passes_aff3ct_error_rows_through_unchanged() {
         let row = "(EE) AFF3CT error: decoder failed";
         assert_eq!(annotate(row).unwrap(), row);
+    }
+
+    #[test]
+    fn annotates_multiple_lines_and_passes_non_result_lines_through() {
+        let result = "|| 1.2 | 100 | 32400 | 5 | 5.00% ||";
+        let error = "(EE) AFF3CT error: decoder failed";
+        let note = "progress: completed";
+        let rows = annotate_lines(&format!("{result}\n{error}\n{note}\n")).unwrap();
+        let expected = annotate(result).unwrap();
+
+        assert_eq!(rows, [expected, error.to_owned(), note.to_owned()]);
     }
 }
