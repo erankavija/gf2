@@ -91,6 +91,19 @@ pub struct Gf2mElement_<V: UintExt = u64> {
 /// Convenience alias: `Gf2mElement` is `Gf2mElement_<u64>`.
 pub type Gf2mElement = Gf2mElement_<u64>;
 
+#[cold]
+#[inline(never)]
+fn assert_same_params<V: UintExt>(
+    left: &FieldParams_<V>,
+    right: &FieldParams_<V>,
+    operation: &'static str,
+) {
+    assert!(
+        left == right,
+        "Cannot {operation} elements from different fields"
+    );
+}
+
 impl<V: UintExt> Gf2mField_<V> {
     /// Creates a new GF(2^m) field with the specified defining polynomial.
     ///
@@ -728,6 +741,16 @@ impl Gf2mField_ {
 }
 
 impl<V: UintExt> Gf2mElement_<V> {
+    /// Panics unless `rhs` belongs to this element's field. Descriptors are
+    /// compared by pointer first; separately constructed descriptors of one
+    /// field pass on their degree and defining polynomial.
+    #[inline(always)]
+    fn assert_same_field(&self, rhs: &Self, operation: &'static str) {
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            assert_same_params(&self.params, &rhs.params, operation);
+        }
+    }
+
     /// The cell caching this element's field identity, shared by every
     /// element and descriptor of the field.
     pub(crate) fn field_id_cell(&self) -> &OnceLock<FieldId> {
@@ -898,11 +921,13 @@ impl<V: UintExt> Gf2mElement_<V> {
 impl<V: UintExt> Add for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
+    /// Adds by XOR; the sum carries the left operand's descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn add(self, rhs: Self) -> Self::Output {
-        assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
-            "Cannot add elements from different fields"
-        );
+        self.assert_same_field(rhs, "add");
         Gf2mElement_ {
             value: self.value ^ rhs.value,
             params: Arc::clone(&self.params),
@@ -921,11 +946,14 @@ impl<V: UintExt> Add for Gf2mElement_<V> {
 impl<V: UintExt> Mul for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
+    /// Multiplies through the left operand's descriptor, which the product
+    /// carries.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn mul(self, rhs: Self) -> Self::Output {
-        assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
-            "Cannot multiply elements from different fields"
-        );
+        self.assert_same_field(rhs, "multiply");
 
         if self.value.is_zero() || rhs.value.is_zero() {
             return Gf2mElement_ {
@@ -1023,11 +1051,14 @@ impl<V: UintExt> Mul for Gf2mElement_<V> {
 impl<V: UintExt> Div for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
+    /// Divides through the left operand's descriptor, which the quotient
+    /// carries.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields or `rhs` is zero.
     fn div(self, rhs: Self) -> Self::Output {
-        assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
-            "Cannot divide elements from different fields"
-        );
+        self.assert_same_field(rhs, "divide");
 
         let inv = rhs.inverse().expect("division by zero");
         self * &inv
@@ -1077,6 +1108,12 @@ impl<V: UintExt> Neg for Gf2mElement_<V> {
 impl<V: UintExt> Sub for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
+    /// Subtracts as addition; the difference carries the left operand's
+    /// descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn sub(self, rhs: Self) -> Self::Output {
         self + rhs
     }
@@ -1126,21 +1163,25 @@ impl<V: UintExt> Div<&Gf2mElement_<V>> for Gf2mElement_<V> {
 
 // AddAssign — required by FiniteField trait (and Wide: AddAssign bound)
 impl<V: UintExt> AddAssign for Gf2mElement_<V> {
+    /// Adds by XOR in place, keeping `self`'s descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn add_assign(&mut self, rhs: Self) {
-        assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
-            "Cannot add elements from different fields"
-        );
+        self.assert_same_field(&rhs, "add");
         self.value ^= rhs.value;
     }
 }
 
 impl<V: UintExt> AddAssign<&Gf2mElement_<V>> for Gf2mElement_<V> {
+    /// Adds by XOR in place, keeping `self`'s descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operands belong to different fields.
     fn add_assign(&mut self, rhs: &Gf2mElement_<V>) {
-        assert!(
-            Arc::ptr_eq(&self.params, &rhs.params),
-            "Cannot add elements from different fields"
-        );
+        self.assert_same_field(rhs, "add");
         self.value ^= rhs.value;
     }
 }
