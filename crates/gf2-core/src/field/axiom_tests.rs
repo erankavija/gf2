@@ -1021,6 +1021,11 @@ fn check_identity_hint_agrees<F: FieldIdentity>(
 ) {
     runner
         .run(strategy, |a| {
+            prop_assert_eq!(
+                F::has_field_id_hint(),
+                F::field_id_hint().is_some(),
+                "has_field_id_hint() disagrees with field_id_hint()"
+            );
             if let Some(hint) = F::field_id_hint() {
                 prop_assert_eq!(hint, a.field_id(), "field_id_hint() != field_id()");
             }

@@ -1710,6 +1710,10 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FieldIdentity for ConstQuotient<
         FieldId::quotient(base_id, const_modulus_id::<R, C>().ok()?, Basis::Polynomial).ok()
     }
 
+    fn has_field_id_hint() -> bool {
+        true
+    }
+
     fn write_prime_coords(&self, out: &mut Vec<u64>) {
         out.clear();
         let mut buffer = Vec::new();
@@ -1822,8 +1826,8 @@ mod tests {
         QuotientField::new(Fp::<2>::zero(), gf16_modulus()).unwrap()
     }
 
-    /// Operands of one identity under distinct descriptors take the
-    /// canonicalizing path of the in-place operations and agree with the
+    /// Operands of one identity under distinct descriptors are read in place
+    /// by the in-place operations, which agree with the
     /// value-returning operators.
     #[test]
     fn in_place_operations_agree_across_distinct_descriptors() {

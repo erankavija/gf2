@@ -62,8 +62,9 @@ struct FieldParams_<V: UintExt = u64> {
     #[cfg(feature = "simd")]
     clmul_barrett_fn: Option<simd_gf2m::ClmulBarrettFn>,
     barrett_reducer: Option<BarrettReducer>,
-    /// The field's [`FieldId`], built on first request so identity checks
-    /// on encode and decode paths share one allocation.
+    /// The field's [`FieldId`], built when the descriptor is constructed so
+    /// no identity lookup allocates. It stays empty only for a defining
+    /// polynomial without its degree-`m` term, whose lookup then panics.
     field_id: OnceLock<FieldId>,
 }
 
@@ -166,6 +167,14 @@ impl<V: UintExt> Gf2mField_<V> {
                 field_id: OnceLock::new(),
             }),
         }
+        .with_cached_field_id()
+    }
+
+    fn with_cached_field_id(self) -> Self {
+        if let Ok(id) = crate::field::extension::gf2m_field_id(&self) {
+            let _ = self.params.field_id.set(id);
+        }
+        self
     }
 
     /// Returns the extension degree m.
@@ -255,7 +264,7 @@ impl<V: UintExt> Gf2mField_<V> {
                 #[cfg(feature = "simd")]
                 clmul_barrett_fn,
                 barrett_reducer,
-                field_id: OnceLock::new(),
+                field_id: self.params.field_id.clone(),
             }),
         }
     }

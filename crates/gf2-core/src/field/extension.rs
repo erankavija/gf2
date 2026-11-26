@@ -846,6 +846,16 @@ pub trait FieldIdentity: FiniteField<Characteristic = u64> {
         None
     }
 
+    /// Reports whether [`field_id_hint`](Self::field_id_hint) answers,
+    /// without building the identity.
+    ///
+    /// Callers that only branch on whether the type fixes its identity use
+    /// this; carriers whose hint answers override it with `true` so the
+    /// branch builds no [`FieldId`].
+    fn has_field_id_hint() -> bool {
+        Self::field_id_hint().is_some()
+    }
+
     /// Appends this element's canonical coordinates to `out`, which the
     /// implementation clears first.
     ///
@@ -889,7 +899,7 @@ fn binary_field_id_from_modulus(modulus: ModulusId) -> Result<FieldId, FieldErro
 /// [`FieldError::NonMonicModulus`] when the defining polynomial has no term
 /// of degree `field.degree()`, which violates the contract of
 /// [`Gf2mField_::new`].
-fn gf2m_field_id<V: UintExt>(field: &Gf2mField_<V>) -> Result<FieldId, FieldError> {
+pub(crate) fn gf2m_field_id<V: UintExt>(field: &Gf2mField_<V>) -> Result<FieldId, FieldError> {
     binary_field_id_from_modulus(gf2m_modulus_id(field)?)
 }
 
@@ -977,6 +987,10 @@ impl<const P: u64> FieldIdentity for Fp<P> {
 
     fn field_id_hint() -> Option<FieldId> {
         FieldId::prime(P).ok()
+    }
+
+    fn has_field_id_hint() -> bool {
+        true
     }
 
     fn write_prime_coords(&self, out: &mut Vec<u64>) {
@@ -1068,6 +1082,10 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> FieldIdentity for Gf2mWide<N, Cfg> 
         Some(gf2m_wide_field_id::<N, Cfg>())
     }
 
+    fn has_field_id_hint() -> bool {
+        true
+    }
+
     fn write_prime_coords(&self, out: &mut Vec<u64>) {
         out.clear();
         let words = self.words();
@@ -1115,6 +1133,10 @@ where
         binomial_field_id(&non_residue::<C>(), 2).ok()
     }
 
+    fn has_field_id_hint() -> bool {
+        true
+    }
+
     fn write_prime_coords(&self, out: &mut Vec<u64>) {
         out.clear();
         let mut buffer = Vec::new();
@@ -1153,6 +1175,10 @@ where
 
     fn field_id_hint() -> Option<FieldId> {
         binomial_field_id(&non_residue::<C>(), 3).ok()
+    }
+
+    fn has_field_id_hint() -> bool {
+        true
     }
 
     fn write_prime_coords(&self, out: &mut Vec<u64>) {

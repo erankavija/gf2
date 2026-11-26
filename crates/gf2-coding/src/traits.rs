@@ -607,7 +607,7 @@ pub mod block {
                 actual: outputs.len(),
             });
         }
-        let runtime_field = F::field_id_hint().is_none().then(|| zero.field_id());
+        let runtime_field = (!F::has_field_id_hint()).then(|| zero.field_id());
         for (message, output) in messages.iter().zip(outputs) {
             for (expected, actual) in [(k, message.len()), (n, output.len())] {
                 if expected != actual {
@@ -628,7 +628,7 @@ pub mod block {
         zero: &F,
         symbols: &S,
     ) -> Result<(), CodeError> {
-        if F::field_id_hint().is_some() {
+        if F::has_field_id_hint() {
             return Ok(());
         }
         validate_runtime_symbol_field(&zero.field_id(), symbols)
@@ -825,7 +825,7 @@ pub mod block {
             C::EncodeError: Send,
         {
             use std::num::NonZeroUsize;
-            assert!(C::Symbol::field_id_hint().is_some() || foreign_zero.is_some());
+            assert!(C::Symbol::has_field_id_hint() || foreign_zero.is_some());
             let mut workspace = code.encode_workspace().unwrap();
             let mut pools: Vec<_> = [1, 3, 66]
                 .into_iter()
