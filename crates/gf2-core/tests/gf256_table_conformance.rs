@@ -443,12 +443,35 @@ fn a_single_word_configuration_of_another_degree_declines_and_keeps_its_result()
 }
 
 #[test]
-fn a_mixed_field_context_declines_and_panics_exactly_as_the_scalar_path_does() {
-    /// Runs an axpy whose source elements come from a second field handle and
-    /// returns the panic message together with the lane the call selected.
-    fn mixed_context_axpy() -> (String, &'static str) {
+fn a_second_handle_of_the_field_declines_to_the_scalar_path_with_the_same_result() {
+    let guard = DISPATCH_LANE_MUTEX
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let home = Gf2mField::gf256();
+    let other = Gf2mField::gf256();
+    let source =
+        |field: &Gf2mField| FieldVec::from((0..8u64).map(|v| field.element(v)).collect::<Vec<_>>());
+    let coefficient = home.element(0x53);
+
+    let mut matched = source(&home);
+    matched.axpy(&coefficient, &source(&home));
+    let mut mixed = source(&home);
+    mixed.axpy(&coefficient, &source(&other));
+    let mixed_witness = last_gf256_table_lane();
+    drop(guard);
+
+    assert_eq!(mixed, matched);
+    assert_eq!(mixed_witness, GF256_SCALAR_LANE);
+}
+
+#[test]
+fn a_different_field_declines_and_panics_exactly_as_the_scalar_path_does() {
+    /// Runs an axpy whose source elements come from GF(2^8) under another
+    /// defining polynomial and returns the panic message together with the
+    /// lane the call selected.
+    fn mixed_field_axpy() -> (String, &'static str) {
         let home = Gf2mField::gf256();
-        let other = Gf2mField::gf256();
+        let other = Gf2mField::new(8, 0x11b);
         let mut y = FieldVec::from((0..8u64).map(|v| home.element(v)).collect::<Vec<_>>());
         let x = FieldVec::from((0..8u64).map(|v| other.element(v)).collect::<Vec<_>>());
         let coefficient = home.element(0x53);
@@ -456,7 +479,7 @@ fn a_mixed_field_context_declines_and_panics_exactly_as_the_scalar_path_does() {
         let panic = std::panic::catch_unwind(AssertUnwindSafe(|| {
             y.axpy(&coefficient, &x);
         }))
-        .expect_err("a mixed field context reaches the scalar path's assertion");
+        .expect_err("a different field reaches the scalar path's assertion");
         let message = panic
             .downcast_ref::<String>()
             .cloned()
@@ -472,9 +495,9 @@ fn a_mixed_field_context_declines_and_panics_exactly_as_the_scalar_path_does() {
     std::panic::set_hook(Box::new(|_| {}));
 
     let restore = force_scalar_gf256_table(true);
-    let (without_lane, without_lane_witness) = mixed_context_axpy();
+    let (without_lane, without_lane_witness) = mixed_field_axpy();
     force_scalar_gf256_table(restore);
-    let (with_lane, with_lane_witness) = mixed_context_axpy();
+    let (with_lane, with_lane_witness) = mixed_field_axpy();
 
     std::panic::set_hook(previous_hook);
     drop(guard);
