@@ -115,7 +115,7 @@ fatal ones, and the consumers differ in how they act on it:
   promotes out-of-memory to fatal. A fatal error writes a JSON diagnostic dump
   and aborts the run (`@/inv/accelerator-safe-fallback`).
 - The BCH batch syndrome evaluator in `gf2-coding` computes rows on the CPU
-  after a recoverable error and returns the fatal ones.
+  after a recoverable error and returns the fatal ones as `BchError::Device`.
 - `gf2_algebra::gpu` batch permanents and the product-code GPU BCJR engine
   selected by `TurboDecoderConfig::use_gpu_bcjr` panic on a HIP failure.
 
