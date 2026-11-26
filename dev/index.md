@@ -34,7 +34,9 @@ The workflow rules are in the JIT workflow section of
   checkout.
 - A code-repository document existing only on a branch is linked with
   `jit doc add --commit <branch-commit>` and re-linked unpinned when it lands.
-  Issue prose names a path removed from `main` as `<commit>:<path>` with a commit on `main` that holds it, and the checker's fault prints that spelling.
+  Issue prose and tracker Markdown documents name a path removed from `main`
+  as `<commit>:<path>` with a commit on `main` that holds it, and the
+  checker's fault prints that spelling.
 - A branch lands by the [landing flow](#landing-flow). A code-producing issue
   carries the `landed` gate (`code-task` preset).
 - A lead runs `scripts/tracker-snapshot` after each landing, the steward at the
