@@ -22,14 +22,10 @@
 //! constructed, and a workspace holds every buffer an encode writes.
 //!
 //! The contract covers every `gf2-core` symbol field that can carry a BCH
-//! code except one: prime fields, runtime binary extensions, `QuadraticExt`,
-//! `CubicExt`, compile-time and runtime quotient fields and their towers, and
-//! symbols built through a separately constructed descriptor of the code's
-//! field. The exception is [`Gf2mWide`](gf2_core::gf2m::Gf2mWide), whose
-//! multiplication allocates its product and reduction buffers: an RS code of
-//! designed distance 17 over `Gf2mWide<1, _>` with $m = 8$ requested 11268
-//! allocations for one `encode_systematic_with`. @/issue/e48a4651 makes that
-//! multiplication allocation-free.
+//! code: prime fields, runtime binary extensions,
+//! [`Gf2mWide`](gf2_core::gf2m::Gf2mWide), `QuadraticExt`, `CubicExt`,
+//! compile-time and runtime quotient fields and their towers, and symbols
+//! built through a separately constructed descriptor of the code's field.
 //! The field-generic path meets it through [`FiniteField::mul_add_assign`],
 //! [`FiniteField::neg_assign`] and [`Clone::clone_from`] with scratch the
 //! registers hold, so a symbol type that owns heap storage and keeps the
@@ -912,8 +908,11 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     ///
     /// # Complexity
     ///
-    /// Two allocations, together $O(r)$ words, plus each available family's
-    /// own preparation.
+    /// The packed binary representation makes two allocations, together
+    /// $O(\lceil r/64 \rceil)$ words; the field-generic one makes three, the
+    /// register, the low coefficients and the field scratch, together $O(r)$
+    /// elements, plus whatever cloning a symbol that owns heap storage
+    /// allocates. Each available family's own preparation comes on top.
     fn registers(plan: &SystematicPlan<'_, F>) -> EncodeRegisters<Self::Word> {
         let mut registers = EncodeRegisters {
             register: Vec::new(),
@@ -2971,9 +2970,7 @@ where
     /// The call is allocation-free: it makes zero heap allocations for the whole call, input
     /// validation included, on every call from the first, once the code, the
     /// workspace and the caller's symbols exist. Building those may allocate.
-    /// [`Gf2mWide`](gf2_core::gf2m::Gf2mWide) symbols are the one exception:
-    /// their multiplication allocates (@/issue/e48a4651). The
-    /// [module's allocation contract](self#allocation) lists the covered
+    /// The [module's allocation contract](self#allocation) lists the covered
     /// symbol fields.
     ///
     /// # Errors
@@ -3508,9 +3505,7 @@ where
     /// The call is allocation-free: it makes zero heap allocations for the whole call, input
     /// validation included, on every call from the first, once the code, the
     /// workspace and the caller's symbols exist. Building those may allocate.
-    /// [`Gf2mWide`](gf2_core::gf2m::Gf2mWide) symbols are the one exception:
-    /// their multiplication allocates (@/issue/e48a4651). The
-    /// [module's allocation contract](self#allocation) lists the covered
+    /// The [module's allocation contract](self#allocation) lists the covered
     /// symbol fields.
     fn encode_batch_into(
         &self,
@@ -3570,9 +3565,7 @@ where
     /// The call is allocation-free: it makes zero heap allocations for the whole call, input
     /// validation included, on every call from the first, once the code, the
     /// workspace and the caller's symbols exist. Building those may allocate.
-    /// [`Gf2mWide`](gf2_core::gf2m::Gf2mWide) symbols are the one exception:
-    /// their multiplication allocates (@/issue/e48a4651). The
-    /// [module's allocation contract](self#allocation) lists the covered
+    /// The [module's allocation contract](self#allocation) lists the covered
     /// symbol fields.
     fn encode_batch_into(
         &self,

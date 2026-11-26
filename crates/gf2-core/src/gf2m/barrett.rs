@@ -205,75 +205,53 @@ pub fn naive_reduce(product: u128, modulus: u128, degree: u32) -> u64 {
 /// `[u64; N]` with its implicit leading 1 at bit `m` dropped (i.e. only the low
 /// m bits of mu are returned, following the same `Gf2mWideConfig::MODULUS` convention).
 ///
-/// # Panics
-///
-/// Panics if `m` is 0 or greater than `64 * N`.
-fn compute_mu_wide<const N: usize>(modulus_words: &[u64; N], m: u32) -> [u64; N] {
-    assert!(
-        m > 0 && (m as usize) <= 64 * N,
-        "compute_mu_wide: m must be in 1..={n64}",
-        n64 = 64 * N
-    );
-
-    // Long division of x^(2m) by P(x) over GF(2). The remainder needs 2m+1
-    // bits; `[u64; 2*N+1]` is not expressible on stable Rust, so it is a Vec,
-    // allocated once per reducer construction.
-    let total_bits = 2 * m as usize + 1;
-    let total_words = total_bits.div_ceil(64);
-
-    let mut remainder = vec![0u64; total_words];
-    let top_word = (2 * m as usize) / 64;
-    let top_bit = (2 * m as usize) % 64;
-    remainder[top_word] |= 1u64 << top_bit;
+/// The caller guarantees `1 <= m <= 64 * N`.
+const fn compute_mu_wide<const N: usize>(modulus_words: &[u64; N], m: u32) -> [u64; N] {
+    // The dividend x^(2m) and every partial remainder fit in 2m + 1 <= 128N + 1
+    // bits; `[u64; 2 * N + 1]` is not expressible on stable Rust, so the
+    // remainder spans three N-word rows, word w at `[w / N][w % N]`.
+    let mut remainder = [[0u64; N]; 3];
+    let m = m as usize;
+    xor_bit(&mut remainder, 2 * m);
 
     let mut quotient = [0u64; N];
 
-    // Process quotient bits from degree m down to 0 (the i-th quotient bit
-    // corresponds to position m+i in the dividend).
-    for i in (0..=m).rev() {
-        let bit_pos = (m + i) as usize;
+    // Quotient bit i, from i = m down to 0, sits at dividend position m + i.
+    let mut i = m + 1;
+    while i > 0 {
+        i -= 1;
+        let bit_pos = m + i;
         let w = bit_pos / 64;
-        let b = bit_pos % 64;
-        if w >= remainder.len() {
-            continue;
-        }
-        if (remainder[w] >> b) & 1 == 1 {
-            // Set quotient bit at position i (but i == m means the implicit
-            // leading bit, which we drop from the stored representation).
+        if (remainder[w / N][w % N] >> (bit_pos % 64)) & 1 == 1 {
+            // Bit m of the quotient is the implicit leading one, not stored.
             if i < m {
-                let qw = (i as usize) / 64;
-                let qb = (i as usize) % 64;
-                quotient[qw] |= 1u64 << qb;
+                quotient[i / 64] |= 1u64 << (i % 64);
             }
-            // XOR in P << i, aligning its implicit high bit with bit_pos.
-            let p_shift = i as usize;
-            let p_word_shift = p_shift / 64;
-            let p_bit_shift = (p_shift % 64) as u32;
-            #[allow(clippy::needless_range_loop)]
-            for j in 0..N {
-                let dst = j + p_word_shift;
-                if dst >= remainder.len() {
-                    break;
+            // XOR in P << i: the stored low bits, then the implicit high bit,
+            // which lands at bit_pos and clears it.
+            let word_shift = i / 64;
+            let bit_shift = i % 64;
+            let mut j = 0;
+            while j < N {
+                let dst = j + word_shift;
+                remainder[dst / N][dst % N] ^= modulus_words[j] << bit_shift;
+                if bit_shift != 0 {
+                    let next = dst + 1;
+                    remainder[next / N][next % N] ^= modulus_words[j] >> (64 - bit_shift);
                 }
-                remainder[dst] ^= modulus_words[j] << p_bit_shift;
-                if p_bit_shift != 0 && dst + 1 < remainder.len() {
-                    remainder[dst + 1] ^= modulus_words[j] >> (64 - p_bit_shift);
-                }
+                j += 1;
             }
-            // XOR the implicit high bit of P, which lands at bit_pos and clears it.
-            if p_bit_shift == 0 {
-                remainder[w] ^= 1u64 << b;
-            } else {
-                let hi_word = bit_pos / 64;
-                let hi_bit = bit_pos % 64;
-                if hi_word < remainder.len() {
-                    remainder[hi_word] ^= 1u64 << hi_bit;
-                }
-            }
+            xor_bit(&mut remainder, bit_pos);
         }
     }
 
     quotient
+}
+
+/// Flips bit `bit` of the three-row remainder of [`compute_mu_wide`].
+const fn xor_bit<const N: usize>(remainder: &mut [[u64; N]; 3], bit: usize) {
+    let w = bit / 64;
+    remainder[w / N][w % N] ^= 1u64 << (bit % 64);
 }
 
 /// Precomputed Barrett reduction constants for an N-word GF(2^m) field.
@@ -327,35 +305,29 @@ impl<const N: usize> BarrettReducerWide<N> {
     /// convention as `Gf2mWideConfig::MODULUS`). `m` must satisfy
     /// `64*(N-1) < m <= 64*N`.
     ///
+    /// `const`, so the reducer of a configuration known at compile time is a
+    /// constant; [`crate::gf2m::Gf2mWide`] reaches its reducer this way.
+    ///
     /// # Panics
     ///
     /// Panics unless `64*(N-1) < m <= 64*N`, or if bit `m` is set in
-    /// `modulus`.
+    /// `modulus`; in const evaluation the panic is a compile error.
     ///
     /// # Complexity
     ///
     /// O(m · N) word operations for the long division that computes mu.
-    pub fn new(modulus: [u64; N], m: u32) -> Self {
+    pub const fn new(modulus: [u64; N], m: u32) -> Self {
         // `N == 0` fails here too: the range is then empty.
         assert!(
             (m as usize) > 64 * N.saturating_sub(1) && (m as usize) <= 64 * N,
-            "BarrettReducerWide: m must be in {lo}..={hi}",
-            lo = 64 * N.saturating_sub(1) + 1,
-            hi = 64 * N
+            "BarrettReducerWide: m must satisfy 64 * (N - 1) < m <= 64 * N"
         );
-        // The implicit leading bit at position m must not be set in the stored
-        // low bits. Position m is at word m/64, bit (m%64). For m == 64*N the
-        // bit would be in word N (out of range), so we only check when in range.
-        if (m as usize) < 64 * N {
-            let w = (m as usize) / 64;
-            let b = (m as usize) % 64;
-            assert_eq!(
-                (modulus[w] >> b) & 1,
-                0,
-                "BarrettReducerWide: modulus must not have its leading bit set at position {m}; \
-                 store only the low m bits (implicit-leading-one convention)"
-            );
-        }
+        // Bit m lies inside the stored words unless m == 64 * N.
+        assert!(
+            (m as usize) == 64 * N || (modulus[(m as usize) / 64] >> (m % 64)) & 1 == 0,
+            "BarrettReducerWide: modulus must not have its leading bit set at position m; \
+             store only the low m bits (implicit-leading-one convention)"
+        );
         let mu = compute_mu_wide(&modulus, m);
         BarrettReducerWide { modulus, mu, m }
     }
@@ -392,7 +364,8 @@ impl<const N: usize> BarrettReducerWide<N> {
     ///
     /// # Complexity
     ///
-    /// O(N²) word-level operations, matching [`BarrettReducerWide::reduce`].
+    /// O(N²) word-level operations, matching [`BarrettReducerWide::reduce`],
+    /// on a `2N`-word stack scratch; no heap allocation.
     pub fn reduce_slice(&self, product: &[u64]) -> [u64; N] {
         assert_eq!(
             product.len(),
@@ -410,16 +383,20 @@ impl<const N: usize> BarrettReducerWide<N> {
         // Step 1: q1 = product >> (m - 1). Only the low N words are needed.
         let q1: [u64; N] = slice_wide_shr_2n_to_n::<N>(product, m - 1);
 
+        // `[u64; 2 * N]` is not expressible on stable Rust; two N-word rows
+        // flatten to the 2N-word stack scratch both products share.
+        let mut scratch = [[0u64; N]; 2];
+        let scratch = scratch.as_flattened_mut();
+
         // Step 2: q2 = q1 * mu (with implicit leading bit of mu at position m).
-        let mut q2 = vec![0u64; 2 * N];
-        slice_clmul_wide_with_implicit_high::<N>(&q1, &self.mu, m, &mut q2);
+        slice_clmul_wide_with_implicit_high::<N>(&q1, &self.mu, m, scratch);
 
         // Step 3: q3 = q2 >> (m + 1).
-        let q3: [u64; N] = slice_wide_shr_2n_to_n::<N>(&q2, m + 1);
+        let q3: [u64; N] = slice_wide_shr_2n_to_n::<N>(scratch, m + 1);
 
         // Step 4: r = product XOR (q3 * modulus).
-        let mut q3p = vec![0u64; 2 * N];
-        slice_clmul_wide_with_implicit_high::<N>(&q3, &self.modulus, m, &mut q3p);
+        slice_clmul_wide_with_implicit_high::<N>(&q3, &self.modulus, m, scratch);
+        let q3p = scratch;
 
         let mut r = [0u64; N];
         for i in 0..N {
@@ -1112,13 +1089,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "m must be in 65..=128")]
+    #[should_panic(expected = "m must satisfy 64 * (N - 1) < m <= 64 * N")]
     fn test_wide_new_rejects_degree_below_top_word_n2_m64() {
         let _ = BarrettReducerWide::<2>::new([0x1bu64, 0u64], 64);
     }
 
     #[test]
-    #[should_panic(expected = "m must be in 65..=128")]
+    #[should_panic(expected = "m must satisfy 64 * (N - 1) < m <= 64 * N")]
     fn test_wide_new_rejects_degree_one_n2() {
         let _ = BarrettReducerWide::<2>::new([1u64, 0u64], 1);
     }

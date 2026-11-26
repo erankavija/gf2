@@ -230,23 +230,10 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
     });
 
     // Compile-time extension fields as symbol fields.
-    // Gf2mWide multiplication allocates its product and reduction buffers
-    // on every call, so this case asserts a nonzero count; @/issue/e48a4651
-    // makes that multiplication allocation-free and flips it to zero.
-    let wide = const_rs::<Gf2mWide<1, Gf256Cfg>>(17);
-    let k = wide.k();
-    let (single, batch) = measure_first_encodes("Gf2mWide GF(2^8)", &wide, || {
-        field_messages(
-            &(0..256)
-                .map(Gf2mWide::<1, Gf256Cfg>::from_u64)
-                .collect::<Vec<_>>(),
-            k,
-        )
-    });
-    assert!(
-        !single.counts.is_zero() && !batch.counts.is_zero(),
-        "Gf2mWide GF(2^8) multiplication now reaches no allocator: \
-         assert zero here and close @/issue/e48a4651's criterion"
+    assert_const_rs::<Gf2mWide<1, Gf256Cfg>>(
+        "Gf2mWide GF(2^8)",
+        || (0..256).map(Gf2mWide::<1, Gf256Cfg>::from_u64).collect(),
+        17,
     );
     assert_const_rs::<ConstQuotient<2, Gf9QuotientCfg>>(
         "ConstQuotient GF(9)",
