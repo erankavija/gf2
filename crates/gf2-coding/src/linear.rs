@@ -1162,7 +1162,7 @@ mod canonical_traits_tests {
         let canonical_generator = block::GeneratorMatrixAccess::generator_matrix(&code).unwrap();
         let v1_generator = V1Generator::generator_matrix(&code);
         assert_eq!(v1_generator, canonical_generator);
-        assert!(V1Generator::is_systematic(&code));
+        assert!(!V1Generator::is_systematic(&code));
     }
 
     #[test]

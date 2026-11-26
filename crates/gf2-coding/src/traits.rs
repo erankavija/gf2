@@ -1950,7 +1950,9 @@ pub mod compat {
             /// The default implementation materializes the generator and
             /// tests whether its first `k` columns form the identity, which
             /// costs O(k²) bit reads on top of that materialization. An
-            /// implementation that knows the answer overrides it.
+            /// implementation that knows the answer overrides it. A code
+            /// that records another message order answers `false` through
+            /// the blanket adapter.
             ///
             /// # Panics
             ///
@@ -2022,6 +2024,8 @@ where
     fn is_systematic(&self) -> bool {
         block::GeneratorMatrixAccess::is_systematic(self)
             .unwrap_or_else(|error| panic!("canonical systematicity access failed: {error}"))
+            && block::GeneratorMatrixAccess::has_canonical_message_order(self)
+                .unwrap_or_else(|error| panic!("canonical message-order access failed: {error}"))
     }
 }
 
@@ -2992,6 +2996,13 @@ mod block_conformance_tests {
             message.set(index, true);
         }
         conformance::binary_v1_encoder_agrees(&code, &message);
+    }
+
+    #[test]
+    fn binary_v1_systematicity_requires_canonical_hamming_order() {
+        let code = LinearBlockCode::hamming(3);
+        // Hamming's identity columns are the non-power-of-two columns, not the first k.
+        assert!(!V1GeneratorMatrixAccess::is_systematic(&code));
     }
 
     /// Version-1 consumers keep passing codes as trait objects, so the
