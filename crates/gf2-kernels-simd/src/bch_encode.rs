@@ -166,39 +166,49 @@ pub const FOLD_UNROLLED_WORDS: usize = 4;
 /// the accumulator hold it unreduced.
 pub type BchFoldChunksFn = fn(&mut [u64], &[u64], &[u64]);
 
-/// Carry-less-multiply fold of a run of 64-coefficient blocks into one
-/// frame's remainder in the reflected domain, reducing at the low end.
+/// Carry-less-multiply fold of equal-length runs of 64-coefficient blocks
+/// into independent frames' remainders in the reflected domain, reducing at
+/// the low end.
 ///
-/// The arguments are `(register, generator, inverse, blocks)`:
+/// The arguments are `(registers, generator, inverse, blocks, frames)`:
 ///
-/// - `register` holds the running remainder $S$ packed little-endian in
-///   $W$ words, clear at and above degree $r$, where $r$ is the generator's
-///   degree and $W = \lceil r/64 \rceil$.
+/// - `registers` holds one remainder $S$ per frame, frame-major, each packed
+///   little-endian in $W$ words and clear at and above degree $r$, where $r$
+///   is the generator's degree and $W = \lceil r/64 \rceil$.
 /// - `generator` holds the whole generator $G$, its $x^r$ coefficient
-///   included, in $W + 1$ words, with $G(0) = 1$.
+///   included, in $W + 1$ words, with $G(0) = 1$. Its top word is zero or
+///   one, since $r \le 64 W$.
 /// - `inverse` is [`fold_reflected_inverse`] of `generator[0]`, the
 ///   inverse of $G$ modulo $x^{64}$.
-/// - `blocks` are consecutive blocks of the frame, the lowest degrees first,
-///   bit $j$ of a block holding the coefficient of its degree $j$.
+/// - `blocks` holds one run of blocks per frame, frame-major and of equal
+///   length, the lowest degrees first, bit $j$ of a block holding the
+///   coefficient of its degree $j$.
 ///
-/// Each block $b$ advances $S \leftarrow (S + b)\, x^{-64} \bmod G$: with
-/// $U = S + b$, the quotient $q = U \cdot G^{-1} \bmod x^{64}$ makes the low
-/// word of $U + q G$ vanish, and dropping that word divides by $x^{64}$.
-/// The degree stays below $r$ for every $r \ge 1$. After blocks
+/// Each block $b$ advances its frame's $S \leftarrow (S + b)\, x^{-64} \bmod G$:
+/// with $U = S + b$, the quotient $q = U \cdot G^{-1} \bmod x^{64}$ makes
+/// the low word of $U + q G$ vanish, and dropping that word divides by
+/// $x^{64}$. The degree stays below $r$ for every $r \ge 1$. After blocks
 /// $b_0, \ldots, b_{N-1}$ from zero, $S = \sum_t b_t x^{64 t} \cdot x^{-64N}
 /// \bmod G$. Folding a reflected message $m^*$ under the reflected generator
 /// $g^*$ this way, with $m^*$ shifted so that $64N$ is its length, yields the
 /// reflected remainder directly, which is what lets a caller holding
 /// reversed-order coefficients reduce them without reversing a word.
+/// Existing remainders are advanced in place, so a caller can continue a
+/// frame with another run, and independent frames' chains are interleaved
+/// up to the multiplier's depth.
 ///
 /// # Panics
 ///
-/// Panics when `register` is empty or `generator` is not one word longer.
+/// Panics when `generator` holds fewer than two words, when `registers` is
+/// not `frames` remainders of one word fewer, or when `blocks` cannot be
+/// split evenly across the frames. With zero frames, both buffers must be
+/// empty.
 ///
 /// # Complexity
 ///
-/// $2 + \lceil r/64 \rceil$ carry-less multiplies per block.
-pub type BchFoldReflectedFn = fn(&mut [u64], &[u64], u64, &[u64]);
+/// $1 + \lceil r/64 \rceil$ carry-less multiplies per block up to
+/// [`FOLD_UNROLLED_WORDS`] remainder words, and one more beyond.
+pub type BchFoldReflectedFn = fn(&mut [u64], &[u64], u64, &[u64], usize);
 
 /// The inverse modulo $x^{64}$ of a polynomial whose low 64 coefficients are
 /// `low`, the `inverse` [`BchFoldReflectedFn`] reduces through.
@@ -381,8 +391,8 @@ pub struct BchEncodeFns {
     pub fold_frames: BchFoldFramesFn,
     /// Folds whole chunks of message blocks into an unreduced accumulator.
     pub fold_chunks: BchFoldChunksFn,
-    /// Folds a run of reflected message blocks into one frame's reflected
-    /// remainder, lowest degrees first.
+    /// Folds runs of reflected message blocks into independent frames'
+    /// reflected remainders, lowest degrees first.
     pub fold_reflected: BchFoldReflectedFn,
     /// Independent carry-less multiplies `fold_chunks` needs in flight to
     /// keep its multiplier busy, which [`fold_accumulators`] reads.
@@ -681,17 +691,22 @@ fn fold_chunks_pclmul_safe(state: &mut [u64], constants: &[u64], blocks: &[u64])
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn fold_reflected_pclmul_safe(
-    register: &mut [u64],
+    registers: &mut [u64],
     generator: &[u64],
     inverse: u64,
     blocks: &[u64],
+    frames: usize,
 ) {
     // SAFETY: `detect_x86` publishes this pointer only when
     // `is_x86_feature_detected!("pclmulqdq")` and
     // `is_x86_feature_detected!("sse4.1")` both hold, which together are the
     // whole safety condition of `x86::bch_encode::fold_reflected_pclmul`; the
     // kernel decides the buffer geometry itself.
-    unsafe { crate::x86::bch_encode::fold_reflected_pclmul(register, generator, inverse, blocks) }
+    unsafe {
+        crate::x86::bch_encode::fold_reflected_pclmul(
+            registers, generator, inverse, blocks, frames,
+        );
+    }
 }
 
 /// Reads the 64 packed coefficients starting at `offset`, bit $j$ carrying
@@ -1193,7 +1208,9 @@ pub fn fold_chunks_scalar(state: &mut [u64], constants: &[u64], blocks: &[u64]) 
     );
 }
 
-/// [`BchFoldReflectedFn`] over the carry-less multiply `mul`.
+/// [`BchFoldReflectedFn`] over the carry-less multiply `mul`, unrolled by
+/// remainder width up to [`FOLD_UNROLLED_WORDS`] with independent frames
+/// interleaved when `ACCELERATED`.
 ///
 /// Both arms of the bundle are this function, differing only in `mul`.
 ///
@@ -1201,37 +1218,137 @@ pub fn fold_chunks_scalar(state: &mut [u64], constants: &[u64], blocks: &[u64]) 
 ///
 /// Panics as [`BchFoldReflectedFn`] states.
 #[inline(always)]
-pub(crate) fn fold_reflected_over<M>(
+pub(crate) fn fold_reflected_over<M, const ACCELERATED: bool>(
     mul: M,
-    register: &mut [u64],
+    registers: &mut [u64],
     generator: &[u64],
     inverse: u64,
     blocks: &[u64],
+    frames: usize,
 ) where
     M: Fn(u64, u64) -> u128,
 {
-    let words = register.len();
+    let words = generator.len().saturating_sub(1);
     assert!(words > 0, "a fold needs a generator of positive degree");
     assert_eq!(
-        generator.len(),
-        words + 1,
-        "the generator takes one word more than the {words}-word remainder"
+        Some(registers.len()),
+        frames.checked_mul(words),
+        "wrong frame remainder shape"
     );
-    for &block in blocks {
-        let entering = register[0] ^ block;
-        let quotient = mul(entering, inverse) as u64;
-        // U + qG has a zero low word; word i of the result is its word i + 1.
-        let low = mul(quotient, generator[0]);
-        debug_assert_eq!(low as u64, entering);
-        let mut carry = (low >> 64) as u64;
-        for index in 1..=words {
-            let product = mul(quotient, generator[index]);
-            let above = if index < words { register[index] } else { 0 };
-            register[index - 1] = above ^ product as u64 ^ carry;
-            carry = (product >> 64) as u64;
-        }
-        debug_assert_eq!(carry, 0);
+    if frames == 0 {
+        assert!(blocks.is_empty(), "a run without frames must be empty");
+        return;
     }
+    assert!(blocks.len().is_multiple_of(frames), "unequal frame runs");
+    let run = blocks.len() / frames;
+    if run == 0 {
+        return;
+    }
+    let top = generator[words];
+    debug_assert!(top <= 1, "the generator's top word is zero or one");
+
+    macro_rules! width {
+        ($words:literal) => {{
+            let low: &[u64; $words] = generator[..$words].try_into().expect("checked width");
+            if ACCELERATED {
+                fold_reflected_words::<_, $words, { FOLD_PCLMUL_IN_FLIGHT.div_ceil(1 + $words) }>(
+                    &mul, registers, low, top, inverse, blocks, run,
+                );
+            } else {
+                fold_reflected_words::<_, $words, FOLD_SCALAR_IN_FLIGHT>(
+                    &mul, registers, low, top, inverse, blocks, run,
+                );
+            }
+        }};
+    }
+    match words {
+        1 => width!(1),
+        2 => width!(2),
+        3 => width!(3),
+        4 => width!(4),
+        _ => {
+            for (register, frame) in registers
+                .chunks_exact_mut(words)
+                .zip(blocks.chunks_exact(run))
+            {
+                for &block in frame {
+                    let quotient = mul(register[0] ^ block, inverse) as u64;
+                    // U + qG has a zero low word; word i of the result is
+                    // its word i + 1.
+                    let mut carry = (mul(quotient, generator[0]) >> 64) as u64;
+                    for index in 1..=words {
+                        let product = mul(quotient, generator[index]);
+                        let above = if index < words { register[index] } else { 0 };
+                        register[index - 1] = above ^ product as u64 ^ carry;
+                        carry = (product >> 64) as u64;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// [`fold_reflected_over`] for remainders of `W` words held in local
+/// arrays, `F` frames advanced in lockstep.
+#[inline(always)]
+fn fold_reflected_words<M, const W: usize, const F: usize>(
+    mul: &M,
+    registers: &mut [u64],
+    low: &[u64; W],
+    top: u64,
+    inverse: u64,
+    blocks: &[u64],
+    run: usize,
+) where
+    M: Fn(u64, u64) -> u128,
+{
+    let (registers, _) = registers.as_chunks_mut::<W>();
+    let (groups, remainder) = registers.as_chunks_mut::<F>();
+    let span = run * F;
+    let (full, partial) = blocks.split_at(groups.len() * span);
+    for (group, frame_blocks) in groups.iter_mut().zip(full.chunks_exact(span)) {
+        let mut state = *group;
+        for index in 0..run {
+            for (frame, register) in state.iter_mut().enumerate() {
+                let block = frame_blocks[frame * run + index];
+                fold_reflected_step(mul, register, low, top, inverse, block);
+            }
+        }
+        *group = state;
+    }
+    for (register, frame) in remainder.iter_mut().zip(partial.chunks_exact(run)) {
+        let mut state = *register;
+        for &block in frame {
+            fold_reflected_step(mul, &mut state, low, top, inverse, block);
+        }
+        *register = state;
+    }
+}
+
+/// One block of [`BchFoldReflectedFn`] for a `W`-word remainder. The
+/// generator's top word `top` is zero or one, so its product with the
+/// quotient needs no multiply.
+#[inline(always)]
+fn fold_reflected_step<M, const W: usize>(
+    mul: &M,
+    register: &mut [u64; W],
+    low: &[u64; W],
+    top: u64,
+    inverse: u64,
+    block: u64,
+) where
+    M: Fn(u64, u64) -> u128,
+{
+    let quotient = mul(register[0] ^ block, inverse) as u64;
+    let products: [u128; W] = core::array::from_fn(|index| mul(quotient, low[index]));
+    *register = core::array::from_fn(|index| {
+        let carried = (products[index] >> 64) as u64;
+        if index + 1 < W {
+            register[index + 1] ^ products[index + 1] as u64 ^ carried
+        } else {
+            (quotient & top.wrapping_neg()) ^ carried
+        }
+    });
 }
 
 /// Portable [`BchFoldReflectedFn`] over [`crate::clmul_u64_scalar`], the
@@ -1243,19 +1360,21 @@ pub(crate) fn fold_reflected_over<M>(
 ///
 /// # Complexity
 ///
-/// $2 + \lceil r/64 \rceil$ portable carry-less multiplies per block.
+/// That of [`BchFoldReflectedFn`], over portable carry-less multiplies.
 pub fn fold_reflected_scalar(
-    register: &mut [u64],
+    registers: &mut [u64],
     generator: &[u64],
     inverse: u64,
     blocks: &[u64],
+    frames: usize,
 ) {
-    fold_reflected_over(
+    fold_reflected_over::<_, false>(
         crate::clmul_scalar::clmul_u64_scalar,
-        register,
+        registers,
         generator,
         inverse,
         blocks,
+        frames,
     );
 }
 
@@ -1761,7 +1880,7 @@ mod tests {
                 for run in [1usize, 2, 5] {
                     let mut register = vec![0u64; words];
                     for chunk in message.chunks(run) {
-                        (fns.fold_reflected)(&mut register, &generator, inverse, chunk);
+                        (fns.fold_reflected)(&mut register, &generator, inverse, chunk, 1);
                     }
                     // S x^{64N} is congruent to the message polynomial.
                     let mut shifted = vec![false; 64 * blocks];
@@ -1800,21 +1919,29 @@ mod tests {
         let fns = crate::contract::require_detected("bch_encode::detect()", detect());
         let mut seeded = Seeded(0x9d1c_580c_0000_0002);
         for redundancy in [1usize, 63, 64, 65, 192, 256, 257, 300] {
+            let words = redundancy.div_ceil(64);
             let generator = reflected_generator(&mut seeded, redundancy);
             let inverse = fold_reflected_inverse(generator[0]);
             for length in [0usize, 1, 63, 64, 65] {
-                let blocks: Vec<u64> = (0..length).map(|_| seeded.next()).collect();
-                let mut expected = vec![0u64; redundancy.div_ceil(64)];
-                let mut produced = expected.clone();
-                for &block in &blocks {
-                    fold_reflected_scalar(&mut expected, &generator, inverse, &[block]);
+                for frames in [1usize, 3, 8] {
+                    let blocks: Vec<u64> = (0..length * frames).map(|_| seeded.next()).collect();
+                    let mut expected = vec![0u64; words * frames];
+                    for (register, frame) in expected
+                        .chunks_exact_mut(words)
+                        .zip(blocks.chunks(length.max(1)))
+                    {
+                        for &block in frame.iter().take(length) {
+                            fold_reflected_scalar(register, &generator, inverse, &[block], 1);
+                        }
+                    }
+                    let mut produced = vec![0u64; words * frames];
+                    (fns.fold_reflected)(&mut produced, &generator, inverse, &blocks, frames);
+                    assert_eq!(
+                        produced, expected,
+                        "{} diverged at r={redundancy}, {frames} frames of {length} blocks",
+                        fns.name
+                    );
                 }
-                (fns.fold_reflected)(&mut produced, &generator, inverse, &blocks);
-                assert_eq!(
-                    produced, expected,
-                    "{} diverged at r={redundancy}, {length} blocks",
-                    fns.name
-                );
             }
         }
     }

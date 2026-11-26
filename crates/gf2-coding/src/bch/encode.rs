@@ -2375,15 +2375,22 @@ impl ReflectedBlockFold<'_> {
         while block < blocks {
             let take = run.len().min(blocks - block);
             for (slot, index) in run[..take].iter_mut().zip(block..) {
-                *slot = if index == 0 {
-                    coefficients[0] << shift
-                } else {
-                    packed_window(coefficients, 64 * index - shift)
-                };
+                *slot = reflected_block(coefficients, index, shift);
             }
-            (self.fold)(register, self.generator, self.inverse, &run[..take]);
+            (self.fold)(register, self.generator, self.inverse, &run[..take], 1);
             block += take;
         }
+    }
+}
+
+/// Block `index` of the reflected message words `coefficients` shifted up
+/// by `shift` coordinates: user coordinates from `64 * index - shift`, those
+/// below zero reading as zero.
+fn reflected_block(coefficients: &[u64], index: usize, shift: usize) -> u64 {
+    if index == 0 {
+        coefficients[0] << shift
+    } else {
+        packed_window(coefficients, 64 * index - shift)
     }
 }
 
@@ -2414,17 +2421,43 @@ fn packed_fold_frames(
     let (blocks, scratch) = scratch.split_at_mut(capacity * run);
     let assembled = &mut scratch[..plan.length().div_ceil(64)];
     if plan.layout() == SystematicLayout::MessageParityDescending {
-        // Each frame folds on its own in the reflected domain.
-        let block_fold = ReflectedBlockFold {
-            fold: encode_kernels().fold_reflected,
-            generator: &head[FOLD_HEADER_WORDS..],
-            inverse: head[4],
-        };
-        let register = &mut remainders[..words];
-        let run = &mut blocks[..run];
-        for (message, codeword) in messages.iter().zip(codewords) {
-            block_fold.reduce(plan, message, run, register);
-            packed_place_fold_codeword(plan, message.words(), register, assembled, codeword);
+        // The reflected block fold of [`ReflectedBlockFold::reduce`], a group
+        // of frames in lockstep from the group's lowest nonzero block.
+        let fold = encode_kernels().fold_reflected;
+        let generator = &head[FOLD_HEADER_WORDS..];
+        let inverse = head[4];
+        let shift = dimension.next_multiple_of(64) - dimension;
+        let total = (dimension + shift) / 64;
+        for (messages, codewords) in messages
+            .chunks(capacity)
+            .zip(codewords.chunks_mut(capacity))
+        {
+            let frames = messages.len();
+            let remainders = &mut remainders[..frames * words];
+            remainders.fill(0);
+            let mut block = messages
+                .iter()
+                .filter_map(BitVec::find_first_set)
+                .min()
+                .map_or(total, |first| (first + shift) / 64);
+            while block < total {
+                let take = run.min(total - block);
+                let blocks = &mut blocks[..frames * take];
+                for (frame, message) in blocks.chunks_exact_mut(take).zip(messages) {
+                    for (slot, index) in frame.iter_mut().zip(block..) {
+                        *slot = reflected_block(message.words(), index, shift);
+                    }
+                }
+                fold(remainders, generator, inverse, blocks, frames);
+                block += take;
+            }
+            for ((message, codeword), remainder) in messages
+                .iter()
+                .zip(codewords)
+                .zip(remainders.chunks_exact(words))
+            {
+                packed_place_fold_codeword(plan, message.words(), remainder, assembled, codeword);
+            }
         }
         return;
     }
