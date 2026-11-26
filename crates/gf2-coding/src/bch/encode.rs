@@ -3550,7 +3550,6 @@ mod tests {
         }
     }
 
-    /// Bit `i` of a packed register.
     fn packed_bit(register: &[u64], i: usize) -> bool {
         (register[i / 64] >> (i % 64)) & 1 == 1
     }
