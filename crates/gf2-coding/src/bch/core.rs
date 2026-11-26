@@ -2222,7 +2222,6 @@ mod canonical_decoder_tests {
             }
         }
 
-        /// The first offending frame is the one reported.
         #[test]
         fn the_first_wrong_length_frame_is_reported() {
             let code = narrow_sense(4, 0b10011, 5);
