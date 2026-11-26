@@ -37,7 +37,7 @@ commit of this repository. Each revision is extracted with `git archive` under
 [`cutover/main.rs`](cutover/main.rs), the harness and its adapter:
 [`cutover/pre.rs`](cutover/pre.rs) over the legacy `BchEncoder::encode_batch`
 and `BchCode::generator_matrix`, and [`src/cutover/current.rs`](src/cutover/current.rs)
-over the current API. `pre.rs` compiles only against the pre-cutover API. Both
+over the current API. The pre-cutover adapter compiles only against the pre-cutover API. Both
 write the descending `[message | parity]` layout. The current W1 arm times
 `BatchEncoder::encode_batch_into` with a reused workspace and preallocated
 codewords, and `BatchEncoder::encode_batch` with owning outputs. Charter D-7
