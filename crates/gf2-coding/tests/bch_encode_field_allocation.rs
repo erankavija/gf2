@@ -12,7 +12,7 @@ use gf2_core::field::modulus_select::{select_modulus, SelectExtension};
 use gf2_core::field::{ConstField, FieldVec};
 use gf2_core::gf2m::{Gf2mElement, Gf2mField};
 use gf2_core::gfp::Fp;
-use gf2_core::gfpn::{QuotientElement, QuotientField};
+use gf2_core::gfpn::{CubicExt, ExtConfig, QuadraticExt, QuotientElement, QuotientField};
 use gf2_core::BitVec;
 use thread_allocations::{count, CountingAllocator};
 
@@ -50,21 +50,21 @@ fn field_messages<F: Clone + gf2_core::field::extension::FieldIdentity + 'static
 }
 
 /// Counts the first `encode_systematic_with` and the first workspace
-/// `encode_batch_into` over freshly built workspaces, checking both against
-/// the allocating paths.
-fn assert_reuse_allocation_free<X, S, M>(name: &str, code: &BchCode<X, S, M>, messages: &[S])
-where
+/// `encode_batch_into` over freshly built workspaces, then checks both against
+/// the allocating paths on messages `make` builds afresh, so the measured
+/// calls run on inputs whose identities nothing has queried.
+fn assert_first_encodes_allocation_free<X, S, M>(
+    name: &str,
+    code: &BchCode<X, S, M>,
+    make: impl Fn() -> Vec<S>,
+) where
     X: FieldExtension,
     S: SystematicKernel<X::Base>,
     M: SymbolMatrix<X::Base>,
 {
     let layout = SystematicLayout::default();
     let zero = BlockCode::symbol_zero(code);
-    let expected: Vec<S> = messages
-        .iter()
-        .map(|message| code.encode_systematic(message, layout).expect("encodes"))
-        .collect();
-    // Each measured call is the first encode over a freshly built workspace.
+    let messages = make();
     let mut single_workspace = code.encode_workspace().expect("a workspace");
     let mut batch_workspace = code.encode_workspace().expect("a workspace");
     let mut codeword = S::zeroed(code.n(), &zero);
@@ -75,7 +75,7 @@ where
     });
     result.expect("single encode");
     let (result, batch) =
-        count(|| code.encode_batch_into(messages, &mut batch_workspace, &mut codewords));
+        count(|| code.encode_batch_into(&messages, &mut batch_workspace, &mut codewords));
     result.expect("batch encode");
 
     assert!(
@@ -86,8 +86,43 @@ where
         batch.is_zero(),
         "{name}: encode_batch_into requested {batch:?}"
     );
+    let expected: Vec<S> = make()
+        .iter()
+        .map(|message| code.encode_systematic(message, layout).expect("encodes"))
+        .collect();
     assert_eq!(codeword, expected[1], "{name}: single codeword");
     assert_eq!(codewords, expected, "{name}: batch codewords");
+}
+
+/// GF(9) as GF(3)[y]/(y^2 - 2).
+struct Gf9Cfg;
+
+impl ExtConfig for Gf9Cfg {
+    type BaseField = Fp<3>;
+    const NON_RESIDUE: Fp<3> = Fp::<3>::new(2);
+}
+
+/// GF(343) as GF(7)[y]/(y^3 - 3).
+struct Gf343Cfg;
+
+impl ExtConfig for Gf343Cfg {
+    type BaseField = Fp<7>;
+    const NON_RESIDUE: Fp<7> = Fp::<7>::new(3);
+}
+
+/// Reed-Solomon parameters over a compile-time field: the splitting field
+/// is the symbol field.
+fn const_rs<F>(name: &str, alphabet: impl Fn() -> Vec<F>, designed: u64)
+where
+    F: ConstField + gf2_core::field::extension::FieldIdentity + 'static,
+{
+    let code = DenseBchCode::<TrivialExt<F>>::primitive_narrow_sense(
+        TrivialExt::new(F::zero()),
+        distance(designed),
+    )
+    .expect("a Reed-Solomon code");
+    let k = code.k();
+    assert_first_encodes_allocation_free(name, &code, || field_messages(&alphabet(), k));
 }
 
 #[test]
@@ -96,10 +131,12 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
     let extension = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 6)
         .expect("a GF(64) selection");
     let binary = BinaryBchCode::primitive_narrow_sense(extension, distance(7)).expect("BCH(63)");
-    let messages: Vec<BitVec> = (0..MESSAGES as u64)
-        .map(|seed| BitVec::random_seeded(binary.k(), seed))
-        .collect();
-    assert_reuse_allocation_free("GF(2)", &binary, &messages);
+    let k = binary.k();
+    assert_first_encodes_allocation_free("GF(2)", &binary, || {
+        (0..MESSAGES as u64)
+            .map(|seed| BitVec::random_seeded(k, seed))
+            .collect()
+    });
 
     // A prime field, GF(5).
     let prime = DenseBchCode::<QuotientField<Fp<5>>>::consecutive_roots_auto(
@@ -110,25 +147,62 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
         distance(4),
     )
     .expect("a GF(5) code");
-    let alphabet: Vec<Fp<5>> = (0..5).map(Fp::new).collect();
-    let messages = field_messages(&alphabet, prime.k());
-    assert_reuse_allocation_free("GF(5)", &prime, &messages);
+    let k = prime.k();
+    assert_first_encodes_allocation_free("GF(5)", &prime, || {
+        field_messages(&(0..5).map(Fp::<5>::new).collect::<Vec<_>>(), k)
+    });
 
-    // GF(2^8), Reed-Solomon parameters.
+    // Compile-time extension fields as symbol fields.
+    const_rs::<QuadraticExt<Gf9Cfg>>(
+        "QuadraticExt GF(9)",
+        || {
+            (0..9)
+                .map(|v| QuadraticExt::new(Fp::<3>::new(v % 3), Fp::<3>::new(v / 3)))
+                .collect()
+        },
+        3,
+    );
+    const_rs::<CubicExt<Gf343Cfg>>(
+        "CubicExt GF(343)",
+        || {
+            (0..343)
+                .map(|v| {
+                    CubicExt::new(
+                        Fp::<7>::new(v % 7),
+                        Fp::<7>::new(v / 7 % 7),
+                        Fp::<7>::new(v / 49),
+                    )
+                })
+                .collect()
+        },
+        5,
+    );
+
+    // GF(2^8) as a runtime field, with messages from the code's descriptor
+    // and from a separately constructed one whose identity nothing queried.
     let gf256 = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 8)
         .expect("a GF(2^8) selection");
+    let poly = gf256.field().primitive_polynomial();
     let rs = DenseBchCode::<TrivialExt<Gf2mElement>>::primitive_narrow_sense(
         TrivialExt::new(gf256.field().zero()),
         distance(17),
     )
     .expect("a GF(2^8) code");
+    let k = rs.k();
     let field = rs.symbol_zero().field();
-    let alphabet: Vec<Gf2mElement> = (0..256).map(|value| field.element(value)).collect();
-    let messages = field_messages(&alphabet, rs.k());
-    assert_reuse_allocation_free("GF(2^8)", &rs, &messages);
+    assert_first_encodes_allocation_free("GF(2^8)", &rs, || {
+        field_messages(&(0..256).map(|v| field.element(v)).collect::<Vec<_>>(), k)
+    });
+    assert_first_encodes_allocation_free("GF(2^8), separate descriptor", &rs, || {
+        let separate = Gf2mField::new(8, poly);
+        field_messages(
+            &(0..256).map(|v| separate.element(v)).collect::<Vec<_>>(),
+            k,
+        )
+    });
 
-    // GF(9), a runtime quotient field, with messages built through the
-    // code's own symbol-field descriptor.
+    // GF(9), a runtime quotient field, through the code's descriptor and a
+    // separately constructed one.
     let gf9_modulus = select_modulus(&Fp::<3>::zero(), 2).expect("a GF(9) modulus");
     let gf9 = QuotientField::new(Fp::<3>::zero(), gf9_modulus.clone()).expect("GF(9)");
     let quotient = DenseBchCode::<QuotientField<QuotientElement<Fp<3>>>>::consecutive_roots_auto(
@@ -139,22 +213,16 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
         distance(3),
     )
     .expect("a GF(9) code");
-    let alphabet = quotient
-        .symbol_zero()
-        .field()
-        .elements()
-        .expect("GF(9) enumerates");
-    let messages = field_messages(&alphabet, quotient.k());
-    assert_reuse_allocation_free("GF(9)", &quotient, &messages);
-
-    // Messages built through a separately constructed descriptor of the same
-    // field encode allocation-free to the same codewords.
-    let separate = QuotientField::new(Fp::<3>::zero(), gf9_modulus).expect("GF(9) again");
-    let foreign_alphabet = separate.elements().expect("GF(9) enumerates");
-    assert_eq!(foreign_alphabet, alphabet, "one identity, one enumeration");
-    let foreign = field_messages(&foreign_alphabet, quotient.k());
-    assert_eq!(foreign, messages, "the same messages by value");
-    assert_reuse_allocation_free("GF(9), separate descriptor", &quotient, &foreign);
+    let k = quotient.k();
+    let own = quotient.symbol_zero().field();
+    assert_first_encodes_allocation_free("GF(9)", &quotient, || {
+        field_messages(&own.elements().expect("GF(9) enumerates"), k)
+    });
+    assert_first_encodes_allocation_free("GF(9), separate descriptor", &quotient, || {
+        let separate =
+            QuotientField::new(Fp::<3>::zero(), gf9_modulus.clone()).expect("GF(9) again");
+        field_messages(&separate.elements().expect("GF(9) enumerates"), k)
+    });
 
     // GF(81) over the runtime GF(9): a quotient whose base owns heap storage.
     let gf81_modulus = select_modulus(&gf9.ext_zero(), 2).expect("a GF(81) modulus over GF(9)");
@@ -168,22 +236,19 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
             distance(3),
         )
         .expect("a GF(81)-over-GF(9) code");
-    let alphabet = tower
-        .symbol_zero()
-        .field()
-        .elements()
-        .expect("GF(81) enumerates");
-    let messages = field_messages(&alphabet, tower.k());
-    assert_reuse_allocation_free("GF(81) over GF(9)", &tower, &messages);
+    let k = tower.k();
+    let own = tower.symbol_zero().field();
+    assert_first_encodes_allocation_free("GF(81) over GF(9)", &tower, || {
+        field_messages(&own.elements().expect("GF(81) enumerates"), k)
+    });
 
-    // GF(16) over a runtime GF(4), with messages built through a GF(16) over
-    // a second, separately constructed GF(4).
+    // GF(16) over a runtime GF(4), through the code's descriptor and through
+    // a GF(16) over a second, separately constructed GF(4).
     let gf16_over = |gf4: &Gf2mField| {
         let modulus = select_modulus(&gf4.zero(), 2).expect("a GF(16) modulus over GF(4)");
         QuotientField::new(gf4.zero(), modulus).expect("GF(16) over GF(4)")
     };
     let gf16 = gf16_over(&Gf2mField::new(2, 0b111));
-    let separate = gf16_over(&Gf2mField::new(2, 0b111));
     let binary_tower =
         DenseBchCode::<QuotientField<QuotientElement<Gf2mElement>>>::consecutive_roots_auto(
             gf16.ext_zero(),
@@ -193,19 +258,13 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
             distance(3),
         )
         .expect("a GF(16)-over-GF(4) code");
-    let own = field_messages(
-        &binary_tower
-            .symbol_zero()
-            .field()
-            .elements()
-            .expect("GF(16) enumerates"),
-        binary_tower.k(),
-    );
-    let foreign = field_messages(
-        &separate.elements().expect("GF(16) enumerates"),
-        binary_tower.k(),
-    );
-    assert_eq!(foreign, own, "the same messages by value");
-    assert_reuse_allocation_free("GF(16) over GF(4)", &binary_tower, &own);
-    assert_reuse_allocation_free("GF(16) over a separate GF(4)", &binary_tower, &foreign);
+    let k = binary_tower.k();
+    let own = binary_tower.symbol_zero().field();
+    assert_first_encodes_allocation_free("GF(16) over GF(4)", &binary_tower, || {
+        field_messages(&own.elements().expect("GF(16) enumerates"), k)
+    });
+    assert_first_encodes_allocation_free("GF(16) over a separate GF(4)", &binary_tower, || {
+        let separate = gf16_over(&Gf2mField::new(2, 0b111));
+        field_messages(&separate.elements().expect("GF(16) enumerates"), k)
+    });
 }
