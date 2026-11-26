@@ -1,7 +1,9 @@
 //! One timing round over the cells of the BCH cutover comparison
-//! (@/issue/fd9d5416), shared by every arm: the current gf2 adapter and the external libraries.
+//! (@/issue/fd9d5416), shared by every arm: the pre-cutover and current gf2 adapters, each built as an
+//! example inside its revision's tree, and the external libraries.
 //!
-//! The harness uses `std` alone. An arm turns a cell into timed configurations; a round builds
+//! The file uses `std` alone, so the same source compiles against any gf2
+//! revision. An arm turns a cell into timed configurations; a round builds
 //! each configuration and digests its first timed call. If that call lasts at
 //! least [`MIN_REP_SECONDS`], it is the reported repetition; otherwise later
 //! calls run for at least that long and supply the reported timing. The smaller
@@ -240,11 +242,11 @@ pub trait Config {
 /// A configuration, or the label and reason of one that is not timed.
 pub type Prepared<'a> = Result<Box<dyn Config + 'a>, (String, String)>;
 
-/// One implementation: the current gf2 adapter or an external library.
+/// One implementation: a gf2 revision or an external library.
 pub trait Arm {
-    /// `current` or `external`.
+    /// `pre`, `current` or `external`.
     fn role(&self) -> &'static str;
-    /// The implementation's name, e.g. `gf2 HEAD` or `bchlib`.
+    /// The implementation's name, e.g. `gf2 da47ec768` or `bchlib`.
     fn name(&self) -> String;
     /// The configurations this arm times on `cell`, over `messages`.
     fn configs<'a>(&'a self, cell: &Cell, messages: &'a [Vec<u64>]) -> Vec<Prepared<'a>>;
