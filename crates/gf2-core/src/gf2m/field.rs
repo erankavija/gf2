@@ -93,15 +93,8 @@ pub type Gf2mElement = Gf2mElement_<u64>;
 
 #[cold]
 #[inline(never)]
-fn assert_same_params<V: UintExt>(
-    left: &FieldParams_<V>,
-    right: &FieldParams_<V>,
-    operation: &'static str,
-) {
-    assert!(
-        left == right,
-        "Cannot {operation} elements from different fields"
-    );
+fn same_params<V: UintExt>(left: &FieldParams_<V>, right: &FieldParams_<V>) -> bool {
+    left == right
 }
 
 impl<V: UintExt> Gf2mField_<V> {
@@ -741,14 +734,12 @@ impl Gf2mField_ {
 }
 
 impl<V: UintExt> Gf2mElement_<V> {
-    /// Panics unless `rhs` belongs to this element's field. Descriptors are
+    /// Decides whether `rhs` belongs to this element's field. Descriptors are
     /// compared by pointer first; separately constructed descriptors of one
     /// field pass on their degree and defining polynomial.
     #[inline(always)]
-    fn assert_same_field(&self, rhs: &Self, operation: &'static str) {
-        if !Arc::ptr_eq(&self.params, &rhs.params) {
-            assert_same_params(&self.params, &rhs.params, operation);
-        }
+    fn same_field(&self, rhs: &Self) -> bool {
+        Arc::ptr_eq(&self.params, &rhs.params) || same_params(&self.params, &rhs.params)
     }
 
     /// The cell caching this element's field identity, shared by every
@@ -927,7 +918,10 @@ impl<V: UintExt> Add for &Gf2mElement_<V> {
     ///
     /// Panics when the operands belong to different fields.
     fn add(self, rhs: Self) -> Self::Output {
-        self.assert_same_field(rhs, "add");
+        assert!(
+            self.same_field(rhs),
+            "Cannot add elements from different fields"
+        );
         Gf2mElement_ {
             value: self.value ^ rhs.value,
             params: Arc::clone(&self.params),
@@ -953,7 +947,10 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
     ///
     /// Panics when the operands belong to different fields.
     fn mul(self, rhs: Self) -> Self::Output {
-        self.assert_same_field(rhs, "multiply");
+        assert!(
+            self.same_field(rhs),
+            "Cannot multiply elements from different fields"
+        );
 
         if self.value.is_zero() || rhs.value.is_zero() {
             return Gf2mElement_ {
@@ -1058,7 +1055,10 @@ impl<V: UintExt> Div for &Gf2mElement_<V> {
     ///
     /// Panics when the operands belong to different fields or `rhs` is zero.
     fn div(self, rhs: Self) -> Self::Output {
-        self.assert_same_field(rhs, "divide");
+        assert!(
+            self.same_field(rhs),
+            "Cannot divide elements from different fields"
+        );
 
         let inv = rhs.inverse().expect("division by zero");
         self * &inv
@@ -1169,7 +1169,10 @@ impl<V: UintExt> AddAssign for Gf2mElement_<V> {
     ///
     /// Panics when the operands belong to different fields.
     fn add_assign(&mut self, rhs: Self) {
-        self.assert_same_field(&rhs, "add");
+        assert!(
+            self.same_field(&rhs),
+            "Cannot add elements from different fields"
+        );
         self.value ^= rhs.value;
     }
 }
@@ -1181,7 +1184,10 @@ impl<V: UintExt> AddAssign<&Gf2mElement_<V>> for Gf2mElement_<V> {
     ///
     /// Panics when the operands belong to different fields.
     fn add_assign(&mut self, rhs: &Gf2mElement_<V>) {
-        self.assert_same_field(rhs, "add");
+        assert!(
+            self.same_field(rhs),
+            "Cannot add elements from different fields"
+        );
         self.value ^= rhs.value;
     }
 }
