@@ -156,4 +156,24 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
     let foreign = field_messages(&foreign_alphabet, quotient.k());
     assert_eq!(foreign, messages, "the same messages by value");
     assert_reuse_allocation_free("GF(9), separate descriptor", &quotient, &foreign);
+
+    // GF(81) over the runtime GF(9): a quotient whose base owns heap storage.
+    let gf81_modulus = select_modulus(&gf9.ext_zero(), 2).expect("a GF(81) modulus over GF(9)");
+    let gf81 = QuotientField::new(gf9.ext_zero(), gf81_modulus).expect("GF(81) over GF(9)");
+    let tower =
+        DenseBchCode::<QuotientField<QuotientElement<QuotientElement<Fp<3>>>>>::consecutive_roots_auto(
+            gf81.ext_zero(),
+            2,
+            length(41),
+            RootExponent::from(1),
+            distance(3),
+        )
+        .expect("a GF(81)-over-GF(9) code");
+    let alphabet = tower
+        .symbol_zero()
+        .field()
+        .elements()
+        .expect("GF(81) enumerates");
+    let messages = field_messages(&alphabet, tower.k());
+    assert_reuse_allocation_free("GF(81) over GF(9)", &tower, &messages);
 }
