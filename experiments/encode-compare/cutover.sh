@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
-# Current BCH batch encoding and generator materialization versus external
-# baselines (@/issue/9a1b24fc), one table per run.
+# The pre-cutover revision, the current build (HEAD) and the external
+# baselines on W1 batch encoding and W2 generator materialization
+# (@/issue/fd9d5416, @/issue/f3789cc4), one table per run.
 #
 # GF2_SRSRAN_ROOT, GF2_AFF3CT_ROOT, GF2_BCHLIB_ROOT and GF2_M4RI_ROOT
-# name staged comparators. CUTOVER_ROUNDS (default 5), CUTOVER_CELLS and
-# CUTOVER_CALL_BUDGET_S (default 10) configure the run. The committed current
-# sources are extracted under target/ and built with the current adapter.
-# All builds use target-cpu=native. Benchmark windows use the host lock;
-# other runs pin CUTOVER_CORES (default 2-5) and report an indication.
-# Rounds rotate the current and external arms. Tables, raw rounds and binary
-# digests go under target/encode-compare/cutover/<UTC>/.
+# name staged comparators. CUTOVER_PRE_REVISION names the pre-cutover
+# revision (default da47ec768, the epic's @/issue/ae03bcd0); it must resolve
+# to a commit of this repository. CUTOVER_ROUNDS (default 5),
+# CUTOVER_CELLS and CUTOVER_CALL_BUDGET_S (default 10) configure the run.
+# Both revisions are extracted with `git archive` under target/ and built
+# with their own adapter: cutover/pre.rs over the legacy encoder API and
+# src/cutover/current.rs over the current one. All builds use
+# target-cpu=native. Benchmark windows use the host lock; other runs pin
+# CUTOVER_CORES (default 2-5) and report an indication. Rounds rotate the
+# pre, current and external arms. Tables, raw rounds and binary digests go
+# under target/encode-compare/cutover/<UTC>/. The script exits 1 when an
+# arm's output differs from the current revision's on a cell.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,6 +28,7 @@ cd "$repo"
 : "${GF2_M4RI_ROOT:?GF2_M4RI_ROOT must name the M4RI install prefix}"
 export GF2_SRSRAN_ROOT GF2_AFF3CT_ROOT GF2_BCHLIB_ROOT GF2_M4RI_ROOT
 
+pre=$(git rev-parse --verify "${CUTOVER_PRE_REVISION:-da47ec768}^{commit}")
 current=$(git rev-parse --verify "HEAD^{commit}")
 work="$repo/target/encode-compare/cutover"
 external="$here/external/target/release/encode-compare"
@@ -32,7 +39,7 @@ arm_binary() {
     echo "$work/trees/$1/target/release/examples/bch_cutover"
 }
 
-# Extracts the current committed sources once and builds their adapter.
+# Extracts revision $1 once and builds its example over adapter $2.
 build_revision() {
     local revision=$1 adapter=$2 tree="$work/trees/$1"
     if [[ ! -e "$tree/.extracted" ]]; then
@@ -52,6 +59,7 @@ build_revision() {
 }
 
 if [[ "${1:-}" != --measure ]]; then
+    build_revision "$pre" "$here/cutover/pre.rs"
     build_revision "$current" "$here/src/cutover/current.rs"
     RUSTFLAGS="-C target-cpu=native" CARGO_INCREMENTAL=0 \
         cargo build --locked --release --quiet \
@@ -67,12 +75,13 @@ run="$work/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$run"
 raw="$run/rounds.tsv"
 : >"$raw"
-arms=(current external)
+arms=(pre current external)
 rounds=${CUTOVER_ROUNDS:-5}
 for ((round = 1; round <= rounds; round++)); do
     for ((slot = 0; slot < ${#arms[@]}; slot++)); do
         arm=${arms[$(((slot + round - 1) % ${#arms[@]}))]}
         case $arm in
+            pre) CUTOVER_REVISION=${pre:0:9} "${pin[@]}" "$(arm_binary "$pre")" round "$round" ;;
             current) CUTOVER_REVISION=${current:0:9} "${pin[@]}" "$(arm_binary "$current")" round "$round" ;;
             external) "${pin[@]}" "$external" cutover round "$round" ;;
         esac >>"$raw"
@@ -86,9 +95,9 @@ done
     else
         echo "# indication, cores ${CUTOVER_CORES:-2-5}"
     fi
-    echo "# current ${current:0:9}; $rounds interleaved rounds;" \
+    echo "# pre-cutover ${pre:0:9}, current ${current:0:9}; $rounds interleaved rounds;" \
         "call budget ${CUTOVER_CALL_BUDGET_S:-10} s; harness experiments/encode-compare/cutover.sh"
-    "$external" --digests "$(arm_binary "$current")" \
+    "$external" --digests "$(arm_binary "$pre")" "$(arm_binary "$current")" \
         "$GF2_AFF3CT_ROOT/build/lib/libaff3ct-4.7.0.a" "$GF2_M4RI_ROOT/lib/libm4ri.so" |
         sed 's/^/# /'
 

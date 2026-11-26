@@ -26,17 +26,29 @@ AFF3CT's static library and compiles bchlib from the trees `GF2_SRSRAN_ROOT`,
 `GF2_AFF3CT_ROOT` and `GF2_BCHLIB_ROOT` name, all `-O3 -march=native`; gf2
 builds with `-C target-cpu=native`.
 
-[`cutover.sh`](cutover.sh) compares the current gf2 BCH encoders with external
-baselines on W1 batch encoding at batch 1, 16, 256 and 4096 and W2 generator
-materialization, over the rows of [`src/cutover/harness.rs`](src/cutover/harness.rs).
-It extracts the current committed sources under `target/` and builds the
-`bch_cutover` example from [`cutover/main.rs`](cutover/main.rs), the harness and
-[`src/cutover/current.rs`](src/cutover/current.rs). W1 times
+[`cutover.sh`](cutover.sh) times the BCH cutover (@/issue/fd9d5416): gf2 at a
+pre-cutover revision and at HEAD, and the external baselines, on W1 batch
+encoding at batch 1, 16, 256 and 4096 and W2 generator materialization, over
+the rows of [`src/cutover/harness.rs`](src/cutover/harness.rs).
+`CUTOVER_PRE_REVISION` names the pre-cutover revision; it defaults to
+`da47ec768`, the epic's (@/issue/ae03bcd0) pre-cutover revision, and must be a
+commit of this repository. Each revision is extracted with `git archive` under
+`target/` and builds the `bch_cutover` example of `gf2-coding` from
+[`cutover/main.rs`](cutover/main.rs), the harness and its adapter:
+[`cutover/pre.rs`](cutover/pre.rs) over the legacy `BchEncoder::encode_batch`
+and `BchCode::generator_matrix`, and [`src/cutover/current.rs`](src/cutover/current.rs)
+over the current API. The pre-cutover adapter compiles only against the pre-cutover API. Both
+write the descending `[message | parity]` layout. The current W1 arm times
 `BatchEncoder::encode_batch_into` with a reused workspace and preallocated
 codewords, and `BatchEncoder::encode_batch` with owning outputs. Charter D-7
-counts the caller-buffer row.
-Both `LayoutView` and `DvbT2BchCode` declare descending `[message | parity]`
-coordinates. W2 calls `generator_matrix`.
+counts the caller-buffer row. `LayoutView` and `DvbT2BchCode` declare
+descending `[message | parity]` coordinates, and W2 calls `generator_matrix`.
+Rounds of the pre, current and external arms interleave in a rotating order.
+The table header names the host, the cores, both revisions and the SHA-256 of
+both `bch_cutover` executables, the comparison binary and the AFF3CT and M4RI
+libraries. A window configuration is `CUTOVER_ROUNDS=3` and
+`CUTOVER_CALL_BUDGET_S=2000`; `CUTOVER_CELLS` limits cells by ID prefix, for
+example `W1/B1/B=16,W2/B1`.
 The external arms
 are bchlib (`@/citation/Bchlib2026`; runtime and const-parameter builds) and
 AFF3CT (`@/citation/Cassagne2019`) `Encoder_BCH` and `Encoder_BCH_inter` at
@@ -46,10 +58,10 @@ int8 and int32 on W1, and M4RI version 20260122 (`@/citation/AlbrechtBard2026`;
 on W2. AFF3CT 4.7.0 has no generator-matrix entry point, so the AFF3CT W2 arm
 is harness-composed: it encodes the unit messages in waves and packs each
 codeword into the zeroed packed matrix inside the timed call, the output
-contract gf2's timed `generator_matrix` meets. Each gf2 row carries a ratio
-and verdict against each external arm's fastest valid configuration in that
+contract gf2's timed `generator_matrix` meets. Each current gf2 row carries a ratio
+and verdict against the pre-cutover arm and each external arm's fastest valid configuration in that
 cell. The table also reports those external configurations. Timed
 configurations must produce a stable digest over the interleaved rounds and
-match the gf2 digest when one is available. A row gives the median and range
+match the current gf2 digest when one is available. A row gives the median and range
 over rounds. Calls projected to exceed `CUTOVER_CALL_BUDGET_S` are reported
 as projections.
