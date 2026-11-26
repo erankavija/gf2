@@ -1667,19 +1667,71 @@ fn packed_reflected_table_reduce(
     let Some(first) = message.find_first_set() else {
         return;
     };
-    let words = register.len();
     let dimension = plan.dimension();
     let shift = dimension.next_multiple_of(TABLE_REMAINDER_BLOCK_BITS) - dimension;
     let blocks = (dimension + shift) / TABLE_REMAINDER_BLOCK_BITS;
     let coefficients = message.words();
-    for block in (first + shift) / TABLE_REMAINDER_BLOCK_BITS..blocks {
-        let incoming = if block == 0 {
+    let incoming = (first + shift) / TABLE_REMAINDER_BLOCK_BITS..blocks;
+    let incoming = incoming.map(|block| {
+        if block == 0 {
             coefficients[0] << shift
         } else {
             packed_window(coefficients, TABLE_REMAINDER_BLOCK_BITS * block - shift)
-        };
-        let folded = (register[0] ^ incoming) as u32;
+        }
+    });
+    match register.len() {
+        1 => reflected_table_words::<1>(register, tables, incoming),
+        2 => reflected_table_words::<2>(register, tables, incoming),
+        3 => reflected_table_words::<3>(register, tables, incoming),
+        4 => reflected_table_words::<4>(register, tables, incoming),
+        _ => reflected_table_slices(register, tables, incoming),
+    }
+}
+
+/// The reflected table step over a `W`-word remainder held in a local array
+/// across the message, which keeps each step's table additions off the
+/// store-to-load path a remainder in memory puts them on.
+fn reflected_table_words<const W: usize>(
+    register: &mut [u64],
+    tables: &[u64],
+    incoming: impl Iterator<Item = u64>,
+) {
+    let (entries, _) = tables.as_chunks::<W>();
+    let mut state: [u64; W] = (&*register).try_into().expect("a W-word register");
+    for block in incoming {
+        let folded = (state[0] ^ block) as u32;
         let block_bits = TABLE_REMAINDER_BLOCK_BITS as u32;
+        let mut next: [u64; W] = core::array::from_fn(|word| {
+            let high = if word + 1 < W {
+                state[word + 1] << (64 - block_bits)
+            } else {
+                0
+            };
+            (state[word] >> block_bits) | high
+        });
+        for table in 0..TABLE_REMAINDER_TABLES {
+            let slice =
+                (folded >> (TABLE_REMAINDER_TABLE_BITS * table)) as usize % TABLE_REMAINDER_ENTRIES;
+            let entry = &entries[table * TABLE_REMAINDER_ENTRIES + slice];
+            for (accumulator, coefficients) in next.iter_mut().zip(entry) {
+                *accumulator ^= *coefficients;
+            }
+        }
+        state = next;
+    }
+    register.copy_from_slice(&state);
+}
+
+/// [`reflected_table_words`] over a remainder of any width in memory.
+fn reflected_table_slices(
+    register: &mut [u64],
+    tables: &[u64],
+    incoming: impl Iterator<Item = u64>,
+) {
+    let words = register.len();
+    let block_bits = TABLE_REMAINDER_BLOCK_BITS as u32;
+    for block in incoming {
+        let folded = (register[0] ^ block) as u32;
         for word in 0..words - 1 {
             register[word] =
                 (register[word] >> block_bits) | (register[word + 1] << (64 - block_bits));
