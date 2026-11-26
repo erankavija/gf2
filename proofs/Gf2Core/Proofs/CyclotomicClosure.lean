@@ -1,6 +1,7 @@
 /-
-  Gf2Core.Proofs.CyclotomicClosure — obligation O-3 of the algebraic-foundations
-  proof sketch (issue d7749931): q-cyclotomic seed closure.
+  Gf2Core.Proofs.CyclotomicClosure — obligation O-3 (issue d7749931) of the
+  algebraic-foundations proof sketch, section O-3 of
+  `.jit/docs/64fd3afd/proof-sketch.md`: q-cyclotomic seed closure.
 
   Binding mode: abstract model plus refinement, with no extraction anchor. The
   whole of `gf2_core::field` is `--opaque` to Charon, so no lemma here is a
@@ -8,7 +9,8 @@
   abstraction: the production functions are pure `u64` arithmetic on Z/nZ with
   no field carrier, so the model over `ZMod n` states the same equations the
   code computes, and the only gap between model and code is the `u64`/`usize`
-  representation (assumptions-register row A-08).
+  representation (row A-08 of the assumptions register in
+  `.jit/docs/64fd3afd/proof-sketch.md`).
 
   The model fixes `n ≥ 1` as `[NeZero n]`, a multiplier `q : ℕ` with
   `Nat.Coprime q n`, and the map `mu q : ZMod n → ZMod n`, `i ↦ q * i`. Orbits
@@ -35,7 +37,8 @@
   Mathlib, so the external-type axiom `Aeneas.Std.core.fmt.Formatter` that the
   extracted carriers of that module carry does not reach any declaration here.
 
-  Every lemma statement is the sketch's. Three steps of the sketch's proof
+  Every lemma statement is the one in section O-3 of
+  `.jit/docs/64fd3afd/proof-sketch.md`. Three steps of that section's proof
   strategy are reached by a different Mathlib route:
 
   * L3.3 — the sketch names
@@ -53,7 +56,8 @@
   * L3.6 — the sketch names `ZMod.natCast_self_eq_zero`; `ZMod.natCast_mod`
     states the needed identity in one step.
 
-  Every `path:line` the sketch cites for this obligation holds at this revision.
+  Every `path:line` that section O-3 of `.jit/docs/64fd3afd/proof-sketch.md`
+  cites holds at this revision.
 -/
 import Mathlib.Data.Finset.Sort
 import Mathlib.Data.List.Sort

@@ -1,7 +1,8 @@
 /-
-  Gf2Core.Proofs.RelativeExtension — obligation O-1 of the algebraic-foundations
-  proof sketch (issue 41090b8d): extension embedding, restriction, and
-  relative-Frobenius laws.
+  Gf2Core.Proofs.RelativeExtension — obligation O-1 (issue 41090b8d) of the
+  algebraic-foundations proof sketch, section O-1 of
+  `.jit/docs/64fd3afd/proof-sketch.md`: extension embedding, restriction,
+  and relative-Frobenius laws.
 
   Binding mode: abstract model plus refinement, with an extracted-carrier
   instance. Section 1 states the model over Mathlib: fields B and E with
@@ -624,7 +625,7 @@ base element `a` to the coefficient vector `(a, 0)` resp. `(a, 0, 0)`.
 
 `ValidExtConfig` (`Gf2Core/Proofs/ExtDefs.lean`) carries no finiteness, so
 these instantiations take `[Finite BF]` as an added hypothesis, exactly as the
-sketch's binding section states.
+binding subsection of section O-1 of `.jit/docs/64fd3afd/proof-sketch.md` states.
 
 L1.1 through L1.4 instantiate at both carriers below. L1.10 governs `r = 1`,
 which `quad_finrank` and `cubic_finrank` refute for these two carriers; its

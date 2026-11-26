@@ -1,7 +1,8 @@
 /-
-  Gf2Core.Proofs.BchGenerator — obligation O-4 of the algebraic-foundations
-  proof sketch (issue b1bd75ca): generator base-field membership and root
-  correctness.
+  Gf2Core.Proofs.BchGenerator — obligation O-4 (issue b1bd75ca) of the
+  algebraic-foundations proof sketch, section O-4 of
+  `.jit/docs/64fd3afd/proof-sketch.md`: generator base-field membership
+  and root correctness.
 
   Binding mode: abstract model plus refinement, with no extraction anchor.
   `gf2-coding` appears in no Charon invocation of `scripts/verify-lean.sh`, so
@@ -48,14 +49,15 @@
   Scope: L4.7 and L4.8 characterise the witnessed run, a combinatorial property
   of `T`. The step from a run of `δ - 1` consecutive exponents to a
   minimum-distance claim is the classical Vandermonde argument, out of scope by
-  the sketch's register row A-09 and risk R-02. `α` having exact order `n` is a
-  hypothesis of the model (row A-07), discharged in production by
+  row A-09 of the assumptions register and risk R-02 in
+  `.jit/docs/64fd3afd/proof-sketch.md`. `α` having exact order `n` is a
+  hypothesis of the model (row A-07 of that register), discharged in production by
   `validate_length_divides_unit_group`
   (`crates/gf2-coding/src/bch/spec.rs`), `resolve_root`,
   `multiplicative_order` and `has_exact_order`
   (`crates/gf2-core/src/field/extension.rs`). The model is
-  representation-free, so the typed size rejections row A-10 names are outside
-  it.
+  representation-free, so the typed size rejections row A-10 of that register
+  names are outside it.
 
   Axiom footprint: this module declares no axiom and contains no `sorry`. Every
   declaration rests on `propext`, `Classical.choice` and `Quot.sound` alone, and
@@ -64,7 +66,8 @@
   axiom `Aeneas.Std.core.fmt.Formatter` that the extracted carriers of that
   module carry does not reach any declaration here.
 
-  Every lemma statement is the sketch's. Four steps of the sketch's proof
+  Every lemma statement is the one in section O-4 of
+  `.jit/docs/64fd3afd/proof-sketch.md`. Four steps of that section's proof
   strategy are reached by a different Mathlib route:
 
   * L4.2 — the sketch names `lcm` in the `NormalizedGCDMonoid` structure of
@@ -93,12 +96,6 @@
     full defining set. `reportedBound` and `correctionRadius` read off the
     reported witness, so L4.7 and L4.8 hold on every defining set rather than
     only on the ones that reach the scan.
-
-  Every line this module cites under `crates/gf2-core/` is also the line the
-  sketch cites. The `crates/gf2-coding/src/bch/spec.rs` citations have drifted by several
-  hundred lines since the sketch was written; the sketch's own O-4 section
-  carries the remapped lines, and the citations here are the ones that hold at
-  this revision.
 -/
 import Mathlib.FieldTheory.Minpoly.Field
 import Mathlib.RingTheory.RootsOfUnity.PrimitiveRoots
@@ -1124,7 +1121,8 @@ theorem witnessedStart_le {m : ℕ} (hm : witnessedStart T = some m) {m' : ℕ}
 reported bound supports: correcting `t` errors needs a distance of at least
 `2t + 1`, and the witnessed pair satisfies exactly that. This is a statement
 about the witnessed run alone; the step from it to the code's true minimum
-distance is the Vandermonde argument the sketch's row A-09 places out of scope.
+distance is the Vandermonde argument that row A-09 of the assumptions register in
+`.jit/docs/64fd3afd/proof-sketch.md` places out of scope.
 
 Refinement anchor: `assert_witnessed_run_is_maximal`
 (`crates/gf2-coding/src/bch/spec.rs`), which recomputes both fields
@@ -1139,7 +1137,7 @@ defining set that the scan reaches forces the scan's run to be at least that lon
 are in the defining set by O-3's L3.5, because `consecutive_seeds`
 (`crates/gf2-coding/src/bch/spec.rs`) feeds them to the closure.
 
-Refinement anchors: `primitive_narrow_sense_agrees_with_the_current_binary_generators`
+Refinement anchors: `primitive_narrow_sense_generator_is_the_minimal_polynomial_lcm`
 (`crates/gf2-coding/src/bch/spec.rs`),
 `first_root_flavor_witnesses_the_run_it_actually_has` and
 `narrow_sense_is_the_first_root_flavor_at_exponent_one`. -/
@@ -1153,7 +1151,7 @@ theorem le_bestRun_of_consecutive (hne : ∃ y : ZMod n, y ∉ T) (b : ZMod n) {
 forces the witnessed run to be at least that long, on every defining set. The full-set case
 holds because the seeds cannot exceed the cycle and the witnessed run is the whole cycle.
 
-Refinement anchors: `primitive_narrow_sense_agrees_with_the_current_binary_generators`
+Refinement anchors: `primitive_narrow_sense_generator_is_the_minimal_polynomial_lcm`
 (`crates/gf2-coding/src/bch/spec.rs`) and
 `a_full_defining_set_yields_the_zero_dimensional_code`, whose designed distance of
 `16` on a length-`15` code closes over the full defining set. -/
@@ -1172,7 +1170,7 @@ theorem le_witnessedRun_of_consecutive (b : ZMod n) {m : ℕ} (hm : m ≤ n)
 consecutive seeds land in the defining set is reached by the reported bound, on every defining
 set. At `δ = n + 1` the seeds fill the cycle, and the reported bound is `n + 1`.
 
-Refinement anchors: `primitive_narrow_sense_agrees_with_the_current_binary_generators`
+Refinement anchors: `primitive_narrow_sense_generator_is_the_minimal_polynomial_lcm`
 (`crates/gf2-coding/src/bch/spec.rs`), which compares the reported bound
 against the designed distance of every pinned binary parameter point, and
 `a_full_defining_set_yields_the_zero_dimensional_code`, which reads `16` against a
