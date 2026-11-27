@@ -850,14 +850,10 @@ def render(grid_path: Path, log_paths: list[Path], output_dir: Path) -> None:
         raise RenderError("at least two snapshot logs are required")
     snapshots = [_snapshot(path, cells, budgets) for path in log_paths]
     output_dir.mkdir(parents=True, exist_ok=True)
-    outputs = {
-        "ratio.svg": _ratio_svg(cells, budgets, snapshots),
-        "throughput.svg": _throughput_svg(cells, budgets, snapshots),
-        "progress.svg": _progress_svg(cells, budgets, snapshots),
-        "cells.md": _table(cells, budgets, snapshots),
-    }
-    for name, data in outputs.items():
-        (output_dir / name).write_bytes(data)
+    (output_dir / "ratio.svg").write_bytes(_ratio_svg(cells, budgets, snapshots))
+    (output_dir / "throughput.svg").write_bytes(_throughput_svg(cells, budgets, snapshots))
+    (output_dir / "progress.svg").write_bytes(_progress_svg(cells, budgets, snapshots))
+    (output_dir / "cells.md").write_bytes(_table(cells, budgets, snapshots))
 
 
 def main(argv: list[str] | None = None) -> int:
