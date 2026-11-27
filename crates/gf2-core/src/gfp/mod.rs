@@ -584,6 +584,14 @@ impl<const P: u64> FiniteField for Fp<P> {
             || simd_ops::fp_small_gemm_classical_available::<P>()
     }
 
+    /// The lane width of the arm [`Self::try_simd_gemm_classical`] runs for
+    /// this shape: [`simd_ops::fp_gemm_lane_width`].
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn simd_gemm_lane_width(m: usize, k: usize, n: usize) -> usize {
+        simd_ops::fp_gemm_lane_width::<P>(m, k, n)
+    }
+
     /// Constructs a packed basis reducer for the cyclic-decomposition
     /// reduce loop. Returns `None` when no SIMD fast path is available.
     #[cfg(not(verify_lean))]

@@ -154,7 +154,7 @@ axiom field.traits.FiniteField.reduce_product_sum_wide.default
   Clause0_Wide → Result Self
 
 /-- [gf2_core::field::traits::FiniteField::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 385:4-387:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 418:4-420:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.theorem_4_operand_bound.default
@@ -184,7 +184,7 @@ axiom gfp.specialized.batch_dot_mersenne31
   : Slice Std.U32 → Slice Std.U32 → Result Std.U32
 
 /-- [gf2_core::gfpn::cubic::{impl core::fmt::Debug for gf2_core::gfpn::cubic::CubicExtWide<W>}::fmt]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 93:4-99:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 95:4-101:5
     Visibility: public -/
 axiom gfpn.cubic.CubicExtWide.Insts.CoreFmtDebug.fmt
   {W : Type _} (corefmtDebugInst : core.fmt.Debug W) :
@@ -192,7 +192,7 @@ axiom gfpn.cubic.CubicExtWide.Insts.CoreFmtDebug.fmt
     ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_core::gfpn::quadratic::{impl core::fmt::Debug for gf2_core::gfpn::quadratic::QuadraticExtWide<W>}::fmt]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 83:4-88:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 85:4-90:5
     Visibility: public -/
 axiom gfpn.quadratic.QuadraticExtWide.Insts.CoreFmtDebug.fmt
   {W : Type _} (corefmtDebugInst : core.fmt.Debug W) :

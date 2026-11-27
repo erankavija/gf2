@@ -1,0 +1,711 @@
+//! Shared conformance suite of the extension-field panel product
+//! ([`gf2_core::field::panel_gemm`]) over the four carriers `QuadraticExt`,
+//! `CubicExt`, `ConstQuotient` and `QuotientElement`.
+//!
+//! Every carrier runs [`conformance`]: at each shape with `m`, `k` and `n` in
+//! `{0, 1, 63, 64, 65}` the forced panel route returns the forced generic
+//! route's matrix coefficient for coefficient, with coordinates `p - 1` among
+//! the inputs and in an all-`(p - 1)` product; a non-empty product runs `K(d)`
+//! base products; the forced generic route runs none; and the default `gemm`
+//! agrees with both. The fields cover a Montgomery-form prime base, moduli
+//! with every lower coefficient nonzero, two irreducible moduli of one degree,
+//! nested towers, quotients over extension bases and relative degree 1.
+
+#![deny(unsafe_code)]
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use gf2_core::field::extension::FieldIdentity;
+use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix, GemmTilePair};
+use gf2_core::field::panel_gemm::{
+    base_product_count, last_panel_observation, panel_gemm, panel_route, reset_panel_observation,
+    structural_min_volume, PanelCarrier, PanelRoute, PanelThreshold, PanelWorkspace,
+};
+use gf2_core::field::{ConstField, FieldPoly, FiniteField};
+use gf2_core::gfp::Fp;
+use gf2_core::gfpn::{
+    ConstQuotient, ConstQuotientConfig, ExtConfig, QuadraticExt, QuotientElement, QuotientField,
+};
+#[allow(unused_imports)]
+use gf2_core::{gfp, gfpn};
+
+mod common;
+use common::{Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
+
+#[path = "support/quotient_fields.rs"]
+#[allow(dead_code)]
+mod test_fields;
+use test_fields::{Gf81QuotientConfig, Gf9};
+
+const SHAPES: [usize; 5] = [0, 1, 63, 64, 65];
+
+/// $p_{62} = 2^{62} - 57$: neither Mersenne nor Proth, so `Fp` stores it in
+/// Montgomery form.
+const P62: u64 = 4_611_686_018_427_387_847;
+
+/// SplitMix64 step: the deterministic coordinate source of the suite.
+fn mix(state: u64) -> u64 {
+    let mut z = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// A prime-field coordinate: `p - 1` for every seed divisible by 5 and for
+/// [`EXTREME`], uniform otherwise.
+fn coordinate<const P: u64>(seed: u64) -> Fp<P> {
+    if seed.is_multiple_of(5) || seed >= EXTREME {
+        Fp::new(P - 1)
+    } else {
+        Fp::new(mix(seed) % P)
+    }
+}
+
+/// Seeds at or above this give elements whose coordinates are all `p - 1`.
+const EXTREME: u64 = u64::MAX - 1024;
+
+fn matrix<F: FiniteField>(
+    rows: usize,
+    cols: usize,
+    salt: u64,
+    zero: &F,
+    element: &impl Fn(u64) -> F,
+) -> FieldMatrix<F> {
+    let mut out = FieldMatrix::new(rows, cols, zero.clone());
+    for r in 0..rows {
+        for c in 0..cols {
+            out.set(r, c, element(mix(salt ^ ((r * cols + c) as u64) << 8) >> 1));
+        }
+    }
+    out
+}
+
+fn panels_of(d: usize) -> Option<PanelRoute> {
+    Some(PanelRoute::Panels {
+        relative_degree: d,
+        base_products: base_product_count(d),
+    })
+}
+
+/// The shared contract every carrier runs. `empty_inner` is `false` for a
+/// runtime-context carrier, whose `m×0 · 0×n` product panics on both routes
+/// ([`runtime_context_checks_match_generic`]).
+fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner: bool) {
+    let d = zero.relative_degree();
+    for m in SHAPES {
+        for k in SHAPES {
+            for n in SHAPES {
+                if k == 0 && m > 0 && n > 0 && !empty_inner {
+                    continue;
+                }
+                let a = matrix(m, k, 1, &zero, &element);
+                let b = matrix(k, n, 2, &zero, &element);
+                reset_panel_observation();
+                let generic = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+                assert_eq!(last_panel_observation(), None, "shape {m}×{k}×{n}");
+                let panels = gemm_with_panel_threshold(&a, &b, PanelThreshold::MinVolume(0));
+                assert_eq!(panels.shape(), (m, n));
+                assert_eq!(panels, generic, "shape {m}×{k}×{n}");
+                let expected = if m > 0 && k > 0 && n > 0 {
+                    panels_of(d)
+                } else {
+                    None
+                };
+                assert_eq!(last_panel_observation(), expected, "shape {m}×{k}×{n}");
+                assert_eq!(
+                    panel_route(&zero, m, k, n, PanelThreshold::MinVolume(0)),
+                    expected.unwrap_or(PanelRoute::Generic),
+                    "shape {m}×{k}×{n}"
+                );
+                assert_eq!(
+                    panel_route(&zero, m, k, n, PanelThreshold::Generic),
+                    PanelRoute::Generic
+                );
+            }
+        }
+    }
+    let extreme = |s: u64| element(EXTREME + s % 512);
+    let a = matrix(65, 65, 5, &zero, &extreme);
+    let b = matrix(65, 65, 6, &zero, &extreme);
+    assert_eq!(
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::MinVolume(0)),
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
+        "all coordinates p - 1"
+    );
+    let a = matrix(64, 64, 3, &zero, &element);
+    let b = matrix(64, 64, 4, &zero, &element);
+    reset_panel_observation();
+    let default = gemm(&a, &b);
+    let observed = last_panel_observation();
+    assert_eq!(
+        default,
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+    );
+    let route = panel_route(&zero, 64, 64, 64, PanelThreshold::Structural);
+    assert_eq!(observed.unwrap_or(PanelRoute::Generic), route);
+}
+
+struct Fp7Beta3;
+impl ExtConfig for Fp7Beta3 {
+    type BaseField = Fp<7>;
+    const NON_RESIDUE: Fp<7> = Fp::new(3);
+}
+type Gf49Tower = QuadraticExt<Fp7Beta3>;
+
+/// $x^2 + 6x + 3$ over $\mathbb{F}_7$, the comparison grid's presentation.
+struct Gf49A;
+impl ConstQuotientConfig<2> for Gf49A {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(6)];
+}
+
+/// $x^2 + x + 3$ over $\mathbb{F}_7$: a second irreducible modulus of degree 2.
+struct Gf49B;
+impl ConstQuotientConfig<2> for Gf49B {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(1)];
+}
+
+/// $x^2 + x + 2$ over $\mathbb{F}_{p_{62}}$, the comparison grid's
+/// presentation.
+struct P62Sq;
+impl ConstQuotientConfig<2> for P62Sq {
+    type BaseField = Fp<P62>;
+    const MODULUS: [Fp<P62>; 2] = [Fp::new(2), Fp::new(1)];
+}
+
+/// $x^5 + 2x + 1$ over $\mathbb{F}_3$, exercising the recursive Karatsuba.
+struct Gf243;
+impl ConstQuotientConfig<5> for Gf243 {
+    type BaseField = Fp<3>;
+    const MODULUS: [Fp<3>; 5] = [Fp::new(1), Fp::new(2), Fp::new(0), Fp::new(0), Fp::new(0)];
+}
+
+/// $x + 4$ over $\mathbb{F}_7$: relative degree 1.
+struct Gf7Linear;
+impl ConstQuotientConfig<1> for Gf7Linear {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 1] = [Fp::new(4)];
+}
+
+fn const_quotient<const R: usize, C: ConstQuotientConfig<R>>(
+    coordinate: impl Fn(u64) -> C::BaseField,
+) -> impl Fn(u64) -> ConstQuotient<R, C> {
+    move |seed| ConstQuotient::new(std::array::from_fn(|i| coordinate(seed + i as u64)))
+}
+
+#[test]
+fn quadratic_tower_matches_generic() {
+    conformance(
+        Gf49Tower::zero(),
+        |s| Gf49Tower::new(coordinate(s), coordinate(s + 1)),
+        true,
+    );
+}
+
+#[test]
+fn cubic_tower_matches_generic() {
+    conformance(
+        Fq3Fp31Beta11::zero(),
+        |s| Fq3Fp31Beta11::new(coordinate(s), coordinate(s + 1), coordinate(s + 2)),
+        true,
+    );
+}
+
+#[test]
+fn nested_towers_match_generic() {
+    let fq2 = |s: u64| Fq2Large::new(coordinate(s), coordinate(s + 1));
+    conformance(
+        Fq4Large::zero(),
+        |s| Fq4Large::new(fq2(s), fq2(s + 2)),
+        true,
+    );
+    let fq2 = |s: u64| Fq2Small::new(coordinate(s), coordinate(s + 1));
+    conformance(
+        Fq6Small::zero(),
+        |s| Fq6Small::new(fq2(s), fq2(s + 2), fq2(s + 4)),
+        true,
+    );
+}
+
+#[test]
+fn const_quotients_of_one_degree_match_generic() {
+    conformance(
+        ConstQuotient::<2, Gf49A>::zero(),
+        const_quotient(coordinate::<7>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<2, Gf49B>::zero(),
+        const_quotient(coordinate::<7>),
+        true,
+    );
+}
+
+#[test]
+fn montgomery_prime_base_matches_generic() {
+    conformance(
+        ConstQuotient::<2, P62Sq>::zero(),
+        const_quotient(coordinate::<P62>),
+        true,
+    );
+}
+
+#[test]
+fn recursive_karatsuba_degree_matches_generic() {
+    conformance(
+        ConstQuotient::<4, P62Fourth>::zero(),
+        const_quotient(coordinate::<P62>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<5, Gf243>::zero(),
+        const_quotient(coordinate::<3>),
+        true,
+    );
+}
+
+#[test]
+fn quotient_over_extension_base_matches_generic() {
+    let gf9 = |s: u64| Gf9::new(coordinate(s), coordinate(s + 1));
+    conformance(
+        ConstQuotient::<2, Gf81QuotientConfig>::zero(),
+        const_quotient(gf9),
+        true,
+    );
+}
+
+#[test]
+fn relative_degree_one_delegates_to_base() {
+    conformance(
+        ConstQuotient::<1, Gf7Linear>::zero(),
+        const_quotient(coordinate::<7>),
+        true,
+    );
+    let field = runtime_field(vec![Fp::<7>::new(4), Fp::new(1)]);
+    conformance(
+        field.element(vec![Fp::new(0)]).unwrap(),
+        runtime_element(&field, 1),
+        false,
+    );
+}
+
+fn runtime_field<const P: u64>(modulus: Vec<Fp<P>>) -> QuotientField<Fp<P>> {
+    QuotientField::new(Fp::<P>::zero(), FieldPoly::new(modulus)).unwrap()
+}
+
+fn runtime_element<const P: u64>(
+    field: &QuotientField<Fp<P>>,
+    degree: usize,
+) -> impl Fn(u64) -> QuotientElement<Fp<P>> + '_ {
+    move |seed| {
+        field
+            .element((0..degree).map(|i| coordinate(seed + i as u64)).collect())
+            .unwrap()
+    }
+}
+
+#[test]
+fn runtime_quotient_matches_generic() {
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    conformance(
+        field.element(vec![]).unwrap(),
+        runtime_element(&field, 3),
+        false,
+    );
+}
+
+#[test]
+fn runtime_quotient_over_runtime_base_matches_generic() {
+    let base = runtime_field(vec![Fp::<5>::new(2), Fp::new(0), Fp::new(1)]);
+    let base_zero = base.element(vec![]).unwrap();
+    let modulus = vec![
+        base.element(vec![Fp::new(1), Fp::new(1)]).unwrap(),
+        base.element(vec![Fp::new(0), Fp::new(1)]).unwrap(),
+        base.element(vec![Fp::new(1)]).unwrap(),
+    ];
+    let field = QuotientField::new(base_zero, FieldPoly::new(modulus)).unwrap();
+    let inner = runtime_element(&base, 2);
+    conformance(
+        field.element(vec![]).unwrap(),
+        |s| field.element(vec![inner(s), inner(s + 2)]).unwrap(),
+        false,
+    );
+}
+
+/// $x^4 + x + 2$ over $\mathbb{F}_{p_{62}}$, the comparison grid's
+/// presentation.
+struct P62Fourth;
+impl ConstQuotientConfig<4> for P62Fourth {
+    type BaseField = Fp<P62>;
+    const MODULUS: [Fp<P62>; 4] = [Fp::new(2), Fp::new(1), Fp::new(0), Fp::new(0)];
+}
+
+/// The remaining presentations of the comparison grid of `@/issue/47c1538f`.
+struct Gf343;
+impl ConstQuotientConfig<3> for Gf343 {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 3] = [Fp::new(4), Fp::new(0), Fp::new(6)];
+}
+struct Gf961;
+impl ConstQuotientConfig<2> for Gf961 {
+    type BaseField = Fp<31>;
+    const MODULUS: [Fp<31>; 2] = [Fp::new(3), Fp::new(29)];
+}
+const M31: u64 = (1 << 31) - 1;
+struct M31Sq;
+impl ConstQuotientConfig<2> for M31Sq {
+    type BaseField = Fp<M31>;
+    const MODULUS: [Fp<M31>; 2] = [Fp::new(1), Fp::new(0)];
+}
+
+#[test]
+fn declared_moduli_are_irreducible() {
+    ConstQuotient::<2, Gf49A>::extension().unwrap();
+    ConstQuotient::<2, Gf49B>::extension().unwrap();
+    ConstQuotient::<2, P62Sq>::extension().unwrap();
+    ConstQuotient::<4, P62Fourth>::extension().unwrap();
+    ConstQuotient::<5, Gf243>::extension().unwrap();
+    ConstQuotient::<1, Gf7Linear>::extension().unwrap();
+    ConstQuotient::<3, Gf343>::extension().unwrap();
+    ConstQuotient::<2, Gf961>::extension().unwrap();
+    ConstQuotient::<2, M31Sq>::extension().unwrap();
+}
+
+/// `gemm` takes the panel route on each target field without caller
+/// action once the product reaches the structural threshold, and the route
+/// observer reports it.
+fn takes_route_by_default<const R: usize, C: ConstQuotientConfig<R>>(
+    coordinate: impl Fn(u64) -> C::BaseField,
+) {
+    let zero = ConstQuotient::<R, C>::zero();
+    let element = const_quotient::<R, C>(coordinate);
+    assert!(64 * 64 * 64 >= structural_min_volume::<C::BaseField>(R, 64, 64, 64));
+    assert_eq!(
+        panel_route(&zero, 64, 64, 64, PanelThreshold::Structural),
+        panels_of(R).unwrap()
+    );
+    let tiny = structural_min_volume::<C::BaseField>(R, 1, 1, 1);
+    assert_eq!(
+        panel_route(&zero, 1, 1, 1, PanelThreshold::Structural) == PanelRoute::Generic,
+        tiny > 1
+    );
+    let a = matrix(64, 64, 7, &zero, &element);
+    let b = matrix(64, 64, 8, &zero, &element);
+    reset_panel_observation();
+    let product = gemm(&a, &b);
+    assert_eq!(last_panel_observation(), panels_of(R));
+    assert_eq!(
+        product,
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+    );
+}
+
+#[test]
+fn target_fields_take_the_route_by_default() {
+    takes_route_by_default::<2, Gf49A>(coordinate::<7>);
+    takes_route_by_default::<3, Gf343>(coordinate::<7>);
+    takes_route_by_default::<2, Gf961>(coordinate::<31>);
+    takes_route_by_default::<5, Gf243>(coordinate::<3>);
+    takes_route_by_default::<2, M31Sq>(coordinate::<M31>);
+    takes_route_by_default::<2, P62Sq>(coordinate::<P62>);
+    takes_route_by_default::<4, P62Fourth>(coordinate::<P62>);
+}
+
+/// The structural threshold is $\lceil L E / d^2 \rceil$ for the base
+/// field's gemm-kernel lane width $L$ at the shape and its L1d capacity $E$.
+#[test]
+fn structural_threshold_follows_degree_lanes_and_caches() {
+    let l1d = gf2_core::tuning::host_caches().l1d;
+    fn expected<B: FiniteField>(l1d: usize, d: usize, m: usize, k: usize, n: usize) -> usize {
+        let lanes = B::simd_gemm_lane_width(m, k, n);
+        (lanes * (l1d / std::mem::size_of::<B>())).div_ceil(d * d)
+    }
+    for (m, k, n) in [(1, 1, 1), (64, 64, 64), (256, 256, 256), (4, 512, 1024)] {
+        assert_eq!(
+            structural_min_volume::<Fp<7>>(2, m, k, n),
+            expected::<Fp<7>>(l1d, 2, m, k, n)
+        );
+        assert_eq!(
+            structural_min_volume::<Fp<M31>>(2, m, k, n),
+            expected::<Fp<M31>>(l1d, 2, m, k, n)
+        );
+        assert_eq!(
+            structural_min_volume::<Fp<P62>>(4, m, k, n),
+            expected::<Fp<P62>>(l1d, 4, m, k, n)
+        );
+        assert_eq!(
+            structural_min_volume::<Gf9>(2, m, k, n),
+            expected::<Gf9>(l1d, 2, m, k, n)
+        );
+        assert_eq!(<Fp<P62> as FiniteField>::simd_gemm_lane_width(m, k, n), 1);
+        assert_eq!(<Gf9 as FiniteField>::simd_gemm_lane_width(m, k, n), 1);
+    }
+    assert!(
+        structural_min_volume::<Fp<7>>(3, 64, 64, 64)
+            <= structural_min_volume::<Fp<7>>(2, 64, 64, 64)
+    );
+}
+
+/// The (2^31 - 1)^2 base runs the AVX2 Mersenne31 gemm kernel of eight
+/// `u32` lanes where the host has AVX2, and a scalar product elsewhere.
+#[test]
+fn mersenne31_base_reports_its_gemm_kernel_lanes() {
+    #[cfg(target_arch = "x86_64")]
+    let avx2 = std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let avx2 = false;
+    let lanes = if cfg!(feature = "simd") && avx2 { 8 } else { 1 };
+    assert_eq!(
+        <Fp<M31> as FiniteField>::simd_gemm_lane_width(64, 64, 64),
+        lanes
+    );
+    let l1d = gf2_core::tuning::host_caches().l1d;
+    assert_eq!(
+        structural_min_volume::<Fp<M31>>(2, 64, 64, 64),
+        (lanes * (l1d / 8)).div_ceil(4)
+    );
+    takes_route_by_default::<2, M31Sq>(coordinate::<M31>);
+}
+
+#[test]
+fn caller_overrides_threshold_and_forces_generic() {
+    let zero = ConstQuotient::<2, P62Sq>::zero();
+    let element = const_quotient::<2, P62Sq>(coordinate::<P62>);
+    for (threshold, route) in [
+        (PanelThreshold::Generic, PanelRoute::Generic),
+        (PanelThreshold::MinVolume(usize::MAX), PanelRoute::Generic),
+        (
+            PanelThreshold::MinVolume(64 * 64 * 64),
+            panels_of(2).unwrap(),
+        ),
+        (
+            PanelThreshold::MinVolume(64 * 64 * 64 + 1),
+            PanelRoute::Generic,
+        ),
+    ] {
+        assert_eq!(panel_route(&zero, 64, 64, 64, threshold), route);
+        let a = matrix(64, 64, 9, &zero, &element);
+        let b = matrix(64, 64, 10, &zero, &element);
+        reset_panel_observation();
+        let _ = gemm_with_panel_threshold(&a, &b, threshold);
+        assert_eq!(
+            last_panel_observation().unwrap_or(PanelRoute::Generic),
+            route
+        );
+    }
+    assert_eq!(
+        panel_route(&zero, 1, 1, 1, PanelThreshold::MinVolume(0)),
+        panels_of(2).unwrap()
+    );
+}
+
+#[test]
+fn base_product_count_is_karatsuba_recurrence() {
+    let counts: Vec<usize> = (0..=9).map(base_product_count).collect();
+    assert_eq!(counts, [0, 1, 3, 6, 9, 15, 18, 24, 27, 39]);
+    for d in 4..64 {
+        assert_eq!(
+            base_product_count(d),
+            2 * base_product_count(d.div_ceil(2)) + base_product_count(d / 2)
+        );
+    }
+}
+
+/// `out ← α A B + β out` over strided views of larger matrices, with one
+/// workspace reused across shapes, against the generic route.
+fn fused_update_on_views<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
+    let mut workspace = PanelWorkspace::<F::Base>::new();
+    for (m, k, n) in [(5, 7, 3), (65, 64, 63), (5, 7, 3), (4, 0, 6), (1, 1, 1)] {
+        let alpha = element(11 + m as u64);
+        let beta = element(13 + n as u64);
+        let a_parent = matrix(m + 3, k + 5, 21, &zero, &element);
+        let b_parent = matrix(k + 2, n + 4, 22, &zero, &element);
+        let mut out_parent = matrix(m + 6, n + 1, 23, &zero, &element);
+        let before = out_parent.clone();
+        let a = a_parent.submat(2..2 + m, 3..3 + k);
+        let b = b_parent.submat(1..1 + k, 4..4 + n);
+        let a_owned = a.to_owned();
+        let b_owned = b.to_owned();
+        let product =
+            (k > 0).then(|| gemm_with_panel_threshold(&a_owned, &b_owned, PanelThreshold::Generic));
+        panel_gemm(
+            &alpha,
+            &a,
+            &b,
+            &beta,
+            &mut out_parent.submat_mut(4..4 + m, 1..1 + n),
+            &mut workspace,
+        );
+        for r in 0..m + 6 {
+            for c in 0..n + 1 {
+                let old = before.get(r, c);
+                let expected = if (4..4 + m).contains(&r) && (1..1 + n).contains(&c) {
+                    let p = product
+                        .as_ref()
+                        .map_or_else(|| zero.clone(), |p| p.get(r - 4, c - 1));
+                    alpha.clone() * p + beta.clone() * old
+                } else {
+                    old
+                };
+                assert_eq!(out_parent.get(r, c), expected, "{m}×{k}×{n} at ({r}, {c})");
+            }
+        }
+    }
+}
+
+#[test]
+fn fused_update_on_strided_views_matches_generic() {
+    fused_update_on_views(
+        ConstQuotient::<2, P62Sq>::zero(),
+        const_quotient(coordinate::<P62>),
+    );
+    let fq2 = |s: u64| Fq2Small::new(coordinate(s), coordinate(s + 1));
+    fused_update_on_views(Fq6Small::zero(), |s| {
+        Fq6Small::new(fq2(s), fq2(s + 2), fq2(s + 4))
+    });
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    fused_update_on_views(field.element(vec![]).unwrap(), runtime_element(&field, 3));
+}
+
+fn panic_message(run: impl FnOnce()) -> String {
+    let payload = catch_unwind(AssertUnwindSafe(run)).expect_err("the product panics");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_default()
+}
+
+/// Runtime-context checks and the empty-shape semantics of `QuotientElement`
+/// are those of the generic route.
+#[test]
+fn runtime_context_checks_match_generic() {
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    let other = runtime_field(vec![Fp::<5>::new(1), Fp::new(2), Fp::new(0), Fp::new(1)]);
+    assert_ne!(
+        field.element(vec![]).unwrap().field_id(),
+        other.element(vec![]).unwrap().field_id()
+    );
+    let zero = field.element(vec![]).unwrap();
+    let element = runtime_element(&field, 3);
+    let foreign = runtime_element(&other, 3);
+    for (row, col, in_b) in [(0, 0, false), (3, 2, false), (2, 4, true)] {
+        let mut a = matrix(4, 3, 31, &zero, &element);
+        let mut b = matrix(3, 5, 32, &zero, &element);
+        if in_b {
+            b.set(row, col, foreign(7));
+        } else {
+            a.set(row, col, foreign(7));
+        }
+        let generic = panic_message(|| {
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+        });
+        let panels = panic_message(|| {
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::MinVolume(0));
+        });
+        assert_eq!(panels, generic);
+        assert!(generic.contains("one algebraic field"), "{generic}");
+    }
+    // An `m×0 · 0×n` runtime-context product has no element to take a zero
+    // from, so both routes panic alike.
+    let a = matrix(3, 0, 33, &zero, &element);
+    let b = matrix(0, 4, 34, &zero, &element);
+    let generic = panic_message(|| {
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    });
+    let panels = panic_message(|| {
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::MinVolume(0));
+    });
+    assert_eq!(panels, generic);
+    assert!(generic.contains("ambiguous"), "{generic}");
+    for (m, k, n) in [(0, 0, 0), (0, 3, 4), (3, 4, 0), (0, 0, 4), (3, 0, 0)] {
+        let a = matrix(m, k, 35, &zero, &element);
+        let b = matrix(k, n, 36, &zero, &element);
+        assert_eq!(
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::MinVolume(0)),
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+        );
+    }
+}
+
+/// Mismatched runtime fields panic on the panel route exactly as on the
+/// generic fused route, whatever the scalars: a foreign `alpha` of one or
+/// zero, a foreign `beta`, or a foreign operand under `alpha = 0`.
+#[test]
+fn mismatched_scalars_panic_as_on_the_generic_route() {
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    let other = runtime_field(vec![Fp::<5>::new(1), Fp::new(2), Fp::new(0), Fp::new(1)]);
+    let zero = field.element(vec![]).unwrap();
+    let one = zero.one_like();
+    let foreign_zero = other.element(vec![]).unwrap();
+    let foreign_one = foreign_zero.one_like();
+    let element = runtime_element(&field, 3);
+    let generic = GemmTilePair::R32C64.gemm_axpy_fn::<QuotientElement<Fp<5>>>();
+    let cases = [
+        (foreign_one.clone(), zero.clone(), false),
+        (foreign_zero.clone(), one.clone(), false),
+        (one.clone(), foreign_zero.clone(), false),
+        (foreign_one.clone(), foreign_zero.clone(), false),
+        (zero.clone(), zero.clone(), true),
+        (one.clone(), zero.clone(), true),
+    ];
+    for (alpha, beta, foreign_operand) in cases {
+        let mut a = matrix(3, 4, 41, &zero, &element);
+        let b = matrix(4, 2, 42, &zero, &element);
+        if foreign_operand {
+            a.set(1, 2, runtime_element(&other, 3)(9));
+        }
+        let out = matrix(3, 2, 43, &zero, &element);
+        let generic_message = panic_message(|| {
+            let mut out = out.clone();
+            generic(alpha.clone(), &a, &b, beta.clone(), &mut out);
+        });
+        let panel_message = panic_message(|| {
+            let mut out = out.clone();
+            panel_gemm(
+                &alpha,
+                &a.submat(.., ..),
+                &b.submat(.., ..),
+                &beta,
+                &mut out.submat_mut(.., ..),
+                &mut PanelWorkspace::new(),
+            );
+        });
+        assert_eq!(panel_message, generic_message);
+        assert!(
+            generic_message.contains("one algebraic field"),
+            "{generic_message}"
+        );
+    }
+}
+
+#[test]
+fn from_coefficients_requires_the_relative_degree() {
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    let zero = field.element(vec![]).unwrap();
+    let coefficients = [Fp::new(1), Fp::new(2), Fp::new(3), Fp::new(4)];
+    for len in [0, 2, 4] {
+        let message = panic_message(|| {
+            QuotientElement::from_coefficients_unchecked(&zero, &coefficients[..len]);
+        });
+        assert!(message.contains("coefficient count"), "{message}");
+    }
+    let c = QuotientElement::from_coefficients_unchecked(&zero, &coefficients[..3]);
+    assert_eq!(c.coefficients(), &coefficients[..3]);
+    let short = panic_message(|| {
+        ConstQuotient::<2, Gf49A>::from_coefficients_unchecked(
+            &ConstQuotient::zero(),
+            &[Fp::new(1)],
+        );
+    });
+    assert!(short.contains("takes 2 coefficients"), "{short}");
+    let long = panic_message(|| {
+        Gf49Tower::from_coefficients_unchecked(&Gf49Tower::zero(), &[Fp::new(1); 3]);
+    });
+    assert!(long.contains("takes 2 coefficients"), "{long}");
+    let cubic = panic_message(|| {
+        Fq3Fp31Beta11::from_coefficients_unchecked(&Fq3Fp31Beta11::zero(), &[Fp::new(1); 2]);
+    });
+    assert!(cubic.contains("takes 3 coefficients"), "{cubic}");
+}

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::{MatrixLike, MatrixLikeMut};
 
+use crate::field::panel_gemm::PanelThreshold;
 pub use crate::field::ple::Permutation;
 
 /// Basis of column vectors for the `cyclic_decomposition` reduce loop, held
@@ -1719,22 +1720,46 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// [`FiniteField::max_unreduced_additions`].
 ///
 /// Field hooks may replace the whole product or the per-cell dot product;
-/// the fallback is `dot_product_slices`.
+/// the fallback is `dot_product_slices`. An extension carrier
+/// ([`crate::field::panel_gemm::PanelCarrier`]) whose product reaches
+/// [`crate::field::panel_gemm::structural_min_volume`] runs it as
+/// `K(d)` base-field `gemm` calls on coefficient panels;
+/// [`gemm_with_panel_threshold`] overrides that threshold or forces the
+/// per-cell route.
 ///
 /// # Panics
 ///
 /// Panics if `a.cols() != b.rows()`. Also panics when the output is
 /// non-empty, both factors are storage-empty (inner dimension 0) and
-/// `F::zero_hint()` is `None`.
+/// `F::zero_hint()` is `None`, and wherever the field's own arithmetic
+/// panics for the operands.
 ///
 /// # Complexity
 ///
 /// `O(m · k · n)` field multiplications and additions, plus one transposed
 /// copy of `B`.
 pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
-    gemm_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(a, b)
+    gemm_with_panel_threshold(a, b, PanelThreshold::Structural)
 }
 
+/// [`gemm`] with the extension-field panel route of
+/// [`crate::field::panel_gemm`] taken under `threshold`:
+/// [`PanelThreshold::Generic`] forces the per-cell route below, and
+/// [`PanelThreshold::MinVolume`] replaces the structural threshold. Fields
+/// that are not extension carriers ignore `threshold`.
+///
+/// # Panics
+///
+/// As [`gemm`].
+pub fn gemm_with_panel_threshold<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    threshold: PanelThreshold,
+) -> FieldMatrix<F> {
+    gemm_tiled_with::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(a, b, threshold)
+}
+
+#[cfg(any(test, feature = "test-support"))]
 fn gemm_tiled<
     F: FiniteField,
     const ROW_TILE: usize,
@@ -1743,6 +1768,19 @@ fn gemm_tiled<
 >(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
+) -> FieldMatrix<F> {
+    gemm_tiled_with::<F, ROW_TILE, COL_TILE, O>(a, b, PanelThreshold::Structural)
+}
+
+fn gemm_tiled_with<
+    F: FiniteField,
+    const ROW_TILE: usize,
+    const COL_TILE: usize,
+    O: ObservationPolicy,
+>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    threshold: PanelThreshold,
 ) -> FieldMatrix<F> {
     assert_eq!(
         a.cols, b.rows,
@@ -1797,6 +1835,17 @@ fn gemm_tiled<
         a.cols,
         kmax
     );
+
+    if F::try_panel_gemm(
+        &zero.one_like(),
+        &a.submat(.., ..),
+        &b.submat(.., ..),
+        &zero,
+        &mut out.submat_mut(.., ..),
+        threshold,
+    ) {
+        return out;
+    }
 
     if F::try_simd_gemm_row_major(
         a.data.as_slice(),

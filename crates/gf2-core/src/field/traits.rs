@@ -249,6 +249,27 @@ pub trait FiniteField:
         false
     }
 
+    /// Hook that computes `out ← alpha · a · b + beta · out` through
+    /// base-field products of coefficient panels when
+    /// [`crate::field::panel_gemm::panel_route`] selects them under
+    /// `threshold`, returning `true`; the default declines with `false`,
+    /// leaving `out` untouched. The four extension carriers enable it through
+    /// [`crate::field::panel_gemm::PanelCarrier`]; builds under
+    /// `cfg(verify_lean)` keep this default.
+    #[doc(hidden)]
+    #[inline]
+    fn try_panel_gemm(
+        alpha: &Self,
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &crate::field::matrix::MatView<'_, Self>,
+        beta: &Self,
+        out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        threshold: crate::field::panel_gemm::PanelThreshold,
+    ) -> bool {
+        let _ = (alpha, a, b, beta, out, threshold);
+        false
+    }
+
     /// Non-allocating probe: `true` when callers should allocate contiguous
     /// operand scratch for
     /// [`try_simd_gemm_classical`](Self::try_simd_gemm_classical) or
@@ -261,6 +282,18 @@ pub trait FiniteField:
     #[inline]
     fn has_simd_gemm_classical() -> bool {
         false
+    }
+
+    /// Non-allocating probe: the lanes per vector of the whole-product
+    /// kernel that [`crate::field::matrix::gemm`] selects for an `m × k` by
+    /// `k × n` product over this field on this host, and 1 when the product
+    /// runs scalar. Defaults to 1.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn simd_gemm_lane_width(m: usize, k: usize, n: usize) -> usize {
+        let _ = (m, k, n);
+        1
     }
 
     /// Hook returning a reducer that holds packed basis columns and computes

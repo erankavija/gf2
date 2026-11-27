@@ -60,6 +60,8 @@ use crate::field::extension::{
     FieldId, FieldIdentity, ModulusId,
 };
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
+#[cfg(not(verify_lean))]
+use crate::field::panel_gemm::PanelCarrier;
 use crate::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
 
 struct QuotientParams<F: FieldIdentity> {
@@ -575,6 +577,13 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
 /// exactly the relative degree. Equality and hashing include the algebraic
 /// [`FieldId`], so equal coordinate vectors in distinct presentations remain
 /// distinct values.
+///
+/// [`gemm`](crate::field::matrix::gemm) over this carrier runs as
+/// $K(r)$ base-field `gemm` calls on coefficient panels
+/// ([`crate::field::panel_gemm`]) once `m · k · n` reaches
+/// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
+/// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
+/// overrides that threshold or forces the per-cell route.
 pub struct QuotientElement<F: FieldIdentity> {
     coefficients: Vec<F>,
     params: Arc<QuotientParams<F>>,
@@ -953,6 +962,8 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         self.inverse_euclid()
     }
 
+    crate::field::panel_gemm::panel_gemm_hook!();
+
     fn zero_like(&self) -> Self {
         QuotientElement {
             coefficients: vec![self.params.base_zero.clone(); self.params.degree],
@@ -1040,6 +1051,43 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         for coefficient in &mut self.coefficients {
             coefficient.neg_assign();
         }
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<F: FieldIdentity> PanelCarrier for QuotientElement<F> {
+    type Base = F;
+
+    fn relative_degree(&self) -> usize {
+        self.params.degree
+    }
+
+    fn coefficient(&self, index: usize) -> &F {
+        &self.coefficients[index]
+    }
+
+    fn modulus_coefficient(&self, index: usize) -> F {
+        assert!(
+            index < self.params.degree,
+            "modulus index {index} out of range"
+        );
+        self.params.modulus.coeff(index)
+    }
+
+    fn from_coefficients_unchecked(template: &Self, coefficients: &[F]) -> Self {
+        assert_eq!(
+            coefficients.len(),
+            template.params.degree,
+            "QuotientElement::from_coefficients_unchecked: coefficient count"
+        );
+        QuotientElement {
+            coefficients: coefficients.to_vec(),
+            params: Arc::clone(&template.params),
+        }
+    }
+
+    fn assert_same_field(&self, other: &Self) {
+        self.assert_compatible(other);
     }
 }
 
@@ -1161,6 +1209,13 @@ pub trait ConstQuotientConfig<const R: usize> {
 ///
 /// Equality and hashing cover the coefficients only, because the type already
 /// fixes the presentation.
+///
+/// [`gemm`](crate::field::matrix::gemm) over this carrier runs as
+/// $K(R)$ base-field `gemm` calls on coefficient panels
+/// ([`crate::field::panel_gemm`]) once `m · k · n` reaches
+/// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
+/// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
+/// overrides that threshold or forces the per-cell route.
 ///
 /// Delayed product sums keep the `2R - 1` unreduced polynomial coefficients
 /// in base-field wide accumulators, reducing each coefficient and folding by
@@ -1724,6 +1779,8 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
         Some(<Self as ConstField>::zero())
     }
 
+    crate::field::panel_gemm::panel_gemm_hook!();
+
     /// Static cardinality hint `floor(log2(p^(d R)))`, computed from the
     /// characteristic and absolute degree so that it stays exact for an odd
     /// characteristic and answers `None` instead of panicking when the order
@@ -1784,6 +1841,37 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
 
     fn max_unreduced_additions() -> usize {
         (C::BaseField::max_unreduced_additions() / R).max(1)
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<const R: usize, C: ConstQuotientConfig<R>> PanelCarrier for ConstQuotient<R, C> {
+    type Base = C::BaseField;
+
+    #[inline]
+    fn relative_degree(&self) -> usize {
+        R
+    }
+
+    #[inline]
+    fn coefficient(&self, index: usize) -> &C::BaseField {
+        &self.coefficients[index]
+    }
+
+    #[inline]
+    fn modulus_coefficient(&self, index: usize) -> C::BaseField {
+        C::MODULUS[index]
+    }
+
+    #[inline]
+    fn from_coefficients_unchecked(_template: &Self, coefficients: &[C::BaseField]) -> Self {
+        let coefficients: [C::BaseField; R] = coefficients.try_into().unwrap_or_else(|_| {
+            panic!(
+                "ConstQuotient<{R}> takes {R} coefficients, got {}",
+                coefficients.len()
+            )
+        });
+        Self::new(coefficients)
     }
 }
 

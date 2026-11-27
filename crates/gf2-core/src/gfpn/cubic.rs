@@ -8,6 +8,8 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
 
+#[cfg(not(verify_lean))]
+use crate::field::panel_gemm::PanelCarrier;
 use crate::field::{ConstField, FiniteField};
 
 use super::ExtConfig;
@@ -147,6 +149,13 @@ impl<W: AddAssign> AddAssign for CubicExtWide<W> {
 ///
 /// Parameterized by a config type `C: ExtConfig` that specifies the base field
 /// and non-residue. Two extensions with different configs are distinct types.
+///
+/// [`gemm`](crate::field::matrix::gemm) over this carrier runs as
+/// $K(3)$ base-field `gemm` calls on coefficient panels
+/// ([`crate::field::panel_gemm`]) once `m · k · n` reaches
+/// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
+/// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
+/// overrides that threshold or forces the per-cell route.
 pub struct CubicExt<C: ExtConfig> {
     c0: C::BaseField,
     c1: C::BaseField,
@@ -553,6 +562,46 @@ impl<C: ExtConfig> FiniteField for CubicExt<C> {
     /// limit equals `C::BaseField::max_unreduced_additions`.
     fn max_unreduced_additions() -> usize {
         C::BaseField::max_unreduced_additions()
+    }
+
+    crate::field::panel_gemm::panel_gemm_hook!();
+}
+
+/// The binomial modulus $t^3 - \beta$ of the tower.
+#[cfg(not(verify_lean))]
+impl<C: ExtConfig> PanelCarrier for CubicExt<C> {
+    type Base = C::BaseField;
+
+    #[inline]
+    fn relative_degree(&self) -> usize {
+        3
+    }
+
+    #[inline]
+    fn coefficient(&self, index: usize) -> &C::BaseField {
+        match index {
+            0 => &self.c0,
+            1 => &self.c1,
+            2 => &self.c2,
+            _ => panic!("CubicExt coefficient index {index} out of range"),
+        }
+    }
+
+    #[inline]
+    fn modulus_coefficient(&self, index: usize) -> C::BaseField {
+        match index {
+            0 => -C::mul_by_non_residue(C::BaseField::one()),
+            1..3 => C::BaseField::zero(),
+            _ => panic!("CubicExt modulus index {index} out of range"),
+        }
+    }
+
+    #[inline]
+    fn from_coefficients_unchecked(_template: &Self, coefficients: &[C::BaseField]) -> Self {
+        let [c0, c1, c2] = coefficients else {
+            panic!("CubicExt takes 3 coefficients, got {}", coefficients.len());
+        };
+        Self::new(*c0, *c1, *c2)
     }
 }
 
