@@ -103,13 +103,29 @@ fn panel_thresholds<F: PanelCarrier>(sample: &F) -> Vec<PanelThreshold> {
     thresholds
 }
 
-fn panels_under<F: PanelCarrier>(sample: &F, threshold: PanelThreshold) -> Option<PanelRoute> {
+fn default_algorithm<F: PanelCarrier>(sample: &F, m: usize, k: usize, n: usize) -> PanelAlgorithm {
+    if sample.relative_degree() >= 3
+        && enough_points(sample)
+        && F::Base::gemm_capability(m, k, n).lane_width <= 4
+    {
+        PanelAlgorithm::EvaluationInterpolation
+    } else {
+        PanelAlgorithm::Karatsuba
+    }
+}
+
+fn panels_under<F: PanelCarrier>(
+    sample: &F,
+    threshold: PanelThreshold,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> Option<PanelRoute> {
     let d = sample.relative_degree();
     let algorithm = match threshold {
         PanelThreshold::Karatsuba => PanelAlgorithm::Karatsuba,
         PanelThreshold::EvaluationInterpolation => PanelAlgorithm::EvaluationInterpolation,
-        _ if d >= 3 && enough_points(sample) => PanelAlgorithm::EvaluationInterpolation,
-        _ => PanelAlgorithm::Karatsuba,
+        _ => default_algorithm(sample, m, k, n),
     };
     Some(PanelRoute::Panels {
         relative_degree: d,
@@ -122,8 +138,8 @@ fn panels_under<F: PanelCarrier>(sample: &F, threshold: PanelThreshold) -> Optio
     })
 }
 
-fn panels_of<F: PanelCarrier>(sample: &F) -> Option<PanelRoute> {
-    panels_under(sample, PanelThreshold::MinVolume(0))
+fn panels_of<F: PanelCarrier>(sample: &F, m: usize, k: usize, n: usize) -> Option<PanelRoute> {
+    panels_under(sample, PanelThreshold::MinVolume(0), m, k, n)
 }
 
 /// The shared contract every carrier runs. `empty_inner` is `false` for a
@@ -147,7 +163,7 @@ fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner
                     assert_eq!(panels.shape(), (m, n));
                     assert_eq!(panels, generic, "shape {m}×{k}×{n}, {threshold:?}");
                     let expected = if m > 0 && k > 0 && n > 0 {
-                        panels_under(&zero, threshold)
+                        panels_under(&zero, threshold, m, k, n)
                     } else {
                         None
                     };
@@ -424,7 +440,7 @@ fn takes_route_by_default<const R: usize, C: ConstQuotientConfig<R>>(
     assert!(64 * 64 * 64 >= structural_min_volume::<C::BaseField>(R, 64, 64, 64));
     assert_eq!(
         panel_route(&zero, 64, 64, 64, PanelThreshold::Structural),
-        panels_of(&zero).unwrap()
+        panels_of(&zero, 64, 64, 64).unwrap()
     );
     let tiny = structural_min_volume::<C::BaseField>(R, 1, 1, 1);
     assert_eq!(
@@ -435,7 +451,7 @@ fn takes_route_by_default<const R: usize, C: ConstQuotientConfig<R>>(
     let b = matrix(64, 64, 8, &zero, &element);
     reset_panel_observation();
     let product = gemm(&a, &b);
-    assert_eq!(last_panel_observation(), panels_of(&zero));
+    assert_eq!(last_panel_observation(), panels_of(&zero, 64, 64, 64));
     assert_eq!(
         product,
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
@@ -451,6 +467,59 @@ fn target_fields_take_the_route_by_default() {
     takes_route_by_default::<2, M31Sq>(coordinate::<M31>);
     takes_route_by_default::<2, P62Sq>(coordinate::<P62>);
     takes_route_by_default::<4, P62Fourth>(coordinate::<P62>);
+}
+
+#[test]
+fn evaluation_default_uses_the_immediate_base_lane_width() {
+    let byte_lane_zero = ConstQuotient::<3, Gf343>::zero();
+    let byte_lanes = <Fp<7> as FiniteField>::gemm_capability(64, 64, 64).lane_width;
+    let expected = if byte_lanes <= 4 {
+        PanelAlgorithm::EvaluationInterpolation
+    } else {
+        PanelAlgorithm::Karatsuba
+    };
+    assert_eq!(
+        panel_route(&byte_lane_zero, 64, 64, 64, PanelThreshold::Structural),
+        PanelRoute::Panels {
+            relative_degree: 3,
+            base_products: if expected == PanelAlgorithm::EvaluationInterpolation {
+                5
+            } else {
+                6
+            },
+            algorithm: expected,
+        }
+    );
+
+    let a = matrix(3, 7, 91, &byte_lane_zero, &const_quotient(coordinate::<7>));
+    let b = matrix(7, 5, 92, &byte_lane_zero, &const_quotient(coordinate::<7>));
+    reset_panel_observation();
+    assert_eq!(
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::EvaluationInterpolation),
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
+    );
+    assert_eq!(
+        last_panel_observation(),
+        Some(PanelRoute::Panels {
+            relative_degree: 3,
+            base_products: 5,
+            algorithm: PanelAlgorithm::EvaluationInterpolation,
+        })
+    );
+
+    let p62_zero = ConstQuotient::<4, P62Fourth>::zero();
+    assert_eq!(
+        <Fp<P62> as FiniteField>::gemm_capability(64, 64, 64).lane_width,
+        4
+    );
+    assert_eq!(
+        panel_route(&p62_zero, 64, 64, 64, PanelThreshold::Structural),
+        PanelRoute::Panels {
+            relative_degree: 4,
+            base_products: 7,
+            algorithm: PanelAlgorithm::EvaluationInterpolation,
+        }
+    );
 }
 
 /// The structural threshold is $\lceil L E / d^2 \rceil$ for the base
@@ -479,7 +548,10 @@ fn structural_threshold_follows_degree_lanes_and_caches() {
             structural_min_volume::<Gf9>(2, m, k, n),
             expected::<Gf9>(l1d, 2, m, k, n)
         );
-        assert!(<Fp<P62> as FiniteField>::gemm_capability(m, k, n).lane_width > 1);
+        assert_eq!(
+            <Fp<P62> as FiniteField>::gemm_capability(m, k, n).lane_width,
+            4
+        );
         assert_eq!(<Gf9 as FiniteField>::gemm_capability(m, k, n).lane_width, 1);
     }
     assert!(
@@ -518,7 +590,7 @@ fn caller_overrides_threshold_and_forces_generic() {
         (PanelThreshold::MinVolume(usize::MAX), PanelRoute::Generic),
         (
             PanelThreshold::MinVolume(64 * 64 * 64),
-            panels_of(&zero).unwrap(),
+            panels_of(&zero, 64, 64, 64).unwrap(),
         ),
         (
             PanelThreshold::MinVolume(64 * 64 * 64 + 1),
@@ -537,7 +609,7 @@ fn caller_overrides_threshold_and_forces_generic() {
     }
     assert_eq!(
         panel_route(&zero, 1, 1, 1, PanelThreshold::MinVolume(0)),
-        panels_of(&zero).unwrap()
+        panels_of(&zero, 1, 1, 1).unwrap()
     );
 }
 

@@ -87,13 +87,29 @@ fn panel_thresholds<F: PanelCarrier>(sample: &F) -> Vec<PanelThreshold> {
     thresholds
 }
 
-fn expected_panels<F: PanelCarrier>(sample: &F, threshold: PanelThreshold) -> PanelRoute {
+fn default_algorithm<F: PanelCarrier>(sample: &F, m: usize, k: usize, n: usize) -> PanelAlgorithm {
+    if sample.relative_degree() >= 3
+        && enough_points(sample)
+        && F::Base::gemm_capability(m, k, n).lane_width <= 4
+    {
+        PanelAlgorithm::EvaluationInterpolation
+    } else {
+        PanelAlgorithm::Karatsuba
+    }
+}
+
+fn expected_panels<F: PanelCarrier>(
+    sample: &F,
+    threshold: PanelThreshold,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> PanelRoute {
     let d = sample.relative_degree();
     let algorithm = match threshold {
         PanelThreshold::Karatsuba => PanelAlgorithm::Karatsuba,
         PanelThreshold::EvaluationInterpolation => PanelAlgorithm::EvaluationInterpolation,
-        _ if d >= 3 && enough_points(sample) => PanelAlgorithm::EvaluationInterpolation,
-        _ => PanelAlgorithm::Karatsuba,
+        _ => default_algorithm(sample, m, k, n),
     };
     PanelRoute::Panels {
         relative_degree: d,
@@ -133,8 +149,13 @@ fn check_structural_route<F: PanelCarrier>(zero: F) {
     assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
     assert_eq!(
         last_panel_observation(),
-        (expected == GemmAxpyRoute::WholeGemm)
-            .then_some(expected_panels(&zero, PanelThreshold::Structural)),
+        (expected == GemmAxpyRoute::WholeGemm).then_some(expected_panels(
+            &zero,
+            PanelThreshold::Structural,
+            64,
+            64,
+            64,
+        )),
     );
     let mut generic = FieldMatrix::new(64, 64, zero.clone());
     gemm_axpy_into_view_with_panel_threshold(
@@ -217,7 +238,13 @@ fn run_entry<F: PanelCarrier>(
     assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected_route));
     assert_eq!(
         last_panel_observation(),
-        (expected_route == GemmAxpyRoute::WholeGemm).then_some(expected_panels(sample, threshold))
+        (expected_route == GemmAxpyRoute::WholeGemm).then_some(expected_panels(
+            sample,
+            threshold,
+            a.rows(),
+            a.cols(),
+            b.cols(),
+        ))
     );
     out
 }
@@ -441,7 +468,7 @@ fn conformance_shapes<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F, bou
                                 );
                                 assert_eq!(
                                     last_panel_observation(),
-                                    Some(expected_panels(&zero, threshold))
+                                    Some(expected_panels(&zero, threshold, m, k, n))
                                 );
                             } else {
                                 assert_eq!(last_panel_observation(), None);

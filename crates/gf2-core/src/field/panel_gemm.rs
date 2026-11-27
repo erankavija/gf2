@@ -3,11 +3,10 @@
 //! An `m × k` matrix $A$ over an extension carrier of relative degree $d$
 //! splits into coefficient panels $A = \sum_{i<d} A_i t^i$ over the
 //! carrier's immediate base field, and likewise $B = \sum_{j<d} B_j t^j$.
-//! [`panel_gemm`] uses evaluation and interpolation with $2d - 1$ base
-//! products when $d \ge 3$ and the prime subfield supplies $2d - 2$
-//! distinct finite points beside infinity. Otherwise it uses Karatsuba
-//! (see [`base_product_count`]). Interpolation and reduction by the actual
-//! monic modulus form one matrix over the immediate base field. Each base
+//! [`panel_gemm`] uses evaluation/interpolation or Karatsuba according to its
+//! documented selection rule; [`base_product_count`] gives the Karatsuba
+//! count. Interpolation and reduction by the actual monic modulus form one
+//! matrix over the immediate base field. Each base
 //! product re-enters [`crate::field::matrix::gemm`], so towers recurse.
 //!
 //! [`crate::field::matrix::gemm`] takes this route for every
@@ -271,6 +270,7 @@ fn panel_route_with_policy<F: PanelCarrier>(
     if volume >= min_volume {
         let algorithm = select_algorithm(
             sample,
+            (m, k, n),
             match threshold {
                 PanelThreshold::Karatsuba => Some(PanelAlgorithm::Karatsuba),
                 PanelThreshold::EvaluationInterpolation => {
@@ -308,7 +308,11 @@ fn has_evaluation_points<F: PanelCarrier>(sample: &F) -> bool {
 }
 
 #[cfg(not(verify_lean))]
-fn select_algorithm<F: PanelCarrier>(sample: &F, forced: Option<PanelAlgorithm>) -> PanelAlgorithm {
+fn select_algorithm<F: PanelCarrier>(
+    sample: &F,
+    shape: (usize, usize, usize),
+    forced: Option<PanelAlgorithm>,
+) -> PanelAlgorithm {
     match forced {
         Some(PanelAlgorithm::Karatsuba) => PanelAlgorithm::Karatsuba,
         Some(PanelAlgorithm::EvaluationInterpolation) => {
@@ -318,7 +322,10 @@ fn select_algorithm<F: PanelCarrier>(sample: &F, forced: Option<PanelAlgorithm>)
             );
             PanelAlgorithm::EvaluationInterpolation
         }
-        None if sample.relative_degree() >= 3 && has_evaluation_points(sample) => {
+        None if sample.relative_degree() >= 3
+            && has_evaluation_points(sample)
+            && F::Base::gemm_capability(shape.0, shape.1, shape.2).lane_width <= 4 =>
+        {
             PanelAlgorithm::EvaluationInterpolation
         }
         None => PanelAlgorithm::Karatsuba,
@@ -360,7 +367,8 @@ impl<B: FiniteField> PanelWorkspace<B> {
     }
 
     /// Overrides the base-product algorithm of [`panel_gemm`]. `None`
-    /// restores selection by degree and the available prime-subfield points.
+    /// restores selection by degree, prime-subfield points and the immediate
+    /// base's whole-product lane width.
     /// Forcing evaluation with too few points panics on the next non-empty product.
     pub fn set_algorithm(&mut self, algorithm: Option<PanelAlgorithm>) {
         self.algorithm = algorithm;
@@ -375,9 +383,13 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 }
 
 /// `out ← alpha · a · b + beta · out` through coefficient panels, for any
-/// shape. Uses `2d - 1` base products by evaluation/interpolation when
-/// `d >= 3` and `p >= 2d - 2`, and [`base_product_count`]`(d)` by Karatsuba
-/// otherwise. [`PanelWorkspace::set_algorithm`] overrides this selection.
+/// shape. The default selects evaluation/interpolation when `d >= 3`,
+/// `p >= 2d - 2` and the immediate base's whole-product capability reports at
+/// most four lanes (including scalar lane width 1), because its evaluation
+/// and interpolation passes cost $O(d(2d-1))$ panel operations per product,
+/// which a packed-lane base product does not repay; otherwise it uses
+/// [`base_product_count`]`(d)` Karatsuba products.
+/// [`PanelWorkspace::set_algorithm`] overrides this selection.
 ///
 /// `a`, `b` and `out` are views of any row stride. An empty inner dimension
 /// gives `out ← beta · out`, and an empty output is left untouched.
@@ -464,7 +476,7 @@ fn panel_gemm_with_observations<
     gather(a, &template, d, &mut workspace.a_panels);
     gather(b, &template, d, &mut workspace.b_panels);
     let mut base_products = 0;
-    let algorithm = select_algorithm(&template, workspace.algorithm);
+    let algorithm = select_algorithm(&template, (m, k, n), workspace.algorithm);
     match algorithm {
         PanelAlgorithm::Karatsuba => {
             workspace.coefficients = karatsuba(
