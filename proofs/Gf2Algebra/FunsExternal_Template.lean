@@ -321,7 +321,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithDivShared0FpFp.div
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::max_unreduced_additions]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 505:4-505:41
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 509:4-509:41
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::max_unreduced_additions]
     Visibility: public -/
 @[rust_fun
@@ -331,7 +331,7 @@ axiom
   (P : Std.U64) : Result Std.Usize
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 464:4-464:39
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 465:4-465:39
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::reduce_wide]
     Visibility: public -/
 @[rust_fun

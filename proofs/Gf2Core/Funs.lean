@@ -1272,7 +1272,7 @@ def Shared0Fp.Insts.CoreOpsArithNegFp (P : Std.U64) : core.ops.arith.Neg
 }
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 521:4-523:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 525:4-527:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
   (P : Std.U64) : Result Std.U128 := do
@@ -1280,7 +1280,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
   ok (core.num.U128.saturating_sub i 1#u128)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::max_unreduced_additions]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 505:4-516:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 509:4-520:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
   (P : Std.U64) : Result Std.Usize := do
@@ -1299,26 +1299,38 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
     else ok (UScalar.cast .Usize k)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 469:4-476:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 470:4-480:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
   (P : Std.U64) (wide : Std.U128) : Result (gfp.Fp P) := do
-  let i ← lift (UScalar.cast .U128 P)
-  let i1 ← wide % i
-  let reduced ← lift (UScalar.cast .U64 i1)
   if P = 2#u64
-  then ok reduced
+  then
+    let i ← lift (UScalar.cast .U128 P)
+    let i1 ← wide % i
+    let i2 ← lift (UScalar.cast .U64 i1)
+    ok i2
   else
     let b ← gfp.use_specialized_storage P
     if b
-    then ok reduced
+    then
+      let i ← lift (UScalar.cast .U128 P)
+      let i1 ← wide % i
+      let i2 ← lift (UScalar.cast .U64 i1)
+      ok i2
     else
-      let i2 ← lift (UScalar.cast .U128 reduced)
-      let i3 ← gfp.montgomery.redc P i2
-      ok i3
+      let i ← wide >>> 64#i32
+      let i1 ← lift (UScalar.cast .U64 i)
+      let high ← i1 % P
+      let i2 ← lift (UScalar.cast .U128 high)
+      let i3 ← i2 <<< 64#i32
+      let i4 ← lift (UScalar.cast .U64 wide)
+      let i5 ← lift (UScalar.cast .U128 i4)
+      let i6 ← lift (i3 ||| i5)
+      let i7 ← gfp.montgomery.redc P i6
+      ok i7
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 464:4-466:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 465:4-467:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
   (P : Std.U64) (wide : Std.U128) : Result (gfp.Fp P) := do
@@ -1328,7 +1340,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
   gfp.Fp.new P i2
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::mul_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 459:4-461:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 460:4-462:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_product_sum_wide
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result Std.U128 := do
@@ -1429,7 +1441,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.characteristic
   ok P
 
 /-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 349:0-731:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 349:0-735:1 -/
 @[reducible]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
   field.traits.FiniteField (gfp.Fp P) Std.U64 Std.U128 := {
@@ -1491,14 +1503,14 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
 }
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::order]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 753:4-755:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 757:4-759:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.order
   (P : Std.U64) : Result Std.U128 := do
   ok (UScalar.cast .U128 P)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::one]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 742:4-750:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 746:4-754:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.one
   (P : Std.U64) : Result (gfp.Fp P) := do
@@ -1513,7 +1525,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.one
          ok i
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::zero]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 735:4-739:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 739:4-743:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.zero
   (P : Std.U64) : Result (gfp.Fp P) := do
@@ -1521,7 +1533,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.zero
   ok 0#u64
 
 /-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 733:0-756:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 737:0-760:1 -/
 @[reducible]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128 (P : Std.U64) :
   field.traits.ConstField (gfp.Fp P) Std.U64 Std.U128 := {
