@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "experiments/gfpn-compare/tests/fixtures/render"
 RENDERER = ROOT / "experiments/gfpn-compare/render.py"
 OUTPUT_NAMES = ("ratio.svg", "throughput.svg", "progress.svg", "cells.md")
-CELLS_SHA256 = "2bfcbfe64bb3981b10ef7ee70c97afd6fc44e22a94f5fc370fe405c35e24f27a"
+CELLS_SHA256 = "b721ecb57059128f6b619fe41921ccf7e80c9ffa0a09d489246ad3b144b14628"
 TORN_APPEND = b'{"event":"unit","unit":'
 
 CELL_64 = {
@@ -26,6 +27,10 @@ CELL_64 = {
     "regime": "dense-random",
 }
 CELL_256 = {**CELL_64, "rows": 256, "cols": 256}
+CELL_512 = {**CELL_64, "rows": 512, "cols": 512}
+ID_A = {"driver_sha256": "a" * 64, "master_seed": 1}
+ID_B = {"driver_sha256": "b" * 64, "master_seed": 1}
+ID_C = {"driver_sha256": "c" * 64, "master_seed": 1}
 
 sys.path.insert(0, str(RENDERER.parent))
 import render as renderer
@@ -39,7 +44,7 @@ def _run(snapshot: str) -> dict[str, Any]:
         "budgets": ["one-core", "core-set"],
         "deadline_s": 10,
         "run": {},
-        "identity": {},
+        "identity": ID_A,
         "configuration": {},
     }
 
@@ -54,6 +59,7 @@ def _unit(
     failure: str | None = None,
     checks: list[dict[str, Any]] | None = None,
     complete: bool = True,
+    identity: dict[str, Any] = ID_A,
 ) -> dict[str, Any]:
     denominator_arm = "reference-fast" if denominator_kind != "none" and ratio is not None else None
     return {
@@ -69,44 +75,50 @@ def _unit(
             "ratio": ratio,
             "failure": failure,
             "complete": complete,
-            "identity": {},
+            "identity": identity,
         },
     }
 
 
-def _reuse(cell: dict[str, Any], budget: str) -> dict[str, Any]:
-    return {"event": "reuse", "cell": cell, "budget": budget, "identity": {}}
+def _reuse(cell: dict[str, Any], budget: str, identity: dict[str, Any]) -> dict[str, Any]:
+    return {"event": "reuse", "cell": cell, "budget": budget, "identity": identity}
+
+
+def _check(cell: dict[str, Any], budget: str, arm: str, outcome: dict[str, Any]) -> dict[str, Any]:
+    return {"event": "check", "cell": cell, "budget": budget, "check": {"arm": arm, "outcome": outcome}}
+
+
+def _sample(cell: dict[str, Any], budget: str, arm: str) -> dict[str, Any]:
+    return {
+        "event": "sample",
+        "cell": cell,
+        "budget": budget,
+        "sample": {"round": 0, "position": 0, "arm": arm, "calls": 1, "total_ns": 1000, "ns_per_call": 1000.0},
+    }
 
 
 def _synthetic_records() -> dict[str, list[dict[str, Any] | bytes]]:
-    baseline_64_one = _unit(
-        CELL_64, "one-core", {"gf2": 1000.0, "reference-fast": 1000.0}, "native", 1.0
-    )
     return {
         "baseline": [
             _run("baseline"),
-            {
-                "event": "check",
-                "cell": CELL_64,
-                "budget": "one-core",
-                "check": {"arm": "gf2", "outcome": {"status": "eligible"}},
-            },
-            {
-                "event": "sample",
-                "cell": CELL_64,
-                "budget": "one-core",
-                "sample": {
-                    "round": 0,
-                    "position": 0,
-                    "arm": "gf2",
-                    "calls": 1,
-                    "total_ns": 1000,
-                    "ns_per_call": 1000.0,
-                },
-            },
-            baseline_64_one,
-            _reuse(CELL_64, "one-core"),
+            _check(CELL_64, "one-core", "gf2", {"status": "eligible"}),
+            _sample(CELL_64, "one-core", "gf2"),
+            # Two complete units with different identities; the reuse confirms ID_A.
+            _unit(CELL_64, "one-core", {"gf2": 1000.0, "reference-fast": 1000.0}, "native", 1.0),
+            _unit(CELL_64, "one-core", {"gf2": 1300.0, "reference-fast": 1000.0}, "native", 1.3, identity=ID_B),
+            _reuse(CELL_64, "one-core", ID_A),
+            _reuse(CELL_64, "one-core", ID_C),
             _unit(CELL_64, "core-set", {"gf2": 900.0, "reference-fast": 529.4}, "fallback", 1.7),
+            _unit(
+                CELL_256,
+                "one-core",
+                {},
+                "none",
+                None,
+                failure="deadline exceeded",
+                complete=False,
+                identity=ID_B,
+            ),
             _unit(CELL_256, "one-core", {"gf2": 20000.0, "reference-fast": 25000.0}, "native", 0.8),
             _unit(
                 CELL_256,
@@ -123,6 +135,8 @@ def _synthetic_records() -> dict[str, list[dict[str, Any] | bytes]]:
                 ],
                 complete=False,
             ),
+            _unit(CELL_512, "one-core", {"gf2": 2_000_000.0, "reference-fast": 100_000.0}, "native", 20.0),
+            _unit(CELL_512, "core-set", {"gf2": 10_000.0, "reference-fast": 100_000.0}, "fallback", 0.1),
         ],
         "product": [
             _run("product"),
@@ -130,6 +144,9 @@ def _synthetic_records() -> dict[str, list[dict[str, Any] | bytes]]:
             _unit(CELL_64, "one-core", {"gf2": 950.0, "reference-fast": 1000.0}, "native", 0.95),
             _unit(CELL_64, "core-set", {"gf2": 800.0, "reference-fast": 650.0}, "fallback", 1.23),
             _unit(CELL_256, "one-core", {"gf2": 18000.0, "reference-fast": 24000.0}, "native", 0.75),
+            _reuse(CELL_256, "core-set", ID_A),
+            _check(CELL_512, "one-core", "gf2", {"status": "failed", "reason": "deadline exceeded"}),
+            _check(CELL_512, "core-set", "gf2", {"status": "mismatch", "location": "row 3"}),
         ],
         "closure": [
             _run("closure"),
@@ -151,6 +168,9 @@ def _synthetic_records() -> dict[str, list[dict[str, Any] | bytes]]:
             ),
             _unit(CELL_256, "one-core", {"gf2": 17000.0, "reference-fast": 25000.0}, "native", 0.68),
             _unit(CELL_256, "core-set", {"gf2": 22000.0}, "none", None),
+            _check(CELL_512, "one-core", "gf2", {"status": "eligible"}),
+            _sample(CELL_512, "one-core", "gf2"),
+            _unit(CELL_512, "core-set", {"gf2": 90_000.0, "reference-fast": 100_000.0}, "native", 0.9),
         ],
     }
 
@@ -167,27 +187,29 @@ def _write_execution_log(path: Path, records: list[dict[str, Any] | bytes]) -> N
                 log.write(b"\n" + encoded + b"\n")
 
 
-def _write_synthetic_logs(directory: Path) -> dict[str, Path]:
+def _write_logs(directory: Path, logs: dict[str, list[dict[str, Any] | bytes]]) -> dict[str, Path]:
     paths: dict[str, Path] = {}
-    for snapshot, records in _synthetic_records().items():
-        path = directory / f"{snapshot}.execution.jsonl"
+    for name, records in logs.items():
+        path = directory / f"{name}.execution.jsonl"
         _write_execution_log(path, records)
-        paths[snapshot] = path
+        paths[name] = path
     return paths
 
 
-def _status_by_cell(table: str) -> dict[tuple[str, str, str], str]:
-    statuses = {}
+def _table_rows(table: str) -> dict[tuple[str, str, str], list[str]]:
+    rows = {}
     for line in table.splitlines()[2:]:
         fields = [field.strip() for field in line.strip().strip("|").split("|")]
-        if len(fields) == 9:
-            snapshot, cell, budget, status = fields[:4]
-            statuses[(snapshot, cell, budget)] = status
-    return statuses
+        rows[(fields[0], fields[2], fields[3])] = fields
+    return rows
+
+
+def _grid() -> tuple[list[dict[str, Any]], list[str]]:
+    return renderer._grid(FIXTURES / "grid.json")
 
 
 class RenderGoldenTests(unittest.TestCase):
-    def render(self, output: Path, logs: list[Path]) -> None:
+    def render(self, output: Path, logs: list[Path]) -> dict[str, bytes]:
         subprocess.run(
             [
                 sys.executable,
@@ -204,32 +226,44 @@ class RenderGoldenTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        self.assertEqual(sorted(path.name for path in output.iterdir()), sorted(OUTPUT_NAMES))
+        return {name: (output / name).read_bytes() for name in OUTPUT_NAMES}
+
+    def snapshot(self, directory: Path, records: list[dict[str, Any] | bytes]) -> renderer.Snapshot:
+        path = directory / "log.execution.jsonl"
+        _write_execution_log(path, records)
+        return renderer._snapshot(path, *_grid())
 
     def test_synthetic_snapshot_goldens_and_statuses(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            logs = _write_synthetic_logs(root / "logs")
-            output = root / "rendered"
-            self.render(output, [logs[name] for name in ("baseline", "product", "closure")])
-            self.assertEqual(sorted(path.name for path in output.iterdir()), sorted(OUTPUT_NAMES))
+            logs = _write_logs(root / "logs", _synthetic_records())
+            rendered = self.render(root / "rendered", [logs[name] for name in ("baseline", "product", "closure")])
             for name in OUTPUT_NAMES[:-1]:
-                self.assertEqual((output / name).read_bytes(), (FIXTURES / "golden" / name).read_bytes(), name)
-
-            table_bytes = (output / "cells.md").read_bytes()
-            self.assertEqual(hashlib.sha256(table_bytes).hexdigest(), CELLS_SHA256)
-            statuses = _status_by_cell(table_bytes.decode("utf-8"))
-            self.assertEqual(statuses[("product", "7^2/gemm/n256", "core-set")], "missing")
-            self.assertEqual(statuses[("closure", "7^2/gemm/n256", "core-set")], "no-reference")
-            self.assertEqual(statuses[("baseline", "7^2/gemm/n64", "core-set")], "fallback")
-            self.assertEqual(statuses[("baseline", "7^2/gemm/n256", "core-set")], "failed (wrong-output)")
-            self.assertEqual(statuses[("closure", "7^2/gemm/n64", "core-set")], "failed (timeout)")
-            self.assertEqual(table_bytes.count(b"| baseline |"), 4)
-            self.assertEqual(table_bytes.count(b"| product |"), 4)
-            self.assertEqual(table_bytes.count(b"| closure |"), 4)
+                self.assertEqual(rendered[name], (FIXTURES / "golden" / name).read_bytes(), name)
+            self.assertEqual(hashlib.sha256(rendered["cells.md"]).hexdigest(), CELLS_SHA256)
+            rows = _table_rows(rendered["cells.md"].decode("utf-8"))
+            self.assertEqual(len(rows), 18)
+            expected = {
+                ("1", "7^2/gemm/n64", "one-core"): ("measured", "1.0000"),
+                ("1", "7^2/gemm/n64", "core-set"): ("fallback", "1.7000"),
+                ("1", "7^2/gemm/n256", "one-core"): ("measured", "0.8000"),
+                ("1", "7^2/gemm/n256", "core-set"): ("failed (wrong-output)", "—"),
+                ("1", "7^2/gemm/n512", "one-core"): ("measured", "20.0000"),
+                ("1", "7^2/gemm/n512", "core-set"): ("fallback", "0.1000"),
+                ("2", "7^2/gemm/n256", "core-set"): ("missing", "—"),
+                ("2", "7^2/gemm/n512", "one-core"): ("failed (timeout)", "—"),
+                ("2", "7^2/gemm/n512", "core-set"): ("failed (wrong-output)", "—"),
+                ("3", "7^2/gemm/n64", "core-set"): ("failed (timeout)", "—"),
+                ("3", "7^2/gemm/n256", "core-set"): ("no-reference", "—"),
+                ("3", "7^2/gemm/n512", "one-core"): ("interrupted", "—"),
+            }
+            for key, (status, ratio) in expected.items():
+                self.assertEqual((rows[key][4], rows[key][7]), (status, ratio), key)
 
     def test_driver_framing_skips_midstream_torn_append_and_reads_each_event(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            logs = _write_synthetic_logs(Path(temporary))
+            logs = _write_logs(Path(temporary), _synthetic_records())
             product_bytes = logs["product"].read_bytes()
             self.assertTrue(product_bytes.startswith(b"\n"))
             self.assertIn(b'{"event":"unit","unit":\n{"event":"unit"', product_bytes)
@@ -246,33 +280,113 @@ class RenderGoldenTests(unittest.TestCase):
             with self.assertRaises(renderer.RenderError):
                 renderer._read_log(path)
 
-    def test_repeated_snapshot_labels_preserve_both_ordered_inputs(self) -> None:
+    def test_reuse_counts_only_for_identity_matched_complete_unit(self) -> None:
+        a = _unit(CELL_64, "one-core", {"gf2": 1000.0, "reference-fast": 1000.0}, "native", 1.0)
+        b = _unit(CELL_64, "one-core", {"gf2": 1300.0, "reference-fast": 1000.0}, "native", 1.3, identity=ID_B)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            logs = _write_synthetic_logs(root / "logs")
-            output = root / "rendered"
-            self.render(output, [logs["baseline"], logs["baseline"]])
-            table = (output / "cells.md").read_text(encoding="utf-8")
-            self.assertEqual(table.count("| baseline |"), 8)
+            for reuse, ratio in ((ID_A, 1.0), (ID_B, 1.3)):
+                for records in ([a, b, _reuse(CELL_64, "one-core", reuse)], [_reuse(CELL_64, "one-core", reuse), b, a]):
+                    entry = self.snapshot(root, [_run("s"), *records]).entries[("7^2/gemm/n64", "one-core")]
+                    self.assertEqual(entry.ratio, ratio)
+            only_b = self.snapshot(root, [_run("s"), _reuse(CELL_64, "one-core", ID_A), b])
+            self.assertEqual(only_b.entries[("7^2/gemm/n64", "one-core")].ratio, 1.3)
+            reuse_alone = self.snapshot(root, [_run("s"), _reuse(CELL_256, "one-core", ID_A), b])
+            self.assertEqual(reuse_alone.entries[("7^2/gemm/n256", "one-core")].status, "missing")
+
+    def test_streamed_failures_without_unit_keep_their_status(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            snapshot = self.snapshot(
+                Path(temporary),
+                [
+                    _run("s"),
+                    _check(CELL_64, "one-core", "gf2", {"status": "failed", "reason": "deadline exceeded"}),
+                    _check(CELL_64, "core-set", "gf2", {"status": "mismatch", "location": "row 0"}),
+                    _check(CELL_256, "one-core", "gf2", {"status": "eligible"}),
+                    _check(CELL_256, "one-core", "reference-fast", {"status": "eligible"}),
+                    _sample(CELL_256, "one-core", "gf2"),
+                    _sample(CELL_256, "core-set", "gf2"),
+                ],
+            )
+            statuses = {key: entry.status for key, entry in snapshot.entries.items()}
+            self.assertEqual(statuses[("7^2/gemm/n64", "one-core")], "failed (timeout)")
+            self.assertEqual(statuses[("7^2/gemm/n64", "core-set")], "failed (wrong-output)")
+            self.assertEqual(statuses[("7^2/gemm/n256", "one-core")], "interrupted")
+            self.assertEqual(statuses[("7^2/gemm/n256", "core-set")], "interrupted")
+            self.assertEqual(statuses[("7^2/gemm/n512", "one-core")], "missing")
+
+    def test_repeated_snapshot_label_keeps_inputs_and_envelopes_separate(self) -> None:
+        def log(reference_ns: float) -> list[dict[str, Any] | bytes]:
+            return [
+                _run("same"),
+                *(
+                    _unit(cell, budget, {"gf2": 1000.0, "reference-fast": reference_ns}, "native", 1000.0 / reference_ns)
+                    for cell in (CELL_64, CELL_256, CELL_512)
+                    for budget in ("one-core", "core-set")
+                ),
+            ]
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logs = _write_logs(root / "logs", {"first": log(500.0), "second": log(2000.0)})
+            rendered = self.render(root / "rendered", [logs["first"], logs["second"]])
+            table = rendered["cells.md"].decode("utf-8")
+            self.assertEqual(table.count("| 1 | same |"), 6)
+            self.assertEqual(table.count("| 2 | same |"), 6)
+            throughput = rendered["throughput.svg"].decode("utf-8")
+            envelopes = re.findall(r'<polyline points="([^"]+)" fill="none" stroke="([^"]+)"', throughput)
+            self.assertEqual(len(envelopes), 4)
+            self.assertEqual(len({points for points, _ in envelopes}), 4)
+            self.assertEqual(len({color for _, color in envelopes}), 2)
+            self.assertIn("GF2 1 same", throughput)
+            self.assertIn("GF2 2 same", throughput)
+
+    def test_out_of_range_ratio_has_overflow_marker_and_true_table_value(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logs = _write_logs(root / "logs", _synthetic_records())
+            rendered = self.render(root / "rendered", [logs["baseline"], logs["closure"]])
+            ratio = rendered["ratio.svg"].decode("utf-8")
+            # Right-pointing triangle at the 16 end and left-pointing at the 0.25 end.
+            self.assertIn('<polygon points="1133.00,', ratio)
+            self.assertIn('<polygon points="345.00,', ratio)
+            self.assertIn(">20.00</text>", ratio)
+            self.assertIn(">0.10 fallback</text>", ratio)
+            rows = _table_rows(rendered["cells.md"].decode("utf-8"))
+            self.assertEqual(rows[("1", "7^2/gemm/n512", "one-core")][7], "20.0000")
+            self.assertEqual(rows[("1", "7^2/gemm/n512", "core-set")][7], "0.1000")
+
+    def test_throughput_status_labels_stay_in_viewport_without_overlap(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logs = _write_logs(root / "logs", _synthetic_records())
+            throughput = self.render(root / "rendered", [logs[name] for name in ("baseline", "product", "closure")])["throughput.svg"].decode("utf-8")
+            width, height = map(int, re.search(r'viewBox="0 0 (\d+) (\d+)"', throughput).groups())
+            texts = re.findall(r'<text x="([\d.]+)" y="([\d.]+)"([^>]*)>([^<]*)</text>', throughput)
+            positions = [(float(x), float(y)) for x, y, _, _ in texts]
+            self.assertEqual(len(positions), len(set(positions)))
+            for x, y, attributes, text in texts:
+                self.assertLessEqual(float(y), height, text)
+                if "text-anchor" not in attributes:
+                    # Generous 6 px per character upper bound for the 10 px font.
+                    self.assertLessEqual(float(x) + 6 * len(text), width, text)
+            for status in ("missing", "failed (timeout)", "failed (wrong-output)", "interrupted", "no-reference"):
+                self.assertIn(status, throughput)
 
     def test_shuffled_records_and_repeated_runs_are_byte_identical(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            shuffled_logs: list[Path] = []
-            for name, records in _synthetic_records().items():
-                random.Random(3105).shuffle(records)
-                target = root / f"{name}.execution.jsonl"
-                _write_execution_log(target, records)
-                shuffled_logs.append(target)
-            first, second = root / "first", root / "second"
-            self.render(first, shuffled_logs)
-            self.render(second, shuffled_logs)
-            first_bytes = {name: (first / name).read_bytes() for name in OUTPUT_NAMES}
-            second_bytes = {name: (second / name).read_bytes() for name in OUTPUT_NAMES}
-            self.assertEqual(first_bytes, second_bytes)
-            for name in OUTPUT_NAMES[:-1]:
-                self.assertEqual(first_bytes[name], (FIXTURES / "golden" / name).read_bytes(), name)
-            self.assertEqual(hashlib.sha256(first_bytes["cells.md"]).hexdigest(), CELLS_SHA256)
+            names = ("baseline", "product", "closure")
+            ordered = _write_logs(root / "ordered", _synthetic_records())
+            reference = self.render(root / "reference", [ordered[name] for name in names])
+            for seed in range(8):
+                shuffled = _synthetic_records()
+                for records in shuffled.values():
+                    random.Random(seed).shuffle(records)
+                logs = _write_logs(root / f"shuffled-{seed}", shuffled)
+                rendered = self.render(root / f"rendered-{seed}", [logs[name] for name in names])
+                self.assertEqual(rendered, reference, seed)
+            self.assertEqual(self.render(root / "repeat", [ordered[name] for name in names]), reference)
 
 
 if __name__ == "__main__":

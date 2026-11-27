@@ -3,33 +3,33 @@
 <desc>Per-snapshot counts below ratio thresholds, worst observed ratio, and status totals.</desc>
 <style>text{font-family:Arial,sans-serif;fill:#182230}.small{font-size:10px}.label{font-size:11px}.title{font-size:16px;font-weight:bold}.facet{font-size:13px;font-weight:bold}.axis{stroke:#667085;stroke-width:1}.grid{stroke:#e4e7ec;stroke-width:1}.muted{fill:#667085}.baseline{fill:#2878b5;stroke:#174b73}.closure{fill:#d97706;stroke:#8a4b05}.ref{fill:#344054;stroke:#182230}</style>
 <text x="32" y="30" class="title">GF(pⁿ) comparison progress</text>
-<text x="32" y="50" class="small muted">Counts use all 4 frozen workload/budget pairs; ratios include fallback denominators.</text>
+<text x="32" y="50" class="small muted">Counts use all 6 frozen workload/budget pairs; ratios include fallback denominators.</text>
 <line x1="88" y1="265.00" x2="840" y2="265.00" class="grid"/>
 <text x="78" y="268.00" text-anchor="end" class="small muted">0</text>
 <line x1="88" y1="167.50" x2="840" y2="167.50" class="grid"/>
-<text x="78" y="170.50" text-anchor="end" class="small muted">2</text>
+<text x="78" y="170.50" text-anchor="end" class="small muted">3</text>
 <line x1="88" y1="70.00" x2="840" y2="70.00" class="grid"/>
-<text x="78" y="73.00" text-anchor="end" class="small muted">4</text>
+<text x="78" y="73.00" text-anchor="end" class="small muted">6</text>
 <line x1="88" y1="70" x2="88" y2="265" class="axis"/>
 <line x1="88" y1="265" x2="840" y2="265" class="axis"/>
-<polyline points="88.00,167.50 464.00,167.50 840.00,167.50" fill="none" stroke="#159447" stroke-width="2"/>
+<polyline points="88.00,167.50 464.00,200.00 840.00,167.50" fill="none" stroke="#159447" stroke-width="2"/>
 <circle cx="88.00" cy="167.50" r="4" fill="#159447" stroke="#159447"/>
-<circle cx="464.00" cy="167.50" r="4" fill="#159447" stroke="#159447"/>
+<circle cx="464.00" cy="200.00" r="4" fill="#159447" stroke="#159447"/>
 <circle cx="840.00" cy="167.50" r="4" fill="#159447" stroke="#159447"/>
-<polyline points="88.00,167.50 464.00,118.75 840.00,167.50" fill="none" stroke="#2878b5" stroke-width="2"/>
+<polyline points="88.00,167.50 464.00,167.50 840.00,167.50" fill="none" stroke="#2878b5" stroke-width="2"/>
 <circle cx="88.00" cy="167.50" r="4" fill="#2878b5" stroke="#2878b5"/>
-<circle cx="464.00" cy="118.75" r="4" fill="#2878b5" stroke="#2878b5"/>
+<circle cx="464.00" cy="167.50" r="4" fill="#2878b5" stroke="#2878b5"/>
 <circle cx="840.00" cy="167.50" r="4" fill="#2878b5" stroke="#2878b5"/>
-<text x="88.00" y="60" text-anchor="middle" class="small muted">worst 1.70×</text>
+<text x="88.00" y="60" text-anchor="middle" class="small muted">worst 20.00×</text>
 <text x="464.00" y="60" text-anchor="middle" class="small muted">worst 1.23×</text>
 <text x="840.00" y="60" text-anchor="middle" class="small muted">worst 0.90×</text>
-<line x1="95" y1="292" x2="119" y2="292" stroke="#159447" stroke-width="2"/><text x="125" y="296" class="small">≤ 1.0</text>
-<line x1="190" y1="292" x2="214" y2="292" stroke="#2878b5" stroke-width="2"/><text x="220" y="296" class="small">≤ 1.5</text>
-<text x="88.00" y="282" text-anchor="middle" class="small">baseline · 2/4 · 2/4</text>
-<text x="88.00" y="296" text-anchor="middle" class="small muted">M2 F1 N0 W1 T0 E0 ?0</text>
-<text x="464.00" y="282" text-anchor="middle" class="small">product · 2/4 · 3/4</text>
-<text x="464.00" y="296" text-anchor="middle" class="small muted">M2 F1 N0 W0 T0 E0 ?1</text>
-<text x="840.00" y="282" text-anchor="middle" class="small">closure · 2/4 · 2/4</text>
-<text x="840.00" y="296" text-anchor="middle" class="small muted">M2 F0 N1 W0 T1 E0 ?0</text>
-<text x="95" y="334" class="small muted">Status key: M measured · F fallback · N no reference · W wrong output · T timeout · E other failure · ? missing</text>
+<line x1="95" y1="312" x2="119" y2="312" stroke="#159447" stroke-width="2"/><text x="125" y="316" class="small">≤ 1.0</text>
+<line x1="190" y1="312" x2="214" y2="312" stroke="#2878b5" stroke-width="2"/><text x="220" y="316" class="small">≤ 1.5</text>
+<text x="88.00" y="282" text-anchor="middle" class="small">1 baseline · 3/6 · 3/6</text>
+<text x="88.00" y="296" text-anchor="middle" class="small muted">M3 F2 N0 W1 T0 E0 I0 ?0</text>
+<text x="464.00" y="282" text-anchor="middle" class="small">2 product · 2/6 · 3/6</text>
+<text x="464.00" y="296" text-anchor="middle" class="small muted">M2 F1 N0 W1 T1 E0 I0 ?1</text>
+<text x="840.00" y="282" text-anchor="middle" class="small">3 closure · 3/6 · 3/6</text>
+<text x="840.00" y="296" text-anchor="middle" class="small muted">M3 F0 N1 W0 T1 E0 I1 ?0</text>
+<text x="95" y="334" class="small muted">Status key: M measured · F fallback · N no reference · W wrong output · T timeout · E other failure · I interrupted · ? missing</text>
 </svg>

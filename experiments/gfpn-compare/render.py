@@ -17,10 +17,30 @@ class RenderError(ValueError):
     """An input log or frozen grid does not satisfy the renderer contract."""
 
 
+STATUSES = (
+    "measured",
+    "fallback",
+    "no-reference",
+    "failed (wrong-output)",
+    "failed (timeout)",
+    "failed (other)",
+    "interrupted",
+    "missing",
+)
+_TIMEOUT_TOKENS = ("timeout", "timed out", "deadline")
+
+
 @dataclass(frozen=True)
+class Entry:
+    status: str
+    ratio: float | None
+    unit: dict[str, Any] | None
+
+
+@dataclass(frozen=True, eq=False)
 class Snapshot:
     label: str
-    units: dict[tuple[str, str], dict[str, Any]]
+    entries: dict[tuple[str, str], Entry]
 
 
 def _read_json(path: Path) -> Any:
@@ -387,35 +407,8 @@ def _grid(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
     return cells, budgets
 
 
-def _snapshot(path: Path, cells: list[dict[str, Any]], budgets: list[str]) -> Snapshot:
-    records = _read_log(path)
-    for record in records:
-        _validate_event(record, path)
-    labels = {
-        record["snapshot"]
-        for record in records
-        if record["event"] == "run"
-    }
-    labels.discard(None)
-    if len(labels) != 1 or not isinstance(next(iter(labels), None), str):
-        raise RenderError(f"{path} must contain one run snapshot label")
-    label = next(iter(labels))
-    cell_ids = {cell["id"] for cell in cells}
-    budget_set = set(budgets)
-    units: dict[tuple[str, str], dict[str, Any]] = {}
-    for record in records:
-        event = record.get("event")
-        if event == "unit":
-            unit = record["unit"]
-            cell_id, budget = _cell_budget(unit["cell"], unit["budget"], cell_ids, budget_set, path)
-            units[(cell_id, budget)] = unit
-        elif event == "reuse":
-            _cell_budget(record["cell"], record["budget"], cell_ids, budget_set, path)
-            # A reuse event refers to the previous completed unit in this append-only log.
-            # If its source unit is absent, the result remains missing in the rendering.
-        elif event in {"check", "sample"}:
-            _cell_budget(record["cell"], record["budget"], cell_ids, budget_set, path)
-    return Snapshot(label, units)
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _finite_number(value: Any) -> float | None:
@@ -425,44 +418,93 @@ def _finite_number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _status(unit: dict[str, Any] | None) -> tuple[str, float | None]:
-    if unit is None:
-        return "missing", None
-    failure = unit.get("failure")
-    if failure is not None or unit.get("complete") is False:
-        checks = unit.get("checks", [])
-        failure_text = str(failure or "").lower()
-        gf2_reasons: list[str] = []
-        gf2_statuses: list[str] = []
-        if isinstance(checks, list):
-            for check in checks:
-                if not isinstance(check, dict):
-                    continue
-                outcome = check.get("outcome", {})
-                if isinstance(outcome, dict):
-                    arm = check.get("arm")
-                    if arm == "gf2":
-                        gf2_reasons.extend(str(outcome.get(key, "")) for key in ("reason", "location"))
-                        gf2_statuses.append(str(outcome.get("status", "")))
-        gf2_text = " ".join(gf2_reasons).lower()
-        if any(token in failure_text for token in ("timeout", "timed out", "deadline")) or any(
-            token in gf2_text for token in ("timeout", "timed out", "deadline")
-        ):
-            return "failed (timeout)", None
-        if any(token in failure_text for token in ("mismatch", "wrong output", "disagree")):
-            return "failed (wrong-output)", None
-        if "gf2 failed its check" in failure_text or "mismatch" in gf2_text or "failed" in gf2_statuses:
-            return "failed (wrong-output)", None
-        return "failed (other)", None
-    denominator_kind = unit.get("denominator_kind")
+def _failure_status(failure: str, checks: list[Any], default: str) -> str:
+    gf2 = [
+        check["outcome"]
+        for check in checks
+        if isinstance(check, dict) and check.get("arm") == "gf2" and isinstance(check.get("outcome"), dict)
+    ]
+    failure_text = failure.lower()
+    gf2_text = " ".join(str(outcome.get(key, "")) for outcome in gf2 for key in ("reason", "location")).lower()
+    if any(token in failure_text or token in gf2_text for token in _TIMEOUT_TOKENS):
+        return "failed (timeout)"
+    if (
+        any(token in failure_text for token in ("mismatch", "wrong output", "disagree", "gf2 failed its check"))
+        or any(outcome.get("status") in {"failed", "mismatch"} for outcome in gf2)
+    ):
+        return "failed (wrong-output)"
+    return default
+
+
+def _unit_entry(unit: dict[str, Any]) -> Entry:
+    failure = unit["failure"]
+    if failure is not None or not unit["complete"]:
+        return Entry(_failure_status(failure or "", unit["checks"], "failed (other)"), None, unit)
     ratio = _finite_number(unit.get("ratio"))
     if ratio is not None and ratio <= 0:
-        return "failed (other)", None
-    if denominator_kind == "fallback" and ratio is not None:
-        return "fallback", ratio
-    if denominator_kind == "none" or ratio is None:
-        return "no-reference", None
-    return "measured", ratio
+        return Entry("failed (other)", None, unit)
+    if unit["denominator_kind"] == "none" or ratio is None:
+        return Entry("no-reference", None, unit)
+    if unit["denominator_kind"] == "fallback":
+        return Entry("fallback", ratio, unit)
+    return Entry("measured", ratio, unit)
+
+
+def _select(units: list[dict[str, Any]], reused: set[str], checks: list[Any], sampled: bool) -> Entry:
+    """Choose one cell's entry independently of record order.
+
+    A reuse event confirms only a complete unit with an equal identity in the
+    same log; any remaining tie resolves on the unit's canonical JSON.
+    """
+    complete = [unit for unit in units if unit["complete"]]
+    confirmed = [unit for unit in complete if _canonical(unit["identity"]) in reused]
+    for candidates in (confirmed, complete, units):
+        if candidates:
+            return _unit_entry(min(candidates, key=_canonical))
+    if checks or sampled:
+        return Entry(_failure_status("", checks, "interrupted"), None, None)
+    return Entry("missing", None, None)
+
+
+def _snapshot(path: Path, cells: list[dict[str, Any]], budgets: list[str]) -> Snapshot:
+    records = _read_log(path)
+    for record in records:
+        _validate_event(record, path)
+    labels = {record["snapshot"] for record in records if record["event"] == "run"}
+    if len(labels) != 1:
+        raise RenderError(f"{path} must contain one run snapshot label")
+    label = next(iter(labels))
+    cell_ids = {cell["id"] for cell in cells}
+    budget_set = set(budgets)
+    units: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    reused: dict[tuple[str, str], set[str]] = {}
+    checks: dict[tuple[str, str], list[Any]] = {}
+    sampled: set[tuple[str, str]] = set()
+    for record in records:
+        event = record["event"]
+        if event == "unit":
+            unit = record["unit"]
+            key = _cell_budget(unit["cell"], unit["budget"], cell_ids, budget_set, path)
+            units.setdefault(key, []).append(unit)
+        elif event == "reuse":
+            key = _cell_budget(record["cell"], record["budget"], cell_ids, budget_set, path)
+            reused.setdefault(key, set()).add(_canonical(record["identity"]))
+        elif event == "check":
+            key = _cell_budget(record["cell"], record["budget"], cell_ids, budget_set, path)
+            checks.setdefault(key, []).append(record["check"])
+        elif event == "sample":
+            sampled.add(_cell_budget(record["cell"], record["budget"], cell_ids, budget_set, path))
+    entries = {
+        (cell["id"], budget): _select(
+            units.get((cell["id"], budget), []),
+            reused.get((cell["id"], budget), set()),
+            checks.get((cell["id"], budget), []),
+            (cell["id"], budget) in sampled,
+        )
+        for cell in cells
+        for budget in budgets
+    }
+    return Snapshot(label, entries)
 
 
 def _medians(unit: dict[str, Any] | None) -> dict[str, float]:
@@ -555,7 +597,7 @@ def _ratio_svg(
         for budget in budgets:
             grouped[operation].append((cell, budget))
     rows = sum(len(group) for group in grouped.values())
-    width, left, right, row_height, facet_gap, top = 1160, 350, 1128, 18, 23, 66
+    width, left, right, row_height, facet_gap, top = 1160, 350, 1128, 26, 23, 66
     height = top + rows * row_height + len(operations) * facet_gap + 40
     output = _svg_start(
         width,
@@ -583,30 +625,57 @@ def _ratio_svg(
         for cell, budget in grouped[operation]:
             workload = cell["workload"]
             label = f"{workload['field']} · {_shape_regime(cell)} · {budget}"
-            output.append(f'<text x="32" y="{cursor + 12}" class="small">{_xml(label)}</text>')
-            for snapshot, klass, dy in ((baseline, "baseline", -3), (closure, "closure", 4)):
-                unit = snapshot.units.get((cell["id"], budget))
-                status, ratio = _status(unit)
-                y = cursor + 8 + dy
+            output.append(f'<text x="32" y="{cursor + 15}" class="small">{_xml(label)}</text>')
+            for snapshot, klass, dy in ((baseline, "baseline", -6), (closure, "closure", 6)):
+                entry = snapshot.entries[(cell["id"], budget)]
+                ratio = entry.ratio
+                y = cursor + 12 + dy
                 if ratio is None:
-                    output.append(f'<text x="{left + 8}" y="{y + 3}" class="small muted">{_xml(status)}</text>')
+                    output.append(f'<text x="{left + 8}" y="{y + 3}" class="small muted">{_xml(entry.status)}</text>')
+                    continue
+                label = _fixed(ratio, 2)
+                if ratio < min_ratio or ratio > max_ratio:
+                    # Clamped to the axis end; the outward triangle marks the overflow.
+                    x = left if ratio < min_ratio else right
+                    tip = -5 if ratio < min_ratio else 5
+                    output.append(f'<polygon points="{_number(x + tip)},{_number(y)} {_number(x - tip)},{_number(y - 4)} {_number(x - tip)},{_number(y + 4)}" class="{klass}"/>')
+                    if entry.status == "fallback":
+                        label += " fallback"
                 else:
-                    shown = min(max(ratio, min_ratio), max_ratio)
-                    x = x_for(shown)
-                    klass_name = "closure" if klass == "closure" else "baseline"
-                    if status == "fallback":
-                        output.append(f'<polygon points="{_number(x)},{_number(y - 4)} {_number(x + 4)},{_number(y)} {_number(x)},{_number(y + 4)} {_number(x - 4)},{_number(y)}" class="{klass_name}"/>')
+                    x = x_for(ratio)
+                    if entry.status == "fallback":
+                        output.append(f'<polygon points="{_number(x)},{_number(y - 4)} {_number(x + 4)},{_number(y)} {_number(x)},{_number(y + 4)} {_number(x - 4)},{_number(y)}" class="{klass}"/>')
                     else:
-                        output.append(f'<circle cx="{_number(x)}" cy="{_number(y)}" r="3.2" class="{klass_name}"/>')
-                    text_x = min(x + 6, right - 30)
-                    output.append(f'<text x="{_number(text_x)}" y="{y + 3}" class="small">{_fixed(ratio, 2)}</text>')
+                        output.append(f'<circle cx="{_number(x)}" cy="{_number(y)}" r="3.2" class="{klass}"/>')
+                if x > right - 60:
+                    output.append(f'<text x="{_number(x - 8)}" y="{y + 3}" text-anchor="end" class="small">{label}</text>')
+                else:
+                    output.append(f'<text x="{_number(x + 8)}" y="{y + 3}" class="small">{label}</text>')
             cursor += row_height
         cursor += 3
     output.append('<circle cx="760" cy="32" r="4" class="baseline"/><text x="770" y="36" class="small">baseline</text>')
     output.append('<circle cx="848" cy="32" r="4" class="closure"/><text x="858" y="36" class="small">closure</text>')
     output.append('<polygon points="944,28 948,32 944,36 940,32" fill="#667085" stroke="#344054"/><text x="954" y="36" class="small">fallback denominator</text>')
+    output.append('<polygon points="949,46 941,42 941,50" fill="#667085" stroke="#344054"/><text x="954" y="49" class="small">outside 0.25–16, true value labelled</text>')
     output.append("</svg>")
     return ("\n".join(output) + "\n").encode("utf-8")
+
+
+def _order(cell: dict[str, Any]) -> int:
+    return max(cell["workload"]["rows"], cell["workload"]["cols"])
+
+
+def _wrap(prefix: str, items: list[str], limit: int = 170) -> list[str]:
+    lines: list[str] = []
+    current, fresh = prefix, True
+    for item in items:
+        if not fresh and len(current) + 2 + len(item) > limit:
+            lines.append(current)
+            current, fresh = "    ", True
+        current += item if fresh else "; " + item
+        fresh = False
+    lines.append(current)
+    return lines
 
 
 def _throughput_svg(cells: list[dict[str, Any]], budgets: list[str], snapshots: list[Snapshot]) -> bytes:
@@ -622,7 +691,7 @@ def _throughput_svg(cells: list[dict[str, Any]], budgets: list[str], snapshots: 
     for field in field_order:
         for operation in operation_order:
             matching = [cell for cell in cells if cell["workload"]["field"] == field and cell["workload"]["operation"] == operation]
-            orders = {max(cell["workload"]["rows"], cell["workload"]["cols"]) for cell in matching}
+            orders = {_order(cell) for cell in matching}
             if len(orders) < 2 or _work(matching[0]) is None:
                 continue
             for budget in budgets:
@@ -633,58 +702,46 @@ def _throughput_svg(cells: list[dict[str, Any]], budgets: list[str], snapshots: 
         output.append('<text x="32" y="72" class="label muted">No operation has several matrix orders in this grid.</text>')
         output.append("</svg>")
         return ("\n".join(output) + "\n").encode("utf-8")
-    panel_height, width, left, right = 188, 1160, 92, 1132
-    top, bottom_gap = 58, 35
-    height = top + len(panels) * panel_height + bottom_gap
-    output = _svg_start(width, height, "GF(p^n) throughput", "GF2 throughput by matrix order for operations with multiple orders; reference points show the fastest eligible correct reference.")
-    output.append('<text x="32" y="30" class="title">GF(pⁿ) throughput by matrix order</text>')
+    width, left, right, top, line_height = 1160, 92, 1132, 76, 13
     # The per-snapshot colors are stable and distinct for the frozen three-snapshot campaign.
     palette = ["#2878b5", "#7a5af8", "#d97706", "#039855", "#c11574", "#475467"]
-    for index, snapshot in enumerate(snapshots):
+    names = [f"{index + 1} {snapshot.label}" for index, snapshot in enumerate(snapshots)]
+    body: list[str] = []
+    for index, name in enumerate(names):
         color = palette[index % len(palette)]
-        output.append(f'<circle cx="{150 + index * 138}" cy="32" r="4" fill="{color}" stroke="{color}"/>')
-        output.append(f'<text x="{160 + index * 138}" y="36" class="small">GF2 { _xml(snapshot.label) }</text>')
-    output.append('<line x1="720" y1="32" x2="744" y2="32" stroke="#344054" stroke-width="2" stroke-dasharray="4 3"/><text x="750" y="36" class="small">dashed: same-snapshot reference envelope</text>')
-    status_counts = {
-        "missing": 0,
-        "failed (wrong-output)": 0,
-        "failed (timeout)": 0,
-        "failed (other)": 0,
-        "no-reference": 0,
-        "fallback": 0,
-        "measured": 0,
-    }
-    for panel_index, (field, operation, budget, matching) in enumerate(panels):
-        panel_top = top + panel_index * panel_height
+        x = 32 + (index % 6) * 180
+        y = 52 + (index // 6) * 14
+        body.append(f'<circle cx="{x + 4}" cy="{y - 4}" r="4" fill="{color}" stroke="{color}"/>')
+        body.append(f'<text x="{x + 14}" y="{y}" class="small">GF2 {_xml(name)}</text>')
+    legend_bottom = 52 + ((len(names) - 1) // 6) * 14
+    body.append(f'<line x1="720" y1="32" x2="744" y2="32" stroke="#344054" stroke-width="2" stroke-dasharray="4 3"/><text x="750" y="36" class="small">dashed: same-snapshot reference envelope</text>')
+    status_counts = {status: 0 for status in STATUSES}
+    panel_top = max(top, legend_bottom + 18)
+    for field, operation, budget, matching in panels:
         plot_top, plot_bottom = panel_top + 34, panel_top + 138
-        output.append(f'<text x="32" y="{panel_top + 15}" class="facet">{_xml(field)} · {_xml(operation)} · {_xml(budget)}</text>')
+        body.append(f'<text x="32" y="{panel_top + 15}" class="facet">{_xml(field)} · {_xml(operation)} · {_xml(budget)}</text>')
         values: list[float] = []
-        by_snapshot_refs: dict[str, dict[int, float]] = {snapshot.label: {} for snapshot in snapshots}
-        panel_records: list[tuple[dict[str, Any], int, Snapshot, dict[str, Any] | None, str, float | None, float | None, float | None]] = []
-        orders = sorted({max(c["workload"]["rows"], c["workload"]["cols"]) for c in matching})
+        references: list[dict[int, float]] = [{} for _ in snapshots]
+        points: list[tuple[int, int, Entry, float | None]] = []
+        orders = sorted({_order(cell) for cell in matching})
         for cell_index, cell in enumerate(matching):
-            order = max(cell["workload"]["rows"], cell["workload"]["cols"])
             work = _work(cell)
-            for snapshot in snapshots:
-                unit = snapshot.units.get((cell["id"], budget))
-                status, _ratio = _status(unit)
-                medians = _medians(unit)
+            for snapshot_index, snapshot in enumerate(snapshots):
+                entry = snapshot.entries[(cell["id"], budget)]
+                medians = _medians(entry.unit)
                 gf2_ns = medians.get("gf2")
-                reference_arm = unit.get("denominator_arm") if unit else None
+                reference_arm = entry.unit.get("denominator_arm") if entry.unit else None
                 ref_ns = medians.get(reference_arm) if isinstance(reference_arm, str) else None
-                if gf2_ns is not None and work is not None:
-                    gf2_ops = work * 1_000_000_000.0 / gf2_ns
+                gf2_ops = work * 1_000_000_000.0 / gf2_ns if gf2_ns is not None and work is not None else None
+                if gf2_ops is not None:
                     values.append(gf2_ops)
-                else:
-                    gf2_ops = None
                 if ref_ns is not None and work is not None:
                     ref_ops = work * 1_000_000_000.0 / ref_ns
                     values.append(ref_ops)
-                    refs = by_snapshot_refs[snapshot.label]
-                    refs[order] = max(refs.get(order, 0.0), ref_ops)
-                else:
-                    ref_ops = None
-                panel_records.append((cell, cell_index, snapshot, unit, status, work, gf2_ops, ref_ops))
+                    refs = references[snapshot_index]
+                    refs[_order(cell)] = max(refs.get(_order(cell), 0.0), ref_ops)
+                points.append((cell_index, snapshot_index, entry, gf2_ops))
+                status_counts[entry.status] += 1
         if values:
             min_value, max_value = min(values), max(values)
             y_min = 10 ** math.floor(math.log10(min_value / 2.0))
@@ -700,49 +757,59 @@ def _throughput_svg(cells: list[dict[str, Any]], budgets: list[str], snapshots: 
             value = 10.0**decade
             if y_min <= value <= y_max:
                 y = y_for(value)
-                output.append(f'<line x1="{left}" y1="{_number(y)}" x2="{right}" y2="{_number(y)}" class="grid"/>')
-                output.append(f'<text x="{left - 8}" y="{_number(y + 3)}" text-anchor="end" class="small muted">10^{decade}</text>')
+                body.append(f'<line x1="{left}" y1="{_number(y)}" x2="{right}" y2="{_number(y)}" class="grid"/>')
+                body.append(f'<text x="{left - 8}" y="{_number(y + 3)}" text-anchor="end" class="small muted">10^{decade}</text>')
         for order in orders:
             x = x_for(order)
-            output.append(f'<line x1="{_number(x)}" y1="{plot_top}" x2="{_number(x)}" y2="{plot_bottom}" class="grid"/>')
-            output.append(f'<text x="{_number(x)}" y="{plot_bottom + 15}" text-anchor="middle" class="small muted">{order}</text>')
-        output.append(f'<line x1="{left}" y1="{plot_bottom}" x2="{right}" y2="{plot_bottom}" class="axis"/>')
-        for snapshot_index, snapshot in enumerate(snapshots):
+            body.append(f'<line x1="{_number(x)}" y1="{plot_top}" x2="{_number(x)}" y2="{plot_bottom}" class="grid"/>')
+            body.append(f'<text x="{_number(x)}" y="{plot_bottom + 15}" text-anchor="middle" class="small muted">{order}</text>')
+        body.append(f'<line x1="{left}" y1="{plot_bottom}" x2="{right}" y2="{plot_bottom}" class="axis"/>')
+        for snapshot_index, refs in enumerate(references):
             color = palette[snapshot_index % len(palette)]
-            ref_points = sorted(by_snapshot_refs[snapshot.label].items())
+            ref_points = sorted(refs.items())
             if len(ref_points) > 1:
-                points = " ".join(f"{_number(x_for(order))},{_number(y_for(value))}" for order, value in ref_points)
-                output.append(f'<polyline points="{points}" fill="none" stroke="{color}" stroke-width="1.5" stroke-dasharray="4 3"/>')
+                line = " ".join(f"{_number(x_for(order))},{_number(y_for(value))}" for order, value in ref_points)
+                body.append(f'<polyline points="{line}" fill="none" stroke="{color}" stroke-width="1.5" stroke-dasharray="4 3"/>')
             for order, value in ref_points:
-                x, y = x_for(order), y_for(value)
-                output.append(f'<circle cx="{_number(x)}" cy="{_number(y)}" r="4" fill="white" stroke="{color}" stroke-width="1.5"/>')
-        order_cell_indices: dict[int, list[int]] = {}
+                body.append(f'<circle cx="{_number(x_for(order))}" cy="{_number(y_for(value))}" r="4" fill="white" stroke="{color}" stroke-width="1.5"/>')
+        siblings: dict[int, list[int]] = {}
         for cell_index, cell in enumerate(matching):
-            order_cell_indices.setdefault(max(cell["workload"]["rows"], cell["workload"]["cols"]), []).append(cell_index)
-        for cell, cell_index, snapshot, unit, status, work, gf2_ops, ref_ops in panel_records:
-            order = max(cell["workload"]["rows"], cell["workload"]["cols"])
-            siblings = order_cell_indices[order]
-            offset = (siblings.index(cell_index) - (len(siblings) - 1) / 2.0) * 7.0
-            x = x_for(order) + offset
-            color = palette[snapshots.index(snapshot) % len(palette)]
+            siblings.setdefault(_order(cell), []).append(cell_index)
+        for cell_index, snapshot_index, entry, gf2_ops in points:
+            order = _order(matching[cell_index])
+            group = siblings[order]
+            x = x_for(order) + (group.index(cell_index) - (len(group) - 1) / 2.0) * 7.0
+            color = palette[snapshot_index % len(palette)]
             if gf2_ops is not None:
                 y = y_for(gf2_ops)
-                if status == "fallback":
-                    output.append(f'<polygon points="{_number(x)},{_number(y - 4)} {_number(x + 4)},{_number(y)} {_number(x)},{_number(y + 4)} {_number(x - 4)},{_number(y)}" fill="{color}" stroke="{color}"/>')
+                if entry.status == "fallback":
+                    body.append(f'<polygon points="{_number(x)},{_number(y - 4)} {_number(x + 4)},{_number(y)} {_number(x)},{_number(y + 4)} {_number(x - 4)},{_number(y)}" fill="{color}" stroke="{color}"/>')
                 else:
-                    output.append(f'<circle cx="{_number(x)}" cy="{_number(y)}" r="3.5" fill="{color}" stroke="{color}"/>')
-                if status == "no-reference":
-                    output.append(f'<text x="{_number(x + 5)}" y="{_number(y - 3)}" class="small" fill="{color}">no-ref</text>')
+                    body.append(f'<circle cx="{_number(x)}" cy="{_number(y)}" r="3.5" fill="{color}" stroke="{color}"/>')
             else:
-                y = plot_bottom - 5
-                short = status
-                output.append(f'<path d="M {_number(x - 4)} {_number(y - 4)} L {_number(x + 4)} {_number(y + 4)} M {_number(x + 4)} {_number(y - 4)} L {_number(x - 4)} {_number(y + 4)}" stroke="{color}" stroke-width="1.5"/>')
-                output.append(f'<text x="{_number(x + 5)}" y="{_number(y + 3)}" class="small" fill="{color}">{_xml(short)}</text>')
-            if status in status_counts:
-                status_counts[status] += 1
-        output.append(f'<text x="{right}" y="{plot_bottom + 29}" text-anchor="end" class="small muted">matrix order · GF2 work model throughput (ops/s)</text>')
-    summary = "status counts across rendered orders: " + ", ".join(f"{key} {status_counts[key]}" for key in ("measured", "fallback", "no-reference", "failed (wrong-output)", "failed (timeout)", "failed (other)", "missing"))
-    output.append(f'<text x="32" y="{height - 10}" class="small muted">{_xml(summary)}</text>')
+                # Stacked by snapshot so markers at one order stay distinct; the status text is listed below.
+                y = plot_bottom - 6 - (snapshot_index % 10) * 9
+                body.append(f'<path d="M {_number(x - 4)} {_number(y - 4)} L {_number(x + 4)} {_number(y + 4)} M {_number(x + 4)} {_number(y - 4)} L {_number(x - 4)} {_number(y + 4)}" stroke="{color}" stroke-width="1.5"/>')
+        body.append(f'<text x="{right}" y="{plot_bottom + 29}" text-anchor="end" class="small muted">matrix order · GF2 work model throughput (ops/s)</text>')
+        cursor = plot_bottom + 43
+        for cell in sorted(matching, key=_order):
+            items = [
+                f"{names[index]} {snapshot.entries[(cell['id'], budget)].status}"
+                for index, snapshot in enumerate(snapshots)
+                if snapshot.entries[(cell["id"], budget)].status != "measured"
+            ]
+            if not items:
+                continue
+            for line in _wrap(f"{cell['id']}: ", items):
+                body.append(f'<text x="32" y="{cursor}" class="small muted">{_xml(line)}</text>')
+                cursor += line_height
+        panel_top = cursor + 12
+    height = panel_top + 10
+    summary = "status counts across rendered orders: " + ", ".join(f"{status} {status_counts[status]}" for status in STATUSES)
+    body.append(f'<text x="32" y="{height - 10}" class="small muted">{_xml(summary)}</text>')
+    output = _svg_start(width, height, "GF(p^n) throughput", "GF2 throughput by matrix order for operations with multiple orders; reference points show the fastest eligible correct reference.")
+    output.append('<text x="32" y="30" class="title">GF(pⁿ) throughput by matrix order</text>')
+    output.extend(body)
     output.append("</svg>")
     return ("\n".join(output) + "\n").encode("utf-8")
 
@@ -766,21 +833,11 @@ def _progress_svg(cells: list[dict[str, Any]], budgets: list[str], snapshots: li
     status_rows: list[dict[str, int]] = []
     for snapshot in snapshots:
         ratios: list[float] = []
-        counts = {
-            "measured": 0,
-            "fallback": 0,
-            "no-reference": 0,
-            "failed (wrong-output)": 0,
-            "failed (timeout)": 0,
-            "failed (other)": 0,
-            "missing": 0,
-        }
-        for cell in cells:
-            for budget in budgets:
-                status, ratio = _status(snapshot.units.get((cell["id"], budget)))
-                counts[status] += 1
-                if ratio is not None:
-                    ratios.append(ratio)
+        counts = {status: 0 for status in STATUSES}
+        for entry in snapshot.entries.values():
+            counts[entry.status] += 1
+            if entry.ratio is not None:
+                ratios.append(entry.ratio)
         series["≤ 1.0"].append(sum(ratio <= 1.0 for ratio in ratios))
         series["≤ 1.5"].append(sum(ratio <= 1.5 for ratio in ratios))
         worst.append(max(ratios) if ratios else None)
@@ -797,28 +854,28 @@ def _progress_svg(cells: list[dict[str, Any]], budgets: list[str], snapshots: li
             output.append(f'<text x="{_number(x)}" y="{top - 10}" text-anchor="middle" class="small muted">worst {_fixed(ratio, 2)}×</text>')
         else:
             output.append(f'<text x="{_number(x)}" y="{top - 10}" text-anchor="middle" class="small muted">worst —</text>')
-    output.append('<line x1="95" y1="292" x2="119" y2="292" stroke="#159447" stroke-width="2"/><text x="125" y="296" class="small">≤ 1.0</text>')
-    output.append('<line x1="190" y1="292" x2="214" y2="292" stroke="#2878b5" stroke-width="2"/><text x="220" y="296" class="small">≤ 1.5</text>')
+    output.append('<line x1="95" y1="312" x2="119" y2="312" stroke="#159447" stroke-width="2"/><text x="125" y="316" class="small">≤ 1.0</text>')
+    output.append('<line x1="190" y1="312" x2="214" y2="312" stroke="#2878b5" stroke-width="2"/><text x="220" y="316" class="small">≤ 1.5</text>')
     for index, (snapshot, x) in enumerate(zip(snapshots, x_positions)):
         counts = status_rows[index]
-        output.append(f'<text x="{_number(x)}" y="{bottom + 17}" text-anchor="middle" class="small">{_xml(snapshot.label)} · {series["≤ 1.0"][index]}/{total} · {series["≤ 1.5"][index]}/{total}</text>')
-        detail = f"M{counts['measured']} F{counts['fallback']} N{counts['no-reference']} W{counts['failed (wrong-output)']} T{counts['failed (timeout)']} E{counts['failed (other)']} ?{counts['missing']}"
+        output.append(f'<text x="{_number(x)}" y="{bottom + 17}" text-anchor="middle" class="small">{index + 1} {_xml(snapshot.label)} · {series["≤ 1.0"][index]}/{total} · {series["≤ 1.5"][index]}/{total}</text>')
+        detail = f"M{counts['measured']} F{counts['fallback']} N{counts['no-reference']} W{counts['failed (wrong-output)']} T{counts['failed (timeout)']} E{counts['failed (other)']} I{counts['interrupted']} ?{counts['missing']}"
         output.append(f'<text x="{_number(x)}" y="{bottom + 31}" text-anchor="middle" class="small muted">{detail}</text>')
-    output.append('<text x="95" y="334" class="small muted">Status key: M measured · F fallback · N no reference · W wrong output · T timeout · E other failure · ? missing</text>')
+    output.append('<text x="95" y="334" class="small muted">Status key: M measured · F fallback · N no reference · W wrong output · T timeout · E other failure · I interrupted · ? missing</text>')
     output.append("</svg>")
     return ("\n".join(output) + "\n").encode("utf-8")
 
 
 def _table(cells: list[dict[str, Any]], budgets: list[str], snapshots: list[Snapshot]) -> bytes:
     lines = [
-        "| Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind |",
-        "|---|---|---|---|---:|---:|---:|---|---|",
+        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind |",
+        "|---:|---|---|---|---|---:|---:|---:|---|---|",
     ]
-    for snapshot in snapshots:
+    for index, snapshot in enumerate(snapshots):
         for cell in cells:
             for budget in budgets:
-                unit = snapshot.units.get((cell["id"], budget))
-                status, ratio = _status(unit)
+                entry = snapshot.entries[(cell["id"], budget)]
+                unit = entry.unit
                 medians = _medians(unit)
                 ref_arm = unit.get("denominator_arm") if unit else None
                 ref_ns = medians.get(ref_arm) if isinstance(ref_arm, str) else None
@@ -828,13 +885,14 @@ def _table(cells: list[dict[str, Any]], budgets: list[str], snapshots: list[Snap
                     "| "
                     + " | ".join(
                         (
+                            str(index + 1),
                             snapshot.label,
                             cell["id"],
                             budget,
-                            status,
+                            entry.status,
                             _fixed(gf2_ns, 3),
                             _fixed(ref_ns, 3),
-                            _fixed(ratio, 4),
+                            _fixed(entry.ratio, 4),
                             str(ref_arm) if ref_arm is not None else "—",
                             str(kind),
                         )
