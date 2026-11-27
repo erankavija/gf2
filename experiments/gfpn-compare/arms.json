@@ -1,1 +1,492 @@
-[]
+[
+  {
+    "name": "flint-fq_nmod-auto-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",
+      "--repr",
+      "nmod",
+      "--mul",
+      "auto"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_nmod-ks-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",
+      "--repr",
+      "nmod",
+      "--mul",
+      "ks"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_nmod-classical-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",
+      "--repr",
+      "nmod",
+      "--mul",
+      "classical"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_zech-auto-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",
+      "--repr",
+      "zech",
+      "--mul",
+      "auto"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_zech-ks-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",
+      "--repr",
+      "zech",
+      "--mul",
+      "ks"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_zech-classical-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",
+      "--repr",
+      "zech",
+      "--mul",
+      "classical"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq-auto-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",
+      "--repr",
+      "fq",
+      "--mul",
+      "auto"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq-ks-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",
+      "--repr",
+      "fq",
+      "--mul",
+      "ks"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq-classical-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",
+      "--repr",
+      "fq",
+      "--mul",
+      "classical"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "ntl-zz_pE-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/ntl_arm",
+      "--type",
+      "zz_pE"
+    ],
+    "libraries": [
+      "/usr/lib/libntl.so.45",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libm.so.6",
+      "/usr/lib/libgcc_s.so.1",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libgf2x.so.3",
+      "/usr/lib64/ld-linux-x86-64.so.2"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "ntl-ZZ_pE-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/ntl_arm",
+      "--type",
+      "ZZ_pE"
+    ],
+    "libraries": [
+      "/usr/lib/libntl.so.45",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libm.so.6",
+      "/usr/lib/libgcc_s.so.1",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libgf2x.so.3",
+      "/usr/lib64/ld-linux-x86-64.so.2"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_nmod-auto-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "nmod",
+      "--mul",
+      "auto"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_nmod-ks-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "nmod",
+      "--mul",
+      "ks"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_nmod-classical-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "nmod",
+      "--mul",
+      "classical"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_zech-auto-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "zech",
+      "--mul",
+      "auto"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_zech-ks-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "zech",
+      "--mul",
+      "ks"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq_zech-classical-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "zech",
+      "--mul",
+      "classical"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq-auto-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "fq",
+      "--mul",
+      "auto"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq-ks-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "fq",
+      "--mul",
+      "ks"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-fq-classical-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "fq",
+      "--mul",
+      "classical"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "ntl-zz_pE-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/ntl_arm",
+      "--type",
+      "zz_pE"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libntl.so.45",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libm.so.6",
+      "/usr/lib/libgcc_s.so.1",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libgf2x.so.3",
+      "/usr/lib64/ld-linux-x86-64.so.2"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "ntl-ZZ_pE-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/ntl_arm",
+      "--type",
+      "ZZ_pE"
+    ],
+    "libraries": [
+      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libntl.so.45",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libm.so.6",
+      "/usr/lib/libgcc_s.so.1",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libgf2x.so.3",
+      "/usr/lib64/ld-linux-x86-64.so.2"
+    ],
+    "denominator": "native"
+  }
+]
