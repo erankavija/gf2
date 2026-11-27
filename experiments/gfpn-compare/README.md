@@ -427,23 +427,28 @@ last snapshots on a logarithmic axis from 0.25 to 16, faceted by operation; its
 rows identify field, shape/regime and resource budget. The parity and 1.5
 contract lines are fixed. A ratio outside the axis is drawn as an outward
 triangle at the axis end and labelled with its true value. `throughput.svg`
-plots every supplied snapshot for operations with multiple matrix orders and
-shows the fastest eligible correct reference envelope. A snapshot without a gf2
+plots every supplied snapshot for each operation that has a work model and
+cells at several matrix orders, and shows the fastest eligible correct
+reference envelope. The order is `n` for `rref` and `max(m, n)` otherwise. A snapshot without a gf2
 median is a cross at the foot of the plot, and each panel lists the
 non-measured statuses of its cells below the axis. The throughput work models
-are `2mkn` for gemm, `n³` for square PLE and characteristic polynomial, `n⁴`
-for minimal polynomial, `nnz(A)` for sparse matvec, and `b·nnz(A)` for
-sparse-times-dense (`b = 16` in this grid). `progress.svg` reports the counts
+are `2mkn` for gemm, `n³` for square PLE and characteristic polynomial,
+`m·n·r` for `rref` (`r` the regime rank, else `min(m, n)`), `n⁴` for minimal
+polynomial, `nnz(A)` for sparse matvec, and `b·nnz(A)` for sparse-times-dense
+(`b = 16` in this grid); other operations have none. `progress.svg` reports the counts
 at or below ratios 1.0 and 1.5, the worst observed ratio, and status totals for
 each snapshot. `cells.md` has one row for every snapshot/workload/budget tuple,
 with the snapshot position and label, raw gf2 and reference medians, ratio,
 selected reference and denominator kind.
 
 For each workload and budget, a log's entry is chosen independently of record
-order. A complete unit whose `identity` equals that of a `reuse` event for the
-same workload and budget wins; otherwise any complete unit, then any failed
-unit. A `reuse` event without such a unit selects nothing. Remaining ties
-resolve on the unit's canonical JSON (sorted keys, compact separators). Without
+order. A changed executable invalidates evidence (@/inv/campaign-evidence), so
+a snapshot must be re-run under one identity: complete units under more than
+one `identity` render as `identity-conflict` with no measurement, and
+`cells.md` lists their driver, gf2, fixture and configuration digests.
+Otherwise a complete unit wins over a failed unit, a `reuse` event selects
+nothing, and remaining ties resolve on the unit's canonical JSON (sorted keys,
+compact separators). Without
 a unit, streamed `check` and `sample` events give the status: a gf2 check that
 failed on a deadline is a timeout, any other failed or mismatched gf2 check is
 a wrong output, and anything else is `interrupted`; a cell with no event is

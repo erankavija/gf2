@@ -1,33 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="285" viewBox="0 0 1160 285">
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="412" viewBox="0 0 1160 412">
 <title>GF(p^n) comparison ratios</title>
-<desc>Ratios for all 6 frozen workload and budget pairs at baseline and closure. The axis is logarithmic.</desc>
+<desc>Ratios for all 10 frozen workload and budget pairs at baseline and closure. The axis is logarithmic.</desc>
 <style>text{font-family:Arial,sans-serif;fill:#182230}.small{font-size:10px}.label{font-size:11px}.title{font-size:16px;font-weight:bold}.facet{font-size:13px;font-weight:bold}.axis{stroke:#667085;stroke-width:1}.grid{stroke:#e4e7ec;stroke-width:1}.muted{fill:#667085}.baseline{fill:#2878b5;stroke:#174b73}.closure{fill:#d97706;stroke:#8a4b05}.ref{fill:#344054;stroke:#182230}</style>
 <text x="32" y="30" class="title">GF(pⁿ) ratio to fastest correct reference</text>
 <text x="32" y="49" class="small muted">baseline: baseline · closure: closure · each row is field, shape/regime, budget</text>
-<line x1="350.00" y1="54" x2="350.00" y2="263" class="grid"/>
+<line x1="350.00" y1="54" x2="350.00" y2="390" class="grid"/>
 <text x="350.00" y="61" text-anchor="middle" class="small muted">0.25</text>
-<line x1="479.67" y1="54" x2="479.67" y2="263" class="grid"/>
+<line x1="479.67" y1="54" x2="479.67" y2="390" class="grid"/>
 <text x="479.67" y="61" text-anchor="middle" class="small muted">0.5</text>
-<line x1="609.33" y1="54" x2="609.33" y2="263" class="grid"/>
+<line x1="609.33" y1="54" x2="609.33" y2="390" class="grid"/>
 <text x="609.33" y="61" text-anchor="middle" class="small muted">1</text>
-<line x1="685.18" y1="54" x2="685.18" y2="263" class="grid"/>
+<line x1="685.18" y1="54" x2="685.18" y2="390" class="grid"/>
 <text x="685.18" y="61" text-anchor="middle" class="small muted">1.5</text>
-<line x1="739.00" y1="54" x2="739.00" y2="263" class="grid"/>
+<line x1="739.00" y1="54" x2="739.00" y2="390" class="grid"/>
 <text x="739.00" y="61" text-anchor="middle" class="small muted">2</text>
-<line x1="868.67" y1="54" x2="868.67" y2="263" class="grid"/>
+<line x1="868.67" y1="54" x2="868.67" y2="390" class="grid"/>
 <text x="868.67" y="61" text-anchor="middle" class="small muted">4</text>
-<line x1="998.33" y1="54" x2="998.33" y2="263" class="grid"/>
+<line x1="998.33" y1="54" x2="998.33" y2="390" class="grid"/>
 <text x="998.33" y="61" text-anchor="middle" class="small muted">8</text>
-<line x1="1128.00" y1="54" x2="1128.00" y2="263" class="grid"/>
+<line x1="1128.00" y1="54" x2="1128.00" y2="390" class="grid"/>
 <text x="1128.00" y="61" text-anchor="middle" class="small muted">16</text>
-<line x1="609.33" y1="54" x2="609.33" y2="263" stroke="#159447" stroke-width="1.5" stroke-dasharray="4 3"/>
+<line x1="609.33" y1="54" x2="609.33" y2="390" stroke="#159447" stroke-width="1.5" stroke-dasharray="4 3"/>
 <text x="612.33" y="75" class="small" fill="#159447">parity 1.0</text>
-<line x1="685.18" y1="54" x2="685.18" y2="263" stroke="#c2410c" stroke-width="1.5" stroke-dasharray="4 3"/>
+<line x1="685.18" y1="54" x2="685.18" y2="390" stroke="#c2410c" stroke-width="1.5" stroke-dasharray="4 3"/>
 <text x="688.18" y="75" class="small" fill="#c2410c">contract 1.5</text>
 <text x="32" y="78" class="facet">gemm</text>
 <text x="32" y="104" class="small">7^2 · n64 · dense-random · one-core</text>
-<circle cx="609.33" cy="95.00" r="3.2" class="baseline"/>
-<text x="617.33" y="98" class="small">1.00</text>
+<text x="358" y="98" class="small muted">identity-conflict</text>
 <circle cx="589.62" cy="107.00" r="3.2" class="closure"/>
 <text x="597.62" y="110" class="small">0.90</text>
 <text x="32" y="130" class="small">7^2 · n64 · dense-random · core-set</text>
@@ -51,6 +50,25 @@
 <text x="358.00" y="228" class="small">0.10 fallback</text>
 <circle cx="589.62" cy="237.00" r="3.2" class="closure"/>
 <text x="597.62" y="240" class="small">0.90</text>
+<text x="32" y="260" class="facet">rref</text>
+<text x="32" y="286" class="small">7^2 · n256 · r128 · one-core</text>
+<circle cx="643.44" cy="277.00" r="3.2" class="baseline"/>
+<text x="651.44" y="280" class="small">1.20</text>
+<circle cx="599.74" cy="289.00" r="3.2" class="closure"/>
+<text x="607.74" y="292" class="small">0.95</text>
+<text x="32" y="312" class="small">7^2 · n256 · r128 · core-set</text>
+<circle cx="589.62" cy="303.00" r="3.2" class="baseline"/>
+<text x="597.62" y="306" class="small">0.90</text>
+<text x="358" y="318" class="small muted">missing</text>
+<text x="32" y="338" class="small">7^2 · m256-n512 · full-rank · one-core</text>
+<circle cx="627.16" cy="329.00" r="3.2" class="baseline"/>
+<text x="635.16" y="332" class="small">1.10</text>
+<circle cx="589.62" cy="341.00" r="3.2" class="closure"/>
+<text x="597.62" y="344" class="small">0.90</text>
+<text x="32" y="364" class="small">7^2 · m256-n512 · full-rank · core-set</text>
+<circle cx="609.33" cy="355.00" r="3.2" class="baseline"/>
+<text x="617.33" y="358" class="small">1.00</text>
+<text x="358" y="370" class="small muted">missing</text>
 <circle cx="760" cy="32" r="4" class="baseline"/><text x="770" y="36" class="small">baseline</text>
 <circle cx="848" cy="32" r="4" class="closure"/><text x="858" y="36" class="small">closure</text>
 <polygon points="944,28 948,32 944,36 940,32" fill="#667085" stroke="#344054"/><text x="954" y="36" class="small">fallback denominator</text>

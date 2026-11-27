@@ -25,6 +25,7 @@ STATUSES = (
     "failed (timeout)",
     "failed (other)",
     "interrupted",
+    "identity-conflict",
     "missing",
 )
 _TIMEOUT_TOKENS = ("timeout", "timed out", "deadline")
@@ -35,6 +36,7 @@ class Entry:
     status: str
     ratio: float | None
     unit: dict[str, Any] | None
+    identities: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, eq=False)
@@ -450,15 +452,17 @@ def _unit_entry(unit: dict[str, Any]) -> Entry:
     return Entry("measured", ratio, unit)
 
 
-def _select(units: list[dict[str, Any]], reused: set[str], checks: list[Any], sampled: bool) -> Entry:
+def _select(units: list[dict[str, Any]], checks: list[Any], sampled: bool) -> Entry:
     """Choose one cell's entry independently of record order.
 
-    A reuse event confirms only a complete unit with an equal identity in the
-    same log; any remaining tie resolves on the unit's canonical JSON.
+    Complete units under several identities are a conflict, never a
+    precedence; any remaining tie resolves on canonical JSON.
     """
     complete = [unit for unit in units if unit["complete"]]
-    confirmed = [unit for unit in complete if _canonical(unit["identity"]) in reused]
-    for candidates in (confirmed, complete, units):
+    identities = {_canonical(unit["identity"]): unit["identity"] for unit in complete}
+    if len(identities) > 1:
+        return Entry("identity-conflict", None, None, tuple(identities[key] for key in sorted(identities)))
+    for candidates in (complete, units):
         if candidates:
             return _unit_entry(min(candidates, key=_canonical))
     if checks or sampled:
@@ -477,7 +481,6 @@ def _snapshot(path: Path, cells: list[dict[str, Any]], budgets: list[str]) -> Sn
     cell_ids = {cell["id"] for cell in cells}
     budget_set = set(budgets)
     units: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    reused: dict[tuple[str, str], set[str]] = {}
     checks: dict[tuple[str, str], list[Any]] = {}
     sampled: set[tuple[str, str]] = set()
     for record in records:
@@ -487,8 +490,8 @@ def _snapshot(path: Path, cells: list[dict[str, Any]], budgets: list[str]) -> Sn
             key = _cell_budget(unit["cell"], unit["budget"], cell_ids, budget_set, path)
             units.setdefault(key, []).append(unit)
         elif event == "reuse":
-            key = _cell_budget(record["cell"], record["budget"], cell_ids, budget_set, path)
-            reused.setdefault(key, set()).add(_canonical(record["identity"]))
+            # A reuse event repeats a complete unit already in this log and selects nothing.
+            _cell_budget(record["cell"], record["budget"], cell_ids, budget_set, path)
         elif event == "check":
             key = _cell_budget(record["cell"], record["budget"], cell_ids, budget_set, path)
             checks.setdefault(key, []).append(record["check"])
@@ -497,7 +500,6 @@ def _snapshot(path: Path, cells: list[dict[str, Any]], budgets: list[str]) -> Sn
     entries = {
         (cell["id"], budget): _select(
             units.get((cell["id"], budget), []),
-            reused.get((cell["id"], budget), set()),
             checks.get((cell["id"], budget), []),
             (cell["id"], budget) in sampled,
         )
@@ -551,6 +553,9 @@ def _work(cell: dict[str, Any]) -> float | None:
         return float(2 * rows * cols * cols)
     if operation in {"ple", "charpoly"}:
         return float(max(rows, cols) ** 3)
+    if operation == "rref":
+        rank = regime.get("rank") if isinstance(regime, dict) else None
+        return float(rows * cols * (rank if isinstance(rank, int) else min(rows, cols)))
     if operation == "minpoly":
         return float(max(rows, cols) ** 4)
     if operation == "sparse-matvec":
@@ -662,7 +667,10 @@ def _ratio_svg(
 
 
 def _order(cell: dict[str, Any]) -> int:
-    return max(cell["workload"]["rows"], cell["workload"]["cols"])
+    workload = cell["workload"]
+    if workload["operation"] == "rref":
+        return workload["cols"]
+    return max(workload["rows"], workload["cols"])
 
 
 def _wrap(prefix: str, items: list[str], limit: int = 170) -> list[str]:
@@ -697,9 +705,9 @@ def _throughput_svg(cells: list[dict[str, Any]], budgets: list[str], snapshots: 
             for budget in budgets:
                 panels.append((field, operation, budget, matching))
     if not panels:
-        output = _svg_start(720, 140, "GF(p^n) throughput", "No operation has multiple matrix orders in the supplied grid.")
+        output = _svg_start(720, 140, "GF(p^n) throughput", "No operation with a work model has several matrix orders in the supplied grid.")
         output.append('<text x="32" y="40" class="title">GF(pⁿ) throughput</text>')
-        output.append('<text x="32" y="72" class="label muted">No operation has several matrix orders in this grid.</text>')
+        output.append('<text x="32" y="72" class="label muted">No operation with a work model has several matrix orders in this grid.</text>')
         output.append("</svg>")
         return ("\n".join(output) + "\n").encode("utf-8")
     width, left, right, top, line_height = 1160, 92, 1132, 76, 13
@@ -790,7 +798,7 @@ def _throughput_svg(cells: list[dict[str, Any]], budgets: list[str], snapshots: 
                 # Stacked by snapshot so markers at one order stay distinct; the status text is listed below.
                 y = plot_bottom - 6 - (snapshot_index % 10) * 9
                 body.append(f'<path d="M {_number(x - 4)} {_number(y - 4)} L {_number(x + 4)} {_number(y + 4)} M {_number(x + 4)} {_number(y - 4)} L {_number(x - 4)} {_number(y + 4)}" stroke="{color}" stroke-width="1.5"/>')
-        body.append(f'<text x="{right}" y="{plot_bottom + 29}" text-anchor="end" class="small muted">matrix order · GF2 work model throughput (ops/s)</text>')
+        body.append(f'<text x="{right}" y="{plot_bottom + 29}" text-anchor="end" class="small muted">{"columns n" if operation == "rref" else "matrix order"} · GF2 work model throughput (ops/s)</text>')
         cursor = plot_bottom + 43
         for cell in sorted(matching, key=_order):
             items = [
@@ -859,9 +867,9 @@ def _progress_svg(cells: list[dict[str, Any]], budgets: list[str], snapshots: li
     for index, (snapshot, x) in enumerate(zip(snapshots, x_positions)):
         counts = status_rows[index]
         output.append(f'<text x="{_number(x)}" y="{bottom + 17}" text-anchor="middle" class="small">{index + 1} {_xml(snapshot.label)} · {series["≤ 1.0"][index]}/{total} · {series["≤ 1.5"][index]}/{total}</text>')
-        detail = f"M{counts['measured']} F{counts['fallback']} N{counts['no-reference']} W{counts['failed (wrong-output)']} T{counts['failed (timeout)']} E{counts['failed (other)']} I{counts['interrupted']} ?{counts['missing']}"
+        detail = f"M{counts['measured']} F{counts['fallback']} N{counts['no-reference']} W{counts['failed (wrong-output)']} T{counts['failed (timeout)']} E{counts['failed (other)']} I{counts['interrupted']} C{counts['identity-conflict']} ?{counts['missing']}"
         output.append(f'<text x="{_number(x)}" y="{bottom + 31}" text-anchor="middle" class="small muted">{detail}</text>')
-    output.append('<text x="95" y="334" class="small muted">Status key: M measured · F fallback · N no reference · W wrong output · T timeout · E other failure · I interrupted · ? missing</text>')
+    output.append('<text x="95" y="334" class="small muted">Status key: M measured · F fallback · N no reference · W wrong output · T timeout · E other failure · I interrupted · C identity conflict · ? missing</text>')
     output.append("</svg>")
     return ("\n".join(output) + "\n").encode("utf-8")
 
@@ -899,7 +907,32 @@ def _table(cells: list[dict[str, Any]], budgets: list[str], snapshots: list[Snap
                     )
                     + " |"
                 )
+    conflicts = [
+        f"| {index + 1} | {snapshot.label} | {cell['id']} | {budget} | "
+        + " | ".join(_digest(identity.get(key)) for key in _IDENTITY_DIGESTS)
+        + " |"
+        for index, snapshot in enumerate(snapshots)
+        for cell in cells
+        for budget in budgets
+        for identity in snapshot.entries[(cell["id"], budget)].identities
+    ]
+    if conflicts:
+        lines += [
+            "",
+            "Conflicting identities among complete units (SHA-256 prefixes):",
+            "",
+            "| Input | Snapshot | Cell | Budget | Driver | gf2 | Fixture | Configuration |",
+            "|---:|---|---|---|---|---|---|---|",
+            *conflicts,
+        ]
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+_IDENTITY_DIGESTS = ("driver_sha256", "gf2_sha256", "fixture_sha256", "configuration_sha256")
+
+
+def _digest(value: Any) -> str:
+    return value[:12] if isinstance(value, str) else "—"
 
 
 def render(grid_path: Path, log_paths: list[Path], output_dir: Path) -> None:
