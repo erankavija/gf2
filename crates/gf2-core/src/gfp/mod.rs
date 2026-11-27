@@ -609,9 +609,12 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// reduce loop. Returns `None` when no SIMD fast path is available.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn try_make_basis_reducer(
+    fn try_make_basis_reducer<'a>(
         n: usize,
-    ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self>>> {
+    ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
+    where
+        Self: 'a,
+    {
         simd_ops::fp_try_make_basis_reducer::<P>(n)
     }
 

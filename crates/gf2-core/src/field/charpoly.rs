@@ -143,7 +143,7 @@ fn cyclic_decomposition_inner<F: FiniteField>(
     let zero: F = a.get(0, 0).zero_like();
     let one: F = zero.one_like();
     let driver = MatvecDriver::with_packing(a, enable_packed_linear_algebra);
-    let mut packed_basis: Option<Box<dyn BasisReducer<F>>> = if enable_packed_linear_algebra {
+    let mut packed_basis: Option<Box<dyn BasisReducer<F> + '_>> = if enable_packed_linear_algebra {
         F::try_make_basis_reducer(n)
     } else {
         None
@@ -163,7 +163,7 @@ fn cyclic_decomposition_inner<F: FiniteField>(
     let do_reduce = |v: &FieldVec<F>,
                      basis: &[FieldVec<F>],
                      pivot_row_of_col: &[usize],
-                     packed: &Option<Box<dyn BasisReducer<F>>>|
+                     packed: &Option<Box<dyn BasisReducer<F> + '_>>|
      -> (FieldVec<F>, Vec<F>) {
         if let Some(pb) = packed.as_ref() {
             debug_assert_eq!(pb.len(), basis.len());
@@ -654,6 +654,17 @@ fn reduce<F: FiniteField>(
     basis: &[FieldVec<F>],
     pivot_row_of_col: &[usize],
 ) -> (FieldVec<F>, Vec<F>) {
+    reduce_with_pivot_inverses(v, basis, pivot_row_of_col, None)
+}
+
+/// [`reduce`] with the inverses of the pivot values supplied, one per
+/// column, when the caller caches them; `None` inverts each pivot it uses.
+pub(crate) fn reduce_with_pivot_inverses<F: FiniteField>(
+    v: &FieldVec<F>,
+    basis: &[FieldVec<F>],
+    pivot_row_of_col: &[usize],
+    pivot_inverses: Option<&[F]>,
+) -> (FieldVec<F>, Vec<F>) {
     let n = v.len();
     let zero: F = if n > 0 {
         v.get(0).zero_like()
@@ -666,15 +677,20 @@ fn reduce<F: FiniteField>(
     let mut coeffs: Vec<F> = vec![zero.clone(); basis.len()];
     for (j, col) in basis.iter().enumerate() {
         let r = pivot_row_of_col[j];
-        let pivot_val = col.get(r).clone();
         let v_at_r = residual.get(r).clone();
         if v_at_r.is_zero() {
             continue;
         }
-        let pivot_inv = pivot_val
-            .inv()
-            .expect("reduce: pivot value must be non-zero by construction");
-        let factor = v_at_r * pivot_inv;
+        let factor = match pivot_inverses {
+            Some(inverses) => v_at_r * &inverses[j],
+            None => {
+                v_at_r
+                    * col
+                        .get(r)
+                        .inv()
+                        .expect("reduce: pivot value must be non-zero by construction")
+            }
+        };
         let neg_factor = zero.clone() - factor.clone();
         residual.axpy(&neg_factor, col);
         coeffs[j] = factor;

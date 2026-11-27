@@ -296,12 +296,15 @@ pub trait FiniteField:
     /// Hook returning a reducer that holds packed basis columns and computes
     /// `(residual, coeffs)` with `residual = v − Σ coeffs[j]·basis[j]` for
     /// cyclic decomposition; `None` (the default) sends the caller to the
-    /// scalar reduction.
+    /// scalar reduction. The reducer lives as long as `Self` does.
     #[doc(hidden)]
     #[inline]
-    fn try_make_basis_reducer(
+    fn try_make_basis_reducer<'a>(
         n: usize,
-    ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self>>> {
+    ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
+    where
+        Self: 'a,
+    {
         let _ = n;
         None
     }

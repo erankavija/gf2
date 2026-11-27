@@ -554,8 +554,9 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
 
 /// Expands, inside a carrier's `FiniteField` impl, to the
 /// [`FiniteField::try_panel_gemm`] override that hands the product to
-/// [`offer`] and the [`FiniteField::try_prepack_matvec`] override that
-/// returns [`prepack_matvec`]. Builds under `cfg(verify_lean)` keep the declining default.
+/// [`offer`], and the [`FiniteField::try_prepack_matvec`] and
+/// [`FiniteField::try_make_basis_reducer`] overrides that return
+/// [`prepack_matvec`] and [`make_basis_reducer`]. Builds under `cfg(verify_lean)` keep the declining default.
 macro_rules! panel_gemm_hook {
     () => {
         #[cfg(not(verify_lean))]
@@ -599,6 +600,16 @@ macro_rules! panel_gemm_hook {
             Self: 'a,
         {
             $crate::field::panel_gemm::prepack_matvec(a, m, k)
+        }
+        #[cfg(not(verify_lean))]
+        #[inline]
+        fn try_make_basis_reducer<'a>(
+            n: usize,
+        ) -> Option<Box<dyn $crate::field::matrix::BasisReducer<Self> + 'a>>
+        where
+            Self: 'a,
+        {
+            $crate::field::panel_gemm::make_basis_reducer(n)
         }
     };
 }
@@ -1202,5 +1213,213 @@ pub fn last_panel_observation() -> Option<PanelRoute> {
                 PanelAlgorithm::EvaluationInterpolation
             },
         }),
+    }
+}
+
+/// The [`FiniteField::try_make_basis_reducer`] body every carrier shares.
+///
+/// A carrier vector of order `n` is a base vector of order `d·n`, coefficient
+/// panel `s` at offsets `s·n..(s+1)·n`. A basis column $b$ with pivot row $r$
+/// is pushed as the `d` base columns $t^s b / b_r$, `s < d`, each with pivot
+/// value 1 at base row `s·n + r`; they span the carrier line of $b$ over the
+/// base field and agree with the unit vectors on row $r$'s coefficients. A
+/// carrier reduction is then one base reduction through the base field's own
+/// [`FiniteField::try_make_basis_reducer`] form, or the scalar elimination
+/// with cached pivot inverses where that hook declines, and the `d` base
+/// coefficients of column $b$ give its carrier coefficient after one
+/// multiplication by the cached $b_r^{-1}$. Declines (`None`) for `n == 0`.
+///
+/// # Complexity
+///
+/// Pushing a column takes `n` carrier multiplications and $O(d^2 n)$ base
+/// operations. Reducing against `c` columns takes the base reduction of a
+/// `d·n` vector against `d·c` columns, $d^2 n c$ base multiply-adds, plus
+/// $O(d n)$ base operations and `c` carrier multiplications.
+#[cfg(not(verify_lean))]
+pub(crate) fn make_basis_reducer<'a, F: PanelCarrier + 'a>(
+    n: usize,
+) -> Option<Box<dyn crate::field::matrix::BasisReducer<F> + 'a>> {
+    if n == 0 {
+        return None;
+    }
+    Some(Box::new(PanelBasisReducer::<'a, F> { n, state: None }))
+}
+
+/// The basis of [`make_basis_reducer`]; its base storage is sized by the
+/// first pushed column, whose element supplies the field.
+#[cfg(not(verify_lean))]
+struct PanelBasisReducer<'a, F: PanelCarrier> {
+    n: usize,
+    state: Option<PanelBasisState<'a, F>>,
+}
+
+#[cfg(not(verify_lean))]
+struct PanelBasisState<'a, F: PanelCarrier> {
+    d: usize,
+    template: F,
+    base: Box<dyn crate::field::matrix::BasisReducer<F::Base> + 'a>,
+    base_pivots: Vec<usize>,
+    /// $-f_i$ for the low modulus coefficients $f_i$.
+    neg_modulus: Vec<F::Base>,
+    /// $b_r^{-1}$ for each carrier column $b$ with pivot row $r$.
+    pivot_inverses: Vec<F>,
+}
+
+/// Scalar elimination over a base field whose own reducer hook declines.
+#[cfg(not(verify_lean))]
+struct ScalarBasis<B: FiniteField> {
+    columns: Vec<FieldVec<B>>,
+    pivot_inverses: Vec<B>,
+}
+
+#[cfg(not(verify_lean))]
+impl<B: FiniteField> crate::field::matrix::BasisReducer<B> for ScalarBasis<B> {
+    fn push_col(&mut self, col: &[B]) {
+        let pivot_row = col
+            .iter()
+            .position(|c| !c.is_zero())
+            .expect("ScalarBasis::push_col: column must have a non-zero entry");
+        self.push_col_with_pivot_row(col, pivot_row);
+    }
+
+    fn push_col_with_pivot_row(&mut self, col: &[B], pivot_row: usize) {
+        self.pivot_inverses.push(
+            col[pivot_row]
+                .inv()
+                .expect("ScalarBasis: pivot value must be non-zero"),
+        );
+        self.columns.push(FieldVec::from(col.to_vec()));
+    }
+
+    fn reduce(&self, v: &[B], pivot_row_of_col: &[usize]) -> (Vec<B>, Vec<B>) {
+        let (residual, coeffs) = crate::field::charpoly::reduce_with_pivot_inverses(
+            &FieldVec::from(v.to_vec()),
+            &self.columns,
+            pivot_row_of_col,
+            Some(&self.pivot_inverses),
+        );
+        (residual.as_slice().to_vec(), coeffs)
+    }
+
+    fn len(&self) -> usize {
+        self.columns.len()
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBasisReducer<'a, F> {
+    fn push_col(&mut self, col: &[F]) {
+        let pivot_row = col
+            .iter()
+            .position(|c| !c.is_zero())
+            .expect("PanelBasisReducer::push_col: column must have a non-zero entry");
+        self.push_col_with_pivot_row(col, pivot_row);
+    }
+
+    fn push_col_with_pivot_row(&mut self, col: &[F], pivot_row: usize) {
+        let n = self.n;
+        debug_assert_eq!(col.len(), n);
+        let state = self.state.get_or_insert_with(|| {
+            let sample = &col[pivot_row];
+            let d = sample.relative_degree();
+            let base = F::Base::try_make_basis_reducer(d * n).unwrap_or_else(|| {
+                Box::new(ScalarBasis {
+                    columns: Vec::new(),
+                    pivot_inverses: Vec::new(),
+                })
+            });
+            PanelBasisState {
+                d,
+                template: sample.zero_like(),
+                base,
+                base_pivots: Vec::new(),
+                neg_modulus: (0..d).map(|i| -sample.modulus_coefficient(i)).collect(),
+                pivot_inverses: Vec::new(),
+            }
+        });
+        let d = state.d;
+        let pivot_inverse = col[pivot_row]
+            .inv()
+            .expect("PanelBasisReducer: pivot value must be non-zero");
+        let base_zero = state.template.coefficient(0).zero_like();
+        let mut column = vec![base_zero.clone(); d * n];
+        for (row, element) in col.iter().enumerate() {
+            let normalized = element.clone() * &pivot_inverse;
+            for s in 0..d {
+                column[s * n + row].clone_from(normalized.coefficient(s));
+            }
+        }
+        let mut product = base_zero.clone();
+        for s in 0..d {
+            state
+                .base
+                .push_col_with_pivot_row(&column, s * n + pivot_row);
+            state.base_pivots.push(s * n + pivot_row);
+            if s + 1 == d {
+                break;
+            }
+            // column <- t · column, with t^d = -Σ f_i t^i.
+            for row in 0..n {
+                let top = column[(d - 1) * n + row].clone();
+                for i in (1..d).rev() {
+                    let lower = column[(i - 1) * n + row].clone();
+                    column[i * n + row] = lower;
+                }
+                column[row].clone_from(&base_zero);
+                if !top.is_zero() {
+                    for (i, neg_f) in state.neg_modulus.iter().enumerate() {
+                        column[i * n + row].mul_add_assign(&top, neg_f, &mut product);
+                    }
+                }
+            }
+        }
+        state.pivot_inverses.push(pivot_inverse);
+    }
+
+    fn reduce(&self, v: &[F], pivot_row_of_col: &[usize]) -> (Vec<F>, Vec<F>) {
+        let n = self.n;
+        debug_assert_eq!(v.len(), n);
+        let Some(state) = self.state.as_ref() else {
+            debug_assert!(pivot_row_of_col.is_empty());
+            return (v.to_vec(), Vec::new());
+        };
+        let d = state.d;
+        debug_assert!(pivot_row_of_col
+            .iter()
+            .enumerate()
+            .all(|(j, &r)| state.base_pivots[j * d] == r));
+        let base_zero = state.template.coefficient(0).zero_like();
+        let mut gathered = vec![base_zero; d * n];
+        for (row, element) in v.iter().enumerate() {
+            for s in 0..d {
+                gathered[s * n + row].clone_from(element.coefficient(s));
+            }
+        }
+        let (residual, base_coeffs) = state.base.reduce(&gathered, &state.base_pivots);
+        let mut cell = Vec::with_capacity(d);
+        let mut element = |coefficients: &mut dyn Iterator<Item = &F::Base>| {
+            cell.clear();
+            cell.extend(coefficients.cloned());
+            F::from_coefficients_unchecked(&state.template, &cell)
+        };
+        let residual = (0..n)
+            .map(|row| element(&mut (0..d).map(|s| &residual[s * n + row])))
+            .collect();
+        let coeffs = base_coeffs
+            .chunks_exact(d)
+            .zip(&state.pivot_inverses)
+            .map(|(chunk, inverse)| {
+                if chunk.iter().all(FiniteField::is_zero) {
+                    state.template.clone()
+                } else {
+                    element(&mut chunk.iter()) * inverse
+                }
+            })
+            .collect();
+        (residual, coeffs)
+    }
+
+    fn len(&self) -> usize {
+        self.state.as_ref().map_or(0, |s| s.pivot_inverses.len())
     }
 }
