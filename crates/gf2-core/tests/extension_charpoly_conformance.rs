@@ -4,7 +4,8 @@
 //!
 //! Every carrier runs [`conformance`]: at each order in `{0, 1, 63, 64, 65}`
 //! the carrier's `try_prepack_matvec` accepts and agrees with
-//! `FieldMatrix::matvec`, and `charpoly` returns the generic route's
+//! `FieldMatrix::matvec`, its `try_make_basis_reducer` accepts and agrees
+//! with sequential elimination, and `charpoly` returns the generic route's
 //! coefficients for random, scalar, companion, nilpotent and zero matrices
 //! and for a direct sum with a repeated block. The fields include bases whose
 //! own packed hook declines (`Fp<65537>`, a 62-bit prime) and nested towers.
@@ -182,6 +183,88 @@ fn prepacked_matvec_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) ->
     }
 }
 
+/// Sequential elimination of `v` against `basis`, whose column `j` is zero
+/// at the pivot rows of the columns before it.
+fn reference_reduce<F: FiniteField>(
+    v: &[F],
+    basis: &[Vec<F>],
+    pivots: &[usize],
+) -> (Vec<F>, Vec<F>) {
+    let zero = v[0].zero_like();
+    let mut residual = v.to_vec();
+    let mut coeffs = vec![zero.clone(); basis.len()];
+    for (j, col) in basis.iter().enumerate() {
+        let r = pivots[j];
+        if residual[r].is_zero() {
+            continue;
+        }
+        let factor = residual[r].clone() * col[r].inv().unwrap();
+        for (slot, c) in residual.iter_mut().zip(col) {
+            *slot = slot.clone() - factor.clone() * c.clone();
+        }
+        coeffs[j] = factor;
+    }
+    (residual, coeffs)
+}
+
+/// The packed reducer agrees with [`reference_reduce`] while its basis grows
+/// to full rank, on vectors outside and inside the running span.
+fn basis_reducer_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F) {
+    for n in ORDERS.into_iter().filter(|&n| n > 0) {
+        let mut reducer = F::try_make_basis_reducer(n)
+            .unwrap_or_else(|| panic!("order {n}: the carrier declines the basis reducer"));
+        let mut basis: Vec<Vec<F>> = Vec::new();
+        let mut pivots: Vec<usize> = Vec::new();
+        let mut step = 0u64;
+        while basis.len() < n {
+            step += 1;
+            let v: Vec<F> = if step.is_multiple_of(4) && basis.len() >= 2 {
+                // In the span: the reduction leaves a zero residual.
+                let (a, b) = (nonzero(step, element), nonzero(step + 7, element));
+                (0..n)
+                    .map(|r| a.clone() * basis[0][r].clone() + b.clone() * basis[1][r].clone())
+                    .collect()
+            } else if step.is_multiple_of(3) {
+                // Sparse: a few nonzero rows, some at existing pivots.
+                (0..n)
+                    .map(|r| {
+                        if r % 7 == (step as usize) % 7 {
+                            element(mix(step << 20 | r as u64) >> 1)
+                        } else {
+                            zero.clone()
+                        }
+                    })
+                    .collect()
+            } else {
+                (0..n)
+                    .map(|r| element(mix(step << 20 | r as u64) >> 1))
+                    .collect()
+            };
+            let (residual, coeffs) = reducer.reduce(&v, &pivots);
+            let expected = reference_reduce(&v, &basis, &pivots);
+            assert_eq!(
+                (&residual, &coeffs),
+                (&expected.0, &expected.1),
+                "order {n}, step {step}"
+            );
+            if let Some(pivot) = residual.iter().position(|c| !c.is_zero()) {
+                reducer.push_col_with_pivot_row(&residual, pivot);
+                basis.push(residual);
+                pivots.push(pivot);
+                assert_eq!(reducer.len(), basis.len());
+            }
+        }
+        let v: Vec<F> = (0..n)
+            .map(|r| element(mix(r as u64 ^ 0xabc) >> 1))
+            .collect();
+        let (residual, _) = reducer.reduce(&v, &pivots);
+        assert!(
+            residual.iter().all(FiniteField::is_zero),
+            "order {n}: full rank"
+        );
+    }
+}
+
 /// The shared contract every carrier runs over `orders`. `const_empty` is
 /// `false` for a runtime-context carrier, whose order-0 `charpoly` panics on
 /// both routes.
@@ -192,6 +275,7 @@ fn conformance<F: PanelCarrier>(
     const_empty: bool,
 ) {
     prepacked_matvec_matches(&zero, &element);
+    basis_reducer_matches(&zero, &element);
     for &n in orders {
         assert_eq!(charpoly_route(n), CharpolyRoute::Cubic, "order {n}");
         if n == 0 && !const_empty {
