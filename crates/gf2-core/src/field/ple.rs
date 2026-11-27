@@ -885,7 +885,8 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// `O(m · n · min(m, n) + m³)` field operations.
+    /// `O(m · n · min(m, n) + m² · (r + 1))` field operations, where
+    /// `r = rank(self)`.
     pub fn row_echelon(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
         let (m, n) = self.shape();
         if m == 0 {
@@ -911,8 +912,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return (x, e);
         }
 
-        let (p, l, e, _r) = self.ple();
-        let l_full = pad_l_to_full(&l, m, self);
+        let (p, l, e, r) = self.ple();
 
         // Pᵀ has 1 at (perm[i], i).
         let zero = self.get(0, 0).zero_like();
@@ -921,10 +921,22 @@ impl<F: FiniteField> FieldMatrix<F> {
         for (i, &src) in p.indices().iter().enumerate() {
             p_t.set(src, i, one.clone());
         }
-        // Solve L_full · X = Pᵀ in place; result lands in p_t.
-        trsm_lower(l_full.submat(.., ..), p_t.submat_mut(.., ..));
+        // L_full = [L11 0; L21 I]: only the rank-sized block needs a solve.
+        // At rank zero the transform is already Pᵀ.
+        if r > 0 {
+            let (mut x_top, x_bottom) = p_t.submat_mut(.., ..).split_rows_mut(r);
+            trsm_lower(l.submat(..r, ..), x_top.reborrow());
+            if r < m {
+                gemm_axpy_into_view(
+                    -one.clone(),
+                    &l.submat(r.., ..),
+                    &x_top.as_view(),
+                    one,
+                    x_bottom,
+                );
+            }
+        }
 
-        let r = e.rows();
         let mut e_full = FieldMatrix::new(m, n, zero);
         for i in 0..r {
             for j in 0..n {
@@ -944,7 +956,8 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// `O(m · n · min(m, n) + m³)` field operations.
+    /// `O(m · n · min(m, n) + m² · (r + 1))` field operations, where
+    /// `r = rank(self)`.
     pub fn rref(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
         let (m, n) = self.shape();
         if m == 0 || n == 0 {
@@ -1131,33 +1144,6 @@ fn invert_perm(perm: &[usize]) -> Vec<usize> {
     inv
 }
 
-/// Pads an `m × r` lower-trapezoidal `L` to a full `m × m` unit lower-
-/// triangular matrix by appending the `(m − r) × (m − r)` identity block
-/// at the bottom-right.
-fn pad_l_to_full<F: FiniteField>(
-    l: &FieldMatrix<F>,
-    m: usize,
-    template: &FieldMatrix<F>,
-) -> FieldMatrix<F> {
-    let r = l.cols();
-    debug_assert_eq!(l.rows(), m, "pad_l_to_full: row mismatch");
-    if r == m {
-        return l.clone();
-    }
-    let zero = template.get(0, 0).zero_like();
-    let one = zero.one_like();
-    let mut full = FieldMatrix::new(m, m, zero);
-    for i in 0..m {
-        for j in 0..r {
-            full.set(i, j, l.get(i, j));
-        }
-    }
-    for i in r..m {
-        full.set(i, i, one.clone());
-    }
-    full
-}
-
 /// Conservative default for `ple.blocked_back_sub_min_dim()`: the `max(m, n)`
 /// below which `try_blocked_back_sub` returns `false` and `rref` runs its
 /// scalar loop.
@@ -1197,8 +1183,8 @@ fn back_sub_route_resolved(blocked_back_sub_min_dim: usize, m: usize, n: usize) 
 ///
 /// Scales the pivot rows to unit pivots, applies `trsm_upper` with the
 /// pivot-column block to `E[pivot rows, free cols]` and `X[pivot rows, *]`,
-/// subtracts `E[non-pivot rows, pivot cols]` times those blocks from the
-/// non-pivot rows, and sets the pivot columns of `e` to identity columns.
+/// and sets the pivot columns of `e` to identity columns. Non-pivot echelon
+/// rows are zero, so their transform rows stay unchanged.
 ///
 /// Returns `false` without touching `x` or `e` when [`back_sub_route`]
 /// reports [`BackSubRoute::Scalar`] for `(m, n)`; otherwise returns `true`.
@@ -1220,18 +1206,10 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
 
     let zero = e.get(0, 0).zero_like();
     let one = zero.one_like();
-    let neg_one = zero.clone() - one.clone();
 
     let pivot_rows: Vec<usize> = pivots.iter().map(|&(pi, _)| pi).collect();
     let pivot_cols: Vec<usize> = pivots.iter().map(|&(_, pc)| pc).collect();
 
-    let is_pivot_row = {
-        let mut v = vec![false; m];
-        for &pi in &pivot_rows {
-            v[pi] = true;
-        }
-        v
-    };
     let is_pivot_col = {
         let mut v = vec![false; n];
         for &pc in &pivot_cols {
@@ -1239,9 +1217,7 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
         }
         v
     };
-    let non_pivot_rows: Vec<usize> = (0..m).filter(|&i| !is_pivot_row[i]).collect();
     let free_cols: Vec<usize> = (0..n).filter(|&j| !is_pivot_col[j]).collect();
-    let n_nonpiv = non_pivot_rows.len();
     let n_free = free_cols.len();
 
     for &(pi, pc) in pivots {
@@ -1301,72 +1277,6 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
         for (ki, &pi) in pivot_rows.iter().enumerate() {
             for j in 0..m {
                 x.set(pi, j, x_piv.get(ki, j));
-            }
-        }
-    }
-
-    if n_nonpiv > 0 {
-        let e_nonpiv_piv = {
-            let mut m_np = FieldMatrix::new(n_nonpiv, r, zero.clone());
-            for (ni, &npi) in non_pivot_rows.iter().enumerate() {
-                for (kj, &pc) in pivot_cols.iter().enumerate() {
-                    m_np.set(ni, kj, e.get(npi, pc));
-                }
-            }
-            m_np
-        };
-
-        if n_free > 0 {
-            let mut e_piv_free_post = FieldMatrix::new(r, n_free, zero.clone());
-            for (ki, &pi) in pivot_rows.iter().enumerate() {
-                for (fj, &fc) in free_cols.iter().enumerate() {
-                    e_piv_free_post.set(ki, fj, e.get(pi, fc));
-                }
-            }
-            let mut e_nonpiv_free = FieldMatrix::new(n_nonpiv, n_free, zero.clone());
-            for (ni, &npi) in non_pivot_rows.iter().enumerate() {
-                for (fj, &fc) in free_cols.iter().enumerate() {
-                    e_nonpiv_free.set(ni, fj, e.get(npi, fc));
-                }
-            }
-            gemm_axpy_into_view(
-                neg_one.clone(),
-                &e_nonpiv_piv.submat(.., ..),
-                &e_piv_free_post.submat(.., ..),
-                one.clone(),
-                e_nonpiv_free.submat_mut(.., ..),
-            );
-            for (ni, &npi) in non_pivot_rows.iter().enumerate() {
-                for (fj, &fc) in free_cols.iter().enumerate() {
-                    e.set(npi, fc, e_nonpiv_free.get(ni, fj));
-                }
-            }
-        }
-
-        {
-            let mut x_piv_post = FieldMatrix::new(r, m, zero.clone());
-            for (ki, &pi) in pivot_rows.iter().enumerate() {
-                for j in 0..m {
-                    x_piv_post.set(ki, j, x.get(pi, j));
-                }
-            }
-            let mut x_nonpiv = FieldMatrix::new(n_nonpiv, m, zero.clone());
-            for (ni, &npi) in non_pivot_rows.iter().enumerate() {
-                for j in 0..m {
-                    x_nonpiv.set(ni, j, x.get(npi, j));
-                }
-            }
-            gemm_axpy_into_view(
-                neg_one,
-                &e_nonpiv_piv.submat(.., ..),
-                &x_piv_post.submat(.., ..),
-                one.clone(),
-                x_nonpiv.submat_mut(.., ..),
-            );
-            for (ni, &npi) in non_pivot_rows.iter().enumerate() {
-                for j in 0..m {
-                    x.set(npi, j, x_nonpiv.get(ni, j));
-                }
             }
         }
     }
@@ -3173,14 +3083,221 @@ mod tests {
         }
     }
 
+    /// Pads an `m × r` lower-trapezoidal `L` to a full `m × m` unit lower-
+    /// triangular matrix by appending the `(m − r) × (m − r)` identity block
+    /// at the bottom-right.
+    fn pad_l_to_full<F: FiniteField>(
+        l: &FieldMatrix<F>,
+        m: usize,
+        template: &FieldMatrix<F>,
+    ) -> FieldMatrix<F> {
+        let r = l.cols();
+        debug_assert_eq!(l.rows(), m, "pad_l_to_full: row mismatch");
+        if r == m {
+            return l.clone();
+        }
+        let zero = template.get(0, 0).zero_like();
+        let one = zero.one_like();
+        let mut full = FieldMatrix::new(m, m, zero);
+        for i in 0..m {
+            for j in 0..r {
+                full.set(i, j, l.get(i, j));
+            }
+        }
+        for i in r..m {
+            full.set(i, i, one.clone());
+        }
+        full
+    }
+
+    // Preserve the padded transform solve independently of the production path.
+    fn row_echelon_oracle<F: FiniteField>(a: &FieldMatrix<F>) -> (FieldMatrix<F>, FieldMatrix<F>) {
+        let (m, n) = a.shape();
+        if m == 0 {
+            return (zero_matrix_like(0, 0, a), zero_matrix_like(0, n, a));
+        }
+        let zero = if n == 0 {
+            F::zero_hint().expect("row_echelon oracle requires a field witness")
+        } else {
+            a.get(0, 0).zero_like()
+        };
+        let one = zero.one_like();
+        let (p, l, e, r) = ple_scalar_oracle(a);
+        let mut x = FieldMatrix::new(m, m, zero.clone());
+        for (i, &src) in p.indices().iter().enumerate() {
+            x.set(src, i, one.clone());
+        }
+        if n > 0 {
+            let l_full = pad_l_to_full(&l, m, a);
+            trsm_lower(l_full.submat(.., ..), x.submat_mut(.., ..));
+        }
+        let mut e_full = FieldMatrix::new(m, n, zero);
+        for i in 0..r {
+            for j in 0..n {
+                e_full.set(i, j, e.get(i, j));
+            }
+        }
+        (x, e_full)
+    }
+
+    mod rref_rank_transform_equivalence {
+        use super::*;
+        use crate::bench_seed::field_matrix_with_rank_from_seed;
+        use crate::field::{ConstField, FieldIdentity, FieldPoly};
+        use crate::gfpn::{
+            ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
+        };
+
+        struct Beta3;
+        impl ExtConfig for Beta3 {
+            type BaseField = Fp<7>;
+            const NON_RESIDUE: Fp<7> = Fp::new(3);
+        }
+
+        struct Modulus;
+        impl ConstQuotientConfig<2> for Modulus {
+            type BaseField = Fp<7>;
+            const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(6)];
+        }
+
+        fn nullspace_oracle<F: FiniteField>(r: &FieldMatrix<F>, zero: &F) -> Vec<FieldVec<F>> {
+            let pivots: Vec<_> = (0..r.rows())
+                .filter_map(|i| (0..r.cols()).find(|&j| r.get(i, j) != *zero))
+                .collect();
+            (0..r.cols())
+                .filter(|j| !pivots.contains(j))
+                .map(|free| {
+                    let mut v = FieldVec::zeros_from(r.cols(), zero);
+                    v.set(free, zero.one_like());
+                    for (i, &pivot) in pivots.iter().enumerate() {
+                        v.set(pivot, -r.get(i, free));
+                    }
+                    v
+                })
+                .collect()
+        }
+
+        fn conformance<F: FieldIdentity>(zero: F, m: usize, sizes: &[usize]) {
+            for &n in sizes {
+                for (rank, leading) in [
+                    (0, 0),
+                    (m.min(n) / 2, 0),
+                    (m.min(n), 0),
+                    (m.min(n / 2), n - n / 2),
+                ] {
+                    let seed = 0xCB2F_9C0E ^ ((m as u64) << 16) ^ n as u64;
+                    let core = field_matrix_with_rank_from_seed(&zero, m, n - leading, rank, seed);
+                    let mut a = FieldMatrix::new(m, n, zero.clone());
+                    for i in 0..m {
+                        for j in leading..n {
+                            // A cyclic row permutation exercises non-involutive P.
+                            a.set(i, j, core.get((i + 1) % m, j - leading));
+                        }
+                    }
+                    let context = format!("m={m} n={n} rank={rank} leading={leading}");
+                    assert_eq!(a.ple(), ple_scalar_oracle(&a), "PLE: {context}");
+                    assert_eq!(a.rank(), rank, "rank: {context}");
+
+                    // Empty runtime-context matrices carry no witness; preserve
+                    // the documented panics as well as the successful results.
+                    if m > 0 && n == 0 && F::zero_hint().is_none() {
+                        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                            || a.row_echelon()
+                        ))
+                        .is_err());
+                        assert!(std::panic::catch_unwind(
+                            std::panic::AssertUnwindSafe(|| a.rref())
+                        )
+                        .is_err());
+                        assert!(a.nullspace().is_empty());
+                        continue;
+                    }
+                    assert_eq!(
+                        a.row_echelon(),
+                        row_echelon_oracle(&a),
+                        "echelon: {context}"
+                    );
+                    let expected = rref_scalar_oracle(&a);
+                    assert_eq!(a.rref(), expected, "RREF: {context}");
+                    if m == 0 && n > 0 && F::zero_hint().is_none() {
+                        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                            || a.nullspace()
+                        ))
+                        .is_err());
+                    } else {
+                        assert_eq!(
+                            a.nullspace(),
+                            nullspace_oracle(&expected.1, &zero),
+                            "nullspace: {context}"
+                        );
+                    }
+                }
+            }
+        }
+
+        macro_rules! carrier_boundaries {
+            ($module:ident, $zero:expr) => {
+                mod $module {
+                    use super::*;
+                    #[test]
+                    fn m0() {
+                        conformance($zero, 0, &[0, 1, 63, 64, 65]);
+                    }
+                    #[test]
+                    fn m1() {
+                        conformance($zero, 1, &[0, 1, 63, 64, 65]);
+                    }
+                    #[test]
+                    fn m63() {
+                        conformance($zero, 63, &[0, 1, 63, 64, 65]);
+                    }
+                    #[test]
+                    fn m64() {
+                        conformance($zero, 64, &[0, 1, 63, 64, 65]);
+                    }
+                    #[test]
+                    fn m65() {
+                        conformance($zero, 65, &[0, 1, 63, 64, 65]);
+                    }
+                    #[test]
+                    fn blocked_square() {
+                        conformance($zero, 128, &[128]);
+                    }
+                    #[test]
+                    fn blocked_tall() {
+                        conformance($zero, 128, &[65]);
+                    }
+                    #[test]
+                    fn blocked_wide() {
+                        conformance($zero, 65, &[128]);
+                    }
+                }
+            };
+        }
+
+        carrier_boundaries!(prime, Fp::<7>::zero());
+        carrier_boundaries!(binary, Gf2m8::zero());
+        carrier_boundaries!(quadratic, QuadraticExt::<Beta3>::zero());
+        carrier_boundaries!(cubic, CubicExt::<Beta3>::zero());
+        carrier_boundaries!(constant, ConstQuotient::<2, Modulus>::zero());
+        carrier_boundaries!(runtime, {
+            let field = QuotientField::new(
+                Fp::<7>::zero(),
+                FieldPoly::new(vec![Fp::new(3), Fp::new(6), Fp::new(1)]),
+            )
+            .unwrap();
+            field.element(vec![]).unwrap()
+        });
+    }
+
     /// `rref` through the scalar back-substitution loop, bypassing
     /// `try_blocked_back_sub`.
     fn rref_scalar_oracle<F: FiniteField>(a: &FieldMatrix<F>) -> (FieldMatrix<F>, FieldMatrix<F>) {
         let (m, n) = a.shape();
         if m == 0 || n == 0 {
-            return a.row_echelon();
+            return row_echelon_oracle(a);
         }
-        let (mut x, mut e) = a.row_echelon();
+        let (mut x, mut e) = row_echelon_oracle(a);
         let zero = a.get(0, 0).zero_like();
         let one = zero.one_like();
         let mut pivots: Vec<(usize, usize)> = Vec::new();
