@@ -321,3 +321,38 @@ non-null `failure` and `complete: false`; deadline interruption can leave just
 check/sample records, which are never reused. Per-unit arrays repeat the check
 and sample events so a renderer can read completed units directly; streaming
 events preserve progress when interruption precedes the unit record.
+
+## Deterministic comparison figures
+
+`render.py` turns ordered snapshot logs and the frozen `--list-json` grid into
+four deterministic files. Keep the grid, logs and rendered measurements
+outside the tracked tree:
+
+```sh
+target/release/gfpn-fixture --list-json > "$TMPDIR/gfpn-grid.json"
+python3 -B experiments/gfpn-compare/render.py \
+  --grid "$TMPDIR/gfpn-grid.json" --out "$TMPDIR/gfpn-render" \
+  "$GF2_BASELINE/execution.jsonl" "$GF2_PRODUCT/execution.jsonl" \
+  "$GF2_CLOSURE/execution.jsonl"
+```
+
+The log arguments are in snapshot order, and each label comes from its run
+header. At least two logs are required; repeated labels remain separate ordered
+inputs. `ratio.svg` compares the first and last snapshots on a logarithmic axis,
+faceted by operation; its rows identify field, shape/regime and resource budget.
+The parity and 1.5 contract
+lines are fixed. `throughput.svg` plots every supplied snapshot for operations
+with multiple matrix orders and shows the fastest eligible correct reference
+envelope. Its work models are `2mkn` for gemm, `n³` for square PLE and
+characteristic polynomial, `n⁴` for minimal polynomial, `nnz(A)` for sparse
+matvec, and `b·nnz(A)` for sparse-times-dense (`b = 16` in this grid).
+`progress.svg` reports the counts at or below ratios 1.0 and 1.5, the worst
+observed ratio, and status totals for each snapshot. `cells.md` has one row for
+every workload/budget/snapshot tuple, including raw gf2 and reference medians,
+ratio, selected reference and denominator kind.
+
+For each workload and budget, the renderer uses the last unit event; a reuse
+event carries forward that log's preceding unit. Missing units, failed units,
+units without an eligible reference and fallback denominators stay visible in
+the plots and table. Fixed ordering, fixed precision and stable SVG structure
+make repeated renders byte-identical.

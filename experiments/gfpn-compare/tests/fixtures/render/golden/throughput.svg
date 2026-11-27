@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="469" viewBox="0 0 1160 469">
+<title>GF(p^n) throughput</title>
+<desc>GF2 throughput by matrix order for operations with multiple orders; reference points show the fastest eligible correct reference.</desc>
+<style>text{font-family:Arial,sans-serif;fill:#182230}.small{font-size:10px}.label{font-size:11px}.title{font-size:16px;font-weight:bold}.facet{font-size:13px;font-weight:bold}.axis{stroke:#667085;stroke-width:1}.grid{stroke:#e4e7ec;stroke-width:1}.muted{fill:#667085}.baseline{fill:#2878b5;stroke:#174b73}.closure{fill:#d97706;stroke:#8a4b05}.ref{fill:#344054;stroke:#182230}</style>
+<text x="32" y="30" class="title">GF(pⁿ) throughput by matrix order</text>
+<circle cx="150" cy="32" r="4" fill="#2878b5" stroke="#2878b5"/>
+<text x="160" y="36" class="small">GF2 baseline</text>
+<circle cx="288" cy="32" r="4" fill="#7a5af8" stroke="#7a5af8"/>
+<text x="298" y="36" class="small">GF2 product</text>
+<circle cx="426" cy="32" r="4" fill="#d97706" stroke="#d97706"/>
+<text x="436" y="36" class="small">GF2 closure</text>
+<line x1="720" y1="32" x2="744" y2="32" stroke="#344054" stroke-width="2" stroke-dasharray="4 3"/><text x="750" y="36" class="small">dashed: same-snapshot reference envelope</text>
+<text x="32" y="73" class="facet">7^2 · gemm · one-core</text>
+<line x1="92" y1="196.00" x2="1132" y2="196.00" class="grid"/>
+<text x="84" y="199.00" text-anchor="end" class="small muted">10^11</text>
+<line x1="92" y1="144.00" x2="1132" y2="144.00" class="grid"/>
+<text x="84" y="147.00" text-anchor="end" class="small muted">10^12</text>
+<line x1="92" y1="92.00" x2="1132" y2="92.00" class="grid"/>
+<text x="84" y="95.00" text-anchor="end" class="small muted">10^13</text>
+<line x1="92.00" y1="92" x2="92.00" y2="196" class="grid"/>
+<text x="92.00" y="211" text-anchor="middle" class="small muted">64</text>
+<line x1="1132.00" y1="92" x2="1132.00" y2="196" class="grid"/>
+<text x="1132.00" y="211" text-anchor="middle" class="small muted">256</text>
+<line x1="92" y1="196" x2="1132" y2="196" class="axis"/>
+<polyline points="92.00,158.58 1132.00,137.35" fill="none" stroke="#2878b5" stroke-width="1.5" stroke-dasharray="4 3"/>
+<circle cx="92.00" cy="158.58" r="4" fill="white" stroke="#2878b5" stroke-width="1.5"/>
+<circle cx="1132.00" cy="137.35" r="4" fill="white" stroke="#2878b5" stroke-width="1.5"/>
+<polyline points="92.00,158.58 1132.00,136.43" fill="none" stroke="#7a5af8" stroke-width="1.5" stroke-dasharray="4 3"/>
+<circle cx="92.00" cy="158.58" r="4" fill="white" stroke="#7a5af8" stroke-width="1.5"/>
+<circle cx="1132.00" cy="136.43" r="4" fill="white" stroke="#7a5af8" stroke-width="1.5"/>
+<polyline points="92.00,158.58 1132.00,137.35" fill="none" stroke="#d97706" stroke-width="1.5" stroke-dasharray="4 3"/>
+<circle cx="92.00" cy="158.58" r="4" fill="white" stroke="#d97706" stroke-width="1.5"/>
+<circle cx="1132.00" cy="137.35" r="4" fill="white" stroke="#d97706" stroke-width="1.5"/>
+<circle cx="92.00" cy="158.58" r="3.5" fill="#2878b5" stroke="#2878b5"/>
+<circle cx="92.00" cy="157.42" r="3.5" fill="#7a5af8" stroke="#7a5af8"/>
+<circle cx="92.00" cy="156.20" r="3.5" fill="#d97706" stroke="#d97706"/>
+<circle cx="1132.00" cy="132.31" r="3.5" fill="#2878b5" stroke="#2878b5"/>
+<circle cx="1132.00" cy="129.94" r="3.5" fill="#7a5af8" stroke="#7a5af8"/>
+<circle cx="1132.00" cy="128.64" r="3.5" fill="#d97706" stroke="#d97706"/>
+<text x="1132" y="225" text-anchor="end" class="small muted">matrix order · GF2 work model throughput (ops/s)</text>
+<text x="32" y="261" class="facet">7^2 · gemm · core-set</text>
+<line x1="92" y1="384.00" x2="1132" y2="384.00" class="grid"/>
+<text x="84" y="387.00" text-anchor="end" class="small muted">10^11</text>
+<line x1="92" y1="332.00" x2="1132" y2="332.00" class="grid"/>
+<text x="84" y="335.00" text-anchor="end" class="small muted">10^12</text>
+<line x1="92" y1="280.00" x2="1132" y2="280.00" class="grid"/>
+<text x="84" y="283.00" text-anchor="end" class="small muted">10^13</text>
+<line x1="92.00" y1="280" x2="92.00" y2="384" class="grid"/>
+<text x="92.00" y="399" text-anchor="middle" class="small muted">64</text>
+<line x1="1132.00" y1="280" x2="1132.00" y2="384" class="grid"/>
+<text x="1132.00" y="399" text-anchor="middle" class="small muted">256</text>
+<line x1="92" y1="384" x2="1132" y2="384" class="axis"/>
+<circle cx="92.00" cy="332.22" r="4" fill="white" stroke="#2878b5" stroke-width="1.5"/>
+<circle cx="92.00" cy="336.85" r="4" fill="white" stroke="#7a5af8" stroke-width="1.5"/>
+<polygon points="92.00,340.20 96.00,344.20 92.00,348.20 88.00,344.20" fill="#2878b5" stroke="#2878b5"/>
+<polygon points="92.00,337.54 96.00,341.54 92.00,345.54 88.00,341.54" fill="#7a5af8" stroke="#7a5af8"/>
+<path d="M 88.00 375.00 L 96.00 383.00 M 96.00 375.00 L 88.00 383.00" stroke="#d97706" stroke-width="1.5"/>
+<text x="97.00" y="382.00" class="small" fill="#d97706">failed (timeout)</text>
+<path d="M 1128.00 375.00 L 1136.00 383.00 M 1136.00 375.00 L 1128.00 383.00" stroke="#2878b5" stroke-width="1.5"/>
+<text x="1137.00" y="382.00" class="small" fill="#2878b5">failed (wrong-output)</text>
+<path d="M 1128.00 375.00 L 1136.00 383.00 M 1136.00 375.00 L 1128.00 383.00" stroke="#7a5af8" stroke-width="1.5"/>
+<text x="1137.00" y="382.00" class="small" fill="#7a5af8">missing</text>
+<circle cx="1132.00" cy="322.47" r="3.5" fill="#d97706" stroke="#d97706"/>
+<text x="1137.00" y="319.47" class="small" fill="#d97706">no-ref</text>
+<text x="1132" y="413" text-anchor="end" class="small muted">matrix order · GF2 work model throughput (ops/s)</text>
+<text x="32" y="459" class="small muted">status counts across rendered orders: measured 6, fallback 2, no-reference 1, failed (wrong-output) 1, failed (timeout) 1, failed (other) 0, missing 1</text>
+</svg>

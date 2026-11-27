@@ -1,0 +1,11 @@
+{
+  "budgets": [
+    {"budget": "one-core", "policy": "Every arm on one pinned core with one worker."},
+    {"budget": "core-set", "policy": "Driver CPU set; gf2 uses its default workers."}
+  ],
+  "cells": [
+    {"id": "7^2/gemm/n64", "inputs": [], "output_contract": "C = A B, dense row-major", "workload": {"cols": 64, "field": "7^2", "operation": "gemm", "regime": "dense-random", "rows": 64}},
+    {"id": "7^2/gemm/n256", "inputs": [], "output_contract": "C = A B, dense row-major", "workload": {"cols": 256, "field": "7^2", "operation": "gemm", "regime": "dense-random", "rows": 256}}
+  ],
+  "fields": [{"degree": 2, "field": "7^2", "modulus": [3, 6, 1], "name": "7^2", "p": 7}]
+}
