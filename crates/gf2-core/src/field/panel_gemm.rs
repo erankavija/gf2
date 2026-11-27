@@ -17,17 +17,25 @@
 //! [`PanelCarrier`] once `m · k · n` reaches [`structural_min_volume`];
 //! [`crate::field::matrix::gemm_with_panel_threshold`] overrides the
 //! threshold or forces the generic per-cell route.
+//!
+//! Builds under `cfg(verify_lean)` compile the route out, keeping only
+//! [`PanelThreshold`] and the declining default of the `FiniteField` hook
+//! `try_panel_gemm`.
 
+#[cfg(not(verify_lean))]
 use crate::field::matrix::{gemm, FieldMatrix, MatView, MatViewMut};
+#[cfg(not(verify_lean))]
 use crate::field::vec::FieldVec;
+#[cfg(not(verify_lean))]
 use crate::field::{FiniteField, PlePanelLane};
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// An extension carrier whose elements are $d$ coefficients over an
 /// immediate base field modulo a monic modulus, the shape [`panel_gemm`]
 /// splits into base-field panels.
+#[cfg(not(verify_lean))]
 pub trait PanelCarrier: FiniteField {
     /// The immediate base field of the coefficients.
     type Base: FiniteField;
@@ -78,6 +86,7 @@ pub enum PanelThreshold {
 /// The route [`crate::field::matrix::gemm`] takes for a carrier and shape,
 /// as reported by [`panel_route`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(not(verify_lean))]
 pub enum PanelRoute {
     /// Per-cell dot products of extension elements.
     Generic,
@@ -94,6 +103,7 @@ pub enum PanelRoute {
 /// degree `d`: $K(0) = 0$, $K(1) = 1$, $K(2) = 3$, $K(3) = 6$ and
 /// $K(d) = 2K(\lceil d/2 \rceil) + K(\lfloor d/2 \rfloor)$ for $d \ge 4$.
 #[must_use]
+#[cfg(not(verify_lean))]
 pub fn base_product_count(d: usize) -> usize {
     match d {
         0..=1 => d,
@@ -104,6 +114,7 @@ pub fn base_product_count(d: usize) -> usize {
 }
 
 /// Bytes of one AVX2 vector, the register the lane-class kernels fill.
+#[cfg(not(verify_lean))]
 const VECTOR_BYTES: usize = 32;
 
 /// The lane width $L$ of the base kernel that runs a product over `B`: the
@@ -111,6 +122,7 @@ const VECTOR_BYTES: usize = 32;
 /// ([`FiniteField::simd_ple_panel_lane`], reported only where the host runs
 /// that kernel), and 1 for a scalar base.
 #[must_use]
+#[cfg(not(verify_lean))]
 pub fn base_lane_width<B: FiniteField>() -> usize {
     match B::simd_ple_panel_lane() {
         Some(PlePanelLane::Byte) => VECTOR_BYTES,
@@ -133,6 +145,7 @@ pub fn base_lane_width<B: FiniteField>() -> usize {
 /// byte-lane base gives $32 \cdot 4096 / 4 = 32^3$ and a scalar base
 /// $4096 / 4 = 1024$.
 #[must_use]
+#[cfg(not(verify_lean))]
 pub fn structural_min_volume<B: FiniteField>(d: usize) -> usize {
     let elements = crate::tuning::host_caches().l1d / std::mem::size_of::<B>().max(1);
     (base_lane_width::<B>() * elements.max(1)).div_ceil((d * d).max(1))
@@ -142,6 +155,7 @@ pub fn structural_min_volume<B: FiniteField>(d: usize) -> usize {
 /// takes for an `m × k` by `k × n` product of elements of `sample`'s field
 /// under `threshold`.
 #[must_use]
+#[cfg(not(verify_lean))]
 pub fn panel_route<F: PanelCarrier>(
     sample: &F,
     m: usize,
@@ -168,12 +182,14 @@ pub fn panel_route<F: PanelCarrier>(
 
 /// Reusable panel storage for [`panel_gemm`]: the `d` coefficient panels of
 /// each operand and the coefficients of one output cell.
+#[cfg(not(verify_lean))]
 pub struct PanelWorkspace<B: FiniteField> {
     a_panels: Vec<FieldMatrix<B>>,
     b_panels: Vec<FieldMatrix<B>>,
     cell: Vec<B>,
 }
 
+#[cfg(not(verify_lean))]
 impl<B: FiniteField> PanelWorkspace<B> {
     /// An empty workspace; the first [`panel_gemm`] call sizes it.
     #[must_use]
@@ -186,6 +202,7 @@ impl<B: FiniteField> PanelWorkspace<B> {
     }
 }
 
+#[cfg(not(verify_lean))]
 impl<B: FiniteField> Default for PanelWorkspace<B> {
     fn default() -> Self {
         Self::new()
@@ -209,6 +226,7 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 /// $K(d)$ base-field products of shape `m × k` by `k × n`, plus
 /// $O(d (mk + kn) + d^2 mn)$ base-field operations for the panels, the
 /// Karatsuba recombination and the fold.
+#[cfg(not(verify_lean))]
 pub fn panel_gemm<F: PanelCarrier>(
     alpha: &F,
     a: &MatView<'_, F>,
@@ -288,6 +306,7 @@ pub fn panel_gemm<F: PanelCarrier>(
 /// The [`FiniteField::try_panel_gemm`] body every carrier shares: runs
 /// [`panel_gemm`] with a fresh workspace when [`panel_route`] selects the
 /// panels for a non-empty shape, and declines otherwise.
+#[cfg(not(verify_lean))]
 pub(crate) fn offer<F: PanelCarrier>(
     alpha: &F,
     a: &MatView<'_, F>,
@@ -330,6 +349,7 @@ pub(crate) use panel_gemm_hook;
 
 /// Fills `panels[i]` with the coefficients of $t^i$ of `view`, reusing the
 /// panel storage when its shape already matches.
+#[cfg(not(verify_lean))]
 fn gather<F: PanelCarrier>(
     view: &MatView<'_, F>,
     template: &F,
@@ -357,6 +377,7 @@ fn gather<F: PanelCarrier>(
 
 /// The `2d - 1` coefficient matrices of $(\sum_i a_i t^i)(\sum_j b_j t^j)$
 /// from [`base_product_count`]`(d)` base products, counted in `products`.
+#[cfg(not(verify_lean))]
 fn karatsuba<B: FiniteField>(
     a: &[FieldMatrix<B>],
     b: &[FieldMatrix<B>],
@@ -428,6 +449,7 @@ fn karatsuba<B: FiniteField>(
 
 /// Rewrites $t^h$ for $h \ge d$ by $t^d = -\sum_{i<d} f_i t^i$, from the top
 /// coefficient down, leaving the reduced coefficients in `coefficients[..d]`.
+#[cfg(not(verify_lean))]
 fn fold<F: PanelCarrier>(
     template: &F,
     d: usize,
@@ -455,6 +477,7 @@ fn fold<F: PanelCarrier>(
     }
 }
 
+#[cfg(not(verify_lean))]
 fn base_product<B: FiniteField>(
     x: &FieldMatrix<B>,
     y: &FieldMatrix<B>,
@@ -464,12 +487,14 @@ fn base_product<B: FiniteField>(
     gemm(x, y)
 }
 
+#[cfg(not(verify_lean))]
 fn sum<B: FiniteField>(x: &FieldMatrix<B>, y: &FieldMatrix<B>) -> FieldMatrix<B> {
     let mut out = x.clone();
     add_assign(&mut out, y);
     out
 }
 
+#[cfg(not(verify_lean))]
 fn sum_padded<B: FiniteField>(x: &FieldMatrix<B>, y: Option<&FieldMatrix<B>>) -> FieldMatrix<B> {
     match y {
         Some(y) => sum(x, y),
@@ -477,24 +502,26 @@ fn sum_padded<B: FiniteField>(x: &FieldMatrix<B>, y: Option<&FieldMatrix<B>>) ->
     }
 }
 
+#[cfg(not(verify_lean))]
 fn add_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
     for (x, y) in dst.as_data_mut_slice().iter_mut().zip(src.as_data_slice()) {
         *x += y;
     }
 }
 
+#[cfg(not(verify_lean))]
 fn sub_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
     for (x, y) in dst.as_data_mut_slice().iter_mut().zip(src.as_data_slice()) {
         *x = x.clone() - y;
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 static OBSERVED_RELATIVE_DEGREE: AtomicUsize = AtomicUsize::new(0);
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 static OBSERVED_BASE_PRODUCTS: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 fn record_panel_observation(d: usize, base_products: usize) {
     OBSERVED_RELATIVE_DEGREE.store(d, Ordering::Relaxed);
     OBSERVED_BASE_PRODUCTS.store(base_products, Ordering::Relaxed);
@@ -502,7 +529,7 @@ fn record_panel_observation(d: usize, base_products: usize) {
 
 /// Clears the test-support observation of the last completed
 /// [`panel_gemm`] call.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 pub fn reset_panel_observation() {
     record_panel_observation(0, 0);
 }
@@ -512,6 +539,7 @@ pub fn reset_panel_observation() {
 /// `None` when none completed. A tower's outermost call completes last.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
+#[cfg(not(verify_lean))]
 pub fn last_panel_observation() -> Option<PanelRoute> {
     match OBSERVED_RELATIVE_DEGREE.load(Ordering::Relaxed) {
         0 => None,

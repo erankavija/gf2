@@ -60,6 +60,7 @@ use crate::field::extension::{
     FieldId, FieldIdentity, ModulusId,
 };
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
+#[cfg(not(verify_lean))]
 use crate::field::panel_gemm::PanelCarrier;
 use crate::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
 
@@ -1053,6 +1054,7 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
     }
 }
 
+#[cfg(not(verify_lean))]
 impl<F: FieldIdentity> PanelCarrier for QuotientElement<F> {
     type Base = F;
 
@@ -1837,6 +1839,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     }
 }
 
+#[cfg(not(verify_lean))]
 impl<const R: usize, C: ConstQuotientConfig<R>> PanelCarrier for ConstQuotient<R, C> {
     type Base = C::BaseField;
 

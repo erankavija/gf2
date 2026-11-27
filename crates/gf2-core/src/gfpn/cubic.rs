@@ -8,6 +8,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
 
+#[cfg(not(verify_lean))]
 use crate::field::panel_gemm::PanelCarrier;
 use crate::field::{ConstField, FiniteField};
 
@@ -567,6 +568,7 @@ impl<C: ExtConfig> FiniteField for CubicExt<C> {
 }
 
 /// The binomial modulus $t^3 - \beta$ of the tower.
+#[cfg(not(verify_lean))]
 impl<C: ExtConfig> PanelCarrier for CubicExt<C> {
     type Base = C::BaseField;
 

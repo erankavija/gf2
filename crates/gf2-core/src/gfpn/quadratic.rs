@@ -6,6 +6,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
 
+#[cfg(not(verify_lean))]
 use crate::field::panel_gemm::PanelCarrier;
 use crate::field::{ConstField, FiniteField};
 
@@ -506,6 +507,7 @@ impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
 }
 
 /// The binomial modulus $t^2 - \beta$ of the tower.
+#[cfg(not(verify_lean))]
 impl<C: ExtConfig> PanelCarrier for QuadraticExt<C> {
     type Base = C::BaseField;
 
