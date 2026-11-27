@@ -52,6 +52,8 @@ struct ArmConfig {
     name: ArmName,
     command: Vec<String>,
     denominator: DenominatorKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pairs: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +237,22 @@ fn rounds(longest_ns: f64) -> usize {
         5
     }
 }
+fn completed_rounds(unit: &Unit) -> usize {
+    let eligible = unit
+        .checks
+        .iter()
+        .filter(|check| matches!(check.outcome, Check::Eligible))
+        .count();
+    unit.samples.len().checked_div(eligible).unwrap_or_default()
+}
+fn configuration(arms: &[ArmConfig], cpus: &CpuSet) -> serde_json::Value {
+    serde_json::json!({
+        "arms": arms,
+        "grid": cells(),
+        "fields": crate::Field::ALL.iter().map(|field| field.spec()).collect::<Vec<_>>(),
+        "cpus": cpus.0,
+    })
+}
 
 fn executable(text: &str) -> PathBuf {
     let path = PathBuf::from(text);
@@ -296,6 +314,17 @@ fn expand(text: &str) -> Result<String> {
 }
 fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
     let mut arms: Vec<ArmConfig> = serde_json::from_slice(bytes)?;
+    let known_pairs: BTreeSet<_> = cells()
+        .into_iter()
+        .map(|cell| {
+            let parts = cell.id();
+            let (field, operation_and_cell) = parts.split_once('/').expect("cell id has a field");
+            let (operation, _) = operation_and_cell
+                .split_once('/')
+                .expect("cell id has an operation");
+            format!("{operation}/{field}")
+        })
+        .collect();
     let mut names = BTreeSet::new();
     for arm in &mut arms {
         if arm.name.0.is_empty()
@@ -310,6 +339,13 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
             || arm.denominator == DenominatorKind::None
         {
             return Err("invalid or duplicate arm configuration".into());
+        }
+        if let Some(pairs) = &arm.pairs {
+            for pair in pairs {
+                if !known_pairs.contains(pair) {
+                    return Err(format!("unknown pair {pair:?} in arm {}", arm.name.0).into());
+                }
+            }
         }
         arm.command = arm
             .command
@@ -347,7 +383,18 @@ fn variants(
         };
         for (index, worker) in workers.into_iter().enumerate() {
             let id = &identity.references[&arm.name];
-            let unavailable = if id.executable.sha256.is_none() {
+            let cell_id = cell.id();
+            let mut parts = cell_id.split('/');
+            let field = parts.next().expect("cell id has a field");
+            let operation = parts.next().expect("cell id has an operation");
+            let pair = format!("{operation}/{field}");
+            let unavailable = if arm
+                .pairs
+                .as_ref()
+                .is_some_and(|pairs| !pairs.contains(&pair))
+            {
+                Some("not-selected".into())
+            } else if id.executable.sha256.is_none() {
                 Some("absent".into())
             } else if id.libraries.iter().any(|lib| lib.sha256.is_none()) {
                 Some("absent library".into())
@@ -483,6 +530,7 @@ struct Engine<'a> {
     identity: &'a Identity,
     variants: Vec<Variant>,
     affinity: String,
+    mode: Mode,
     deadline: Instant,
     minimum_ms: u64,
 }
@@ -514,7 +562,11 @@ impl Engine<'_> {
         for (index, variant) in self.variants.iter().enumerate() {
             let out = workspace.join(format!("arm-{index}"));
             let mut workers = None;
-            let outcome = if unit.failure.is_some() {
+            let outcome = if variant.unavailable.as_deref() == Some("not-selected") {
+                Check::Ineligible {
+                    reason: "not-selected".into(),
+                }
+            } else if unit.failure.is_some() {
                 Check::Failed {
                     reason: "gf2 failed its check; comparison unavailable".into(),
                 }
@@ -601,6 +653,16 @@ impl Engine<'_> {
                     );
                     let time = match result {
                         Ok(Ok(time)) => time,
+                        Err(error)
+                            if matches!(self.mode, Mode::Indication)
+                                && error.to_string() == "deadline exceeded" =>
+                        {
+                            let completed = completed_rounds(&unit);
+                            if completed == 0 {
+                                unit.failure = Some(error.to_string());
+                            }
+                            break 'timing;
+                        }
                         other => {
                             unit.failure = Some(match other {
                                 Ok(Err(reason)) => reason,
@@ -628,13 +690,14 @@ impl Engine<'_> {
                 }
             }
         }
-        if unit.failure.is_none() {
+        let completed = completed_rounds(&unit);
+        if unit.failure.is_none() && completed > 0 {
             for &index in &eligible {
                 let arm = &self.variants[index];
                 let samples: Vec<_> = unit
                     .samples
                     .iter()
-                    .filter(|s| s.arm == arm.name)
+                    .filter(|s| s.arm == arm.name && s.round < completed)
                     .map(|s| s.ns_per_call)
                     .collect();
                 unit.medians_ns.insert(arm.name.clone(), median(&samples));
@@ -650,7 +713,7 @@ impl Engine<'_> {
                     unit.medians_ns[&self.variants[0].name] / unit.medians_ns[&denominator.name],
                 );
             }
-            unit.complete = true;
+            unit.complete = completed == rounds(longest);
         }
         self.log.append(&Event::Unit {
             unit: Box::new(unit.clone()),
@@ -861,7 +924,7 @@ pub fn compare_main() -> Result<()> {
         },
         Mode::Window => CpuSet::current()?,
     };
-    let configuration = serde_json::json!({"arms": &arms, "grid": cells(), "fields": crate::Field::ALL.iter().map(|f| f.spec()).collect::<Vec<_>>(), "cpus": cpus.0});
+    let configuration = configuration(&arms, &cpus);
     let run = RunRecord::observe(
         &root,
         Sha256Digest::of(&serde_json::to_vec(&configuration)?),
@@ -995,6 +1058,7 @@ pub fn compare_main() -> Result<()> {
                     identity: &identity,
                     variants: variants(&gf2, &arms, &identity, budget, &cpus, cell),
                     affinity: cpus.affinity(budget),
+                    mode,
                     deadline,
                     minimum_ms: 100,
                 }
@@ -1004,8 +1068,13 @@ pub fn compare_main() -> Result<()> {
                 Mode::Indication => "indication",
                 Mode::Window => "window",
             };
+            let round_label = if matches!(mode, Mode::Indication) {
+                format!(" rounds={}", completed_rounds(&unit))
+            } else {
+                String::new()
+            };
             println!(
-                "{label} {} {} ratio={} denominator={:?}{}",
+                "{label} {} {} ratio={} denominator={:?}{}{round_label}",
                 cell.id(),
                 serde_json::to_string(&budget)?,
                 unit.ratio
@@ -1020,7 +1089,9 @@ pub fn compare_main() -> Result<()> {
             if unit.failure.is_some() {
                 failures += 1;
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline
+                && !(matches!(mode, Mode::Indication) && unit.ratio.is_some())
+            {
                 return Err("deadline exceeded; units remain; log is resumable".into());
             }
         }

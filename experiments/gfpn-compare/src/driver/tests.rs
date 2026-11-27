@@ -92,6 +92,8 @@ if behavior == 'fail': sys.exit(1)
 if behavior == 'garbage':
     print('not json'); sys.exit(0)
 if behavior == 'sleep': time.sleep(2)
+if behavior == 'one-round' and k >= 2: time.sleep(10)
+if behavior == 'no-round' and k >= 1: time.sleep(10)
 if behavior == 'fail-timing' and k > 0: sys.exit(1)
 out = pathlib.Path(args['--out'])
 shutil.copytree(source, out)
@@ -134,12 +136,46 @@ print(json.dumps(reply))
             unavailable: None,
         }
     }
+    fn configured_variants(
+        &mut self,
+        gf2: Variant,
+        reference: Variant,
+        pairs: Option<Vec<String>>,
+    ) -> Vec<Variant> {
+        let name = reference.reference.clone().unwrap();
+        self.identity.references.insert(
+            name.clone(),
+            ReferenceIdentity {
+                executable: BinaryIdentity {
+                    sha256: Some(Sha256Digest::of(b"present")),
+                },
+                libraries: vec![],
+            },
+        );
+        let config = ArmConfig {
+            name,
+            command: reference.command,
+            denominator: reference.denominator,
+            pairs,
+        };
+        let mut result = variants(
+            Path::new("gf2"),
+            &[config],
+            &self.identity,
+            Budget::OneCore,
+            &self.cpus,
+            self.cell,
+        );
+        result[0] = gf2;
+        result
+    }
     fn measure(&mut self, variants: Vec<Variant>) -> Unit {
         Engine {
             log: &mut self.log,
             identity: &self.identity,
             variants,
             affinity: self.cpus.affinity(Budget::OneCore),
+            mode: Mode::Window,
             deadline: Instant::now() + Duration::from_secs(10),
             minimum_ms: 0,
         }
@@ -149,6 +185,66 @@ print(json.dumps(reply))
     fn events(&self) -> Vec<Event> {
         ExecutionLog::read(&self.root.path().join("execution.jsonl")).unwrap()
     }
+}
+
+#[test]
+fn pair_filter_checks_selected_cells_and_skips_other_pairs() {
+    let mut gemm = Harness::new(Operation::Gemm);
+    let gf2 = gemm.stub("gf2", "good", &[1]);
+    let selected = gemm.stub("selected", "good", &[1]);
+    let variants = gemm.configured_variants(gf2, selected, Some(vec!["gemm/7^2".into()]));
+    let unit = gemm.measure(variants);
+    assert!(matches!(unit.checks[1].outcome, Check::Eligible));
+
+    let mut charpoly = Harness::new(Operation::Charpoly);
+    let gf2 = charpoly.stub("gf2", "good", &[1]);
+    let excluded = charpoly.stub("excluded", "fail", &[1]);
+    let variants = charpoly.configured_variants(gf2, excluded, Some(vec!["gemm/7^2".into()]));
+    let count = PathBuf::from(format!("{}.count", variants[1].command[0]));
+    let unit = charpoly.measure(variants);
+    assert!(matches!(
+        &unit.checks[1].outcome,
+        Check::Ineligible { reason } if reason == "not-selected"
+    ));
+    assert!(!count.exists(), "unselected arm command was executed");
+}
+
+#[test]
+fn arm_without_pairs_remains_eligible() {
+    let mut h = Harness::new(Operation::Gemm);
+    let reference = h.stub("reference", "good", &[1]);
+    let count = PathBuf::from(format!("{}.count", reference.command[0]));
+    let gf2 = h.stub("gf2", "good", &[1]);
+    let variants = h.configured_variants(gf2, reference, None);
+    let unit = h.measure(variants);
+    assert!(matches!(unit.checks[1].outcome, Check::Eligible));
+    assert!(count.exists());
+}
+
+#[test]
+fn arm_configs_reject_unknown_pairs_by_name() {
+    let error = arm_configs(
+        br#"[{"name":"reference","command":["true"],"denominator":"native","pairs":["gemm/not-a-field"]}]"#,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("gemm/not-a-field"));
+    assert!(arm_configs(
+        br#"[{"name":"reference","command":["true"],"denominator":"native","pairs":[]}]"#,
+    )
+    .is_ok());
+}
+
+#[test]
+fn window_configuration_encoding_is_pinned() {
+    let arms_file = include_str!("../../arms.json").replace("${GF2_EXT_ROOT}", "./fixed-root");
+    let arms = arm_configs(arms_file.as_bytes()).unwrap();
+    let cpus = CpuSet::parse("2,4-5").unwrap();
+    let encoding = serde_json::to_vec(&configuration(&arms, &cpus)).unwrap();
+    let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
+    assert_eq!(
+        digest,
+        "\"bb2a446873368c237cba7042de95ca40a8feb23e36ebea06c017c09d4b4deac1\""
+    );
 }
 
 #[test]
@@ -199,6 +295,92 @@ fn stubs_exclude_bad_arms_and_select_fastest_median_in_rotating_rounds() {
             .count(),
         15
     );
+    assert_eq!(completed_rounds(&unit), 5);
+}
+
+#[test]
+fn indication_deadline_keeps_one_complete_round() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "one-round", &[1]),
+        h.stub("reference", "one-round", &[1]),
+    ];
+    let unit = Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants: arms,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Indication,
+        deadline: Instant::now() + Duration::from_secs(3),
+        minimum_ms: 0,
+    }
+    .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+    .unwrap();
+
+    assert_eq!(unit.ratio, Some(1.), "{unit:?}");
+    assert_eq!(completed_rounds(&unit), 1);
+    assert!(!unit.complete);
+    assert!(unit.failure.is_none());
+    assert_eq!(unit.samples.len(), 2);
+    assert!(unit.samples.iter().all(|sample| sample.round == 0));
+    assert!(h.events().iter().any(|event| matches!(event,
+        Event::Unit { unit } if !unit.complete && unit.samples.len() == 2
+    )));
+}
+
+#[test]
+fn indication_deadline_before_first_round_has_no_ratio() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "no-round", &[1]),
+        h.stub("reference", "no-round", &[1]),
+    ];
+    let unit = Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants: arms,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Indication,
+        deadline: Instant::now() + Duration::from_secs(2),
+        minimum_ms: 0,
+    }
+    .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+    .unwrap();
+
+    assert_eq!(unit.ratio, None);
+    assert_eq!(completed_rounds(&unit), 0);
+    assert!(!unit.complete);
+    assert!(unit
+        .failure
+        .as_deref()
+        .is_some_and(|failure| failure.contains("deadline exceeded")));
+}
+
+#[test]
+fn window_deadline_after_one_round_remains_incomplete() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "one-round", &[1]),
+        h.stub("reference", "one-round", &[1]),
+    ];
+    let unit = Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants: arms,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Window,
+        deadline: Instant::now() + Duration::from_secs(3),
+        minimum_ms: 0,
+    }
+    .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+    .unwrap();
+
+    assert_eq!(unit.ratio, None);
+    assert!(!unit.complete);
+    assert!(unit
+        .failure
+        .as_deref()
+        .is_some_and(|failure| failure.contains("deadline exceeded")));
 }
 
 #[test]
@@ -269,6 +451,7 @@ fn fallback_denominator_and_budget_variants() {
         name: ArmName("reference".into()),
         command: vec!["absent".into()],
         denominator: DenominatorKind::Fallback,
+        pairs: None,
     };
     h.identity.references.insert(
         config.name.clone(),
@@ -340,6 +523,7 @@ fn child_deadline_and_sample_floor_are_enforced() {
         identity: &h.identity,
         variants: vec![gf2],
         affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Window,
         deadline: Instant::now() + Duration::from_millis(100),
         minimum_ms: 0,
     }

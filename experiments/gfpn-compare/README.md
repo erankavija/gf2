@@ -167,13 +167,17 @@ These are fast indication cells; installed reference arms join gf2. Arm
 commands in `arms.json` expand `${GF2_EXT_ROOT}`, so set it
 (the window runner's default is `<repo>/.agents/ext`) before any `indicate`,
 `window` or `verify` run; an unset variable is an error. An indication always
-measures a fresh unit, labels its printed ratio `indication`, and has a 60 s
-wall deadline, including fixture generation and checking. With no installed
+measures a fresh unit, labels its printed ratio `indication`, prints its
+completed paired-round count, and has a 60 s wall deadline, including fixture
+generation and checking. If timing reaches the deadline after at least one
+complete round, the indication reports the median ratio over completed rounds
+and writes an incomplete unit that a window will not reuse. Before one complete
+round of timing, it prints `ratio=none` and exits nonzero. With no installed
 reference, the ratio is `none`. It requires prebuilt release binaries, takes no
-host lock, and pins to `GF2_GFPN_INDICATION_CPUS` (default: the first four
-CPUs in the process affinity, or all available CPUs when fewer than four).
+host lock, and pins to `GF2_GFPN_INDICATION_CPUS` (default: the first four CPUs
+in the process affinity, or all available CPUs when fewer than four).
 `--budget one-core` is the default; `--budget core-set` selects the other budget.
-A deadline or a failed unit exits nonzero with a diagnostic.
+A failed unit exits nonzero with a diagnostic.
 
 Queue this line in a benchmark window for a complete named snapshot:
 
@@ -212,11 +216,13 @@ Each object has exactly these members:
 | `name` | Unique configuration name using letters, digits, `-`, `_` or `.`; `gf2` is reserved. |
 | `command` | Nonempty argv array, with the executable first; no shell interpretation. |
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
+| `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on; absent selects every pair, empty selects none. |
 
 `${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
 resolve from the repository root when using `run.sh`;
 a bare executable name resolves through `PATH`. Missing executables are logged
-`ineligible` with reason `absent`. Worker variants are derived by the driver,
+`ineligible` with reason `absent`; pairs outside an arm's selection are logged
+`ineligible` with reason `not-selected`. Worker variants are derived by the driver,
 never separate configuration entries.
 
 The executable receives the gf2 arm's unchanged interface:
