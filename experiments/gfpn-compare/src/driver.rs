@@ -51,7 +51,6 @@ enum DenominatorKind {
 struct ArmConfig {
     name: ArmName,
     command: Vec<String>,
-    libraries: Vec<PathBuf>,
     denominator: DenominatorKind,
 }
 
@@ -255,6 +254,35 @@ fn binary(path: PathBuf) -> Result<BinaryIdentity> {
     };
     Ok(BinaryIdentity { sha256 })
 }
+fn loaded_libraries(executable: &Path) -> Result<Vec<BinaryIdentity>> {
+    let output = match Command::new("ldd").arg(executable).output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let stdout = String::from_utf8(output.stdout)?;
+    let stderr = String::from_utf8(output.stderr)?;
+    let text = format!("{stdout}\n{stderr}");
+    if text.contains("not a dynamic executable") || text.contains("statically linked") {
+        return Ok(Vec::new());
+    }
+    if !output.status.success() {
+        return Err(format!("ldd failed for {}: {}", executable.display(), text.trim()).into());
+    }
+    let mut paths: Vec<_> = text
+        .lines()
+        .filter_map(|line| {
+            let resolved = line
+                .split_once("=>")
+                .map_or(line, |(_, resolved)| resolved)
+                .split_whitespace()
+                .next()?;
+            resolved.starts_with('/').then(|| PathBuf::from(resolved))
+        })
+        .collect();
+    paths.sort();
+    paths.into_iter().map(binary).collect()
+}
 fn expand(text: &str) -> Result<String> {
     let result = if text.contains("${GF2_EXT_ROOT}") {
         text.replace("${GF2_EXT_ROOT}", &std::env::var("GF2_EXT_ROOT")?)
@@ -289,15 +317,6 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
             .map(|arg| expand(arg))
             .collect::<Result<_>>()?;
         arm.command[0] = executable(&arm.command[0]).to_string_lossy().into_owned();
-        arm.libraries = arm
-            .libraries
-            .iter()
-            .map(|p| {
-                Ok(PathBuf::from(expand(
-                    p.to_str().ok_or("library path must be UTF-8")?,
-                )?))
-            })
-            .collect::<Result<_>>()?;
     }
     Ok(arms)
 }
@@ -798,7 +817,7 @@ impl Request {
 }
 
 /// Runs the paired comparison CLI with deadline-bounded child processes.
-/// `verify --order N [--arm NAME]` checks scaled dense workloads without samples
+/// `verify --order N [--arm NAME]` checks scaled workloads without samples
 /// or log records. Indications use prebuilt sibling binaries; window mode requires
 /// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
 ///
@@ -831,9 +850,15 @@ pub fn compare_main() -> Result<()> {
     let arm_bytes = fs::read(arms_path)?;
     let arms = arm_configs(&arm_bytes)?;
     let cpus = match mode {
-        Mode::Indication => CpuSet::parse(
-            &std::env::var("GF2_GFPN_INDICATION_CPUS").unwrap_or_else(|_| "2-5".into()),
-        )?,
+        Mode::Indication => match std::env::var("GF2_GFPN_INDICATION_CPUS") {
+            Ok(cpus) => CpuSet::parse(&cpus)?,
+            Err(std::env::VarError::NotPresent) => {
+                let mut cpus = CpuSet::current()?;
+                cpus.0.truncate(4);
+                cpus
+            }
+            Err(error) => return Err(error.into()),
+        },
         Mode::Window => CpuSet::current()?,
     };
     let configuration = serde_json::json!({"arms": &arms, "grid": cells(), "fields": crate::Field::ALL.iter().map(|f| f.spec()).collect::<Vec<_>>(), "cpus": cpus.0});
@@ -854,16 +879,18 @@ pub fn compare_main() -> Result<()> {
     let references = arms
         .iter()
         .map(|arm| {
+            let executable_path = PathBuf::from(&arm.command[0]);
+            let executable = binary(executable_path.clone())?;
+            let libraries = if executable.sha256.is_some() {
+                loaded_libraries(&executable_path)?
+            } else {
+                Vec::new()
+            };
             Ok((
                 arm.name.clone(),
                 ReferenceIdentity {
-                    executable: binary(PathBuf::from(&arm.command[0]))?,
-                    libraries: arm
-                        .libraries
-                        .iter()
-                        .cloned()
-                        .map(binary)
-                        .collect::<Result<_>>()?,
+                    executable,
+                    libraries,
                 },
             ))
         })
