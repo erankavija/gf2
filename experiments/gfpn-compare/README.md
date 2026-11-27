@@ -438,6 +438,17 @@ polynomial. LinBox's dense-elimination minpoly reaches the same unsupported
 FFPACK helpers. No local elimination or polynomial algorithm replaces a failed
 library operation.
 
+The `matrixdomain` GFqDom configurations serve `solve` through LinBox's
+`WiedemannSolver::solveNonsingular` with `checkResult`. Solver construction,
+its retries and the result check all run inside the timed call. The
+general `LinBox::solve` wrapper reaches the unsupported FFPACK helpers, and
+over `Extension` the solver fails instantiation (missing `size`), so that
+configuration reports `ineligible`.
+
+The exclusions, with library versions, configurations, failure sites,
+reproduction rates and the order-16 verification counts per arm, are recorded
+in [the arm issue's exclusion notes](../../.jit/docs/fd6a205a-reference-arms-linbox-fflas/exclusion-notes.md).
+
 [`ext/linbox_toomcook_arm.cpp`](ext/linbox_toomcook_arm.cpp) serves GEMM with
 `--type float|double|int64|integer` (Givaro modular bases),
 `--repr agreed|binomial` and `--mul streaming|unlimited` (LinBox's two memory

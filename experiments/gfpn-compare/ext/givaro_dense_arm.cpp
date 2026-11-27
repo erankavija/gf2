@@ -2,6 +2,7 @@
 #include <linbox/matrix/matrix-domain.h>
 #include <linbox/polynomial/dense-polynomial.h>
 #include <linbox/solutions/charpoly.h>
+#include <linbox/solutions/solve.h>
 #include <fflas-ffpack/fflas/fflas.h>
 
 // FFPACK's default Winograd helper does not instantiate for GFqDom
@@ -24,8 +25,18 @@ static const char *unavailable(const arm_args &a, bool extension, bool classic) 
     if (extension && a.operation == ARM_RREF)
         return "LinBox GenericTag reducedRowEchelon Elimination unavailable; FFPACK requires "
                "Extension::reduce";
-    if (extension && a.operation == ARM_SOLVE)
-        return "LinBox GenericTag DenseElimination solve unavailable; FFPACK helper lacks Outmax";
+    if (a.operation == ARM_SOLVE) {
+        if (extension)
+            return "LinBox WiedemannSolver::solveNonsingular fails instantiation: "
+                   "givpoly1padic.h:51:46: error: 'class "
+                   "Givaro::Extension<Givaro::Modular<long int, __int128> >' "
+                   "has no member named 'size'; DenseElimination and Coppersmith "
+                   "also fail: MMHelper has no member named 'Outmax'";
+        if (!classic)
+            return nullptr;
+        return "FFPACK fgesv fails instantiation: fgemm_winograd.inl:403:15: error: "
+               "MMHelper has no member named 'Outmax'";
+    }
     if (extension && a.operation == ARM_INV)
         return "FFPACK Invert fails instantiation: Extension::reduce unavailable";
     if (a.operation == ARM_PLE || a.operation == ARM_RREF || a.operation == ARM_INV ||
@@ -41,6 +52,13 @@ template <class F> int run(const arm_args &a, const F &field, bool classic, int 
     dense_read(A, "A.bin", a);
     if (a.operation == ARM_GEMM)
         dense_read(B, "B.bin", a);
+    M rhs(field, a.rows, 1);
+    LinBox::DenseVector<F> b(field, a.rows), x(field, a.cols);
+    if (a.operation == ARM_SOLVE) {
+        dense_read(rhs, "b.bin", a);
+        for (size_t i = 0; i < a.rows; ++i)
+            field.assign(b[i], rhs.getEntry(i, 0));
+    }
     LinBox::MatrixDomain<F> domain(field);
     LinBox::DensePolynomial<F> polynomial(field);
     FFLAS::MMHelper<F, FFLAS::MMHelperAlgo::Classic, FFLAS::ModeCategories::DefaultTag> helper(
@@ -48,7 +66,23 @@ template <class F> int run(const arm_args &a, const F &field, bool classic, int 
     uint64_t calls = 0, total = 0;
     do {
         uint64_t start = now_ns();
-        if (a.operation == ARM_CHARPOLY) {
+        if (a.operation == ARM_SOLVE) {
+            if constexpr (std::is_integral_v<typename F::Element>) {
+                LinBox::Method::Wiedemann method;
+                method.checkResult = true;
+                LinBox::WiedemannSolver<F> solver(field, method);
+                // The direct entry point avoids the general wrapper's singular
+                // paths, which instantiate unsupported FFPACK helpers.
+                auto status = decltype(solver)::FAILED;
+                for (size_t trial = 0; trial < method.trialsBeforeFailure; ++trial) {
+                    status = solver.solveNonsingular(A, x, b);
+                    if (status != decltype(solver)::FAILED)
+                        break;
+                }
+                if (status != decltype(solver)::OK)
+                    throw std::runtime_error("LinBox solveNonsingular failed");
+            }
+        } else if (a.operation == ARM_CHARPOLY) {
             if constexpr (std::is_integral_v<typename F::Element>)
                 LinBox::charpoly(polynomial, A, LinBox::Method::Blackbox());
         } else if (classic) {
@@ -61,7 +95,11 @@ template <class F> int run(const arm_args &a, const F &field, bool classic, int 
         total += elapsed ? elapsed : 1;
         if (++calls == 1) {
             output_dir(&a);
-            if (a.operation == ARM_CHARPOLY) {
+            if (a.operation == ARM_SOLVE) {
+                for (size_t i = 0; i < a.rows; ++i)
+                    rhs.setEntry(i, 0, x[i]);
+                dense_write(rhs, "x.bin", a);
+            } else if (a.operation == ARM_CHARPOLY) {
                 FILE *f = file_at(a.out, "coefficients.bin", "wb");
                 std::vector<uint64_t> v(a.degree);
                 for (const auto &x : polynomial) {
