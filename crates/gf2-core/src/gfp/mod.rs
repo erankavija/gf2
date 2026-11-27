@@ -554,7 +554,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     ///   on this build and host — the register-blocked scalar kernel of
     ///   `block_gemm`, with chunk length from [`Self::max_unreduced_additions`]
     ///   and `u128` accumulators over one row of `a` and a block of packed
-    ///   columns of `b_t`, at every non-empty shape.
+    ///   rows of `b_t` (columns of `b`), at every non-empty shape.
     ///
     /// Returns `false` (declining the fast path) for other primes, and for
     /// the SIMD arms when the `simd` feature is disabled or AVX2 is
