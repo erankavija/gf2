@@ -113,3 +113,19 @@ or `proofs/Gf2Core/FunsExternal.lean` differs from the committed files afterward
    `proofs/Gf2Algebra/FunsExternal.lean` is regenerated and keeps its axioms.
 6. Run `./scripts/lake-build-strict.sh` and commit the proof with the
    regenerated files.
+
+## Prove an identity on code the extraction does not see
+
+`scripts/verify-lean.sh` compiles some routes out under `cfg(verify_lean)` or
+marks their modules opaque. A proof about such a route states its theorems
+about a Lean model and names, in each theorem's doc comment, a refinement
+anchor: a Rust test that decides the same statement on the production path.
+Each module's header states its binding mode and axiom footprint.
+
+| Module | Coverage | Binding mode |
+|---|---|---|
+| `../../proofs/Gf2Core/Proofs/PanelProduct.lean` | The panel product of `gf2_core::field::panel_gemm`: Karatsuba recombination at every relative degree, evaluation and interpolation at `2d - 2` distinct points and infinity, the fold by a monic modulus, `ConstQuotient` delayed reduction and chunking, and the matrix cell identity | Model plus refinement over the `QuotientReduction` model, for any field and monic modulus |
+| `../../proofs/Gf2Core/Proofs/ProductSumReduction.lean` | `Fp::reduce_product_sum_wide` in Montgomery and canonical storage, and the per-cell reduction of `gf2_core::gfp::block_gemm` | Direct extraction for `reduce_product_sum_wide`; a ℕ-level model over the extracted `redc` for the block kernel |
+
+Route selection, data movement over strided views and machine accumulator
+bounds are outside both modules; tests cover them.

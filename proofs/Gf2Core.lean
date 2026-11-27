@@ -19,6 +19,8 @@ import Gf2Core.Proofs.Gf2mAddition
 import Gf2Core.Proofs.Gf2mInverse
 import Gf2Core.Proofs.RelativeExtension
 import Gf2Core.Proofs.QuotientReduction
+import Gf2Core.Proofs.PanelProduct
+import Gf2Core.Proofs.ProductSumReduction
 import Gf2Core.Proofs.CyclotomicClosure
 import Gf2Core.Proofs.BchGenerator
 import Gf2Core.Proofs.BchSystematicEncoding
