@@ -1,6 +1,6 @@
-# GF(p^n) comparison fixtures and gf2 arm
+# GF(p^n) paired comparison
 
-This experiment implements @/issue/96df996c. Its grid originates in the
+This experiment implements @/issue/96df996c and @/issue/0c0de91f. Its grid originates in the
 `frozen-grid` contract of @/issue/47c1538f, in
 [the epic plan](../../.jit/docs/47c1538f-gfpn-sota-gaps/plan.md).
 The plan's `reference-selection` contract defines eligibility and timing;
@@ -56,7 +56,7 @@ Each field uses these workload suffixes:
 154 workloads per budget; 308 workload/budget pairs.
 
 - `one-core`: Every arm on one pinned core with one worker.
-- `core-set`: Pinned set from GF2_CCX1_CPUS (ccx1-bench-flock.sh default); gf2 uses its default workers for that set; references run at one worker and at the set size.
+- `core-set`: Driver CPU set (inherited affinity in window mode); gf2 uses its default workers for that set; references run at one worker and at the set size.
 <!-- grid:end -->
 
 `full-rank` means rank equal to the smaller dimension,
@@ -73,7 +73,8 @@ cargo run --release -p gfpn-compare --bin gfpn-gf2-arm -- \
   --out "$TMPDIR/gfpn-output" --workers 1 --min-sample-ms 100
 ```
 
-The arm emits one JSON line with `cell`, `calls`, `total_ns` and `ns_per_call`.
+The arm emits one JSON line with `cell`, `calls`, `total_ns`, `ns_per_call`
+and `workers` (its pool's `rayon::current_num_threads()`).
 The default `--min-sample-ms 0` runs exactly once. Otherwise the first output
 is written, and calls repeat until their accumulated measured duration reaches
 the requested minimum. `--workers N` builds a Rayon pool with N positive
@@ -112,7 +113,7 @@ The repeated identical cyclic blocks make the matrix minimal polynomial f;
 conjugation preserves it. Fixture generation, including these products and
 inverse, is outside the measurement.
 
-Every arm dispatch first certifies its exact `ConstQuotient<d,C>` presentation
+The gf2 arm first certifies its exact `ConstQuotient<d,C>` presentation
 with `ConstQuotient::extension()` and fails on a rejected modulus. The timed
 region is the shipped public operation on pre-imported native operands, with
 default settings. Import, conversions, result projection, output writing,
@@ -121,15 +122,28 @@ whole `A.rref()` call, which returns (X,R) satisfying XA = R, and writes R.
 The arm calls `gemm`, `ple`, `rref`, `inv`, `solve`, `charpoly`, `minpoly`, or
 the sparse `matvec`, `matmat`, `matmul`, `rref` directly.
 
-Outputs use the same encoding, with shapes and per-file digests in
-`output.json`. Dense product outputs are `C.bin`, reduced forms `R.bin`,
-inverses `inverse.bin`, solutions `x.bin`, and sparse matvec results `y.bin`.
-`charpoly` and `minpoly` write `coefficients.bin`: monic coefficients,
-constant first, d coordinates each. Sparse products and sparse reduced forms
-write `C` or `R` as canonical CSR. PLE writes `rank.txt`, `P.bin`, `L.bin` and
-`E.bin`, with rank also in the manifest. `P.bin` has one u64 per row: P[i] is
-the source row moved to destination row i, so (P M)[i,:] = M[P[i],:]. The
-factorisation satisfies A = P L E, with L of shape m×r, E of shape r×n, unit
+Outputs consist only of the payload files below, using the fixture encoding;
+there is no output manifest or per-file digest. The driver derives shapes and
+storage from the cell, the minimal-polynomial length from its file size, and
+CSR nnz from file sizes and row offsets. Here m and n are the cell's rows and
+columns, d is its field degree, and r is the factorisation rank.
+
+| Operation | Payload files | Shape and meaning |
+|---|---|---|
+| `gemm` | `C.bin` | Dense m×n product. |
+| `rref` | `R.bin` | Dense m×n canonical reduced form. |
+| `inv` | `inverse.bin` | Dense m×n inverse. |
+| `solve` | `x.bin` | Dense n×1 solution. |
+| `charpoly` | `coefficients.bin` | m+1 monic coefficients, constant first, d coordinates each. |
+| `minpoly` | `coefficients.bin` | 1 to m+1 monic coefficients, constant first, d coordinates each. |
+| `sparse-matvec` | `y.bin` | Dense m×1 result. |
+| `sparse-matmat` | `C.bin` | Dense m×16 product. |
+| `sparse-matmul` | `C.offsets.bin`, `C.cols.bin`, `C.vals.bin` | Canonical m×n CSR product. |
+| `sparse-rref` | `R.offsets.bin`, `R.cols.bin`, `R.vals.bin` | Canonical m×n CSR reduced form. |
+| `ple` | `rank.txt`, `P.bin`, `L.bin`, `E.bin` | Decimal rank r, m permutation indices, dense m×r L and r×n E. |
+
+For PLE, P[i] is the source row moved to destination row i, so
+(P M)[i,:] = M[P[i],:]. The factorisation satisfies A = P L E, with unit
 lower-trapezoidal L and increasing echelon pivot columns in E. Reference
 factors may differ; validity requires the prescribed rank and reconstruction,
 not coefficient equality of arbitrary valid factors.
@@ -138,3 +152,172 @@ Fast-tier tests use small versions of the same constructions and check exact
 ranks, inverse identities, degree-8 minimal polynomials, all output contracts,
 field certification, serialization and seed reproducibility. Full-size fixture
 generation and reference-library installation are unnecessary for those tests.
+
+## Paired driver
+
+Build the binaries before an indication:
+
+```sh
+cargo build --release -p gfpn-compare
+experiments/gfpn-compare/run.sh indicate '7^2/gemm/n64'
+experiments/gfpn-compare/run.sh indicate '7^2/ple/n64-full-rank'
+```
+
+These are fast indication cells with the gf2 arm alone. An indication always
+measures a fresh unit, labels its printed ratio `indication`, and has a 60 s
+wall deadline, including fixture generation and checking. With no installed
+reference, the ratio is `none`. It requires prebuilt release binaries, takes no
+host lock, and pins to `GF2_GFPN_INDICATION_CPUS` (default `2-5`).
+`--budget one-core` is the default; `--budget core-set` selects the other budget.
+A deadline or a failed unit exits nonzero with a diagnostic.
+
+Queue this line in a benchmark window for a complete named snapshot:
+
+```sh
+experiments/gfpn-compare/run.sh window baseline --deadline-s 28800
+```
+
+`window` refuses outside `GF2_BENCH_WINDOW=1`. It builds release binaries, then
+re-executes under `dev/scripts/ccx1-bench-flock.sh`, located through
+`dev/scripts/repository_files.py`.
+The wrapper holds the benchmark lock and sets affinity. The driver reads its
+own `Cpus_allowed_list` from `/proc/self/status`, inheriting the wrapper's
+actual CPU set (including a `GF2_CCX1_CPUS` override supplied to the wrapper).
+Every workload runs in both budgets. The default overall measurement deadline is eight hours, beginning after the build and
+lock acquisition. At the deadline, the active fixture, arm or validation child
+is terminated, the log remains resumable, and the command exits nonzero.
+The internal `__check` worker performs validation under the same affinity and
+deadline. Linux `taskset`, GNU `timeout`, Git and Python 3 are required.
+
+For `one-core`, every arm uses the first CPU of the set and `--workers 1`.
+For `core-set`, every arm uses the entire set, gf2 omits `--workers` and uses
+its default pool, and each reference configuration runs twice: with one worker
+and with the set size. The driver removes inherited `RAYON_NUM_THREADS` from
+children so gf2's default pool follows affinity. Both reference variants run
+even when the set contains only one CPU. A variant's logged name is
+`<name>/workers-<N>/variant-<index>`, with the zero-based index distinguishing
+those variants; gf2's name is `gf2`.
+
+## Reference arm protocol
+
+[`arms.json`](arms.json) is a JSON array of configurations, initially empty.
+Each object has exactly these members:
+
+| Member | Meaning |
+|---|---|
+| `name` | Unique configuration name using letters, digits, `-`, `_` or `.`; `gf2` is reserved. |
+| `command` | Nonempty argv array, with the executable first; no shell interpretation. |
+| `libraries` | Paths of every reference shared library loaded by that configuration. |
+| `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
+
+`${GF2_EXT_ROOT}` is the only expansion, in command arguments and library
+paths. Relative paths resolve from the repository root when using `run.sh`;
+a bare executable name resolves through `PATH`. Missing executables are logged
+`ineligible` with reason `absent`; missing listed libraries also exclude the
+configuration. Worker variants are derived by the driver, never separate
+configuration entries.
+
+The executable receives the gf2 arm's unchanged interface:
+
+```text
+<command...> --cell <id> --fixture <dir> --out <dir> [--workers <N>] --min-sample-ms <ms>
+```
+
+A reference times one public operation on native, pre-imported operands.
+Required basis changes to and from an isomorphic presentation, and any
+materialisation needed by an adapted operation, belong inside that call.
+Context setup, import and restoration of mutated inputs stay outside it.
+A minimal-polynomial arm must establish the matrix result; one uncertified
+projection's polynomial is ineligible.
+
+Success means exit zero, the canonical payloads in the operation table above,
+and exactly one stdout JSON line containing `cell`, positive `calls`,
+`total_ns` and positive finite `ns_per_call = total_ns / calls`. The timing
+reply may also include `"workers": <n>` to report the worker count actually
+applied. The driver records that value in checks and samples when present;
+omitting it leaves the applied count unknown.
+An unsupported cell instead prints one JSON line with `cell` and
+`ineligible` (a reason string), and exits zero. Other exit statuses or invalid
+stdout are failures. Diagnostics belong on stderr. A check uses
+`--min-sample-ms 0`; timed samples use `100`. Calls repeat until their total
+measured call time reaches the sample floor, or one call already exceeds it.
+
+Before timing, the driver creates a fixture, checks gf2's output, then checks
+every reference variant. Non-PLE outputs must match gf2's payload bytes and
+the cell's shapes/storage; the canonical loader checks coordinates and CSR
+structure without hashing child output. A mismatch records the first differing
+file, word, field element and prime coefficient, or the differing shape/length. PLE factors can differ:
+for gf2 and every reference, rank must agree with gf2, P must be a permutation,
+L must be m×r unit lower-trapezoidal, E must be r×n echelon with strictly
+increasing pivots, and public `gemm` must reconstruct A = P L E.
+
+An ineligible, failed or mismatching reference is excluded. If none matches gf2
+and two distinct reference configurations produce the same valid canonical
+output, the unit fails: agreement between worker variants of one configuration
+does not establish that consensus. A failing gf2 check also fails the unit.
+Other units continue until the deadline; any failed unit makes the run exit
+nonzero. A failure during timing leaves the unit incomplete for a later rerun.
+
+Each unit runs five paired rounds, reduced to three if any pre-timing call
+reports more than ten seconds per call. Every eligible variant appears in every
+round. Round r rotates the list `[gf2, eligible references in configuration and
+variant order]` left by r. The statistic is the median `ns_per_call` per arm.
+The denominator is the reference with the smallest median; ties use arm order.
+The printed ratio is gf2's median divided by that denominator. Its kind is the
+selected configuration's `native` or `fallback`, or `none` with no eligible
+reference. Checking, fixture generation, process startup, file IO and result
+projection remain outside the arms' measured public-call times.
+
+## Execution log and resume
+
+`GF2_GFPN_COMPARE_OUT` names the campaign root. Its default is
+`<main checkout>/.agents/campaign-evidence/47c1538f`, resolved from Git's common
+directory, including in a linked worktree. Set the variable to an out-of-tree
+location for local work, for example:
+
+```sh
+export GF2_GFPN_COMPARE_OUT="$TMPDIR/gfpn-compare"
+```
+
+A snapshot uses `<root>/<snapshot>/execution.jsonl`; indications use snapshot
+`indication`, a label `window` refuses. Snapshot labels contain letters,
+digits, `-`, `_` or `.`, excluding `.` and `..`. All fixtures and arm outputs live under that snapshot's `work/`
+directory and are replaced between units. They are inputs and scratch output;
+the append-only execution log carries the evidence. `ExecutionLog` holds an
+exclusive writer lock, syncs each append and ignores torn JSON appends on replay.
+No evidence is written into the tracked tree.
+
+Records are JSON objects with the `event` discriminant, without a schema version:
+
+| `event` | Members and meaning |
+|---|---|
+| `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`. |
+| `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, or `mismatch` + `location`). |
+| `sample` | `cell`, `budget`, `sample`: zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, optional applied `workers`. |
+| `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`. |
+| `reuse` | `cell`, `budget`, `identity`: a completed unit is reused without executing arms. |
+
+`cell` is the serialized grid workload (field, operation, rows, columns, regime);
+`Cell::id()` derives its displayed identifier. `configuration` contains the
+`arms` entries after `${GF2_EXT_ROOT}` expansion and `PATH` lookup, `grid`, field presentations (`fields`) and normalized
+CPU set (`cpus`); its compact JSON encoding supplies `configuration_sha256`.
+`run.identity` is the shared `RunIdentity`, including build flags, RNG,
+toolchain, executable digest, configuration digest, master seed and `HostFacts`.
+`run.source_revision` is a rebuild pointer only.
+
+Reuse is exactly one equality over `identity`: `driver_sha256`, `gf2_sha256`,
+`fixture_sha256` (the fixture generator), `references` (configuration-name map
+of `executable.sha256` and ordered
+`libraries[].sha256`), `configuration_sha256`, `master_seed` and observed `host`
+(the shared `HostFacts`). A missing file has a null digest; its appearance
+invalidates reuse. Paths come from configuration and do not add an identity
+component. A changed driver digest invalidates measurement behavior, while
+snapshot labels, deadlines and Git revisions do not enter equality. There are
+no additional validity tokens or protocol versions.
+
+A window reuses only `complete: true` unit records with the same workload,
+budget and identity. Otherwise it appends a fresh measurement. A failure has a
+non-null `failure` and `complete: false`; deadline interruption can leave just
+check/sample records, which are never reused. Per-unit arrays repeat the check
+and sample events so a renderer can read completed units directly; streaming
+events preserve progress when interruption precedes the unit record.

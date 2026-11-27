@@ -86,7 +86,7 @@ pub struct FieldSpec {
 pub enum Budget {
     /// One pinned core and one worker for every arm.
     OneCore,
-    /// GF2_CCX1_CPUS pinned set; gf2 defaults, references at one and set size.
+    /// Driver CPU set; gf2 defaults, references at one and set size.
     CoreSet,
 }
 
@@ -345,7 +345,7 @@ impl Budget {
     pub fn description(self) -> &'static str {
         match self {
             Self::OneCore => "Every arm on one pinned core with one worker.",
-            Self::CoreSet => "Pinned set from GF2_CCX1_CPUS (ccx1-bench-flock.sh default); gf2 uses its default workers for that set; references run at one worker and at the set size.",
+            Self::CoreSet => "Driver CPU set (inherited affinity in window mode); gf2 uses its default workers for that set; references run at one worker and at the set size.",
         }
     }
 }

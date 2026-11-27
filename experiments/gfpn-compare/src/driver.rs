@@ -1,0 +1,1000 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+use experiments_common::{
+    ExecutionLog, HostFacts, RepositoryRoot, RngAlgorithm, RngIdentity, RunRecord, Sha256Digest,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{cells, find_cell, Budget, Cell, Operation, Result};
+
+mod check;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+struct ArmName(String);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Snapshot(String);
+impl Snapshot {
+    fn parse(label: String) -> Result<Self> {
+        if label.is_empty()
+            || label == "."
+            || label == ".."
+            || !label
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        {
+            return Err("invalid snapshot label".into());
+        }
+        Ok(Self(label))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum DenominatorKind {
+    Native,
+    Fallback,
+    None,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArmConfig {
+    name: ArmName,
+    command: Vec<String>,
+    libraries: Vec<PathBuf>,
+    denominator: DenominatorKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct BinaryIdentity {
+    sha256: Option<Sha256Digest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ReferenceIdentity {
+    executable: BinaryIdentity,
+    libraries: Vec<BinaryIdentity>,
+}
+
+// This equality is the entire reuse rule; source revisions and run labels are
+// descriptive and never invalidate evidence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Identity {
+    driver_sha256: Sha256Digest,
+    gf2_sha256: Sha256Digest,
+    fixture_sha256: Sha256Digest,
+    references: BTreeMap<ArmName, ReferenceIdentity>,
+    configuration_sha256: Sha256Digest,
+    master_seed: u64,
+    host: HostFacts,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Mode {
+    Indication,
+    Window,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+enum Check {
+    Eligible,
+    Ineligible { reason: String },
+    Failed { reason: String },
+    Mismatch { location: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CheckedArm {
+    arm: ArmName,
+    outcome: Check,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workers: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Sample {
+    round: usize,
+    position: usize,
+    arm: ArmName,
+    calls: u64,
+    total_ns: u64,
+    ns_per_call: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workers: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Unit {
+    cell: Cell,
+    budget: Budget,
+    identity: Identity,
+    checks: Vec<CheckedArm>,
+    samples: Vec<Sample>,
+    medians_ns: BTreeMap<ArmName, f64>,
+    denominator_arm: Option<ArmName>,
+    denominator_kind: DenominatorKind,
+    ratio: Option<f64>,
+    failure: Option<String>,
+    complete: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "kebab-case")]
+enum Event {
+    Run {
+        snapshot: Snapshot,
+        mode: Mode,
+        budgets: Vec<Budget>,
+        deadline_s: u64,
+        run: Box<RunRecord>,
+        identity: Identity,
+        configuration: serde_json::Value,
+    },
+    Check {
+        cell: Cell,
+        budget: Budget,
+        check: CheckedArm,
+    },
+    Sample {
+        cell: Cell,
+        budget: Budget,
+        sample: Sample,
+    },
+    Unit {
+        unit: Box<Unit>,
+    },
+    Reuse {
+        cell: Cell,
+        budget: Budget,
+        identity: Identity,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Variant {
+    name: ArmName,
+    reference: Option<ArmName>,
+    command: Vec<String>,
+    workers: Option<usize>,
+    denominator: DenominatorKind,
+    unavailable: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct CpuSet(Vec<usize>);
+impl CpuSet {
+    fn parse(text: &str) -> Result<Self> {
+        let mut cpus = BTreeSet::new();
+        for part in text.split(',') {
+            let (first, last) = match part.split_once('-') {
+                Some((a, b)) => (a.parse::<usize>()?, b.parse::<usize>()?),
+                None => {
+                    let n = part.parse()?;
+                    (n, n)
+                }
+            };
+            if first > last {
+                return Err("reversed CPU range".into());
+            }
+            cpus.extend(first..=last);
+        }
+        if cpus.is_empty() {
+            return Err("empty CPU set".into());
+        }
+        Ok(Self(cpus.into_iter().collect()))
+    }
+    fn from_status(status: &str) -> Result<Self> {
+        Self::parse(
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+                .ok_or("missing Cpus_allowed_list in /proc/self/status")?
+                .trim(),
+        )
+    }
+    fn current() -> Result<Self> {
+        Self::from_status(&fs::read_to_string("/proc/self/status")?)
+    }
+    fn affinity(&self, budget: Budget) -> String {
+        let cpus = match budget {
+            Budget::OneCore => &self.0[..1],
+            Budget::CoreSet => &self.0,
+        };
+        cpus.iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn rotation(count: usize, round: usize) -> Vec<usize> {
+    (0..count)
+        .map(|position| (position + round) % count)
+        .collect()
+}
+fn median(samples: &[f64]) -> f64 {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[sorted.len() / 2]
+}
+fn rounds(longest_ns: f64) -> usize {
+    if longest_ns > 10_000_000_000. {
+        3
+    } else {
+        5
+    }
+}
+
+fn executable(text: &str) -> PathBuf {
+    let path = PathBuf::from(text);
+    if path.components().count() > 1 || path.is_absolute() {
+        return path;
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(&path))
+        .find(|p| p.is_file())
+        .unwrap_or(path)
+}
+fn binary(path: PathBuf) -> Result<BinaryIdentity> {
+    let sha256 = match Sha256Digest::of_file(&path) {
+        Ok(digest) => Some(digest),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(BinaryIdentity { sha256 })
+}
+fn expand(text: &str) -> Result<String> {
+    let result = if text.contains("${GF2_EXT_ROOT}") {
+        text.replace("${GF2_EXT_ROOT}", &std::env::var("GF2_EXT_ROOT")?)
+    } else {
+        text.to_owned()
+    };
+    if result.contains('$') {
+        return Err("only ${GF2_EXT_ROOT} expansion is supported".into());
+    }
+    Ok(result)
+}
+fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
+    let mut arms: Vec<ArmConfig> = serde_json::from_slice(bytes)?;
+    let mut names = BTreeSet::new();
+    for arm in &mut arms {
+        if arm.name.0.is_empty()
+            || arm.name.0 == "gf2"
+            || !arm
+                .name
+                .0
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            || !names.insert(arm.name.clone())
+            || arm.command.is_empty()
+            || arm.denominator == DenominatorKind::None
+        {
+            return Err("invalid or duplicate arm configuration".into());
+        }
+        arm.command = arm
+            .command
+            .iter()
+            .map(|arg| expand(arg))
+            .collect::<Result<_>>()?;
+        arm.command[0] = executable(&arm.command[0]).to_string_lossy().into_owned();
+        arm.libraries = arm
+            .libraries
+            .iter()
+            .map(|p| {
+                Ok(PathBuf::from(expand(
+                    p.to_str().ok_or("library path must be UTF-8")?,
+                )?))
+            })
+            .collect::<Result<_>>()?;
+    }
+    Ok(arms)
+}
+fn variants(
+    gf2: &Path,
+    arms: &[ArmConfig],
+    identity: &Identity,
+    budget: Budget,
+    cpus: &CpuSet,
+    cell: Cell,
+) -> Vec<Variant> {
+    let mut result = vec![Variant {
+        name: ArmName("gf2".into()),
+        reference: None,
+        command: vec![gf2.to_string_lossy().into_owned()],
+        workers: if budget == Budget::OneCore {
+            Some(1)
+        } else {
+            None
+        },
+        denominator: DenominatorKind::None,
+        unavailable: None,
+    }];
+    for arm in arms {
+        let workers = match budget {
+            Budget::OneCore => vec![1],
+            Budget::CoreSet => vec![1, cpus.0.len()],
+        };
+        for (index, worker) in workers.into_iter().enumerate() {
+            let id = &identity.references[&arm.name];
+            let unavailable = if id.executable.sha256.is_none() {
+                Some("absent".into())
+            } else if id.libraries.iter().any(|lib| lib.sha256.is_none()) {
+                Some("absent library".into())
+            } else if arm.denominator == DenominatorKind::Fallback
+                && cell.operation != Operation::SparseRref
+            {
+                Some("fallback is only eligible for sparse rref".into())
+            } else {
+                None
+            };
+            result.push(Variant {
+                name: ArmName(format!("{}/workers-{worker}/variant-{index}", arm.name.0)),
+                reference: Some(arm.name.clone()),
+                command: arm.command.clone(),
+                workers: Some(worker),
+                denominator: arm.denominator,
+                unavailable,
+            });
+        }
+    }
+    result
+}
+
+fn bounded(command: &[String], cpus: &str, deadline: Instant) -> Result<Output> {
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or("deadline exceeded")?;
+    let output = Command::new("timeout")
+        .args([
+            "--signal=KILL",
+            &format!("{:.6}s", remaining.as_secs_f64().max(0.000001)),
+        ])
+        .args(["taskset", "-c", cpus])
+        .args(command)
+        .env_remove("RAYON_NUM_THREADS")
+        .output()?;
+    if Instant::now() >= deadline || matches!(output.status.code(), Some(124 | 137)) {
+        return Err("deadline exceeded".into());
+    }
+    Ok(output)
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Reply {
+    Ineligible {
+        cell: String,
+        ineligible: String,
+    },
+    Timing {
+        cell: String,
+        calls: u64,
+        total_ns: u64,
+        ns_per_call: f64,
+        workers: Option<usize>,
+    },
+}
+#[derive(Clone)]
+struct Measurement {
+    calls: u64,
+    total_ns: u64,
+    ns_per_call: f64,
+    workers: Option<usize>,
+}
+fn invoke(
+    variant: &Variant,
+    cell: Cell,
+    fixture: &Path,
+    out: &Path,
+    minimum: u64,
+    cpus: &str,
+    deadline: Instant,
+) -> Result<std::result::Result<Measurement, String>> {
+    if out.exists() {
+        fs::remove_dir_all(out)?;
+    }
+    let mut command = variant.command.clone();
+    command.extend([
+        "--cell".into(),
+        cell.id(),
+        "--fixture".into(),
+        fixture.to_string_lossy().into_owned(),
+        "--out".into(),
+        out.to_string_lossy().into_owned(),
+        "--min-sample-ms".into(),
+        minimum.to_string(),
+    ]);
+    if let Some(workers) = variant.workers {
+        command.extend(["--workers".into(), workers.to_string()]);
+    }
+    let output = bounded(&command, cpus, deadline)?;
+    if !output.status.success() {
+        return Err(format!(
+            "exit {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    match serde_json::from_slice::<Reply>(&output.stdout)? {
+        Reply::Ineligible {
+            cell: id,
+            ineligible,
+        } if id == cell.id() => Ok(Err(ineligible)),
+        Reply::Timing {
+            cell: id,
+            calls,
+            total_ns,
+            ns_per_call,
+            workers,
+        } if id == cell.id()
+            && calls > 0
+            && ns_per_call.is_finite()
+            && ns_per_call > 0.
+            && u128::from(total_ns) >= u128::from(minimum) * 1_000_000 =>
+        {
+            let expected = total_ns as f64 / calls as f64;
+            if (expected - ns_per_call).abs() > expected * 1e-9 {
+                return Err("inconsistent timing".into());
+            }
+            Ok(Ok(Measurement {
+                calls,
+                total_ns,
+                ns_per_call,
+                workers,
+            }))
+        }
+        _ => Err("invalid cell or timing in arm reply".into()),
+    }
+}
+
+struct Engine<'a> {
+    log: &'a mut ExecutionLog,
+    identity: &'a Identity,
+    variants: Vec<Variant>,
+    affinity: String,
+    deadline: Instant,
+    minimum_ms: u64,
+}
+impl Engine<'_> {
+    fn measure(
+        &mut self,
+        cell: Cell,
+        budget: Budget,
+        fixture: &Path,
+        workspace: &Path,
+    ) -> Result<Unit> {
+        let mut unit = Unit {
+            cell,
+            budget,
+            identity: self.identity.clone(),
+            checks: vec![],
+            samples: vec![],
+            medians_ns: BTreeMap::new(),
+            denominator_arm: None,
+            denominator_kind: DenominatorKind::None,
+            ratio: None,
+            failure: None,
+            complete: false,
+        };
+        let mut eligible = Vec::new();
+        let mut longest: f64 = 0.;
+        let mut mismatches: Vec<(ArmName, PathBuf)> = Vec::new();
+        let gf2_out = workspace.join("arm-0");
+        for (index, variant) in self.variants.iter().enumerate() {
+            let out = workspace.join(format!("arm-{index}"));
+            let mut workers = None;
+            let outcome = if unit.failure.is_some() {
+                Check::Failed {
+                    reason: "gf2 failed its check; comparison unavailable".into(),
+                }
+            } else if let Some(reason) = &variant.unavailable {
+                Check::Ineligible {
+                    reason: reason.clone(),
+                }
+            } else {
+                match invoke(
+                    variant,
+                    cell,
+                    fixture,
+                    &out,
+                    0,
+                    &self.affinity,
+                    self.deadline,
+                ) {
+                    Ok(Err(reason)) => Check::Ineligible { reason },
+                    Err(error) => Check::Failed {
+                        reason: error.to_string(),
+                    },
+                    Ok(Ok(time)) => {
+                        workers = time.workers;
+                        longest = longest.max(time.ns_per_call);
+                        match self.validate(
+                            cell,
+                            fixture,
+                            &out,
+                            if index == 0 { None } else { Some(&gf2_out) },
+                        ) {
+                            Ok(()) => {
+                                eligible.push(index);
+                                Check::Eligible
+                            }
+                            Err(check::Problem::Mismatch(location)) => {
+                                if let Some(reference) = &variant.reference {
+                                    if self.validate(cell, fixture, &out, None).is_ok() {
+                                        mismatches.push((reference.clone(), out));
+                                    }
+                                }
+                                Check::Mismatch { location }
+                            }
+                            Err(check::Problem::Invalid(reason)) => Check::Failed { reason },
+                        }
+                    }
+                }
+            };
+            let checked = CheckedArm {
+                arm: variant.name.clone(),
+                outcome,
+                workers,
+            };
+            self.log.append(&Event::Check {
+                cell,
+                budget,
+                check: checked.clone(),
+            })?;
+            unit.checks.push(checked);
+            if index == 0 && eligible.is_empty() {
+                unit.failure = Some("gf2 failed its check".into());
+            }
+        }
+        if unit.failure.is_none() && eligible.len() == 1 {
+            for (i, (name, out)) in mismatches.iter().enumerate() {
+                if mismatches[..i].iter().any(|(other, path)| {
+                    name != other && self.validate(cell, fixture, out, Some(path)).is_ok()
+                }) {
+                    unit.failure = Some("gf2 disagrees with agreeing references".into());
+                }
+            }
+        }
+        if unit.failure.is_none() {
+            'timing: for round in 0..rounds(longest) {
+                for (position, slot) in rotation(eligible.len(), round).into_iter().enumerate() {
+                    let variant = &self.variants[eligible[slot]];
+                    let result = invoke(
+                        variant,
+                        cell,
+                        fixture,
+                        &workspace.join("timing"),
+                        self.minimum_ms,
+                        &self.affinity,
+                        self.deadline,
+                    );
+                    let time = match result {
+                        Ok(Ok(time)) => time,
+                        other => {
+                            unit.failure = Some(match other {
+                                Ok(Err(reason)) => reason,
+                                Err(error) => error.to_string(),
+                                _ => unreachable!(),
+                            });
+                            break 'timing;
+                        }
+                    };
+                    let sample = Sample {
+                        round,
+                        position,
+                        arm: variant.name.clone(),
+                        calls: time.calls,
+                        total_ns: time.total_ns,
+                        ns_per_call: time.ns_per_call,
+                        workers: time.workers,
+                    };
+                    self.log.append(&Event::Sample {
+                        cell,
+                        budget,
+                        sample: sample.clone(),
+                    })?;
+                    unit.samples.push(sample);
+                }
+            }
+        }
+        if unit.failure.is_none() {
+            for &index in &eligible {
+                let arm = &self.variants[index];
+                let samples: Vec<_> = unit
+                    .samples
+                    .iter()
+                    .filter(|s| s.arm == arm.name)
+                    .map(|s| s.ns_per_call)
+                    .collect();
+                unit.medians_ns.insert(arm.name.clone(), median(&samples));
+            }
+            if let Some(&index) = eligible.iter().filter(|&&i| i != 0).min_by(|&&a, &&b| {
+                unit.medians_ns[&self.variants[a].name]
+                    .total_cmp(&unit.medians_ns[&self.variants[b].name])
+            }) {
+                let denominator = &self.variants[index];
+                unit.denominator_arm = Some(denominator.name.clone());
+                unit.denominator_kind = denominator.denominator;
+                unit.ratio = Some(
+                    unit.medians_ns[&self.variants[0].name] / unit.medians_ns[&denominator.name],
+                );
+            }
+            unit.complete = true;
+        }
+        self.log.append(&Event::Unit {
+            unit: Box::new(unit.clone()),
+        })?;
+        Ok(unit)
+    }
+}
+fn reuse_unit(
+    log: &mut ExecutionLog,
+    events: &[Event],
+    cell: Cell,
+    budget: Budget,
+    identity: &Identity,
+) -> Result<Option<Unit>> {
+    let Some(unit) = reusable(events, cell, budget, identity) else {
+        return Ok(None);
+    };
+    log.append(&Event::Reuse {
+        cell,
+        budget,
+        identity: identity.clone(),
+    })?;
+    Ok(Some(unit.clone()))
+}
+
+fn reusable<'a>(
+    events: &'a [Event],
+    cell: Cell,
+    budget: Budget,
+    identity: &Identity,
+) -> Option<&'a Unit> {
+    events.iter().rev().find_map(|event| match event {
+        Event::Unit { unit }
+            if unit.complete
+                && unit.cell == cell
+                && unit.budget == budget
+                && unit.identity == *identity =>
+        {
+            Some(unit.as_ref())
+        }
+        _ => None,
+    })
+}
+
+fn check_worker(args: &[String]) -> Result<()> {
+    let [id, fixture, out, rest @ ..] = args else {
+        return Err("invalid check arguments".into());
+    };
+    let cell = find_cell(id).ok_or("unknown check cell")?;
+    let expected = match rest {
+        [] => None,
+        [path] => Some(Path::new(path)),
+        _ => return Err("invalid check arguments".into()),
+    };
+    let result = match check::validate(cell, Path::new(fixture), Path::new(out), expected) {
+        Ok(()) => Check::Eligible,
+        Err(check::Problem::Mismatch(location)) => Check::Mismatch { location },
+        Err(check::Problem::Invalid(reason)) => Check::Failed { reason },
+    };
+    serde_json::to_writer(std::io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+impl Engine<'_> {
+    fn validate(
+        &self,
+        cell: Cell,
+        fixture: &Path,
+        out: &Path,
+        expected: Option<&Path>,
+    ) -> std::result::Result<(), check::Problem> {
+        #[cfg(test)]
+        {
+            check::validate(cell, fixture, out, expected)
+        }
+        #[cfg(not(test))]
+        {
+            let run = || -> Result<Check> {
+                let mut command = vec![
+                    std::env::current_exe()?.to_string_lossy().into_owned(),
+                    "__check".into(),
+                    cell.id(),
+                    fixture.to_string_lossy().into_owned(),
+                    out.to_string_lossy().into_owned(),
+                ];
+                if let Some(expected) = expected {
+                    command.push(expected.to_string_lossy().into_owned());
+                }
+                let output = bounded(&command, &self.affinity, self.deadline)?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "validation exit {}: {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stderr)
+                    )
+                    .into());
+                }
+                Ok(serde_json::from_slice(&output.stdout)?)
+            };
+            match run() {
+                Ok(Check::Eligible) => Ok(()),
+                Ok(Check::Mismatch { location }) => Err(check::Problem::Mismatch(location)),
+                Ok(Check::Failed { reason } | Check::Ineligible { reason }) => {
+                    Err(check::Problem::Invalid(reason))
+                }
+                Err(error) => Err(check::Problem::Invalid(error.to_string())),
+            }
+        }
+    }
+}
+
+struct Request {
+    mode: Mode,
+    snapshot: Snapshot,
+    selected: Vec<Cell>,
+    budgets: Vec<Budget>,
+    deadline_s: u64,
+}
+impl Request {
+    fn parse(args: &[String]) -> Result<Self> {
+        let [command, label, tail @ ..] = args else {
+            return Err("usage: gfpn-compare indicate CELL [--budget one-core|core-set] | window SNAPSHOT [--deadline-s N]".into());
+        };
+        match command.as_str() {
+            "indicate" => {
+                let budget = match tail {
+                    [] => Budget::OneCore,
+                    [flag, value] if flag == "--budget" => match value.as_str() {
+                        "one-core" => Budget::OneCore,
+                        "core-set" => Budget::CoreSet,
+                        _ => return Err("unknown budget".into()),
+                    },
+                    _ => return Err("expected --budget one-core|core-set".into()),
+                };
+                Ok(Self {
+                    mode: Mode::Indication,
+                    snapshot: Snapshot::parse("indication".into())?,
+                    selected: vec![find_cell(label).ok_or("unknown cell")?],
+                    budgets: vec![budget],
+                    deadline_s: 60,
+                })
+            }
+            "window" => {
+                let deadline_s = match tail {
+                    [] => 8 * 60 * 60,
+                    [flag, seconds] if flag == "--deadline-s" => seconds.parse()?,
+                    _ => return Err("expected --deadline-s N".into()),
+                };
+                Ok(Self {
+                    mode: Mode::Window,
+                    snapshot: if label == "indication" {
+                        return Err("snapshot label indication is reserved for indications".into());
+                    } else {
+                        Snapshot::parse(label.clone())?
+                    },
+                    selected: cells(),
+                    budgets: Budget::ALL.to_vec(),
+                    deadline_s,
+                })
+            }
+            _ => Err("expected indicate or window".into()),
+        }
+    }
+}
+
+/// Runs the paired comparison CLI with deadline-bounded child processes.
+/// Indications use prebuilt sibling binaries; window mode requires
+/// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
+///
+/// # Errors
+/// Returns argument, IO, deadline or failed-unit errors.
+pub fn compare_main() -> Result<()> {
+    let started = Instant::now();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "__check") {
+        return check_worker(&args[1..]);
+    }
+    let Request {
+        mode,
+        snapshot,
+        selected,
+        budgets,
+        deadline_s,
+    } = Request::parse(&args)?;
+    if matches!(mode, Mode::Window) && std::env::var("GF2_BENCH_WINDOW").as_deref() != Ok("1") {
+        return Err("window requires GF2_BENCH_WINDOW=1".into());
+    }
+    let deadline = started
+        .checked_add(Duration::from_secs(deadline_s))
+        .ok_or("deadline out of range")?;
+    let root = RepositoryRoot::containing(&std::env::current_dir()?)?;
+    let arms_path = root.resolve(&"experiments/gfpn-compare/arms.json".parse()?);
+    let arm_bytes = fs::read(arms_path)?;
+    let arms = arm_configs(&arm_bytes)?;
+    let cpus = match mode {
+        Mode::Indication => CpuSet::parse(
+            &std::env::var("GF2_GFPN_INDICATION_CPUS").unwrap_or_else(|_| "2-5".into()),
+        )?,
+        Mode::Window => CpuSet::current()?,
+    };
+    let configuration = serde_json::json!({"arms": &arms, "grid": cells(), "fields": crate::Field::ALL.iter().map(|f| f.spec()).collect::<Vec<_>>(), "cpus": cpus.0});
+    let run = RunRecord::observe(
+        &root,
+        Sha256Digest::of(&serde_json::to_vec(&configuration)?),
+        gf2_core::bench_seed::MASTER_SEED,
+        RngIdentity {
+            algorithm: RngAlgorithm::SplitMix64,
+            version: "gf2_core::bench_seed".into(),
+        },
+    )?;
+    let sibling = std::env::current_exe()?
+        .parent()
+        .ok_or("executable has no parent")?
+        .to_path_buf();
+    let gf2 = sibling.join("gfpn-gf2-arm");
+    let references = arms
+        .iter()
+        .map(|arm| {
+            Ok((
+                arm.name.clone(),
+                ReferenceIdentity {
+                    executable: binary(PathBuf::from(&arm.command[0]))?,
+                    libraries: arm
+                        .libraries
+                        .iter()
+                        .cloned()
+                        .map(binary)
+                        .collect::<Result<_>>()?,
+                },
+            ))
+        })
+        .collect::<Result<_>>()?;
+    let identity = Identity {
+        driver_sha256: run.identity.executable_sha256.clone(),
+        gf2_sha256: Sha256Digest::of_file(&gf2)?,
+        fixture_sha256: Sha256Digest::of_file(&sibling.join("gfpn-fixture"))?,
+        references,
+        configuration_sha256: run.identity.configuration_sha256.clone(),
+        master_seed: run.identity.seed,
+        host: run.identity.host.clone(),
+    };
+    let campaign = match std::env::var_os("GF2_GFPN_COMPARE_OUT") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let output = Command::new("git")
+                .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                .output()?;
+            if !output.status.success() {
+                return Err("cannot resolve git common directory".into());
+            }
+            PathBuf::from(String::from_utf8(output.stdout)?.trim())
+                .parent()
+                .ok_or("git common directory has no parent")?
+                .join(".agents/campaign-evidence/47c1538f")
+        }
+    };
+    let campaign = campaign.join(&snapshot.0);
+    let log_path = campaign.join("execution.jsonl");
+    let mut log = ExecutionLog::open(&log_path)?;
+    let events = ExecutionLog::read::<Event>(&log_path)?;
+    log.append(&Event::Run {
+        snapshot,
+        mode,
+        budgets: budgets.clone(),
+        deadline_s,
+        run: Box::new(run),
+        identity: identity.clone(),
+        configuration,
+    })?;
+    let workspace = campaign.join("work");
+    fs::create_dir_all(&workspace)?;
+    let mut failures = 0;
+    for cell in selected {
+        for &budget in &budgets {
+            if Instant::now() >= deadline {
+                return Err("deadline exceeded; units remain; log is resumable".into());
+            }
+            let reused = if matches!(mode, Mode::Window) {
+                reuse_unit(&mut log, &events, cell, budget, &identity)?
+            } else {
+                None
+            };
+            let unit = if let Some(unit) = reused {
+                unit
+            } else {
+                let fixture = workspace.join("fixture");
+                if fixture.exists() {
+                    fs::remove_dir_all(&fixture)?;
+                }
+                let command = vec![
+                    sibling.join("gfpn-fixture").to_string_lossy().into_owned(),
+                    "--cell".into(),
+                    cell.id(),
+                    "--out".into(),
+                    fixture.to_string_lossy().into_owned(),
+                ];
+                let output = bounded(&command, &cpus.affinity(budget), deadline);
+                match output {
+                    Ok(output) if output.status.success() => {}
+                    other => {
+                        let reason = match other {
+                            Ok(output) => String::from_utf8_lossy(&output.stderr).into_owned(),
+                            Err(error) => error.to_string(),
+                        };
+                        let unit = Unit {
+                            cell,
+                            budget,
+                            identity: identity.clone(),
+                            checks: vec![],
+                            samples: vec![],
+                            medians_ns: BTreeMap::new(),
+                            denominator_arm: None,
+                            denominator_kind: DenominatorKind::None,
+                            ratio: None,
+                            failure: Some(format!("fixture: {reason}")),
+                            complete: false,
+                        };
+                        log.append(&Event::Unit {
+                            unit: Box::new(unit),
+                        })?;
+                        if Instant::now() >= deadline {
+                            return Err("deadline exceeded; units remain; log is resumable".into());
+                        }
+                        failures += 1;
+                        continue;
+                    }
+                }
+                Engine {
+                    log: &mut log,
+                    identity: &identity,
+                    variants: variants(&gf2, &arms, &identity, budget, &cpus, cell),
+                    affinity: cpus.affinity(budget),
+                    deadline,
+                    minimum_ms: 100,
+                }
+                .measure(cell, budget, &fixture, &workspace)?
+            };
+            let label = match mode {
+                Mode::Indication => "indication",
+                Mode::Window => "window",
+            };
+            println!(
+                "{label} {} {} ratio={} denominator={:?}{}",
+                cell.id(),
+                serde_json::to_string(&budget)?,
+                unit.ratio
+                    .map(|r| format!("{r:.6}"))
+                    .unwrap_or_else(|| "none".into()),
+                unit.denominator_kind,
+                unit.failure
+                    .as_ref()
+                    .map(|f| format!(" failed: {f}"))
+                    .unwrap_or_default()
+            );
+            if unit.failure.is_some() {
+                failures += 1;
+            }
+            if Instant::now() >= deadline {
+                return Err("deadline exceeded; units remain; log is resumable".into());
+            }
+        }
+    }
+    if failures > 0 {
+        return Err(format!("{failures} units failed; log is resumable").into());
+    }
+    Ok(())
+}

@@ -8,7 +8,8 @@ use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::{ConstField, FieldIdentity, FieldVec};
 use serde::{Deserialize, Serialize};
 
-use crate::{Cell, FieldSpec, Result};
+use crate::grid::SPARSE_DENSE_COLS;
+use crate::{Cell, FieldSpec, Operation, Result};
 
 /// Storage of an operand in canonical files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,7 +26,7 @@ pub enum Storage {
 /// One headerless file and its content digest.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FileRecord {
-    /// File name relative to the fixture or output directory.
+    /// File name relative to the fixture directory.
     pub name: String,
     /// SHA-256 of the exact file bytes.
     pub sha256: Sha256Digest,
@@ -44,13 +45,13 @@ pub struct OperandRecord {
     pub storage: Storage,
     /// CSR value count; absent for dense operands and permutations.
     pub nnz: Option<usize>,
-    /// Derived operand seed; absent for outputs.
+    /// Derived operand seed.
     pub seed: Option<u64>,
     /// Payload files in dense or offsets/cols/vals order.
     pub files: Vec<FileRecord>,
 }
 
-/// Library-neutral input or output metadata; shapes never enter binary payloads.
+/// Library-neutral fixture metadata; shapes never enter binary payloads.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Manifest {
     /// Stable workload identifier, without a budget.
@@ -59,10 +60,8 @@ pub struct Manifest {
     pub field: FieldSpec,
     /// Sampling root for fixture reproduction.
     pub master_seed: u64,
-    /// Ordered operands or outputs.
+    /// Ordered input operands.
     pub operands: Vec<OperandRecord>,
-    /// Factorisation rank, present only for PLE outputs (also in rank.txt).
-    pub rank: Option<usize>,
 }
 
 impl Manifest {
@@ -72,7 +71,6 @@ impl Manifest {
             field: cell.field.spec(),
             master_seed: gf2_core::bench_seed::MASTER_SEED,
             operands: Vec::new(),
-            rank: None,
         }
     }
 
@@ -87,6 +85,77 @@ impl Manifest {
         writeln!(file)?;
         file.flush()?;
         Ok(())
+    }
+}
+
+pub(crate) struct Payload {
+    pub(crate) name: String,
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    pub(crate) storage: Storage,
+}
+
+impl Payload {
+    pub(crate) fn dense(name: &str, rows: usize, cols: usize) -> Self {
+        Self {
+            name: name.into(),
+            rows,
+            cols,
+            storage: Storage::Dense,
+        }
+    }
+
+    pub(crate) fn for_cell(cell: Cell, dir: &Path) -> Result<Self> {
+        let (name, rows, cols, storage) = match cell.operation {
+            Operation::Gemm => ("C", cell.rows, cell.cols, Storage::Dense),
+            Operation::Inv => ("inverse", cell.rows, cell.cols, Storage::Dense),
+            Operation::Solve => ("x", cell.cols, 1, Storage::Dense),
+            Operation::SparseMatvec => ("y", cell.rows, 1, Storage::Dense),
+            Operation::SparseMatmat => ("C", cell.rows, SPARSE_DENSE_COLS, Storage::Dense),
+            Operation::SparseMatmul => ("C", cell.rows, cell.cols, Storage::Csr),
+            Operation::Rref => ("R", cell.rows, cell.cols, Storage::Dense),
+            Operation::SparseRref => ("R", cell.rows, cell.cols, Storage::Csr),
+            Operation::Charpoly => ("coefficients", cell.rows + 1, 1, Storage::Dense),
+            Operation::Minpoly => {
+                let bytes = fs::metadata(dir.join("coefficients.bin"))?.len();
+                let width = (cell.field.spec().degree * 8) as u64;
+                if !bytes.is_multiple_of(width) {
+                    return Err("truncated field element".into());
+                }
+                let rows = usize::try_from(bytes / width)?;
+                if rows == 0 || rows > cell.rows + 1 {
+                    return Err("minimal polynomial degree out of bounds".into());
+                }
+                ("coefficients", rows, 1, Storage::Dense)
+            }
+            Operation::Ple => return Err("PLE has separate rank and factor payloads".into()),
+        };
+        Ok(Self {
+            name: name.into(),
+            rows,
+            cols,
+            storage,
+        })
+    }
+
+    pub(crate) fn files(&self) -> Vec<String> {
+        match self.storage {
+            Storage::Dense | Storage::Indices => vec![format!("{}.bin", self.name)],
+            Storage::Csr => ["offsets", "cols", "vals"]
+                .map(|suffix| format!("{}.{suffix}.bin", self.name))
+                .into(),
+        }
+    }
+
+    pub(crate) fn read<F: ConstField + FieldIdentity>(
+        &self,
+        dir: &Path,
+        vector: bool,
+    ) -> Result<Data<F>> {
+        let files = self.files();
+        read_data_with(self.rows, self.cols, self.storage, None, vector, |i| {
+            read_payload_words(dir, &files[i])
+        })
     }
 }
 
@@ -117,21 +186,13 @@ impl<F: ConstField + FieldIdentity> Data<F> {
     }
 }
 
-fn write_words(
-    dir: &Path,
-    name: String,
-    words: impl IntoIterator<Item = u64>,
-) -> Result<FileRecord> {
-    let path = dir.join(&name);
-    let mut out = BufWriter::new(fs::File::create(&path)?);
+fn write_words(dir: &Path, name: &str, words: impl IntoIterator<Item = u64>) -> Result<()> {
+    let mut out = BufWriter::new(fs::File::create(dir.join(name))?);
     for word in words {
         out.write_all(&word.to_le_bytes())?;
     }
     out.flush()?;
-    Ok(FileRecord {
-        name,
-        sha256: Sha256Digest::of_file(&path)?,
-    })
+    Ok(())
 }
 
 fn coordinates<F: FieldIdentity>(values: impl IntoIterator<Item = F>) -> Vec<u64> {
@@ -148,87 +209,93 @@ pub(crate) fn matrix_values<F: ConstField>(a: &FieldMatrix<F>) -> impl Iterator<
     (0..a.rows()).flat_map(move |i| (0..a.cols()).map(move |j| a.get(i, j)))
 }
 
+pub(crate) fn write_payload<F: ConstField + FieldIdentity>(
+    dir: &Path,
+    name: &str,
+    data: &Data<F>,
+) -> Result<Payload> {
+    let (rows, cols, storage) = match data {
+        Data::Dense(a) => {
+            write_words(dir, &format!("{name}.bin"), coordinates(matrix_values(a)))?;
+            (a.rows(), a.cols(), Storage::Dense)
+        }
+        Data::Vector(a) => {
+            write_words(dir, &format!("{name}.bin"), coordinates(a.iter().copied()))?;
+            (a.len(), 1, Storage::Dense)
+        }
+        Data::Sparse(a) => {
+            let (offsets, cols, vals) = a.as_raw_parts();
+            write_words(
+                dir,
+                &format!("{name}.offsets.bin"),
+                offsets.iter().map(|&i| i as u64),
+            )?;
+            write_words(
+                dir,
+                &format!("{name}.cols.bin"),
+                cols.iter().map(|&i| i as u64),
+            )?;
+            write_words(
+                dir,
+                &format!("{name}.vals.bin"),
+                coordinates(vals.iter().copied()),
+            )?;
+            (a.rows(), a.cols(), Storage::Csr)
+        }
+    };
+    Ok(Payload {
+        name: name.into(),
+        rows,
+        cols,
+        storage,
+    })
+}
+
 pub(crate) fn write_data<F: ConstField + FieldIdentity>(
     dir: &Path,
     name: &str,
     data: &Data<F>,
     seed: Option<u64>,
 ) -> Result<OperandRecord> {
-    let (rows, cols, nnz, files, storage) = match data {
-        Data::Dense(a) => (
-            a.rows(),
-            a.cols(),
-            None,
-            vec![write_words(
-                dir,
-                format!("{name}.bin"),
-                coordinates(matrix_values(a)),
-            )?],
-            Storage::Dense,
-        ),
-        Data::Vector(a) => (
-            a.len(),
-            1,
-            None,
-            vec![write_words(
-                dir,
-                format!("{name}.bin"),
-                coordinates(a.iter().copied()),
-            )?],
-            Storage::Dense,
-        ),
-        Data::Sparse(a) => {
-            let (offsets, cols, vals) = a.as_raw_parts();
-            (
-                a.rows(),
-                a.cols(),
-                Some(a.nnz()),
-                vec![
-                    write_words(
-                        dir,
-                        format!("{name}.offsets.bin"),
-                        offsets.iter().map(|&i| i as u64),
-                    )?,
-                    write_words(
-                        dir,
-                        format!("{name}.cols.bin"),
-                        cols.iter().map(|&i| i as u64),
-                    )?,
-                    write_words(
-                        dir,
-                        format!("{name}.vals.bin"),
-                        coordinates(vals.iter().copied()),
-                    )?,
-                ],
-                Storage::Csr,
-            )
-        }
-    };
+    let payload = write_payload(dir, name, data)?;
+    let files = payload
+        .files()
+        .into_iter()
+        .map(|name| {
+            let sha256 = Sha256Digest::of_file(&dir.join(&name))?;
+            Ok(FileRecord { name, sha256 })
+        })
+        .collect::<Result<_>>()?;
     Ok(OperandRecord {
-        name: name.into(),
-        rows,
-        cols,
-        storage,
-        nnz,
+        name: payload.name,
+        rows: payload.rows,
+        cols: payload.cols,
+        storage: payload.storage,
+        nnz: match data {
+            Data::Sparse(a) => Some(a.nnz()),
+            _ => None,
+        },
         seed,
         files,
     })
 }
 
-pub(crate) fn write_permutation(dir: &Path, indices: &[usize]) -> Result<OperandRecord> {
-    Ok(OperandRecord {
-        name: "P".into(),
-        rows: indices.len(),
-        cols: 1,
-        storage: Storage::Indices,
-        nnz: None,
-        seed: None,
-        files: vec![write_words(
-            dir,
-            "P.bin".into(),
-            indices.iter().map(|&i| i as u64),
-        )?],
-    })
+pub(crate) fn write_permutation(dir: &Path, indices: &[usize]) -> Result<()> {
+    write_words(dir, "P.bin", indices.iter().map(|&i| i as u64))
+}
+
+fn decode_words(bytes: &[u8]) -> Result<Vec<u64>> {
+    if !bytes.len().is_multiple_of(8) {
+        return Err("truncated u64".into());
+    }
+    Ok(bytes
+        .chunks_exact(8)
+        .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap()))
+        .collect())
+}
+
+pub(crate) fn read_payload_words(dir: &Path, name: &str) -> Result<Vec<u64>> {
+    decode_words(&fs::read(dir.join(name))?)
 }
 
 fn read_words(dir: &Path, record: &FileRecord) -> Result<Vec<u64>> {
@@ -236,13 +303,7 @@ fn read_words(dir: &Path, record: &FileRecord) -> Result<Vec<u64>> {
     if Sha256Digest::of(&bytes) != record.sha256 {
         return Err(format!("SHA-256 mismatch: {}", record.name).into());
     }
-    if !bytes.len().is_multiple_of(8) {
-        return Err(format!("truncated u64: {}", record.name).into());
-    }
-    Ok(bytes
-        .chunks_exact(8)
-        .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap()))
-        .collect())
+    decode_words(&bytes)
 }
 
 fn elements<F: ConstField + FieldIdentity>(words: &[u64]) -> Result<Vec<F>> {
@@ -262,44 +323,67 @@ pub(crate) fn read_data<F: ConstField + FieldIdentity>(
     record: &OperandRecord,
     vector: bool,
 ) -> Result<Data<F>> {
-    if record.storage == Storage::Dense {
-        if record.files.len() != 1 {
-            return Err("dense operand needs one file".into());
-        }
-        let vals = elements::<F>(&read_words(dir, &record.files[0])?)?;
-        if vals.len() != record.rows * record.cols {
+    let count = match record.storage {
+        Storage::Dense => 1,
+        Storage::Csr => 3,
+        Storage::Indices => return Err("expected field elements".into()),
+    };
+    if record.files.len() != count || (record.storage == Storage::Csr && record.nnz.is_none()) {
+        return Err("operand files/nnz mismatch".into());
+    }
+    read_data_with(
+        record.rows,
+        record.cols,
+        record.storage,
+        record.nnz,
+        vector,
+        |i| read_words(dir, &record.files[i]),
+    )
+}
+
+fn read_data_with<F: ConstField + FieldIdentity>(
+    rows: usize,
+    columns: usize,
+    storage: Storage,
+    nnz: Option<usize>,
+    vector: bool,
+    mut read: impl FnMut(usize) -> Result<Vec<u64>>,
+) -> Result<Data<F>> {
+    if storage == Storage::Dense {
+        let vals = elements::<F>(&read(0)?)?;
+        if vals.len() != rows * columns {
             return Err("dense shape mismatch".into());
         }
         if vector {
             return Ok(Data::Vector(vals.into_iter().collect()));
         }
-        let mut a = FieldMatrix::zeros(record.rows, record.cols);
+        let mut a = FieldMatrix::zeros(rows, columns);
         for (i, value) in vals.into_iter().enumerate() {
-            a.set(i / record.cols, i % record.cols, value);
+            a.set(i / columns, i % columns, value);
         }
         return Ok(Data::Dense(a));
     }
-    if record.storage != Storage::Csr || record.files.len() != 3 {
+    if storage != Storage::Csr {
         return Err("sparse operand needs offsets/cols/vals files".into());
     }
-    let offsets = read_words(dir, &record.files[0])?;
-    let cols = read_words(dir, &record.files[1])?;
-    let vals = elements::<F>(&read_words(dir, &record.files[2])?)?;
-    if offsets.len() != record.rows + 1
+    let offsets = read(0)?;
+    let cols = read(1)?;
+    let vals = elements::<F>(&read(2)?)?;
+    if offsets.len() != rows + 1
         || offsets.first() != Some(&0)
         || offsets.last() != Some(&(vals.len() as u64))
         || cols.len() != vals.len()
-        || record.nnz != Some(vals.len())
+        || nnz.is_some_and(|nnz| nnz != vals.len())
         || offsets.windows(2).any(|w| w[0] > w[1])
     {
         return Err("CSR shape/offset/nnz mismatch".into());
     }
     let mut triplets = Vec::with_capacity(vals.len());
-    for row in 0..record.rows {
+    for row in 0..rows {
         let range = offsets[row] as usize..offsets[row + 1] as usize;
         let row_cols = &cols[range.clone()];
         if row_cols.windows(2).any(|w| w[0] >= w[1])
-            || row_cols.iter().any(|&c| c >= record.cols as u64)
+            || row_cols.iter().any(|&c| c >= columns as u64)
         {
             return Err("CSR columns must be sorted, unique and in bounds".into());
         }
@@ -311,8 +395,6 @@ pub(crate) fn read_data<F: ConstField + FieldIdentity>(
         }
     }
     Ok(Data::Sparse(SparseFieldMatrix::from_triplets(
-        record.rows,
-        record.cols,
-        triplets,
+        rows, columns, triplets,
     )))
 }

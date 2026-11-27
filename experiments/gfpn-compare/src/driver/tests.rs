@@ -1,0 +1,566 @@
+use super::*;
+
+#[test]
+fn paired_order_and_median() {
+    assert_eq!(rotation(3, 0), vec![0, 1, 2]);
+    assert_eq!(rotation(3, 1), vec![1, 2, 0]);
+    assert_eq!(rotation(3, 2), vec![2, 0, 1]);
+    assert_eq!(median(&[90., 1., 4., 7., 3.]), 4.);
+    assert_eq!(rounds(10_000_000_000.), 5);
+    assert_eq!(rounds(10_000_000_001.), 3);
+}
+
+use std::os::unix::fs::PermissionsExt;
+
+use crate::{run_cell, write_fixture, Field, Regime};
+
+struct Harness {
+    root: tempfile::TempDir,
+    cell: Cell,
+    fixture: PathBuf,
+    template: PathBuf,
+    identity: Identity,
+    log: ExecutionLog,
+    cpus: CpuSet,
+}
+impl Harness {
+    fn new(operation: Operation) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let cell = Cell {
+            field: Field::F7D2,
+            operation,
+            rows: 4,
+            cols: 4,
+            regime: match operation {
+                Operation::Ple => Regime::Rank(2),
+                Operation::SparseRref => Regime::RowWeight(2),
+                _ => Regime::DenseRandom,
+            },
+        };
+        let fixture = root.path().join("fixture");
+        let template = root.path().join("template");
+        write_fixture(cell, &fixture).unwrap();
+        run_cell(cell, &fixture, &template, Some(1), Duration::ZERO).unwrap();
+        let run = RunRecord::observe(
+            &RepositoryRoot::containing(Path::new(".")).unwrap(),
+            Sha256Digest::of(b"config"),
+            1,
+            RngIdentity {
+                algorithm: RngAlgorithm::SplitMix64,
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let identity = Identity {
+            driver_sha256: run.identity.executable_sha256.clone(),
+            gf2_sha256: Sha256Digest::of(b"gf2"),
+            fixture_sha256: Sha256Digest::of(b"fixture"),
+            references: BTreeMap::new(),
+            configuration_sha256: run.identity.configuration_sha256,
+            master_seed: 1,
+            host: run.identity.host,
+        };
+        let log = ExecutionLog::open(&root.path().join("execution.jsonl")).unwrap();
+        let cpus = CpuSet::current().unwrap();
+        Self {
+            root,
+            cell,
+            fixture,
+            template,
+            identity,
+            log,
+            cpus,
+        }
+    }
+    fn stub(&self, name: &str, behavior: &str, times: &[u64]) -> Variant {
+        let path = self.root.path().join(format!("{name}.py"));
+        let source = format!(
+            r#"#!/usr/bin/env python3
+import json, pathlib, shutil, sys, time
+source = pathlib.Path({template})
+behavior = {behavior:?}
+times = {times:?}
+args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+cell = args['--cell']
+counter = pathlib.Path(__file__ + '.count')
+k = int(counter.read_text()) if counter.exists() else 0
+counter.write_text(str(k + 1))
+if behavior == 'ineligible':
+    print(json.dumps(dict(cell=cell, ineligible='unsupported field')))
+    sys.exit(0)
+if behavior == 'fail': sys.exit(1)
+if behavior == 'garbage':
+    print('not json'); sys.exit(0)
+if behavior == 'sleep': time.sleep(2)
+if behavior == 'fail-timing' and k > 0: sys.exit(1)
+out = pathlib.Path(args['--out'])
+shutil.copytree(source, out)
+if behavior in ('corrupt', 'broken-L', 'broken-E', 'bad-P', 'shape', 'reconstruct', 'rank'):
+    if behavior == 'rank':
+        p = out / 'rank.txt'
+        p.write_text(str(int(p.read_text()) + 1))
+    else:
+        name = {{'broken-L': 'L.bin', 'broken-E': 'E.bin', 'bad-P': 'P.bin',
+                 'shape': 'L.bin', 'reconstruct': 'E.bin'}}.get(behavior, 'C.bin')
+        p = out / name
+        b = bytearray(p.read_bytes())
+        if behavior == 'shape': b.extend(bytes(16))
+        elif behavior == 'broken-E': b[:] = bytes(len(b))
+        elif behavior == 'bad-P': b[:8] = b[8:16]
+        else:
+            offset = len(b)-16 if behavior == 'reconstruct' else 0
+            word = int.from_bytes(b[offset:offset+8], 'little')
+            b[offset:offset+8] = ((word + 1) % 7).to_bytes(8, 'little')
+        p.write_bytes(b)
+ns = times[min(k, len(times)-1)]
+reply = dict(cell=cell, calls=1, total_ns=ns, ns_per_call=ns)
+if behavior == 'workers': reply['workers'] = 3
+print(json.dumps(reply))
+"#,
+            template = serde_json::to_string(&self.template).unwrap()
+        );
+        fs::write(&path, source).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        Variant {
+            name: ArmName(name.into()),
+            reference: if name == "gf2" {
+                None
+            } else {
+                Some(ArmName(name.into()))
+            },
+            command: vec![path.to_string_lossy().into_owned()],
+            workers: Some(1),
+            denominator: DenominatorKind::Native,
+            unavailable: None,
+        }
+    }
+    fn measure(&mut self, variants: Vec<Variant>) -> Unit {
+        Engine {
+            log: &mut self.log,
+            identity: &self.identity,
+            variants,
+            affinity: self.cpus.affinity(Budget::OneCore),
+            deadline: Instant::now() + Duration::from_secs(10),
+            minimum_ms: 0,
+        }
+        .measure(self.cell, Budget::OneCore, &self.fixture, self.root.path())
+        .unwrap()
+    }
+    fn events(&self) -> Vec<Event> {
+        ExecutionLog::read(&self.root.path().join("execution.jsonl")).unwrap()
+    }
+}
+
+#[test]
+fn stubs_exclude_bad_arms_and_select_fastest_median_in_rotating_rounds() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "good", &[1, 18, 2, 8, 14, 6]),
+        h.stub("slow", "good", &[1, 900, 10, 40, 70, 30]),
+        h.stub("fast", "good", &[1, 90, 1, 4, 7, 3]),
+        h.stub("wrong", "corrupt", &[1]),
+        h.stub("unsupported", "ineligible", &[1]),
+        h.stub("failure", "fail", &[1]),
+        h.stub("unparsable", "garbage", &[1]),
+    ];
+    let unit = h.measure(arms);
+    assert!(unit.complete, "{unit:?}");
+    assert_eq!(unit.denominator_kind, DenominatorKind::Native);
+    assert_eq!(unit.denominator_arm, Some(ArmName("fast".into())));
+    assert_eq!(unit.ratio, Some(2.));
+    assert!(
+        matches!(&unit.checks[3].outcome, Check::Mismatch {location} if location.contains("element 0, coefficient 0"))
+    );
+    assert!(
+        matches!(&unit.checks[4].outcome, Check::Ineligible {reason} if reason == "unsupported field")
+    );
+    assert!(matches!(unit.checks[5].outcome, Check::Failed { .. }));
+    assert!(matches!(unit.checks[6].outcome, Check::Failed { .. }));
+    for round in 0..5 {
+        let names: Vec<_> = unit
+            .samples
+            .iter()
+            .filter(|s| s.round == round)
+            .map(|s| s.arm.0.as_str())
+            .collect();
+        let base = ["gf2", "slow", "fast"];
+        assert_eq!(
+            names,
+            rotation(3, round)
+                .iter()
+                .map(|&i| base[i])
+                .collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(
+        h.events()
+            .iter()
+            .filter(|e| matches!(e, Event::Sample { .. }))
+            .count(),
+        15
+    );
+}
+
+#[test]
+fn factor_checks_apply_to_gf2_and_all_references() {
+    let mut h = Harness::new(Operation::Ple);
+    let behaviors = [
+        "good",
+        "broken-L",
+        "broken-E",
+        "bad-P",
+        "shape",
+        "reconstruct",
+        "rank",
+    ];
+    let mut arms = vec![h.stub("gf2", "good", &[1])];
+    arms.extend(
+        behaviors
+            .iter()
+            .enumerate()
+            .map(|(i, b)| h.stub(&format!("ref{i}"), b, &[1])),
+    );
+    let unit = h.measure(arms);
+    assert!(unit.complete, "{unit:?}");
+    assert!(matches!(unit.checks[1].outcome, Check::Eligible));
+    for check in &unit.checks[2..] {
+        assert!(matches!(check.outcome, Check::Failed { .. }), "{check:?}");
+    }
+    let arms = vec![h.stub("gf2", "broken-L", &[1])];
+    let unit = h.measure(arms);
+    assert!(!unit.complete);
+    assert!(unit.failure.unwrap().contains("gf2"));
+}
+
+#[test]
+fn consensus_failure_requires_distinct_references_and_no_matching_reference() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("ref1", "corrupt", &[1]),
+        h.stub("ref2", "corrupt", &[1]),
+    ];
+    let unit = h.measure(arms);
+    assert!(unit.failure.unwrap().contains("agreeing references"));
+    assert!(unit.samples.is_empty());
+    let mut arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("variant1", "corrupt", &[1]),
+        h.stub("variant2", "corrupt", &[1]),
+    ];
+    arms[2].reference = arms[1].reference.clone();
+    let unit = h.measure(arms);
+    assert!(unit.complete, "{unit:?}");
+    assert_eq!(unit.denominator_kind, DenominatorKind::None);
+    assert_eq!(unit.ratio, None);
+}
+
+#[test]
+fn fallback_denominator_and_budget_variants() {
+    let mut h = Harness::new(Operation::SparseRref);
+    let gf2 = h.stub("gf2", "good", &[2]);
+    let mut fallback = h.stub("fallback", "good", &[1]);
+    fallback.denominator = DenominatorKind::Fallback;
+    assert_eq!(
+        h.measure(vec![gf2, fallback]).denominator_kind,
+        DenominatorKind::Fallback
+    );
+    let config = ArmConfig {
+        name: ArmName("reference".into()),
+        command: vec!["absent".into()],
+        libraries: vec![],
+        denominator: DenominatorKind::Fallback,
+    };
+    h.identity.references.insert(
+        config.name.clone(),
+        ReferenceIdentity {
+            executable: BinaryIdentity { sha256: None },
+            libraries: vec![],
+        },
+    );
+    let arms = variants(
+        Path::new("gf2"),
+        std::slice::from_ref(&config),
+        &h.identity,
+        Budget::CoreSet,
+        &CpuSet::parse("2-5").unwrap(),
+        h.cell,
+    );
+    assert_eq!(
+        arms.iter().map(|a| a.workers).collect::<Vec<_>>(),
+        [None, Some(1), Some(4)]
+    );
+    assert_eq!(arms[1].unavailable.as_deref(), Some("absent"));
+    h.identity
+        .references
+        .get_mut(&config.name)
+        .unwrap()
+        .executable
+        .sha256 = Some(Sha256Digest::of(b"present"));
+    let mut dense = h.cell;
+    dense.operation = Operation::Gemm;
+    let arms = variants(
+        Path::new("gf2"),
+        &[config],
+        &h.identity,
+        Budget::OneCore,
+        &h.cpus,
+        dense,
+    );
+    assert!(arms[1]
+        .unavailable
+        .as_ref()
+        .unwrap()
+        .contains("only eligible"));
+}
+
+#[test]
+fn slow_check_reduces_rounds_and_timing_failure_is_not_complete() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "good", &[10_000_000_001, 1]),
+        h.stub("ref", "good", &[1]),
+    ];
+    let unit = h.measure(arms);
+    assert_eq!(unit.samples.len(), 6);
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("fail-later", "fail-timing", &[1]),
+    ];
+    let unit = h.measure(arms);
+    assert!(!unit.complete);
+    assert!(unit.failure.is_some());
+}
+
+#[test]
+fn child_deadline_and_sample_floor_are_enforced() {
+    let mut h = Harness::new(Operation::Gemm);
+    let gf2 = h.stub("gf2", "sleep", &[1]);
+    let unit = Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants: vec![gf2],
+        affinity: h.cpus.affinity(Budget::OneCore),
+        deadline: Instant::now() + Duration::from_millis(100),
+        minimum_ms: 0,
+    }
+    .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+    .unwrap();
+    assert!(!unit.complete);
+    assert!(
+        matches!(&unit.checks[0].outcome, Check::Failed {reason} if reason.contains("deadline exceeded"))
+    );
+    let gf2 = h.stub("gf2", "good", &[1]);
+    assert!(invoke(
+        &gf2,
+        h.cell,
+        &h.fixture,
+        &h.root.path().join("floor"),
+        100,
+        &h.cpus.affinity(Budget::OneCore),
+        Instant::now() + Duration::from_secs(2)
+    )
+    .is_err());
+}
+
+#[test]
+fn each_pinned_identity_change_requires_new_measurement() {
+    let mut h = Harness::new(Operation::Gemm);
+    h.identity.references.insert(
+        ArmName("ref".into()),
+        ReferenceIdentity {
+            executable: BinaryIdentity {
+                sha256: Some(Sha256Digest::of(b"ref")),
+            },
+            libraries: vec![BinaryIdentity {
+                sha256: Some(Sha256Digest::of(b"lib")),
+            }],
+        },
+    );
+    let arms = vec![h.stub("gf2", "good", &[1]), h.stub("ref", "good", &[1])];
+    let original = h.measure(arms.clone());
+    let events = h.events();
+    assert!(reusable(&events, h.cell, Budget::OneCore, &h.identity).is_some());
+    let sample_count = events
+        .iter()
+        .filter(|e| matches!(e, Event::Sample { .. }))
+        .count();
+    assert!(
+        reuse_unit(&mut h.log, &events, h.cell, Budget::OneCore, &h.identity)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        h.events()
+            .iter()
+            .filter(|e| matches!(e, Event::Sample { .. }))
+            .count(),
+        sample_count
+    );
+    assert_eq!(
+        fs::read_to_string(h.root.path().join("ref.py.count")).unwrap(),
+        "6"
+    );
+    let base = h.identity.clone();
+    for component in 0..8 {
+        h.identity = base.clone();
+        let changed = Sha256Digest::of(b"changed");
+        match component {
+            0 => h.identity.gf2_sha256 = changed,
+            1 => {
+                h.identity
+                    .references
+                    .get_mut(&ArmName("ref".into()))
+                    .unwrap()
+                    .executable
+                    .sha256 = Some(changed)
+            }
+            2 => {
+                h.identity
+                    .references
+                    .get_mut(&ArmName("ref".into()))
+                    .unwrap()
+                    .libraries[0]
+                    .sha256 = Some(changed)
+            }
+            3 => h.identity.driver_sha256 = changed,
+            4 => h.identity.configuration_sha256 = changed,
+            5 => h.identity.master_seed += 1,
+            6 => h.identity.host.cpu.model.push_str(" changed"),
+            7 => h.identity.fixture_sha256 = changed,
+            _ => unreachable!(),
+        }
+        assert!(
+            reusable(&events, h.cell, Budget::OneCore, &h.identity).is_none(),
+            "component {component}"
+        );
+        assert!(
+            reuse_unit(&mut h.log, &events, h.cell, Budget::OneCore, &h.identity)
+                .unwrap()
+                .is_none()
+        );
+        let unit = h.measure(arms.clone());
+        assert!(unit.complete, "{unit:?}");
+        assert_eq!(unit.identity, h.identity);
+        assert!(reusable(&h.events(), h.cell, Budget::OneCore, &h.identity).is_some());
+    }
+    assert_eq!(
+        h.events()
+            .iter()
+            .filter(|e| matches!(e, Event::Unit { .. }))
+            .count(),
+        9
+    );
+    assert_ne!(original.identity, h.identity);
+    assert_eq!(
+        fs::read_to_string(h.root.path().join("ref.py.count")).unwrap(),
+        "54"
+    );
+}
+
+#[test]
+fn applied_workers_are_recorded_when_reported() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![h.stub("gf2", "workers", &[1]), h.stub("ref", "good", &[1])];
+    let unit = h.measure(arms);
+    assert!(unit.complete, "{unit:?}");
+    let value = serde_json::to_value(&unit).unwrap();
+    assert_eq!(value["checks"][0]["workers"], 3);
+    assert!(value["checks"][1].get("workers").is_none());
+    for sample in value["samples"].as_array().unwrap() {
+        if sample["arm"] == "gf2" {
+            assert_eq!(sample["workers"], 3);
+        } else {
+            assert!(sample.get("workers").is_none());
+        }
+    }
+    for event in h.events() {
+        match event {
+            Event::Check { check, .. } if check.arm.0 == "gf2" => {
+                assert_eq!(serde_json::to_value(check).unwrap()["workers"], 3);
+            }
+            Event::Sample { sample, .. } if sample.arm.0 == "gf2" => {
+                assert_eq!(serde_json::to_value(sample).unwrap()["workers"], 3);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn affinity_uses_the_wrapper_applied_mask() {
+    let status = "Name:\tgfpn-compare\nCpus_allowed_list:\t1,3-5,9\nMems_allowed_list:\t0\n";
+    let cpus = CpuSet::from_status(status).unwrap();
+    assert_eq!(cpus.affinity(Budget::CoreSet), "1,3,4,5,9");
+    assert_eq!(cpus.affinity(Budget::OneCore), "1");
+    assert_eq!(cpus.0.len(), 5);
+    assert!(CpuSet::from_status("Name: gfpn-compare").is_err());
+    assert!(CpuSet::from_status("Cpus_allowed_list: 5-3").is_err());
+    let current = CpuSet::current().unwrap();
+    let output = Command::new("taskset")
+        .args([
+            "-c",
+            &current.affinity(Budget::OneCore),
+            "cat",
+            "/proc/self/status",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        CpuSet::from_status(std::str::from_utf8(&output.stdout).unwrap())
+            .unwrap()
+            .0,
+        vec![current.0[0]]
+    );
+}
+
+#[test]
+fn payload_sizes_coordinates_and_csr_structure_are_checked() {
+    for op in [
+        Operation::Minpoly,
+        Operation::SparseMatmul,
+        Operation::SparseRref,
+    ] {
+        let mut h = Harness::new(Operation::SparseRref);
+        h.cell.operation = op;
+        if op == Operation::Minpoly {
+            h.cell.regime = Regime::DenseRandom;
+        }
+        write_fixture(h.cell, &h.fixture).unwrap();
+        run_cell(h.cell, &h.fixture, &h.template, Some(1), Duration::ZERO).unwrap();
+        assert!(!h.template.join("output.json").exists());
+        assert!(check::validate(h.cell, &h.fixture, &h.template, None).is_ok());
+        if op == Operation::Minpoly {
+            let path = h.template.join("coefficients.bin");
+            let original = fs::read(&path).unwrap();
+            for bytes in [vec![], vec![0; 15], vec![0; (h.cell.rows + 2) * 16]] {
+                fs::write(&path, bytes).unwrap();
+                assert!(check::validate(h.cell, &h.fixture, &h.template, None).is_err());
+            }
+            fs::write(&path, &original).unwrap();
+            let mut bytes = original;
+            bytes[..8].copy_from_slice(&7u64.to_le_bytes());
+            fs::write(&path, bytes).unwrap();
+            assert!(check::validate(h.cell, &h.fixture, &h.template, None).is_err());
+        } else {
+            let name = if op == Operation::SparseRref {
+                "R"
+            } else {
+                "C"
+            };
+            let path = h.template.join(format!("{name}.offsets.bin"));
+            let original = fs::read(&path).unwrap();
+            let mut bytes = original.clone();
+            bytes[..8].copy_from_slice(&1u64.to_le_bytes());
+            fs::write(&path, bytes).unwrap();
+            assert!(check::validate(h.cell, &h.fixture, &h.template, None).is_err());
+            fs::write(&path, original).unwrap();
+            let path = h.template.join(format!("{name}.vals.bin"));
+            let mut bytes = fs::read(&path).unwrap();
+            bytes.extend_from_slice(&[0; 16]);
+            fs::write(&path, bytes).unwrap();
+            assert!(check::validate(h.cell, &h.fixture, &h.template, None).is_err());
+        }
+    }
+}
