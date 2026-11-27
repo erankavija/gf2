@@ -1,0 +1,522 @@
+//! Extension-field matrix product through base-field products.
+//!
+//! An `m × k` matrix $A$ over an extension carrier of relative degree $d$
+//! splits into coefficient panels $A = \sum_{i<d} A_i t^i$ over the
+//! carrier's immediate base field, and likewise $B = \sum_{j<d} B_j t^j$.
+//! [`panel_gemm`] forms the $2d - 1$ coefficient matrices of
+//! $\sum_{i,j} A_i B_j t^{i+j}$ from $K(d)$ base products by Karatsuba, with
+//! $K(1) = 1$, $K(2) = 3$, $K(3) = 6$ and
+//! $K(d) = 2K(\lceil d/2 \rceil) + K(\lfloor d/2 \rfloor)$ for $d \ge 4$
+//! (see [`base_product_count`]), folds them by the monic modulus, and writes
+//! $C \gets \alpha AB + \beta C$. Each base product is
+//! [`crate::field::matrix::gemm`] over the base field, so a tower recurses
+//! and the prime-field kernels run at the bottom.
+//!
+//! [`crate::field::matrix::gemm`] takes this route for every
+//! [`PanelCarrier`] once the product reaches [`PanelThreshold::Structural`];
+//! [`crate::field::matrix::gemm_with_panel_threshold`] overrides the
+//! threshold or forces the generic per-cell route.
+
+use crate::compute::HostCaches;
+use crate::field::matrix::{gemm, FieldMatrix, MatView, MatViewMut};
+use crate::field::vec::FieldVec;
+use crate::field::{FiniteField, PlePanelLane};
+
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// An extension carrier whose elements are $d$ coefficients over an
+/// immediate base field modulo a monic modulus, the shape [`panel_gemm`]
+/// splits into base-field panels.
+pub trait PanelCarrier: FiniteField {
+    /// The immediate base field of the coefficients.
+    type Base: FiniteField;
+
+    /// The relative degree $d$ of `self`'s field over [`Self::Base`].
+    fn relative_degree(&self) -> usize;
+
+    /// The coefficient of $t^i$ in `self`, constant first.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index >= self.relative_degree()`.
+    fn coefficient(&self, index: usize) -> &Self::Base;
+
+    /// The coefficient $f_i$ of the monic modulus
+    /// $t^d + \sum_{i<d} f_i t^i$ of `self`'s field.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index >= self.relative_degree()`.
+    fn modulus_coefficient(&self, index: usize) -> Self::Base;
+
+    /// The element of `template`'s field with the given `d` reduced
+    /// coefficients, constant first.
+    fn from_coefficients(template: &Self, coefficients: &[Self::Base]) -> Self;
+
+    /// Panics exactly when the field arithmetic of `self` and `other`
+    /// would; a carrier whose type fixes its field keeps the default no-op.
+    #[inline]
+    fn assert_same_field(&self, other: &Self) {
+        let _ = other;
+    }
+}
+
+/// The size threshold of the panel route in
+/// [`crate::field::matrix::gemm_with_panel_threshold`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PanelThreshold {
+    /// The structural default [`structural_min_volume`].
+    Structural,
+    /// Take the panel route when `m · k · n` is at least this volume; `0`
+    /// forces it at every shape.
+    MinVolume(usize),
+    /// Force the generic per-cell route.
+    Generic,
+}
+
+/// The route [`crate::field::matrix::gemm`] takes for a carrier and shape,
+/// as reported by [`panel_route`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PanelRoute {
+    /// Per-cell dot products of extension elements.
+    Generic,
+    /// Coefficient panels over the base field.
+    Panels {
+        /// The relative degree `d` of the carrier.
+        relative_degree: usize,
+        /// The number of base-field products, [`base_product_count`]`(d)`.
+        base_products: usize,
+    },
+}
+
+/// The number $K(d)$ of base products [`panel_gemm`] spends on relative
+/// degree `d`: $K(0) = 0$, $K(1) = 1$, $K(2) = 3$, $K(3) = 6$ and
+/// $K(d) = 2K(\lceil d/2 \rceil) + K(\lfloor d/2 \rfloor)$ for $d \ge 4$.
+#[must_use]
+pub fn base_product_count(d: usize) -> usize {
+    match d {
+        0..=1 => d,
+        2 => 3,
+        3 => 6,
+        _ => 2 * base_product_count(d.div_ceil(2)) + base_product_count(d / 2),
+    }
+}
+
+/// Bytes of one AVX2 vector, the register the lane-class kernels fill.
+const VECTOR_BYTES: usize = 32;
+
+/// The structural default volume threshold of the panel route over base
+/// field `B` at relative degree `d`.
+///
+/// The generic route spends about $d^2$ base products per extension
+/// product, so it runs $d^2 mkn$ base products. The panel route pays a
+/// fixed panel gather, fold and scatter per call, which those base products
+/// amortise once they fill one L1d-blocked vector panel of the base kernel:
+/// $L \cdot D$ products, for a kernel of $L$ lanes stepping $D$ inner indices
+/// per L1d block. The threshold is therefore $\lceil L D / d^2 \rceil$.
+///
+/// A lane-class base ([`FiniteField::simd_ple_panel_lane`]) takes $L$ from
+/// the vector width and $D$ from the active [`crate::tuning`] blocking
+/// factor of its lane class; a scalar base takes $L = 1$ and $D$ the L1d
+/// capacity of [`HostCaches::detect`] in base elements. With 32-byte
+/// vectors, the conservative byte-lane blocking factor of 256 and $d = 2$,
+/// the threshold is $32 \cdot 256 / 4 = 2048$.
+#[must_use]
+pub fn structural_min_volume<B: FiniteField>(d: usize) -> usize {
+    let tuning = crate::tuning::active();
+    let ple = tuning.ple();
+    let (lanes, depth) = match B::simd_ple_panel_lane() {
+        Some(PlePanelLane::Byte) => (VECTOR_BYTES, ple.panel_byte_lane_max_cols()),
+        Some(PlePanelLane::U16) => (VECTOR_BYTES / 2, ple.panel_u16_lane_max_cols()),
+        None => (
+            1,
+            HostCaches::detect().l1d / std::mem::size_of::<B>().max(1),
+        ),
+    };
+    (lanes * depth).div_ceil((d * d).max(1))
+}
+
+/// Reports the route [`crate::field::matrix::gemm_with_panel_threshold`]
+/// takes for an `m × k` by `k × n` product of elements of `sample`'s field
+/// under `threshold`.
+#[must_use]
+pub fn panel_route<F: PanelCarrier>(
+    sample: &F,
+    m: usize,
+    k: usize,
+    n: usize,
+    threshold: PanelThreshold,
+) -> PanelRoute {
+    let d = sample.relative_degree();
+    let min_volume = match threshold {
+        PanelThreshold::Structural => structural_min_volume::<F::Base>(d),
+        PanelThreshold::MinVolume(volume) => volume,
+        PanelThreshold::Generic => return PanelRoute::Generic,
+    };
+    let volume = m.saturating_mul(k).saturating_mul(n);
+    if volume >= min_volume {
+        PanelRoute::Panels {
+            relative_degree: d,
+            base_products: base_product_count(d),
+        }
+    } else {
+        PanelRoute::Generic
+    }
+}
+
+/// Reusable panel storage for [`panel_gemm`]: the `d` coefficient panels of
+/// each operand and the coefficients of one output cell.
+pub struct PanelWorkspace<B: FiniteField> {
+    a_panels: Vec<FieldMatrix<B>>,
+    b_panels: Vec<FieldMatrix<B>>,
+    cell: Vec<B>,
+}
+
+impl<B: FiniteField> PanelWorkspace<B> {
+    /// An empty workspace; the first [`panel_gemm`] call sizes it.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            a_panels: Vec::new(),
+            b_panels: Vec::new(),
+            cell: Vec::new(),
+        }
+    }
+}
+
+impl<B: FiniteField> Default for PanelWorkspace<B> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `out ← alpha · a · b + beta · out` through [`base_product_count`]`(d)`
+/// base-field products of coefficient panels, for any shape.
+///
+/// `a`, `b` and `out` are views of any row stride. An empty inner dimension
+/// gives `out ← beta · out`, and an empty output is left untouched.
+///
+/// # Panics
+///
+/// Panics if `a.cols() != b.rows()` or `out` is not `a.rows() × b.cols()`,
+/// and wherever the carrier's own arithmetic panics for these operands, as
+/// for elements of different runtime fields.
+///
+/// # Complexity
+///
+/// $K(d)$ base-field products of shape `m × k` by `k × n`, plus
+/// $O(d (mk + kn) + d^2 mn)$ base-field operations for the panels, the
+/// Karatsuba recombination and the fold.
+pub fn panel_gemm<F: PanelCarrier>(
+    alpha: &F,
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    beta: &F,
+    out: &mut MatViewMut<'_, F>,
+    workspace: &mut PanelWorkspace<F::Base>,
+) {
+    let (m, k) = (a.rows(), a.cols());
+    let n = b.cols();
+    assert_eq!(
+        k,
+        b.rows(),
+        "panel_gemm: inner dimensions must match ({} vs {})",
+        k,
+        b.rows()
+    );
+    assert_eq!(
+        (m, n),
+        (out.rows(), out.cols()),
+        "panel_gemm: output shape mismatch (expected {}×{}, got {}×{})",
+        m,
+        n,
+        out.rows(),
+        out.cols()
+    );
+    if m == 0 || n == 0 {
+        return;
+    }
+    if k == 0 {
+        for i in 0..m {
+            for j in 0..n {
+                let v = beta.clone() * out.get(i, j);
+                out.set(i, j, v);
+            }
+        }
+        return;
+    }
+    let template = a.get(0, 0);
+    let d = template.relative_degree();
+    let base_zero = template.coefficient(0).zero_like();
+    gather(a, &template, d, &mut workspace.a_panels);
+    gather(b, &template, d, &mut workspace.b_panels);
+    let mut base_products = 0;
+    let mut coefficients = karatsuba(
+        &workspace.a_panels,
+        &workspace.b_panels,
+        &base_zero,
+        &mut base_products,
+    );
+    fold(&template, d, &mut coefficients, &base_zero);
+    let cell = &mut workspace.cell;
+    let alpha_is_one = alpha.is_one();
+    let beta_is_zero = beta.is_zero();
+    for i in 0..m {
+        for j in 0..n {
+            cell.clear();
+            cell.extend(
+                coefficients[..d]
+                    .iter()
+                    .map(|c| c.as_data_slice()[i * n + j].clone()),
+            );
+            let mut v = F::from_coefficients(&template, cell);
+            if !alpha_is_one {
+                v = alpha.clone() * v;
+            }
+            if !beta_is_zero {
+                v += beta.clone() * out.get(i, j);
+            }
+            out.set(i, j, v);
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    record_panel_observation(d, base_products);
+}
+
+/// The [`FiniteField::try_panel_gemm`] body every carrier shares: runs
+/// [`panel_gemm`] with a fresh workspace when [`panel_route`] selects the
+/// panels for a non-empty shape, and declines otherwise.
+pub(crate) fn offer<F: PanelCarrier>(
+    alpha: &F,
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    beta: &F,
+    out: &mut MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) -> bool {
+    let (m, k, n) = (a.rows(), a.cols(), b.cols());
+    if m == 0 || k == 0 || n == 0 {
+        return false;
+    }
+    if panel_route(&a.get(0, 0), m, k, n, threshold) == PanelRoute::Generic {
+        return false;
+    }
+    panel_gemm(alpha, a, b, beta, out, &mut PanelWorkspace::new());
+    true
+}
+
+/// Expands, inside a carrier's `FiniteField` impl, to the
+/// [`FiniteField::try_panel_gemm`] override that hands the product to
+/// [`offer`]. Builds under `cfg(verify_lean)` keep the declining default.
+macro_rules! panel_gemm_hook {
+    () => {
+        #[cfg(not(verify_lean))]
+        #[inline]
+        fn try_panel_gemm(
+            alpha: &Self,
+            a: &$crate::field::matrix::MatView<'_, Self>,
+            b: &$crate::field::matrix::MatView<'_, Self>,
+            beta: &Self,
+            out: &mut $crate::field::matrix::MatViewMut<'_, Self>,
+            threshold: $crate::field::panel_gemm::PanelThreshold,
+        ) -> bool {
+            $crate::field::panel_gemm::offer(alpha, a, b, beta, out, threshold)
+        }
+    };
+}
+pub(crate) use panel_gemm_hook;
+
+/// Fills `panels[i]` with the coefficients of $t^i$ of `view`, reusing the
+/// panel storage when its shape already matches.
+fn gather<F: PanelCarrier>(
+    view: &MatView<'_, F>,
+    template: &F,
+    d: usize,
+    panels: &mut Vec<FieldMatrix<F::Base>>,
+) {
+    let (rows, cols) = (view.rows(), view.cols());
+    let reusable = panels.len() == d && panels.iter().all(|p| p.shape() == (rows, cols));
+    if !reusable {
+        let zero = template.coefficient(0).zero_like();
+        panels.clear();
+        panels.extend((0..d).map(|_| {
+            FieldMatrix::from_raw_parts(rows, cols, FieldVec::zeros_from(rows * cols, &zero))
+        }));
+    }
+    for r in 0..rows {
+        for (c, element) in view.row_slice(r).iter().enumerate() {
+            template.assert_same_field(element);
+            for (i, panel) in panels.iter_mut().enumerate() {
+                panel.as_data_mut_slice()[r * cols + c].clone_from(element.coefficient(i));
+            }
+        }
+    }
+}
+
+/// The `2d - 1` coefficient matrices of $(\sum_i a_i t^i)(\sum_j b_j t^j)$
+/// from [`base_product_count`]`(d)` base products, counted in `products`.
+fn karatsuba<B: FiniteField>(
+    a: &[FieldMatrix<B>],
+    b: &[FieldMatrix<B>],
+    zero: &B,
+    products: &mut usize,
+) -> Vec<FieldMatrix<B>> {
+    let d = a.len();
+    debug_assert_eq!(d, b.len());
+    match d {
+        1 => vec![base_product(&a[0], &b[0], products)],
+        2 => {
+            let p0 = base_product(&a[0], &b[0], products);
+            let p2 = base_product(&a[1], &b[1], products);
+            let mut p1 = base_product(&sum(&a[0], &a[1]), &sum(&b[0], &b[1]), products);
+            sub_assign(&mut p1, &p0);
+            sub_assign(&mut p1, &p2);
+            vec![p0, p1, p2]
+        }
+        3 => {
+            let p0 = base_product(&a[0], &b[0], products);
+            let p1 = base_product(&a[1], &b[1], products);
+            let p2 = base_product(&a[2], &b[2], products);
+            let mut p01 = base_product(&sum(&a[0], &a[1]), &sum(&b[0], &b[1]), products);
+            let mut p02 = base_product(&sum(&a[0], &a[2]), &sum(&b[0], &b[2]), products);
+            let mut p12 = base_product(&sum(&a[1], &a[2]), &sum(&b[1], &b[2]), products);
+            sub_assign(&mut p01, &p0);
+            sub_assign(&mut p01, &p1);
+            sub_assign(&mut p02, &p0);
+            sub_assign(&mut p02, &p2);
+            add_assign(&mut p02, &p1);
+            sub_assign(&mut p12, &p1);
+            sub_assign(&mut p12, &p2);
+            vec![p0, p01, p02, p12, p2]
+        }
+        _ => {
+            let h = d.div_ceil(2);
+            let (a_lo, a_hi) = a.split_at(h);
+            let (b_lo, b_hi) = b.split_at(h);
+            let low = karatsuba(a_lo, b_lo, zero, products);
+            let high = karatsuba(a_hi, b_hi, zero, products);
+            let a_mid: Vec<_> = (0..h).map(|i| sum_padded(&a_lo[i], a_hi.get(i))).collect();
+            let b_mid: Vec<_> = (0..h).map(|i| sum_padded(&b_lo[i], b_hi.get(i))).collect();
+            let mut mid = karatsuba(&a_mid, &b_mid, zero, products);
+            for (i, term) in mid.iter_mut().enumerate() {
+                sub_assign(term, &low[i]);
+                if let Some(high_term) = high.get(i) {
+                    sub_assign(term, high_term);
+                }
+            }
+            let (rows, cols) = low[0].shape();
+            let mut out: Vec<_> = (0..2 * d - 1)
+                .map(|_| {
+                    FieldMatrix::from_raw_parts(rows, cols, FieldVec::zeros_from(rows * cols, zero))
+                })
+                .collect();
+            for (i, term) in low.iter().enumerate() {
+                add_assign(&mut out[i], term);
+            }
+            for (i, term) in high.iter().enumerate() {
+                add_assign(&mut out[i + 2 * h], term);
+            }
+            for (i, term) in mid.iter().enumerate() {
+                add_assign(&mut out[i + h], term);
+            }
+            out
+        }
+    }
+}
+
+/// Rewrites $t^h$ for $h \ge d$ by $t^d = -\sum_{i<d} f_i t^i$, from the top
+/// coefficient down, leaving the reduced coefficients in `coefficients[..d]`.
+fn fold<F: PanelCarrier>(
+    template: &F,
+    d: usize,
+    coefficients: &mut [FieldMatrix<F::Base>],
+    zero: &F::Base,
+) {
+    let negated: Vec<F::Base> = (0..d).map(|i| -template.modulus_coefficient(i)).collect();
+    let mut scratch = zero.clone();
+    for high in (d..coefficients.len()).rev() {
+        let (low, top) = coefficients.split_at_mut(high);
+        let top = &top[0];
+        for (i, factor) in negated.iter().enumerate() {
+            if factor.is_zero() {
+                continue;
+            }
+            let target = &mut low[high - d + i];
+            for (x, y) in target
+                .as_data_mut_slice()
+                .iter_mut()
+                .zip(top.as_data_slice())
+            {
+                x.mul_add_assign(factor, y, &mut scratch);
+            }
+        }
+    }
+}
+
+fn base_product<B: FiniteField>(
+    x: &FieldMatrix<B>,
+    y: &FieldMatrix<B>,
+    products: &mut usize,
+) -> FieldMatrix<B> {
+    *products += 1;
+    gemm(x, y)
+}
+
+fn sum<B: FiniteField>(x: &FieldMatrix<B>, y: &FieldMatrix<B>) -> FieldMatrix<B> {
+    let mut out = x.clone();
+    add_assign(&mut out, y);
+    out
+}
+
+fn sum_padded<B: FiniteField>(x: &FieldMatrix<B>, y: Option<&FieldMatrix<B>>) -> FieldMatrix<B> {
+    match y {
+        Some(y) => sum(x, y),
+        None => x.clone(),
+    }
+}
+
+fn add_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
+    for (x, y) in dst.as_data_mut_slice().iter_mut().zip(src.as_data_slice()) {
+        *x += y;
+    }
+}
+
+fn sub_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
+    for (x, y) in dst.as_data_mut_slice().iter_mut().zip(src.as_data_slice()) {
+        *x = x.clone() - y;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static OBSERVED_RELATIVE_DEGREE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(test, feature = "test-support"))]
+static OBSERVED_BASE_PRODUCTS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(any(test, feature = "test-support"))]
+fn record_panel_observation(d: usize, base_products: usize) {
+    OBSERVED_RELATIVE_DEGREE.store(d, Ordering::Relaxed);
+    OBSERVED_BASE_PRODUCTS.store(base_products, Ordering::Relaxed);
+}
+
+/// Clears the test-support observation of the last completed
+/// [`panel_gemm`] call.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_panel_observation() {
+    record_panel_observation(0, 0);
+}
+
+/// The route of the last completed [`panel_gemm`] call since
+/// [`reset_panel_observation`], with the base products it actually ran;
+/// `None` when none completed. A tower's outermost call completes last.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn last_panel_observation() -> Option<PanelRoute> {
+    match OBSERVED_RELATIVE_DEGREE.load(Ordering::Relaxed) {
+        0 => None,
+        relative_degree => Some(PanelRoute::Panels {
+            relative_degree,
+            base_products: OBSERVED_BASE_PRODUCTS.load(Ordering::Relaxed),
+        }),
+    }
+}

@@ -10,6 +10,7 @@ pub mod irreducibility;
 pub mod matrix;
 pub mod modulus_select;
 pub mod ntt;
+pub mod panel_gemm;
 pub mod ple;
 pub mod poly;
 pub mod poly_interpolate;

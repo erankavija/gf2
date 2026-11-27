@@ -249,6 +249,26 @@ pub trait FiniteField:
         false
     }
 
+    /// Hook that computes `out ← alpha · a · b + beta · out` through
+    /// base-field products of coefficient panels when
+    /// [`crate::field::panel_gemm::panel_route`] selects them under
+    /// `threshold`, returning `true`; the default declines with `false`,
+    /// leaving `out` untouched. The extension carriers enable it through
+    /// [`crate::field::panel_gemm::PanelCarrier`].
+    #[doc(hidden)]
+    #[inline]
+    fn try_panel_gemm(
+        alpha: &Self,
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &crate::field::matrix::MatView<'_, Self>,
+        beta: &Self,
+        out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        threshold: crate::field::panel_gemm::PanelThreshold,
+    ) -> bool {
+        let _ = (alpha, a, b, beta, out, threshold);
+        false
+    }
+
     /// Non-allocating probe: `true` when callers should allocate contiguous
     /// operand scratch for
     /// [`try_simd_gemm_classical`](Self::try_simd_gemm_classical) or

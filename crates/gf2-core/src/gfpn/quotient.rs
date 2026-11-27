@@ -60,6 +60,7 @@ use crate::field::extension::{
     FieldId, FieldIdentity, ModulusId,
 };
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
+use crate::field::panel_gemm::PanelCarrier;
 use crate::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
 
 struct QuotientParams<F: FieldIdentity> {
@@ -953,6 +954,8 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         self.inverse_euclid()
     }
 
+    crate::field::panel_gemm::panel_gemm_hook!();
+
     fn zero_like(&self) -> Self {
         QuotientElement {
             coefficients: vec![self.params.base_zero.clone(); self.params.degree],
@@ -1040,6 +1043,37 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         for coefficient in &mut self.coefficients {
             coefficient.neg_assign();
         }
+    }
+}
+
+impl<F: FieldIdentity> PanelCarrier for QuotientElement<F> {
+    type Base = F;
+
+    fn relative_degree(&self) -> usize {
+        self.params.degree
+    }
+
+    fn coefficient(&self, index: usize) -> &F {
+        &self.coefficients[index]
+    }
+
+    fn modulus_coefficient(&self, index: usize) -> F {
+        assert!(
+            index < self.params.degree,
+            "modulus index {index} out of range"
+        );
+        self.params.modulus.coeff(index)
+    }
+
+    fn from_coefficients(template: &Self, coefficients: &[F]) -> Self {
+        QuotientElement {
+            coefficients: coefficients.to_vec(),
+            params: Arc::clone(&template.params),
+        }
+    }
+
+    fn assert_same_field(&self, other: &Self) {
+        self.assert_compatible(other);
     }
 }
 
@@ -1724,6 +1758,8 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
         Some(<Self as ConstField>::zero())
     }
 
+    crate::field::panel_gemm::panel_gemm_hook!();
+
     /// Static cardinality hint `floor(log2(p^(d R)))`, computed from the
     /// characteristic and absolute degree so that it stays exact for an odd
     /// characteristic and answers `None` instead of panicking when the order
@@ -1784,6 +1820,30 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
 
     fn max_unreduced_additions() -> usize {
         (C::BaseField::max_unreduced_additions() / R).max(1)
+    }
+}
+
+impl<const R: usize, C: ConstQuotientConfig<R>> PanelCarrier for ConstQuotient<R, C> {
+    type Base = C::BaseField;
+
+    #[inline]
+    fn relative_degree(&self) -> usize {
+        R
+    }
+
+    #[inline]
+    fn coefficient(&self, index: usize) -> &C::BaseField {
+        &self.coefficients[index]
+    }
+
+    #[inline]
+    fn modulus_coefficient(&self, index: usize) -> C::BaseField {
+        C::MODULUS[index]
+    }
+
+    #[inline]
+    fn from_coefficients(_template: &Self, coefficients: &[C::BaseField]) -> Self {
+        Self::new(std::array::from_fn(|index| coefficients[index]))
     }
 }
 

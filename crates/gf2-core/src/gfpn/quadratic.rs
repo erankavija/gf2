@@ -6,6 +6,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
 
+use crate::field::panel_gemm::PanelCarrier;
 use crate::field::{ConstField, FiniteField};
 
 use super::ExtConfig;
@@ -492,6 +493,41 @@ impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
     /// `C::BaseField::max_unreduced_additions`.
     fn max_unreduced_additions() -> usize {
         C::BaseField::max_unreduced_additions()
+    }
+
+    crate::field::panel_gemm::panel_gemm_hook!();
+}
+
+/// The binomial modulus $t^2 - \beta$ of the tower.
+impl<C: ExtConfig> PanelCarrier for QuadraticExt<C> {
+    type Base = C::BaseField;
+
+    #[inline]
+    fn relative_degree(&self) -> usize {
+        2
+    }
+
+    #[inline]
+    fn coefficient(&self, index: usize) -> &C::BaseField {
+        match index {
+            0 => &self.c0,
+            1 => &self.c1,
+            _ => panic!("QuadraticExt coefficient index {index} out of range"),
+        }
+    }
+
+    #[inline]
+    fn modulus_coefficient(&self, index: usize) -> C::BaseField {
+        match index {
+            0 => -C::mul_by_non_residue(C::BaseField::one()),
+            1..2 => C::BaseField::zero(),
+            _ => panic!("QuadraticExt modulus index {index} out of range"),
+        }
+    }
+
+    #[inline]
+    fn from_coefficients(_template: &Self, coefficients: &[C::BaseField]) -> Self {
+        Self::new(coefficients[0], coefficients[1])
     }
 }
 
