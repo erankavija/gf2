@@ -18,7 +18,7 @@ pub use crate::field::ple::Permutation;
 /// Basis of column vectors for the `cyclic_decomposition` reduce loop, held
 /// in a field-specific packed form. A field without one returns `None` from
 /// `try_make_basis_reducer`.
-pub trait BasisReducer<F: FiniteField>: Send {
+pub trait BasisReducer<F: FiniteField> {
     /// Appends `col`, which has a non-zero entry, as basis column `self.len()`.
     fn push_col(&mut self, col: &[F]);
 
@@ -50,7 +50,7 @@ pub trait BasisReducer<F: FiniteField>: Send {
 /// A matrix packed once for the repeated matvec products of
 /// `cyclic_decomposition` and `wiedemann_minpoly_attempt`. A field without
 /// one returns `None` from `try_prepack_matvec`.
-pub trait PackedMatvec<F: FiniteField>: Send {
+pub trait PackedMatvec<F: FiniteField> {
     /// Computes `out = A · x` using the pre-packed matrix. The caller
     /// guarantees `x.len() == k` and `out.len() == m` where `m, k` were
     /// the shape passed to `try_prepack_matvec`.
@@ -67,7 +67,7 @@ pub trait PackedMatvec<F: FiniteField>: Send {
 ///
 /// A field without an implementation returns `None` from
 /// `try_make_chain_poly_arith`.
-pub trait ChainPolyArith<F: FiniteField>: Send {
+pub trait ChainPolyArith<F: FiniteField> {
     /// Appends the constant polynomial `1` as the first chain entry.
     fn push_one(&mut self);
 

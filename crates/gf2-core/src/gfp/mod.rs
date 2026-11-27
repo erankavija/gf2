@@ -609,9 +609,12 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// reduce loop. Returns `None` when no SIMD fast path is available.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn try_make_basis_reducer(
+    fn try_make_basis_reducer<'a>(
         n: usize,
-    ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self>>> {
+    ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
+    where
+        Self: 'a,
+    {
         simd_ops::fp_try_make_basis_reducer::<P>(n)
     }
 
@@ -621,9 +624,12 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// caller falls back to the scalar `FieldPoly` path.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn try_make_chain_poly_arith(
+    fn try_make_chain_poly_arith<'a>(
         n: usize,
-    ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Self>>> {
+    ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Self> + 'a>>
+    where
+        Self: 'a,
+    {
         simd_ops::fp_try_make_chain_poly_arith::<P>(n)
     }
 
@@ -667,11 +673,14 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// `wiedemann_minpoly_attempt`) reuse the pack across their matvecs.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn try_prepack_matvec(
+    fn try_prepack_matvec<'a>(
         a: &[Self],
         m: usize,
         k: usize,
-    ) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Self>>> {
+    ) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Self> + 'a>>
+    where
+        Self: 'a,
+    {
         simd_ops::fp_try_prepack_matvec::<P>(a, m, k)
     }
 

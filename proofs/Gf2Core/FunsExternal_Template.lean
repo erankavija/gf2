@@ -154,7 +154,7 @@ axiom field.traits.FiniteField.reduce_product_sum_wide.default
   Clause0_Wide → Result Self
 
 /-- [gf2_core::field::traits::FiniteField::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 415:4-417:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 435:4-437:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.theorem_4_operand_bound.default
