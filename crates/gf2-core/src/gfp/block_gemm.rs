@@ -12,8 +12,8 @@
 //! operand.
 //!
 //! Accumulation follows the delayed reduction of
-//! [`FiniteField::mul_product_sum_wide`]: a chunk of at most
-//! [`FiniteField::max_unreduced_additions`] raw products fits in `u128`
+//! [`FiniteField::mul_product_sum_wide`](crate::field::FiniteField::mul_product_sum_wide): a chunk of at most
+//! [`FiniteField::max_unreduced_additions`](crate::field::FiniteField::max_unreduced_additions) raw products fits in `u128`
 //! (at least four for every supported prime $P < 2^{63}$). At a chunk
 //! boundary the high and low words of each accumulator are added into two
 //! `u128` sums, `H` and `L`, so the chunk loop carries no modular reduction.
@@ -32,7 +32,7 @@
 //! The kernel is portable integer code and runs on every host at every
 //! non-empty shape: packing `b_t` costs `n · k` copies against `m · n · k`
 //! multiply-adds, and a ragged last panel runs a narrower block instead of
-//! padding. `Fp`'s [`FiniteField::gemm_capability`] reports [`BLOCK_COLS`]
+//! padding. `Fp`'s [`FiniteField::gemm_capability`](crate::field::FiniteField::gemm_capability) reports [`BLOCK_COLS`]
 //! as the lane width for the primes it serves, which sets the structural
 //! threshold of the extension-field panel route
 //! ([`crate::field::panel_gemm::structural_min_volume`]); callers override
@@ -41,17 +41,30 @@
 
 use super::montgomery::{redc, MontConsts};
 use super::{simd_ops, use_specialized_storage, Fp};
-use crate::field::FiniteField;
 
 /// Output cells of one register block: the accumulators of one row of `a`
 /// against this many packed columns of `b_t` live in registers together.
 pub(crate) const BLOCK_COLS: usize = 4;
 
+/// Raw products per accumulator chunk: the bound of
+/// [`Fp::max_unreduced_additions`], capped so that a chunk of
+/// [`BLOCK_COLS`] interleaved columns still has a `usize` stride. A
+/// compile-time constant, so the chunk loops carry no division.
+pub(crate) const fn chunk_len<const P: u64>() -> usize {
+    let max_product = (P as u128 - 1) * (P as u128 - 1);
+    let bound = u128::MAX / max_product;
+    let cap = (usize::MAX / BLOCK_COLS) as u128;
+    if bound > cap {
+        cap as usize
+    } else {
+        bound as usize
+    }
+}
+
 /// Whether [`try_gemm`] serves `P`: Montgomery storage, excluding `P = 2`
 /// and primes served by an existing whole-product kernel on this build and host.
 ///
-/// The chunk length is [`Fp::max_unreduced_additions`], capped at the row
-/// length. The bound's minimum over supported primes is four, so a full
+/// The chunk length is [`chunk_len`]. The bound's minimum over supported primes is four, so a full
 /// chunk supplies at least one product per output cell in a register block
 /// before flushing its high and low words; no chunk-length decline is needed.
 #[inline]
@@ -120,19 +133,16 @@ pub(crate) fn try_gemm<const P: u64>(
     assert_eq!(a.len(), m * k, "block_gemm: a shape");
     assert_eq!(b_t.len(), n * k, "block_gemm: b_t shape");
     assert_eq!(out.len(), m * n, "block_gemm: out shape");
-    // Small moduli can have kmax = usize::MAX; cap before multiplying by
-    // the panel width so the chunk stride fits whenever the panel does.
-    let chunk = Fp::<P>::max_unreduced_additions().min(k);
 
     PANEL_SCRATCH.with_borrow_mut(|panel| {
         for j0 in (0..n).step_by(BLOCK_COLS) {
             let width = BLOCK_COLS.min(n - j0);
             pack_panel(&b_t[j0 * k..(j0 + width) * k], k, width, panel);
             match width {
-                BLOCK_COLS => rows::<P, BLOCK_COLS>(a, panel, m, k, n, j0, chunk, out),
-                3 => rows::<P, 3>(a, panel, m, k, n, j0, chunk, out),
-                2 => rows::<P, 2>(a, panel, m, k, n, j0, chunk, out),
-                _ => rows::<P, 1>(a, panel, m, k, n, j0, chunk, out),
+                BLOCK_COLS => rows::<P, BLOCK_COLS>(a, panel, m, k, n, j0, out),
+                3 => rows::<P, 3>(a, panel, m, k, n, j0, out),
+                2 => rows::<P, 2>(a, panel, m, k, n, j0, out),
+                _ => rows::<P, 1>(a, panel, m, k, n, j0, out),
             }
         }
     });
@@ -159,11 +169,10 @@ fn rows<const P: u64, const W: usize>(
     k: usize,
     n: usize,
     j0: usize,
-    chunk: usize,
     out: &mut [Fp<P>],
 ) {
     for i in 0..m {
-        let cells = block::<P, W>(&a[i * k..(i + 1) * k], panel, chunk);
+        let cells = block::<P, W>(&a[i * k..(i + 1) * k], panel);
         for (slot, raw) in out[i * n + j0..i * n + j0 + W].iter_mut().zip(cells) {
             *slot = Fp::from_raw_storage(raw);
         }
@@ -175,7 +184,18 @@ fn rows<const P: u64, const W: usize>(
 /// Kept out of line so that its register allocation does not depend on the
 /// caller it would otherwise be inlined into.
 #[inline(never)]
-fn block<const P: u64, const W: usize>(a_row: &[Fp<P>], panel: &[u64], chunk: usize) -> [u64; W] {
+fn block<const P: u64, const W: usize>(a_row: &[Fp<P>], panel: &[u64]) -> [u64; W] {
+    block_chunked::<P, W>(a_row, panel, const { chunk_len::<P>() })
+}
+
+/// [`block`] with an explicit chunk length; inlined so that `block`'s
+/// constant chunk length folds into the loops.
+#[inline(always)]
+fn block_chunked<const P: u64, const W: usize>(
+    a_row: &[Fp<P>],
+    panel: &[u64],
+    chunk: usize,
+) -> [u64; W] {
     let mut high = [0u128; W];
     let mut low = [0u128; W];
     for (a_chunk, b_chunk) in a_row.chunks(chunk).zip(panel.chunks(chunk * W)) {
@@ -222,6 +242,7 @@ mod tests {
     use super::*;
     use crate::field::matrix::{gemm, FieldMatrix};
     use crate::field::ConstField;
+    use crate::field::FiniteField;
 
     // 2^32 - 5: deterministic u64 Miller–Rabin prime; generic shape, hence Montgomery.
     const P32: u64 = 4_294_967_291;
@@ -302,6 +323,17 @@ mod tests {
     }
 
     #[test]
+    fn chunk_length_is_the_delayed_reduction_bound() {
+        assert_eq!(chunk_len::<P62>(), Fp::<P62>::max_unreduced_additions());
+        assert_eq!(chunk_len::<P63>(), Fp::<P63>::max_unreduced_additions());
+        assert_eq!(
+            chunk_len::<P32>(),
+            Fp::<P32>::max_unreduced_additions().min(usize::MAX / BLOCK_COLS)
+        );
+        assert!(chunk_len::<P32>().checked_mul(BLOCK_COLS).is_some());
+    }
+
+    #[test]
     fn kernel_matches_scalar_route_at_word_boundaries_p63() {
         check_word_boundaries::<P63>();
     }
@@ -353,7 +385,7 @@ mod tests {
             let b = matrix::<P>(BLOCK_COLS, k, 19);
             let mut panel = Vec::new();
             pack_panel(b.as_data_slice(), k, BLOCK_COLS, &mut panel);
-            let got = block::<P, BLOCK_COLS>(&a, &panel, BLOCK_COLS);
+            let got = block_chunked::<P, BLOCK_COLS>(&a, &panel, BLOCK_COLS);
             for (j, raw) in got.into_iter().enumerate() {
                 let expected = (0..k).fold(Fp::<P>::zero(), |sum, l| sum + a[l] * b.get(j, l));
                 assert_eq!(Fp::<P>::from_raw_storage(raw), expected);
