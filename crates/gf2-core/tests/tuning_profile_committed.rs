@@ -151,6 +151,7 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
     let stated = stated_selector_fields(MEASURED_OWNER);
     let omitted = BTreeSet::from([
         "charpoly.keller_gehrig_min_dim".to_owned(),
+        "charpoly.minpoly_early_stop_bits".to_owned(),
         "ple.panel_byte_lane_max_cols".to_owned(),
         "ple.panel_u16_lane_max_cols".to_owned(),
         "prime_route.f32_k_chunk_cap".to_owned(),

@@ -15,6 +15,7 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use gf2_core::field::charpoly::minpoly_route;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
@@ -427,6 +428,28 @@ fn quotient_element_over_runtime_base_matches_generic() {
         |s| field.element(vec![inner(s), inner(s + 2)]).unwrap(),
         &[0, 1, 33],
         false,
+    );
+}
+
+/// The conservative early-stop window is the smallest `δ` with
+/// `h δ ≥ ⌊log₂ n⌋ + 2` for the cardinality hint `h`, and `h = 1` without one.
+#[test]
+fn early_stop_window_derives_from_the_hint() {
+    assert_eq!(
+        minpoly_route::<ConstQuotient<5, Gf243>>(256).early_stop_window,
+        2
+    );
+    assert_eq!(
+        minpoly_route::<ConstQuotient<3, Gf343>>(256).early_stop_window,
+        2
+    );
+    assert_eq!(
+        minpoly_route::<ConstQuotient<4, P62Quartic>>(256).early_stop_window,
+        1
+    );
+    assert_eq!(
+        minpoly_route::<QuotientElement<Fp<5>>>(256).early_stop_window,
+        10
     );
 }
 

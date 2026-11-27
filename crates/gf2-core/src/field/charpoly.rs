@@ -1058,15 +1058,59 @@ impl<F: FiniteField> BerlekampMassey<F> {
     }
 }
 
-/// Zero discrepancies in a row after which a Krylov sequence of order `n`
-/// offers its Berlekamp–Massey polynomial for certification: the smallest
-/// `δ` with `2^(h δ) ≥ 2n` for the cardinality hint `h` (`h = 1` without
-/// one), so that a run of `δ` zero discrepancies the true recurrence does
-/// not explain has heuristic probability at most `1 / (2n)`.
-fn early_termination_margin<F: FiniteField>(n: usize) -> usize {
-    let h = F::cardinality_log2_hint().unwrap_or(1).max(1) as usize;
-    let bits = (usize::BITS - (2 * n).leading_zeros()) as usize;
-    bits.div_ceil(h).max(1)
+/// Conservative default for `charpoly.minpoly_early_stop_bits()`, consumed
+/// by [`crate::tuning::CoreTuning::CONSERVATIVE`]: the confidence margin `b`
+/// of the early-stop window that [`minpoly_route`] reports.
+///
+/// Every `usize` is admissible. A window `δ` of zero discrepancies the true
+/// recurrence does not explain has heuristic probability `q^(-δ)`, and `δ`
+/// is the smallest with `2^(h δ) ≥ 2^b · 2^⌊log₂ n⌋ · 2` for the
+/// cardinality hint `h`; `b = 1` bounds a premature offer by about
+/// `1 / (2n)`, and a large `b` disables early termination.
+pub const MINPOLY_EARLY_STOP_BITS: usize = 1;
+
+/// The arm of [`FieldMatrix::minpoly`] at a given field and order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MinpolyArm {
+    /// `2^h > n` for the cardinality hint `h`: scalar Wiedemann with a
+    /// second projection, then the multi-seed path.
+    ScalarWiedemann,
+    /// The field's extension-field Wiedemann hook when it has one, then
+    /// multi-seed Wiedemann and the Krylov cyclic decomposition.
+    MultiSeed,
+}
+
+/// The [`FieldMatrix::minpoly`] route at a given field and order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MinpolyRoute {
+    /// The arm the dispatcher tries first.
+    pub arm: MinpolyArm,
+    /// Zero discrepancies in a row after which a Krylov sequence offers its
+    /// Berlekamp–Massey polynomial for certification.
+    pub early_stop_window: usize,
+}
+
+/// Reports the [`FieldMatrix::minpoly`] route over `F` at order `n`.
+///
+/// The early-stop window is the smallest `δ ≥ 1` with
+/// `h δ ≥ ⌊log₂ n⌋ + 1 + b`, for the cardinality hint `h` (`h = 1` without
+/// one) and the active `charpoly.minpoly_early_stop_bits()` profile value
+/// `b` (conservative default [`MINPOLY_EARLY_STOP_BITS`]).
+#[must_use]
+pub fn minpoly_route<F: FiniteField>(n: usize) -> MinpolyRoute {
+    let hint = F::cardinality_log2_hint();
+    let gate = n >= 2 && hint.is_some_and(|log_q| log_q > 63 || (1u64 << log_q) > n as u64);
+    let h = hint.unwrap_or(1).max(1) as usize;
+    let order_bits = (usize::BITS - n.leading_zeros()) as usize;
+    let bits = tuning::active().charpoly().minpoly_early_stop_bits();
+    MinpolyRoute {
+        arm: if gate {
+            MinpolyArm::ScalarWiedemann
+        } else {
+            MinpolyArm::MultiSeed
+        },
+        early_stop_window: order_bits.saturating_add(bits).div_ceil(h).max(1),
+    }
 }
 
 /// Outcome of [`krylov_sequence`].
@@ -1081,7 +1125,7 @@ enum KrylovSequence<F: FiniteField> {
 
 /// Runs Berlekamp–Massey on `s_k = ⟨v, A^k · u⟩`, `k ≤ 2n`.
 ///
-/// With `early`, the first time the last [`early_termination_margin`]
+/// With `early`, the first time the last [`MinpolyRoute::early_stop_window`]
 /// discrepancies are zero, `2L + δ` terms are in and `0 < L < n`, the
 /// current polynomial `q` goes to [`annihilates`]; when it passes, the
 /// sequence stops. That stop is sound: the sequence's minimal generator `g`
@@ -1098,7 +1142,7 @@ fn krylov_sequence<F: FiniteField>(
     let n = driver.rows;
     let seq_len = 2 * n + 1;
     let mut bm = BerlekampMassey::new(u.get(0).zero_like());
-    let delta = early_termination_margin::<F>(n);
+    let delta = minpoly_route::<F>(n).early_stop_window;
     let mut offered = !early;
     let mut rejected = None;
     let mut cur = u;
@@ -1525,25 +1569,21 @@ fn minpoly_dispatch<F: FiniteField>(a: &FieldMatrix<F>, packed: bool) -> FieldPo
     let n = a.rows();
 
     if n >= 2 {
-        if let Some(log_q) = F::cardinality_log2_hint() {
-            // `q ≥ 2^log_q > n` gives per-attempt success probability
-            // ≥ 1 − n/q > 0.
-            let gate_passes = if log_q > 63 {
-                true
-            } else {
-                (1u64 << log_q) > n as u64
-            };
-            if gate_passes {
+        // `q ≥ 2^h > n` gives per-attempt success probability ≥ 1 − n/q > 0.
+        match minpoly_route::<F>(n).arm {
+            MinpolyArm::ScalarWiedemann => {
                 for retry in 0..WIEDEMANN_MAX_RETRIES {
                     let seed = WIEDEMANN_DEFAULT_SEED.wrapping_add(retry as u64);
                     if let Some(m) = wiedemann_minpoly_attempt(a, seed, packed) {
                         return m;
                     }
                 }
-                // Wiedemann exhausted — fall through to cyclic-LCM.
-            } else {
-                if let Some(m) = F::try_extension_wiedemann_minpoly(a) {
-                    return m;
+            }
+            MinpolyArm::MultiSeed => {
+                if F::cardinality_log2_hint().is_some() {
+                    if let Some(m) = F::try_extension_wiedemann_minpoly(a) {
+                        return m;
+                    }
                 }
             }
         }

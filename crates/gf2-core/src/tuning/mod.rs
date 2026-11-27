@@ -344,6 +344,8 @@ pub enum ProfileField {
     DotChunkLen,
     /// The Keller-Gehrig dimension threshold.
     KellerGehrigMinDim,
+    /// The minimal-polynomial early-stop confidence margin.
+    MinpolyEarlyStopBits,
     /// The F32 prime-route threshold.
     F32MinPrime,
     /// The F32 column-count threshold.
@@ -401,6 +403,7 @@ impl ProfileField {
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
             Self::DotChunkLen => "dot_chunk_len",
             Self::KellerGehrigMinDim => "keller_gehrig_min_dim",
+            Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
             Self::F32MinPrime => "f32_min_prime",
             Self::F32MinCols => "f32_min_cols",
             Self::F64MinCols => "f64_min_cols",
@@ -1158,10 +1161,11 @@ impl FieldVecSelectors {
     }
 }
 
-/// Selector values for characteristic-polynomial algorithms.
+/// Selector values for characteristic- and minimal-polynomial algorithms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CharpolySelectors {
     keller_gehrig_min_dim: usize,
+    minpoly_early_stop_bits: usize,
 }
 
 impl CharpolySelectors {
@@ -1169,16 +1173,28 @@ impl CharpolySelectors {
     ///
     /// Every `usize` dimension is admissible: zero takes the Keller-Gehrig arm
     /// at every dimension and `usize::MAX` disables it, which is the value the
-    /// conservative table carries.
-    pub fn try_new(keller_gehrig_min_dim: usize) -> Result<Self, ProfileError> {
+    /// conservative table carries. Every early-stop margin is admissible; see
+    /// [`crate::field::charpoly::MINPOLY_EARLY_STOP_BITS`].
+    pub fn try_new(
+        keller_gehrig_min_dim: usize,
+        minpoly_early_stop_bits: usize,
+    ) -> Result<Self, ProfileError> {
         Ok(Self {
             keller_gehrig_min_dim,
+            minpoly_early_stop_bits,
         })
     }
 
     /// Returns the minimum dimension for Keller-Gehrig dispatch.
     pub fn keller_gehrig_min_dim(&self) -> usize {
         self.keller_gehrig_min_dim
+    }
+
+    /// Returns the confidence margin, in bits, from which
+    /// [`crate::field::charpoly::minpoly_route`] derives the early-stop
+    /// window of the minimal-polynomial Krylov sequences.
+    pub fn minpoly_early_stop_bits(&self) -> usize {
+        self.minpoly_early_stop_bits
     }
 }
 
@@ -1387,6 +1403,7 @@ impl CoreSelectors {
         },
         charpoly: CharpolySelectors {
             keller_gehrig_min_dim: crate::field::charpoly::KG_DISPATCH_MIN_N,
+            minpoly_early_stop_bits: crate::field::charpoly::MINPOLY_EARLY_STOP_BITS,
         },
         polynomial: PolynomialSelectors {
             karatsuba_min_degree: crate::field::poly::KARATSUBA_THRESHOLD,
@@ -1569,7 +1586,7 @@ struct CorePresence {
 impl CorePresence {
     const COMPLETE: Self = Self {
         families: (1 << 13) - 1,
-        fields: (1 << 40) - 1,
+        fields: (1 << 41) - 1,
     };
 
     const fn family(self, bit: u16) -> bool {
@@ -1866,6 +1883,12 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .charpoly
                     .keller_gehrig_min_dim,
             ),
+            section_optional(charpoly.minpoly_early_stop_bits)?.unwrap_or(
+                CoreTuning::CONSERVATIVE
+                    .selectors
+                    .charpoly
+                    .minpoly_early_stop_bits,
+            ),
         )
         .map_err(core_section_error)?;
         let polynomial = PolynomialSelectors::try_new(
@@ -2075,7 +2098,11 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         ]
     );
     family!(field_vec, 1 << 8, [dot_chunk_len => 1 << 27]);
-    family!(charpoly, 1 << 9, [keller_gehrig_min_dim => 1 << 28]);
+    family!(
+        charpoly,
+        1 << 9,
+        [keller_gehrig_min_dim => 1 << 28, minpoly_early_stop_bits => 1 << 40]
+    );
     family!(
         polynomial,
         1 << 10,
@@ -2206,7 +2233,10 @@ fn encode_core_body(
     family!(
         "charpoly",
         1 << 9,
-        ["keller_gehrig_min_dim" => 1 << 28 => selectors.charpoly.keller_gehrig_min_dim]
+        [
+            "keller_gehrig_min_dim" => 1 << 28 => selectors.charpoly.keller_gehrig_min_dim,
+            "minpoly_early_stop_bits" => 1 << 40 => selectors.charpoly.minpoly_early_stop_bits,
+        ]
     );
     family!(
         "polynomial",
@@ -2466,6 +2496,7 @@ struct JsonFieldVec {
 #[serde(default, deny_unknown_fields)]
 struct JsonCharpoly {
     keller_gehrig_min_dim: Present<usize>,
+    minpoly_early_stop_bits: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
