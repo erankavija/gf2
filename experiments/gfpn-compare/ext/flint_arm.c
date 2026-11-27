@@ -54,6 +54,19 @@ DEFINE_IO(fq_nmod, nmod_poly, nmod_poly_init(p, a->p))
 DEFINE_IO(fq_zech, nmod_poly, nmod_poly_init(p, a->p))
 DEFINE_IO(fq, fmpz_poly, fmpz_poly_init(p))
 
+/* FLINT's dense products call the BLAS it was built with; OpenBLAS keeps its
+   own thread pool, so its count is set with FLINT's. Weak, because a build
+   against another BLAS lacks these symbols. */
+extern void openblas_set_num_threads(int) __attribute__((weak));
+extern int openblas_get_num_threads(void) __attribute__((weak));
+
+static int applied_workers(void) {
+    int workers = flint_get_num_threads();
+    if (openblas_get_num_threads && openblas_get_num_threads() != workers)
+        die("OpenBLAS thread count differs from FLINT's");
+    return workers;
+}
+
 typedef enum { PRODUCT_AUTO, PRODUCT_KS, PRODUCT_CLASSICAL } product;
 
 #define DEFINE_ARM(T)                                                                              \
@@ -150,7 +163,7 @@ typedef enum { PRODUCT_AUTO, PRODUCT_KS, PRODUCT_CLASSICAL } product;
                 T##_mat_clear(E, ctx);                                                             \
             }                                                                                      \
         } while (total < a->minimum_ns);                                                           \
-        reply(a, calls, total, flint_get_num_threads());                                           \
+        reply(a, calls, total, applied_workers());                                             \
         T##_clear(coeff, ctx);                                                                     \
         T##_poly_clear(poly, ctx);                                                                 \
         flint_free(perm);                                                                          \
@@ -181,6 +194,8 @@ int main(int argc, char **argv) {
         !operation_is(&a, ARM_CHARPOLY) && !operation_is(&a, ARM_MINPOLY))
         return ineligible(&a, "not provided natively");
     flint_set_num_threads(a.workers);
+    if (openblas_set_num_threads)
+        openblas_set_num_threads(a.workers);
     int result;
     if (!strcmp(a.repr, "fq")) {
         fmpz_mod_ctx_t prime;

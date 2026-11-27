@@ -163,7 +163,10 @@ experiments/gfpn-compare/run.sh indicate '7^2/gemm/n64'
 experiments/gfpn-compare/run.sh indicate '7^2/ple/n64-full-rank'
 ```
 
-These are fast indication cells; installed reference arms join gf2. An indication always
+These are fast indication cells; installed reference arms join gf2. Arm
+commands and libraries in `arms.json` expand `${GF2_EXT_ROOT}`, so set it
+(the window runner's default is `<repo>/.agents/ext`) before any `indicate`,
+`window` or `verify` run; an unset variable is an error. An indication always
 measures a fresh unit, labels its printed ratio `indication`, and has a 60 s
 wall deadline, including fixture generation and checking. With no installed
 reference, the ratio is `none`. It requires prebuilt release binaries, takes no
@@ -333,7 +336,9 @@ selection serve GEMM only. NTL serves GEMM, inverse, solve and reduced row
 form. Its reduced form includes `gauss`, pivot normalisation and backward
 elimination in the measured call. Unsupported operations report `ineligible`.
 Both libraries receive the fixture's exact modulus and the requested worker
-count; replies report `flint_get_num_threads()` or `NTL::AvailableThreads()`.
+count; the FLINT arm also sets OpenBLAS's pool, which FLINT's dense products
+call, to that count and fails if the two differ. Replies report
+`flint_get_num_threads()` or `NTL::AvailableThreads()`.
 Zech eligibility checks the limb and table-allocation bounds, then uses
 `fq_zech_ctx_init_modulus_check`; a nonprimitive modulus is ineligible.
 NTL word arithmetic requires the characteristic to be below `NTL_SP_BOUND`.
@@ -365,7 +370,8 @@ experiments/gfpn-compare/ext/stage-references.sh
 [`ext/stage-references.sh`](ext/stage-references.sh) copies the extracted sources
 into `native/build`, installs into `native/prefix`, and builds both system and
 native clients in their respective `bin` directories under the epic staging
-root. `native/configure-options.txt` records the exact configure commands.
+root. `$GF2_EXT_ROOT/47c1538f/native/configure-options.txt` records the exact
+configure commands.
 FLINT uses `--enable-shared --disable-static --enable-pthread --enable-assembly
 --enable-avx2`, `CFLAGS=-O3 -march=native` and `CXXFLAGS=-O3 -march=native`.
 Its configure host/instruction checks enable `fft_small`; staging requires the
