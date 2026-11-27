@@ -94,11 +94,8 @@ fn enough_points<F: PanelCarrier>(sample: &F) -> bool {
 fn panel_thresholds<F: PanelCarrier>(sample: &F) -> Vec<PanelThreshold> {
     let mut thresholds = vec![PanelThreshold::MinVolume(0)];
     if enough_points(sample) {
-        thresholds.push(if sample.relative_degree() >= 3 {
-            PanelThreshold::Karatsuba
-        } else {
-            PanelThreshold::EvaluationInterpolation
-        });
+        thresholds.push(PanelThreshold::Karatsuba);
+        thresholds.push(PanelThreshold::EvaluationInterpolation);
     }
     thresholds
 }
