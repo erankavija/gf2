@@ -1,13 +1,12 @@
 use super::*;
 use crate::{run_cell, write_fixture, Regime};
 
-fn small_dense(order: usize) -> Result<Vec<(Cell, Cell)>> {
+fn small_cells(order: usize) -> Result<Vec<(Cell, Cell)>> {
     if order == 0 || !order.is_multiple_of(8) {
         return Err("verify order must be a positive multiple of 8 (degree-8 regime)".into());
     }
     cells()
         .into_iter()
-        .filter(|cell| !matches!(cell.regime, Regime::RowWeight(_)))
         .map(|source| {
             let mut cell = source;
             cell.rows = order;
@@ -19,10 +18,52 @@ fn small_dense(order: usize) -> Result<Vec<(Cell, Cell)>> {
             if matches!(cell.regime, Regime::Rank(_)) {
                 cell.regime = Regime::Rank(order / 2);
             }
+            if let Regime::RowWeight(weight) = cell.regime {
+                cell.regime = Regime::RowWeight(weight.min(cell.cols));
+            }
             cell.validate()?;
             Ok((source, cell))
         })
         .collect()
+}
+
+// This input is a verification witness, never a grid workload or timing cell.
+struct CancellationFixture<'a> {
+    cell: Cell,
+    dir: &'a Path,
+}
+impl crate::grid::FieldTask for CancellationFixture<'_> {
+    type Output = ();
+    fn run<F: gf2_core::field::ConstField + gf2_core::field::FieldIdentity>(self) -> Result<()> {
+        use crate::protocol::{write_data, Data, Manifest};
+        use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+        let n = self.cell.rows;
+        let mut coordinates = vec![0; self.cell.field.spec().degree];
+        coordinates[1] = 1;
+        let alpha = F::zero().from_prime_coords(&coordinates)?;
+        let a =
+            SparseFieldMatrix::from_triplets(n, n, [(0, 0, alpha), (0, 3, -alpha), (3, 2, -alpha)]);
+        let b = SparseFieldMatrix::from_triplets(
+            n,
+            n,
+            [
+                (0, 1, alpha),
+                (3, 1, alpha),
+                (2, 2, alpha),
+                (2, 0, F::one()),
+            ],
+        );
+        let mut manifest = Manifest::new(self.cell);
+        for (i, (name, matrix)) in [("A", a), ("B", b)].into_iter().enumerate() {
+            manifest.operands.push(write_data(
+                self.dir,
+                name,
+                &Data::Sparse(matrix),
+                Some(crate::fixture::operand_seed(self.cell, i)),
+            )?);
+        }
+        manifest.write(&self.dir.join("fixture.json"))
+    }
 }
 
 fn reference_check(
@@ -89,7 +130,29 @@ pub(super) fn main(args: &[String]) -> Result<()> {
             _ => return Err("verify expects --order N [--arm NAME]".into()),
         }
     }
-    let cells = small_dense(order.ok_or("verify requires --order N")?)?;
+    let cells = small_cells(order.ok_or("verify requires --order N")?)?;
+    let mut cases: Vec<_> = cells
+        .into_iter()
+        .map(|(source, cell)| (source.id(), cell, false))
+        .collect();
+    for &field in crate::Field::ALL {
+        for operation in [Operation::SparseMatmul, Operation::SparseMatmat] {
+            let cell = Cell {
+                field,
+                operation,
+                rows: 8,
+                cols: 8,
+                regime: Regime::RowWeight(2),
+            };
+            let cancellation = operation == Operation::SparseMatmul;
+            let label = if cancellation {
+                "constructed-cancellation"
+            } else {
+                "rectangular-dense-block"
+            };
+            cases.push((format!("{}/{label}", field.spec().name), cell, cancellation));
+        }
+    }
     let root = RepositoryRoot::containing(&std::env::current_dir()?)?;
     let mut arms = arm_configs(&fs::read(
         root.resolve(&"experiments/gfpn-compare/arms.json".parse()?),
@@ -110,7 +173,7 @@ pub(super) fn main(args: &[String]) -> Result<()> {
     fs::create_dir(&scratch.0)?;
     let affinity = CpuSet::current()?.affinity(Budget::OneCore);
     let mut failures = 0;
-    for (source, cell) in cells {
+    for (source, cell, cancellation) in cases {
         let workspace = scratch.0.join("unit");
         if workspace.exists() {
             fs::remove_dir_all(&workspace)?;
@@ -119,6 +182,15 @@ pub(super) fn main(args: &[String]) -> Result<()> {
         let fixture = workspace.join("fixture");
         let expected = workspace.join("gf2");
         write_fixture(cell, &fixture)?;
+        if cancellation {
+            crate::grid::dispatch(
+                cell.field,
+                CancellationFixture {
+                    cell,
+                    dir: &fixture,
+                },
+            )?;
+        }
         let gf2 = run_cell(cell, &fixture, &expected, Some(1), Duration::ZERO)
             .map_err(|error| error.to_string())
             .and_then(|_| {
@@ -177,7 +249,7 @@ pub(super) fn main(args: &[String]) -> Result<()> {
             }
             println!(
                 "{}",
-                serde_json::json!({"source": source.id(), "cell": cell.id(), "check": check})
+                serde_json::json!({"source": source, "cell": cell.id(), "check": check})
             );
         }
     }
@@ -192,9 +264,13 @@ mod tests {
     use super::*;
     #[test]
     fn scaled_workloads_preserve_every_dense_source_and_regime() {
-        assert!(small_dense(0).is_err());
-        assert!(small_dense(15).is_err());
-        let scaled = small_dense(16).unwrap();
+        assert!(small_cells(0).is_err());
+        assert!(small_cells(15).is_err());
+        let scaled: Vec<_> = small_cells(16)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, cell)| !matches!(cell.regime, Regime::RowWeight(_)))
+            .collect();
         assert_eq!(scaled.len(), 98);
         for (source, cell) in scaled {
             assert_eq!(cell.rows, 16);
@@ -211,6 +287,60 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn scaled_sparse_workloads_cover_every_field_and_operation() {
+        let scaled = small_cells(8).unwrap();
+        let sparse: Vec<_> = scaled
+            .iter()
+            .filter(|(_, cell)| matches!(cell.regime, Regime::RowWeight(_)))
+            .collect();
+        assert_eq!(sparse.len(), 56);
+        for (source, cell) in sparse {
+            assert_eq!(cell.field, source.field);
+            assert_eq!(cell.operation, source.operation);
+            assert_eq!(cell.rows, 8);
+            assert_eq!(cell.cols, if source.cols > source.rows { 16 } else { 8 });
+            let Regime::RowWeight(weight) = cell.regime else {
+                unreachable!()
+            };
+            assert!(weight <= cell.cols);
+        }
+    }
+
+    #[test]
+    fn cancellation_witness_has_empty_rows_and_sorted_nonzero_output() {
+        for &field in crate::Field::ALL {
+            let scratch = tempfile::tempdir().unwrap();
+            let cell = Cell {
+                field,
+                operation: Operation::SparseMatmul,
+                rows: 8,
+                cols: 8,
+                regime: Regime::RowWeight(2),
+            };
+            crate::grid::dispatch(
+                field,
+                CancellationFixture {
+                    cell,
+                    dir: scratch.path(),
+                },
+            )
+            .unwrap();
+            let output = scratch.path().join("output");
+            run_cell(cell, scratch.path(), &output, Some(1), Duration::ZERO).unwrap();
+            assert!(check::validate(cell, scratch.path(), &output, None).is_ok());
+            let words = |name| {
+                fs::read(output.join(name))
+                    .unwrap()
+                    .chunks_exact(8)
+                    .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(words("C.offsets.bin"), [0, 0, 0, 0, 2, 2, 2, 2, 2]);
+            assert_eq!(words("C.cols.bin"), [0, 2]);
+        }
+    }
+
     #[test]
     fn check_only_uses_the_same_payload_and_failure_contract() {
         let h = super::super::tests::Harness::new(Operation::Gemm);

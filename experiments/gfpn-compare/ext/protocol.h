@@ -263,4 +263,89 @@ static void output_dir(const arm_args *a) {
     if (mkdir(a->out, 0777) && errno != EEXIST)
         die("cannot create output directory");
 }
+/* Library-neutral CSR payloads. Values retain polynomial-basis coordinates. */
+typedef struct {
+    size_t rows, cols, nnz;
+    uint64_t *offsets, *columns, *values;
+} arm_csr;
+static inline void *arm_alloc(size_t count, size_t width) {
+    if (width && count > SIZE_MAX / width)
+        die("payload allocation overflow");
+    void *p = calloc(count ? count : 1, width);
+    if (!p)
+        die("allocation failed");
+    return p;
+}
+static inline FILE *csr_file(const char *dir, const char *name, const char *part, const char *mode) {
+    char path[128];
+    if (snprintf(path, sizeof(path), "%s.%s.bin", name, part) >= (int)sizeof(path))
+        die("CSR name too long");
+    return file_at(dir, path, mode);
+}
+static inline void payload_end(FILE *f) {
+    if (fgetc(f) != EOF)
+        die("long payload");
+    close_file(f);
+}
+static inline arm_csr read_csr(const arm_args *a, const char *name, size_t rows, size_t cols) {
+    arm_csr m;
+    memset(&m, 0, sizeof(m));
+    m.rows = rows;
+    m.cols = cols;
+    m.offsets = (uint64_t *)arm_alloc(rows + 1, sizeof(uint64_t));
+    FILE *f = csr_file(a->fixture, name, "offsets", "rb");
+    for (size_t i = 0; i <= rows; ++i) {
+        m.offsets[i] = read_word(f);
+        if ((!i && m.offsets[i]) || (i && m.offsets[i] < m.offsets[i - 1]))
+            die("noncanonical CSR offsets");
+    }
+    payload_end(f);
+    if (m.offsets[rows] > SIZE_MAX / a->degree)
+        die("CSR value count overflow");
+    m.nnz = (size_t)m.offsets[rows];
+    m.columns = (uint64_t *)arm_alloc(m.nnz, sizeof(uint64_t));
+    m.values = (uint64_t *)arm_alloc(m.nnz * a->degree, sizeof(uint64_t));
+    f = csr_file(a->fixture, name, "cols", "rb");
+    for (size_t r = 0; r < rows; ++r)
+        for (size_t k = m.offsets[r]; k < m.offsets[r + 1]; ++k) {
+            m.columns[k] = read_word(f);
+            if (m.columns[k] >= cols || (k > m.offsets[r] && m.columns[k] <= m.columns[k - 1]))
+                die("noncanonical CSR columns");
+        }
+    payload_end(f);
+    f = csr_file(a->fixture, name, "vals", "rb");
+    for (size_t k = 0; k < m.nnz; ++k) {
+        int nonzero = 0;
+        for (size_t j = 0; j < a->degree; ++j) {
+            uint64_t v = read_word(f);
+            if (v >= a->p)
+                die("noncanonical coordinate");
+            nonzero |= v != 0;
+            m.values[k * a->degree + j] = v;
+        }
+        if (!nonzero)
+            die("stored CSR zero");
+    }
+    payload_end(f);
+    return m;
+}
+static inline void free_csr(arm_csr *m) {
+    free(m->offsets);
+    free(m->columns);
+    free(m->values);
+}
+static inline void write_csr(const arm_args *a, const char *name, const arm_csr *m) {
+    FILE *f = csr_file(a->out, name, "offsets", "wb");
+    for (size_t i = 0; i <= m->rows; ++i)
+        write_word(f, m->offsets[i]);
+    close_file(f);
+    f = csr_file(a->out, name, "cols", "wb");
+    for (size_t i = 0; i < m->nnz; ++i)
+        write_word(f, m->columns[i]);
+    close_file(f);
+    f = csr_file(a->out, name, "vals", "wb");
+    for (size_t i = 0; i < m->nnz * a->degree; ++i)
+        write_word(f, m->values[i]);
+    close_file(f);
+}
 #endif

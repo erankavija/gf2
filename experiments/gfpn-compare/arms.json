@@ -488,5 +488,149 @@
       "/usr/lib64/ld-linux-x86-64.so.2"
     ],
     "denominator": "native"
+  },
+  {
+    "name": "linbox-sparse-gfq32-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
+      "--repr",
+      "gfq32"
+    ],
+    "libraries": [
+      "/usr/lib/liblinbox.so.0",
+      "/usr/lib/libfflas.so.1",
+      "/usr/lib/libffpack.so.1",
+      "/usr/lib/libgivaro.so.9",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libgmpxx.so.4",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libm.so.6",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib64/ld-linux-x86-64.so.2"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-sparse-gfq64-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
+      "--repr",
+      "gfq64"
+    ],
+    "libraries": [
+      "/usr/lib/liblinbox.so.0",
+      "/usr/lib/libfflas.so.1",
+      "/usr/lib/libffpack.so.1",
+      "/usr/lib/libgivaro.so.9",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libgmpxx.so.4",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libm.so.6",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib64/ld-linux-x86-64.so.2"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-sparse-extension-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
+      "--repr",
+      "extension"
+    ],
+    "libraries": [
+      "/usr/lib/liblinbox.so.0",
+      "/usr/lib/libfflas.so.1",
+      "/usr/lib/libffpack.so.1",
+      "/usr/lib/libgivaro.so.9",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libgmpxx.so.4",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libm.so.6",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib64/ld-linux-x86-64.so.2"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "fflas-sparse-gfq32-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/fflas_sparse_arm",
+      "--repr",
+      "gfq32"
+    ],
+    "libraries": [
+      "/usr/lib/liblinbox.so.0",
+      "/usr/lib/libfflas.so.1",
+      "/usr/lib/libffpack.so.1",
+      "/usr/lib/libgivaro.so.9",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libgmpxx.so.4",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libm.so.6",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib64/ld-linux-x86-64.so.2"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "fflas-sparse-gfq64-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/fflas_sparse_arm",
+      "--repr",
+      "gfq64"
+    ],
+    "libraries": [
+      "/usr/lib/liblinbox.so.0",
+      "/usr/lib/libfflas.so.1",
+      "/usr/lib/libffpack.so.1",
+      "/usr/lib/libgivaro.so.9",
+      "/usr/lib/libopenblas.so.0",
+      "/usr/lib/libgmpxx.so.4",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libstdc++.so.6",
+      "/usr/lib/libm.so.6",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib64/ld-linux-x86-64.so.2"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-sparse-rref-fallback-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_sparse_fallback"
+    ],
+    "libraries": [
+      "/usr/lib/libflint.so.24",
+      "/usr/lib/libmpfr.so.6",
+      "/usr/lib/libgmp.so.10",
+      "/usr/lib/libc.so.6",
+      "/usr/lib/libcblas.so.3",
+      "/usr/lib/libm.so.6",
+      "/usr/lib64/ld-linux-x86-64.so.2",
+      "/usr/lib/libgfortran.so.5",
+      "/usr/lib/libgomp.so.1",
+      "/usr/lib/libgcc_s.so.1"
+    ],
+    "denominator": "fallback"
   }
 ]

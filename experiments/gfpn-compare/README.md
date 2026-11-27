@@ -404,3 +404,48 @@ all results, including PLE reconstruction. A mismatch or failure makes the
 command exit nonzero; an unavailable installation is ineligible. Fixtures and
 outputs use temporary storage and are removed on exit. There are no timed
 samples or execution log records in this mode.
+
+<!-- sparse-references:begin -->
+## Sparse reference arms
+
+The sparse clients serve @/issue/47c1538f. System configurations are
+`linbox-sparse-{gfq32,gfq64,extension}-system`,
+`fflas-sparse-{gfq32,gfq64}-system`, and
+`flint-sparse-rref-fallback-system`. The build command above also builds
+`linbox_sparse_arm`, `fflas_sparse_arm`, and `flint_sparse_fallback`.
+The C++ clients take `--repr gfq32|gfq64|extension`; GFqDom uses signed
+32-bit or 64-bit table elements, while Extension uses
+`Modular<int64_t,__int128_t>` polynomial coefficients. All receive the
+fixture's exact modulus. GFqDom imports polynomial coordinates through its
+radix-p conversion and exports through `convert`; internal logarithms never
+enter payloads. GFqDom checks `maxCardinality()` before construction and
+reports an ineligible reason when the bound or construction rejects a field.
+FFLAS reports Extension as ineligible because its CSR initialization does not
+instantiate for that coefficient type.
+
+LinBox times `SparseMatrix::apply` for matrix-vector products,
+TPL `applyLeft` for sparse-times-dense products, and
+`MatrixDomain::axpyin` into a zero SparseSeq for sparse-times-sparse products.
+FFLAS times CSR `fspmv` and `fspmm`. Native import and TPL finalization precede
+the timer. Sparse export sorts columns and drops zeros, including rows that
+cancel completely. C++ clients set the OpenMP and OpenBLAS worker pools to the
+requested count, check their agreement and report the applied count; the
+selected public entry point may execute sequentially.
+
+Sparse RREF uses the explicitly labelled `fallback` denominator: the timed
+call constructs a dense FLINT `fq_nmod_mat` from pre-imported CSR values,
+runs `fq_nmod_mat_rref`, and materializes canonical CSR. Both conversions
+and result allocation are timed; file writing and destruction are excluded.
+It sets FLINT and OpenBLAS workers as the dense FLINT client does. The driver
+admits fallback configurations only for sparse RREF. Sparse product cells
+without an eligible native reference retain denominator kind `none`.
+
+`verify --order N` also checks every scaled sparse workload at all fields;
+row weights are capped at the scaled width. Additional verification inputs
+exercise an 8×8 sparse matrix times an 8×16 dense block and a constructed
+sparse-times-sparse product whose first row cancels to empty, with other empty
+rows and sorted nonzero output. Their `source` labels are
+`<field>/rectangular-dense-block` and `<field>/constructed-cancellation`.
+They are check inputs only; the frozen grid is unchanged. A rectangular
+sparse-times-sparse cell is outside the grid's square-product shape contract.
+<!-- sparse-references:end -->

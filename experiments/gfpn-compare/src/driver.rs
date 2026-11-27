@@ -798,7 +798,7 @@ impl Request {
 }
 
 /// Runs the paired comparison CLI with deadline-bounded child processes.
-/// `verify --order N [--arm NAME]` checks scaled dense workloads without samples
+/// `verify --order N [--arm NAME]` checks scaled workloads without samples
 /// or log records. Indications use prebuilt sibling binaries; window mode requires
 /// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
 ///
