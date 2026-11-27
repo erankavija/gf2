@@ -150,7 +150,7 @@ def ratio_figure(grid: list[dict[str, Any]], budgets: list[str], rows: dict, lab
                 marker = "<" if ratio < LOW else ">" if ratio > HIGH else "D" if row["status"] == "fallback" else "o"
                 ax.plot([shown], [y + dy], marker=marker, color=COLORS[min(index, 1)], markersize=4)
                 if shown != ratio:
-                    ax.annotate(f"{ratio:.2f}", (shown, y + dy), xytext=(-6 if ratio > HIGH else 6, 0),
+                    ax.annotate(f"{ratio:.2f}" + (" fallback" if row["status"] == "fallback" else ""), (shown, y + dy), xytext=(-6 if ratio > HIGH else 6, 0),
                                 textcoords="offset points", ha="right" if ratio > HIGH else "left", va="center", fontsize=6)
     top = axes[0, 0]
     for index, name in ((0, "baseline"), (last, "closure")):

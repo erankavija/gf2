@@ -100,7 +100,9 @@ class RenderTests(unittest.TestCase):
     def test_every_cell_appears_with_its_status(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            table = render(root / "out", write(root / "logs", logs()))["cells.md"].decode()
+            outputs = render(root / "out", write(root / "logs", logs()))
+            table = outputs["cells.md"].decode()
+            self.assertIn("0.10 fallback", outputs["ratio.svg"].decode())
             fields = [[f.strip() for f in line.strip("|").split("|")] for line in table.splitlines()[2:]]
             status = {(f[0], f[2], f[3]): f[4] for f in fields}
             self.assertEqual(len(status), 2 * 5 * 2)
