@@ -470,14 +470,12 @@ impl<const P: u64> FiniteField for Fp<P> {
     fn reduce_product_sum_wide(wide: &u128) -> Self {
         if P == 2 || use_specialized_storage(P) {
             Self((*wide % P as u128) as u64)
-        } else if P < 1 << 63 {
+        } else {
             // `hi mod P` keeps the residue and brings the input below
-            // `P · 2^64`, which REDC accepts without overflow while `P < 2^63`;
-            // this avoids a 128-bit remainder.
+            // `P · 2^64`, which REDC accepts without overflow because a prime
+            // `P <= 2^63` is below `2^63`; this avoids a 128-bit remainder.
             let high = ((*wide >> 64) as u64) % P;
             Self(redc::<P>(((high as u128) << 64) | (*wide as u64 as u128)))
-        } else {
-            Self(redc::<P>(*wide % P as u128))
         }
     }
 
@@ -924,6 +922,72 @@ mod tests {
         check::<251>(&xs, &ys);
         check::<65521>(&xs, &ys);
         check::<2_147_483_647>(&xs, &ys);
+    }
+
+    #[test]
+    fn test_montgomery_product_sum_reduction_bounds() {
+        fn check<const P: u64>() {
+            fn check_products<const P: u64>(products: &[(u64, u64)], expected_high: Option<u64>) {
+                let mut wide = 0u128;
+                let mut canonical_sum = 0u128;
+                for &(raw_a, raw_b) in products {
+                    let a = Fp::<P>::from_raw_storage(raw_a);
+                    let b = Fp::<P>::from_raw_storage(raw_b);
+                    wide += a.mul_product_sum_wide(&b);
+                    let canonical_product = a.value() as u128 * b.value() as u128 % P as u128;
+                    canonical_sum = (canonical_sum + canonical_product) % P as u128;
+                }
+
+                if let Some(high) = expected_high {
+                    assert_eq!((wide >> 64) as u64, high, "P={P}");
+                }
+                assert_eq!(
+                    Fp::<P>::reduce_product_sum_wide(&wide).value(),
+                    canonical_sum as u64,
+                    "P={P}, wide={wide}"
+                );
+            }
+
+            assert!(!use_specialized_storage(P));
+
+            // One product of small raw storage words keeps the high word zero.
+            check_products::<P>(&[(1, 1)], Some(0));
+
+            // Four maximal products plus (P - 1) * 232 land at high word P - 1.
+            let mut near_limit = vec![(P - 1, P - 1); 4];
+            near_limit.push((P - 1, 232));
+            check_products::<P>(&near_limit, Some(P - 1));
+
+            let kmax = Fp::<P>::max_unreduced_additions();
+            let at_budget = vec![(P - 1, P - 1); kmax];
+            check_products::<P>(&at_budget, None);
+        }
+
+        // 4611686018427387847 is prime and classifies as Generic, so storage is Montgomery.
+        check::<4_611_686_018_427_387_847>();
+    }
+
+    #[test]
+    fn test_montgomery_dot_product_chunk_boundaries() {
+        fn check<const P: u64>() {
+            let kmax = Fp::<P>::max_unreduced_additions();
+            for len in [kmax - 1, kmax, kmax + 1] {
+                let values = vec![Fp::<P>::new(P - 1); len];
+                let vector = crate::field::FieldVec::from(values);
+                let mut reference = 0u128;
+                for _ in 0..len {
+                    let product = (P - 1) as u128 * (P - 1) as u128 % P as u128;
+                    reference = (reference + product) % P as u128;
+                }
+                assert_eq!(
+                    vector.dot_product(&vector).value(),
+                    reference as u64,
+                    "P={P}, len={len}"
+                );
+            }
+        }
+
+        check::<4_611_686_018_427_387_847>();
     }
 
     #[test]
