@@ -1075,8 +1075,8 @@ enum KrylovSequence<F: FiniteField> {
     /// the minimal polynomial of `A`.
     Certified(FieldPoly<F>),
     /// The Berlekamp–Massey polynomial of all `2n + 1` terms, a divisor of
-    /// the minimal polynomial.
-    Full(FieldPoly<F>),
+    /// the minimal polynomial, and the early offer the check rejected.
+    Full(FieldPoly<F>, Option<FieldPoly<F>>),
 }
 
 /// Runs Berlekamp–Massey on `s_k = ⟨v, A^k · u⟩`, `k ≤ 2n`.
@@ -1100,6 +1100,7 @@ fn krylov_sequence<F: FiniteField>(
     let mut bm = BerlekampMassey::new(u.get(0).zero_like());
     let delta = early_termination_margin::<F>(n);
     let mut offered = !early;
+    let mut rejected = None;
     let mut cur = u;
     for k in 0..seq_len {
         bm.push(v.dot_product(&cur));
@@ -1110,12 +1111,13 @@ fn krylov_sequence<F: FiniteField>(
             if annihilates(&q, driver, true) {
                 return KrylovSequence::Certified(q);
             }
+            rejected = Some(q);
         }
         if k + 1 < seq_len {
             cur = driver.matvec(&cur);
         }
     }
-    KrylovSequence::Full(bm.annihilator())
+    KrylovSequence::Full(bm.annihilator(), rejected)
 }
 
 /// One scalar Wiedemann minpoly attempt with the given seed.
@@ -1165,7 +1167,7 @@ fn wiedemann_minpoly_attempt<F: FiniteField>(
     let driver = MatvecDriver::with_packing(a, packed);
     let candidate = match krylov_sequence(&driver, u, &v, packed) {
         KrylovSequence::Certified(q) => return Some(q),
-        KrylovSequence::Full(p) => p,
+        KrylovSequence::Full(p, _) => p,
     };
 
     // The minpoly has degree ≤ n.
@@ -1235,7 +1237,7 @@ fn annihilates<F: FiniteField>(
         return true;
     }
     if generators && p.leading_coeff().is_some_and(FiniteField::is_one) {
-        return annihilates_on_generators(p, driver);
+        return annihilates_on_generators(p, driver).is_some();
     }
     let zero: F = driver.a.get(0, 0).zero_like();
     let one: F = zero.one_like();
@@ -1251,14 +1253,19 @@ fn annihilates<F: FiniteField>(
 }
 
 /// Decides `p(A) = 0` for a monic `p` of degree `d` on a generating set of
-/// `F^n` as an `F[A]`-module.
+/// `F^n` as an `F[A]`-module. Returns the number of generators tested when
+/// `p(A) = 0`, `None` otherwise.
+///
+/// The certificate is exact: `p(A)` commutes with `A`, so `p(A) e_i = 0`
+/// gives `p(A) A^k e_i = A^k p(A) e_i = 0`, and `p(A)` vanishing on
+/// generators whose chains span `F^n` proves `p(A) = 0`.
 ///
 /// Scans `e_0, e_1, …`. A vector outside the span `W` of the accepted
-/// Krylov vectors is tested by `p(A) · e_i = 0` from its chain
-/// `e_i, A e_i, …, A^d e_i`, and the chain's first `d` vectors extend `W`,
-/// up to the first one already in it. Each accepted chain closes under `A`
-/// because `p` is monic, so `W` stays `A`-invariant and annihilated by
-/// `p(A)`; the scan ends when `W = F^n`.
+/// chains is tested by `p(A) e_i = 0` from its chain
+/// `e_i, A e_i, …, A^d e_i`, through the packed matrix-vector product, and
+/// the chain's first `d` vectors extend `W` up to the first one already in
+/// it. Since `p` is monic, an accepted chain closes under `A`; the scan
+/// ends when `W = F^n`.
 ///
 /// # Complexity
 ///
@@ -1269,7 +1276,7 @@ fn annihilates<F: FiniteField>(
 fn annihilates_on_generators<F: FiniteField>(
     p: &FieldPoly<F>,
     driver: &MatvecDriver<'_, F>,
-) -> bool {
+) -> Option<usize> {
     let n = driver.rows;
     let d = p.degree().expect("a monic polynomial has a degree");
     let zero = p.coeff(d).zero_like();
@@ -1278,6 +1285,7 @@ fn annihilates_on_generators<F: FiniteField>(
     let mut basis: Vec<FieldVec<F>> = Vec::with_capacity(n);
     let mut col_at_pivot_row: Vec<Option<usize>> = vec![None; n];
     let mut pivot_row_of_col: Vec<usize> = Vec::with_capacity(n);
+    let mut generators = 0;
     let residual_of = |v: &FieldVec<F>,
                        basis: &[FieldVec<F>],
                        pivot_row_of_col: &[usize],
@@ -1298,6 +1306,7 @@ fn annihilates_on_generators<F: FiniteField>(
         if first.iter().all(FiniteField::is_zero) {
             continue;
         }
+        generators += 1;
         let mut chain: Vec<FieldVec<F>> = Vec::with_capacity(d);
         let mut acc = FieldVec::<F>::zeros_from(n, &zero);
         let mut w = e_i;
@@ -1312,7 +1321,7 @@ fn annihilates_on_generators<F: FiniteField>(
         }
         acc.axpy(&one, &w);
         if acc.iter().any(|c| !c.is_zero()) {
-            return false;
+            return None;
         }
         let mut residual = Some(first);
         for v in &chain {
@@ -1330,7 +1339,7 @@ fn annihilates_on_generators<F: FiniteField>(
             }
         }
     }
-    true
+    Some(generators)
 }
 
 /// Multi-seed scalar Wiedemann minpoly path, valid in any finite field.
@@ -1413,7 +1422,7 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
         // BM yields a divisor of the minimal polynomial of A acting on u.
         let p = match krylov_sequence(driver, u, &v, packed && attempt == 0) {
             KrylovSequence::Certified(q) => return Some(q),
-            KrylovSequence::Full(p) => p,
+            KrylovSequence::Full(p, _) => p,
         };
         if p.degree().map(|d| d > n).unwrap_or(true) {
             continue;
@@ -1744,6 +1753,53 @@ impl<F: FiniteField> FieldMatrix<F> {
             return FieldPoly::one_like(&zero);
         }
         minpoly_dispatch(self, false)
+    }
+
+    /// The early-terminating Krylov sequence of [`minpoly`](Self::minpoly)
+    /// on `s_k = ⟨v, A^k u⟩`: the polynomial it offered early, if any, and
+    /// whether the annihilation check certified that offer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self` is not square or `u`, `v` do not match its order.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn minpoly_krylov_offer(
+        &self,
+        u: &FieldVec<F>,
+        v: &FieldVec<F>,
+    ) -> (Option<FieldPoly<F>>, bool) {
+        assert_eq!(
+            self.rows(),
+            self.cols(),
+            "minpoly_krylov_offer: square input"
+        );
+        assert_eq!(u.len(), self.rows(), "minpoly_krylov_offer: u length");
+        assert_eq!(v.len(), self.rows(), "minpoly_krylov_offer: v length");
+        match krylov_sequence(&MatvecDriver::new(self), u.clone(), v, true) {
+            KrylovSequence::Certified(q) => (Some(q), true),
+            KrylovSequence::Full(_, rejected) => (rejected, false),
+        }
+    }
+
+    /// The annihilation check of [`minpoly`](Self::minpoly) on a monic `p`
+    /// of degree below the order: the number of generators whose chains
+    /// certify `p(A) = 0`, or `None` when `p(A) ≠ 0`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self` is not square or `p` is not monic of degree below
+    /// the order.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn minpoly_annihilation_check(&self, p: &FieldPoly<F>) -> Option<usize> {
+        let n = self.rows();
+        assert_eq!(n, self.cols(), "minpoly_annihilation_check: square input");
+        assert!(
+            p.degree().is_some_and(|d| d < n) && p.leading_coeff().is_some_and(F::is_one),
+            "minpoly_annihilation_check: p must be monic of degree below {n}"
+        );
+        annihilates_on_generators(p, &MatvecDriver::new(self))
     }
 
     /// Returns `(P, F)` such that `F = P⁻¹ · self · P` is the Frobenius

@@ -5,14 +5,18 @@
 //! `minpoly` returns the generic route's polynomial for random, scalar,
 //! companion and zero matrices, a diagonal matrix with two eigenvalues, a
 //! direct sum with a repeated block and the comparison grid's degree-8
-//! construction. The fields include bases whose own packed hook declines
-//! (`Fp<65537>`, a 62-bit prime) and nested towers.
+//! construction. The annihilation check rejects the proper divisor a first
+//! sequence offers early, and certifies the degree-8 construction only after
+//! the chains of several generators span the space. The fields include bases
+//! whose own packed hook declines (`Fp<65537>`, a 62-bit prime) and nested
+//! towers.
 
 #![deny(unsafe_code)]
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
@@ -172,6 +176,48 @@ fn families<F: FiniteField>(
     ]
 }
 
+/// A first sequence from `e_0` on `diag(c, …, c, c + 1, c, …)` settles on
+/// `x − c`, a proper divisor of the minimal polynomial; the sequence offers
+/// it early, the annihilation check rejects it, and the sequence runs on.
+fn rejects_early_divisor<F: FiniteField>(n: usize, zero: &F, element: &impl Fn(u64) -> F) {
+    let one = zero.one_like();
+    let c = nonzero(17, element);
+    let c2 = c.clone() + &one;
+    let a = diagonal(n, zero, |i| if i == n / 2 { c2.clone() } else { c.clone() });
+    let divisor = FieldPoly::new(vec![-c.clone(), one.clone()]);
+    let mut u = FieldVec::zeros_from(n, zero);
+    u.set(0, one.clone());
+    let v = FieldVec::from(vec![one.clone(); n]);
+    let (offered, certified) = a.minpoly_krylov_offer(&u, &v);
+    assert_eq!(offered.as_ref(), Some(&divisor), "order {n}: early offer");
+    assert!(!certified, "order {n}: the divisor is rejected");
+    assert_eq!(a.minpoly_annihilation_check(&divisor), None, "order {n}");
+    let minpoly = a.minpoly();
+    assert_eq!(
+        minpoly,
+        &divisor * &FieldPoly::new(vec![-c2, one]),
+        "order {n}"
+    );
+    assert_eq!(minpoly, a.minpoly_generic_route(), "order {n}");
+}
+
+/// The degree-8 construction's minimal polynomial `f` is certified on the
+/// chains of at least `n / 8` generators: one chain spans at most `deg f`
+/// dimensions.
+fn certifies_on_several_generators<F: FiniteField>(
+    n: usize,
+    zero: &F,
+    element: &impl Fn(u64) -> F,
+) {
+    let a = degree8(n, zero, element);
+    let f = a.minpoly();
+    assert_eq!(f.degree(), Some(8), "order {n}");
+    let generators = a
+        .minpoly_annihilation_check(&f)
+        .expect("the minimal polynomial annihilates A");
+    assert!(generators >= n / 8, "order {n}: {generators} generators");
+}
+
 /// The shared contract every carrier runs over `orders`. `const_empty` is
 /// `false` for a runtime-context carrier, whose order-0 `minpoly` panics on
 /// both routes.
@@ -192,7 +238,11 @@ fn conformance<F: FiniteField>(
             let expected: FieldPoly<F> = a.minpoly_generic_route();
             assert_eq!(a.minpoly(), expected, "order {n}, {family}");
         }
+        if n >= 2 {
+            rejects_early_divisor(n, &zero, &element);
+        }
         if n == 64 {
+            certifies_on_several_generators(n, &zero, &element);
             // Eight copies of the companion block of x^8 + x + 1.
             let one = zero.one_like();
             let mut f = vec![zero.clone(); 9];
