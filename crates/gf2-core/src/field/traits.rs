@@ -253,8 +253,9 @@ pub trait FiniteField:
     /// base-field products of coefficient panels when
     /// [`crate::field::panel_gemm::panel_route`] selects them under
     /// `threshold`, returning `true`; the default declines with `false`,
-    /// leaving `out` untouched. The extension carriers enable it through
-    /// [`crate::field::panel_gemm::PanelCarrier`].
+    /// leaving `out` untouched. The four extension carriers enable it through
+    /// [`crate::field::panel_gemm::PanelCarrier`]; builds under
+    /// `cfg(verify_lean)` keep this default.
     #[doc(hidden)]
     #[inline]
     fn try_panel_gemm(

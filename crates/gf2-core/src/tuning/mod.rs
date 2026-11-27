@@ -1551,6 +1551,13 @@ pub fn active() -> ActiveSection<'static, CoreTuning> {
     active_section::<CoreTuning>()
 }
 
+/// The per-core cache sizes that structural defaults derive from: CPU 0's,
+/// as [`crate::compute::HostCaches::detect`] reads them once per process.
+#[must_use]
+pub fn host_caches() -> crate::compute::HostCaches {
+    crate::compute::HostCaches::detect()
+}
+
 #[cfg(feature = "tuning-profile")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CorePresence {

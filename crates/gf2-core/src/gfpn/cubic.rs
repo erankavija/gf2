@@ -148,6 +148,13 @@ impl<W: AddAssign> AddAssign for CubicExtWide<W> {
 ///
 /// Parameterized by a config type `C: ExtConfig` that specifies the base field
 /// and non-residue. Two extensions with different configs are distinct types.
+///
+/// [`gemm`](crate::field::matrix::gemm) over this carrier runs as
+/// $K(3)$ base-field `gemm` calls on coefficient panels
+/// ([`crate::field::panel_gemm`]) once `m · k · n` reaches
+/// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
+/// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
+/// overrides that threshold or forces the per-cell route.
 pub struct CubicExt<C: ExtConfig> {
     c0: C::BaseField,
     c1: C::BaseField,

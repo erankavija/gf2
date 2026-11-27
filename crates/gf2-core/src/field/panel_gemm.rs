@@ -10,14 +10,14 @@
 //! (see [`base_product_count`]), folds them by the monic modulus, and writes
 //! $C \gets \alpha AB + \beta C$. Each base product is
 //! [`crate::field::matrix::gemm`] over the base field, so a tower recurses
-//! and the prime-field kernels run at the bottom.
+//! and the prime-field kernels run at the bottom; a carrier of relative
+//! degree 1 runs one base product.
 //!
 //! [`crate::field::matrix::gemm`] takes this route for every
-//! [`PanelCarrier`] once the product reaches [`PanelThreshold::Structural`];
+//! [`PanelCarrier`] once `m · k · n` reaches [`structural_min_volume`];
 //! [`crate::field::matrix::gemm_with_panel_threshold`] overrides the
 //! threshold or forces the generic per-cell route.
 
-use crate::compute::HostCaches;
 use crate::field::matrix::{gemm, FieldMatrix, MatView, MatViewMut};
 use crate::field::vec::FieldVec;
 use crate::field::{FiniteField, PlePanelLane};
@@ -106,35 +106,36 @@ pub fn base_product_count(d: usize) -> usize {
 /// Bytes of one AVX2 vector, the register the lane-class kernels fill.
 const VECTOR_BYTES: usize = 32;
 
+/// The lane width $L$ of the base kernel that runs a product over `B`: the
+/// lanes of one vector for a lane-class base
+/// ([`FiniteField::simd_ple_panel_lane`], reported only where the host runs
+/// that kernel), and 1 for a scalar base.
+#[must_use]
+pub fn base_lane_width<B: FiniteField>() -> usize {
+    match B::simd_ple_panel_lane() {
+        Some(PlePanelLane::Byte) => VECTOR_BYTES,
+        Some(PlePanelLane::U16) => VECTOR_BYTES / 2,
+        None => 1,
+    }
+}
+
 /// The structural default volume threshold of the panel route over base
-/// field `B` at relative degree `d`.
+/// field `B` at relative degree `d`: $\lceil L E / d^2 \rceil$, for the base
+/// kernel's lane width $L$ ([`base_lane_width`]) and the L1d capacity $E$
+/// in base elements, from [`crate::tuning::host_caches`].
 ///
-/// The generic route spends about $d^2$ base products per extension
-/// product, so it runs $d^2 mkn$ base products. The panel route pays a
-/// fixed panel gather, fold and scatter per call, which those base products
-/// amortise once they fill one L1d-blocked vector panel of the base kernel:
-/// $L \cdot D$ products, for a kernel of $L$ lanes stepping $D$ inner indices
-/// per L1d block. The threshold is therefore $\lceil L D / d^2 \rceil$.
-///
-/// A lane-class base ([`FiniteField::simd_ple_panel_lane`]) takes $L$ from
-/// the vector width and $D$ from the active [`crate::tuning`] blocking
-/// factor of its lane class; a scalar base takes $L = 1$ and $D$ the L1d
-/// capacity of [`HostCaches::detect`] in base elements. With 32-byte
-/// vectors, the conservative byte-lane blocking factor of 256 and $d = 2$,
-/// the threshold is $32 \cdot 256 / 4 = 2048$.
+/// The generic route spends $d^2$ base products per extension product, so a
+/// product of volume $mkn$ costs it $d^2 mkn$ base products. The panel
+/// route adds a gather, Karatsuba recombination, fold and scatter per call,
+/// $O(d(mk + kn) + d^2 mn)$ element moves, which the base products amortise
+/// once they exceed one L1d-resident operand per kernel lane, $L E$. With
+/// 32-byte vectors, 32 KiB of L1d, 8-byte `Fp` storage and $d = 2$, a
+/// byte-lane base gives $32 \cdot 4096 / 4 = 32^3$ and a scalar base
+/// $4096 / 4 = 1024$.
 #[must_use]
 pub fn structural_min_volume<B: FiniteField>(d: usize) -> usize {
-    let tuning = crate::tuning::active();
-    let ple = tuning.ple();
-    let (lanes, depth) = match B::simd_ple_panel_lane() {
-        Some(PlePanelLane::Byte) => (VECTOR_BYTES, ple.panel_byte_lane_max_cols()),
-        Some(PlePanelLane::U16) => (VECTOR_BYTES / 2, ple.panel_u16_lane_max_cols()),
-        None => (
-            1,
-            HostCaches::detect().l1d / std::mem::size_of::<B>().max(1),
-        ),
-    };
-    (lanes * depth).div_ceil((d * d).max(1))
+    let elements = crate::tuning::host_caches().l1d / std::mem::size_of::<B>().max(1);
+    (base_lane_width::<B>() * elements.max(1)).div_ceil((d * d).max(1))
 }
 
 /// Reports the route [`crate::field::matrix::gemm_with_panel_threshold`]

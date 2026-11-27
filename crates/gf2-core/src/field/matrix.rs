@@ -1720,13 +1720,19 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// [`FiniteField::max_unreduced_additions`].
 ///
 /// Field hooks may replace the whole product or the per-cell dot product;
-/// the fallback is `dot_product_slices`.
+/// the fallback is `dot_product_slices`. An extension carrier
+/// ([`crate::field::panel_gemm::PanelCarrier`]) whose product reaches
+/// [`crate::field::panel_gemm::structural_min_volume`] runs it as
+/// `K(d)` base-field `gemm` calls on coefficient panels;
+/// [`gemm_with_panel_threshold`] overrides that threshold or forces the
+/// per-cell route.
 ///
 /// # Panics
 ///
 /// Panics if `a.cols() != b.rows()`. Also panics when the output is
 /// non-empty, both factors are storage-empty (inner dimension 0) and
-/// `F::zero_hint()` is `None`.
+/// `F::zero_hint()` is `None`, and wherever the field's own arithmetic
+/// panics for the operands.
 ///
 /// # Complexity
 ///

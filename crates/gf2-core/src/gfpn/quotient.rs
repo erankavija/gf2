@@ -576,6 +576,13 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
 /// exactly the relative degree. Equality and hashing include the algebraic
 /// [`FieldId`], so equal coordinate vectors in distinct presentations remain
 /// distinct values.
+///
+/// [`gemm`](crate::field::matrix::gemm) over this carrier runs as
+/// $K(r)$ base-field `gemm` calls on coefficient panels
+/// ([`crate::field::panel_gemm`]) once `m · k · n` reaches
+/// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
+/// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
+/// overrides that threshold or forces the per-cell route.
 pub struct QuotientElement<F: FieldIdentity> {
     coefficients: Vec<F>,
     params: Arc<QuotientParams<F>>,
@@ -1195,6 +1202,13 @@ pub trait ConstQuotientConfig<const R: usize> {
 ///
 /// Equality and hashing cover the coefficients only, because the type already
 /// fixes the presentation.
+///
+/// [`gemm`](crate::field::matrix::gemm) over this carrier runs as
+/// $K(R)$ base-field `gemm` calls on coefficient panels
+/// ([`crate::field::panel_gemm`]) once `m · k · n` reaches
+/// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
+/// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
+/// overrides that threshold or forces the per-cell route.
 ///
 /// Delayed product sums keep the `2R - 1` unreduced polynomial coefficients
 /// in base-field wide accumulators, reducing each coefficient and folding by
