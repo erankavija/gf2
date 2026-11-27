@@ -309,6 +309,77 @@ fn chain_poly_arith_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) ->
     }
 }
 
+/// Several open buffers keep their own polynomials, as the `FieldPoly`
+/// recurrence does: two buffers per step record interleaved `α_j`, a buffer
+/// started three steps in is finished after later pushes, and a buffer
+/// started at chain length 1 is pushed at chain length 2, before any `α_j`
+/// leaves the chain monomial.
+fn interleaved_chain_buffers_match<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F) {
+    let shifted = |p: &FieldPoly<F>| {
+        let mut coeffs = vec![zero.clone()];
+        coeffs.extend(p.iter().cloned());
+        FieldPoly::from_coeffs_trimmed(coeffs)
+    };
+    for n in ORDERS.into_iter().filter(|&n| n > 0) {
+        let mut arith = F::try_make_chain_poly_arith(n)
+            .unwrap_or_else(|| panic!("order {n}: the carrier declines chain-poly arithmetic"));
+        let mut reference: Vec<FieldPoly<F>> = vec![FieldPoly::one_like(zero)];
+        arith.push_one();
+        let mut early = arith.alloc_buf(1);
+        arith.shift_x_last_into(&mut early);
+        let early_expected = shifted(&reference[0]);
+        let mut held: Option<(Vec<u8>, FieldPoly<F>)> = None;
+        for step in 1..=n {
+            let mut a = arith.alloc_buf(step);
+            arith.shift_x_last_into(&mut a);
+            let mut b = arith.alloc_buf(step);
+            arith.shift_x_last_into(&mut b);
+            let mut expected_a = shifted(&reference[step - 1]);
+            let mut expected_b = expected_a.clone();
+            if step > 2 {
+                for (j, chain) in reference.iter().enumerate() {
+                    let seed = (step * 131 + j) as u64;
+                    let alpha_a = element(mix(seed) >> 1);
+                    let alpha_b = element(mix(seed ^ 0xff) >> 1);
+                    arith.sub_scaled_into(&mut a, &alpha_a, j);
+                    arith.sub_scaled_into(&mut b, &alpha_b, j);
+                    expected_a = &expected_a - &chain.mul_scalar(&alpha_a);
+                    expected_b = &expected_b - &chain.mul_scalar(&alpha_b);
+                }
+            }
+            assert_eq!(
+                arith.finish_buf(&a, zero),
+                expected_a,
+                "order {n}, step {step}, a"
+            );
+            assert_eq!(
+                arith.finish_buf(&b, zero),
+                expected_b,
+                "order {n}, step {step}, b"
+            );
+            if let Some((buf, expected)) = &held {
+                assert_eq!(
+                    arith.finish_buf(buf, zero),
+                    *expected,
+                    "order {n}, step {step}, held"
+                );
+            }
+            if step == 3 {
+                held = Some((b, expected_b));
+            }
+            if step < n {
+                if step == 2 {
+                    arith.push_buf(&early);
+                    reference.push(early_expected.clone());
+                } else {
+                    arith.push_buf(&a);
+                    reference.push(expected_a);
+                }
+            }
+        }
+    }
+}
+
 /// The shared contract every carrier runs over `orders`. `const_empty` is
 /// `false` for a runtime-context carrier, whose order-0 `charpoly` panics on
 /// both routes.
@@ -321,6 +392,7 @@ fn conformance<F: PanelCarrier>(
     prepacked_matvec_matches(&zero, &element);
     basis_reducer_matches(&zero, &element);
     chain_poly_arith_matches(&zero, &element);
+    interleaved_chain_buffers_match(&zero, &element);
     for &n in orders {
         assert_eq!(charpoly_route(n), CharpolyRoute::Cubic, "order {n}");
         if n == 0 && !const_empty {
@@ -489,4 +561,57 @@ fn quotient_element_over_runtime_base_matches_generic() {
         &[0, 1, 65],
         false,
     );
+}
+
+/// $\mathbb{F}_5[t]/(t^2 + 2)$ and $\mathbb{F}_5[t]/(t^2 + 3)$, two runtime
+/// fields of one base and degree.
+fn two_runtime_fields() -> (QuotientField<Fp<5>>, QuotientField<Fp<5>>) {
+    (
+        runtime_field(vec![Fp::new(2), Fp::new(0), Fp::new(1)]),
+        runtime_field(vec![Fp::new(3), Fp::new(0), Fp::new(1)]),
+    )
+}
+
+fn t(field: &QuotientField<Fp<5>>) -> QuotientElement<Fp<5>> {
+    field.element(vec![Fp::new(0), Fp::new(1)]).unwrap()
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn prepacked_matvec_rejects_another_runtime_field() {
+    let (f, g) = two_runtime_fields();
+    let packed = QuotientElement::try_prepack_matvec(&[t(&f)], 1, 1).unwrap();
+    let mut y = vec![g.element(vec![]).unwrap()];
+    packed.matvec(&[t(&g)], &mut y);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn basis_reducer_rejects_another_runtime_field_on_reduce() {
+    let (f, g) = two_runtime_fields();
+    let mut reducer = QuotientElement::try_make_basis_reducer(1).unwrap();
+    reducer.push_col_with_pivot_row(&[t(&f)], 0);
+    let _ = reducer.reduce(&[t(&g)], &[0]);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn basis_reducer_rejects_another_runtime_field_on_push() {
+    let (f, g) = two_runtime_fields();
+    let mut reducer = QuotientElement::try_make_basis_reducer(2).unwrap();
+    let zero = f.element(vec![]).unwrap();
+    reducer.push_col_with_pivot_row(&[t(&f), zero], 0);
+    reducer.push_col_with_pivot_row(&[g.element(vec![]).unwrap(), t(&g)], 1);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn chain_poly_arith_rejects_another_runtime_field() {
+    let (f, g) = two_runtime_fields();
+    let mut arith = QuotientElement::try_make_chain_poly_arith(2).unwrap();
+    arith.push_one();
+    let mut buf = arith.alloc_buf(1);
+    arith.shift_x_last_into(&mut buf);
+    arith.sub_scaled_into(&mut buf, &t(&f), 0);
+    arith.sub_scaled_into(&mut buf, &t(&g), 0);
 }
