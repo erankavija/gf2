@@ -687,22 +687,25 @@ fn from_coefficients_requires_the_relative_degree() {
     let coefficients = [Fp::new(1), Fp::new(2), Fp::new(3), Fp::new(4)];
     for len in [0, 2, 4] {
         let message = panic_message(|| {
-            QuotientElement::from_coefficients(&zero, &coefficients[..len]);
+            QuotientElement::from_coefficients_unchecked(&zero, &coefficients[..len]);
         });
         assert!(message.contains("coefficient count"), "{message}");
     }
-    let c = QuotientElement::from_coefficients(&zero, &coefficients[..3]);
+    let c = QuotientElement::from_coefficients_unchecked(&zero, &coefficients[..3]);
     assert_eq!(c.coefficients(), &coefficients[..3]);
     let short = panic_message(|| {
-        ConstQuotient::<2, Gf49A>::from_coefficients(&ConstQuotient::zero(), &[Fp::new(1)]);
+        ConstQuotient::<2, Gf49A>::from_coefficients_unchecked(
+            &ConstQuotient::zero(),
+            &[Fp::new(1)],
+        );
     });
     assert!(short.contains("takes 2 coefficients"), "{short}");
     let long = panic_message(|| {
-        Gf49Tower::from_coefficients(&Gf49Tower::zero(), &[Fp::new(1); 3]);
+        Gf49Tower::from_coefficients_unchecked(&Gf49Tower::zero(), &[Fp::new(1); 3]);
     });
     assert!(long.contains("takes 2 coefficients"), "{long}");
     let cubic = panic_message(|| {
-        Fq3Fp31Beta11::from_coefficients(&Fq3Fp31Beta11::zero(), &[Fp::new(1); 2]);
+        Fq3Fp31Beta11::from_coefficients_unchecked(&Fq3Fp31Beta11::zero(), &[Fp::new(1); 2]);
     });
     assert!(cubic.contains("takes 3 coefficients"), "{cubic}");
 }

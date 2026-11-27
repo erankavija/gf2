@@ -62,14 +62,14 @@ pub trait PanelCarrier: FiniteField {
     /// `coefficients[i]`, constant first.
     ///
     /// `coefficients` holds exactly `d = template.relative_degree()`
-    /// elements of `template`'s base field, which are already reduced
-    /// representatives; a coefficient from another base field gives
-    /// unspecified results.
+    /// reduced representatives. Precondition, not checked: every
+    /// coefficient belongs to `template`'s base field; a coefficient from
+    /// another base field gives unspecified results.
     ///
     /// # Panics
     ///
     /// Panics if `coefficients.len() != template.relative_degree()`.
-    fn from_coefficients(template: &Self, coefficients: &[Self::Base]) -> Self;
+    fn from_coefficients_unchecked(template: &Self, coefficients: &[Self::Base]) -> Self;
 
     /// Panics exactly when the field arithmetic of `self` and `other`
     /// would; a carrier whose type fixes its field keeps the default no-op.
@@ -131,8 +131,10 @@ pub fn base_product_count(d: usize) -> usize {
 /// ([`FiniteField::simd_gemm_lane_width`], 1 for a scalar product) and the
 /// L1d capacity $E$ in base elements, from [`crate::tuning::host_caches`].
 ///
-/// The generic route spends $d^2$ base products per extension product, so a
-/// product of volume $mkn$ costs it $d^2 mkn$ base products. The panel
+/// The generic route spends at least $d^2$ base products per extension
+/// product for a schoolbook carrier, the exact count depending on the
+/// carrier's multiplication, so a product of volume $mkn$ costs it at least
+/// $d^2 mkn$ base products. The panel
 /// route adds the gather, the Karatsuba operand sums and recombination, the
 /// fold and the scatter, $O(K(d)(mk + kn) + d^2 mn)$ base-field operations,
 /// which the base products amortise once they exceed one L1d-resident
@@ -293,7 +295,7 @@ pub fn panel_gemm<F: PanelCarrier>(
                     .iter()
                     .map(|c| c.as_data_slice()[i * n + j].clone()),
             );
-            let product = F::from_coefficients(&template, cell);
+            let product = F::from_coefficients_unchecked(&template, cell);
             let v = alpha.clone() * product + beta.clone() * out.get(i, j);
             out.set(i, j, v);
         }

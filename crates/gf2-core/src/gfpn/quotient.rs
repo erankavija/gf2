@@ -1074,11 +1074,11 @@ impl<F: FieldIdentity> PanelCarrier for QuotientElement<F> {
         self.params.modulus.coeff(index)
     }
 
-    fn from_coefficients(template: &Self, coefficients: &[F]) -> Self {
+    fn from_coefficients_unchecked(template: &Self, coefficients: &[F]) -> Self {
         assert_eq!(
             coefficients.len(),
             template.params.degree,
-            "QuotientElement::from_coefficients: coefficient count"
+            "QuotientElement::from_coefficients_unchecked: coefficient count"
         );
         QuotientElement {
             coefficients: coefficients.to_vec(),
@@ -1864,7 +1864,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> PanelCarrier for ConstQuotient<R
     }
 
     #[inline]
-    fn from_coefficients(_template: &Self, coefficients: &[C::BaseField]) -> Self {
+    fn from_coefficients_unchecked(_template: &Self, coefficients: &[C::BaseField]) -> Self {
         let coefficients: [C::BaseField; R] = coefficients.try_into().unwrap_or_else(|_| {
             panic!(
                 "ConstQuotient<{R}> takes {R} coefficients, got {}",

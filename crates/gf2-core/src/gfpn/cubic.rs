@@ -597,7 +597,7 @@ impl<C: ExtConfig> PanelCarrier for CubicExt<C> {
     }
 
     #[inline]
-    fn from_coefficients(_template: &Self, coefficients: &[C::BaseField]) -> Self {
+    fn from_coefficients_unchecked(_template: &Self, coefficients: &[C::BaseField]) -> Self {
         let [c0, c1, c2] = coefficients else {
             panic!("CubicExt takes 3 coefficients, got {}", coefficients.len());
         };

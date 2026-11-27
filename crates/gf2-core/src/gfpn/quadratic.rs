@@ -535,7 +535,7 @@ impl<C: ExtConfig> PanelCarrier for QuadraticExt<C> {
     }
 
     #[inline]
-    fn from_coefficients(_template: &Self, coefficients: &[C::BaseField]) -> Self {
+    fn from_coefficients_unchecked(_template: &Self, coefficients: &[C::BaseField]) -> Self {
         let [c0, c1] = coefficients else {
             panic!(
                 "QuadraticExt takes 2 coefficients, got {}",
