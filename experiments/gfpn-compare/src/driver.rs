@@ -780,7 +780,11 @@ impl Request {
                 };
                 Ok(Self {
                     mode: Mode::Window,
-                    snapshot: Snapshot::parse(label.clone())?,
+                    snapshot: if label == "indication" {
+                        return Err("snapshot label indication is reserved for indications".into());
+                    } else {
+                        Snapshot::parse(label.clone())?
+                    },
                     selected: cells(),
                     budgets: Budget::ALL.to_vec(),
                     deadline_s,
@@ -826,7 +830,7 @@ pub fn compare_main() -> Result<()> {
         )?,
         Mode::Window => CpuSet::current()?,
     };
-    let configuration = serde_json::json!({"arms_file": String::from_utf8(arm_bytes)?, "grid": cells(), "fields": crate::Field::ALL.iter().map(|f| f.spec()).collect::<Vec<_>>(), "cpus": cpus.0});
+    let configuration = serde_json::json!({"arms": &arms, "grid": cells(), "fields": crate::Field::ALL.iter().map(|f| f.spec()).collect::<Vec<_>>(), "cpus": cpus.0});
     let run = RunRecord::observe(
         &root,
         Sha256Digest::of(&serde_json::to_vec(&configuration)?),

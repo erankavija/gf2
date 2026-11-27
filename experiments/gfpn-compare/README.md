@@ -178,7 +178,8 @@ experiments/gfpn-compare/run.sh window baseline --deadline-s 28800
 ```
 
 `window` refuses outside `GF2_BENCH_WINDOW=1`. It builds release binaries, then
-re-executes under `ccx1-bench-flock.sh`, located through `repository_files.py`.
+re-executes under `dev/scripts/ccx1-bench-flock.sh`, located through
+`dev/scripts/repository_files.py`.
 The wrapper holds the benchmark lock and sets affinity. The driver reads its
 own `Cpus_allowed_list` from `/proc/self/status`, inheriting the wrapper's
 actual CPU set (including a `GF2_CCX1_CPUS` override supplied to the wrapper).
@@ -279,8 +280,8 @@ export GF2_GFPN_COMPARE_OUT="$TMPDIR/gfpn-compare"
 ```
 
 A snapshot uses `<root>/<snapshot>/execution.jsonl`; indications use snapshot
-`indication`. Snapshot labels contain letters, digits, `-`, `_` or `.`, excluding
-`.` and `..`. All fixtures and arm outputs live under that snapshot's `work/`
+`indication`, a label `window` refuses. Snapshot labels contain letters,
+digits, `-`, `_` or `.`, excluding `.` and `..`. All fixtures and arm outputs live under that snapshot's `work/`
 directory and are replaced between units. They are inputs and scratch output;
 the append-only execution log carries the evidence. `ExecutionLog` holds an
 exclusive writer lock, syncs each append and ignores torn JSON appends on replay.
@@ -298,7 +299,7 @@ Records are JSON objects with the `event` discriminant, without a schema version
 
 `cell` is the serialized grid workload (field, operation, rows, columns, regime);
 `Cell::id()` derives its displayed identifier. `configuration` contains the
-exact `arms_file` text, `grid`, field presentations (`fields`) and normalized
+`arms` entries after `${GF2_EXT_ROOT}` expansion and `PATH` lookup, `grid`, field presentations (`fields`) and normalized
 CPU set (`cpus`); its compact JSON encoding supplies `configuration_sha256`.
 `run.identity` is the shared `RunIdentity`, including build flags, RNG,
 toolchain, executable digest, configuration digest, master seed and `HostFacts`.
