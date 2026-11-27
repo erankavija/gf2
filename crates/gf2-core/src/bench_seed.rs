@@ -113,16 +113,19 @@ pub fn field_matrix_from_seed<F: FieldIdentity>(
 
 /// Builds an `m × n` matrix over the witness field with rank exactly `rank`.
 ///
-/// The matrix is `L · R`: the leading square block of `L` is unit lower
-/// triangular, and the leading square block of `R` is unit upper triangular.
-/// Seeded random field elements fill the strict lower part of `L`, its rows
-/// below that block, the strict upper part of `R`, and its remaining columns,
-/// in that order and row-major within each factor. These pivots make `L` full
-/// column rank and `R` full row rank, giving exact rank even over small
-/// fields. Each random element's canonical coordinates are drawn from the
-/// SplitMix64 stream initialized by `seed`, from the constant coordinate
-/// upward with unbiased rejection sampling.
+/// The matrix is `L · R` with `L` of shape `m × rank` and `R` of shape
+/// `rank × n`: the leading square block of `L` is unit lower triangular, and
+/// the leading square block of `R` is unit upper triangular. These pivots make
+/// `L` full column rank and `R` full row rank, giving exact rank even over
+/// small fields. Seeded random field elements fill every entry of `L` below
+/// its diagonal in row-major order over `L`, then every entry of `R` right of
+/// its diagonal in row-major order over `R`. Each random element's canonical
+/// coordinates are drawn from the SplitMix64 stream initialized by `seed`,
+/// from the constant coordinate upward with unbiased rejection sampling.
 /// Generation is sequential, so output does not depend on worker count.
+///
+/// Stores the two factors (`(m + n) · rank` elements) and costs one
+/// `m × rank × n` product through [`gemm`](crate::field::matrix::gemm).
 ///
 /// # Panics
 ///
