@@ -5,7 +5,8 @@
 //! Every carrier runs [`conformance`]: at each order in `{0, 1, 63, 64, 65}`
 //! the carrier's `try_prepack_matvec` accepts and agrees with
 //! `FieldMatrix::matvec`, its `try_make_basis_reducer` accepts and agrees
-//! with sequential elimination, and `charpoly` returns the generic route's
+//! with sequential elimination, its `try_make_chain_poly_arith` accepts and
+//! agrees with `FieldPoly` arithmetic, and `charpoly` returns the generic route's
 //! coefficients for random, scalar, companion, nilpotent and zero matrices
 //! and for a direct sum with a repeated block. The fields include bases whose
 //! own packed hook declines (`Fp<65537>`, a 62-bit prime) and nested towers.
@@ -265,6 +266,49 @@ fn basis_reducer_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F)
     }
 }
 
+/// The packed chain polynomials agree with the `FieldPoly` recurrence
+/// `next = x · chain[last] − Σ α_j chain[j]` over a chain of `n` steps. The
+/// first steps subtract nothing, so the chain starts as monomials; later
+/// steps mix zero and nonzero `α_j`, including at `j = 0` and `j = last`.
+fn chain_poly_arith_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F) {
+    assert!(F::chain_poly_arith_available());
+    for n in ORDERS.into_iter().filter(|&n| n > 0) {
+        let mut arith = F::try_make_chain_poly_arith(n)
+            .unwrap_or_else(|| panic!("order {n}: the carrier declines chain-poly arithmetic"));
+        let one = FieldPoly::one_like(zero);
+        let mut reference: Vec<FieldPoly<F>> = vec![one];
+        arith.push_one();
+        for step in 1..=n {
+            let mut buf = arith.alloc_buf(step);
+            arith.shift_x_last_into(&mut buf);
+            let mut shifted = vec![zero.clone()];
+            shifted.extend(reference[step - 1].iter().cloned());
+            let mut expected = FieldPoly::from_coeffs_trimmed(shifted);
+            if step > 2 {
+                for (j, chain) in reference.iter().enumerate() {
+                    let seed = (step * 131 + j) as u64;
+                    if seed.is_multiple_of(3) {
+                        continue;
+                    }
+                    let alpha = element(mix(seed) >> 1);
+                    arith.sub_scaled_into(&mut buf, &alpha, j);
+                    expected = &expected - &chain.mul_scalar(&alpha);
+                }
+            }
+            assert_eq!(
+                arith.finish_buf(&buf, zero),
+                expected,
+                "order {n}, step {step}"
+            );
+            if step < n {
+                arith.push_buf(&buf);
+                reference.push(expected);
+                assert_eq!(arith.len(), reference.len());
+            }
+        }
+    }
+}
+
 /// The shared contract every carrier runs over `orders`. `const_empty` is
 /// `false` for a runtime-context carrier, whose order-0 `charpoly` panics on
 /// both routes.
@@ -276,6 +320,7 @@ fn conformance<F: PanelCarrier>(
 ) {
     prepacked_matvec_matches(&zero, &element);
     basis_reducer_matches(&zero, &element);
+    chain_poly_arith_matches(&zero, &element);
     for &n in orders {
         assert_eq!(charpoly_route(n), CharpolyRoute::Cubic, "order {n}");
         if n == 0 && !const_empty {
