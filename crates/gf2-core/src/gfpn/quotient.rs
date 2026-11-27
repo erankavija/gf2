@@ -1161,8 +1161,97 @@ pub trait ConstQuotientConfig<const R: usize> {
 ///
 /// Equality and hashing cover the coefficients only, because the type already
 /// fixes the presentation.
+///
+/// Delayed product sums keep the `2R - 1` unreduced polynomial coefficients
+/// in base-field wide accumulators, reducing each coefficient and folding by
+/// the modulus once per chunk. The chunk budget is the base field's
+/// [`max_unreduced_additions`](FiniteField::max_unreduced_additions) divided
+/// by `R`, since one coefficient contains at most `R` base products. When
+/// that quotient is zero, products are fully reduced and the budget is one.
 pub struct ConstQuotient<const R: usize, C: ConstQuotientConfig<R>> {
     coefficients: [C::BaseField; R],
+}
+
+/// Fixed-size polynomial accumulator for [`ConstQuotient`].
+///
+/// The low half stores degrees below `R`, the high half degrees `R` through
+/// `2R - 2`; its final slot stays zero. Addition takes `O(R)` base-wide additions.
+#[derive(Clone, Debug)]
+pub struct ConstQuotientWide<W, const R: usize> {
+    low: [W; R],
+    high: [W; R],
+}
+
+impl<W: AddAssign, const R: usize> AddAssign for ConstQuotientWide<W, R> {
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        for (slot, value) in self.low.iter_mut().zip(rhs.low) {
+            *slot += value;
+        }
+        for (slot, value) in self.high.iter_mut().zip(rhs.high) {
+            *slot += value;
+        }
+    }
+}
+
+impl<W: AddAssign, const R: usize> Add for ConstQuotientWide<W, R> {
+    type Output = Self;
+
+    #[inline]
+    fn add(mut self, rhs: Self) -> Self {
+        self += rhs;
+        self
+    }
+}
+
+impl<W: Clone + AddAssign, const R: usize> ConstQuotientWide<W, R> {
+    #[inline]
+    fn product<B: ConstField<Wide = W>>(
+        a: &[B; R],
+        b: &[B; R],
+        product: impl Fn(&B, &B) -> W,
+    ) -> Self {
+        let zero = product(&B::zero(), &B::zero());
+        let mut wide = Self {
+            low: std::array::from_fn(|_| zero.clone()),
+            high: std::array::from_fn(|_| zero.clone()),
+        };
+        for (i, a) in a.iter().enumerate() {
+            for (j, b) in b.iter().enumerate() {
+                let slot = if i + j < R {
+                    &mut wide.low[i + j]
+                } else {
+                    &mut wide.high[i + j - R]
+                };
+                *slot += product(a, b);
+            }
+        }
+        wide
+    }
+
+    #[inline]
+    fn reduce<B: ConstField<Wide = W>>(
+        &self,
+        modulus: &[B; R],
+        reduce: impl Fn(&W) -> B,
+    ) -> [B; R] {
+        let mut low = std::array::from_fn(|i| reduce(&self.low[i]));
+        let mut high: [B; R] = std::array::from_fn(|i| reduce(&self.high[i]));
+        for offset in (0..R.saturating_sub(1)).rev() {
+            let carry = high[offset];
+            if !carry.is_zero() {
+                for (j, coefficient) in modulus.iter().enumerate() {
+                    let slot = if offset + j < R {
+                        &mut low[offset + j]
+                    } else {
+                        &mut high[offset + j - R]
+                    };
+                    *slot = *slot - carry * *coefficient;
+                }
+            }
+        }
+        low
+    }
 }
 
 /// The extension witness for a compile-time quotient, and the compile-time
@@ -1599,7 +1688,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> Neg for &ConstQuotient<R, C> {
 
 impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R, C> {
     type Characteristic = u64;
-    type Wide = Self;
+    type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
 
     fn characteristic(&self) -> Self::Characteristic {
         <C::BaseField as ConstField>::zero().characteristic()
@@ -1648,21 +1737,53 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     }
 
     fn to_wide(&self) -> Self::Wide {
-        *self
+        Self::Wide {
+            low: std::array::from_fn(|i| self.coefficients[i].to_wide()),
+            high: std::array::from_fn(|_| <C::BaseField as ConstField>::zero().to_wide()),
+        }
     }
 
+    #[inline]
     fn mul_to_wide(&self, rhs: &Self) -> Self::Wide {
-        self * rhs
+        if C::BaseField::max_unreduced_additions() < R {
+            return (*self * *rhs).to_wide();
+        }
+        Self::Wide::product(
+            &self.coefficients,
+            &rhs.coefficients,
+            C::BaseField::mul_to_wide,
+        )
     }
 
+    #[inline]
     fn reduce_wide(wide: &Self::Wide) -> Self {
-        *wide
+        Self::new(wide.reduce(&C::MODULUS, C::BaseField::reduce_wide))
     }
 
-    /// Unbounded: `Wide` is the field itself, so an accumulated "wide" value is
-    /// an ordinary reduced element and no accumulation budget applies.
+    #[inline]
+    fn mul_product_sum_wide(&self, rhs: &Self) -> Self::Wide {
+        if C::BaseField::max_unreduced_additions() < R {
+            return (*self * *rhs).to_wide();
+        }
+        Self::Wide::product(
+            &self.coefficients,
+            &rhs.coefficients,
+            C::BaseField::mul_product_sum_wide,
+        )
+    }
+
+    #[inline]
+    fn reduce_product_sum_wide(wide: &Self::Wide) -> Self {
+        if C::BaseField::max_unreduced_additions() < R {
+            return Self::reduce_wide(wide);
+        }
+        // Each coefficient stays in the base's product-sum representation
+        // (e.g. Montgomery R²) until its paired reduction, before the fold.
+        Self::new(wide.reduce(&C::MODULUS, C::BaseField::reduce_product_sum_wide))
+    }
+
     fn max_unreduced_additions() -> usize {
-        usize::MAX
+        (C::BaseField::max_unreduced_additions() / R).max(1)
     }
 }
 
@@ -1811,6 +1932,183 @@ mod tests {
     use crate::field::{ConstField, FieldPoly};
     use crate::gfp::Fp;
     use crate::gfpn::{ExtConfig, QuadraticExt};
+
+    const P62: u64 = 4611686018427387847;
+
+    struct P62Config;
+
+    impl<const R: usize> ConstQuotientConfig<R> for P62Config {
+        type BaseField = Fp<P62>;
+        const MODULUS: [Fp<P62>; R] = {
+            let mut coefficients = [Fp::new(0); R];
+            coefficients[0] = Fp::new(2);
+            coefficients[1] = Fp::new(1);
+            coefficients
+        };
+    }
+
+    fn reduced_dot<F: ConstField>(a: &[F], b: &[F]) -> F {
+        a.iter().zip(b).fold(F::zero(), |acc, (a, b)| acc + *a * *b)
+    }
+
+    fn assert_p62_chunk_boundaries<const R: usize>() {
+        use crate::field::FieldVec;
+
+        type Base = Fp<P62>;
+        let kmax = Base::max_unreduced_additions() / R;
+        assert!(kmax > 1);
+        assert_eq!(
+            ConstQuotient::<R, P62Config>::max_unreduced_additions(),
+            kmax
+        );
+        let value = ConstQuotient::<R, P62Config>::new([Base::new(P62 - 1); R]);
+        for len in [kmax - 1, kmax, kmax + 1] {
+            let a = FieldVec::from(vec![value; len]);
+            assert_eq!(a.dot_product(&a), reduced_dot(a.as_slice(), a.as_slice()));
+        }
+    }
+
+    #[test]
+    fn const_quotient_p62_chunk_boundaries() {
+        assert_p62_chunk_boundaries::<2>();
+        assert_p62_chunk_boundaries::<4>();
+    }
+
+    #[test]
+    fn const_quotient_wide_preserves_raw_base_products() {
+        fn check<const R: usize>() {
+            let a = ConstQuotient::<R, P62Config>::new([Fp::new(P62 - 1); R]);
+            let wide = a.mul_product_sum_wide(&a);
+            let sum = wide.clone() + wide;
+            let base_product = Fp::<P62>::new(P62 - 1).mul_product_sum_wide(&Fp::new(P62 - 1));
+            for degree in 0..2 * R - 1 {
+                let terms = (degree + 1).min(2 * R - 1 - degree).min(R);
+                let coefficient = if degree < R {
+                    sum.low[degree]
+                } else {
+                    sum.high[degree - R]
+                };
+                assert_eq!(coefficient, 2 * terms as u128 * base_product);
+            }
+            assert_eq!(sum.high[R - 1], 0);
+        }
+        check::<2>();
+        check::<4>();
+    }
+
+    #[test]
+    fn const_quotient_small_base_budget_uses_reduced_products() {
+        use crate::field::FieldVec;
+
+        // Fp<P62> permits 16 products, below relative degree 17. Only ring
+        // operations are needed here; the modulus need not be irreducible.
+        type F = ConstQuotient<17, P62Config>;
+        assert!(Fp::<P62>::max_unreduced_additions() < 17);
+        assert_eq!(F::max_unreduced_additions(), 1);
+        let a = FieldVec::from(vec![F::new([Fp::new(P62 - 1); 17]); 3]);
+        assert_eq!(a.dot_product(&a), reduced_dot(a.as_slice(), a.as_slice()));
+    }
+
+    fn assert_wide_pairings<const R: usize, C: ConstQuotientConfig<R>>(
+        a: ConstQuotient<R, C>,
+        b: ConstQuotient<R, C>,
+    ) {
+        type F<const R: usize, C> = ConstQuotient<R, C>;
+        assert_eq!(F::<R, C>::reduce_wide(&a.to_wide()), a);
+        let mut canonical = a.mul_to_wide(&b);
+        let mut product_sum = a.mul_product_sum_wide(&b);
+        let len = F::<R, C>::max_unreduced_additions().min(3);
+        for _ in 1..len {
+            canonical += a.mul_to_wide(&b);
+            product_sum += a.mul_product_sum_wide(&b);
+        }
+        let expected = (0..len).fold(F::<R, C>::zero(), |acc, _| acc + a * b);
+        assert_eq!(F::<R, C>::reduce_wide(&canonical), expected);
+        assert_eq!(F::<R, C>::reduce_product_sum_wide(&product_sum), expected);
+    }
+
+    #[test]
+    fn const_quotient_wide_canonical_and_product_sum_pairings() {
+        assert_wide_pairings(ConstGf16::new([Fp::new(1); 4]), ConstGf16::indeterminate());
+        assert_wide_pairings(
+            ConstGf125::new([Fp::new(4), Fp::new(2), Fp::new(3)]),
+            ConstGf125::new([Fp::new(1), Fp::new(4), Fp::new(2)]),
+        );
+        assert_wide_pairings(
+            ConstGf81::new([Gf9::new(Fp::new(1), Fp::new(2)); 2]),
+            ConstGf81::new([Gf9::new(Fp::new(2), Fp::new(1)); 2]),
+        );
+        assert_wide_pairings(
+            ConstQuotient::<4, P62Config>::new([Fp::new(P62 - 1); 4]),
+            ConstQuotient::<4, P62Config>::new([Fp::new(P62 - 2); 4]),
+        );
+        assert_wide_pairings(
+            ConstQuotient::<17, P62Config>::new([Fp::new(P62 - 1); 17]),
+            ConstQuotient::<17, P62Config>::new([Fp::new(P62 - 2); 17]),
+        );
+    }
+
+    #[test]
+    fn const_quotient_linear_algebra_matches_reduced_reference() {
+        use crate::field::matrix::{gemm, FieldMatrix};
+        use crate::field::sparse_matrix::SparseFieldMatrix;
+        use crate::field::FieldVec;
+
+        type F = ConstQuotient<4, P62Config>;
+        let value = |i: usize| {
+            F::new(std::array::from_fn(|j| {
+                Fp::new(P62 - 1 - ((i * 7 + j * 3) % 19) as u64)
+            }))
+        };
+        let kmax = Fp::<P62>::max_unreduced_additions() / 4;
+        for len in [0, 1, kmax - 1, kmax, kmax + 1, 2 * kmax + 1] {
+            let x: FieldVec<F> = (0..len).map(value).collect();
+            let a = FieldMatrix::from_rows(
+                (0..3)
+                    .map(|i| {
+                        (0..len)
+                            .map(|j| {
+                                if (i + j) % 3 == 0 {
+                                    F::zero()
+                                } else {
+                                    value(i + j + 1)
+                                }
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            );
+            let b = if len == 0 {
+                FieldMatrix::new(0, 2, F::zero())
+            } else {
+                FieldMatrix::from_rows(
+                    (0..len)
+                        .map(|i| (0..2).map(|j| value(i + j + 5)).collect())
+                        .collect(),
+                )
+            };
+            let sparse = SparseFieldMatrix::from_dense(&a);
+            let expected_vec: FieldVec<F> = (0..3)
+                .map(|i| (0..len).fold(F::zero(), |acc, j| acc + a[(i, j)] * x[j]))
+                .collect();
+            if len > 0 {
+                assert_eq!(x.dot_product(&x), reduced_dot(x.as_slice(), x.as_slice()));
+            }
+            assert_eq!(a.matvec(&x), expected_vec);
+            assert_eq!(sparse.matvec(&x), expected_vec);
+            let expected_matrix = FieldMatrix::from_rows(
+                (0..3)
+                    .map(|i| {
+                        (0..2)
+                            .map(|j| (0..len).fold(F::zero(), |acc, k| acc + a[(i, k)] * b[(k, j)]))
+                            .collect()
+                    })
+                    .collect(),
+            );
+            assert_eq!(sparse.matmat(&b), expected_matrix);
+            assert_eq!(gemm(&a, &b), expected_matrix);
+        }
+    }
 
     fn gf16_modulus() -> FieldPoly<Fp<2>> {
         FieldPoly::new(vec![

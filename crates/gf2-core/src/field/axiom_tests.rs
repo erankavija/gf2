@@ -747,6 +747,12 @@ fn test_fp_mersenne61_const_field_axioms() {
     test_const_field_axioms(fp_strategy::<2305843009213693951>(), 2305843009213693951);
 }
 
+#[test]
+fn test_fp_62_bit_montgomery_const_field_axioms() {
+    const P: u64 = 4_611_686_018_427_387_847;
+    test_const_field_axioms(fp_strategy::<P>(), P);
+}
+
 /// `Fp<P>` for the 31-bit Mersenne prime `2^31 - 1` (compile-time specialised).
 #[test]
 fn test_fp_mersenne31_const_field_axioms() {
