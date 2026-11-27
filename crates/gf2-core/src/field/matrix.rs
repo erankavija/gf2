@@ -67,7 +67,7 @@ pub trait PackedMatvec<F: FiniteField> {
 ///
 /// A field without an implementation returns `None` from
 /// `try_make_chain_poly_arith`.
-pub trait ChainPolyArith<F: FiniteField>: Send {
+pub trait ChainPolyArith<F: FiniteField> {
     /// Appends the constant polynomial `1` as the first chain entry.
     fn push_one(&mut self);
 

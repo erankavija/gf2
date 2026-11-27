@@ -624,9 +624,12 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// caller falls back to the scalar `FieldPoly` path.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn try_make_chain_poly_arith(
+    fn try_make_chain_poly_arith<'a>(
         n: usize,
-    ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Self>>> {
+    ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Self> + 'a>>
+    where
+        Self: 'a,
+    {
         simd_ops::fp_try_make_chain_poly_arith::<P>(n)
     }
 

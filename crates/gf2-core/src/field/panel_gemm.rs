@@ -554,9 +554,11 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
 
 /// Expands, inside a carrier's `FiniteField` impl, to the
 /// [`FiniteField::try_panel_gemm`] override that hands the product to
-/// [`offer`], and the [`FiniteField::try_prepack_matvec`] and
-/// [`FiniteField::try_make_basis_reducer`] overrides that return
-/// [`prepack_matvec`] and [`make_basis_reducer`]. Builds under `cfg(verify_lean)` keep the declining default.
+/// [`offer`], and the [`FiniteField::try_prepack_matvec`],
+/// [`FiniteField::try_make_basis_reducer`] and
+/// [`FiniteField::try_make_chain_poly_arith`] overrides that return
+/// [`prepack_matvec`], [`make_basis_reducer`] and [`make_chain_poly_arith`].
+/// Builds under `cfg(verify_lean)` keep the declining default.
 macro_rules! panel_gemm_hook {
     () => {
         #[cfg(not(verify_lean))]
@@ -610,6 +612,21 @@ macro_rules! panel_gemm_hook {
             Self: 'a,
         {
             $crate::field::panel_gemm::make_basis_reducer(n)
+        }
+        #[cfg(not(verify_lean))]
+        #[inline]
+        fn try_make_chain_poly_arith<'a>(
+            n: usize,
+        ) -> Option<Box<dyn $crate::field::matrix::ChainPolyArith<Self> + 'a>>
+        where
+            Self: 'a,
+        {
+            $crate::field::panel_gemm::make_chain_poly_arith(n)
+        }
+        #[cfg(not(verify_lean))]
+        #[inline]
+        fn chain_poly_arith_available() -> bool {
+            true
         }
     };
 }
@@ -728,18 +745,12 @@ impl<F: PanelCarrier> crate::field::matrix::PackedMatvec<F> for PanelMatvec<'_, 
                 *sum += term;
             }
         }
-        // t^s = t^(s-d) · t^d with t^d = -Σ f_i t^i, from the top degree down.
-        for s in (d..2 * d - 1).rev() {
-            let (low, high) = scratch.convolution.split_at_mut(s * m);
-            for (r, top) in high[..m].iter().enumerate() {
-                if top.is_zero() {
-                    continue;
-                }
-                for (i, neg_f) in self.neg_modulus.iter().enumerate() {
-                    low[(s - d + i) * m + r].mul_add_assign(top, neg_f, &mut scratch.product);
-                }
-            }
-        }
+        fold_convolution(
+            &mut scratch.convolution,
+            m,
+            &self.neg_modulus,
+            &mut scratch.product,
+        );
         for (r, slot) in out.iter_mut().enumerate() {
             scratch.cell.clear();
             scratch
@@ -1421,5 +1432,260 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
 
     fn len(&self) -> usize {
         self.state.as_ref().map_or(0, |s| s.pivot_inverses.len())
+    }
+}
+
+/// Reduces the `2d - 1` unreduced coefficient blocks of `convolution`, block
+/// `s` at `s·m..(s+1)·m`, by the monic modulus whose low coefficients are
+/// $-$`neg_modulus`, leaving the result in blocks `0..d`.
+#[cfg(not(verify_lean))]
+fn fold_convolution<B: FiniteField>(
+    convolution: &mut [B],
+    m: usize,
+    neg_modulus: &[B],
+    product: &mut B,
+) {
+    let d = neg_modulus.len();
+    // t^s = t^(s-d) · t^d with t^d = -Σ f_i t^i, from the top degree down.
+    for s in (d..2 * d - 1).rev() {
+        let (low, high) = convolution.split_at_mut(s * m);
+        for (r, top) in high[..m].iter().enumerate() {
+            if top.is_zero() {
+                continue;
+            }
+            for (i, neg_f) in neg_modulus.iter().enumerate() {
+                low[(s - d + i) * m + r].mul_add_assign(top, neg_f, product);
+            }
+        }
+    }
+}
+
+/// The [`FiniteField::try_make_chain_poly_arith`] body every carrier shares.
+///
+/// The chain polynomials are held as coefficient panels by degree: for each
+/// degree `k` and base coefficient `s`, one base vector holds coefficient `s`
+/// of the $x^k$ coefficient of every `chain[j]` with `j ≥ k`, the only chains
+/// of that degree. `sub_scaled_into` only records $\alpha_j$; the step
+/// `next = x · chain[last] − Σ α_j chain[j]` is formed when the buffer is
+/// pushed or finished. Its $x^k$ coefficient is the shifted last chain's
+/// minus $\sum_{s,u} t^{s+u} \langle \alpha_u, C_{k,s} \rangle$ over the
+/// coefficient panels $\alpha_u$ of the recorded $\alpha$, `d²` base dot
+/// products with delayed reduction, then the modulus fold. The buffer holds
+/// the step's identity, so coefficients recorded for an abandoned buffer
+/// never reach another. Until the first nonzero $\alpha_j$ or the `zero` of
+/// [`finish_buf`](crate::field::matrix::ChainPolyArith::finish_buf) supplies
+/// an element of the field, every chain polynomial is the monomial $x^j$ and
+/// no panel is allocated. Declines (`None`) for `n == 0`.
+///
+/// # Complexity
+///
+/// A step at chain length `L` takes $d^2 L(L+1)/2$ base multiply-adds in
+/// `d² L` dot products, $O(d^2 L)$ base operations for the gather and fold,
+/// and `O(L)` carrier constructions; pushing its result stores $d(L+1)$
+/// base elements.
+#[cfg(not(verify_lean))]
+pub(crate) fn make_chain_poly_arith<'a, F: PanelCarrier + 'a>(
+    n: usize,
+) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<F> + 'a>> {
+    if n == 0 {
+        return None;
+    }
+    Some(Box::new(PanelChainPolys::<F> {
+        n,
+        len: 0,
+        panels: None,
+        alphas: Vec::new(),
+        alpha_step: None,
+        next_step: std::cell::Cell::new(0),
+    }))
+}
+
+#[cfg(not(verify_lean))]
+struct PanelChainPolys<F: PanelCarrier> {
+    n: usize,
+    len: usize,
+    panels: Option<ChainPanels<F>>,
+    /// $\alpha_j$ recorded for the step `alpha_step`.
+    alphas: Vec<F>,
+    alpha_step: Option<u64>,
+    next_step: std::cell::Cell<u64>,
+}
+
+#[cfg(not(verify_lean))]
+struct ChainPanels<F: PanelCarrier> {
+    zero: F,
+    neg_modulus: Vec<F::Base>,
+    /// `by_degree[k][s][j - k]`: coefficient `s` of the $x^k$ coefficient
+    /// of `chain[j]`.
+    by_degree: Vec<Vec<Vec<F::Base>>>,
+}
+
+#[cfg(not(verify_lean))]
+fn chain_step(buf: &[u8]) -> u64 {
+    u64::from_le_bytes(
+        buf.try_into()
+            .expect("ChainPolyArith: buffer was not started by shift_x_last_into"),
+    )
+}
+
+#[cfg(not(verify_lean))]
+impl<F: PanelCarrier> PanelChainPolys<F> {
+    /// Allocates the panels from `sample`'s field, writing the monomials.
+    fn materialize(&mut self, sample: &F) {
+        if self.panels.is_some() {
+            return;
+        }
+        let zero = sample.zero_like();
+        let d = zero.relative_degree();
+        let base_zero = zero.coefficient(0).zero_like();
+        let base_one = base_zero.one_like();
+        let by_degree = (0..self.len)
+            .map(|k| {
+                (0..d)
+                    .map(|s| {
+                        let mut column = vec![base_zero.clone(); self.len - k];
+                        if s == 0 {
+                            column[0] = base_one.clone();
+                        }
+                        column
+                    })
+                    .collect()
+            })
+            .collect();
+        self.panels = Some(ChainPanels {
+            neg_modulus: (0..d).map(|i| -zero.modulus_coefficient(i)).collect(),
+            zero,
+            by_degree,
+        });
+    }
+
+    /// The coefficients of `x · chain[len - 1] − Σ α_j chain[j]` for the
+    /// step of `buf`, constant first, of degree `len`.
+    fn next(&self, buf: &[u8], zero: &F) -> Vec<F> {
+        let l = self.len;
+        let mut out = vec![zero.clone(); l + 1];
+        let Some(panels) = self.panels.as_ref() else {
+            out[l] = zero.one_like();
+            return out;
+        };
+        let d = panels.neg_modulus.len();
+        let base_zero = zero.coefficient(0).zero_like();
+        let mut cell = Vec::with_capacity(d);
+        for (k, slot) in out[1..].iter_mut().enumerate() {
+            cell.clear();
+            cell.extend((0..d).map(|s| panels.by_degree[k][s][l - 1 - k].clone()));
+            *slot = F::from_coefficients_unchecked(zero, &cell);
+        }
+        if self.alpha_step != Some(chain_step(buf)) || self.alphas.iter().all(F::is_zero) {
+            return out;
+        }
+        let alpha: Vec<Vec<F::Base>> = (0..d)
+            .map(|u| {
+                self.alphas
+                    .iter()
+                    .map(|a| a.coefficient(u).clone())
+                    .collect()
+            })
+            .collect();
+        let mut convolution = vec![base_zero.clone(); 2 * d - 1];
+        let mut product = base_zero.clone();
+        for (k, slot) in out[..l].iter_mut().enumerate() {
+            for sum in &mut convolution {
+                sum.clone_from(&base_zero);
+            }
+            for (s, column) in panels.by_degree[k].iter().enumerate() {
+                for (u, alpha_u) in alpha.iter().enumerate() {
+                    convolution[s + u] +=
+                        &crate::field::vec::dot_product_slices(&alpha_u[k..], column, &base_zero);
+                }
+            }
+            fold_convolution(&mut convolution, 1, &panels.neg_modulus, &mut product);
+            let subtrahend = F::from_coefficients_unchecked(zero, &convolution[..d]);
+            *slot = slot.clone() - subtrahend;
+        }
+        out
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<F: PanelCarrier> crate::field::matrix::ChainPolyArith<F> for PanelChainPolys<F> {
+    fn push_one(&mut self) {
+        assert_eq!(self.len, 0, "push_one: the chain is not empty");
+        if let Some(panels) = self.panels.as_mut() {
+            let base_one = panels.zero.coefficient(0).one_like();
+            let base_zero = base_one.zero_like();
+            panels.by_degree = vec![(0..panels.neg_modulus.len())
+                .map(|s| {
+                    vec![if s == 0 {
+                        base_one.clone()
+                    } else {
+                        base_zero.clone()
+                    }]
+                })
+                .collect()];
+        }
+        self.len = 1;
+    }
+
+    fn shift_x_last_into(&self, buf: &mut Vec<u8>) {
+        assert!(self.len > 0, "shift_x_last_into: empty chain");
+        let step = self.next_step.get();
+        self.next_step.set(step + 1);
+        buf.clear();
+        buf.extend_from_slice(&step.to_le_bytes());
+    }
+
+    fn sub_scaled_into(&mut self, buf: &mut Vec<u8>, alpha: &F, j: usize) {
+        assert!(
+            j < self.len,
+            "sub_scaled_into: chain index {j} >= {}",
+            self.len
+        );
+        if alpha.is_zero() {
+            return;
+        }
+        self.materialize(alpha);
+        let step = chain_step(buf);
+        if self.alpha_step != Some(step) {
+            self.alphas.clear();
+            self.alphas.resize(self.len, alpha.zero_like());
+            self.alpha_step = Some(step);
+        }
+        self.alphas[j] += alpha;
+    }
+
+    fn push_buf(&mut self, buf: &[u8]) {
+        let l = self.len;
+        assert!(
+            l < self.n,
+            "push_buf: the chain already holds {l} polynomials"
+        );
+        if let Some(zero) = self.panels.as_ref().map(|p| p.zero.clone()) {
+            let next = self.next(buf, &zero);
+            let panels = self.panels.as_mut().expect("materialized above");
+            let d = panels.neg_modulus.len();
+            panels.by_degree.push(vec![Vec::new(); d]);
+            for (k, coefficient) in next.iter().enumerate() {
+                for (s, column) in panels.by_degree[k].iter_mut().enumerate() {
+                    column.push(coefficient.coefficient(s).clone());
+                }
+            }
+        }
+        self.alpha_step = None;
+        self.len = l + 1;
+    }
+
+    fn finish_buf(&self, buf: &[u8], zero: &F) -> crate::field::poly::FieldPoly<F> {
+        let zero = self.panels.as_ref().map_or(zero, |panels| &panels.zero);
+        crate::field::poly::FieldPoly::from_coeffs_trimmed(self.next(buf, zero))
+    }
+
+    fn alloc_buf(&self, max_deg: usize) -> Vec<u8> {
+        let _ = max_deg;
+        Vec::with_capacity(8)
+    }
+
+    fn len(&self) -> usize {
+        self.len
     }
 }

@@ -297,6 +297,9 @@ pub trait FiniteField:
     /// `(residual, coeffs)` with `residual = v − Σ coeffs[j]·basis[j]` for
     /// cyclic decomposition; `None` (the default) sends the caller to the
     /// scalar reduction. The reducer lives as long as `Self` does.
+    /// The reducer stays on the calling thread: it is not `Send`, because a
+    /// carrier's reducer holds field elements, and `FiniteField` carriers do
+    /// not require `Send`.
     #[doc(hidden)]
     #[inline]
     fn try_make_basis_reducer<'a>(
@@ -311,12 +314,19 @@ pub trait FiniteField:
 
     /// Hook returning a [`crate::field::matrix::ChainPolyArith`] handle for
     /// the chain-polynomial updates of cyclic decomposition; `None` (the
-    /// default) sends the caller to the `FieldPoly` path.
+    /// default) sends the caller to the `FieldPoly` path. The handle lives as
+    /// long as `Self` does.
+    /// The handle stays on the calling thread: it is not `Send`, because a
+    /// carrier's handle holds field elements, and `FiniteField` carriers do
+    /// not require `Send`.
     #[doc(hidden)]
     #[inline]
-    fn try_make_chain_poly_arith(
+    fn try_make_chain_poly_arith<'a>(
         n: usize,
-    ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Self>>> {
+    ) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Self> + 'a>>
+    where
+        Self: 'a,
+    {
         let _ = n;
         None
     }
@@ -344,6 +354,9 @@ pub trait FiniteField:
     /// handle for repeated matrix-vector products; `None` (the default)
     /// means the field has no packed path. The handle owns its packed copy
     /// and lives as long as `Self` does.
+    /// The handle stays on the calling thread: it is not `Send`, because a
+    /// carrier's handle holds field elements, and `FiniteField` carriers do
+    /// not require `Send`.
     #[doc(hidden)]
     #[inline]
     fn try_prepack_matvec<'a>(

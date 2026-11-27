@@ -203,7 +203,8 @@ fn cyclic_decomposition_inner<F: FiniteField>(
         let block_start = basis.len();
         let mut chain: Vec<FieldVec<F>> = Vec::new();
         let mut chain_polys: Vec<FieldPoly<F>> = Vec::new();
-        let mut packed_cpa: Option<Box<dyn ChainPolyArith<F>>> = if chain_poly_packed_available {
+        let mut packed_cpa: Option<Box<dyn ChainPolyArith<F> + '_>> = if chain_poly_packed_available
+        {
             F::try_make_chain_poly_arith(n)
         } else {
             None
