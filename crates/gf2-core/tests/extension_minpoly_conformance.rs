@@ -21,109 +21,18 @@ use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
-    ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
-    QuotientField,
+    ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuotientElement, QuotientField,
 };
 
 mod common;
 use common::{Fq2Large, Fq2Small, Fq4Large, Fq6Small};
 
-const ORDERS: [usize; 5] = [0, 1, 63, 64, 65];
-
-/// $p_{62} = 2^{62} - 57$, whose `Fp` packed hook declines.
-const P62: u64 = 4_611_686_018_427_387_847;
-
-/// SplitMix64 step: the deterministic coordinate source of the suite.
-fn mix(state: u64) -> u64 {
-    let mut z = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
-/// A prime-field coordinate: `p - 1` for every seed divisible by 5, uniform
-/// otherwise.
-fn coordinate<const P: u64>(seed: u64) -> Fp<P> {
-    if seed.is_multiple_of(5) {
-        Fp::new(P - 1)
-    } else {
-        Fp::new(mix(seed) % P)
-    }
-}
-
-fn random<F: FiniteField>(
-    n: usize,
-    salt: u64,
-    zero: &F,
-    element: &impl Fn(u64) -> F,
-) -> FieldMatrix<F> {
-    let mut out = FieldMatrix::new(n, n, zero.clone());
-    for r in 0..n {
-        for c in 0..n {
-            out.set(r, c, element(mix(salt ^ ((r * n + c) as u64) << 8) >> 1));
-        }
-    }
-    out
-}
-
-fn nonzero<F: FiniteField>(salt: u64, element: &impl Fn(u64) -> F) -> F {
-    (0..)
-        .map(|i| element(mix(salt + i) >> 1))
-        .find(|e| !e.is_zero())
-        .expect("the coordinate source yields a nonzero element")
-}
-
-fn diagonal<F: FiniteField>(n: usize, zero: &F, entry: impl Fn(usize) -> F) -> FieldMatrix<F> {
-    let mut out = FieldMatrix::new(n, n, zero.clone());
-    for i in 0..n {
-        out.set(i, i, entry(i));
-    }
-    out
-}
-
-/// The companion matrix of a random monic polynomial of degree `n`.
-fn companion<F: FiniteField>(n: usize, zero: &F, element: &impl Fn(u64) -> F) -> FieldMatrix<F> {
-    let mut out = FieldMatrix::new(n, n, zero.clone());
-    let one = zero.one_like();
-    for i in 1..n {
-        out.set(i, i - 1, one.clone());
-    }
-    for i in 0..n {
-        out.set(i, n - 1, -element(mix(31 + i as u64) >> 1));
-    }
-    out
-}
-
-/// Places `blocks` down the diagonal of an `n × n` matrix.
-fn direct_sum<F: FiniteField>(n: usize, zero: &F, blocks: &[FieldMatrix<F>]) -> FieldMatrix<F> {
-    let mut out = FieldMatrix::new(n, n, zero.clone());
-    let mut o = 0;
-    for block in blocks {
-        for r in 0..block.rows() {
-            for c in 0..block.cols() {
-                out.set(o + r, o + c, block.get(r, c).clone());
-            }
-        }
-        o += block.rows();
-    }
-    assert_eq!(o, n);
-    out
-}
-
-/// Copies of one random block of order 5 down the diagonal, with a random
-/// remainder block filling the order.
-fn repeated_blocks<F: FiniteField>(
-    n: usize,
-    zero: &F,
-    element: &impl Fn(u64) -> F,
-) -> FieldMatrix<F> {
-    let size = 5;
-    let block = random(size, 53, zero, element);
-    let copies = n / size;
-    let mut blocks = vec![block; copies];
-    blocks.push(random(n - copies * size, 59, zero, element));
-    direct_sum(n, zero, &blocks)
-}
+#[path = "support/carrier_families.rs"]
+mod carriers;
+use carriers::{
+    companion, const_quotient, coordinate, diagonal, direct_sum, nonzero, random, repeated_blocks,
+    runtime_element, runtime_field, Gf243, Gf49Tower, ORDERS, P62,
+};
 
 /// The companion matrix of $x^r + x + 1$, or of $x + 1$ at `r = 1`.
 fn trinomial_companion<F: FiniteField>(r: usize, zero: &F) -> FieldMatrix<F> {
@@ -172,7 +81,7 @@ fn families<F: FiniteField>(
         ),
         ("companion", companion(n, zero, element)),
         ("zero", FieldMatrix::new(n, n, zero.clone())),
-        ("repeated blocks", repeated_blocks(n, zero, element)),
+        ("repeated blocks", repeated_blocks(n, 5, zero, element)),
         ("degree 8", degree8(n, zero, element)),
     ]
 }
@@ -256,13 +165,6 @@ fn conformance<F: FiniteField>(
     }
 }
 
-struct Fp7Beta3;
-impl ExtConfig for Fp7Beta3 {
-    type BaseField = Fp<7>;
-    const NON_RESIDUE: Fp<7> = Fp::new(3);
-}
-type Gf49Tower = QuadraticExt<Fp7Beta3>;
-
 /// $\mathbb{F}_{7^3} = \mathbb{F}_7[t]/(t^3 - 3)$; 3 is a non-cube mod 7.
 struct Fp7Cube3;
 impl ExtConfig for Fp7Cube3 {
@@ -270,13 +172,6 @@ impl ExtConfig for Fp7Cube3 {
     const NON_RESIDUE: Fp<7> = Fp::new(3);
 }
 type Gf343Tower = CubicExt<Fp7Cube3>;
-
-/// $x^5 + 2x + 1$ over $\mathbb{F}_3$, the comparison grid's presentation.
-struct Gf243;
-impl ConstQuotientConfig<5> for Gf243 {
-    type BaseField = Fp<3>;
-    const MODULUS: [Fp<3>; 5] = [Fp::new(1), Fp::new(2), Fp::new(0), Fp::new(0), Fp::new(0)];
-}
 
 /// $x^3 + 6x^2 + 4$ over $\mathbb{F}_7$, the comparison grid's presentation.
 struct Gf343;
@@ -291,12 +186,6 @@ struct P62Quartic;
 impl ConstQuotientConfig<4> for P62Quartic {
     type BaseField = Fp<P62>;
     const MODULUS: [Fp<P62>; 4] = [Fp::new(2), Fp::new(1), Fp::new(0), Fp::new(0)];
-}
-
-fn const_quotient<const R: usize, C: ConstQuotientConfig<R>>(
-    coordinate: impl Fn(u64) -> C::BaseField,
-) -> impl Fn(u64) -> ConstQuotient<R, C> {
-    move |seed| ConstQuotient::new(std::array::from_fn(|i| coordinate(seed + i as u64)))
 }
 
 #[test]
@@ -375,21 +264,6 @@ fn const_quotient_over_declining_base_matches_generic() {
         &ORDERS,
         true,
     );
-}
-
-fn runtime_field<const P: u64>(modulus: Vec<Fp<P>>) -> QuotientField<Fp<P>> {
-    QuotientField::new(Fp::<P>::zero(), FieldPoly::new(modulus)).unwrap()
-}
-
-fn runtime_element<const P: u64>(
-    field: &QuotientField<Fp<P>>,
-    degree: usize,
-) -> impl Fn(u64) -> QuotientElement<Fp<P>> + '_ {
-    move |seed| {
-        field
-            .element((0..degree).map(|i| coordinate(seed + i as u64)).collect())
-            .unwrap()
-    }
 }
 
 fn quotient_element_conformance(orders: &[usize]) {
