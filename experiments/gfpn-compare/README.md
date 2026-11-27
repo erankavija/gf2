@@ -212,7 +212,7 @@ Each object has exactly these members:
 | `name` | Unique configuration name using letters, digits, `-`, `_` or `.`; `gf2` is reserved. |
 | `command` | Nonempty argv array, with the executable first; no shell interpretation. |
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
-| `pairs` | Optional nonempty array of `"<operation>/<field>"` pairs; absent selects every pair. |
+| `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on; absent selects every pair, empty selects none. |
 
 `${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
 resolve from the repository root when using `run.sh`;

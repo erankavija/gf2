@@ -8,7 +8,27 @@
       "--mul",
       "auto"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "charpoly/(2^31-1)^2",
+      "charpoly/p62^2",
+      "gemm/31^2",
+      "gemm/7^2",
+      "inv/(2^31-1)^2",
+      "inv/p62^2",
+      "minpoly/(2^31-1)^2",
+      "minpoly/p62^2",
+      "minpoly/p62^4",
+      "ple/(2^31-1)^2",
+      "ple/p62^2",
+      "ple/p62^4",
+      "rref/(2^31-1)^2",
+      "rref/p62^2",
+      "rref/p62^4",
+      "solve/(2^31-1)^2",
+      "solve/p62^2",
+      "solve/p62^4"
+    ]
   },
   {
     "name": "flint-fq_nmod-ks-system",
@@ -19,7 +39,11 @@
       "--mul",
       "ks"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "gemm/(2^31-1)^2",
+      "gemm/p62^4"
+    ]
   },
   {
     "name": "flint-fq_nmod-classical-system",
@@ -30,7 +54,8 @@
       "--mul",
       "classical"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "flint-fq_zech-auto-system",
@@ -41,7 +66,33 @@
       "--mul",
       "auto"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "charpoly/31^2",
+      "charpoly/3^5",
+      "charpoly/7^2",
+      "charpoly/7^3",
+      "inv/31^2",
+      "inv/3^5",
+      "inv/7^2",
+      "inv/7^3",
+      "minpoly/31^2",
+      "minpoly/3^5",
+      "minpoly/7^2",
+      "minpoly/7^3",
+      "ple/31^2",
+      "ple/3^5",
+      "ple/7^2",
+      "ple/7^3",
+      "rref/31^2",
+      "rref/3^5",
+      "rref/7^2",
+      "rref/7^3",
+      "solve/31^2",
+      "solve/3^5",
+      "solve/7^2",
+      "solve/7^3"
+    ]
   },
   {
     "name": "flint-fq_zech-ks-system",
@@ -52,7 +103,8 @@
       "--mul",
       "ks"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "flint-fq_zech-classical-system",
@@ -63,7 +115,11 @@
       "--mul",
       "classical"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "gemm/3^5",
+      "gemm/7^3"
+    ]
   },
   {
     "name": "flint-fq-auto-system",
@@ -74,7 +130,8 @@
       "--mul",
       "auto"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "flint-fq-ks-system",
@@ -85,7 +142,8 @@
       "--mul",
       "ks"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "flint-fq-classical-system",
@@ -96,7 +154,8 @@
       "--mul",
       "classical"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "ntl-zz_pE-system",
@@ -105,7 +164,8 @@
       "--type",
       "zz_pE"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "ntl-ZZ_pE-system",
@@ -114,7 +174,8 @@
       "--type",
       "ZZ_pE"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "flint-fq_nmod-auto-native",
@@ -125,7 +186,50 @@
       "--mul",
       "auto"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "charpoly/(2^31-1)^2",
+      "charpoly/p62^2",
+      "charpoly/p62^4",
+      "gemm/(2^31-1)^2",
+      "gemm/31^2",
+      "gemm/3^5",
+      "gemm/7^2",
+      "gemm/7^3",
+      "gemm/p62^2",
+      "gemm/p62^4",
+      "inv/(2^31-1)^2",
+      "inv/31^2",
+      "inv/3^5",
+      "inv/7^2",
+      "inv/7^3",
+      "inv/p62^2",
+      "inv/p62^4",
+      "minpoly/(2^31-1)^2",
+      "minpoly/p62^2",
+      "minpoly/p62^4",
+      "ple/(2^31-1)^2",
+      "ple/31^2",
+      "ple/3^5",
+      "ple/7^2",
+      "ple/7^3",
+      "ple/p62^2",
+      "ple/p62^4",
+      "rref/(2^31-1)^2",
+      "rref/31^2",
+      "rref/3^5",
+      "rref/7^2",
+      "rref/7^3",
+      "rref/p62^2",
+      "rref/p62^4",
+      "solve/(2^31-1)^2",
+      "solve/31^2",
+      "solve/3^5",
+      "solve/7^2",
+      "solve/7^3",
+      "solve/p62^2",
+      "solve/p62^4"
+    ]
   },
   {
     "name": "flint-fq_nmod-ks-native",
@@ -136,7 +240,16 @@
       "--mul",
       "ks"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "gemm/(2^31-1)^2",
+      "gemm/31^2",
+      "gemm/3^5",
+      "gemm/7^2",
+      "gemm/7^3",
+      "gemm/p62^2",
+      "gemm/p62^4"
+    ]
   },
   {
     "name": "flint-fq_nmod-classical-native",
@@ -147,7 +260,8 @@
       "--mul",
       "classical"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "flint-fq_zech-auto-native",
@@ -158,7 +272,33 @@
       "--mul",
       "auto"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "charpoly/31^2",
+      "charpoly/3^5",
+      "charpoly/7^2",
+      "charpoly/7^3",
+      "inv/31^2",
+      "inv/3^5",
+      "inv/7^2",
+      "inv/7^3",
+      "minpoly/31^2",
+      "minpoly/3^5",
+      "minpoly/7^2",
+      "minpoly/7^3",
+      "ple/31^2",
+      "ple/3^5",
+      "ple/7^2",
+      "ple/7^3",
+      "rref/31^2",
+      "rref/3^5",
+      "rref/7^2",
+      "rref/7^3",
+      "solve/31^2",
+      "solve/3^5",
+      "solve/7^2",
+      "solve/7^3"
+    ]
   },
   {
     "name": "flint-fq_zech-ks-native",
@@ -169,7 +309,8 @@
       "--mul",
       "ks"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "flint-fq_zech-classical-native",
@@ -180,7 +321,8 @@
       "--mul",
       "classical"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "flint-fq-auto-native",
@@ -191,7 +333,25 @@
       "--mul",
       "auto"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "gemm/p62^2",
+      "gemm/p62^4",
+      "inv/(2^31-1)^2",
+      "inv/p62^2",
+      "inv/p62^4",
+      "minpoly/(2^31-1)^2",
+      "minpoly/p62^2",
+      "ple/(2^31-1)^2",
+      "ple/p62^2",
+      "ple/p62^4",
+      "rref/(2^31-1)^2",
+      "rref/p62^2",
+      "rref/p62^4",
+      "solve/(2^31-1)^2",
+      "solve/p62^2",
+      "solve/p62^4"
+    ]
   },
   {
     "name": "flint-fq-ks-native",
@@ -202,7 +362,13 @@
       "--mul",
       "ks"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "gemm/(2^31-1)^2",
+      "gemm/3^5",
+      "gemm/p62^2",
+      "gemm/p62^4"
+    ]
   },
   {
     "name": "flint-fq-classical-native",
@@ -213,7 +379,8 @@
       "--mul",
       "classical"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "ntl-zz_pE-native",
@@ -222,7 +389,8 @@
       "--type",
       "zz_pE"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "ntl-ZZ_pE-native",
@@ -231,7 +399,8 @@
       "--type",
       "ZZ_pE"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "fflas-gfq32-classic-sequential-system",
@@ -242,7 +411,8 @@
       "--mul",
       "classic"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-gfq32-matrixdomain-sequential-system",
@@ -253,7 +423,8 @@
       "--mul",
       "matrixdomain"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "fflas-gfq64-classic-sequential-system",
@@ -264,7 +435,8 @@
       "--mul",
       "classic"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-gfq64-matrixdomain-sequential-system",
@@ -275,7 +447,8 @@
       "--mul",
       "matrixdomain"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-extension-matrixdomain-sequential-system",
@@ -286,7 +459,8 @@
       "--mul",
       "matrixdomain"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "fflas-gfq32-classic-openmp-system",
@@ -297,7 +471,8 @@
       "--mul",
       "classic"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-gfq32-matrixdomain-openmp-system",
@@ -308,7 +483,8 @@
       "--mul",
       "matrixdomain"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "fflas-gfq64-classic-openmp-system",
@@ -319,7 +495,8 @@
       "--mul",
       "classic"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-gfq64-matrixdomain-openmp-system",
@@ -330,7 +507,8 @@
       "--mul",
       "matrixdomain"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-extension-matrixdomain-openmp-system",
@@ -341,7 +519,8 @@
       "--mul",
       "matrixdomain"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-float-agreed-streaming-sequential-system",
@@ -354,7 +533,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-float-agreed-unlimited-sequential-system",
@@ -367,7 +547,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-float-binomial-streaming-sequential-system",
@@ -380,7 +561,11 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "gemm/31^2",
+      "gemm/7^3"
+    ]
   },
   {
     "name": "linbox-toomcook-float-binomial-unlimited-sequential-system",
@@ -393,7 +578,10 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "gemm/7^3"
+    ]
   },
   {
     "name": "linbox-toomcook-double-agreed-streaming-sequential-system",
@@ -406,7 +594,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-double-agreed-unlimited-sequential-system",
@@ -419,7 +608,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-double-binomial-streaming-sequential-system",
@@ -432,7 +622,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-double-binomial-unlimited-sequential-system",
@@ -445,7 +636,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-int64-agreed-streaming-sequential-system",
@@ -458,7 +650,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-int64-agreed-unlimited-sequential-system",
@@ -471,7 +664,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-int64-binomial-streaming-sequential-system",
@@ -484,7 +678,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-int64-binomial-unlimited-sequential-system",
@@ -497,7 +692,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-integer-agreed-streaming-sequential-system",
@@ -510,7 +706,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-integer-agreed-unlimited-sequential-system",
@@ -523,7 +720,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-integer-binomial-streaming-sequential-system",
@@ -536,7 +734,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-integer-binomial-unlimited-sequential-system",
@@ -549,7 +748,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-float-agreed-streaming-openmp-system",
@@ -562,7 +762,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-float-agreed-unlimited-openmp-system",
@@ -575,7 +776,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-float-binomial-streaming-openmp-system",
@@ -588,7 +790,11 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "gemm/31^2",
+      "gemm/7^3"
+    ]
   },
   {
     "name": "linbox-toomcook-float-binomial-unlimited-openmp-system",
@@ -601,7 +807,10 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "gemm/31^2"
+    ]
   },
   {
     "name": "linbox-toomcook-double-agreed-streaming-openmp-system",
@@ -614,7 +823,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-double-agreed-unlimited-openmp-system",
@@ -627,7 +837,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-double-binomial-streaming-openmp-system",
@@ -640,7 +851,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-double-binomial-unlimited-openmp-system",
@@ -653,7 +865,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-int64-agreed-streaming-openmp-system",
@@ -666,7 +879,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-int64-agreed-unlimited-openmp-system",
@@ -679,7 +893,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-int64-binomial-streaming-openmp-system",
@@ -692,7 +907,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-int64-binomial-unlimited-openmp-system",
@@ -705,7 +921,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-integer-agreed-streaming-openmp-system",
@@ -718,7 +935,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-integer-agreed-unlimited-openmp-system",
@@ -731,7 +949,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-integer-binomial-streaming-openmp-system",
@@ -744,7 +963,8 @@
       "--mul",
       "streaming"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-toomcook-integer-binomial-unlimited-openmp-system",
@@ -757,7 +977,8 @@
       "--mul",
       "unlimited"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": []
   },
   {
     "name": "linbox-sparse-gfq32-system",
@@ -766,7 +987,17 @@
       "--repr",
       "gfq32"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "sparse-matmul/31^2",
+      "sparse-matmul/3^5",
+      "sparse-matmul/7^2",
+      "sparse-matmul/7^3",
+      "sparse-matvec/31^2",
+      "sparse-matvec/3^5",
+      "sparse-matvec/7^2",
+      "sparse-matvec/7^3"
+    ]
   },
   {
     "name": "linbox-sparse-gfq64-system",
@@ -775,7 +1006,17 @@
       "--repr",
       "gfq64"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "sparse-matmul/31^2",
+      "sparse-matmul/3^5",
+      "sparse-matmul/7^2",
+      "sparse-matmul/7^3",
+      "sparse-matvec/31^2",
+      "sparse-matvec/3^5",
+      "sparse-matvec/7^2",
+      "sparse-matvec/7^3"
+    ]
   },
   {
     "name": "linbox-sparse-extension-system",
@@ -784,7 +1025,21 @@
       "--repr",
       "extension"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "sparse-matmat/(2^31-1)^2",
+      "sparse-matmat/p62^2",
+      "sparse-matmat/p62^4",
+      "sparse-matmul/(2^31-1)^2",
+      "sparse-matmul/31^2",
+      "sparse-matmul/7^2",
+      "sparse-matmul/7^3",
+      "sparse-matmul/p62^2",
+      "sparse-matmul/p62^4",
+      "sparse-matvec/(2^31-1)^2",
+      "sparse-matvec/p62^2",
+      "sparse-matvec/p62^4"
+    ]
   },
   {
     "name": "fflas-sparse-gfq32-system",
@@ -793,7 +1048,17 @@
       "--repr",
       "gfq32"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "sparse-matmat/31^2",
+      "sparse-matmat/3^5",
+      "sparse-matmat/7^2",
+      "sparse-matmat/7^3",
+      "sparse-matvec/31^2",
+      "sparse-matvec/3^5",
+      "sparse-matvec/7^2",
+      "sparse-matvec/7^3"
+    ]
   },
   {
     "name": "fflas-sparse-gfq64-system",
@@ -802,13 +1067,28 @@
       "--repr",
       "gfq64"
     ],
-    "denominator": "native"
+    "denominator": "native",
+    "pairs": [
+      "sparse-matvec/31^2",
+      "sparse-matvec/3^5",
+      "sparse-matvec/7^2",
+      "sparse-matvec/7^3"
+    ]
   },
   {
     "name": "flint-sparse-rref-fallback-system",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_sparse_fallback"
     ],
-    "denominator": "fallback"
+    "denominator": "fallback",
+    "pairs": [
+      "sparse-rref/(2^31-1)^2",
+      "sparse-rref/31^2",
+      "sparse-rref/3^5",
+      "sparse-rref/7^2",
+      "sparse-rref/7^3",
+      "sparse-rref/p62^2",
+      "sparse-rref/p62^4"
+    ]
   }
 ]

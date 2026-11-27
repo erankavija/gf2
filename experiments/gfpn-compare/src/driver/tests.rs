@@ -225,11 +225,10 @@ fn arm_configs_reject_unknown_pairs_by_name() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("gemm/not-a-field"));
-    let error = arm_configs(
+    assert!(arm_configs(
         br#"[{"name":"reference","command":["true"],"denominator":"native","pairs":[]}]"#,
     )
-    .unwrap_err();
-    assert!(error.to_string().contains("nonempty"));
+    .is_ok());
 }
 
 #[test]

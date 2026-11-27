@@ -325,9 +325,6 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
             return Err("invalid or duplicate arm configuration".into());
         }
         if let Some(pairs) = &arm.pairs {
-            if pairs.is_empty() {
-                return Err(format!("arm {} pairs must be nonempty", arm.name.0).into());
-            }
             for pair in pairs {
                 if !known_pairs.contains(pair) {
                     return Err(format!("unknown pair {pair:?} in arm {}", arm.name.0).into());
