@@ -284,6 +284,18 @@ pub trait FiniteField:
         false
     }
 
+    /// Non-allocating probe: the lanes per vector of the whole-product
+    /// kernel that [`crate::field::matrix::gemm`] selects for an `m × k` by
+    /// `k × n` product over this field on this host, and 1 when the product
+    /// runs scalar. Defaults to 1.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn simd_gemm_lane_width(m: usize, k: usize, n: usize) -> usize {
+        let _ = (m, k, n);
+        1
+    }
+
     /// Hook returning a reducer that holds packed basis columns and computes
     /// `(residual, coeffs)` with `residual = v − Σ coeffs[j]·basis[j]` for
     /// cyclic decomposition; `None` (the default) sends the caller to the

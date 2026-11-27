@@ -536,7 +536,13 @@ impl<C: ExtConfig> PanelCarrier for QuadraticExt<C> {
 
     #[inline]
     fn from_coefficients(_template: &Self, coefficients: &[C::BaseField]) -> Self {
-        Self::new(coefficients[0], coefficients[1])
+        let [c0, c1] = coefficients else {
+            panic!(
+                "QuadraticExt takes 2 coefficients, got {}",
+                coefficients.len()
+            );
+        };
+        Self::new(*c0, *c1)
     }
 }
 

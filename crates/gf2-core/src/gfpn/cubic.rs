@@ -598,7 +598,10 @@ impl<C: ExtConfig> PanelCarrier for CubicExt<C> {
 
     #[inline]
     fn from_coefficients(_template: &Self, coefficients: &[C::BaseField]) -> Self {
-        Self::new(coefficients[0], coefficients[1], coefficients[2])
+        let [c0, c1, c2] = coefficients else {
+            panic!("CubicExt takes 3 coefficients, got {}", coefficients.len());
+        };
+        Self::new(*c0, *c1, *c2)
     }
 }
 

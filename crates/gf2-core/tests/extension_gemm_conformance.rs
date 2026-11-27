@@ -16,11 +16,10 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gf2_core::field::extension::FieldIdentity;
-use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix};
+use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix, GemmTilePair};
 use gf2_core::field::panel_gemm::{
-    base_lane_width, base_product_count, last_panel_observation, panel_gemm, panel_route,
-    reset_panel_observation, structural_min_volume, PanelCarrier, PanelRoute, PanelThreshold,
-    PanelWorkspace,
+    base_product_count, last_panel_observation, panel_gemm, panel_route, reset_panel_observation,
+    structural_min_volume, PanelCarrier, PanelRoute, PanelThreshold, PanelWorkspace,
 };
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
@@ -113,6 +112,15 @@ fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner
                     None
                 };
                 assert_eq!(last_panel_observation(), expected, "shape {m}×{k}×{n}");
+                assert_eq!(
+                    panel_route(&zero, m, k, n, PanelThreshold::MinVolume(0)),
+                    expected.unwrap_or(PanelRoute::Generic),
+                    "shape {m}×{k}×{n}"
+                );
+                assert_eq!(
+                    panel_route(&zero, m, k, n, PanelThreshold::Generic),
+                    PanelRoute::Generic
+                );
             }
         }
     }
@@ -365,20 +373,22 @@ fn declared_moduli_are_irreducible() {
 }
 
 /// `gemm` takes the panel route on each target field without caller
-/// action, at the structural threshold and above.
+/// action once the product reaches the structural threshold, and the route
+/// observer reports it.
 fn takes_route_by_default<const R: usize, C: ConstQuotientConfig<R>>(
     coordinate: impl Fn(u64) -> C::BaseField,
 ) {
     let zero = ConstQuotient::<R, C>::zero();
     let element = const_quotient::<R, C>(coordinate);
-    let threshold = structural_min_volume::<C::BaseField>(R);
+    assert!(64 * 64 * 64 >= structural_min_volume::<C::BaseField>(R, 64, 64, 64));
     assert_eq!(
-        panel_route(&zero, 1, 1, threshold, PanelThreshold::Structural),
+        panel_route(&zero, 64, 64, 64, PanelThreshold::Structural),
         panels_of(R).unwrap()
     );
+    let tiny = structural_min_volume::<C::BaseField>(R, 1, 1, 1);
     assert_eq!(
-        panel_route(&zero, 1, 1, threshold - 1, PanelThreshold::Structural),
-        PanelRoute::Generic
+        panel_route(&zero, 1, 1, 1, PanelThreshold::Structural) == PanelRoute::Generic,
+        tiny > 1
     );
     let a = matrix(64, 64, 7, &zero, &element);
     let b = matrix(64, 64, 8, &zero, &element);
@@ -402,21 +412,60 @@ fn target_fields_take_the_route_by_default() {
     takes_route_by_default::<4, P62Fourth>(coordinate::<P62>);
 }
 
+/// The structural threshold is $\lceil L E / d^2 \rceil$ for the base
+/// field's gemm-kernel lane width $L$ at the shape and its L1d capacity $E$.
 #[test]
 fn structural_threshold_follows_degree_lanes_and_caches() {
     let l1d = gf2_core::tuning::host_caches().l1d;
-    fn expected<B: FiniteField>(l1d: usize, d: usize) -> usize {
-        (base_lane_width::<B>() * (l1d / std::mem::size_of::<B>())).div_ceil(d * d)
+    fn expected<B: FiniteField>(l1d: usize, d: usize, m: usize, k: usize, n: usize) -> usize {
+        let lanes = B::simd_gemm_lane_width(m, k, n);
+        (lanes * (l1d / std::mem::size_of::<B>())).div_ceil(d * d)
     }
-    assert_eq!(structural_min_volume::<Fp<7>>(2), expected::<Fp<7>>(l1d, 2));
-    assert_eq!(
-        structural_min_volume::<Fp<P62>>(4),
-        expected::<Fp<P62>>(l1d, 4)
+    for (m, k, n) in [(1, 1, 1), (64, 64, 64), (256, 256, 256), (4, 512, 1024)] {
+        assert_eq!(
+            structural_min_volume::<Fp<7>>(2, m, k, n),
+            expected::<Fp<7>>(l1d, 2, m, k, n)
+        );
+        assert_eq!(
+            structural_min_volume::<Fp<M31>>(2, m, k, n),
+            expected::<Fp<M31>>(l1d, 2, m, k, n)
+        );
+        assert_eq!(
+            structural_min_volume::<Fp<P62>>(4, m, k, n),
+            expected::<Fp<P62>>(l1d, 4, m, k, n)
+        );
+        assert_eq!(
+            structural_min_volume::<Gf9>(2, m, k, n),
+            expected::<Gf9>(l1d, 2, m, k, n)
+        );
+        assert_eq!(<Fp<P62> as FiniteField>::simd_gemm_lane_width(m, k, n), 1);
+        assert_eq!(<Gf9 as FiniteField>::simd_gemm_lane_width(m, k, n), 1);
+    }
+    assert!(
+        structural_min_volume::<Fp<7>>(3, 64, 64, 64)
+            <= structural_min_volume::<Fp<7>>(2, 64, 64, 64)
     );
-    assert_eq!(structural_min_volume::<Gf9>(2), expected::<Gf9>(l1d, 2));
-    assert_eq!(base_lane_width::<Fp<P62>>(), 1);
-    assert_eq!(base_lane_width::<Gf9>(), 1);
-    assert!(structural_min_volume::<Fp<7>>(3) <= structural_min_volume::<Fp<7>>(2));
+}
+
+/// The (2^31 - 1)^2 base runs the AVX2 Mersenne31 gemm kernel of eight
+/// `u32` lanes where the host has AVX2, and a scalar product elsewhere.
+#[test]
+fn mersenne31_base_reports_its_gemm_kernel_lanes() {
+    #[cfg(target_arch = "x86_64")]
+    let avx2 = std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let avx2 = false;
+    let lanes = if cfg!(feature = "simd") && avx2 { 8 } else { 1 };
+    assert_eq!(
+        <Fp<M31> as FiniteField>::simd_gemm_lane_width(64, 64, 64),
+        lanes
+    );
+    let l1d = gf2_core::tuning::host_caches().l1d;
+    assert_eq!(
+        structural_min_volume::<Fp<M31>>(2, 64, 64, 64),
+        (lanes * (l1d / 8)).div_ceil(4)
+    );
+    takes_route_by_default::<2, M31Sq>(coordinate::<M31>);
 }
 
 #[test]
@@ -578,4 +627,82 @@ fn runtime_context_checks_match_generic() {
             gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
         );
     }
+}
+
+/// Mismatched runtime fields panic on the panel route exactly as on the
+/// generic fused route, whatever the scalars: a foreign `alpha` of one or
+/// zero, a foreign `beta`, or a foreign operand under `alpha = 0`.
+#[test]
+fn mismatched_scalars_panic_as_on_the_generic_route() {
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    let other = runtime_field(vec![Fp::<5>::new(1), Fp::new(2), Fp::new(0), Fp::new(1)]);
+    let zero = field.element(vec![]).unwrap();
+    let one = zero.one_like();
+    let foreign_zero = other.element(vec![]).unwrap();
+    let foreign_one = foreign_zero.one_like();
+    let element = runtime_element(&field, 3);
+    let generic = GemmTilePair::R32C64.gemm_axpy_fn::<QuotientElement<Fp<5>>>();
+    let cases = [
+        (foreign_one.clone(), zero.clone(), false),
+        (foreign_zero.clone(), one.clone(), false),
+        (one.clone(), foreign_zero.clone(), false),
+        (foreign_one.clone(), foreign_zero.clone(), false),
+        (zero.clone(), zero.clone(), true),
+        (one.clone(), zero.clone(), true),
+    ];
+    for (alpha, beta, foreign_operand) in cases {
+        let mut a = matrix(3, 4, 41, &zero, &element);
+        let b = matrix(4, 2, 42, &zero, &element);
+        if foreign_operand {
+            a.set(1, 2, runtime_element(&other, 3)(9));
+        }
+        let out = matrix(3, 2, 43, &zero, &element);
+        let generic_message = panic_message(|| {
+            let mut out = out.clone();
+            generic(alpha.clone(), &a, &b, beta.clone(), &mut out);
+        });
+        let panel_message = panic_message(|| {
+            let mut out = out.clone();
+            panel_gemm(
+                &alpha,
+                &a.submat(.., ..),
+                &b.submat(.., ..),
+                &beta,
+                &mut out.submat_mut(.., ..),
+                &mut PanelWorkspace::new(),
+            );
+        });
+        assert_eq!(panel_message, generic_message);
+        assert!(
+            generic_message.contains("one algebraic field"),
+            "{generic_message}"
+        );
+    }
+}
+
+#[test]
+fn from_coefficients_requires_the_relative_degree() {
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    let zero = field.element(vec![]).unwrap();
+    let coefficients = [Fp::new(1), Fp::new(2), Fp::new(3), Fp::new(4)];
+    for len in [0, 2, 4] {
+        let message = panic_message(|| {
+            QuotientElement::from_coefficients(&zero, &coefficients[..len]);
+        });
+        assert!(message.contains("coefficient count"), "{message}");
+    }
+    let c = QuotientElement::from_coefficients(&zero, &coefficients[..3]);
+    assert_eq!(c.coefficients(), &coefficients[..3]);
+    let short = panic_message(|| {
+        ConstQuotient::<2, Gf49A>::from_coefficients(&ConstQuotient::zero(), &[Fp::new(1)]);
+    });
+    assert!(short.contains("takes 2 coefficients"), "{short}");
+    let long = panic_message(|| {
+        Gf49Tower::from_coefficients(&Gf49Tower::zero(), &[Fp::new(1); 3]);
+    });
+    assert!(long.contains("takes 2 coefficients"), "{long}");
+    let cubic = panic_message(|| {
+        Fq3Fp31Beta11::from_coefficients(&Fq3Fp31Beta11::zero(), &[Fp::new(1); 2]);
+    });
+    assert!(cubic.contains("takes 3 coefficients"), "{cubic}");
 }

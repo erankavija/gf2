@@ -27,7 +27,7 @@ use crate::field::matrix::{gemm, FieldMatrix, MatView, MatViewMut};
 #[cfg(not(verify_lean))]
 use crate::field::vec::FieldVec;
 #[cfg(not(verify_lean))]
-use crate::field::{FiniteField, PlePanelLane};
+use crate::field::FiniteField;
 
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,8 +58,17 @@ pub trait PanelCarrier: FiniteField {
     /// Panics if `index >= self.relative_degree()`.
     fn modulus_coefficient(&self, index: usize) -> Self::Base;
 
-    /// The element of `template`'s field with the given `d` reduced
-    /// coefficients, constant first.
+    /// The element of `template`'s field whose coefficient of $t^i$ is
+    /// `coefficients[i]`, constant first.
+    ///
+    /// `coefficients` holds exactly `d = template.relative_degree()`
+    /// elements of `template`'s base field, which are already reduced
+    /// representatives; a coefficient from another base field gives
+    /// unspecified results.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `coefficients.len() != template.relative_degree()`.
     fn from_coefficients(template: &Self, coefficients: &[Self::Base]) -> Self;
 
     /// Panics exactly when the field arithmetic of `self` and `other`
@@ -77,14 +86,16 @@ pub enum PanelThreshold {
     /// The structural default [`structural_min_volume`].
     Structural,
     /// Take the panel route when `m · k · n` is at least this volume; `0`
-    /// forces it at every shape.
+    /// forces it at every non-empty shape.
     MinVolume(usize),
     /// Force the generic per-cell route.
     Generic,
 }
 
 /// The route [`crate::field::matrix::gemm`] takes for a carrier and shape,
-/// as reported by [`panel_route`].
+/// as reported by [`panel_route`]. A shape with an empty dimension takes
+/// neither: `gemm` returns its empty or zero result before dispatch, and
+/// [`panel_route`] reports [`PanelRoute::Generic`] for it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg(not(verify_lean))]
 pub enum PanelRoute {
@@ -113,47 +124,34 @@ pub fn base_product_count(d: usize) -> usize {
     }
 }
 
-/// Bytes of one AVX2 vector, the register the lane-class kernels fill.
-#[cfg(not(verify_lean))]
-const VECTOR_BYTES: usize = 32;
-
-/// The lane width $L$ of the base kernel that runs a product over `B`: the
-/// lanes of one vector for a lane-class base
-/// ([`FiniteField::simd_ple_panel_lane`], reported only where the host runs
-/// that kernel), and 1 for a scalar base.
-#[must_use]
-#[cfg(not(verify_lean))]
-pub fn base_lane_width<B: FiniteField>() -> usize {
-    match B::simd_ple_panel_lane() {
-        Some(PlePanelLane::Byte) => VECTOR_BYTES,
-        Some(PlePanelLane::U16) => VECTOR_BYTES / 2,
-        None => 1,
-    }
-}
-
 /// The structural default volume threshold of the panel route over base
-/// field `B` at relative degree `d`: $\lceil L E / d^2 \rceil$, for the base
-/// kernel's lane width $L$ ([`base_lane_width`]) and the L1d capacity $E$
-/// in base elements, from [`crate::tuning::host_caches`].
+/// field `B` at relative degree `d` and shape `m × k` by `k × n`:
+/// $\lceil L E / d^2 \rceil$, for the lane width $L$ of the base field's
+/// whole-product kernel at that shape
+/// ([`FiniteField::simd_gemm_lane_width`], 1 for a scalar product) and the
+/// L1d capacity $E$ in base elements, from [`crate::tuning::host_caches`].
 ///
 /// The generic route spends $d^2$ base products per extension product, so a
 /// product of volume $mkn$ costs it $d^2 mkn$ base products. The panel
-/// route adds a gather, Karatsuba recombination, fold and scatter per call,
-/// $O(d(mk + kn) + d^2 mn)$ element moves, which the base products amortise
-/// once they exceed one L1d-resident operand per kernel lane, $L E$. With
-/// 32-byte vectors, 32 KiB of L1d, 8-byte `Fp` storage and $d = 2$, a
-/// byte-lane base gives $32 \cdot 4096 / 4 = 32^3$ and a scalar base
-/// $4096 / 4 = 1024$.
+/// route adds the gather, the Karatsuba operand sums and recombination, the
+/// fold and the scatter, $O(K(d)(mk + kn) + d^2 mn)$ base-field operations,
+/// which the base products amortise once they exceed one L1d-resident
+/// operand per kernel lane, $L E$. With 32 KiB of L1d, 8-byte `Fp` storage
+/// and $d = 2$, a 32-lane byte kernel gives $32 \cdot 4096 / 4 = 32^3$, the
+/// eight-lane Mersenne31 kernel $8 \cdot 4096 / 4 = 8192$, and a scalar
+/// base $4096 / 4 = 1024$.
 #[must_use]
 #[cfg(not(verify_lean))]
-pub fn structural_min_volume<B: FiniteField>(d: usize) -> usize {
+pub fn structural_min_volume<B: FiniteField>(d: usize, m: usize, k: usize, n: usize) -> usize {
     let elements = crate::tuning::host_caches().l1d / std::mem::size_of::<B>().max(1);
-    (base_lane_width::<B>() * elements.max(1)).div_ceil((d * d).max(1))
+    (B::simd_gemm_lane_width(m, k, n).max(1) * elements.max(1)).div_ceil((d * d).max(1))
 }
 
 /// Reports the route [`crate::field::matrix::gemm_with_panel_threshold`]
 /// takes for an `m × k` by `k × n` product of elements of `sample`'s field
-/// under `threshold`.
+/// under `threshold`: [`PanelRoute::Generic`] for a shape with an empty
+/// dimension and under [`PanelThreshold::Generic`], otherwise
+/// [`PanelRoute::Panels`] exactly when `m · k · n` reaches the threshold.
 #[must_use]
 #[cfg(not(verify_lean))]
 pub fn panel_route<F: PanelCarrier>(
@@ -163,9 +161,12 @@ pub fn panel_route<F: PanelCarrier>(
     n: usize,
     threshold: PanelThreshold,
 ) -> PanelRoute {
+    if m == 0 || k == 0 || n == 0 {
+        return PanelRoute::Generic;
+    }
     let d = sample.relative_degree();
     let min_volume = match threshold {
-        PanelThreshold::Structural => structural_min_volume::<F::Base>(d),
+        PanelThreshold::Structural => structural_min_volume::<F::Base>(d, m, k, n),
         PanelThreshold::MinVolume(volume) => volume,
         PanelThreshold::Generic => return PanelRoute::Generic,
     };
@@ -215,6 +216,10 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 /// `a`, `b` and `out` are views of any row stride. An empty inner dimension
 /// gives `out ← beta · out`, and an empty output is left untouched.
 ///
+/// Each output cell is `alpha · p + beta · c` in the carrier's arithmetic,
+/// as on the generic route, so the runtime-field checks of that arithmetic
+/// apply to `alpha`, `beta` and `out` whatever their values.
+///
 /// # Panics
 ///
 /// Panics if `a.cols() != b.rows()` or `out` is not `a.rows() × b.cols()`,
@@ -224,8 +229,9 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 /// # Complexity
 ///
 /// $K(d)$ base-field products of shape `m × k` by `k × n`, plus
-/// $O(d (mk + kn) + d^2 mn)$ base-field operations for the panels, the
-/// Karatsuba recombination and the fold.
+/// $O(K(d)(mk + kn) + d^2 mn)$ base-field operations for the panel gather,
+/// the Karatsuba operand sums and recombination at every recursion level,
+/// the fold and the scatter.
 #[cfg(not(verify_lean))]
 pub fn panel_gemm<F: PanelCarrier>(
     alpha: &F,
@@ -279,8 +285,6 @@ pub fn panel_gemm<F: PanelCarrier>(
     );
     fold(&template, d, &mut coefficients, &base_zero);
     let cell = &mut workspace.cell;
-    let alpha_is_one = alpha.is_one();
-    let beta_is_zero = beta.is_zero();
     for i in 0..m {
         for j in 0..n {
             cell.clear();
@@ -289,13 +293,8 @@ pub fn panel_gemm<F: PanelCarrier>(
                     .iter()
                     .map(|c| c.as_data_slice()[i * n + j].clone()),
             );
-            let mut v = F::from_coefficients(&template, cell);
-            if !alpha_is_one {
-                v = alpha.clone() * v;
-            }
-            if !beta_is_zero {
-                v += beta.clone() * out.get(i, j);
-            }
+            let product = F::from_coefficients(&template, cell);
+            let v = alpha.clone() * product + beta.clone() * out.get(i, j);
             out.set(i, j, v);
         }
     }
@@ -305,7 +304,7 @@ pub fn panel_gemm<F: PanelCarrier>(
 
 /// The [`FiniteField::try_panel_gemm`] body every carrier shares: runs
 /// [`panel_gemm`] with a fresh workspace when [`panel_route`] selects the
-/// panels for a non-empty shape, and declines otherwise.
+/// panels, and declines otherwise.
 #[cfg(not(verify_lean))]
 pub(crate) fn offer<F: PanelCarrier>(
     alpha: &F,
@@ -317,6 +316,8 @@ pub(crate) fn offer<F: PanelCarrier>(
 ) -> bool {
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if m == 0 || k == 0 || n == 0 {
+        // No element to read the relative degree from; `panel_route`
+        // reports such shapes as generic.
         return false;
     }
     if panel_route(&a.get(0, 0), m, k, n, threshold) == PanelRoute::Generic {

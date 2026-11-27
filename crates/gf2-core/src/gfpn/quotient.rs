@@ -1075,6 +1075,11 @@ impl<F: FieldIdentity> PanelCarrier for QuotientElement<F> {
     }
 
     fn from_coefficients(template: &Self, coefficients: &[F]) -> Self {
+        assert_eq!(
+            coefficients.len(),
+            template.params.degree,
+            "QuotientElement::from_coefficients: coefficient count"
+        );
         QuotientElement {
             coefficients: coefficients.to_vec(),
             params: Arc::clone(&template.params),
@@ -1860,7 +1865,13 @@ impl<const R: usize, C: ConstQuotientConfig<R>> PanelCarrier for ConstQuotient<R
 
     #[inline]
     fn from_coefficients(_template: &Self, coefficients: &[C::BaseField]) -> Self {
-        Self::new(std::array::from_fn(|index| coefficients[index]))
+        let coefficients: [C::BaseField; R] = coefficients.try_into().unwrap_or_else(|_| {
+            panic!(
+                "ConstQuotient<{R}> takes {R} coefficients, got {}",
+                coefficients.len()
+            )
+        });
+        Self::new(coefficients)
     }
 }
 

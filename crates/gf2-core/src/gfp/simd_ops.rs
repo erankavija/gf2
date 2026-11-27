@@ -255,6 +255,25 @@ pub(crate) fn fp_m31_gemm_classical_available<const P: u64>() -> bool {
     false
 }
 
+/// The lane width of the whole-product arm `Fp::try_simd_gemm_classical`
+/// runs for `Fp<P>` at shape `m × k` by `k × n`, in its dispatch order: the
+/// Mersenne31 kernel's eight `u32` lanes per AVX2 vector, then
+/// [`PrimeGemmRoute::lane_width`] of [`prime_gemm_select`].
+#[cfg(feature = "simd")]
+#[inline]
+pub(crate) fn fp_gemm_lane_width<const P: u64>(m: usize, k: usize, n: usize) -> usize {
+    if m > 0 && k > 0 && n > 0 && fp_m31_gemm_classical_available::<P>() {
+        return 32 / 4;
+    }
+    prime_gemm_select::<P>(m, k, n).lane_width()
+}
+
+#[cfg(not(feature = "simd"))]
+#[inline]
+pub(crate) fn fp_gemm_lane_width<const P: u64>(_m: usize, _k: usize, _n: usize) -> usize {
+    1
+}
+
 // The kernels take canonical bytes in `[0, P)`; `P <= 251` is
 // Montgomery-stored, so pack and unpack convert through `value()` /
 // `Fp::new`.
@@ -1218,6 +1237,21 @@ pub enum PrimeGemmRoute {
 
 #[cfg(feature = "simd")]
 impl PrimeGemmRoute {
+    /// Elements per 32-byte AVX2 vector in the arm's inner kernel: `f32`
+    /// for the f32 cascades, `f64` for the f64 cascade, bytes for the
+    /// byte-lane arms, `u16` for the u16 panel, and 1 for
+    /// [`PrimeGemmRoute::Deferred`], whose fallback is scalar.
+    #[must_use]
+    pub fn lane_width(self) -> usize {
+        match self {
+            Self::F32CascadeTabled | Self::F32CascadeDirect => 32 / 4,
+            Self::F64Cascade => 32 / 8,
+            Self::U8Panel | Self::ByteLaneBaseline => 32,
+            Self::U16Panel => 32 / 2,
+            Self::Deferred => 1,
+        }
+    }
+
     /// Returns `true` for either f32-FMA cascade arm.
     #[must_use]
     pub fn is_f32_cascade(self) -> bool {
