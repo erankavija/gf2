@@ -675,8 +675,8 @@ struct PanelMatvecScratch<B: FiniteField> {
 /// # Panics
 ///
 /// Packing panics when the entries of `a` mix fields, and each product
-/// panics when `x[0]` belongs to another field than `a`, as the field
-/// arithmetic of [`FieldMatrix::matvec`] does.
+/// panics when an entry of `x` belongs to another field than `a`, as the
+/// field arithmetic of [`FieldMatrix::matvec`] does.
 ///
 /// # Complexity
 ///
@@ -731,7 +731,9 @@ impl<F: PanelCarrier> crate::field::matrix::PackedMatvec<F> for PanelMatvec<'_, 
         let (m, d) = (self.m, self.d);
         debug_assert_eq!(out.len(), m);
         let template = &self.template;
-        template.assert_same_field(&x[0]);
+        for element in x {
+            template.assert_same_field(element);
+        }
         let scratch = &mut *self.scratch.borrow_mut();
         let zero = template.coefficient(0).zero_like();
         for slot in &mut scratch.convolution {
@@ -1252,9 +1254,9 @@ pub fn last_panel_observation() -> Option<PanelRoute> {
 ///
 /// # Panics
 ///
-/// Pushing a column whose pivot entry, or reducing a vector whose first
-/// entry, belongs to another field than the first pushed column panics, as
-/// the field arithmetic of the scalar elimination does.
+/// Pushing a column or reducing a vector with an entry of another field
+/// than the first pushed column panics, as the field arithmetic of the
+/// scalar elimination does.
 ///
 /// # Complexity
 ///
@@ -1364,7 +1366,6 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
                 pivot_inverses: Vec::new(),
             }
         });
-        state.template.assert_same_field(&col[pivot_row]);
         let d = state.d;
         let pivot_inverse = col[pivot_row]
             .inv()
@@ -1372,6 +1373,7 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
         let base_zero = state.template.coefficient(0).zero_like();
         let mut column = vec![base_zero.clone(); d * n];
         for (row, element) in col.iter().enumerate() {
+            state.template.assert_same_field(element);
             let normalized = element.clone() * &pivot_inverse;
             for s in 0..d {
                 column[s * n + row].clone_from(normalized.coefficient(s));
@@ -1411,7 +1413,6 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
             debug_assert!(pivot_row_of_col.is_empty());
             return (v.to_vec(), Vec::new());
         };
-        state.template.assert_same_field(&v[0]);
         let d = state.d;
         debug_assert!(pivot_row_of_col
             .iter()
@@ -1420,6 +1421,7 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
         let base_zero = state.template.coefficient(0).zero_like();
         let mut gathered = vec![base_zero; d * n];
         for (row, element) in v.iter().enumerate() {
+            state.template.assert_same_field(element);
             for s in 0..d {
                 gathered[s * n + row].clone_from(element.coefficient(s));
             }
