@@ -407,9 +407,10 @@ samples or execution log records in this mode.
 
 ## Deterministic comparison figures
 
-`render.py` turns ordered snapshot logs and the frozen `--list-json` grid into
-four deterministic files. Keep the grid, logs and rendered measurements
-outside the tracked tree:
+`render.py` (matplotlib) turns snapshot logs, in snapshot order, and the frozen
+`--list-json` grid into three SVG figures (ratio, throughput, progress) and the
+per-cell Markdown table `cells.md`. Keep the grid, logs and outputs outside the
+tracked tree:
 
 ```sh
 target/release/gfpn-fixture --list-json > "$TMPDIR/gfpn-grid.json"
@@ -419,39 +420,18 @@ python3 -B experiments/gfpn-compare/render.py \
   "$GF2_CLOSURE/execution.jsonl"
 ```
 
-The log arguments are in snapshot order, and each label comes from its run
-header. At least two logs are required. Snapshots are keyed by argument
-position, shown as `<position> <label>`, so repeated labels stay separate
-inputs with separate reference envelopes. `ratio.svg` compares the first and
-last snapshots on a logarithmic axis from 0.25 to 16, faceted by operation; its
-rows identify field, shape/regime and resource budget. The parity and 1.5
-contract lines are fixed. A ratio outside the axis is drawn as an outward
-triangle at the axis end and labelled with its true value. `throughput.svg`
-plots every supplied snapshot for each operation that has a work model and
-cells at several matrix orders, and shows the fastest eligible correct
-reference envelope. The order is `n` for `rref` and `max(m, n)` otherwise. A snapshot without a gf2
-median is a cross at the foot of the plot, and each panel lists the
-non-measured statuses of its cells below the axis. The throughput work models
-are `2mkn` for gemm, `n³` for square PLE and characteristic polynomial,
-`m·n·r` for `rref` (`r` the regime rank, else `min(m, n)`), `n⁴` for minimal
-polynomial, `nnz(A)` for sparse matvec, and `b·nnz(A)` for sparse-times-dense
-(`b = 16` in this grid); other operations have none. `progress.svg` reports the counts
-at or below ratios 1.0 and 1.5, the worst observed ratio, and status totals for
-each snapshot. `cells.md` has one row for every snapshot/workload/budget tuple,
-with the snapshot position and label, raw gf2 and reference medians, ratio,
-selected reference and denominator kind.
+Each workload and budget of a snapshot takes its status from its `unit`
+records alone: units under more than one `identity` are `identity-conflict`,
+because a changed executable invalidates evidence and a snapshot is re-run
+under one identity (@/inv/campaign-evidence). Otherwise the unit, a complete
+one first, is `measured`, `fallback`, `no-reference` or `failed` with its
+reason, and a workload without a unit is `missing`.
 
-For each workload and budget, a log's entry is chosen independently of record
-order. A changed executable invalidates evidence (@/inv/campaign-evidence), so
-a snapshot must be re-run under one identity: complete units under more than
-one `identity` render as `identity-conflict` with no measurement, and
-`cells.md` lists their driver, gf2, fixture and configuration digests.
-Otherwise a complete unit wins over a failed unit, a `reuse` event selects
-nothing, and remaining ties resolve on the unit's canonical JSON (sorted keys,
-compact separators). Without
-a unit, streamed `check` and `sample` events give the status: a gf2 check that
-failed on a deadline is a timeout, any other failed or mismatched gf2 check is
-a wrong output, and anything else is `interrupted`; a cell with no event is
-`missing`. Every status, including fallback denominators, stays visible in the
-plots and table. Fixed ordering, fixed precision and stable SVG structure make
-repeated renders byte-identical.
+Snapshots are keyed by argument position. The ratio figure compares the first
+and last snapshots on a log axis with parity at 1.0 and the contract at 1.5;
+ratios outside 0.25–16 are clamped with a triangle and their value. The
+throughput figure plots operations with a work model (`2mn²` gemm, `n³` PLE and
+characteristic polynomial, `m·n·r` rref with `r` the regime rank or `min(m, n)`)
+and several orders (`n` for rref).
+Unknown record types or fields are errors; blank lines and torn appends are
+skipped. Repeated renders are byte-identical.
