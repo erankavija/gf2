@@ -3,15 +3,12 @@
 //! An `m × k` matrix $A$ over an extension carrier of relative degree $d$
 //! splits into coefficient panels $A = \sum_{i<d} A_i t^i$ over the
 //! carrier's immediate base field, and likewise $B = \sum_{j<d} B_j t^j$.
-//! [`panel_gemm`] forms the $2d - 1$ coefficient matrices of
-//! $\sum_{i,j} A_i B_j t^{i+j}$ from $K(d)$ base products by Karatsuba, with
-//! $K(1) = 1$, $K(2) = 3$, $K(3) = 6$ and
-//! $K(d) = 2K(\lceil d/2 \rceil) + K(\lfloor d/2 \rfloor)$ for $d \ge 4$
-//! (see [`base_product_count`]), folds them by the monic modulus, and writes
-//! $C \gets \alpha AB + \beta C$. Each base product is
-//! [`crate::field::matrix::gemm`] over the base field, so a tower recurses
-//! and the prime-field kernels run at the bottom; a carrier of relative
-//! degree 1 runs one base product.
+//! [`panel_gemm`] uses evaluation and interpolation with $2d - 1$ base
+//! products when $d \ge 3$ and the prime subfield supplies $2d - 2$
+//! distinct finite points beside infinity. Otherwise it uses Karatsuba
+//! (see [`base_product_count`]). Interpolation and reduction by the actual
+//! monic modulus form one matrix over the immediate base field. Each base
+//! product re-enters [`crate::field::matrix::gemm`], so towers recurse.
 //!
 //! [`crate::field::matrix::gemm`] takes this route for every
 //! [`PanelCarrier`] once `m · k · n` reaches [`structural_min_volume`];
@@ -114,6 +111,11 @@ pub enum PanelThreshold {
     /// Take the panel route when `m · k · n` is at least this volume; `0`
     /// forces it at every non-empty shape.
     MinVolume(usize),
+    /// Force Karatsuba panels at every non-empty shape.
+    Karatsuba,
+    /// Force evaluation/interpolation panels at every non-empty shape.
+    /// Panics when the prime subfield supplies fewer than `2d - 2` points.
+    EvaluationInterpolation,
     /// Force the generic per-cell route.
     Generic,
 }
@@ -125,6 +127,15 @@ impl PanelThreshold {
             other => other,
         }
     }
+}
+
+/// The base-product algorithm of a coefficient-panel product.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PanelAlgorithm {
+    /// Recursive Karatsuba, using [`base_product_count`]`(d)` products.
+    Karatsuba,
+    /// Evaluation at prime-subfield points and infinity, using `2d - 1` products.
+    EvaluationInterpolation,
 }
 
 /// The route [`crate::field::matrix::gemm`] takes for a carrier and shape,
@@ -140,12 +151,14 @@ pub enum PanelRoute {
     Panels {
         /// The relative degree `d` of the carrier.
         relative_degree: usize,
-        /// The number of base-field products, [`base_product_count`]`(d)`.
+        /// The number of base-field products for `algorithm`.
         base_products: usize,
+        /// The selected base-product algorithm.
+        algorithm: PanelAlgorithm,
     },
 }
 
-/// The number $K(d)$ of base products [`panel_gemm`] spends on relative
+/// The number $K(d)$ of base products Karatsuba spends on relative
 /// degree `d`: $K(0) = 0$, $K(1) = 1$, $K(2) = 3$, $K(3) = 6$ and
 /// $K(d) = 2K(\lceil d/2 \rceil) + K(\lfloor d/2 \rfloor)$ for $d \ge 4$.
 #[must_use]
@@ -251,26 +264,81 @@ fn panel_route_with_policy<F: PanelCarrier>(
             structural_min_volume::<F::Base>(d, m, k, n)
         }
         PanelThreshold::MinVolume(volume) => volume,
+        PanelThreshold::Karatsuba | PanelThreshold::EvaluationInterpolation => 0,
         PanelThreshold::Generic => return PanelRoute::Generic,
     };
     let volume = m.saturating_mul(k).saturating_mul(n);
     if volume >= min_volume {
+        let algorithm = select_algorithm(
+            sample,
+            match threshold {
+                PanelThreshold::Karatsuba => Some(PanelAlgorithm::Karatsuba),
+                PanelThreshold::EvaluationInterpolation => {
+                    Some(PanelAlgorithm::EvaluationInterpolation)
+                }
+                _ => None,
+            },
+        );
         PanelRoute::Panels {
             relative_degree: d,
-            base_products: base_product_count(d),
+            base_products: match algorithm {
+                PanelAlgorithm::Karatsuba => base_product_count(d),
+                PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
+            },
+            algorithm,
         }
     } else {
         PanelRoute::Generic
     }
 }
 
+// Repeated addition avoids imposing a representation or an integer conversion
+// on FiniteField::Characteristic. The first repeated point is zero again.
+#[cfg(not(verify_lean))]
+fn has_evaluation_points<F: PanelCarrier>(sample: &F) -> bool {
+    let mut point = sample.coefficient(0).zero_like();
+    let one = point.one_like();
+    for i in 0..2 * sample.relative_degree().saturating_sub(1) {
+        if i > 0 && point.is_zero() {
+            return false;
+        }
+        point += &one;
+    }
+    true
+}
+
+#[cfg(not(verify_lean))]
+fn select_algorithm<F: PanelCarrier>(sample: &F, forced: Option<PanelAlgorithm>) -> PanelAlgorithm {
+    match forced {
+        Some(PanelAlgorithm::Karatsuba) => PanelAlgorithm::Karatsuba,
+        Some(PanelAlgorithm::EvaluationInterpolation) => {
+            assert!(
+                has_evaluation_points(sample),
+                "evaluation/interpolation needs 2d - 2 distinct prime-subfield points"
+            );
+            PanelAlgorithm::EvaluationInterpolation
+        }
+        None if sample.relative_degree() >= 3 && has_evaluation_points(sample) => {
+            PanelAlgorithm::EvaluationInterpolation
+        }
+        None => PanelAlgorithm::Karatsuba,
+    }
+}
+
 /// Reusable panel storage for [`panel_gemm`]: the `d` coefficient panels of
-/// each operand and the coefficients of one output cell.
+/// each operand, evaluated operands, reduced result panels, and one output
+/// cell. The evaluation/interpolation map is cached for the workspace's modulus.
 #[cfg(not(verify_lean))]
 pub struct PanelWorkspace<B: FiniteField> {
     a_panels: Vec<FieldMatrix<B>>,
     b_panels: Vec<FieldMatrix<B>>,
     cell: Vec<B>,
+    algorithm: Option<PanelAlgorithm>,
+    evaluation: Option<EvaluationPlan<B>>,
+    evaluated_a: Vec<FieldMatrix<B>>,
+    evaluated_b: Vec<FieldMatrix<B>>,
+    point_product: Option<FieldMatrix<B>>,
+    coefficients: Vec<FieldMatrix<B>>,
 }
 
 #[cfg(not(verify_lean))]
@@ -282,7 +350,20 @@ impl<B: FiniteField> PanelWorkspace<B> {
             a_panels: Vec::new(),
             b_panels: Vec::new(),
             cell: Vec::new(),
+            algorithm: None,
+            evaluation: None,
+            evaluated_a: Vec::new(),
+            evaluated_b: Vec::new(),
+            point_product: None,
+            coefficients: Vec::new(),
         }
+    }
+
+    /// Overrides the base-product algorithm of [`panel_gemm`]. `None`
+    /// restores selection by degree and the available prime-subfield points.
+    /// Forcing evaluation with too few points panics on the next non-empty product.
+    pub fn set_algorithm(&mut self, algorithm: Option<PanelAlgorithm>) {
+        self.algorithm = algorithm;
     }
 }
 
@@ -293,8 +374,10 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
     }
 }
 
-/// `out ← alpha · a · b + beta · out` through [`base_product_count`]`(d)`
-/// base-field products of coefficient panels, for any shape.
+/// `out ← alpha · a · b + beta · out` through coefficient panels, for any
+/// shape. Uses `2d - 1` base products by evaluation/interpolation when
+/// `d >= 3` and `p >= 2d - 2`, and [`base_product_count`]`(d)` by Karatsuba
+/// otherwise. [`PanelWorkspace::set_algorithm`] overrides this selection.
 ///
 /// `a`, `b` and `out` are views of any row stride. An empty inner dimension
 /// gives `out ← beta · out`, and an empty output is left untouched.
@@ -306,15 +389,19 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 /// # Panics
 ///
 /// Panics if `a.cols() != b.rows()` or `out` is not `a.rows() × b.cols()`,
+/// when evaluation is forced with insufficient prime-subfield points,
 /// and wherever the carrier's own arithmetic panics for these operands, as
 /// for elements of different runtime fields.
 ///
 /// # Complexity
 ///
-/// $K(d)$ base-field products of shape `m × k` by `k × n`, plus
+/// $2d - 1$ or $K(d)$ base-field products of shape `m × k` by `k × n`, plus
 /// $O(K(d)(mk + kn) + d^2 mn)$ base-field operations for the panel gather,
 /// the Karatsuba operand sums and recombination at every recursion level,
-/// the fold and the scatter.
+/// the fold and the scatter. Evaluation uses $O(d^2(mk + kn + mn))$
+/// base operations. Its $d \times (2d - 1)$ interpolation/fold matrix is
+/// cached in the workspace for its modulus; constructing it takes $O(d^3)$
+/// base operations. All evaluation buffers belong to the workspace.
 #[cfg(not(verify_lean))]
 pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     alpha: &F,
@@ -377,14 +464,28 @@ fn panel_gemm_with_observations<
     gather(a, &template, d, &mut workspace.a_panels);
     gather(b, &template, d, &mut workspace.b_panels);
     let mut base_products = 0;
-    let mut coefficients = karatsuba(
-        &workspace.a_panels,
-        &workspace.b_panels,
-        &base_zero,
-        &mut base_products,
-        record_observations,
-    );
-    fold(&template, d, &mut coefficients, &base_zero);
+    let algorithm = select_algorithm(&template, workspace.algorithm);
+    match algorithm {
+        PanelAlgorithm::Karatsuba => {
+            workspace.coefficients = karatsuba(
+                &workspace.a_panels,
+                &workspace.b_panels,
+                &base_zero,
+                &mut base_products,
+                record_observations,
+            );
+            fold(&template, d, &mut workspace.coefficients, &base_zero);
+        }
+        PanelAlgorithm::EvaluationInterpolation => {
+            evaluation_product(
+                &template,
+                workspace,
+                &mut base_products,
+                record_observations,
+            );
+        }
+    }
+    let coefficients = &workspace.coefficients;
     let cell = &mut workspace.cell;
     for i in 0..m {
         for j in 0..n {
@@ -401,7 +502,7 @@ fn panel_gemm_with_observations<
     }
     #[cfg(any(test, feature = "test-support"))]
     if record_observations {
-        record_panel_observation(d, base_products);
+        record_panel_observation(d, base_products, algorithm);
     }
 }
 
@@ -430,18 +531,12 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
     } else {
         panel_route(&sample, m, k, n, threshold)
     };
-    if route == PanelRoute::Generic {
+    let PanelRoute::Panels { algorithm, .. } = route else {
         return false;
-    }
-    panel_gemm_with_observations(
-        alpha,
-        a,
-        b,
-        beta,
-        out,
-        &mut PanelWorkspace::new(),
-        record_observations,
-    );
+    };
+    let mut workspace = PanelWorkspace::new();
+    workspace.set_algorithm(Some(algorithm));
+    panel_gemm_with_observations(alpha, a, b, beta, out, &mut workspace, record_observations);
     true
 }
 
@@ -509,6 +604,227 @@ fn gather<F: PanelCarrier, A: MatrixLike<F> + ?Sized>(
             for (i, panel) in panels.iter_mut().enumerate() {
                 panel.as_data_mut_slice()[r * cols + c].clone_from(element.coefficient(i));
             }
+        }
+    }
+}
+
+/// Evaluation rows (infinity last) and the row-major interpolation/fold map.
+/// The modulus key includes the immediate base's field through its elements.
+#[cfg(not(verify_lean))]
+struct EvaluationPlan<B: FiniteField> {
+    modulus: Vec<B>,
+    evaluation: Vec<Vec<B>>,
+    recombination: FieldMatrix<B>,
+}
+
+#[cfg(not(verify_lean))]
+impl<B: FiniteField> EvaluationPlan<B> {
+    fn new<F: PanelCarrier<Base = B>>(sample: &F) -> Self {
+        let d = sample.relative_degree();
+        let q = 2 * d - 2;
+        let r = q + 1;
+        let zero = sample.coefficient(0).zero_like();
+        let one = zero.one_like();
+        let modulus: Vec<_> = (0..d).map(|i| sample.modulus_coefficient(i)).collect();
+        let mut points = Vec::with_capacity(q);
+        let mut point = zero.clone();
+        for _ in 0..q {
+            points.push(point.clone());
+            point += &one;
+        }
+        let mut evaluation = Vec::with_capacity(r);
+        for point in &points {
+            let mut power = one.clone();
+            evaluation.push(
+                (0..d)
+                    .map(|_| {
+                        let value = power.clone();
+                        power = power.clone() * point;
+                        value
+                    })
+                    .collect(),
+            );
+        }
+        let mut infinity = vec![zero.clone(); d];
+        infinity[d - 1] = one.clone();
+        evaluation.push(infinity);
+
+        // Each column reconstructs one point value. Subtracting x_j^q times
+        // the finite Lagrange column from the infinity column removes the
+        // known leading term before finite interpolation.
+        let mut interpolation = vec![vec![zero.clone(); r]; r];
+        interpolation[q][q] = one.clone();
+        for (j, point) in points.iter().enumerate() {
+            let mut polynomial = vec![zero.clone(); r];
+            polynomial[0] = one.clone();
+            let mut degree = 0;
+            let mut denominator = one.clone();
+            for (l, other) in points.iter().enumerate() {
+                if j == l {
+                    continue;
+                }
+                for h in (0..=degree).rev() {
+                    polynomial[h + 1] = polynomial[h + 1].clone() + &polynomial[h];
+                    polynomial[h] = -polynomial[h].clone() * other;
+                }
+                degree += 1;
+                denominator = denominator * (point.clone() - other);
+            }
+            let inverse = denominator.inv().expect("distinct evaluation points");
+            let mut leading_value = one.clone();
+            for _ in 0..q {
+                leading_value = leading_value * point;
+            }
+            for h in 0..q {
+                let weight = polynomial[h].clone() * &inverse;
+                interpolation[h][j] = weight.clone();
+                interpolation[h][q] = interpolation[h][q].clone() - weight * &leading_value;
+            }
+        }
+        // Each row is one polynomial coefficient. Reuse the production
+        // descending fold on these rows to compose it with interpolation.
+        let mut rows: Vec<_> = interpolation
+            .into_iter()
+            .map(|row| FieldMatrix::from_raw_parts(1, r, row.into()))
+            .collect();
+        fold(sample, d, &mut rows, &zero);
+        let recombination = FieldMatrix::from_raw_parts(
+            d,
+            r,
+            rows.iter()
+                .take(d)
+                .flat_map(|row| row.as_data_slice().iter().cloned())
+                .collect(),
+        );
+        Self {
+            modulus,
+            evaluation,
+            recombination,
+        }
+    }
+
+    fn matches<F: PanelCarrier<Base = B>>(&self, sample: &F) -> bool {
+        self.modulus.len() == sample.relative_degree()
+            && self
+                .modulus
+                .iter()
+                .enumerate()
+                .all(|(i, f)| *f == sample.modulus_coefficient(i))
+    }
+}
+
+#[cfg(not(verify_lean))]
+fn size_panels<B: FiniteField>(
+    panels: &mut Vec<FieldMatrix<B>>,
+    count: usize,
+    rows: usize,
+    cols: usize,
+    zero: &B,
+) {
+    if panels.len() != count || panels.iter().any(|p| p.shape() != (rows, cols)) {
+        panels.clear();
+        panels.extend((0..count).map(|_| {
+            FieldMatrix::from_raw_parts(rows, cols, FieldVec::zeros_from(rows * cols, zero))
+        }));
+    } else {
+        for panel in panels {
+            for x in panel.as_data_mut_slice() {
+                x.clone_from(zero);
+            }
+        }
+    }
+}
+
+#[cfg(not(verify_lean))]
+fn scaled_add_assign<B: FiniteField>(
+    dst: &mut FieldMatrix<B>,
+    factor: &B,
+    src: &FieldMatrix<B>,
+    scratch: &mut B,
+) {
+    if factor.is_zero() {
+        return;
+    }
+    if factor.is_one() {
+        add_assign(dst, src);
+    } else if (-factor.clone()).is_one() {
+        sub_assign(dst, src);
+    } else {
+        for (x, y) in dst.as_data_mut_slice().iter_mut().zip(src.as_data_slice()) {
+            x.mul_add_assign(factor, y, scratch);
+        }
+    }
+}
+
+#[cfg(not(verify_lean))]
+fn evaluate<B: FiniteField>(
+    out: &mut FieldMatrix<B>,
+    panels: &[FieldMatrix<B>],
+    weights: &[B],
+    zero: &B,
+    scratch: &mut B,
+) {
+    for x in out.as_data_mut_slice() {
+        x.clone_from(zero);
+    }
+    for (panel, factor) in panels.iter().zip(weights) {
+        scaled_add_assign(out, factor, panel, scratch);
+    }
+}
+
+#[cfg(not(verify_lean))]
+fn evaluation_product<F: PanelCarrier>(
+    template: &F,
+    workspace: &mut PanelWorkspace<F::Base>,
+    products: &mut usize,
+    record_observations: bool,
+) {
+    let d = template.relative_degree();
+    let r = 2 * d - 1;
+    let zero = template.coefficient(0).zero_like();
+    if !workspace
+        .evaluation
+        .as_ref()
+        .is_some_and(|plan| plan.matches(template))
+    {
+        workspace.evaluation = Some(EvaluationPlan::new(template));
+    }
+    let plan = workspace.evaluation.as_ref().expect("evaluation plan");
+    let (m, k) = workspace.a_panels[0].shape();
+    let n = workspace.b_panels[0].cols();
+    size_panels(&mut workspace.evaluated_a, 1, m, k, &zero);
+    size_panels(&mut workspace.evaluated_b, 1, k, n, &zero);
+    size_panels(&mut workspace.coefficients, d, m, n, &zero);
+    let mut scratch = zero.clone();
+    for (j, weights) in plan.evaluation.iter().enumerate() {
+        evaluate(
+            &mut workspace.evaluated_a[0],
+            &workspace.a_panels,
+            weights,
+            &zero,
+            &mut scratch,
+        );
+        evaluate(
+            &mut workspace.evaluated_b[0],
+            &workspace.b_panels,
+            weights,
+            &zero,
+            &mut scratch,
+        );
+        workspace.point_product = Some(base_product(
+            &workspace.evaluated_a[0],
+            &workspace.evaluated_b[0],
+            products,
+            record_observations,
+        ));
+        let product = workspace.point_product.as_ref().expect("point product");
+        for (i, coefficient) in workspace.coefficients.iter_mut().enumerate() {
+            scaled_add_assign(
+                coefficient,
+                &plan.recombination.as_data_slice()[i * r + j],
+                product,
+                &mut scratch,
+            );
         }
     }
 }
@@ -685,12 +1001,18 @@ fn sub_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
 }
 
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+static OBSERVED_ALGORITHM: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 static OBSERVED_RELATIVE_DEGREE: AtomicUsize = AtomicUsize::new(0);
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 static OBSERVED_BASE_PRODUCTS: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
-fn record_panel_observation(d: usize, base_products: usize) {
+fn record_panel_observation(d: usize, base_products: usize, algorithm: PanelAlgorithm) {
+    OBSERVED_ALGORITHM.store(
+        usize::from(algorithm == PanelAlgorithm::EvaluationInterpolation),
+        Ordering::Relaxed,
+    );
     OBSERVED_RELATIVE_DEGREE.store(d, Ordering::Relaxed);
     OBSERVED_BASE_PRODUCTS.store(base_products, Ordering::Relaxed);
 }
@@ -699,7 +1021,7 @@ fn record_panel_observation(d: usize, base_products: usize) {
 /// [`panel_gemm`] call.
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 pub fn reset_panel_observation() {
-    record_panel_observation(0, 0);
+    record_panel_observation(0, 0, PanelAlgorithm::Karatsuba);
 }
 
 /// The route of the last completed [`panel_gemm`] call since
@@ -714,6 +1036,11 @@ pub fn last_panel_observation() -> Option<PanelRoute> {
         relative_degree => Some(PanelRoute::Panels {
             relative_degree,
             base_products: OBSERVED_BASE_PRODUCTS.load(Ordering::Relaxed),
+            algorithm: if OBSERVED_ALGORITHM.load(Ordering::Relaxed) == 0 {
+                PanelAlgorithm::Karatsuba
+            } else {
+                PanelAlgorithm::EvaluationInterpolation
+            },
         }),
     }
 }

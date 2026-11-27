@@ -3,9 +3,9 @@
 //! `CubicExt`, `ConstQuotient` and `QuotientElement`.
 //!
 //! Every carrier runs [`conformance`]: at each shape with `m`, `k` and `n` in
-//! `{0, 1, 63, 64, 65}` the forced panel route returns the forced generic
+//! `{0, 1, 63, 64, 65}` each forced panel algorithm returns the forced generic
 //! route's matrix coefficient for coefficient, with coordinates `p - 1` among
-//! the inputs and in an all-`(p - 1)` product; a non-empty product runs `K(d)`
+//! the inputs and in an all-`(p - 1)` product; a non-empty product reports its selected algorithm and product count
 //! base products; the forced generic route runs none; and the default `gemm`
 //! agrees with both. The fields cover a Montgomery-form prime base, moduli
 //! with every lower coefficient nonzero, two irreducible moduli of one degree,
@@ -19,7 +19,8 @@ use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix, GemmTilePair};
 use gf2_core::field::panel_gemm::{
     base_product_count, last_panel_observation, panel_gemm, panel_route, reset_panel_observation,
-    structural_min_volume, PanelCarrier, PanelRoute, PanelThreshold, PanelWorkspace,
+    structural_min_volume, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
+    PanelWorkspace,
 };
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
@@ -80,18 +81,55 @@ fn matrix<F: FiniteField>(
     out
 }
 
-fn panels_of(d: usize) -> Option<PanelRoute> {
+fn enough_points<F: PanelCarrier>(sample: &F) -> bool {
+    let mut point = sample.coefficient(0).zero_like();
+    let one = point.one_like();
+    (0..2 * sample.relative_degree().saturating_sub(1)).all(|i| {
+        let distinct = i == 0 || !point.is_zero();
+        point += &one;
+        distinct
+    })
+}
+
+fn panel_thresholds<F: PanelCarrier>(sample: &F) -> Vec<PanelThreshold> {
+    let mut thresholds = vec![PanelThreshold::MinVolume(0)];
+    if enough_points(sample) {
+        thresholds.push(if sample.relative_degree() >= 3 {
+            PanelThreshold::Karatsuba
+        } else {
+            PanelThreshold::EvaluationInterpolation
+        });
+    }
+    thresholds
+}
+
+fn panels_under<F: PanelCarrier>(sample: &F, threshold: PanelThreshold) -> Option<PanelRoute> {
+    let d = sample.relative_degree();
+    let algorithm = match threshold {
+        PanelThreshold::Karatsuba => PanelAlgorithm::Karatsuba,
+        PanelThreshold::EvaluationInterpolation => PanelAlgorithm::EvaluationInterpolation,
+        _ if d >= 3 && enough_points(sample) => PanelAlgorithm::EvaluationInterpolation,
+        _ => PanelAlgorithm::Karatsuba,
+    };
     Some(PanelRoute::Panels {
         relative_degree: d,
-        base_products: base_product_count(d),
+        base_products: if algorithm == PanelAlgorithm::EvaluationInterpolation {
+            2 * d - 1
+        } else {
+            base_product_count(d)
+        },
+        algorithm,
     })
+}
+
+fn panels_of<F: PanelCarrier>(sample: &F) -> Option<PanelRoute> {
+    panels_under(sample, PanelThreshold::MinVolume(0))
 }
 
 /// The shared contract every carrier runs. `empty_inner` is `false` for a
 /// runtime-context carrier, whose `m×0 · 0×n` product panics on both routes
 /// ([`runtime_context_checks_match_generic`]).
 fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner: bool) {
-    let d = zero.relative_degree();
     for m in SHAPES {
         for k in SHAPES {
             for n in SHAPES {
@@ -103,20 +141,23 @@ fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner
                 reset_panel_observation();
                 let generic = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
                 assert_eq!(last_panel_observation(), None, "shape {m}×{k}×{n}");
-                let panels = gemm_with_panel_threshold(&a, &b, PanelThreshold::MinVolume(0));
-                assert_eq!(panels.shape(), (m, n));
-                assert_eq!(panels, generic, "shape {m}×{k}×{n}");
-                let expected = if m > 0 && k > 0 && n > 0 {
-                    panels_of(d)
-                } else {
-                    None
-                };
-                assert_eq!(last_panel_observation(), expected, "shape {m}×{k}×{n}");
-                assert_eq!(
-                    panel_route(&zero, m, k, n, PanelThreshold::MinVolume(0)),
-                    expected.unwrap_or(PanelRoute::Generic),
-                    "shape {m}×{k}×{n}"
-                );
+                for threshold in panel_thresholds(&zero) {
+                    reset_panel_observation();
+                    let panels = gemm_with_panel_threshold(&a, &b, threshold);
+                    assert_eq!(panels.shape(), (m, n));
+                    assert_eq!(panels, generic, "shape {m}×{k}×{n}, {threshold:?}");
+                    let expected = if m > 0 && k > 0 && n > 0 {
+                        panels_under(&zero, threshold)
+                    } else {
+                        None
+                    };
+                    assert_eq!(last_panel_observation(), expected, "shape {m}×{k}×{n}");
+                    assert_eq!(
+                        panel_route(&zero, m, k, n, threshold),
+                        expected.unwrap_or(PanelRoute::Generic),
+                        "shape {m}×{k}×{n}"
+                    );
+                }
                 assert_eq!(
                     panel_route(&zero, m, k, n, PanelThreshold::Generic),
                     PanelRoute::Generic
@@ -383,7 +424,7 @@ fn takes_route_by_default<const R: usize, C: ConstQuotientConfig<R>>(
     assert!(64 * 64 * 64 >= structural_min_volume::<C::BaseField>(R, 64, 64, 64));
     assert_eq!(
         panel_route(&zero, 64, 64, 64, PanelThreshold::Structural),
-        panels_of(R).unwrap()
+        panels_of(&zero).unwrap()
     );
     let tiny = structural_min_volume::<C::BaseField>(R, 1, 1, 1);
     assert_eq!(
@@ -394,7 +435,7 @@ fn takes_route_by_default<const R: usize, C: ConstQuotientConfig<R>>(
     let b = matrix(64, 64, 8, &zero, &element);
     reset_panel_observation();
     let product = gemm(&a, &b);
-    assert_eq!(last_panel_observation(), panels_of(R));
+    assert_eq!(last_panel_observation(), panels_of(&zero));
     assert_eq!(
         product,
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
@@ -477,7 +518,7 @@ fn caller_overrides_threshold_and_forces_generic() {
         (PanelThreshold::MinVolume(usize::MAX), PanelRoute::Generic),
         (
             PanelThreshold::MinVolume(64 * 64 * 64),
-            panels_of(2).unwrap(),
+            panels_of(&zero).unwrap(),
         ),
         (
             PanelThreshold::MinVolume(64 * 64 * 64 + 1),
@@ -496,7 +537,7 @@ fn caller_overrides_threshold_and_forces_generic() {
     }
     assert_eq!(
         panel_route(&zero, 1, 1, 1, PanelThreshold::MinVolume(0)),
-        panels_of(2).unwrap()
+        panels_of(&zero).unwrap()
     );
 }
 
@@ -516,39 +557,46 @@ fn base_product_count_is_karatsuba_recurrence() {
 /// workspace reused across shapes, against the generic route.
 fn fused_update_on_views<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
     let mut workspace = PanelWorkspace::<F::Base>::new();
-    for (m, k, n) in [(5, 7, 3), (65, 64, 63), (5, 7, 3), (4, 0, 6), (1, 1, 1)] {
-        let alpha = element(11 + m as u64);
-        let beta = element(13 + n as u64);
-        let a_parent = matrix(m + 3, k + 5, 21, &zero, &element);
-        let b_parent = matrix(k + 2, n + 4, 22, &zero, &element);
-        let mut out_parent = matrix(m + 6, n + 1, 23, &zero, &element);
-        let before = out_parent.clone();
-        let a = a_parent.submat(2..2 + m, 3..3 + k);
-        let b = b_parent.submat(1..1 + k, 4..4 + n);
-        let a_owned = a.to_owned();
-        let b_owned = b.to_owned();
-        let product =
-            (k > 0).then(|| gemm_with_panel_threshold(&a_owned, &b_owned, PanelThreshold::Generic));
-        panel_gemm(
-            &alpha,
-            &a,
-            &b,
-            &beta,
-            &mut out_parent.submat_mut(4..4 + m, 1..1 + n),
-            &mut workspace,
-        );
-        for r in 0..m + 6 {
-            for c in 0..n + 1 {
-                let old = before.get(r, c);
-                let expected = if (4..4 + m).contains(&r) && (1..1 + n).contains(&c) {
-                    let p = product
-                        .as_ref()
-                        .map_or_else(|| zero.clone(), |p| p.get(r - 4, c - 1));
-                    alpha.clone() * p + beta.clone() * old
-                } else {
-                    old
-                };
-                assert_eq!(out_parent.get(r, c), expected, "{m}×{k}×{n} at ({r}, {c})");
+    for algorithm in [
+        None,
+        Some(PanelAlgorithm::Karatsuba),
+        Some(PanelAlgorithm::EvaluationInterpolation),
+    ] {
+        workspace.set_algorithm(algorithm);
+        for (m, k, n) in [(5, 7, 3), (65, 64, 63), (5, 7, 3), (4, 0, 6), (1, 1, 1)] {
+            let alpha = element(11 + m as u64);
+            let beta = element(13 + n as u64);
+            let a_parent = matrix(m + 3, k + 5, 21, &zero, &element);
+            let b_parent = matrix(k + 2, n + 4, 22, &zero, &element);
+            let mut out_parent = matrix(m + 6, n + 1, 23, &zero, &element);
+            let before = out_parent.clone();
+            let a = a_parent.submat(2..2 + m, 3..3 + k);
+            let b = b_parent.submat(1..1 + k, 4..4 + n);
+            let a_owned = a.to_owned();
+            let b_owned = b.to_owned();
+            let product = (k > 0)
+                .then(|| gemm_with_panel_threshold(&a_owned, &b_owned, PanelThreshold::Generic));
+            panel_gemm(
+                &alpha,
+                &a,
+                &b,
+                &beta,
+                &mut out_parent.submat_mut(4..4 + m, 1..1 + n),
+                &mut workspace,
+            );
+            for r in 0..m + 6 {
+                for c in 0..n + 1 {
+                    let old = before.get(r, c);
+                    let expected = if (4..4 + m).contains(&r) && (1..1 + n).contains(&c) {
+                        let p = product
+                            .as_ref()
+                            .map_or_else(|| zero.clone(), |p| p.get(r - 4, c - 1));
+                        alpha.clone() * p + beta.clone() * old
+                    } else {
+                        old
+                    };
+                    assert_eq!(out_parent.get(r, c), expected, "{m}×{k}×{n} at ({r}, {c})");
+                }
             }
         }
     }
@@ -708,4 +756,132 @@ fn from_coefficients_requires_the_relative_degree() {
         Fq3Fp31Beta11::from_coefficients_unchecked(&Fq3Fp31Beta11::zero(), &[Fp::new(1); 2]);
     });
     assert!(cubic.contains("takes 3 coefficients"), "{cubic}");
+}
+
+/// Both algorithms use the same owned-product oracle and observer contract.
+fn algorithm_conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
+    let d = zero.relative_degree();
+    let a = matrix(3, 7, 71, &zero, &element);
+    let b = matrix(7, 5, 72, &zero, &element);
+    let generic = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    for (threshold, algorithm, count) in [
+        (
+            PanelThreshold::Karatsuba,
+            PanelAlgorithm::Karatsuba,
+            base_product_count(d),
+        ),
+        (
+            PanelThreshold::EvaluationInterpolation,
+            PanelAlgorithm::EvaluationInterpolation,
+            2 * d - 1,
+        ),
+    ] {
+        reset_panel_observation();
+        assert_eq!(gemm_with_panel_threshold(&a, &b, threshold), generic);
+        let expected = PanelRoute::Panels {
+            relative_degree: d,
+            base_products: count,
+            algorithm,
+        };
+        assert_eq!(last_panel_observation(), Some(expected));
+        assert_eq!(panel_route(&zero, 3, 7, 5, threshold), expected);
+    }
+}
+
+#[test]
+fn both_algorithms_share_the_panel_contract() {
+    algorithm_conformance(
+        ConstQuotient::<3, Gf343>::zero(),
+        const_quotient(coordinate::<7>),
+    );
+    algorithm_conformance(
+        ConstQuotient::<4, P62Fourth>::zero(),
+        const_quotient(coordinate::<P62>),
+    );
+    algorithm_conformance(Gf49Tower::zero(), |s| {
+        Gf49Tower::new(coordinate(s), coordinate(s + 1))
+    });
+    algorithm_conformance(
+        ConstQuotient::<1, Gf7Linear>::zero(),
+        const_quotient(coordinate::<7>),
+    );
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    algorithm_conformance(field.element(vec![]).unwrap(), runtime_element(&field, 3));
+    let fq2 = |s: u64| Fq2Small::new(coordinate(s), coordinate(s + 1));
+    assert_ne!(Fq6Small::zero().modulus_coefficient(0).c1(), Fp::new(0));
+    algorithm_conformance(Fq6Small::zero(), |s| {
+        Fq6Small::new(fq2(s), fq2(s + 2), fq2(s + 4))
+    });
+}
+
+#[test]
+fn insufficient_prime_points_keep_karatsuba_and_reject_forced_evaluation() {
+    let zero = ConstQuotient::<5, Gf243>::zero();
+    assert_eq!(
+        panel_route(&zero, 3, 7, 5, PanelThreshold::MinVolume(0)),
+        PanelRoute::Panels {
+            relative_degree: 5,
+            base_products: 15,
+            algorithm: PanelAlgorithm::Karatsuba
+        }
+    );
+    assert!(
+        catch_unwind(|| panel_route(&zero, 3, 7, 5, PanelThreshold::EvaluationInterpolation))
+            .is_err()
+    );
+    let a = matrix(3, 7, 1, &zero, &const_quotient(coordinate::<3>));
+    let b = matrix(7, 5, 2, &zero, &const_quotient(coordinate::<3>));
+    assert_eq!(
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba),
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+    );
+}
+
+#[test]
+fn cubic_comparison_modulus_matches_generic() {
+    conformance(
+        ConstQuotient::<3, Gf343>::zero(),
+        const_quotient(coordinate::<7>),
+        true,
+    );
+}
+
+#[test]
+fn characteristic_two_supplies_exactly_two_finite_points() {
+    struct Gf4;
+    impl ConstQuotientConfig<2> for Gf4 {
+        type BaseField = Fp<2>;
+        const MODULUS: [Fp<2>; 2] = [Fp::new(1), Fp::new(1)];
+    }
+    algorithm_conformance(
+        ConstQuotient::<2, Gf4>::zero(),
+        const_quotient(coordinate::<2>),
+    );
+}
+
+#[test]
+fn reused_evaluation_workspace_tracks_runtime_modulus_changes() {
+    let first = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    let second = runtime_field(vec![Fp::<5>::new(1), Fp::new(2), Fp::new(0), Fp::new(1)]);
+    let mut workspace = PanelWorkspace::new();
+    workspace.set_algorithm(Some(PanelAlgorithm::EvaluationInterpolation));
+    for field in [&first, &second, &first] {
+        let zero = field.element(vec![]).unwrap();
+        let element = runtime_element(field, 3);
+        let a = matrix(3, 7, 81, &zero, &element);
+        let b = matrix(7, 5, 82, &zero, &element);
+        let mut got = FieldMatrix::new(3, 5, zero.clone());
+        panel_gemm(
+            &zero.one_like(),
+            &a,
+            &b,
+            &zero,
+            &mut got.submat_mut(.., ..),
+            &mut workspace,
+        );
+        assert_eq!(
+            got,
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+        );
+    }
 }
