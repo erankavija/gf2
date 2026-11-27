@@ -13,15 +13,19 @@ use crate::tuning;
 /// once per driver.
 struct MatvecDriver<'a, F: FiniteField> {
     a: &'a FieldMatrix<F>,
-    packed: Option<Box<dyn PackedMatvec<F>>>,
+    packed: Option<Box<dyn PackedMatvec<F> + 'a>>,
     rows: usize,
     cols: usize,
 }
 
 impl<'a, F: FiniteField> MatvecDriver<'a, F> {
     fn new(a: &'a FieldMatrix<F>) -> Self {
+        Self::with_packing(a, true)
+    }
+
+    fn with_packing(a: &'a FieldMatrix<F>, packing: bool) -> Self {
         let (rows, cols) = a.shape();
-        let packed = if rows > 0 && cols > 0 {
+        let packed = if packing && rows > 0 && cols > 0 {
             F::try_prepack_matvec(a.as_data_slice(), rows, cols)
         } else {
             None
@@ -114,22 +118,22 @@ struct CyclicBlock<F: FiniteField> {
 /// `O(n³)` field operations: each of the `n` Krylov steps costs one
 /// `O(n²)` matvec and one `O(n²)` reduction against the running basis.
 fn cyclic_decomposition<F: FiniteField>(a: &FieldMatrix<F>) -> Vec<CyclicBlock<F>> {
-    cyclic_decomposition_inner(a, true)
+    cyclic_decomposition_inner(a, true, true)
 }
 
 #[cfg(test)]
 fn cyclic_decomposition_scalar_chain_polys<F: FiniteField>(
     a: &FieldMatrix<F>,
 ) -> Vec<CyclicBlock<F>> {
-    cyclic_decomposition_inner(a, false)
+    cyclic_decomposition_inner(a, false, true)
 }
 
-/// `enable_packed_chain_polys` gates only the chain-polynomial
-/// arithmetic; the packed basis reducer and packed matvec keep their
-/// default availability.
+/// `enable_packed_chain_polys` gates the chain-polynomial arithmetic and
+/// `enable_packed_linear_algebra` the packed matvec and basis reducer.
 fn cyclic_decomposition_inner<F: FiniteField>(
     a: &FieldMatrix<F>,
     enable_packed_chain_polys: bool,
+    enable_packed_linear_algebra: bool,
 ) -> Vec<CyclicBlock<F>> {
     let (n, _) = a.shape();
     debug_assert_eq!(a.cols(), n, "cyclic_decomposition: A must be square");
@@ -138,8 +142,12 @@ fn cyclic_decomposition_inner<F: FiniteField>(
     }
     let zero: F = a.get(0, 0).zero_like();
     let one: F = zero.one_like();
-    let driver = MatvecDriver::new(a);
-    let mut packed_basis: Option<Box<dyn BasisReducer<F>>> = F::try_make_basis_reducer(n);
+    let driver = MatvecDriver::with_packing(a, enable_packed_linear_algebra);
+    let mut packed_basis: Option<Box<dyn BasisReducer<F>>> = if enable_packed_linear_algebra {
+        F::try_make_basis_reducer(n)
+    } else {
+        None
+    };
     let _ = n;
     let chain_poly_packed_available = enable_packed_chain_polys && F::chain_poly_arith_available();
 
@@ -1408,6 +1416,31 @@ impl<F: FiniteField> FieldMatrix<F> {
             return FieldPoly::one_like(&zero);
         }
         let blocks = cyclic_decomposition(self);
+        let polys: Vec<FieldPoly<F>> = blocks.into_iter().map(|b| b.poly).collect();
+        FieldPoly::product(&polys)
+    }
+
+    /// [`Self::charpoly_cubic`] with every field hook of the Krylov
+    /// decomposition declined: the generic route that conformance suites
+    /// compare the hooked routes against.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::charpoly_cubic`].
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn charpoly_cubic_generic_route(&self) -> FieldPoly<F> {
+        let (m, n) = self.shape();
+        assert_eq!(
+            m, n,
+            "FieldMatrix::charpoly_cubic_generic_route: input must be square (got {m}×{n})",
+        );
+        if n == 0 {
+            let zero = F::zero_hint()
+                .expect("FieldMatrix::charpoly_cubic_generic_route: empty matrix needs ConstField");
+            return FieldPoly::one_like(&zero);
+        }
+        let blocks = cyclic_decomposition_inner(self, false, false);
         let polys: Vec<FieldPoly<F>> = blocks.into_iter().map(|b| b.poly).collect();
         FieldPoly::product(&polys)
     }
