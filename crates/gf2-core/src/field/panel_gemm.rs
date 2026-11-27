@@ -106,11 +106,24 @@ pub trait PanelCarrier: FiniteField {
 pub enum PanelThreshold {
     /// The structural default [`structural_min_volume`].
     Structural,
+    /// The fused-entry structural default, which also requires a base-field
+    /// whole-product kernel. Internal use only.
+    #[doc(hidden)]
+    FusedStructural,
     /// Take the panel route when `m · k · n` is at least this volume; `0`
     /// forces it at every non-empty shape.
     MinVolume(usize),
     /// Force the generic per-cell route.
     Generic,
+}
+
+impl PanelThreshold {
+    pub(crate) const fn for_fused_entry(self) -> Self {
+        match self {
+            Self::Structural => Self::FusedStructural,
+            other => other,
+        }
+    }
 }
 
 /// The route [`crate::field::matrix::gemm`] takes for a carrier and shape,
@@ -184,12 +197,57 @@ pub fn panel_route<F: PanelCarrier>(
     n: usize,
     threshold: PanelThreshold,
 ) -> PanelRoute {
+    panel_route_with_policy(sample, m, k, n, threshold, false)
+}
+
+/// Reports the panel route available to a fused view update for `sample` and
+/// shape `m × k` by `k × n`. Under `Structural`, it admits panels only when
+/// the immediate base has a whole-product kernel (`lane_width > 1` or `panels`),
+/// since that kernel amortises gather, Karatsuba recombination and fold costs;
+/// `MinVolume` and `Generic` remain caller overrides.
+#[must_use]
+#[cfg(not(verify_lean))]
+pub fn fused_panel_route<F: PanelCarrier>(
+    sample: &F,
+    m: usize,
+    k: usize,
+    n: usize,
+    threshold: PanelThreshold,
+) -> PanelRoute {
+    panel_route_with_policy(sample, m, k, n, threshold, true)
+}
+
+#[cfg(not(verify_lean))]
+fn panel_route_with_policy<F: PanelCarrier>(
+    sample: &F,
+    m: usize,
+    k: usize,
+    n: usize,
+    threshold: PanelThreshold,
+    fused: bool,
+) -> PanelRoute {
     if m == 0 || k == 0 || n == 0 {
         return PanelRoute::Generic;
     }
     let d = sample.relative_degree();
+    if fused && !F::gemm_capability(m, k, n).panels {
+        return PanelRoute::Generic;
+    }
+    if fused
+        && matches!(
+            threshold,
+            PanelThreshold::Structural | PanelThreshold::FusedStructural
+        )
+    {
+        let capability = F::Base::gemm_capability(m, k, n);
+        if capability.lane_width <= 1 && !capability.panels {
+            return PanelRoute::Generic;
+        }
+    }
     let min_volume = match threshold {
-        PanelThreshold::Structural => structural_min_volume::<F::Base>(d, m, k, n),
+        PanelThreshold::Structural | PanelThreshold::FusedStructural => {
+            structural_min_volume::<F::Base>(d, m, k, n)
+        }
         PanelThreshold::MinVolume(volume) => volume,
         PanelThreshold::Generic => return PanelRoute::Generic,
     };
@@ -364,7 +422,13 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
         // reports such shapes as generic.
         return false;
     }
-    if panel_route(&a.get(0, 0), m, k, n, threshold) == PanelRoute::Generic {
+    let sample = a.get(0, 0);
+    let route = if threshold == PanelThreshold::FusedStructural {
+        fused_panel_route(&sample, m, k, n, PanelThreshold::Structural)
+    } else {
+        panel_route(&sample, m, k, n, threshold)
+    };
+    if route == PanelRoute::Generic {
         return false;
     }
     panel_gemm_with_observations(

@@ -2,11 +2,12 @@
 #![deny(unsafe_code)]
 
 use gf2_core::field::matrix::{
-    last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route, FieldMatrix, GemmAxpyRoute,
-    GemmTilePair,
+    fused_gemm_axpy_route, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
+    FieldMatrix, GemmAxpyRoute, GemmTilePair,
 };
 use gf2_core::field::panel_gemm::{
-    base_product_count, last_panel_observation, reset_panel_observation, PanelCarrier, PanelRoute,
+    base_product_count, fused_panel_route, last_panel_observation, reset_panel_observation,
+    structural_min_volume, PanelCarrier, PanelRoute,
 };
 use gf2_core::field::{ConstField, FieldPoly};
 use gf2_core::gfp::Fp;
@@ -23,6 +24,27 @@ struct Modulus;
 impl ConstQuotientConfig<2> for Modulus {
     type BaseField = Fp<7>;
     const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(6)];
+}
+
+const P62: u64 = 4_611_686_018_427_387_847;
+const M31: u64 = (1u64 << 31) - 1;
+
+struct ScalarBaseModulus;
+impl ConstQuotientConfig<2> for ScalarBaseModulus {
+    type BaseField = Fp<P62>;
+    const MODULUS: [Fp<P62>; 2] = [Fp::new(2), Fp::new(1)];
+}
+
+struct Small31Modulus;
+impl ConstQuotientConfig<2> for Small31Modulus {
+    type BaseField = Fp<31>;
+    const MODULUS: [Fp<31>; 2] = [Fp::new(3), Fp::new(29)];
+}
+
+struct Mersenne31Modulus;
+impl ConstQuotientConfig<2> for Mersenne31Modulus {
+    type BaseField = Fp<M31>;
+    const MODULUS: [Fp<M31>; 2] = [Fp::new(1), Fp::new(0)];
 }
 
 fn takes_panel_route<F: PanelCarrier>(zero: F) {
@@ -69,11 +91,152 @@ fn runtime_quotient_fused_route() {
     takes_panel_route(field.element(vec![]).unwrap());
 }
 
+fn structural_output_cols<F: PanelCarrier>(sample: &F) -> usize {
+    let mut n = 1usize;
+    loop {
+        if n >= structural_min_volume::<F::Base>(sample.relative_degree(), 1, 1, n) {
+            return n;
+        }
+        n *= 2;
+    }
+}
+
+fn run_entry<F: PanelCarrier>(
+    entry: usize,
+    sample: &F,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    initial: &FieldMatrix<F>,
+    threshold: PanelThreshold,
+    expected_route: GemmAxpyRoute,
+) -> FieldMatrix<F> {
+    let one = sample.one_like();
+    let mut out = initial.clone();
+    reset_last_gemm_axpy_dispatch_route();
+    reset_panel_observation();
+    match entry {
+        0 => gemm_axpy_into_view_with_panel_threshold(
+            one.clone(),
+            &a.submat(.., ..),
+            &b.submat(.., ..),
+            one.clone(),
+            out.submat_mut(.., ..),
+            threshold,
+        ),
+        1 => gemm_into_view_with_panel_threshold(a, b, out.submat_mut(.., ..), threshold),
+        _ => gemm_axpy_into_view_diag_with_panel_threshold(
+            UnitDiag::Stored,
+            one.clone(),
+            a,
+            UnitDiag::Stored,
+            b,
+            one,
+            out.submat_mut(.., ..),
+            threshold,
+        ),
+    }
+    assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected_route));
+    assert_eq!(
+        last_panel_observation(),
+        (expected_route == GemmAxpyRoute::WholeGemm).then_some(PanelRoute::Panels {
+            relative_degree: sample.relative_degree(),
+            base_products: base_product_count(sample.relative_degree()),
+        })
+    );
+    out
+}
+
+fn compare_structural_and_generic<F: PanelCarrier>(sample: F, expected_route: GemmAxpyRoute) {
+    let n = structural_output_cols(&sample);
+    let one = sample.one_like();
+    let a = FieldMatrix::new(1, 1, one.clone());
+    let b = FieldMatrix::new(1, n, one.clone());
+    let initial = FieldMatrix::new(1, n, one.clone());
+    let shape_route = fused_gemm_axpy_route(&sample, 1, 1, n, PanelThreshold::Structural);
+    assert_eq!(shape_route, expected_route);
+
+    for entry in 0..3 {
+        let structural = run_entry(
+            entry,
+            &sample,
+            &a,
+            &b,
+            &initial,
+            PanelThreshold::Structural,
+            expected_route,
+        );
+        let generic = run_entry(
+            entry,
+            &sample,
+            &a,
+            &b,
+            &initial,
+            PanelThreshold::Generic,
+            GemmAxpyRoute::PerCell,
+        );
+        assert_coefficients(&structural, &generic);
+    }
+}
+
+#[test]
+fn structural_fused_route_requires_a_kernel_backed_base() {
+    let scalar = ConstQuotient::<2, ScalarBaseModulus>::zero();
+    assert_eq!(
+        fused_gemm_axpy_route(&scalar, 1024, 32, 1024, PanelThreshold::Structural),
+        GemmAxpyRoute::PerCell
+    );
+    compare_structural_and_generic(scalar, GemmAxpyRoute::PerCell);
+
+    compare_structural_and_generic(
+        ConstQuotient::<2, Modulus>::zero(),
+        GemmAxpyRoute::WholeGemm,
+    );
+    compare_structural_and_generic(
+        ConstQuotient::<2, Small31Modulus>::zero(),
+        GemmAxpyRoute::WholeGemm,
+    );
+    compare_structural_and_generic(
+        ConstQuotient::<2, Mersenne31Modulus>::zero(),
+        GemmAxpyRoute::WholeGemm,
+    );
+}
+
+#[test]
+fn min_volume_still_forces_panels_over_a_scalar_base() {
+    let zero = ConstQuotient::<2, ScalarBaseModulus>::zero();
+    let n = structural_output_cols(&zero);
+    let one = zero.one_like();
+    let a = FieldMatrix::new(1, 1, one);
+    let b = FieldMatrix::new(1, n, one);
+    let initial = FieldMatrix::new(1, n, one);
+    for entry in 0..3 {
+        let panels = run_entry(
+            entry,
+            &zero,
+            &a,
+            &b,
+            &initial,
+            PanelThreshold::MinVolume(0),
+            GemmAxpyRoute::WholeGemm,
+        );
+        let generic = run_entry(
+            entry,
+            &zero,
+            &a,
+            &b,
+            &initial,
+            PanelThreshold::Generic,
+            GemmAxpyRoute::PerCell,
+        );
+        assert_coefficients(&panels, &generic);
+    }
+}
+
 use gf2_core::field::matrix::{
     gemm_axpy_into_view_diag_with_panel_threshold, gemm_axpy_into_view_with_panel_threshold,
     gemm_into_view_with_panel_threshold, UnitDiag,
 };
-use gf2_core::field::panel_gemm::{panel_route, PanelThreshold};
+use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::FiniteField;
 
 const BOUNDARIES: [usize; 5] = [0, 1, 63, 64, 65];
@@ -292,7 +455,7 @@ fn threshold_contract<F: PanelCarrier>(zero: F) {
         PanelThreshold::MinVolume(64 * 64 * 64),
         PanelThreshold::MinVolume(64 * 64 * 64 + 1),
     ] {
-        let expected = panel_route(&zero, 64, 64, 64, threshold);
+        let expected = fused_panel_route(&zero, 64, 64, 64, threshold);
         for entry in 0..3 {
             reset_panel_observation();
             reset_last_gemm_axpy_dispatch_route();
@@ -321,12 +484,14 @@ fn threshold_contract<F: PanelCarrier>(zero: F) {
                 last_panel_observation().unwrap_or(PanelRoute::Generic),
                 expected
             );
-            if expected != PanelRoute::Generic {
-                assert_eq!(
-                    last_gemm_axpy_dispatch_route(),
-                    Some(GemmAxpyRoute::WholeGemm)
-                );
-            }
+            assert_eq!(
+                last_gemm_axpy_dispatch_route(),
+                Some(if expected == PanelRoute::Generic {
+                    GemmAxpyRoute::PerCell
+                } else {
+                    GemmAxpyRoute::WholeGemm
+                })
+            );
         }
     }
 }

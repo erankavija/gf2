@@ -1,16 +1,20 @@
 //! REQ-01 indication harness for @/issue/90fb002b.
-//! Build in release mode and run pinned with `--field 7^2` or `--field p62^2`.
+//! Build in release mode and run pinned with `--field 7^2`, `31^2`,
+//! `--field (2^31-1)^2` or `--field p62^2`.
 
 use std::hint::black_box;
 use std::time::Instant;
 
-use gf2_core::field::matrix::{gemm_axpy_into_view_with_panel_threshold, FieldMatrix};
+use gf2_core::field::matrix::{
+    fused_gemm_axpy_route, gemm_axpy_into_view_with_panel_threshold, FieldMatrix,
+};
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::ConstField;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
 
 const P62: u64 = 4_611_686_018_427_387_847;
+const M31: u64 = (1u64 << 31) - 1;
 const M: usize = 1024;
 const K: usize = 32;
 const N: usize = 1024;
@@ -27,6 +31,18 @@ struct Large;
 impl ConstQuotientConfig<2> for Large {
     type BaseField = Fp<P62>;
     const MODULUS: [Fp<P62>; 2] = [Fp::new(2), Fp::new(1)];
+}
+
+struct Small31;
+impl ConstQuotientConfig<2> for Small31 {
+    type BaseField = Fp<31>;
+    const MODULUS: [Fp<31>; 2] = [Fp::new(3), Fp::new(29)];
+}
+
+struct Mersenne31;
+impl ConstQuotientConfig<2> for Mersenne31 {
+    type BaseField = Fp<M31>;
+    const MODULUS: [Fp<M31>; 2] = [Fp::new(1), Fp::new(0)];
 }
 
 fn next(state: &mut u64) -> u64 {
@@ -106,13 +122,57 @@ fn indication<const P: u64, C: ConstQuotientConfig<2, BaseField = Fp<P>>>(field:
     agree
 }
 
+fn observe<const P: u64, C: ConstQuotientConfig<2, BaseField = Fp<P>>>(field: &str) {
+    let sample = ConstQuotient::<2, C>::zero();
+    let route = fused_gemm_axpy_route(&sample, M, K, N, PanelThreshold::Structural);
+    println!("observe field={field} route={route:?}");
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let agree = match args.as_slice() {
-        [flag, field] if flag == "--field" && field == "7^2" => indication::<7, Small>(field),
-        [flag, field] if flag == "--field" && field == "p62^2" => indication::<P62, Large>(field),
+    let mut observe_only = false;
+    let mut field = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--observe" => observe_only = true,
+            "--field" if i + 1 < args.len() => {
+                field = Some(args[i + 1].as_str());
+                i += 1;
+            }
+            _ => {
+                eprintln!(
+                    "usage: fused_panel_indication [--observe] --field 7^2|31^2|(2^31-1)^2|p62^2"
+                );
+                std::process::exit(2);
+            }
+        }
+        i += 1;
+    }
+    let Some(field) = field else {
+        eprintln!("usage: fused_panel_indication [--observe] --field 7^2|31^2|(2^31-1)^2|p62^2");
+        std::process::exit(2);
+    };
+    if observe_only {
+        match field {
+            "7^2" => observe::<7, Small>(field),
+            "31^2" => observe::<31, Small31>(field),
+            "(2^31-1)^2" => observe::<M31, Mersenne31>(field),
+            "p62^2" => observe::<P62, Large>(field),
+            _ => {
+                eprintln!("unknown field: {field}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    let agree = match field {
+        "7^2" => indication::<7, Small>(field),
+        "31^2" => indication::<31, Small31>(field),
+        "(2^31-1)^2" => indication::<M31, Mersenne31>(field),
+        "p62^2" => indication::<P62, Large>(field),
         _ => {
-            eprintln!("usage: fused_panel_indication --field 7^2|p62^2");
+            eprintln!("unknown field: {field}");
             std::process::exit(2);
         }
     };
