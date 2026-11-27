@@ -404,3 +404,76 @@ all results, including PLE reconstruction. A mismatch or failure makes the
 command exit nonzero; an unavailable installation is ineligible. Fixtures and
 outputs use temporary storage and are removed on exit. There are no timed
 samples or execution log records in this mode.
+
+<!-- dense-linbox:begin -->
+## LinBox, Givaro and FFLAS dense arms
+
+[`ext/givaro_dense_arm.cpp`](ext/givaro_dense_arm.cpp) selects
+`--type gfq32|gfq64|extension` and `--mul classic|matrixdomain`.
+`classic` is FFLAS `fgemm` with its explicit Classic/Default helper over
+`GFqDom<int32_t>` or `GFqDom<int64_t>`; `matrixdomain` is LinBox
+`MatrixDomain::mul`, also over `Extension<Modular<int64_t,__int128_t>>`.
+LinBox's table-field blackbox charpoly (`DensePolynomial`, `Method::Blackbox`)
+crashes intermittently in `BBcharpoly::findMultiplicities`
+(`linbox/algorithms/bbcharpoly.h:605` in LinBox 1.7.1). A crash during the
+timing rounds would fail the whole cell, so the arm reports `charpoly`
+ineligible with that reason.
+
+GFqDom receives the fixture's prescribed modulus and chooses its own primitive
+logarithm generator. Its polynomial conversion imports and exports the agreed
+coordinates outside timing. Setup checks the stored modulus and round-trips
+all polynomial indices. Field order is checked against the storage type's
+`GFqDom::maxCardinality()` before table construction. Extension checks its base
+field's `maxCardinality()`; construction failures report `ineligible`.
+
+The installed dense FFPACK factorisation, echelon, inverse, solve and polynomial
+defaults fail template instantiation over these fields: the Winograd helper
+requires `Outmax`, and some Extension paths require `reduce`. LinBox's dense
+wrappers inherit those limits; its generic Extension solve/echelon dispatch
+also rejects the method. Extension blackbox charpoly fails a polynomial factor
+overload and its Auto dispatch does not link. These configurations report their
+limit as `ineligible`. A single-projection minpoly, including FFPACK `MinPoly`
+and LinBox Wiedemann, is ineligible even when it happens to match the matrix
+polynomial. LinBox's dense-elimination minpoly reaches the same unsupported
+FFPACK helpers. No local elimination or polynomial algorithm replaces a failed
+library operation.
+
+[`ext/linbox_toomcook_arm.cpp`](ext/linbox_toomcook_arm.cpp) serves GEMM with
+`--type float|double|int64|integer` (Givaro modular bases),
+`--repr agreed|binomial` and `--mul streaming|unlimited` (LinBox's two memory
+modes). The floating and fixed-width bases check their own `maxCardinality()`;
+`integer` uses Givaro arbitrary-precision integers. Every configuration requires
+`2d-1` distinct evaluation points in the prime field.
+
+The `agreed` presentation runs the fixture modulus directly. LinBox's Toom-Cook
+fold omits the coefficient of degree `d-1`; the driver records wrong products
+on affected non-binomial moduli as mismatches and excludes them. Arm-side
+eligibility does not suppress this check. `binomial` finds an irreducible
+`s^d-c` using FLINT, finds a root of the agreed modulus in that field, and
+inverts its power-basis matrix during setup. Both operand basis changes and
+the result's inverse basis change are inside the timed product. No binomial
+presentation exists unless every prime divisor of d divides p-1, and when
+4 divides d, p is 1 modulo 4. A missing presentation reports `ineligible`.
+FLINT performs setup only; the timed product is LinBox Toom-Cook.
+
+The dense block in [`ext/build.sh`](ext/build.sh) builds these clients only for
+`GF2_REFERENCE_PREFIX=/usr`, using system LinBox 1.7.1, Givaro 4.2.2 and
+FFLAS-FFPACK 2.5.0. `pkg-config` supplies their flags and dependencies.
+The `-sequential` binary has no OpenMP client flag; the `-openmp` binary uses
+`-fopenmp`, enabling the installed FFLAS OpenMP headers. Both use the selected
+BLAS library. The build does not stage native versions of these libraries.
+Configuration names in [`arms.json`](arms.json) contain the library, type,
+method, presentation/memory mode where applicable, and build configuration.
+Their `libraries` enumerate the loaded shared dependencies reported by `ldd`.
+
+Both builds set OpenBLAS's worker limit from `--workers`, check its getter,
+and report that applied value. The OpenMP build also disables dynamic teams,
+sets `omp_set_num_threads`, and checks both its maximum and an actual team
+against OpenBLAS's limit. The sequential build has sequential outer library code
+with the requested BLAS worker limit. Algorithms without a parallel path can use fewer workers.
+
+Use `verify --order 16 --arm <name>` for any configuration in `arms.json`, or
+omit `--arm` to include all installed configurations. Expected agreed-presentation
+Toom-Cook mismatches make `verify` exit nonzero; its JSON lines preserve each
+exclusion's location. Binomial configurations must pass every eligible check.
+<!-- dense-linbox:end -->
