@@ -1998,6 +1998,8 @@ where
 /// fold; `MinVolume` and `Generic` remain caller overrides.
 ///
 /// Operands may be strided.
+/// For a non-empty inner dimension, the previous contents of `out` are
+/// ignored, including their runtime field.
 /// Non-panel fields retain their ordinary routes. Panel work uses base-field
 /// products plus coefficient gather and scatter; other routes take `O(m · k · n)`.
 ///
@@ -2093,8 +2095,11 @@ pub(crate) fn gemm_into_view_threshold_tiled<
         return;
     }
     let zero: F = a.get(0, 0).zero_like();
-    if F::gemm_capability(m, k, n).panels
-        && F::try_panel_gemm(
+    if F::gemm_capability(m, k, n).panels && threshold != PanelThreshold::Generic {
+        // The fused hook checks beta * out even when beta is zero. Initialise
+        // the overwrite destination without reading its previous contents.
+        out.fill(zero.clone());
+        if F::try_panel_gemm(
             &zero.one_like(),
             a,
             b,
@@ -2102,10 +2107,10 @@ pub(crate) fn gemm_into_view_threshold_tiled<
             &mut out,
             threshold.for_fused_entry(),
             O::ENABLED,
-        )
-    {
-        O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
-        return;
+        ) {
+            O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
+            return;
+        }
     }
     let b_t = b.transpose();
     for i_blk in (0..m).step_by(ROW_TILE) {

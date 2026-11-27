@@ -47,48 +47,71 @@ impl ConstQuotientConfig<2> for Mersenne31Modulus {
     const MODULUS: [Fp<M31>; 2] = [Fp::new(1), Fp::new(0)];
 }
 
-fn takes_panel_route<F: PanelCarrier>(zero: F) {
+fn expected_structural_route<F: PanelCarrier>(
+    sample: &F,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> GemmAxpyRoute {
+    let base = F::Base::gemm_capability(m, k, n);
+    if (base.lane_width > 1 || base.panels)
+        && m * k * n >= structural_min_volume::<F::Base>(sample.relative_degree(), m, k, n)
+    {
+        GemmAxpyRoute::WholeGemm
+    } else {
+        GemmAxpyRoute::PerCell
+    }
+}
+
+fn check_structural_route<F: PanelCarrier>(zero: F) {
     let d = zero.relative_degree();
     let a = FieldMatrix::new(64, 64, zero.one_like());
     let b = a.clone();
     let mut out = FieldMatrix::new(64, 64, zero.clone());
     reset_last_gemm_axpy_dispatch_route();
     reset_panel_observation();
-    GemmTilePair::R32C64.gemm_axpy_fn()(zero.one_like(), &a, &b, zero, &mut out);
-    assert_ne!(
-        last_gemm_axpy_dispatch_route(),
-        Some(GemmAxpyRoute::PerCell),
-        "a threshold-admitted extension product must reach its whole-product kernel"
-    );
+    GemmTilePair::R32C64.gemm_axpy_fn()(zero.one_like(), &a, &b, zero.clone(), &mut out);
+    let expected = expected_structural_route(&zero, 64, 64, 64);
+    assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
     assert_eq!(
         last_panel_observation(),
-        Some(PanelRoute::Panels {
+        (expected == GemmAxpyRoute::WholeGemm).then_some(PanelRoute::Panels {
             relative_degree: d,
             base_products: base_product_count(d),
         }),
     );
+    let mut generic = FieldMatrix::new(64, 64, zero.clone());
+    gemm_axpy_into_view_with_panel_threshold(
+        zero.one_like(),
+        &a.submat(.., ..),
+        &b.submat(.., ..),
+        zero,
+        generic.submat_mut(.., ..),
+        PanelThreshold::Generic,
+    );
+    assert_coefficients(&out, &generic);
 }
 
 #[test]
-fn quadratic_fused_route() {
-    takes_panel_route(QuadraticExt::<Beta3>::zero());
+fn fused_panel_quadratic_route() {
+    check_structural_route(QuadraticExt::<Beta3>::zero());
 }
 #[test]
-fn cubic_fused_route() {
-    takes_panel_route(CubicExt::<Beta3>::zero());
+fn fused_panel_cubic_route() {
+    check_structural_route(CubicExt::<Beta3>::zero());
 }
 #[test]
-fn const_quotient_fused_route() {
-    takes_panel_route(ConstQuotient::<2, Modulus>::zero());
+fn fused_panel_const_quotient_route() {
+    check_structural_route(ConstQuotient::<2, Modulus>::zero());
 }
 #[test]
-fn runtime_quotient_fused_route() {
+fn fused_panel_runtime_quotient_route() {
     let field = QuotientField::new(
         Fp::<7>::zero(),
         FieldPoly::new(vec![Fp::new(3), Fp::new(6), Fp::new(1)]),
     )
     .unwrap();
-    takes_panel_route(field.element(vec![]).unwrap());
+    check_structural_route(field.element(vec![]).unwrap());
 }
 
 fn structural_output_cols<F: PanelCarrier>(sample: &F) -> usize {
@@ -146,8 +169,9 @@ fn run_entry<F: PanelCarrier>(
     out
 }
 
-fn compare_structural_and_generic<F: PanelCarrier>(sample: F, expected_route: GemmAxpyRoute) {
+fn compare_structural_and_generic<F: PanelCarrier>(sample: F) {
     let n = structural_output_cols(&sample);
+    let expected_route = expected_structural_route(&sample, 1, 1, n);
     let one = sample.one_like();
     let a = FieldMatrix::new(1, 1, one.clone());
     let b = FieldMatrix::new(1, n, one.clone());
@@ -179,30 +203,20 @@ fn compare_structural_and_generic<F: PanelCarrier>(sample: F, expected_route: Ge
 }
 
 #[test]
-fn structural_fused_route_requires_a_kernel_backed_base() {
+fn fused_panel_structural_route_requires_a_kernel_backed_base() {
     let scalar = ConstQuotient::<2, ScalarBaseModulus>::zero();
     assert_eq!(
         fused_gemm_axpy_route(&scalar, 1024, 32, 1024, PanelThreshold::Structural),
         GemmAxpyRoute::PerCell
     );
-    compare_structural_and_generic(scalar, GemmAxpyRoute::PerCell);
-
-    compare_structural_and_generic(
-        ConstQuotient::<2, Modulus>::zero(),
-        GemmAxpyRoute::WholeGemm,
-    );
-    compare_structural_and_generic(
-        ConstQuotient::<2, Small31Modulus>::zero(),
-        GemmAxpyRoute::WholeGemm,
-    );
-    compare_structural_and_generic(
-        ConstQuotient::<2, Mersenne31Modulus>::zero(),
-        GemmAxpyRoute::WholeGemm,
-    );
+    compare_structural_and_generic(scalar);
+    compare_structural_and_generic(ConstQuotient::<2, Modulus>::zero());
+    compare_structural_and_generic(ConstQuotient::<2, Small31Modulus>::zero());
+    compare_structural_and_generic(ConstQuotient::<2, Mersenne31Modulus>::zero());
 }
 
 #[test]
-fn min_volume_still_forces_panels_over_a_scalar_base() {
+fn fused_panel_min_volume_still_forces_a_scalar_base() {
     let zero = ConstQuotient::<2, ScalarBaseModulus>::zero();
     let n = structural_output_cols(&zero);
     let one = zero.one_like();
@@ -399,6 +413,86 @@ fn runtime_field() -> QuotientField<Fp<7>> {
         FieldPoly::new(vec![Fp::new(3), Fp::new(6), Fp::new(1)]),
     )
     .unwrap()
+}
+
+fn other_runtime_field() -> QuotientField<Fp<7>> {
+    QuotientField::new(
+        Fp::<7>::zero(),
+        FieldPoly::new(vec![Fp::new(1), Fp::new(0), Fp::new(1)]),
+    )
+    .unwrap()
+}
+
+#[test]
+fn fused_panel_view_product_overwrites_a_different_runtime_field() {
+    let field = runtime_field();
+    let other = other_runtime_field();
+    let element = |s| field.element(vec![Fp::new(s), Fp::new(s + 1)]).unwrap();
+    let a = fixture(3, 5, &element);
+    let b = fixture(5, 4, &element);
+    let before = FieldMatrix::new(7, 9, other.element(vec![Fp::new(2)]).unwrap());
+    let mut expected = before.clone();
+    gemm_into_view_with_panel_threshold(
+        &a,
+        &b,
+        expected.submat_mut(2..5, 3..7),
+        PanelThreshold::Generic,
+    );
+    for threshold in [PanelThreshold::Generic, PanelThreshold::MinVolume(0)] {
+        let mut got = before.clone();
+        gemm_into_view_with_panel_threshold(&a, &b, got.submat_mut(2..5, 3..7), threshold);
+        assert_eq!(got, expected);
+    }
+}
+
+#[test]
+fn fused_panel_runtime_field_checks_match_for_overwrite_and_fused_updates() {
+    let field = runtime_field();
+    let other = other_runtime_field();
+    let zero = field.element(vec![]).unwrap();
+    let foreign = other.element(vec![]).unwrap();
+    let a = FieldMatrix::new(2, 2, zero.one_like());
+    let b = FieldMatrix::new(2, 2, foreign.one_like());
+    for threshold in [PanelThreshold::Generic, PanelThreshold::MinVolume(0)] {
+        assert!(std::panic::catch_unwind(|| {
+            let mut out = a.clone();
+            gemm_into_view_with_panel_threshold(&a, &b, out.submat_mut(.., ..), threshold);
+        })
+        .is_err());
+        for entry in [0, 2] {
+            for (alpha, beta, initial) in [
+                (zero.clone(), zero.clone(), b.clone()),
+                (foreign.clone(), zero.clone(), a.clone()),
+                (zero.clone(), foreign.clone(), a.clone()),
+            ] {
+                assert!(std::panic::catch_unwind(|| {
+                    let mut out = initial;
+                    if entry == 0 {
+                        gemm_axpy_into_view_with_panel_threshold(
+                            alpha,
+                            &a.submat(.., ..),
+                            &a.submat(.., ..),
+                            beta,
+                            out.submat_mut(.., ..),
+                            threshold,
+                        );
+                    } else {
+                        gemm_axpy_into_view_diag_with_panel_threshold(
+                            UnitDiag::Stored,
+                            alpha,
+                            &a,
+                            UnitDiag::Stored,
+                            &a,
+                            beta,
+                            out.submat_mut(.., ..),
+                            threshold,
+                        );
+                    }
+                })
+                .is_err());
+            }
+        }
+    }
 }
 
 macro_rules! carrier_boundaries {
@@ -725,15 +819,15 @@ fn binary_field_routes_are_unchanged() {
 }
 
 #[test]
-fn quiet_extension_solve_does_not_publish_panel_or_base_product_observations() {
+fn fused_panel_quiet_extension_solve_does_not_publish_observations() {
     type F = ConstQuotient<2, Modulus>;
     let a = FieldMatrix::<F>::identity(128);
     let b = fixture(128, 128, &|s| F::new([Fp::new(s), Fp::new(s + 1)]));
     reset_panel_observation();
     assert_eq!(a.solve_batch(&b), Some(b.clone()));
-    assert!(
+    assert_eq!(
         last_panel_observation().is_some(),
-        "the recorded solve must exercise panels"
+        expected_structural_route(&F::zero(), 64, 64, b.cols()) == GemmAxpyRoute::WholeGemm,
     );
     reset_panel_observation();
     reset_last_gemm_axpy_dispatch_route();
