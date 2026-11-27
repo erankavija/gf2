@@ -71,6 +71,7 @@ struct ReferenceIdentity {
 struct Identity {
     driver_sha256: Sha256Digest,
     gf2_sha256: Sha256Digest,
+    fixture_sha256: Sha256Digest,
     references: BTreeMap<ArmName, ReferenceIdentity>,
     configuration_sha256: Sha256Digest,
     master_seed: u64,
@@ -865,6 +866,7 @@ pub fn compare_main() -> Result<()> {
     let identity = Identity {
         driver_sha256: run.identity.executable_sha256.clone(),
         gf2_sha256: Sha256Digest::of_file(&gf2)?,
+        fixture_sha256: Sha256Digest::of_file(&sibling.join("gfpn-fixture"))?,
         references,
         configuration_sha256: run.identity.configuration_sha256.clone(),
         master_seed: run.identity.seed,

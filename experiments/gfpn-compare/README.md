@@ -306,7 +306,8 @@ toolchain, executable digest, configuration digest, master seed and `HostFacts`.
 `run.source_revision` is a rebuild pointer only.
 
 Reuse is exactly one equality over `identity`: `driver_sha256`, `gf2_sha256`,
-`references` (configuration-name map of `executable.sha256` and ordered
+`fixture_sha256` (the fixture generator), `references` (configuration-name map
+of `executable.sha256` and ordered
 `libraries[].sha256`), `configuration_sha256`, `master_seed` and observed `host`
 (the shared `HostFacts`). A missing file has a null digest; its appearance
 invalidates reuse. Paths come from configuration and do not add an identity

@@ -54,6 +54,7 @@ impl Harness {
         let identity = Identity {
             driver_sha256: run.identity.executable_sha256.clone(),
             gf2_sha256: Sha256Digest::of(b"gf2"),
+            fixture_sha256: Sha256Digest::of(b"fixture"),
             references: BTreeMap::new(),
             configuration_sha256: run.identity.configuration_sha256,
             master_seed: 1,
@@ -401,7 +402,7 @@ fn each_pinned_identity_change_requires_new_measurement() {
         "6"
     );
     let base = h.identity.clone();
-    for component in 0..7 {
+    for component in 0..8 {
         h.identity = base.clone();
         let changed = Sha256Digest::of(b"changed");
         match component {
@@ -426,6 +427,7 @@ fn each_pinned_identity_change_requires_new_measurement() {
             4 => h.identity.configuration_sha256 = changed,
             5 => h.identity.master_seed += 1,
             6 => h.identity.host.cpu.model.push_str(" changed"),
+            7 => h.identity.fixture_sha256 = changed,
             _ => unreachable!(),
         }
         assert!(
@@ -447,12 +449,12 @@ fn each_pinned_identity_change_requires_new_measurement() {
             .iter()
             .filter(|e| matches!(e, Event::Unit { .. }))
             .count(),
-        8
+        9
     );
     assert_ne!(original.identity, h.identity);
     assert_eq!(
         fs::read_to_string(h.root.path().join("ref.py.count")).unwrap(),
-        "48"
+        "54"
     );
 }
 
