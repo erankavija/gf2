@@ -418,7 +418,7 @@ fn target_fields_take_the_route_by_default() {
 fn structural_threshold_follows_degree_lanes_and_caches() {
     let l1d = gf2_core::tuning::host_caches().l1d;
     fn expected<B: FiniteField>(l1d: usize, d: usize, m: usize, k: usize, n: usize) -> usize {
-        let lanes = B::simd_gemm_lane_width(m, k, n);
+        let lanes = B::gemm_capability(m, k, n).lane_width;
         (lanes * (l1d / std::mem::size_of::<B>())).div_ceil(d * d)
     }
     for (m, k, n) in [(1, 1, 1), (64, 64, 64), (256, 256, 256), (4, 512, 1024)] {
@@ -438,8 +438,11 @@ fn structural_threshold_follows_degree_lanes_and_caches() {
             structural_min_volume::<Gf9>(2, m, k, n),
             expected::<Gf9>(l1d, 2, m, k, n)
         );
-        assert_eq!(<Fp<P62> as FiniteField>::simd_gemm_lane_width(m, k, n), 1);
-        assert_eq!(<Gf9 as FiniteField>::simd_gemm_lane_width(m, k, n), 1);
+        assert_eq!(
+            <Fp<P62> as FiniteField>::gemm_capability(m, k, n).lane_width,
+            1
+        );
+        assert_eq!(<Gf9 as FiniteField>::gemm_capability(m, k, n).lane_width, 1);
     }
     assert!(
         structural_min_volume::<Fp<7>>(3, 64, 64, 64)
@@ -457,7 +460,7 @@ fn mersenne31_base_reports_its_gemm_kernel_lanes() {
     let avx2 = false;
     let lanes = if cfg!(feature = "simd") && avx2 { 8 } else { 1 };
     assert_eq!(
-        <Fp<M31> as FiniteField>::simd_gemm_lane_width(64, 64, 64),
+        <Fp<M31> as FiniteField>::gemm_capability(64, 64, 64).lane_width,
         lanes
     );
     let l1d = gf2_core::tuning::host_caches().l1d;

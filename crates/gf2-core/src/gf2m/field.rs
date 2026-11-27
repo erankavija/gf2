@@ -1302,7 +1302,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// carries no field context to check against and also declines.
     ///
     /// The companion probe
-    /// [`has_simd_gemm_classical`](crate::field::FiniteField::has_simd_gemm_classical)
+    /// [`gemm_capability`](crate::field::FiniteField::gemm_capability)
     /// keeps its declining default for this field.
     fn try_simd_gemm_classical(
         a: &[Self],

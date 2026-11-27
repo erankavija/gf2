@@ -598,9 +598,9 @@ fn the_output_keeps_its_shape_layout_and_field_handles() {
 
 #[test]
 fn the_availability_probe_declines_for_both_representations() {
-    assert!(!<Gf2mElement as FiniteField>::has_simd_gemm_classical());
-    assert!(!<Gf2mWide<1, Gf256Poly11bCfg> as FiniteField>::has_simd_gemm_classical());
-    assert!(!<Gf2mWide<1, Gf256Poly11dCfg> as FiniteField>::has_simd_gemm_classical());
+    assert!(!<Gf2mElement as FiniteField>::gemm_capability(0, 0, 0).classical);
+    assert!(!<Gf2mWide<1, Gf256Poly11bCfg> as FiniteField>::gemm_capability(0, 0, 0).classical);
+    assert!(!<Gf2mWide<1, Gf256Poly11dCfg> as FiniteField>::gemm_capability(0, 0, 0).classical);
 }
 
 #[test]

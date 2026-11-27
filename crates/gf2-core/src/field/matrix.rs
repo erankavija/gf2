@@ -11,6 +11,8 @@ use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::{MatrixLike, MatrixLikeMut};
 
 use crate::field::panel_gemm::PanelThreshold;
+#[cfg(not(verify_lean))]
+use crate::field::panel_gemm::{fused_panel_route, PanelCarrier, PanelRoute};
 pub use crate::field::ple::Permutation;
 
 /// Basis of column vectors for the `cyclic_decomposition` reduce loop, held
@@ -1386,7 +1388,7 @@ pub const fn selected_gemm_tiles() -> (usize, usize) {
 
 /// Conservative default for the tuning-profile field
 /// `gemm.axpy_fast_path_min_volume`: the smallest work volume `m · k · n` at
-/// which [`gemm_axpy_into_view`] takes the whole-GEMM fast path.
+/// which [`gemm_axpy_into_view`] takes the classical whole-GEMM fast path.
 pub(crate) const GEMM_AXPY_FAST_PATH_THRESHOLD: usize = 16 * 16 * 16;
 
 /// The selected volume arm of the crate-private `gemm_axpy_into_view`
@@ -1395,18 +1397,38 @@ pub(crate) const GEMM_AXPY_FAST_PATH_THRESHOLD: usize = 16 * 16 * 16;
 pub enum GemmAxpyRoute {
     /// Use the per-cell dot-product traversal.
     PerCell,
-    /// Attempt the whole-GEMM field kernel before falling back per cell.
+    /// Use a whole-product field kernel, including coefficient panels.
     WholeGemm,
 }
 
-/// Reports the volume arm of the crate-private `gemm_axpy_into_view`
-/// dispatcher for an `m × k` by `k × n` product.
+/// Reports the fused route for a panel carrier, field sample, shape and
+/// threshold. Structural admission requires an immediate-base whole-product
+/// kernel because it amortises the gather, Karatsuba recombination and fold.
+#[cfg(not(verify_lean))]
+#[must_use]
+pub fn fused_gemm_axpy_route<F: PanelCarrier>(
+    sample: &F,
+    m: usize,
+    k: usize,
+    n: usize,
+    threshold: PanelThreshold,
+) -> GemmAxpyRoute {
+    match fused_panel_route(sample, m, k, n, threshold) {
+        PanelRoute::Generic => GemmAxpyRoute::PerCell,
+        PanelRoute::Panels { .. } => GemmAxpyRoute::WholeGemm,
+    }
+}
+
+/// Reports the classical whole-GEMM volume arm of the fused dispatcher
+/// for an `m × k` by `k × n` product.
 ///
 /// The comparison uses the active tuning-profile field
 /// `gemm.axpy_fast_path_min_volume`. Field capability remains a separate
 /// dispatcher condition: a field without a whole-GEMM kernel follows the
 /// per-cell implementation even when this reporter returns
-/// [`GemmAxpyRoute::WholeGemm`].
+/// [`GemmAxpyRoute::WholeGemm`]. This type-independent query does not predict
+/// whether a panel carrier takes the fused panel route; use
+/// [`fused_gemm_axpy_route`] for that field-specific decision.
 #[must_use]
 pub fn gemm_axpy_route(m: usize, k: usize, n: usize) -> GemmAxpyRoute {
     gemm_axpy_route_resolved(
@@ -1486,6 +1508,7 @@ impl GemmTileSite {
 /// [`RecordObservations`]; in builds without test support its methods compile
 /// to no-ops.
 pub(crate) trait ObservationPolicy {
+    const ENABLED: bool = false;
     #[inline(always)]
     fn gemm_tiles(_site: GemmTileSite, _row_tile: usize, _col_tile: usize) {}
 
@@ -1509,6 +1532,7 @@ pub(crate) trait ObservationPolicy {
 pub(crate) struct RecordObservations;
 
 impl ObservationPolicy for RecordObservations {
+    const ENABLED: bool = true;
     #[inline(always)]
     fn gemm_tiles(site: GemmTileSite, row_tile: usize, col_tile: usize) {
         #[cfg(any(test, feature = "test-support"))]
@@ -1559,10 +1583,8 @@ impl ObservationPolicy for RecordObservations {
 }
 
 /// Observation-free specialization used by calibration timing adapters.
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct QuietObservations;
 
-#[cfg(any(test, feature = "test-support"))]
 impl ObservationPolicy for QuietObservations {}
 
 /// One admissible compile-time GEMM tile pair for calibration.
@@ -1698,8 +1720,8 @@ pub fn reset_last_gemm_axpy_dispatch_route() {
     LAST_GEMM_AXPY_DISPATCH_ROUTE.store(0, Ordering::Relaxed);
 }
 
-/// Returns the route that completed the last crate-private
-/// `gemm_axpy_into_view` dispatch.
+/// Returns the route that completed the last fused update or panel view
+/// product. [`GemmAxpyRoute::WholeGemm`] includes coefficient panels.
 ///
 /// [`GemmAxpyRoute::WholeGemm`] is reported only after the whole-GEMM kernel
 /// returns successfully. A declined whole-GEMM attempt reports
@@ -1772,7 +1794,7 @@ fn gemm_tiled<
     gemm_tiled_with::<F, ROW_TILE, COL_TILE, O>(a, b, PanelThreshold::Structural)
 }
 
-fn gemm_tiled_with<
+pub(crate) fn gemm_tiled_with<
     F: FiniteField,
     const ROW_TILE: usize,
     const COL_TILE: usize,
@@ -1843,6 +1865,7 @@ fn gemm_tiled_with<
         &zero,
         &mut out.submat_mut(.., ..),
         threshold,
+        O::ENABLED,
     ) {
         return out;
     }
@@ -1953,8 +1976,8 @@ impl GemmTilePair {
     }
 }
 
-/// Writes `A · B` into `out` by the blocked traversal of [`gemm`]. Its one
-/// allocation is the transposed copy of `B`.
+/// Writes `A · B` into `out`, using coefficient panels when admitted and
+/// otherwise a blocked traversal with a transposed copy of `B`.
 ///
 /// # Panics
 ///
@@ -1969,6 +1992,35 @@ where
     gemm_into_view_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(a, b, out);
 }
 
+/// Computes `out ← a · b` with a caller-selected panel threshold. Under
+/// `Structural`, fused panel admission requires a whole-product kernel in the
+/// immediate base field, which amortises gather, Karatsuba recombination and
+/// fold; `MinVolume` and `Generic` remain caller overrides.
+///
+/// Operands may be strided.
+/// For a non-empty inner dimension, the previous contents of `out` are
+/// ignored, including their runtime field.
+/// Non-panel fields retain their ordinary routes. Panel work uses base-field
+/// products plus coefficient gather and scatter; other routes take `O(m · k · n)`.
+///
+/// # Panics
+///
+/// Panics on incompatible matrix shapes or incompatible runtime fields.
+pub fn gemm_into_view_with_panel_threshold<F, A, B>(
+    a: &A,
+    b: &B,
+    out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+{
+    gemm_into_view_threshold_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+        a, b, out, threshold,
+    );
+}
+
 pub(crate) fn gemm_into_view_tiled<
     F,
     A,
@@ -1979,7 +2031,32 @@ pub(crate) fn gemm_into_view_tiled<
 >(
     a: &A,
     b: &B,
+    out: MatViewMut<'_, F>,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+{
+    gemm_into_view_threshold_tiled::<F, A, B, ROW_TILE, COL_TILE, O>(
+        a,
+        b,
+        out,
+        PanelThreshold::Structural,
+    );
+}
+
+pub(crate) fn gemm_into_view_threshold_tiled<
+    F,
+    A,
+    B,
+    const ROW_TILE: usize,
+    const COL_TILE: usize,
+    O: ObservationPolicy,
+>(
+    a: &A,
+    b: &B,
     mut out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
 ) where
     F: FiniteField,
     A: MatrixLike<F> + ?Sized,
@@ -2002,6 +2079,7 @@ pub(crate) fn gemm_into_view_tiled<
         out.cols()
     );
     if m == 0 || n == 0 {
+        O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
     }
     if k == 0 {
@@ -2013,9 +2091,27 @@ pub(crate) fn gemm_into_view_tiled<
                 out.set(i, j, zero.clone());
             }
         }
+        O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
     }
     let zero: F = a.get(0, 0).zero_like();
+    if F::gemm_capability(m, k, n).panels && threshold != PanelThreshold::Generic {
+        // The fused hook checks beta * out even when beta is zero. Initialise
+        // the overwrite destination without reading its previous contents.
+        out.fill(zero.clone());
+        if F::try_panel_gemm(
+            &zero.one_like(),
+            a,
+            b,
+            &zero,
+            &mut out,
+            threshold.for_fused_entry(),
+            O::ENABLED,
+        ) {
+            O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
+            return;
+        }
+    }
     let b_t = b.transpose();
     for i_blk in (0..m).step_by(ROW_TILE) {
         let i_end = (i_blk + ROW_TILE).min(m);
@@ -2032,6 +2128,7 @@ pub(crate) fn gemm_into_view_tiled<
             }
         }
     }
+    O::gemm_axpy_route(GemmAxpyRoute::PerCell);
     O::gemm_tiles(GemmTileSite::MatrixGemmIntoView, ROW_TILE, COL_TILE);
 }
 
@@ -2076,7 +2173,11 @@ impl GemmTilePair {
 /// `C` operand: `α = −1, β = 1` is the `trsm` update and `α = 1, β = 1` the
 /// `trmm` update.
 ///
-/// A field with `has_simd_gemm_classical()` takes its whole-GEMM kernel when
+/// Under `Structural`, fused panel admission requires a whole-product kernel
+/// in the immediate base field, which amortises its gather, Karatsuba
+/// recombination and fold; explicit `MinVolume` and `Generic` thresholds remain
+/// caller overrides.
+/// A field with classical capability takes its whole-GEMM kernel when
 /// [`gemm_axpy_route`] reports [`GemmAxpyRoute::WholeGemm`]; a field whose
 /// `try_pack_fp_medium_u16` accepts the operands takes packed per-cell dot
 /// products at every volume; every other case uses `dot_product_slices`.
@@ -2088,6 +2189,7 @@ impl GemmTilePair {
 ///
 /// # Complexity
 ///
+/// Panel routes gather operands directly into base-field panels; otherwise
 /// `O(m · k · n)` field multiplications, plus one transposed copy of `B`.
 pub(crate) fn gemm_axpy_into_view<F>(
     alpha: F,
@@ -2103,6 +2205,33 @@ pub(crate) fn gemm_axpy_into_view<F>(
     );
 }
 
+/// Computes `out ← alpha · a · b + beta · out` with a caller-selected panel threshold.
+/// Under `Structural`, fused panels require an immediate-base whole-product
+/// kernel, which amortises gather, Karatsuba recombination and fold;
+/// `MinVolume` and `Generic` remain caller overrides.
+///
+/// Operands may be strided.
+/// Non-panel fields retain their ordinary routes. Panel work uses base-field
+/// products plus coefficient gather and scatter; other routes take `O(m · k · n)`.
+///
+/// # Panics
+///
+/// Panics on incompatible matrix shapes or incompatible runtime fields.
+pub fn gemm_axpy_into_view_with_panel_threshold<F>(
+    alpha: F,
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    beta: F,
+    out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) where
+    F: FiniteField,
+{
+    gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+        alpha, a, b, beta, out, threshold,
+    );
+}
+
 pub(crate) fn gemm_axpy_into_view_tiled<
     F,
     const ROW_TILE: usize,
@@ -2113,7 +2242,32 @@ pub(crate) fn gemm_axpy_into_view_tiled<
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     beta: F,
+    out: MatViewMut<'_, F>,
+) where
+    F: FiniteField,
+{
+    gemm_axpy_into_view_threshold_tiled::<F, ROW_TILE, COL_TILE, O>(
+        alpha,
+        a,
+        b,
+        beta,
+        out,
+        PanelThreshold::Structural,
+    );
+}
+
+pub(crate) fn gemm_axpy_into_view_threshold_tiled<
+    F,
+    const ROW_TILE: usize,
+    const COL_TILE: usize,
+    O: ObservationPolicy,
+>(
+    alpha: F,
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    beta: F,
     mut out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
 ) where
     F: FiniteField,
 {
@@ -2150,12 +2304,26 @@ pub(crate) fn gemm_axpy_into_view_tiled<
         return;
     }
     let zero: F = a.get(0, 0).zero_like();
+    if F::gemm_capability(m, k, n).panels
+        && F::try_panel_gemm(
+            &alpha,
+            a,
+            b,
+            &beta,
+            &mut out,
+            threshold.for_fused_entry(),
+            O::ENABLED,
+        )
+    {
+        O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
+        return;
+    }
     // The owned transpose gives every kernel below a contiguous `B^T`.
     let b_t = b.transpose();
 
-    // `has_simd_gemm_classical` is a non-allocating probe, so `a_flat` and
+    // `gemm_capability` is a non-allocating probe, so `a_flat` and
     // `scratch` are allocated only when the kernel can run.
-    if F::has_simd_gemm_classical() && route == GemmAxpyRoute::WholeGemm {
+    if F::gemm_capability(m, k, n).classical && route == GemmAxpyRoute::WholeGemm {
         // `A` may be a strided sub-view; the kernel takes it contiguous.
         let mut a_flat: Vec<F> = Vec::with_capacity(m * k);
         for i in 0..m {
@@ -2288,9 +2456,9 @@ impl GemmTilePair {
     }
 }
 
-/// Diagonal-handling flag for [`gemm_axpy_into_view_diag`].
+/// Diagonal handling for [`gemm_axpy_into_view_diag_with_panel_threshold`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UnitDiag {
+pub enum UnitDiag {
     /// Operand storage holds the actual diagonal values.
     Stored,
     /// The diagonal is logically all-ones; the kernel never reads the
@@ -2303,11 +2471,16 @@ pub(crate) enum UnitDiag {
 pub(crate) struct UnitDiagView<'a, F, M: ?Sized> {
     inner: &'a M,
     one: F,
+    diag: UnitDiag,
 }
 
 impl<'a, F: FiniteField, M: MatrixLike<F> + ?Sized> UnitDiagView<'a, F, M> {
     fn new(inner: &'a M, one: F) -> Self {
-        Self { inner, one }
+        Self {
+            inner,
+            one,
+            diag: UnitDiag::Implicit,
+        }
     }
 }
 
@@ -2326,7 +2499,7 @@ impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'
 
     #[inline]
     fn get(&self, row: usize, col: usize) -> F {
-        if row == col {
+        if self.diag == UnitDiag::Implicit && row == col {
             self.one.clone()
         } else {
             self.inner.get(row, col)
@@ -2346,8 +2519,8 @@ impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'
 ///
 /// # Complexity
 ///
-/// `O(m · k · n)` field operations, evaluated cell-wise through
-/// `MatrixLike::get` with no transposed copy of `b`.
+/// Coefficient panels when admitted; otherwise `O(m · k · n)` field
+/// operations through `MatrixLike::get`, with no transposed copy of `b`.
 pub(crate) fn gemm_axpy_into_view_diag<F, A, B>(
     diag_a: UnitDiag,
     alpha: F,
@@ -2366,6 +2539,44 @@ pub(crate) fn gemm_axpy_into_view_diag<F, A, B>(
     );
 }
 
+/// Computes `out ← alpha · a · b + beta · out` with a caller-selected panel threshold.
+/// Under `Structural`, fused panels require an immediate-base whole-product
+/// kernel, which amortises gather, Karatsuba recombination and fold;
+/// `MinVolume` and `Generic` remain caller overrides.
+///
+/// Operands may be strided; `UnitDiag::Implicit` supplies diagonal ones
+/// without reading their storage.
+/// Non-panel fields retain their ordinary routes. Panel work uses base-field
+/// products plus coefficient gather and scatter; other routes take `O(m · k · n)`.
+///
+/// # Panics
+///
+/// Panics on incompatible matrix shapes or incompatible runtime fields.
+#[allow(clippy::too_many_arguments)]
+pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
+    diag_a: UnitDiag,
+    alpha: F,
+    a: &A,
+    diag_b: UnitDiag,
+    b: &B,
+    beta: F,
+    out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+{
+    gemm_axpy_into_view_diag_threshold_tiled::<
+        F,
+        A,
+        B,
+        GEMM_ROW_TILE,
+        GEMM_COL_TILE,
+        RecordObservations,
+    >(diag_a, alpha, a, diag_b, b, beta, out, threshold);
+}
+
 pub(crate) fn gemm_axpy_into_view_diag_tiled<
     F,
     A,
@@ -2380,7 +2591,41 @@ pub(crate) fn gemm_axpy_into_view_diag_tiled<
     diag_b: UnitDiag,
     b: &B,
     beta: F,
+    out: MatViewMut<'_, F>,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+{
+    gemm_axpy_into_view_diag_threshold_tiled::<F, A, B, ROW_TILE, COL_TILE, O>(
+        diag_a,
+        alpha,
+        a,
+        diag_b,
+        b,
+        beta,
+        out,
+        PanelThreshold::Structural,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemm_axpy_into_view_diag_threshold_tiled<
+    F,
+    A,
+    B,
+    const ROW_TILE: usize,
+    const COL_TILE: usize,
+    O: ObservationPolicy,
+>(
+    diag_a: UnitDiag,
+    alpha: F,
+    a: &A,
+    diag_b: UnitDiag,
+    b: &B,
+    beta: F,
     mut out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
 ) where
     F: FiniteField,
     A: MatrixLike<F> + ?Sized,
@@ -2403,6 +2648,7 @@ pub(crate) fn gemm_axpy_into_view_diag_tiled<
         out.cols()
     );
     if m == 0 || n == 0 {
+        O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
     }
     if k == 0 {
@@ -2413,10 +2659,35 @@ pub(crate) fn gemm_axpy_into_view_diag_tiled<
                 out.set(i, j, v);
             }
         }
+        O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
     }
     let zero: F = out.get(0, 0).zero_like();
     let one: F = zero.one_like();
+    if F::gemm_capability(m, k, n).panels {
+        let a_unit = UnitDiagView {
+            inner: a,
+            one: one.clone(),
+            diag: diag_a,
+        };
+        let b_unit = UnitDiagView {
+            inner: b,
+            one: one.clone(),
+            diag: diag_b,
+        };
+        if F::try_panel_gemm(
+            &alpha,
+            &a_unit,
+            &b_unit,
+            &beta,
+            &mut out,
+            threshold.for_fused_entry(),
+            O::ENABLED,
+        ) {
+            O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
+            return;
+        }
+    }
     // A unit-diagonal operand has no contiguous slice for
     // `dot_product_slices`, so the dot product is evaluated eagerly.
     for i_blk in (0..m).step_by(ROW_TILE) {
@@ -2445,6 +2716,7 @@ pub(crate) fn gemm_axpy_into_view_diag_tiled<
             }
         }
     }
+    O::gemm_axpy_route(GemmAxpyRoute::PerCell);
     O::gemm_tiles(GemmTileSite::MatrixGemmAxpyIntoViewDiag, ROW_TILE, COL_TILE);
 }
 

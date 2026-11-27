@@ -255,45 +255,42 @@ pub trait FiniteField:
     /// `threshold`, returning `true`; the default declines with `false`,
     /// leaving `out` untouched. The four extension carriers enable it through
     /// [`crate::field::panel_gemm::PanelCarrier`]; builds under
-    /// `cfg(verify_lean)` keep this default.
+    /// `cfg(verify_lean)` keep this default. `record_observations` propagates
+    /// the caller's observation policy through the base products.
     #[doc(hidden)]
     #[inline]
-    fn try_panel_gemm(
+    fn try_panel_gemm<A, B>(
         alpha: &Self,
-        a: &crate::field::matrix::MatView<'_, Self>,
-        b: &crate::field::matrix::MatView<'_, Self>,
+        a: &A,
+        b: &B,
         beta: &Self,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
         threshold: crate::field::panel_gemm::PanelThreshold,
-    ) -> bool {
-        let _ = (alpha, a, b, beta, out, threshold);
+        record_observations: bool,
+    ) -> bool
+    where
+        A: crate::matrix_like::MatrixLike<Self> + ?Sized,
+        B: crate::matrix_like::MatrixLike<Self> + ?Sized,
+    {
+        let _ = (alpha, a, b, beta, out, threshold, record_observations);
         false
     }
 
-    /// Non-allocating probe: `true` when callers should allocate contiguous
-    /// operand scratch for
-    /// [`try_simd_gemm_classical`](Self::try_simd_gemm_classical) or
-    /// restructure an algorithm around it. Defaults to `false`.
-    ///
-    /// [`crate::field::matrix::gemm`] calls the hook without consulting this
-    /// probe, so a field whose hook populates `out` may answer `false` here;
-    /// the single-word GF(2^8) representations do.
+    /// Non-allocating whole-product capability and lane width at shape
+    /// `m × k` by `k × n`. Classical eligibility preserves the opt-in for
+    /// contiguous scratch and blocked solves; panel eligibility offers the
+    /// strided panel hook under its own caller-selected threshold. The lane
+    /// width describes the owned product, including kernels that do not opt
+    /// into the fused classical route. The default uses scalar per-cell work.
     #[doc(hidden)]
     #[inline]
-    fn has_simd_gemm_classical() -> bool {
-        false
-    }
-
-    /// Non-allocating probe: the lanes per vector of the whole-product
-    /// kernel that [`crate::field::matrix::gemm`] selects for an `m × k` by
-    /// `k × n` product over this field on this host, and 1 when the product
-    /// runs scalar. Defaults to 1.
-    #[doc(hidden)]
-    #[cfg(not(verify_lean))]
-    #[inline]
-    fn simd_gemm_lane_width(m: usize, k: usize, n: usize) -> usize {
+    fn gemm_capability(m: usize, k: usize, n: usize) -> crate::field::panel_gemm::GemmCapability {
         let _ = (m, k, n);
-        1
+        crate::field::panel_gemm::GemmCapability {
+            classical: false,
+            panels: false,
+            lane_width: 1,
+        }
     }
 
     /// Hook returning a reducer that holds packed basis columns and computes
