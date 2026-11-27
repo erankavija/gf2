@@ -567,29 +567,15 @@ impl<const P: u64> FiniteField for Fp<P> {
         simd_ops::fp_medium_try_gemm_panel::<P>(a, b_t, m, k, n, out)
     }
 
-    /// Non-allocating availability probe for the whole-GEMM fast path.
-    /// Returns `true` when a SIMD kernel is available for this prime:
-    ///
-    /// - `P == 2^31 - 1` (Mersenne31): AVX2 `m31_batch_dot_fn`.
-    /// - `P ≤ 251`: byte-lane AVX2 (Candidate C / route A / route C).
-    /// - `P ∈ (251, 65535]`: u16-lane AVX2 panel kernel.
-    ///
-    /// Used by [`crate::field::matrix::gemm_axpy_into_view`] to skip
-    /// the contiguous-`A` scratch allocation when the kernel will
-    /// decline regardless.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn has_simd_gemm_classical() -> bool {
-        simd_ops::fp_m31_gemm_classical_available::<P>()
-            || simd_ops::fp_small_gemm_classical_available::<P>()
-    }
-
-    /// The lane width of the arm [`Self::try_simd_gemm_classical`] runs for
-    /// this shape: [`simd_ops::fp_gemm_lane_width`].
-    #[cfg(not(verify_lean))]
-    #[inline]
-    fn simd_gemm_lane_width(m: usize, k: usize, n: usize) -> usize {
-        simd_ops::fp_gemm_lane_width::<P>(m, k, n)
+    fn gemm_capability(m: usize, k: usize, n: usize) -> crate::field::panel_gemm::GemmCapability {
+        crate::field::panel_gemm::GemmCapability {
+            classical: simd_ops::fp_m31_gemm_classical_available::<P>()
+                || simd_ops::fp_small_gemm_classical_available::<P>(),
+            panels: false,
+            lane_width: simd_ops::fp_gemm_lane_width::<P>(m, k, n),
+        }
     }
 
     /// Constructs a packed basis reducer for the cyclic-decomposition

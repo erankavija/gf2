@@ -16,21 +16,42 @@
 //! [`crate::field::matrix::gemm`] takes this route for every
 //! [`PanelCarrier`] once `m · k · n` reaches [`structural_min_volume`];
 //! [`crate::field::matrix::gemm_with_panel_threshold`] overrides the
-//! threshold or forces the generic per-cell route.
+//! threshold or forces the generic per-cell route. The fused view update,
+//! its implicit-diagonal variant and the view product use the same threshold
+//! through their `*_with_panel_threshold` entries in
+//! [`crate::field::matrix`]. Their gather reads the `MatrixLike` operands
+//! directly into coefficient panels.
 //!
 //! Builds under `cfg(verify_lean)` compile the route out, keeping only
 //! [`PanelThreshold`] and the declining default of the `FiniteField` hook
 //! `try_panel_gemm`.
 
 #[cfg(not(verify_lean))]
-use crate::field::matrix::{gemm, FieldMatrix, MatView, MatViewMut};
+use crate::field::matrix::{
+    gemm, gemm_tiled_with, FieldMatrix, MatViewMut, QuietObservations, GEMM_COL_TILE, GEMM_ROW_TILE,
+};
 #[cfg(not(verify_lean))]
 use crate::field::vec::FieldVec;
 #[cfg(not(verify_lean))]
 use crate::field::FiniteField;
+#[cfg(not(verify_lean))]
+use crate::matrix_like::MatrixLike;
 
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Whole-product dispatch information returned by [`crate::field::FiniteField::gemm_capability`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GemmCapability {
+    /// Opt into contiguous classical products and blocked solves.
+    pub classical: bool,
+    /// Offer coefficient panels before allocating extension-element scratch.
+    pub panels: bool,
+    /// Carrier elements per vector of the owned product's kernel, or 1 for
+    /// scalar work. Panel carriers report 1: their vectors act on base-field
+    /// coefficients, whose own capability supplies the panel threshold.
+    pub lane_width: usize,
+}
 
 /// An extension carrier whose elements are $d$ coefficients over an
 /// immediate base field modulo a monic modulus, the shape [`panel_gemm`]
@@ -128,7 +149,7 @@ pub fn base_product_count(d: usize) -> usize {
 /// field `B` at relative degree `d` and shape `m × k` by `k × n`:
 /// $\lceil L E / d^2 \rceil$, for the lane width $L$ of the base field's
 /// whole-product kernel at that shape
-/// ([`FiniteField::simd_gemm_lane_width`], 1 for a scalar product) and the
+/// ([`FiniteField::gemm_capability`], 1 for a scalar product) and the
 /// L1d capacity $E$ in base elements, from [`crate::tuning::host_caches`].
 ///
 /// The generic route spends at least $d^2$ base products per extension
@@ -146,7 +167,7 @@ pub fn base_product_count(d: usize) -> usize {
 #[cfg(not(verify_lean))]
 pub fn structural_min_volume<B: FiniteField>(d: usize, m: usize, k: usize, n: usize) -> usize {
     let elements = crate::tuning::host_caches().l1d / std::mem::size_of::<B>().max(1);
-    (B::simd_gemm_lane_width(m, k, n).max(1) * elements.max(1)).div_ceil((d * d).max(1))
+    (B::gemm_capability(m, k, n).lane_width.max(1) * elements.max(1)).div_ceil((d * d).max(1))
 }
 
 /// Reports the route [`crate::field::matrix::gemm_with_panel_threshold`]
@@ -235,13 +256,30 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 /// the Karatsuba operand sums and recombination at every recursion level,
 /// the fold and the scatter.
 #[cfg(not(verify_lean))]
-pub fn panel_gemm<F: PanelCarrier>(
+pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     alpha: &F,
-    a: &MatView<'_, F>,
-    b: &MatView<'_, F>,
+    a: &A,
+    b: &B,
     beta: &F,
     out: &mut MatViewMut<'_, F>,
     workspace: &mut PanelWorkspace<F::Base>,
+) {
+    panel_gemm_with_observations(alpha, a, b, beta, out, workspace, true);
+}
+
+#[cfg(not(verify_lean))]
+fn panel_gemm_with_observations<
+    F: PanelCarrier,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+>(
+    alpha: &F,
+    a: &A,
+    b: &B,
+    beta: &F,
+    out: &mut MatViewMut<'_, F>,
+    workspace: &mut PanelWorkspace<F::Base>,
+    record_observations: bool,
 ) {
     let (m, k) = (a.rows(), a.cols());
     let n = b.cols();
@@ -284,6 +322,7 @@ pub fn panel_gemm<F: PanelCarrier>(
         &workspace.b_panels,
         &base_zero,
         &mut base_products,
+        record_observations,
     );
     fold(&template, d, &mut coefficients, &base_zero);
     let cell = &mut workspace.cell;
@@ -301,20 +340,23 @@ pub fn panel_gemm<F: PanelCarrier>(
         }
     }
     #[cfg(any(test, feature = "test-support"))]
-    record_panel_observation(d, base_products);
+    if record_observations {
+        record_panel_observation(d, base_products);
+    }
 }
 
 /// The [`FiniteField::try_panel_gemm`] body every carrier shares: runs
 /// [`panel_gemm`] with a fresh workspace when [`panel_route`] selects the
 /// panels, and declines otherwise.
 #[cfg(not(verify_lean))]
-pub(crate) fn offer<F: PanelCarrier>(
+pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     alpha: &F,
-    a: &MatView<'_, F>,
-    b: &MatView<'_, F>,
+    a: &A,
+    b: &B,
     beta: &F,
     out: &mut MatViewMut<'_, F>,
     threshold: PanelThreshold,
+    record_observations: bool,
 ) -> bool {
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if m == 0 || k == 0 || n == 0 {
@@ -325,7 +367,15 @@ pub(crate) fn offer<F: PanelCarrier>(
     if panel_route(&a.get(0, 0), m, k, n, threshold) == PanelRoute::Generic {
         return false;
     }
-    panel_gemm(alpha, a, b, beta, out, &mut PanelWorkspace::new());
+    panel_gemm_with_observations(
+        alpha,
+        a,
+        b,
+        beta,
+        out,
+        &mut PanelWorkspace::new(),
+        record_observations,
+    );
     true
 }
 
@@ -336,15 +386,33 @@ macro_rules! panel_gemm_hook {
     () => {
         #[cfg(not(verify_lean))]
         #[inline]
-        fn try_panel_gemm(
+        fn gemm_capability(
+            _m: usize,
+            _k: usize,
+            _n: usize,
+        ) -> $crate::field::panel_gemm::GemmCapability {
+            $crate::field::panel_gemm::GemmCapability {
+                classical: false,
+                panels: true,
+                lane_width: 1,
+            }
+        }
+        #[cfg(not(verify_lean))]
+        #[inline]
+        fn try_panel_gemm<A, B>(
             alpha: &Self,
-            a: &$crate::field::matrix::MatView<'_, Self>,
-            b: &$crate::field::matrix::MatView<'_, Self>,
+            a: &A,
+            b: &B,
             beta: &Self,
             out: &mut $crate::field::matrix::MatViewMut<'_, Self>,
             threshold: $crate::field::panel_gemm::PanelThreshold,
-        ) -> bool {
-            $crate::field::panel_gemm::offer(alpha, a, b, beta, out, threshold)
+            record_observations: bool,
+        ) -> bool
+        where
+            A: $crate::matrix_like::MatrixLike<Self> + ?Sized,
+            B: $crate::matrix_like::MatrixLike<Self> + ?Sized,
+        {
+            $crate::field::panel_gemm::offer(alpha, a, b, beta, out, threshold, record_observations)
         }
     };
 }
@@ -353,8 +421,8 @@ pub(crate) use panel_gemm_hook;
 /// Fills `panels[i]` with the coefficients of $t^i$ of `view`, reusing the
 /// panel storage when its shape already matches.
 #[cfg(not(verify_lean))]
-fn gather<F: PanelCarrier>(
-    view: &MatView<'_, F>,
+fn gather<F: PanelCarrier, A: MatrixLike<F> + ?Sized>(
+    view: &A,
     template: &F,
     d: usize,
     panels: &mut Vec<FieldMatrix<F::Base>>,
@@ -369,8 +437,9 @@ fn gather<F: PanelCarrier>(
         }));
     }
     for r in 0..rows {
-        for (c, element) in view.row_slice(r).iter().enumerate() {
-            template.assert_same_field(element);
+        for c in 0..cols {
+            let element = view.get(r, c);
+            template.assert_same_field(&element);
             for (i, panel) in panels.iter_mut().enumerate() {
                 panel.as_data_mut_slice()[r * cols + c].clone_from(element.coefficient(i));
             }
@@ -386,26 +455,47 @@ fn karatsuba<B: FiniteField>(
     b: &[FieldMatrix<B>],
     zero: &B,
     products: &mut usize,
+    record_observations: bool,
 ) -> Vec<FieldMatrix<B>> {
     let d = a.len();
     debug_assert_eq!(d, b.len());
     match d {
-        1 => vec![base_product(&a[0], &b[0], products)],
+        1 => vec![base_product(&a[0], &b[0], products, record_observations)],
         2 => {
-            let p0 = base_product(&a[0], &b[0], products);
-            let p2 = base_product(&a[1], &b[1], products);
-            let mut p1 = base_product(&sum(&a[0], &a[1]), &sum(&b[0], &b[1]), products);
+            let p0 = base_product(&a[0], &b[0], products, record_observations);
+            let p2 = base_product(&a[1], &b[1], products, record_observations);
+            let mut p1 = base_product(
+                &sum(&a[0], &a[1]),
+                &sum(&b[0], &b[1]),
+                products,
+                record_observations,
+            );
             sub_assign(&mut p1, &p0);
             sub_assign(&mut p1, &p2);
             vec![p0, p1, p2]
         }
         3 => {
-            let p0 = base_product(&a[0], &b[0], products);
-            let p1 = base_product(&a[1], &b[1], products);
-            let p2 = base_product(&a[2], &b[2], products);
-            let mut p01 = base_product(&sum(&a[0], &a[1]), &sum(&b[0], &b[1]), products);
-            let mut p02 = base_product(&sum(&a[0], &a[2]), &sum(&b[0], &b[2]), products);
-            let mut p12 = base_product(&sum(&a[1], &a[2]), &sum(&b[1], &b[2]), products);
+            let p0 = base_product(&a[0], &b[0], products, record_observations);
+            let p1 = base_product(&a[1], &b[1], products, record_observations);
+            let p2 = base_product(&a[2], &b[2], products, record_observations);
+            let mut p01 = base_product(
+                &sum(&a[0], &a[1]),
+                &sum(&b[0], &b[1]),
+                products,
+                record_observations,
+            );
+            let mut p02 = base_product(
+                &sum(&a[0], &a[2]),
+                &sum(&b[0], &b[2]),
+                products,
+                record_observations,
+            );
+            let mut p12 = base_product(
+                &sum(&a[1], &a[2]),
+                &sum(&b[1], &b[2]),
+                products,
+                record_observations,
+            );
             sub_assign(&mut p01, &p0);
             sub_assign(&mut p01, &p1);
             sub_assign(&mut p02, &p0);
@@ -419,11 +509,11 @@ fn karatsuba<B: FiniteField>(
             let h = d.div_ceil(2);
             let (a_lo, a_hi) = a.split_at(h);
             let (b_lo, b_hi) = b.split_at(h);
-            let low = karatsuba(a_lo, b_lo, zero, products);
-            let high = karatsuba(a_hi, b_hi, zero, products);
+            let low = karatsuba(a_lo, b_lo, zero, products, record_observations);
+            let high = karatsuba(a_hi, b_hi, zero, products, record_observations);
             let a_mid: Vec<_> = (0..h).map(|i| sum_padded(&a_lo[i], a_hi.get(i))).collect();
             let b_mid: Vec<_> = (0..h).map(|i| sum_padded(&b_lo[i], b_hi.get(i))).collect();
-            let mut mid = karatsuba(&a_mid, &b_mid, zero, products);
+            let mut mid = karatsuba(&a_mid, &b_mid, zero, products, record_observations);
             for (i, term) in mid.iter_mut().enumerate() {
                 sub_assign(term, &low[i]);
                 if let Some(high_term) = high.get(i) {
@@ -485,9 +575,18 @@ fn base_product<B: FiniteField>(
     x: &FieldMatrix<B>,
     y: &FieldMatrix<B>,
     products: &mut usize,
+    record_observations: bool,
 ) -> FieldMatrix<B> {
     *products += 1;
-    gemm(x, y)
+    if record_observations {
+        gemm(x, y)
+    } else {
+        gemm_tiled_with::<B, GEMM_ROW_TILE, GEMM_COL_TILE, QuietObservations>(
+            x,
+            y,
+            PanelThreshold::Structural,
+        )
+    }
 }
 
 #[cfg(not(verify_lean))]

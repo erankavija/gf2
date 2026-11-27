@@ -2703,7 +2703,7 @@ fn execute_follow_on(
             digest_field_matrix(&result)
         }
         (CalibratedField::TrsmBlockedMinDim, FollowOnFixture::Trsm(banks)) => {
-            let whole_gemm_available = <Fp251 as FiniteField>::has_simd_gemm_classical();
+            let whole_gemm_available = <Fp251 as FiniteField>::gemm_capability(0, 0, 0).classical;
             if spec.arm == Arm::Asymptotic && !whole_gemm_available {
                 observation.observed_route = "unavailable_before_dispatch".to_owned();
                 observation.effective_observation = "unavailable".to_owned();
@@ -2851,7 +2851,7 @@ fn execute_follow_on(
             )
         }
         (CalibratedField::GemmAxpyFastPathMinVolume, FollowOnFixture::Gemm(banks)) => {
-            let whole_gemm_available = <Fp251 as FiniteField>::has_simd_gemm_classical();
+            let whole_gemm_available = <Fp251 as FiniteField>::gemm_capability(0, 0, 0).classical;
             if spec.arm == Arm::Asymptotic && !whole_gemm_available {
                 observation.observed_route = "unavailable_before_dispatch".to_owned();
                 observation.effective_observation = "unavailable".to_owned();
@@ -2914,7 +2914,7 @@ fn execute_follow_on(
             digest_poly(&result)
         }
         (CalibratedField::WinogradMinDim, FollowOnFixture::Winograd(banks)) => {
-            if !<M31 as FiniteField>::has_simd_gemm_classical() {
+            if !<M31 as FiniteField>::gemm_capability(0, 0, 0).classical {
                 observation.observed_route = "unavailable_before_dispatch".to_owned();
                 observation.effective_observation = "unavailable".to_owned();
                 observation.capability_observation = "m31_whole_gemm_available=false".to_owned();
@@ -9276,7 +9276,7 @@ mod campaign_owner {
                     )
                 }
                 ExtentFixture::Trsm(banks) => {
-                    let capable = <Fp251 as FiniteField>::has_simd_gemm_classical();
+                    let capable = <Fp251 as FiniteField>::gemm_capability(0, 0, 0).classical;
                     fp251 = Some(capable);
                     if !capable || trsm_route(cell.dimensions().0) != TrsmRoute::Blocked {
                         return Err(
@@ -10955,8 +10955,8 @@ mod campaign_owner {
             scope: CapabilityScope::RepresentativePrerequisites,
             full_grid_probes: false,
             timed_children: 0,
-            fp251_whole_gemm: <Fp251 as FiniteField>::has_simd_gemm_classical(),
-            m31_whole_gemm: <M31 as FiniteField>::has_simd_gemm_classical(),
+            fp251_whole_gemm: <Fp251 as FiniteField>::gemm_capability(0, 0, 0).classical,
+            m31_whole_gemm: <M31 as FiniteField>::gemm_capability(0, 0, 0).classical,
             m31_ple_panel_lane: <M31 as FiniteField>::simd_ple_panel_lane()
                 .map(|lane| format!("{lane:?}")),
             simd_backend: simd_backend().map(|backend| backend.name().to_owned()),
@@ -11977,7 +11977,7 @@ mod campaign_owner {
         }
         #[test]
         fn extent_trsm_fresh_probe_proves_quiet_timing_subtree() {
-            if <Fp251 as FiniteField>::has_simd_gemm_classical() {
+            if <Fp251 as FiniteField>::gemm_capability(0, 0, 0).classical {
                 fresh_probe(scalar_cell(ExtentField::Trsm, 8));
             }
         }

@@ -210,7 +210,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         // Solve L · Y' = Y in place. L is n×n unit lower-triangular at
         // full rank.
-        if F::has_simd_gemm_classical()
+        if F::gemm_capability(0, 0, 0).classical
             && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
         {
             trsm_lower_blocked_with_policy::<F, O>(
@@ -224,7 +224,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         // Solve E · X = Y' in place. E is n×n upper-triangular at full
         // rank (pivots on the leading diagonal because rank == n).
-        if F::has_simd_gemm_classical()
+        if F::gemm_capability(0, 0, 0).classical
             && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
         {
             trsm_upper_blocked_with_policy::<F, O>(
@@ -1794,7 +1794,9 @@ mod tests {
         let mut y = perm.inverse().apply(&b_mat);
         let ns_perm = t.elapsed().as_nanos();
         let t = std::time::Instant::now();
-        if <Fp<P> as FiniteField>::has_simd_gemm_classical() && n >= TRSM_BLOCKED_PANEL_SIZE {
+        if <Fp<P> as FiniteField>::gemm_capability(0, 0, 0).classical
+            && n >= TRSM_BLOCKED_PANEL_SIZE
+        {
             trsm_lower_blocked(
                 l.submat(.., ..),
                 y.submat_mut(.., ..),
@@ -1805,7 +1807,9 @@ mod tests {
         }
         let ns_trsm_lower = t.elapsed().as_nanos();
         let t = std::time::Instant::now();
-        if <Fp<P> as FiniteField>::has_simd_gemm_classical() && n >= TRSM_BLOCKED_PANEL_SIZE {
+        if <Fp<P> as FiniteField>::gemm_capability(0, 0, 0).classical
+            && n >= TRSM_BLOCKED_PANEL_SIZE
+        {
             trsm_upper_blocked(
                 e.submat(.., ..),
                 y.submat_mut(.., ..),
