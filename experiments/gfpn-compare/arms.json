@@ -8,18 +8,6 @@
       "--mul",
       "auto"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -30,18 +18,6 @@
       "nmod",
       "--mul",
       "ks"
-    ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -54,18 +30,6 @@
       "--mul",
       "classical"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -76,18 +40,6 @@
       "zech",
       "--mul",
       "auto"
-    ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -100,18 +52,6 @@
       "--mul",
       "ks"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -122,18 +62,6 @@
       "zech",
       "--mul",
       "classical"
-    ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -146,18 +74,6 @@
       "--mul",
       "auto"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -168,18 +84,6 @@
       "fq",
       "--mul",
       "ks"
-    ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -192,18 +96,6 @@
       "--mul",
       "classical"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -213,16 +105,6 @@
       "--type",
       "zz_pE"
     ],
-    "libraries": [
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2"
-    ],
     "denominator": "native"
   },
   {
@@ -231,16 +113,6 @@
       "${GF2_EXT_ROOT}/47c1538f/system/bin/ntl_arm",
       "--type",
       "ZZ_pE"
-    ],
-    "libraries": [
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2"
     ],
     "denominator": "native"
   },
@@ -253,18 +125,6 @@
       "--mul",
       "auto"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -275,18 +135,6 @@
       "nmod",
       "--mul",
       "ks"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -299,18 +147,6 @@
       "--mul",
       "classical"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -321,18 +157,6 @@
       "zech",
       "--mul",
       "auto"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -345,18 +169,6 @@
       "--mul",
       "ks"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -367,18 +179,6 @@
       "zech",
       "--mul",
       "classical"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -391,18 +191,6 @@
       "--mul",
       "auto"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -413,18 +201,6 @@
       "fq",
       "--mul",
       "ks"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -437,18 +213,6 @@
       "--mul",
       "classical"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -457,16 +221,6 @@
       "${GF2_EXT_ROOT}/47c1538f/native/bin/ntl_arm",
       "--type",
       "zz_pE"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libntl.so.45",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2"
     ],
     "denominator": "native"
   },
@@ -477,16 +231,584 @@
       "--type",
       "ZZ_pE"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libntl.so.45",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2"
+    "denominator": "native"
+  },
+  {
+    "name": "fflas-gfq32-classic-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-sequential",
+      "--type",
+      "gfq32",
+      "--mul",
+      "classic"
     ],
     "denominator": "native"
+  },
+  {
+    "name": "linbox-gfq32-matrixdomain-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-sequential",
+      "--type",
+      "gfq32",
+      "--mul",
+      "matrixdomain"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "fflas-gfq64-classic-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-sequential",
+      "--type",
+      "gfq64",
+      "--mul",
+      "classic"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-gfq64-matrixdomain-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-sequential",
+      "--type",
+      "gfq64",
+      "--mul",
+      "matrixdomain"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-extension-matrixdomain-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-sequential",
+      "--type",
+      "extension",
+      "--mul",
+      "matrixdomain"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "fflas-gfq32-classic-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-openmp",
+      "--type",
+      "gfq32",
+      "--mul",
+      "classic"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-gfq32-matrixdomain-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-openmp",
+      "--type",
+      "gfq32",
+      "--mul",
+      "matrixdomain"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "fflas-gfq64-classic-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-openmp",
+      "--type",
+      "gfq64",
+      "--mul",
+      "classic"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-gfq64-matrixdomain-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-openmp",
+      "--type",
+      "gfq64",
+      "--mul",
+      "matrixdomain"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-extension-matrixdomain-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/givaro_dense_arm-openmp",
+      "--type",
+      "extension",
+      "--mul",
+      "matrixdomain"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-float-agreed-streaming-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "float",
+      "--repr",
+      "agreed",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-float-agreed-unlimited-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "float",
+      "--repr",
+      "agreed",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-float-binomial-streaming-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "float",
+      "--repr",
+      "binomial",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-float-binomial-unlimited-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "float",
+      "--repr",
+      "binomial",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-double-agreed-streaming-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "double",
+      "--repr",
+      "agreed",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-double-agreed-unlimited-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "double",
+      "--repr",
+      "agreed",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-double-binomial-streaming-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "double",
+      "--repr",
+      "binomial",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-double-binomial-unlimited-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "double",
+      "--repr",
+      "binomial",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-int64-agreed-streaming-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "int64",
+      "--repr",
+      "agreed",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-int64-agreed-unlimited-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "int64",
+      "--repr",
+      "agreed",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-int64-binomial-streaming-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "int64",
+      "--repr",
+      "binomial",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-int64-binomial-unlimited-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "int64",
+      "--repr",
+      "binomial",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-integer-agreed-streaming-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "integer",
+      "--repr",
+      "agreed",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-integer-agreed-unlimited-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "integer",
+      "--repr",
+      "agreed",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-integer-binomial-streaming-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "integer",
+      "--repr",
+      "binomial",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-integer-binomial-unlimited-sequential-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-sequential",
+      "--type",
+      "integer",
+      "--repr",
+      "binomial",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-float-agreed-streaming-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "float",
+      "--repr",
+      "agreed",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-float-agreed-unlimited-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "float",
+      "--repr",
+      "agreed",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-float-binomial-streaming-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "float",
+      "--repr",
+      "binomial",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-float-binomial-unlimited-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "float",
+      "--repr",
+      "binomial",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-double-agreed-streaming-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "double",
+      "--repr",
+      "agreed",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-double-agreed-unlimited-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "double",
+      "--repr",
+      "agreed",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-double-binomial-streaming-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "double",
+      "--repr",
+      "binomial",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-double-binomial-unlimited-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "double",
+      "--repr",
+      "binomial",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-int64-agreed-streaming-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "int64",
+      "--repr",
+      "agreed",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-int64-agreed-unlimited-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "int64",
+      "--repr",
+      "agreed",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-int64-binomial-streaming-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "int64",
+      "--repr",
+      "binomial",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-int64-binomial-unlimited-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "int64",
+      "--repr",
+      "binomial",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-integer-agreed-streaming-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "integer",
+      "--repr",
+      "agreed",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-integer-agreed-unlimited-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "integer",
+      "--repr",
+      "agreed",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-integer-binomial-streaming-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "integer",
+      "--repr",
+      "binomial",
+      "--mul",
+      "streaming"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-toomcook-integer-binomial-unlimited-openmp-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_toomcook_arm-openmp",
+      "--type",
+      "integer",
+      "--repr",
+      "binomial",
+      "--mul",
+      "unlimited"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-sparse-gfq32-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
+      "--repr",
+      "gfq32"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-sparse-gfq64-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
+      "--repr",
+      "gfq64"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "linbox-sparse-extension-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
+      "--repr",
+      "extension"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "fflas-sparse-gfq32-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/fflas_sparse_arm",
+      "--repr",
+      "gfq32"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "fflas-sparse-gfq64-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/fflas_sparse_arm",
+      "--repr",
+      "gfq64"
+    ],
+    "denominator": "native"
+  },
+  {
+    "name": "flint-sparse-rref-fallback-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_sparse_fallback"
+    ],
+    "denominator": "fallback"
   }
 ]
