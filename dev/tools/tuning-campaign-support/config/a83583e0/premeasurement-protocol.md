@@ -183,7 +183,7 @@ is made.
 | 21 | core `m4rm.wide_max_k` | `[4,5,6,7,8,9,10]` | same matrix form, `s=[16,24,31,32,48,63,64,96,128]` | Wide tier; all three budgets conservative; RowWise C-update |
 | 22 | core `m4rm.small_n_max_k` | `[4,5,6,7,8,9,10]` | `64 x 2048` by `2048 x n`, `n=[512,768,960]` | SmallN tier; other extents conservative; RowWise C-update |
 | 23 | core `triangular.trsm_panel_rows` | `[8,16,32,64,128]` | square dimensions `[129,193,257]` for both coefficient matrix and RHS | `trsm_blocked_min_dim=0`; shared public `FieldMatrix::solve_batch` body with §1.2's recorded probe and compile-time no-op timed specialization; Blocked solve and consumed candidate panel rows; Fp251 whole-GEMM capability required |
-| 24, 25 | core `gemm.row_tile`, `gemm.col_tile` jointly | rows `[16,32,64]` x columns `[32,64,128]`, row-major candidate order | logical `(m,k,n)=[(65,64,129),(129,128,257),(193,192,385)]`, every shape at all seven sites | `gemm.axpy_fast_path_min_volume=usize::MAX`; `Fp<65537>`; exact const pair observed at the studied blocked site; no whole-GEMM early return |
+| 24, 25 | core `gemm.row_tile`, `gemm.col_tile` jointly | rows `[16,32,64]` x columns `[32,64,128]`, row-major candidate order | logical `(m,k,n)=[(65,64,129),(129,128,257),(193,192,385)]`, every shape at all seven sites | `gemm.axpy_fast_path_min_volume=usize::MAX`; `Fp<2^61-1>`; exact const pair observed at the studied blocked site; no whole-GEMM early return |
 | 26 | core `field_vec.dot_chunk_len` | `[128,256,512]` | lengths `[4097,16385,65537]` | runtime `Gf2mField::gf256()`; actual batched CLMUL and Barrett reduction; maximum executed chunk equals candidate |
 | 27 | algebra `permanent.gray_chunk_subsets` | `[4096,16384,65536,262144,1048576]` | square dimensions `[20,22,24]` | public `permanent_bipedal3_parallel` inside the canonical dedicated four-thread pool; algebra `Installed`; requested-chunk forwarding plus effective partition from §3; serial permanent equality |
 
@@ -228,7 +228,7 @@ does not create a different operand stream. All arithmetic operates on `u64`.
 | SoA | quadratic lhs/rhs `0x200/0x201`, cubic lhs/rhs `0x202/0x203` | `Fp<65537>`, non-residue 3, component-major then element order, as in the retained threshold protocol |
 | M4RM, including joint validation | lhs/rhs `0x300/0x301` | stored `u64` words, row-major, with canonical zero tail padding |
 | TRSM | unit-lower/unit-upper/RHS `0x600/0x601/0x602` | `Fp<251>` strict-triangle draws in row-major order, diagonal one; form `A=L*U` with the scalar fixture oracle; dense row-major RHS |
-| GEMM | logical lhs/rhs/addend `0x900/0x901/0x902` | `Fp<65537>` row-major matrices; transposed-A sites receive the prebuilt physical transpose of the same logical lhs |
+| GEMM | logical lhs/rhs/addend `0x900/0x901/0x902` | `Fp<2^61-1>` row-major matrices, a prime no whole-product kernel serves, so the studied blocked sites run (records naming `Fp<65537>` measured that prime and are not comparable); transposed-A sites receive the prebuilt physical transpose of the same logical lhs |
 | Dot | lhs/rhs `0xb00/0xb01` | row-order runtime GF256 elements from `draw & 255` |
 | Permanent | matrix `0xc00` | row-major `Fp<3>::new(draw % 3)` cells, then `Bipedal3Matrix::from_row_major` |
 

@@ -43,7 +43,8 @@ use super::montgomery::{redc, MontConsts};
 use super::{simd_ops, use_specialized_storage, Fp};
 
 /// Output cells of one register block: the accumulators of one row of `a`
-/// against this many packed columns of `b_t` live in registers together.
+/// against this many packed rows of `b_t` (columns of `b`) live in
+/// registers together.
 pub(crate) const BLOCK_COLS: usize = 4;
 
 /// Raw products per accumulator chunk: the bound of
