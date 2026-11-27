@@ -667,11 +667,14 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// `wiedemann_minpoly_attempt`) reuse the pack across their matvecs.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn try_prepack_matvec(
+    fn try_prepack_matvec<'a>(
         a: &[Self],
         m: usize,
         k: usize,
-    ) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Self>>> {
+    ) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Self> + 'a>>
+    where
+        Self: 'a,
+    {
         simd_ops::fp_try_prepack_matvec::<P>(a, m, k)
     }
 

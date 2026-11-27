@@ -339,14 +339,18 @@ pub trait FiniteField:
 
     /// Hook that packs the row-major `m × k` matrix `a` once and returns a
     /// handle for repeated matrix-vector products; `None` (the default)
-    /// means the field has no packed path.
+    /// means the field has no packed path. The handle owns its packed copy
+    /// and lives as long as `Self` does.
     #[doc(hidden)]
     #[inline]
-    fn try_prepack_matvec(
+    fn try_prepack_matvec<'a>(
         a: &[Self],
         m: usize,
         k: usize,
-    ) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Self>>> {
+    ) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Self> + 'a>>
+    where
+        Self: 'a,
+    {
         let _ = (a, m, k);
         None
     }

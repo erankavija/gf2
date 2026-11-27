@@ -21,7 +21,7 @@ struct PackedBaseMatrix<'a, F: FiniteField> {
     a: &'a FieldMatrix<F>,
     rows: usize,
     cols: usize,
-    packed: Option<Box<dyn crate::field::matrix::PackedMatvec<F>>>,
+    packed: Option<Box<dyn crate::field::matrix::PackedMatvec<F> + 'a>>,
 }
 
 impl<'a, F: FiniteField> PackedBaseMatrix<'a, F> {

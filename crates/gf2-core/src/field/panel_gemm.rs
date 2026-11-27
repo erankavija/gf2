@@ -554,7 +554,8 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
 
 /// Expands, inside a carrier's `FiniteField` impl, to the
 /// [`FiniteField::try_panel_gemm`] override that hands the product to
-/// [`offer`]. Builds under `cfg(verify_lean)` keep the declining default.
+/// [`offer`] and the [`FiniteField::try_prepack_matvec`] override that
+/// returns [`prepack_matvec`]. Builds under `cfg(verify_lean)` keep the declining default.
 macro_rules! panel_gemm_hook {
     () => {
         #[cfg(not(verify_lean))]
@@ -587,9 +588,156 @@ macro_rules! panel_gemm_hook {
         {
             $crate::field::panel_gemm::offer(alpha, a, b, beta, out, threshold, record_observations)
         }
+        #[cfg(not(verify_lean))]
+        #[inline]
+        fn try_prepack_matvec<'a>(
+            a: &[Self],
+            m: usize,
+            k: usize,
+        ) -> Option<Box<dyn $crate::field::matrix::PackedMatvec<Self> + 'a>>
+        where
+            Self: 'a,
+        {
+            $crate::field::panel_gemm::prepack_matvec(a, m, k)
+        }
     };
 }
 pub(crate) use panel_gemm_hook;
+
+/// A carrier matrix held as its stacked coefficient panels
+/// $[A_0; \dots; A_{d-1}]$, a `d·m × k` base-field matrix, with the base
+/// field's own packed form of that stack when its hook accepts.
+#[cfg(not(verify_lean))]
+struct PanelMatvec<'a, B: FiniteField> {
+    m: usize,
+    d: usize,
+    stacked: FieldMatrix<B>,
+    packed: Option<Box<dyn crate::field::matrix::PackedMatvec<B> + 'a>>,
+    /// $-f_i$ for the low modulus coefficients $f_i$.
+    neg_modulus: Vec<B>,
+    scratch: std::cell::RefCell<PanelMatvecScratch<B>>,
+}
+
+/// Per-product buffers: one coefficient panel of `x`, one stacked base
+/// product, the `2d - 1` unreduced convolution coefficients, one output cell
+/// and the product slot of `mul_add_assign`.
+#[cfg(not(verify_lean))]
+struct PanelMatvecScratch<B: FiniteField> {
+    x: FieldVec<B>,
+    y: Vec<B>,
+    convolution: Vec<B>,
+    cell: Vec<B>,
+    product: B,
+}
+
+/// The [`FiniteField::try_prepack_matvec`] body every carrier shares.
+///
+/// Splits the row-major `m × k` matrix `a` once into its `d` coefficient
+/// panels over the immediate base field and stacks them. Each product
+/// `A · x` is then `d` base-field products of the stack with the coefficient
+/// panels $x_j$ of `x`, through the base field's own
+/// [`FiniteField::try_prepack_matvec`] form where it accepts and
+/// [`FieldMatrix::matvec`] where it declines; the products $A_i x_j$
+/// accumulate into the coefficient of $t^{i+j}$, and the fold by the monic
+/// modulus reduces degrees `d..2d-1`. A tower base recurses through its own
+/// hook. Declines (`None`) for an empty shape.
+///
+/// # Complexity
+///
+/// Packing takes `O(d m k)` base operations. Each product takes $d^2 m k$
+/// base multiply-adds in the base products plus $O(d k + d^2 m)$ base
+/// operations for the gather, the accumulation, the fold and the scatter.
+#[cfg(not(verify_lean))]
+pub(crate) fn prepack_matvec<'a, F: PanelCarrier + 'a>(
+    a: &[F],
+    m: usize,
+    k: usize,
+) -> Option<Box<dyn crate::field::matrix::PackedMatvec<F> + 'a>> {
+    debug_assert_eq!(a.len(), m * k);
+    if m == 0 || k == 0 {
+        return None;
+    }
+    let template = &a[0];
+    let d = template.relative_degree();
+    let zero = template.coefficient(0).zero_like();
+    let mut stacked = FieldVec::zeros_from(d * m * k, &zero);
+    let cells = stacked.as_mut_slice();
+    for (cell, element) in a.iter().enumerate() {
+        template.assert_same_field(element);
+        for i in 0..d {
+            cells[i * m * k + cell].clone_from(element.coefficient(i));
+        }
+    }
+    let stacked = FieldMatrix::from_raw_parts(d * m, k, stacked);
+    let packed = F::Base::try_prepack_matvec(stacked.as_data_slice(), d * m, k);
+    let neg_modulus = (0..d).map(|i| -template.modulus_coefficient(i)).collect();
+    let scratch = PanelMatvecScratch {
+        x: FieldVec::zeros_from(k, &zero),
+        y: vec![zero.clone(); d * m],
+        convolution: vec![zero.clone(); (2 * d - 1) * m],
+        cell: Vec::with_capacity(d),
+        product: zero,
+    };
+    Some(Box::new(PanelMatvec {
+        m,
+        d,
+        stacked,
+        packed,
+        neg_modulus,
+        scratch: std::cell::RefCell::new(scratch),
+    }))
+}
+
+#[cfg(not(verify_lean))]
+impl<F: PanelCarrier> crate::field::matrix::PackedMatvec<F> for PanelMatvec<'_, F::Base> {
+    fn matvec(&self, x: &[F], out: &mut [F]) {
+        let (m, d) = (self.m, self.d);
+        debug_assert_eq!(out.len(), m);
+        let template = &x[0];
+        let scratch = &mut *self.scratch.borrow_mut();
+        let zero = template.coefficient(0).zero_like();
+        for slot in &mut scratch.convolution {
+            slot.clone_from(&zero);
+        }
+        for j in 0..d {
+            for (slot, element) in scratch.x.as_mut_slice().iter_mut().zip(x) {
+                slot.clone_from(element.coefficient(j));
+            }
+            match self.packed.as_ref() {
+                Some(packed) => packed.matvec(scratch.x.as_slice(), &mut scratch.y),
+                None => scratch
+                    .y
+                    .clone_from_slice(self.stacked.matvec(&scratch.x).as_slice()),
+            }
+            // A_i x_j is row block i of the stacked product; it lands on t^(i+j).
+            for (sum, term) in scratch.convolution[j * m..(j + d) * m]
+                .iter_mut()
+                .zip(&scratch.y)
+            {
+                *sum += term;
+            }
+        }
+        // t^s = t^(s-d) · t^d with t^d = -Σ f_i t^i, from the top degree down.
+        for s in (d..2 * d - 1).rev() {
+            let (low, high) = scratch.convolution.split_at_mut(s * m);
+            for (r, top) in high[..m].iter().enumerate() {
+                if top.is_zero() {
+                    continue;
+                }
+                for (i, neg_f) in self.neg_modulus.iter().enumerate() {
+                    low[(s - d + i) * m + r].mul_add_assign(top, neg_f, &mut scratch.product);
+                }
+            }
+        }
+        for (r, slot) in out.iter_mut().enumerate() {
+            scratch.cell.clear();
+            scratch
+                .cell
+                .extend((0..d).map(|s| scratch.convolution[s * m + r].clone()));
+            *slot = F::from_coefficients_unchecked(template, &scratch.cell);
+        }
+    }
+}
 
 /// Fills `panels[i]` with the coefficients of $t^i$ of `view`, reusing the
 /// panel storage when its shape already matches.

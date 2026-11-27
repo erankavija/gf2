@@ -50,7 +50,7 @@ pub trait BasisReducer<F: FiniteField>: Send {
 /// A matrix packed once for the repeated matvec products of
 /// `cyclic_decomposition` and `wiedemann_minpoly_attempt`. A field without
 /// one returns `None` from `try_prepack_matvec`.
-pub trait PackedMatvec<F: FiniteField>: Send {
+pub trait PackedMatvec<F: FiniteField> {
     /// Computes `out = A · x` using the pre-packed matrix. The caller
     /// guarantees `x.len() == k` and `out.len() == m` where `m, k` were
     /// the shape passed to `try_prepack_matvec`.
