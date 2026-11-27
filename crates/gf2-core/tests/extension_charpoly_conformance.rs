@@ -615,3 +615,101 @@ fn chain_poly_arith_rejects_another_runtime_field() {
     arith.sub_scaled_into(&mut buf, &t(&f), 0);
     arith.sub_scaled_into(&mut buf, &t(&g), 0);
 }
+
+/// Order of the later-entry mismatch cases, whose positions are 1 and the
+/// last.
+const MIXED_ORDER: usize = 3;
+
+/// `[1_f, t_f, …]` with `t_g` at `position`.
+fn mixed_vector(position: usize) -> Vec<QuotientElement<Fp<5>>> {
+    let (f, g) = two_runtime_fields();
+    (0..MIXED_ORDER)
+        .map(|i| match i {
+            _ if i == position => t(&g),
+            0 => f.element(vec![Fp::new(1)]).unwrap(),
+            _ => t(&f),
+        })
+        .collect()
+}
+
+fn matvec_with_mixed_entry(position: usize) {
+    let (f, _) = two_runtime_fields();
+    let a = vec![t(&f); MIXED_ORDER];
+    let packed = QuotientElement::try_prepack_matvec(&a, 1, MIXED_ORDER).unwrap();
+    let mut y = vec![f.element(vec![]).unwrap()];
+    packed.matvec(&mixed_vector(position), &mut y);
+}
+
+fn reducer_push_with_mixed_entry(position: usize) {
+    let mut reducer = QuotientElement::try_make_basis_reducer(MIXED_ORDER).unwrap();
+    reducer.push_col_with_pivot_row(&mixed_vector(position), 0);
+}
+
+fn reducer_reduce_with_mixed_entry(position: usize) {
+    let mut reducer = QuotientElement::try_make_basis_reducer(MIXED_ORDER).unwrap();
+    reducer.push_col_with_pivot_row(&mixed_vector(MIXED_ORDER), 0);
+    let _ = reducer.reduce(&mixed_vector(position), &[0]);
+}
+
+fn chain_polys_with_mixed_alpha(position: usize) {
+    let (f, g) = two_runtime_fields();
+    let mut arith = QuotientElement::try_make_chain_poly_arith(MIXED_ORDER + 1).unwrap();
+    arith.push_one();
+    for _ in 1..MIXED_ORDER {
+        let mut buf = arith.alloc_buf(1);
+        arith.shift_x_last_into(&mut buf);
+        arith.push_buf(&buf);
+    }
+    let mut buf = arith.alloc_buf(MIXED_ORDER);
+    arith.shift_x_last_into(&mut buf);
+    arith.sub_scaled_into(&mut buf, &t(&f), 0);
+    arith.sub_scaled_into(&mut buf, &t(&g), position);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn prepacked_matvec_rejects_another_runtime_field_in_second_entry() {
+    matvec_with_mixed_entry(1);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn prepacked_matvec_rejects_another_runtime_field_in_last_entry() {
+    matvec_with_mixed_entry(MIXED_ORDER - 1);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn basis_reducer_push_rejects_another_runtime_field_in_second_entry() {
+    reducer_push_with_mixed_entry(1);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn basis_reducer_push_rejects_another_runtime_field_in_last_entry() {
+    reducer_push_with_mixed_entry(MIXED_ORDER - 1);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn basis_reducer_reduce_rejects_another_runtime_field_in_second_entry() {
+    reducer_reduce_with_mixed_entry(1);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn basis_reducer_reduce_rejects_another_runtime_field_in_last_entry() {
+    reducer_reduce_with_mixed_entry(MIXED_ORDER - 1);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn chain_poly_arith_rejects_another_runtime_field_in_second_alpha() {
+    chain_polys_with_mixed_alpha(1);
+}
+
+#[test]
+#[should_panic(expected = "one algebraic field")]
+fn chain_poly_arith_rejects_another_runtime_field_in_last_alpha() {
+    chain_polys_with_mixed_alpha(MIXED_ORDER - 1);
+}
