@@ -547,10 +547,11 @@ impl<const P: u64> FiniteField for Fp<P> {
     ///   (`fp_small_try_gemm_classical`).
     /// * `P ∈ (251, 65535]` — u16-lane panelized GEMM kernel
     ///   (`fp_medium_try_gemm_panel`).
-    /// * Montgomery-stored `P ∈ (2^61, 2^62)` — the register-blocked scalar
-    ///   kernel of `block_gemm`, `u128` accumulators over one row of `a` and
-    ///   a block of packed columns of `b_t`, on every host and non-empty
-    ///   shape.
+    /// * Montgomery-stored primes no existing whole-product kernel serves
+    ///   on this build and host — the register-blocked scalar kernel of
+    ///   `block_gemm`, with chunk length from [`Self::max_unreduced_additions`]
+    ///   and `u128` accumulators over one row of `a` and a block of packed
+    ///   columns of `b_t`, at every non-empty shape.
     ///
     /// Returns `false` (declining the fast path) for other primes, and for
     /// the SIMD arms when the `simd` feature is disabled or AVX2 is
@@ -579,10 +580,13 @@ impl<const P: u64> FiniteField for Fp<P> {
 
     /// Reports the whole-product arm of
     /// [`try_simd_gemm_classical`](Self::try_simd_gemm_classical). The lane
-    /// width is the arm's vector lanes, or for Montgomery-stored
-    /// `P ∈ (2^61, 2^62)` the output cells of one register block of the
-    /// scalar kernel, which sets the extension panel route's structural
-    /// threshold ([`crate::field::panel_gemm::structural_min_volume`]).
+    /// width is the arm's vector lanes, or the output cells of one register
+    /// block for Montgomery-stored primes no existing whole-product kernel
+    /// serves on this build and host. The scalar kernel's chunk length comes
+    /// from [`Self::max_unreduced_additions`]. The block width sets the extension
+    /// panel route's structural threshold
+    /// ([`crate::field::panel_gemm::structural_min_volume`]), overridable through
+    /// [`crate::field::matrix::gemm_with_panel_threshold`].
     #[cfg(not(verify_lean))]
     #[inline]
     fn gemm_capability(m: usize, k: usize, n: usize) -> crate::field::panel_gemm::GemmCapability {

@@ -27,13 +27,22 @@ impl ConstQuotientConfig<2> for Modulus {
 }
 
 const P62: u64 = 4_611_686_018_427_387_847;
-/// $2^{63} - 25$, a Montgomery-stored prime no whole-product kernel serves.
+/// $2^{63} - 25$, served by the Montgomery whole-product kernel.
 const P63: u64 = 9_223_372_036_854_775_783;
+const M61: u64 = (1u64 << 61) - 1;
 const M31: u64 = (1u64 << 31) - 1;
 
-/// $t^2 + 1$, irreducible because $P_{63} \equiv 3 \pmod 4$.
+/// Canonical Mersenne storage has no whole-product kernel; $t^2 + 1$ is
+/// irreducible because $M_{61} \equiv 3 \pmod 4$.
 struct ScalarBaseModulus;
 impl ConstQuotientConfig<2> for ScalarBaseModulus {
+    type BaseField = Fp<M61>;
+    const MODULUS: [Fp<M61>; 2] = [Fp::new(1), Fp::new(0)];
+}
+
+/// $t^2 + 1$, irreducible because $P_{63} \equiv 3 \pmod 4$.
+struct P63Modulus;
+impl ConstQuotientConfig<2> for P63Modulus {
     type BaseField = Fp<P63>;
     const MODULUS: [Fp<P63>; 2] = [Fp::new(1), Fp::new(0)];
 }
@@ -219,6 +228,12 @@ fn fused_panel_structural_route_requires_a_kernel_backed_base() {
         GemmAxpyRoute::PerCell
     );
     compare_structural_and_generic(scalar);
+    let p63 = ConstQuotient::<2, P63Modulus>::zero();
+    assert_eq!(
+        fused_gemm_axpy_route(&p63, 1024, 32, 1024, PanelThreshold::Structural),
+        GemmAxpyRoute::WholeGemm
+    );
+    compare_structural_and_generic(p63);
     compare_structural_and_generic(ConstQuotient::<2, Modulus>::zero());
     compare_structural_and_generic(ConstQuotient::<2, Small31Modulus>::zero());
     compare_structural_and_generic(ConstQuotient::<2, Mersenne31Modulus>::zero());

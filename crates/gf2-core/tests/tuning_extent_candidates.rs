@@ -8,17 +8,14 @@ use gf2_core::field::matrix::{
 };
 use gf2_core::gfp::Fp;
 
-type F = Fp<65537>;
+// Canonical Mersenne storage keeps this fixture on the per-cell bodies.
+type F = Fp<{ (1u64 << 61) - 1 }>;
 
 fn fixture(rows: usize, cols: usize, salt: u64) -> FieldMatrix<F> {
     let mut matrix = FieldMatrix::zeros(rows, cols);
     for row in 0..rows {
         for col in 0..cols {
-            matrix.set(
-                row,
-                col,
-                F::new((salt + 17 * row as u64 + 29 * col as u64) % 65537),
-            );
+            matrix.set(row, col, F::new(salt + 17 * row as u64 + 29 * col as u64));
         }
     }
     matrix
