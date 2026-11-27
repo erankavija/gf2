@@ -218,8 +218,6 @@ pub(super) fn main(args: &[String]) -> Result<()> {
                 denominator: arm.denominator,
                 unavailable: if !Path::new(&arm.command[0]).is_file() {
                     Some("absent".into())
-                } else if arm.libraries.iter().any(|path| !path.is_file()) {
-                    Some("absent library".into())
                 } else {
                     None
                 },

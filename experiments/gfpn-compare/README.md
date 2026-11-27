@@ -164,13 +164,14 @@ experiments/gfpn-compare/run.sh indicate '7^2/ple/n64-full-rank'
 ```
 
 These are fast indication cells; installed reference arms join gf2. Arm
-commands and libraries in `arms.json` expand `${GF2_EXT_ROOT}`, so set it
+commands in `arms.json` expand `${GF2_EXT_ROOT}`, so set it
 (the window runner's default is `<repo>/.agents/ext`) before any `indicate`,
 `window` or `verify` run; an unset variable is an error. An indication always
 measures a fresh unit, labels its printed ratio `indication`, and has a 60 s
 wall deadline, including fixture generation and checking. With no installed
 reference, the ratio is `none`. It requires prebuilt release binaries, takes no
-host lock, and pins to `GF2_GFPN_INDICATION_CPUS` (default `2-5`).
+host lock, and pins to `GF2_GFPN_INDICATION_CPUS` (default: the first four
+CPUs in the process affinity, or all available CPUs when fewer than four).
 `--budget one-core` is the default; `--budget core-set` selects the other budget.
 A deadline or a failed unit exits nonzero with a diagnostic.
 
@@ -210,15 +211,13 @@ Each object has exactly these members:
 |---|---|
 | `name` | Unique configuration name using letters, digits, `-`, `_` or `.`; `gf2` is reserved. |
 | `command` | Nonempty argv array, with the executable first; no shell interpretation. |
-| `libraries` | Paths of every reference shared library loaded by that configuration. |
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
 
-`${GF2_EXT_ROOT}` is the only expansion, in command arguments and library
-paths. Relative paths resolve from the repository root when using `run.sh`;
+`${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
+resolve from the repository root when using `run.sh`;
 a bare executable name resolves through `PATH`. Missing executables are logged
-`ineligible` with reason `absent`; missing listed libraries also exclude the
-configuration. Worker variants are derived by the driver, never separate
-configuration entries.
+`ineligible` with reason `absent`. Worker variants are derived by the driver,
+never separate configuration entries.
 
 The executable receives the gf2 arm's unchanged interface:
 
@@ -310,11 +309,13 @@ toolchain, executable digest, configuration digest, master seed and `HostFacts`.
 
 Reuse is exactly one equality over `identity`: `driver_sha256`, `gf2_sha256`,
 `fixture_sha256` (the fixture generator), `references` (configuration-name map
-of `executable.sha256` and ordered
-`libraries[].sha256`), `configuration_sha256`, `master_seed` and observed `host`
-(the shared `HostFacts`). A missing file has a null digest; its appearance
-invalidates reuse. Paths come from configuration and do not add an identity
-component. A changed driver digest invalidates measurement behavior, while
+of `executable.sha256` and ordered `libraries[].sha256`),
+`configuration_sha256`, `master_seed` and observed `host` (the shared
+`HostFacts`). The driver runs `ldd` on each executable and hashes resolved
+library paths in path order; if `ldd` is unavailable or the executable is
+static, this list is empty. A missing file has a null digest; its appearance
+invalidates reuse. Executable and library paths do not add identity components.
+A changed driver digest invalidates measurement behavior, while
 snapshot labels, deadlines and Git revisions do not enter equality. There are
 no additional validity tokens or protocol versions.
 
@@ -347,15 +348,19 @@ Build optimized clients against an installation prefix:
 
 ```sh
 export GF2_EXT_ROOT=/path/to/external-builds
-GF2_REFERENCE_PREFIX=/usr experiments/gfpn-compare/ext/build.sh "$GF2_EXT_ROOT/47c1538f/system/bin"
+GF2_REFERENCE_PREFIX="$(pkg-config --variable=prefix flint)" experiments/gfpn-compare/ext/build.sh "$GF2_EXT_ROOT/47c1538f/system/bin"
 ```
 
 [`ext/build.sh`](ext/build.sh) uses C11/C++17, `-O3 -march=native`, headers
 under `$GF2_REFERENCE_PREFIX/include`, libraries under its `lib`, and an rpath
-for that library directory. `CC` and `CXX` select the compilers. The system
-configuration loads the installed FLINT 3.6.0 and NTL 11.6.0 packages, without
-rebuilding those libraries. The arm configuration lists each resolved shared dependency from `ldd`,
-including GMP, MPFR, CBLAS/OpenBLAS, gf2x and runtime libraries where loaded.
+for that library directory. When the staging script builds system clients,
+`GF2_REFERENCE_PREFIX` defaults to the FLINT pkg-config prefix; a caller-set
+value takes precedence. `CC` and `CXX` select the compilers. The system
+configuration loads the installed FLINT 3.6.0 and
+NTL 11.6.0 packages, without rebuilding those libraries. The driver discovers
+and hashes each executable's resolved shared dependencies with `ldd` at run
+time, including GMP, MPFR, CBLAS/OpenBLAS, gf2x and runtime libraries where
+loaded.
 
 To stage native versions without network access, first extract release sources
 under `$GF2_EXT_ROOT/47c1538f/src/{flint-3.6.0,ntl-11.6.0}`. Release tarball
@@ -370,15 +375,19 @@ experiments/gfpn-compare/ext/stage-references.sh
 [`ext/stage-references.sh`](ext/stage-references.sh) copies the extracted sources
 into `native/build`, installs into `native/prefix`, and builds both system and
 native clients in their respective `bin` directories under the epic staging
-root. `$GF2_EXT_ROOT/47c1538f/native/configure-options.txt` records the exact
-configure commands.
+root. `GF2_SYSTEM_PREFIX` defaults to the FLINT pkg-config prefix and selects
+the system GMP and gf2x prefix; `GF2_REFERENCE_PREFIX`, when set, selects the
+system clients' FLINT/NTL installation. `GF2_BLAS_INCLUDE` defaults to
+`pkg-config --variable=includedir openblas`; a caller-set value takes
+precedence. The staging script records the
+exact configure commands in `$GF2_EXT_ROOT/47c1538f/native/configure-options.txt`.
 FLINT uses `--enable-shared --disable-static --enable-pthread --enable-assembly
 --enable-avx2`, `CFLAGS=-O3 -march=native` and `CXXFLAGS=-O3 -march=native`.
 Its configure host/instruction checks enable `fft_small`; staging requires the
-resulting `FLINT_HAVE_FFT_SMALL` definition. CBLAS headers default to
-`/usr/include/openblas` (override with `GF2_BLAS_INCLUDE`), with libraries in
-`/usr/lib`. NTL uses `SHARED=on NATIVE=on NTL_GMP_LIP=on GMP_PREFIX=/usr
-NTL_GF2X_LIB=on GF2X_PREFIX=/usr NTL_THREADS=on NTL_THREAD_BOOST=on CXXFLAGS=-O3`.
+resulting `FLINT_HAVE_FFT_SMALL` definition. OpenBLAS libraries use the
+pkg-config library directory. NTL uses `SHARED=on NATIVE=on NTL_GMP_LIP=on`
+with `GMP_PREFIX` and `GF2X_PREFIX` set to `GF2_SYSTEM_PREFIX`, plus
+`NTL_THREADS=on NTL_THREAD_BOOST=on CXXFLAGS=-O3`.
 NTL's native configuration chooses its architecture flags. The build parallelism
 is `CARGO_BUILD_JOBS`, default six. All build artifacts stay outside the tracked
 tree. These native clients and libraries target the staging host.
@@ -467,15 +476,15 @@ presentation exists unless every prime divisor of d divides p-1, and when
 4 divides d, p is 1 modulo 4. A missing presentation reports `ineligible`.
 FLINT performs setup only; the timed product is LinBox Toom-Cook.
 
-The dense block in [`ext/build.sh`](ext/build.sh) builds these clients only for
-`GF2_REFERENCE_PREFIX=/usr`, using system LinBox 1.7.1, Givaro 4.2.2 and
-FFLAS-FFPACK 2.5.0. `pkg-config` supplies their flags and dependencies.
+The dense block in [`ext/build.sh`](ext/build.sh) builds these clients only when
+`GF2_REFERENCE_PREFIX` matches the FLINT pkg-config prefix, using system LinBox
+1.7.1, Givaro 4.2.2 and FFLAS-FFPACK 2.5.0. `pkg-config` supplies their flags
+and dependencies.
 The `-sequential` binary has no OpenMP client flag; the `-openmp` binary uses
 `-fopenmp`, enabling the installed FFLAS OpenMP headers. Both use the selected
 BLAS library. The build does not stage native versions of these libraries.
 Configuration names in [`arms.json`](arms.json) contain the library, type,
 method, presentation/memory mode where applicable, and build configuration.
-Their `libraries` enumerate the loaded shared dependencies reported by `ldd`.
 
 Both builds set OpenBLAS's worker limit from `--workers`, check its getter,
 and report that applied value. The OpenMP build also disables dynamic teams,

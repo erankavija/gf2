@@ -268,7 +268,6 @@ fn fallback_denominator_and_budget_variants() {
     let config = ArmConfig {
         name: ArmName("reference".into()),
         command: vec!["absent".into()],
-        libraries: vec![],
         denominator: DenominatorKind::Fallback,
     };
     h.identity.references.insert(

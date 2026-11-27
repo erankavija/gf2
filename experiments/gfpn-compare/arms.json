@@ -8,18 +8,6 @@
       "--mul",
       "auto"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -30,18 +18,6 @@
       "nmod",
       "--mul",
       "ks"
-    ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -54,18 +30,6 @@
       "--mul",
       "classical"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -76,18 +40,6 @@
       "zech",
       "--mul",
       "auto"
-    ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -100,18 +52,6 @@
       "--mul",
       "ks"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -122,18 +62,6 @@
       "zech",
       "--mul",
       "classical"
-    ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -146,18 +74,6 @@
       "--mul",
       "auto"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -168,18 +84,6 @@
       "fq",
       "--mul",
       "ks"
-    ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -192,18 +96,6 @@
       "--mul",
       "classical"
     ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -213,16 +105,6 @@
       "--type",
       "zz_pE"
     ],
-    "libraries": [
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2"
-    ],
     "denominator": "native"
   },
   {
@@ -231,16 +113,6 @@
       "${GF2_EXT_ROOT}/47c1538f/system/bin/ntl_arm",
       "--type",
       "ZZ_pE"
-    ],
-    "libraries": [
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2"
     ],
     "denominator": "native"
   },
@@ -253,18 +125,6 @@
       "--mul",
       "auto"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -275,18 +135,6 @@
       "nmod",
       "--mul",
       "ks"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -299,18 +147,6 @@
       "--mul",
       "classical"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -321,18 +157,6 @@
       "zech",
       "--mul",
       "auto"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -345,18 +169,6 @@
       "--mul",
       "ks"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -367,18 +179,6 @@
       "zech",
       "--mul",
       "classical"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -391,18 +191,6 @@
       "--mul",
       "auto"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -413,18 +201,6 @@
       "fq",
       "--mul",
       "ks"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "native"
   },
@@ -437,18 +213,6 @@
       "--mul",
       "classical"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -458,16 +222,6 @@
       "--type",
       "zz_pE"
     ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libntl.so.45",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2"
-    ],
     "denominator": "native"
   },
   {
@@ -476,16 +230,6 @@
       "${GF2_EXT_ROOT}/47c1538f/native/bin/ntl_arm",
       "--type",
       "ZZ_pE"
-    ],
-    "libraries": [
-      "${GF2_EXT_ROOT}/47c1538f/native/prefix/lib/libntl.so.45",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2"
     ],
     "denominator": "native"
   },
@@ -498,29 +242,6 @@
       "--mul",
       "classic"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -531,29 +252,6 @@
       "gfq32",
       "--mul",
       "matrixdomain"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -566,29 +264,6 @@
       "--mul",
       "classic"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -599,29 +274,6 @@
       "gfq64",
       "--mul",
       "matrixdomain"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -634,29 +286,6 @@
       "--mul",
       "matrixdomain"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -667,29 +296,6 @@
       "gfq32",
       "--mul",
       "classic"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -702,29 +308,6 @@
       "--mul",
       "matrixdomain"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -735,29 +318,6 @@
       "gfq64",
       "--mul",
       "classic"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -770,29 +330,6 @@
       "--mul",
       "matrixdomain"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -803,29 +340,6 @@
       "extension",
       "--mul",
       "matrixdomain"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -840,29 +354,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -875,29 +366,6 @@
       "agreed",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -912,29 +380,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -947,29 +392,6 @@
       "binomial",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -984,29 +406,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -1019,29 +418,6 @@
       "agreed",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -1056,29 +432,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -1091,29 +444,6 @@
       "binomial",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -1128,29 +458,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -1163,29 +470,6 @@
       "agreed",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -1200,29 +484,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -1235,29 +496,6 @@
       "binomial",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -1272,29 +510,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -1307,29 +522,6 @@
       "agreed",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -1344,29 +536,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
-    ],
     "denominator": "native"
   },
   {
@@ -1379,29 +548,6 @@
       "binomial",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1"
     ],
     "denominator": "native"
   },
@@ -1416,29 +562,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -1451,29 +574,6 @@
       "agreed",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -1488,29 +588,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -1523,29 +600,6 @@
       "binomial",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -1560,29 +614,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -1595,29 +626,6 @@
       "agreed",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -1632,29 +640,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -1667,29 +652,6 @@
       "binomial",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -1704,29 +666,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -1739,29 +678,6 @@
       "agreed",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -1776,29 +692,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -1811,29 +704,6 @@
       "binomial",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -1848,29 +718,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -1883,29 +730,6 @@
       "agreed",
       "--mul",
       "unlimited"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
     ],
     "denominator": "native"
   },
@@ -1920,29 +744,6 @@
       "--mul",
       "streaming"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -1956,29 +757,6 @@
       "--mul",
       "unlimited"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libntl.so.45",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libfplll.so.9",
-      "/usr/lib/libiml.so.0",
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgf2x.so.3",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libqd.so.0",
-      "/usr/lib/libgfortran.so.5"
-    ],
     "denominator": "native"
   },
   {
@@ -1987,22 +765,6 @@
       "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
       "--repr",
       "gfq32"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib64/ld-linux-x86-64.so.2"
     ],
     "denominator": "native"
   },
@@ -2013,22 +775,6 @@
       "--repr",
       "gfq64"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib64/ld-linux-x86-64.so.2"
-    ],
     "denominator": "native"
   },
   {
@@ -2037,22 +783,6 @@
       "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
       "--repr",
       "extension"
-    ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib64/ld-linux-x86-64.so.2"
     ],
     "denominator": "native"
   },
@@ -2063,22 +793,6 @@
       "--repr",
       "gfq32"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib64/ld-linux-x86-64.so.2"
-    ],
     "denominator": "native"
   },
   {
@@ -2088,40 +802,12 @@
       "--repr",
       "gfq64"
     ],
-    "libraries": [
-      "/usr/lib/liblinbox.so.0",
-      "/usr/lib/libfflas.so.1",
-      "/usr/lib/libffpack.so.1",
-      "/usr/lib/libgivaro.so.9",
-      "/usr/lib/libopenblas.so.0",
-      "/usr/lib/libgmpxx.so.4",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libstdc++.so.6",
-      "/usr/lib/libm.so.6",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib64/ld-linux-x86-64.so.2"
-    ],
     "denominator": "native"
   },
   {
     "name": "flint-sparse-rref-fallback-system",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_sparse_fallback"
-    ],
-    "libraries": [
-      "/usr/lib/libflint.so.24",
-      "/usr/lib/libmpfr.so.6",
-      "/usr/lib/libgmp.so.10",
-      "/usr/lib/libc.so.6",
-      "/usr/lib/libcblas.so.3",
-      "/usr/lib/libm.so.6",
-      "/usr/lib64/ld-linux-x86-64.so.2",
-      "/usr/lib/libgfortran.so.5",
-      "/usr/lib/libgomp.so.1",
-      "/usr/lib/libgcc_s.so.1"
     ],
     "denominator": "fallback"
   }
