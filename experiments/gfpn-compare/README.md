@@ -542,3 +542,34 @@ rows and sorted nonzero output. Their `source` labels are
 They are check inputs only; the frozen grid is unchanged. A rectangular
 sparse-times-sparse cell is outside the grid's square-product shape contract.
 <!-- sparse-references:end -->
+
+## Deterministic comparison figures
+
+`render.py` (matplotlib) turns snapshot logs, in snapshot order, and the frozen
+`--list-json` grid into three SVG figures (ratio, throughput, progress) and the
+per-cell Markdown table `cells.md`. Keep the grid, logs and outputs outside the
+tracked tree:
+
+```sh
+target/release/gfpn-fixture --list-json > "$TMPDIR/gfpn-grid.json"
+python3 -B experiments/gfpn-compare/render.py \
+  --grid "$TMPDIR/gfpn-grid.json" --out "$TMPDIR/gfpn-render" \
+  "$GF2_BASELINE/execution.jsonl" "$GF2_PRODUCT/execution.jsonl" \
+  "$GF2_CLOSURE/execution.jsonl"
+```
+
+Each workload and budget of a snapshot takes its status from its `unit`
+records alone: units under more than one `identity` are `identity-conflict`,
+because a changed executable invalidates evidence and a snapshot is re-run
+under one identity (@/inv/campaign-evidence). Otherwise the unit, a complete
+one first, is `measured`, `fallback`, `no-reference` or `failed` with its
+reason, and a workload without a unit is `missing`.
+
+Snapshots are keyed by argument position. The ratio figure compares the first
+and last snapshots on a log axis with parity at 1.0 and the contract at 1.5;
+ratios outside 0.25–16 are clamped with a triangle and their value. The
+throughput figure plots operations with a work model (`2mn²` gemm, `n³` PLE and
+characteristic polynomial, `m·n·r` rref with `r` the regime rank or `min(m, n)`)
+and several orders (`n` for rref).
+Unknown record types or fields are errors; blank lines and torn appends are
+skipped. Repeated renders are byte-identical.
