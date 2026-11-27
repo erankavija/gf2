@@ -705,7 +705,7 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
             .values()
             .map(|family| family.as_object().unwrap().len())
             .sum::<usize>(),
-        40
+        41
     );
 }
 
