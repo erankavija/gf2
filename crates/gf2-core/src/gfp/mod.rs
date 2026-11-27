@@ -539,8 +539,11 @@ impl<const P: u64> FiniteField for Fp<P> {
         <Self as simd_ops::SimdVecOps>::try_simd_dot_vec(a, b)
     }
 
-    /// Whole-gemm fast path: packs `a` and `b_t` once and runs a SIMD
-    /// kernel over the packed buffers. Dispatched by `P`:
+    /// Whole-gemm fast path, dispatched by `P`: SIMD arms pack operands as
+    /// needed and run their kernels, while Montgomery-stored primes without
+    /// an existing whole-product kernel use the portable register-blocked
+    /// scalar arm, which leaves `a` row-major and packs only `b_t` rows into
+    /// interleaved panels once per call.
     ///
     /// * `P = 2^31 − 1` — `fp_m31_try_gemm_classical`.
     /// * `P ≤ 251` — byte-lane Route C / Route A / Candidate C

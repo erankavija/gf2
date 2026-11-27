@@ -1,15 +1,15 @@
-//! Register-blocked whole-product kernel for Montgomery primes.
+//! Register-blocked scalar whole-product arm for Montgomery primes.
 //!
 //! [`try_gemm`] computes `out = a · b_tᵀ` for Montgomery-stored `Fp<P>`
 //! primes that no existing whole-product kernel serves on this build and
 //! host, as reported by the availability predicates in [`super::simd_ops`].
-//! Canonical specialized storage and `P = 2` are excluded. Each output row
-//! is produced [`BLOCK_COLS`] cells at a time: one storage word of `a` is
+//! Unlike SIMD arms, it leaves `a` row-major and packs only rows of `b_t`
+//! (columns of `b`) once per call into panels of [`BLOCK_COLS`] interleaved
+//! rows. Canonical specialized storage and `P = 2` are excluded. Each output
+//! row is produced [`BLOCK_COLS`] cells at a time: one storage word of `a` is
 //! multiplied into [`BLOCK_COLS`] independent `u128` accumulators, which keeps the
 //! 64×64→128 multiplier busy instead of serialising one dot product. The
-//! columns of `b_t` are packed once per call into panels of [`BLOCK_COLS`]
-//! interleaved rows, so the inner loop reads one contiguous stream per
-//! operand.
+//! panels let the inner loop read one contiguous stream per operand.
 //!
 //! Accumulation follows the delayed reduction of
 //! [`FiniteField::mul_product_sum_wide`](crate::field::FiniteField::mul_product_sum_wide): a chunk of at most

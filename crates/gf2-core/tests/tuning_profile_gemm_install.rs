@@ -11,6 +11,8 @@ use gf2_core::field::matrix::{
 use gf2_core::gfp::Fp;
 use gf2_core::tuning;
 
+type F = Fp<{ (1u64 << 61) - 1 }>;
+
 support::fresh_tuning_test!(installed_gemm_profile_lowers_axpy_volume_boundary, {
     let profile = support::prepared_core_json(
         r#"
@@ -27,11 +29,11 @@ support::fresh_tuning_test!(installed_gemm_profile_lowers_axpy_volume_boundary, 
     assert_eq!(gemm_axpy_route(threshold, 1, 1), GemmAxpyRoute::WholeGemm);
 
     reset_last_gemm_axpy_dispatch_route();
-    let a = FieldMatrix::<Fp<65537>>::identity(1);
-    let b = FieldMatrix::<Fp<65537>>::identity(1);
-    let mut out = FieldMatrix::<Fp<65537>>::zeros(1, 1);
+    let a = FieldMatrix::<F>::identity(1);
+    let b = FieldMatrix::<F>::identity(1);
+    let mut out = FieldMatrix::<F>::zeros(1, 1);
     run_gemm_axpy_dispatch_for_test(&a, &b, &mut out);
-    assert_eq!(out, FieldMatrix::<Fp<65537>>::identity(1));
+    assert_eq!(out, FieldMatrix::<F>::identity(1));
     assert_eq!(
         last_gemm_axpy_dispatch_route(),
         Some(GemmAxpyRoute::PerCell),

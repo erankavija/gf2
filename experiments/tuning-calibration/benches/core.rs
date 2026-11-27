@@ -341,6 +341,11 @@ const FORCED_ARM_PROFILE_ID: &str = "calibration-forced-arm";
 /// arithmetic.
 type F = Fp<65537>;
 
+const MERSENNE_61: u64 = (1u64 << 61) - 1;
+
+/// Keep the GEMM extent probe on the production per-cell tiled bodies.
+type GemmF = Fp<MERSENNE_61>;
+
 /// The Mersenne-31 prime of the seam threshold fields' recorded provenance.
 const MERSENNE_31: u64 = 2_147_483_647;
 
@@ -8671,10 +8676,10 @@ mod campaign_owner {
         rhs: FieldMatrix<Fp251>,
     }
     struct GemmBank {
-        lhs: FieldMatrix<F>,
-        rhs: FieldMatrix<F>,
-        addend: FieldMatrix<F>,
-        transposed_lhs: FieldMatrix<F>,
+        lhs: FieldMatrix<GemmF>,
+        rhs: FieldMatrix<GemmF>,
+        addend: FieldMatrix<GemmF>,
+        transposed_lhs: FieldMatrix<GemmF>,
     }
     enum ExtentFixture {
         Transpose(Vec<BitMatrix>),
@@ -8782,12 +8787,12 @@ mod campaign_owner {
             ExtentField::GemmTiles => ExtentFixture::Gemm(
                 banks
                     .map(|bank| {
-                        let lhs = fp_matrix(m, k, cell.seed(0x900, bank));
+                        let lhs = fp_matrix::<MERSENNE_61>(m, k, cell.seed(0x900, bank));
                         GemmBank {
                             transposed_lhs: scalar_fp_transpose(&lhs),
                             lhs,
-                            rhs: fp_matrix(k, n, cell.seed(0x901, bank)),
-                            addend: fp_matrix(m, n, cell.seed(0x902, bank)),
+                            rhs: fp_matrix::<MERSENNE_61>(k, n, cell.seed(0x901, bank)),
+                            addend: fp_matrix::<MERSENNE_61>(m, n, cell.seed(0x902, bank)),
                         }
                     })
                     .collect(),
@@ -8909,15 +8914,15 @@ mod campaign_owner {
         out
     }
 
-    fn gemm_oracle(site: ExtentSite, left: &GemmBank, right: &GemmBank) -> FieldMatrix<F> {
+    fn gemm_oracle(site: ExtentSite, left: &GemmBank, right: &GemmBank) -> FieldMatrix<GemmF> {
         let mut a = left.lhs.clone();
         let mut b = right.rhs.clone();
         if site == ExtentSite::MatrixGemmAxpyIntoViewDiag {
             for i in 0..a.rows().min(a.cols()) {
-                a.set(i, i, F::new(1));
+                a.set(i, i, GemmF::new(1));
             }
             for i in 0..b.rows().min(b.cols()) {
-                b.set(i, i, F::new(1));
+                b.set(i, i, GemmF::new(1));
             }
         }
         let product = scalar_field_matmul(&a, &b);
@@ -8934,8 +8939,8 @@ mod campaign_owner {
                 output.set(
                     row,
                     col,
-                    F::new(alpha) * product.get(row, col)
-                        + F::new(beta) * left.addend.get(row, col),
+                    GemmF::new(alpha) * product.get(row, col)
+                        + GemmF::new(beta) * left.addend.get(row, col),
                 );
             }
         }
@@ -8944,13 +8949,13 @@ mod campaign_owner {
 
     /// A const specialization is resolved once before any timing, including site selection.
     enum BoundGemm {
-        Ordinary(gf2_core::field::matrix::GemmCandidateFn<F>),
-        Into(gf2_core::field::matrix::GemmIntoViewCandidateFn<F>),
-        Axpy(gf2_core::field::matrix::GemmAxpyCandidateFn<F>),
-        Diag(gf2_core::field::matrix::GemmDiagCandidateFn<F>),
-        Beta(gf2_core::field::expr::ExprGemmBetaCandidateFn<F>),
-        Trans(gf2_core::field::expr::ExprGemmTransCandidateFn<F>),
-        TransBeta(gf2_core::field::expr::ExprGemmTransBetaCandidateFn<F>),
+        Ordinary(gf2_core::field::matrix::GemmCandidateFn<GemmF>),
+        Into(gf2_core::field::matrix::GemmIntoViewCandidateFn<GemmF>),
+        Axpy(gf2_core::field::matrix::GemmAxpyCandidateFn<GemmF>),
+        Diag(gf2_core::field::matrix::GemmDiagCandidateFn<GemmF>),
+        Beta(gf2_core::field::expr::ExprGemmBetaCandidateFn<GemmF>),
+        Trans(gf2_core::field::expr::ExprGemmTransCandidateFn<GemmF>),
+        TransBeta(gf2_core::field::expr::ExprGemmTransBetaCandidateFn<GemmF>),
     }
     impl BoundGemm {
         fn new(cell: &ExtentCell) -> Self {
@@ -8967,7 +8972,7 @@ mod campaign_owner {
                 }
             }
         }
-        fn call(&self, left: &GemmBank, right: &GemmBank) -> FieldMatrix<F> {
+        fn call(&self, left: &GemmBank, right: &GemmBank) -> FieldMatrix<GemmF> {
             let (m, n) = (left.lhs.rows(), right.rhs.cols());
             match self {
                 Self::Ordinary(f) => f(&left.lhs, &right.rhs),
@@ -8978,17 +8983,29 @@ mod campaign_owner {
                 }
                 Self::Axpy(f) => {
                     let mut out = left.addend.clone();
-                    f(F::new(3), &left.lhs, &right.rhs, F::new(5), &mut out);
+                    f(
+                        GemmF::new(3),
+                        &left.lhs,
+                        &right.rhs,
+                        GemmF::new(5),
+                        &mut out,
+                    );
                     out
                 }
                 Self::Diag(f) => {
                     let mut out = left.addend.clone();
-                    f(F::new(3), &left.lhs, &right.rhs, F::new(5), &mut out);
+                    f(
+                        GemmF::new(3),
+                        &left.lhs,
+                        &right.rhs,
+                        GemmF::new(5),
+                        &mut out,
+                    );
                     out
                 }
                 Self::Beta(f) => {
                     let mut out = FieldMatrix::zeros(m, n);
-                    f(&left.lhs, &right.rhs, F::new(5), &left.addend, &mut out);
+                    f(&left.lhs, &right.rhs, GemmF::new(5), &left.addend, &mut out);
                     out
                 }
                 Self::Trans(f) => {
@@ -8999,10 +9016,10 @@ mod campaign_owner {
                 Self::TransBeta(f) => {
                     let mut out = FieldMatrix::zeros(m, n);
                     f(
-                        F::new(3),
+                        GemmF::new(3),
                         &left.transposed_lhs,
                         &right.rhs,
-                        F::new(5),
+                        GemmF::new(5),
                         &left.addend,
                         &mut out,
                     );
@@ -11302,7 +11319,7 @@ mod campaign_owner {
             });
             assert_eq!(
                 digest_tuple(b"extent-fixtures", digests),
-                "7929dfcbede84ccf3d85e36e02c69a03e77073f3d8654781c3b2d4711ce0acc0"
+                "ee92070830e5955a563fa85079e7cd052732da8c98c59b2c3b4ae7598878aded"
             );
         }
         #[test]
