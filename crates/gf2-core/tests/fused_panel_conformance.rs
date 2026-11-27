@@ -27,10 +27,19 @@ impl ConstQuotientConfig<2> for Modulus {
 }
 
 const P62: u64 = 4_611_686_018_427_387_847;
+/// $2^{63} - 25$, a Montgomery-stored prime no whole-product kernel serves.
+const P63: u64 = 9_223_372_036_854_775_783;
 const M31: u64 = (1u64 << 31) - 1;
 
+/// $t^2 + 1$, irreducible because $P_{63} \equiv 3 \pmod 4$.
 struct ScalarBaseModulus;
 impl ConstQuotientConfig<2> for ScalarBaseModulus {
+    type BaseField = Fp<P63>;
+    const MODULUS: [Fp<P63>; 2] = [Fp::new(1), Fp::new(0)];
+}
+
+struct P62Modulus;
+impl ConstQuotientConfig<2> for P62Modulus {
     type BaseField = Fp<P62>;
     const MODULUS: [Fp<P62>; 2] = [Fp::new(2), Fp::new(1)];
 }
@@ -213,6 +222,7 @@ fn fused_panel_structural_route_requires_a_kernel_backed_base() {
     compare_structural_and_generic(ConstQuotient::<2, Modulus>::zero());
     compare_structural_and_generic(ConstQuotient::<2, Small31Modulus>::zero());
     compare_structural_and_generic(ConstQuotient::<2, Mersenne31Modulus>::zero());
+    compare_structural_and_generic(ConstQuotient::<2, P62Modulus>::zero());
 }
 
 #[test]

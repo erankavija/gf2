@@ -438,10 +438,7 @@ fn structural_threshold_follows_degree_lanes_and_caches() {
             structural_min_volume::<Gf9>(2, m, k, n),
             expected::<Gf9>(l1d, 2, m, k, n)
         );
-        assert_eq!(
-            <Fp<P62> as FiniteField>::gemm_capability(m, k, n).lane_width,
-            1
-        );
+        assert!(<Fp<P62> as FiniteField>::gemm_capability(m, k, n).lane_width > 1);
         assert_eq!(<Gf9 as FiniteField>::gemm_capability(m, k, n).lane_width, 1);
     }
     assert!(

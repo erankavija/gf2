@@ -2,6 +2,8 @@
 //! const-generic modulus `P ≤ 2^63`, and [`specialized::GoldilocksFp`] carries
 //! the Goldilocks prime `2^64 − 2^32 + 1`, which exceeds that bound.
 
+#[cfg(not(verify_lean))]
+mod block_gemm;
 mod montgomery;
 pub mod simd_ops;
 pub mod specialized;
@@ -545,9 +547,14 @@ impl<const P: u64> FiniteField for Fp<P> {
     ///   (`fp_small_try_gemm_classical`).
     /// * `P ∈ (251, 65535]` — u16-lane panelized GEMM kernel
     ///   (`fp_medium_try_gemm_panel`).
+    /// * Montgomery-stored `P ∈ (2^61, 2^62)` — the register-blocked scalar
+    ///   kernel of `block_gemm`, `u128` accumulators over one row of `a` and
+    ///   a block of packed columns of `b_t`, on every host and non-empty
+    ///   shape.
     ///
-    /// Returns `false` (declining the fast path) for other primes, when the
-    /// `simd` feature is disabled, or when AVX2 is unavailable at runtime.
+    /// Returns `false` (declining the fast path) for other primes, and for
+    /// the SIMD arms when the `simd` feature is disabled or AVX2 is
+    /// unavailable at runtime.
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_gemm_classical(
@@ -564,9 +571,18 @@ impl<const P: u64> FiniteField for Fp<P> {
         if simd_ops::fp_small_try_gemm_classical::<P>(a, b_t, m, k, n, out) {
             return true;
         }
-        simd_ops::fp_medium_try_gemm_panel::<P>(a, b_t, m, k, n, out)
+        if simd_ops::fp_medium_try_gemm_panel::<P>(a, b_t, m, k, n, out) {
+            return true;
+        }
+        block_gemm::try_gemm::<P>(a, b_t, m, k, n, out)
     }
 
+    /// Reports the whole-product arm of
+    /// [`try_simd_gemm_classical`](Self::try_simd_gemm_classical). The lane
+    /// width is the arm's vector lanes, or for Montgomery-stored
+    /// `P ∈ (2^61, 2^62)` the output cells of one register block of the
+    /// scalar kernel, which sets the extension panel route's structural
+    /// threshold ([`crate::field::panel_gemm::structural_min_volume`]).
     #[cfg(not(verify_lean))]
     #[inline]
     fn gemm_capability(m: usize, k: usize, n: usize) -> crate::field::panel_gemm::GemmCapability {
@@ -574,7 +590,11 @@ impl<const P: u64> FiniteField for Fp<P> {
             classical: simd_ops::fp_m31_gemm_classical_available::<P>()
                 || simd_ops::fp_small_gemm_classical_available::<P>(),
             panels: false,
-            lane_width: simd_ops::fp_gemm_lane_width::<P>(m, k, n),
+            lane_width: if m > 0 && k > 0 && n > 0 && block_gemm::serves::<P>() {
+                block_gemm::BLOCK_COLS
+            } else {
+                simd_ops::fp_gemm_lane_width::<P>(m, k, n)
+            },
         }
     }
 

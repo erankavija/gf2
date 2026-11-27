@@ -47,8 +47,9 @@ pub struct GemmCapability {
     pub classical: bool,
     /// Offer coefficient panels before allocating extension-element scratch.
     pub panels: bool,
-    /// Carrier elements per vector of the owned product's kernel, or 1 for
-    /// scalar work. Panel carriers report 1: their vectors act on base-field
+    /// Carrier elements per vector of the owned product's kernel, the output
+    /// cells of one register block for a register-blocked scalar kernel, or
+    /// 1 for per-cell scalar work. Panel carriers report 1: their vectors act on base-field
     /// coefficients, whose own capability supplies the panel threshold.
     pub lane_width: usize,
 }
@@ -174,8 +175,9 @@ pub fn base_product_count(d: usize) -> usize {
 /// which the base products amortise once they exceed one L1d-resident
 /// operand per kernel lane, $L E$. With 32 KiB of L1d, 8-byte `Fp` storage
 /// and $d = 2$, a 32-lane byte kernel gives $32 \cdot 4096 / 4 = 32^3$, the
-/// eight-lane Mersenne31 kernel $8 \cdot 4096 / 4 = 8192$, and a scalar
-/// base $4096 / 4 = 1024$.
+/// eight-lane Mersenne31 kernel $8 \cdot 4096 / 4 = 8192$, the four-cell
+/// register-blocked kernel of a 62-bit Montgomery prime $4 \cdot 4096 / 4 = 4096$,
+/// and a per-cell scalar base $4096 / 4 = 1024$.
 #[must_use]
 #[cfg(not(verify_lean))]
 pub fn structural_min_volume<B: FiniteField>(d: usize, m: usize, k: usize, n: usize) -> usize {
