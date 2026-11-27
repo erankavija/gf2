@@ -163,7 +163,10 @@ experiments/gfpn-compare/run.sh indicate '7^2/gemm/n64'
 experiments/gfpn-compare/run.sh indicate '7^2/ple/n64-full-rank'
 ```
 
-These are fast indication cells with the gf2 arm alone. An indication always
+These are fast indication cells; installed reference arms join gf2. Arm
+commands and libraries in `arms.json` expand `${GF2_EXT_ROOT}`, so set it
+(the window runner's default is `<repo>/.agents/ext`) before any `indicate`,
+`window` or `verify` run; an unset variable is an error. An indication always
 measures a fresh unit, labels its printed ratio `indication`, and has a 60 s
 wall deadline, including fixture generation and checking. With no installed
 reference, the ratio is `none`. It requires prebuilt release binaries, takes no
@@ -200,7 +203,7 @@ those variants; gf2's name is `gf2`.
 
 ## Reference arm protocol
 
-[`arms.json`](arms.json) is a JSON array of configurations, initially empty.
+[`arms.json`](arms.json) is the authoritative JSON array of reference configurations.
 Each object has exactly these members:
 
 | Member | Meaning |
@@ -321,6 +324,86 @@ non-null `failure` and `complete: false`; deadline interruption can leave just
 check/sample records, which are never reused. Per-unit arrays repeat the check
 and sample events so a renderer can read completed units directly; streaming
 events preserve progress when interruption precedes the unit record.
+
+## Dense reference builds and verification
+
+The reference arms implement @/issue/e81e637f. Configuration names in
+[`arms.json`](arms.json) combine a representation, product selector and build:
+`flint-{fq_nmod,fq_zech,fq}-{auto,ks,classical}-{system,native}` and
+`ntl-{zz_pE,ZZ_pE}-{system,native}`. These are separate denominator candidates.
+FLINT automatic selection serves every dense operation; forced KS and classical
+selection serve GEMM only. NTL serves GEMM, inverse, solve and reduced row
+form. Its reduced form includes `gauss`, pivot normalisation and backward
+elimination in the measured call. Unsupported operations report `ineligible`.
+Both libraries receive the fixture's exact modulus and the requested worker
+count; the FLINT arm also sets OpenBLAS's pool, which FLINT's dense products
+call, to that count and fails if the two differ. Replies report
+`flint_get_num_threads()` or `NTL::AvailableThreads()`.
+Zech eligibility checks the limb and table-allocation bounds, then uses
+`fq_zech_ctx_init_modulus_check`; a nonprimitive modulus is ineligible.
+NTL word arithmetic requires the characteristic to be below `NTL_SP_BOUND`.
+
+Build optimized clients against an installation prefix:
+
+```sh
+export GF2_EXT_ROOT=/path/to/external-builds
+GF2_REFERENCE_PREFIX=/usr experiments/gfpn-compare/ext/build.sh "$GF2_EXT_ROOT/47c1538f/system/bin"
+```
+
+[`ext/build.sh`](ext/build.sh) uses C11/C++17, `-O3 -march=native`, headers
+under `$GF2_REFERENCE_PREFIX/include`, libraries under its `lib`, and an rpath
+for that library directory. `CC` and `CXX` select the compilers. The system
+configuration loads the installed FLINT 3.6.0 and NTL 11.6.0 packages, without
+rebuilding those libraries. The arm configuration lists each resolved shared dependency from `ldd`,
+including GMP, MPFR, CBLAS/OpenBLAS, gf2x and runtime libraries where loaded.
+
+To stage native versions without network access, first extract release sources
+under `$GF2_EXT_ROOT/47c1538f/src/{flint-3.6.0,ntl-11.6.0}`. Release tarball
+SHA-256 values are `b95e2c7792f5eea4a1c8d2d42c4098434756832e57a094b295eb5dfdc9b4c36b`
+(FLINT) and `bc0ef9aceb075a6a0673ac8d8f47d5f8458c72fe806e4468fbd5d3daff056182`
+(NTL). Then run:
+
+```sh
+experiments/gfpn-compare/ext/stage-references.sh
+```
+
+[`ext/stage-references.sh`](ext/stage-references.sh) copies the extracted sources
+into `native/build`, installs into `native/prefix`, and builds both system and
+native clients in their respective `bin` directories under the epic staging
+root. `$GF2_EXT_ROOT/47c1538f/native/configure-options.txt` records the exact
+configure commands.
+FLINT uses `--enable-shared --disable-static --enable-pthread --enable-assembly
+--enable-avx2`, `CFLAGS=-O3 -march=native` and `CXXFLAGS=-O3 -march=native`.
+Its configure host/instruction checks enable `fft_small`; staging requires the
+resulting `FLINT_HAVE_FFT_SMALL` definition. CBLAS headers default to
+`/usr/include/openblas` (override with `GF2_BLAS_INCLUDE`), with libraries in
+`/usr/lib`. NTL uses `SHARED=on NATIVE=on NTL_GMP_LIP=on GMP_PREFIX=/usr
+NTL_GF2X_LIB=on GF2X_PREFIX=/usr NTL_THREADS=on NTL_THREAD_BOOST=on CXXFLAGS=-O3`.
+NTL's native configuration chooses its architecture flags. The build parallelism
+is `CARGO_BUILD_JOBS`, default six. All build artifacts stay outside the tracked
+tree. These native clients and libraries target the staging host.
+
+Run the driver's check phase on small dense workloads:
+
+```sh
+cargo build --release -p gfpn-compare
+target/release/gfpn-compare verify --order 16
+# Select one configuration by its exact name:
+target/release/gfpn-compare verify --order 16 --arm flint-fq_nmod-auto-system
+```
+
+`verify` creates the order-N analogue of every frozen dense workload, including
+both full-rank and half-rank regimes and the repeated degree-eight companion
+construction. Wide matrices have 2N columns. N must be a positive multiple of
+eight. Workloads that scale to the same cell remain separate checks: each JSON
+line identifies the frozen `source`, scaled `cell`, and `check` (arm, outcome
+and applied workers). gf2 runs once with one worker; each selected reference
+runs once with `--min-sample-ms 0 --workers 1`, pinned to the first allowed CPU,
+with a 60-second child deadline. The same pre-timing payload checks validate
+all results, including PLE reconstruction. A mismatch or failure makes the
+command exit nonzero; an unavailable installation is ineligible. Fixtures and
+outputs use temporary storage and are removed on exit. There are no timed
+samples or execution log records in this mode.
 
 ## Deterministic comparison figures
 

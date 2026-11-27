@@ -14,17 +14,17 @@ use std::os::unix::fs::PermissionsExt;
 
 use crate::{run_cell, write_fixture, Field, Regime};
 
-struct Harness {
-    root: tempfile::TempDir,
-    cell: Cell,
-    fixture: PathBuf,
-    template: PathBuf,
+pub(super) struct Harness {
+    pub(super) root: tempfile::TempDir,
+    pub(super) cell: Cell,
+    pub(super) fixture: PathBuf,
+    pub(super) template: PathBuf,
     identity: Identity,
     log: ExecutionLog,
-    cpus: CpuSet,
+    pub(super) cpus: CpuSet,
 }
 impl Harness {
-    fn new(operation: Operation) -> Self {
+    pub(super) fn new(operation: Operation) -> Self {
         let root = tempfile::tempdir().unwrap();
         let cell = Cell {
             field: Field::F7D2,
@@ -72,7 +72,7 @@ impl Harness {
             cpus,
         }
     }
-    fn stub(&self, name: &str, behavior: &str, times: &[u64]) -> Variant {
+    pub(super) fn stub(&self, name: &str, behavior: &str, times: &[u64]) -> Variant {
         let path = self.root.path().join(format!("{name}.py"));
         let source = format!(
             r#"#!/usr/bin/env python3
