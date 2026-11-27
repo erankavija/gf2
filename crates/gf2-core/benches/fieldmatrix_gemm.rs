@@ -27,6 +27,9 @@ const PRIME_65537: u64 = 65537;
 const MERSENNE_31: u64 = 2_147_483_647;
 /// $2^{62} - 57$, the largest prime below $2^{62}$, Montgomery-stored.
 const PRIME_P62: u64 = 4_611_686_018_427_387_847;
+const PRIME_P32: u64 = 4_294_967_291;
+const PRIME_P48: u64 = 281_474_976_710_597;
+const PRIME_P63: u64 = 9_223_372_036_854_775_783;
 
 const SQUARE_SIZES_SMALL_PRIME: &[usize] = &[256, 1024];
 
@@ -329,6 +332,57 @@ fn bench_gemm_fp_p62(c: &mut Criterion) {
     );
 }
 
+fn bench_gemm_fp_p32(c: &mut Criterion) {
+    bench_square::<gf2_core::gfp::Fp<PRIME_P32>, _>(
+        c,
+        "gemm/Fp_p32",
+        "Fp_p32",
+        SQUARE_SIZES_P62,
+        fp_matrix_from_seed::<PRIME_P32>,
+    );
+    bench_rect::<gf2_core::gfp::Fp<PRIME_P32>, _>(
+        c,
+        "gemm_rect/Fp_p32",
+        "Fp_p32",
+        RECT_SHAPES,
+        fp_matrix_from_seed::<PRIME_P32>,
+    );
+}
+
+fn bench_gemm_fp_p48(c: &mut Criterion) {
+    bench_square::<gf2_core::gfp::Fp<PRIME_P48>, _>(
+        c,
+        "gemm/Fp_p48",
+        "Fp_p48",
+        SQUARE_SIZES_P62,
+        fp_matrix_from_seed::<PRIME_P48>,
+    );
+    bench_rect::<gf2_core::gfp::Fp<PRIME_P48>, _>(
+        c,
+        "gemm_rect/Fp_p48",
+        "Fp_p48",
+        RECT_SHAPES,
+        fp_matrix_from_seed::<PRIME_P48>,
+    );
+}
+
+fn bench_gemm_fp_p63(c: &mut Criterion) {
+    bench_square::<gf2_core::gfp::Fp<PRIME_P63>, _>(
+        c,
+        "gemm/Fp_p63",
+        "Fp_p63",
+        SQUARE_SIZES_P62,
+        fp_matrix_from_seed::<PRIME_P63>,
+    );
+    bench_rect::<gf2_core::gfp::Fp<PRIME_P63>, _>(
+        c,
+        "gemm_rect/Fp_p63",
+        "Fp_p63",
+        RECT_SHAPES,
+        fp_matrix_from_seed::<PRIME_P63>,
+    );
+}
+
 fn bench_gemm_fp_257(c: &mut Criterion) {
     bench_square::<gf2_core::gfp::Fp<PRIME_257>, _>(
         c,
@@ -417,6 +471,9 @@ criterion_group! {
         bench_gemm_fp_65537,
         bench_gemm_fp_m31,
         bench_gemm_fp_p62,
+    bench_gemm_fp_p32,
+    bench_gemm_fp_p48,
+    bench_gemm_fp_p63,
         bench_gemm_gf2m8,
         bench_gemm_gf2m16
 }
