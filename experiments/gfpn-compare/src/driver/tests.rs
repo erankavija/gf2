@@ -92,6 +92,8 @@ if behavior == 'fail': sys.exit(1)
 if behavior == 'garbage':
     print('not json'); sys.exit(0)
 if behavior == 'sleep': time.sleep(2)
+if behavior == 'one-round' and k >= 2: time.sleep(10)
+if behavior == 'no-round' and k >= 1: time.sleep(10)
 if behavior == 'fail-timing' and k > 0: sys.exit(1)
 out = pathlib.Path(args['--out'])
 shutil.copytree(source, out)
@@ -173,6 +175,7 @@ print(json.dumps(reply))
             identity: &self.identity,
             variants,
             affinity: self.cpus.affinity(Budget::OneCore),
+            mode: Mode::Window,
             deadline: Instant::now() + Duration::from_secs(10),
             minimum_ms: 0,
         }
@@ -232,6 +235,19 @@ fn arm_configs_reject_unknown_pairs_by_name() {
 }
 
 #[test]
+fn window_configuration_encoding_is_pinned() {
+    let arms_file = include_str!("../../arms.json").replace("${GF2_EXT_ROOT}", "./fixed-root");
+    let arms = arm_configs(arms_file.as_bytes()).unwrap();
+    let cpus = CpuSet::parse("2,4-5").unwrap();
+    let encoding = serde_json::to_vec(&configuration(&arms, &cpus)).unwrap();
+    let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
+    assert_eq!(
+        digest,
+        "\"bb2a446873368c237cba7042de95ca40a8feb23e36ebea06c017c09d4b4deac1\""
+    );
+}
+
+#[test]
 fn stubs_exclude_bad_arms_and_select_fastest_median_in_rotating_rounds() {
     let mut h = Harness::new(Operation::Gemm);
     let arms = vec![
@@ -279,6 +295,92 @@ fn stubs_exclude_bad_arms_and_select_fastest_median_in_rotating_rounds() {
             .count(),
         15
     );
+    assert_eq!(completed_rounds(&unit), 5);
+}
+
+#[test]
+fn indication_deadline_keeps_one_complete_round() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "one-round", &[1]),
+        h.stub("reference", "one-round", &[1]),
+    ];
+    let unit = Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants: arms,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Indication,
+        deadline: Instant::now() + Duration::from_secs(3),
+        minimum_ms: 0,
+    }
+    .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+    .unwrap();
+
+    assert_eq!(unit.ratio, Some(1.), "{unit:?}");
+    assert_eq!(completed_rounds(&unit), 1);
+    assert!(!unit.complete);
+    assert!(unit.failure.is_none());
+    assert_eq!(unit.samples.len(), 2);
+    assert!(unit.samples.iter().all(|sample| sample.round == 0));
+    assert!(h.events().iter().any(|event| matches!(event,
+        Event::Unit { unit } if !unit.complete && unit.samples.len() == 2
+    )));
+}
+
+#[test]
+fn indication_deadline_before_first_round_has_no_ratio() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "no-round", &[1]),
+        h.stub("reference", "no-round", &[1]),
+    ];
+    let unit = Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants: arms,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Indication,
+        deadline: Instant::now() + Duration::from_secs(2),
+        minimum_ms: 0,
+    }
+    .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+    .unwrap();
+
+    assert_eq!(unit.ratio, None);
+    assert_eq!(completed_rounds(&unit), 0);
+    assert!(!unit.complete);
+    assert!(unit
+        .failure
+        .as_deref()
+        .is_some_and(|failure| failure.contains("deadline exceeded")));
+}
+
+#[test]
+fn window_deadline_after_one_round_remains_incomplete() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "one-round", &[1]),
+        h.stub("reference", "one-round", &[1]),
+    ];
+    let unit = Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants: arms,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Window,
+        deadline: Instant::now() + Duration::from_secs(3),
+        minimum_ms: 0,
+    }
+    .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
+    .unwrap();
+
+    assert_eq!(unit.ratio, None);
+    assert!(!unit.complete);
+    assert!(unit
+        .failure
+        .as_deref()
+        .is_some_and(|failure| failure.contains("deadline exceeded")));
 }
 
 #[test]
@@ -421,6 +523,7 @@ fn child_deadline_and_sample_floor_are_enforced() {
         identity: &h.identity,
         variants: vec![gf2],
         affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Window,
         deadline: Instant::now() + Duration::from_millis(100),
         minimum_ms: 0,
     }

@@ -237,6 +237,22 @@ fn rounds(longest_ns: f64) -> usize {
         5
     }
 }
+fn completed_rounds(unit: &Unit) -> usize {
+    let eligible = unit
+        .checks
+        .iter()
+        .filter(|check| matches!(check.outcome, Check::Eligible))
+        .count();
+    unit.samples.len().checked_div(eligible).unwrap_or_default()
+}
+fn configuration(arms: &[ArmConfig], cpus: &CpuSet) -> serde_json::Value {
+    serde_json::json!({
+        "arms": arms,
+        "grid": cells(),
+        "fields": crate::Field::ALL.iter().map(|field| field.spec()).collect::<Vec<_>>(),
+        "cpus": cpus.0,
+    })
+}
 
 fn executable(text: &str) -> PathBuf {
     let path = PathBuf::from(text);
@@ -514,6 +530,7 @@ struct Engine<'a> {
     identity: &'a Identity,
     variants: Vec<Variant>,
     affinity: String,
+    mode: Mode,
     deadline: Instant,
     minimum_ms: u64,
 }
@@ -636,6 +653,16 @@ impl Engine<'_> {
                     );
                     let time = match result {
                         Ok(Ok(time)) => time,
+                        Err(error)
+                            if matches!(self.mode, Mode::Indication)
+                                && error.to_string() == "deadline exceeded" =>
+                        {
+                            let completed = completed_rounds(&unit);
+                            if completed == 0 {
+                                unit.failure = Some(error.to_string());
+                            }
+                            break 'timing;
+                        }
                         other => {
                             unit.failure = Some(match other {
                                 Ok(Err(reason)) => reason,
@@ -663,13 +690,14 @@ impl Engine<'_> {
                 }
             }
         }
-        if unit.failure.is_none() {
+        let completed = completed_rounds(&unit);
+        if unit.failure.is_none() && completed > 0 {
             for &index in &eligible {
                 let arm = &self.variants[index];
                 let samples: Vec<_> = unit
                     .samples
                     .iter()
-                    .filter(|s| s.arm == arm.name)
+                    .filter(|s| s.arm == arm.name && s.round < completed)
                     .map(|s| s.ns_per_call)
                     .collect();
                 unit.medians_ns.insert(arm.name.clone(), median(&samples));
@@ -685,7 +713,7 @@ impl Engine<'_> {
                     unit.medians_ns[&self.variants[0].name] / unit.medians_ns[&denominator.name],
                 );
             }
-            unit.complete = true;
+            unit.complete = completed == rounds(longest);
         }
         self.log.append(&Event::Unit {
             unit: Box::new(unit.clone()),
@@ -896,7 +924,7 @@ pub fn compare_main() -> Result<()> {
         },
         Mode::Window => CpuSet::current()?,
     };
-    let configuration = serde_json::json!({"arms": &arms, "grid": cells(), "fields": crate::Field::ALL.iter().map(|f| f.spec()).collect::<Vec<_>>(), "cpus": cpus.0});
+    let configuration = configuration(&arms, &cpus);
     let run = RunRecord::observe(
         &root,
         Sha256Digest::of(&serde_json::to_vec(&configuration)?),
@@ -1030,6 +1058,7 @@ pub fn compare_main() -> Result<()> {
                     identity: &identity,
                     variants: variants(&gf2, &arms, &identity, budget, &cpus, cell),
                     affinity: cpus.affinity(budget),
+                    mode,
                     deadline,
                     minimum_ms: 100,
                 }
@@ -1039,8 +1068,13 @@ pub fn compare_main() -> Result<()> {
                 Mode::Indication => "indication",
                 Mode::Window => "window",
             };
+            let round_label = if matches!(mode, Mode::Indication) {
+                format!(" rounds={}", completed_rounds(&unit))
+            } else {
+                String::new()
+            };
             println!(
-                "{label} {} {} ratio={} denominator={:?}{}",
+                "{label} {} {} ratio={} denominator={:?}{}{round_label}",
                 cell.id(),
                 serde_json::to_string(&budget)?,
                 unit.ratio
@@ -1055,7 +1089,9 @@ pub fn compare_main() -> Result<()> {
             if unit.failure.is_some() {
                 failures += 1;
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline
+                && !(matches!(mode, Mode::Indication) && unit.ratio.is_some())
+            {
                 return Err("deadline exceeded; units remain; log is resumable".into());
             }
         }
