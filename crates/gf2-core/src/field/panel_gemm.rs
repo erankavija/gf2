@@ -661,38 +661,7 @@ impl<B: FiniteField> EvaluationPlan<B> {
         infinity[d - 1] = one.clone();
         evaluation.push(infinity);
 
-        // Each column reconstructs one point value. Subtracting x_j^q times
-        // the finite Lagrange column from the infinity column removes the
-        // known leading term before finite interpolation.
-        let mut interpolation = vec![vec![zero.clone(); r]; r];
-        interpolation[q][q] = one.clone();
-        for (j, point) in points.iter().enumerate() {
-            let mut polynomial = vec![zero.clone(); r];
-            polynomial[0] = one.clone();
-            let mut degree = 0;
-            let mut denominator = one.clone();
-            for (l, other) in points.iter().enumerate() {
-                if j == l {
-                    continue;
-                }
-                for h in (0..=degree).rev() {
-                    polynomial[h + 1] = polynomial[h + 1].clone() + &polynomial[h];
-                    polynomial[h] = -polynomial[h].clone() * other;
-                }
-                degree += 1;
-                denominator = denominator * (point.clone() - other);
-            }
-            let inverse = denominator.inv().expect("distinct evaluation points");
-            let mut leading_value = one.clone();
-            for _ in 0..q {
-                leading_value = leading_value * point;
-            }
-            for h in 0..q {
-                let weight = polynomial[h].clone() * &inverse;
-                interpolation[h][j] = weight.clone();
-                interpolation[h][q] = interpolation[h][q].clone() - weight * &leading_value;
-            }
-        }
+        let interpolation = interpolation_matrix(&points, &zero);
         // Each row is one polynomial coefficient. Reuse the production
         // descending fold on these rows to compose it with interpolation.
         let mut rows: Vec<_> = interpolation
@@ -723,6 +692,54 @@ impl<B: FiniteField> EvaluationPlan<B> {
                 .enumerate()
                 .all(|(i, f)| *f == sample.modulus_coefficient(i))
     }
+}
+
+/// The unfolded $(2d-1) \times (2d-1)$ interpolation matrix $W$ of
+/// [`EvaluationPlan::new`], row-major, for the $q = 2d-2$ distinct finite
+/// `points`: applied to the point products, finite points first and
+/// infinity last, it gives the $2d-1$ coefficients of the polynomial product.
+///
+/// # Panics
+///
+/// Panics if two points coincide.
+#[cfg(not(verify_lean))]
+fn interpolation_matrix<B: FiniteField>(points: &[B], zero: &B) -> Vec<Vec<B>> {
+    let q = points.len();
+    let r = q + 1;
+    let one = zero.one_like();
+    // Each column reconstructs one point value. Subtracting x_j^q times
+    // the finite Lagrange column from the infinity column removes the
+    // known leading term before finite interpolation.
+    let mut interpolation = vec![vec![zero.clone(); r]; r];
+    interpolation[q][q] = one.clone();
+    for (j, point) in points.iter().enumerate() {
+        let mut polynomial = vec![zero.clone(); r];
+        polynomial[0] = one.clone();
+        let mut degree = 0;
+        let mut denominator = one.clone();
+        for (l, other) in points.iter().enumerate() {
+            if j == l {
+                continue;
+            }
+            for h in (0..=degree).rev() {
+                polynomial[h + 1] = polynomial[h + 1].clone() + &polynomial[h];
+                polynomial[h] = -polynomial[h].clone() * other;
+            }
+            degree += 1;
+            denominator = denominator * (point.clone() - other);
+        }
+        let inverse = denominator.inv().expect("distinct evaluation points");
+        let mut leading_value = one.clone();
+        for _ in 0..q {
+            leading_value = leading_value * point;
+        }
+        for h in 0..q {
+            let weight = polynomial[h].clone() * &inverse;
+            interpolation[h][j] = weight.clone();
+            interpolation[h][q] = interpolation[h][q].clone() - weight * &leading_value;
+        }
+    }
+    interpolation
 }
 
 #[cfg(not(verify_lean))]
@@ -1054,5 +1071,282 @@ pub fn last_panel_observation() -> Option<PanelRoute> {
                 PanelAlgorithm::EvaluationInterpolation
             },
         }),
+    }
+}
+
+#[cfg(all(test, not(verify_lean)))]
+mod tests {
+    //! Refinement anchors of `Gf2Core.Proofs.PanelProduct` for the private
+    //! steps `karatsuba`, `fold` and `interpolation_matrix`.
+
+    use super::*;
+    use crate::field::FieldPoly;
+    use crate::gfp::Fp;
+    use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
+
+    /// $p_{62} = 2^{62} - 57$, stored in Montgomery form.
+    const P62: u64 = 4_611_686_018_427_387_847;
+
+    /// The monic modulus $t^R + \sum_{i<R} (i + 2) t^i$, reducible or not:
+    /// every low coefficient is nonzero for $P > R + 1$, so no fold step is
+    /// skipped.
+    struct Dense<const P: u64>;
+
+    impl<const R: usize, const P: u64> ConstQuotientConfig<R> for Dense<P> {
+        type BaseField = Fp<P>;
+        const MODULUS: [Fp<P>; R] = {
+            let mut coefficients = [Fp::new(0); R];
+            let mut i = 0;
+            while i < R {
+                coefficients[i] = Fp::new(i as u64 + 2);
+                i += 1;
+            }
+            coefficients
+        };
+    }
+
+    fn mix(state: u64) -> u64 {
+        let mut z = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// `p - 1` for every seed divisible by 7, uniform otherwise.
+    fn coordinate<const P: u64>(seed: u64) -> Fp<P> {
+        if seed.is_multiple_of(7) {
+            Fp::new(P - 1)
+        } else {
+            Fp::new(mix(seed) % P)
+        }
+    }
+
+    fn random_matrix<const P: u64>(rows: usize, cols: usize, salt: u64) -> FieldMatrix<Fp<P>> {
+        let mut out = FieldMatrix::new(rows, cols, Fp::new(0));
+        for r in 0..rows {
+            for c in 0..cols {
+                out.set(
+                    r,
+                    c,
+                    coordinate(salt.wrapping_mul(1009) + (r * cols + c) as u64),
+                );
+            }
+        }
+        out
+    }
+
+    fn naive_product<const P: u64>(
+        x: &FieldMatrix<Fp<P>>,
+        y: &FieldMatrix<Fp<P>>,
+    ) -> FieldMatrix<Fp<P>> {
+        let mut out = FieldMatrix::new(x.rows(), y.cols(), Fp::new(0));
+        for i in 0..x.rows() {
+            for j in 0..y.cols() {
+                let mut cell = Fp::new(0);
+                for l in 0..x.cols() {
+                    cell += x.get(i, l) * y.get(l, j);
+                }
+                out.set(i, j, cell);
+            }
+        }
+        out
+    }
+
+    fn check_karatsuba<const P: u64>(d: usize, (m, k, n): (usize, usize, usize), salt: u64) {
+        let zero = Fp::<P>::new(0);
+        let a: Vec<_> = (0..d)
+            .map(|s| random_matrix::<P>(m, k, salt + s as u64))
+            .collect();
+        let b: Vec<_> = (0..d)
+            .map(|t| random_matrix::<P>(k, n, salt + 100 + t as u64))
+            .collect();
+        let mut products = 0;
+        let coefficients = karatsuba(&a, &b, &zero, &mut products, false);
+        assert_eq!(products, base_product_count(d), "d = {d}");
+        assert_eq!(coefficients.len(), 2 * d - 1, "d = {d}");
+        for (h, coefficient) in coefficients.iter().enumerate() {
+            let mut schoolbook = FieldMatrix::new(m, n, zero);
+            for (s, a_s) in a.iter().enumerate() {
+                for (t, b_t) in b.iter().enumerate() {
+                    if s + t == h {
+                        add_assign(&mut schoolbook, &naive_product(a_s, b_t));
+                    }
+                }
+            }
+            assert_eq!(coefficient, &schoolbook, "d = {d}, h = {h}");
+        }
+    }
+
+    /// L-K1, L-K2, L-K3: the `2d - 1` matrices of `karatsuba` are
+    /// $\sum_{s+t=h} A_s B_t$, through the explicit arms `d = 2, 3` and the
+    /// recursive split at `d = 4` (equal halves) and `d = 5` (a shorter high
+    /// half, whose missing terms read as zero).
+    #[test]
+    fn karatsuba_matches_schoolbook_convolution() {
+        for d in 1..=5 {
+            for shape in [(1, 1, 1), (2, 3, 4), (3, 1, 2)] {
+                check_karatsuba::<P62>(d, shape, 7 * d as u64);
+                check_karatsuba::<11>(d, shape, 13 * d as u64);
+            }
+        }
+    }
+
+    fn modulus_polynomial<const R: usize, const P: u64>() -> FieldPoly<Fp<P>> {
+        let template = ConstQuotient::<R, Dense<P>>::new([Fp::new(0); R]);
+        let mut coefficients: Vec<_> = (0..R).map(|i| template.modulus_coefficient(i)).collect();
+        coefficients.push(Fp::new(1));
+        FieldPoly::new(coefficients)
+    }
+
+    fn folded<const R: usize, const P: u64>(
+        coefficients: &[FieldMatrix<Fp<P>>],
+    ) -> Vec<FieldMatrix<Fp<P>>> {
+        let template = ConstQuotient::<R, Dense<P>>::new([Fp::new(0); R]);
+        let mut out = coefficients.to_vec();
+        fold(&template, R, &mut out, &Fp::new(0));
+        out.truncate(R);
+        out
+    }
+
+    fn check_fold<const R: usize, const P: u64>(salt: u64) {
+        let (rows, cols) = (2, 3);
+        let zero = Fp::<P>::new(0);
+        let modulus = modulus_polynomial::<R, P>();
+        let input = |salt: u64| -> Vec<_> {
+            (0..2 * R - 1)
+                .map(|h| random_matrix::<P>(rows, cols, salt + h as u64))
+                .collect()
+        };
+        let x = input(salt);
+        let y = input(salt + 50);
+        let fx = folded::<R, P>(&x);
+        // L-F1: entrywise, the fold is the remainder by the monic modulus.
+        for r in 0..rows {
+            for c in 0..cols {
+                let entry = FieldPoly::new(x.iter().map(|m| m.get(r, c)).collect());
+                let (_, remainder) = entry.div_rem(&modulus);
+                for (i, coefficient) in fx.iter().enumerate() {
+                    assert_eq!(
+                        coefficient.get(r, c),
+                        remainder.coeff_or_zero(i, &zero),
+                        "R = {R}, entry ({r}, {c}), coefficient {i}"
+                    );
+                }
+            }
+        }
+        // L-F2: the fold of a linear combination is the combination of the folds.
+        let (u, v) = (coordinate::<P>(salt + 1), coordinate::<P>(salt + 2));
+        let combined: Vec<_> = x
+            .iter()
+            .zip(&y)
+            .map(|(p, q)| {
+                let mut out = FieldMatrix::new(rows, cols, zero);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        out.set(r, c, u * p.get(r, c) + v * q.get(r, c));
+                    }
+                }
+                out
+            })
+            .collect();
+        let fy = folded::<R, P>(&y);
+        for (i, coefficient) in folded::<R, P>(&combined).iter().enumerate() {
+            for r in 0..rows {
+                for c in 0..cols {
+                    assert_eq!(
+                        coefficient.get(r, c),
+                        u * fx[i].get(r, c) + v * fy[i].get(r, c),
+                        "R = {R}, entry ({r}, {c}), coefficient {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// L-F1, L-F2: `fold` of `2d - 1` coefficient matrices leaves, entrywise,
+    /// the remainder by the monic modulus from `FieldPoly::div_rem`, and is
+    /// linear in its input.
+    #[test]
+    fn fold_matches_reference_reduction() {
+        check_fold::<1, P62>(1);
+        check_fold::<2, P62>(2);
+        check_fold::<3, P62>(3);
+        check_fold::<4, P62>(4);
+        check_fold::<5, P62>(5);
+        check_fold::<2, 11>(6);
+        check_fold::<3, 11>(7);
+        check_fold::<5, 11>(8);
+    }
+
+    fn check_interpolation<const R: usize, const P: u64>(salt: u64) {
+        let d = R;
+        let q = 2 * d - 2;
+        let zero = Fp::<P>::new(0);
+        let template = ConstQuotient::<R, Dense<P>>::new([Fp::new(0); R]);
+        let plan = EvaluationPlan::new(&template);
+        let points: Vec<_> = (0..q).map(|j| Fp::<P>::new(j as u64)).collect();
+        let modulus = modulus_polynomial::<R, P>();
+        let unfolded = interpolation_matrix(&points, &zero);
+        for trial in 0..4 {
+            let a: Vec<_> = (0..d)
+                .map(|s| coordinate::<P>(salt + 10 * trial + s as u64))
+                .collect();
+            let b: Vec<_> = (0..d)
+                .map(|t| coordinate::<P>(salt + 10 * trial + 5 + t as u64))
+                .collect();
+            // The point products: a(x_j) b(x_j) at x_j = j, then a_{d-1} b_{d-1}.
+            let horner = |c: &[Fp<P>], x: Fp<P>| c.iter().rev().fold(zero, |acc, y| acc * x + *y);
+            let mut values: Vec<_> = points
+                .iter()
+                .map(|&x| horner(&a, x) * horner(&b, x))
+                .collect();
+            values.push(a[d - 1] * b[d - 1]);
+            for (row, value) in plan.evaluation.iter().zip(&values) {
+                let ev = |c: &[Fp<P>]| row.iter().zip(c).fold(zero, |acc, (w, y)| acc + *w * *y);
+                assert_eq!(ev(&a) * ev(&b), *value, "R = {R}: evaluation row");
+            }
+            let product = FieldPoly::new(a.clone()).mul(&FieldPoly::new(b.clone()));
+            // L-E2: the unfolded matrix gives the 2d - 1 unreduced coefficients.
+            for (h, row) in unfolded.iter().enumerate() {
+                let coefficient = row
+                    .iter()
+                    .zip(&values)
+                    .fold(zero, |acc, (w, y)| acc + *w * *y);
+                assert_eq!(
+                    coefficient,
+                    product.coeff_or_zero(h, &zero),
+                    "R = {R}: unreduced coefficient {h}"
+                );
+            }
+            // L-E2 with L-F1, L-F2: the cached folded matrix gives the reduced ones.
+            let (_, reduced) = product.div_rem(&modulus);
+            for i in 0..d {
+                let coefficient = (0..=q).fold(zero, |acc, j| {
+                    acc + plan.recombination.get(i, j) * values[j]
+                });
+                assert_eq!(
+                    coefficient,
+                    reduced.coeff_or_zero(i, &zero),
+                    "R = {R}: reduced coefficient {i}"
+                );
+            }
+        }
+    }
+
+    /// L-E2 and its composition with the fold: for the `2d - 2` finite points
+    /// `0, 1, …` and infinity, the interpolation matrix `EvaluationPlan::new`
+    /// builds before its fold maps the point products of random `a`, `b` of
+    /// degree below `d` to the coefficients of `a b`, and the cached folded
+    /// matrix maps them to `a b` reduced by the modulus.
+    #[test]
+    fn evaluation_plan_satisfies_interpolation_identity() {
+        check_interpolation::<1, 11>(1);
+        check_interpolation::<2, 11>(2);
+        check_interpolation::<3, 11>(3);
+        check_interpolation::<4, 11>(4);
+        check_interpolation::<5, 11>(5);
+        check_interpolation::<2, P62>(6);
+        check_interpolation::<4, P62>(7);
+        check_interpolation::<5, P62>(8);
     }
 }
