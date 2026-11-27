@@ -212,11 +212,13 @@ Each object has exactly these members:
 | `name` | Unique configuration name using letters, digits, `-`, `_` or `.`; `gf2` is reserved. |
 | `command` | Nonempty argv array, with the executable first; no shell interpretation. |
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
+| `pairs` | Optional nonempty array of `"<operation>/<field>"` pairs; absent selects every pair. |
 
 `${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
 resolve from the repository root when using `run.sh`;
 a bare executable name resolves through `PATH`. Missing executables are logged
-`ineligible` with reason `absent`. Worker variants are derived by the driver,
+`ineligible` with reason `absent`; pairs outside an arm's selection are logged
+`ineligible` with reason `not-selected`. Worker variants are derived by the driver,
 never separate configuration entries.
 
 The executable receives the gf2 arm's unchanged interface:

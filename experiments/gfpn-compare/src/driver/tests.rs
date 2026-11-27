@@ -134,6 +134,39 @@ print(json.dumps(reply))
             unavailable: None,
         }
     }
+    fn configured_variants(
+        &mut self,
+        gf2: Variant,
+        reference: Variant,
+        pairs: Option<Vec<String>>,
+    ) -> Vec<Variant> {
+        let name = reference.reference.clone().unwrap();
+        self.identity.references.insert(
+            name.clone(),
+            ReferenceIdentity {
+                executable: BinaryIdentity {
+                    sha256: Some(Sha256Digest::of(b"present")),
+                },
+                libraries: vec![],
+            },
+        );
+        let config = ArmConfig {
+            name,
+            command: reference.command,
+            denominator: reference.denominator,
+            pairs,
+        };
+        let mut result = variants(
+            Path::new("gf2"),
+            &[config],
+            &self.identity,
+            Budget::OneCore,
+            &self.cpus,
+            self.cell,
+        );
+        result[0] = gf2;
+        result
+    }
     fn measure(&mut self, variants: Vec<Variant>) -> Unit {
         Engine {
             log: &mut self.log,
@@ -149,6 +182,54 @@ print(json.dumps(reply))
     fn events(&self) -> Vec<Event> {
         ExecutionLog::read(&self.root.path().join("execution.jsonl")).unwrap()
     }
+}
+
+#[test]
+fn pair_filter_checks_selected_cells_and_skips_other_pairs() {
+    let mut gemm = Harness::new(Operation::Gemm);
+    let gf2 = gemm.stub("gf2", "good", &[1]);
+    let selected = gemm.stub("selected", "good", &[1]);
+    let variants = gemm.configured_variants(gf2, selected, Some(vec!["gemm/7^2".into()]));
+    let unit = gemm.measure(variants);
+    assert!(matches!(unit.checks[1].outcome, Check::Eligible));
+
+    let mut charpoly = Harness::new(Operation::Charpoly);
+    let gf2 = charpoly.stub("gf2", "good", &[1]);
+    let excluded = charpoly.stub("excluded", "fail", &[1]);
+    let variants = charpoly.configured_variants(gf2, excluded, Some(vec!["gemm/7^2".into()]));
+    let count = PathBuf::from(format!("{}.count", variants[1].command[0]));
+    let unit = charpoly.measure(variants);
+    assert!(matches!(
+        &unit.checks[1].outcome,
+        Check::Ineligible { reason } if reason == "not-selected"
+    ));
+    assert!(!count.exists(), "unselected arm command was executed");
+}
+
+#[test]
+fn arm_without_pairs_remains_eligible() {
+    let mut h = Harness::new(Operation::Gemm);
+    let reference = h.stub("reference", "good", &[1]);
+    let count = PathBuf::from(format!("{}.count", reference.command[0]));
+    let gf2 = h.stub("gf2", "good", &[1]);
+    let variants = h.configured_variants(gf2, reference, None);
+    let unit = h.measure(variants);
+    assert!(matches!(unit.checks[1].outcome, Check::Eligible));
+    assert!(count.exists());
+}
+
+#[test]
+fn arm_configs_reject_unknown_pairs_by_name() {
+    let error = arm_configs(
+        br#"[{"name":"reference","command":["true"],"denominator":"native","pairs":["gemm/not-a-field"]}]"#,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("gemm/not-a-field"));
+    let error = arm_configs(
+        br#"[{"name":"reference","command":["true"],"denominator":"native","pairs":[]}]"#,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("nonempty"));
 }
 
 #[test]
@@ -269,6 +350,7 @@ fn fallback_denominator_and_budget_variants() {
         name: ArmName("reference".into()),
         command: vec!["absent".into()],
         denominator: DenominatorKind::Fallback,
+        pairs: None,
     };
     h.identity.references.insert(
         config.name.clone(),

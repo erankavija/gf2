@@ -52,6 +52,8 @@ struct ArmConfig {
     name: ArmName,
     command: Vec<String>,
     denominator: DenominatorKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pairs: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +298,17 @@ fn expand(text: &str) -> Result<String> {
 }
 fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
     let mut arms: Vec<ArmConfig> = serde_json::from_slice(bytes)?;
+    let known_pairs: BTreeSet<_> = cells()
+        .into_iter()
+        .map(|cell| {
+            let parts = cell.id();
+            let (field, operation_and_cell) = parts.split_once('/').expect("cell id has a field");
+            let (operation, _) = operation_and_cell
+                .split_once('/')
+                .expect("cell id has an operation");
+            format!("{operation}/{field}")
+        })
+        .collect();
     let mut names = BTreeSet::new();
     for arm in &mut arms {
         if arm.name.0.is_empty()
@@ -310,6 +323,16 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
             || arm.denominator == DenominatorKind::None
         {
             return Err("invalid or duplicate arm configuration".into());
+        }
+        if let Some(pairs) = &arm.pairs {
+            if pairs.is_empty() {
+                return Err(format!("arm {} pairs must be nonempty", arm.name.0).into());
+            }
+            for pair in pairs {
+                if !known_pairs.contains(pair) {
+                    return Err(format!("unknown pair {pair:?} in arm {}", arm.name.0).into());
+                }
+            }
         }
         arm.command = arm
             .command
@@ -347,7 +370,18 @@ fn variants(
         };
         for (index, worker) in workers.into_iter().enumerate() {
             let id = &identity.references[&arm.name];
-            let unavailable = if id.executable.sha256.is_none() {
+            let cell_id = cell.id();
+            let mut parts = cell_id.split('/');
+            let field = parts.next().expect("cell id has a field");
+            let operation = parts.next().expect("cell id has an operation");
+            let pair = format!("{operation}/{field}");
+            let unavailable = if arm
+                .pairs
+                .as_ref()
+                .is_some_and(|pairs| !pairs.contains(&pair))
+            {
+                Some("not-selected".into())
+            } else if id.executable.sha256.is_none() {
                 Some("absent".into())
             } else if id.libraries.iter().any(|lib| lib.sha256.is_none()) {
                 Some("absent library".into())
@@ -514,7 +548,11 @@ impl Engine<'_> {
         for (index, variant) in self.variants.iter().enumerate() {
             let out = workspace.join(format!("arm-{index}"));
             let mut workers = None;
-            let outcome = if unit.failure.is_some() {
+            let outcome = if variant.unavailable.as_deref() == Some("not-selected") {
+                Check::Ineligible {
+                    reason: "not-selected".into(),
+                }
+            } else if unit.failure.is_some() {
                 Check::Failed {
                     reason: "gf2 failed its check; comparison unavailable".into(),
                 }
