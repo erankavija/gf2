@@ -1745,7 +1745,8 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// the fallback is `dot_product_slices`. An extension carrier
 /// ([`crate::field::panel_gemm::PanelCarrier`]) whose product reaches
 /// [`crate::field::panel_gemm::structural_min_volume`] runs it as
-/// `K(d)` base-field `gemm` calls on coefficient panels;
+/// base-field `gemm` calls on coefficient panels, with the algorithm and count
+/// reported by [`crate::field::panel_gemm::panel_route`];
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
 /// per-cell route.
 ///
@@ -1768,7 +1769,9 @@ pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatr
 /// [`crate::field::panel_gemm`] taken under `threshold`:
 /// [`PanelThreshold::Generic`] forces the per-cell route below, and
 /// [`PanelThreshold::MinVolume`] replaces the structural threshold. Fields
-/// that are not extension carriers ignore `threshold`.
+/// that are not extension carriers ignore `threshold`. [`PanelThreshold::Karatsuba`]
+/// and [`PanelThreshold::EvaluationInterpolation`] force the named algorithm
+/// at every non-empty shape; evaluation requires `p >= 2d - 2`.
 ///
 /// # Panics
 ///

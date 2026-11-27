@@ -7,7 +7,7 @@ use gf2_core::field::matrix::{
 };
 use gf2_core::field::panel_gemm::{
     base_product_count, fused_panel_route, last_panel_observation, reset_panel_observation,
-    structural_min_volume, PanelCarrier, PanelRoute,
+    structural_min_volume, PanelAlgorithm, PanelCarrier, PanelRoute,
 };
 use gf2_core::field::{ConstField, FieldPoly};
 use gf2_core::gfp::Fp;
@@ -65,6 +65,60 @@ impl ConstQuotientConfig<2> for Mersenne31Modulus {
     const MODULUS: [Fp<M31>; 2] = [Fp::new(1), Fp::new(0)];
 }
 
+fn enough_points<F: PanelCarrier>(sample: &F) -> bool {
+    let mut point = sample.coefficient(0).zero_like();
+    let one = point.one_like();
+    (0..2 * sample.relative_degree().saturating_sub(1)).all(|i| {
+        let distinct = i == 0 || !point.is_zero();
+        point += &one;
+        distinct
+    })
+}
+
+fn panel_thresholds<F: PanelCarrier>(sample: &F) -> Vec<PanelThreshold> {
+    let mut thresholds = vec![PanelThreshold::MinVolume(0)];
+    if enough_points(sample) {
+        thresholds.push(PanelThreshold::Karatsuba);
+        thresholds.push(PanelThreshold::EvaluationInterpolation);
+    }
+    thresholds
+}
+
+fn default_algorithm<F: PanelCarrier>(sample: &F, m: usize, k: usize, n: usize) -> PanelAlgorithm {
+    if sample.relative_degree() >= 3
+        && enough_points(sample)
+        && F::Base::gemm_capability(m, k, n).lane_width <= 4
+    {
+        PanelAlgorithm::EvaluationInterpolation
+    } else {
+        PanelAlgorithm::Karatsuba
+    }
+}
+
+fn expected_panels<F: PanelCarrier>(
+    sample: &F,
+    threshold: PanelThreshold,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> PanelRoute {
+    let d = sample.relative_degree();
+    let algorithm = match threshold {
+        PanelThreshold::Karatsuba => PanelAlgorithm::Karatsuba,
+        PanelThreshold::EvaluationInterpolation => PanelAlgorithm::EvaluationInterpolation,
+        _ => default_algorithm(sample, m, k, n),
+    };
+    PanelRoute::Panels {
+        relative_degree: d,
+        base_products: if algorithm == PanelAlgorithm::EvaluationInterpolation {
+            2 * d - 1
+        } else {
+            base_product_count(d)
+        },
+        algorithm,
+    }
+}
+
 fn expected_structural_route<F: PanelCarrier>(
     sample: &F,
     m: usize,
@@ -82,7 +136,6 @@ fn expected_structural_route<F: PanelCarrier>(
 }
 
 fn check_structural_route<F: PanelCarrier>(zero: F) {
-    let d = zero.relative_degree();
     let a = FieldMatrix::new(64, 64, zero.one_like());
     let b = a.clone();
     let mut out = FieldMatrix::new(64, 64, zero.clone());
@@ -93,10 +146,13 @@ fn check_structural_route<F: PanelCarrier>(zero: F) {
     assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
     assert_eq!(
         last_panel_observation(),
-        (expected == GemmAxpyRoute::WholeGemm).then_some(PanelRoute::Panels {
-            relative_degree: d,
-            base_products: base_product_count(d),
-        }),
+        (expected == GemmAxpyRoute::WholeGemm).then_some(expected_panels(
+            &zero,
+            PanelThreshold::Structural,
+            64,
+            64,
+            64,
+        )),
     );
     let mut generic = FieldMatrix::new(64, 64, zero.clone());
     gemm_axpy_into_view_with_panel_threshold(
@@ -179,10 +235,13 @@ fn run_entry<F: PanelCarrier>(
     assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected_route));
     assert_eq!(
         last_panel_observation(),
-        (expected_route == GemmAxpyRoute::WholeGemm).then_some(PanelRoute::Panels {
-            relative_degree: sample.relative_degree(),
-            base_products: base_product_count(sample.relative_degree()),
-        })
+        (expected_route == GemmAxpyRoute::WholeGemm).then_some(expected_panels(
+            sample,
+            threshold,
+            a.rows(),
+            a.cols(),
+            b.cols(),
+        ))
     );
     out
 }
@@ -315,6 +374,10 @@ fn assert_coefficients<F: PanelCarrier>(got: &FieldMatrix<F>, expected: &FieldMa
 // scatter is independent of the panel implementation and checks the whole
 // parent, including every cell outside the offset destination view.
 fn conformance<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F) {
+    conformance_shapes(m, element, &BOUNDARIES);
+}
+
+fn conformance_shapes<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F, boundaries: &[usize]) {
     let zero = element(0).zero_like();
     let one = zero.one_like();
     let scalars = [zero.clone(), one.clone(), -one.clone(), element(3)];
@@ -322,8 +385,8 @@ fn conformance<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F) {
         scalars[3].inv().is_some(),
         "the general scalar must be a unit"
     );
-    for k in BOUNDARIES {
-        for n in BOUNDARIES {
+    for &k in boundaries {
+        for &n in boundaries {
             let a_parent = fixture(m + 3, k + 5, &element);
             let b_parent = fixture(k + 4, n + 3, &element);
             let before = fixture(m + 4, n + 5, &element);
@@ -370,62 +433,63 @@ fn conformance<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F) {
                                 );
                             }
                         }
-                        let mut got = before.clone();
-                        reset_panel_observation();
-                        reset_last_gemm_axpy_dispatch_route();
-                        match diagonals {
-                            None => gemm_axpy_into_view_with_panel_threshold(
-                                alpha.clone(),
-                                &a,
-                                &b,
-                                beta.clone(),
-                                got.submat_mut(2..m + 2, 3..n + 3),
-                                PanelThreshold::MinVolume(0),
-                            ),
-                            Some((da, db)) => gemm_axpy_into_view_diag_with_panel_threshold(
-                                da,
-                                alpha.clone(),
-                                &a,
-                                db,
-                                &b,
-                                beta.clone(),
-                                got.submat_mut(2..m + 2, 3..n + 3),
-                                PanelThreshold::MinVolume(0),
-                            ),
-                        }
-                        assert_coefficients(&got, &expected);
-                        if m > 0 && k > 0 && n > 0 {
-                            assert_eq!(
-                                last_gemm_axpy_dispatch_route(),
-                                Some(GemmAxpyRoute::WholeGemm)
-                            );
-                            assert_eq!(
-                                last_panel_observation(),
-                                Some(PanelRoute::Panels {
-                                    relative_degree: zero.relative_degree(),
-                                    base_products: base_product_count(zero.relative_degree()),
-                                })
-                            );
-                        } else {
-                            assert_eq!(last_panel_observation(), None);
+                        for threshold in panel_thresholds(&zero) {
+                            let mut got = before.clone();
+                            reset_panel_observation();
+                            reset_last_gemm_axpy_dispatch_route();
+                            match diagonals {
+                                None => gemm_axpy_into_view_with_panel_threshold(
+                                    alpha.clone(),
+                                    &a,
+                                    &b,
+                                    beta.clone(),
+                                    got.submat_mut(2..m + 2, 3..n + 3),
+                                    threshold,
+                                ),
+                                Some((da, db)) => gemm_axpy_into_view_diag_with_panel_threshold(
+                                    da,
+                                    alpha.clone(),
+                                    &a,
+                                    db,
+                                    &b,
+                                    beta.clone(),
+                                    got.submat_mut(2..m + 2, 3..n + 3),
+                                    threshold,
+                                ),
+                            }
+                            assert_coefficients(&got, &expected);
+                            if m > 0 && k > 0 && n > 0 {
+                                assert_eq!(
+                                    last_gemm_axpy_dispatch_route(),
+                                    Some(GemmAxpyRoute::WholeGemm)
+                                );
+                                assert_eq!(
+                                    last_panel_observation(),
+                                    Some(expected_panels(&zero, threshold, m, k, n))
+                                );
+                            } else {
+                                assert_eq!(last_panel_observation(), None);
+                            }
                         }
                     }
                 }
                 if diagonals.is_none() {
-                    let mut got = before.clone();
-                    gemm_into_view_with_panel_threshold(
-                        &a,
-                        &b,
-                        got.submat_mut(2..m + 2, 3..n + 3),
-                        PanelThreshold::MinVolume(0),
-                    );
-                    let mut expected = before.clone();
-                    for r in 0..m {
-                        for c in 0..n {
-                            expected.set(r + 2, c + 3, product.get(r, c));
+                    for threshold in panel_thresholds(&zero) {
+                        let mut got = before.clone();
+                        gemm_into_view_with_panel_threshold(
+                            &a,
+                            &b,
+                            got.submat_mut(2..m + 2, 3..n + 3),
+                            threshold,
+                        );
+                        let mut expected = before.clone();
+                        for r in 0..m {
+                            for c in 0..n {
+                                expected.set(r + 2, c + 3, product.get(r, c));
+                            }
                         }
+                        assert_coefficients(&got, &expected);
                     }
-                    assert_coefficients(&got, &expected);
                 }
             }
         }
@@ -573,6 +637,8 @@ fn threshold_contract<F: PanelCarrier>(zero: F) {
         PanelThreshold::Generic,
         PanelThreshold::MinVolume(64 * 64 * 64),
         PanelThreshold::MinVolume(64 * 64 * 64 + 1),
+        PanelThreshold::Karatsuba,
+        PanelThreshold::EvaluationInterpolation,
     ] {
         let expected = fused_panel_route(&zero, 64, 64, 64, threshold);
         for entry in 0..3 {
@@ -861,4 +927,44 @@ fn fused_panel_quiet_extension_solve_does_not_publish_observations() {
     assert_eq!(last_panel_observation(), None);
     assert_eq!(last_gemm_axpy_dispatch_route(), None);
     assert!(gemm_tile_observations().is_empty());
+}
+
+struct TowerCubic;
+impl ExtConfig for TowerCubic {
+    type BaseField = QuadraticExt<Beta3>;
+    const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(0), Fp::new(1));
+}
+struct Quintic3;
+impl ConstQuotientConfig<5> for Quintic3 {
+    type BaseField = Fp<3>;
+    const MODULUS: [Fp<3>; 5] = [Fp::new(1), Fp::new(2), Fp::new(0), Fp::new(0), Fp::new(0)];
+}
+struct Quartic62;
+impl ConstQuotientConfig<4> for Quartic62 {
+    type BaseField = Fp<P62>;
+    const MODULUS: [Fp<P62>; 4] = [Fp::new(2), Fp::new(1), Fp::new(0), Fp::new(0)];
+}
+
+#[test]
+fn both_fused_algorithms_fold_over_the_immediate_extension_base() {
+    let base = |s| QuadraticExt::<Beta3>::new(Fp::new(s), Fp::new(s + 1));
+    conformance_shapes(
+        3,
+        |s| CubicExt::<TowerCubic>::new(base(s), base(s + 2), base(s + 4)),
+        &[0, 1, 5],
+    );
+}
+
+#[test]
+fn fused_algorithms_match_for_quartic_and_insufficient_prime_points() {
+    conformance_shapes(
+        3,
+        |s| ConstQuotient::<4, Quartic62>::new(std::array::from_fn(|i| Fp::new(s + i as u64))),
+        &[0, 1, 5],
+    );
+    conformance_shapes(
+        3,
+        |s| ConstQuotient::<5, Quintic3>::new(std::array::from_fn(|i| Fp::new(s + i as u64))),
+        &[0, 1, 5],
+    );
 }
