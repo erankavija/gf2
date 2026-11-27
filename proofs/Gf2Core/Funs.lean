@@ -324,7 +324,7 @@ def gfp.specialized.classify
       else ok gfp.specialized.PrimeShape.Generic
 
 /-- [gf2_core::gfp::use_specialized_storage]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 24:0-37:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 26:0-39:1 -/
 def gfp.use_specialized_storage (p : Std.U64) : Result Bool := do
   if p = 2#u64
   then ok false
@@ -337,14 +337,14 @@ def gfp.use_specialized_storage (p : Std.U64) : Result Bool := do
     | gfp.specialized.PrimeShape.Generic => ok false
 
 /-- [gf2_core::gfp::{impl core::clone::Clone for gf2_core::gfp::Fp<P>}::clone]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:9-59:14
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:9-61:14
     Visibility: public -/
 def gfp.Fp.Insts.CoreCloneClone.clone
   {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
   ok self
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::clone::Clone for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:9-59:14 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:9-61:14 -/
 @[reducible]
 def gfp.Fp.Insts.CoreCloneClone (P : Std.U64) : core.clone.Clone (gfp.Fp P)
   := {
@@ -352,7 +352,7 @@ def gfp.Fp.Insts.CoreCloneClone (P : Std.U64) : core.clone.Clone (gfp.Fp P)
 }
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::marker::Copy for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:16-59:20 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:16-61:20 -/
 @[reducible]
 def gfp.Fp.Insts.CoreMarkerCopy (P : Std.U64) : core.marker.Copy (gfp.Fp P)
   := {
@@ -360,21 +360,21 @@ def gfp.Fp.Insts.CoreMarkerCopy (P : Std.U64) : core.marker.Copy (gfp.Fp P)
 }
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::marker::StructuralPartialEq for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:22-59:31 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:22-61:31 -/
 @[reducible]
 def gfp.Fp.Insts.CoreMarkerStructuralPartialEq (P : Std.U64) :
   core.marker.StructuralPartialEq (gfp.Fp P) := {
 }
 
 /-- [gf2_core::gfp::{impl core::cmp::PartialEq<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::eq]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:22-59:31
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:22-61:31
     Visibility: public -/
 def gfp.Fp.Insts.CoreCmpPartialEqFp.eq
   {P : Std.U64} (self : gfp.Fp P) (other : gfp.Fp P) : Result Bool := do
   ok (self = other)
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::cmp::PartialEq<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:22-59:31 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:22-61:31 -/
 @[reducible]
 def gfp.Fp.Insts.CoreCmpPartialEqFp (P : Std.U64) : core.cmp.PartialEq (gfp.Fp
   P) (gfp.Fp P) := {
@@ -382,14 +382,14 @@ def gfp.Fp.Insts.CoreCmpPartialEqFp (P : Std.U64) : core.cmp.PartialEq (gfp.Fp
 }
 
 /-- [gf2_core::gfp::{impl core::cmp::Eq for gf2_core::gfp::Fp<P>}::assert_fields_are_eq]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:33-59:35
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:33-61:35
     Visibility: public -/
 def gfp.Fp.Insts.CoreCmpEq.assert_fields_are_eq
   {P : Std.U64} (self : gfp.Fp P) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::cmp::Eq for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:33-59:35 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:33-61:35 -/
 @[reducible]
 def gfp.Fp.Insts.CoreCmpEq (P : Std.U64) : core.cmp.Eq (gfp.Fp P) := {
   partialEqInst := gfp.Fp.Insts.CoreCmpPartialEqFp P
@@ -397,7 +397,7 @@ def gfp.Fp.Insts.CoreCmpEq (P : Std.U64) : core.cmp.Eq (gfp.Fp P) := {
 }
 
 /-- [gf2_core::gfp::{impl core::hash::Hash for gf2_core::gfp::Fp<P>}::hash]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:37-59:41
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:37-61:41
     Visibility: public -/
 def gfp.Fp.Insts.CoreHashHash.hash
   {__H : Type _} {P : Std.U64} (corehashHasherInst : core.hash.Hasher __H)
@@ -407,7 +407,7 @@ def gfp.Fp.Insts.CoreHashHash.hash
   U64.Insts.CoreHashHash.hash corehashHasherInst self state
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::hash::Hash for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 59:37-59:41 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:37-61:41 -/
 @[reducible]
 def gfp.Fp.Insts.CoreHashHash (P : Std.U64) : core.hash.Hash (gfp.Fp P) := {
   hash := fun {H : Type} (corehashHasherInst : core.hash.Hasher H) =>
@@ -477,7 +477,7 @@ def gfp.montgomery.from_mont (P : Std.U64) (a : Std.U64) : Result Std.U64 := do
   gfp.montgomery.redc P i
 
 /-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::value]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 92:4-98:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 94:4-100:5
     Visibility: public -/
 def gfp.Fp.value {P : Std.U64} (self : gfp.Fp P) : Result Std.U64 := do
   if P = 2#u64
@@ -489,7 +489,7 @@ def gfp.Fp.value {P : Std.U64} (self : gfp.Fp P) : Result Std.U64 := do
     else gfp.montgomery.from_mont P self
 
 /-- [gf2_core::gfp::{impl core::fmt::Debug for gf2_core::gfp::Fp<P>}::fmt]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 63:4-65:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 65:4-67:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreFmtDebug.fmt
   {P : Std.U64} (self : gfp.Fp P) (f : core.fmt.Formatter) :
@@ -507,14 +507,14 @@ def gfp.Fp.Insts.CoreFmtDebug.fmt
   core.fmt.Formatter.write_fmt f a2
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::fmt::Debug for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 62:0-66:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 64:0-68:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreFmtDebug (P : Std.U64) : core.fmt.Debug (gfp.Fp P) := {
   fmt := gfp.Fp.Insts.CoreFmtDebug.fmt
 }
 
 /-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::VALIDATED]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 69:4-75:6 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 71:4-77:6 -/
 @[global_simps, irreducible]
 def gfp.Fp.VALIDATED (P : Std.U64) : Result Unit := do
   massert (P > 1#u64)
@@ -556,7 +556,7 @@ def gfp.montgomery.to_mont (P : Std.U64) (a : Std.U64) : Result Std.U64 := do
   gfp.montgomery.redc P i3
 
 /-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::new]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 79:4-88:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 81:4-90:5
     Visibility: public -/
 def gfp.Fp.new (P : Std.U64) (value : Std.U64) : Result (gfp.Fp P) := do
   gfp.Fp.VALIDATED P
@@ -571,12 +571,12 @@ def gfp.Fp.new (P : Std.U64) (value : Std.U64) : Result (gfp.Fp P) := do
          ok i
 
 /-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::raw_storage]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 110:4-112:5 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 112:4-114:5 -/
 def gfp.Fp.raw_storage {P : Std.U64} (self : gfp.Fp P) : Result Std.U64 := do
   ok self
 
 /-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::from_raw_storage]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 121:4-123:5 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 123:4-125:5 -/
 def gfp.Fp.from_raw_storage
   (P : Std.U64) (raw : Std.U64) : Result (gfp.Fp P) := do
   ok raw
@@ -595,7 +595,7 @@ def gfp.specialized.proth_reduce_u64
   x % p
 
 /-- [gf2_core::gfp::dispatch_proth_mul]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 161:0-177:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 163:0-179:1 -/
 def gfp.dispatch_proth_mul
   (k : Std.U64) (n : Std.U32) (a : Std.U64) (b : Std.U64) :
   Result Std.U64
@@ -778,7 +778,7 @@ def gfp.specialized.mersenne_reduce
       else ok sub
 
 /-- [gf2_core::gfp::dispatch_mersenne_mul]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 148:0-158:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 150:0-160:1 -/
 def gfp.dispatch_mersenne_mul
   (n : Std.U32) (a : Std.U64) (b : Std.U64) : Result Std.U64 := do
   match n with
@@ -800,7 +800,7 @@ def gfp.dispatch_mersenne_mul
     ok (UScalar.cast .U64 i4)
 
 /-- [gf2_core::gfp::specialized_mul]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 130:0-142:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 132:0-144:1 -/
 def gfp.specialized_mul
   (P : Std.U64) (a : Std.U64) (b : Std.U64) : Result Std.U64 := do
   let ps ← gfp.specialized.classify P
@@ -823,7 +823,7 @@ def gfp.specialized_mul
     ok (UScalar.cast .U64 i4)
 
 /-- [gf2_core::gfp::{impl core::fmt::Display for gf2_core::gfp::Fp<P>}::fmt]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 180:4-182:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 182:4-184:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreFmtDisplay.fmt
   {P : Std.U64} (self : gfp.Fp P) (f : core.fmt.Formatter) :
@@ -837,7 +837,7 @@ def gfp.Fp.Insts.CoreFmtDisplay.fmt
   core.fmt.Formatter.write_fmt f a1
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::fmt::Display for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 179:0-183:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 181:0-185:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreFmtDisplay (P : Std.U64) : core.fmt.Display (gfp.Fp P)
   := {
@@ -867,7 +867,7 @@ def gfp.montgomery.mont_add
   ok (core.num.U64.wrapping_add result correction)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Add<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 190:4-196:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 192:4-198:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithAddFpFp.add
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
@@ -879,7 +879,7 @@ def gfp.Fp.Insts.CoreOpsArithAddFpFp.add
        ok i
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 185:0-197:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 187:0-199:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithAddFpFp (P : Std.U64) : core.ops.arith.Add (gfp.Fp
   P) (gfp.Fp P) (gfp.Fp P) := {
@@ -907,7 +907,7 @@ def gfp.montgomery.mont_sub
   ok (core.num.U64.wrapping_add result correction)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Sub<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 204:4-210:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 206:4-212:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithSubFpFp.sub
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
@@ -919,7 +919,7 @@ def gfp.Fp.Insts.CoreOpsArithSubFpFp.sub
        ok i
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Sub<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 199:0-211:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 201:0-213:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithSubFpFp (P : Std.U64) : core.ops.arith.Sub (gfp.Fp
   P) (gfp.Fp P) (gfp.Fp P) := {
@@ -927,7 +927,7 @@ def gfp.Fp.Insts.CoreOpsArithSubFpFp (P : Std.U64) : core.ops.arith.Sub (gfp.Fp
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Mul<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 218:4-226:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 220:4-228:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
@@ -947,7 +947,7 @@ def gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
       ok i3
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Mul<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 213:0-227:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 215:0-229:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithMulFpFp (P : Std.U64) : core.ops.arith.Mul (gfp.Fp
   P) (gfp.Fp P) (gfp.Fp P) := {
@@ -955,7 +955,7 @@ def gfp.Fp.Insts.CoreOpsArithMulFpFp (P : Std.U64) : core.ops.arith.Mul (gfp.Fp
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::neg]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 235:4-241:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 237:4-243:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithNegFp.neg
   {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
@@ -965,7 +965,7 @@ def gfp.Fp.Insts.CoreOpsArithNegFp.neg
        ok i
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 229:0-242:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 231:0-244:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithNegFp (P : Std.U64) : core.ops.arith.Neg (gfp.Fp
   P) (gfp.Fp P) := {
@@ -1029,7 +1029,7 @@ def gfp.montgomery.mod_pow_mont
   gfp.montgomery.mod_pow_mont_loop P base exp result
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]: loop body 0:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 391:12-399:13
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 393:12-401:13
     Visibility: public -/
 @[rust_loop_body]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop.body
@@ -1052,7 +1052,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop.body
   else ok (done result)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]: loop 0:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 391:12-399:13
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 393:12-401:13
     Visibility: public -/
 @[rust_loop]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop
@@ -1066,7 +1066,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop
     (result, base, e)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 382:4-404:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 384:4-406:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
   {P : Std.U64} (self : gfp.Fp P) : Result (Option (gfp.Fp P)) := do
@@ -1090,7 +1090,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
         ok (some i1)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Div<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::div]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 258:4-260:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 260:4-262:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithDivFpFp.div
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
@@ -1099,7 +1099,7 @@ def gfp.Fp.Insts.CoreOpsArithDivFpFp.div
   gfp.Fp.Insts.CoreOpsArithMulFpFp.mul self f
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Div<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 244:0-261:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 246:0-263:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithDivFpFp (P : Std.U64) : core.ops.arith.Div (gfp.Fp
   P) (gfp.Fp P) (gfp.Fp P) := {
@@ -1107,14 +1107,14 @@ def gfp.Fp.Insts.CoreOpsArithDivFpFp (P : Std.U64) : core.ops.arith.Div (gfp.Fp
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add_assign]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 265:4-267:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 267:4-269:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithAddAssignFp.add_assign
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithAddFpFp.add self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::AddAssign<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 263:0-268:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 265:0-270:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithAddAssignFp (P : Std.U64) :
   core.ops.arith.AddAssign (gfp.Fp P) (gfp.Fp P) := {
@@ -1122,14 +1122,14 @@ def gfp.Fp.Insts.CoreOpsArithAddAssignFp (P : Std.U64) :
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add_assign]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 272:4-274:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 274:4-276:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp.add_assign
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithAddFpFp.add self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 270:0-275:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 272:0-277:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp (P : Std.U64) :
   core.ops.arith.AddAssign (gfp.Fp P) (gfp.Fp P) := {
@@ -1137,14 +1137,14 @@ def gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp (P : Std.U64) :
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 280:4-282:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 282:4-284:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithAddShared0FpFp.add
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithAddFpFp.add self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 277:0-283:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 279:0-285:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithAddShared0FpFp (P : Std.U64) : core.ops.arith.Add
   (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
@@ -1152,14 +1152,14 @@ def gfp.Fp.Insts.CoreOpsArithAddShared0FpFp (P : Std.U64) : core.ops.arith.Add
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::add]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 288:4-290:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 290:4-292:5
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithAddShared0FpFp.add
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithAddFpFp.add self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 285:0-291:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 287:0-293:1 -/
 @[reducible]
 def Shared0Fp.Insts.CoreOpsArithAddShared0FpFp (P : Std.U64) :
   core.ops.arith.Add (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
@@ -1167,14 +1167,14 @@ def Shared0Fp.Insts.CoreOpsArithAddShared0FpFp (P : Std.U64) :
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 296:4-298:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 298:4-300:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithSubShared0FpFp.sub
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithSubFpFp.sub self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 293:0-299:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 295:0-301:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithSubShared0FpFp (P : Std.U64) : core.ops.arith.Sub
   (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
@@ -1182,14 +1182,14 @@ def gfp.Fp.Insts.CoreOpsArithSubShared0FpFp (P : Std.U64) : core.ops.arith.Sub
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::sub]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 304:4-306:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 306:4-308:5
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithSubShared0FpFp.sub
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithSubFpFp.sub self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 301:0-307:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 303:0-309:1 -/
 @[reducible]
 def Shared0Fp.Insts.CoreOpsArithSubShared0FpFp (P : Std.U64) :
   core.ops.arith.Sub (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
@@ -1197,14 +1197,14 @@ def Shared0Fp.Insts.CoreOpsArithSubShared0FpFp (P : Std.U64) :
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 312:4-314:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 314:4-316:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithMulShared0FpFp.mul
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithMulFpFp.mul self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 309:0-315:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 311:0-317:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithMulShared0FpFp (P : Std.U64) : core.ops.arith.Mul
   (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
@@ -1212,14 +1212,14 @@ def gfp.Fp.Insts.CoreOpsArithMulShared0FpFp (P : Std.U64) : core.ops.arith.Mul
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::mul]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 320:4-322:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 322:4-324:5
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithMulShared0FpFp.mul
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithMulFpFp.mul self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 317:0-323:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 319:0-325:1 -/
 @[reducible]
 def Shared0Fp.Insts.CoreOpsArithMulShared0FpFp (P : Std.U64) :
   core.ops.arith.Mul (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
@@ -1227,14 +1227,14 @@ def Shared0Fp.Insts.CoreOpsArithMulShared0FpFp (P : Std.U64) :
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::div]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 328:4-330:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 330:4-332:5
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithDivShared0FpFp.div
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithDivFpFp.div self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 325:0-331:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 327:0-333:1 -/
 @[reducible]
 def gfp.Fp.Insts.CoreOpsArithDivShared0FpFp (P : Std.U64) : core.ops.arith.Div
   (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
@@ -1242,14 +1242,14 @@ def gfp.Fp.Insts.CoreOpsArithDivShared0FpFp (P : Std.U64) : core.ops.arith.Div
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::div]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 336:4-338:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 338:4-340:5
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithDivShared0FpFp.div
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithDivFpFp.div self rhs
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 333:0-339:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 335:0-341:1 -/
 @[reducible]
 def Shared0Fp.Insts.CoreOpsArithDivShared0FpFp (P : Std.U64) :
   core.ops.arith.Div (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
@@ -1257,14 +1257,14 @@ def Shared0Fp.Insts.CoreOpsArithDivShared0FpFp (P : Std.U64) :
 }
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::neg]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 344:4-346:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 346:4-348:5
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithNegFp.neg
   {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
   gfp.Fp.Insts.CoreOpsArithNegFp.neg self
 
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 341:0-347:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 343:0-349:1 -/
 @[reducible]
 def Shared0Fp.Insts.CoreOpsArithNegFp (P : Std.U64) : core.ops.arith.Neg
   (gfp.Fp P) (gfp.Fp P) := {
@@ -1272,7 +1272,7 @@ def Shared0Fp.Insts.CoreOpsArithNegFp (P : Std.U64) : core.ops.arith.Neg
 }
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 525:4-527:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 527:4-529:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
   (P : Std.U64) : Result Std.U128 := do
@@ -1280,7 +1280,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
   ok (core.num.U128.saturating_sub i 1#u128)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::max_unreduced_additions]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 509:4-520:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 511:4-522:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
   (P : Std.U64) : Result Std.Usize := do
@@ -1299,7 +1299,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
     else ok (UScalar.cast .Usize k)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 470:4-480:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 472:4-482:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
   (P : Std.U64) (wide : Std.U128) : Result (gfp.Fp P) := do
@@ -1330,7 +1330,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
       ok i7
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 465:4-467:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 467:4-469:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
   (P : Std.U64) (wide : Std.U128) : Result (gfp.Fp P) := do
@@ -1340,7 +1340,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
   gfp.Fp.new P i2
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::mul_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 460:4-462:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 462:4-464:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_product_sum_wide
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result Std.U128 := do
@@ -1349,7 +1349,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_product_sum_wide
   i * i1
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::mul_to_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 438:4-440:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 440:4-442:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result Std.U128 := do
@@ -1360,7 +1360,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
   i1 * i3
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::to_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 433:4-435:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 435:4-437:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.to_wide
   {P : Std.U64} (self : gfp.Fp P) : Result Std.U128 := do
@@ -1368,7 +1368,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.to_wide
   ok (UScalar.cast .U128 i)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::cardinality_log2_hint]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 428:4-430:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 430:4-432:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.cardinality_log2_hint
   (P : Std.U64) : Result (Option Std.U32) := do
@@ -1378,14 +1378,14 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.cardinality_log2_hint
   ok (some i2)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::zero_hint]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 421:4-423:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 423:4-425:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_hint
   (P : Std.U64) : Result (Option (gfp.Fp P)) := do
   ok (some 0#u64)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::one_like]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 412:4-418:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 414:4-420:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.one_like
   {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
@@ -1399,14 +1399,14 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.one_like
          ok i
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::zero_like]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 407:4-409:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 409:4-411:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_like
   {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
   ok 0#u64
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_one]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 369:4-375:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 371:4-377:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_one
   {P : Std.U64} (self : gfp.Fp P) : Result Bool := do
@@ -1420,28 +1420,28 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_one
          ok (self = i)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_zero]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 364:4-366:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 366:4-368:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_zero
   {P : Std.U64} (self : gfp.Fp P) : Result Bool := do
   ok (self = 0#u64)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::extension_degree]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 359:4-361:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 361:4-363:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.extension_degree
   {P : Std.U64} (self : gfp.Fp P) : Result Std.Usize := do
   ok 1#usize
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::characteristic]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 354:4-356:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 356:4-358:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.characteristic
   {P : Std.U64} (self : gfp.Fp P) : Result Std.U64 := do
   ok P
 
 /-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 349:0-729:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 351:0-749:1 -/
 @[reducible]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
   field.traits.FiniteField (gfp.Fp P) Std.U64 Std.U128 := {
@@ -1503,14 +1503,14 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
 }
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::order]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 751:4-753:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 771:4-773:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.order
   (P : Std.U64) : Result Std.U128 := do
   ok (UScalar.cast .U128 P)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::one]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 740:4-748:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 760:4-768:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.one
   (P : Std.U64) : Result (gfp.Fp P) := do
@@ -1525,7 +1525,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.one
          ok i
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::zero]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 733:4-737:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 753:4-757:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.zero
   (P : Std.U64) : Result (gfp.Fp P) := do
@@ -1533,7 +1533,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.zero
   ok 0#u64
 
 /-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 731:0-754:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 751:0-774:1 -/
 @[reducible]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128 (P : Std.U64) :
   field.traits.ConstField (gfp.Fp P) Std.U64 Std.U128 := {
