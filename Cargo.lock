@@ -655,6 +655,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gfpn-compare"
+version = "0.1.0"
+dependencies = [
+ "experiments-common",
+ "gf2-core",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
