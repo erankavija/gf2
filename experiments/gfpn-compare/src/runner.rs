@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::fixture::load;
 use crate::grid::{dispatch, FieldTask};
-use crate::protocol::{write_data, write_permutation, Data, Manifest};
+use crate::protocol::{write_payload, write_permutation, Data};
 use crate::{Cell, Operation, Result};
 
 /// Accumulated public-call time, excluding import, projection and output IO.
@@ -23,6 +23,8 @@ pub struct Timing {
     pub total_ns: u128,
     /// Arithmetic mean of the measured public calls, in nanoseconds.
     pub ns_per_call: f64,
+    /// Worker count applied by the Rayon pool executing the call.
+    pub workers: usize,
 }
 
 enum Output<F: ConstField + FieldIdentity> {
@@ -114,28 +116,20 @@ fn call<F: ConstField + FieldIdentity>(
     Ok(result)
 }
 
-fn write_output<F: ConstField + FieldIdentity>(
-    cell: Cell,
-    dir: &Path,
-    output: Output<F>,
-) -> Result<()> {
+fn write_output<F: ConstField + FieldIdentity>(dir: &Path, output: Output<F>) -> Result<()> {
     fs::create_dir_all(dir)?;
-    let mut manifest = Manifest::new(cell);
     match output {
-        Output::Data(name, data) => manifest.operands.push(write_data(dir, name, &data, None)?),
+        Output::Data(name, data) => {
+            write_payload(dir, name, &data)?;
+        }
         Output::Ple(p, l, e, rank) => {
             fs::write(dir.join("rank.txt"), format!("{rank}\n"))?;
-            manifest.rank = Some(rank);
-            manifest.operands.push(write_permutation(dir, p.indices())?);
-            manifest
-                .operands
-                .push(write_data(dir, "L", &Data::Dense(l), None)?);
-            manifest
-                .operands
-                .push(write_data(dir, "E", &Data::Dense(e), None)?);
+            write_permutation(dir, p.indices())?;
+            write_payload(dir, "L", &Data::Dense(l))?;
+            write_payload(dir, "E", &Data::Dense(e))?;
         }
     }
-    manifest.write(&dir.join("output.json"))
+    Ok(())
 }
 
 struct Run<'a> {
@@ -149,7 +143,7 @@ impl FieldTask for Run<'_> {
     fn run<F: ConstField + FieldIdentity>(self) -> Result<Timing> {
         let inputs = load::<F>(self.cell, self.fixture)?;
         let (output, mut total) = call(self.cell.operation, &inputs)?;
-        write_output(self.cell, self.out, output)?;
+        write_output(self.out, output)?;
         let mut calls = 1;
         while total < self.minimum {
             let (output, elapsed) = call(self.cell.operation, &inputs)?;
@@ -159,6 +153,7 @@ impl FieldTask for Run<'_> {
         }
         Ok(Timing {
             cell: self.cell.id(),
+            workers: rayon::current_num_threads(),
             calls,
             total_ns: total.as_nanos(),
             ns_per_call: total.as_nanos() as f64 / calls as f64,

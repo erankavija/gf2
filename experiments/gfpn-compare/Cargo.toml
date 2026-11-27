@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
 publish = false
-description = "Frozen GF(p^n) comparison grid, canonical fixtures and gf2 arm"
+description = "Paired GF(p^n) comparisons over a frozen grid and canonical fixtures"
 
 [dependencies]
 gf2-core = { path = "../../crates/gf2-core", features = ["test-support"] }

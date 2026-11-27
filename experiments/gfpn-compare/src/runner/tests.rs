@@ -1,7 +1,7 @@
 use super::*;
 use crate::fixture::{generate, operand_seed};
 use crate::grid::{certify, Field, Regime};
-use crate::protocol::{read_data, Storage};
+use crate::protocol::{read_data, write_data, Payload, Storage};
 use gf2_core::field::FieldPoly;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::ConstQuotientConfig;
@@ -163,10 +163,13 @@ impl FieldTask for OutputChecks {
             assert_eq!(timing.cell, cell.id());
             assert_eq!(timing.calls, 1);
             assert_eq!(timing.ns_per_call, timing.total_ns as f64);
-            let manifest = Manifest::read(&out.join("output.json"))?;
+            assert_eq!(timing.workers, 1);
+            assert!(!out.join("output.json").exists());
             let op = cell.operation;
             if op == Operation::Ple {
-                let rank = manifest.rank.unwrap();
+                let rank = fs::read_to_string(out.join("rank.txt"))?
+                    .trim()
+                    .parse::<usize>()?;
                 assert_eq!(
                     fs::read_to_string(out.join("rank.txt"))?,
                     format!("{rank}\n")
@@ -177,8 +180,8 @@ impl FieldTask for OutputChecks {
                     .map(|s| u64::from_le_bytes(s.try_into().unwrap()) as usize)
                     .collect();
                 let p = Permutation::from_indices(indices);
-                let l = read_data::<F>(&out, &manifest.operands[1], false)?;
-                let e = read_data::<F>(&out, &manifest.operands[2], false)?;
+                let l = Payload::dense("L", cell.rows, rank).read::<F>(&out, false)?;
+                let e = Payload::dense("E", rank, cell.cols).read::<F>(&out, false)?;
                 assert_eq!(l.dense().shape(), (cell.rows, rank));
                 assert_eq!(e.dense().shape(), (rank, cell.cols));
                 assert_eq!(p.apply(&product(l.dense(), e.dense())), *inputs[0].dense());
@@ -207,7 +210,7 @@ impl FieldTask for OutputChecks {
                     | Operation::Charpoly
                     | Operation::Minpoly
             );
-            let result = read_data::<F>(&out, &manifest.operands[0], vector)?;
+            let result = Payload::for_cell(cell, &out)?.read::<F>(&out, vector)?;
             use Operation::*;
             match op {
                 Gemm => assert_eq!(
@@ -327,6 +330,10 @@ fn fixture_reproducibility_digests_and_repetition() -> Result<()> {
     let timing = run_cell(cell, &first, &out, Some(1), Duration::from_millis(2))?;
     assert!(timing.calls >= 1);
     assert!(timing.total_ns >= 2_000_000);
+    assert_eq!(
+        run_cell(cell, &second, &out, Some(2), Duration::ZERO)?.workers,
+        2
+    );
     fs::write(first.join("A.bin"), [0; 256])?;
     assert!(run_cell(cell, &first, &out, Some(1), Duration::ZERO)
         .unwrap_err()
@@ -386,7 +393,7 @@ impl FieldTask for PermutationCheck {
             cols: 3,
             regime: Regime::FullRank,
         };
-        write_output(cell, root.path(), result)?;
+        write_output(root.path(), result)?;
         let bytes = fs::read(root.path().join("P.bin"))?;
         let indices: Vec<_> = bytes
             .chunks_exact(8)
@@ -394,9 +401,11 @@ impl FieldTask for PermutationCheck {
             .collect();
         assert_ne!(indices, vec![0, 1, 2]);
         let p = Permutation::from_indices(indices);
-        let manifest = Manifest::read(&root.path().join("output.json"))?;
-        let l = read_data::<F>(root.path(), &manifest.operands[1], false)?;
-        let e = read_data::<F>(root.path(), &manifest.operands[2], false)?;
+        let rank = fs::read_to_string(root.path().join("rank.txt"))?
+            .trim()
+            .parse::<usize>()?;
+        let l = Payload::dense("L", cell.rows, rank).read::<F>(root.path(), false)?;
+        let e = Payload::dense("E", rank, cell.cols).read::<F>(root.path(), false)?;
         assert_eq!(p.apply(&product(l.dense(), e.dense())), a);
         Ok(())
     }
