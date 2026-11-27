@@ -6,6 +6,9 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
+
+use crate::field::extension::FieldIdentity;
 use crate::field::matrix::FieldMatrix;
 use crate::field::sparse_matrix::SparseFieldMatrix;
 use crate::field::vec::FieldVec;
@@ -22,6 +25,221 @@ pub const MASTER_SEED: u64 = 0x6F73AC91D31E4A7C;
 pub const CELL_BUDGET_NS: u64 = 30 * 1_000_000_000;
 
 pub use crate::rng::splitmix64;
+
+/// Draws one canonical prime-field coordinate uniformly from `[0, p)`.
+/// Masking to the bit width and rejecting values at or above `p` avoids
+/// modulo bias, including when `p` is close to `u64::MAX`.
+fn sample_prime_coordinate(state: &mut u64, p: u64) -> u64 {
+    debug_assert!(p >= 2);
+    let bits = u64::BITS - p.leading_zeros();
+    let mask = if bits == u64::BITS {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    loop {
+        let value = splitmix64(state) & mask;
+        if value < p {
+            return value;
+        }
+    }
+}
+
+/// Samples uniformly from `[0, bound)` by rejecting the incomplete tail of
+/// the 64-bit output range.
+fn sample_below(state: &mut u64, bound: u64) -> u64 {
+    debug_assert!(bound > 0);
+    let range = 1u128 << u64::BITS;
+    let limit = range - range % u128::from(bound);
+    loop {
+        let value = splitmix64(state);
+        if u128::from(value) < limit {
+            return value % bound;
+        }
+    }
+}
+
+/// Draws one field element from the witness's field using canonical prime
+/// coordinates, with coordinate zero first.
+fn sample_field_element<F: FieldIdentity>(
+    witness: &F,
+    degree: usize,
+    characteristic: u64,
+    state: &mut u64,
+) -> F {
+    let mut coordinates = Vec::with_capacity(degree);
+    for _ in 0..degree {
+        coordinates.push(sample_prime_coordinate(state, characteristic));
+    }
+    witness
+        .from_prime_coords(&coordinates)
+        .expect("sampled canonical coordinates belong to the witness field")
+}
+
+/// Builds an `rows × cols` matrix over the field identified by `witness`,
+/// drawing each prime coordinate uniformly without modulo bias.
+///
+/// Entries are visited in row-major order; within each entry, canonical
+/// coordinates are drawn from the constant coordinate upward. Each coordinate
+/// uses the sequential SplitMix64 stream initialized by `seed`, a bit-width
+/// mask, and rejection of values at or above the characteristic.
+/// Generation is sequential, so output does not depend on worker count.
+///
+/// # Panics
+///
+/// Panics if the witness rejects coordinates that are in the canonical range,
+/// or if the requested matrix cannot be allocated.
+pub fn field_matrix_from_seed<F: FieldIdentity>(
+    witness: &F,
+    rows: usize,
+    cols: usize,
+    seed: u64,
+) -> FieldMatrix<F> {
+    let mut state = seed;
+    let field_id = witness.field_id();
+    let (degree, characteristic) = (field_id.degree(), field_id.characteristic());
+    let mut matrix = FieldMatrix::new(rows, cols, witness.zero_like());
+    for row in 0..rows {
+        for col in 0..cols {
+            matrix.set(
+                row,
+                col,
+                sample_field_element(witness, degree, characteristic, &mut state),
+            );
+        }
+    }
+    matrix
+}
+
+/// Builds an `m × n` matrix over the witness field with rank exactly `rank`.
+///
+/// The matrix is `L · R` with `L` of shape `m × rank` and `R` of shape
+/// `rank × n`: the leading square block of `L` is unit lower triangular, and
+/// the leading square block of `R` is unit upper triangular. These pivots make
+/// `L` full column rank and `R` full row rank, giving exact rank even over
+/// small fields. Seeded random field elements fill every entry of `L` below
+/// its diagonal in row-major order over `L`, then every entry of `R` right of
+/// its diagonal in row-major order over `R`. Each random element's canonical
+/// coordinates are drawn from the SplitMix64 stream initialized by `seed`,
+/// from the constant coordinate upward with unbiased rejection sampling.
+/// Generation is sequential, so output does not depend on worker count.
+///
+/// Stores the two factors (`(m + n) · rank` elements) and costs one
+/// `m × rank × n` product through [`gemm`](crate::field::matrix::gemm).
+///
+/// # Panics
+///
+/// Panics if `rank > min(m, n)`, if the witness rejects valid canonical
+/// coordinates, or if the requested matrices cannot be allocated.
+pub fn field_matrix_with_rank_from_seed<F: FieldIdentity>(
+    witness: &F,
+    m: usize,
+    n: usize,
+    rank: usize,
+    seed: u64,
+) -> FieldMatrix<F> {
+    assert!(rank <= m.min(n), "rank must not exceed min(m, n)");
+    let zero = witness.zero_like();
+    if rank == 0 {
+        return FieldMatrix::new(m, n, zero);
+    }
+    let field_id = witness.field_id();
+    let (degree, characteristic) = (field_id.degree(), field_id.characteristic());
+    let one = witness.one_like();
+    let mut left = FieldMatrix::new(m, rank, zero.clone());
+    let mut right = FieldMatrix::new(rank, n, zero);
+    let mut state = seed;
+
+    for row in 0..m {
+        for col in 0..rank {
+            if row == col {
+                left.set(row, col, one.clone());
+            } else if row > col {
+                left.set(
+                    row,
+                    col,
+                    sample_field_element(witness, degree, characteristic, &mut state),
+                );
+            }
+        }
+    }
+    for row in 0..rank {
+        for col in 0..n {
+            if row == col {
+                right.set(row, col, one.clone());
+            } else if row < col {
+                right.set(
+                    row,
+                    col,
+                    sample_field_element(witness, degree, characteristic, &mut state),
+                );
+            }
+        }
+    }
+
+    crate::field::matrix::gemm(&left, &right)
+}
+
+/// Builds an `rows × cols` sparse matrix with exactly `nonzeros_per_row`
+/// nonzeros in every row over the witness field.
+///
+/// For each row, distinct columns are selected uniformly by partial
+/// Fisher–Yates sampling. The selected columns are then visited in ascending
+/// order. A sequential SplitMix64 stream initialized by `seed` draws the
+/// columns first, then each value uniformly from the nonzero field elements
+/// by drawing all canonical coordinates from the constant coordinate upward
+/// and rejecting the all-zero vector. Coordinate draws use a bit-width mask
+/// and reject values at or above the characteristic.
+/// Generation is sequential, so output does not depend on worker count.
+///
+/// # Panics
+///
+/// Panics if `nonzeros_per_row > cols`, if `cols` does not fit in `u64`, if
+/// the witness rejects valid canonical coordinates, or if storage allocation
+/// fails.
+pub fn field_sparse_from_seed<F: FieldIdentity>(
+    witness: &F,
+    rows: usize,
+    cols: usize,
+    nonzeros_per_row: usize,
+    seed: u64,
+) -> SparseFieldMatrix<F> {
+    assert!(
+        nonzeros_per_row <= cols,
+        "nonzeros_per_row must not exceed cols"
+    );
+    let cols_u64 = u64::try_from(cols).expect("cols must fit in u64");
+    let field_id = witness.field_id();
+    let (degree, characteristic) = (field_id.degree(), field_id.characteristic());
+    let mut state = seed;
+    let mut triplets = Vec::with_capacity(rows.saturating_mul(nonzeros_per_row));
+
+    for row in 0..rows {
+        let mut swaps = HashMap::with_capacity(nonzeros_per_row);
+        let mut selected = Vec::with_capacity(nonzeros_per_row);
+        for index in 0..nonzeros_per_row {
+            let remaining = cols_u64 - index as u64;
+            let chosen_index = index + sample_below(&mut state, remaining) as usize;
+            let at_index = swaps.get(&index).copied().unwrap_or(index);
+            let at_chosen = swaps.get(&chosen_index).copied().unwrap_or(chosen_index);
+            swaps.insert(index, at_chosen);
+            swaps.insert(chosen_index, at_index);
+            selected.push(at_chosen);
+        }
+        selected.sort_unstable();
+        for col in selected {
+            let value = loop {
+                let candidate = sample_field_element(witness, degree, characteristic, &mut state);
+                if !candidate.is_zero() {
+                    break candidate;
+                }
+            };
+            triplets.push((row, col, value));
+        }
+    }
+
+    SparseFieldMatrix::from_triplets(rows, cols, triplets)
+}
 
 /// Derives the row seed of a `(tag, op_idx, size_idx, regime_idx)` cell from
 /// `master`, as `gf2_bench_derive_seed` does in the C reference.
@@ -302,3 +520,183 @@ pub fn format_csv_row(row: &CsvRow<'_>) -> String {
 
 /// Header row of the CSV schema in `benchmarks/README.md`.
 pub const CSV_HEADER: &str = "lib,operation,field,m,k,n,rank_regime,seed,wall_ns,throughput_ops\n";
+
+#[cfg(test)]
+mod seeded_field_matrix_tests {
+    use super::*;
+    use crate::field::extension::FieldIdentity;
+    use crate::field::FiniteField;
+    use crate::field::{ConstField, FieldPoly};
+    use crate::gfp::Fp;
+    use crate::gfpn::quotient::{ConstGf125, ConstGf81, Gf125QuotientConfig, Gf9};
+    use crate::gfpn::{
+        ConstQuotient, CubicExt, ExtConfig, QuadraticExt, QuotientElement, QuotientField,
+    };
+
+    struct QuadraticSeedConfig;
+
+    impl ExtConfig for QuadraticSeedConfig {
+        type BaseField = Fp<7>;
+        const NON_RESIDUE: Fp<7> = Fp::<7>::new(3);
+    }
+
+    type SeedQuadratic = QuadraticExt<QuadraticSeedConfig>;
+
+    struct CubicSeedConfig;
+
+    impl ExtConfig for CubicSeedConfig {
+        type BaseField = Fp<7>;
+        const NON_RESIDUE: Fp<7> = Fp::<7>::new(3);
+    }
+
+    type SeedCubic = CubicExt<CubicSeedConfig>;
+    type SeedConstQuotient = ConstQuotient<3, Gf125QuotientConfig>;
+
+    fn nested_quotient_witness() -> QuotientElement<Gf9> {
+        let field = ConstGf81::runtime_field().expect("test quotient config is irreducible");
+        field
+            .element(vec![Gf9::zero()])
+            .expect("zero is a valid quotient element")
+    }
+
+    fn fnv_feed(hash: &mut u64, value: u64) {
+        for byte in value.to_le_bytes() {
+            *hash ^= u64::from(byte);
+            *hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+
+    fn canonical_digest<F: FieldIdentity>(matrix: &FieldMatrix<F>) -> u64 {
+        let mut hash = 0xCBF2_9CE4_8422_2325;
+        fnv_feed(&mut hash, matrix.rows() as u64);
+        fnv_feed(&mut hash, matrix.cols() as u64);
+        for row in 0..matrix.rows() {
+            for col in 0..matrix.cols() {
+                let mut coordinates = Vec::new();
+                matrix.get(row, col).write_prime_coords(&mut coordinates);
+                for coordinate in coordinates {
+                    fnv_feed(&mut hash, coordinate);
+                }
+            }
+        }
+        hash
+    }
+
+    fn assert_extension_coordinates<F: FieldIdentity>(witness: &F) {
+        let matrix = field_matrix_from_seed(witness, 5, 4, 0xBADC_0FFE_1234_5678);
+        assert!((0..matrix.rows()).any(|row| {
+            (0..matrix.cols()).any(|col| {
+                let mut coordinates = Vec::new();
+                matrix.get(row, col).write_prime_coords(&mut coordinates);
+                coordinates
+                    .iter()
+                    .skip(1)
+                    .any(|&coordinate| coordinate != 0)
+            })
+        }));
+    }
+
+    #[test]
+    fn dense_shapes_cover_word_boundaries_and_extension_coordinates() {
+        let witness = SeedQuadratic::zero();
+        for dimension in [0, 1, 63, 64, 65] {
+            let tall = field_matrix_from_seed(&witness, dimension, 1, 17);
+            let wide = field_matrix_from_seed(&witness, 1, dimension, 17);
+            let sparse_count = if dimension == 0 { 0 } else { 1 };
+            let sparse = field_sparse_from_seed(&witness, dimension, dimension, sparse_count, 17);
+            assert_eq!(tall.shape(), (dimension, 1));
+            assert_eq!(wide.shape(), (1, dimension));
+            assert_eq!(sparse.shape(), (dimension, dimension));
+            assert_eq!(sparse.nnz(), dimension * sparse_count);
+        }
+        assert_extension_coordinates(&witness);
+        assert_extension_coordinates(&SeedCubic::zero());
+        assert_extension_coordinates(&SeedConstQuotient::zero());
+        assert_extension_coordinates(&nested_quotient_witness());
+    }
+
+    #[test]
+    fn prescribed_rank_is_exact_for_small_fields_and_tiny_shapes() {
+        let witness = SeedQuadratic::zero();
+        for m in 0..=4 {
+            for n in 0..=4 {
+                for rank in 0..=m.min(n) {
+                    let matrix = field_matrix_with_rank_from_seed(&witness, m, n, rank, 91);
+                    assert_eq!(matrix.rank(), rank, "shape=({m},{n}), rank={rank}");
+                }
+            }
+        }
+
+        let witness = ConstGf125::zero();
+        for (m, n) in [(0, 0), (0, 2), (2, 0), (1, 1), (2, 3), (4, 4)] {
+            for rank in 0..=m.min(n) {
+                let matrix = field_matrix_with_rank_from_seed(&witness, m, n, rank, 0x1234);
+                assert_eq!(matrix.rank(), rank, "GF(5^3), shape=({m},{n}), rank={rank}");
+            }
+        }
+
+        let witness = nested_quotient_witness();
+        for rank in 0..=2 {
+            let matrix = field_matrix_with_rank_from_seed(&witness, 3, 2, rank, 0x4321);
+            assert_eq!(matrix.rank(), rank, "runtime quotient rank={rank}");
+        }
+    }
+
+    #[test]
+    fn sparse_rows_have_distinct_columns_and_nonzero_values() {
+        let witness = nested_quotient_witness();
+        let matrix = field_sparse_from_seed(&witness, 8, 13, 7, 0xCAFE_BABE);
+        assert_eq!(
+            matrix,
+            field_sparse_from_seed(&witness, 8, 13, 7, 0xCAFE_BABE)
+        );
+        assert_eq!(matrix.shape(), (8, 13));
+        assert_eq!(matrix.nnz(), 56);
+        for row in 0..matrix.rows() {
+            let entries: Vec<_> = matrix.row_iter(row).collect();
+            assert_eq!(entries.len(), 7);
+            assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            for (_, value) in entries {
+                assert!(!value.is_zero());
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "nonzeros_per_row must not exceed cols")]
+    fn sparse_rejects_more_entries_than_columns() {
+        let _ = field_sparse_from_seed(&SeedQuadratic::zero(), 2, 1, 2, 3);
+    }
+
+    #[test]
+    fn sixty_two_bit_prime_base_uses_full_extension_coordinates() {
+        const P62: u64 = 4_611_686_018_427_387_847;
+        let field = QuotientField::new(
+            Fp::<P62>::zero(),
+            FieldPoly::new(vec![Fp::new(2), Fp::new(1), Fp::new(1)]),
+        )
+        .expect("t^2 + t + 2 is irreducible over the specified p62");
+        let witness = field
+            .element(vec![Fp::<P62>::zero()])
+            .expect("zero is a valid quotient element");
+        assert_extension_coordinates(&witness);
+    }
+
+    #[test]
+    fn canonical_coordinate_digests_pin_each_carrier() {
+        let quadratic = field_matrix_from_seed(&SeedQuadratic::zero(), 2, 3, 0x1234_5678_9ABC_DEF0);
+        let cubic = field_matrix_from_seed(&SeedCubic::zero(), 2, 3, 0x1234_5678_9ABC_DEF0);
+        let constant =
+            field_matrix_from_seed(&SeedConstQuotient::zero(), 2, 3, 0x1234_5678_9ABC_DEF0);
+        let nested =
+            field_matrix_from_seed(&nested_quotient_witness(), 2, 3, 0x1234_5678_9ABC_DEF0);
+        assert_eq!(canonical_digest(&quadratic), 0x5AF5_A994_A069_47E4);
+        assert_eq!(canonical_digest(&cubic), 0x37CC_6500_1C2A_3D86);
+        assert_eq!(canonical_digest(&constant), 0x46F9_47FE_BE4D_7CA4);
+        assert_eq!(canonical_digest(&nested), 0xDAF1_74EE_3562_4967);
+        assert_eq!(
+            field_matrix_with_rank_from_seed(&nested_quotient_witness(), 4, 5, 2, 0x5555),
+            field_matrix_with_rank_from_seed(&nested_quotient_witness(), 4, 5, 2, 0x5555)
+        );
+    }
+}
