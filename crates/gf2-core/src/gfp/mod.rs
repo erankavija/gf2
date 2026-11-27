@@ -452,9 +452,10 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// - canonical/specialized storage (`P = 2`, Mersenne, Proth):
     ///   `Σ raw(aᵢ) raw(bᵢ) = Σ aᵢbᵢ`, so reducing modulo `P` is enough.
     /// - Montgomery storage: `raw(a) = aR` and `raw(b) = bR`, hence the chunk
-    ///   accumulator is `R² Σ aᵢbᵢ (mod P)`. Reducing it modulo `P` and
-    ///   applying one REDC multiplies by `R⁻¹`, yielding `R Σ aᵢbᵢ`, the
-    ///   correct Montgomery storage of the dot product.
+    ///   accumulator is `R² Σ aᵢbᵢ (mod P)`. Bringing it below `P · R` by
+    ///   the same residue (the high word modulo `P`) and applying one REDC
+    ///   multiplies by `R⁻¹`, yielding `R Σ aᵢbᵢ`, the correct Montgomery
+    ///   storage of the dot product.
     #[inline]
     fn mul_product_sum_wide(&self, rhs: &Self) -> u128 {
         self.0 as u128 * rhs.0 as u128
@@ -467,11 +468,16 @@ impl<const P: u64> FiniteField for Fp<P> {
 
     #[inline]
     fn reduce_product_sum_wide(wide: &u128) -> Self {
-        let reduced = (*wide % P as u128) as u64;
         if P == 2 || use_specialized_storage(P) {
-            Self(reduced)
+            Self((*wide % P as u128) as u64)
+        } else if P < 1 << 63 {
+            // `hi mod P` keeps the residue and brings the input below
+            // `P · 2^64`, which REDC accepts without overflow while `P < 2^63`;
+            // this avoids a 128-bit remainder.
+            let high = ((*wide >> 64) as u64) % P;
+            Self(redc::<P>(((high as u128) << 64) | (*wide as u64 as u128)))
         } else {
-            Self(redc::<P>(reduced as u128))
+            Self(redc::<P>(*wide % P as u128))
         }
     }
 
