@@ -27,7 +27,7 @@ set_option maxRecDepth 2048
 axiom core.fmt.builders.DebugStruct : Type
 
 /-- [gf2_core::gfp::Fp]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 60:0-60:27
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 62:0-62:27
     Name pattern: [gf2_core::gfp::Fp]
     Visibility: public -/
 @[rust_type "gf2_core::gfp::Fp"]

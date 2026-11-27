@@ -15,6 +15,8 @@ use gf2_core::field::triangular::trtrm;
 use gf2_core::gfp::Fp;
 use gf2_core::tuning;
 
+type F = Fp<{ (1u64 << 61) - 1 }>;
+
 support::fresh_tuning_test!(baked_tiles_reach_all_seven_blocked_loops, {
     let profile = support::prepared_core_json(
         r#"
@@ -27,23 +29,23 @@ support::fresh_tuning_test!(baked_tiles_reach_all_seven_blocked_loops, {
 
     reset_gemm_tile_observations();
 
-    let a = FieldMatrix::<Fp<65537>>::identity(2);
-    let b = FieldMatrix::<Fp<65537>>::identity(2);
+    let a = FieldMatrix::<F>::identity(2);
+    let b = FieldMatrix::<F>::identity(2);
     assert_eq!(gemm(&a, &b), a);
 
     // One recursive trtrm level reaches gemm_into_view, gemm_axpy_into_view,
     // and the implicit-diagonal gemm_axpy_into_view_diag loop.
-    let mut l = FieldMatrix::<Fp<65537>>::identity(9);
-    let u = FieldMatrix::<Fp<65537>>::identity(9);
+    let mut l = FieldMatrix::<F>::identity(9);
+    let u = FieldMatrix::<F>::identity(9);
     trtrm(l.submat_mut(.., ..), u.submat(.., ..));
-    assert_eq!(l, FieldMatrix::<Fp<65537>>::identity(9));
+    assert_eq!(l, FieldMatrix::<F>::identity(9));
 
     // The three concrete expression-template GEMM loops.
-    let c = FieldMatrix::<Fp<65537>>::identity(2);
-    let _: FieldMatrix<Fp<65537>> = (&a * &b + &c).into();
-    let _: FieldMatrix<Fp<65537>> = (a.t() * &b).into();
-    let one = Fp::<65537>::new(1);
-    let _: FieldMatrix<Fp<65537>> = ((one * a.t()) * &b + one * &c).into();
+    let c = FieldMatrix::<F>::identity(2);
+    let _: FieldMatrix<F> = (&a * &b + &c).into();
+    let _: FieldMatrix<F> = (a.t() * &b).into();
+    let one = F::new(1);
+    let _: FieldMatrix<F> = ((one * a.t()) * &b + one * &c).into();
 
     let measured = measured_format2::measured_section("gemm", &["row_tile", "col_tile"], &[]);
     let expected_row_tile = measured.gemm().row_tile();

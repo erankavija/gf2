@@ -142,7 +142,7 @@ inductive gfp.specialized.PrimeShape where
 | Generic : gfp.specialized.PrimeShape
 
 /-- [gf2_core::gfp::Fp]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 60:0-60:33
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 62:0-62:33
     Visibility: public -/
 @[reducible]
 def gfp.Fp (P : Std.U64) := Std.U64

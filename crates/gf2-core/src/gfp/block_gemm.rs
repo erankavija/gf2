@@ -1,0 +1,523 @@
+//! Register-blocked scalar whole-product arm for Montgomery primes.
+//!
+//! [`try_gemm`] computes `out = a · b_tᵀ` for Montgomery-stored `Fp<P>`
+//! primes that no existing whole-product kernel serves on this build and
+//! host, as reported by the availability predicates in [`super::simd_ops`].
+//! Unlike SIMD arms, it leaves `a` row-major and packs only rows of `b_t`
+//! (columns of `b`) once per call into panels of [`BLOCK_COLS`] interleaved
+//! rows. Canonical specialized storage and `P = 2` are excluded. Each output
+//! row is produced [`BLOCK_COLS`] cells at a time: one storage word of `a` is
+//! multiplied into [`BLOCK_COLS`] independent `u128` accumulators, which keeps the
+//! 64×64→128 multiplier busy instead of serialising one dot product. The
+//! panels let the inner loop read one contiguous stream per operand.
+//!
+//! Accumulation follows the delayed reduction of
+//! [`FiniteField::mul_product_sum_wide`](crate::field::FiniteField::mul_product_sum_wide): a chunk of at most
+//! [`FiniteField::max_unreduced_additions`](crate::field::FiniteField::max_unreduced_additions) raw products fits in `u128`
+//! (at least four for every supported prime $P < 2^{63}$). At a chunk
+//! boundary the high and low words of each accumulator are added into two
+//! `u128` sums, `H` and `L`, so the chunk loop carries no modular reduction.
+//! A cell's raw sum is
+//! $V = H \cdot 2^{64} + L \equiv R^2 \sum a_i b_i \pmod P$, and its
+//! Montgomery storage word is $V R^{-1} = (H \bmod P) + L R^{-1}$, three
+//! REDCs per cell.
+//!
+//! Each chunk contributes less than $2^{64}$ to each of `H` and `L`;
+//! at most `k ≤ usize::MAX ≤ u64::MAX` chunks therefore fit in `u128`.
+//! Reducing the high word of either sum modulo `P` brings it below
+//! $P R$, preserving its residue. Each REDC then has `t + mP < 2PR < 2^128`;
+//! the third REDC's input is a product below $P^2 < PR$. Its two output
+//! parts sum to less than $2P < 2^{64}$, so one subtraction suffices.
+//!
+//! The kernel is portable integer code and runs on every host at every
+//! non-empty shape: packing `b_t` costs `n · k` copies against `m · n · k`
+//! multiply-adds, and a ragged last panel runs a narrower block instead of
+//! padding. `Fp`'s [`FiniteField::gemm_capability`](crate::field::FiniteField::gemm_capability) reports [`BLOCK_COLS`]
+//! as the lane width for the primes it serves, which sets the structural
+//! threshold of the extension-field panel route
+//! ([`crate::field::panel_gemm::structural_min_volume`]); callers override
+//! that threshold through
+//! [`crate::field::matrix::gemm_with_panel_threshold`].
+
+use super::montgomery::{redc, MontConsts};
+use super::{simd_ops, use_specialized_storage, Fp};
+
+/// Output cells of one register block: the accumulators of one row of `a`
+/// against this many packed rows of `b_t` (columns of `b`) live in
+/// registers together.
+pub(crate) const BLOCK_COLS: usize = 4;
+
+/// Raw products per accumulator chunk: the bound of
+/// [`Fp::max_unreduced_additions`], capped so that a chunk of
+/// [`BLOCK_COLS`] interleaved columns still has a `usize` stride. A
+/// compile-time constant, so the chunk loops carry no division.
+pub(crate) const fn chunk_len<const P: u64>() -> usize {
+    let max_product = (P as u128 - 1) * (P as u128 - 1);
+    let bound = u128::MAX / max_product;
+    let cap = (usize::MAX / BLOCK_COLS) as u128;
+    if bound > cap {
+        cap as usize
+    } else {
+        bound as usize
+    }
+}
+
+/// Whether [`try_gemm`] serves `P`: Montgomery storage, excluding `P = 2`
+/// and primes served by an existing whole-product kernel on this build and host.
+///
+/// The chunk length is [`chunk_len`]. The bound's minimum over supported primes is four, so a full
+/// chunk supplies at least one product per output cell in a register block
+/// before flushing its high and low words; no chunk-length decline is needed.
+#[inline]
+pub(crate) fn serves<const P: u64>() -> bool {
+    P != 2
+        && !use_specialized_storage(P)
+        && !simd_ops::fp_m31_gemm_classical_available::<P>()
+        && !simd_ops::fp_small_gemm_classical_available::<P>()
+}
+
+thread_local! {
+    static PANEL_SCRATCH: std::cell::RefCell<Vec<u64>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_SCALAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Forces [`try_gemm`] to decline on the calling thread, so `gemm` takes the
+/// per-cell scalar route.
+#[cfg(test)]
+pub(crate) fn set_force_scalar(force: bool) {
+    FORCE_SCALAR.with(|flag| flag.set(force));
+}
+
+#[inline]
+fn forced_scalar() -> bool {
+    #[cfg(test)]
+    {
+        FORCE_SCALAR.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Writes `a · b_tᵀ` into `out` and returns `true` when [`serves`] holds
+/// for `P` and the shape is non-empty; otherwise returns `false` and leaves
+/// `out` untouched.
+///
+/// `a` is `m × k` and `b_t` is `n × k`, both row-major, and `out` is
+/// `m × n` row-major.
+///
+/// # Panics
+///
+/// Panics if a slice length disagrees with its shape.
+///
+/// # Complexity
+///
+/// `m · k · n` multiply-adds in `u128`, one copy of `b_t`, and
+/// `m · n` final reductions.
+pub(crate) fn try_gemm<const P: u64>(
+    a: &[Fp<P>],
+    b_t: &[Fp<P>],
+    m: usize,
+    k: usize,
+    n: usize,
+    out: &mut [Fp<P>],
+) -> bool {
+    if !serves::<P>() || m == 0 || k == 0 || n == 0 || forced_scalar() {
+        return false;
+    }
+    assert_eq!(a.len(), m * k, "block_gemm: a shape");
+    assert_eq!(b_t.len(), n * k, "block_gemm: b_t shape");
+    assert_eq!(out.len(), m * n, "block_gemm: out shape");
+
+    PANEL_SCRATCH.with_borrow_mut(|panel| {
+        for j0 in (0..n).step_by(BLOCK_COLS) {
+            let width = BLOCK_COLS.min(n - j0);
+            pack_panel(&b_t[j0 * k..(j0 + width) * k], k, width, panel);
+            match width {
+                BLOCK_COLS => rows::<P, BLOCK_COLS>(a, panel, m, k, n, j0, out),
+                3 => rows::<P, 3>(a, panel, m, k, n, j0, out),
+                2 => rows::<P, 2>(a, panel, m, k, n, j0, out),
+                _ => rows::<P, 1>(a, panel, m, k, n, j0, out),
+            }
+        }
+    });
+    true
+}
+
+/// Interleaves `width` rows of length `k` so that step `l` of row `c` lands
+/// at `panel[l * width + c]`.
+fn pack_panel<const P: u64>(rows: &[Fp<P>], k: usize, width: usize, panel: &mut Vec<u64>) {
+    panel.clear();
+    panel.resize(k * width, 0);
+    for (c, row) in rows.chunks_exact(k).enumerate() {
+        for (l, x) in row.iter().enumerate() {
+            panel[l * width + c] = x.raw_storage();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rows<const P: u64, const W: usize>(
+    a: &[Fp<P>],
+    panel: &[u64],
+    m: usize,
+    k: usize,
+    n: usize,
+    j0: usize,
+    out: &mut [Fp<P>],
+) {
+    for i in 0..m {
+        let cells = block::<P, W>(&a[i * k..(i + 1) * k], panel);
+        for (slot, raw) in out[i * n + j0..i * n + j0 + W].iter_mut().zip(cells) {
+            *slot = Fp::from_raw_storage(raw);
+        }
+    }
+}
+
+/// The storage words of `W` cells: one row of `a` against a packed panel.
+///
+/// Kept out of line so that its register allocation does not depend on the
+/// caller it would otherwise be inlined into.
+#[inline(never)]
+fn block<const P: u64, const W: usize>(a_row: &[Fp<P>], panel: &[u64]) -> [u64; W] {
+    block_chunked::<P, W>(a_row, panel, const { chunk_len::<P>() })
+}
+
+/// [`block`] with an explicit chunk length; inlined so that `block`'s
+/// constant chunk length folds into the loops.
+#[inline(always)]
+fn block_chunked<const P: u64, const W: usize>(
+    a_row: &[Fp<P>],
+    panel: &[u64],
+    chunk: usize,
+) -> [u64; W] {
+    let mut high = [0u128; W];
+    let mut low = [0u128; W];
+    for (a_chunk, b_chunk) in a_row.chunks(chunk).zip(panel.chunks(chunk * W)) {
+        let mut acc = [0u128; W];
+        for (x, b) in a_chunk.iter().zip(b_chunk.chunks_exact(W)) {
+            let x = x.raw_storage() as u128;
+            for c in 0..W {
+                acc[c] += x * b[c] as u128;
+            }
+        }
+        for c in 0..W {
+            high[c] += acc[c] >> 64;
+            low[c] += acc[c] as u64 as u128;
+        }
+    }
+    std::array::from_fn(|c| reduce_sum::<P>(high[c], low[c]))
+}
+
+/// Reduces `H · 2^64 + L` to a Montgomery storage word.
+#[inline]
+fn reduce_sum<const P: u64>(high: u128, low: u128) -> u64 {
+    // `H · 2^64 · R⁻¹ = H`, so the word is `(H mod P) + L R⁻¹`.
+    // `H mod P` is REDC(H) times `R² mod P`, avoiding a 128-bit remainder.
+    let low_part = redc::<P>(below_p_r::<P>(low));
+    let high_part =
+        redc::<P>(redc::<P>(below_p_r::<P>(high)) as u128 * MontConsts::<P>::R2_MOD_P as u128);
+    let sum = low_part + high_part;
+    if sum >= P {
+        sum - P
+    } else {
+        sum
+    }
+}
+
+/// `t` with its high word reduced modulo `P`: the same residue, below
+/// `P · 2^64` as REDC requires.
+#[inline]
+fn below_p_r<const P: u64>(t: u128) -> u128 {
+    ((((t >> 64) as u64 % P) as u128) << 64) | (t as u64 as u128)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::field::matrix::{gemm, FieldMatrix};
+    use crate::field::ConstField;
+    use crate::field::FiniteField;
+
+    // 2^32 - 5: deterministic u64 Miller–Rabin prime; generic shape, hence Montgomery.
+    const P32: u64 = 4_294_967_291;
+    // 2^48 - 59: deterministic u64 Miller–Rabin prime; generic shape, hence Montgomery.
+    const P48: u64 = 281_474_976_710_597;
+    // 2^63 - 25: deterministic u64 Miller–Rabin prime; generic shape, hence Montgomery (kmax = 4).
+    const P63: u64 = 9_223_372_036_854_775_783;
+    const P62: u64 = 4_611_686_018_427_387_847;
+    const SHAPES: [usize; 5] = [0, 1, 63, 64, 65];
+
+    fn matrix<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
+        let mut state = seed;
+        let mut out = FieldMatrix::new(rows, cols, Fp::<P>::zero());
+        for i in 0..rows {
+            for j in 0..cols {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                out.set(i, j, Fp::new(state));
+            }
+        }
+        out
+    }
+
+    /// `gemm` with the kernel and through the forced per-cell fallback, and
+    /// the canonical dot product of each cell.
+    fn assert_matches_scalar_route<const P: u64>(a: &FieldMatrix<Fp<P>>, b: &FieldMatrix<Fp<P>>) {
+        let kernel = gemm(a, b);
+        set_force_scalar(true);
+        let scalar = gemm(a, b);
+        set_force_scalar(false);
+        assert_eq!(kernel, scalar, "{}x{}x{}", a.rows(), a.cols(), b.cols());
+        for i in 0..a.rows() {
+            for j in 0..b.cols() {
+                let expected = (0..a.cols()).fold(0u128, |acc, l| {
+                    (acc + a.get(i, l).value() as u128 * b.get(l, j).value() as u128) % P as u128
+                });
+                assert_eq!(
+                    kernel.get(i, j).value() as u128,
+                    expected,
+                    "cell ({i}, {j})"
+                );
+            }
+        }
+    }
+
+    fn check_word_boundaries<const P: u64>() {
+        assert!(serves::<P>());
+        for m in SHAPES {
+            for k in SHAPES {
+                for n in SHAPES {
+                    let a = matrix::<P>(m, k, (m * 31 + k) as u64);
+                    let b = matrix::<P>(k, n, (k * 37 + n) as u64 + 1);
+                    assert_matches_scalar_route(&a, &b);
+                    let top = Fp::<P>::new(P - 1);
+                    assert_matches_scalar_route(
+                        &FieldMatrix::new(m, k, top),
+                        &FieldMatrix::new(k, n, top),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_matches_scalar_route_at_word_boundaries() {
+        check_word_boundaries::<P62>();
+    }
+
+    #[test]
+    fn kernel_matches_scalar_route_at_word_boundaries_p32() {
+        check_word_boundaries::<P32>();
+    }
+
+    #[test]
+    fn kernel_matches_scalar_route_at_word_boundaries_p48() {
+        check_word_boundaries::<P48>();
+    }
+
+    #[test]
+    fn chunk_length_is_the_delayed_reduction_bound() {
+        assert_eq!(chunk_len::<P62>(), Fp::<P62>::max_unreduced_additions());
+        assert_eq!(chunk_len::<P63>(), Fp::<P63>::max_unreduced_additions());
+        assert_eq!(
+            chunk_len::<P32>(),
+            Fp::<P32>::max_unreduced_additions().min(usize::MAX / BLOCK_COLS)
+        );
+        assert!(chunk_len::<P32>().checked_mul(BLOCK_COLS).is_some());
+    }
+
+    #[test]
+    fn kernel_matches_scalar_route_at_word_boundaries_p63() {
+        check_word_boundaries::<P63>();
+    }
+
+    fn check_accumulator_bound<const P: u64>() {
+        let kmax = Fp::<P>::max_unreduced_additions();
+        // The 32/48-bit bounds need unallocatable matrices. Exercise real
+        // matrices here and their exact bounds with repeated-term sums below.
+        let chunk = kmax.min(65);
+        for k in SHAPES
+            .into_iter()
+            .chain([chunk - 1, chunk, chunk + 1, 4 * chunk + 3])
+        {
+            for (m, n) in [(1, 1), (3, 5), (65, 65)] {
+                // p-1 as a canonical value and as the maximal raw word.
+                for top in [Fp::<P>::new(P - 1), Fp::<P>::from_raw_storage(P - 1)] {
+                    let a = FieldMatrix::new(m, k, top);
+                    let b = FieldMatrix::new(k, n, top);
+                    assert_matches_scalar_route(&a, &b);
+                }
+            }
+        }
+
+        // u128 counts also represent kmax+1 when kmax is usize::MAX.
+        let kmax = kmax as u128;
+        for k in [kmax - 1, kmax, kmax + 1] {
+            for top in [Fp::<P>::new(P - 1), Fp::<P>::from_raw_storage(P - 1)] {
+                let product = u128::from(top.raw_storage()).pow(2);
+                let whole = product * kmax;
+                let tail = product * (k % kmax);
+                let high = (whole >> 64) * (k / kmax) + (tail >> 64);
+                let low = (whole as u64 as u128) * (k / kmax) + tail as u64 as u128;
+                let got = Fp::<P>::from_raw_storage(reduce_sum::<P>(high, low));
+                let value = u128::from(top.value());
+                let expected = (value * value % P as u128) * (k % P as u128) % P as u128;
+                assert_eq!(u128::from(got.value()), expected, "P={P}, k={k}");
+            }
+        }
+
+        // Exercise the chunk loop without enormous allocations, including
+        // full-width high and low words on the 63-bit modulus.
+        for k in [
+            BLOCK_COLS - 1,
+            BLOCK_COLS,
+            BLOCK_COLS + 1,
+            4 * BLOCK_COLS + 3,
+        ] {
+            let a = vec![Fp::<P>::from_raw_storage(P - 1); k];
+            let b = matrix::<P>(BLOCK_COLS, k, 19);
+            let mut panel = Vec::new();
+            pack_panel(b.as_data_slice(), k, BLOCK_COLS, &mut panel);
+            let got = block_chunked::<P, BLOCK_COLS>(&a, &panel, BLOCK_COLS);
+            for (j, raw) in got.into_iter().enumerate() {
+                let expected = (0..k).fold(Fp::<P>::zero(), |sum, l| sum + a[l] * b.get(j, l));
+                assert_eq!(Fp::<P>::from_raw_storage(raw), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_matches_scalar_route_at_the_accumulator_bound() {
+        check_accumulator_bound::<P62>();
+    }
+
+    #[test]
+    fn kernel_matches_scalar_route_at_the_accumulator_bound_p32() {
+        check_accumulator_bound::<P32>();
+    }
+
+    #[test]
+    fn kernel_matches_scalar_route_at_the_accumulator_bound_p48() {
+        check_accumulator_bound::<P48>();
+    }
+
+    #[test]
+    fn kernel_matches_scalar_route_at_the_accumulator_bound_p63() {
+        assert_eq!(Fp::<P63>::max_unreduced_additions(), BLOCK_COLS);
+        check_accumulator_bound::<P63>();
+    }
+
+    #[test]
+    fn reduction_matches_modular_arithmetic_for_full_width_sums() {
+        fn check<const P: u64>() {
+            let r = (1u128 << 64) % P as u128;
+            for high in [0, 1, P as u128, 1u128 << 64, u128::MAX] {
+                for low in [0, 1, P as u128, 1u128 << 64, u128::MAX] {
+                    let raw = reduce_sum::<P>(high, low);
+                    assert!(raw < P);
+                    // Multiplying the returned storage word by R recovers
+                    // the raw product sum's residue.
+                    let expected = ((high % P as u128) * r + low % P as u128) % P as u128;
+                    assert_eq!(u128::from(raw) * r % P as u128, expected);
+                    let below = below_p_r::<P>(low);
+                    assert!(below < (P as u128) << 64);
+                    assert_eq!(below % P as u128, low % P as u128);
+                }
+            }
+        }
+        check::<P32>();
+        check::<P48>();
+        check::<P62>();
+        check::<P63>();
+    }
+
+    #[test]
+    fn existing_whole_product_kernels_keep_precedence() {
+        fn check<const P: u64>() {
+            let available = simd_ops::fp_m31_gemm_classical_available::<P>()
+                || simd_ops::fp_small_gemm_classical_available::<P>();
+            let a = vec![Fp::<P>::one(); 3 * 65];
+            let b_t = vec![Fp::<P>::one(); 5 * 65];
+            let mut out = vec![Fp::<P>::zero(); 3 * 5];
+            if available {
+                assert!(!serves::<P>());
+                assert!(!try_gemm(&a, &b_t, 3, 65, 5, &mut out));
+                assert!(out.iter().all(|x| *x == Fp::<P>::zero()));
+                let capability = Fp::<P>::gemm_capability(3, 65, 5);
+                assert!(capability.classical);
+                assert_eq!(
+                    capability.lane_width,
+                    simd_ops::fp_gemm_lane_width::<P>(3, 65, 5)
+                );
+            } else {
+                assert_eq!(serves::<P>(), !use_specialized_storage(P));
+            }
+            set_force_scalar(true);
+            let ran = Fp::<P>::try_simd_gemm_classical(&a, &b_t, 3, 65, 5, &mut out);
+            set_force_scalar(false);
+            assert_eq!(ran, available);
+            if ran {
+                assert!(out.iter().all(|x| *x == Fp::<P>::new(65)));
+            }
+        }
+        check::<65_521>();
+        check::<251>();
+        check::<{ (1 << 31) - 1 }>();
+    }
+
+    #[test]
+    fn kernel_runs_only_for_served_primes_and_nonempty_shapes() {
+        fn runs<const P: u64>(m: usize, k: usize, n: usize) -> bool {
+            let a = vec![Fp::<P>::one(); m * k];
+            let b_t = vec![Fp::<P>::one(); n * k];
+            let mut out = vec![Fp::<P>::zero(); m * n];
+            try_gemm::<P>(&a, &b_t, m, k, n, &mut out)
+        }
+        assert!(runs::<P62>(2, 3, 5));
+        assert!(!runs::<P62>(0, 3, 5) && !runs::<P62>(2, 0, 5) && !runs::<P62>(2, 3, 0));
+        set_force_scalar(true);
+        assert!(!runs::<P62>(2, 3, 5));
+        set_force_scalar(false);
+        assert!(runs::<P32>(2, 3, 5));
+        assert!(runs::<P48>(2, 3, 5));
+        assert!(runs::<P63>(2, 3, 5));
+        assert!(runs::<2_147_483_629>(2, 3, 5));
+        // Its vector kernel is not a whole-product kernel.
+        assert!(runs::<65_537>(2, 3, 5));
+        // Canonical Mersenne and Proth storage, and the even prime.
+        assert!(!runs::<2>(2, 3, 5));
+        assert!(!runs::<2_013_265_921>(2, 3, 5));
+        assert!(!runs::<2_305_843_009_213_693_951>(2, 3, 5));
+        assert_eq!(
+            runs::<65_521>(2, 3, 5),
+            !simd_ops::fp_small_gemm_classical_available::<65_521>()
+        );
+    }
+
+    #[test]
+    fn capability_reports_the_register_block_for_served_primes() {
+        fn check<const P: u64>() {
+            let capability = Fp::<P>::gemm_capability(64, 64, 64);
+            assert_eq!(capability.lane_width, BLOCK_COLS);
+            assert!(!capability.classical && !capability.panels);
+            for shape in [(0, 64, 64), (64, 0, 64), (64, 64, 0)] {
+                assert_eq!(
+                    Fp::<P>::gemm_capability(shape.0, shape.1, shape.2).lane_width,
+                    1
+                );
+            }
+        }
+        check::<P32>();
+        check::<P48>();
+        check::<P62>();
+        check::<P63>();
+    }
+}
