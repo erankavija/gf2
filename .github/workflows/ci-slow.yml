@@ -24,8 +24,9 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    # rust-toolchain.toml names the toolchain.
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+      run: rustup toolchain install && rustc --version
 
     - name: Cache cargo registry
       uses: actions/cache@v4
@@ -37,7 +38,7 @@ jobs:
       uses: actions/cache@v4
       with:
         path: target
-        key: ubuntu-cargo-build-slow-${{ hashFiles('**/Cargo.lock') }}
+        key: ubuntu-cargo-build-slow-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
 
     - name: Install cargo-nextest
       uses: taiki-e/install-action@nextest
