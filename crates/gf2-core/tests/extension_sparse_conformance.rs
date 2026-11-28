@@ -158,7 +158,7 @@ fn identity_radix_sparse_products(table_budget: usize) {
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.sparse = selectors.sparse.with_log_table_bytes(table_budget);
+    selectors.extension_field = selectors.extension_field.with_log_table_bytes(table_budget);
     let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
     tuning::install(profile).unwrap();
 

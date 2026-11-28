@@ -699,8 +699,8 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
     let selectors = sections["gf2-core/selectors"]["selectors"]
         .as_object()
         .unwrap();
-    assert_eq!(selectors.len(), 13);
-    assert_eq!(selectors["sparse"]["log_table_bytes"], 0);
+    assert_eq!(selectors.len(), 14);
+    assert_eq!(selectors["extension_field"]["log_table_bytes"], 0);
     assert_eq!(
         selectors
             .values()
@@ -709,6 +709,15 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         45
     );
     assert_eq!(selectors["gemm"]["panel_parallel_min_products"], 2);
+}
+
+#[test]
+fn extension_table_budget_round_trips_without_the_sparse_family() {
+    let body: CanonicalValue =
+        serde_json::from_str(r#"{"extension_field":{"log_table_bytes":4358}}"#).unwrap();
+    let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+    assert_eq!(section.extension_field().log_table_bytes(), 4358);
+    assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
 }
 
 #[test]

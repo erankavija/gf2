@@ -1314,13 +1314,37 @@ impl PrimeRouteSelectors {
     }
 }
 
+/// Selector values for extension-field arithmetic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionFieldSelectors {
+    log_table_bytes: usize,
+}
+
+impl ExtensionFieldSelectors {
+    /// Sets the packed log-table budget in bytes. Zero selects the private L2
+    /// cache capacity. One byte disables table admission.
+    pub fn with_log_table_bytes(mut self, bytes: usize) -> Self {
+        self.log_table_bytes = bytes;
+        self
+    }
+
+    /// Returns the effective log table budget in bytes, resolving the private
+    /// L2 capacity through cached host detection for the structural default.
+    pub fn log_table_bytes(&self) -> usize {
+        if self.log_table_bytes == 0 {
+            host_caches().l2
+        } else {
+            self.log_table_bytes
+        }
+    }
+}
+
 /// Selector values for sparse matrices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseSelectors {
     block_csr_default_rows: usize,
     rref_pivot_lookahead: usize,
     rref_direct_max_degree: usize,
-    log_table_bytes: usize,
 }
 
 impl SparseSelectors {
@@ -1373,23 +1397,6 @@ impl SparseSelectors {
         self.rref_direct_max_degree
     }
 
-    /// Sets the log table budget for sparse products and dense extension-field reducers. Zero selects
-    /// the private L2 capacity in bytes. A budget of one byte forces generic arithmetic.
-    pub fn with_log_table_bytes(mut self, bytes: usize) -> Self {
-        self.log_table_bytes = bytes;
-        self
-    }
-
-    /// Returns the effective log table budget in bytes, resolving the private
-    /// L2 capacity through cached host detection for the structural default.
-    pub fn log_table_bytes(&self) -> usize {
-        if self.log_table_bytes == 0 {
-            host_caches().l2
-        } else {
-            self.log_table_bytes
-        }
-    }
-
     /// Returns the rows per block of
     /// [`crate::sparse::SpBitMatrix::to_default_block_csr`].
     pub fn block_csr_default_rows(&self) -> usize {
@@ -1424,6 +1431,8 @@ pub struct CoreSelectors {
     pub polynomial: PolynomialSelectors,
     /// Prime-field route selectors.
     pub prime_route: PrimeRouteSelectors,
+    /// Extension-field arithmetic selectors.
+    pub extension_field: ExtensionFieldSelectors,
     /// Sparse-matrix selectors.
     pub sparse: SparseSelectors,
 }
@@ -1497,11 +1506,11 @@ impl CoreSelectors {
             f32_k_chunk_cap: gf2_kernels_simd::fp_small_f32::K_CHUNK_CAP,
             f64_k_chunk_cap: gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP,
         },
+        extension_field: ExtensionFieldSelectors { log_table_bytes: 0 },
         sparse: SparseSelectors {
             block_csr_default_rows: crate::sparse::DEFAULT_BLOCK_ROWS,
             rref_pivot_lookahead: usize::MAX,
             rref_direct_max_degree: 2,
-            log_table_bytes: 0,
         },
     };
 }
@@ -1612,6 +1621,11 @@ impl CoreTuning {
         &self.selectors.prime_route
     }
 
+    /// Returns the extension-field arithmetic selector family.
+    pub fn extension_field(&self) -> &ExtensionFieldSelectors {
+        &self.selectors.extension_field
+    }
+
     /// Returns the sparse-matrix selector family.
     pub fn sparse(&self) -> &SparseSelectors {
         &self.selectors.sparse
@@ -1666,7 +1680,7 @@ struct CorePresence {
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
     const COMPLETE: Self = Self {
-        families: (1 << 13) - 1,
+        families: (1 << 14) - 1,
         fields: (1 << 45) - 1,
     };
 
@@ -1797,6 +1811,15 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             Present::Value(Some(prime_route)) => prime_route,
             Present::Value(None) => {
                 return Err(SectionError::InvalidBody("null prime_route family".into()))
+            }
+        };
+        let extension_field = match selectors.extension_field {
+            Present::Missing => JsonExtensionField::default(),
+            Present::Value(Some(family)) => family,
+            Present::Value(None) => {
+                return Err(SectionError::InvalidBody(
+                    "null extension_field family".into(),
+                ))
             }
         };
         let sparse = match selectors.sparse {
@@ -2034,6 +2057,10 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
+        let extension_field = ExtensionFieldSelectors {
+            log_table_bytes: section_optional(extension_field.log_table_bytes)?
+                .unwrap_or(CoreSelectors::CONSERVATIVE.extension_field.log_table_bytes),
+        };
         let sparse = SparseSelectors::try_new(
             section_optional(sparse.block_csr_default_rows)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2058,8 +2085,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .sparse
                     .rref_pivot_lookahead,
             ),
-        )
-        .with_log_table_bytes(section_optional(sparse.log_table_bytes)?.unwrap_or(0));
+        );
         let selectors = CoreSelectors {
             bit_backend,
             bit_matrix,
@@ -2073,6 +2099,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             charpoly,
             polynomial,
             prime_route,
+            extension_field,
             sparse,
         };
         Ok(CoreTuning {
@@ -2232,10 +2259,10 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             f64_k_chunk_cap => 1 << 38,
         ]
     );
+    family!(extension_field, 1 << 13, [log_table_bytes => 1 << 43]);
     family!(
         sparse, 1 << 12, [
             block_csr_default_rows => 1 << 39,
-            log_table_bytes => 1 << 43,
             rref_pivot_lookahead => 1 << 41,
             rref_direct_max_degree => 1 << 42,
         ]
@@ -2376,11 +2403,15 @@ fn encode_core_body(
         ]
     );
     family!(
+        "extension_field",
+        1 << 13,
+        ["log_table_bytes" => 1 << 43 => selectors.extension_field.log_table_bytes]
+    );
+    family!(
         "sparse",
         1 << 12,
         [
             "block_csr_default_rows" => 1 << 39 => selectors.sparse.block_csr_default_rows,
-            "log_table_bytes" => 1 << 43 => selectors.sparse.log_table_bytes,
             "rref_direct_max_degree" => 1 << 42 => selectors.sparse.rref_direct_max_degree,
             "rref_pivot_lookahead" => 1 << 41 => selectors.sparse.rref_pivot_lookahead,
         ]
@@ -2526,6 +2557,7 @@ struct JsonSelectors {
     charpoly: Present<JsonCharpoly>,
     polynomial: Present<JsonPolynomial>,
     prime_route: Present<JsonPrimeRoute>,
+    extension_field: Present<JsonExtensionField>,
     sparse: Present<JsonSparse>,
 }
 
@@ -2645,9 +2677,15 @@ struct JsonPrimeRoute {
 #[cfg(feature = "tuning-profile")]
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct JsonExtensionField {
+    log_table_bytes: Present<usize>,
+}
+
+#[cfg(feature = "tuning-profile")]
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct JsonSparse {
     block_csr_default_rows: Present<usize>,
     rref_pivot_lookahead: Present<usize>,
     rref_direct_max_degree: Present<usize>,
-    log_table_bytes: Present<usize>,
 }
