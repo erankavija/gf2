@@ -700,12 +700,13 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         .as_object()
         .unwrap();
     assert_eq!(selectors.len(), 13);
+    assert_eq!(selectors["sparse"]["log_table_bytes"], 0);
     assert_eq!(
         selectors
             .values()
             .map(|family| family.as_object().unwrap().len())
             .sum::<usize>(),
-        43
+        44
     );
 }
 

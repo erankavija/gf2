@@ -18,6 +18,43 @@ use super::barrett::BarrettReducer;
 use super::uint_ext::UintExt;
 use crate::field::extension::FieldId;
 
+/// Builds inverse discrete-log and generator-power maps for a dense encoding
+/// of a field of order `2..=65536`, with zero and one encoded as 0 and 1.
+/// The first generator in encoding order determines both maps.
+pub(crate) fn small_field_log_tables<F>(
+    q: usize,
+    mut decode: impl FnMut(u16) -> F,
+    mut encode: impl FnMut(&F) -> u16,
+    multiply: impl Fn(F, &F) -> F,
+) -> Option<(Vec<u16>, Vec<u16>)> {
+    let order = q.checked_sub(1)?;
+    let last = u16::try_from(order).ok()?;
+    let mut powers = Vec::with_capacity(order);
+    let first = if q == 2 { 1 } else { 2 };
+    for index in first..=last {
+        let generator = decode(index);
+        let mut value = decode(1);
+        let mut code = 1;
+        powers.clear();
+        for _ in 0..order {
+            powers.push(code);
+            value = multiply(value, &generator);
+            code = encode(&value);
+            if code == 1 {
+                if powers.len() == order {
+                    let mut logs = vec![0; q];
+                    for (exponent, &element) in powers.iter().enumerate() {
+                        logs[usize::from(element)] = exponent as u16;
+                    }
+                    return Some((logs, powers));
+                }
+                break;
+            }
+        }
+    }
+    None
+}
+
 /// A binary extension field GF(2^m) with a specified defining polynomial.
 ///
 /// The defining polynomial must be **irreducible** over GF(2) of degree `m`.
@@ -276,15 +313,7 @@ impl<V: UintExt> Gf2mField_<V> {
 
     /// Returns the primitive element (generator) used for table generation, if tables exist.
     pub fn primitive_element(&self) -> Option<Gf2mElement_<V>> {
-        if !self.has_tables() {
-            return None;
-        }
-
-        // exp_table[1] = α^1 is the generator the tables were built from.
-        self.params
-            .exp_table
-            .as_ref()
-            .map(|exp| self.element(V::from_u16(exp[1])))
+        self.exp_value(1)
     }
 
     /// Converts a binary representation to a Gf2mPoly over this field.
@@ -386,50 +415,13 @@ impl<V: UintExt> Gf2mField_<V> {
     /// Only called when m ≤ 16 (guarded by `with_tables()`), so `1usize << m`
     /// and u16 table indices are safe for any backing type V.
     fn generate_tables(m: usize, primitive_poly: V) -> (Vec<u16>, Vec<u16>) {
-        let order = (1usize << m) - 1;
-
-        let alpha = Self::find_primitive_element(m, primitive_poly, order);
-
-        let mut exp_table = vec![0u16; order];
-        let mut current = V::ONE;
-
-        for elem in exp_table.iter_mut() {
-            *elem = current.to_usize() as u16;
-            current = Self::mul_raw(current, alpha, m, primitive_poly);
-        }
-
-        let mut log_table = vec![0u16; 1 << m];
-        for (i, &exp_val) in exp_table.iter().enumerate() {
-            log_table[exp_val as usize] = i as u16;
-        }
-        log_table[0] = 0;
-
-        (log_table, exp_table)
-    }
-
-    fn find_primitive_element(m: usize, primitive_poly: V, order: usize) -> V {
-        // Candidates start at 2 (the element x); callers have m ≤ 16.
-        for candidate_usize in 2..(1u64 << m) {
-            let candidate = V::from_u64(candidate_usize);
-            if Self::is_primitive(candidate, m, primitive_poly, order) {
-                return candidate;
-            }
-        }
-        panic!("No primitive element found (should not happen for valid primitive polynomial)");
-    }
-
-    /// Tests if an element is primitive (generates the full multiplicative group).
-    fn is_primitive(elem: V, m: usize, primitive_poly: V, order: usize) -> bool {
-        let mut current = elem;
-
-        for _ in 1..order {
-            if current == V::ONE {
-                return false;
-            }
-            current = Self::mul_raw(current, elem, m, primitive_poly);
-        }
-
-        current == V::ONE
+        small_field_log_tables(
+            1 << m,
+            V::from_u16,
+            |v| v.to_usize() as u16,
+            |a, b| Self::mul_raw(a, *b, m, primitive_poly),
+        )
+        .expect("an irreducible modulus defines a cyclic multiplicative group")
     }
 
     /// Raw multiplication without tables (used during table generation).
@@ -3484,6 +3476,22 @@ mod generic_width_tests {
 mod kani_table_validation {
     use super::*;
     use crate::primitive_polys::PrimitivePolynomialDatabase;
+
+    #[test]
+    fn logarithm_products_match_odd_extension_arithmetic() {
+        use crate::gfp::Fp;
+        use crate::gfpn::quotient::Gf9;
+
+        let decode = |i: u16| Gf9::new(Fp::new(u64::from(i % 3)), Fp::new(u64::from(i / 3)));
+        let encode = |x: &Gf9| (x.c0().value() + 3 * x.c1().value()) as u16;
+        let (log, exp) = small_field_log_tables(9, decode, encode, |a, b| a * b).unwrap();
+        for i in 1..9 {
+            for j in 1..9 {
+                let exponent = usize::from(log[i] + log[j]) % exp.len();
+                assert_eq!(decode(exp[exponent]), decode(i as u16) * decode(j as u16));
+            }
+        }
+    }
 
     #[test]
     fn precomputed_tables_match_database_gf16() {

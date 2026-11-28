@@ -943,6 +943,81 @@ fn gf2m_wide_field_id<const N: usize, Cfg: Gf2mWideConfig<N>>() -> FieldId {
     binary_field_id(coefficients).expect("a Gf2mWideConfig modulus is monic over GF(2)")
 }
 
+// Binomial towers accept opaque ConstField bases. A prime base has at most
+// 256 residues when its quadratic or cubic extension fits a u16 code.
+#[cfg(not(verify_lean))]
+#[allow(clippy::type_complexity)]
+pub(crate) fn small_binomial_base<B: ConstField>(
+    base: &B,
+    relative_degree: u32,
+) -> Option<(
+    FieldId,
+    impl FnMut(&B) -> Option<u16> + '_,
+    impl Fn(&mut B, &[u64]) + '_,
+)> {
+    let extension = base.small_field_coordinates();
+    let id = match &extension {
+        Some((id, _, _)) => id.clone(),
+        None if base.extension_degree() == 1 && B::order_log2() <= 16 / relative_degree => {
+            FieldId::prime(u64::try_from(B::order()).ok()?).ok()?
+        }
+        None => return None,
+    };
+    let order = u16::try_from(id.order()?).ok()?;
+    if u32::from(order).checked_pow(relative_degree)? > 1 << 16 {
+        return None;
+    }
+    let (mut enc, dec) = extension.map(|(_, enc, dec)| (enc, dec)).unzip();
+    Some((
+        id,
+        move |x: &B| {
+            if let Some(enc) = &mut enc {
+                return enc(x);
+            }
+            let mut value = B::zero();
+            (0..order).find(|_| {
+                let equal = value == *x;
+                value += B::one();
+                equal
+            })
+        },
+        move |x: &mut B, digits: &[u64]| {
+            if let Some(dec) = &dec {
+                return dec(x, digits);
+            }
+            let mut digit = digits[0];
+            let mut power = B::one();
+            *x = B::zero();
+            while digit != 0 {
+                if digit & 1 != 0 {
+                    *x += power;
+                }
+                power += power;
+                digit >>= 1;
+            }
+        },
+    ))
+}
+
+#[cfg(not(verify_lean))]
+pub(crate) fn small_binomial_id<B>(
+    base: FieldId,
+    constant: &B,
+    degree: usize,
+    encode: &mut impl FnMut(&B) -> Option<u16>,
+) -> Option<FieldId> {
+    let mut code = u64::from(encode(constant)?);
+    let digits = (0..base.degree())
+        .map(|_| {
+            let d = code % base.characteristic();
+            code /= base.characteristic();
+            d
+        })
+        .collect();
+    let modulus = binomial_modulus_from_constant(&base, digits, degree).ok()?;
+    FieldId::quotient(base, modulus, Basis::Polynomial).ok()
+}
+
 /// Returns the identity of $B\lbrack x\rbrack/(x^{r} - \beta)$, the binomial presentation
 /// the `ExtConfig` towers use.
 fn binomial_field_id<B: FieldIdentity>(
@@ -961,17 +1036,20 @@ fn binomial_modulus_id<B: FieldIdentity>(
     non_residue: &B,
     relative_degree: usize,
 ) -> Result<ModulusId, FieldError> {
-    let base_degree = base.degree();
-    let mut coeffs = Vec::with_capacity((relative_degree + 1) * base_degree);
-    let mut buffer = Vec::new();
+    let mut constant = Vec::new();
+    (-non_residue.clone()).write_prime_coords(&mut constant);
+    binomial_modulus_from_constant(base, constant, relative_degree)
+}
 
-    (-non_residue.clone()).write_prime_coords(&mut buffer);
-    coeffs.extend_from_slice(&buffer);
-    coeffs.resize(relative_degree * base_degree, 0);
-    non_residue.one_like().write_prime_coords(&mut buffer);
-    coeffs.extend_from_slice(&buffer);
-
-    ModulusId::new(base, coeffs)
+fn binomial_modulus_from_constant(
+    base: &FieldId,
+    mut coefficients: Vec<u64>,
+    relative_degree: usize,
+) -> Result<ModulusId, FieldError> {
+    let leading = relative_degree * base.degree();
+    coefficients.resize(leading + base.degree(), 0);
+    coefficients[leading] = 1;
+    ModulusId::new(base, coefficients)
 }
 
 /// The identity of `Fp<P>` is the prime field itself.

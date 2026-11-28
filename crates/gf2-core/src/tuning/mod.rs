@@ -1298,6 +1298,7 @@ pub struct SparseSelectors {
     block_csr_default_rows: usize,
     rref_pivot_lookahead: usize,
     rref_direct_max_degree: usize,
+    log_table_bytes: usize,
 }
 
 impl SparseSelectors {
@@ -1348,6 +1349,23 @@ impl SparseSelectors {
     /// staging matches or exceeds that work. Prime fields use their native hook.
     pub fn rref_direct_max_degree(&self) -> usize {
         self.rref_direct_max_degree
+    }
+
+    /// Sets the sparse extension-field log table budget in bytes. Zero selects
+    /// the private L2 capacity. A budget of one byte forces generic arithmetic.
+    pub fn with_log_table_bytes(mut self, bytes: usize) -> Self {
+        self.log_table_bytes = bytes;
+        self
+    }
+
+    /// Returns the effective log table budget in bytes, resolving the private
+    /// L2 capacity through cached host detection for the structural default.
+    pub fn log_table_bytes(&self) -> usize {
+        if self.log_table_bytes == 0 {
+            host_caches().l2
+        } else {
+            self.log_table_bytes
+        }
     }
 
     /// Returns the rows per block of
@@ -1460,6 +1478,7 @@ impl CoreSelectors {
             block_csr_default_rows: crate::sparse::DEFAULT_BLOCK_ROWS,
             rref_pivot_lookahead: usize::MAX,
             rref_direct_max_degree: 2,
+            log_table_bytes: 0,
         },
     };
 }
@@ -1625,7 +1644,7 @@ struct CorePresence {
 impl CorePresence {
     const COMPLETE: Self = Self {
         families: (1 << 13) - 1,
-        fields: (1 << 43) - 1,
+        fields: (1 << 44) - 1,
     };
 
     const fn family(self, bit: u16) -> bool {
@@ -2008,7 +2027,8 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .sparse
                     .rref_pivot_lookahead,
             ),
-        );
+        )
+        .with_log_table_bytes(section_optional(sparse.log_table_bytes)?.unwrap_or(0));
         let selectors = CoreSelectors {
             bit_backend,
             bit_matrix,
@@ -2183,6 +2203,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
     family!(
         sparse, 1 << 12, [
             block_csr_default_rows => 1 << 39,
+            log_table_bytes => 1 << 43,
             rref_pivot_lookahead => 1 << 41,
             rref_direct_max_degree => 1 << 42,
         ]
@@ -2326,6 +2347,7 @@ fn encode_core_body(
         1 << 12,
         [
             "block_csr_default_rows" => 1 << 39 => selectors.sparse.block_csr_default_rows,
+            "log_table_bytes" => 1 << 43 => selectors.sparse.log_table_bytes,
             "rref_direct_max_degree" => 1 << 42 => selectors.sparse.rref_direct_max_degree,
             "rref_pivot_lookahead" => 1 << 41 => selectors.sparse.rref_pivot_lookahead,
         ]
@@ -2593,4 +2615,5 @@ struct JsonSparse {
     block_csr_default_rows: Present<usize>,
     rref_pivot_lookahead: Present<usize>,
     rref_direct_max_degree: Present<usize>,
+    log_table_bytes: Present<usize>,
 }
