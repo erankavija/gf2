@@ -1318,6 +1318,7 @@ impl PrimeRouteSelectors {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionFieldSelectors {
     log_table_bytes: usize,
+    max_panel_base_products: usize,
 }
 
 impl ExtensionFieldSelectors {
@@ -1336,6 +1337,26 @@ impl ExtensionFieldSelectors {
         } else {
             self.log_table_bytes
         }
+    }
+
+    /// Sets the maximum base-product count for preferring admitted panels to
+    /// an admitted table dot in dense elimination. Zero always selects the dot.
+    pub fn with_max_panel_base_products(mut self, products: usize) -> Self {
+        self.max_panel_base_products = products;
+        self
+    }
+
+    /// Returns the inclusive base-product limit for an admitted panel update.
+    /// Panels pay for each base product and for recombination that grows with
+    /// the product count. The table dot uses one lookup per extension product.
+    ///
+    /// Measurements motivate the default of three. On a Ryzen 9 5900X with
+    /// rustc 1.97.0, the table dot lost to panels on large updates by 16–29%
+    /// at three base products and won by 28–47% at six and fifteen
+    /// (@/issue/9f88e977). An instruction-count model missed the cubic case
+    /// in characteristic seven (@/issue/8bfe93aa).
+    pub fn max_panel_base_products(&self) -> usize {
+        self.max_panel_base_products
     }
 }
 
@@ -1506,7 +1527,10 @@ impl CoreSelectors {
             f32_k_chunk_cap: gf2_kernels_simd::fp_small_f32::K_CHUNK_CAP,
             f64_k_chunk_cap: gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP,
         },
-        extension_field: ExtensionFieldSelectors { log_table_bytes: 0 },
+        extension_field: ExtensionFieldSelectors {
+            log_table_bytes: 0,
+            max_panel_base_products: 3,
+        },
         sparse: SparseSelectors {
             block_csr_default_rows: crate::sparse::DEFAULT_BLOCK_ROWS,
             rref_pivot_lookahead: usize::MAX,
@@ -1681,7 +1705,7 @@ struct CorePresence {
 impl CorePresence {
     const COMPLETE: Self = Self {
         families: (1 << 14) - 1,
-        fields: (1 << 45) - 1,
+        fields: (1 << 46) - 1,
     };
 
     const fn family(self, bit: u16) -> bool {
@@ -2060,6 +2084,12 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         let extension_field = ExtensionFieldSelectors {
             log_table_bytes: section_optional(extension_field.log_table_bytes)?
                 .unwrap_or(CoreSelectors::CONSERVATIVE.extension_field.log_table_bytes),
+            max_panel_base_products: section_optional(extension_field.max_panel_base_products)?
+                .unwrap_or(
+                    CoreSelectors::CONSERVATIVE
+                        .extension_field
+                        .max_panel_base_products,
+                ),
         };
         let sparse = SparseSelectors::try_new(
             section_optional(sparse.block_csr_default_rows)?.unwrap_or(
@@ -2259,7 +2289,11 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             f64_k_chunk_cap => 1 << 38,
         ]
     );
-    family!(extension_field, 1 << 13, [log_table_bytes => 1 << 43]);
+    family!(
+        extension_field,
+        1 << 13,
+        [log_table_bytes => 1 << 43, max_panel_base_products => 1 << 45]
+    );
     family!(
         sparse, 1 << 12, [
             block_csr_default_rows => 1 << 39,
@@ -2405,7 +2439,10 @@ fn encode_core_body(
     family!(
         "extension_field",
         1 << 13,
-        ["log_table_bytes" => 1 << 43 => selectors.extension_field.log_table_bytes]
+        [
+            "log_table_bytes" => 1 << 43 => selectors.extension_field.log_table_bytes,
+            "max_panel_base_products" => 1 << 45 => selectors.extension_field.max_panel_base_products,
+        ]
     );
     family!(
         "sparse",
@@ -2679,6 +2716,7 @@ struct JsonPrimeRoute {
 #[serde(default, deny_unknown_fields)]
 struct JsonExtensionField {
     log_table_bytes: Present<usize>,
+    max_panel_base_products: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]

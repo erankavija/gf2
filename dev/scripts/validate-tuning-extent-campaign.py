@@ -5142,6 +5142,8 @@ def reconstruction_self_test() -> None:
             "sparse RREF product selector missing from omission inventory")
     require(default['extension_field'].get('log_table_bytes') == 0,
             'conservative extension-field table budget must select the private cache')
+    require(default['extension_field'].get('max_panel_base_products') == 3,
+            'conservative extension-field panel limit must admit three base products')
     require(m4rm_schedule(default['m4rm'],512,1024)[0]['panel_width']==9,'wide panel golden boundary')
     require(m4rm_schedule(default['m4rm'],2048,960)[0]['panel_width']==8,'small-N panel golden boundary')
     require(extent_dimensions('m4rm.joint',11)==[64,2048,960],'joint last shape boundary')

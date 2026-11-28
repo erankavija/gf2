@@ -3142,10 +3142,16 @@ mod tests {
     mod rref_rank_transform_equivalence {
         use super::*;
         use crate::bench_seed::field_matrix_with_rank_from_seed;
+        use crate::field::matrix::{last_gemm_axpy_dispatch_route, GemmAxpyRoute};
+        use crate::field::panel_gemm::{
+            fused_panel_route, PanelCarrier, PanelRoute, PanelThreshold,
+        };
         use crate::field::{ConstField, FieldIdentity, FieldPoly};
         use crate::gfpn::{
             ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
         };
+
+        const BOUNDARIES: &[usize] = &[0, 1, 63, 64, 65];
 
         struct Beta3;
         impl ExtConfig for Beta3 {
@@ -3263,35 +3269,93 @@ mod tests {
             include!("../../tests/support/core_tuning.rs");
         }
 
-        fn check_table_budget(budget: usize, admitted: bool) {
+        fn install_selectors(budget: usize, max_panel_base_products: usize) {
             use crate::tuning::{self, CoreSelectors, CoreTuning};
             let mut selectors = CoreSelectors::CONSERVATIVE;
-            selectors.extension_field = selectors.extension_field.with_log_table_bytes(budget);
+            selectors.extension_field = selectors
+                .extension_field
+                .with_log_table_bytes(budget)
+                .with_max_panel_base_products(max_panel_base_products);
             tuning::install(support::prepared_core(CoreTuning::from_selectors(
                 selectors,
             )))
             .unwrap();
+        }
 
-            fn check<F: FieldIdentity>(zero: F, admitted: bool) {
-                let requests = &crate::field::packed_powers::TABLE_REQUESTS;
-                let before = requests.get();
-                conformance(zero, 12, &[0, 1, 63, 64, 65]);
-                assert_eq!(requests.get() > before, admitted);
+        fn admits_cube<F: PanelCarrier>(sample: &F, side: usize) -> bool {
+            matches!(
+                fused_panel_route(sample, side, side, side, PanelThreshold::Structural),
+                PanelRoute::Panels { .. }
+            )
+        }
+
+        fn admitted_side(admits: impl Fn(usize) -> bool) -> usize {
+            (0..usize::BITS)
+                .map(|bit| 1 << bit)
+                .find(|&s| admits(s))
+                .expect("the immediate base has a whole-product kernel")
+        }
+
+        fn check_update<F: FiniteField>(zero: &F, side: usize, expected: GemmAxpyRoute) {
+            let operand = FieldMatrix::new(side, side, zero.one_like());
+            let mut out = FieldMatrix::new(side, side, zero.clone());
+            let requests = &crate::field::packed_powers::TABLE_REQUESTS;
+            let before = requests.get();
+            gemm_sub_into_view::<_, RecordObservations>(
+                &operand.submat(.., ..),
+                &operand.submat(.., ..),
+                out.submat_mut(.., ..),
+            );
+            assert!(requests.get() > before);
+            assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
+        }
+
+        fn check_panel_limit<F: FieldIdentity + PanelCarrier>(zero: F, expected: GemmAxpyRoute) {
+            let side = admitted_side(|s| admits_cube(&zero, s));
+            check_update(&zero, side, expected);
+            for &m in BOUNDARIES {
+                conformance(zero.clone(), m, BOUNDARIES);
             }
-            check(QuadraticExt::<Beta3>::zero(), admitted);
-            check(CubicExt::<Beta3>::zero(), admitted);
-            check(ConstQuotient::<2, Modulus>::zero(), admitted);
-            check(runtime_zero(), admitted);
+        }
+
+        fn check_carriers(limit: usize, expected: GemmAxpyRoute) {
+            install_selectors(usize::MAX, limit);
+            check_panel_limit(QuadraticExt::<Beta3>::zero(), expected);
+            check_panel_limit(CubicExt::<Beta3>::zero(), expected);
+            check_panel_limit(ConstQuotient::<2, Modulus>::zero(), expected);
+            check_panel_limit(runtime_zero(), expected);
         }
 
         support::fresh_tuning_test!(
-            table_fits_private_cache,
+            table_at_zero_panel_limit,
             {
-                check_table_budget(usize::MAX, true);
+                check_carriers(0, GemmAxpyRoute::PerCell);
+            },
+            panels_at_unbounded_panel_limit,
+            {
+                check_carriers(usize::MAX, GemmAxpyRoute::WholeGemm);
+            },
+            default_panel_limit_separates_quadratic_and_cubic_updates,
+            {
+                let quadratic = QuadraticExt::<Beta3>::zero();
+                let cubic = CubicExt::<Beta3>::zero();
+                let side = admitted_side(|s| admits_cube(&quadratic, s) && admits_cube(&cubic, s));
+                check_update(&quadratic, side, GemmAxpyRoute::WholeGemm);
+                check_update(&cubic, side, GemmAxpyRoute::PerCell);
             },
             table_exceeds_private_cache,
             {
-                check_table_budget(1, false);
+                install_selectors(1, 0);
+                fn check<F: FieldIdentity>(zero: F) {
+                    let requests = &crate::field::packed_powers::TABLE_REQUESTS;
+                    let before = requests.get();
+                    conformance(zero, 12, BOUNDARIES);
+                    assert_eq!(requests.get(), before);
+                }
+                check(QuadraticExt::<Beta3>::zero());
+                check(CubicExt::<Beta3>::zero());
+                check(ConstQuotient::<2, Modulus>::zero());
+                check(runtime_zero());
             }
         );
 
@@ -3301,23 +3365,23 @@ mod tests {
                     use super::*;
                     #[test]
                     fn m0() {
-                        conformance($zero, 0, &[0, 1, 63, 64, 65]);
+                        conformance($zero, 0, BOUNDARIES);
                     }
                     #[test]
                     fn m1() {
-                        conformance($zero, 1, &[0, 1, 63, 64, 65]);
+                        conformance($zero, 1, BOUNDARIES);
                     }
                     #[test]
                     fn m63() {
-                        conformance($zero, 63, &[0, 1, 63, 64, 65]);
+                        conformance($zero, 63, BOUNDARIES);
                     }
                     #[test]
                     fn m64() {
-                        conformance($zero, 64, &[0, 1, 63, 64, 65]);
+                        conformance($zero, 64, BOUNDARIES);
                     }
                     #[test]
                     fn m65() {
-                        conformance($zero, 65, &[0, 1, 63, 64, 65]);
+                        conformance($zero, 65, BOUNDARIES);
                     }
                     #[test]
                     fn blocked_permutation_cycle() {

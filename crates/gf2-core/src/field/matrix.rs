@@ -2180,9 +2180,17 @@ fn packed_sub_product<F: FiniteField>(
 ) -> Option<()> {
     use super::packed_powers::{coordinates, PowerCoordinates};
 
-    let mut codec = coordinates(&a.row_slice(0)[0])?;
+    let sample = &a.row_slice(0)[0];
+    let mut codec = coordinates(sample)?;
     let tables = codec.tables()?;
     let k = a.cols();
+    if matches!(
+        sample.fused_panel_route(a.rows(), k, b.cols()),
+        PanelRoute::Panels { base_products, .. }
+            if base_products <= crate::tuning::active().extension_field().max_panel_base_products()
+    ) {
+        return None;
+    }
     let mut left = Vec::with_capacity(a.rows() * k);
     for row in 0..a.rows() {
         for x in a.row_slice(row) {
@@ -2209,6 +2217,10 @@ fn packed_sub_product<F: FiniteField>(
 }
 
 /// Elimination update `out -= a * b` on strided views.
+///
+/// An admitted table supplies the dot unless the fused panel selector admits
+/// this update's shape and its base-product count is at most the active
+/// [panel limit](crate::tuning::ExtensionFieldSelectors::max_panel_base_products).
 pub(super) fn gemm_sub_into_view<F: FiniteField, O: ObservationPolicy>(
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
