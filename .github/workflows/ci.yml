@@ -29,10 +29,9 @@ jobs:
     - name: Check tracked budget
       run: python3 -B scripts/check-tracked-budget.py
 
+    # rust-toolchain.toml names the toolchain and its components.
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        components: rustfmt, clippy
+      run: rustup toolchain install && rustc --version
 
     - name: Cache cargo registry
       uses: actions/cache@v4
@@ -50,7 +49,7 @@ jobs:
       uses: actions/cache@v4
       with:
         path: target
-        key: ubuntu-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+        key: ubuntu-cargo-build-target-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
 
     - name: Check formatting
       run: cargo fmt --all -- --check
@@ -81,11 +80,11 @@ jobs:
       run: cargo build --workspace --release --benches
 
     # The typestate compile-fail guard uses trybuild, whose .stderr snapshots are
-    # rustc-version-specific. The battery above runs on floating `@stable` and
-    # skips it (RUN_TRYBUILD unset) so a rustc diagnostic-format change cannot
-    # break CI. Enforce it here under the pinned MSRV toolchain the snapshots
-    # target; regenerate snapshots with TRYBUILD=overwrite under the same rustc.
-    # Kept last because installing this toolchain makes it the rustup default.
+    # rustc-version-specific. The battery above runs on the workspace toolchain
+    # and skips it (RUN_TRYBUILD unset), so a toolchain update cannot break it
+    # through diagnostic wording. Enforce it here under the MSRV toolchain the
+    # snapshots target; regenerate snapshots with TRYBUILD=overwrite under the
+    # same rustc.
     - name: Install MSRV toolchain (trybuild snapshots)
       uses: dtolnay/rust-toolchain@master
       with:
@@ -105,10 +104,12 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    # rust-toolchain.toml names the toolchain; coverage adds llvm-tools.
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        components: llvm-tools-preview
+      run: |
+        rustup toolchain install
+        rustup component add llvm-tools-preview
+        rustc --version
 
     - name: Cache cargo registry
       uses: actions/cache@v4

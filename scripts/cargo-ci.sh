@@ -4,9 +4,10 @@ set -euo pipefail
 # Cargo CI gate wrapper for jit.
 #
 # Runs the full Rust CI pipeline (fmt and the mechanical checks first, then
-# check, test, clippy, doc, doctest) and produces concise output: one-line
-# summaries on success, full diagnostics on failure. A failed quick check stops
-# the run before the compile and test steps.
+# check, test, clippy, the benchmark build, the MSRV compile-fail guard, doc,
+# doctest), a superset of the hosted Test job's steps, and produces concise
+# output: one-line summaries on success, full diagnostics on failure. A failed
+# quick check stops the run before the compile and test steps.
 #
 # Exit codes:
 #   0 — all steps passed
@@ -158,6 +159,17 @@ run_step() {
   fi
 }
 
+# Records a step this host cannot run, with the reason, in the summary.
+skip_step() {
+  local name="$1" reason="$2"
+  if [ -n "${CARGO_CI_STEPS:-}" ] && ! grep -qP -- "$CARGO_CI_STEPS" <<<"$name"; then
+    skipped=$((skipped + 1))
+    summary+="  - $name: skipped by CARGO_CI_STEPS"$'\n'
+    return 0
+  fi
+  summary+="  - $name: skipped: $reason"$'\n'
+}
+
 # nextest colorizes its output even when it is redirected to a file, and
 # NO_COLOR does not suppress it, so every pattern below must see plain text.
 # Both anchors here were defeated by it: a passing gate reported "ok" instead of
@@ -241,6 +253,9 @@ run_step landed-check-self-test python3 -B scripts/check-landed.test.py
 run_step landed-gate-integration sh scripts/check-landed.test.sh
 run_step reference-check-self-test python3 -B scripts/check-references.py --self-test
 run_step reference-check python3 -B scripts/check-references.py
+# The hosted runner and a fresh clone have no tracker: run the check as they do.
+run_step reference-check-no-tracker env JIT_DATA_DIR="$RUN_ROOT/no-tracker" python3 -B scripts/check-references.py
+run_step ci-status-syntax sh -n scripts/ci-status.sh
 run_step tracked-budget-self-test python3 -B scripts/check-tracked-budget.py --self-test
 run_step tracked-budget python3 -B scripts/check-tracked-budget.py
 run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-test.py
@@ -319,6 +334,17 @@ run_step tuning-lifecycle-cargo cargo test -p gf2-core --profile ci-test --no-de
 # workspace lint. On ordinary hosts FEAT_FLAGS is the explicit non-HIP set, so
 # this reaches both owner codecs without pulling in the excluded ROCm crate.
 run_step clippy cargo clippy --workspace --all-targets $FEAT_FLAGS --features tuning-profile -- -D warnings
+
+# The hosted Test job's benchmark build: default features, release profile.
+run_step bench-build cargo build --workspace --release --benches
+
+# The typestate compile-fail guard: trybuild snapshots of rustc 1.95.0
+# diagnostics, so it runs under exactly that toolchain, as the hosted job does.
+if rustup run 1.95.0 rustc --version >/dev/null 2>&1; then
+  run_step compile-fail-msrv env RUN_TRYBUILD=1 cargo +1.95.0 test -p gf2-sim --release --test compile_fail
+else
+  skip_step compile-fail-msrv "rustc 1.95.0 is not installed (rustup toolchain install 1.95.0)"
+fi
 
 # The shared doc mode keeps doc and doctest features independent of the host.
 # The three doc steps build under `ci-test` so they reuse the test build's

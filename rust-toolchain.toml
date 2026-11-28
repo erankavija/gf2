@@ -1,0 +1,7 @@
+# The toolchain of every cargo command in the workspace, local gate and hosted
+# CI alike. A compiler update changes this file in a commit that passes the
+# gate. The MSRV is `rust-version` in the manifests, checked apart under 1.95.0.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
