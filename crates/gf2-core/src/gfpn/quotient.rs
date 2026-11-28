@@ -1782,15 +1782,28 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     crate::field::panel_gemm::panel_gemm_hook!();
 
     /// Static cardinality hint `floor(log2(p^(d R)))`, computed from the
-    /// characteristic and absolute degree so that it stays exact for an odd
-    /// characteristic and answers `None` instead of panicking when the order
-    /// exceeds `u128`.
+    /// characteristic and absolute degree in multiword arithmetic, so that it
+    /// stays exact for an odd characteristic and for an order beyond `u128`.
     fn cardinality_log2_hint() -> Option<u32> {
         let base_zero = <C::BaseField as ConstField>::zero();
         let degree = R.checked_mul(base_zero.extension_degree())?;
-        u128::from(base_zero.characteristic())
-            .checked_pow(u32::try_from(degree).ok()?)
-            .map(u128::ilog2)
+        let p = base_zero.characteristic();
+        // Little-endian 64-bit limbs of p^degree.
+        let mut limbs: Vec<u64> = vec![1];
+        for _ in 0..degree {
+            let mut carry = 0u64;
+            for limb in &mut limbs {
+                let wide = u128::from(*limb) * u128::from(p) + u128::from(carry);
+                *limb = wide as u64;
+                carry = (wide >> 64) as u64;
+            }
+            if carry != 0 {
+                limbs.push(carry);
+            }
+        }
+        let top = *limbs.last()?;
+        let bits = u32::try_from(limbs.len() - 1).ok()?.checked_mul(64)?;
+        bits.checked_add(top.checked_ilog2()?)
     }
 
     fn to_wide(&self) -> Self::Wide {
