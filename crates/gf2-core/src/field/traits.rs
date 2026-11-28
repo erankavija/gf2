@@ -90,6 +90,26 @@ pub trait FiniteField:
         None
     }
 
+    /// Returns the presentation (including characteristic and absolute degree), a
+    /// dense base-`p` encoder and an in-place decoder for small extension products.
+    /// The encoder declines elements of another presentation. The decoder takes
+    /// canonical prime coordinates, constant coefficient first, and an element
+    /// of the same field with initialized coefficient storage. It may panic if
+    /// the slice length differs from the degree or any digit exceeds `p - 1`.
+    /// The default declines the route.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[allow(clippy::type_complexity)]
+    fn small_field_coordinates(
+        &self,
+    ) -> Option<(
+        crate::field::FieldId,
+        impl FnMut(&Self) -> Option<u16> + '_,
+        impl Fn(&mut Self, &[u64]) + '_,
+    )> {
+        None::<(_, fn(&Self) -> Option<u16>, fn(&mut Self, &[u64]))>
+    }
+
     /// Converts this element to the wide accumulator type.
     fn to_wide(&self) -> Self::Wide;
 

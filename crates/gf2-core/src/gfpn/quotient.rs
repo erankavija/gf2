@@ -936,9 +936,88 @@ impl<F: FieldIdentity> Div<&Self> for QuotientElement<F> {
     }
 }
 
+#[cfg(not(verify_lean))]
+#[allow(clippy::type_complexity)]
+fn small_quotient_coordinates<'a, F: FieldIdentity, B: FieldIdentity + 'a>(
+    witness: &'a F,
+    coefficients: fn(&F) -> &[B],
+    coefficients_mut: fn(&mut F) -> &mut [B],
+    compatible: fn(&F, &F) -> bool,
+) -> Option<(
+    FieldId,
+    impl FnMut(&F) -> Option<u16> + 'a,
+    impl Fn(&mut F, &[u64]) + 'a,
+)> {
+    let prime = witness.characteristic();
+    if prime.checked_pow(u32::try_from(witness.extension_degree()).ok()?)? > 1 << 16 {
+        return None;
+    }
+    let base = coefficients(witness).first()?;
+    let width = base.extension_degree();
+    let radix = prime.checked_pow(width as u32)? as u32;
+    let extension = base.small_field_coordinates();
+    let (mut enc, dec) = extension.map(|(_, enc, dec)| (enc, dec)).unzip();
+    // Leaf carriers reuse one coordinate buffer throughout the product.
+    let mut digits = Vec::with_capacity(width);
+    Some((
+        witness.field_id(),
+        move |v: &F| {
+            if !compatible(witness, v) {
+                return None;
+            }
+            let mut code = 0;
+            for c in coefficients(v).iter().rev() {
+                let coeff = if let Some(enc) = &mut enc {
+                    u32::from(enc(c)?)
+                } else {
+                    c.write_prime_coords(&mut digits);
+                    if width == 1 {
+                        digits[0] as u32
+                    } else {
+                        digits
+                            .iter()
+                            .rev()
+                            .fold(0, |acc, &d| acc * prime as u32 + d as u32)
+                    }
+                };
+                code = code * radix + coeff;
+            }
+            Some(code as u16)
+        },
+        move |v: &mut F, digits: &[u64]| {
+            for (c, digits) in coefficients_mut(v)
+                .iter_mut()
+                .zip(digits.chunks_exact(width))
+            {
+                if let Some(dec) = &dec {
+                    dec(c, digits);
+                } else {
+                    *c = c.from_prime_coords(digits).expect("reduced prime digit");
+                }
+            }
+        },
+    ))
+}
+
 impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
     type Characteristic = u64;
     type Wide = Self;
+
+    #[cfg(not(verify_lean))]
+    fn small_field_coordinates(
+        &self,
+    ) -> Option<(
+        crate::field::FieldId,
+        impl FnMut(&Self) -> Option<u16> + '_,
+        impl Fn(&mut Self, &[u64]) + '_,
+    )> {
+        small_quotient_coordinates(
+            self,
+            |x| &x.coefficients,
+            |x| &mut x.coefficients,
+            |a, b| Arc::ptr_eq(&a.params, &b.params) || a.params.field_id == b.params.field_id,
+        )
+    }
 
     fn characteristic(&self) -> Self::Characteristic {
         self.params.field_id.characteristic()
@@ -1744,6 +1823,22 @@ impl<const R: usize, C: ConstQuotientConfig<R>> Neg for &ConstQuotient<R, C> {
 impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R, C> {
     type Characteristic = u64;
     type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
+
+    #[cfg(not(verify_lean))]
+    fn small_field_coordinates(
+        &self,
+    ) -> Option<(
+        crate::field::FieldId,
+        impl FnMut(&Self) -> Option<u16> + '_,
+        impl Fn(&mut Self, &[u64]) + '_,
+    )> {
+        small_quotient_coordinates(
+            self,
+            |x| &x.coefficients,
+            |x| &mut x.coefficients,
+            |_, _| true,
+        )
+    }
 
     fn characteristic(&self) -> Self::Characteristic {
         <C::BaseField as ConstField>::zero().characteristic()

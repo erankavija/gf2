@@ -451,6 +451,36 @@ impl<C: ExtConfig> FiniteField for CubicExt<C> {
     type Characteristic = <C::BaseField as FiniteField>::Characteristic;
     type Wide = CubicExtWide<<C::BaseField as FiniteField>::Wide>;
 
+    #[cfg(not(verify_lean))]
+    fn small_field_coordinates(
+        &self,
+    ) -> Option<(
+        crate::field::FieldId,
+        impl FnMut(&Self) -> Option<u16> + '_,
+        impl Fn(&mut Self, &[u64]) + '_,
+    )> {
+        let (base, mut encode, decode) = crate::field::extension::small_binomial_base(&self.c0, 3)?;
+        let radix = base.order()? as u32;
+        let width = base.degree();
+        let id =
+            crate::field::extension::small_binomial_id(base, &-C::NON_RESIDUE, 3, &mut encode)?;
+        Some((
+            id,
+            move |v: &Self| {
+                Some(
+                    (u32::from(encode(&v.c0)?)
+                        + radix * (u32::from(encode(&v.c1)?) + radix * (u32::from(encode(&v.c2)?))))
+                        as u16,
+                )
+            },
+            move |v: &mut Self, coords: &[u64]| {
+                decode(&mut v.c0, &coords[..width]);
+                decode(&mut v.c1, &coords[width..2 * width]);
+                decode(&mut v.c2, &coords[2 * width..3 * width]);
+            },
+        ))
+    }
+
     #[inline]
     fn characteristic(&self) -> Self::Characteristic {
         self.c0.characteristic()

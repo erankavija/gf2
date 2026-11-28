@@ -16,7 +16,7 @@ use crate::matrix_like::MatrixLike;
 ///
 /// All stored values are non-zero (constructors canonicalise) and per-row
 /// column indices are sorted ascending.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SparseFieldMatrix<F: FiniteField> {
     rows: usize,
     cols: usize,
@@ -26,6 +26,27 @@ pub struct SparseFieldMatrix<F: FiniteField> {
     col_idx: Vec<usize>,
     /// Non-zero values, aligned with [`col_idx`]; guaranteed non-zero.
     values: Vec<F>,
+    log_values: std::sync::OnceLock<Option<std::sync::Arc<log_matvec::MatrixLogs>>>,
+}
+
+impl<F: FiniteField> std::fmt::Debug for SparseFieldMatrix<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SparseFieldMatrix")
+            .field("rows", &self.rows)
+            .field("cols", &self.cols)
+            .field("row_ptr", &self.row_ptr)
+            .field("col_idx", &self.col_idx)
+            .field("values", &self.values)
+            .finish()
+    }
+}
+
+impl<F: FiniteField> Eq for SparseFieldMatrix<F> {}
+
+impl<F: FiniteField> PartialEq for SparseFieldMatrix<F> {
+    fn eq(&self, other: &Self) -> bool {
+        self.shape() == other.shape() && self.as_raw_parts() == other.as_raw_parts()
+    }
 }
 
 /// Column-major sparse matrix over a [`FiniteField`] in
@@ -76,6 +97,261 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
     }
 }
 
+mod log_matvec {
+    use super::*;
+    use crate::field::FieldId;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    pub(super) struct MatrixLogs {
+        tables: Arc<PackedPowers>,
+        values: Vec<u16>,
+    }
+
+    struct PackedPowers {
+        logs: Vec<u16>,
+        powers: Vec<u64>,
+        degree: usize,
+        lane_bits: usize,
+        lane_mask: u64,
+        chunk: usize,
+        prime: u64,
+        reciprocal: u64,
+    }
+
+    impl PackedPowers {
+        fn for_field<F: FiniteField>(
+            id: FieldId,
+            witness: &F,
+            budget: usize,
+            encode: &mut impl FnMut(&F) -> Option<u16>,
+            decode: &impl Fn(&mut F, &[u64]),
+        ) -> Option<Arc<Self>> {
+            static CACHE: OnceLock<Mutex<HashMap<FieldId, Arc<PackedPowers>>>> = OnceLock::new();
+            let degree = id.degree();
+            let q = usize::try_from(id.order()?).ok()?;
+            if !(2..=16).contains(&degree) || q > 1 << 16 {
+                return None;
+            }
+            let period = q - 1;
+            // Two periods cover every nonzero exponent sum. The last entry is zero.
+            let bytes = q * size_of::<u16>() + (2 * period) * size_of::<u64>();
+            if bytes > budget {
+                return None;
+            }
+            let prime = id.characteristic();
+            let mut cache = CACHE.get_or_init(Mutex::default).lock().unwrap();
+            match cache.entry(id) {
+                std::collections::hash_map::Entry::Occupied(slot) => Some(Arc::clone(slot.get())),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    let lane_bits = u64::BITS as usize / degree;
+                    let lane_mask = (1 << lane_bits) - 1;
+                    let digits = |code: u16| {
+                        let mut code = u64::from(code);
+                        std::array::from_fn::<_, 16, _>(|_| {
+                            let digit = code % prime;
+                            code /= prime;
+                            digit
+                        })
+                    };
+                    let (mut logs, exponents) = crate::gf2m::small_field_log_tables(
+                        q,
+                        |code| {
+                            let mut v = witness.zero_like();
+                            decode(&mut v, &digits(code)[..degree]);
+                            v
+                        },
+                        |x| encode(x).expect("generator walk stays in one field"),
+                        |a, b| a * b,
+                    )?;
+                    logs[0] = u16::MAX;
+                    let mut powers = Vec::with_capacity(2 * period);
+                    powers.extend(exponents.into_iter().map(|code| {
+                        digits(code)[..degree]
+                            .iter()
+                            .rev()
+                            .fold(0, |acc, digit| (acc << lane_bits) | digit)
+                    }));
+                    powers.extend_from_within(..period - 1);
+                    powers.push(0);
+                    let table = Self {
+                        logs,
+                        powers,
+                        degree,
+                        lane_bits,
+                        lane_mask,
+                        prime,
+                        reciprocal: (1u64 << 32) / prime,
+                        // Allow one reduced partial sum from the previous chunk.
+                        chunk: usize::try_from(lane_mask / (prime - 1) - 1).unwrap_or(usize::MAX),
+                    };
+                    Some(Arc::clone(slot.insert(Arc::new(table))))
+                }
+            }
+        }
+
+        #[inline]
+        fn product(&self, a: u16, b: u32) -> u64 {
+            // RHS zero has an out-of-range exponent. Clamp its sum to the zero slot.
+            self.powers[(usize::from(a) + b as usize).min(self.powers.len() - 1)]
+        }
+
+        fn unpack(&self, mut packed: u64, digits: &mut [u64]) {
+            for digit in digits {
+                let lane = packed & self.lane_mask;
+                // Each lane fits u32. The reciprocal underestimates its quotient by at most one.
+                let rem = lane - ((lane * self.reciprocal) >> 32) * self.prime;
+                *digit = if rem >= self.prime {
+                    rem - self.prime
+                } else {
+                    rem
+                };
+                packed >>= self.lane_bits;
+            }
+        }
+
+        fn reduce(&self, packed: u64) -> u64 {
+            let mut digits = [0; 16];
+            self.unpack(packed, &mut digits[..self.degree]);
+            digits[..self.degree]
+                .iter()
+                .rev()
+                .fold(0, |acc, digit| (acc << self.lane_bits) | digit)
+        }
+
+        #[inline]
+        fn accumulate(&self, mut sum: u64, columns: &[usize], values: &[u16], rhs: &[u32]) -> u64 {
+            assert!(!self.powers.is_empty());
+            for (&col, &a) in columns.iter().zip(values) {
+                sum += self.product(a, rhs[col]);
+            }
+            sum
+        }
+
+        fn row_sum(&self, mut columns: &[usize], mut values: &[u16], rhs: &[u32]) -> u64 {
+            let mut sum = 0;
+            while values.len() > self.chunk {
+                let (cols, remaining_cols) = columns.split_at(self.chunk);
+                let (logs, remaining_logs) = values.split_at(self.chunk);
+                sum = self.reduce(self.accumulate(sum, cols, logs, rhs));
+                columns = remaining_cols;
+                values = remaining_logs;
+            }
+            self.accumulate(sum, columns, values, rhs)
+        }
+    }
+
+    #[cfg(not(verify_lean))]
+    impl<F: FiniteField> SparseFieldMatrix<F> {
+        pub(super) fn table_product(
+            &self,
+            x: &FieldVec<F>,
+            transpose: bool,
+        ) -> Option<FieldVec<F>> {
+            let witness = self.values.first()?;
+            if matches!(self.log_values.get(), Some(None)) {
+                return None;
+            }
+            let (id, mut encode, decode) = witness.small_field_coordinates()?;
+            let matrix = self
+                .log_values
+                .get_or_init(|| {
+                    let tables = PackedPowers::for_field(
+                        id,
+                        witness,
+                        crate::tuning::active().sparse().log_table_bytes(),
+                        &mut encode,
+                        &decode,
+                    )?;
+                    let values = self
+                        .values
+                        .iter()
+                        .map(|v| Some(tables.logs[usize::from(encode(v)?)]))
+                        .collect::<Option<_>>()?;
+                    Some(Arc::new(MatrixLogs { tables, values }))
+                })
+                .as_ref()?;
+            let tables = &matrix.tables;
+            let rhs = x
+                .as_slice()
+                .iter()
+                .map(|v| {
+                    let log = tables.logs[usize::from(encode(v)?)];
+                    Some(if log == u16::MAX {
+                        (tables.powers.len() - 1) as u32
+                    } else {
+                        u32::from(log)
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let unpack = |sum| {
+                let mut digits = [0; 16];
+                let digits = &mut digits[..tables.degree];
+                tables.unpack(sum, digits);
+                let mut v = witness.zero_like();
+                decode(&mut v, digits);
+                v
+            };
+            let rows = self.row_ptr.windows(2).map(|bounds| {
+                let range = bounds[0]..bounds[1];
+                (&self.col_idx[range.clone()], &matrix.values[range])
+            });
+            if !transpose {
+                return Some(
+                    rows.map(|(cols, values)| unpack(tables.row_sum(cols, values, &rhs)))
+                        .collect(),
+                );
+            }
+            let mut sums = vec![0; self.cols];
+            // A column receives at most one product per CSR row.
+            let mut counts = if self.rows > tables.chunk {
+                vec![0; self.cols]
+            } else {
+                Vec::new()
+            };
+            for ((cols, values), b) in rows.zip(rhs) {
+                for (&col, &a) in cols.iter().zip(values) {
+                    if let Some(count) = counts.get_mut(col) {
+                        if *count == tables.chunk {
+                            sums[col] = tables.reduce(sums[col]);
+                            *count = 0;
+                        }
+                        *count += 1;
+                    }
+                    sums[col] += tables.product(a, b);
+                }
+            }
+            Some(sums.into_iter().map(unpack).collect())
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn cache_budget_includes_the_zero_slot_and_second_period() {
+        use crate::gfpn::quotient::Gf9;
+        let one = Gf9::one();
+        let (id, mut encode, decode) = one.small_field_coordinates().unwrap();
+        let bytes = 9 * size_of::<u16>() + 2 * 8 * size_of::<u64>();
+        for (budget, fits) in [(bytes, true), (bytes - 1, false)] {
+            assert_eq!(
+                PackedPowers::for_field(id.clone(), &one, budget, &mut encode, &decode).is_some(),
+                fits
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn public_products_prepare_the_csr_logs() {
+        use crate::gfpn::quotient::Gf9;
+        let matrix = SparseFieldMatrix::<Gf9>::identity(2);
+        let x = FieldVec::from(vec![Gf9::one(); 2]);
+        assert_eq!(matrix.matvec(&x), x);
+        assert!(matrix.log_values.get().is_some_and(Option::is_some));
+        assert_eq!(matrix.matvec_transpose(&x), x);
+    }
+}
+
 impl<F: FiniteField> SparseFieldMatrix<F> {
     /// Creates a structurally empty `rows × cols` sparse matrix (no stored
     /// non-zeros).
@@ -85,6 +361,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// O(rows) — only the `row_ptr` array is allocated.
     pub fn zeros(rows: usize, cols: usize) -> Self {
         Self {
+            log_values: Default::default(),
             rows,
             cols,
             row_ptr: vec![0; rows + 1],
@@ -238,6 +515,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
 
         Self {
+            log_values: Default::default(),
             rows,
             cols,
             row_ptr,
@@ -271,6 +549,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             row_ptr.push(values.len());
         }
         Self {
+            log_values: Default::default(),
             rows,
             cols,
             row_ptr,
@@ -370,6 +649,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let col_idx: Vec<usize> = (0..n).collect();
         let values: Vec<F> = (0..n).map(|_| F::one()).collect();
         Self {
+            log_values: Default::default(),
             rows: n,
             cols: n,
             row_ptr,
@@ -387,7 +667,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// O(nnz) multiply-adds.
+    /// O(nnz) multiply-adds. Eligible small extensions cache one log per
+    /// stored entry on the first product and encode the input on each call.
+    /// The cache holds one `u16` per stored entry (2·nnz bytes) and shares,
+    /// per field of order q, a `u16` log table and a doubled `u64` power
+    /// table, about 18q bytes.
     pub fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
         assert_eq!(
             x.len(),
@@ -398,6 +682,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         );
         if self.rows == 0 {
             return FieldVec::new();
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(product) = self.table_product(x, false) {
+            return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
         let mut y: FieldVec<F> = FieldVec::zeros_from(self.rows, &zero);
@@ -461,7 +749,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// O(nnz) multiply-adds.
+    /// O(nnz) multiply-adds. Eligible small extensions cache one log per
+    /// stored entry on the first product and encode the input on each call.
+    /// The cache holds one `u16` per stored entry (2·nnz bytes) and shares,
+    /// per field of order q, a `u16` log table and a doubled `u64` power
+    /// table, about 18q bytes.
     pub fn matvec_transpose(&self, x: &FieldVec<F>) -> FieldVec<F> {
         assert_eq!(
             x.len(),
@@ -472,6 +764,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         );
         if self.cols == 0 {
             return FieldVec::new();
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(product) = self.table_product(x, true) {
+            return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
         let mut y: FieldVec<F> = FieldVec::zeros_from(self.cols, &zero);
@@ -653,6 +949,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if out_rows == 0 || out_cols == 0 {
             row_ptr.resize(out_rows + 1, 0);
             return Self {
+                log_values: Default::default(),
                 rows: out_rows,
                 cols: out_cols,
                 row_ptr,
@@ -714,6 +1011,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
 
         Self {
+            log_values: Default::default(),
             rows: out_rows,
             cols: out_cols,
             row_ptr,
@@ -758,6 +1056,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
         if m == 0 || n == 0 {
             return Self {
+                log_values: Default::default(),
                 rows: m,
                 cols: n,
                 row_ptr: vec![0; m + 1],
@@ -938,6 +1237,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
 
         Self {
+            log_values: Default::default(),
             rows: m,
             cols: n,
             row_ptr,
@@ -1079,6 +1379,7 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
             }
         }
         SparseFieldMatrix {
+            log_values: Default::default(),
             rows: self.rows,
             cols: self.cols,
             row_ptr,
