@@ -152,6 +152,7 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
     let omitted = BTreeSet::from([
         "charpoly.keller_gehrig_min_dim".to_owned(),
         "charpoly.minpoly_early_stop_bits".to_owned(),
+        "extension_field.log_table_bytes".to_owned(),
         "gemm.panel_parallel_min_products".to_owned(),
         "ple.panel_byte_lane_max_cols".to_owned(),
         "ple.panel_u16_lane_max_cols".to_owned(),
@@ -161,7 +162,6 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
         "prime_route.f64_k_chunk_cap".to_owned(),
         "prime_route.f64_min_cols".to_owned(),
         "sparse.block_csr_default_rows".to_owned(),
-        "sparse.log_table_bytes".to_owned(),
         "sparse.rref_direct_max_degree".to_owned(),
         "sparse.rref_pivot_lookahead".to_owned(),
     ]);

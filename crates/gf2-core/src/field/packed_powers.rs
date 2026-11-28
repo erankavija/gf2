@@ -233,7 +233,7 @@ impl<F: FiniteField, E: FnMut(&F) -> Option<u16>, D: Fn(&mut F, &[u64])> PowerCo
         PackedPowers::for_field(
             self.id.clone(),
             self.witness,
-            crate::tuning::active().sparse().log_table_bytes(),
+            crate::tuning::active().extension_field().log_table_bytes(),
             &mut self.encode,
             &self.decode,
         )

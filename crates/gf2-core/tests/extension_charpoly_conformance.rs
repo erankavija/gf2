@@ -612,7 +612,7 @@ fn chain_poly_arith_rejects_another_runtime_field_in_last_alpha() {
 support::fresh_tuning_test!(cache_decline_matches_generic, {
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.sparse = selectors.sparse.with_log_table_bytes(1);
+    selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))

@@ -113,7 +113,7 @@ mod log_products {
         fn column_block(&self) -> usize {
             // Keep a block of packed sums and the current RHS segment in private cache.
             let available = crate::tuning::active()
-                .sparse()
+                .extension_field()
                 .log_table_bytes()
                 .saturating_sub(self.table_bytes())
                 .min(crate::tuning::host_caches().l1d);
