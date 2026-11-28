@@ -747,3 +747,27 @@ fn payload_sizes_coordinates_and_csr_structure_are_checked() {
         }
     }
 }
+
+#[test]
+fn indication_deadline_defaults_to_sixty_seconds_and_takes_a_flag() {
+    let args = |tail: &[&str]| -> Vec<String> {
+        ["indicate", "7^2/gemm/n64"]
+            .iter()
+            .chain(tail)
+            .map(|s| s.to_string())
+            .collect()
+    };
+    assert_eq!(Request::parse(&args(&[])).unwrap().deadline_s, 60);
+    let explicit = Request::parse(&args(&["--deadline-s", "900", "--budget", "core-set"])).unwrap();
+    assert_eq!(
+        (explicit.deadline_s, explicit.budgets),
+        (900, vec![Budget::CoreSet])
+    );
+    let reordered =
+        Request::parse(&args(&["--budget", "one-core", "--deadline-s", "600"])).unwrap();
+    assert_eq!(
+        (reordered.deadline_s, reordered.budgets),
+        (600, vec![Budget::OneCore])
+    );
+    assert!(Request::parse(&args(&["--deadline-s", "soon"])).is_err());
+}

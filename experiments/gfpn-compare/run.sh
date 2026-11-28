@@ -26,7 +26,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    echo "usage: $0 indicate CELL [--budget one-core|core-set] | window SNAPSHOT [--deadline-s N]" >&2
+    echo "usage: $0 indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--deadline-s N]" >&2
     exit 1
     ;;
 esac
