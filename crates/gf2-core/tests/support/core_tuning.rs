@@ -56,11 +56,15 @@ pub fn prepared_core(section: CoreTuning) -> PreparedEnvelope {
         .unwrap()
 }
 
-pub(crate) fn fresh_tuning_process(case: FreshProcessCase) -> Result<(), String> {
+pub(crate) fn fresh_tuning_process(case: FreshProcessCase, module: &str) -> Result<(), String> {
     let executable =
         std::env::current_exe().map_err(|error| format!("test binary has no path: {error}"))?;
+    let child_name = module.split_once("::").map_or_else(
+        || "fresh_tuning_process_child".to_owned(),
+        |(_, path)| format!("{path}::fresh_tuning_process_child"),
+    );
     let mut child = Command::new(&executable)
-        .args(["--exact", "fresh_tuning_process_child", "--nocapture"])
+        .args(["--exact", &child_name, "--nocapture"])
         .env(SENTINEL, SENTINEL_VALUE)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -139,15 +143,15 @@ macro_rules! fresh_tuning_test {
         $(
             #[test]
             fn $name() {
-                let case = crate::support::FreshProcessCase::named(stringify!($name)).unwrap();
-                crate::support::fresh_tuning_process(case).unwrap();
+                let case = support::FreshProcessCase::named(stringify!($name)).unwrap();
+                support::fresh_tuning_process(case, module_path!()).unwrap();
             }
         )+
 
         #[test]
         fn fresh_tuning_process_child() {
             let Some(case) =
-                crate::support::child_case().expect("fresh-process protocol is valid")
+                support::child_case().expect("fresh-process protocol is valid")
             else {
                 return;
             };
@@ -155,7 +159,7 @@ macro_rules! fresh_tuning_test {
                 $(stringify!($name) => $body,)+
                 name => panic!("unknown fresh-process case {name}"),
             }
-            crate::support::emit_ok();
+            support::emit_ok();
         }
     };
 }

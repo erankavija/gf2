@@ -3,8 +3,7 @@
 //! rank, nullspace and LU operations derived from it.
 
 use crate::field::matrix::{
-    gemm_axpy_into_view, gemm_axpy_into_view_tiled, FieldMatrix, MatView, MatViewMut,
-    ObservationPolicy, RecordObservations, GEMM_COL_TILE, GEMM_ROW_TILE,
+    gemm_sub_into_view, FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations,
 };
 use crate::field::triangular::{trsm_lower, trsm_lower_with_policy, trsm_upper};
 use crate::field::vec::FieldVec;
@@ -529,19 +528,10 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
         // a[r1..m, mid..col_hi] -= L1_bot · a[0..r1, mid..col_hi].
         if r1 < m {
             let l1_bot = materialise_block_at_cols(&a.as_view(), r1, left_pivots, m - r1);
-            let zero = a.get(0, col_lo).zero_like();
-            let one = zero.one_like();
-            let neg_one = zero - one.clone();
             let right = a.submat_mut(.., mid..col_hi);
             let (a3_mut, a4_mut) = right.split_rows_mut(r1);
             let a3_view = a3_mut.as_view();
-            gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
-                neg_one,
-                &l1_bot.submat(.., ..),
-                &a3_view,
-                one,
-                a4_mut,
-            );
+            gemm_sub_into_view::<F, O>(&l1_bot.submat(.., ..), &a3_view, a4_mut);
         }
     }
 
@@ -648,19 +638,10 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
                     &new_pivots,
                     m - rank_total - r_i,
                 );
-                let zero = a.get(0, col_lo).zero_like();
-                let one = zero.one_like();
-                let neg_one = zero - one.clone();
                 let right = a.submat_mut(rank_total.., sub_hi..col_hi);
                 let (a3_mut, a4_mut) = right.split_rows_mut(r_i);
                 let a3_view = a3_mut.as_view();
-                gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
-                    neg_one,
-                    &l1_bot.submat(.., ..),
-                    &a3_view,
-                    one,
-                    a4_mut,
-                );
+                gemm_sub_into_view::<F, O>(&l1_bot.submat(.., ..), &a3_view, a4_mut);
             }
         }
 
@@ -703,19 +684,10 @@ fn ple_in_place_window_no_panel<F: FiniteField, O: ObservationPolicy>(
         trsm_lower_with_policy::<F, O>(l1.submat(.., ..), a.submat_mut(0..r1, mid..col_hi));
         if r1 < m {
             let l1_bot = materialise_block_at_cols(&a.as_view(), r1, left_pivots, m - r1);
-            let zero = a.get(0, col_lo).zero_like();
-            let one = zero.one_like();
-            let neg_one = zero - one.clone();
             let right = a.submat_mut(.., mid..col_hi);
             let (a3_mut, a4_mut) = right.split_rows_mut(r1);
             let a3_view = a3_mut.as_view();
-            gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
-                neg_one,
-                &l1_bot.submat(.., ..),
-                &a3_view,
-                one,
-                a4_mut,
-            );
+            gemm_sub_into_view::<F, O>(&l1_bot.submat(.., ..), &a3_view, a4_mut);
         }
     }
 
@@ -963,11 +935,9 @@ impl<F: FiniteField> FieldMatrix<F> {
             let (mut x_top, x_bottom) = x.submat_mut(.., ..).split_rows_mut(r);
             trsm_lower(l.submat(..r, ..), x_top.reborrow());
             if r < m {
-                gemm_axpy_into_view(
-                    -one,
+                gemm_sub_into_view::<F, RecordObservations>(
                     &l.submat(r.., ..),
                     &x_top.as_view(),
-                    zero.clone(),
                     x_bottom,
                 );
             }
@@ -2673,8 +2643,7 @@ mod tests {
         rank_deficient_sweep_fp::<65521>();
     }
 
-    /// `FieldMatrix::ple` through `ple_in_place_window_no_panel`, so the SIMD
-    /// panel kernel never runs.
+    /// Column-by-column PLE, independent of recursive solves and fused updates.
     pub(super) fn ple_scalar_oracle<F: FiniteField>(
         a: &FieldMatrix<F>,
     ) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
@@ -2688,13 +2657,12 @@ mod tests {
         let mut perm: Vec<usize> = (0..m).collect();
         let max_rank = m.min(n);
         let mut pivot_cols: Vec<usize> = Vec::with_capacity(max_rank);
-        let rank = ple_in_place_window_no_panel::<F, RecordObservations>(
-            working.submat_mut(.., ..),
+        let rank = ple_base_direct(
+            &mut working.submat_mut(.., ..),
             0,
             n,
             &mut perm,
             &mut pivot_cols,
-            PleWidths::resolve::<F>(),
         );
         let (l, e) = split_compact(&working, rank, &pivot_cols);
         let inverse_perm = invert_perm(&perm);
@@ -3137,7 +3105,10 @@ mod tests {
     }
 
     // Preserve the padded transform solve independently of the production path.
-    fn row_echelon_oracle<F: FiniteField>(a: &FieldMatrix<F>) -> (FieldMatrix<F>, FieldMatrix<F>) {
+    fn row_echelon_oracle<F: FiniteField>(
+        a: &FieldMatrix<F>,
+        (p, l, e, r): (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize),
+    ) -> (FieldMatrix<F>, FieldMatrix<F>) {
         let (m, n) = a.shape();
         if m == 0 {
             return (zero_matrix_like(0, 0, a), zero_matrix_like(0, n, a));
@@ -3148,14 +3119,16 @@ mod tests {
             a.get(0, 0).zero_like()
         };
         let one = zero.one_like();
-        let (p, l, e, r) = ple_scalar_oracle(a);
         let mut x = FieldMatrix::new(m, m, zero.clone());
         for (i, &src) in p.indices().iter().enumerate() {
             x.set(src, i, one.clone());
         }
         if n > 0 {
             let l_full = pad_l_to_full(&l, m, a);
-            trsm_lower(l_full.submat(.., ..), x.submat_mut(.., ..));
+            crate::field::triangular::trsm_lower_base(
+                &l_full.submat(.., ..),
+                &mut x.submat_mut(.., ..),
+            );
         }
         let mut e_full = FieldMatrix::new(m, n, zero);
         for i in 0..r {
@@ -3221,7 +3194,8 @@ mod tests {
                         }
                     }
                     let context = format!("m={m} n={n} rank={rank} leading={leading}");
-                    assert_eq!(a.ple(), ple_scalar_oracle(&a), "PLE: {context}");
+                    let factors = ple_scalar_oracle(&a);
+                    assert_eq!(a.ple(), factors, "PLE: {context}");
                     assert_eq!(a.rank(), rank, "rank: {context}");
 
                     // Empty runtime-context matrices carry no witness; preserve
@@ -3238,12 +3212,9 @@ mod tests {
                         assert!(a.nullspace().is_empty());
                         continue;
                     }
-                    assert_eq!(
-                        a.row_echelon(),
-                        row_echelon_oracle(&a),
-                        "echelon: {context}"
-                    );
-                    let expected = rref_scalar_oracle(&a);
+                    let echelon = row_echelon_oracle(&a, factors);
+                    assert_eq!(a.row_echelon(), echelon, "echelon: {context}");
+                    let expected = scalar_back_sub_oracle(echelon);
                     assert_eq!(a.rref(), expected, "RREF: {context}");
                     if m == 0 && n > 0 && F::zero_hint().is_none() {
                         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -3279,12 +3250,50 @@ mod tests {
             assert_eq!(expected.0.indices(), &[3, 0, 1, 2, 4, 5]);
             assert_eq!(expected.3, 3);
             assert_eq!(a.ple(), expected);
-            assert_eq!(a.row_echelon(), row_echelon_oracle(&a));
-            let reduced = rref_scalar_oracle(&a);
+            let echelon = row_echelon_oracle(&a, expected);
+            assert_eq!(a.row_echelon(), echelon);
+            let reduced = scalar_back_sub_oracle(echelon);
             assert_eq!(a.rref(), reduced);
             assert_eq!(a.rank(), 3);
             assert_eq!(a.nullspace(), nullspace_oracle(&reduced.1, &zero));
         }
+
+        mod support {
+            use crate as gf2_core;
+            include!("../../tests/support/core_tuning.rs");
+        }
+
+        fn check_table_budget(budget: usize, admitted: bool) {
+            use crate::tuning::{self, CoreSelectors, CoreTuning};
+            let mut selectors = CoreSelectors::CONSERVATIVE;
+            selectors.extension_field = selectors.extension_field.with_log_table_bytes(budget);
+            tuning::install(support::prepared_core(CoreTuning::from_selectors(
+                selectors,
+            )))
+            .unwrap();
+
+            fn check<F: FieldIdentity>(zero: F, admitted: bool) {
+                let requests = &crate::field::packed_powers::TABLE_REQUESTS;
+                let before = requests.get();
+                conformance(zero, 12, &[0, 1, 63, 64, 65]);
+                assert_eq!(requests.get() > before, admitted);
+            }
+            check(QuadraticExt::<Beta3>::zero(), admitted);
+            check(CubicExt::<Beta3>::zero(), admitted);
+            check(ConstQuotient::<2, Modulus>::zero(), admitted);
+            check(runtime_zero(), admitted);
+        }
+
+        support::fresh_tuning_test!(
+            table_fits_private_cache,
+            {
+                check_table_budget(usize::MAX, true);
+            },
+            table_exceeds_private_cache,
+            {
+                check_table_budget(1, false);
+            }
+        );
 
         macro_rules! carrier_boundaries {
             ($module:ident, $zero:expr) => {
@@ -3335,25 +3344,32 @@ mod tests {
         carrier_boundaries!(quadratic, QuadraticExt::<Beta3>::zero());
         carrier_boundaries!(cubic, CubicExt::<Beta3>::zero());
         carrier_boundaries!(constant, ConstQuotient::<2, Modulus>::zero());
-        carrier_boundaries!(runtime, {
+        carrier_boundaries!(runtime, runtime_zero());
+
+        fn runtime_zero() -> crate::gfpn::QuotientElement<Fp<7>> {
             let field = QuotientField::new(
                 Fp::<7>::zero(),
                 FieldPoly::new(vec![Fp::new(3), Fp::new(6), Fp::new(1)]),
             )
             .unwrap();
             field.element(vec![]).unwrap()
-        });
+        }
     }
 
     /// `rref` through the scalar back-substitution loop, bypassing
     /// `try_blocked_back_sub`.
     fn rref_scalar_oracle<F: FiniteField>(a: &FieldMatrix<F>) -> (FieldMatrix<F>, FieldMatrix<F>) {
-        let (m, n) = a.shape();
+        scalar_back_sub_oracle(row_echelon_oracle(a, ple_scalar_oracle(a)))
+    }
+
+    fn scalar_back_sub_oracle<F: FiniteField>(
+        (mut x, mut e): (FieldMatrix<F>, FieldMatrix<F>),
+    ) -> (FieldMatrix<F>, FieldMatrix<F>) {
+        let (m, n) = e.shape();
         if m == 0 || n == 0 {
-            return row_echelon_oracle(a);
+            return (x, e);
         }
-        let (mut x, mut e) = row_echelon_oracle(a);
-        let zero = a.get(0, 0).zero_like();
+        let zero = e.get(0, 0).zero_like();
         let one = zero.one_like();
         let mut pivots: Vec<(usize, usize)> = Vec::new();
         let mut last: isize = -1;
