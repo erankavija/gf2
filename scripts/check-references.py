@@ -1731,18 +1731,29 @@ def self_test() -> None:
 
 
 def linked_target_self_test() -> None:
-    """A name under an ignored `target/` passes whether `target` is a directory or a link.
+    """Directory links answer as the directories they stand for; file links refuse.
 
-    A name under a link to a file, inside or outside `target`, still faults
-    when a rule would match it.
+    Each case runs with every directory link once a real directory and once a
+    link: an ignored name beyond a directory link at the top (`target`) or
+    nested (`nested/out`, ruled by `nested/.gitignore`) passes, a name beyond
+    a file link at the top or nested under a directory link faults, a plain
+    ignored name passes, and an absent unignored path faults.
     """
+    names = {
+        "target/doc/kept/index.html": True,
+        "nested/out/report.html": True,
+        "docs/plain.profraw": True,
+        "CLAUDE.md/missing.profraw": False,
+        "target/file-link/missing.profraw": False,
+        "dev/absent.md": False,
+    }
     for linked in (False, True):
         with tempfile.TemporaryDirectory() as directory:
-            root, elsewhere = Path(directory) / "repository", Path(directory) / "elsewhere"
-            root.mkdir()
-            elsewhere.mkdir()
+            root = Path(directory) / "repository"
+            (root / "nested").mkdir(parents=True)
             git(root, "init", "-q", "-b", "main")
             (root / ".gitignore").write_text("/.jit/\ntarget/\n*.profraw\n")
+            (root / "nested/.gitignore").write_text("out/\n")
             (root / "AGENTS.md").write_text(PROJECTION_TEXT.format(ids=""))
             (root / "CLAUDE.md").symlink_to("AGENTS.md")
             _commit(root, "main")
@@ -1751,22 +1762,21 @@ def linked_target_self_test() -> None:
             git(data, "init", "-q", "-b", "main")
             (data / "index.json").write_text("{}")
             (data / "issues/kept.json").write_text(json.dumps({
-                "state": "ready",
-                "description": "see `target/doc/kept/index.html`, `CLAUDE.md/missing.profraw`,"
-                " `target/file-link/missing.profraw` and `dev/absent.md`",
+                "state": "ready", "description": " ".join(f"`{name}`" for name in names),
             }))
             _commit(data, "store")
-            if linked:
-                (root / "target").symlink_to(elsewhere, target_is_directory=True)
-            else:
-                (root / "target").mkdir()
+            for place in ("target", "nested/out"):
+                if linked:
+                    elsewhere = Path(directory) / place.replace("/", "-")
+                    elsewhere.mkdir()
+                    (root / place).symlink_to(elsewhere, target_is_directory=True)
+                else:
+                    (root / place).mkdir()
             (root / "target/file-link").symlink_to(root / "AGENTS.md")
             faults = check(root, data)
-            assert sorted(faults) == [
-                ".jit/issues/kept.json:1: CLAUDE.md/missing.profraw",
-                ".jit/issues/kept.json:1: dev/absent.md",
-                ".jit/issues/kept.json:1: target/file-link/missing.profraw",
-            ], (linked, faults)
+            assert sorted(faults) == sorted(
+                f".jit/issues/kept.json:1: {name}" for name, passes in names.items() if not passes
+            ), (linked, faults)
 
 
 PROJECTION_TEXT = "# Agents\n<!-- jit:invariants:begin -->\n{ids}<!-- jit:invariants:end -->\n"
