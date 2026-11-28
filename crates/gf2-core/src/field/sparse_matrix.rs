@@ -733,13 +733,16 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// # Algorithm
     ///
-    /// Sparse Gauss–Jordan. Pivot columns are taken in ascending order, and
-    /// within a pivot column `pc` the unused row with minimum `row_nnz` is
-    /// the pivot. Every candidate row has `pc` as its leading column, so
-    /// `col_nnz[pc]` is the same for all of them and the Markowitz product
-    /// `(row_nnz - 1) * (col_nnz - 1)` reduces to minimising `row_nnz`, the
-    /// pivot priority of `GaussDomain::NoReordering` in
-    /// `@/citation/LinBox2025`.
+    /// Each pivot window begins at the leftmost leading column and extends by
+    /// [`crate::tuning::SparseSelectors::rref_pivot_lookahead`] columns.
+    /// The shortest row leading in the window supplies the pivot, with ties
+    /// favoring the leftmost column. A pivot of weight `w` introduces at most
+    /// `w - 1` columns per merge. Pivots clear unused rows first, then clear
+    /// earlier pivot rows in reverse order to avoid propagating intermediate
+    /// entries. Each selected pivot remains its row's leading entry, so
+    /// sorting by that column yields canonical RREF. Pivot scaling and merges
+    /// use direct products through the configured
+    /// [extension degree](crate::tuning::SparseSelectors::rref_direct_max_degree).
     ///
     /// # Panics
     ///
@@ -780,18 +783,52 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             row.binary_search_by_key(&col, |&(c, _)| c)
         }
 
+        fn scale_values<G: FiniteField>(
+            values: &[G],
+            factor: &G,
+            scaled: &mut Vec<G>,
+            batch: bool,
+        ) {
+            scaled.clear();
+            if factor.is_one() {
+                scaled.extend_from_slice(values);
+                return;
+            }
+            if batch {
+                // x + (factor - 1) x reuses the batch AXPY hook for scaling.
+                scaled.extend_from_slice(values);
+                let adjustment = factor.clone() - factor.one_like();
+                if G::try_simd_axpy(scaled, &adjustment, values) {
+                    return;
+                }
+                scaled.clear();
+            }
+            scaled.extend(
+                values
+                    .iter()
+                    .map(|v| G::reduce_product_sum_wide(&v.mul_product_sum_wide(factor))),
+            );
+        }
+
         // `factor` must be non-zero, so no entry becomes zero.
-        fn scale_row<G: FiniteField>(row: &mut [(usize, G)], factor: &G) {
-            for (_, v) in row.iter_mut() {
-                let new_v = v.clone() * factor.clone();
-                *v = new_v;
+        fn scale_row<G: FiniteField>(row: &mut [(usize, G)], factor: &G, batch: bool) {
+            let values: Vec<_> = row.iter().map(|(_, v)| v.clone()).collect();
+            let mut scaled = Vec::new();
+            scale_values(&values, factor, &mut scaled, batch);
+            for ((_, out), value) in row.iter_mut().zip(scaled) {
+                *out = value;
             }
         }
 
-        // target ← target − factor · source as a merge of two sorted
-        // `(col, val)` lists; zeros are dropped.
-        fn axpy<G: FiniteField>(target: &mut Vec<(usize, G)>, source: &[(usize, G)], factor: &G) {
-            let mut merged: Vec<(usize, G)> = Vec::with_capacity(target.len() + source.len());
+        // Merge a precomputed scaled pivot row, dropping cancellations.
+        fn axpy<G: FiniteField>(
+            target: &mut Vec<(usize, G)>,
+            source: &[(usize, G)],
+            products: &[G],
+            merged: &mut Vec<(usize, G)>,
+        ) {
+            merged.clear();
+            merged.reserve(target.len() + source.len());
             let mut ti = 0usize;
             let mut si = 0usize;
             while ti < target.len() && si < source.len() {
@@ -801,13 +838,13 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     merged.push(target[ti].clone());
                     ti += 1;
                 } else if tc > sc {
-                    let neg = -(factor.clone() * source[si].1.clone());
+                    let neg = -products[si].clone();
                     if !neg.is_zero() {
                         merged.push((sc, neg));
                     }
                     si += 1;
                 } else {
-                    let v = target[ti].1.clone() - factor.clone() * source[si].1.clone();
+                    let v = target[ti].1.clone() - &products[si];
                     if !v.is_zero() {
                         merged.push((tc, v));
                     }
@@ -820,113 +857,79 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 ti += 1;
             }
             while si < source.len() {
-                let neg = -(factor.clone() * source[si].1.clone());
+                let neg = -products[si].clone();
                 if !neg.is_zero() {
                     merged.push((source[si].0, neg));
                 }
                 si += 1;
             }
-            *target = merged;
+            std::mem::swap(target, merged);
         }
 
-        let mut row_nnz: Vec<usize> = rows.iter().map(|r| r.len()).collect();
-
-        let mut row_used = vec![false; m];
-        // `(original_row, pivot_col)` in pick order.
-        let mut pivot_order: Vec<(usize, usize)> = Vec::new();
-
-        for _ in 0..m.min(n) {
-            // The smallest column that leads some unused row, then the
-            // unused row with minimum `row_nnz` among those it leads.
-            let mut pc: usize = usize::MAX;
-            for i in 0..m {
-                if row_used[i] {
-                    continue;
-                }
-                if rows[i].is_empty() {
-                    continue;
-                }
-                let c = rows[i][0].0;
-                if c < pc {
-                    pc = c;
-                    if pc == 0 {
-                        break;
-                    }
+        let tuning = crate::tuning::active();
+        let sparse = tuning.sparse();
+        let batch = self.values.first().is_some_and(|value| {
+            let degree = value.extension_degree();
+            degree == 1 || degree > sparse.rref_direct_max_degree()
+        });
+        let mut merged = Vec::new();
+        let mut products = Vec::new();
+        let mut pivot_values = Vec::new();
+        let mut eliminate = |pivot: &[(usize, F)], targets: &mut [Vec<(usize, F)>]| {
+            let pc = pivot[0].0;
+            pivot_values.clear();
+            pivot_values.extend(pivot.iter().map(|(_, v)| v.clone()));
+            for target in targets {
+                if let Ok(pos) = find_at(target, pc) {
+                    scale_values(&pivot_values, &target[pos].1, &mut products, batch);
+                    axpy(target, pivot, &products, &mut merged);
                 }
             }
-            if pc == usize::MAX {
-                break;
-            }
-            let mut pi: Option<usize> = None;
-            let mut best_rn: usize = usize::MAX;
-            for i in 0..m {
-                if row_used[i] {
-                    continue;
-                }
-                if rows[i].first().map(|(c, _)| *c) != Some(pc) {
-                    continue;
-                }
-                let rn = row_nnz[i];
-                if rn < best_rn {
-                    best_rn = rn;
-                    pi = Some(i);
-                    if rn == 1 {
-                        break;
-                    }
-                }
-            }
-            let pi = match pi {
-                Some(p) => p,
-                None => break,
-            };
+        };
 
-            let pos = find_at(&rows[pi], pc).expect("pivot was just verified to exist");
-            let pivot_val = rows[pi][pos].1.clone();
-            if !pivot_val.is_one() {
-                let inv = pivot_val
-                    .inv()
-                    .expect("SparseFieldMatrix::rref: non-zero pivot must invert in a field");
-                scale_row(&mut rows[pi], &inv);
+        let lookahead = sparse.rref_pivot_lookahead();
+        let mut rank = 0;
+        while let Some(first) = rows[rank..]
+            .iter()
+            .filter_map(|row| row.first().map(|e| e.0))
+            .min()
+        {
+            let last = first.saturating_add(lookahead);
+            let start = rank;
+            while let Some((_, _, offset)) = rows[rank..]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| {
+                    let &(col, _) = row.first()?;
+                    (col <= last).then_some((row.len(), col, i))
+                })
+                .min()
+            {
+                rows.swap(rank, rank + offset);
+                let (pivots, unused) = rows.split_at_mut(rank + 1);
+                let pivot = &mut pivots[rank];
+                let value = &pivot[0].1;
+                if !value.is_one() {
+                    let inv = value
+                        .inv()
+                        .expect("SparseFieldMatrix::rref: non-zero pivot must invert in a field");
+                    scale_row(pivot, &inv, batch);
+                }
+                eliminate(pivot, unused);
+                rank += 1;
             }
-            row_used[pi] = true;
-            pivot_order.push((pi, pc));
-
-            // The snapshot avoids borrowing `rows[pi]` while the other rows
-            // are mutated.
-            let pivot_snapshot: Vec<(usize, F)> = rows[pi].clone();
-            for k in 0..m {
-                if k == pi {
-                    continue;
-                }
-                let factor = match find_at(&rows[k], pc) {
-                    Ok(p) => rows[k][p].1.clone(),
-                    Err(_) => continue,
-                };
-                if factor.is_zero() {
-                    continue;
-                }
-                axpy(&mut rows[k], &pivot_snapshot, &factor);
-                row_nnz[k] = rows[k].len();
+            for i in (start..rank).rev() {
+                let (earlier, rest) = rows.split_at_mut(i);
+                eliminate(&rest[0], earlier);
             }
         }
-
-        // Canonical RREF row order: ascending pivot column.
-        pivot_order.sort_by_key(|&(_orig, pc)| pc);
-
-        let mut ordered: Vec<Vec<(usize, F)>> = Vec::with_capacity(m);
-        for &(orig, _) in &pivot_order {
-            ordered.push(std::mem::take(&mut rows[orig]));
-        }
-        // Pad with empty rows for rows that never became pivots.
-        while ordered.len() < m {
-            ordered.push(Vec::new());
-        }
+        rows[..rank].sort_unstable_by_key(|row| row[0].0);
 
         let mut row_ptr = Vec::with_capacity(m + 1);
         let mut col_idx: Vec<usize> = Vec::new();
         let mut values: Vec<F> = Vec::new();
         row_ptr.push(0);
-        for row in ordered {
+        for row in rows {
             for (c, v) in row {
                 col_idx.push(c);
                 values.push(v);

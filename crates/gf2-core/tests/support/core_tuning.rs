@@ -135,12 +135,14 @@ pub fn emit_ok() {
 }
 
 macro_rules! fresh_tuning_test {
-    ($name:ident, $body:block) => {
-        #[test]
-        fn $name() {
-            let case = crate::support::FreshProcessCase::named(stringify!($name)).unwrap();
-            crate::support::fresh_tuning_process(case).unwrap();
-        }
+    ($($name:ident, $body:block),+) => {
+        $(
+            #[test]
+            fn $name() {
+                let case = crate::support::FreshProcessCase::named(stringify!($name)).unwrap();
+                crate::support::fresh_tuning_process(case).unwrap();
+            }
+        )+
 
         #[test]
         fn fresh_tuning_process_child() {
@@ -149,8 +151,10 @@ macro_rules! fresh_tuning_test {
             else {
                 return;
             };
-            assert_eq!(case.name(), stringify!($name));
-            $body
+            match case.name() {
+                $(stringify!($name) => $body,)+
+                name => panic!("unknown fresh-process case {name}"),
+            }
             crate::support::emit_ok();
         }
     };
