@@ -3,9 +3,10 @@ set -euo pipefail
 
 # Cargo CI gate wrapper for jit.
 #
-# Runs the full Rust CI pipeline (check, test, clippy, fmt, doc, doctest) and
-# produces concise output: one-line summaries on success, full diagnostics on
-# failure.
+# Runs the full Rust CI pipeline (fmt and the mechanical checks first, then
+# check, test, clippy, doc, doctest) and produces concise output: one-line
+# summaries on success, full diagnostics on failure. A failed quick check stops
+# the run before the compile and test steps.
 #
 # Exit codes:
 #   0 — all steps passed
@@ -225,7 +226,43 @@ summarize_fail() {
 CARGO_FEATURES="$(dirname "$0")/cargo-features.sh"
 FEAT_FLAGS=$("$CARGO_FEATURES")
 
-# Run all steps in order; continue through failures to report all of them.
+# Quick checks run first: formatting and the mechanical checks that compile
+# nothing. Together they take about a minute. If any of them fails, the run
+# stops there, before the compile and test steps, and reports the quick checks
+# only.
+run_step fmt    cargo fmt --all -- --check
+run_step tuning-campaign-validator python3 dev/scripts/validate-tuning-extent-campaign.py --self-test
+run_step gfpn-compare-render python3 -B -m unittest discover -s experiments/gfpn-compare/tests -p 'test_render.py'
+run_step aff3ct-ldpc-gaps-python python3 -m pytest -q experiments/aff3ct-ldpc-gaps
+run_step repository-files-self-test python3 dev/scripts/repository_files_test.py
+run_step commit-subject-self-test python3 -B scripts/check-commit-subject.py --self-test
+run_step landing-check-self-test python3 -B scripts/check-landing.test.py
+run_step landed-check-self-test python3 -B scripts/check-landed.test.py
+run_step landed-gate-integration sh scripts/check-landed.test.sh
+run_step reference-check-self-test python3 -B scripts/check-references.py --self-test
+run_step reference-check python3 -B scripts/check-references.py
+run_step tracked-budget-self-test python3 -B scripts/check-tracked-budget.py --self-test
+run_step tracked-budget python3 -B scripts/check-tracked-budget.py
+run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-test.py
+run_step tracker-lifecycle-self-test sh scripts/tracker-lifecycle.test.sh
+run_step tuning-campaign-launcher-syntax bash -n dev/scripts/tuning-extent-campaign.sh
+run_step gpu-lock-wrapper bash scripts/nextest-gpu-lock.test.sh
+run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
+run_step test-budgets-gate bash scripts/test-budgets-gate.test.sh
+run_step failure-report-self-test bash scripts/cargo-ci-failure.test.sh
+run_step cargo-features-self-test sh scripts/cargo-features.test.sh
+run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
+run_step tracker-env-self-test sh scripts/tracker-env.test.sh
+run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
+
+if [ "$failed" -ne 0 ]; then
+  echo "$summary"
+  echo "QUICK CHECKS FAILED: the compile and test steps did not run."
+  exit 1
+fi
+
+# Run the remaining steps in order; continue through failures to report all of
+# them.
 run_step check  cargo check --workspace $FEAT_FLAGS
 
 # Typed selector sections and active accessors are always built; JSON codecs
@@ -276,36 +313,12 @@ run_step tuning-coding-calibration-build cargo nextest run -p tuning-calibration
 run_step tuning-coding-calibration-nextest cargo nextest run -p tuning-calibration --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE" --features parallel,simd,test-support,tuning-profile --test coding_calibration_harness
 run_step tuning-campaign-support-build cargo nextest run -p tuning-campaign-support --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE" --no-run
 run_step tuning-campaign-support-nextest cargo nextest run -p tuning-campaign-support --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE"
-run_step tuning-campaign-validator python3 dev/scripts/validate-tuning-extent-campaign.py --self-test
-run_step gfpn-compare-render python3 -B -m unittest discover -s experiments/gfpn-compare/tests -p 'test_render.py'
-run_step aff3ct-ldpc-gaps-python python3 -m pytest -q experiments/aff3ct-ldpc-gaps
-run_step repository-files-self-test python3 dev/scripts/repository_files_test.py
-run_step commit-subject-self-test python3 -B scripts/check-commit-subject.py --self-test
-run_step landing-check-self-test python3 -B scripts/check-landing.test.py
-run_step landed-check-self-test python3 -B scripts/check-landed.test.py
-run_step landed-gate-integration sh scripts/check-landed.test.sh
-run_step reference-check-self-test python3 -B scripts/check-references.py --self-test
-run_step reference-check python3 -B scripts/check-references.py
-run_step tracked-budget-self-test python3 -B scripts/check-tracked-budget.py --self-test
-run_step tracked-budget python3 -B scripts/check-tracked-budget.py
-run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-test.py
-run_step tracker-lifecycle-self-test sh scripts/tracker-lifecycle.test.sh
-run_step tuning-campaign-launcher-syntax bash -n dev/scripts/tuning-extent-campaign.sh
-run_step gpu-lock-wrapper bash scripts/nextest-gpu-lock.test.sh
-run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
-run_step test-budgets-gate bash scripts/test-budgets-gate.test.sh
-run_step failure-report-self-test bash scripts/cargo-ci-failure.test.sh
-run_step cargo-features-self-test sh scripts/cargo-features.test.sh
-run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
-run_step tracker-env-self-test sh scripts/tracker-env.test.sh
-run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
 run_step tuning-lifecycle-cargo cargo test -p gf2-core --profile ci-test --no-default-features --test tuning_process_lifecycle
 
 # Add profile I/O to the same host-appropriate feature selection used by the
 # workspace lint. On ordinary hosts FEAT_FLAGS is the explicit non-HIP set, so
 # this reaches both owner codecs without pulling in the excluded ROCm crate.
 run_step clippy cargo clippy --workspace --all-targets $FEAT_FLAGS --features tuning-profile -- -D warnings
-run_step fmt    cargo fmt --all -- --check
 
 # The shared doc mode keeps doc and doctest features independent of the host.
 # The three doc steps build under `ci-test` so they reuse the test build's
