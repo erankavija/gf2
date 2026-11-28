@@ -835,25 +835,36 @@ struct Request {
 impl Request {
     fn parse(args: &[String]) -> Result<Self> {
         let [command, label, tail @ ..] = args else {
-            return Err("usage: gfpn-compare indicate CELL [--budget one-core|core-set] | window SNAPSHOT [--deadline-s N]".into());
+            return Err("usage: gfpn-compare indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--deadline-s N]".into());
         };
         match command.as_str() {
             "indicate" => {
-                let budget = match tail {
-                    [] => Budget::OneCore,
-                    [flag, value] if flag == "--budget" => match value.as_str() {
-                        "one-core" => Budget::OneCore,
-                        "core-set" => Budget::CoreSet,
-                        _ => return Err("unknown budget".into()),
-                    },
-                    _ => return Err("expected --budget one-core|core-set".into()),
-                };
+                let (mut budget, mut deadline_s) = (Budget::OneCore, 60);
+                for pair in tail.chunks(2) {
+                    match pair {
+                        [flag, value] if flag == "--budget" => {
+                            budget = match value.as_str() {
+                                "one-core" => Budget::OneCore,
+                                "core-set" => Budget::CoreSet,
+                                _ => return Err("unknown budget".into()),
+                            }
+                        }
+                        [flag, seconds] if flag == "--deadline-s" => {
+                            deadline_s = seconds.parse()?
+                        }
+                        _ => {
+                            return Err(
+                                "expected --budget one-core|core-set or --deadline-s N".into()
+                            )
+                        }
+                    }
+                }
                 Ok(Self {
                     mode: Mode::Indication,
                     snapshot: Snapshot::parse("indication".into())?,
                     selected: vec![find_cell(label).ok_or("unknown cell")?],
                     budgets: vec![budget],
-                    deadline_s: 60,
+                    deadline_s,
                 })
             }
             "window" => {

@@ -171,7 +171,7 @@ commands in `arms.json` expand `${GF2_EXT_ROOT}`, so set it
 `window` or `verify` run; an unset variable is an error. An indication always
 measures a fresh unit, labels its printed ratio `indication`, prints its
 completed paired-round count, and has a 60 s wall deadline, including fixture
-generation and checking. If timing reaches the deadline after at least one
+generation and checking; `--deadline-s N` sets another. If timing reaches the deadline after at least one
 complete round, the indication reports the median ratio over completed rounds
 and writes an incomplete unit that a window will not reuse. Before one complete
 round of timing, it prints `ratio=none` and exits nonzero. With no installed
