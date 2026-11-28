@@ -1,6 +1,7 @@
 //! CSR products and their transposes over the extension-field carriers.
 
 use gf2_core::field::extension::FieldIdentity;
+use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
@@ -39,6 +40,38 @@ fn conformance<F: FieldIdentity>(zero: F) {
             value.write_prime_coords(&mut digits);
             decode(&mut rebuilt, &digits);
             assert_eq!(rebuilt, value);
+        }
+    }
+
+    // A square CSR with one long row, one singleton and empty trailing rows.
+    for order in [0, 1, 63, 64, 65] {
+        let mut entries: Vec<_> = (0..order)
+            .map(|c| (0, c, element(&zero, 1 + (31 * c) as u64)))
+            .collect();
+        if order > 1 {
+            entries.push((1, order - 1, zero.one_like()));
+        }
+        let matrix = SparseFieldMatrix::from_triplets(order, order, entries);
+        for width in [0, 1, 63, 64, 65] {
+            let mut rhs = FieldMatrix::new(order, width, zero.clone());
+            for r in 0..order {
+                for (c, cell) in rhs.row_mut(r).iter_mut().enumerate() {
+                    *cell = element(&zero, (r * 79 + c * 53) as u64);
+                }
+            }
+            let mut expected = FieldMatrix::new(order, width, zero.clone());
+            for r in 0..order {
+                for (k, a) in matrix.row_iter(r) {
+                    for (sum, b) in expected.row_mut(r).iter_mut().zip(rhs.row(k)) {
+                        *sum += a.clone() * b;
+                    }
+                }
+            }
+            assert_eq!(
+                matrix.matmat(&rhs),
+                expected,
+                "order {order}, width {width}"
+            );
         }
     }
 
@@ -97,6 +130,10 @@ fn conformance<F: FieldIdentity>(zero: F) {
                     SparseFieldMatrix::from_triplets(rows, cols, [(0, 0, element(&zero, 2))]);
                 changed.clone_from(&replacement);
                 assert_eq!(changed, replacement);
+                let rhs = FieldMatrix::new(cols, 1, zero.one_like());
+                let mut expected = FieldMatrix::new(rows, 1, zero.clone());
+                expected.set(0, 0, element(&zero, 2));
+                assert_eq!(changed.matmat(&rhs), expected);
                 assert_eq!(changed.matvec(&right)[0], element(&zero, 2) * &right[0]);
                 assert_eq!(changed, replacement);
                 assert_eq!(
@@ -185,6 +222,10 @@ fn sums_cross_packed_lane_boundaries_in_both_directions() {
     for transpose in [false, true] {
         let (m, n) = if transpose { (1025, 1) } else { (1, 1025) };
         let matrix = SparseFieldMatrix::from_triplets(m, n, (0..1025).map(|i| (i % m, i % n, a)));
+        if !transpose {
+            let rhs = FieldMatrix::new(n, 65, F::one());
+            assert_eq!(matrix.matmat(&rhs), FieldMatrix::new(m, 65, a));
+        }
         let y = if transpose {
             matrix.matvec_transpose(&x)
         } else {
@@ -207,6 +248,9 @@ fn runtime_quotient_handles_an_extension_base_and_unused_foreign_input() {
     conformance(a.clone());
     let one = a.one_like();
     let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, one.clone())]);
+    let rhs = FieldMatrix::from_rows(vec![vec![one.clone()].into(), vec![b.clone()].into()]);
+    let product = FieldMatrix::from_rows(vec![vec![one.clone()].into(), vec![a.clone()].into()]);
+    assert_eq!(matrix.matmat(&rhs), product);
     let x = FieldVec::from(vec![one.clone(), b]);
     let expected = FieldVec::from(vec![one, a]);
     assert_eq!(matrix.matvec(&x), expected);

@@ -940,9 +940,9 @@ impl<F: FieldIdentity> Div<&Self> for QuotientElement<F> {
 #[allow(clippy::type_complexity)]
 fn small_quotient_coordinates<'a, F: FieldIdentity, B: FieldIdentity + 'a>(
     witness: &'a F,
-    coefficients: fn(&F) -> &[B],
-    coefficients_mut: fn(&mut F) -> &mut [B],
-    compatible: fn(&F, &F) -> bool,
+    coefficients: impl Fn(&F) -> &[B] + 'a,
+    coefficients_mut: impl Fn(&mut F) -> &mut [B] + 'a,
+    compatible: impl Fn(&F, &F) -> bool + 'a,
 ) -> Option<(
     FieldId,
     impl FnMut(&F) -> Option<u16> + 'a,
