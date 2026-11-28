@@ -633,15 +633,17 @@ fn trsm_lower_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>
     let n = b.cols();
     for i in 0..m {
         let pivot = a.get(i, i);
-        let inv = pivot.inv().unwrap_or_else(|| {
-            panic!(
-                "trsm_lower: zero pivot at A[{}, {}] = 0 — matrix is singular",
-                i, i
-            )
-        });
-        for j in 0..n {
-            let v = b.get(i, j) * inv.clone();
-            b.set(i, j, v);
+        if !pivot.is_one() {
+            let inv = pivot.inv().unwrap_or_else(|| {
+                panic!(
+                    "trsm_lower: zero pivot at A[{}, {}] = 0 — matrix is singular",
+                    i, i
+                )
+            });
+            for j in 0..n {
+                let v = b.get(i, j) * inv.clone();
+                b.set(i, j, v);
+            }
         }
         for k in (i + 1)..m {
             let aki = a.get(k, i);
@@ -1280,6 +1282,18 @@ mod tests {
         for &m in &[16usize, 32, 33, 65] {
             check_trsm_upper_fp::<MERSENNE_31>(m, 8, 0x3000 + m as u64);
         }
+    }
+
+    #[test]
+    fn test_trsm_lower_mixed_diagonal() {
+        let mut l = FieldMatrix::<Fp<7>>::identity(3);
+        l.set(1, 0, Fp::new(3));
+        l.set(1, 1, Fp::new(2));
+        l.set(2, 1, Fp::new(5));
+        let expected = random_fp::<7>(3, 4, 0x2000);
+        let mut rhs = gemm(&l, &expected);
+        trsm_lower(l.submat(.., ..), rhs.submat_mut(.., ..));
+        assert_eq!(rhs, expected);
     }
 
     #[test]

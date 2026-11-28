@@ -821,6 +821,30 @@ fn split_compact<F: FiniteField>(
     (l, e)
 }
 
+/// Appends the implicit identity columns and scatters by `Pᵀ`. Square input
+/// already uses the final column order.
+fn scatter_transform<F: FiniteField>(x: FieldMatrix<F>, p: &Permutation) -> FieldMatrix<F> {
+    let (m, r) = x.shape();
+    if m == r {
+        return x;
+    }
+
+    let dest = p.inverse();
+    let zero = x.get(0, 0).zero_like();
+    let one = zero.one_like();
+    let mut full = FieldMatrix::new(m, m, zero);
+    for i in 0..m {
+        let row = full.row_mut(i);
+        for (&j, value) in dest.indices()[..r].iter().zip(x.row(i)) {
+            row[j] = value.clone();
+        }
+        if i >= r {
+            row[dest.indices()[i]] = one.clone();
+        }
+    }
+    full
+}
+
 impl<F: FiniteField> FieldMatrix<F> {
     /// Computes the PLE decomposition `P · L · E = self`
     /// (`@/citation/DumasPernet2012` §2.2, alg. 2.5).
@@ -912,26 +936,39 @@ impl<F: FiniteField> FieldMatrix<F> {
             return (x, e);
         }
 
-        let (p, l, e, r) = self.ple();
+        let (p, x, e) = self.echelon_transform_columns();
+        (scatter_transform(x, &p), e)
+    }
 
-        // Pᵀ has 1 at (perm[i], i).
+    /// For `0 < r < m`, only the first `r` columns of `L_full⁻¹` need a solve.
+    /// The remaining columns are the last `m − r` columns of the identity.
+    fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
+        let (m, n) = self.shape();
+        let (p, l, e, r) = self.ple();
         let zero = self.get(0, 0).zero_like();
         let one = zero.one_like();
-        let mut p_t = FieldMatrix::new(m, m, zero.clone());
-        for (i, &src) in p.indices().iter().enumerate() {
-            p_t.set(src, i, one.clone());
+        let width = if r == 0 { m } else { r };
+        let mut x = FieldMatrix::new(m, width, zero.clone());
+        if width == m {
+            // Solve directly in the public layout, or return Pᵀ at rank zero.
+            for (j, &src) in p.indices().iter().enumerate() {
+                x.set(src, j, one.clone());
+            }
+        } else {
+            for i in 0..r {
+                x.set(i, i, one.clone());
+            }
         }
-        // L_full = [L11 0; L21 I]: only the rank-sized block needs a solve.
-        // At rank zero the transform is already Pᵀ.
+
         if r > 0 {
-            let (mut x_top, x_bottom) = p_t.submat_mut(.., ..).split_rows_mut(r);
+            let (mut x_top, x_bottom) = x.submat_mut(.., ..).split_rows_mut(r);
             trsm_lower(l.submat(..r, ..), x_top.reborrow());
             if r < m {
                 gemm_axpy_into_view(
-                    -one.clone(),
+                    -one,
                     &l.submat(r.., ..),
                     &x_top.as_view(),
-                    one,
+                    zero.clone(),
                     x_bottom,
                 );
             }
@@ -943,7 +980,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 e_full.set(i, j, e.get(i, j));
             }
         }
-        (p_t, e_full)
+        (p, x, e_full)
     }
 
     /// Reduced row-echelon form with its transform: returns `(X, R)` with
@@ -963,7 +1000,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         if m == 0 || n == 0 {
             return self.row_echelon();
         }
-        let (mut x, mut e) = self.row_echelon();
+        let (p, mut x, mut e) = self.echelon_transform_columns();
         let zero = self.get(0, 0).zero_like();
         let one = zero.one_like();
 
@@ -987,7 +1024,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
 
         if try_blocked_back_sub(&mut x, &mut e, &pivots, m, n) {
-            return (x, e);
+            return (scatter_transform(x, &p), e);
         }
 
         for &(pi, pc) in &pivots {
@@ -1000,7 +1037,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                     let v = e.get(pi, j) * inv.clone();
                     e.set(pi, j, v);
                 }
-                for j in 0..m {
+                for j in 0..x.cols() {
                     let v = x.get(pi, j) * inv.clone();
                     x.set(pi, j, v);
                 }
@@ -1019,13 +1056,13 @@ impl<F: FiniteField> FieldMatrix<F> {
                     let v = e.get(k, j) - factor.clone() * e.get(pi, j);
                     e.set(k, j, v);
                 }
-                for j in 0..m {
+                for j in 0..x.cols() {
                     let v = x.get(k, j) - factor.clone() * x.get(pi, j);
                     x.set(k, j, v);
                 }
             }
         }
-        (x, e)
+        (scatter_transform(x, &p), e)
     }
 
     /// Rank of `self`, computed by [`ple`](Self::ple).
@@ -1179,7 +1216,8 @@ fn back_sub_route_resolved(blocked_back_sub_min_dim: usize, m: usize, n: usize) 
 }
 
 /// Blocked back-substitution for [`FieldMatrix::rref`] on the echelon pair
-/// `(x, e)` with the `(pivot_row, pivot_col)` list `pivots`.
+/// `(x, e)` with the `(pivot_row, pivot_col)` list `pivots`. Its pivot rows
+/// are the leading rows of `e`; `x` holds the active transform columns.
 ///
 /// Scales the pivot rows to unit pivots, applies `trsm_upper` with the
 /// pivot-column block to `E[pivot rows, free cols]` and `X[pivot rows, *]`,
@@ -1230,7 +1268,7 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
                 let v = e.get(pi, j) * inv.clone();
                 e.set(pi, j, v);
             }
-            for j in 0..m {
+            for j in 0..x.cols() {
                 let v = x.get(pi, j) * inv.clone();
                 x.set(pi, j, v);
             }
@@ -1267,18 +1305,7 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
 
     // For `r == 1` the 1×1 unit block makes the solve the identity.
     if r > 1 {
-        let mut x_piv = FieldMatrix::new(r, m, zero.clone());
-        for (ki, &pi) in pivot_rows.iter().enumerate() {
-            for j in 0..m {
-                x_piv.set(ki, j, x.get(pi, j));
-            }
-        }
-        trsm_upper(e_piv_piv.submat(.., ..), x_piv.submat_mut(.., ..));
-        for (ki, &pi) in pivot_rows.iter().enumerate() {
-            for j in 0..m {
-                x.set(pi, j, x_piv.get(ki, j));
-            }
-        }
+        trsm_upper(e_piv_piv.submat(.., ..), x.submat_mut(..r, ..));
     }
 
     for &(pi, pc) in pivots {
@@ -3235,6 +3262,31 @@ mod tests {
             }
         }
 
+        fn blocked_cycle<F: FieldIdentity>(zero: F) {
+            // Pivot rows 1, 2, 3 move ahead of a zero row. The last two
+            // rows are dependent, so the bottom product is also nonzero.
+            let n = BLOCKED_BACK_SUB_MIN_DIM;
+            let mut a = FieldMatrix::new(6, n, zero.clone());
+            let one = zero.one_like();
+            for (row, col) in [(1, 1), (1, 3), (2, 3), (2, 5), (3, 5), (4, 1), (5, 3)] {
+                a.set(row, col, one.clone());
+            }
+            a.set(2, n - 1, -one);
+            // Keep the trailing entries of the dependent rows consistent
+            // with their linear combinations of pivot rows.
+            a.set(4, n - 1, zero.one_like());
+            a.set(5, n - 1, -zero.one_like());
+            let expected = ple_scalar_oracle(&a);
+            assert_eq!(expected.0.indices(), &[3, 0, 1, 2, 4, 5]);
+            assert_eq!(expected.3, 3);
+            assert_eq!(a.ple(), expected);
+            assert_eq!(a.row_echelon(), row_echelon_oracle(&a));
+            let reduced = rref_scalar_oracle(&a);
+            assert_eq!(a.rref(), reduced);
+            assert_eq!(a.rank(), 3);
+            assert_eq!(a.nullspace(), nullspace_oracle(&reduced.1, &zero));
+        }
+
         macro_rules! carrier_boundaries {
             ($module:ident, $zero:expr) => {
                 mod $module {
@@ -3258,6 +3310,10 @@ mod tests {
                     #[test]
                     fn m65() {
                         conformance($zero, 65, &[0, 1, 63, 64, 65]);
+                    }
+                    #[test]
+                    fn blocked_permutation_cycle() {
+                        blocked_cycle($zero);
                     }
                     #[test]
                     fn blocked_square() {
