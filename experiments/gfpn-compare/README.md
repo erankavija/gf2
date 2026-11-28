@@ -114,7 +114,9 @@ conjugation preserves it. Fixture generation, including these products and
 inverse, is outside the measurement.
 
 The gf2 arm first certifies its exact `ConstQuotient<d,C>` presentation
-with `ConstQuotient::extension()` and fails on a rejected modulus. The timed
+with `ConstQuotient::extension()` and fails on a rejected modulus. It builds
+gf2-core with the `parallel` and `test-support` features, so the core-set budget
+runs gf2's parallel paths on the set's workers. The timed
 region is the shipped public operation on pre-imported native operands, with
 default settings. Import, conversions, result projection, output writing,
 worker-pool setup and result destruction are excluded. Dense `rref` times the
