@@ -514,7 +514,7 @@ fn fixture_pilot_receipt(repo: &Path, addendum: ArtifactPin) -> BenchmarkReceipt
             producing: ProducingInputs::capture(repo, "producing-inputs.json").unwrap(),
         },
         toolchain: "rustc fixture".into(),
-        host: HostObservation::observe().unwrap(),
+        host: tuning_campaign_support::test_host::fixed_observation(),
         lock: LockRecord {
             lock_path: "/tmp/gf2-ccx1.lock".into(),
             holder_pid: 4242,
@@ -855,7 +855,7 @@ fn build_receipt_with_history(
     fs::write(dir.join(PLAN_FILE), &plan_bytes).unwrap();
     let plan = RunnerPlan::decode(&plan_bytes).unwrap();
     plan.validate(&addendum).unwrap();
-    let host = HostObservation::observe().unwrap();
+    let host = tuning_campaign_support::test_host::fixed_observation();
     let identity = identity(&protocol_pin, &producing, &plan, &arms, &host);
     for failed in prior_failed {
         tuning_campaign_support::trial_ledger::reserve(
@@ -2526,6 +2526,11 @@ fn git(repo: &Path, args: &[&str]) {
 
 #[test]
 fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "runner_announces_the_log_before_work_and_resumes_without_repeating",
+    ) {
+        return;
+    }
     let root = scratch("runner");
     let repo = root.join("repo");
     stage_repo(&repo);
@@ -2963,7 +2968,7 @@ fn runner_check_rejects_an_addendum_its_schema_edition_rejects() {
 
 #[test]
 fn material_host_changes_reject_resume_but_observation_time_load_memory_do_not() {
-    let original = HostObservation::observe().unwrap();
+    let original = tuning_campaign_support::test_host::fixed_observation();
     let mut benign = original.clone();
     benign.observed_utc = "2026-09-08T00:00:00Z".into();
     benign.load_average = [10.0, 20.0, 30.0];
@@ -3168,6 +3173,11 @@ fn append(path: &Path, bytes: &[u8]) {
 
 #[test]
 fn resume_and_finalize_read_the_campaigns_frozen_configuration() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "resume_and_finalize_read_the_campaigns_frozen_configuration",
+    ) {
+        return;
+    }
     let campaign = TimedCampaign::new("frozen-configuration", |_| {});
     assert_exit(&campaign.run(), 3);
     let frozen_protocol = fs::read(
@@ -3200,6 +3210,11 @@ fn resume_and_finalize_read_the_campaigns_frozen_configuration() {
 
 #[test]
 fn resume_refuses_a_changed_executable() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "resume_refuses_a_changed_executable",
+    ) {
+        return;
+    }
     let campaign = TimedCampaign::new("changed-executable", |_| {});
     assert_exit(&campaign.run(), 3);
     append(&campaign.arm, b"\0");
@@ -3210,6 +3225,11 @@ fn resume_refuses_a_changed_executable() {
 
 #[test]
 fn a_wrong_citation_digest_fails_before_the_ledger_or_any_timing() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "a_wrong_citation_digest_fails_before_the_ledger_or_any_timing",
+    ) {
+        return;
+    }
     let campaign = TimedCampaign::new("wrong-citation", |family| {
         family.effect.measurement_resolution = Some(0.05);
         family.effect.resolution_evidence = Some(ResolutionEvidence {
@@ -3288,6 +3308,11 @@ fn prior_trial_citation_is_checked_by_digest() {
 
 #[test]
 fn resume_after_the_ledger_lost_the_campaign_refuses_without_appending() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "resume_after_the_ledger_lost_the_campaign_refuses_without_appending",
+    ) {
+        return;
+    }
     let campaign = TimedCampaign::new("lost-ledger", |_| {});
     assert_exit(&campaign.run(), 3);
     assert!(!campaign.ledger().is_empty());
@@ -3304,6 +3329,11 @@ fn resume_after_the_ledger_lost_the_campaign_refuses_without_appending() {
 
 #[test]
 fn a_timed_session_over_a_validation_stage_spends_no_attempt() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "a_timed_session_over_a_validation_stage_spends_no_attempt",
+    ) {
+        return;
+    }
     let campaign = TimedCampaign::new("validation-stage", |_| {});
     let smoke = Command::new(env!("CARGO_BIN_EXE_benchmark-ab-runner"))
         .arg("smoke")
@@ -4364,6 +4394,11 @@ fn cell_starts(records: &[JournalRecord], key: &str) -> Vec<u64> {
 
 #[test]
 fn runner_restarts_an_interrupted_cell_and_acceptance_accepts_the_receipt() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "runner_restarts_an_interrupted_cell_and_acceptance_accepts_the_receipt",
+    ) {
+        return;
+    }
     let campaign = interrupted_campaign("interrupted-accepted");
     let summary = evaluate(&campaign._root.join("repo"), &campaign.out).unwrap();
     assert_eq!(summary.verdict, Verdict::Accepted, "{:?}", summary.findings);
@@ -4526,6 +4561,11 @@ fn assert_rejected_by_p11(repo: &Path, dir: &Path, expected: &str) {
 
 #[test]
 fn acceptance_rejects_unrecorded_restarts_double_completions_and_abandoned_samples() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "acceptance_rejects_unrecorded_restarts_double_completions_and_abandoned_samples",
+    ) {
+        return;
+    }
     let campaign = interrupted_campaign("interrupted-rejected");
     let records = &campaign.records;
     let second = cell_starts(records, "second");
@@ -4868,6 +4908,11 @@ mod arm_wire {
 
 #[test]
 fn staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage",
+    ) {
+        return;
+    }
     use std::io::Write as _;
     use tuning_campaign_support::arm::{PairPosition, SmokeRecord};
     let root = scratch("staged-smoke");
