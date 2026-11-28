@@ -7,7 +7,7 @@ publish = false
 description = "Paired GF(p^n) comparisons over a frozen grid and canonical fixtures"
 
 [dependencies]
-gf2-core = { path = "../../crates/gf2-core", features = ["test-support"] }
+gf2-core = { path = "../../crates/gf2-core", features = ["parallel", "test-support"] }
 experiments-common = { path = "../common" }
 rayon = { workspace = true }
 serde = { workspace = true }
