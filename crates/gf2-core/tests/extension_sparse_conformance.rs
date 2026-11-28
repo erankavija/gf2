@@ -6,13 +6,21 @@ use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
-use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientField};
+use gf2_core::gfpn::{
+    ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
+};
 use gf2_core::{gfp, gfpn};
 
+#[path = "support/carrier_families.rs"]
+mod carrier_families;
 mod common;
+#[path = "support/core_tuning.rs"]
+mod support;
 #[path = "support/quotient_fields.rs"]
 #[allow(dead_code)]
 mod test_fields;
+
+use carrier_families::{Gf243, ORDERS};
 
 fn element<F: FieldIdentity>(zero: &F, mut index: u64) -> F {
     let p = zero.characteristic();
@@ -44,7 +52,7 @@ fn conformance<F: FieldIdentity>(zero: F) {
     }
 
     // A square CSR with one long row, one singleton and empty trailing rows.
-    for order in [0, 1, 63, 64, 65] {
+    for order in ORDERS {
         let mut entries: Vec<_> = (0..order)
             .map(|c| (0, c, element(&zero, 1 + (31 * c) as u64)))
             .collect();
@@ -52,7 +60,7 @@ fn conformance<F: FieldIdentity>(zero: F) {
             entries.push((1, order - 1, zero.one_like()));
         }
         let matrix = SparseFieldMatrix::from_triplets(order, order, entries);
-        for width in [0, 1, 63, 64, 65] {
+        for width in ORDERS {
             let mut rhs = FieldMatrix::new(order, width, zero.clone());
             for r in 0..order {
                 for (c, cell) in rhs.row_mut(r).iter_mut().enumerate() {
@@ -75,8 +83,8 @@ fn conformance<F: FieldIdentity>(zero: F) {
         }
     }
 
-    for rows in [0, 1, 63, 64, 65] {
-        for cols in [0, 1, 63, 64, 65] {
+    for rows in ORDERS {
+        for cols in ORDERS {
             let mut entries = Vec::new();
             for r in 0..rows {
                 let weight = match r % 3 {
@@ -145,6 +153,46 @@ fn conformance<F: FieldIdentity>(zero: F) {
         }
     }
 }
+
+fn identity_radix_sparse_products(table_budget: usize) {
+    use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.sparse = selectors.sparse.with_log_table_bytes(table_budget);
+    let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
+    tuning::install(profile).unwrap();
+
+    conformance(test_fields::Gf9::zero());
+
+    // Over GF(25) = GF(5)[u]/(u² − 2), (1 + u)^8 ≠ 1, so 1 + u is a noncube.
+    struct Square;
+    impl ExtConfig for Square {
+        type BaseField = Fp<5>;
+        const NON_RESIDUE: Fp<5> = Fp::new(2);
+    }
+    struct Cube;
+    impl ExtConfig for Cube {
+        type BaseField = QuadraticExt<Square>;
+        const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(1), Fp::new(1));
+    }
+    conformance(CubicExt::<Cube>::zero());
+
+    type F = ConstQuotient<5, Gf243>;
+    conformance(F::zero());
+    let runtime = QuotientField::new(Fp::zero(), F::modulus()).unwrap();
+    conformance(runtime.element(vec![]).unwrap());
+}
+
+support::fresh_tuning_test!(
+    identity_radix_sparse_products_with_tables,
+    {
+        identity_radix_sparse_products(usize::MAX);
+    },
+    identity_radix_sparse_products_with_generic_arithmetic,
+    {
+        identity_radix_sparse_products(1);
+    }
+);
 
 #[test]
 fn quadratic_sparse_products() {

@@ -206,6 +206,10 @@ pub(super) trait PowerCoordinates<F> {
 
 #[cfg(not(verify_lean))]
 pub(super) fn coordinates<F: FiniteField>(witness: &F) -> Option<impl PowerCoordinates<F> + '_> {
+    // Prime fields keep their native products; their codec serves extension bases.
+    if witness.extension_degree() == 1 {
+        return None;
+    }
     let (id, encode, decode) = witness.small_field_coordinates()?;
     Some(Coordinates {
         witness,
@@ -265,6 +269,14 @@ mod tests {
                 fits
             );
         }
+    }
+
+    #[test]
+    fn prime_fields_take_no_table_coordinates() {
+        use crate::gfp::Fp;
+        let zero = Fp::<3>::zero();
+        assert!(zero.small_field_coordinates().is_some());
+        assert!(coordinates(&zero).is_none());
     }
 
     #[test]

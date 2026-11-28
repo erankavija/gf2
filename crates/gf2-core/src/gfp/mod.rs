@@ -356,6 +356,26 @@ impl<const P: u64> FiniteField for Fp<P> {
     type Characteristic = u64;
     type Wide = u128;
 
+    #[cfg(not(verify_lean))]
+    fn small_field_coordinates(
+        &self,
+    ) -> Option<(
+        crate::field::FieldId,
+        impl FnMut(&Self) -> Option<u16> + '_,
+        impl Fn(&mut Self, &[u64]) + '_,
+    )> {
+        if const { MontConsts::<P>::R_MOD_P == 1 && P <= 1 << 16 } {
+            // R ≡ 1 makes the stored residue the table's canonical digit in both directions.
+            Some((
+                crate::field::FieldIdentity::field_id(self),
+                |v: &Self| Some(v.raw_storage() as u16),
+                |v: &mut Self, digits: &[u64]| *v = Self::from_raw_storage(digits[0]),
+            ))
+        } else {
+            None
+        }
+    }
+
     #[inline]
     fn characteristic(&self) -> u64 {
         P
@@ -797,6 +817,28 @@ impl<const P: u64> ConstField for Fp<P> {
 mod tests {
     use super::*;
     use crate::field::{ConstField, FiniteField, FiniteFieldExt};
+
+    #[test]
+    fn identity_radix_prime_coordinates() {
+        fn check<const P: u64>(identity: bool) {
+            assert_eq!(MontConsts::<P>::R_MOD_P == 1, identity);
+            let zero = Fp::<P>::zero();
+            let codec = zero.small_field_coordinates();
+            assert_eq!(codec.is_some(), identity && P <= 1 << 16, "P={P}");
+            if let Some((_, mut encode, decode)) = codec {
+                for d in 0..P {
+                    let mut x = zero;
+                    decode(&mut x, &[d]);
+                    assert_eq!(x, Fp::new(d));
+                    assert_eq!(encode(&x), Some(d as u16));
+                }
+            }
+        }
+        check::<3>(true);
+        check::<5>(true);
+        check::<65537>(true);
+        check::<7>(false);
+    }
 
     #[test]
     fn test_new_reduces_mod_p() {

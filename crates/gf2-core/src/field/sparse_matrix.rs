@@ -291,6 +291,15 @@ mod log_products {
 
     #[cfg(test)]
     #[test]
+    fn prime_fields_keep_native_products() {
+        use crate::gfp::Fp;
+        let matrix = SparseFieldMatrix::<Fp<3>>::identity(2);
+        assert!(Fp::<3>::zero().small_field_coordinates().is_some());
+        assert!(matrix.log_product_codec().is_none());
+    }
+
+    #[cfg(test)]
+    #[test]
     fn public_products_prepare_the_csr_logs() {
         use crate::gfpn::quotient::Gf9;
         let matrix = SparseFieldMatrix::<Gf9>::identity(2);

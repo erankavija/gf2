@@ -92,6 +92,7 @@ pub trait FiniteField:
 
     /// Returns the presentation (including characteristic and absolute degree), a
     /// dense base-`p` encoder and an in-place decoder for small extension products.
+    /// Extension codecs consult this hook recursively for their base coefficients.
     /// The encoder declines elements of another presentation. The decoder takes
     /// canonical prime coordinates, constant coefficient first, and an element
     /// of the same field with initialized coefficient storage. It may panic if
