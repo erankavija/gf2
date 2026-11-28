@@ -296,6 +296,13 @@ pub trait FiniteField:
         false
     }
 
+    /// Runs independent matrix products over this base field in the caller's
+    /// Rayon pool. Thread-shareable fields can select the panel batch kernel.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
+        None;
+
     /// Non-allocating whole-product capability and lane width at shape
     /// `m × k` by `k × n`. Classical eligibility preserves the opt-in for
     /// contiguous scratch and blocked solves; panel eligibility offers the

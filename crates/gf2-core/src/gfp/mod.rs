@@ -349,6 +349,10 @@ impl<const P: u64> Neg for &Fp<P> {
 }
 
 impl<const P: u64> FiniteField for Fp<P> {
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
+        Some(crate::field::panel_gemm::parallel_base_products);
+
     type Characteristic = u64;
     type Wide = u128;
 

@@ -5159,6 +5159,9 @@ def reconstruction_self_test() -> None:
                 require(len(flatten_selectors(forced))==len(flatten_selectors(default)),'complete forced inventory')
                 for change in threshold_forcing(case):
                     require(forced[change['family']][change['field']]==change['value'],'partial/full forcing relationship')
+                require(forced["gemm"]["panel_parallel_min_products"] ==
+                        default["gemm"]["panel_parallel_min_products"],
+                        "the threshold campaign must preserve the panel worker threshold")
     # A compact independently spelled seed/LCG/hash witness, rather than two
     # calls to the same mixer pretending to establish deterministic evidence.
     require(list(itertools.islice(draws(0),2))==[1442695040888963407,1876011003808476466],'LCG golden sequence')

@@ -318,6 +318,8 @@ pub enum ProfileField {
     TrsmPanelRows,
     /// The minimum dimension for the Winograd GEMM path.
     WinogradMinDim,
+    /// The minimum number of simultaneously runnable panel products.
+    PanelParallelMinProducts,
     /// The maximum dimension for triangular base cases.
     BaseCaseMaxDim,
     /// The recursive PLE panel-width ceiling.
@@ -396,6 +398,7 @@ impl ProfileField {
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
             Self::TrsmPanelRows => "trsm_panel_rows",
             Self::WinogradMinDim => "winograd_min_dim",
+            Self::PanelParallelMinProducts => "panel_parallel_min_products",
             Self::BaseCaseMaxDim => "base_case_max_dim",
             Self::PanelBaseMaxCols => "panel_base_max_cols",
             Self::ScalarBaseMaxCols => "scalar_base_max_cols",
@@ -1079,6 +1082,7 @@ pub struct GemmSelectors {
     col_tile: usize,
     axpy_fast_path_min_volume: usize,
     winograd_min_dim: usize,
+    panel_parallel_min_products: usize,
 }
 
 impl GemmSelectors {
@@ -1113,7 +1117,25 @@ impl GemmSelectors {
             col_tile,
             axpy_fast_path_min_volume,
             winograd_min_dim,
+            panel_parallel_min_products: CoreTuning::CONSERVATIVE
+                .selectors
+                .gemm
+                .panel_parallel_min_products,
         })
+    }
+
+    /// Sets the minimum number of products that can run simultaneously before
+    /// panel GEMM uses the caller's pool. Values below two still require two
+    /// independent products and two workers.
+    #[must_use]
+    pub fn with_panel_parallel_min_products(mut self, minimum: usize) -> Self {
+        self.panel_parallel_min_products = minimum;
+        self
+    }
+
+    /// Returns the configured minimum number of simultaneously runnable panel products.
+    pub fn panel_parallel_min_products(&self) -> usize {
+        self.panel_parallel_min_products
     }
 
     /// Returns the GEMM row-tile extent.
@@ -1452,6 +1474,7 @@ impl CoreSelectors {
             col_tile: crate::field::matrix::GEMM_COL_TILE_DEFAULT,
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
             winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
+            panel_parallel_min_products: 2,
         },
         field_vec: FieldVecSelectors {
             dot_chunk_len: crate::field::vec::DOT_CHUNK_LEN,
@@ -1644,7 +1667,7 @@ struct CorePresence {
 impl CorePresence {
     const COMPLETE: Self = Self {
         families: (1 << 13) - 1,
-        fields: (1 << 44) - 1,
+        fields: (1 << 45) - 1,
     };
 
     const fn family(self, bit: u16) -> bool {
@@ -1928,7 +1951,15 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             section_optional(gemm.winograd_min_dim)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.gemm.winograd_min_dim),
         )
-        .map_err(core_section_error)?;
+        .map_err(core_section_error)?
+        .with_panel_parallel_min_products(
+            section_optional(gemm.panel_parallel_min_products)?.unwrap_or(
+                CoreTuning::CONSERVATIVE
+                    .selectors
+                    .gemm
+                    .panel_parallel_min_products,
+            ),
+        );
         let field_vec = FieldVecSelectors::try_new(
             section_optional(field_vec.dot_chunk_len)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.field_vec.dot_chunk_len),
@@ -2170,6 +2201,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             col_tile => 1 << 24,
             axpy_fast_path_min_volume => 1 << 25,
             winograd_min_dim => 1 << 26,
+            panel_parallel_min_products => 1 << 44,
         ]
     );
     family!(field_vec, 1 << 8, [dot_chunk_len => 1 << 27]);
@@ -2305,6 +2337,7 @@ fn encode_core_body(
             "col_tile" => 1 << 24 => selectors.gemm.col_tile,
             "axpy_fast_path_min_volume" => 1 << 25 => selectors.gemm.axpy_fast_path_min_volume,
             "winograd_min_dim" => 1 << 26 => selectors.gemm.winograd_min_dim,
+            "panel_parallel_min_products" => 1 << 44 => selectors.gemm.panel_parallel_min_products,
         ]
     );
     family!(
@@ -2569,6 +2602,7 @@ struct JsonGemm {
     col_tile: Present<usize>,
     axpy_fast_path_min_volume: Present<usize>,
     winograd_min_dim: Present<usize>,
+    panel_parallel_min_products: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]

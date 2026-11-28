@@ -1,6 +1,9 @@
 //! Shared fused-route contract for the extension carriers.
 #![deny(unsafe_code)]
 
+#[path = "support/panel_products.rs"]
+mod panel_products;
+
 use gf2_core::field::matrix::{
     fused_gemm_axpy_route, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
     FieldMatrix, GemmAxpyRoute, GemmTilePair,
@@ -110,6 +113,7 @@ fn expected_panels<F: PanelCarrier>(
     };
     PanelRoute::Panels {
         relative_degree: d,
+        concurrent: panel_products::concurrent::<F::Base>(d, algorithm),
         base_products: if algorithm == PanelAlgorithm::EvaluationInterpolation {
             2 * d - 1
         } else {
@@ -591,6 +595,11 @@ macro_rules! carrier_boundaries {
             #[test]
             fn m0() {
                 conformance(0, $element);
+            }
+            #[cfg(feature = "parallel")]
+            #[test]
+            fn worker_counts() {
+                panel_products::each_pool(|| conformance_shapes(3, $element, &[5]));
             }
             #[test]
             fn m1() {

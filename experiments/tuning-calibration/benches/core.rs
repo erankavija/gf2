@@ -214,7 +214,7 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = 20;
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 44;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 45;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
@@ -6073,7 +6073,9 @@ mod tests {
             .expect("an omitted field is a supported state of the schema");
         let loaded = complete_selector_value(&loaded.section).unwrap();
         let inherited = complete_selector_value(&CoreTuning::CONSERVATIVE).unwrap();
-        assert!(!omitted.is_empty());
+        assert!(omitted
+            .iter()
+            .any(|field| field.family == "gemm" && field.name == "panel_parallel_min_products"));
         for field in &omitted {
             let pointer = format!("/{}/{}", field.family, field.name);
             assert!(!stated.contains(field), "{field} is still stated");
