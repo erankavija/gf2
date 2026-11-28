@@ -740,7 +740,9 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// `w - 1` columns per merge. Pivots clear unused rows first, then clear
     /// earlier pivot rows in reverse order to avoid propagating intermediate
     /// entries. Each selected pivot remains its row's leading entry, so
-    /// sorting by that column yields canonical RREF.
+    /// sorting by that column yields canonical RREF. Pivot scaling and merges
+    /// use direct products through the configured
+    /// [extension degree](crate::tuning::SparseSelectors::rref_direct_max_degree).
     ///
     /// # Panics
     ///
@@ -781,26 +783,38 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             row.binary_search_by_key(&col, |&(c, _)| c)
         }
 
-        fn scale_values<G: FiniteField>(values: &[G], factor: &G, scaled: &mut Vec<G>) {
+        fn scale_values<G: FiniteField>(
+            values: &[G],
+            factor: &G,
+            scaled: &mut Vec<G>,
+            batch: bool,
+        ) {
             scaled.clear();
-            scaled.extend_from_slice(values);
             if factor.is_one() {
+                scaled.extend_from_slice(values);
                 return;
             }
-            // x + (factor - 1) x reuses the batch AXPY hook for scaling.
-            let adjustment = factor.clone() - factor.one_like();
-            if !G::try_simd_axpy(scaled, &adjustment, values) {
-                for (out, value) in scaled.iter_mut().zip(values) {
-                    *out = G::reduce_product_sum_wide(&value.mul_product_sum_wide(factor));
+            if batch {
+                // x + (factor - 1) x reuses the batch AXPY hook for scaling.
+                scaled.extend_from_slice(values);
+                let adjustment = factor.clone() - factor.one_like();
+                if G::try_simd_axpy(scaled, &adjustment, values) {
+                    return;
                 }
+                scaled.clear();
             }
+            scaled.extend(
+                values
+                    .iter()
+                    .map(|v| G::reduce_product_sum_wide(&v.mul_product_sum_wide(factor))),
+            );
         }
 
         // `factor` must be non-zero, so no entry becomes zero.
-        fn scale_row<G: FiniteField>(row: &mut [(usize, G)], factor: &G) {
+        fn scale_row<G: FiniteField>(row: &mut [(usize, G)], factor: &G, batch: bool) {
             let values: Vec<_> = row.iter().map(|(_, v)| v.clone()).collect();
             let mut scaled = Vec::new();
-            scale_values(&values, factor, &mut scaled);
+            scale_values(&values, factor, &mut scaled, batch);
             for ((_, out), value) in row.iter_mut().zip(scaled) {
                 *out = value;
             }
@@ -852,6 +866,12 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             std::mem::swap(target, merged);
         }
 
+        let tuning = crate::tuning::active();
+        let sparse = tuning.sparse();
+        let batch = self.values.first().is_some_and(|value| {
+            let degree = value.extension_degree();
+            degree == 1 || degree > sparse.rref_direct_max_degree()
+        });
         let mut merged = Vec::new();
         let mut products = Vec::new();
         let mut pivot_values = Vec::new();
@@ -861,13 +881,13 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             pivot_values.extend(pivot.iter().map(|(_, v)| v.clone()));
             for target in targets {
                 if let Ok(pos) = find_at(target, pc) {
-                    scale_values(&pivot_values, &target[pos].1, &mut products);
+                    scale_values(&pivot_values, &target[pos].1, &mut products, batch);
                     axpy(target, pivot, &products, &mut merged);
                 }
             }
         };
 
-        let lookahead = crate::tuning::active().sparse().rref_pivot_lookahead();
+        let lookahead = sparse.rref_pivot_lookahead();
         let mut rank = 0;
         while let Some(first) = rows[rank..]
             .iter()
@@ -893,7 +913,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     let inv = value
                         .inv()
                         .expect("SparseFieldMatrix::rref: non-zero pivot must invert in a field");
-                    scale_row(pivot, &inv);
+                    scale_row(pivot, &inv, batch);
                 }
                 eliminate(pivot, unused);
                 rank += 1;

@@ -360,6 +360,8 @@ pub enum ProfileField {
     BlockCsrDefaultRows,
     /// The sparse RREF pivot-column lookahead.
     RrefPivotLookahead,
+    /// The maximum extension degree for direct sparse RREF products.
+    RrefDirectMaxDegree,
 }
 
 impl fmt::Display for ProfileField {
@@ -412,6 +414,7 @@ impl ProfileField {
             Self::F32KChunkCap => "f32_k_chunk_cap",
             Self::F64KChunkCap => "f64_k_chunk_cap",
             Self::BlockCsrDefaultRows => "block_csr_default_rows",
+            Self::RrefDirectMaxDegree => "rref_direct_max_degree",
             Self::RrefPivotLookahead => "rref_pivot_lookahead",
         }
     }
@@ -1294,6 +1297,7 @@ impl PrimeRouteSelectors {
 pub struct SparseSelectors {
     block_csr_default_rows: usize,
     rref_pivot_lookahead: usize,
+    rref_direct_max_degree: usize,
 }
 
 impl SparseSelectors {
@@ -1329,6 +1333,21 @@ impl SparseSelectors {
     /// Zero forms single-column windows and immediately clears each pivot.
     pub fn rref_pivot_lookahead(&self) -> usize {
         self.rref_pivot_lookahead
+    }
+
+    /// Sets the largest extension degree for direct sparse RREF products.
+    /// Zero offers the batch hook at every degree.
+    pub fn with_rref_direct_max_degree(mut self, degree: usize) -> Self {
+        self.rref_direct_max_degree = degree;
+        self
+    }
+
+    /// Largest absolute extension degree for direct sparse RREF products.
+    /// A flat degree-`d` map stages `2d` input and output coefficients for
+    /// `d²` base products per entry. Direct products are the default while
+    /// staging matches or exceeds that work. Prime fields use their native hook.
+    pub fn rref_direct_max_degree(&self) -> usize {
+        self.rref_direct_max_degree
     }
 
     /// Returns the rows per block of
@@ -1440,6 +1459,7 @@ impl CoreSelectors {
         sparse: SparseSelectors {
             block_csr_default_rows: crate::sparse::DEFAULT_BLOCK_ROWS,
             rref_pivot_lookahead: usize::MAX,
+            rref_direct_max_degree: 2,
         },
     };
 }
@@ -1605,7 +1625,7 @@ struct CorePresence {
 impl CorePresence {
     const COMPLETE: Self = Self {
         families: (1 << 13) - 1,
-        fields: (1 << 42) - 1,
+        fields: (1 << 43) - 1,
     };
 
     const fn family(self, bit: u16) -> bool {
@@ -1973,6 +1993,14 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?
+        .with_rref_direct_max_degree(
+            section_optional(sparse.rref_direct_max_degree)?.unwrap_or(
+                CoreTuning::CONSERVATIVE
+                    .selectors
+                    .sparse
+                    .rref_direct_max_degree,
+            ),
+        )
         .with_rref_pivot_lookahead(
             section_optional(sparse.rref_pivot_lookahead)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2152,7 +2180,13 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             f64_k_chunk_cap => 1 << 38,
         ]
     );
-    family!(sparse, 1 << 12, [block_csr_default_rows => 1 << 39, rref_pivot_lookahead => 1 << 41]);
+    family!(
+        sparse, 1 << 12, [
+            block_csr_default_rows => 1 << 39,
+            rref_pivot_lookahead => 1 << 41,
+            rref_direct_max_degree => 1 << 42,
+        ]
+    );
     presence
 }
 
@@ -2292,6 +2326,7 @@ fn encode_core_body(
         1 << 12,
         [
             "block_csr_default_rows" => 1 << 39 => selectors.sparse.block_csr_default_rows,
+            "rref_direct_max_degree" => 1 << 42 => selectors.sparse.rref_direct_max_degree,
             "rref_pivot_lookahead" => 1 << 41 => selectors.sparse.rref_pivot_lookahead,
         ]
     );
@@ -2557,4 +2592,5 @@ struct JsonPrimeRoute {
 struct JsonSparse {
     block_csr_default_rows: Present<usize>,
     rref_pivot_lookahead: Present<usize>,
+    rref_direct_max_degree: Present<usize>,
 }

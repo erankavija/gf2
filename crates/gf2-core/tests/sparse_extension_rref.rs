@@ -230,6 +230,7 @@ fn accumulator_budget_below_degree() {
 }
 
 thread_local! {
+    static BATCH_OFFERS: Cell<usize> = const { Cell::new(0) };
     static PRODUCT_SUM_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -313,6 +314,10 @@ impl<F: FiniteField> FiniteField for Observed<F> {
     fn reduce_product_sum_wide(wide: &Self::Wide) -> Self {
         Self(F::reduce_product_sum_wide(wide))
     }
+    fn try_simd_axpy(_y: &mut [Self], _a: &Self, _x: &[Self]) -> bool {
+        BATCH_OFFERS.with(|offers| offers.set(offers.get() + 1));
+        false
+    }
     fn max_unreduced_additions() -> usize {
         F::max_unreduced_additions()
     }
@@ -361,17 +366,73 @@ fn singleton_pivots_avoid_propagating_their_columns() {
     assert!(products_with_singleton_pivots() <= 1);
 }
 
+fn check_product_route<F: FiniteField>(x: F, offer_batch: bool) {
+    let one = x.one_like();
+    for entries in [
+        vec![(0, 0, x.clone())],
+        vec![(0, 0, one.clone()), (1, 0, x.clone()), (1, 1, one.clone())],
+    ] {
+        check(
+            SparseFieldMatrix::from_triplets(2, 2, entries.clone()),
+            &x.zero_like(),
+        );
+        let observed = entries.into_iter().map(|(r, c, v)| (r, c, Observed(v)));
+        let a = SparseFieldMatrix::from_triplets(2, 2, observed);
+        let expected = generic_rref(&a, &Observed(x.zero_like()));
+        BATCH_OFFERS.with(|offers| offers.set(0));
+        assert_eq!(a.rref(), expected);
+        assert_eq!(BATCH_OFFERS.with(Cell::get) > 0, offer_batch);
+    }
+}
+
+fn check_carrier_routes(max_direct_degree: usize) {
+    let x = Fp::new(2);
+    check_product_route(
+        QuadraticExt::<Tower<7, 3>>::new(x, x),
+        2 > max_direct_degree,
+    );
+    check_product_route(CubicExt::<Tower<7, 3>>::new(x, x, x), 3 > max_direct_degree);
+    type F = ConstQuotient<3, SeptenaryThree>;
+    check_product_route(F::new([x; 3]), 3 > max_direct_degree);
+    let field = F::runtime_field().unwrap();
+    check_product_route(field.element(vec![x; 3]).unwrap(), 3 > max_direct_degree);
+}
+
+#[test]
+fn quadratic_map_setup_selects_direct_sparse_products() {
+    check_carrier_routes(2);
+}
+
 #[cfg(feature = "tuning-profile")]
 #[path = "support/core_tuning.rs"]
 mod support;
 
 #[cfg(feature = "tuning-profile")]
-support::fresh_tuning_test!(finite_pivot_window_preserves_canonical_output, {
-    let profile = support::prepared_core_json(r#"{"sparse":{"rref_pivot_lookahead":1}}"#).unwrap();
-    gf2_core::tuning::install(profile).unwrap();
-    assert!(products_with_singleton_pivots() > 1);
-    conformance(|i| CubicExt::<Tower<7, 3>>::new(Fp::new(i), Fp::new(i / 7), Fp::new(i / 49)));
-});
+fn check_installed_product_route(max_direct_degree: usize) {
+    let body = format!(r#"{{"sparse":{{"rref_direct_max_degree":{max_direct_degree}}}}}"#);
+    gf2_core::tuning::install(support::prepared_core_json(&body).unwrap()).unwrap();
+    check_carrier_routes(max_direct_degree);
+    quadratic_carrier();
+    cubic_carrier();
+    const_quotient_work_list_fields();
+    runtime_quotient_carrier();
+}
+
+#[cfg(feature = "tuning-profile")]
+support::fresh_tuning_test!(
+    finite_pivot_window_preserves_canonical_output,
+    {
+        let profile =
+            support::prepared_core_json(r#"{"sparse":{"rref_pivot_lookahead":1}}"#).unwrap();
+        gf2_core::tuning::install(profile).unwrap();
+        assert!(products_with_singleton_pivots() > 1);
+        conformance(|i| CubicExt::<Tower<7, 3>>::new(Fp::new(i), Fp::new(i / 7), Fp::new(i / 49)));
+    },
+    force_batch_for_all_carriers,
+    { check_installed_product_route(0) },
+    force_direct_for_all_carriers,
+    { check_installed_product_route(5) }
+);
 
 #[test]
 fn back_substitution_in_a_bidiagonal_chain_uses_each_link_once() {
