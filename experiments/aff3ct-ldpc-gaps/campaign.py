@@ -54,15 +54,9 @@ def input_root():
 
 
 def in_repository(path):
-    """Absolute `path`, with a location under a linked `target/` named through `ROOT / "target"`."""
-    target = ROOT / "target"
-    linked = target.resolve()
-    for candidate in (Path(os.path.abspath(path)), Path(path).resolve()):
-        if candidate.is_relative_to(ROOT):
-            return candidate
-        if candidate.is_relative_to(linked):
-            return target / candidate.relative_to(linked)
-    return Path(path).resolve()
+    """Resolved `path`, with a location under a linked `target/` named through `ROOT / "target"`."""
+    path, linked = Path(path).resolve(), (ROOT / "target").resolve()
+    return ROOT / "target" / path.relative_to(linked) if path.is_relative_to(linked) else path
 
 
 def repository_relative(path):

@@ -335,5 +335,7 @@ def test_output_under_a_linked_target_is_accepted(tmp_path, monkeypatch):
     assert campaign.output_path(repository / "target" / "run") == repository / "target" / "run"
     assert campaign.output_path(elsewhere / "run") == repository / "target" / "run"
     assert campaign.repository_relative(elsewhere / "run") == "target/run"
-    with pytest.raises(ValueError):
-        campaign.output_path(tmp_path / "outside")
+    (elsewhere / "escape").symlink_to(tmp_path, target_is_directory=True)
+    for outside in (tmp_path / "outside", repository / "target" / "escape" / "outside"):
+        with pytest.raises(ValueError):
+            campaign.output_path(outside)
