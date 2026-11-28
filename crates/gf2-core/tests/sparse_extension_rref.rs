@@ -340,3 +340,52 @@ fn delayed_products_preserve_generic_output() {
         "RREF bypassed the delayed-product hooks"
     );
 }
+
+fn products_with_singleton_pivots() -> usize {
+    let one = Observed(Fp::<7>::one());
+    let mut entries: Vec<_> = (0..4).map(|c| (0, c, one.clone())).collect();
+    entries.extend((4..7).map(|c| (1, c, one.clone())));
+    entries.push((1, 0, Observed(Fp::new(2))));
+    entries.extend((1..4).map(|c| (c + 1, c, one.clone())));
+    let matrix = SparseFieldMatrix::from_triplets(5, 7, entries);
+    let expected = generic_rref(&matrix, &one.zero_like());
+    PRODUCT_SUM_CALLS.with(|calls| calls.set(0));
+    assert_eq!(matrix.rref(), expected);
+    PRODUCT_SUM_CALLS.with(Cell::get)
+}
+
+#[test]
+fn singleton_pivots_avoid_propagating_their_columns() {
+    // Removing the three singletons first leaves only the factor at (1, 0)
+    // to multiply by a unit pivot row.
+    assert!(products_with_singleton_pivots() <= 1);
+}
+
+#[cfg(feature = "tuning-profile")]
+#[path = "support/core_tuning.rs"]
+mod support;
+
+#[cfg(feature = "tuning-profile")]
+support::fresh_tuning_test!(finite_pivot_window_preserves_canonical_output, {
+    let profile = support::prepared_core_json(r#"{"sparse":{"rref_pivot_lookahead":1}}"#).unwrap();
+    gf2_core::tuning::install(profile).unwrap();
+    assert!(products_with_singleton_pivots() > 1);
+    conformance(|i| CubicExt::<Tower<7, 3>>::new(Fp::new(i), Fp::new(i / 7), Fp::new(i / 49)));
+});
+
+#[test]
+fn back_substitution_in_a_bidiagonal_chain_uses_each_link_once() {
+    let rows = 8;
+    let entries = (0..rows).flat_map(|r| {
+        [
+            (r, r, Observed(Fp::<7>::one())),
+            (r, r + 1, Observed(Fp::new(2))),
+        ]
+    });
+    let a = SparseFieldMatrix::from_triplets(rows, rows + 1, entries);
+    let expected = generic_rref(&a, &Observed(Fp::zero()));
+    PRODUCT_SUM_CALLS.with(|calls| calls.set(0));
+    assert_eq!(a.rref(), expected);
+    // Each of the rows above the last merges one two-entry pivot.
+    assert!(PRODUCT_SUM_CALLS.with(Cell::get) <= 2 * (rows - 1));
+}

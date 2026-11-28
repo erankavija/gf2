@@ -160,6 +160,7 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
         "prime_route.f64_k_chunk_cap".to_owned(),
         "prime_route.f64_min_cols".to_owned(),
         "sparse.block_csr_default_rows".to_owned(),
+        "sparse.rref_pivot_lookahead".to_owned(),
     ]);
     assert!(stated.is_subset(&inventory));
     assert_eq!(

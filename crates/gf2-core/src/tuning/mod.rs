@@ -358,6 +358,8 @@ pub enum ProfileField {
     F64KChunkCap,
     /// The row count per block of the default block-CSR layout.
     BlockCsrDefaultRows,
+    /// The sparse RREF pivot-column lookahead.
+    RrefPivotLookahead,
 }
 
 impl fmt::Display for ProfileField {
@@ -410,6 +412,7 @@ impl ProfileField {
             Self::F32KChunkCap => "f32_k_chunk_cap",
             Self::F64KChunkCap => "f64_k_chunk_cap",
             Self::BlockCsrDefaultRows => "block_csr_default_rows",
+            Self::RrefPivotLookahead => "rref_pivot_lookahead",
         }
     }
 }
@@ -1286,10 +1289,11 @@ impl PrimeRouteSelectors {
     }
 }
 
-/// Selector values for sparse GF(2) matrices.
+/// Selector values for sparse matrices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseSelectors {
     block_csr_default_rows: usize,
+    rref_pivot_lookahead: usize,
 }
 
 impl SparseSelectors {
@@ -1310,7 +1314,21 @@ impl SparseSelectors {
         }
         Ok(Self {
             block_csr_default_rows,
+            ..CoreTuning::CONSERVATIVE.selectors.sparse
         })
+    }
+
+    /// Sets how far beyond the leftmost leading column sparse RREF searches.
+    pub fn with_rref_pivot_lookahead(mut self, columns: usize) -> Self {
+        self.rref_pivot_lookahead = columns;
+        self
+    }
+
+    /// Returns the pivot-column lookahead for sparse RREF. The default admits
+    /// every leading column so that even a distant singleton can avoid fill.
+    /// Zero forms single-column windows and immediately clears each pivot.
+    pub fn rref_pivot_lookahead(&self) -> usize {
+        self.rref_pivot_lookahead
     }
 
     /// Returns the rows per block of
@@ -1421,6 +1439,7 @@ impl CoreSelectors {
         },
         sparse: SparseSelectors {
             block_csr_default_rows: crate::sparse::DEFAULT_BLOCK_ROWS,
+            rref_pivot_lookahead: usize::MAX,
         },
     };
 }
@@ -1586,7 +1605,7 @@ struct CorePresence {
 impl CorePresence {
     const COMPLETE: Self = Self {
         families: (1 << 13) - 1,
-        fields: (1 << 41) - 1,
+        fields: (1 << 42) - 1,
     };
 
     const fn family(self, bit: u16) -> bool {
@@ -1953,7 +1972,15 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .block_csr_default_rows,
             ),
         )
-        .map_err(core_section_error)?;
+        .map_err(core_section_error)?
+        .with_rref_pivot_lookahead(
+            section_optional(sparse.rref_pivot_lookahead)?.unwrap_or(
+                CoreTuning::CONSERVATIVE
+                    .selectors
+                    .sparse
+                    .rref_pivot_lookahead,
+            ),
+        );
         let selectors = CoreSelectors {
             bit_backend,
             bit_matrix,
@@ -2125,7 +2152,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             f64_k_chunk_cap => 1 << 38,
         ]
     );
-    family!(sparse, 1 << 12, [block_csr_default_rows => 1 << 39]);
+    family!(sparse, 1 << 12, [block_csr_default_rows => 1 << 39, rref_pivot_lookahead => 1 << 41]);
     presence
 }
 
@@ -2263,7 +2290,10 @@ fn encode_core_body(
     family!(
         "sparse",
         1 << 12,
-        ["block_csr_default_rows" => 1 << 39 => selectors.sparse.block_csr_default_rows]
+        [
+            "block_csr_default_rows" => 1 << 39 => selectors.sparse.block_csr_default_rows,
+            "rref_pivot_lookahead" => 1 << 41 => selectors.sparse.rref_pivot_lookahead,
+        ]
     );
 }
 
@@ -2526,4 +2556,5 @@ struct JsonPrimeRoute {
 #[serde(default, deny_unknown_fields)]
 struct JsonSparse {
     block_csr_default_rows: Present<usize>,
+    rref_pivot_lookahead: Present<usize>,
 }
