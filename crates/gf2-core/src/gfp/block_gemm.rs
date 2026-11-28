@@ -201,7 +201,7 @@ fn block_chunked<const P: u64, const W: usize>(
     let mut low = [0u128; W];
     for (a_chunk, b_chunk) in a_row.chunks(chunk).zip(panel.chunks(chunk * W)) {
         let mut acc = [0u128; W];
-        for (x, b) in a_chunk.iter().zip(b_chunk.chunks_exact(W)) {
+        for (x, b) in a_chunk.iter().zip(b_chunk.as_chunks::<W>().0) {
             let x = x.raw_storage() as u128;
             for c in 0..W {
                 acc[c] += x * b[c] as u128;

@@ -1272,7 +1272,7 @@ fn candidate_blocks_require_exact_three_candidate_rotation_and_interleaving() {
         ["512", "256", "128"], // execution 3
         ["256", "512", "128"], // execution 4
     ];
-    for (block, order) in m.ordered_units.chunks_exact(3).zip(expected) {
+    for (block, order) in m.ordered_units.as_chunks::<3>().0.iter().zip(expected) {
         assert_eq!(
             block
                 .iter()

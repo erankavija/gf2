@@ -176,8 +176,10 @@ impl FieldTask for OutputChecks {
                 );
                 let p_bytes = fs::read(out.join("P.bin"))?;
                 let indices = p_bytes
-                    .chunks_exact(8)
-                    .map(|s| u64::from_le_bytes(s.try_into().unwrap()) as usize)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|&s| u64::from_le_bytes(s) as usize)
                     .collect();
                 let p = Permutation::from_indices(indices);
                 let l = Payload::dense("L", cell.rows, rank).read::<F>(&out, false)?;
@@ -396,8 +398,10 @@ impl FieldTask for PermutationCheck {
         write_output(root.path(), result)?;
         let bytes = fs::read(root.path().join("P.bin"))?;
         let indices: Vec<_> = bytes
-            .chunks_exact(8)
-            .map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize)
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&b| u64::from_le_bytes(b) as usize)
             .collect();
         assert_ne!(indices, vec![0, 1, 2]);
         let p = Permutation::from_indices(indices);

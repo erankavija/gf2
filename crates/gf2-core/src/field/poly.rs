@@ -476,8 +476,8 @@ impl<F: FiniteField> FieldPoly<F> {
 
             quotient_coeffs[q_deg] = q_coeff.clone();
 
-            for i in 0..divisor.coeffs.len() {
-                let sub_term = q_coeff.clone() * divisor.coeffs[i].clone();
+            for (i, divisor_coeff) in divisor.coeffs.iter().enumerate() {
+                let sub_term = q_coeff.clone() * divisor_coeff.clone();
                 let slot = i + q_deg;
                 let cur = remainder_coeffs[slot].clone();
                 remainder_coeffs[slot] = cur - sub_term;

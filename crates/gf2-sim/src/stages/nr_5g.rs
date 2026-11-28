@@ -498,8 +498,8 @@ mod tests {
         let recovered = deinter
             .process(&LlrBatch::new(vec![llrs]), &mut ())
             .unwrap();
-        for i in 0..frame.len() {
-            let bit = recovered.frames[0][i].value() < 0.0;
+        for (i, llr) in recovered.frames[0][..frame.len()].iter().enumerate() {
+            let bit = llr.value() < 0.0;
             assert_eq!(bit, frame.get(i), "position {i} must round-trip");
         }
     }

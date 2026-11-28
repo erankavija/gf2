@@ -397,9 +397,7 @@ impl BitMatrix {
             return m;
         }
         if p == 1.0 {
-            for word in &mut m.data {
-                *word = u64::MAX;
-            }
+            m.data.fill(u64::MAX);
             m.mask_padding_bits();
             return m;
         }
@@ -1161,9 +1159,9 @@ impl BitMatrix {
         let mut acc2 = 0u64;
         let mut acc3 = 0u64;
 
-        let mut chunks = row.chunks_exact(4);
-        let mut x_chunks = x_words.chunks_exact(4);
-        for (r, x) in chunks.by_ref().zip(x_chunks.by_ref()) {
+        let (chunks, remainder) = row.as_chunks::<4>();
+        let (x_chunks, x_remainder) = x_words.as_chunks::<4>();
+        for (r, x) in chunks.iter().zip(x_chunks) {
             acc0 ^= r[0] & x[0];
             acc1 ^= r[1] & x[1];
             acc2 ^= r[2] & x[2];
@@ -1171,7 +1169,7 @@ impl BitMatrix {
         }
 
         let mut acc = acc0 ^ acc1 ^ acc2 ^ acc3;
-        for (&r, &x) in chunks.remainder().iter().zip(x_chunks.remainder()) {
+        for (&r, &x) in remainder.iter().zip(x_remainder) {
             acc ^= r & x;
         }
 

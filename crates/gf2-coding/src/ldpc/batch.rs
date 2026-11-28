@@ -890,7 +890,7 @@ mod tests {
         for algorithm in MIN_SUM_FAMILY {
             let config = DecoderConfig::new(algorithm, true);
             let expected = single_frame_results(config, CAP, &frames);
-            for wave in expected.chunks_exact(LANES) {
+            for wave in expected.as_chunks::<LANES>().0 {
                 let stops = || wave.iter().map(|(result, _)| result.iterations);
                 assert!(
                     stops().min() < stops().max(),

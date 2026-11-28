@@ -838,9 +838,7 @@ impl IterativeSoftDecoder for GldpcDecoder {
         }
 
         for (var, checks) in self.code.var_check_map.iter().enumerate() {
-            for idx in 0..checks.len() {
-                self.var_to_check[var][idx] = llrs[var];
-            }
+            self.var_to_check[var][..checks.len()].fill(llrs[var]);
         }
 
         for (var, &llr) in llrs.iter().enumerate() {
@@ -1025,9 +1023,9 @@ mod tests {
     #[test]
     fn test_variable_node_degree() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        for var in 0..code.code_n() {
+        for (var, checks) in code.var_check_map[..code.code_n()].iter().enumerate() {
             assert_eq!(
-                code.var_check_map[var].len(),
+                checks.len(),
                 2,
                 "Variable {} should participate in 2 checks",
                 var

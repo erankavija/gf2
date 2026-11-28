@@ -162,10 +162,13 @@ impl SisoEngine {
 
     fn is_gpu(&self) -> bool {
         #[cfg(feature = "hip")]
-        if matches!(self, SisoEngine::GpuBcjr(_)) {
-            return true;
+        {
+            matches!(self, SisoEngine::GpuBcjr(_))
         }
-        false
+        #[cfg(not(feature = "hip"))]
+        {
+            false
+        }
     }
 
     /// Returns `true` if the SISO engine produces

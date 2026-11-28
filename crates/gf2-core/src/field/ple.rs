@@ -99,8 +99,7 @@ impl Permutation {
             return zero_matrix_like(r, c, m);
         }
         let mut out = zero_matrix_like(r, c, m);
-        for i in 0..r {
-            let src = self.perm[i];
+        for (i, &src) in self.perm[..r].iter().enumerate() {
             for j in 0..c {
                 out.set(i, j, m.get(src, j));
             }

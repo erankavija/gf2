@@ -462,8 +462,10 @@ fn compressed_matrix_contract<F: SupportedPrimeField>(n: usize, expected_count: 
     let mut compressed_count = 0_u64;
     for matrix_index in 0..matrix_total {
         let rows: Vec<_> = encoded
-            .chunks_exact(3)
-            .map(|row| production_vector::<F>([row[0], row[1], row[2]]))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|row| production_vector::<F>(*row))
             .collect();
         let compressed = rows
             .iter()

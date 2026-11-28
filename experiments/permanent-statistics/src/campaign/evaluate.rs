@@ -97,17 +97,15 @@ pub fn resolve_processor_path(
 }
 /// Whether the backend can execute on this build and host.
 pub fn backend_available(backend: Backend) -> bool {
-    if backend != Backend::Accelerator {
-        return true;
-    }
-    #[cfg(feature = "hip")]
-    {
-        gf2_algebra::gpu::has_usable_device()
-    }
-    #[cfg(not(feature = "hip"))]
-    {
-        false
-    }
+    backend != Backend::Accelerator || accelerator_available()
+}
+#[cfg(feature = "hip")]
+fn accelerator_available() -> bool {
+    gf2_algebra::gpu::has_usable_device()
+}
+#[cfg(not(feature = "hip"))]
+fn accelerator_available() -> bool {
+    false
 }
 /// Maximum launch length under a measured per-matrix cost; always at least one.
 pub fn launch_size(per_matrix: Duration, cap: Duration, remaining: u64) -> usize {
