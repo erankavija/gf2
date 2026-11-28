@@ -1806,6 +1806,65 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
         bits.checked_add(top.checked_ilog2()?)
     }
 
+    /// Applies multiplication by `a` as an `R × R` base-field map to the
+    /// batch, using the base's whole-product hook. Declines without changing
+    /// `y` when that hook is unavailable. For `n` entries, uses
+    /// `O(R² (n + 1))` base operations and `O(R² + R n)` scratch.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the slice lengths differ.
+    #[cfg(not(verify_lean))]
+    fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
+        assert_eq!(y.len(), x.len(), "axpy: slice lengths differ");
+        if x.is_empty() || a.is_zero() {
+            return true;
+        }
+        if a.is_one() {
+            for (y, x) in y.iter_mut().zip(x) {
+                *y += x;
+            }
+            return true;
+        }
+        let capability = C::BaseField::gemm_capability(R, R, x.len());
+        if !capability.classical && capability.lane_width <= 1 {
+            return false;
+        }
+        let zero = <C::BaseField as ConstField>::zero();
+        let mut map = vec![zero; R * R];
+        let mut column = a.coefficients;
+        for j in 0..R {
+            // Column j is a * x^j modulo the declared polynomial.
+            for i in 0..R {
+                map[i * R + j] = column[i];
+            }
+            if j + 1 < R {
+                let carry = column[R - 1];
+                column.rotate_right(1);
+                column[0] = zero;
+                if !carry.is_zero() {
+                    for (slot, coefficient) in column.iter_mut().zip(C::MODULUS) {
+                        *slot = *slot - carry * coefficient;
+                    }
+                }
+            }
+        }
+        let mut packed = Vec::with_capacity(R * x.len());
+        for value in x {
+            packed.extend_from_slice(&value.coefficients);
+        }
+        let mut products = vec![zero; R * x.len()];
+        if !C::BaseField::try_simd_gemm_classical(&map, &packed, R, R, x.len(), &mut products) {
+            return false;
+        }
+        for (j, value) in y.iter_mut().enumerate() {
+            for (i, coefficient) in value.coefficients.iter_mut().enumerate() {
+                *coefficient += products[i * x.len() + j];
+            }
+        }
+        true
+    }
+
     fn to_wide(&self) -> Self::Wide {
         Self::Wide {
             low: std::array::from_fn(|i| self.coefficients[i].to_wide()),
