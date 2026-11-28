@@ -1264,12 +1264,15 @@ def _open_issue(root: Path, path: str, text: str | None = None) -> bool:
 
 def ignored(root: Path, target: str) -> bool:
     parts = Path(target).parts
-    leading = (root / Path(*parts[:end]) for end in range(1, len(parts) + 1))
-    if not any(path.is_symlink() and path.is_dir() for path in leading):
+    leading = [root / Path(*parts[:end]) for end in range(1, len(parts) + 1)]
+    # Git refuses a path beyond a symbolic link. Beyond a link to a directory,
+    # such as a linked `target`, the query runs in a tree holding only the
+    # ignore files along the path, where every component is the directory it
+    # is in an unlinked checkout; beyond a link to a file it stays refused.
+    if not any(path.is_symlink() and path.is_dir() for path in leading) or any(
+        path.is_symlink() and not path.is_dir() for path in leading[:-1]
+    ):
         return _check_ignore(["-C", str(root)], target)
-    # Git refuses a path beyond a directory link, such as a linked `target`, so
-    # the query runs in a tree holding only the ignore files along the path,
-    # where every component is the directory it is in an unlinked checkout.
     with tempfile.TemporaryDirectory() as tree:
         for end in range(len(parts)):
             rules = root / Path(*parts[:end]) / ".gitignore"
@@ -1730,7 +1733,8 @@ def self_test() -> None:
 def linked_target_self_test() -> None:
     """A name under an ignored `target/` passes whether `target` is a directory or a link.
 
-    A name under a link to a file still faults when a rule would match it.
+    A name under a link to a file, inside or outside `target`, still faults
+    when a rule would match it.
     """
     for linked in (False, True):
         with tempfile.TemporaryDirectory() as directory:
@@ -1748,18 +1752,20 @@ def linked_target_self_test() -> None:
             (data / "index.json").write_text("{}")
             (data / "issues/kept.json").write_text(json.dumps({
                 "state": "ready",
-                "description": "see `target/doc/kept/index.html`, `CLAUDE.md/missing.profraw`"
-                " and `dev/absent.md`",
+                "description": "see `target/doc/kept/index.html`, `CLAUDE.md/missing.profraw`,"
+                " `target/file-link/missing.profraw` and `dev/absent.md`",
             }))
             _commit(data, "store")
             if linked:
                 (root / "target").symlink_to(elsewhere, target_is_directory=True)
             else:
                 (root / "target").mkdir()
+            (root / "target/file-link").symlink_to(root / "AGENTS.md")
             faults = check(root, data)
             assert sorted(faults) == [
                 ".jit/issues/kept.json:1: CLAUDE.md/missing.profraw",
                 ".jit/issues/kept.json:1: dev/absent.md",
+                ".jit/issues/kept.json:1: target/file-link/missing.profraw",
             ], (linked, faults)
 
 
