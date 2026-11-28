@@ -1264,9 +1264,10 @@ def _open_issue(root: Path, path: str, text: str | None = None) -> bool:
 
 def ignored(root: Path, target: str) -> bool:
     parts = Path(target).parts
-    if not any((root / Path(*parts[:end])).is_symlink() for end in range(1, len(parts) + 1)):
+    leading = (root / Path(*parts[:end]) for end in range(1, len(parts) + 1))
+    if not any(path.is_symlink() and path.is_dir() for path in leading):
         return _check_ignore(["-C", str(root)], target)
-    # Git refuses a path beyond a symbolic link, such as a linked `target`, so
+    # Git refuses a path beyond a directory link, such as a linked `target`, so
     # the query runs in a tree holding only the ignore files along the path,
     # where every component is the directory it is in an unlinked checkout.
     with tempfile.TemporaryDirectory() as tree:
@@ -1727,22 +1728,28 @@ def self_test() -> None:
 
 
 def linked_target_self_test() -> None:
-    """A name under an ignored `target/` passes whether `target` is a directory or a link."""
+    """A name under an ignored `target/` passes whether `target` is a directory or a link.
+
+    A name under a link to a file still faults when a rule would match it.
+    """
     for linked in (False, True):
         with tempfile.TemporaryDirectory() as directory:
             root, elsewhere = Path(directory) / "repository", Path(directory) / "elsewhere"
             root.mkdir()
             elsewhere.mkdir()
             git(root, "init", "-q", "-b", "main")
-            (root / ".gitignore").write_text("/.jit/\ntarget/\n")
+            (root / ".gitignore").write_text("/.jit/\ntarget/\n*.profraw\n")
             (root / "AGENTS.md").write_text(PROJECTION_TEXT.format(ids=""))
+            (root / "CLAUDE.md").symlink_to("AGENTS.md")
             _commit(root, "main")
             data = root / ".jit"
             (data / "issues").mkdir(parents=True)
             git(data, "init", "-q", "-b", "main")
             (data / "index.json").write_text("{}")
             (data / "issues/kept.json").write_text(json.dumps({
-                "state": "ready", "description": "see `target/doc/kept/index.html` and `dev/absent.md`",
+                "state": "ready",
+                "description": "see `target/doc/kept/index.html`, `CLAUDE.md/missing.profraw`"
+                " and `dev/absent.md`",
             }))
             _commit(data, "store")
             if linked:
@@ -1750,7 +1757,10 @@ def linked_target_self_test() -> None:
             else:
                 (root / "target").mkdir()
             faults = check(root, data)
-            assert faults == [".jit/issues/kept.json:1: dev/absent.md"], (linked, faults)
+            assert sorted(faults) == [
+                ".jit/issues/kept.json:1: CLAUDE.md/missing.profraw",
+                ".jit/issues/kept.json:1: dev/absent.md",
+            ], (linked, faults)
 
 
 PROJECTION_TEXT = "# Agents\n<!-- jit:invariants:begin -->\n{ids}<!-- jit:invariants:end -->\n"
