@@ -1263,12 +1263,17 @@ def _open_issue(root: Path, path: str, text: str | None = None) -> bool:
 
 
 def ignored(root: Path, target: str) -> bool:
+    """Whether git ignores `target`, with every directory link on it a directory.
+
+    Git refuses a path beyond a symbolic link. Beyond a link to a directory,
+    such as a linked `target`, the query runs in a tree holding the regular
+    `.gitignore` files along the path, with the repository's git directory
+    (so `info/exclude`) and `core.excludesFile` resolved from `root`, so it
+    answers as git does in an unlinked checkout; beyond a link to a file it
+    stays refused.
+    """
     parts = Path(target).parts
     leading = [root / Path(*parts[:end]) for end in range(1, len(parts) + 1)]
-    # Git refuses a path beyond a symbolic link. Beyond a link to a directory,
-    # such as a linked `target`, the query runs in a tree holding only the
-    # ignore files along the path, where every component is the directory it
-    # is in an unlinked checkout; beyond a link to a file it stays refused.
     if not any(path.is_symlink() and path.is_dir() for path in leading) or any(
         path.is_symlink() and not path.is_dir() for path in leading[:-1]
     ):
@@ -1276,12 +1281,19 @@ def ignored(root: Path, target: str) -> bool:
     with tempfile.TemporaryDirectory() as tree:
         for end in range(len(parts)):
             rules = root / Path(*parts[:end]) / ".gitignore"
-            if rules.is_file():
+            if rules.is_file() and not rules.is_symlink():
                 copy = Path(tree, *parts[:end], ".gitignore")
                 copy.parent.mkdir(parents=True, exist_ok=True)
                 copy.write_bytes(rules.read_bytes())
         git_dir = git(root, "rev-parse", "--absolute-git-dir").strip()
-        return _check_ignore([f"--git-dir={git_dir}", f"--work-tree={tree}", "-C", tree], target)
+        excludes = subprocess.run(
+            ["git", "-C", str(root), "config", "--path", "core.excludesFile"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        context = [f"--git-dir={git_dir}", f"--work-tree={tree}", "-C", tree]
+        if excludes:
+            context += ["-c", f"core.excludesFile={root / excludes}"]
+        return _check_ignore(context, target)
 
 
 def _check_ignore(context: list[str], target: str) -> bool:
@@ -1737,12 +1749,17 @@ def linked_target_self_test() -> None:
     link: an ignored name beyond a directory link at the top (`target`) or
     nested (`nested/out`, ruled by `nested/.gitignore`) passes, a name beyond
     a file link at the top or nested under a directory link faults, a plain
-    ignored name passes, and an absent unignored path faults.
+    ignored name passes, and an absent unignored path faults. Rules from
+    `info/exclude` and a relative `core.excludesFile` apply beyond a directory
+    link; a linked `.gitignore`, which git does not read, does not.
     """
     names = {
         "target/doc/kept/index.html": True,
         "nested/out/report.html": True,
         "docs/plain.profraw": True,
+        "excluded/report.html": True,
+        "personal/report.html": True,
+        "linked-rules/out/report.html": False,
         "CLAUDE.md/missing.profraw": False,
         "target/file-link/missing.profraw": False,
         "dev/absent.md": False,
@@ -1754,6 +1771,13 @@ def linked_target_self_test() -> None:
             git(root, "init", "-q", "-b", "main")
             (root / ".gitignore").write_text("/.jit/\ntarget/\n*.profraw\n")
             (root / "nested/.gitignore").write_text("out/\n")
+            (root / "linked-rules").mkdir()
+            (root / "linked-rules/rules").write_text("out/\n")
+            (root / "linked-rules/.gitignore").symlink_to("rules")
+            (root / ".git/info").mkdir(exist_ok=True)
+            (root / ".git/info/exclude").write_text("excluded/\n")
+            (root / "excludes").write_text("personal/\n")
+            git(root, "config", "core.excludesFile", "excludes")
             (root / "AGENTS.md").write_text(PROJECTION_TEXT.format(ids=""))
             (root / "CLAUDE.md").symlink_to("AGENTS.md")
             _commit(root, "main")
@@ -1765,7 +1789,7 @@ def linked_target_self_test() -> None:
                 "state": "ready", "description": " ".join(f"`{name}`" for name in names),
             }))
             _commit(data, "store")
-            for place in ("target", "nested/out"):
+            for place in ("target", "nested/out", "linked-rules/out", "excluded", "personal"):
                 if linked:
                     elsewhere = Path(directory) / place.replace("/", "-")
                     elsewhere.mkdir()
