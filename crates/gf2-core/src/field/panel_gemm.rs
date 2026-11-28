@@ -27,11 +27,15 @@ use crate::field::matrix::{
     gemm, gemm_tiled_with, FieldMatrix, MatViewMut, QuietObservations, GEMM_COL_TILE, GEMM_ROW_TILE,
 };
 #[cfg(not(verify_lean))]
+use crate::field::packed_powers::{coordinates, PackedPowers, PowerCoordinates};
+#[cfg(not(verify_lean))]
 use crate::field::vec::FieldVec;
 #[cfg(not(verify_lean))]
 use crate::field::FiniteField;
 #[cfg(not(verify_lean))]
 use crate::matrix_like::MatrixLike;
+#[cfg(not(verify_lean))]
+use std::sync::Arc;
 
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1258,7 +1262,12 @@ pub fn last_panel_observation() -> Option<PanelRoute> {
 
 /// The [`FiniteField::try_make_basis_reducer`] body every carrier shares.
 ///
-/// A carrier vector of order `n` is a base vector of order `d·n`, coefficient
+/// When the shared packed-power table fits, the reducer stores one exponent
+/// per column entry and one inverse pivot exponent per column. Elimination
+/// accumulates products in prime-coordinate lanes, starting each column at
+/// its first nonzero row.
+///
+/// On the panel route, a carrier vector of order `n` is a base vector of order `d·n`, coefficient
 /// panel `s` at offsets `s·n..(s+1)·n`. A basis column $b$ with pivot row $r$
 /// is pushed as the `d` base columns $t^s b / b_r$, `s < d`, each with pivot
 /// value 1 at base row `s·n + r`; they span the carrier line of $b$ over the
@@ -1277,7 +1286,9 @@ pub fn last_panel_observation() -> Option<PanelRoute> {
 ///
 /// # Complexity
 ///
-/// Pushing a column takes `n` carrier multiplications and $O(d^2 n)$ base
+/// The table route encodes `n` entries per push and accumulates at most `n·c`
+/// packed products for a reduction against `c` columns.
+/// On the panel route, pushing a column takes `n` carrier multiplications and $O(d^2 n)$ base
 /// operations. Reducing against `c` columns takes the base reduction of a
 /// `d·n` vector against `d·c` columns, $d^2 n c$ base multiply-adds, plus
 /// $O(d n)$ base operations and `c` carrier multiplications.
@@ -1296,7 +1307,97 @@ pub(crate) fn make_basis_reducer<'a, F: PanelCarrier + 'a>(
 #[cfg(not(verify_lean))]
 struct PanelBasisReducer<'a, F: PanelCarrier> {
     n: usize,
-    state: Option<PanelBasisState<'a, F>>,
+    state: Option<BasisState<'a, F>>,
+}
+
+#[cfg(not(verify_lean))]
+enum BasisState<'a, F: PanelCarrier> {
+    Powers(TableBasis<F>),
+    Panels(PanelBasisState<'a, F>),
+}
+
+#[cfg(not(verify_lean))]
+struct TableBasis<F> {
+    zero: F,
+    tables: Arc<PackedPowers>,
+    columns: Vec<LogColumn>,
+}
+
+#[cfg(not(verify_lean))]
+struct LogColumn {
+    logs: Vec<u32>,
+    first_nonzero: usize,
+    pivot_inverse: u32,
+}
+
+#[cfg(not(verify_lean))]
+const FIELD_MISMATCH: &str = "extension arithmetic requires one algebraic field";
+
+#[cfg(not(verify_lean))]
+impl<F: PanelCarrier> TableBasis<F> {
+    fn push(&mut self, col: &[F], pivot: usize) {
+        let t = &self.tables;
+        let mut codec = coordinates(&self.zero).expect("table has coordinates");
+        let logs: Vec<_> = col
+            .iter()
+            .map(|v| codec.log(t, v).expect(FIELD_MISMATCH))
+            .collect();
+        assert_ne!(logs[pivot], t.zero_log(), "basis pivot must be nonzero");
+        self.columns.push(LogColumn {
+            first_nonzero: logs
+                .iter()
+                .position(|&x| x != t.zero_log())
+                .expect("nonzero pivot"),
+            pivot_inverse: t.period() - logs[pivot],
+            logs,
+        });
+    }
+
+    fn reduce(&self, v: &[F], pivots: &[usize]) -> (Vec<F>, Vec<F>) {
+        let t = &self.tables;
+        let mut codec = coordinates(&self.zero).expect("table has coordinates");
+        let mut sums: Vec<_> = v
+            .iter()
+            .map(|v| t.power(codec.log(t, v).expect(FIELD_MISMATCH)))
+            .collect();
+        let mut coeffs = Vec::with_capacity(pivots.len());
+        for (i, (columns, pivots)) in self
+            .columns
+            .chunks(t.chunk)
+            .zip(pivots.chunks(t.chunk))
+            .enumerate()
+        {
+            if i > 0 {
+                for sum in &mut sums {
+                    *sum = t.reduce(*sum);
+                }
+            }
+            for (col, &pivot) in columns.iter().zip(pivots) {
+                let log = t.log_sum(sums[pivot]);
+                if log == t.zero_log() {
+                    coeffs.push(self.zero.clone());
+                    continue;
+                }
+                let exponent = log + col.pivot_inverse;
+                let factor = if exponent >= t.period() {
+                    exponent - t.period()
+                } else {
+                    exponent
+                };
+                coeffs.push(codec.element(t, t.power(factor), t.lanes));
+                let negative = t.negate_log(factor);
+                let first = col.first_nonzero;
+                for (sum, &a) in sums[first..].iter_mut().zip(&col.logs[first..]) {
+                    *sum += t.product(a, negative);
+                }
+            }
+        }
+        let residual = sums
+            .into_iter()
+            .map(|sum| codec.element(t, sum, t.lanes))
+            .collect();
+        (residual, coeffs)
+    }
 }
 
 #[cfg(not(verify_lean))]
@@ -1367,6 +1468,13 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
         debug_assert_eq!(col.len(), n);
         let state = self.state.get_or_insert_with(|| {
             let sample = &col[pivot_row];
+            if let Some(tables) = coordinates(sample).and_then(|mut c| c.tables()) {
+                return BasisState::Powers(TableBasis {
+                    zero: sample.zero_like(),
+                    tables,
+                    columns: Vec::new(),
+                });
+            }
             let d = sample.relative_degree();
             let base = F::Base::try_make_basis_reducer(d * n).unwrap_or_else(|| {
                 Box::new(ScalarBasis {
@@ -1374,15 +1482,19 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
                     pivot_inverses: Vec::new(),
                 })
             });
-            PanelBasisState {
+            BasisState::Panels(PanelBasisState {
                 d,
                 template: sample.zero_like(),
                 base,
                 base_pivots: Vec::new(),
                 neg_modulus: (0..d).map(|i| -sample.modulus_coefficient(i)).collect(),
                 pivot_inverses: Vec::new(),
-            }
+            })
         });
+        let state = match state {
+            BasisState::Powers(basis) => return basis.push(col, pivot_row),
+            BasisState::Panels(state) => state,
+        };
         let d = state.d;
         let pivot_inverse = col[pivot_row]
             .inv()
@@ -1430,6 +1542,10 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
             debug_assert!(pivot_row_of_col.is_empty());
             return (v.to_vec(), Vec::new());
         };
+        let state = match state {
+            BasisState::Powers(basis) => return basis.reduce(v, pivot_row_of_col),
+            BasisState::Panels(state) => state,
+        };
         let d = state.d;
         debug_assert!(pivot_row_of_col
             .iter()
@@ -1468,7 +1584,10 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
     }
 
     fn len(&self) -> usize {
-        self.state.as_ref().map_or(0, |s| s.pivot_inverses.len())
+        self.state.as_ref().map_or(0, |s| match s {
+            BasisState::Panels(p) => p.pivot_inverses.len(),
+            BasisState::Powers(b) => b.columns.len(),
+        })
     }
 }
 
@@ -1499,7 +1618,11 @@ fn fold_convolution<B: FiniteField>(
 
 /// The [`FiniteField::try_make_chain_poly_arith`] body every carrier shares.
 ///
-/// The chain polynomials are held as coefficient panels by degree: for each
+/// When the shared packed-power table fits, each degree stores a row of
+/// exponents. Its dot product accumulates the shifted start and the products
+/// of the negated alphas in prime-coordinate lanes.
+///
+/// Otherwise the chain polynomials are held as coefficient panels by degree: for each
 /// degree `k` and base coefficient `s`, one base vector holds coefficient `s`
 /// of the $x^k$ coefficient of every `chain[j]` with `j ≥ k`; every chain
 /// entry has degree at most its index. A buffer names an entry of this
@@ -1525,7 +1648,8 @@ fn fold_convolution<B: FiniteField>(
 ///
 /// # Complexity
 ///
-/// A step at chain length `L` takes $d^2 L(L+1)/2$ base multiply-adds in
+/// The table route takes at most `L(L+1)/2` packed products per step and
+/// stores `L+1` exponents per push. The panel route takes $d^2 L(L+1)/2$ base multiply-adds in
 /// `d² L` dot products, $O(d^2 L)$ base operations for the gather and fold,
 /// and `O(L)` carrier constructions; pushing its result stores $d(L+1)$
 /// base elements.
@@ -1562,10 +1686,64 @@ struct PanelChainPolys<F: PanelCarrier> {
 #[cfg(not(verify_lean))]
 struct ChainPanels<F: PanelCarrier> {
     zero: F,
-    neg_modulus: Vec<F::Base>,
-    /// `by_degree[k][s][j - k]`: coefficient `s` of the $x^k$ coefficient
-    /// of `chain[j]`.
-    by_degree: Vec<Vec<Vec<F::Base>>>,
+    columns: ChainColumns<F::Base>,
+}
+
+#[cfg(not(verify_lean))]
+enum ChainColumns<B> {
+    Powers(TableChain),
+    Panels(CoefficientPanels<B>),
+}
+
+#[cfg(not(verify_lean))]
+struct CoefficientPanels<B> {
+    neg_modulus: Vec<B>,
+    /// Row k, panel s holds base coefficient s of [x^k] chain[j], j >= k.
+    by_degree: Vec<Vec<Vec<B>>>,
+}
+
+#[cfg(not(verify_lean))]
+struct TableChain {
+    tables: Arc<PackedPowers>,
+    /// Row k stores the x^k coefficient of each entry j >= k.
+    by_degree: Vec<Vec<u32>>,
+}
+
+#[cfg(not(verify_lean))]
+impl TableChain {
+    fn polynomial<F: FiniteField>(&self, buf: &ChainBuf<F>, zero: &F) -> Vec<u32> {
+        let t = &self.tables;
+        let (source, shift) = buf.start.source();
+        let mut result = vec![t.zero_log(); self.by_degree.len() + 1];
+        for (k, row) in self.by_degree[..=source].iter().enumerate() {
+            result[k + shift] = row[source - k];
+        }
+        if buf.alphas.iter().all(F::is_zero) {
+            return result;
+        }
+        let mut codec = coordinates(zero).expect("table has coordinates");
+        let negative: Vec<_> = buf
+            .alphas
+            .iter()
+            .map(|a| t.negate_log(codec.log(t, a).expect(FIELD_MISMATCH)))
+            .collect();
+        for (k, log) in result[..negative.len()].iter_mut().enumerate() {
+            let alphas = &negative[k..];
+            let sum = t.dot(t.power(*log), alphas, &self.by_degree[k][..alphas.len()]);
+            *log = t.log_sum(sum);
+        }
+        result
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl ChainBufStart {
+    fn source(self) -> (usize, usize) {
+        match self {
+            Self::Shifted(l) => (l - 1, 1),
+            Self::Entry(j) => (j, 0),
+        }
+    }
 }
 
 #[cfg(not(verify_lean))]
@@ -1640,6 +1818,21 @@ impl<F: PanelCarrier> PanelChainPolys<F> {
             return;
         }
         let zero = sample.zero_like();
+        if let Some(tables) = coordinates(&zero).and_then(|mut c| c.tables()) {
+            let by_degree = (0..self.len)
+                .map(|k| {
+                    self.monomials[k..]
+                        .iter()
+                        .map(|&deg| if deg == k { 0 } else { tables.zero_log() })
+                        .collect()
+                })
+                .collect();
+            self.panels = Some(ChainPanels {
+                zero: zero.clone(),
+                columns: ChainColumns::Powers(TableChain { tables, by_degree }),
+            });
+            return;
+        }
         let d = zero.relative_degree();
         let base_zero = zero.coefficient(0).zero_like();
         let base_one = base_zero.one_like();
@@ -1661,35 +1854,30 @@ impl<F: PanelCarrier> PanelChainPolys<F> {
             })
             .collect();
         self.panels = Some(ChainPanels {
-            neg_modulus: (0..d).map(|i| -zero.modulus_coefficient(i)).collect(),
+            columns: ChainColumns::Panels(CoefficientPanels {
+                neg_modulus: (0..d).map(|i| -zero.modulus_coefficient(i)).collect(),
+                by_degree,
+            }),
             zero,
-            by_degree,
         });
     }
+}
 
-    /// The coefficients of `buf`'s polynomial, constant first, padded to
-    /// `len + 1`.
-    fn polynomial(&self, buf: &ChainBuf<F>, zero: &F) -> Vec<F> {
-        let l = self.len;
-        let mut out = vec![zero.clone(); l + 1];
-        let Some(panels) = self.panels.as_ref() else {
-            let degree = match buf.start {
-                ChainBufStart::Shifted(l0) => self.monomials[l0 - 1] + 1,
-                ChainBufStart::Entry(j) => self.monomials[j],
-            };
-            out[degree] = zero.one_like();
-            return out;
-        };
-        let d = panels.neg_modulus.len();
+#[cfg(not(verify_lean))]
+impl<B: FiniteField> CoefficientPanels<B> {
+    fn polynomial<F: PanelCarrier<Base = B>>(&self, buf: &ChainBuf<F>, zero: &F) -> Vec<F> {
+        let Self {
+            neg_modulus,
+            by_degree,
+        } = self;
+        let mut out = vec![zero.clone(); by_degree.len() + 1];
+        let d = neg_modulus.len();
         let base_zero = zero.coefficient(0).zero_like();
         let mut cell = Vec::with_capacity(d);
-        let (source, shift) = match buf.start {
-            ChainBufStart::Shifted(l0) => (l0 - 1, 1),
-            ChainBufStart::Entry(j) => (j, 0),
-        };
+        let (source, shift) = buf.start.source();
         for k in 0..=source {
             cell.clear();
-            cell.extend((0..d).map(|s| panels.by_degree[k][s][source - k].clone()));
+            cell.extend((0..d).map(|s| by_degree[k][s][source - k].clone()));
             out[k + shift] = F::from_coefficients_unchecked(zero, &cell);
         }
         if buf.alphas.iter().all(F::is_zero) {
@@ -1710,7 +1898,7 @@ impl<F: PanelCarrier> PanelChainPolys<F> {
             for sum in &mut convolution {
                 sum.clone_from(&base_zero);
             }
-            for (s, column) in panels.by_degree[k].iter().enumerate() {
+            for (s, column) in by_degree[k].iter().enumerate() {
                 for (u, alpha_u) in alpha.iter().enumerate() {
                     convolution[s + u] += &crate::field::vec::dot_product_slices(
                         &alpha_u[k..],
@@ -1719,7 +1907,7 @@ impl<F: PanelCarrier> PanelChainPolys<F> {
                     );
                 }
             }
-            fold_convolution(&mut convolution, 1, &panels.neg_modulus, &mut product);
+            fold_convolution(&mut convolution, 1, neg_modulus, &mut product);
             let subtrahend = F::from_coefficients_unchecked(zero, &convolution[..d]);
             *slot = slot.clone() - subtrahend;
         }
@@ -1731,19 +1919,6 @@ impl<F: PanelCarrier> PanelChainPolys<F> {
 impl<F: PanelCarrier> crate::field::matrix::ChainPolyArith<F> for PanelChainPolys<F> {
     fn push_one(&mut self) {
         assert_eq!(self.len, 0, "push_one: the chain is not empty");
-        if let Some(panels) = self.panels.as_mut() {
-            let base_one = panels.zero.coefficient(0).one_like();
-            let base_zero = base_one.zero_like();
-            panels.by_degree = vec![(0..panels.neg_modulus.len())
-                .map(|s| {
-                    vec![if s == 0 {
-                        base_one.clone()
-                    } else {
-                        base_zero.clone()
-                    }]
-                })
-                .collect()];
-        }
         self.monomials = vec![0];
         self.len = 1;
     }
@@ -1795,22 +1970,39 @@ impl<F: PanelCarrier> crate::field::matrix::ChainPolyArith<F> for PanelChainPoly
             "push_buf: the chain already holds {l} polynomials"
         );
         let id = chain_buf_id(buf);
-        if let Some(zero) = self.panels.as_ref().map(|p| p.zero.clone()) {
-            let next = self.polynomial(self.bufs.borrow().get(id), &zero);
-            let panels = self.panels.as_mut().expect("materialized above");
-            let d = panels.neg_modulus.len();
-            panels.by_degree.push(vec![Vec::new(); d]);
-            for (k, coefficient) in next.iter().enumerate() {
-                for (s, column) in panels.by_degree[k].iter_mut().enumerate() {
-                    column.push(coefficient.coefficient(s).clone());
+        {
+            let bufs = self.bufs.borrow();
+            let buf = bufs.get(id);
+            match self.panels.as_mut() {
+                Some(ChainPanels {
+                    zero,
+                    columns: ChainColumns::Powers(chain),
+                }) => {
+                    let next = chain.polynomial(buf, zero);
+                    chain.by_degree.push(Vec::new());
+                    for (row, log) in chain.by_degree.iter_mut().zip(next) {
+                        row.push(log);
+                    }
+                }
+                Some(ChainPanels {
+                    zero,
+                    columns: ChainColumns::Panels(panels),
+                }) => {
+                    let next = panels.polynomial(buf, zero);
+                    panels
+                        .by_degree
+                        .push(vec![Vec::new(); panels.neg_modulus.len()]);
+                    for (row, coefficient) in panels.by_degree.iter_mut().zip(next) {
+                        for (s, column) in row.iter_mut().enumerate() {
+                            column.push(coefficient.coefficient(s).clone());
+                        }
+                    }
+                }
+                None => {
+                    let (source, shift) = buf.start.source();
+                    self.monomials.push(self.monomials[source] + shift);
                 }
             }
-        } else {
-            let degree = match self.bufs.borrow().get(id).start {
-                ChainBufStart::Shifted(l0) => self.monomials[l0 - 1] + 1,
-                ChainBufStart::Entry(j) => self.monomials[j],
-            };
-            self.monomials.push(degree);
         }
         *self.bufs.get_mut().get_mut(id) = ChainBuf {
             start: ChainBufStart::Entry(l),
@@ -1820,8 +2012,32 @@ impl<F: PanelCarrier> crate::field::matrix::ChainPolyArith<F> for PanelChainPoly
     }
 
     fn finish_buf(&self, buf: &[u8], zero: &F) -> crate::field::poly::FieldPoly<F> {
-        let zero = self.panels.as_ref().map_or(zero, |panels| &panels.zero);
-        let coefficients = self.polynomial(self.bufs.borrow().get(chain_buf_id(buf)), zero);
+        let bufs = self.bufs.borrow();
+        let buf = bufs.get(chain_buf_id(buf));
+        let coefficients = match &self.panels {
+            Some(ChainPanels {
+                zero,
+                columns: ChainColumns::Powers(chain),
+            }) => {
+                let t = &chain.tables;
+                let codec = coordinates(zero).expect("table has coordinates");
+                chain
+                    .polynomial(buf, zero)
+                    .into_iter()
+                    .map(|log| codec.element(t, t.power(log), t.lanes))
+                    .collect()
+            }
+            Some(ChainPanels {
+                zero,
+                columns: ChainColumns::Panels(panels),
+            }) => panels.polynomial(buf, zero),
+            None => {
+                let (source, shift) = buf.start.source();
+                let mut coefficients = vec![zero.clone(); self.len + 1];
+                coefficients[self.monomials[source] + shift] = zero.one_like();
+                coefficients
+            }
+        };
         crate::field::poly::FieldPoly::from_coeffs_trimmed(coefficients)
     }
 

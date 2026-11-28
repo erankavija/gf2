@@ -99,157 +99,31 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
 
 mod log_products {
     use super::*;
-    use crate::field::FieldId;
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex, OnceLock};
+    #[cfg(not(verify_lean))]
+    use crate::field::packed_powers::{coordinates, PowerCoordinates};
+    use crate::field::packed_powers::{PackedLanes, PackedPowers};
+    use std::sync::Arc;
 
     pub(super) struct MatrixLogs {
         tables: Arc<PackedPowers>,
         values: Vec<u16>,
     }
 
-    struct PackedPowers {
-        logs: Vec<u16>,
-        powers: Vec<u64>,
-        lanes: PackedLanes,
-        chunk: usize,
-        prime: u64,
-        reciprocal: u64,
-    }
-
-    #[derive(Clone, Copy)]
-    struct PackedLanes {
-        degree: usize,
-        bits: usize,
-        mask: u64,
-    }
-
-    impl PackedLanes {
-        fn new(degree: usize) -> Self {
-            let bits = u64::BITS as usize / degree;
-            Self {
-                degree,
-                bits,
-                mask: (1 << bits) - 1,
-            }
-        }
-    }
-
     impl PackedPowers {
-        fn bytes(q: usize) -> usize {
-            q * size_of::<u16>() + 2 * (q - 1) * size_of::<u64>()
-        }
-
         fn column_block(&self) -> usize {
             // Keep a block of packed sums and the current RHS segment in private cache.
             let available = crate::tuning::active()
                 .sparse()
                 .log_table_bytes()
-                .saturating_sub(Self::bytes(self.logs.len()))
+                .saturating_sub(self.table_bytes())
                 .min(crate::tuning::host_caches().l1d);
             (available / (size_of::<u64>() + size_of::<u32>())).max(1)
         }
 
-        fn for_field<F: FiniteField>(
-            id: FieldId,
-            witness: &F,
-            budget: usize,
-            encode: &mut impl FnMut(&F) -> Option<u16>,
-            decode: &impl Fn(&mut F, &[u64]),
-        ) -> Option<Arc<Self>> {
-            static CACHE: OnceLock<Mutex<HashMap<FieldId, Arc<PackedPowers>>>> = OnceLock::new();
-            let degree = id.degree();
-            let q = usize::try_from(id.order()?).ok()?;
-            if !(2..=16).contains(&degree) || q > 1 << 16 {
-                return None;
-            }
-            let period = q - 1;
-            // Two periods cover every nonzero exponent sum. The last entry is zero.
-            if Self::bytes(q) > budget {
-                return None;
-            }
-            let prime = id.characteristic();
-            let mut cache = CACHE.get_or_init(Mutex::default).lock().unwrap();
-            match cache.entry(id) {
-                std::collections::hash_map::Entry::Occupied(slot) => Some(Arc::clone(slot.get())),
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    let lanes = PackedLanes::new(degree);
-                    let digits = |code: u16| {
-                        let mut code = u64::from(code);
-                        std::array::from_fn::<_, 16, _>(|_| {
-                            let digit = code % prime;
-                            code /= prime;
-                            digit
-                        })
-                    };
-                    let (mut logs, exponents) = crate::gf2m::small_field_log_tables(
-                        q,
-                        |code| {
-                            let mut v = witness.zero_like();
-                            decode(&mut v, &digits(code)[..degree]);
-                            v
-                        },
-                        |x| encode(x).expect("generator walk stays in one field"),
-                        |a, b| a * b,
-                    )?;
-                    logs[0] = u16::MAX;
-                    let mut powers = Vec::with_capacity(2 * period);
-                    powers.extend(exponents.into_iter().map(|code| {
-                        digits(code)[..degree]
-                            .iter()
-                            .rev()
-                            .fold(0, |acc, digit| (acc << lanes.bits) | digit)
-                    }));
-                    powers.extend_from_within(..period - 1);
-                    powers.push(0);
-                    let table = Self {
-                        logs,
-                        powers,
-                        lanes,
-                        prime,
-                        reciprocal: (1u64 << 32) / prime,
-                        // Allow one reduced partial sum from the previous chunk.
-                        chunk: usize::try_from(lanes.mask / (prime - 1) - 1).unwrap_or(usize::MAX),
-                    };
-                    Some(Arc::clone(slot.insert(Arc::new(table))))
-                }
-            }
-        }
-
-        #[inline]
-        fn product(&self, a: u16, b: u32) -> u64 {
-            // RHS zero has an out-of-range exponent. Clamp its sum to the zero slot.
-            self.powers[(usize::from(a) + b as usize).min(self.powers.len() - 1)]
-        }
-
-        fn unpack(&self, mut packed: u64, lanes: PackedLanes, digits: &mut [u64]) {
-            for digit in digits {
-                let lane = packed & lanes.mask;
-                // Each lane fits u32. The reciprocal underestimates its quotient by at most one.
-                let rem = lane - ((lane * self.reciprocal) >> 32) * self.prime;
-                *digit = if rem >= self.prime {
-                    rem - self.prime
-                } else {
-                    rem
-                };
-                packed >>= lanes.bits;
-            }
-        }
-
-        fn reduce(&self, packed: u64) -> u64 {
-            let mut digits = [0; 16];
-            self.unpack(packed, self.lanes, &mut digits[..self.lanes.degree]);
-            digits[..self.lanes.degree]
-                .iter()
-                .rev()
-                .fold(0, |acc, digit| (acc << self.lanes.bits) | digit)
-        }
-
         #[inline]
         fn accumulate(&self, mut sum: u64, columns: &[usize], values: &[u16], rhs: &[u32]) -> u64 {
-            assert!(!self.powers.is_empty());
             for (&col, &a) in columns.iter().zip(values) {
-                sum += self.product(a, rhs[col]);
+                sum += self.product(u32::from(a), rhs[col]);
             }
             sum
         }
@@ -262,7 +136,6 @@ mod log_products {
             rhs: &[u32],
             stride: usize,
         ) {
-            assert!(!self.powers.is_empty());
             // One 128-bit group of RHS exponents keeps independent sums in registers.
             const GROUP: usize = size_of::<u128>() / size_of::<u32>();
             let (groups, tail) = sums.as_chunks_mut::<GROUP>();
@@ -273,7 +146,7 @@ mod log_products {
                     let offset = col * stride + start;
                     let b = rhs[offset..].first_chunk::<GROUP>().unwrap();
                     for (sum, &b) in packed.iter_mut().zip(b) {
-                        *sum += self.product(a, b);
+                        *sum += self.product(u32::from(a), b);
                     }
                 }
                 *group = packed;
@@ -284,7 +157,7 @@ mod log_products {
                     let offset = col * stride + start;
                     let segment = &rhs[offset..offset + tail.len()];
                     for (sum, &b) in tail.iter_mut().zip(segment) {
-                        *sum += self.product(a, b);
+                        *sum += self.product(u32::from(a), b);
                     }
                 }
             }
@@ -305,55 +178,26 @@ mod log_products {
 
     #[cfg(not(verify_lean))]
     impl<F: FiniteField> SparseFieldMatrix<F> {
-        #[allow(clippy::type_complexity)]
-        fn log_product_codec(
-            &self,
-        ) -> Option<(
-            &MatrixLogs,
-            impl FnMut(&F) -> Option<u32> + '_,
-            impl Fn(u64, PackedLanes) -> F + '_,
-        )> {
+        fn log_product_codec(&self) -> Option<(&MatrixLogs, impl PowerCoordinates<F> + '_)> {
             let witness = self.values.first()?;
             if matches!(self.log_values.get(), Some(None)) {
                 return None;
             }
-            let (id, mut encode, decode) = witness.small_field_coordinates()?;
+            let mut codec = coordinates(witness)?;
             let matrix = self
                 .log_values
                 .get_or_init(|| {
-                    let tables = PackedPowers::for_field(
-                        id,
-                        witness,
-                        crate::tuning::active().sparse().log_table_bytes(),
-                        &mut encode,
-                        &decode,
-                    )?;
+                    let tables = codec.tables()?;
+                    // CSR storage contains only nonzero values, whose exponents fit u16.
                     let values = self
                         .values
                         .iter()
-                        .map(|v| Some(tables.logs[usize::from(encode(v)?)]))
+                        .map(|v| Some(codec.log(&tables, v)? as u16))
                         .collect::<Option<_>>()?;
                     Some(Arc::new(MatrixLogs { tables, values }))
                 })
                 .as_ref()?;
-            let tables = &matrix.tables;
-            let encode = move |v: &F| {
-                let log = tables.logs[usize::from(encode(v)?)];
-                Some(if log == u16::MAX {
-                    (tables.powers.len() - 1) as u32
-                } else {
-                    u32::from(log)
-                })
-            };
-            let unpack = move |sum, lanes: PackedLanes| {
-                let mut digits = [0; 16];
-                let digits = &mut digits[..lanes.degree];
-                tables.unpack(sum, lanes, digits);
-                let mut v = witness.zero_like();
-                decode(&mut v, digits);
-                v
-            };
-            Some((matrix, encode, unpack))
+            Some((matrix, codec))
         }
 
         fn log_rows<'a>(
@@ -371,14 +215,14 @@ mod log_products {
             x: &FieldVec<F>,
             transpose: bool,
         ) -> Option<FieldVec<F>> {
-            let (matrix, encode, unpack) = self.log_product_codec()?;
+            let (matrix, mut codec) = self.log_product_codec()?;
             let rhs = x
                 .as_slice()
                 .iter()
-                .map(encode)
+                .map(|v| codec.log(&matrix.tables, v))
                 .collect::<Option<Vec<_>>>()?;
             let tables = &matrix.tables;
-            let unpack = |sum| unpack(sum, tables.lanes);
+            let unpack = |sum| codec.element(tables, sum, tables.lanes);
             let rows = self.log_rows(matrix);
             if !transpose {
                 return Some(
@@ -402,22 +246,22 @@ mod log_products {
                         }
                         *count += 1;
                     }
-                    sums[col] += tables.product(a, b);
+                    sums[col] += tables.product(u32::from(a), b);
                 }
             }
             Some(sums.into_iter().map(unpack).collect())
         }
 
         pub(super) fn table_matmat(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
-            let (matrix, mut encode, unpack) = self.log_product_codec()?;
+            let (matrix, mut codec) = self.log_product_codec()?;
             let mut rhs = Vec::with_capacity(b.as_data_slice().len());
             for v in b.as_data_slice() {
-                rhs.push(encode(v)?);
+                rhs.push(codec.log(&matrix.tables, v)?);
             }
             let tables = &matrix.tables;
             // A static carrier degree makes packed-lane extraction constant shifts.
             let lanes = PackedLanes::new(self.values[0].extension_degree());
-            let unpack = |sum| unpack(sum, lanes);
+            let unpack = |sum| codec.element(tables, sum, lanes);
             let width = b.cols();
             let block = width.min(tables.column_block());
             let mut sums = vec![0; block];
@@ -442,21 +286,6 @@ mod log_products {
                 }
             }
             Some(FieldMatrix::from_raw_parts(self.rows, width, out.into()))
-        }
-    }
-
-    #[cfg(test)]
-    #[test]
-    fn cache_budget_includes_the_zero_slot_and_second_period() {
-        use crate::gfpn::quotient::Gf9;
-        let one = Gf9::one();
-        let (id, mut encode, decode) = one.small_field_coordinates().unwrap();
-        let bytes = 9 * size_of::<u16>() + 2 * 8 * size_of::<u64>();
-        for (budget, fits) in [(bytes, true), (bytes - 1, false)] {
-            assert_eq!(
-                PackedPowers::for_field(id.clone(), &one, budget, &mut encode, &decode).is_some(),
-                fits
-            );
         }
     }
 

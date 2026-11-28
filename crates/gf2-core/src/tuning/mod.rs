@@ -1351,8 +1351,8 @@ impl SparseSelectors {
         self.rref_direct_max_degree
     }
 
-    /// Sets the sparse extension-field log table budget in bytes. Zero selects
-    /// the private L2 capacity. A budget of one byte forces generic arithmetic.
+    /// Sets the log table budget for sparse products and dense extension-field reducers. Zero selects
+    /// the private L2 capacity in bytes. A budget of one byte forces generic arithmetic.
     pub fn with_log_table_bytes(mut self, bytes: usize) -> Self {
         self.log_table_bytes = bytes;
         self
