@@ -53,16 +53,28 @@ def input_root():
     return Path(value).resolve()
 
 
+def in_repository(path):
+    """Absolute `path`, with a location under a linked `target/` named through `ROOT / "target"`."""
+    target = ROOT / "target"
+    linked = target.resolve()
+    for candidate in (Path(os.path.abspath(path)), Path(path).resolve()):
+        if candidate.is_relative_to(ROOT):
+            return candidate
+        if candidate.is_relative_to(linked):
+            return target / candidate.relative_to(linked)
+    return Path(path).resolve()
+
+
 def repository_relative(path):
     """`path` as the plan and addendum schemas require: relative to the repository root."""
-    path = Path(path).resolve()
+    path = in_repository(path)
     if not path.is_relative_to(ROOT):
         raise ValueError(f"{path} is outside the repository, so a plan cannot name it")
     return str(path.relative_to(ROOT))
 
 
 def output_path(path):
-    path = Path(path).resolve()
+    path = in_repository(path)
     if not path.is_relative_to(ROOT / "target"):
         raise ValueError("campaign output must be under the repository target/ directory")
     return path

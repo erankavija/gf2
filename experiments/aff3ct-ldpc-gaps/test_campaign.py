@@ -321,3 +321,19 @@ def test_closing_table_checks_receipt_binding_and_quality_inputs(tmp_path):
     write(path, {**read(path), "frame_errors": 3})
     with pytest.raises(ValueError, match="quality.*differs"):
         closing.render(pilot, [], quality)
+
+
+def test_output_under_a_linked_target_is_accepted(tmp_path, monkeypatch):
+    """A repository whose target/ is a symbolic link to another disk still owns its output."""
+    import campaign
+
+    repository, elsewhere = tmp_path / "repository", tmp_path / "elsewhere"
+    repository.mkdir()
+    elsewhere.mkdir()
+    (repository / "target").symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setattr(campaign, "ROOT", repository)
+    assert campaign.output_path(repository / "target" / "run") == repository / "target" / "run"
+    assert campaign.output_path(elsewhere / "run") == repository / "target" / "run"
+    assert campaign.repository_relative(elsewhere / "run") == "target/run"
+    with pytest.raises(ValueError):
+        campaign.output_path(tmp_path / "outside")

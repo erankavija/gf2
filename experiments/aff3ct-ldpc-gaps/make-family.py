@@ -13,7 +13,8 @@ from pathlib import Path
 import re
 import sys
 
-from campaign import (HERE, ROOT, OUTPUT, INPUT_VAR, digest, files, input_root, output_path, read, write)
+from campaign import (HERE, ROOT, OUTPUT, INPUT_VAR, digest, files, input_root, output_path, read,
+                      repository_relative, write)
 
 spec = importlib.util.spec_from_file_location(
     "campaign_plan", ROOT / files.live_file(ROOT, "campaign_plan.py"))
@@ -152,7 +153,7 @@ def generate(declaration, out=None, *, configuration=False, confirmation=False, 
                         "pilot_pairs": campaign.get("pilot_pairs") if not confirmation else None})
     plan = {"schema": "zen3-benchmark-plan-v1", "campaign_id": campaign["id"],
             "issue": declaration["family"]["issue"], "label": label, "campaign_seed": campaign["seed"],
-            "addendum": str(relative / "addendum.json") if configuration else str((out / "addendum.json").relative_to(ROOT)),
+            "addendum": str(relative / "addendum.json") if configuration else repository_relative(out / "addendum.json"),
             "lock_path": "/tmp/gf2-ccx1.lock", "wrapper": files.live_file(ROOT, "ccx1-bench-flock.sh") + " --full-host",
             "timing_override": None, "arms": dict(sorted(arms.items())), "cells": planned,
             "max_cells_per_session": campaign["max_cells_per_session"]}
