@@ -15,6 +15,9 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+#[path = "support/panel_products.rs"]
+mod panel_products;
+
 use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix, GemmTilePair};
 use gf2_core::field::panel_gemm::{
@@ -126,6 +129,7 @@ fn panels_under<F: PanelCarrier>(
     };
     Some(PanelRoute::Panels {
         relative_degree: d,
+        concurrent: panel_products::concurrent::<F::Base>(d, algorithm),
         base_products: if algorithm == PanelAlgorithm::EvaluationInterpolation {
             2 * d - 1
         } else {
@@ -479,6 +483,7 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
         panel_route(&byte_lane_zero, 64, 64, 64, PanelThreshold::Structural),
         PanelRoute::Panels {
             relative_degree: 3,
+            concurrent: panel_products::concurrent::<Fp<7>>(3, expected),
             base_products: if expected == PanelAlgorithm::EvaluationInterpolation {
                 5
             } else {
@@ -499,6 +504,10 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
         last_panel_observation(),
         Some(PanelRoute::Panels {
             relative_degree: 3,
+            concurrent: panel_products::concurrent::<Fp<7>>(
+                3,
+                PanelAlgorithm::EvaluationInterpolation
+            ),
             base_products: 5,
             algorithm: PanelAlgorithm::EvaluationInterpolation,
         })
@@ -513,6 +522,10 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
         panel_route(&p62_zero, 64, 64, 64, PanelThreshold::Structural),
         PanelRoute::Panels {
             relative_degree: 4,
+            concurrent: panel_products::concurrent::<Fp<P62>>(
+                4,
+                PanelAlgorithm::EvaluationInterpolation
+            ),
             base_products: 7,
             algorithm: PanelAlgorithm::EvaluationInterpolation,
         }
@@ -849,6 +862,7 @@ fn algorithm_conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
         assert_eq!(gemm_with_panel_threshold(&a, &b, threshold), generic);
         let expected = PanelRoute::Panels {
             relative_degree: d,
+            concurrent: panel_products::concurrent::<F::Base>(d, algorithm),
             base_products: count,
             algorithm,
         };
@@ -859,6 +873,16 @@ fn algorithm_conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
 
 #[test]
 fn both_algorithms_share_the_panel_contract() {
+    #[cfg(feature = "parallel")]
+    panel_products::each_pool(check_panel_algorithms);
+    #[cfg(not(feature = "parallel"))]
+    check_panel_algorithms();
+}
+
+fn check_panel_algorithms() {
+    algorithm_conformance(Fq3Fp31Beta11::zero(), |s| {
+        Fq3Fp31Beta11::new(coordinate(s), coordinate(s + 1), coordinate(s + 2))
+    });
     algorithm_conformance(
         ConstQuotient::<3, Gf343>::zero(),
         const_quotient(coordinate::<7>),
@@ -890,6 +914,7 @@ fn insufficient_prime_points_keep_karatsuba_and_reject_forced_evaluation() {
         panel_route(&zero, 3, 7, 5, PanelThreshold::MinVolume(0)),
         PanelRoute::Panels {
             relative_degree: 5,
+            concurrent: false,
             base_products: 15,
             algorithm: PanelAlgorithm::Karatsuba
         }

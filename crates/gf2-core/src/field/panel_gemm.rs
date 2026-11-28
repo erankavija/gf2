@@ -38,7 +38,7 @@ use crate::matrix_like::MatrixLike;
 use std::sync::Arc;
 
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 /// Whole-product dispatch information returned by [`crate::field::FiniteField::gemm_capability`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,6 +141,38 @@ pub enum PanelAlgorithm {
     EvaluationInterpolation,
 }
 
+/// Computes one base GEMM per operand pair and returns results in pair order.
+/// The flag enables dispatch observations for the individual products.
+#[doc(hidden)]
+#[cfg(not(verify_lean))]
+pub type PanelProductBatch<B> =
+    fn(&[(&FieldMatrix<B>, &FieldMatrix<B>)], bool) -> Vec<FieldMatrix<B>>;
+
+#[cfg(not(verify_lean))]
+fn concurrent_kernel<B: FiniteField>(
+    d: usize,
+    algorithm: PanelAlgorithm,
+) -> Option<PanelProductBatch<B>> {
+    #[cfg(feature = "parallel")]
+    {
+        let kernel = B::CONCURRENT_PANEL_PRODUCTS?;
+        let products = match algorithm {
+            PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
+            PanelAlgorithm::Karatsuba if d == 2 => 3,
+            PanelAlgorithm::Karatsuba => return None,
+        };
+        let available = products.min(rayon::current_num_threads());
+        (available >= 2
+            && available >= crate::tuning::active().gemm().panel_parallel_min_products())
+        .then_some(kernel)
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = (d, algorithm);
+        None
+    }
+}
+
 /// The route [`crate::field::matrix::gemm`] takes for a carrier and shape,
 /// as reported by [`panel_route`]. A shape with an empty dimension takes
 /// neither: `gemm` returns its empty or zero result before dispatch, and
@@ -158,6 +190,8 @@ pub enum PanelRoute {
         base_products: usize,
         /// The selected base-product algorithm.
         algorithm: PanelAlgorithm,
+        /// Whether independent products are submitted together to the current pool.
+        concurrent: bool,
     },
 }
 
@@ -285,6 +319,7 @@ fn panel_route_with_policy<F: PanelCarrier>(
         );
         PanelRoute::Panels {
             relative_degree: d,
+            concurrent: concurrent_kernel::<F::Base>(d, algorithm).is_some(),
             base_products: match algorithm {
                 PanelAlgorithm::Karatsuba => base_product_count(d),
                 PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
@@ -417,7 +452,20 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 /// the fold and the scatter. Evaluation uses $O(d^2(mk + kn + mn))$
 /// base operations. Its $d \times (2d - 1)$ interpolation/fold matrix is
 /// cached in the workspace for its modulus; constructing it takes $O(d^3)$
-/// base operations. All evaluation buffers belong to the workspace.
+/// base operations. For a base field with a concurrent batch kernel, evaluation
+/// and degree-two Karatsuba use the caller's Rayon pool when the smaller of its
+/// worker count and the independent product count reaches
+/// [`crate::tuning::GemmSelectors::panel_parallel_min_products`] (at least two).
+/// One worker streams the products sequentially.
+///
+/// For `r = 2d - 1` evaluation points the concurrent batch holds at most
+/// `r - 1` extra operand pairs and results relative to streaming, or
+/// `(r - 1)(mk + kn + mn)` base elements. Quadratic Karatsuba shares the
+/// gathered operands and holds the same sum pair and three results as the
+/// sequential path. Both routes can additionally have up to
+/// `min(workers, r) - 1` extra base-kernel workspaces live (`r = 3` for
+/// quadratic Karatsuba), each including the `k × n` transpose and any packing
+/// required by the selected kernel.
 #[cfg(not(verify_lean))]
 pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     alpha: &F,
@@ -481,6 +529,7 @@ fn panel_gemm_with_observations<
     gather(b, &template, d, &mut workspace.b_panels);
     let mut base_products = 0;
     let algorithm = select_algorithm(&template, (m, k, n), workspace.algorithm);
+    let batch = concurrent_kernel::<F::Base>(d, algorithm);
     match algorithm {
         PanelAlgorithm::Karatsuba => {
             workspace.coefficients = karatsuba(
@@ -489,6 +538,7 @@ fn panel_gemm_with_observations<
                 &base_zero,
                 &mut base_products,
                 record_observations,
+                batch,
             );
             fold(&template, d, &mut workspace.coefficients, &base_zero);
         }
@@ -498,6 +548,7 @@ fn panel_gemm_with_observations<
                 workspace,
                 &mut base_products,
                 record_observations,
+                batch,
             );
         }
     }
@@ -518,7 +569,12 @@ fn panel_gemm_with_observations<
     }
     #[cfg(any(test, feature = "test-support"))]
     if record_observations {
-        record_panel_observation(d, base_products, algorithm);
+        *LAST_PANEL.lock().unwrap() = Some(PanelRoute::Panels {
+            relative_degree: d,
+            base_products,
+            algorithm,
+            concurrent: batch.is_some(),
+        });
     }
 }
 
@@ -993,6 +1049,7 @@ fn evaluation_product<F: PanelCarrier>(
     workspace: &mut PanelWorkspace<F::Base>,
     products: &mut usize,
     record_observations: bool,
+    batch: Option<PanelProductBatch<F::Base>>,
 ) {
     let d = template.relative_degree();
     let r = 2 * d - 1;
@@ -1007,39 +1064,64 @@ fn evaluation_product<F: PanelCarrier>(
     let plan = workspace.evaluation.as_ref().expect("evaluation plan");
     let (m, k) = workspace.a_panels[0].shape();
     let n = workspace.b_panels[0].cols();
-    size_panels(&mut workspace.evaluated_a, 1, m, k, &zero);
-    size_panels(&mut workspace.evaluated_b, 1, k, n, &zero);
+    let slots = if batch.is_some() { r } else { 1 };
+    size_panels(&mut workspace.evaluated_a, slots, m, k, &zero);
+    size_panels(&mut workspace.evaluated_b, slots, k, n, &zero);
     size_panels(&mut workspace.coefficients, d, m, n, &zero);
     let mut scratch = zero.clone();
-    for (j, weights) in plan.evaluation.iter().enumerate() {
-        evaluate(
-            &mut workspace.evaluated_a[0],
-            &workspace.a_panels,
-            weights,
-            &zero,
-            &mut scratch,
-        );
-        evaluate(
-            &mut workspace.evaluated_b[0],
-            &workspace.b_panels,
-            weights,
-            &zero,
-            &mut scratch,
-        );
-        workspace.point_product = Some(base_product(
-            &workspace.evaluated_a[0],
-            &workspace.evaluated_b[0],
-            products,
-            record_observations,
-        ));
-        let product = workspace.point_product.as_ref().expect("point product");
+    let evaluate_point = |weights: &[F::Base],
+                          a: &mut FieldMatrix<F::Base>,
+                          b: &mut FieldMatrix<F::Base>,
+                          scratch: &mut F::Base| {
+        evaluate(a, &workspace.a_panels, weights, &zero, scratch);
+        evaluate(b, &workspace.b_panels, weights, &zero, scratch);
+    };
+    let mut fold_point = |j: usize, product: &FieldMatrix<F::Base>, scratch: &mut F::Base| {
         for (i, coefficient) in workspace.coefficients.iter_mut().enumerate() {
             scaled_add_assign(
                 coefficient,
                 &plan.recombination.as_data_slice()[i * r + j],
                 product,
+                scratch,
+            );
+        }
+    };
+    if let Some(batch) = batch {
+        workspace.point_product = None;
+        for (j, weights) in plan.evaluation.iter().enumerate() {
+            evaluate_point(
+                weights,
+                &mut workspace.evaluated_a[j],
+                &mut workspace.evaluated_b[j],
                 &mut scratch,
             );
+        }
+        let pairs: Vec<_> = workspace
+            .evaluated_a
+            .iter()
+            .zip(&workspace.evaluated_b)
+            .collect();
+        let values = batch(&pairs, record_observations);
+        *products += values.len();
+        for (j, product) in values.iter().enumerate() {
+            fold_point(j, product, &mut scratch);
+        }
+    } else {
+        for (j, weights) in plan.evaluation.iter().enumerate() {
+            evaluate_point(
+                weights,
+                &mut workspace.evaluated_a[0],
+                &mut workspace.evaluated_b[0],
+                &mut scratch,
+            );
+            workspace.point_product = Some(base_product(
+                &workspace.evaluated_a[0],
+                &workspace.evaluated_b[0],
+                products,
+                record_observations,
+            ));
+            let product = workspace.point_product.as_ref().expect("point product");
+            fold_point(j, product, &mut scratch);
         }
     }
 }
@@ -1053,20 +1135,33 @@ fn karatsuba<B: FiniteField>(
     zero: &B,
     products: &mut usize,
     record_observations: bool,
+    batch: Option<PanelProductBatch<B>>,
 ) -> Vec<FieldMatrix<B>> {
     let d = a.len();
     debug_assert_eq!(d, b.len());
     match d {
         1 => vec![base_product(&a[0], &b[0], products, record_observations)],
         2 => {
-            let p0 = base_product(&a[0], &b[0], products, record_observations);
-            let p2 = base_product(&a[1], &b[1], products, record_observations);
-            let mut p1 = base_product(
-                &sum(&a[0], &a[1]),
-                &sum(&b[0], &b[1]),
-                products,
-                record_observations,
-            );
+            let [p0, mut p1, p2] = if let Some(batch) = batch {
+                let a_sum = sum(&a[0], &a[1]);
+                let b_sum = sum(&b[0], &b[1]);
+                let values = batch(
+                    &[(&a[0], &b[0]), (&a_sum, &b_sum), (&a[1], &b[1])],
+                    record_observations,
+                );
+                *products += values.len();
+                values.try_into().expect("one output per base product")
+            } else {
+                let p0 = base_product(&a[0], &b[0], products, record_observations);
+                let p2 = base_product(&a[1], &b[1], products, record_observations);
+                let p1 = base_product(
+                    &sum(&a[0], &a[1]),
+                    &sum(&b[0], &b[1]),
+                    products,
+                    record_observations,
+                );
+                [p0, p1, p2]
+            };
             sub_assign(&mut p1, &p0);
             sub_assign(&mut p1, &p2);
             vec![p0, p1, p2]
@@ -1106,11 +1201,11 @@ fn karatsuba<B: FiniteField>(
             let h = d.div_ceil(2);
             let (a_lo, a_hi) = a.split_at(h);
             let (b_lo, b_hi) = b.split_at(h);
-            let low = karatsuba(a_lo, b_lo, zero, products, record_observations);
-            let high = karatsuba(a_hi, b_hi, zero, products, record_observations);
+            let low = karatsuba(a_lo, b_lo, zero, products, record_observations, None);
+            let high = karatsuba(a_hi, b_hi, zero, products, record_observations, None);
             let a_mid: Vec<_> = (0..h).map(|i| sum_padded(&a_lo[i], a_hi.get(i))).collect();
             let b_mid: Vec<_> = (0..h).map(|i| sum_padded(&b_lo[i], b_hi.get(i))).collect();
-            let mut mid = karatsuba(&a_mid, &b_mid, zero, products, record_observations);
+            let mut mid = karatsuba(&a_mid, &b_mid, zero, products, record_observations, None);
             for (i, term) in mid.iter_mut().enumerate() {
                 sub_assign(term, &low[i]);
                 if let Some(high_term) = high.get(i) {
@@ -1175,6 +1270,32 @@ fn base_product<B: FiniteField>(
     record_observations: bool,
 ) -> FieldMatrix<B> {
     *products += 1;
+    multiply_base(x, y, record_observations)
+}
+
+/// Runs independent base GEMMs in the caller's pool and returns their results in pair order.
+///
+/// # Panics
+///
+/// Each pair has the same shape and field requirements as [`gemm`].
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+pub fn parallel_base_products<B: FiniteField + Send + Sync>(
+    pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
+    record_observations: bool,
+) -> Vec<FieldMatrix<B>> {
+    use rayon::prelude::*;
+    pairs
+        .par_iter()
+        .map(|&(a, b)| multiply_base(a, b, record_observations))
+        .collect()
+}
+
+#[cfg(not(verify_lean))]
+fn multiply_base<B: FiniteField>(
+    x: &FieldMatrix<B>,
+    y: &FieldMatrix<B>,
+    record_observations: bool,
+) -> FieldMatrix<B> {
     if record_observations {
         gemm(x, y)
     } else {
@@ -1216,27 +1337,13 @@ fn sub_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
 }
 
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
-static OBSERVED_ALGORITHM: AtomicUsize = AtomicUsize::new(0);
-#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
-static OBSERVED_RELATIVE_DEGREE: AtomicUsize = AtomicUsize::new(0);
-#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
-static OBSERVED_BASE_PRODUCTS: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
-fn record_panel_observation(d: usize, base_products: usize, algorithm: PanelAlgorithm) {
-    OBSERVED_ALGORITHM.store(
-        usize::from(algorithm == PanelAlgorithm::EvaluationInterpolation),
-        Ordering::Relaxed,
-    );
-    OBSERVED_RELATIVE_DEGREE.store(d, Ordering::Relaxed);
-    OBSERVED_BASE_PRODUCTS.store(base_products, Ordering::Relaxed);
-}
+static LAST_PANEL: Mutex<Option<PanelRoute>> = Mutex::new(None);
 
 /// Clears the test-support observation of the last completed
 /// [`panel_gemm`] call.
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 pub fn reset_panel_observation() {
-    record_panel_observation(0, 0, PanelAlgorithm::Karatsuba);
+    *LAST_PANEL.lock().unwrap() = None;
 }
 
 /// The route of the last completed [`panel_gemm`] call since
@@ -1246,18 +1353,7 @@ pub fn reset_panel_observation() {
 #[must_use]
 #[cfg(not(verify_lean))]
 pub fn last_panel_observation() -> Option<PanelRoute> {
-    match OBSERVED_RELATIVE_DEGREE.load(Ordering::Relaxed) {
-        0 => None,
-        relative_degree => Some(PanelRoute::Panels {
-            relative_degree,
-            base_products: OBSERVED_BASE_PRODUCTS.load(Ordering::Relaxed),
-            algorithm: if OBSERVED_ALGORITHM.load(Ordering::Relaxed) == 0 {
-                PanelAlgorithm::Karatsuba
-            } else {
-                PanelAlgorithm::EvaluationInterpolation
-            },
-        }),
-    }
+    *LAST_PANEL.lock().unwrap()
 }
 
 /// The [`FiniteField::try_make_basis_reducer`] body every carrier shares.
@@ -2138,7 +2234,7 @@ mod tests {
             .map(|t| random_matrix::<P>(k, n, salt + 100 + t as u64))
             .collect();
         let mut products = 0;
-        let coefficients = karatsuba(&a, &b, &zero, &mut products, false);
+        let coefficients = karatsuba(&a, &b, &zero, &mut products, false, None);
         assert_eq!(products, base_product_count(d), "d = {d}");
         assert_eq!(coefficients.len(), 2 * d - 1, "d = {d}");
         for (h, coefficient) in coefficients.iter().enumerate() {
