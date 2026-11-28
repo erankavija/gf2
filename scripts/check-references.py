@@ -1263,10 +1263,28 @@ def _open_issue(root: Path, path: str, text: str | None = None) -> bool:
 
 
 def ignored(root: Path, target: str) -> bool:
+    parts = Path(target).parts
+    if not any((root / Path(*parts[:end])).is_symlink() for end in range(1, len(parts) + 1)):
+        return _check_ignore(["-C", str(root)], target)
+    # Git refuses a path beyond a symbolic link, such as a linked `target`, so
+    # the query runs in a tree holding only the ignore files along the path,
+    # where every component is the directory it is in an unlinked checkout.
+    with tempfile.TemporaryDirectory() as tree:
+        for end in range(len(parts)):
+            rules = root / Path(*parts[:end]) / ".gitignore"
+            if rules.is_file():
+                copy = Path(tree, *parts[:end], ".gitignore")
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(rules.read_bytes())
+        git_dir = git(root, "rev-parse", "--absolute-git-dir").strip()
+        return _check_ignore([f"--git-dir={git_dir}", f"--work-tree={tree}", "-C", tree], target)
+
+
+def _check_ignore(context: list[str], target: str) -> bool:
     # A directory rule matches only with the trailing slash.
     return any(
         subprocess.run(
-            ["git", "-C", str(root), "check-ignore", "-q", "--no-index", candidate],
+            ["git", *context, "check-ignore", "-q", "--no-index", candidate],
             capture_output=True,
         ).returncode
         == 0
@@ -1705,6 +1723,34 @@ def self_test() -> None:
     assert not any("absent_outside.rs" in f for f in faults), faults
     layout_self_test()
     worktree_self_test()
+    linked_target_self_test()
+
+
+def linked_target_self_test() -> None:
+    """A name under an ignored `target/` passes whether `target` is a directory or a link."""
+    for linked in (False, True):
+        with tempfile.TemporaryDirectory() as directory:
+            root, elsewhere = Path(directory) / "repository", Path(directory) / "elsewhere"
+            root.mkdir()
+            elsewhere.mkdir()
+            git(root, "init", "-q", "-b", "main")
+            (root / ".gitignore").write_text("/.jit/\ntarget/\n")
+            (root / "AGENTS.md").write_text(PROJECTION_TEXT.format(ids=""))
+            _commit(root, "main")
+            data = root / ".jit"
+            (data / "issues").mkdir(parents=True)
+            git(data, "init", "-q", "-b", "main")
+            (data / "index.json").write_text("{}")
+            (data / "issues/kept.json").write_text(json.dumps({
+                "state": "ready", "description": "see `target/doc/kept/index.html` and `dev/absent.md`",
+            }))
+            _commit(data, "store")
+            if linked:
+                (root / "target").symlink_to(elsewhere, target_is_directory=True)
+            else:
+                (root / "target").mkdir()
+            faults = check(root, data)
+            assert faults == [".jit/issues/kept.json:1: dev/absent.md"], (linked, faults)
 
 
 PROJECTION_TEXT = "# Agents\n<!-- jit:invariants:begin -->\n{ids}<!-- jit:invariants:end -->\n"
