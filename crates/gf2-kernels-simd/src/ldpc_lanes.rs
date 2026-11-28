@@ -543,8 +543,8 @@ pub mod contract {
             for _ in 0..degree {
                 let base = (inputs.len() * LANES) as u64;
                 let mut edge = F32x8::ZERO;
-                for lane in 0..LANES {
-                    edge.0[lane] = pooled(base + lane as u64);
+                for (lane, value) in edge.0.iter_mut().enumerate() {
+                    *value = pooled(base + lane as u64);
                 }
                 inputs.push(edge);
             }
@@ -728,8 +728,8 @@ pub mod contract {
             (0..len)
                 .map(|index| {
                     let mut lanes = F32x8::ZERO;
-                    for lane in 0..LANES {
-                        lanes.0[lane] = pooled((seed << 20) + (index * LANES + lane) as u64);
+                    for (lane, value) in lanes.0.iter_mut().enumerate() {
+                        *value = pooled((seed << 20) + (index * LANES + lane) as u64);
                     }
                     lanes
                 })

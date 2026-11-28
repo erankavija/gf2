@@ -694,7 +694,7 @@ mod tests {
         let vectors = parse_f3_cas_vectors();
         assert!(!vectors.is_empty());
         assert_eq!(vectors.len() % 4, 0, "CAS vectors must form full batches");
-        for chunk in vectors.chunks_exact(4) {
+        for chunk in vectors.as_chunks::<4>().0 {
             let n = chunk[0].0;
             assert!(chunk.iter().all(|(chunk_n, _, _)| *chunk_n == n));
             let matrices: Vec<_> = chunk

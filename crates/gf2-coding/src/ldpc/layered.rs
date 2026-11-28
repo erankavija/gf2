@@ -216,16 +216,12 @@ impl LayeredConfig {
         }
         let mut sums = [0.0f32; 16];
         let mut counts = [0u32; 16];
-        let mut blocks = llrs.chunks_exact(16);
-        for block in &mut blocks {
-            add(
-                &mut sums,
-                &mut counts,
-                block.try_into().expect("a block of 16"),
-            );
+        let (blocks, remainder) = llrs.as_chunks::<16>();
+        for block in blocks {
+            add(&mut sums, &mut counts, block);
         }
         let mut tail = [Llr::zero(); 16];
-        tail[..blocks.remainder().len()].copy_from_slice(blocks.remainder());
+        tail[..remainder.len()].copy_from_slice(remainder);
         add(&mut sums, &mut counts, &tail);
         let count: usize = counts.iter().map(|&c| c as usize).sum();
         if count == 0 {

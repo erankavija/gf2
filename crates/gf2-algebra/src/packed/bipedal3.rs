@@ -1821,8 +1821,8 @@ impl Bipedal3Matrix {
     pub fn to_row_major(&self) -> Vec<Fp<3>> {
         let mut out = Vec::with_capacity(self.rows * self.cols);
         for i in 0..self.rows {
-            for j in 0..self.cols {
-                out.push(self.columns[j].get(i));
+            for column in &self.columns[..self.cols] {
+                out.push(column.get(i));
             }
         }
         out

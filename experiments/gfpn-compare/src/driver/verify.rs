@@ -330,8 +330,10 @@ mod tests {
             let words = |name| {
                 fs::read(output.join(name))
                     .unwrap()
-                    .chunks_exact(8)
-                    .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|&bytes| u64::from_le_bytes(bytes))
                     .collect::<Vec<_>>()
             };
             assert_eq!(words("C.offsets.bin"), [0, 0, 0, 0, 2, 2, 2, 2, 2]);

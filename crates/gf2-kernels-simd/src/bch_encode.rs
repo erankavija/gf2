@@ -1173,7 +1173,7 @@ fn fold_chunks_words<M, const W: usize>(
         for (word, &block) in next[..accumulators].iter_mut().rev().zip(chunk) {
             *word = block;
         }
-        for (index, constant) in constants.chunks_exact(W).enumerate() {
+        for (index, constant) in constants.as_chunks::<W>().0.iter().enumerate() {
             let entering = x[index];
             for (word, &k) in constant.iter().enumerate() {
                 let product = mul(entering, k);

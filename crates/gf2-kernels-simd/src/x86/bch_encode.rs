@@ -298,7 +298,7 @@ unsafe fn fold_chunks_pclmul_words<const W: usize>(
     // zero.
     let constant_pairs = W.div_ceil(2);
     let mut k = [[_mm_setzero_si128(); 2]; crate::bch_encode::FOLD_MAX_ACCUMULATORS];
-    for (index, run) in constants.chunks_exact(W).enumerate() {
+    for (index, run) in constants.as_chunks::<W>().0.iter().enumerate() {
         for pair in 0..constant_pairs {
             let high = if 2 * pair + 1 < W {
                 run[2 * pair + 1]

@@ -22,7 +22,7 @@ fn pack_signs_avx2(values: &[i8], words: &mut [u64]) {
 #[target_feature(enable = "avx2")]
 unsafe fn pack_signs_avx2_unchecked(values: &[i8], words: &mut [u64]) {
     let full = values.len() / 64;
-    for (word, chunk) in words.iter_mut().zip(values.chunks_exact(64)) {
+    for (word, chunk) in words.iter_mut().zip(values.as_chunks::<64>().0) {
         // SAFETY: the chunk holds 64 values; unaligned loads are permitted.
         let (low, high) = unsafe {
             (

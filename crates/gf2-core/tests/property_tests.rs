@@ -78,9 +78,7 @@ impl ReferenceBits {
             self.bits.fill(0);
         } else if k > 0 {
             self.bits.rotate_right(k);
-            for i in 0..k {
-                self.bits[i] = 0;
-            }
+            self.bits[..k].fill(0);
         }
     }
 

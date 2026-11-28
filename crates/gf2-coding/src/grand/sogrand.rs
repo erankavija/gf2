@@ -930,13 +930,9 @@ mod tests {
 
             let result = sogrand.decode_siso(&llrs);
 
-            for i in 0..7 {
+            for (i, llr) in result.app_llrs[..7].iter().enumerate() {
                 let expected_sign = if codeword.get(i) { -1.0 } else { 1.0 };
-                let actual_sign = if result.app_llrs[i].value() >= 0.0 {
-                    1.0
-                } else {
-                    -1.0
-                };
+                let actual_sign = if llr.value() >= 0.0 { 1.0 } else { -1.0 };
                 assert_eq!(
                     actual_sign,
                     expected_sign,
@@ -1186,9 +1182,9 @@ mod fig2_validation {
 
         assert_eq!(result.app_llrs.len(), 64);
         assert_eq!(result.extrinsic_llrs.len(), 64);
-        for i in 0..64 {
+        for (i, llr) in result.app_llrs[..64].iter().enumerate() {
             assert!(
-                result.app_llrs[i].value() > 0.0,
+                llr.value() > 0.0,
                 "APP LLR at bit {} should be positive for all-zero codeword",
                 i
             );

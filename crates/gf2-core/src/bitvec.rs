@@ -523,9 +523,9 @@ impl BitVec {
             let start_word = sb_idx * 8;
             let end_word = ((sb_idx + 1) * 8).min(num_words);
 
-            for w_idx in start_word..end_word {
+            for word in &self.data[start_word..end_word] {
                 blocks.push(sb_count);
-                let word_count = self.data[w_idx].count_ones() as u16;
+                let word_count = word.count_ones() as u16;
                 sb_count += word_count;
             }
 
@@ -1146,8 +1146,8 @@ impl std::hash::Hash for BitVec {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.len_bits.hash(state);
         let complete_words = self.len_bits / 64;
-        for i in 0..complete_words {
-            self.data[i].hash(state);
+        for word in &self.data[..complete_words] {
+            word.hash(state);
         }
         let remaining_bits = self.len_bits % 64;
         if remaining_bits > 0 {

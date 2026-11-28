@@ -120,8 +120,10 @@ pub(crate) unsafe fn transpose_64x64_avx2_pshufb(input: &[u64; 64], output: &mut
     let hi_mask = _mm256_set1_epi8(0xf0u8 as i8);
 
     for (src, dst) in bytes
-        .chunks_exact(32)
-        .zip(bit_reversed.chunks_exact_mut(32))
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(bit_reversed.as_chunks_mut::<32>().0)
     {
         let v = _mm256_loadu_si256(src.as_ptr() as *const __m256i);
         let lo = _mm256_and_si256(v, lo_mask);

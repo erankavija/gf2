@@ -233,9 +233,7 @@ impl RuEncodingMatrices {
 
         let mut edges = Vec::new();
 
-        for i in 0..self.k {
-            edges.push((i, self.systematic_cols[i]));
-        }
+        edges.extend(self.systematic_cols[..self.k].iter().copied().enumerate());
 
         for row in 0..self.k {
             for col in 0..self.r {

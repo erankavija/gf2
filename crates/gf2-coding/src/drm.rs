@@ -811,8 +811,8 @@ mod tests {
                 })
                 .collect();
             let result = decoder.decode_siso(&llrs);
-            for j in 0..32 {
-                let hard = result.app_llrs[j].value() < 0.0;
+            for (j, llr) in result.app_llrs[..32].iter().enumerate() {
+                let hard = llr.value() < 0.0;
                 assert_eq!(hard, cw.get(j), "trial {trial}: BCJR mismatch at bit {j}");
             }
         }
@@ -847,8 +847,8 @@ mod tests {
             .collect();
 
         let result = decoder.decode_siso(&llrs);
-        for j in 0..32 {
-            let hard = result.app_llrs[j].value() < 0.0;
+        for (j, llr) in result.app_llrs[..32].iter().enumerate() {
+            let hard = llr.value() < 0.0;
             assert_eq!(hard, cw.get(j), "BCJR hard decision mismatch at bit {}", j);
         }
     }

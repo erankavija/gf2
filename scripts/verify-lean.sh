@@ -95,7 +95,10 @@ echo "=== Step 1b: Charon extraction (gf2-algebra) ==="
 # does not reach into Fp / FiniteField machinery at runtime, but Charon
 # would otherwise transitively extract those trait impls and surface
 # operator wrappers whose bodies are opaque to this narrow extraction.
-charon cargo \
+# `--rustc-arg` reaches only gf2-algebra; RUSTFLAGS sets `verify_lean` for the
+# gf2-core dependency as well, which removes the trait items the extraction
+# cannot translate, as it does for gf2-core's own extraction above.
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg=verify_lean" charon cargo \
   --preset aeneas \
   --rustc-arg=--cfg=verify_lean \
   --start-from 'gf2_algebra::packed::bipedal3' \

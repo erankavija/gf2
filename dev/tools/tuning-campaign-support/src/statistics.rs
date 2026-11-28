@@ -415,17 +415,19 @@ where
         })
         .collect();
     let aggregate_curve = classify_curve(&aggregate_refs)?;
-    let mut stratum_curves = Vec::with_capacity(strata);
-    for stratum in 0..strata {
-        let refs: Vec<&[f64]> = class_indices
-            .iter()
-            .map(|indices| {
-                candidates[representative_index(candidates, indices, conservative)].strata[stratum]
-                    .as_slice()
-            })
-            .collect();
-        stratum_curves.push(classify_curve(&refs)?);
-    }
+    let stratum_curves = (0..strata)
+        .map(|stratum| {
+            let refs: Vec<&[f64]> = class_indices
+                .iter()
+                .map(|indices| {
+                    candidates[representative_index(candidates, indices, conservative)].strata
+                        [stratum]
+                        .as_slice()
+                })
+                .collect();
+            classify_curve(&refs)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if nonadjacent_repeat {
         return Ok(ExtentDecision {
             selected: conservative.clone(),
@@ -593,17 +595,18 @@ where
                 stratum: None,
                 shape: classify_curve(&aggregate)?,
             });
-            for stratum in 0..strata {
+            let stratum_slices = (0..strata).map(|stratum| {
                 let series: Vec<&[f64]> = (0..3)
                     .map(|moving| candidates[indices(moving)].strata[stratum].as_slice())
                     .collect();
-                slices.push(GemmSliceCurve {
+                Ok(GemmSliceCurve {
                     axis,
                     fixed_value,
                     stratum: Some(stratum),
                     shape: classify_curve(&series)?,
-                });
-            }
+                })
+            });
+            slices.extend(stratum_slices.collect::<Result<Vec<_>, StatisticsError>>()?);
         }
     }
     if slices
