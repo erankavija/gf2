@@ -1263,10 +1263,47 @@ def _open_issue(root: Path, path: str, text: str | None = None) -> bool:
 
 
 def ignored(root: Path, target: str) -> bool:
+    """Whether git ignores `target`, as it would with every directory link a directory.
+
+    Git refuses a path beyond a symbolic link, so a path through one is asked of a
+    tree mirroring each component by its lstat type, a directory link as a directory,
+    with the regular ignore files on the way and `root`'s git directory and excludes file.
+    """
+    parts = Path(target).parts
+    if not any((root / Path(*parts[:end])).is_symlink() for end in range(1, len(parts) + 1)):
+        return _check_ignore(["-C", str(root)], target)
+    with tempfile.TemporaryDirectory() as tree:
+        for end in range(len(parts) + 1):
+            source, mirror = root / Path(*parts[:end]), Path(tree, *parts[:end])
+            if source.is_symlink() and not source.is_dir():
+                mirror.symlink_to(os.readlink(source))
+                break
+            if source.is_file():
+                mirror.touch()
+                break
+            if not source.is_dir():
+                break
+            mirror.mkdir(exist_ok=True)
+            # Git reads only a regular ignore file.
+            rules = source / ".gitignore"
+            if rules.is_file() and not rules.is_symlink():
+                (mirror / ".gitignore").write_bytes(rules.read_bytes())
+        git_dir = git(root, "rev-parse", "--absolute-git-dir").strip()
+        excludes = subprocess.run(
+            ["git", "-C", str(root), "config", "--path", "core.excludesFile"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        context = [f"--git-dir={git_dir}", f"--work-tree={tree}", "-C", tree]
+        if excludes:
+            context += ["-c", f"core.excludesFile={root / excludes}"]
+        return _check_ignore(context, target)
+
+
+def _check_ignore(context: list[str], target: str) -> bool:
     # A directory rule matches only with the trailing slash.
     return any(
         subprocess.run(
-            ["git", "-C", str(root), "check-ignore", "-q", "--no-index", candidate],
+            ["git", *context, "check-ignore", "-q", "--no-index", candidate],
             capture_output=True,
         ).returncode
         == 0
@@ -1705,6 +1742,75 @@ def self_test() -> None:
     assert not any("absent_outside.rs" in f for f in faults), faults
     layout_self_test()
     worktree_self_test()
+    linked_target_self_test()
+
+
+def linked_target_self_test() -> None:
+    """Directory links answer as the directories they stand for; file links refuse.
+
+    Each case runs with every directory link once a real directory and once a
+    link: an ignored name beyond a directory link at the top (`target`) or
+    nested (`nested/out`, ruled by `nested/.gitignore`) passes, a name beyond
+    a file link at the top or nested under a directory link faults, a plain
+    ignored name passes, and an absent unignored path faults. Rules from
+    `info/exclude` and a relative `core.excludesFile` apply beyond a directory
+    link; a linked `.gitignore`, which git does not read, does not, and a
+    directory rule does not match a final file link beyond a directory link.
+    """
+    names = {
+        "target/doc/kept/index.html": True,
+        "nested/out/report.html": True,
+        "docs/plain.profraw": True,
+        "excluded/report.html": True,
+        "personal/report.html": True,
+        "linked-rules/out/report.html": False,
+        "CLAUDE.md/missing.profraw": False,
+        "target/file-link/missing.profraw": False,
+        "dev/absent.md": False,
+    }
+    for linked in (False, True):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repository"
+            (root / "nested").mkdir(parents=True)
+            git(root, "init", "-q", "-b", "main")
+            (root / ".gitignore").write_text("/.jit/\ntarget/\n*.profraw\n")
+            (root / "nested/.gitignore").write_text("out/\n")
+            (root / "linked-rules").mkdir()
+            (root / "linked-rules/rules").write_text("out/\n")
+            (root / "linked-rules/.gitignore").symlink_to("rules")
+            (root / ".git/info").mkdir(exist_ok=True)
+            (root / ".git/info/exclude").write_text("excluded/\n")
+            (root / "excludes").write_text("personal/\n")
+            (root / "plain").mkdir()
+            (root / "plain/.gitignore").write_text("out/file-link/\n")
+            git(root, "config", "core.excludesFile", "excludes")
+            (root / "AGENTS.md").write_text(PROJECTION_TEXT.format(ids=""))
+            (root / "CLAUDE.md").symlink_to("AGENTS.md")
+            _commit(root, "main")
+            data = root / ".jit"
+            (data / "issues").mkdir(parents=True)
+            git(data, "init", "-q", "-b", "main")
+            (data / "index.json").write_text("{}")
+            (data / "issues/kept.json").write_text(json.dumps({
+                "state": "ready", "description": " ".join(f"`{name}`" for name in names),
+            }))
+            _commit(data, "store")
+            places = ("target", "nested/out", "linked-rules/out", "excluded", "personal", "plain/out")
+            for place in places:
+                if linked:
+                    elsewhere = Path(directory) / place.replace("/", "-")
+                    elsewhere.mkdir()
+                    (root / place).symlink_to(elsewhere, target_is_directory=True)
+                else:
+                    (root / place).mkdir()
+            (root / "target/file-link").symlink_to(root / "AGENTS.md")
+            (root / "plain/out/file-link").symlink_to(root / "AGENTS.md")
+            # The link exists, so `check` knows it; the query alone must refuse it.
+            assert not ignored(root, "plain/out/file-link"), linked
+            faults = check(root, data)
+            assert sorted(faults) == sorted(
+                f".jit/issues/kept.json:1: {name}" for name, passes in names.items() if not passes
+            ), (linked, faults)
 
 
 PROJECTION_TEXT = "# Agents\n<!-- jit:invariants:begin -->\n{ids}<!-- jit:invariants:end -->\n"
