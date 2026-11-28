@@ -2170,6 +2170,77 @@ impl GemmTilePair {
     }
 }
 
+/// Subtracts the product of nonempty matrix views, packing the right operand
+/// by column so both log streams in each dot are contiguous.
+#[cfg(not(verify_lean))]
+fn packed_sub_product<F: FiniteField>(
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    out: &mut MatViewMut<'_, F>,
+) -> Option<()> {
+    use super::packed_powers::{coordinates, PowerCoordinates};
+
+    let sample = &a.row_slice(0)[0];
+    let mut codec = coordinates(sample)?;
+    let tables = codec.tables()?;
+    let k = a.cols();
+    if matches!(
+        sample.fused_panel_route(a.rows(), k, b.cols()),
+        PanelRoute::Panels { base_products, .. }
+            if base_products <= crate::tuning::active().extension_field().max_panel_base_products()
+    ) {
+        return None;
+    }
+    let mut left = Vec::with_capacity(a.rows() * k);
+    for row in 0..a.rows() {
+        for x in a.row_slice(row) {
+            left.push(codec.log(&tables, x)?);
+        }
+    }
+    let mut right = vec![0; b.cols() * k];
+    for row in 0..k {
+        for (col, x) in b.row_slice(row).iter().enumerate() {
+            right[col * k + row] = codec.log(&tables, x)?;
+        }
+    }
+    for (i, row) in left.chunks_exact(k).enumerate() {
+        for (j, col) in right.chunks_exact(k).enumerate() {
+            let sum = tables.dot(0, row, col);
+            out.set(
+                i,
+                j,
+                out.get(i, j) - codec.element(&tables, sum, tables.lanes),
+            );
+        }
+    }
+    Some(())
+}
+
+/// Elimination update `out -= a * b` on strided views.
+///
+/// An admitted table supplies the dot unless the fused panel selector admits
+/// this update's shape and its base-product count is at most the active
+/// [panel limit](crate::tuning::ExtensionFieldSelectors::max_panel_base_products).
+pub(super) fn gemm_sub_into_view<F: FiniteField, O: ObservationPolicy>(
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    mut out: MatViewMut<'_, F>,
+) {
+    assert_eq!(a.cols(), b.rows());
+    assert_eq!((out.rows(), out.cols()), (a.rows(), b.cols()));
+    if a.rows() == 0 || a.cols() == 0 || b.cols() == 0 {
+        O::gemm_axpy_route(GemmAxpyRoute::PerCell);
+        return;
+    }
+    #[cfg(not(verify_lean))]
+    if packed_sub_product(a, b, &mut out).is_some() {
+        O::gemm_axpy_route(GemmAxpyRoute::PerCell);
+        return;
+    }
+    let one = a.row_slice(0)[0].one_like();
+    gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(-one.clone(), a, b, one, out);
+}
+
 /// Fused kernel `out ← α · A · B + β · out`.
 ///
 /// Each cell reads `out[i, j]` before writing it, so `out` serves as its own

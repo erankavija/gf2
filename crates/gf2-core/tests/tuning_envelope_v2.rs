@@ -701,23 +701,33 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         .unwrap();
     assert_eq!(selectors.len(), 14);
     assert_eq!(selectors["extension_field"]["log_table_bytes"], 0);
+    assert_eq!(selectors["extension_field"]["max_panel_base_products"], 3);
     assert_eq!(
         selectors
             .values()
             .map(|family| family.as_object().unwrap().len())
             .sum::<usize>(),
-        45
+        46
     );
     assert_eq!(selectors["gemm"]["panel_parallel_min_products"], 2);
 }
 
 #[test]
-fn extension_table_budget_round_trips_without_the_sparse_family() {
-    let body: CanonicalValue =
-        serde_json::from_str(r#"{"extension_field":{"log_table_bytes":4358}}"#).unwrap();
-    let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-    assert_eq!(section.extension_field().log_table_bytes(), 4358);
-    assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+fn extension_field_selectors_round_trip_independently() {
+    for (json, budget, limit) in [
+        (r#"{"extension_field":{"log_table_bytes":4358}}"#, 4358, 3),
+        (
+            r#"{"extension_field":{"max_panel_base_products":0}}"#,
+            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
+            0,
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(section.extension_field().log_table_bytes(), budget);
+        assert_eq!(section.extension_field().max_panel_base_products(), limit);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
 }
 
 #[test]

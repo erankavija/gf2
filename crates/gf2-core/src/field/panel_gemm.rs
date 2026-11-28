@@ -599,7 +599,7 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
     }
     let sample = a.get(0, 0);
     let route = if threshold == PanelThreshold::FusedStructural {
-        fused_panel_route(&sample, m, k, n, PanelThreshold::Structural)
+        sample.fused_panel_route(m, k, n)
     } else {
         panel_route(&sample, m, k, n, threshold)
     };
@@ -613,8 +613,8 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
 }
 
 /// Expands, inside a carrier's `FiniteField` impl, to the
-/// [`FiniteField::try_panel_gemm`] override that hands the product to
-/// [`offer`], and the [`FiniteField::try_prepack_matvec`],
+/// [`FiniteField::fused_panel_route`] and [`FiniteField::try_panel_gemm`]
+/// overrides that select and offer panels, and the [`FiniteField::try_prepack_matvec`],
 /// [`FiniteField::try_make_basis_reducer`] and
 /// [`FiniteField::try_make_chain_poly_arith`] overrides that return
 /// [`prepack_matvec`], [`make_basis_reducer`] and [`make_chain_poly_arith`].
@@ -633,6 +633,22 @@ macro_rules! panel_gemm_hook {
                 panels: true,
                 lane_width: 1,
             }
+        }
+        #[cfg(not(verify_lean))]
+        #[inline]
+        fn fused_panel_route(
+            &self,
+            m: usize,
+            k: usize,
+            n: usize,
+        ) -> $crate::field::panel_gemm::PanelRoute {
+            $crate::field::panel_gemm::fused_panel_route(
+                self,
+                m,
+                k,
+                n,
+                $crate::field::panel_gemm::PanelThreshold::Structural,
+            )
         }
         #[cfg(not(verify_lean))]
         #[inline]

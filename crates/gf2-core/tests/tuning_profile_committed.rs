@@ -153,6 +153,7 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
         "charpoly.keller_gehrig_min_dim".to_owned(),
         "charpoly.minpoly_early_stop_bits".to_owned(),
         "extension_field.log_table_bytes".to_owned(),
+        "extension_field.max_panel_base_products".to_owned(),
         "gemm.panel_parallel_min_products".to_owned(),
         "ple.panel_byte_lane_max_cols".to_owned(),
         "ple.panel_u16_lane_max_cols".to_owned(),

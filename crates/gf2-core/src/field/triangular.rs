@@ -7,9 +7,8 @@
 //! `@/citation/Higham2002` §14.1.
 
 use crate::field::matrix::{
-    gemm_axpy_into_view, gemm_axpy_into_view_diag, gemm_axpy_into_view_tiled, gemm_into_view,
-    FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations, UnitDiag,
-    GEMM_COL_TILE, GEMM_ROW_TILE,
+    gemm_axpy_into_view, gemm_axpy_into_view_diag, gemm_into_view, gemm_sub_into_view, FieldMatrix,
+    MatView, MatViewMut, ObservationPolicy, RecordObservations, UnitDiag,
 };
 use crate::field::FiniteField;
 use crate::tuning;
@@ -555,15 +554,7 @@ fn trsm_upper_inner<F: FiniteField, O: ObservationPolicy>(
     {
         let a12 = a.submat(0..h, h..m);
         let b2 = b2_mut.as_view();
-        let one = a.get(0, 0).one_like();
-        let neg_one = -one.clone();
-        gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
-            neg_one,
-            &a12,
-            &b2,
-            one,
-            b1_mut.reborrow(),
-        );
+        gemm_sub_into_view::<F, O>(&a12, &b2, b1_mut.reborrow());
     }
     trsm_upper_inner::<F, O>(a.submat(0..h, 0..h), b1_mut, base_case_max_dim);
 }
@@ -615,20 +606,12 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
     {
         let a21 = a.submat(h..m, 0..h);
         let b1 = b1_mut.as_view();
-        let one = a.get(0, 0).one_like();
-        let neg_one = -one.clone();
-        gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
-            neg_one,
-            &a21,
-            &b1,
-            one,
-            b2_mut.reborrow(),
-        );
+        gemm_sub_into_view::<F, O>(&a21, &b1, b2_mut.reborrow());
     }
     trsm_lower_inner::<F, O>(a.submat(h..m, h..m), b2_mut, base_case_max_dim);
 }
 
-fn trsm_lower_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
+pub(super) fn trsm_lower_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
     let m = a.rows();
     let n = b.cols();
     for i in 0..m {
@@ -672,8 +655,6 @@ fn trsm_upper_blocked_inner<F: FiniteField, O: ObservationPolicy>(
     }
     let bs = block_size;
     let num_blocks = m.div_ceil(bs);
-    let one = a.get(0, 0).one_like();
-    let neg_one = -one.clone();
     for k in (0..num_blocks).rev() {
         let row_start = k * bs;
         let row_end = m.min((k + 1) * bs);
@@ -688,13 +669,7 @@ fn trsm_upper_blocked_inner<F: FiniteField, O: ObservationPolicy>(
         if row_start > 0 {
             let a_off = a.submat(0..row_start, row_start..row_end);
             let x_panel = b_bot.submat(0..bs_k, ..);
-            gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
-                neg_one.clone(),
-                &a_off,
-                &x_panel,
-                one.clone(),
-                b_top.reborrow(),
-            );
+            gemm_sub_into_view::<F, O>(&a_off, &x_panel, b_top.reborrow());
         }
     }
 }
@@ -716,8 +691,6 @@ fn trsm_lower_blocked_inner<F: FiniteField, O: ObservationPolicy>(
     }
     let bs = block_size;
     let num_blocks = m.div_ceil(bs);
-    let one = a.get(0, 0).one_like();
-    let neg_one = -one.clone();
     for k in 0..num_blocks {
         let row_start = k * bs;
         let row_end = m.min((k + 1) * bs);
@@ -731,13 +704,7 @@ fn trsm_lower_blocked_inner<F: FiniteField, O: ObservationPolicy>(
         if row_end < m {
             let a_off = a.submat(row_end..m, row_start..row_end);
             let x_panel = b_top.submat(row_start..row_end, ..);
-            gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
-                neg_one.clone(),
-                &a_off,
-                &x_panel,
-                one.clone(),
-                b_bot.reborrow(),
-            );
+            gemm_sub_into_view::<F, O>(&a_off, &x_panel, b_bot.reborrow());
         }
     }
 }

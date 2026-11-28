@@ -270,6 +270,19 @@ pub trait FiniteField:
         false
     }
 
+    /// Reports the structurally admitted panel route for a fused update with
+    /// shape `m × k` by `k × n`. Fields without coefficient panels decline.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    fn fused_panel_route(
+        &self,
+        _m: usize,
+        _k: usize,
+        _n: usize,
+    ) -> crate::field::panel_gemm::PanelRoute {
+        crate::field::panel_gemm::PanelRoute::Generic
+    }
+
     /// Hook that computes `out ← alpha · a · b + beta · out` through
     /// base-field products of coefficient panels when
     /// [`crate::field::panel_gemm::panel_route`] selects them under

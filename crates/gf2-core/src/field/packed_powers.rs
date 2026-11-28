@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(test)]
-thread_local! { static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! { pub(super) static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 pub(super) struct PackedPowers {
     logs: Vec<u16>,
@@ -277,6 +277,43 @@ mod tests {
         let zero = Fp::<3>::zero();
         assert!(zero.small_field_coordinates().is_some());
         assert!(coordinates(&zero).is_none());
+    }
+
+    #[test]
+    fn elimination_dot_reduces_before_six_bit_lanes_carry() {
+        use crate::field::matrix::{gemm_sub_into_view, FieldMatrix, RecordObservations};
+        use crate::field::FieldPoly;
+        use crate::gfp::Fp;
+        use crate::gfpn::QuotientField;
+
+        let mut modulus = vec![Fp::<2>::zero(); 11];
+        for i in [0, 3, 10] {
+            modulus[i] = Fp::one();
+        }
+        let field = QuotientField::new(Fp::zero(), FieldPoly::new(modulus)).unwrap();
+        let x = field.indeterminate();
+        let one = x.one_like();
+        let zero = x.zero_like();
+        for k in [0, 1, 63, 64, 65] {
+            let a = FieldMatrix::new(1, k, one.clone());
+            let mut b = FieldMatrix::new(k, 3, x.clone());
+            for i in 0..k {
+                b.set(i, 1, one.clone());
+                b.set(i, 2, zero.clone());
+            }
+            let mut out = FieldMatrix::new(1, 3, one.clone());
+            gemm_sub_into_view::<_, RecordObservations>(
+                &a.submat(.., ..),
+                &b.submat(.., ..),
+                out.submat_mut(.., ..),
+            );
+            let expected = if k % 2 == 0 {
+                [one.clone(), one.clone(), one.clone()]
+            } else {
+                [one.clone() - &x, zero.clone(), one.clone()]
+            };
+            assert_eq!(out.row(0), &expected, "dot length {k}");
+        }
     }
 
     #[test]

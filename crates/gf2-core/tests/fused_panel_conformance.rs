@@ -920,7 +920,7 @@ fn binary_field_routes_are_unchanged() {
 
 #[test]
 fn fused_panel_quiet_extension_solve_does_not_publish_observations() {
-    type F = ConstQuotient<2, Modulus>;
+    type F = ConstQuotient<2, P63Modulus>;
     let a = FieldMatrix::<F>::identity(128);
     let b = fixture(128, 128, &|s| F::new([Fp::new(s), Fp::new(s + 1)]));
     reset_panel_observation();
