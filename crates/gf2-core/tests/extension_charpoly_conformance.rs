@@ -23,6 +23,9 @@ use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
 
+#[path = "support/core_tuning.rs"]
+mod support;
+
 mod common;
 use common::{Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
 
@@ -178,6 +181,16 @@ fn basis_reducer_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F)
     }
 }
 
+/// A designated pivot need not be the first nonzero row.
+fn basis_with_later_pivot<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F) {
+    let one = zero.one_like();
+    let col = vec![one.clone(), nonzero(12, element)];
+    let v = vec![zero.clone(), one];
+    let mut reducer = F::try_make_basis_reducer(2).unwrap();
+    reducer.push_col_with_pivot_row(&col, 1);
+    assert_eq!(reducer.reduce(&v, &[1]), reference_reduce(&v, &[col], &[1]));
+}
+
 /// The packed chain polynomials agree with the `FieldPoly` recurrence
 /// `next = x · chain[last] − Σ α_j chain[j]` over a chain of `n` steps. The
 /// first steps subtract nothing, so the chain starts as monomials; later
@@ -205,6 +218,10 @@ fn chain_poly_arith_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) ->
                     let alpha = element(mix(seed) >> 1);
                     arith.sub_scaled_into(&mut buf, &alpha, j);
                     expected = &expected - &chain.mul_scalar(&alpha);
+                    if j == 0 {
+                        arith.sub_scaled_into(&mut buf, &alpha, j);
+                        expected = &expected - &chain.mul_scalar(&alpha);
+                    }
                 }
             }
             assert_eq!(
@@ -303,6 +320,7 @@ fn conformance<F: PanelCarrier>(
 ) {
     prepacked_matvec_matches(&zero, &element);
     basis_reducer_matches(&zero, &element);
+    basis_with_later_pivot(&zero, &element);
     chain_poly_arith_matches(&zero, &element);
     interleaved_chain_buffers_match(&zero, &element);
     for &n in orders {
@@ -589,4 +607,65 @@ fn chain_poly_arith_rejects_another_runtime_field_in_second_alpha() {
 #[should_panic(expected = "one algebraic field")]
 fn chain_poly_arith_rejects_another_runtime_field_in_last_alpha() {
     chain_polys_with_mixed_alpha(MIXED_ORDER - 1);
+}
+
+support::fresh_tuning_test!(cache_decline_matches_generic, {
+    use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.sparse = selectors.sparse.with_log_table_bytes(1);
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    conformance(
+        ConstQuotient::<5, Gf243>::zero(),
+        const_quotient(coordinate::<3>),
+        &[8],
+        true,
+    );
+});
+
+/// Ten binary coordinates occupy six-bit lanes. Sixty-four additions of one
+/// would carry into the next coordinate without a chunk reduction.
+#[test]
+fn chain_and_basis_reduce_before_a_lane_carries() {
+    let mut modulus = vec![Fp::<2>::zero(); 11];
+    for i in [0, 3, 10] {
+        modulus[i] = Fp::one();
+    }
+    let field = runtime_field(modulus);
+    let zero = field.element(vec![]).unwrap();
+    let one = zero.one_like();
+    let n = 65;
+    let mut basis = QuotientElement::try_make_basis_reducer(n).unwrap();
+    let mut v = vec![one.clone(); n];
+    v[n - 1] = zero.clone();
+    for pivot in 0..n - 1 {
+        let mut col = vec![zero.clone(); n];
+        col[pivot] = one.clone();
+        col[n - 1] = one.clone();
+        basis.push_col_with_pivot_row(&col, pivot);
+    }
+    let (residual, coefficients) = basis.reduce(&v, &(0..n - 1).collect::<Vec<_>>());
+    assert_eq!(coefficients, v[..n - 1]);
+    assert_eq!(residual, vec![zero.clone(); n]);
+
+    // Store 1 followed by 64 copies of x + 1.
+    let mut chain = QuotientElement::try_make_chain_poly_arith(n).unwrap();
+    chain.push_one();
+    let mut held = chain.alloc_buf(1);
+    chain.shift_x_last_into(&mut held);
+    chain.sub_scaled_into(&mut held, &one, 0);
+    for _ in 1..n {
+        chain.push_buf(&held);
+    }
+    let mut sum = chain.alloc_buf(n);
+    chain.shift_x_last_into(&mut sum);
+    for j in 0..n {
+        chain.sub_scaled_into(&mut sum, &one, j);
+    }
+    assert_eq!(
+        chain.finish_buf(&sum, &zero),
+        FieldPoly::new(vec![one.clone(), one.clone(), one])
+    );
 }

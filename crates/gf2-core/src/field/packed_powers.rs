@@ -1,0 +1,287 @@
+//! Logarithms and packed prime-coordinate powers shared by extension-field products.
+
+use crate::field::{FieldId, FiniteField};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[cfg(test)]
+thread_local! { static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+pub(super) struct PackedPowers {
+    logs: Vec<u16>,
+    powers: Vec<u64>,
+    pub(super) lanes: PackedLanes,
+    pub(super) chunk: usize,
+    prime: u64,
+    reciprocal: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PackedLanes {
+    degree: usize,
+    bits: usize,
+    mask: u64,
+}
+
+impl PackedLanes {
+    pub(super) fn new(degree: usize) -> Self {
+        let bits = u64::BITS as usize / degree;
+        Self {
+            degree,
+            bits,
+            mask: (1 << bits) - 1,
+        }
+    }
+}
+
+impl PackedPowers {
+    fn bytes(q: usize) -> usize {
+        q * size_of::<u16>() + 2 * (q - 1) * size_of::<u64>()
+    }
+
+    fn for_field<F: FiniteField>(
+        id: FieldId,
+        witness: &F,
+        budget: usize,
+        encode: &mut impl FnMut(&F) -> Option<u16>,
+        decode: &impl Fn(&mut F, &[u64]),
+    ) -> Option<Arc<Self>> {
+        static CACHE: OnceLock<Mutex<HashMap<FieldId, Arc<PackedPowers>>>> = OnceLock::new();
+        let degree = id.degree();
+        let q = usize::try_from(id.order()?).ok()?;
+        if !(2..=16).contains(&degree) || q > 1 << 16 {
+            return None;
+        }
+        let period = q - 1;
+        // Two periods cover every nonzero exponent sum. The last entry is zero.
+        if Self::bytes(q) > budget {
+            return None;
+        }
+        #[cfg(test)]
+        TABLE_REQUESTS.set(TABLE_REQUESTS.get() + 1);
+        let prime = id.characteristic();
+        let mut cache = CACHE.get_or_init(Mutex::default).lock().unwrap();
+        match cache.entry(id) {
+            std::collections::hash_map::Entry::Occupied(slot) => Some(Arc::clone(slot.get())),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let lanes = PackedLanes::new(degree);
+                let digits = |code: u16| {
+                    let mut code = u64::from(code);
+                    std::array::from_fn::<_, 16, _>(|_| {
+                        let digit = code % prime;
+                        code /= prime;
+                        digit
+                    })
+                };
+                let (mut logs, exponents) = crate::gf2m::small_field_log_tables(
+                    q,
+                    |code| {
+                        let mut v = witness.zero_like();
+                        decode(&mut v, &digits(code)[..degree]);
+                        v
+                    },
+                    |x| encode(x).expect("generator walk stays in one field"),
+                    |a, b| a * b,
+                )?;
+                logs[0] = u16::MAX;
+                let mut powers = Vec::with_capacity(2 * period);
+                powers.extend(exponents.into_iter().map(|code| {
+                    digits(code)[..degree]
+                        .iter()
+                        .rev()
+                        .fold(0, |acc, digit| (acc << lanes.bits) | digit)
+                }));
+                powers.extend_from_within(..period - 1);
+                powers.push(0);
+                let table = Self {
+                    logs,
+                    powers,
+                    lanes,
+                    prime,
+                    reciprocal: (1u64 << 32) / prime,
+                    // Allow one reduced partial sum from the previous chunk.
+                    chunk: usize::try_from(lanes.mask / (prime - 1) - 1).unwrap_or(usize::MAX),
+                };
+                Some(Arc::clone(slot.insert(Arc::new(table))))
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn product(&self, a: u32, b: u32) -> u64 {
+        // Zero has an out-of-range exponent. Clamp its sum to the zero slot.
+        self.powers[(a as usize + b as usize).min(self.powers.len() - 1)]
+    }
+
+    fn unpack(&self, mut packed: u64, lanes: PackedLanes, digits: &mut [u64]) {
+        for digit in digits {
+            let lane = packed & lanes.mask;
+            // Each lane fits u32. The reciprocal underestimates its quotient by at most one.
+            let rem = lane - ((lane * self.reciprocal) >> 32) * self.prime;
+            *digit = if rem >= self.prime {
+                rem - self.prime
+            } else {
+                rem
+            };
+            packed >>= lanes.bits;
+        }
+    }
+
+    pub(super) fn reduce(&self, packed: u64) -> u64 {
+        let mut digits = [0; 16];
+        self.unpack(packed, self.lanes, &mut digits[..self.lanes.degree]);
+        digits[..self.lanes.degree]
+            .iter()
+            .rev()
+            .fold(0, |acc, digit| (acc << self.lanes.bits) | digit)
+    }
+
+    pub(super) fn table_bytes(&self) -> usize {
+        Self::bytes(self.logs.len())
+    }
+
+    pub(super) fn zero_log(&self) -> u32 {
+        (self.powers.len() - 1) as u32
+    }
+
+    fn log(&self, code: u16) -> u32 {
+        let log = self.logs[usize::from(code)];
+        if log == u16::MAX {
+            self.zero_log()
+        } else {
+            u32::from(log)
+        }
+    }
+
+    pub(super) fn power(&self, log: u32) -> u64 {
+        self.powers[log as usize]
+    }
+
+    pub(super) fn log_sum(&self, sum: u64) -> u32 {
+        let mut digits = [0; 16];
+        let digits = &mut digits[..self.lanes.degree];
+        self.unpack(sum, self.lanes, digits);
+        let code = digits
+            .iter()
+            .rev()
+            .fold(0, |code, &digit| code * self.prime + digit);
+        self.log(code as u16)
+    }
+
+    pub(super) fn period(&self) -> u32 {
+        self.logs.len() as u32 - 1
+    }
+
+    pub(super) fn negate_log(&self, log: u32) -> u32 {
+        if log == self.zero_log() || self.prime == 2 {
+            return log;
+        }
+        let half = self.period() / 2;
+        if log < half {
+            log + half
+        } else {
+            log - half
+        }
+    }
+
+    pub(super) fn dot(&self, mut start: u64, a: &[u32], b: &[u32]) -> u64 {
+        debug_assert_eq!(a.len(), b.len());
+        for (i, (aa, bb)) in a.chunks(self.chunk).zip(b.chunks(self.chunk)).enumerate() {
+            if i != 0 {
+                start = self.reduce(start);
+            }
+            for (&x, &y) in aa.iter().zip(bb) {
+                start += self.product(x, y);
+            }
+        }
+        start
+    }
+}
+
+pub(super) trait PowerCoordinates<F> {
+    fn tables(&mut self) -> Option<Arc<PackedPowers>>;
+    fn log(&mut self, tables: &PackedPowers, value: &F) -> Option<u32>;
+    fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F;
+}
+
+#[cfg(not(verify_lean))]
+pub(super) fn coordinates<F: FiniteField>(witness: &F) -> Option<impl PowerCoordinates<F> + '_> {
+    let (id, encode, decode) = witness.small_field_coordinates()?;
+    Some(Coordinates {
+        witness,
+        id,
+        encode,
+        decode,
+    })
+}
+
+struct Coordinates<'a, F, E, D> {
+    witness: &'a F,
+    id: FieldId,
+    encode: E,
+    decode: D,
+}
+
+impl<F: FiniteField, E: FnMut(&F) -> Option<u16>, D: Fn(&mut F, &[u64])> PowerCoordinates<F>
+    for Coordinates<'_, F, E, D>
+{
+    fn tables(&mut self) -> Option<Arc<PackedPowers>> {
+        PackedPowers::for_field(
+            self.id.clone(),
+            self.witness,
+            crate::tuning::active().sparse().log_table_bytes(),
+            &mut self.encode,
+            &self.decode,
+        )
+    }
+
+    fn log(&mut self, tables: &PackedPowers, value: &F) -> Option<u32> {
+        Some(tables.log((self.encode)(value)?))
+    }
+
+    fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F {
+        let mut digits = [0; 16];
+        let digits = &mut digits[..lanes.degree];
+        tables.unpack(sum, lanes, digits);
+        let mut result = self.witness.zero_like();
+        (self.decode)(&mut result, digits);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::field::ConstField;
+    #[test]
+    fn cache_budget_includes_the_zero_slot_and_second_period() {
+        use crate::gfpn::quotient::Gf9;
+        let one = Gf9::one();
+        let (id, mut encode, decode) = one.small_field_coordinates().unwrap();
+        let bytes = 9 * size_of::<u16>() + 2 * 8 * size_of::<u64>();
+        for (budget, fits) in [(bytes, true), (bytes - 1, false)] {
+            assert_eq!(
+                PackedPowers::for_field(id.clone(), &one, budget, &mut encode, &decode).is_some(),
+                fits
+            );
+        }
+    }
+
+    #[test]
+    fn dense_handles_use_the_shared_table() {
+        use crate::gfpn::quotient::Gf9;
+        let one = Gf9::one();
+        let before = TABLE_REQUESTS.get();
+        let mut basis = Gf9::try_make_basis_reducer(2).unwrap();
+        basis.push_col(&[one, one]);
+        let basis_used = TABLE_REQUESTS.get() > before;
+        let before = TABLE_REQUESTS.get();
+        let mut chain = Gf9::try_make_chain_poly_arith(2).unwrap();
+        chain.push_one();
+        let mut buf = chain.alloc_buf(1);
+        chain.shift_x_last_into(&mut buf);
+        chain.sub_scaled_into(&mut buf, &one, 0);
+        chain.push_buf(&buf);
+        assert_eq!((basis_used, TABLE_REQUESTS.get() > before), (true, true));
+    }
+}
