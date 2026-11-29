@@ -1667,9 +1667,9 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
                 return false;
             };
 
-            GEMM_MEDIUM_A_SCRATCH.with_borrow_mut(|a_u16| {
+            MEDIUM_A_SCRATCH.with_borrow_mut(|a_u16| {
                 GEMM_MEDIUM_BT_SCRATCH.with_borrow_mut(|bt_u16| {
-                    GEMM_MEDIUM_OUT_SCRATCH.with_borrow_mut(|out_u16| {
+                    MEDIUM_OUT_SCRATCH.with_borrow_mut(|out_u16| {
                         a_u16.resize(m * k, 0u16);
                         bt_u16.resize(n * k, 0u16);
                         out_u16.resize(m * n, 0u16);
@@ -1726,7 +1726,7 @@ fn fp_medium_f64_try_gemm<const P: u64>(
     let k_chunk_cap = f64_k_chunk_cap();
     GEMM_MEDIUM_F64_A_SCRATCH.with_borrow_mut(|a_f64| {
         GEMM_MEDIUM_F64_BT_SCRATCH.with_borrow_mut(|bt_f64| {
-            GEMM_MEDIUM_OUT_SCRATCH.with_borrow_mut(|out_u16| {
+            MEDIUM_OUT_SCRATCH.with_borrow_mut(|out_u16| {
                 a_f64.resize(m * k, 0.0f64);
                 bt_f64.resize(n * k, 0.0f64);
                 out_u16.resize(m * n, 0u16);
@@ -1788,13 +1788,13 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     static GEMM_SMALL_F32_BT_SCRATCH: std::cell::RefCell<Vec<f32>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    static GEMM_MEDIUM_A_SCRATCH: std::cell::RefCell<Vec<u16>> =
+    static MEDIUM_A_SCRATCH: std::cell::RefCell<Vec<u16>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static GEMM_MEDIUM_BT_SCRATCH: std::cell::RefCell<Vec<u16>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    static GEMM_MEDIUM_OUT_SCRATCH: std::cell::RefCell<Vec<u16>> =
+    static MEDIUM_OUT_SCRATCH: std::cell::RefCell<Vec<u16>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    // The f64 cascade shares `GEMM_MEDIUM_OUT_SCRATCH` for its output.
+    // The f64 cascade shares `MEDIUM_OUT_SCRATCH` for its output.
     static GEMM_MEDIUM_F64_A_SCRATCH: std::cell::RefCell<Vec<f64>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static GEMM_MEDIUM_F64_BT_SCRATCH: std::cell::RefCell<Vec<f64>> =
@@ -1932,9 +1932,14 @@ pub(crate) enum PackedFpMatrix<const P: u64> {
         tables: Option<&'static SmallPrimeTables>,
     },
     /// Medium-prime layout — storage-domain `u16`s, length `m · k`.
-    /// The dot kernel returns a canonical `u32` and we apply one Montgomery
-    /// REDC at the row boundary to recover `Fp<P>` storage.
-    Medium { data: Vec<u16>, m: usize, k: usize },
+    /// A dot of two storage-domain inputs has scale R². One REDC on the
+    /// residue restores the output's Montgomery storage scale R.
+    Medium {
+        data: Vec<u16>,
+        m: usize,
+        k: usize,
+        row_panel: gf2_kernels_simd::fp_medium::MediumPrimeRowPanelFn,
+    },
 }
 
 #[cfg(feature = "simd")]
@@ -1978,18 +1983,20 @@ impl<const P: u64> PackedFpMatrix<P> {
             });
         }
         if fp_medium_eligible::<P>() {
-            crate::simd::maybe_fp_medium()?;
-            let data: Vec<u16> = rows.iter().map(|x| x.raw_storage() as u16).collect();
-            return Some(PackedFpMatrix::Medium { data, m, k });
+            let row_panel = gf2_kernels_simd::fp_medium::detect_row_panel()?;
+            let data = rows.iter().map(|x| x.raw_storage() as u16).collect();
+            return Some(PackedFpMatrix::Medium {
+                data,
+                m,
+                k,
+                row_panel,
+            });
         }
         None
     }
 
     /// Computes `y = A · x` using the pre-packed matrix. Writes into
     /// `out` (length `m`).
-    ///
-    /// For `P ≤ 251` uses the AVX2 `gemm_row_panel_fn` kernel. For medium
-    /// primes (`252 ≤ P < 65536`) the dot kernel is called per row.
     pub(crate) fn matvec_packed(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
         match self {
             PackedFpMatrix::Small {
@@ -2019,19 +2026,26 @@ impl<const P: u64> PackedFpMatrix<P> {
                     });
                 });
             }
-            PackedFpMatrix::Medium { data, m, k } => {
+            PackedFpMatrix::Medium {
+                data,
+                m,
+                k,
+                row_panel,
+            } => {
                 debug_assert_eq!(x.len(), *k);
                 debug_assert_eq!(out.len(), *m);
-                let fns = crate::simd::maybe_fp_medium().expect(
-                    "PackedFpMatrix::Medium requires AVX2 (try_pack would have returned None)",
-                );
-                let x_u16: Vec<u16> = x.iter().map(|v| v.raw_storage() as u16).collect();
-                for r in 0..*m {
-                    let row = &data[r * *k..(r + 1) * *k];
-                    let r2_sum = (fns.batch_dot_fn)(row, &x_u16, P as u16) as u64;
-                    let r_sum = super::montgomery::redc::<P>(r2_sum as u128);
-                    out[r] = Fp::<P>::from_raw_storage(r_sum);
-                }
+                MEDIUM_A_SCRATCH.with_borrow_mut(|packed| {
+                    packed.clear();
+                    packed.extend(x.iter().map(|v| v.raw_storage() as u16));
+                    MEDIUM_OUT_SCRATCH.with_borrow_mut(|sums| {
+                        sums.resize(*m, 0);
+                        row_panel(packed, data, P as u16, sums);
+                        for (result, &sum) in out.iter_mut().zip(sums.iter()) {
+                            *result =
+                                Fp::from_raw_storage(super::montgomery::redc::<P>(u128::from(sum)));
+                        }
+                    });
+                });
             }
         }
     }
@@ -3053,7 +3067,7 @@ mod tests {
         products.sum::<u128>() % u128::from(P)
     }
 
-    fn check_small_prime_prepack_matvec<const P: u64>(lens: &[usize]) {
+    fn check_prepack_matvec<const P: u64>(lens: &[usize]) {
         for &k in lens {
             for &m in lens {
                 if k == 0 || m == 0 {
@@ -3089,7 +3103,7 @@ mod tests {
                 }
 
                 let packed = fp_try_prepack_matvec::<P>(&a, m, k)
-                    .expect("fp_try_prepack_matvec returned None on AVX2 host for small prime");
+                    .expect("fp_try_prepack_matvec returned None on AVX2 host for eligible prime");
                 let mut y_simd = vec![Fp::<P>::new(0); m];
                 packed.matvec(&x, &mut y_simd);
 
@@ -3126,15 +3140,22 @@ mod tests {
     }
 
     #[test]
-    fn test_small_prime_prepack_matvec_boundary_lengths() {
+    fn test_prepack_matvec_boundary_lengths() {
         const BOUNDARY_LENS: &[usize] = &[0, 1, 15, 16, 17, 63, 64, 65];
 
         let published = crate::simd::maybe_fp_small().is_some();
         assert_against_reference::<251>("fp_try_prepack_matvec", published, &|| {
-            check_small_prime_prepack_matvec::<251>(BOUNDARY_LENS)
+            check_prepack_matvec::<251>(BOUNDARY_LENS)
         });
         assert_against_reference::<7>("fp_try_prepack_matvec", published, &|| {
-            check_small_prime_prepack_matvec::<7>(BOUNDARY_LENS)
+            check_prepack_matvec::<7>(BOUNDARY_LENS)
+        });
+        let published = crate::simd::maybe_fp_medium().is_some();
+        assert_against_reference::<1009>("fp_try_prepack_matvec", published, &|| {
+            check_prepack_matvec::<1009>(BOUNDARY_LENS)
+        });
+        assert_against_reference::<65521>("fp_try_prepack_matvec", published, &|| {
+            check_prepack_matvec::<65521>(BOUNDARY_LENS)
         });
     }
 
