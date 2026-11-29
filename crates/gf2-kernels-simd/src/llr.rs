@@ -49,6 +49,127 @@ pub fn detect() -> Option<LlrFns> {
     detect_f32()
 }
 
+/// Attempts AVX2 saturation through safe value conversion at the slice boundary.
+///
+/// Returns `None` when AVX2 is unavailable.
+/// # Panics
+///
+/// Panics on the AVX2 path if `inputs` is nonempty and `max` is negative or NaN.
+#[doc(hidden)]
+pub fn try_saturate_f32_batch<T: Copy>(
+    inputs: &[T],
+    max: f32,
+    read: impl Fn(T) -> f32,
+    write: impl Fn(f32) -> T,
+) -> Option<Vec<T>> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: runtime detection established AVX2 support.
+        return Some(unsafe { saturate_f32_batch_avx2(inputs, max, read, write) });
+    }
+    let _ = (inputs, max, read, write);
+    None
+}
+
+/// Attempts AVX2 ordered comparisons with zero through safe value conversion.
+///
+/// Returns `None` when AVX2 is unavailable.
+#[doc(hidden)]
+pub fn try_hard_decision_f32_batch<T: Copy>(
+    inputs: &[T],
+    read: impl Fn(T) -> f32,
+) -> Option<Vec<bool>> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: runtime detection established AVX2 support.
+        return Some(unsafe { hard_decision_f32_batch_avx2(inputs, read) });
+    }
+    let _ = (inputs, read);
+    None
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use std::mem::MaybeUninit;
+
+#[cfg(target_arch = "x86")]
+use std::arch::x86::*;
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::*;
+
+/// # Safety
+/// Requires AVX2 CPU support.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn saturate_f32_batch_avx2<T: Copy>(
+    inputs: &[T],
+    max: f32,
+    read: impl Fn(T) -> f32,
+    write: impl Fn(f32) -> T,
+) -> Vec<T> {
+    if inputs.is_empty() {
+        return Vec::new();
+    }
+    let min = -max;
+    let _ = 0.0_f32.clamp(min, max);
+    let v_min = _mm256_set1_ps(min);
+    let v_max = _mm256_set1_ps(max);
+    let (blocks, tail) = inputs.as_chunks::<8>();
+    let mut out = Vec::with_capacity(inputs.len());
+    let (out_blocks, out_tail) = out.spare_capacity_mut()[..inputs.len()].as_chunks_mut::<8>();
+    for (block, destination) in blocks.iter().zip(out_blocks) {
+        let mut lanes = block.map(&read);
+        // SAFETY: the load covers exactly the eight local lanes.
+        let values = unsafe { _mm256_loadu_ps(lanes.as_ptr()) };
+        // MINPS/MAXPS choose the second operand for NaNs and equal zeros.
+        let lower_clamped = _mm256_max_ps(v_min, values);
+        let clamped = _mm256_min_ps(v_max, lower_clamped);
+        // SAFETY: the store covers exactly the eight local lanes.
+        unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), clamped) };
+        *destination = lanes.map(|lane| MaybeUninit::new(write(lane)));
+    }
+    for (&value, destination) in tail.iter().zip(out_tail) {
+        destination.write(write(read(value).clamp(min, max)));
+    }
+    // SAFETY: the vector's first inputs.len() slots are partitioned between
+    // out_blocks and out_tail and every slot has now been initialized.
+    unsafe { out.set_len(inputs.len()) };
+    out
+}
+
+/// # Safety
+/// Requires AVX2 CPU support.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn hard_decision_f32_batch_avx2<T: Copy>(
+    inputs: &[T],
+    read: impl Fn(T) -> f32,
+) -> Vec<bool> {
+    let zero = _mm256_setzero_ps();
+    let (blocks, tail) = inputs.as_chunks::<8>();
+    let mut out = Vec::with_capacity(inputs.len());
+    let (out_blocks, out_tail) = out.spare_capacity_mut()[..inputs.len()].as_chunks_mut::<8>();
+    for (block, destination) in blocks.iter().zip(out_blocks) {
+        let lanes = block.map(&read);
+        // SAFETY: the load covers exactly the eight local lanes.
+        let values = unsafe { _mm256_loadu_ps(lanes.as_ptr()) };
+        let negative = _mm256_castps_si256(_mm256_cmp_ps::<_CMP_LT_OQ>(values, zero));
+        let lo = _mm256_castsi256_si128(negative);
+        let hi = _mm256_extracti128_si256::<1>(negative);
+        let words = _mm_packs_epi32(lo, hi);
+        let bytes = _mm_and_si128(_mm_packs_epi16(words, words), _mm_set1_epi8(1));
+        // SAFETY: the unaligned store initializes all eight destination
+        // bools to valid representations: each byte is zero or one.
+        unsafe { _mm_storel_epi64(destination.as_mut_ptr().cast(), bytes) };
+    }
+    for (&value, destination) in tail.iter().zip(out_tail) {
+        destination.write(read(value) < 0.0);
+    }
+    // SAFETY: the vector's first inputs.len() slots are partitioned between
+    // out_blocks and out_tail and every slot has now been initialized.
+    unsafe { out.set_len(inputs.len()) };
+    out
+}
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_x86_f32() -> Option<LlrFnsF32> {
     use std::arch::is_x86_feature_detected;
