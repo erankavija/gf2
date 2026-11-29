@@ -184,8 +184,7 @@ pub fn detect_avx2() -> Option<BipedalAvx2Fns> {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_avx2_uncached() -> Option<BipedalAvx2Fns> {
-    use std::arch::is_x86_feature_detected;
-    if is_x86_feature_detected!("avx2") {
+    if crate::cpu_features::has_avx2() {
         Some(BipedalAvx2Fns {
             add_fn: add_safe,
             sub_fn: sub_safe,
