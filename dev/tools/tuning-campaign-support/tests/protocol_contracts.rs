@@ -2334,14 +2334,21 @@ mod arm_smoke {
     const CELLS: [&str; 2] = ["first", "second"];
 
     /// A conforming arm: the crate's own synthetic workload, which serves the
-    /// validation position with one untimed dispatch.
+    /// validation position with one untimed dispatch. Under coverage the arm
+    /// declares the profiler's output path, since the runner passes a child
+    /// only declared variables and an instrumented child otherwise writes its
+    /// profile into its working directory, the fixture repository.
     fn conforming(passes: &str) -> Value {
+        let mut environment = json!({"GF2_SMOKE_PASSES": passes});
+        if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+            environment["LLVM_PROFILE_FILE"] = profile.into();
+        }
         json!({
             "build": "conservative-portable",
             "description": format!("xor-fold {passes} pass"),
             "executable": env!("CARGO_BIN_EXE_ab-smoke-workload"),
             "arguments": [],
-            "environment": {"GF2_SMOKE_PASSES": passes},
+            "environment": environment,
             "rustflags": null,
             "tuning_profile": null
         })

@@ -703,16 +703,22 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
     assert_eq!(selectors.len(), 14);
     assert_eq!(selectors["extension_field"]["log_table_bytes"], 0);
     assert_eq!(selectors["extension_field"]["max_panel_base_products"], 3);
+    let owner: serde_json::Value =
+        serde_json::from_str(include_str!("../data/tuning-profiles/conservative.json")).unwrap();
     assert_eq!(
         selectors["extension_field"]["fixed_sparse_matvec_coordinates"],
         1
     );
+    let mut canonical = selectors.clone();
+    canonical["extension_field"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fixed_sparse_matvec_coordinates");
     assert_eq!(
-        selectors
-            .values()
-            .map(|family| family.as_object().unwrap().len())
-            .sum::<usize>(),
-        47
+        &canonical,
+        owner["sections"]["gf2-core/selectors"]["selectors"]
+            .as_object()
+            .unwrap()
     );
     assert_eq!(selectors["gemm"]["panel_parallel_min_products"], 2);
 }
@@ -766,6 +772,36 @@ fn extension_field_selectors_round_trip_independently() {
             value: 2,
         })
     ));
+}
+
+#[test]
+fn montgomery_overrides_round_trip_and_older_profiles_use_structural_defaults() {
+    use gf2_core::tuning::{ExactTile, MontgomeryGemm, MontgomeryGemmRoute};
+    for (json, expected) in [
+        (r#"{"gemm":{"row_tile":32}}"#, MontgomeryGemm::default()),
+        (
+            r#"{"gemm":{"montgomery_route":1}}"#,
+            MontgomeryGemm {
+                route: MontgomeryGemmRoute::Integer,
+                ..Default::default()
+            },
+        ),
+        (
+            r#"{"gemm":{"montgomery_route":2,"montgomery_tile":1,"montgomery_min_operand_bytes":4096,"montgomery_digit_width":21,"montgomery_panel_group":3}}"#,
+            MontgomeryGemm {
+                route: MontgomeryGemmRoute::ThreeDigit,
+                tile: ExactTile::OneByFour,
+                min_operand_bytes: 4096.try_into().ok(),
+                digit_width: 21.try_into().ok(),
+                panel_group: 3.try_into().ok(),
+            },
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(section.gemm().montgomery(), expected);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
 }
 
 #[test]

@@ -2,7 +2,8 @@
 //! with `P ∈ (251, 65536)`. Inputs are canonical residues, one per `f64` lane;
 //! a `4 × 12` register-blocked micro-kernel accumulates exact integer dot
 //! products and a vectorised f64 Barrett reduction writes canonical `u16`
-//! cells.
+//! cells. The signed three-digit GEMM reuses the tile and stores its exact
+//! sums directly for Montgomery recombination.
 //!
 //! # Safety
 //!
@@ -13,6 +14,9 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::fp_medium_f64::K_CHUNK_CAP_MAX;
+#[cfg(target_arch = "x86")]
+use core::arch::x86::*;
+#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 /// Inner `m × n` register-tile dimensions. With f64 at 4 lanes per ymm,
@@ -256,23 +260,7 @@ unsafe fn run_one_panel<const M_EFF: usize>(
     p_inv_f64: f64,
     c: &mut [u16],
 ) {
-    // 12 f64 SIMD accumulators (4 × 3 — 4 rows × 3 ymm-of-4-lanes per
-    // row = 12 cells per row). At chunk end each lane carries the exact
-    // integer dot product `Σ a · b` for that cell. With `k_chunk` ≤
-    // `K_CHUNK_CAP_MAX` and (p-1)² ≤ 2^32, the lane value is ≤ 2^53, exactly
-    // representable in f64.
-    let mut acc00 = _mm256_setzero_pd();
-    let mut acc01 = _mm256_setzero_pd();
-    let mut acc02 = _mm256_setzero_pd();
-    let mut acc10 = _mm256_setzero_pd();
-    let mut acc11 = _mm256_setzero_pd();
-    let mut acc12 = _mm256_setzero_pd();
-    let mut acc20 = _mm256_setzero_pd();
-    let mut acc21 = _mm256_setzero_pd();
-    let mut acc22 = _mm256_setzero_pd();
-    let mut acc30 = _mm256_setzero_pd();
-    let mut acc31 = _mm256_setzero_pd();
-    let mut acc32 = _mm256_setzero_pd();
+    let mut acc = [[_mm256_setzero_pd(); 3]; M_R];
 
     // For k ≤ k_chunk the entire k-axis is one chunk (no
     // intermediate reductions). For k > k_chunk we apply a
@@ -283,84 +271,98 @@ unsafe fn run_one_panel<const M_EFF: usize>(
     while t_blk < k {
         let t_end = (t_blk + k_chunk).min(k);
 
-        let b_panel_base = b_packed.as_ptr().add(panel_off);
-        let a_pack_base = a_pack_f64.as_ptr();
-
-        const PREFETCH_DIST: usize = 4;
-        let prefetch_end = t_end.saturating_sub(PREFETCH_DIST);
-
-        for t in t_blk..t_end {
-            let b_row_ptr = b_panel_base.add(t * N_R);
-            let a_row_ptr = a_pack_base.add(t * M_R);
-
-            // Each B row is N_R · 8 = 96 bytes = 1.5 cache lines, so two
-            // prefetches cover the row PREFETCH_DIST steps ahead.
-            if t < prefetch_end {
-                let pf_ptr = b_row_ptr.add(PREFETCH_DIST * N_R) as *const i8;
-                _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr);
-                _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr.add(64));
-            }
-
-            let b0 = _mm256_loadu_pd(b_row_ptr);
-            let b1 = _mm256_loadu_pd(b_row_ptr.add(4));
-            let b2 = _mm256_loadu_pd(b_row_ptr.add(8));
-
-            if M_EFF >= 1 {
-                let a0 = _mm256_broadcast_sd(&*a_row_ptr);
-                acc00 = _mm256_fmadd_pd(b0, a0, acc00);
-                acc01 = _mm256_fmadd_pd(b1, a0, acc01);
-                acc02 = _mm256_fmadd_pd(b2, a0, acc02);
-            }
-            if M_EFF >= 2 {
-                let a1 = _mm256_broadcast_sd(&*a_row_ptr.add(1));
-                acc10 = _mm256_fmadd_pd(b0, a1, acc10);
-                acc11 = _mm256_fmadd_pd(b1, a1, acc11);
-                acc12 = _mm256_fmadd_pd(b2, a1, acc12);
-            }
-            if M_EFF >= 3 {
-                let a2 = _mm256_broadcast_sd(&*a_row_ptr.add(2));
-                acc20 = _mm256_fmadd_pd(b0, a2, acc20);
-                acc21 = _mm256_fmadd_pd(b1, a2, acc21);
-                acc22 = _mm256_fmadd_pd(b2, a2, acc22);
-            }
-            if M_EFF >= 4 {
-                let a3 = _mm256_broadcast_sd(&*a_row_ptr.add(3));
-                acc30 = _mm256_fmadd_pd(b0, a3, acc30);
-                acc31 = _mm256_fmadd_pd(b1, a3, acc31);
-                acc32 = _mm256_fmadd_pd(b2, a3, acc32);
-            }
-        }
+        accumulate::<M_EFF, M_R, 3>(a_pack_f64, &b_packed[panel_off..], t_blk..t_end, &mut acc);
 
         // More chunks remain: reduce each lane back into `[0, p)` so the
         // next chunk's additions stay within 2^53.
         if t_end < k {
-            acc00 = barrett_reduce_pd(acc00, p_f64, p_inv_f64);
-            acc01 = barrett_reduce_pd(acc01, p_f64, p_inv_f64);
-            acc02 = barrett_reduce_pd(acc02, p_f64, p_inv_f64);
-            if M_EFF >= 2 {
-                acc10 = barrett_reduce_pd(acc10, p_f64, p_inv_f64);
-                acc11 = barrett_reduce_pd(acc11, p_f64, p_inv_f64);
-                acc12 = barrett_reduce_pd(acc12, p_f64, p_inv_f64);
-            }
-            if M_EFF >= 3 {
-                acc20 = barrett_reduce_pd(acc20, p_f64, p_inv_f64);
-                acc21 = barrett_reduce_pd(acc21, p_f64, p_inv_f64);
-                acc22 = barrett_reduce_pd(acc22, p_f64, p_inv_f64);
-            }
-            if M_EFF >= 4 {
-                acc30 = barrett_reduce_pd(acc30, p_f64, p_inv_f64);
-                acc31 = barrett_reduce_pd(acc31, p_f64, p_inv_f64);
-                acc32 = barrett_reduce_pd(acc32, p_f64, p_inv_f64);
+            for row in &mut acc[..M_EFF] {
+                for lane in row {
+                    *lane = barrett_reduce_pd(*lane, p_f64, p_inv_f64);
+                }
             }
         }
 
         t_blk = t_end;
     }
 
+    let [r0, r1, r2, r3] = acc;
     store_and_reduce_tile::<M_EFF>(
-        acc00, acc01, acc02, acc10, acc11, acc12, acc20, acc21, acc22, acc30, acc31, acc32, n_eff,
+        r0[0], r0[1], r0[2], r1[0], r1[1], r1[2], r2[0], r2[1], r2[2], r3[0], r3[1], r3[2], n_eff,
         p_f64, p_inv_f64, i_blk, j_blk, n, c,
     );
+}
+
+/// # Safety
+///
+/// AVX2 and FMA are available. Each k step has STRIDE packed A entries
+/// (ROWS <= STRIDE) and 4 * VECS packed B entries, through steps.end.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn accumulate<const ROWS: usize, const STRIDE: usize, const VECS: usize>(
+    a: &[f64],
+    b: &[f64],
+    steps: std::ops::Range<usize>,
+    acc: &mut [[__m256d; VECS]; M_R],
+) {
+    const PREFETCH_DIST: usize = 4;
+    let prefetch_end = steps.end.saturating_sub(PREFETCH_DIST);
+    for t in steps {
+        let bp = b.as_ptr().add(t * 4 * VECS);
+        let ap = a.as_ptr().add(t * STRIDE);
+        if VECS == 3 && t < prefetch_end {
+            let next = bp.add(PREFETCH_DIST * 4 * VECS).cast::<i8>();
+            _mm_prefetch::<_MM_HINT_T0>(next);
+            _mm_prefetch::<_MM_HINT_T0>(next.add(64));
+        }
+        let bv: [__m256d; VECS] = std::array::from_fn(|j| _mm256_loadu_pd(bp.add(j * 4)));
+        for (i, row) in acc[..ROWS].iter_mut().enumerate() {
+            let av = _mm256_broadcast_sd(&*ap.add(i));
+            for (v, b) in row.iter_mut().zip(bv) {
+                *v = _mm256_fmadd_pd(b, av, *v);
+            }
+        }
+    }
+}
+
+/// # Safety
+///
+/// AVX2 and FMA are available. A and B contain zero-padded k-major panels
+/// of ROWS and 4 * VECS lanes for all m rows and n columns, respectively.
+/// ROWS is at most four, group is positive, and out has m * n cells.
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn signed_product<const ROWS: usize, const VECS: usize>(
+    a: &[f64],
+    b: &[f64],
+    [m, k, n]: [usize; 3],
+    group: usize,
+    out: &mut [f64],
+) {
+    let cols = 4 * VECS;
+    let panels = n.div_ceil(cols);
+    for start in (0..panels).step_by(group) {
+        for (i, left) in a.chunks_exact(k * ROWS).enumerate() {
+            for j in start..start.saturating_add(group).min(panels) {
+                let right = &b[j * k * cols..];
+                let mut acc = [[_mm256_setzero_pd(); VECS]; M_R];
+                accumulate::<ROWS, ROWS, VECS>(left, right, 0..k, &mut acc);
+                let live = (n - j * cols).min(cols);
+                for (r, row) in acc[..(m - i * ROWS).min(ROWS)].iter().enumerate() {
+                    let offset = (i * ROWS + r) * n + j * cols;
+                    let dst = &mut out[offset..offset + live];
+                    for (chunk, value) in dst.chunks_mut(4).zip(row) {
+                        if chunk.len() == 4 {
+                            _mm256_storeu_pd(chunk.as_mut_ptr(), *value);
+                        } else {
+                            let mut tail = [0.; 4];
+                            _mm256_storeu_pd(tail.as_mut_ptr(), *value);
+                            chunk.copy_from_slice(&tail[..chunk.len()]);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Vectorised f64 Barrett reduction on a single 4-lane ymm.

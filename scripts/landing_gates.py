@@ -25,6 +25,10 @@ class JitError(Exception):
         self.code = code
 
 
+class GitError(Exception):
+    pass
+
+
 class GateKind(Enum):
     EXECUTED = "executed"
     MANUAL = "manual"
@@ -255,3 +259,67 @@ def executing_run(key, run):
             return None
         run = source_run.fields
     return run
+
+
+ISSUE_COMMITS = "issue-commits"
+
+
+def counts_by_issue_commits(definition):
+    """Whether a gate's registry entry declares, under `reserved.counts_by`,
+    that its verdict follows the issue's commits and not one commit."""
+    return (definition.get("reserved") or {}).get("counts_by") == ISSUE_COMMITS
+
+
+def _git_lines(*args):
+    status, out, err = git(*args)
+    if status != 0:
+        raise GitError(err.strip())
+    return [line for line in out.splitlines() if line]
+
+
+def issue_commits(short_id, commit):
+    """The non-merge commits reachable from `commit` whose subject scope is
+    `jit:<short_id>`."""
+    tag = f"(jit:{short_id})"
+    found = set()
+    for line in _git_lines(
+        "log", "--no-merges", "--fixed-strings", f"--grep={tag}", "--format=%H %s", commit
+    ):
+        sha, _, subject = line.partition(" ")
+        if subject.split(": ", 1)[0].endswith(tag):
+            found.add(sha)
+    return frozenset(found)
+
+
+def issue_commit_verdict(short_id, recorded, commit):
+    """Returns (counts, detail) for a verdict that follows the issue's commits.
+
+    The verdict recorded at `recorded` counts for `commit` when both hold the
+    same commits of the issue and no merge on the first-parent path between
+    them resolves, by hand, a file those commits touch. Merging other work in
+    keeps it; a new, amended or dropped issue commit ends it.
+    """
+    reviewed = issue_commits(short_id, recorded)
+    if not reviewed:
+        return False, (
+            f"the reviewed commit holds no commit of jit:{short_id}, so the"
+            " verdict counts only for that commit"
+        )
+    present = issue_commits(short_id, commit)
+    if reviewed != present:
+        changes = [f"added {sha}" for sha in sorted(present - reviewed)]
+        changes += [f"absent {sha}" for sha in sorted(reviewed - present)]
+        return False, "issue commits differ: " + ", ".join(changes)
+    touched = set()
+    for sha in reviewed:
+        touched.update(_git_lines("diff-tree", "--no-commit-id", "--name-only", "-r", sha))
+    for merge in _git_lines("rev-list", "--merges", "--first-parent", f"{recorded}..{commit}"):
+        resolved = touched.intersection(
+            _git_lines("diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", merge)
+        )
+        if resolved:
+            return False, (
+                f"merge {merge} resolves {', '.join(sorted(resolved))} by hand,"
+                " a file of the issue's commits"
+            )
+    return True, f"issue commits identical ({len(reviewed)})"
