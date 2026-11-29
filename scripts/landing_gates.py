@@ -46,6 +46,7 @@ class CheckerType(Enum):
 class RunStatus(Enum):
     PASSED = "passed"
     FAILED = "failed"
+    ERROR = "error"
     PENDING = "pending"
 
 
@@ -94,7 +95,7 @@ def parse_checker_type(value):
 
 
 def parse_run_status(value):
-    """Parses a run status, preserving the absent status of a never-run gate."""
+    """Parses `passed`, `failed`, `error` or `pending`, preserving an absent status."""
     return None if value is None else _parse(RunStatus, value, "gate run status")
 
 
@@ -132,8 +133,8 @@ def parse_gate_run(reply, run_id=None):
     gate's state names; a latest view that lists no entry is an error, since
     jit lists one for every gate, required or not. With `run_id` it is a
     history view, newest first, and the result is the entry with that id,
-    or None. An entry is a run record when it carries `origin`. Run
-    vocabularies of every entry are validated.
+    or None. An entry is a run record when it carries `origin`. Run statuses
+    (`passed`, `failed`, `error`, `pending`) and derivations are validated.
     """
     results = reply.get("results")
     if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):

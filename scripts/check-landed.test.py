@@ -10,7 +10,7 @@ import shutil
 import tempfile
 
 from landing_gates_fixture import (
-    DEFINITIONS, ISSUE, Harness, attested, builtin, executed, expect_status, fixture,
+    DEFINITIONS, ISSUE, Harness, attested, builtin, errored, executed, expect_status, fixture,
     gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import RunStatus
 
@@ -115,6 +115,11 @@ def run_cases(h):
     history = {"ci": [reused("ci", run_id(10), 11), executed("ci", merged, 10)]}
     result = check(dict(all_kinds, ci=reused("ci", run_id(10), 5)), history=history)
     expect_status("reused on main", result, 0, LANDED,
+                  f"ci: on main: ran at {merged} via origin run {run_id(10)}")
+    history = {"ci": [reused("ci", run_id(10), 11), executed("ci", merged, 10),
+                       errored("ci", unmerged, 12)]}
+    result = check(dict(all_kinds, ci=reused("ci", run_id(10), 5)), history=history)
+    expect_status("reused origin history with error", result, 0, LANDED,
                   f"ci: on main: ran at {merged} via origin run {run_id(10)}")
     history = {"ci": [executed("ci", unmerged, 10)]}
     result = check(dict(all_kinds, ci=reused("ci", run_id(10), 5)), history=history)

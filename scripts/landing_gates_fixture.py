@@ -73,14 +73,23 @@ def executed(key, commit, n, status=RunStatus.PASSED):
     record = {
         "by": "auto:executor", "command": DEFINITIONS[key]["checker"]["command"],
         "completed_at": "2026-11-15T16:56:20.547212530+00:00", "duration_ms": 100,
-        "evaluation_stability": "stable", "exit_code": 0 if status is RunStatus.PASSED else 1,
+        "evaluation_stability": "stable",
         "key": key, "origin": {"derivation": RunDerivation.EXECUTED.value},
         "run_id": run_id(n),
         "stage": "postcheck", "started_at": "2026-11-15T16:56:20.446969674+00:00",
         "status": status.value, "stderr": "", "stdout": "",
     }
+    if status is not RunStatus.ERROR:
+        record["exit_code"] = 0 if status is RunStatus.PASSED else 1
     if commit is not None:
         record.update(branch="main", commit=commit)
+    return record
+
+
+def errored(key, commit, n):
+    """An executed run the runner could not complete, as jit records a timeout."""
+    record = executed(key, commit, n, RunStatus.ERROR)
+    record["termination"] = {"cause": "timeout", "timeout_seconds": 30}
     return record
 
 
