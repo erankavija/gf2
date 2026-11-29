@@ -26,6 +26,7 @@ mod imp {
     use gf2_kernels_hip::host::HipStream;
     use gf2_kernels_hip::launch_ldpc_bp::{GpuBpAlgorithm, LdpcGraphLayout, LdpcStreamScratch};
     use gf2_kernels_hip::GpuLdpcBp as KernelGpuLdpcBp;
+    use std::sync::Mutex;
 
     use crate::batch::{HardDecisionBatch, LlrBatch};
     use crate::error::StageError;
@@ -58,15 +59,16 @@ mod imp {
     /// codewords, so each output frame is the `n`-bit hard-decision codeword
     /// of [`LdpcDecoder::decode_to_codeword`] on the same LLRs.
     ///
-    /// The scratch is `()`, as the erased fallback boundary requires of a CPU
-    /// fallback, so each `process` call on a non-empty batch builds its
-    /// decoder.
+    /// The erased fallback scratch is `()`. Each overlapping non-empty call
+    /// takes a workspace from the stage or builds one if all are busy.
+    /// Completed calls return their workspaces for later batches.
     pub struct CpuLdpcBp {
         code: LdpcCode,
         config: DecoderConfig,
         max_iterations: usize,
         selectors: DecodeSelectors,
         stage: BatchDecode<DecoderFactory>,
+        idle_workspaces: Mutex<Vec<BatchDecodeScratch>>,
     }
 
     impl CpuLdpcBp {
@@ -144,6 +146,7 @@ mod imp {
                 max_iterations,
                 selectors,
                 stage: BatchDecode::new(factory),
+                idle_workspaces: Mutex::new(Vec::new()),
             }
         }
 
@@ -185,8 +188,17 @@ mod imp {
             if input.frames.is_empty() {
                 return Ok(HardDecisionBatch::new(Vec::new()));
             }
-            self.stage
-                .process(input, &mut BatchDecodeScratch::default())
+            // Decoding can run inside a Rayon worker. Release the lock before
+            // any work that could re-enter this stage on the same worker.
+            let mut workspace = self
+                .idle_workspaces
+                .lock()
+                .unwrap()
+                .pop()
+                .unwrap_or_default();
+            let output = self.stage.process(input, &mut workspace)?;
+            self.idle_workspaces.lock().unwrap().push(workspace);
+            Ok(output)
         }
 
         fn execution_class(&self) -> ExecutionClass {
@@ -524,17 +536,13 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, LdpcEncoder, QuasiCyclicLdpc};
+        use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, LdpcEncoder};
+        use gf2_coding::test_support::ldpc_batch_code;
         use gf2_coding::traits::BlockEncoder;
-
-        fn qc_code() -> LdpcCode {
-            let base = vec![
-                vec![0, 3, 7, 1, 0, -1],
-                vec![5, 0, 11, -1, 2, 9],
-                vec![9, 13, 0, 6, -1, 4],
-            ];
-            LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::new(base, 16))
-        }
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
 
         /// An n=6, m=3 LDPC code given as (check, var) edges.
         fn small_code() -> LdpcCode {
@@ -675,14 +683,118 @@ mod imp {
 
                 let out = stage.process(&LlrBatch::new(frames), &mut ()).unwrap();
 
+                if count > 0 {
+                    let workspaces = stage.idle_workspaces.lock().unwrap();
+                    let outcomes = workspaces[0].outcomes();
+                    assert!(outcomes
+                        .iter()
+                        .copied()
+                        .eq(results.iter().map(|r| r.outcome())));
+                }
                 let expected: Vec<BitVec> = results.into_iter().map(|r| r.decoded_bits).collect();
                 assert_eq!(out.frames, expected, "{count} frames");
             }
         }
 
+        fn observe_construction(
+            stage: &mut CpuLdpcBp,
+            on_build: impl Fn(usize) + Send + Sync + 'static,
+        ) -> Arc<AtomicUsize> {
+            let builds = Arc::new(AtomicUsize::new(0));
+            let count = builds.clone();
+            let code = stage.code.clone();
+            let config = stage.config;
+            let cap = stage.max_iterations;
+            stage.stage = BatchDecode::new(Box::new(move || {
+                on_build(count.fetch_add(1, Ordering::Relaxed));
+                LdpcBatchDecoder::new(code.clone(), config, cap, DecodedWord::Codeword)
+            }));
+            builds
+        }
+
+        #[test]
+        fn erased_fallback_reuses_the_decoder_across_batches() {
+            use crate::stage::erase;
+
+            let code = ldpc_batch_code();
+            let config = DecoderConfig::default();
+            let mut gpu = GpuLdpcBp::new(code.clone(), config, 20);
+            let builds = observe_construction(&mut gpu.fallback, |_| {});
+            let stage = erase(gpu);
+            let mut scratch = stage.default_scratch();
+            let mut reference = LdpcDecoder::with_config(code.clone(), config);
+            for (size, expected_builds) in [(0, 0), (1, 1), (17, 1), (0, 1), (2, 1)] {
+                let input = LlrBatch::new(noisy_frames(&code, size));
+                let result = stage
+                    .cpu_fallback_process_any(&input, scratch.as_mut())
+                    .unwrap()
+                    .unwrap();
+                let frames = &result
+                    .as_any()
+                    .downcast_ref::<HardDecisionBatch>()
+                    .unwrap()
+                    .frames;
+                let expected: Vec<_> = input
+                    .frames
+                    .iter()
+                    .map(|frame| reference.decode_to_codeword(frame, 20).decoded_bits)
+                    .collect();
+                assert_eq!(frames, &expected);
+                assert_eq!(builds.load(Ordering::Relaxed), expected_builds);
+            }
+        }
+
+        #[test]
+        fn overlapping_fallback_calls_reuse_independent_workspaces() {
+            use std::sync::mpsc::channel;
+            let code = small_code();
+            let mut stage = CpuLdpcBp::new(code.clone(), DecoderConfig::default(), 20);
+            let (entered, first_entered) = channel();
+            let (release, first_release) = channel::<()>();
+            let first_release = Mutex::new(first_release);
+            let builds = observe_construction(&mut stage, move |index| {
+                if index == 0 {
+                    entered.send(()).unwrap();
+                    let _ = first_release.lock().unwrap().recv();
+                }
+            });
+            let first = LlrBatch::new(noisy_frames(&code, 3));
+            let second = LlrBatch::new(noisy_frames(&code, 7));
+            std::thread::scope(|scope| {
+                let unblock_first = release;
+                let active = scope.spawn(|| stage.process(&first, &mut ()).unwrap());
+                first_entered.recv().unwrap();
+                // Fail immediately if the active call holds the lock. Dropping
+                // the sender releases the constructor even on assertion failure.
+                assert!(stage.idle_workspaces.try_lock().is_ok());
+                let second_word = stage.process(&second, &mut ()).unwrap();
+                drop(unblock_first);
+                let first_word = active.join().unwrap();
+                assert_eq!(stage.process(&first, &mut ()).unwrap(), first_word);
+                assert_eq!(stage.process(&second, &mut ()).unwrap(), second_word);
+            });
+            assert_eq!(builds.load(Ordering::Relaxed), 2);
+        }
+
+        #[test]
+        fn panicking_fallback_discards_its_workspace() {
+            use std::panic::{catch_unwind, AssertUnwindSafe};
+            let code = small_code();
+            let mut stage = CpuLdpcBp::new(code.clone(), DecoderConfig::default(), 20);
+            let builds = observe_construction(&mut stage, |_| {});
+            let good = LlrBatch::new(noisy_frames(&code, 2));
+            let expected = stage.process(&good, &mut ()).unwrap();
+            let wrong_size = LlrBatch::new(vec![Vec::new()]);
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| stage.process(&wrong_size, &mut ()))).is_err()
+            );
+            assert_eq!(stage.process(&good, &mut ()).unwrap(), expected);
+            assert_eq!(builds.load(Ordering::Relaxed), 2);
+        }
+
         #[test]
         fn cpu_stage_matches_per_frame_decode_to_codeword() {
-            let code = qc_code();
+            let code = ldpc_batch_code();
             let cap = 20;
             for algorithm in [
                 DecoderAlgorithm::NormalizedMinSum(0.75),
@@ -696,7 +808,7 @@ mod imp {
 
         #[test]
         fn cpu_stage_matches_per_frame_decode_on_the_lane_route() {
-            let code = qc_code();
+            let code = ldpc_batch_code();
             let cap = 20;
             let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
             let every_wave = DecodeSelectors::try_new(1, usize::MAX, 1, 1)
