@@ -29,6 +29,31 @@ decoder's under these rules.
   `syndrome_check_passed` and `converged` both equal the syndrome test of that
   word.
 
+## Soft-decoder entry points
+
+`LdpcDecoder::decode_soft` and `decode_soft_with_result` run belief
+propagation with the configured algorithm and early-termination rule, up to
+`gf2_coding::ldpc::SOFT_DECODE_MAX_ITERATIONS`. Both return the same `n`
+codeword bits. The detailed result reports the iterations and syndrome outcome
+specified in [Per-frame termination](#per-frame-termination).
+
+The rate-matched 5G NR types use the same cap. `Nr5gRateMatchedDecoder`
+preserves its configured algorithm and scale. `Nr5gRateMatchedCode` uses the
+defaults of `Nr5gRateMatchedDecoder::new`. Both return the first `target_k`
+bits of the decoded mother codeword in natural column order, with the mother
+code's convergence metadata.
+
+These shared-reference calls allocate a workspace per frame. The receiver
+retains the posterior and iteration count of its last mutable decode.
+`LdpcDecoder::decode_codeword_into` reuses a mutable workspace and accepts a
+caller-selected cap. A caller needing the channel hard decisions can take
+`Llr::hard_decision` at each input position.
+
+The blanket `BatchSoftDecoder` implementation calls `decode_soft_with_result`
+per frame. `IterativeBatchDecoder` uses `decode_iterative` with its
+caller-selected cap and returns messages. For `LdpcBatchDecoder` see
+[Batch clauses](#batch-clauses).
+
 ## Notation
 
 Edge $e$ joins check $c$ and variable $v$. $L_v$ is the channel LLR of
@@ -324,6 +349,14 @@ normal rate 1/2 over BPSK AWGN, under `LayeredConfig::nr_5g` and
 `LayeredConfig::dvb_t2`.
 
 ## Evidence
+
+[`batch_soft_decoder_contract`](../../crates/gf2-coding/tests/batch_soft_decoder_contract.rs)
+asserts noisy-word correction, agreement of both soft entry points and batch
+results, and consistent success metadata for each soft-decoder implementation.
+It holds the LDPC codeword and outcome to `decode_to_codeword` at the
+shared cap for each algorithm and both early-termination settings, and the
+rate-matched NR soft results to `decode_iterative` at that cap for default
+and custom algorithms and scales.
 
 [`ldpc_check_update_contract`](../../crates/gf2-coding/tests/ldpc_check_update_contract.rs)
 asserts the check-node rules against a scalar reference on ordinary inputs,

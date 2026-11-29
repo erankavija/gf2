@@ -16,5 +16,5 @@ _No invariants declared._
 - Use `jit issue status`, `jit query available`, and the dependency graph to select and sequence work.
 - Link a document that exists only on a branch with `jit doc add` pinned to a branch commit (`--commit`), and re-link it unpinned when it lands.
 - A branch lands by the landing flow in `dev/index.md`, which defines each step, including the merged-tree step. A code-producing issue carries the `landed` gate through the `code-task` preset.
-- A lead runs `scripts/tracker-snapshot` after each landing, and the steward at the end of a session. `scripts/tracker-snapshot --push` also pushes the store to its home; without `--push` it commits locally, and `git -C .jit push origin main` sends the commits.
+- Tracker changes are committed at will with `scripts/tracker-snapshot`. `scripts/tracker-snapshot --push` also pushes the store to its home; without `--push` it commits locally, and `git -C .jit push origin main` sends the commits.
 - Run the configured gates before completing an issue; a passing review placeholder is advisory evidence only.

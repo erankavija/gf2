@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Freeze retained pilot cells with whole-pilot resolution and fixed effect margins.
 
-The accepted pilot's widest relative interval half-width sets the resolution
+The completed pilot's widest relative interval half-width sets the resolution
 floor. A supplied resolution may raise it; every margin must exceed one plus
 that floor. Outputs live under the repository's target/ directory.
 """
@@ -60,35 +60,26 @@ def main():
     with open(pilot_dir / "receipt.json", "rb") as handle:
         receipt_bytes = handle.read()
     receipt_sha = hashlib.sha256(receipt_bytes).hexdigest()
-    with open(pilot_dir / "acceptance-summary.json") as handle:
+    with open(pilot_dir / "run-summary.json") as handle:
         summary = json.load(handle)
     with open(args.pilot_addendum) as handle:
         addendum = json.load(handle)
     receipt = json.loads(receipt_bytes)
 
     if summary["receipt_sha256"] != receipt_sha:
-        raise SystemExit("acceptance summary evaluates a different receipt")
-    if summary["label"] != "pilot" or summary["verdict"] != "accepted":
-        raise SystemExit("resolution evidence must be an accepted pilot")
+        raise SystemExit("run summary describes a different receipt")
+    if summary["label"] != "pilot" or summary["verdict"] != "complete":
+        raise SystemExit("resolution evidence must be a completed pilot")
     if receipt["family_id"] != addendum["family"]["id"]:
         raise SystemExit("pilot belongs to another family")
 
     family = summary["family"]
-    # The summary schema fixes whether family_alpha names the total or attempt allocation.
-    LEGACY_ACCEPTANCE_SCHEMA = "zen3-benchmark-acceptance-v1"
-    if summary["schema"] == LEGACY_ACCEPTANCE_SCHEMA:
-        family_line = (
-            f"family         {family['family_id']}: {family['comparisons']} ledger comparisons, "
-            f"attempt alpha {family['family_alpha']}, per-comparison confidence "
-            f"{family['per_comparison_confidence']}"
-        )
-    else:
-        family_line = (
-            f"family         {family['family_id']}: {family['comparisons']} ledger comparisons, "
-            f"family-wise alpha {family['family_alpha']}, attempt alpha {family['attempt_alpha']}, "
-            f"corrected alpha {family['corrected_alpha']}, per-comparison confidence "
-            f"{family['per_comparison_confidence']}"
-        )
+    family_line = (
+        f"family         {family['family_id']}: {family['comparisons']} ledger comparisons, "
+        f"family-wise alpha {family['family_alpha']}, attempt alpha {family['attempt_alpha']}, "
+        f"corrected alpha {family['corrected_alpha']}, per-comparison confidence "
+        f"{family['per_comparison_confidence']}"
+    )
     lines = [
         f"pilot receipt  {receipt_path}",
         f"receipt sha256 {receipt_sha}",

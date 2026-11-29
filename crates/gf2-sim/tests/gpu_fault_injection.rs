@@ -141,11 +141,8 @@ fn test_kernel_error_injector_trigger_on_first_call() {
 
 #[test]
 fn test_kernel_error_injector_custom_params() {
-    let inj = KernelErrorInjector::new(Identity, 1).with_launch_params(
-        301,
-        "bcjr_decode",
-        "gfx908 blob missing",
-    );
+    let inj =
+        KernelErrorInjector::new(Identity, 1).with_launch_params(9, "bcjr_decode", "block_x=2048");
     let err = inj
         .process(&TinyBatch(0), &mut ())
         .expect_err("must inject KernelLaunch");
@@ -155,9 +152,9 @@ fn test_kernel_error_injector_custom_params() {
             kernel,
             ref args,
         }) => {
-            assert_eq!(hip_code, 301);
+            assert_eq!(hip_code, 9);
             assert_eq!(kernel, "bcjr_decode");
-            assert_eq!(args, "gfx908 blob missing");
+            assert_eq!(args, "block_x=2048");
         }
         other => panic!("expected KernelLaunch with custom params, got {other:?}"),
     }

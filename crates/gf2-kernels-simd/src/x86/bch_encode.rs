@@ -275,6 +275,9 @@ const FOLD_PAIRS: usize = crate::bch_encode::FOLD_MAX_ACCUMULATORS / 2;
 
 /// The chunk fold for constants of `W` words and `accumulators` accumulators,
 /// inlined into each call site so that a constant count unrolls.
+///
+/// # Safety
+/// Requires the processor features of [`fold_chunks_pclmul`].
 #[inline(always)]
 unsafe fn fold_chunks_pclmul_words<const W: usize>(
     accumulators: usize,

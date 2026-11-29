@@ -63,27 +63,6 @@ unsafe fn extract_quad_lo(r_lo: __m256i, r_hi: __m256i) -> (u64, u64, u64, u64) 
     )
 }
 
-/// Extract the high 64 bits of each 128-bit lane of two YMM registers.
-///
-/// # Safety
-///
-/// The host supports AVX2, VPCLMULQDQ, PCLMULQDQ and SSE4.1. Every argument is
-/// a value, so no pointer, length or aliasing condition applies.
-#[allow(dead_code)]
-#[inline(always)]
-unsafe fn extract_quad_hi(r_lo: __m256i, r_hi: __m256i) -> (u64, u64, u64, u64) {
-    let lane0 = _mm256_extracti128_si256::<0>(r_lo);
-    let lane1 = _mm256_extracti128_si256::<1>(r_lo);
-    let lane2 = _mm256_extracti128_si256::<0>(r_hi);
-    let lane3 = _mm256_extracti128_si256::<1>(r_hi);
-    (
-        _mm_extract_epi64::<1>(lane0) as u64,
-        _mm_extract_epi64::<1>(lane1) as u64,
-        _mm_extract_epi64::<1>(lane2) as u64,
-        _mm_extract_epi64::<1>(lane3) as u64,
-    )
-}
-
 /// Inner loop body: process one block of 4 elements via YMM-resident
 /// reduction and the static byte-shift `SHIFT`. Caller selects `SHIFT` from
 /// `degree / 8`.

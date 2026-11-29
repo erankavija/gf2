@@ -60,8 +60,7 @@ pub struct ShiftFunnelFns {
 pub fn detect() -> Option<ShiftFunnelFns> {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        use std::arch::is_x86_feature_detected;
-        if is_x86_feature_detected!("bmi2") {
+        if crate::cpu_features::has_bmi2() {
             return Some(ShiftFunnelFns {
                 shift_left_funnel: shift_left_funnel_bmi2_safe,
                 shift_right_funnel: shift_right_funnel_bmi2_safe,

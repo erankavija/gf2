@@ -444,6 +444,10 @@ pub const FILLER_LLR: f32 = 15.0;
 /// 3. BP decode on the full mother code H.
 /// 4. Extract target_k message bits.
 ///
+/// The [`SoftDecoder`] entry points use [`Nr5gRateMatchedDecoder::new`]'s
+/// configuration and [`SOFT_DECODE_MAX_ITERATIONS`]. A
+/// [`Nr5gRateMatchedDecoder`] can select another algorithm or scale.
+///
 /// # Examples
 ///
 /// ```
@@ -571,6 +575,18 @@ impl Nr5gRateMatchedCode {
         message.copy_bits(0, decoded_codeword, 0, self.params.target_k);
     }
 
+    /// Runs a mother-code decoder and projects its decision into the transmitted
+    /// message coordinates, preserving the mother code's convergence metadata.
+    fn decode_with(
+        &self,
+        channel_llrs: &[Llr],
+        decode: impl FnOnce(&[Llr]) -> DecoderResult,
+    ) -> DecoderResult {
+        let mut result = decode(&self.prepare_llrs(channel_llrs));
+        result.decoded_bits = self.extract_message(&result.decoded_bits);
+        result
+    }
+
     /// Extracts target_k message bits from a full decoded codeword.
     ///
     /// The message is the first target_k bits of the [layout](Self#layout).
@@ -619,8 +635,9 @@ impl SoftDecoder for Nr5gRateMatchedCode {
     }
 }
 
-/// Iteration cap of `decode_soft` and `decode_soft_with_result` on the
-/// rate-matched types.
+/// Belief-propagation iteration cap for [`SoftDecoder`] on [`LdpcDecoder`]
+/// and the rate-matched NR types. [`IterativeSoftDecoder`] and
+/// [`LdpcDecoder::decode_to_codeword`] accept a caller-selected cap.
 pub const SOFT_DECODE_MAX_ITERATIONS: usize = 50;
 
 /// Default normalized min-sum scaling factor for check-to-variable messages.
@@ -639,7 +656,7 @@ pub struct Nr5gRateMatchedDecoder {
 }
 
 impl Nr5gRateMatchedDecoder {
-    /// Creates a new rate-matched decoder with default normalized min-sum (α=0.75).
+    /// Creates a decoder with normalized min-sum (α=0.75) and early termination.
     ///
     /// # Complexity
     ///
@@ -705,11 +722,14 @@ impl SoftDecoder for Nr5gRateMatchedDecoder {
     }
 
     fn decode_soft(&self, llrs: &[Llr]) -> BitVec {
-        self.rm_code.decode_soft(llrs)
+        self.decode_soft_with_result(llrs).decoded_bits
     }
 
+    /// Runs the configured mother-code decoder at [`SOFT_DECODE_MAX_ITERATIONS`]
+    /// in a fresh workspace and reports its outcome before message extraction.
     fn decode_soft_with_result(&self, llrs: &[Llr]) -> DecoderResult {
-        self.rm_code.decode_soft_with_result(llrs)
+        self.rm_code
+            .decode_with(llrs, |full| self.inner.decode_soft_with_result(full))
     }
 }
 
@@ -717,31 +737,9 @@ impl IterativeSoftDecoder for Nr5gRateMatchedDecoder {
     /// The cap of zero behaves as in [`LdpcDecoder::decode_codeword_into`], over
     /// the de-rate-matched mother-code LLRs.
     fn decode_iterative(&mut self, llrs: &[Llr], max_iterations: usize) -> DecoderResult {
-        assert_eq!(
-            llrs.len(),
-            self.rm_code.params.target_n,
-            "LLR length {} must equal target_n = {}",
-            llrs.len(),
-            self.rm_code.params.target_n
-        );
-
-        let full_llrs = self.rm_code.prepare_llrs(llrs);
-
-        // decode_to_codeword returns all N bits: the message extraction uses
-        // natural column ordering (positions 0..target_k), not the
-        // RREF-determined systematic positions of LdpcDecoder::decode_iterative.
-        let mother_result = self.inner.decode_to_codeword(&full_llrs, max_iterations);
-
-        let mut message = BitVec::with_capacity(self.rm_code.params.target_k);
-        self.rm_code
-            .natural_order_message_into(&mother_result.decoded_bits, &mut message);
-
-        DecoderResult::new(
-            message,
-            mother_result.iterations,
-            mother_result.converged,
-            mother_result.syndrome_check_passed,
-        )
+        self.rm_code.decode_with(llrs, |full| {
+            self.inner.decode_to_codeword(full, max_iterations)
+        })
     }
 
     fn last_iteration_count(&self) -> usize {

@@ -167,15 +167,15 @@ def test_freezer_uses_dropped_cells_in_its_resolution_floor(request, tmp_path, d
     pilot.mkdir(parents=True)
     request.addfinalizer(lambda: shutil.rmtree(pilot, ignore_errors=True))
     write(pilot / "receipt.json", {"family_id": "fixture"})
-    summary = {"schema": "zen3-benchmark-acceptance-v2", "receipt_sha256": digest(pilot / "receipt.json"),
-               "label": "pilot", "verdict": "accepted", "campaign_id": "fixture-pilot",
+    summary = {"schema": "zen3-benchmark-run-summary-v1", "receipt_sha256": digest(pilot / "receipt.json"),
+               "label": "pilot", "verdict": "complete", "campaign_id": "fixture-pilot",
                "family": {"family_id": "fixture", "comparisons": 2, "family_alpha": 0.05,
                           "attempt_alpha": 0.025, "corrected_alpha": 0.0125,
                           "per_comparison_confidence": 0.9875},
                "cells": [{"cell_id": name, "pairs": 12,
                           "interval": {"estimate": 1.0, "lower": 1.0 - width, "upper": 1.0 + width}}
                          for name, width in [("keep", 0.01), ("drop", dropped_width)]]}
-    write(pilot / "acceptance-summary.json", summary)
+    write(pilot / "run-summary.json", summary)
     addendum = {"family": {"id": "fixture"}, "frozen": {},
                 "effect": {"worthwhile_speedup": 1.1, "equivalence_margin": 1.1, "material_gap_threshold": None},
                 "cells": [{"cell_id": name, "role": "exploratory"} for name in ("keep", "drop")]}
@@ -219,7 +219,7 @@ def test_confirmation_plans_only_retained_cells_and_preserves_the_freeze(tmp_pat
 
 
 def literal_relative(path):
-    """The shared validator's rule for a repository path in an addendum."""
+    """The runner's rule for a repository path in an addendum."""
     parts = Path(path).parts
     return bool(path) and not Path(path).is_absolute() and all(
         part not in ("..", ".", "/") for part in parts) and not any(c in path for c in "*?[]")
@@ -233,9 +233,9 @@ def test_frozen_addendum_names_an_absolute_pilot_by_repository_relative_path():
         pilot = scratch / "pilot"
         pilot.mkdir()
         write(pilot / "receipt.json", {"family_id": "fixture"})
-        write(pilot / "acceptance-summary.json", {
-            "schema": "zen3-benchmark-acceptance-v2", "receipt_sha256": digest(pilot / "receipt.json"),
-            "label": "pilot", "verdict": "accepted", "campaign_id": "fixture-pilot",
+        write(pilot / "run-summary.json", {
+            "schema": "zen3-benchmark-run-summary-v1", "receipt_sha256": digest(pilot / "receipt.json"),
+            "label": "pilot", "verdict": "complete", "campaign_id": "fixture-pilot",
             "family": {"family_id": "fixture", "comparisons": 1, "family_alpha": 0.05,
                        "attempt_alpha": 0.05, "corrected_alpha": 0.05, "per_comparison_confidence": 0.95},
             "cells": [{"cell_id": "keep", "pairs": 12,
@@ -282,11 +282,11 @@ def closing_pilot(tmp_path, name, ratio):
                                    "campaign_id": name, "label": "pilot",
                                    "host": {"hostname": "fixture", "cpu_model": "fixture CPU"},
                                    "cells": receipt_cells})
-    write(pilot / "acceptance-summary.json", {
+    write(pilot / "run-summary.json", {
         "receipt_sha256": digest(pilot / "receipt.json"), "campaign_id": name,
         "family": {"family_id": declaration["family"]["id"]},
-        "label": "pilot", "verdict": "accepted", "qualifies": False,
-        "findings": [], "cells": summary_cells})
+        "label": "pilot", "verdict": "complete",
+        "cells": summary_cells})
     return pilot, quality_dir
 
 
@@ -301,6 +301,7 @@ def test_closing_table_keeps_pilots_separate_and_never_confirms_a_pilot(tmp_path
     assert current.count("lead preserved in pilot") == 2
     assert "gf2 does not meet AFF3CT" in historical
     assert "regressed / pilot" in current and "improved / pilot" in historical
+    assert "Runner label: pilot; verdict: complete.\n\n| Cell |" in table
     assert "gf2 time / AFF3CT time" in table
     assert digest(primary / "receipt.json") in current
     assert digest(history / "receipt.json") in historical
@@ -312,11 +313,11 @@ def test_closing_table_keeps_pilots_separate_and_never_confirms_a_pilot(tmp_path
 def test_closing_table_checks_receipt_binding_and_quality_inputs(tmp_path):
     pilot, quality = closing_pilot(tmp_path, "primary", 0.5)
     closing = load("closing-table")
-    summary = read(pilot / "acceptance-summary.json")
-    write(pilot / "acceptance-summary.json", {**summary, "receipt_sha256": "0" * 64})
+    summary = read(pilot / "run-summary.json")
+    write(pilot / "run-summary.json", {**summary, "receipt_sha256": "0" * 64})
     with pytest.raises(ValueError, match="different receipt"):
         closing.render(pilot, [], quality)
-    write(pilot / "acceptance-summary.json", summary)
+    write(pilot / "run-summary.json", summary)
     path = quality / "gf2-nms-f32-dvb-t2-r12.json"
     write(path, {**read(path), "frame_errors": 3})
     with pytest.raises(ValueError, match="quality.*differs"):

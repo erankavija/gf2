@@ -2,15 +2,13 @@
 //! stages every executable before preparation. Each handoff names one immutable
 //! session; only run-session executes measurement or composition, under the
 //! inherited full-host flock. Finalization observes wrapper return and release
-//! before publishing terminal evidence. After a `complete` terminal,
-//! `publish-campaign` copies the validated stage to its repository
-//! destinations.
+//! before publishing terminal evidence. Completed profiles and records export
+//! under target/; the run stage retains its authoritative journal.
 #![deny(unsafe_code)]
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -145,7 +143,7 @@ enum HostObservationRole {
     /// Retained data that gates neither admission nor resume.
     Descriptive,
 }
-/// Protocol §7 host admission. Driver and validator both require this exact
+/// Protocol §7 host admission. The driver requires this exact
 /// declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -289,9 +287,8 @@ struct ImportedOwner {
 }
 /// The committed declaration of one campaign: its issue, which also forms the
 /// run-ID prefix `gf2-<issue>-`, protocol, producing-input manifest, measured
-/// owners with their cell counts, imported owners, and whether publication
-/// emits an evidence index. The launcher, this driver and the independent
-/// validator locate it with [`locate_campaign_declaration`] and identify the
+/// owners with their cell counts and imported owners. The launcher and driver
+/// locate it with [`locate_campaign_declaration`] and identify the
 /// recorded declaration by its digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -302,7 +299,6 @@ struct CampaignDeclaration {
     producing_manifest: String,
     measured_owners: Vec<MeasuredOwner>,
     imported_owners: Vec<ImportedOwner>,
-    evidence_index: bool,
     /// SHA-256 of the located declaration file.
     #[serde(skip)]
     sha256: Option<Sha256Digest>,
@@ -407,6 +403,7 @@ impl CampaignDeclaration {
     fn total_cells(&self) -> u64 {
         self.measured_owners.iter().map(|owner| owner.cells).sum()
     }
+    #[cfg(test)]
     fn imported(&self, name: &str) -> Option<&ImportedOwner> {
         self.imported_owners
             .iter()
@@ -428,22 +425,7 @@ impl CampaignDeclaration {
             .iter()
             .any(|measured| measured.name == owner)
     }
-    /// The declared owners in composition order, each with the
-    /// repository-relative path of its published envelope: the run-named
-    /// owner envelope of a measured owner, the committed envelope of an
-    /// imported one.
-    fn published_owners(&self, layout: &RepositoryLayout) -> Vec<(Owner, String)> {
-        self.owners()
-            .into_iter()
-            .map(|owner| {
-                let path = self.imported(owner.as_str()).map_or_else(
-                    || layout.owner(owner),
-                    |imported| imported.envelope.path.clone(),
-                );
-                (owner, path)
-            })
-            .collect()
-    }
+
     /// Staged process identifiers with their fixed arguments: each measured
     /// owner's producer in declaration order, then the composer and driver.
     fn processes(&self) -> Vec<(String, Vec<String>)> {
@@ -491,7 +473,6 @@ struct CampaignConfig {
     processes: Vec<ProcessDescriptor>,
     runtime: CanonicalJson,
     protocol: ArtifactIdentity,
-    validator: ArtifactIdentity,
     receipt: String,
     affinity: CpuAffinity,
     source_tree: String,
@@ -675,12 +656,8 @@ impl<'a> RecordedSource<'a> {
         })
     }
 }
-/// The independent validator. Its recorded identity is informational: the
-/// driver runs the validator of the checkout it executes in, and behavior
-/// identity comparisons exclude it, since checking is not measurement.
-const VALIDATOR: &str = "dev/scripts/validate-tuning-extent-campaign.py";
 /// Refuses unless `observed` carries the `recorded` digest of every `kind`
-/// input other than [`VALIDATOR`], naming the first input that differs.
+/// input, naming the first input that differs.
 fn require_recorded(
     kind: &str,
     observed: &BTreeMap<String, String>,
@@ -692,7 +669,7 @@ fn require_recorded(
     match observed
         .keys()
         .chain(recorded.keys())
-        .find(|path| path.as_str() != VALIDATOR && observed.get(*path) != recorded.get(*path))
+        .find(|path| observed.get(*path) != recorded.get(*path))
     {
         None => Ok(()),
         Some(path) => Err(invalid(format!(
@@ -1159,7 +1136,6 @@ struct BootstrapInputs {
     runtime: CanonicalJson,
     processes: Vec<ProcessDescriptor>,
     protocol: ArtifactIdentity,
-    validator: ArtifactIdentity,
     affinity: CpuAffinity,
     staging: ArtifactIdentity,
     producing_manifest: ArtifactIdentity,
@@ -1170,7 +1146,7 @@ impl BootstrapInputs {
     /// The inputs of a retry of `recorded`, the interrupted preparation this
     /// session retries. Refuses a differing staged executable or behavior
     /// source by name, then cites the checkout observations, the other build
-    /// inputs, the producing manifest and the validator of `recorded`, which
+    /// inputs and the producing manifest of `recorded`, which
     /// decide nothing, so that [`PreparationStore::begin`] compares the rest.
     fn retrying(mut self, recorded: &Self) -> io::Result<Self> {
         let executables = |inputs: &Self| -> BTreeMap<String, String> {
@@ -1189,7 +1165,6 @@ impl BootstrapInputs {
         self.revision.clone_from(&recorded.revision);
         self.tree.clone_from(&recorded.tree);
         self.behavior.clone_from(&recorded.behavior);
-        self.validator.clone_from(&recorded.validator);
         self.producing_manifest
             .clone_from(&recorded.producing_manifest);
         self.build_inputs.clone_from(&recorded.build_inputs);
@@ -1214,7 +1189,7 @@ fn bootstrap_inputs(
     let producing = ProducingInputs::read_at(Path::new("."), &declaration.producing_manifest)?;
     let behavior = ProducingInputs::hashes_at(Path::new("."), &producing.behavior_sources)?;
     let receipt = format!(
-        "target/benchmarks/tuning_profiles/{}.md",
+        "target/benchmarks/tuning_profiles/{}/receipt.md",
         campaign_id.as_str()
     );
     let runtime = CanonicalJson::from_serializable(&host_runtime(&receipt, source_dirty)?)?;
@@ -1240,7 +1215,6 @@ fn bootstrap_inputs(
         runtime,
         processes,
         protocol: artifact(&repository.join(&declaration.protocol))?,
-        validator: artifact(&repository.join(VALIDATOR))?,
         affinity,
         staging: artifact(&channels.stage.join("staging-manifest.json"))?,
         producing_manifest: artifact(Path::new(&declaration.producing_manifest))?,
@@ -1330,7 +1304,7 @@ fn prepare(
     let campaign_id = Token::new(campaign_id)?;
     if campaign_complete(&channels, &campaign_id)? {
         return Err(invalid(
-            "campaign is complete; publish-campaign finishes its repository publication",
+            "campaign is complete; generated profiles remain in its stage",
         ));
     }
     let session_id = Token::new(session_id)?;
@@ -1360,7 +1334,6 @@ fn prepare(
         runtime,
         processes,
         protocol,
-        validator,
         affinity,
         producing_manifest,
         build_inputs,
@@ -1471,7 +1444,6 @@ fn prepare(
             processes,
             runtime,
             protocol,
-            validator,
             receipt,
             affinity: affinity.clone(),
             source_tree: tree,
@@ -1767,7 +1739,7 @@ fn make_receipt(
         responses,
     )
 }
-/// Publishes the archived raw result index and complete owner decisions, then
+/// Publishes the run raw result index and complete owner decisions, then
 /// the receipt that pins both by digest.
 fn publish_receipt_documents<'a>(
     stage: &Path,
@@ -1784,7 +1756,7 @@ fn publish_receipt_documents<'a>(
     Ok(())
 }
 /// Stage file listing every accepted raw key; archived beside the checkpoints
-/// so the committed receipt stays bounded by the declared grid.
+/// so the run receipt stays bounded by the declared grid.
 const RAW_RESULT_INDEX: &str = "raw-result-index.md";
 /// Stage file holding the complete owner responses, raw timing windows
 /// included; archived and pinned by digest from the receipt.
@@ -1807,12 +1779,8 @@ fn summarize_samples(value: &mut Value) {
 }
 /// The owner responses as the receipt shows them: each embedded decisions
 /// document with its raw window arrays summarized, and each artifact named by
-/// its archived path instead of its stage path.
-fn receipt_decisions(
-    responses: &[OwnerResponse],
-    stage: &Path,
-    layout: &RepositoryLayout,
-) -> io::Result<Vec<Value>> {
+/// its path relative to the stage.
+fn receipt_decisions(responses: &[OwnerResponse], stage: &Path) -> io::Result<Vec<Value>> {
     responses
         .iter()
         .map(|response| {
@@ -1837,7 +1805,7 @@ fn receipt_decisions(
                 .to_str()
                 .ok_or_else(|| invalid("non-UTF-8 owner artifact path"))?
                 .to_owned();
-                *path = Value::String(format!("{}/{relative}", layout.archive()));
+                *path = Value::String(relative);
             }
             Ok(value)
         })
@@ -1858,7 +1826,7 @@ fn raw_result_index<'a>(units: impl Iterator<Item = &'a LaunchUnit>) -> String {
     }
     index
 }
-/// Stage files the receipt and the evidence index cite, with their labels, in
+/// Stage files the receipt cites, with their labels, in
 /// citation order. Every one is immutable once the receipt is rendered.
 fn cited_sources(
     declaration: &CampaignDeclaration,
@@ -1910,19 +1878,12 @@ fn cited_sources(
     Ok(sources)
 }
 /// The `| label | path | SHA-256 |` rows of cited stage files, each at its
-/// publication destination.
-fn cited_rows(
-    stage: &Path,
-    layout: &RepositoryLayout,
-    declaration: &CampaignDeclaration,
-    sources: &[(String, String)],
-) -> io::Result<String> {
+/// path relative to the stage.
+fn cited_rows(stage: &Path, sources: &[(String, String)]) -> io::Result<String> {
     let mut rows = String::new();
     for (label, source) in sources {
-        let destination = destination_for(layout, declaration, source)
-            .ok_or_else(|| invalid("a cited stage file has no publication destination"))?;
         rows.push_str(&format!(
-            "| {label} | `{destination}` | `{}` |\n",
+            "| {label} | `{source}` | `{}` |\n",
             Sha256Digest::of(&fs::read(stage.join(source))?).as_str()
         ));
     }
@@ -1984,10 +1945,10 @@ impl ReceiptFacts {
     }
 }
 /// The receipt: fixed sections, the owner decisions with raw windows
-/// summarized, and the digests of the archived raw result index and complete
+/// summarized, and the digests of the run raw result index and complete
 /// owner decisions. Its size is bounded by the declared grid, not by the
 /// accepted-result or timing-window count. It names files only by
-/// repository-relative committed paths or archived paths with their SHA-256.
+/// paths relative to the stage with their SHA-256.
 fn render_receipt(
     facts: &ReceiptFacts,
     stage: &Path,
@@ -1995,15 +1956,12 @@ fn render_receipt(
     index: &[u8],
     decisions: &[u8],
 ) -> io::Result<String> {
-    let layout = RepositoryLayout {
-        id: &facts.campaign_id,
-    };
     let decisions_lead = if facts.declaration.measures(Owner::Core) {
         "GEMM row/column decisions are joint; dot chunk decisions cite this campaign. Owner projections preserve ties, schedule plateaus, cross-stratum conflicts, conditional M4RM decisions and fallbacks"
     } else {
         "Owner projections preserve every field's extent decision"
     };
-    let mut receipt=format!("# Extent calibration {}\n\n## Campaign identity and protocol\n\nProtocol: `{}`; SHA-256 `{}`. Declaration: `{}`; SHA-256 `{}`. Producing commit: `{}`.\n\n## Section-specific provenance and assembly\n\nThe campaign record, owner responses and composition record listed under cited evidence hold the runtime observations, executable and behavior identities, and strict codec evidence.\n\n## Grids, controls, and seed allocation\n\nThe immutable owner manifests listed under cited evidence contain every acquisition slot and opaque owner case. Each accepted payload contains its full seed, fixture, route and semantic witness.\n\n## Coverage, accounting, and resume history\n\nThe execution journal, pinned by its row in the committed checksum manifest `{}`, and the checkpoint manifest are authoritative for attempts, accepted results, sessions, lock observations, censored intervals, and orchestration.\n\n## Effective routes and semantic witnesses\n\nEach accepted raw payload resolves through the archived raw result index.\n\n## Raw samples and uncertainty\n\nEvery raw key resolves through the receipt projection's raw_artifacts; five timing windows, calls and elapsed nanoseconds remain in each timed record.\n\n## Argmin and threshold decisions\n\n{}:\n\n```json\n{}\n```\n\n## Owner and complete validation\n\nOwner responses record strict owner-only reopen. Composition preserves each complete section wrapper. Independent validation recomputes the estimators and evidence accounting.\n\n## Limitations\n\nMeasured choices are conditional on this host, declared grid, controls, and protocol. Unmeasured leaves remain omissions. Timing intervals are empirical measurements, not Monte Carlo probability estimates.\n\n",facts.campaign_id,facts.declaration.protocol,facts.protocol_sha256.as_str(),facts.declaration_path,facts.declaration_sha256.as_str(),facts.source_revision,layout.checksum(),decisions_lead,serde_json::to_string_pretty(&receipt_decisions(responses, stage, &layout)?).map_err(invalid)?);
+    let mut receipt=format!("# Extent calibration {}\n\n## Campaign identity and protocol\n\nProtocol: `{}`; SHA-256 `{}`. Declaration: `{}`; SHA-256 `{}`. Producing commit: `{}`.\n\n## Section-specific provenance and assembly\n\nThe campaign record, owner responses and composition record listed under cited evidence hold the runtime observations, executable and behavior identities, and strict codec evidence.\n\n## Grids, controls, and seed allocation\n\nThe immutable owner manifests listed under cited evidence contain every acquisition slot and opaque owner case. Each accepted payload contains its full seed, fixture, route and semantic witness.\n\n## Coverage, accounting, and resume history\n\nThe execution journal `{}`, and the checkpoint manifest are authoritative for attempts, accepted results, sessions, lock observations, censored intervals, and orchestration.\n\n## Effective routes and semantic witnesses\n\nEach accepted raw payload resolves through the run raw result index.\n\n## Raw samples and uncertainty\n\nEvery raw key resolves through the receipt projection's raw_artifacts; five timing windows, calls and elapsed nanoseconds remain in each timed record.\n\n## Argmin and threshold decisions\n\n{}:\n\n```json\n{}\n```\n\n## Owner and complete validation\n\nOwner responses record strict owner-only reopen. Composition preserves each complete section wrapper. The driver checks fresh child results and completed bundles before finalization.\n\n## Limitations\n\nMeasured choices are conditional on this host, declared grid, controls, and protocol. Unmeasured leaves remain omissions. Timing intervals are empirical measurements, not Monte Carlo probability estimates.\n\n",facts.campaign_id,facts.declaration.protocol,facts.protocol_sha256.as_str(),facts.declaration_path,facts.declaration_sha256.as_str(),facts.source_revision,"execution.log",decisions_lead,serde_json::to_string_pretty(&receipt_decisions(responses, stage)?).map_err(invalid)?);
     if !facts.declaration.imported_owners.is_empty() {
         receipt.push_str("## Imported owners\n\n");
         for imported in &facts.declaration.imported_owners {
@@ -2016,13 +1974,8 @@ fn render_receipt(
             ));
         }
     }
-    receipt.push_str("## Cited evidence\n\nArchived paths lie in the host-local evidence archive that the committed checksum manifest pins.\n\n| Evidence | Path | SHA-256 |\n|---|---|---|\n");
-    receipt.push_str(&cited_rows(
-        stage,
-        &layout,
-        &facts.declaration,
-        &facts.cited,
-    )?);
+    receipt.push_str("## Cited evidence\n\nPaths are relative to this run stage.\n\n| Evidence | Path | SHA-256 |\n|---|---|---|\n");
+    receipt.push_str(&cited_rows(stage, &facts.cited)?);
     receipt.push_str("\n## Raw result index\n\n");
     receipt.push_str(&format!("Preparation CPU affinity: `{}`. Held-lock observations are recorded in each session journal and must equal this set.\n\n",facts.affinity));
     for ([owner, protocol, behavior, executable], response) in facts.owners.iter().zip(responses) {
@@ -2039,109 +1992,16 @@ fn render_receipt(
     let counts = &facts.counts;
     receipt.push_str(&format!("Accepted accounting: {} cells, {} probes, {} timed children, {} accepted results, {} raw windows, {} timing progress records. Observed {} attempts, {} orchestration actions, {} sessions at the receipt projection journal_sequence. Later finalization and resume events remain in the authoritative journal.\n\n",counts.cells,counts.probes,counts.timed_children,counts.accepted_results,counts.windows,counts.progress_records,facts.attempts,facts.orchestration,facts.sessions));
     receipt.push_str(&format!(
-        "The archived `{}/{RAW_RESULT_INDEX}` lists every accepted raw key with its field, stratum, candidate and task; SHA-256 `{}`.\n",
-        layout.archive(),
+        "The run file `{}/{RAW_RESULT_INDEX}` lists every accepted raw key with its field, stratum, candidate and task; SHA-256 `{}`.\n",
+        ".",
         Sha256Digest::of(index).as_str()
     ));
     receipt.push_str(&format!(
-        "The archived `{}/{OWNER_DECISIONS}` holds the complete owner decisions, every raw timing window included; SHA-256 `{}`. The decisions above replace each raw `samples` array with its `sample_count`.\n",
-        layout.archive(),
+        "The run file `{}/{OWNER_DECISIONS}` holds the complete owner decisions, every raw timing window included; SHA-256 `{}`. The decisions above replace each raw `samples` array with its `sample_count`.\n",
+        ".",
         Sha256Digest::of(decisions).as_str()
     ));
     Ok(receipt)
-}
-/// The campaign identities the evidence index states.
-struct EvidenceIdentity<'a> {
-    campaign_id: &'a str,
-    protocol_sha256: &'a Sha256Digest,
-    source_revision: &'a str,
-    declaration_path: &'a str,
-    declaration_sha256: &'a str,
-    imported: &'a [ImportedOwnerEvidence],
-    fixture_generators: &'a BTreeMap<String, FixtureGenerator>,
-}
-impl<'a> EvidenceIdentity<'a> {
-    fn of(config: &'a CampaignConfig, declaration: &CampaignDeclaration) -> io::Result<Self> {
-        let (declaration_path, declaration_sha256) =
-            declaration.recorded_in(&config.identity.behavior_sha256)?;
-        Ok(Self {
-            campaign_id: config.campaign_id.as_str(),
-            protocol_sha256: &config.protocol.sha256,
-            source_revision: &config.identity.source_revision,
-            declaration_path,
-            declaration_sha256,
-            imported: &config.imported_owners,
-            fixture_generators: &config.fixture_generators,
-        })
-    }
-}
-/// The evidence index committed beside the receipt: every cited stage file,
-/// the execution journal and every published or imported envelope, each at
-/// its repository path with its SHA-256.
-fn render_evidence_index(
-    stage: &Path,
-    identity: &EvidenceIdentity,
-    declaration: &CampaignDeclaration,
-) -> io::Result<String> {
-    let id = identity.campaign_id;
-    let layout = RepositoryLayout { id };
-    let mut text = format!(
-        "# Evidence index for {id}\n\nThe receipt [`{id}.md`]({id}.md) is checksum-pinned by [`{id}.sha256`]({id}.sha256). This index resolves the evidence the receipt cites, the execution journal and every envelope to its repository path and SHA-256.\n\nArchived paths live under `{}/`, which is host-local and git-ignored. The committed checksum manifest pins the archive through its `SHA256SUMS` and `execution.log` rows; `SHA256SUMS` lists every archived file.\n\n| Evidence | Path | SHA-256 |\n|---|---|---|\n| Protocol | `{}` at commit `{}` | `{}` |\n| Declaration | `{}` | `{}` |\n",
-        layout.archive(),
-        declaration.protocol,
-        identity.source_revision,
-        identity.protocol_sha256.as_str(),
-        identity.declaration_path,
-        identity.declaration_sha256,
-    );
-    text.push_str(&cited_rows(
-        stage,
-        &layout,
-        declaration,
-        &cited_sources(declaration, identity.imported, stage)?,
-    )?);
-    text.push_str(&format!(
-        "| Execution journal | `{}` | `{}` |\n",
-        layout.execution_log(),
-        Sha256Digest::of(&fs::read(stage.join("execution.log"))?).as_str()
-    ));
-    for owner in &declaration.measured_owners {
-        let source = owner.name.envelope();
-        text.push_str(&format!(
-            "| {} owner envelope | `{}` | `{}` |\n",
-            owner.owner.as_str(),
-            destination_for(&layout, declaration, &source)
-                .ok_or_else(|| invalid("owner envelope has no destination"))?,
-            Sha256Digest::of(&fs::read(stage.join(&source))?).as_str()
-        ));
-    }
-    for imported in &declaration.imported_owners {
-        text.push_str(&format!(
-            "| {} owner envelope (imported) | `{}` | `{}` |\n",
-            imported.owner.as_str(),
-            imported.envelope.path,
-            imported.envelope.sha256.as_str()
-        ));
-    }
-    text.push_str(&format!(
-        "| Complete envelope | `{}` | `{}` |\n| Receipt | `{}` | `{}` |\n\n",
-        layout.complete(),
-        Sha256Digest::of(&fs::read(stage.join("complete.json"))?).as_str(),
-        layout.receipt(),
-        Sha256Digest::of(&fs::read(stage.join("receipt.md"))?).as_str()
-    ));
-    for owner in &declaration.measured_owners {
-        if let Some(rng) = identity.fixture_generators.get(owner.name.as_str()) {
-            text.push_str(&format!(
-                "Owner `{}` draws its fixtures from `{}`, version `{}`.\n\n",
-                owner.owner.as_str(),
-                rng.implementation,
-                rng.version
-            ));
-        }
-    }
-    text.push_str("Re-validation on the producing host: `python3 dev/scripts/validate-tuning-extent-campaign.py --stage <stage> --publication <checkout>`.\n");
-    Ok(text)
 }
 fn candidate_directory(
     stage: &Path,
@@ -2753,7 +2613,6 @@ fn checksum_boundary(stage: &Path) -> io::Result<Vec<PathBuf>> {
             "session-writer.lock",
             "sessions",
             "artifact-publications",
-            REPOSITORY_PUBLICATION_DIR,
         ],
         &mut files,
     )?;
@@ -2768,35 +2627,7 @@ fn finish_checksum(store: SessionStore, log: &mut ExecutionLog) -> io::Result<()
     let identity = store.write_checksum(log, artifacts)?;
     store.retire(log, &identity)
 }
-/// Runs the independent validator with `arguments` after `--stage STAGE` and
-/// returns its stdout, which is also forwarded with its stderr.
-fn run_validator(validator: &Path, stage: &Path, arguments: &[&OsStr]) -> io::Result<Vec<u8>> {
-    let output = Command::new("python3")
-        .arg(validator)
-        .arg("--stage")
-        .arg(stage)
-        .args(arguments)
-        .output()?;
-    io::stdout().write_all(&output.stdout)?;
-    io::stderr().write_all(&output.stderr)?;
-    if !output.status.success() {
-        return Err(invalid("independent validation failed"));
-    }
-    Ok(output.stdout)
-}
-fn validator(config: &CampaignConfig, preterminal: bool) -> io::Result<()> {
-    let arguments: &[&OsStr] = if preterminal {
-        &[OsStr::new("--preterminal")]
-    } else {
-        &[]
-    };
-    run_validator(
-        &fs::canonicalize(VALIDATOR)?,
-        &config.channels.stage,
-        arguments,
-    )
-    .map(drop)
-}
+
 fn observed_failure(records: &[tuning_campaign_support::journal::JournalRecord]) -> bool {
     records.iter().any(|record| {
         record.details.get("driver_error").is_some()
@@ -2820,6 +2651,36 @@ fn observed_failure(records: &[tuning_campaign_support::journal::JournalRecord])
                     .is_some_and(|outcome| !outcome.accepts_result().unwrap_or(false)))
     })
 }
+/// Copies fresh run records and profiles to an untracked output directory.
+fn export_run(stage: &Path, output: &Path) -> io::Result<()> {
+    let mut files = Vec::new();
+    stage_files(
+        stage,
+        &["bin", "artifact-publications", "session-writer.lock"],
+        &mut files,
+    )?;
+    for source in files {
+        let destination = output.join(source.strip_prefix(stage).map_err(invalid)?);
+        fs::create_dir_all(
+            destination
+                .parent()
+                .ok_or_else(|| invalid("output has no parent"))?,
+        )?;
+        tuning_campaign_support::journal::atomic_replace(&destination, &fs::read(source)?)?;
+    }
+    println!("GF2_CAMPAIGN_OUTPUT={}", output.display());
+    Ok(())
+}
+
+fn export_complete_run(config: &CampaignConfig) -> io::Result<()> {
+    export_run(
+        &config.channels.stage,
+        Path::new("target/benchmarks/tuning_profiles")
+            .join(config.campaign_id.as_str())
+            .as_path(),
+    )
+}
+
 fn finalize(stage: &Path, session_id: &str, exit_code: i32) -> io::Result<SessionOutcome> {
     let config: CampaignConfig = read_json(&stage.join("campaign.json"))?;
     let descriptor: SessionDescriptor = read_json(&stage.join("active-session.json"))?;
@@ -2883,7 +2744,7 @@ fn finalize(stage: &Path, session_id: &str, exit_code: i32) -> io::Result<Sessio
         finish_checksum(store, &mut log)?;
         return Ok(SessionOutcome::Paused);
     }
-    let mut outcome = if exit_code == 0 {
+    let outcome = if exit_code == 0 {
         proposed
     } else {
         SessionOutcome::Failed
@@ -2900,19 +2761,11 @@ fn finalize(stage: &Path, session_id: &str, exit_code: i32) -> io::Result<Sessio
         for (bundle, manifest) in bundles.iter().zip(&manifests) {
             bundle.validate(manifest, true)?;
         }
-        if let Err(error) = validator(&config, true) {
-            log.append(
-                JournalEvent::DriverDiagnostic,
-                None,
-                json!({"validation_error":error.to_string()}),
-            )?;
-            outcome = SessionOutcome::Failed;
-        }
     }
     store.transition(&mut log, SessionTransition::Terminal { outcome })?;
     finish_checksum(store, &mut log)?;
     if outcome == SessionOutcome::Complete {
-        validator(&config, false)?;
+        export_complete_run(&config)?;
     }
     Ok(outcome)
 }
@@ -3009,370 +2862,20 @@ fn discover_preparation(stage: &Path) -> io::Result<()> {
     writeln!(output)?;
     output.flush()
 }
-const TUNING_EVIDENCE: &str = "target/benchmarks/tuning_profiles";
-/// Stage records small enough to commit in the session record. Every other
-/// published stage file, bulk evidence and the execution log included, goes
-/// to the git-ignored evidence archive.
-const COMMITTED_SESSION_RECORDS: [&str; 13] = [
-    "algebra-capability-report.json",
-    "algebra-list-grid.json",
-    "algebra-self-check.json",
-    "build/source-after.json",
-    "build/source-before.json",
-    "coding-capability-report.json",
-    "coding-list-grid.json",
-    "coding-self-check.json",
-    "composition.json",
-    "core-capability-report.json",
-    "core-list-grid.json",
-    "core-self-check.json",
-    "staging-manifest.json",
-];
-/// Protocol §9 repository destinations, all derived from the run ID.
-struct RepositoryLayout<'a> {
-    id: &'a str,
-}
-impl RepositoryLayout<'_> {
-    fn core_owner(&self) -> String {
-        format!("crates/gf2-core/data/tuning-profiles/{}.json", self.id)
-    }
-    fn algebra_owner(&self) -> String {
-        format!("crates/gf2-algebra/data/tuning-profiles/{}.json", self.id)
-    }
-    fn coding_owner(&self) -> String {
-        format!("crates/gf2-coding/data/tuning-profiles/{}.json", self.id)
-    }
-    /// The run-named envelope of a measured `owner`.
-    fn owner(&self, owner: Owner) -> String {
-        match owner {
-            Owner::Core => self.core_owner(),
-            Owner::Algebra => self.algebra_owner(),
-            Owner::Coding => self.coding_owner(),
-        }
-    }
-    fn complete(&self) -> String {
-        format!("{TUNING_EVIDENCE}/{}-complete.json", self.id)
-    }
-    fn receipt(&self) -> String {
-        format!("{TUNING_EVIDENCE}/{}.md", self.id)
-    }
-    fn evidence_index(&self) -> String {
-        format!("{TUNING_EVIDENCE}/{}-evidence.md", self.id)
-    }
-    fn checksum(&self) -> String {
-        format!("{TUNING_EVIDENCE}/{}.sha256", self.id)
-    }
-    fn session(&self) -> String {
-        format!("{TUNING_EVIDENCE}/{}-session", self.id)
-    }
-    fn archive(&self) -> String {
-        format!(".agents/campaign-evidence/{}", self.id)
-    }
-    fn execution_log(&self) -> String {
-        format!("{}/execution.log", self.archive())
-    }
-}
-/// Stage path of the evidence index rendered at publication.
-const EVIDENCE_INDEX: &str = "repository-publication/evidence-index.md";
-/// The protocol §9 destination of one published stage file: the measured
-/// envelopes and receipt to their committed rows, the declared small records,
-/// validation record and evidence index to committed paths, and every other
-/// stage file, an imported owner's staged copy included, to the same relative
-/// path in the archive. Staged executables under `bin/` are pinned by digest
-/// in the staging manifest and have no destination.
-fn destination_for(
-    layout: &RepositoryLayout,
-    declaration: &CampaignDeclaration,
-    source: &str,
-) -> Option<String> {
-    if let Some(owner) = Owner::ALL
-        .into_iter()
-        .find(|owner| owner.envelope() == source && declaration.measures(*owner))
-    {
-        return Some(layout.owner(owner));
-    }
-    Some(match source {
-        "complete.json" => layout.complete(),
-        "receipt.md" => layout.receipt(),
-        "repository-publication/validation.json" => {
-            format!("{}/validation.json", layout.session())
-        }
-        EVIDENCE_INDEX => layout.evidence_index(),
-        other if other.starts_with("bin/") => return None,
-        other if COMMITTED_SESSION_RECORDS.contains(&other) => {
-            format!("{}/{other}", layout.session())
-        }
-        other => format!("{}/{other}", layout.archive()),
-    })
-}
-/// Maps every published stage file to its [`destination_for`].
-fn repository_mapping(
-    stage: &Path,
-    layout: &RepositoryLayout,
-    declaration: &CampaignDeclaration,
-) -> io::Result<BTreeMap<String, String>> {
-    let mut files = checksum_boundary(stage)?;
-    stage_files(&stage.join("sessions"), &[], &mut files)?;
-    files.push(stage.join("execution.log"));
-    files.push(
-        stage
-            .join(REPOSITORY_PUBLICATION_DIR)
-            .join("validation.json"),
-    );
-    if declaration.evidence_index {
-        files.push(stage.join(EVIDENCE_INDEX));
-    }
-    let mut mapping = BTreeMap::new();
-    for path in files {
-        let source = path
-            .strip_prefix(stage)
-            .map_err(invalid)?
-            .to_str()
-            .ok_or_else(|| invalid("non-UTF-8 stage path"))?
-            .to_owned();
-        let Some(destination) = destination_for(layout, declaration, &source) else {
-            continue;
-        };
-        if mapping.insert(destination, source).is_some() {
-            return Err(invalid("two stage files map to one repository destination"));
-        }
-    }
-    let mut required: Vec<String> = declaration
-        .measured_owners
-        .iter()
-        .map(|owner| layout.owner(owner.name))
-        .collect();
-    required.extend([layout.complete(), layout.receipt(), layout.execution_log()]);
-    if declaration.evidence_index {
-        required.push(layout.evidence_index());
-    }
-    for required in required {
-        if !mapping.contains_key(&required) {
-            return Err(invalid(format!("stage lacks the source of {required}")));
-        }
-    }
-    Ok(mapping)
-}
-/// The composer's profile/provenance arguments from the accepted composition.
-fn reopen_arguments(
-    stage: &Path,
-    campaign_id: &Token,
-    declaration: &CampaignDeclaration,
-) -> io::Result<Vec<String>> {
-    let composition: Value = read_json(&stage.join("composition.json"))?;
-    let args: Vec<String> = serde_json::from_value(
-        composition
-            .get("args")
-            .cloned()
-            .ok_or_else(|| invalid("composition lacks its arguments"))?,
-    )
-    .map_err(invalid)?;
-    // `complete`, one envelope per declared owner, the output, then the five
-    // profile/provenance arguments.
-    let profile = declaration.owners().len() + 2;
-    if args.len() != profile + 5 || args[0] != "complete" || args[profile] != campaign_id.as_str() {
-        return Err(invalid("composition arguments are not the declared form"));
-    }
-    Ok(args[profile..].to_vec())
-}
-/// Strictly reopens the published envelopes through the staged composer's
-/// complete loader: every declared owner with its owner-only codec and the
-/// recomposed complete envelope with all of them. Its output must equal the
-/// published complete envelope byte for byte; it is verification evidence
-/// only and never a publishable artifact.
-fn reopen_published(
-    stage: &Path,
-    repository: &Path,
-    layout: &RepositoryLayout,
-    declaration: &CampaignDeclaration,
-    composer: &ProcessDescriptor,
-    profile_arguments: &[String],
-) -> io::Result<Vec<u8>> {
-    let owners = declaration.published_owners(layout);
-    let identity = |path: &str| -> io::Result<Value> {
-        Ok(json!({"path":path,"sha256":Sha256Digest::of(&fs::read(repository.join(path))?)}))
-    };
-    let mut record = json!({
-        "schema":"tuning-campaign-repository-reopen-v1",
-        "composer_sha256":composer.executable_sha256,
-        "profile_arguments":profile_arguments,
-        "complete":identity(&layout.complete())?,
-    });
-    for (owner, path) in &owners {
-        record[owner.as_str()] = identity(path)?;
-    }
-    let attempts = stage.join(REPOSITORY_PUBLICATION_DIR).join("reopen");
-    fs::create_dir_all(&attempts)?;
-    File::open(stage.join(REPOSITORY_PUBLICATION_DIR))?.sync_all()?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_nanos();
-    let directory = attempts.join(format!("{}-{nonce}", std::process::id()));
-    fs::create_dir(&directory)?;
-    File::open(&attempts)?.sync_all()?;
-    let output = directory.join("complete.json");
-    let mut args = vec!["complete".to_owned()];
-    for path in owners
-        .iter()
-        .map(|(_, path)| repository.join(path))
-        .chain([output.clone()])
-    {
-        args.push(
-            path.to_str()
-                .ok_or_else(|| invalid("non-UTF-8 reopen path"))?
-                .to_owned(),
-        );
-    }
-    args.extend(profile_arguments.iter().cloned());
-    let result = run_process(
-        composer.command(&args)?,
-        b"",
-        Duration::from_secs(CHILD_TIMEOUT_SECONDS),
-        Duration::from_secs(CHILD_KILL_GRACE_SECONDS),
-        |_| Ok(()),
-        |_| Ok(()),
-    )?;
-    save(
-        &directory.join("exit.json"),
-        &json!({"args":args,"outcome":result.outcome,"stdout":result.stdout,"stderr":result.stderr}),
-    )?;
-    if !result.outcome.accepts_result()? || result.callback_error.is_some() {
-        return Err(invalid(
-            "published envelopes failed the composer's strict reopen",
-        ));
-    }
-    if fs::read(&output)? != fs::read(repository.join(layout.complete()))? {
-        return Err(invalid(
-            "strictly reopened composition differs from the published complete envelope",
-        ));
-    }
-    encoded(&record)
-}
-/// Publishes a complete, validated stage into `repository`: plans the
-/// protocol §9 destinations, copies them through the durable publication
-/// journal, strictly reopens the published envelopes, has the independent
-/// validator check the publication, then writes the checksum manifest.
-#[allow(clippy::too_many_arguments)]
-fn publish_to_repository(
-    stage: &Path,
-    repository: &Path,
-    campaign_id: &Token,
-    declaration: &CampaignDeclaration,
-    validation: &[u8],
-    evidence_index: Option<&[u8]>,
-    composer: &ProcessDescriptor,
-    validator: &Path,
-) -> io::Result<ArtifactIdentity> {
-    let journal = stage.join(REPOSITORY_PUBLICATION_DIR);
-    fs::create_dir_all(&journal)?;
-    File::open(stage)?.sync_all()?;
-    publish_artifact(stage, &journal.join("validation.json"), validation)?;
-    match (declaration.evidence_index, evidence_index) {
-        (true, Some(index)) => {
-            publish_artifact(stage, &stage.join(EVIDENCE_INDEX), index)?;
-        }
-        (false, None) => {}
-        _ => {
-            return Err(invalid(
-                "evidence index presence differs from the declaration",
-            ))
-        }
-    }
-    let layout = RepositoryLayout {
-        id: campaign_id.as_str(),
-    };
-    let profile_arguments = reopen_arguments(stage, campaign_id, declaration)?;
-    let plan = RepositoryPlan::new(
-        stage,
-        campaign_id.clone(),
-        repository_mapping(stage, &layout, declaration)?,
-        vec![layout.session()],
-        layout.archive(),
-        vec![layout.execution_log()],
-        format!("{}/repository-reopen.json", layout.session()),
-        layout.checksum(),
-    )?;
-    publish_repository(stage, repository, &plan, |repository| {
-        let evidence = reopen_published(
-            stage,
-            repository,
-            &layout,
-            declaration,
-            composer,
-            &profile_arguments,
-        )?;
-        run_validator(
-            validator,
-            stage,
-            &[OsStr::new("--publication"), repository.as_os_str()],
-        )?;
-        Ok(evidence)
-    })
-}
-/// Post-finalization publication of a complete campaign into the repository
-/// checkout the driver runs in, checked by that checkout's validator. Returns
-/// `None` while the campaign is not complete. Idempotent: a retry after any
-/// interruption finishes the rest.
-fn publish_campaign(stage: &Path) -> io::Result<Option<ArtifactIdentity>> {
-    let config: CampaignConfig = read_json(&stage.join("campaign.json"))?;
-    let composer = process(&config, "composer")?;
-    let repository = fs::canonicalize(".")?;
-    let validator_path = repository.join(VALIDATOR);
-    let declaration = CampaignDeclaration::for_campaign(&repository, config.campaign_id.as_str())?;
-    validate_campaign_stage(stage, config.campaign_id.as_str(), &declaration)?;
-    if config.channels.stage != stage {
-        return Err(invalid("campaign channels name another stage"));
-    }
-    if !campaign_complete(&config.channels, &config.campaign_id)? {
-        return Ok(None);
-    }
-    let stdout = run_validator(&validator_path, stage, &[])?;
-    let validation = stdout
-        .strip_prefix(b"GF2_TUNING_VALIDATION=")
-        .and_then(|line| line.strip_suffix(b"\n"))
-        .ok_or_else(|| invalid("validator output is not one validation record"))?;
-    let record: Value = serde_json::from_slice(validation).map_err(invalid)?;
-    if record.get("status").and_then(Value::as_str) != Some("complete-valid")
-        || record.get("campaign_id").and_then(Value::as_str) != Some(config.campaign_id.as_str())
-    {
-        return Err(invalid("validation record is not this complete campaign"));
-    }
-    let evidence_index = declaration
-        .evidence_index
-        .then(|| {
-            render_evidence_index(
-                stage,
-                &EvidenceIdentity::of(&config, &declaration)?,
-                &declaration,
-            )
-        })
-        .transpose()?;
-    publish_to_repository(
-        stage,
-        &repository,
-        &config.campaign_id,
-        &declaration,
-        validation,
-        evidence_index.as_deref().map(str::as_bytes),
-        &composer,
-        &validator_path,
-    )
-    .map(Some)
-}
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     if let [mode, stage] = args.as_slice() {
-        if mode == "publish-campaign" {
-            match publish_campaign(Path::new(stage)) {
-                Ok(Some(manifest)) => {
-                    println!("GF2_CAMPAIGN_PUBLICATION={}", manifest.path.display());
-                    return;
+        if mode == "export-run" {
+            let result = (|| {
+                let config: CampaignConfig = read_json(&Path::new(stage).join("campaign.json"))?;
+                let complete = campaign_complete(&config.channels, &config.campaign_id)?;
+                if complete {
+                    export_complete_run(&config)?;
                 }
-                Ok(None) => {
-                    eprintln!("tuning-extent-campaign-driver: campaign is not complete; nothing to publish");
-                    std::process::exit(3);
-                }
+                Ok::<_, io::Error>(complete)
+            })();
+            match result {
+                Ok(complete) => std::process::exit(if complete { 0 } else { 3 }),
                 Err(error) => {
                     eprintln!("tuning-extent-campaign-driver: {error}");
                     std::process::exit(1);
@@ -3386,7 +2889,7 @@ fn main() {
         [mode,stage,campaign,session,lock] if mode=="prepare-session"=>prepare(Path::new(stage),campaign,session,Path::new(lock),None).map(|_|SessionOutcome::Paused),
         [mode,stage,session] if mode=="run-session"=>run_session(Path::new(stage),session),
         [mode,stage,session,status] if mode=="finalize-session"=>status.parse::<i32>().map_err(invalid).and_then(|status|finalize(Path::new(stage),session,status)),
-        _=>Err(invalid("usage: driver discover-preparation STAGE | prepare-session STAGE CAMPAIGN SESSION LOCK [STAGING_INPUT] | run-session STAGE SESSION | finalize-session STAGE SESSION WRAPPER_EXIT | publish-campaign STAGE"))
+        _=>Err(invalid("usage: driver export-run STAGE | discover-preparation STAGE | prepare-session STAGE CAMPAIGN SESSION LOCK [STAGING_INPUT] | run-session STAGE SESSION | finalize-session STAGE SESSION WRAPPER_EXIT"))
     };
     match result {
         Ok(SessionOutcome::Failed) => std::process::exit(1),
@@ -3403,10 +2906,6 @@ mod tests {
     use super::*;
     use tuning_campaign_support::repository::repository_root;
     use tuning_campaign_support::scratch::{scratch, Scratch};
-
-    /// A recorded declaration path distinct from the located one: receipts
-    /// and evidence indexes name the declaration as the campaign recorded it.
-    const RECORDED_DECLARATION: &str = "recorded/campaign-declaration.json";
 
     /// The committed declaration of the published extent campaign.
     fn extent_declaration() -> CampaignDeclaration {
@@ -3799,7 +3298,7 @@ mod tests {
                         working_directory: PathBuf::from("/repository"),
                     }],
                     protocol: identity("protocol"),
-                    validator: identity(revision),
+
                     affinity: CpuAffinity::observe().unwrap(),
                     staging: identity("staging"),
                     producing_manifest: identity(revision),
@@ -4004,7 +3503,7 @@ mod tests {
             processes: vec![descriptor],
             runtime: CanonicalJson::new("{}").unwrap(),
             protocol: executable.clone(),
-            validator: executable.clone(),
+
             receipt: "test.md".into(),
             affinity: CpuAffinity::observe().unwrap(),
             source_tree: String::new(),
@@ -4293,6 +3792,38 @@ mod tests {
         ));
     }
     #[test]
+    fn fresh_run_export_preserves_profiles_records_and_relative_layout() {
+        let root = scratch("gf2-driver-export");
+        let stage = root.join("stage");
+        for (name, bytes) in [
+            ("core-owner.json", "owner"),
+            ("complete.json", "complete"),
+            ("receipt.md", "receipt"),
+            ("sessions/s1/retired.json", "retired"),
+            ("bin/driver", "binary"),
+        ] {
+            let source = stage.join(name);
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            fs::write(source, bytes).unwrap();
+        }
+        let output = root.join("output");
+        export_run(&stage, &output).unwrap();
+        export_run(&stage, &output).unwrap();
+        for name in [
+            "core-owner.json",
+            "complete.json",
+            "receipt.md",
+            "sessions/s1/retired.json",
+        ] {
+            assert_eq!(
+                fs::read(output.join(name)).unwrap(),
+                fs::read(stage.join(name)).unwrap()
+            );
+        }
+        assert!(!output.join("bin").exists());
+    }
+
+    #[test]
     fn promotion_is_idempotent_and_rejects_different_occupied_bytes() {
         let stage = scratch("gf2-driver-promotion");
         let source = stage.join("candidate.json");
@@ -4417,7 +3948,7 @@ mod tests {
     }
 
     #[test]
-    fn declarations_select_owners_counts_imports_and_publication() {
+    fn declarations_select_owners_counts_and_imports() {
         let root = repository_root().unwrap();
         let extent = extent_declaration();
         assert_eq!(extent.prefix(), "gf2-a83583e0-");
@@ -4426,12 +3957,11 @@ mod tests {
             extent.executables(),
             ["algebra-producer", "composer", "core-producer", "driver"]
         );
-        assert!(extent.imported_owners.is_empty() && !extent.evidence_index);
+        assert!(extent.imported_owners.is_empty());
         let seam = seam_declaration();
         assert_eq!(seam.prefix(), "gf2-dbd8787d-");
         assert_eq!(seam.total_cells(), 756);
         assert_eq!(seam.executables(), ["composer", "core-producer", "driver"]);
-        assert!(seam.evidence_index);
         let imported = seam.imported("algebra").unwrap();
         section_wrapper(&imported.envelope.read(&root).unwrap(), &imported.section).unwrap();
         for (mutate, what) in [
@@ -4574,759 +4104,8 @@ mod tests {
         });
     }
 
-    /// A synthetic complete stage, a stand-in composer that accepts only the
-    /// exact published owners and a real validator publication check.
-    struct PublicationFixture {
-        _root: Scratch,
-        root: PathBuf,
-        stage: PathBuf,
-        campaign: Token,
-        declaration: CampaignDeclaration,
-        composer: ProcessDescriptor,
-        validator: PathBuf,
-        evidence_index: Option<Vec<u8>>,
-    }
-    impl PublicationFixture {
-        fn new() -> Self {
-            Self::with(extent_declaration())
-        }
-        fn with(declaration: CampaignDeclaration) -> Self {
-            use std::os::unix::fs::PermissionsExt;
-            let scratch_root = scratch("gf2-driver-publication");
-            let root = fs::canonicalize(scratch_root.path()).unwrap();
-            let campaign =
-                Token::new(format!("{}19700101t000000z-1", declaration.prefix())).unwrap();
-            let stage = root.join("stage");
-            let imported = declaration.imported("algebra").cloned();
-            let algebra = imported.as_ref().map_or_else(
-                || b"{\"owner\":\"algebra\"}".to_vec(),
-                |imported| imported.envelope.read(&repository_root().unwrap()).unwrap(),
-            );
-            let mut files: Vec<(String, Vec<u8>)> = [
-                ("core-owner.json", &b"{\"owner\":\"core\"}"[..]),
-                ("complete.json", b"{\"owners\":2}"),
-                ("receipt.md", b"# receipt\n"),
-                ("execution.log", b"{\"sequence\":0}\n"),
-                ("checkpoints/manifest.json", b"{}"),
-                ("checkpoints/units/unit.json", b"{\"unit\":1}"),
-                ("raw-attempts/attempt.stdout", b"GF2_TUNING_RESULT={}"),
-                ("core-accepted.json", b"{\"accepted\":1}"),
-                ("bin/driver", b"staged executable"),
-                ("sessions/s1/checksum.json", b"{\"checksum\":1}"),
-                ("build/source-before.json", b"{\"phase\":\"before-build\"}"),
-                ("core-manifest.json", b"{\"manifest\":\"core\"}"),
-                (
-                    "core-resolved-manifest.json",
-                    b"{\"manifest\":\"resolved\"}",
-                ),
-                ("core-owner-response.json", b"{\"response\":\"core\"}"),
-                ("receipt-projection.json", b"{\"projection\":1}"),
-                (RAW_RESULT_INDEX, b"# Raw result index\n"),
-                (OWNER_DECISIONS, b"[]"),
-            ]
-            .into_iter()
-            .map(|(name, content)| (name.to_owned(), content.to_vec()))
-            .collect();
-            files.push(("algebra-owner.json".into(), algebra));
-            let mut imported_evidence = Vec::new();
-            if let Some(imported) = &imported {
-                let reopen = "imported/algebra-session-1/reopen.json";
-                files.push((reopen.into(), b"{\"reopen\":\"algebra\"}".to_vec()));
-                imported_evidence.push((imported.clone(), reopen));
-            } else {
-                files.push(("algebra-accepted.json".into(), b"{\"accepted\":2}".to_vec()));
-            }
-            for (relative, content) in &files {
-                fs::create_dir_all(stage.join(relative).parent().unwrap()).unwrap();
-                fs::write(stage.join(relative), content).unwrap();
-            }
-            let imported_owners: Vec<ImportedOwnerEvidence> = imported_evidence
-                .into_iter()
-                .map(|(imported, reopen)| ImportedOwnerEvidence {
-                    owner: imported.owner.clone(),
-                    source: imported.envelope.clone(),
-                    staged: artifact(&stage.join("algebra-owner.json")).unwrap(),
-                    reopen: artifact(&stage.join(reopen)).unwrap(),
-                })
-                .collect();
-            let protocol = Sha256Digest::of(b"protocol");
-            let declaration_sha = declaration.sha256.clone().unwrap();
-            let revision = "0".repeat(40);
-            let fixture_generators = BTreeMap::from([(
-                "core".to_owned(),
-                FixtureGenerator {
-                    implementation: "gf2_core::rng::Lcg".into(),
-                    version: "gf2-core 0.1.0".into(),
-                },
-            )]);
-            fs::write(
-                stage.join("campaign.json"),
-                encoded(&json!({
-                    "campaign_id": campaign,
-                    "fixture_generators": fixture_generators,
-                    "protocol": {"path": "/repository/protocol.md", "sha256": protocol},
-                    "identity": {"source_revision": revision,
-                                 "behavior_sha256": {RECORDED_DECLARATION: declaration_sha}},
-                    "imported_owners": imported_owners,
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-            let digest =
-                |relative: &str| Sha256Digest::of(&fs::read(stage.join(relative)).unwrap());
-            let tail = [
-                campaign.as_str(),
-                "1970-01-01T00:00:00Z",
-                "0000000000000000000000000000000000000000",
-                "false",
-            ];
-            let executable = root.join("composer");
-            fs::write(
-                &executable,
-                format!(
-                    "#!/bin/sh\nPATH=/usr/bin:/bin\nset -C\nsum() {{ sha256sum < \"$1\" | cut -d' ' -f1; }}\ntest \"$1\" = complete || exit 2\ntest -e {root}/reject && exit 3\ntest \"$(sum \"$2\")\" = {core} || exit 4\ntest \"$(sum \"$3\")\" = {algebra} || exit 5\ntest \"$5 $6 $7 $8\" = \"{tail}\" || exit 6\nif test -e {root}/skew; then printf skew > \"$4\"; else cat {complete} > \"$4\"; fi\n",
-                    root = root.display(),
-                    core = digest("core-owner.json").as_str(),
-                    algebra = digest("algebra-owner.json").as_str(),
-                    tail = tail.join(" "),
-                    complete = stage.join("complete.json").display(),
-                ),
-            )
-            .unwrap();
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-            let executable = artifact(&executable).unwrap();
-            let mut arguments: Vec<String> = ["complete", "core", "algebra", "output"]
-                .into_iter()
-                .chain(tail)
-                .map(str::to_owned)
-                .collect();
-            arguments.push(executable.sha256.as_str().into());
-            fs::write(
-                stage.join("composition.json"),
-                encoded(&json!({"args":arguments,"tool_sha256":executable.sha256})).unwrap(),
-            )
-            .unwrap();
-            let composer = ProcessDescriptor {
-                id: Token::new("composer").unwrap(),
-                executable: executable.path,
-                executable_sha256: executable.sha256,
-                arguments: vec![],
-                environment: measurement_environment(),
-                working_directory: root.clone(),
-            };
-            let validator = fs::canonicalize(
-                repository_root()
-                    .unwrap()
-                    .join("dev/scripts/validate-tuning-extent-campaign.py"),
-            )
-            .unwrap();
-            let evidence_index = declaration.evidence_index.then(|| {
-                render_evidence_index(
-                    &stage,
-                    &EvidenceIdentity {
-                        campaign_id: campaign.as_str(),
-                        protocol_sha256: &protocol,
-                        source_revision: &revision,
-                        declaration_path: RECORDED_DECLARATION,
-                        declaration_sha256: declaration_sha.as_str(),
-                        imported: &imported_owners,
-                        fixture_generators: &fixture_generators,
-                    },
-                    &declaration,
-                )
-                .unwrap()
-                .into_bytes()
-            });
-            Self {
-                _root: scratch_root,
-                root,
-                stage,
-                campaign,
-                declaration,
-                composer,
-                validator,
-                evidence_index,
-            }
-        }
-        /// An empty checkout holding only the committed envelopes the
-        /// campaign imports.
-        fn repository(&self, name: &str) -> PathBuf {
-            let repository = self.root.join(name);
-            fs::create_dir(&repository).unwrap();
-            for imported in &self.declaration.imported_owners {
-                let target = repository.join(&imported.envelope.path);
-                fs::create_dir_all(target.parent().unwrap()).unwrap();
-                fs::write(
-                    target,
-                    imported.envelope.read(&repository_root().unwrap()).unwrap(),
-                )
-                .unwrap();
-            }
-            repository
-        }
-        fn publish(&self, repository: &Path) -> io::Result<ArtifactIdentity> {
-            publish_to_repository(
-                &self.stage,
-                repository,
-                &self.campaign,
-                &self.declaration,
-                b"{\"status\":\"complete-valid\"}",
-                self.evidence_index.as_deref(),
-                &self.composer,
-                &self.validator,
-            )
-        }
-    }
-
     #[test]
-    fn publication_populates_every_protocol_destination_and_refuses_overwrite() {
-        let fixture = PublicationFixture::new();
-        let id = fixture.campaign.as_str();
-        let layout = RepositoryLayout { id };
-
-        let occupied = fixture.repository("occupied");
-        let foreign = occupied.join(layout.core_owner());
-        fs::create_dir_all(foreign.parent().unwrap()).unwrap();
-        fs::write(&foreign, b"existing evidence").unwrap();
-        let refused = fixture.publish(&occupied).unwrap_err().to_string();
-        assert!(refused.contains("contradicts durable intent"), "{refused}");
-        assert_eq!(fs::read(&foreign).unwrap(), b"existing evidence");
-        assert!(!occupied.join(layout.checksum()).exists());
-
-        let repository = fixture.repository("repository");
-        let manifest = fixture.publish(&repository).unwrap();
-        assert_eq!(manifest.path, repository.join(layout.checksum()));
-        let archive = |relative: &str| format!("{}/{relative}", layout.archive());
-        let session = |relative: &str| format!("{}/{relative}", layout.session());
-        for (source, destination) in [
-            ("core-owner.json", layout.core_owner()),
-            ("algebra-owner.json", layout.algebra_owner()),
-            ("complete.json", layout.complete()),
-            ("receipt.md", layout.receipt()),
-            (
-                "build/source-before.json",
-                session("build/source-before.json"),
-            ),
-            (
-                "repository-publication/validation.json",
-                session("validation.json"),
-            ),
-            ("execution.log", layout.execution_log()),
-            ("campaign.json", archive("campaign.json")),
-            (
-                "checkpoints/units/unit.json",
-                archive("checkpoints/units/unit.json"),
-            ),
-            (
-                "raw-attempts/attempt.stdout",
-                archive("raw-attempts/attempt.stdout"),
-            ),
-            ("core-accepted.json", archive("core-accepted.json")),
-            (
-                "sessions/s1/checksum.json",
-                archive("sessions/s1/checksum.json"),
-            ),
-        ] {
-            assert_eq!(
-                fs::read(repository.join(&destination)).unwrap(),
-                fs::read(fixture.stage.join(source)).unwrap(),
-                "{destination}"
-            );
-        }
-        assert!(!repository.join(archive("bin/driver")).exists());
-        let reopen: Value = serde_json::from_slice(
-            &fs::read(repository.join(session("repository-reopen.json"))).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            reopen["complete"]["sha256"].as_str(),
-            Some(Sha256Digest::of(&fs::read(repository.join(layout.complete())).unwrap()).as_str())
-        );
-        // Every committed file, the archived journal and the archive manifest
-        // are pinned by the committed manifest; the archive manifest pins every
-        // other archived file.
-        let pinned = |manifest: &Path| -> BTreeMap<String, String> {
-            fs::read_to_string(manifest)
-                .unwrap()
-                .lines()
-                .map(|line| {
-                    let (digest, path) = line.split_once("  ").unwrap();
-                    assert_eq!(
-                        Sha256Digest::of(&fs::read(repository.join(path)).unwrap()).as_str(),
-                        digest,
-                        "{path}"
-                    );
-                    (path.to_owned(), digest.to_owned())
-                })
-                .collect()
-        };
-        let committed = pinned(&manifest.path);
-        let archived = pinned(&repository.join(archive("SHA256SUMS")));
-        assert!(committed.contains_key(&layout.execution_log()));
-        assert!(committed.contains_key(&archive("SHA256SUMS")));
-        assert!(committed.contains_key(&layout.core_owner()));
-        assert!(archived.contains_key(&archive("raw-attempts/attempt.stdout")));
-        assert!(archived.contains_key(&archive("repository-publication/plan.json")));
-        let plan: RepositoryPlan = read_json(
-            &fixture
-                .stage
-                .join(REPOSITORY_PUBLICATION_DIR)
-                .join("plan.json"),
-        )
-        .unwrap();
-        for entry in &plan.entries {
-            let listed = if entry.destination.starts_with(&layout.archive()) {
-                &archived
-            } else {
-                &committed
-            };
-            assert_eq!(
-                listed.get(&entry.destination),
-                Some(&entry.sha256.as_str().to_owned())
-            );
-        }
-        assert_eq!(fixture.publish(&repository).unwrap(), manifest);
-    }
-
-    #[test]
-    fn seam_publication_keeps_the_imported_owner_and_commits_its_evidence_index() {
-        let fixture = PublicationFixture::with(seam_declaration());
-        let layout = RepositoryLayout {
-            id: fixture.campaign.as_str(),
-        };
-        let imported = fixture.declaration.imported("algebra").unwrap().clone();
-
-        let drifted = fixture.repository("drifted");
-        fs::write(drifted.join(&imported.envelope.path), b"{}").unwrap();
-        let refused = fixture.publish(&drifted).unwrap_err().to_string();
-        assert!(refused.contains("strict reopen"), "{refused}");
-        assert!(!drifted.join(layout.checksum()).exists());
-
-        let repository = fixture.repository("repository");
-        let manifest = fixture.publish(&repository).unwrap();
-        assert!(
-            !repository.join(layout.algebra_owner()).exists(),
-            "an imported owner must not publish a run-named algebra envelope"
-        );
-        let archive = |relative: &str| format!("{}/{relative}", layout.archive());
-        assert_eq!(
-            fs::read(repository.join(archive("algebra-owner.json"))).unwrap(),
-            imported.envelope.read(&repository_root().unwrap()).unwrap()
-        );
-        let index = fs::read(repository.join(layout.evidence_index())).unwrap();
-        assert_eq!(Some(&index), fixture.evidence_index.as_ref());
-        let index = String::from_utf8(index).unwrap();
-        assert!(index.contains(&format!("`{}`", imported.envelope.path)));
-        assert!(index.contains(&format!("`{}`", archive("receipt-projection.json"))));
-        assert!(!index.contains("/tmp/") && !index.contains(fixture.stage.to_str().unwrap()));
-        let committed = fs::read_to_string(&manifest.path).unwrap();
-        assert!(committed.contains(&layout.evidence_index()));
-        let reopen: Value = serde_json::from_slice(
-            &fs::read(repository.join(format!("{}/repository-reopen.json", layout.session())))
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            reopen["algebra"],
-            json!({"path": imported.envelope.path, "sha256": imported.envelope.sha256})
-        );
-        assert_eq!(fixture.publish(&repository).unwrap(), manifest);
-    }
-
-    #[test]
-    fn evidence_index_presence_and_content_follow_the_declaration() {
-        let mut fixture = PublicationFixture::with(seam_declaration());
-        let mut forged = fixture.evidence_index.clone().unwrap();
-        assert!(String::from_utf8_lossy(&forged).contains(
-            "Owner `gf2-core` draws its fixtures from `gf2_core::rng::Lcg`, version `gf2-core 0.1.0`.\n"
-        ));
-        forged.extend_from_slice(b"| Forged | `x` | `y` |\n");
-        let correct = fixture.evidence_index.replace(forged);
-        let repository = fixture.repository("forged");
-        let refused = fixture.publish(&repository).unwrap_err().to_string();
-        assert!(
-            refused.contains("independent validation failed"),
-            "{refused}"
-        );
-        fixture.evidence_index = None;
-        assert!(fixture.publish(&fixture.repository("absent")).is_err());
-        fixture.evidence_index = correct;
-        let extent = PublicationFixture::new();
-        let mut unexpected = extent;
-        unexpected.evidence_index = Some(b"# index\n".to_vec());
-        assert!(unexpected
-            .publish(&unexpected.repository("unexpected"))
-            .is_err());
-    }
-
-    #[test]
-    fn oversized_committed_destination_fails_before_the_plan_is_journaled() {
-        let fixture = PublicationFixture::new();
-        let layout = RepositoryLayout {
-            id: fixture.campaign.as_str(),
-        };
-        fs::write(
-            fixture.stage.join("receipt.md"),
-            vec![b'#'; COMMITTED_LIMIT_BYTES as usize + 1],
-        )
-        .unwrap();
-        let repository = fixture.repository("repository");
-        let error = fixture.publish(&repository).unwrap_err().to_string();
-        assert!(
-            error.contains(&format!(
-                "committed destination {} is {} bytes",
-                layout.receipt(),
-                COMMITTED_LIMIT_BYTES + 1
-            )),
-            "{error}"
-        );
-        assert!(!fixture
-            .stage
-            .join(REPOSITORY_PUBLICATION_DIR)
-            .join("plan.json")
-            .exists());
-        assert_eq!(fs::read_dir(&repository).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn interrupted_publication_resumes_under_the_same_plan() {
-        let fixture = PublicationFixture::new();
-        let layout = RepositoryLayout {
-            id: fixture.campaign.as_str(),
-        };
-        let repository = fixture.repository("repository");
-        let checksum = repository.join(layout.checksum());
-        for (marker, reason) in [
-            ("skew", "differs from the published complete envelope"),
-            ("reject", "failed the composer's strict reopen"),
-        ] {
-            fs::write(fixture.root.join(marker), b"").unwrap();
-            let error = fixture.publish(&repository).unwrap_err().to_string();
-            assert!(error.contains(reason), "{error}");
-            fs::remove_file(fixture.root.join(marker)).unwrap();
-            assert!(repository.join(layout.complete()).is_file());
-            assert!(!checksum.exists());
-        }
-        // A crash left one archived destination missing and a committed one
-        // only as a partial temporary beside its absent final name.
-        let removed = repository.join(layout.archive()).join("core-accepted.json");
-        fs::remove_file(&removed).unwrap();
-        let receipt = repository.join(layout.receipt());
-        let bytes = fs::read(&receipt).unwrap();
-        fs::remove_file(&receipt).unwrap();
-        let temporary = receipt.with_file_name(format!(
-            ".{}.tmp-1-2-0",
-            receipt.file_name().unwrap().to_str().unwrap()
-        ));
-        fs::write(&temporary, &bytes[..3]).unwrap();
-        fixture.publish(&repository).unwrap();
-        assert!(checksum.is_file());
-        assert!(!temporary.exists());
-        assert_eq!(fs::read(&receipt).unwrap(), bytes);
-        assert_eq!(
-            fs::read(&removed).unwrap(),
-            fs::read(fixture.stage.join("core-accepted.json")).unwrap()
-        );
-        let unplanned = repository.join(layout.archive()).join("unplanned.json");
-        fs::write(&unplanned, b"{}").unwrap();
-        assert!(fixture.publish(&repository).is_err());
-    }
-
-    /// Worst-case full-scale receipt: 4,536 accepted units and owner decisions
-    /// carrying every one of the 9,000 retained-threshold timing windows at
-    /// the widest values the protocol admits (2^32 calls, the 120 s child
-    /// limit), plus the one-factor, GEMM and joint decisions at twice 30,947 bytes.
-    #[test]
-    fn full_scale_receipt_stays_within_a_quarter_of_the_committed_limit() {
-        let campaign = Token::new("gf2-dbd8787d-19700101t000000z-1").unwrap();
-        let units: Vec<LaunchUnit> = (0..4536u64)
-            .map(|ordinal| {
-                let task = match ordinal % 6 {
-                    0 => Task::Probe,
-                    execution => Task::Measure {
-                        execution: execution - 1,
-                    },
-                };
-                LaunchUnit::new(
-                    ordinal,
-                    UnitIdentity {
-                        protocol: Token::new("core-tuning-campaign-v4").unwrap(),
-                        owner: Token::new("gf2-core").unwrap(),
-                        campaign_id: campaign.clone(),
-                        phase: Token::new("extent").unwrap(),
-                        field: Token::new("triangular.trsm_blocked_min_dim").unwrap(),
-                        stratum: Token::new(format!("size-{ordinal}-standard")).unwrap(),
-                        candidate: Token::new("conservative").unwrap(),
-                        task,
-                    },
-                    Token::new("core-producer").unwrap(),
-                    CanonicalJson::new("{}".to_owned()).unwrap(),
-                )
-                .unwrap()
-            })
-            .collect();
-        let index = raw_result_index(units.iter());
-        assert_eq!(
-            index.lines().filter(|line| line.starts_with("- `")).count(),
-            4536
-        );
-        let window = json!({"execution":4,"repetition":4,"calls":1u64 << 32,"elapsed_ns":120_000_000_000u64});
-        let samples = vec![window; 25];
-        let points: Vec<_> = (0..180)
-            .map(|size| json!({"size":size,"conservative":{"median":1.0e9,"spread":0.5,"samples":samples},"asymptotic":{"median":1.0e9,"spread":0.5,"samples":samples}}))
-            .collect();
-        let decisions = json!({
-            "schema":"core-tuning-campaign-v4",
-            "retained_thresholds":points,
-            "extents":"x".repeat(2 * 30_947),
-        });
-        let artifact = ArtifactIdentity {
-            path: PathBuf::from("/tmp/owner.json"),
-            sha256: Sha256Digest::of(b""),
-        };
-        let responses = [
-            OwnerResponse::EmitOwner {
-                artifact: artifact.clone(),
-                decisions: CanonicalJson::from_serializable(&decisions).unwrap(),
-                rng: Some(FixtureGenerator {
-                    implementation: "x::Rng".into(),
-                    version: "x 1.0.0".into(),
-                }),
-            },
-            OwnerResponse::EmitOwner {
-                artifact,
-                decisions: CanonicalJson::from_serializable(&json!({"selected":65536})).unwrap(),
-                rng: None,
-            },
-        ];
-        let facts = ReceiptFacts {
-            campaign_id: campaign.as_str().to_owned(),
-            declaration: seam_declaration(),
-            declaration_path: RECORDED_DECLARATION.to_owned(),
-            declaration_sha256: Sha256Digest::of(b"declaration"),
-            protocol_sha256: Sha256Digest::of(b"protocol"),
-            source_revision: "0000000000000000000000000000000000000000".to_owned(),
-            affinity: format!("{:?}", (0..64).collect::<Vec<u32>>()),
-            owners: vec![["gf2-core".into(), "p".into(), "b".into(), "0".repeat(64)]; 2],
-            cited: vec![],
-            counts: DeclaredCounts::for_cells(756).unwrap(),
-            attempts: u64::MAX,
-            orchestration: u64::MAX,
-            sessions: u64::MAX,
-        };
-        let decisions = encoded(&responses).unwrap();
-        let receipt = render_receipt(
-            &facts,
-            Path::new("/tmp"),
-            &responses,
-            index.as_bytes(),
-            &decisions,
-        )
-        .unwrap();
-        assert!(receipt.contains(Sha256Digest::of(&decisions).as_str()));
-        assert!(!receipt.contains("elapsed_ns"));
-        assert_eq!(
-            receipt
-                .lines()
-                .filter(|line| line.contains("draws its fixtures from"))
-                .collect::<Vec<_>>(),
-            ["Owner `gf2-core` draws its fixtures from `x::Rng`, version `x 1.0.0`."]
-        );
-        assert!(receipt.contains("sample_count"));
-        assert!(receipt.contains(Sha256Digest::of(index.as_bytes()).as_str()));
-        assert!(!receipt.contains("size-4301-standard"));
-        let limit = usize::try_from(COMMITTED_LIMIT_BYTES).unwrap();
-        assert!(
-            receipt.len() <= limit / 4,
-            "receipt is {} bytes against its {}-byte target",
-            receipt.len(),
-            limit / 4
-        );
-        eprintln!(
-            "full-scale receipt bytes: {}; raw index bytes: {}",
-            receipt.len(),
-            index.len()
-        );
-    }
-
-    #[test]
-    fn rendered_receipt_documents_pass_the_validator_receipt_checks() {
-        let scratch_root = scratch("gf2-driver-receipt-check");
-        let stage = fs::canonicalize(scratch_root.path()).unwrap();
-        let declaration = seam_declaration();
-        let campaign = Token::new(format!("{}19700101t000000z-1", declaration.prefix())).unwrap();
-        let fields = [
-            "gemm.tiles",
-            "field_vec.dot_chunk_len",
-            "gemm.winograd_min_dim",
-        ];
-        let units: Vec<LaunchUnit> = (0..18u64)
-            .map(|ordinal| {
-                let task = match ordinal % 6 {
-                    0 => Task::Probe,
-                    execution => Task::Measure {
-                        execution: execution - 1,
-                    },
-                };
-                LaunchUnit::new(
-                    ordinal,
-                    UnitIdentity {
-                        protocol: Token::new("core-tuning-campaign-v4").unwrap(),
-                        owner: Token::new("gf2-core").unwrap(),
-                        campaign_id: campaign.clone(),
-                        phase: Token::new("extent").unwrap(),
-                        field: Token::new(fields[ordinal as usize / 6]).unwrap(),
-                        stratum: Token::new("shape-0").unwrap(),
-                        candidate: Token::new("128").unwrap(),
-                        task,
-                    },
-                    Token::new("core-producer").unwrap(),
-                    CanonicalJson::new("{}".to_owned()).unwrap(),
-                )
-                .unwrap()
-            })
-            .collect();
-        let bundle =
-            json!({"accepted": units.iter().map(|unit| json!({"unit": unit})).collect::<Vec<_>>()});
-        let arm = json!({"median":2.5,"spread":0.125,"samples":[{"execution":0,"repetition":0,"calls":7,"elapsed_ns":250_000_001u64}]});
-        fs::create_dir_all(stage.join("candidates/core-producer-s-9")).unwrap();
-        fs::write(
-            stage.join("candidates/core-producer-s-9/output.json"),
-            b"core",
-        )
-        .unwrap();
-        let responses = [OwnerResponse::EmitOwner {
-            artifact: ArtifactIdentity {
-                path: stage.join("candidates/core-producer-s-9/output.json"),
-                sha256: Sha256Digest::of(b"core"),
-            },
-            decisions: CanonicalJson::from_serializable(&json!({"schema":"core-tuning-campaign-v4","retained_thresholds":[{"points":[{"size":8,"conservative":arm}]}],"gemm":{"selected":[32,64],"reason":"structural-schedule-tie"}})).unwrap(),
-            rng: Some(FixtureGenerator {
-                implementation: "gf2_core::rng::Lcg".into(),
-                version: "gf2-core 0.1.0".into(),
-            }),
-        }];
-        let protocol = ArtifactIdentity {
-            path: PathBuf::from("/repository/dev/active/dbd8787d/premeasurement-protocol.md"),
-            sha256: Sha256Digest::of(b"protocol"),
-        };
-        let affinity: Vec<u32> = vec![0, 2, 4, 6];
-        let executable = "e".repeat(64);
-        let counts = DeclaredCounts::for_cells(756).unwrap();
-        let declaration_sha = declaration.sha256.clone().unwrap();
-        for (relative, content) in [
-            ("core-manifest.json", "{\"manifest\":1}"),
-            ("core-resolved-manifest.json", "{\"manifest\":2}"),
-            ("core-owner-response.json", "{\"response\":1}"),
-            ("composition.json", "{\"composition\":1}"),
-            ("checkpoints/manifest.json", "{\"checkpoints\":1}"),
-            ("imported/algebra-s-1/reopen.json", "{\"reopen\":1}"),
-        ] {
-            fs::create_dir_all(stage.join(relative).parent().unwrap()).unwrap();
-            fs::write(stage.join(relative), content).unwrap();
-        }
-        let imported = vec![ImportedOwnerEvidence {
-            owner: Token::new("gf2-algebra").unwrap(),
-            source: declaration.imported_owners[0].envelope.clone(),
-            staged: ArtifactIdentity {
-                path: stage.join("algebra-owner.json"),
-                sha256: declaration.imported_owners[0].envelope.sha256.clone(),
-            },
-            reopen: artifact(&stage.join("imported/algebra-s-1/reopen.json")).unwrap(),
-        }];
-        let files = [
-            (
-                "campaign.json",
-                json!({
-                    "campaign_id": campaign,
-                    "protocol": protocol,
-                    "identity": {"source_revision": "0".repeat(40),
-                                 "behavior_sha256": {RECORDED_DECLARATION: declaration_sha}},
-                    "affinity": affinity,
-                    "manifests": [json!({
-                        "owner": "gf2-core",
-                        "owner_protocol": "core-tuning-campaign-v4",
-                        "behavior_token": "tuning-calibration-v4",
-                        "processes": [{"executable_sha256": executable}],
-                    })],
-                    "imported_owners": imported,
-                }),
-            ),
-            ("core-accepted.json", bundle),
-            (
-                "receipt-projection.json",
-                json!({"owners": responses, "counts": counts, "attempts": 4401, "orchestration": 9, "sessions": 2}),
-            ),
-        ];
-        for (name, value) in &files {
-            fs::write(stage.join(name), encoded(value).unwrap()).unwrap();
-        }
-        let facts = ReceiptFacts {
-            campaign_id: campaign.as_str().to_owned(),
-            declaration: declaration.clone(),
-            declaration_path: RECORDED_DECLARATION.to_owned(),
-            declaration_sha256: declaration_sha,
-            protocol_sha256: protocol.sha256.clone(),
-            source_revision: "0".repeat(40),
-            affinity: format!("{affinity:?}"),
-            owners: vec![[
-                "gf2-core".to_owned(),
-                "core-tuning-campaign-v4".to_owned(),
-                "tuning-calibration-v4".to_owned(),
-                executable.clone(),
-            ]],
-            cited: cited_sources(&declaration, &imported, &stage).unwrap(),
-            counts,
-            attempts: 4401,
-            orchestration: 9,
-            sessions: 2,
-        };
-        publish_receipt_documents(&stage, &facts, units.iter(), &responses).unwrap();
-        let receipt = stage.join("receipt.md");
-        let text = fs::read_to_string(&receipt).unwrap();
-        assert!(!text.contains(stage.to_str().unwrap()) && !text.contains("/repository/"));
-        assert!(text.contains(".agents/campaign-evidence/gf2-dbd8787d-19700101t000000z-1/candidates/core-producer-s-9/output.json"));
-        assert!(text.contains("`target/benchmarks/tuning_profiles/gf2-dbd8787d-19700101t000000z-1-session/composition.json`"));
-        assert!(text.contains(&format!(
-            "`{}`",
-            declaration.imported_owners[0].envelope.path
-        )));
-        let validator = fs::canonicalize(
-            repository_root()
-                .unwrap()
-                .join("dev/scripts/validate-tuning-extent-campaign.py"),
-        )
-        .unwrap();
-        let check = || {
-            Command::new("python3")
-                .arg(&validator)
-                .arg("--stage")
-                .arg(&stage)
-                .arg("--receipt-check")
-                .output()
-                .unwrap()
-        };
-        let output = check();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        fs::write(&receipt, text.replace("sample_count", "samples_count")).unwrap();
-        let output = check();
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("receipt"));
-        fs::write(&receipt, &text).unwrap();
-        fs::write(stage.join("composition.json"), "{\"composition\":2}").unwrap();
-        let output = check();
-        assert!(
-            !output.status.success(),
-            "a cited file changed after rendering was accepted"
-        );
-    }
-
-    #[test]
-    fn imported_owner_is_staged_reopened_journaled_and_independently_validated() {
+    fn imported_owner_is_staged_reopened_and_journaled() {
         use std::os::unix::fs::PermissionsExt;
         let scratch_root = scratch("gf2-driver-import");
         let root = fs::canonicalize(scratch_root.path()).unwrap();
@@ -5412,161 +4191,6 @@ mod tests {
             &mut log,
         )
         .is_err());
-        fs::write(
-            stage.join("campaign.json"),
-            encoded(&json!({
-                "campaign_id": campaign,
-                "identity": {"source_revision": revision},
-                "runtime": "{\"source_dirty\":true}",
-                "processes": [composer],
-                "imported_owners": [evidence],
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let validator = fs::canonicalize(
-            repository_root()
-                .unwrap()
-                .join("dev/scripts/validate-tuning-extent-campaign.py"),
-        )
-        .unwrap();
-        let check = || {
-            Command::new("python3")
-                .arg(&validator)
-                .arg("--stage")
-                .arg(&stage)
-                .arg("--imported-owner-check")
-                .output()
-                .unwrap()
-        };
-        let output = check();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        fs::write(stage.join("algebra-owner.json"), b"{}").unwrap();
-        assert!(
-            !check().status.success(),
-            "a changed staged import was accepted"
-        );
-    }
-
-    #[test]
-    fn validator_reproduces_the_rust_encodings_it_binds() {
-        use tuning_campaign_support::statistics::DecisionReason;
-        use tuning_campaign_support::timing::TimingSample;
-        let scratch_root = scratch("gf2-driver-encoding-check");
-        let identity = |task| UnitIdentity {
-            protocol: Token::new("core-tuning-campaign-v4").unwrap(),
-            owner: Token::new("gf2-core").unwrap(),
-            campaign_id: Token::new("gf2-a83583e0-19700101t000000z-1").unwrap(),
-            phase: Token::new("extent").unwrap(),
-            field: Token::new("field_vec.dot_chunk_len").unwrap(),
-            stratum: Token::new("shape-0").unwrap(),
-            candidate: Token::new("128").unwrap(),
-            task,
-        };
-        let pair = |value: &dyn erased::Encode| json!({"value": value.value(), "bytes": String::from_utf8(value.bytes()).unwrap()});
-        let mut units = Vec::new();
-        let mut results = Vec::new();
-        let mut progress = Vec::new();
-        let mut requests = Vec::new();
-        for task in [Task::Probe, Task::Measure { execution: 3 }] {
-            let unit = LaunchUnit::new(
-                7,
-                identity(task),
-                Token::new("core-producer").unwrap(),
-                CanonicalJson::new("{\"spread\":0.00009182966022193755}".to_owned()).unwrap(),
-            )
-            .unwrap();
-            let samples = match task {
-                Task::Probe => vec![],
-                Task::Measure { execution } => (0..5)
-                    .map(|repetition| {
-                        TimingSample::new(execution, repetition, 1 << 32, 250_000_001).unwrap()
-                    })
-                    .collect(),
-            };
-            let result = ChildResult {
-                schema: RESULT_SCHEMA.into(),
-                identity: identity(task),
-                case_sha256: Sha256Digest::of(unit.case.as_str().as_bytes()),
-                outcome: ChildOutcome::Complete,
-                samples,
-                payload: CanonicalJson::new("{\"median\":1.5e-7}".to_owned()).unwrap(),
-            };
-            units.push(pair(&unit));
-            results.push(pair(&result));
-            requests.push(pair(&OwnerOperation::ValidateResult {
-                unit: Box::new(unit.clone()),
-                result: Box::new(result.clone()),
-            }));
-            if let Task::Measure { .. } = task {
-                for kind in [
-                    ProgressKind::CalibrationComplete { calls: 9 },
-                    ProgressKind::WindowComplete {
-                        repetition: 4,
-                        calls: 9,
-                        elapsed_ns: 250_000_001,
-                    },
-                ] {
-                    progress.push(pair(
-                        &ProgressRecord::new(identity(task), result.case_sha256.clone(), kind)
-                            .unwrap(),
-                    ));
-                }
-            }
-        }
-        // Typed f64 fields (child results, owner decisions) and the sorted
-        // `Value` copies in checkpoints and journals.
-        let values = [
-            1e-5,
-            9.182966022193755e-05,
-            1.5e-6,
-            1e-4,
-            123.0,
-            1e15,
-            1e16,
-            1e300,
-            2.5e-7,
-            -3.25e-8,
-            5e-324,
-            219_961_611.0,
-        ];
-        let mut floats: Vec<String> = values
-            .iter()
-            .map(|value| serde_json::to_string(&json!({ "x": [value] })).unwrap())
-            .collect();
-        floats.extend(
-            values
-                .iter()
-                .map(|value| format!("{{\"x\":[{}]}}", serde_json::to_string(value).unwrap())),
-        );
-        let fixture = json!({
-            "typed": {"unit": units, "result": results, "progress": progress, "validate_request": requests},
-            "floats": floats,
-            "selected_non_default": DecisionReason::SelectedNonDefault,
-        });
-        let path = scratch_root.path().join("fixture.json");
-        fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();
-        let validator = fs::canonicalize(
-            repository_root()
-                .unwrap()
-                .join("dev/scripts/validate-tuning-extent-campaign.py"),
-        )
-        .unwrap();
-        let output = Command::new("python3")
-            .arg(&validator)
-            .arg("--encoding-check")
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 
     /// The issue the coding fixture declaration names.
@@ -5583,7 +4207,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        let core_path = RepositoryLayout { id: &run }.core_owner();
+        let core_path = format!("crates/gf2-core/data/tuning-profiles/{run}.json");
         let core = ImportedOwner {
             owner: Token::new(Owner::Core.crate_name()).unwrap(),
             name: Owner::Core,
@@ -5604,7 +4228,6 @@ mod tests {
                 cells: 3,
             }],
             imported_owners: vec![core, algebra],
-            evidence_index: true,
             sha256: None,
         };
         declaration.validate(CODING_ISSUE).unwrap();
@@ -5923,301 +4546,6 @@ mod tests {
         .unwrap();
         for event in [JournalEvent::Composition, JournalEvent::CompositionReopen] {
             assert!(records.iter().any(|record| record.event == event));
-        }
-        let profile = reopen_arguments(&stage, &campaign, &declaration).unwrap();
-        assert_eq!(profile.len(), 5);
-        assert_eq!(profile[0], campaign.as_str());
-        assert_eq!(profile[4], composer.executable_sha256.as_str());
-        assert!(
-            reopen_arguments(&stage, &campaign, &seam_declaration()).is_err(),
-            "a two-owner declaration accepted a three-owner composition"
-        );
-    }
-
-    impl PublicationFixture {
-        /// A complete stage of [`coding_declaration`]: the measured coding
-        /// envelope, both imports staged, and a stand-in composer that
-        /// accepts only the three published owners. The validator is a
-        /// stand-in that records its arguments: the independent validator
-        /// accepts a coding stage under `@/issue/dd50ea11`.
-        fn coding() -> Self {
-            let declaration = coding_declaration();
-            let scratch_root = scratch("gf2-driver-coding-publication");
-            let root = fs::canonicalize(scratch_root.path()).unwrap();
-            let campaign =
-                Token::new(format!("{}19700101t000000z-1", declaration.prefix())).unwrap();
-            let stage = root.join("stage");
-            let mut files: Vec<(String, Vec<u8>)> = [
-                ("coding-owner.json", &b"{\"owner\":\"coding\"}"[..]),
-                ("complete.json", b"{\"owners\":3}"),
-                ("receipt.md", b"# receipt\n"),
-                ("execution.log", b"{\"sequence\":0}\n"),
-                ("checkpoints/manifest.json", b"{}"),
-                ("coding-accepted.json", b"{\"accepted\":1}"),
-                ("bin/driver", b"staged executable"),
-                ("sessions/s1/checksum.json", b"{\"checksum\":1}"),
-                ("coding-self-check.json", b"{\"report\":1}"),
-                ("coding-manifest.json", b"{\"manifest\":\"coding\"}"),
-                ("coding-owner-response.json", b"{\"response\":\"coding\"}"),
-                ("receipt-projection.json", b"{\"projection\":1}"),
-                (RAW_RESULT_INDEX, b"# Raw result index\n"),
-                (OWNER_DECISIONS, b"[]"),
-            ]
-            .into_iter()
-            .map(|(name, content)| (name.to_owned(), content.to_vec()))
-            .collect();
-            for imported in &declaration.imported_owners {
-                files.push((
-                    imported.name.envelope(),
-                    imported.envelope.read(&repository_root().unwrap()).unwrap(),
-                ));
-                files.push((
-                    format!("imported/{}-session-1/reopen.json", imported.name.as_str()),
-                    imported.name.as_str().as_bytes().to_vec(),
-                ));
-            }
-            for (relative, content) in &files {
-                fs::create_dir_all(stage.join(relative).parent().unwrap()).unwrap();
-                fs::write(stage.join(relative), content).unwrap();
-            }
-            let imported_owners: Vec<ImportedOwnerEvidence> = declaration
-                .imported_owners
-                .iter()
-                .map(|imported| ImportedOwnerEvidence {
-                    owner: imported.owner.clone(),
-                    source: imported.envelope.clone(),
-                    staged: artifact(&stage.join(imported.name.envelope())).unwrap(),
-                    reopen: artifact(&stage.join(format!(
-                        "imported/{}-session-1/reopen.json",
-                        imported.name.as_str()
-                    )))
-                    .unwrap(),
-                })
-                .collect();
-            let protocol = Sha256Digest::of(b"protocol");
-            let declaration_sha = declaration.sha256.clone().unwrap();
-            let revision = "0".repeat(40);
-            fs::write(
-                stage.join("campaign.json"),
-                encoded(&json!({
-                    "campaign_id": campaign,
-                    "identity": {"source_revision": revision},
-                    "imported_owners": imported_owners,
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-            let digest =
-                |relative: &str| Sha256Digest::of(&fs::read(stage.join(relative)).unwrap());
-            let tail = [
-                campaign.as_str(),
-                "1970-01-01T00:00:00Z",
-                &revision,
-                "false",
-            ];
-            let composer = stand_in(
-                &root.join("composer"),
-                &format!(
-                    "#!/bin/sh\nPATH=/usr/bin:/bin\nset -C\nsum() {{ sha256sum < \"$1\" | cut -d' ' -f1; }}\ntest \"$1\" = complete || exit 2\ntest \"$(sum \"$2\") $(sum \"$3\") $(sum \"$4\")\" = \"{core} {algebra} {coding}\" || exit 4\ntest \"$6 $7 $8 $9\" = \"{tail}\" || exit 6\ncat {complete} > \"$5\"\n",
-                    core = digest("core-owner.json").as_str(),
-                    algebra = digest("algebra-owner.json").as_str(),
-                    coding = digest("coding-owner.json").as_str(),
-                    tail = tail.join(" "),
-                    complete = stage.join("complete.json").display(),
-                ),
-            );
-            let mut arguments: Vec<String> = ["complete", "core", "algebra", "coding", "output"]
-                .into_iter()
-                .chain(tail)
-                .map(str::to_owned)
-                .collect();
-            arguments.push(composer.executable_sha256.as_str().into());
-            fs::write(
-                stage.join("composition.json"),
-                encoded(&json!({"args":arguments,"tool_sha256":composer.executable_sha256}))
-                    .unwrap(),
-            )
-            .unwrap();
-            let validator = root.join("validator.py");
-            fs::write(
-                &validator,
-                "import pathlib, sys\nwith pathlib.Path(__file__).with_name('validator-calls').open('a') as calls:\n    calls.write(' '.join(sys.argv[1:]) + '\\n')\n",
-            )
-            .unwrap();
-            let evidence_index = render_evidence_index(
-                &stage,
-                &EvidenceIdentity {
-                    campaign_id: campaign.as_str(),
-                    protocol_sha256: &protocol,
-                    source_revision: &revision,
-                    declaration_path: RECORDED_DECLARATION,
-                    declaration_sha256: declaration_sha.as_str(),
-                    imported: &imported_owners,
-                    fixture_generators: &BTreeMap::new(),
-                },
-                &declaration,
-            )
-            .unwrap()
-            .into_bytes();
-            Self {
-                _root: scratch_root,
-                root,
-                stage,
-                campaign,
-                declaration,
-                composer,
-                validator,
-                evidence_index: Some(evidence_index),
-            }
-        }
-    }
-
-    #[test]
-    fn coding_publication_lands_the_owner_envelope_and_keeps_both_imports() {
-        let fixture = PublicationFixture::coding();
-        let layout = RepositoryLayout {
-            id: fixture.campaign.as_str(),
-        };
-        let [core, algebra] =
-            ["core", "algebra"].map(|name| fixture.declaration.imported(name).unwrap().clone());
-
-        let drifted = fixture.repository("drifted");
-        fs::write(drifted.join(&core.envelope.path), b"{}").unwrap();
-        let refused = fixture.publish(&drifted).unwrap_err().to_string();
-        assert!(refused.contains("strict reopen"), "{refused}");
-        assert!(!drifted.join(layout.checksum()).exists());
-
-        let repository = fixture.repository("repository");
-        let manifest = fixture.publish(&repository).unwrap();
-        let published = layout.coding_owner();
-        assert!(published.starts_with("crates/gf2-coding/data/tuning-profiles/"));
-        assert_eq!(
-            fs::read(repository.join(&published)).unwrap(),
-            fs::read(fixture.stage.join("coding-owner.json")).unwrap()
-        );
-        let archive = |relative: &str| format!("{}/{relative}", layout.archive());
-        let session = |relative: &str| format!("{}/{relative}", layout.session());
-        for (imported, run_named) in [
-            (&core, layout.core_owner()),
-            (&algebra, layout.algebra_owner()),
-        ] {
-            assert!(
-                !repository.join(run_named).exists(),
-                "an imported owner must not publish a run-named envelope"
-            );
-            assert_eq!(
-                fs::read(repository.join(archive(&imported.name.envelope()))).unwrap(),
-                imported.envelope.read(&repository_root().unwrap()).unwrap()
-            );
-        }
-        assert!(repository.join(session("coding-self-check.json")).is_file());
-        assert!(repository.join(archive("coding-accepted.json")).is_file());
-        let reopen: Value = serde_json::from_slice(
-            &fs::read(repository.join(session("repository-reopen.json"))).unwrap(),
-        )
-        .unwrap();
-        for imported in [&core, &algebra] {
-            assert_eq!(
-                reopen[imported.name.as_str()],
-                json!({"path": imported.envelope.path, "sha256": imported.envelope.sha256})
-            );
-        }
-        assert_eq!(reopen["coding"]["path"], json!(published));
-        let index =
-            String::from_utf8(fs::read(repository.join(layout.evidence_index())).unwrap()).unwrap();
-        assert!(index.contains(&format!("| gf2-coding owner envelope | `{published}` |")));
-        for imported in [&core, &algebra] {
-            assert!(index.contains(&format!(
-                "| {} owner envelope (imported) | `{}` |",
-                imported.owner.as_str(),
-                imported.envelope.path
-            )));
-        }
-        assert!(
-            !index.contains("resolved owner manifest"),
-            "the index cites a derivation only the core owner records"
-        );
-        let committed = fs::read_to_string(&manifest.path).unwrap();
-        assert!(committed.contains(&published));
-        assert_eq!(
-            fs::read_to_string(fixture.root.join("validator-calls"))
-                .unwrap()
-                .lines()
-                .last(),
-            Some(
-                format!(
-                    "--stage {} --publication {}",
-                    fixture.stage.display(),
-                    repository.display()
-                )
-                .as_str()
-            )
-        );
-        assert_eq!(fixture.publish(&repository).unwrap(), manifest);
-    }
-
-    #[test]
-    fn coding_receipt_states_the_imports_and_no_core_decision() {
-        let fixture = PublicationFixture::coding();
-        let declaration = &fixture.declaration;
-        let config: Value = read_json(&fixture.stage.join("campaign.json")).unwrap();
-        let imported: Vec<ImportedOwnerEvidence> =
-            serde_json::from_value(config["imported_owners"].clone()).unwrap();
-        let facts = |declaration: &CampaignDeclaration, cited| ReceiptFacts {
-            campaign_id: fixture.campaign.as_str().to_owned(),
-            declaration: declaration.clone(),
-            declaration_path: RECORDED_DECLARATION.to_owned(),
-            declaration_sha256: declaration.sha256.clone().unwrap(),
-            protocol_sha256: Sha256Digest::of(b"protocol"),
-            source_revision: "0".repeat(40),
-            affinity: "[0]".to_owned(),
-            owners: vec![],
-            cited,
-            counts: DeclaredCounts::for_cells(declaration.total_cells()).unwrap(),
-            attempts: 1,
-            orchestration: 1,
-            sessions: 1,
-        };
-        let cited = cited_sources(declaration, &imported, &fixture.stage).unwrap();
-        assert!(cited
-            .iter()
-            .all(|(_, source)| fixture.stage.join(source).is_file()));
-        let receipt =
-            render_receipt(&facts(declaration, cited), &fixture.stage, &[], b"", b"").unwrap();
-        assert!(!receipt.contains("GEMM") && !receipt.contains("M4RM"));
-        for imported in &declaration.imported_owners {
-            assert!(receipt.contains(&format!(
-                "Owner `{}` is imported unmeasured from `{}`",
-                imported.owner.as_str(),
-                imported.envelope.path
-            )));
-        }
-        let core_measured = render_receipt(
-            &facts(&seam_declaration(), vec![]),
-            &fixture.stage,
-            &[],
-            b"",
-            b"",
-        )
-        .unwrap();
-        assert!(core_measured.contains("GEMM row/column decisions are joint"));
-    }
-
-    /// Serialized forms of one Rust value: the sorted-key JSON value that
-    /// checkpoints and journals store, and the typed bytes that are hashed.
-    mod erased {
-        use serde::Serialize;
-        pub trait Encode {
-            fn value(&self) -> serde_json::Value;
-            fn bytes(&self) -> Vec<u8>;
-        }
-        impl<T: Serialize> Encode for T {
-            fn value(&self) -> serde_json::Value {
-                serde_json::to_value(self).unwrap()
-            }
-            fn bytes(&self) -> Vec<u8> {
-                serde_json::to_vec(self).unwrap()
-            }
         }
     }
 }

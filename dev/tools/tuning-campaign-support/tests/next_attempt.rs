@@ -1,5 +1,5 @@
 //! The next confirmatory attempt a family ledger admits, against the P-20
-//! tail-support rule and the sequential attempt budget acceptance applies.
+//! tail-support rule and the sequential attempt budget the runner applies.
 
 use tuning_campaign_support::protocol::{SharedSettings, PROTOCOL_VERSION, SHARED_SETTINGS};
 use tuning_campaign_support::receipt::tail_supported;

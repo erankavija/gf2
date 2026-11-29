@@ -87,7 +87,7 @@ impl DvbT2BicmFrameSim {
 
         // Both conversions take the unrounded f64 `es_n0_db`, so sigma and N0
         // correspond to the same SNR.
-        let sigma = crate::channels::es_n0_db_to_sigma_f64(es_n0_db);
+        let sigma = crate::channels::es_n0_db_to_sigma(es_n0_db);
         let noise_var = crate::channels::es_n0_db_to_n0_f64(es_n0_db);
 
         let k = codec.k_bch();

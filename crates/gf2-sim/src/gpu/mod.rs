@@ -24,8 +24,6 @@ mod imp {
     ///   in [`StageError::Recoverable`]) after a `tracing::warn!`.
     /// - `HipError::NoDevice` → [`FatalError::DeviceUnavailable`] (wrapped in
     ///   [`StageError::Fatal`]).
-    /// - `HipError::BlobLoad` → [`FatalError::KernelLaunch`] (wrapped in
-    ///   [`StageError::Fatal`]) carrying `HipError::code()` and the blob path.
     /// - `HipError::Hip` → [`FatalError::KernelLaunch`] (wrapped in
     ///   [`StageError::Fatal`]) carrying the raw `hipError_t` code.
     ///
@@ -52,15 +50,6 @@ mod imp {
                 ))
             }
             HipError::NoDevice => StageError::Fatal(FatalError::DeviceUnavailable),
-            ref e @ HipError::BlobLoad {
-                ref path,
-                ref source,
-            } => StageError::Fatal(FatalError::KernelLaunch {
-                // `code()` is the hipErrorFileNotFound sentinel (301) for a BlobLoad.
-                hip_code: e.code(),
-                kernel,
-                args: format!("blob load failed for '{}': {source}", path.display()),
-            }),
             HipError::Hip { code, context } => StageError::Fatal(FatalError::KernelLaunch {
                 hip_code: code,
                 kernel,
@@ -259,30 +248,6 @@ mod imp {
             }
         }
 
-        #[test]
-        fn test_map_blob_load_is_fatal_kernel_launch() {
-            let err = HipError::BlobLoad {
-                path: std::path::PathBuf::from("/kernels/gfx1030/bcjr.co"),
-                source: "No such file or directory (os error 2)".to_string(),
-            };
-            match map_hip_error(err, "load") {
-                StageError::Fatal(FatalError::KernelLaunch {
-                    hip_code,
-                    kernel,
-                    args,
-                }) => {
-                    assert_ne!(hip_code, 0, "must not report hipSuccess for an I/O failure");
-                    assert_eq!(hip_code, 301);
-                    assert_eq!(kernel, "load");
-                    assert!(
-                        args.contains("bcjr.co"),
-                        "diagnostic args should carry the offending blob path, got: {args}"
-                    );
-                }
-                other => panic!("expected fatal KernelLaunch for blob load, got {other:?}"),
-            }
-        }
-
         /// This boundary and `HipError::is_recoverable` state the same split of
         /// `@/inv/accelerator-safe-fallback` in two vocabularies — the
         /// pipeline's `StageError` here, the kernel crate's predicate for
@@ -299,10 +264,6 @@ mod imp {
                     gcn_arch_name: "gfx908".to_string(),
                 },
                 HipError::NoDevice,
-                HipError::BlobLoad {
-                    path: std::path::PathBuf::from("/kernels/gfx1030/bcjr.co"),
-                    source: "No such file or directory (os error 2)".to_string(),
-                },
                 HipError::Hip {
                     code: 7,
                     context: "hipMalloc",

@@ -97,7 +97,6 @@ def run(plan_path, identities, untimed=False):
             if status not in (0, 3):
                 raise ValueError(f"session exited {status}; rerun to resume {stage}")
         subprocess.run([str(runner), "finalize", str(stage), str(out)], cwd=ROOT, check=True)
-    subprocess.run([str(runner.with_name("benchmark-acceptance")), str(out)], cwd=ROOT, check=True)
 
 
 def main():

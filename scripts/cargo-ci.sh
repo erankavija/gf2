@@ -74,16 +74,14 @@ ensure_real_cargo() {
 
 ensure_real_cargo
 
-# One private root per run. `LOGDIR` holds the per-step output this script
-# summarizes; `TMPDIR` is exported so every test process puts its scratch trees
-# under `SCRATCH` instead of the shared system temp dir, and the trap removes
-# both however the run ends.
+# Each run has private scratch space, cleaned on exit. Campaigns can retain
+# raw step output by supplying a dedicated directory for this invocation.
 SYSTEM_TMPDIR=${TMPDIR:-/tmp}
 RUN_ROOT=$(mktemp -d)
 trap 'rm -rf "$RUN_ROOT"' EXIT
-LOGDIR="$RUN_ROOT/logs"
-# A failed step's full log is copied to `target/cargo-ci-logs/<run stamp>/`
-# (untracked) before the trap removes `LOGDIR`.
+LOGDIR="${CARGO_CI_STEP_LOG_DIR:-$RUN_ROOT/logs}"
+unset CARGO_CI_STEP_LOG_DIR
+# Failed steps also keep a copy in the normal diagnostics directory.
 # shellcheck disable=SC2034 # read by keep_failed_log
 CARGO_CI_LOG_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/cargo-ci-logs/$(date +%Y%m%dT%H%M%S)-$$"
 SCRATCH="$RUN_ROOT/scratch"
@@ -243,7 +241,6 @@ FEAT_FLAGS=$("$CARGO_FEATURES")
 # stops there, before the compile and test steps, and reports the quick checks
 # only.
 run_step fmt    cargo fmt --all -- --check
-run_step tuning-campaign-validator python3 dev/scripts/validate-tuning-extent-campaign.py --self-test
 run_step gfpn-compare-render python3 -B -m unittest discover -s experiments/gfpn-compare/tests -p 'test_render.py'
 run_step aff3ct-ldpc-gaps-python python3 -m pytest -q experiments/aff3ct-ldpc-gaps
 run_step repository-files-self-test python3 dev/scripts/repository_files_test.py

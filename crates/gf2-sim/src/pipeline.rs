@@ -103,24 +103,6 @@ impl Pipeline {
         scheduler.run(self)
     }
 
-    /// Alias for [`run`](Pipeline::run).
-    ///
-    /// # Errors
-    ///
-    /// See [`run`](Pipeline::run).
-    pub fn run_with_decoder(&self) -> Result<SimulationResults, StageError> {
-        self.run()
-    }
-
-    /// Alias for [`run`](Pipeline::run).
-    ///
-    /// # Errors
-    ///
-    /// See [`run`](Pipeline::run).
-    pub fn run_parallel(&self) -> Result<SimulationResults, StageError> {
-        self.run()
-    }
-
     /// Runs the SNR sweep with checkpointing and resume.
     ///
     /// Every SNR point checkpoints to `config.checkpoint_dir` at the
@@ -245,16 +227,10 @@ mod tests {
     }
 
     #[test]
-    fn test_run_with_decoder_empty_sweep_returns_ok() {
-        let p = empty_sweep_pipeline();
-        let r = p.run_with_decoder().expect("empty sweep must succeed");
-        assert_eq!(r.per_point.len(), 0);
-    }
-
-    #[test]
-    fn test_run_parallel_empty_sweep_returns_ok() {
-        let p = empty_sweep_pipeline();
-        let r = p.run_parallel().expect("empty sweep must succeed");
-        assert_eq!(r.per_point.len(), 0);
+    fn empty_sweep_returns_no_points() {
+        let result = empty_sweep_pipeline()
+            .run()
+            .expect("empty sweep must succeed");
+        assert!(result.per_point.is_empty());
     }
 }

@@ -238,17 +238,8 @@ pub fn scalar_neg5_batch(
     }
 }
 
-/// Returns `true` when the CPU supports AVX2; the result is cached in a
-/// `OnceLock`.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub fn has_avx2_f5() -> bool {
-    use std::sync::OnceLock;
-    static AVX2: OnceLock<bool> = OnceLock::new();
-    *AVX2.get_or_init(|| {
-        use std::arch::is_x86_feature_detected;
-        is_x86_feature_detected!("avx2")
-    })
-}
+pub use crate::cpu_features::has_avx2 as has_avx2_f5;
 
 /// Binary batch kernel for F_5: `(b0a,b1a,b2a) op (b0b,b1b,b2b) -> (out0,out1,out2)`.
 ///
@@ -300,8 +291,7 @@ pub fn detect_avx2_f5() -> Option<F5AvxFns> {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_avx2_f5_uncached() -> Option<F5AvxFns> {
-    use std::arch::is_x86_feature_detected;
-    if is_x86_feature_detected!("avx2") {
+    if has_avx2_f5() {
         Some(F5AvxFns {
             add_fn: add5_safe,
             sub_fn: sub5_safe,

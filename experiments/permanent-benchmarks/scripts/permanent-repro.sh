@@ -514,7 +514,7 @@ else
     if [[ -f "${ARTEFACT_DIR}/${PLOT_PIN_S5}" ]]; then
         cp "${ARTEFACT_DIR}/${PLOT_PIN_S5}" "${PLOT_INPUT_DIR}/${PLOT_PIN_S5}"
         echo "    S5 plot input: GPU skipped — using committed ${PLOT_PIN_S5}"
-        echo "    (S5 figure reflects the committed measurement, not this run)."
+        echo "    (S5 figure reflects the cited measurement, not this run)."
     else
         echo "    ERROR: GPU skipped and committed ${PLOT_PIN_S5} is absent;" >&2
         echo "           cannot render the S5 figure. Aborting." >&2

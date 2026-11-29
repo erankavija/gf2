@@ -1,7 +1,7 @@
 // Host-side HIP runtime FFI wrappers for the gf2-sim pipeline.
 //
 // These thin `extern "C"` shims back the host infrastructure in
-// `src/host/` (stream pool, allocator, multi-arch dispatch). They mirror
+// `src/host/` (stream pool, allocator, architecture detection). They mirror
 // the convention of the memory wrappers already in `bcjr_kernel.hip`:
 // every function returns the `hipError_t` cast to `int` (0 == hipSuccess),
 // and out-parameters are written only on success.
@@ -96,10 +96,7 @@ int hip_device_get_count(int* count) {
 }
 
 // Writes the device's GCN arch name (e.g. "gfx1030", "gfx940", "gfx942") into
-// the caller-provided buffer `buf` of capacity `buf_len` bytes. The name is
-// the canonical arch identifier from hipDeviceProp_t.gcnArchName and is the
-// authoritative discriminator for kernel-blob selection (design doc §6) — it
-// distinguishes steppings that share a compute capability (gfx940 vs gfx942).
+// the caller-provided buffer `buf` of capacity `buf_len` bytes.
 // The buffer is always NUL-terminated on success (truncated if too small).
 // Returns hipSuccess (0) on success, the hipError_t cast to int otherwise.
 int hip_device_get_arch_name(int device_id, char* buf, size_t buf_len) {

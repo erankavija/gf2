@@ -60,25 +60,27 @@ pub(crate) fn draw_cn01(rng: &mut ChaCha20Rng) -> (f32, f32) {
     (re, im)
 }
 
-/// Converts an Es/N0 (dB) to the per-axis AWGN noise standard deviation
-/// `sigma = sqrt(1 / (2 * 10^(es_n0_db / 10)))` under the
-/// unit-average-symbol-energy convention; `N0 = 2 * sigma^2`.
+/// Computes the per-axis AWGN noise standard deviation with the variance
+/// rounded to `f32` before taking the square root.
 #[inline]
 #[must_use]
-pub(crate) fn es_n0_db_to_sigma(es_n0_db: f32) -> f32 {
-    es_n0_db_to_sigma_f64(f64::from(es_n0_db))
+pub(crate) fn es_n0_db_to_sigma(es_n0_db: impl Into<f64>) -> f32 {
+    (es_n0_db_to_sigma_sq(es_n0_db.into()) as f32).sqrt()
 }
 
-/// The `f64`-input core of [`es_n0_db_to_sigma`].
-///
-/// Paired with [`es_n0_db_to_n0_f64`]: deriving sigma and `N0` from the same
-/// `f64` Es/N0 keeps the injected noise and the demapper's `N0` at one SNR.
+/// Converts Es/N0 in dB to the per-axis AWGN noise standard deviation in
+/// `f64`. For unit average symbol energy,
+/// `sigma = sqrt(1 / (2 * 10^(es_n0_db / 10)))` and `N0 = 2 * sigma^2`.
 #[inline]
 #[must_use]
-pub(crate) fn es_n0_db_to_sigma_f64(es_n0_db: f64) -> f32 {
+pub fn es_n0_db_to_sigma_f64(es_n0_db: f64) -> f64 {
+    es_n0_db_to_sigma_sq(es_n0_db).sqrt()
+}
+
+#[inline]
+fn es_n0_db_to_sigma_sq(es_n0_db: f64) -> f64 {
     let es_n0_lin = 10.0_f64.powf(es_n0_db / 10.0);
-    let sigma_sq = 1.0 / (2.0 * es_n0_lin);
-    (sigma_sq as f32).sqrt()
+    1.0 / (2.0 * es_n0_lin)
 }
 
 /// Converts an Es/N0 (dB) to the total complex AWGN noise variance
@@ -98,7 +100,36 @@ pub fn es_n0_db_to_n0(es_n0_db: f32) -> f32 {
 #[inline]
 #[must_use]
 pub(crate) fn es_n0_db_to_n0_f64(es_n0_db: f64) -> f32 {
-    let es_n0_lin = 10.0_f64.powf(es_n0_db / 10.0);
-    let sigma_sq = 1.0 / (2.0 * es_n0_lin);
-    (2.0 * sigma_sq) as f32
+    (2.0 * es_n0_db_to_sigma_sq(es_n0_db)) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sigma_f64_known_values() {
+        for (db, variance) in [(0.0, 0.5_f64), (10.0, 0.05), (-10.0, 5.0)] {
+            let sigma = es_n0_db_to_sigma_f64(db);
+            assert!((sigma - variance.sqrt()).abs() < 1e-12, "Es/N0={db} dB");
+        }
+    }
+
+    #[test]
+    fn sigma_f64_n0_relation() {
+        for db in [-4.3, -1.4, 0.0, 3.7] {
+            let sigma = es_n0_db_to_sigma_f64(db);
+            let n0 = 2.0 * sigma * sigma;
+            assert!(
+                (n0 - 10.0_f64.powf(-db / 10.0)).abs() < 1e-12,
+                "Es/N0={db} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn sigma_f32_rounds_variance_before_square_root() {
+        // Taking the square root in f64 and rounding gives a result one ULP lower.
+        assert_eq!(es_n0_db_to_sigma(-9.875_f32).to_bits(), 0x400d_1049);
+    }
 }
