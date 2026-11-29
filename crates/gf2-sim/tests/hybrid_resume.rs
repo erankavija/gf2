@@ -15,11 +15,10 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 
-use gf2_sim::error::{RecoverableError, StageError};
 use gf2_sim::executor::SnrPointResult;
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::snr_checkpoint::{
-    clear_interrupt, pipeline_config_hash, request_interrupt, CheckpointReader, SweepError,
+    clear_interrupt, pipeline_config_hash, request_interrupt, CheckpointReader,
 };
 use gf2_sim::{Pipeline, Scheduler};
 
@@ -449,23 +448,18 @@ fn hybrid_partial_point_restore() {
     record_ber(resumed, "partial-restore point 0");
 }
 
-/// A recoverable GPU fault in a checkpointed sweep propagates instead of
-/// taking the CPU fallback, and the last committed checkpoint stays
-/// resumable. `inject_gpu_oom_modulus` is excluded from the checkpoint identity, so the
-/// faulting resume loads the same checkpoint; frame 0 is a multiple of every
-/// modulus, so the checkpoint is built without injection and the first
-/// injected batch starts at frame 32.
+/// Each round has a batch starting at a multiple of 32 on worker 0 and a
+/// healthy GPU batch on worker 1. The resumed tail repeats that routing.
 #[test]
-fn hybrid_checkpointed_recoverable_fault_aborts_resumably() {
+fn checkpointed_fallback_reproduces_uninterrupted_result_columns() {
     if !gpu_present() {
-        eprintln!("skipping hybrid_checkpointed_recoverable_fault_aborts_resumably: no usable GPU");
+        eprintln!("skipping checkpointed fallback parity: no usable GPU");
         return;
     }
     let _guard = RESUME_PARITY_GUARD
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     clear_interrupt();
-
     let cfg = ResumeConfig {
         rate: CodeRate::Rate1_2,
         modulation: DvbT2Modulation::Qam16,
@@ -474,87 +468,93 @@ fn hybrid_checkpointed_recoverable_fault_aborts_resumably() {
         workers: 2,
         max_frames: 34,
         heartbeat: 32,
-        esn0_start: 6.0,
+        esn0_start: 9.0,
         snr_points: 1,
-        interrupt_at: (0, 4), // prep-time trip → deterministic round-1 stop at 32
+        interrupt_at: (0, 4),
     };
     let dir = tempdir();
-
-    let pipeline = cfg.build_pipeline(Some(dir.to_path_buf()));
+    let reference_dir = tempdir();
+    let build = |dir: &std::path::Path| {
+        let mut pipeline = cfg.build_pipeline(Some(dir.to_path_buf()));
+        pipeline.config_mut().inject_gpu_oom_modulus = Some(32);
+        pipeline
+    };
+    let pipeline = build(dir.path());
     let scheduler = Scheduler::from_pipeline(&pipeline);
-    assert!(
-        scheduler.gpu_active(),
-        "failure-semantics leg requires an active GPU stream pool"
-    );
-    let (trip_snr, trip_frame) = cfg.interrupt_at;
-    let interrupted = scheduler
-        .run_sweep_checkpointed(&pipeline, false, &|snr_idx, g| {
-            if snr_idx == trip_snr && g == trip_frame {
+    assert!(scheduler.gpu_active());
+    let partial = scheduler
+        .run_sweep_checkpointed(&pipeline, false, &|snr, g| {
+            if (snr, g) == cfg.interrupt_at {
                 request_interrupt();
             }
         })
-        .expect("step 1 interrupted sweep");
-    assert!(interrupted.interrupted, "the SIGINT must stop the sweep");
-
-    let hash = pipeline_config_hash(&pipeline);
-    let ck = CheckpointReader::new(dir.path(), hash.clone())
-        .load(0)
-        .expect("step-1 checkpoint loads")
-        .expect("step-1 checkpoint was flushed");
-    assert!(!ck.completed, "the round-1 checkpoint is resumable");
-    assert_eq!(
-        ck.frames_completed, 32,
-        "deterministic round-1 stop at 32 of 34 frames"
-    );
-
+        .expect("injected batch falls back before the first checkpoint");
+    assert!(partial.interrupted);
     clear_interrupt();
-    let mut faulting = cfg.build_pipeline(Some(dir.to_path_buf()));
-    faulting.config_mut().inject_gpu_oom_modulus = Some(32);
-    let faulting_sched = Scheduler::from_pipeline(&faulting);
-    let err = faulting_sched
-        .run_sweep_checkpointed(&faulting, true, &|_, _| {})
-        .expect_err("the injected recoverable OOM must abort the checkpointed sweep");
-    match err {
-        SweepError::Stage(StageError::Recoverable(RecoverableError::OutOfMemory { .. })) => {}
-        other => panic!(
-            "expected SweepError::Stage(Recoverable(OutOfMemory)) from the propagated \
-             injected fault, got {other:?}"
-        ),
+    let disk = CheckpointReader::new(dir.path(), pipeline_config_hash(&pipeline))
+        .load(0)
+        .unwrap()
+        .unwrap();
+    assert!(!disk.completed);
+    assert_eq!(disk.frames_completed, 32);
+    let stage = pipeline
+        .stages()
+        .iter()
+        .find_map(|stage| {
+            stage
+                .stage_as_any()?
+                .downcast_ref::<gf2_sim::gpu::ldpc_bp::GpuLdpcBp>()
+        })
+        .expect("preset GPU LDPC stage");
+    // All 16 worker-0 frames in the prefix took the fallback, which reports
+    // the iteration cap. The healthy worker contributes its own iterations.
+    assert!(disk.total_iterations >= 16 * stage.max_iterations() as u64);
+    for (workers, seed) in [(1, SEED), (cfg.workers, SEED + 1)] {
+        let other = Scheduler::new(NonZeroUsize::new(workers).unwrap(), true, seed);
+        assert!(other.gpu_active());
+        assert_ne!(
+            other.checkpoint_hash(&pipeline),
+            scheduler.checkpoint_hash(&pipeline)
+        );
     }
-
-    let ck_after = CheckpointReader::new(dir.path(), hash.clone())
-        .load(0)
-        .expect("checkpoint still loads after the faulted resume")
-        .expect("the committed checkpoint survives the abort");
+    // Completed CPU/GPU batches in the prefix are aligned, so only the
+    // effective routing identity can reject a CPU-degraded scheduler here.
+    let degraded = Scheduler::new(NonZeroUsize::new(cfg.workers).unwrap(), false, SEED);
+    let before = std::fs::read(gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0)).unwrap();
+    let error = degraded
+        .run_sweep_checkpointed(&pipeline, true, &|_, _| {
+            panic!("cross-route resume ran a frame")
+        })
+        .unwrap_err();
     assert!(
-        !ck_after.completed,
-        "the surviving checkpoint is still resumable"
+        matches!(error, gf2_sim::snr_checkpoint::SweepError::Load(gf2_sim::error::FatalError::BuildError(
+        gf2_sim::error::BuildError::ConfigHashMismatch { loaded, expected }
+    )) if loaded == scheduler.checkpoint_hash(&pipeline) && expected == degraded.checkpoint_hash(&pipeline))
     );
     assert_eq!(
-        ck_after.frames_completed, 32,
-        "the faulted round committed nothing; the 32-frame checkpoint is intact"
+        before,
+        std::fs::read(gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0)).unwrap()
     );
-
-    clear_interrupt();
     let resumed = pipeline
         .run_checkpointed(true)
-        .expect("step-3 resumed sweep");
-    assert!(!resumed.interrupted, "the resumed sweep runs to completion");
-    assert_eq!(resumed.results.per_point.len(), 1, "one SNR point");
-    let resumed_pt = &resumed.results.per_point[0];
-    assert_eq!(
-        resumed_pt.frames, 34,
-        "the resumed run accumulates the full frame budget"
-    );
-
-    let reference = pipeline.run().expect("uninterrupted hybrid reference run");
-    assert_eq!(reference.per_point.len(), 1);
-    assert_four_columns_byte_identical(
-        &to_counters(resumed_pt),
-        &to_counters(&reference.per_point[0]),
-        "bb11c2e6 fault-then-resume parity point 0",
-    );
-    record_ber(resumed_pt, "bb11c2e6 fault-then-resume point 0");
+        .expect("resume with the same fallback schedule");
+    let reference = build(reference_dir.path())
+        .run_checkpointed(false)
+        .expect("uninterrupted checkpointed fallback");
+    assert!(!resumed.interrupted && !reference.interrupted);
+    let point = &resumed.results.per_point[0];
+    assert_eq!(point.frames, cfg.max_frames);
+    for baseline in [
+        &reference.results,
+        &pipeline.run().expect("uninterrupted scheduler fallback"),
+    ] {
+        assert_four_columns_byte_identical(
+            &to_counters(point),
+            &to_counters(&baseline.per_point[0]),
+            "fixed-seed fallback resume",
+        );
+        assert_eq!(&resumed.results, baseline);
+    }
 }
 
 #[test]

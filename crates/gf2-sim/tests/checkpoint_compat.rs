@@ -833,6 +833,60 @@ fn sweep_args<'a>(dir: &'a str, channel: &'a str, resume: bool) -> Vec<&'a str> 
     args
 }
 
+#[cfg(unix)]
+#[test]
+fn sigterm_leaves_last_heartbeat_without_flushing() {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    // The child is parked indefinitely if setup or signal delivery fails.
+    struct ParkedSweep(std::process::Child);
+    impl Drop for ParkedSweep {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = tempdir("sigterm");
+    let checkpoint = gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0);
+    let mut args = sweep_args(dir.path().to_str().unwrap(), "awgn", false);
+    args.push("--block-at-first-heartbeat");
+    let mut sweep = ParkedSweep(spawn_sweep(&args));
+    let child = &mut sweep.0;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut heartbeat = None;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "checkpoint sweep timed out (heartbeat observed: {})",
+            heartbeat.is_some()
+        );
+        if heartbeat.is_none() && checkpoint.exists() {
+            // A checkpoint flush atomically replaces this file. Holding it
+            // open makes even a rewrite of identical counters observable.
+            heartbeat = Some(std::fs::File::open(&checkpoint).unwrap());
+            let sent = std::process::Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .expect("send SIGTERM to the parked sweep");
+            assert!(sent.success(), "kill -TERM failed: {sent}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let heartbeat = heartbeat.expect("child must reach its first partial checkpoint");
+    assert_eq!(status.signal(), Some(15), "child must terminate by SIGTERM");
+    assert_eq!(
+        heartbeat.metadata().unwrap().ino(),
+        std::fs::metadata(checkpoint).unwrap().ino(),
+        "SIGTERM triggered another checkpoint flush"
+    );
+}
+
 fn sweep_checkpoint_identity(channel: &str) -> String {
     let dir = tempdir(&format!("sweep-identity-{channel}"));
     run_full_sweep(dir.path(), channel, 2, 8, 4);

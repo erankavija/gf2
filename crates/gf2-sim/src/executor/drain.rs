@@ -7,12 +7,10 @@
 //! # Cross-path resume
 //!
 //! `gpu_enabled` is part of
-//! [`pipeline_config_hash`](crate::snr_checkpoint::pipeline_config_hash), so a
+//! [`Scheduler::checkpoint_hash`], so a
 //! CPU-written checkpoint is rejected by a hybrid resume and vice versa.
-//! A `gpu_enabled` config that degraded to the CPU path (no device) and is
-//! resumed where a device exists is guarded by the per-worker batch-alignment
-//! check, which rejects a `frames_in_worker` that is neither
-//! `BATCH_FRAMES`-aligned nor the partition end.
+//! The effective CPU or hybrid route is also hashed, so a change in device
+//! availability is detected before any saved counters are used.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,7 +21,7 @@ use crate::executor::{RunPlan, Scheduler};
 use crate::frame_sim::DvbT2BicmFrameSim;
 use crate::pipeline::Pipeline;
 use crate::snr_checkpoint::{
-    pipeline_config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointV2,
+    pipeline_hash_for_route, run_snr_point_checkpointed, CheckpointReader, CheckpointV2,
     CheckpointWriter, CheckpointedRun, SweepError,
 };
 
@@ -109,7 +107,7 @@ impl StreamInFlight {
 ///
 /// `results.per_point` holds one [`SnrPointResult`] per SNR point reached, in
 /// sweep order; when `interrupted` is `true` the sweep stopped early on
-/// SIGINT/SIGTERM and the **last** entry is the interrupted point's partial
+/// an interrupt request and the **last** entry is the interrupted point's partial
 /// aggregate. If the point completed at least one heartbeat round before the
 /// interrupt, its latest heartbeat checkpoint is on disk and resume continues
 /// from it; if the interrupt landed before the first round committed, no
@@ -120,7 +118,7 @@ impl StreamInFlight {
 pub struct CheckpointedSweep {
     /// The per-SNR-point aggregates for every point reached.
     pub results: SimulationResults,
-    /// `true` if the sweep stopped early on SIGINT/SIGTERM.
+    /// `true` if the sweep stopped early on an interrupt request.
     pub interrupted: bool,
 }
 
@@ -133,6 +131,29 @@ fn execution_validation(reason: String) -> StageError {
 }
 
 impl Scheduler {
+    /// The checkpoint identity of `pipeline` under this scheduler's effective
+    /// route, including CPU degradation when a GPU stream pool is unavailable.
+    #[must_use]
+    pub fn checkpoint_hash(&self, pipeline: &Pipeline) -> String {
+        #[cfg(feature = "hip")]
+        let hybrid = self
+            .active_gpu_stage(pipeline)
+            .map(|_| (self.seed(), self.parallelism()));
+        #[cfg(not(feature = "hip"))]
+        let hybrid = None;
+        pipeline_hash_for_route(pipeline, hybrid)
+    }
+
+    #[cfg(feature = "hip")]
+    fn active_gpu_stage<'p>(
+        &self,
+        pipeline: &'p Pipeline,
+    ) -> Option<&'p crate::gpu::ldpc_bp::GpuLdpcBp> {
+        self.gpu_active()
+            .then(|| super::scheduler::find_gpu_ldpc_stage(pipeline))
+            .flatten()
+    }
+
     /// Drains the GPU for a checkpoint flush: synchronizes each **owned** HIP
     /// stream per-stream and verifies the [`StreamInFlight`] tally shows every
     /// stream idle.
@@ -197,12 +218,8 @@ impl Scheduler {
     /// Runs `pipeline`'s configured SNR sweep with heartbeat + SNR-boundary +
     /// SIGINT checkpointing and resume support.
     ///
-    /// Unlike [`Pipeline::run`](crate::Pipeline::run), a recoverable GPU fault
-    /// aborts the checkpointed sweep (resumably, returning a
-    /// [`SweepError::Stage`]) instead of substituting the CPU fallback, for
-    /// checkpoint byte-identity determinism. The last committed heartbeat
-    /// checkpoint survives the abort, so a subsequent resume continues
-    /// byte-identically.
+    /// A recoverable GPU dispatch retries the same prepared batch through the
+    /// registered CPU decoder. Strict GPU mode promotes an OOM to a fatal error.
     ///
     /// Per SNR point: when this scheduler is GPU-active and the pipeline
     /// carries a `GpuOnly` LDPC stage, the point runs on the **checkpointed
@@ -214,7 +231,7 @@ impl Scheduler {
     ///
     /// With `resume`, each point's `<checkpoint_dir>/snr_<NNNN>.json` is loaded
     /// first and rejected unless it carries this pipeline's
-    /// [`pipeline_config_hash`]: completed points fold their saved counters
+    /// [`Scheduler::checkpoint_hash`]: completed points fold their saved counters
     /// and are skipped; a partial point resumes — on the hybrid path by
     /// restoring each worker's
     /// strided-partition progress from `worker_states[].frames_in_worker`
@@ -254,7 +271,7 @@ impl Scheduler {
     ///
     /// [`SweepError::Load`] for an invalid/mismatched checkpoint,
     /// [`SweepError::Io`] for a failed checkpoint write, [`SweepError::Stage`]
-    /// for a GPU fault, a failed drain, or a missing `checkpoint_dir` /
+    /// for a fatal GPU fault, a failed CPU fallback or drain, or a missing `checkpoint_dir` /
     /// [`RunPlan`](crate::executor::RunPlan).
     ///
     /// # Complexity
@@ -279,7 +296,7 @@ impl Scheduler {
                 "run_sweep_checkpointed requires PipelineConfig::checkpoint_dir".to_string(),
             ))
         })?;
-        let expected_hash = pipeline_config_hash(pipeline);
+        let expected_hash = self.checkpoint_hash(pipeline);
         let writer = CheckpointWriter::new(&dir).map_err(SweepError::Io)?;
         let reader = CheckpointReader::new(dir, expected_hash.clone());
 
@@ -369,20 +386,18 @@ impl Scheduler {
         frame_observer: &(dyn Fn(usize, usize) + Sync),
     ) -> Result<CheckpointedRun, SweepError> {
         #[cfg(feature = "hip")]
-        if self.gpu_active() {
-            if let Some(gpu_stage) = super::scheduler::find_gpu_ldpc_stage(pipeline) {
-                return self.run_point_hybrid_checkpointed(
-                    template,
-                    gpu_stage,
-                    config,
-                    snr_idx,
-                    es_n0_db,
-                    writer,
-                    expected_hash,
-                    resume,
-                    frame_observer,
-                );
-            }
+        if let Some(gpu_stage) = self.active_gpu_stage(pipeline) {
+            return self.run_point_hybrid_checkpointed(
+                template,
+                gpu_stage,
+                config,
+                snr_idx,
+                es_n0_db,
+                writer,
+                expected_hash,
+                resume,
+                frame_observer,
+            );
         }
         #[cfg(not(feature = "hip"))]
         let _ = pipeline; // no device backend: every point routes to the CPU runner
@@ -416,12 +431,9 @@ mod hybrid_checkpoint {
     use std::time::Instant;
 
     use super::*;
-    use crate::batch::LlrBatch;
     use crate::executor::hybrid_core::{
-        run_hybrid_double_buffer, BatchHooks, GpuBatchResult, HybridRunCtx, WorkerDevice,
-        BATCH_FRAMES,
+        run_hybrid_double_buffer, HybridDecode, HybridRunCtx, WorkerDevice, BATCH_FRAMES,
     };
-    use crate::frame_sim::FramePrep;
     use crate::parallel::WorkerCounters;
     use crate::snr_checkpoint::{build_checkpoint, is_interrupted, loaded_counters};
     use gf2_kernels_hip::launch_ldpc_bp::LdpcStreamScratch;
@@ -483,75 +495,6 @@ mod hybrid_checkpoint {
         scratch: LdpcStreamScratch,
     }
 
-    /// The checkpointed drain loop's per-batch decode dispatch: it brackets
-    /// the stream-ordered GPU decode with the
-    /// [`StreamInFlight`](crate::executor::StreamInFlight) tally and
-    /// **propagates** a recoverable GPU fault unchanged, where the
-    /// uncheckpointed scheduler's `dispatch_with_fallback` substitutes the CPU
-    /// fallback: a substituted frame records a different `mean_iters`, which
-    /// would break the same-path resume byte-identity.
-    struct DrainBatchHooks<'a> {
-        gpu_stage: &'a crate::gpu::ldpc_bp::GpuLdpcBp,
-        tally: &'a crate::executor::StreamInFlight,
-        stream_id: usize,
-        /// **Test-only** GPU-OOM injection modulus (mirrors
-        /// [`PipelineConfig::inject_gpu_oom_modulus`](crate::PipelineConfig::inject_gpu_oom_modulus)),
-        /// keyed on the batch's first global frame index exactly as the
-        /// uncheckpointed scheduler keys it. The injected recoverable OOM is
-        /// **propagated**, driving the production fault path a genuine device
-        /// OOM would.
-        inject_oom_modulus: Option<u64>,
-    }
-
-    impl BatchHooks for DrainBatchHooks<'_> {
-        fn decode_batch(
-            &mut self,
-            device: &mut WorkerDevice<'_>,
-            stream: &gf2_kernels_hip::host::HipStream,
-            _batch_idx: usize,
-            first_global_frame: u64,
-            preps: &[FramePrep],
-        ) -> GpuBatchResult {
-            use crate::executor::failure::injects_oom_at;
-
-            // The tally brackets the stream-ordered decode:
-            // `enqueued` before the launch; `completed` once the per-stream
-            // synchronize inside the decode call has returned (the batch is off
-            // the device). On a device fault the slot stays non-zero, so a later
-            // drain refuses to commit a checkpoint.
-            self.tally.enqueued(self.stream_id);
-            let gpu_res: GpuBatchResult =
-                if injects_oom_at(self.inject_oom_modulus, first_global_frame) {
-                    Err(StageError::Recoverable(
-                        crate::error::RecoverableError::OutOfMemory {
-                            device_id: 0,
-                            bytes_requested: 1024 * 1024 * 1024,
-                        },
-                    ))
-                } else {
-                    (|| {
-                        let llr_batch =
-                            LlrBatch::new(preps.iter().map(|p| p.llrs.clone()).collect());
-                        let (hard, iters) = self.gpu_stage.decode_batch_with_iters_on_stream(
-                            &llr_batch,
-                            device.device,
-                            stream,
-                            device.scratch,
-                        )?;
-                        Ok((hard.frames, iters))
-                    })()
-                };
-            if gpu_res.is_ok() {
-                self.tally.completed(self.stream_id);
-            }
-            gpu_res
-        }
-
-        fn stop_after_batch(&self, _batch_idx: usize) -> bool {
-            is_interrupted()
-        }
-    }
-
     impl Scheduler {
         /// The checkpointed hybrid per-SNR-point driver.
         ///
@@ -570,7 +513,7 @@ mod hybrid_checkpoint {
         /// discarded (its frames were never recorded; resume re-preps them
         /// byte-identically from the global-frame-keyed RNG).
         ///
-        /// After every round: worker faults propagate,
+        /// After every round, any unhandled worker error is returned. Otherwise
         /// [`drain_for_checkpoint`](Scheduler::drain_for_checkpoint) runs,
         /// the counters and per-worker `frames_in_worker` are
         /// latched **after** the drain, and the v2 checkpoint is written
@@ -644,6 +587,19 @@ mod hybrid_checkpoint {
 
             let mut states: Vec<Option<WorkerGpuState>> = (0..num_workers).map(|_| None).collect();
             let tally = StreamInFlight::new(num_workers);
+            let dump_dir = config
+                .diagnostic_dump_dir
+                .clone()
+                .unwrap_or_else(crate::executor::failure::default_dump_dir);
+            let decode = HybridDecode {
+                gpu_stage,
+                policy: crate::executor::failure::FailurePolicy {
+                    strict_gpu: config.strict_gpu,
+                    dump_dir: &dump_dir,
+                    inject_gpu_oom_modulus: config.inject_gpu_oom_modulus,
+                },
+                tally: Some(&tally),
+            };
 
             let run_start = Instant::now();
 
@@ -676,15 +632,13 @@ mod hybrid_checkpoint {
                             .map(|(worker_idx, slot)| {
                                 self.worker_round_hybrid(
                                     template,
-                                    gpu_stage,
+                                    &decode,
                                     slot,
-                                    &tally,
                                     worker_idx,
                                     snr_idx,
                                     done[worker_idx] as usize,
                                     round_end,
                                     seed,
-                                    config.inject_gpu_oom_modulus,
                                     run_start,
                                     frame_observer,
                                 )
@@ -752,7 +706,7 @@ mod hybrid_checkpoint {
         /// [`run_hybrid_double_buffer`](crate::executor::hybrid_core::run_hybrid_double_buffer):
         /// it computes the worker's remaining round partition, lazily builds
         /// the persisted per-worker device state, supplies
-        /// [`DrainBatchHooks`], and wires the campaign `frame_observer`
+        /// [`HybridDecode`], and wires the campaign `frame_observer`
         /// through the core's per-frame observation hook.
         ///
         /// Returns the worker's round counters and the number of frames it
@@ -761,15 +715,13 @@ mod hybrid_checkpoint {
         fn worker_round_hybrid(
             &self,
             template: &DvbT2BicmFrameSim,
-            gpu_stage: &crate::gpu::ldpc_bp::GpuLdpcBp,
+            decode: &HybridDecode<'_>,
             slot: &mut Option<WorkerGpuState>,
-            tally: &StreamInFlight,
             worker_idx: usize,
             snr_idx: usize,
             done_in_worker: usize,
             round_end: usize,
             seed: u64,
-            inject_oom_modulus: Option<u64>,
             run_start: Instant,
             frame_observer: &(dyn Fn(usize, usize) + Sync),
         ) -> Result<(WorkerCounters, u64), StageError> {
@@ -791,8 +743,8 @@ mod hybrid_checkpoint {
 
             if slot.is_none() {
                 let sim = template.clone();
-                let device = gpu_stage.build_decoder(BATCH_FRAMES)?;
-                let scratch = gpu_stage.build_stream_scratch(&device)?;
+                let device = decode.gpu_stage.build_decoder(BATCH_FRAMES)?;
+                let scratch = decode.gpu_stage.build_stream_scratch(&device)?;
                 *slot = Some(WorkerGpuState {
                     sim,
                     device,
@@ -822,13 +774,6 @@ mod hybrid_checkpoint {
                 timeline: None,
                 run_start,
             };
-            let mut hooks = DrainBatchHooks {
-                gpu_stage,
-                tally,
-                stream_id,
-                inject_oom_modulus,
-            };
-
             // The campaign observer is `(snr_idx, global_frame)`; the core's
             // per-frame hook is keyed on the global frame only, so bind snr_idx.
             run_hybrid_double_buffer(
@@ -837,7 +782,7 @@ mod hybrid_checkpoint {
                 stream,
                 &run_ctx,
                 &my_frames,
-                &mut hooks,
+                decode,
                 &|g| frame_observer(snr_idx, g),
             )
         }

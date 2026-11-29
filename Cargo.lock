@@ -614,8 +614,6 @@ name = "gf2-kernels-simd"
 version = "0.1.0"
 dependencies = [
  "f3-bipedal-prototype",
- "gf2-algebra",
- "gf2-core",
  "proptest",
 ]
 

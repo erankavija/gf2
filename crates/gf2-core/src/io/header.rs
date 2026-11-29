@@ -9,7 +9,7 @@ impl Header {
         writer.write_all(MAGIC_BYTES)?;
         writer.write_all(&self.version.to_le_bytes())?;
         writer.write_all(&[self.type_tag as u8])?;
-        writer.write_all(&[self.flags.to_u8()])?;
+        writer.write_all(&[self.reserved_byte])?;
         writer.write_all(&[0u8; 8])?;
         writer.write_all(&self.metadata_len.to_le_bytes())?;
         writer.write_all(&self.data_len.to_le_bytes())?;
@@ -50,12 +50,8 @@ impl Header {
         let mut type_byte = [0u8; 1];
         reader.read_exact(&mut type_byte)?;
         let type_tag = TypeTag::from_u8(type_byte[0]).ok_or(IoError::UnknownType(type_byte[0]))?;
-        let mut flags_byte = [0u8; 1];
-        reader.read_exact(&mut flags_byte)?;
-        let flags = Flags::from_u8(flags_byte[0]);
-        let mut reserved = [0u8; 8];
+        let mut reserved = [0u8; 9];
         reader.read_exact(&mut reserved)?;
-        // Reserved bytes are not validated.
         let mut metadata_len_bytes = [0u8; 4];
         reader.read_exact(&mut metadata_len_bytes)?;
         let metadata_len = u32::from_le_bytes(metadata_len_bytes);
@@ -66,7 +62,7 @@ impl Header {
         Ok(Self {
             version,
             type_tag,
-            flags,
+            reserved_byte: reserved[0],
             metadata_len,
             data_len,
         })
@@ -150,21 +146,6 @@ mod tests {
         let result = Header::read_from(&mut cursor);
 
         assert!(matches!(result, Err(IoError::UnknownType(99))));
-    }
-
-    #[test]
-    fn test_header_with_flags() {
-        let mut header = Header::new(TypeTag::SpBitMatrix, 200, 16000);
-        header.flags = Flags::new().with_compression().with_checksum();
-
-        let mut buffer = Vec::new();
-        header.write_to(&mut buffer).unwrap();
-
-        let mut cursor = Cursor::new(buffer);
-        let restored = Header::read_from(&mut cursor).unwrap();
-
-        assert!(restored.flags.has_compression());
-        assert!(restored.flags.has_checksum());
     }
 
     #[test]

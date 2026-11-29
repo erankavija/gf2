@@ -63,7 +63,7 @@ hip = ["dep:gf2-kernels-hip", "gf2-kernels-hip/hip"]
 # Seeded external-oracle fixtures use `gf2-core::bench_seed`.
 bench-csv = ["gf2-core/test-support"]
 # Observability and resume support for long-running campaigns.
-# Enables: per-SNR JSON checkpoints, SIGINT/SIGTERM flush via `ctrlc`,
+# Enables: per-SNR JSON checkpoints, SIGINT handling via `ctrlc`,
 # JSON-lines tracing output, and deterministic ChaCha20 RNG seek.
 # Default-on so the existing CI surface keeps working. Embedded users
 # who need the smallest possible binary can opt out with
@@ -82,7 +82,7 @@ tuning-profile = ["gf2-core/tuning-profile"]
 # test-point parser used by both `concat.rs` and the bit-interleaver
 # integration test). Default-off; integration tests enable it via the
 # self-referenced dev-dependency.
-test-support = ["gf2-kernels-simd/test-support"]
+test-support = ["gf2-kernels-simd/test-support", "gf2-kernels-hip?/test-support"]
 
 # Binaries are auto-discovered in src/bin/
 # - generate_ldpc_cache: Generate DVB-T2 LDPC encoding cache files
@@ -188,3 +188,8 @@ harness = false
 [[example]]
 name = "ldpc_parallel_batch"
 required-features = ["parallel"]
+
+[[bench]]
+name = "gpu_vs_cpu_gray_qam"
+harness = false
+required-features = ["hip"]

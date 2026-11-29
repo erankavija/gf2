@@ -537,18 +537,7 @@ impl Packed7Matrix {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-
-    fn fp7_strat() -> impl Strategy<Value = Fp<7>> {
-        (0u64..7).prop_map(Fp::<7>::new)
-    }
-
-    fn packed7_strat() -> impl Strategy<Value = Packed7> {
-        prop::collection::vec(fp7_strat(), 16).prop_map(|v| {
-            let arr: [Fp<7>; 16] = core::array::from_fn(|i| v[i]);
-            Packed7::pack(&arr)
-        })
-    }
+    use crate::packed::tests::check_arithmetic;
 
     fn scalar_add(a: u64, b: u64) -> u64 {
         (a + b) % 7
@@ -811,53 +800,9 @@ mod tests {
         }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig { cases: 1000, .. ProptestConfig::default() })]
-
-        #[test]
-        fn test_proptest_add_matches_scalar(
-            a in packed7_strat(),
-            b in packed7_strat(),
-        ) {
-            let r = a.add(b);
-            for i in 0..16 {
-                let expected = scalar_add(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected);
-            }
-        }
-
-        #[test]
-        fn test_proptest_sub_matches_scalar(
-            a in packed7_strat(),
-            b in packed7_strat(),
-        ) {
-            let r = a.sub(b);
-            for i in 0..16 {
-                let expected = scalar_sub(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected);
-            }
-        }
-
-        #[test]
-        fn test_proptest_mul_matches_scalar(
-            a in packed7_strat(),
-            b in packed7_strat(),
-        ) {
-            let r = a.mul(b);
-            for i in 0..16 {
-                let expected = scalar_mul(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected);
-            }
-        }
-
-        #[test]
-        fn test_proptest_neg_matches_scalar(a in packed7_strat()) {
-            let r = a.neg();
-            for i in 0..16 {
-                let expected = scalar_neg(a.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected);
-            }
-        }
+    #[test]
+    fn packed_arithmetic_properties() {
+        check_arithmetic::<7, _>(|lanes| Packed7::pack(lanes.try_into().unwrap()));
     }
 
     fn make_vec(len: usize) -> (Packed7Vec, Packed7Vec) {

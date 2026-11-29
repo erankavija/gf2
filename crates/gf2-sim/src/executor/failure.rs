@@ -44,9 +44,7 @@ impl FailurePolicy<'_> {
 }
 
 /// Whether the test-only OOM injection modulus fires for the dispatch keyed on
-/// global frame index `g` — the free-function form for callers that have no
-/// [`FailurePolicy`] (the checkpointed drain hook propagates faults instead of
-/// dispatching a fallback, so it carries only the modulus).
+/// global frame index `g`.
 #[allow(dead_code)] // read only inside `feature = "hip"` dispatch arms.
 pub(crate) fn injects_oom_at(modulus: Option<u64>, g: u64) -> bool {
     modulus.is_some_and(|m| m >= 1 && g.is_multiple_of(m))

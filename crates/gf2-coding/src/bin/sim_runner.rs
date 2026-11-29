@@ -152,6 +152,8 @@ struct CurveConfig {
     channel: Option<ChannelToml>,
     /// Eb/N0 sweep range.
     snr: SnrRange,
+    /// Root beneath which this curve stores its own point checkpoints.
+    checkpoint_dir: Option<PathBuf>,
     /// Minimum number of frame errors to collect per SNR point.
     min_errors: usize,
     /// Maximum number of frames to transmit per SNR point.
@@ -360,7 +362,10 @@ fn build_sim_config(curve: &CurveConfig, output_dir: &str, seed: u64) -> Simulat
         max_decoder_iterations: 50,
         rng_seed: Some(seed),
         output_path: Some(PathBuf::from(output_csv)),
-        checkpoint_dir: None,
+        checkpoint_dir: curve
+            .checkpoint_dir
+            .as_ref()
+            .map(|root| root.join(&curve.name)),
         tracing_log_path: None,
         heartbeat_every_frames: None,
     }
@@ -372,6 +377,10 @@ fn run_curve(
     parallel: bool,
     seed: u64,
 ) -> Result<SimulationResults, String> {
+    #[cfg(not(feature = "sim-observability"))]
+    if curve.checkpoint_dir.is_some() {
+        return Err("checkpoint_dir requires sim-observability".into());
+    }
     let config = build_sim_config(curve, output_dir, seed);
     let channel = build_channel(curve.channel.as_ref())?;
 
@@ -682,10 +691,7 @@ where
         None
     };
 
-    let mut points = Vec::with_capacity(config.eb_n0_range_db.len());
-    let mut completed_points: Vec<(f64, std::time::Duration, usize, f64)> = Vec::new();
-
-    for (point_idx, &eb_n0_db) in config.eb_n0_range_db.iter().enumerate() {
+    SimulationRunner::run_points(config, |point_idx, eb_n0_db| {
         let point_start = std::time::Instant::now();
 
         let mut frames = 0usize;
@@ -759,44 +765,19 @@ where
             next_frame = chunk_end;
         }
 
-        let bits = frames * k;
-
-        let ber = if bits > 0 {
-            bit_errors as f64 / bits as f64
-        } else {
-            0.0
-        };
-        let bler = if frames > 0 {
-            frame_errors as f64 / frames as f64
-        } else {
-            0.0
-        };
-        let avg_iterations = if frames > 0 {
-            Some(iterations as f64 / frames as f64)
-        } else {
-            None
-        };
-        let avg_queries_per_bit = if bits > 0 {
-            Some(queries as f64 / bits as f64)
-        } else {
-            None
-        };
-
-        let sim_result = SimulationResult {
+        let sim_result = SimulationResult::from_coded_counts(
             eb_n0_db,
-            ber,
-            bler,
-            avg_iterations,
-            avg_queries_per_bit,
-            num_bits: bits,
-            num_bit_errors: bit_errors,
-            num_frames: frames,
-            num_frame_errors: frame_errors,
-        };
+            frames * k,
+            bit_errors,
+            frames,
+            frame_errors,
+            iterations,
+            queries,
+        );
 
         let point_elapsed = point_start.elapsed();
 
-        let remaining: Vec<f64> = config.eb_n0_range_db[point_idx + 1..].to_vec();
+        let remaining = config.eb_n0_range_db.len() - point_idx - 1;
         let secs = point_elapsed.as_secs();
         let elapsed_str = if secs >= 3600 {
             format!(
@@ -812,28 +793,11 @@ where
         };
         eprintln!(
             "[{:.1} dB] DONE: BER={:.2e} BLER={:.2e} ({} errs / {} frames) in {} [{} pts remain]",
-            eb_n0_db,
-            ber,
-            bler,
-            frame_errors,
-            frames,
-            elapsed_str,
-            remaining.len(),
+            eb_n0_db, sim_result.ber, sim_result.bler, frame_errors, frames, elapsed_str, remaining,
         );
 
-        if let Some(ref path) = config.output_path {
-            sim_result.append_csv_row_to(path);
-        }
-
-        completed_points.push((eb_n0_db, point_elapsed, frames, bler));
-        points.push(sim_result);
-    }
-
-    let results = SimulationResults { points };
-    if let Some(ref path) = config.output_path {
-        results.write_to(path);
-    }
-    results
+        sim_result
+    })
 }
 
 fn print_dry_run(campaign: &CampaignConfig, curves: &[&CurveConfig], seed: u64, parallel: bool) {
@@ -962,6 +926,9 @@ fn main() {
             campaign.campaign.output_dir
         )
     });
+
+    #[cfg(feature = "sim-observability")]
+    SimulationRunner::finish_points_on_interrupt();
 
     let total = selected.len();
     for (i, curve) in selected.iter().enumerate() {
