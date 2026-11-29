@@ -21,6 +21,8 @@ pub mod bipedal;
 pub mod clmul_scalar;
 #[cfg(any(test, feature = "test-support"))]
 pub mod contract;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub mod cpu_features;
 mod entry_check;
 pub mod fp65537;
 pub mod fp_generic;
