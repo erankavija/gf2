@@ -528,6 +528,7 @@ mod harness {
                 })
                 .collect();
             let whole: Vec<u8> = permanent_batch_bipedal5(&mats)
+                .expect("GPU permanent batch")
                 .into_iter()
                 .map(|x| x.value() as u8)
                 .collect();
@@ -535,6 +536,7 @@ mod harness {
             for c in mats.chunks(37) {
                 chunked.extend(
                     permanent_batch_bipedal5(c)
+                        .expect("GPU permanent batch")
                         .into_iter()
                         .map(|x| x.value() as u8),
                 );
@@ -555,6 +557,7 @@ mod harness {
                 })
                 .collect();
             let whole: Vec<u8> = permanent_batch_bipedal7(&mats)
+                .expect("GPU permanent batch")
                 .into_iter()
                 .map(|x| x.value() as u8)
                 .collect();
@@ -562,6 +565,7 @@ mod harness {
             for c in mats.chunks(37) {
                 chunked.extend(
                     permanent_batch_bipedal7(c)
+                        .expect("GPU permanent batch")
                         .into_iter()
                         .map(|x| x.value() as u8),
                 );
@@ -582,7 +586,7 @@ mod harness {
                 Bipedal3Matrix::from_row_major(&random_matrix_with_rng::<3>(&mut rng, n), n, n)
             })
             .collect();
-        let gpu = permanent_batch_bipedal3(&mats);
+        let gpu = permanent_batch_bipedal3(&mats).expect("GPU permanent batch");
         for (i, mat) in mats.iter().enumerate() {
             let cpu = permanent_bipedal3(mat);
             assert_eq!(
@@ -601,7 +605,7 @@ mod harness {
         let mats: Vec<Packed5Matrix> = (0..m)
             .map(|_| Packed5Matrix::from_row_major(&random_matrix_with_rng::<5>(&mut rng, n), n, n))
             .collect();
-        let gpu = permanent_batch_bipedal5(&mats);
+        let gpu = permanent_batch_bipedal5(&mats).expect("GPU permanent batch");
         for (i, mat) in mats.iter().enumerate() {
             let cpu = permanent_bipedal5(mat);
             assert_eq!(
@@ -621,7 +625,7 @@ mod harness {
         let mats: Vec<Packed7Matrix> = (0..m)
             .map(|_| Packed7Matrix::from_row_major(&random_matrix_with_rng::<7>(&mut rng, n), n, n))
             .collect();
-        let gpu = permanent_batch_bipedal7(&mats);
+        let gpu = permanent_batch_bipedal7(&mats).expect("GPU permanent batch");
         for (i, mat) in mats.iter().enumerate() {
             let cpu = permanent_bipedal7(mat);
             assert_eq!(
@@ -903,6 +907,7 @@ mod harness {
                     gen_mats_f3,
                     |c| {
                         permanent_batch_bipedal3(c)
+                            .expect("GPU permanent batch")
                             .into_iter()
                             .map(|x| x.value() as u8)
                             .collect()
@@ -916,6 +921,7 @@ mod harness {
                     gen_mats_f5,
                     |c| {
                         permanent_batch_bipedal5(c)
+                            .expect("GPU permanent batch")
                             .into_iter()
                             .map(|x| x.value() as u8)
                             .collect()
@@ -929,6 +935,7 @@ mod harness {
                     gen_mats_f7,
                     |c| {
                         permanent_batch_bipedal7(c)
+                            .expect("GPU permanent batch")
                             .into_iter()
                             .map(|x| x.value() as u8)
                             .collect()

@@ -153,8 +153,8 @@ pub fn test_const_field_axioms<F: ConstField + Debug>(
 
 /// [`test_const_field_axioms`] with an explicit case count per axiom.
 ///
-/// When `F::order_log2() > 127` the order exceeds `u128::MAX` and `order()`
-/// would panic, so the check is `order_log2() == ilog2(p) · m` instead.
+/// Checks the exact floor of the base-two logarithm even when the order
+/// exceeds `u128::MAX`.
 ///
 /// # Panics
 ///
@@ -172,32 +172,34 @@ pub fn test_const_field_axioms_with_cases<F: ConstField + Debug>(
     assert!(F::one().is_one(), "ConstField::one() must be one");
 
     let one = F::one();
-    let m = one.extension_degree() as u32;
-    let order_log2 = F::order_log2();
-
-    if order_log2 <= 127 {
-        let p128 = characteristic as u128;
-        let expected_order = p128.pow(m);
+    let m = u32::try_from(one.extension_degree()).expect("extension degree fits u32");
+    let expected_log2 = power_log2(characteristic, m);
+    assert_eq!(
+        u64::from(F::order_log2()),
+        expected_log2,
+        "floor(log2({characteristic}^{m}))"
+    );
+    if expected_log2 < 128 {
         assert_eq!(
             F::order(),
-            expected_order,
-            "ConstField::order() must be p^m = {}^{} = {}",
-            characteristic,
-            m,
-            expected_order
-        );
-    } else {
-        // `order()` would panic; `ilog2(p) · m` is exact for characteristic 2.
-        let expected_log2 = (characteristic as u128).ilog2() * m;
-        assert_eq!(
-            order_log2,
-            expected_log2,
-            "ConstField::order_log2() must be log2(p) * m = {} * {} = {} for fields with order > u128::MAX",
-            (characteristic as u128).ilog2(),
-            m,
-            expected_log2
+            u128::from(characteristic).pow(m),
+            "field order {characteristic}^{m}"
         );
     }
+}
+
+fn power_log2(prime: u64, degree: u32) -> u64 {
+    if prime == 2 {
+        return u64::from(degree);
+    }
+    num_bigint::BigUint::from(prime).pow(degree).bits() - 1
+}
+
+#[cfg(test)]
+#[test]
+fn nonbinary_order_logarithm_above_u128() {
+    // 2^128 < 3^81 < 2^129.
+    assert_eq!(power_log2(3, 81), 128);
 }
 
 fn check_additive_associativity<F: FiniteField + Debug>(

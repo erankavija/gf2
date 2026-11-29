@@ -227,11 +227,18 @@ impl<F: ConstField> FieldMatrix<F> {
     }
 
     /// Returns a `rows × cols` zero matrix.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows * cols` overflows `usize`.
     pub fn zeros(rows: usize, cols: usize) -> Self {
+        let len = rows
+            .checked_mul(cols)
+            .expect("FieldMatrix::zeros: rows * cols overflows usize");
         Self {
             rows,
             cols,
-            data: FieldVec::zeros(rows * cols),
+            data: FieldVec::zeros(len),
         }
     }
 
@@ -2548,18 +2555,8 @@ pub(crate) struct UnitDiagView<'a, F, M: ?Sized> {
     diag: UnitDiag,
 }
 
-impl<'a, F: FiniteField, M: MatrixLike<F> + ?Sized> UnitDiagView<'a, F, M> {
-    fn new(inner: &'a M, one: F) -> Self {
-        Self {
-            inner,
-            one,
-            diag: UnitDiag::Implicit,
-        }
-    }
-}
-
 impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'_, F, M> {
-    type Owned = M::Owned;
+    type Owned = FieldMatrix<F>;
 
     #[inline]
     fn rows(&self) -> usize {
@@ -2581,9 +2578,10 @@ impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'
     }
 
     fn transpose(&self) -> Self::Owned {
-        // The transpose of the underlying storage: the implicit diagonal is
-        // not synthesised here.
-        self.inner.transpose()
+        let data = (0..self.cols())
+            .flat_map(|col| (0..self.rows()).map(move |row| self.get(row, col)))
+            .collect();
+        FieldMatrix::from_raw_parts(self.cols(), self.rows(), data)
     }
 }
 
@@ -2835,14 +2833,6 @@ impl GemmTilePair {
     }
 }
 
-#[allow(dead_code)]
-pub(crate) fn unit_diag_view<F: FiniteField, M: MatrixLike<F> + ?Sized>(
-    inner: &M,
-    one: F,
-) -> UnitDiagView<'_, F, M> {
-    UnitDiagView::new(inner, one)
-}
-
 fn resolve_range(bounds: impl RangeBounds<usize>, upper: usize) -> (usize, usize) {
     let start = match bounds.start_bound() {
         Bound::Included(&s) => s,
@@ -2902,6 +2892,31 @@ mod tests {
         let id = FieldMatrix::<F>::identity(3);
         assert_eq!(id.get(2, 2), f(1));
         assert_eq!(id.get(0, 2), f(0));
+    }
+
+    #[test]
+    #[should_panic(expected = "FieldMatrix::zeros: rows * cols overflows usize")]
+    fn zeros_rejects_overflowing_shape() {
+        let _ = FieldMatrix::<F>::zeros(usize::MAX / 2 + 1, 2);
+    }
+
+    #[test]
+    fn unit_diagonal_transpose_materializes_the_logical_matrix() {
+        let backing = FieldMatrix::new(2, 3, f(5));
+        for diag in [UnitDiag::Stored, UnitDiag::Implicit] {
+            let view = UnitDiagView {
+                inner: &backing,
+                one: f(1),
+                diag,
+            };
+            let transposed = view.transpose();
+            assert_eq!((transposed.rows(), transposed.cols()), (3, 2));
+            for r in 0..3 {
+                for c in 0..2 {
+                    assert_eq!(transposed.get(r, c), view.get(c, r));
+                }
+            }
+        }
     }
 
     #[test]

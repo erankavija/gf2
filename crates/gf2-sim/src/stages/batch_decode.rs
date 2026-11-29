@@ -29,6 +29,13 @@ pub struct BatchDecodeScratch {
     frame_views: Vec<&'static [Llr]>,
 }
 
+#[cfg(all(test, feature = "hip"))]
+impl BatchDecodeScratch {
+    pub(crate) fn outcomes(&self) -> &[DecodeOutcome] {
+        &self.outcomes
+    }
+}
+
 /// Empties `views` and returns its allocation for views of any lifetime.
 fn recycle(mut views: Vec<&[Llr]>) -> Vec<&'static [Llr]> {
     views.clear();
