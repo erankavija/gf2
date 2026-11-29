@@ -10,12 +10,14 @@ import shutil
 import tempfile
 
 from landing_gates_fixture import (
-    DEFINITIONS, ISSUE, Harness, attested, builtin, errored, executed, expect_status, fixture,
-    gates_toml, latest, not_run, report, reply, reused, run_id)
+    DEFINITIONS, ISSUE, Harness, attested, builtin, errored, executed, expect, expect_status,
+    fixture, gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import RunStatus
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landed")
-LANDED = "check-landed: every executed run's commit is on main"
+CHECK_LANDING = os.path.join(os.path.dirname(SCRIPT), "check-landing")
+LANDED = "check-landed: every executed run's verdict counts on main"
+NO_COUNTING = "main reaches no commit for which its verdict counts"
 NONE_JUDGED = "no executed-command gate, so no commit was judged"
 ISSUE_ENV = {"JIT_ISSUE_ID": ISSUE}
 
@@ -24,6 +26,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="check-landed-test.", dir=os.environ.get("TMPDIR"))
     try:
         run_cases(Harness(tmp, SCRIPT))
+        recreated_merge_cases(Harness(os.path.join(tmp, "recreated"), SCRIPT))
     finally:
         shutil.rmtree(tmp)
     return report("check-landed")
@@ -121,10 +124,11 @@ def run_cases(h):
     result = check(dict(all_kinds, ci=reused("ci", run_id(10), 5)), history=history)
     expect_status("reused origin history with error", result, 0, LANDED,
                   f"ci: on main: ran at {merged} via origin run {run_id(10)}")
+    # No commit of main holds the origin's inputs.
     history = {"ci": [executed("ci", unmerged, 10)]}
     result = check(dict(all_kinds, ci=reused("ci", run_id(10), 5)), history=history)
     expect_status("reused unmerged", result, 1, "check-landed: not landed: ci\n",
-                  f"commit {unmerged} of run {run_id(10)} is not on main",
+                  f"commit {unmerged} of run {run_id(10)} is not on main", NO_COUNTING,
                   absent=(LANDED,))
     history = {"ci": [executed("ci", merged, 12)]}
     result = check(dict(all_kinds, ci=reused("ci", run_id(10), 5)), history=history)
@@ -164,6 +168,87 @@ def run_cases(h):
     no_store = {**ISSUE_ENV, "JIT_DATA_DIR": os.path.join(h.store, "absent")}
     expect_status("store missing", check(all_kinds, env=no_store), 2,
                   "cannot read", absent=(LANDED,))
+
+
+def recreated_merge_cases(h):
+    """A branch merge recreated, same tree, on a reworded parent: the two
+    checks agree on the verdicts recorded at the old merge."""
+    os.makedirs(h.repo)
+    h.git("init", "-q")
+    short = ISSUE[:8]
+    tag = f"(jit:{short})"
+    base = h.commit({"src/a": "a\n", "other/x": "x\n"})
+    work = h.commit({"src/a": "issue\n"}, message=f"fix{tag}: work")
+    main_old = h.commit({"other/x": "main\n"}, parent=base, message="fix(jit:none): main")
+    main_new = h.commit({"other/x": "main\n"}, parent=base,
+                        message="fix(jit:none): main, reworded")
+
+    def merge(ours, theirs, message=f"chore{tag}: merge main"):
+        h.git("checkout", "-q", "--detach", ours)
+        h.git("merge", "-q", "--no-ff", "-m", message, theirs)
+        return h.git("rev-parse", "HEAD")
+
+    old_tip = merge(work, main_old)
+    new_tip = merge(work, main_new)
+    expect("recreated merge", h.git("rev-parse", f"{old_tip}^{{tree}}")
+           == h.git("rev-parse", f"{new_tip}^{{tree}}") and old_tip != new_tip)
+    h.git("branch", "-f", "main", main_new)
+
+    # The incident's shape: ci reuses the run at the old merge, rev ran there.
+    runs = {"ci": reused("ci", run_id(10), 1), "rev": executed("rev", old_tip, 2),
+            "att": attested(3), "val": builtin(4)}
+    history = {"ci": [executed("ci", old_tip, 10)]}
+    calls = {**fixture(runs, history), **fixture(runs, history, ref=ISSUE)}
+
+    def landing(revision, calls=calls):
+        return h.check(calls, short, revision, script=CHECK_LANDING)
+
+    def landed(calls=calls):
+        return h.check(calls, env=ISSUE_ENV)
+
+    expect_status("recreated: landing", landing(new_tip), 0, "every required verdict counts",
+                  "ci: counts", "declared inputs identical", "rev: counts",
+                  "issue commits identical (1)")
+    expect_status("recreated: before the merge", landed(), 1,
+                  "check-landed: not landed: ci, rev\n",
+                  f"commit {old_tip} of run {run_id(10)} is not on main", NO_COUNTING,
+                  absent=(LANDED,))
+    merged = merge(main_new, new_tip, f"chore{tag}: merge recreated tip")
+    h.git("branch", "-f", "main", merged)
+    expect_status("recreated: after the merge", landed(), 0, LANDED,
+                  f"ci: on main: ran at {old_tip} via origin run {run_id(10)};"
+                  f" counts for {merged} on main: declared inputs identical",
+                  f"rev: on main: ran at {old_tip}; counts for {merged} on main:"
+                  " issue commits identical (1)")
+
+    # A gate without declared inputs counts only for its commit: both refuse.
+    plain = dict(runs, plain=executed("plain", old_tip, 5))
+    plain_calls = {**fixture(plain, history), **fixture(plain, history, ref=ISSUE)}
+    expect_status("recreated: no inputs, landing", landing(new_tip, plain_calls), 1,
+                  "plain: refused", "no declared inputs")
+    expect_status("recreated: no inputs, landed", landed(plain_calls), 1,
+                  "check-landed: not landed: plain\n", NO_COUNTING, absent=(LANDED,))
+
+    # A review recorded at a descendant of the landed tip counts for that tip,
+    # a merge base of the two.
+    later = h.commit({"other/y": "y\n"}, parent=new_tip, message="fix(jit:none): later")
+    h.git("branch", "-f", "main", new_tip)
+    review = {"rev": executed("rev", later, 2)}
+    review_calls = {**fixture(review), **fixture(review, ref=ISSUE)}
+    expect_status("descendant review: landing", landing(new_tip, review_calls), 0,
+                  "rev: counts", "issue commits identical (1)")
+    expect_status("descendant review: landed", landed(review_calls), 0, LANDED,
+                  f"rev: on main: ran at {later}; counts for {new_tip} on main")
+
+    # An amended commit of the issue lands instead: the review counts for
+    # neither check, while ci's inputs are still identical on main.
+    amended = h.commit({"src/a": "issue\n"}, parent=base, message=f"fix{tag}: work, reworded")
+    amended_main = merge(main_new, amended, f"chore{tag}: merge amended")
+    h.git("branch", "-f", "main", amended_main)
+    expect_status("amended: landing", landing(amended_main), 1, "rev: refused",
+                  f"issue commits differ: added {amended}", "ci: counts")
+    expect_status("amended: landed", landed(), 1, "check-landed: not landed: rev\n",
+                  "ci: on main", NO_COUNTING, absent=(LANDED,))
 
 
 if __name__ == "__main__":

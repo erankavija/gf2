@@ -54,30 +54,43 @@ The workflow rules are in the JIT workflow section of
 
 ## Landing flow
 
+A gate verdict counts for a commit under one counting rule, which
+`scripts/landing_gates.py` implements for both landing checkers. A verdict of
+an executed-command gate, judged by the run that executed the checker (the
+origin of a reused verdict), counts for the commit that run records and, when
+the gate declares inputs, for every commit at which `git diff` reports
+nothing over the input roots less the exclusions. A gate whose registry entry
+declares `reserved.counts_by = "issue-commits"`, such as `code-review` or
+`doc-review`, judges the issue's work: its verdict also counts for every
+commit that holds the same non-merge commits of scope `jit:<short-id>` as the
+reviewed one, with no merge on the first-parent path between them that
+resolves a file of those commits by hand. Merging `main` into the branch, or
+recreating such a merge on a reworded parent, keeps a verdict; a new or
+amended commit of the issue ends a review. A manual gate counts by its
+attestation and a built-in checker by its pass.
+
 One branch lands on `main` at a time, in these steps:
 
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
    through `scripts/tracker-env` in the branch's worktree.
-2. `scripts/check-landing <issue> <tip>` passes. A `code-review` or
-   `doc-review` verdict counts for every commit that holds the same commits
-   of the issue as the reviewed one, so merging `main` into the branch keeps
-   it; a new or amended commit of the issue, or a merge that resolves one of
-   the issue's files by hand, ends it. The reviewer judges the issue's
-   commits and disregards the state of `main`, and reviews run concurrently.
+2. `scripts/check-landing <issue> <tip>` passes: every verdict counts for the
+   tip. The reviewer judges the issue's commits and disregards the state of
+   `main`, and reviews run concurrently.
 3. The tip merges into `main` with `git merge --no-ff`, under a
    `chore(jit:<id>): merge ...` subject.
 4. The merged-tree step: the required executed-command gates hold for the tree
    on `main` after the merge. The step is met without a run when `cargo-ci`'s
-   verdict at the tip counts for the merge commit under the counting rule of
-   `scripts/check-landing`: the gate's declared inputs are identical at both
-   commits. A merge tree equal to the gated tip's tree, which a `--no-ff`
-   merge of a tip that contains `main` gives, is the common case. Otherwise,
-   when `main` moved between gating and merging, `cargo-ci` reruns at `main`
-   before the next step. Running the whole landing check at the merge commit
-   is not this step: it refuses the gates that declare no inputs.
+   verdict at the tip counts for the merge commit, its declared inputs being
+   identical at both commits. A merge tree equal to the gated tip's tree,
+   which a `--no-ff` merge of a tip that contains `main` gives, is the common
+   case. Otherwise, when `main` moved between gating and merging, `cargo-ci`
+   reruns at `main` before the next step. Running the whole landing check at
+   the merge commit is not this step: it refuses the gates that declare no
+   inputs.
 5. `scripts/tracker-snapshot` records the merge-time store.
-6. The `landed` gate passes; it judges that each gated commit is an ancestor
-   of `main`.
+6. The `landed` gate passes: for each executed-command gate, `main` reaches a
+   commit for which its verdict counts, so a tip that passed step 2 passes
+   once it is on `main`.
 7. `scripts/tracker-snapshot` records the `landed` verdict.
 
 A store-sourced projection, such as the invariant list in `AGENTS.md`
