@@ -1,9 +1,11 @@
-//! Register-blocked scalar whole-product arm for Montgomery primes.
+//! Whole-product kernels for Montgomery primes.
+//! Large three-digit products on AVX2/FMA use six exact signed binary64
+//! products. The portable integer kernel is described below.
 //!
 //! [`try_gemm`] computes `out = a · b_tᵀ` for Montgomery-stored `Fp<P>`
 //! primes that no existing whole-product kernel serves on this build and
 //! host, as reported by the availability predicates in [`super::simd_ops`].
-//! Unlike SIMD arms, it leaves `a` row-major and packs only rows of `b_t`
+//! The portable kernel leaves `a` row-major and packs only rows of `b_t`
 //! (columns of `b`) once per call into panels of [`BLOCK_COLS`] interleaved
 //! rows. Canonical specialized storage and `P = 2` are excluded. Each output
 //! row is produced [`BLOCK_COLS`] cells at a time: one storage word of `a` is
@@ -29,8 +31,8 @@
 //! the third REDC's input is a product below $P^2 < PR$. Its two output
 //! parts sum to less than $2P < 2^{64}$, so one subtraction suffices.
 //!
-//! The kernel is portable integer code and runs on every host at every
-//! non-empty shape: packing `b_t` costs `n · k` copies against `m · n · k`
+//! The integer kernel supports every non-empty shape on every host.
+//! Packing `b_t` costs `n · k` copies against `m · n · k`
 //! multiply-adds, and a ragged last panel runs a narrower block instead of
 //! padding. `Fp`'s [`FiniteField::gemm_capability`](crate::field::FiniteField::gemm_capability) reports [`BLOCK_COLS`]
 //! as the lane width for the primes it serves, which sets the structural
@@ -38,6 +40,9 @@
 //! ([`crate::field::panel_gemm::structural_min_volume`]); callers override
 //! that threshold through
 //! [`crate::field::matrix::gemm_with_panel_threshold`].
+
+#[cfg(feature = "simd")]
+use gf2_kernels_simd::fp_medium_f64::ExactGemm;
 
 use super::montgomery::{redc, MontConsts};
 use super::{simd_ops, use_specialized_storage, Fp};
@@ -118,8 +123,9 @@ fn forced_scalar() -> bool {
 ///
 /// # Complexity
 ///
-/// `m · k · n` multiply-adds in `u128`, one copy of `b_t`, and
-/// `m · n` final reductions.
+/// The integer kernel uses one packed B panel and O(mkn) integer work.
+/// The three-digit kernel packs both operands for each of six O(mkn)
+/// products and uses O(mk + kn + mn) scratch.
 pub(crate) fn try_gemm<const P: u64>(
     a: &[Fp<P>],
     b_t: &[Fp<P>],
@@ -131,10 +137,17 @@ pub(crate) fn try_gemm<const P: u64>(
     if !serves::<P>() || m == 0 || k == 0 || n == 0 || forced_scalar() {
         return false;
     }
-    assert_eq!(a.len(), m * k, "block_gemm: a shape");
-    assert_eq!(b_t.len(), n * k, "block_gemm: b_t shape");
-    assert_eq!(out.len(), m * n, "block_gemm: out shape");
+    assert_eq!(Some(a.len()), m.checked_mul(k), "block_gemm: a shape");
+    assert_eq!(Some(b_t.len()), n.checked_mul(k), "block_gemm: b_t shape");
+    assert_eq!(Some(out.len()), m.checked_mul(n), "block_gemm: out shape");
 
+    #[cfg(feature = "simd")]
+    if let Some(plan) = three_digit_plan::<P>(m, k, n) {
+        three_digit_product(plan, a, b_t, out);
+        #[cfg(any(test, feature = "test-support"))]
+        simd_ops::record_executed_prime_gemm_route(simd_ops::PrimeGemmRoute::ThreeDigit);
+        return true;
+    }
     PANEL_SCRATCH.with_borrow_mut(|panel| {
         for j0 in (0..n).step_by(BLOCK_COLS) {
             let width = BLOCK_COLS.min(n - j0);
@@ -148,6 +161,130 @@ pub(crate) fn try_gemm<const P: u64>(
         }
     });
     true
+}
+
+#[cfg(feature = "simd")]
+pub(super) fn three_digit_plan<const P: u64>(m: usize, k: usize, n: usize) -> Option<ExactGemm> {
+    if !serves::<P>() || forced_scalar() || m == 0 || k == 0 || n == 0 {
+        return None;
+    }
+    let options = crate::tuning::active().gemm().montgomery();
+    select_three_digit::<P>([m, k, n], options, crate::tuning::host_caches().l2)
+}
+
+#[cfg(feature = "simd")]
+fn select_three_digit<const P: u64>(
+    shape: [usize; 3],
+    options: crate::tuning::MontgomeryGemm,
+    l2: usize,
+) -> Option<ExactGemm> {
+    use crate::tuning::MontgomeryGemmRoute;
+    let [m, k, n] = shape;
+    let max_width = gf2_kernels_simd::fp_medium_f64::max_exact_digit_width(k)?;
+    let s = options
+        .digit_width
+        .map_or(max_width, std::num::NonZeroU32::get);
+    let bits = (P - 1).ilog2() + 1;
+    if options.route == MontgomeryGemmRoute::Integer
+        || s > max_width
+        || bits <= 2 * s
+        || bits > 3 * s
+    {
+        return None;
+    }
+    let (mr, nr) = options.tile.shape();
+    let minimum = options
+        .min_operand_bytes
+        .map_or(l2, std::num::NonZeroUsize::get);
+    let word = size_of::<f64>();
+    if options.route == MontgomeryGemmRoute::Auto
+        && (m < mr || n < nr || m.min(n).saturating_mul(k).saturating_mul(word) < minimum)
+    {
+        return None;
+    }
+    // In f64 words: one packed A tile, plus B and output per panel.
+    let group = options.panel_group.map_or_else(
+        || {
+            ((l2 / word).saturating_sub(k.saturating_mul(mr))
+                / k.saturating_add(mr).saturating_mul(nr))
+            .max(1)
+        },
+        std::num::NonZeroUsize::get,
+    );
+    ExactGemm::detect(shape, s, options.tile, group)
+}
+
+/// Splits a centered Montgomery word into three balanced radix-`B = 2^s` digits.
+/// Each rounded division leaves a remainder of magnitude at most B/2.
+/// The initial magnitude is below B³/2, so the second quotient is at most B/2.
+/// Each pair sum has magnitude at most B. Every lane accumulates in increasing
+/// inner index, one product per step, so after t steps its magnitude is at most
+/// t B² ≤ k B² ≤ 2⁵³. This also bounds the diagonal products and the zero-padded tails.
+#[cfg(feature = "simd")]
+#[inline]
+fn digits<const P: u64>(x: Fp<P>, s: u32) -> [i32; 3] {
+    let raw = x.raw_storage();
+    let negative = raw > P / 2;
+    let magnitude = if negative { P - raw } else { raw };
+    let half = 1u64 << (s - 1);
+    let mid = (magnitude + half) >> s;
+    let high = (mid + half) >> s;
+    let low_digit = magnitude.wrapping_sub(mid << s) as i32;
+    let mid_digit = mid.wrapping_sub(high << s) as i32;
+    let sign = if negative { -1 } else { 1 };
+    [sign * low_digit, sign * mid_digit, sign * high as i32]
+}
+
+#[cfg(feature = "simd")]
+fn three_digit_product<const P: u64>(
+    plan: ExactGemm,
+    a: &[Fp<P>],
+    bt: &[Fp<P>],
+    out: &mut [Fp<P>],
+) {
+    use super::montgomery::{mont_add, mont_sub};
+    let s = plan.digit_width();
+    let mut power = [1; 5];
+    for i in 1..power.len() {
+        power[i] = (((power[i - 1] as u128) << s) % P as u128) as u64;
+    }
+    // A paired product contributes both cross terms and its two diagonals.
+    // Subtract those diagonal weights from the direct diagonal products.
+    let diagonal = |i: usize, j: usize, h: usize| {
+        mont_sub::<P>(mont_sub::<P>(power[2 * i], power[i + j]), power[i + h])
+    };
+    let forms = [
+        (0, None, diagonal(0, 1, 2)),
+        (1, None, diagonal(1, 0, 2)),
+        (2, None, diagonal(2, 0, 1)),
+        (0, Some(1), power[1]),
+        (0, Some(2), power[2]),
+        (1, Some(2), power[3]),
+    ];
+    let mut dots = vec![0.; out.len()];
+    out.fill(Fp::from_raw_storage(0));
+    for (i, j, weight) in forms {
+        plan.product(
+            a,
+            bt,
+            |x| {
+                let d = digits(*x, s);
+                d[i] + j.map_or(0, |j| d[j])
+            },
+            &mut dots,
+        );
+        for (dst, &dot) in out.iter_mut().zip(&dots) {
+            // Raw inputs carry R each. |dot| <= 2^53 and weight < P, so
+            // one REDC is defined and restores Montgomery scaling.
+            let term = redc::<P>(u128::from((dot as i64).unsigned_abs()) * u128::from(weight));
+            let raw = dst.raw_storage();
+            *dst = Fp::from_raw_storage(if dot < 0. {
+                mont_sub::<P>(raw, term)
+            } else {
+                mont_add::<P>(raw, term)
+            });
+        }
+    }
 }
 
 /// Interleaves `width` rows of length `k` so that step `l` of row `c` lands
@@ -275,6 +412,26 @@ mod tests {
         set_force_scalar(true);
         let scalar = gemm(a, b);
         set_force_scalar(false);
+        #[cfg(feature = "simd")]
+        {
+            use crate::tuning::{MontgomeryGemm, MontgomeryGemmRoute};
+            let options = MontgomeryGemm {
+                route: MontgomeryGemmRoute::ThreeDigit,
+                digit_width: ((P - 1).ilog2() + 1).div_ceil(3).try_into().ok(),
+                ..Default::default()
+            };
+            if let Some(plan) = select_three_digit::<P>([a.rows(), a.cols(), b.cols()], options, 0)
+            {
+                let mut out = vec![Fp::one(); a.rows() * b.cols()];
+                three_digit_product(
+                    plan,
+                    a.as_data_slice(),
+                    b.transpose().as_data_slice(),
+                    &mut out,
+                );
+                assert_eq!(out, scalar.as_data_slice());
+            }
+        }
         assert_eq!(kernel, scalar, "{}x{}x{}", a.rows(), a.cols(), b.cols());
         for i in 0..a.rows() {
             for j in 0..b.cols() {
@@ -321,6 +478,82 @@ mod tests {
     #[test]
     fn kernel_matches_scalar_route_at_word_boundaries_p48() {
         check_word_boundaries::<P48>();
+    }
+
+    #[cfg(feature = "simd")]
+    #[test]
+    fn balanced_radices_reconstruct_signed_words_and_products() {
+        use crate::tuning::{ExactTile, MontgomeryGemm, MontgomeryGemmRoute};
+        fn check<const P: u64>() {
+            for s in 1..=27 {
+                let radix = 1u64 << s;
+                let half = radix / 2;
+                let tie = (half - 1) * radix + half;
+                for tile in [ExactTile::OneByFour, ExactTile::FourByTwelve] {
+                    let (mr, nr) = tile.shape();
+                    let options = MontgomeryGemm {
+                        route: MontgomeryGemmRoute::ThreeDigit,
+                        tile,
+                        panel_group: 2.try_into().ok(),
+                        digit_width: s.try_into().ok(),
+                        ..Default::default()
+                    };
+                    for (m, n) in [
+                        (mr.saturating_sub(1).max(1), nr - 1),
+                        (mr, nr),
+                        (mr + 1, 2 * nr + 1),
+                    ] {
+                        let plan = select_three_digit::<P>([m, 1, n], options, 0);
+                        let bits = (P - 1).ilog2() + 1;
+                        assert_eq!(
+                            plan.is_some(),
+                            gf2_kernels_simd::fp_medium_f64::detect().is_some()
+                                && s <= 26
+                                && 2 * s < bits
+                                && bits <= 3 * s
+                        );
+                        if let Some(plan) = plan {
+                            let words =
+                                [0, 1, P - 1, P / 2, P / 2 + 1, half, P - half, tie, P - tie];
+                            for word in words {
+                                let x = Fp::<P>::from_raw_storage(word);
+                                let d = digits(x, s);
+                                assert!(d.iter().all(|v| u64::from(v.unsigned_abs()) <= half));
+                                let centered = if word > P / 2 {
+                                    i128::from(word) - i128::from(P)
+                                } else {
+                                    i128::from(word)
+                                };
+                                assert_eq!(
+                                    centered,
+                                    i128::from(d[0])
+                                        + ((i128::from(d[1]) + (i128::from(d[2]) << s)) << s)
+                                );
+                                let bt: Vec<_> = words
+                                    .iter()
+                                    .copied()
+                                    .cycle()
+                                    .take(n)
+                                    .map(Fp::from_raw_storage)
+                                    .collect();
+                                let mut out = vec![Fp::one(); m * n];
+                                three_digit_product(plan, &vec![x; m], &bt, &mut out);
+                                for row in out.chunks_exact(n) {
+                                    assert!(row
+                                        .iter()
+                                        .zip(&bt)
+                                        .all(|(v, y)| *v == x * *y && v.raw_storage() < P));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        check::<P32>();
+        check::<P48>();
+        check::<P62>();
+        check::<P63>();
     }
 
     #[test]
@@ -505,7 +738,8 @@ mod tests {
     #[test]
     fn capability_reports_the_register_block_for_served_primes() {
         fn check<const P: u64>() {
-            let capability = Fp::<P>::gemm_capability(64, 64, 64);
+            // A single output cannot fill the automatic binary64 tile.
+            let capability = Fp::<P>::gemm_capability(1, 64, 1);
             assert_eq!(capability.lane_width, BLOCK_COLS);
             assert!(!capability.classical && !capability.panels);
             for shape in [(0, 64, 64), (64, 0, 64), (64, 64, 0)] {

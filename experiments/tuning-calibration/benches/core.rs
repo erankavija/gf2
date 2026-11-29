@@ -214,7 +214,7 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = 20;
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 46;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 53;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;

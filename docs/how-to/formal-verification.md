@@ -125,7 +125,7 @@ Each module's header states its binding mode and axiom footprint.
 | Module | Coverage | Binding mode |
 |---|---|---|
 | `../../proofs/Gf2Core/Proofs/PanelProduct.lean` | The panel product of `gf2_core::field::panel_gemm`: Karatsuba recombination at every relative degree, evaluation and interpolation at `2d - 2` distinct points and infinity, the fold by a monic modulus, `ConstQuotient` delayed reduction and chunking, and the matrix cell identity | Model plus refinement over the `QuotientReduction` model, for any field and monic modulus |
-| `../../proofs/Gf2Core/Proofs/ProductSumReduction.lean` | `Fp::reduce_product_sum_wide` in Montgomery and canonical storage, and the per-cell reduction of `gf2_core::gfp::block_gemm` | Direct extraction for `reduce_product_sum_wide`; a ℕ-level model over the extracted `redc` for the block kernel |
+| `../../proofs/Gf2Core/Proofs/ProductSumReduction.lean` | `Fp::reduce_product_sum_wide` in Montgomery and canonical storage, and the portable integer kernel’s per-cell reduction in `gf2_core::gfp::block_gemm` | Direct extraction for `reduce_product_sum_wide` and a ℕ-level model over the extracted `redc` for the integer kernel |
 
 Route selection, data movement over strided views and machine accumulator
 bounds are outside both modules; tests cover them.

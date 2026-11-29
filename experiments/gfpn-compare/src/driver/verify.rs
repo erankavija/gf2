@@ -87,7 +87,7 @@ fn reference_check(
             out,
             0,
             cpus,
-            Instant::now() + Duration::from_secs(60),
+            ChildDeadline::Wall(Instant::now() + Duration::from_secs(60)),
         ) {
             Ok(Err(reason)) => Check::Ineligible { reason },
             Err(error) => Check::Failed {

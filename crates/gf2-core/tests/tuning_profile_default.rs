@@ -13,6 +13,10 @@ support::fresh_tuning_test!(
     {
         assert_eq!(tuning::active().section, &CoreTuning::CONSERVATIVE);
         let active_tuning = tuning::active();
+        assert!(active_tuning
+            .extension_field()
+            .fixed_sparse_matvec_coordinates());
+        assert!(active_tuning.extension_field().fixed_sparse_matmat_decode());
         let polynomial = active_tuning.polynomial();
         assert_eq!(
             polynomial.karatsuba_min_degree(),

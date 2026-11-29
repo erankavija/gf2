@@ -14,6 +14,10 @@ Read every applicable `AGENTS.md` from the repository root to each affected path
 
 Enumerate the invariant registry with `jit item list --kind invariant` and resolve with `jit item show` every invariant whose subject is documentation, prose, comments, rustdoc, examples, or document placement. Apply each one to the attributable footprint and cite the `@/inv/<id>` address of every invariant a finding applies, in the finding text and in its `references`.
 
+## State of main
+
+Judge the issue's commits wherever they are: on a branch, on `main`, or under later merges. Whether the reviewed history is behind, ahead of, merged into or diverged from `main` is neither a finding nor evidence, and neither is any change that another issue's commits brought in. Read the tree only to understand the code the issue's commits touch. Other reviews run at the same time; rely on no state outside this context and the repository's history.
+
 ## User decisions
 
 The issue description may record user decisions under a `## Decisions` heading (items `DEC-NN`). Decisions bind this review: treat the state a decision accepts as authoritative, and do not raise a blocking finding whose only remedy the decision forecloses. If evidence contradicts a decision's factual premise, surface that as an advisory finding citing the decision identifier.
