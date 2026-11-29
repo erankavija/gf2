@@ -2,7 +2,7 @@
 //! fields, GF(2^8) and GF(2^16), with inputs derived from the shared bench
 //! seed.
 
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
 
@@ -69,6 +69,14 @@ const SQUARE_SIZES: &[usize] = &[64, 256, 1024, 4096];
 /// `(m, k, n)` shapes with a skinny output: `1024^0.5 = 32`, `1024^0.3 = 8`.
 const RECT_SHAPES: &[(usize, usize, usize)] = &[(1024, 1024, 32), (1024, 1024, 8)];
 
+fn rect_seeds(index: usize) -> (u64, u64) {
+    let size_idx = (SQUARE_SIZES.len() + index) as u64;
+    (
+        derive_seed(MASTER_SEED, "fgemm_rect", 0, size_idx, 0),
+        derive_seed(MASTER_SEED, "fgemm_rect_b", 0, size_idx, 0),
+    )
+}
+
 fn bench_square<F, FillFn>(
     c: &mut Criterion,
     group_name: &str,
@@ -113,9 +121,7 @@ fn bench_rect<F, FillFn>(
     group.measurement_time(std::time::Duration::from_secs(5));
     for (si, &(m, k, n)) in shapes.iter().enumerate() {
         group.throughput(Throughput::Elements(seed::ops_gemm(m, k, n) as u64));
-        let size_idx = (SQUARE_SIZES.len() + si) as u64;
-        let seed_a = derive_seed(MASTER_SEED, "fgemm_rect", 0, size_idx, 0);
-        let seed_b = derive_seed(MASTER_SEED, "fgemm_rect_b", 0, size_idx, 0);
+        let (seed_a, seed_b) = rect_seeds(si);
         let a = fill(m, k, seed_a);
         let b = fill(k, n, seed_b);
         let id = BenchmarkId::new(field_label, format!("{m}x{k}x{n}"));
@@ -477,4 +483,36 @@ criterion_group! {
         bench_gemm_gf2m8,
         bench_gemm_gf2m16
 }
-criterion_main!(gemm_benches);
+fn emit_paired_rectangles<const P: u64>(smoke: bool) {
+    for (index, &(m, k, n)) in RECT_SHAPES.iter().enumerate() {
+        let (m, k, n) = if smoke { (5, 33, n / 4) } else { (m, k, n) };
+        let (seed_a, seed_b) = rect_seeds(index);
+        print!("{P},{m},{k},{n},{seed_a},{seed_b}");
+        if smoke {
+            let a = fp_matrix_from_seed::<P>(m, k, seed_a);
+            let b = fp_matrix_from_seed::<P>(k, n, seed_b);
+            let c = gemm(&a, &b);
+            for matrix in [&a, &b, &c] {
+                print!(",");
+                let values = (0..matrix.rows()).flat_map(|i| {
+                    (0..matrix.cols()).map(move |j| matrix.get(i, j).value().to_string())
+                });
+                print!("{}", values.collect::<Vec<_>>().join(" "));
+            }
+        }
+        println!();
+    }
+}
+
+fn main() {
+    if let Some(mode @ ("--rect-list" | "--rect-smoke")) = std::env::args().nth(1).as_deref() {
+        let smoke = mode == "--rect-smoke";
+        emit_paired_rectangles::<PRIME_7>(smoke);
+        emit_paired_rectangles::<PRIME_251>(smoke);
+        emit_paired_rectangles::<PRIME_65521>(smoke);
+        emit_paired_rectangles::<MERSENNE_31>(smoke);
+    } else {
+        gemm_benches();
+        Criterion::default().configure_from_args().final_summary();
+    }
+}
