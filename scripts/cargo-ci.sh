@@ -248,10 +248,12 @@ run_step commit-subject-self-test python3 -B scripts/check-commit-subject.py --s
 run_step landing-check-self-test python3 -B scripts/check-landing.test.py
 run_step landed-check-self-test python3 -B scripts/check-landed.test.py
 run_step landed-gate-integration sh scripts/check-landed.test.sh
+# CI and the hosted job check repository text. The snapshot checks tracker
+# text under the store lock before staging.
 run_step reference-check-self-test python3 -B scripts/check-references.py --self-test
-run_step reference-check python3 -B scripts/check-references.py
-# The hosted runner and a fresh clone have no tracker: run the check as they do.
-run_step reference-check-no-tracker env JIT_DATA_DIR="$RUN_ROOT/no-tracker" python3 -B scripts/check-references.py
+run_step reference-check python3 -B scripts/check-references.py --scope repository
+# Also exercise repository scope without a store, as on a fresh clone.
+run_step reference-check-no-tracker env JIT_DATA_DIR="$RUN_ROOT/no-tracker" python3 -B scripts/check-references.py --scope repository
 run_step ci-status-syntax sh -n scripts/ci-status.sh
 run_step tracked-budget-self-test python3 -B scripts/check-tracked-budget.py --self-test
 run_step tracked-budget python3 -B scripts/check-tracked-budget.py

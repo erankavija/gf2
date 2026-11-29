@@ -845,6 +845,24 @@ impl TopologyExecutor {
         batch: Box<dyn TypedBatch>,
         handle: BatchHandle,
     ) -> Result<DagOutputs, StageError> {
+        Self::run_with_scratch(pipeline, scheduler, batch, handle, None)
+    }
+
+    fn worker_scratch(pipeline: &Pipeline) -> Vec<Box<dyn AnyScratch>> {
+        pipeline
+            .stages()
+            .iter()
+            .map(|stage| stage.default_scratch())
+            .collect()
+    }
+
+    fn run_with_scratch(
+        pipeline: &Pipeline,
+        scheduler: &Scheduler,
+        batch: Box<dyn TypedBatch>,
+        handle: BatchHandle,
+        scratches: Option<&mut [Box<dyn AnyScratch>]>,
+    ) -> Result<DagOutputs, StageError> {
         Self::validate(pipeline)?;
         let stages = pipeline.stages();
         let n = stages.len();
@@ -873,8 +891,15 @@ impl TopologyExecutor {
         }
 
         let mut outputs: Vec<Option<Box<dyn TypedBatch>>> = (0..n).map(|_| None).collect();
-        let mut scratches: Vec<Box<dyn AnyScratch>> =
-            stages.iter().map(|s| s.default_scratch()).collect();
+
+        let mut fresh;
+        let scratches = match scratches {
+            Some(scratches) => scratches,
+            None => {
+                fresh = Self::worker_scratch(pipeline);
+                &mut fresh
+            }
+        };
 
         let snr_idx = handle.snr_idx() as usize;
         let batch_id = handle.batch_id();
@@ -1318,6 +1343,103 @@ impl TopologyExecutor {
             all.push(r?);
         }
         Ok(WorkerCounters::reduce_in_worker_order(&all))
+    }
+}
+
+/// The NR point's SNR-specific graph and its stochastic stage position.
+pub(super) struct NrPoint {
+    pipeline: Pipeline,
+    message_bits: usize,
+    channel: usize,
+}
+
+impl NrPoint {
+    pub(super) fn new(
+        plan: crate::presets::nr_5g::Nr5gRunPlan,
+        original: &Pipeline,
+        es_n0_db: f64,
+    ) -> Result<Self, StageError> {
+        let pipeline = plan
+            .point_pipeline(original, es_n0_db)
+            .map_err(|error| StageError::Fatal(FatalError::BuildError(error)))?;
+        let channel = pipeline
+            .stages()
+            .iter()
+            .position(|stage| {
+                stage
+                    .stage_as_any()
+                    .is_some_and(|s| s.is::<crate::channels::awgn::Awgn>())
+            })
+            .ok_or_else(|| exec_err("the NR run plan requires an AWGN stage"))?;
+        Ok(Self {
+            pipeline,
+            message_bits: plan.message_bits(),
+            channel,
+        })
+    }
+
+    pub(super) fn worker_scratch(&self) -> Vec<Box<dyn AnyScratch>> {
+        TopologyExecutor::worker_scratch(&self.pipeline)
+    }
+
+    fn channel_scratch<'a>(
+        &self,
+        scratches: &'a mut [Box<dyn AnyScratch>],
+    ) -> Result<&'a mut ChannelScratch, StageError> {
+        scratches[self.channel]
+            .as_mut()
+            .as_any_mut()
+            .downcast_mut()
+            .ok_or_else(|| exec_err("the NR AWGN stage requires channel scratch"))
+    }
+
+    pub(super) fn frame(
+        &self,
+        scheduler: &Scheduler,
+        snr_idx: usize,
+        g: usize,
+        ctx: &mut WorkerCtx,
+        scratches: &mut [Box<dyn AnyScratch>],
+    ) -> Result<crate::parallel::FrameOutcome, StageError> {
+        let message = crate::frame_sim::random_bitvec(self.message_bits, ctx.rng_mut());
+        // Noise continues the same global frame stream after message generation.
+        std::mem::swap(ctx.rng_mut(), &mut self.channel_scratch(scratches)?.rng);
+        let outputs = TopologyExecutor::run_with_scratch(
+            &self.pipeline,
+            scheduler,
+            Box::new(BitPackedBatch::new(vec![message.clone()])),
+            BatchHandle::new(g as u64, snr_idx as u32),
+            Some(scratches),
+        )?;
+        std::mem::swap(ctx.rng_mut(), &mut self.channel_scratch(scratches)?.rng);
+        let [(sink, output)] = outputs.outputs() else {
+            return Err(exec_err("the NR run plan requires one decoder sink"));
+        };
+        let decoded = output
+            .as_ref()
+            .as_any()
+            .downcast_ref::<HardDecisionBatch>()
+            .and_then(|batch| match batch.frames.as_slice() {
+                [frame] if frame.len() == self.message_bits => Some(frame),
+                _ => None,
+            })
+            .ok_or_else(|| exec_err("the NR decoder must return one information frame"))?;
+        let iterations = scratches[*sink]
+            .as_mut()
+            .as_any_mut()
+            .downcast_mut::<DecodeScratch>()
+            .and_then(|scratch| match scratch.iterations.as_slice() {
+                [count] => Some(*count),
+                _ => None,
+            })
+            .ok_or_else(|| exec_err("the NR decoder must report one iteration count"))?;
+        let bit_errors = gf2_coding::simulation::count_bit_errors(&message, decoded) as u64;
+        Ok(crate::parallel::FrameOutcome {
+            errored: bit_errors > 0,
+            iterations,
+            info_bits: self.message_bits as u64,
+            bit_errors,
+        })
     }
 }
 

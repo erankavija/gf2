@@ -7,12 +7,12 @@ use experiments_common::{GitRevision, RngAlgorithm, Sha256Digest};
 use gf2_core::test_scratch::{scratch, Scratch};
 use gf2_sim::checkpoint::{CheckpointPayload, CheckpointReader, CheckpointWriter};
 use osd_ebch::osd_campaign::{
-    accepts_published_value, derive_cell_seed, run_osd_campaign, ArtifactIdentity,
-    BinomialConfidenceInterval, BinomialIntervalMethod, BinomialIntervalSpec, BlockSampleCounts,
-    ConfidenceIntervalEstimator, DigitizationPrecisionUnit, IntervalSamplingUnit, OsdBlockContext,
-    OsdBlockOutcome, OsdBlockStream, OsdCampaign, OsdCampaignCheckpoint, OsdCampaignProvenance,
-    OsdCampaignReceipt, OsdCampaignTermination, OsdCell, OsdCellId, OsdCellTermination,
-    OsdWorkCounters, OSD_CAMPAIGN_SCHEMA_VERSION,
+    accepts_published_value, derive_cell_seed, run_osd_campaign, run_osd_campaign_by_priority,
+    ArtifactIdentity, BinomialConfidenceInterval, BinomialIntervalMethod, BinomialIntervalSpec,
+    BlockSampleCounts, ConfidenceIntervalEstimator, DigitizationPrecisionUnit,
+    IntervalSamplingUnit, OsdBlockContext, OsdBlockOutcome, OsdBlockStream, OsdCampaign,
+    OsdCampaignCheckpoint, OsdCampaignProvenance, OsdCampaignReceipt, OsdCampaignTermination,
+    OsdCell, OsdCellId, OsdCellTermination, OsdWorkCounters, OSD_CAMPAIGN_SCHEMA_VERSION,
 };
 use osd_ebch::provenance::{Availability, Provenance};
 use rand_chacha::ChaCha20Rng;
@@ -854,6 +854,71 @@ fn resume_ignores_source_metadata_but_keeps_campaign_identity_checks() {
     assert!(
         run_osd_campaign(&checkpoint_path, &changed_executable, 2, serial(), evaluate).is_err()
     );
+}
+
+#[test]
+fn controls_finish_while_a_previously_started_target_resumes() {
+    let target = cell("target", 2.0, 2);
+    let control = cell("control", 2.0, 1);
+    let campaign = campaign_with_target(vec![target.clone(), control.clone()], 1);
+    let dir = temp_dir("control-priority");
+    let checkpoint = dir.path().join("resumed.json");
+    let evaluate = || {
+        |context: OsdBlockContext<'_>| {
+            let error_at = if context.cell.osd_order == 1 { 0 } else { 2 };
+            OsdBlockOutcome {
+                information_bits: 64,
+                information_bit_errors: u64::from(context.block_index == error_at),
+                work: work(1, 1, 1),
+            }
+        }
+    };
+
+    let first = run_osd_campaign(&checkpoint, &campaign, 1, serial(), evaluate).unwrap();
+    assert_eq!(
+        first.termination,
+        OsdCampaignTermination::Interrupted {
+            cell_id: target.id.clone()
+        }
+    );
+
+    let prioritized = || {
+        run_osd_campaign_by_priority(
+            &checkpoint,
+            &campaign,
+            1,
+            serial(),
+            |cell| cell.osd_order,
+            evaluate,
+        )
+        .unwrap()
+    };
+    let partial = prioritized();
+    assert_eq!(partial.configuration_hash, first.configuration_hash);
+    assert_eq!(completed_cell_ids(&partial), [control.id]);
+    assert_eq!(partial.termination, first.termination);
+
+    let resumed = prioritized();
+    assert_eq!(resumed.termination, OsdCampaignTermination::Completed);
+    let whole = run_osd_campaign(
+        dir.path().join("whole.json"),
+        &campaign,
+        3,
+        serial(),
+        evaluate,
+    )
+    .unwrap();
+    assert_eq!(whole.termination, OsdCampaignTermination::Completed);
+    for expected in whole.cell_results {
+        let mut actual = resumed
+            .cell_results
+            .iter()
+            .rfind(|r| r.cell.id == expected.cell.id)
+            .unwrap()
+            .clone();
+        actual.invocation_index = expected.invocation_index;
+        assert_eq!(actual, expected);
+    }
 }
 
 #[test]

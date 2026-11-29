@@ -603,6 +603,7 @@ fn spawn_sweep(args: &[&str]) -> std::process::Child {
         .expect("checkpoint_sweep must spawn")
 }
 
+#[cfg(unix)]
 fn spawn_sweep_piped(args: &[&str]) -> std::process::Child {
     std::process::Command::new(env!("CARGO_BIN_EXE_checkpoint_sweep"))
         .args(args)
@@ -631,6 +632,7 @@ fn run_full_sweep(dir: &Path, channel: &str, snr_points: usize, max_frames: u64,
     assert!(status.success(), "full sweep must exit 0, got {status}");
 }
 
+#[cfg(unix)]
 fn completed_count(dir: &Path) -> usize {
     load_all_normalized(dir)
         .iter()
@@ -641,6 +643,7 @@ fn completed_count(dir: &Path) -> usize {
 /// Sends SIGINT on the child's first `HEARTBEAT_<snr>_<frames>` marker, which
 /// the binary prints on a within-point checkpoint flush, then resumes the
 /// sweep to completion.
+#[cfg(unix)]
 fn interrupt_then_resume(
     dir: &Path,
     channel: &str,
@@ -771,9 +774,7 @@ fn send_sigint(pid: u32) {
         .status();
 }
 
-#[cfg(not(unix))]
-fn send_sigint(_pid: u32) {}
-
+#[cfg(unix)]
 fn assert_sweep_resume_byte_identical(channel: &str, max_frames: u64) {
     let snr_points = 10;
     let heartbeat = max_frames / 4;
@@ -795,16 +796,19 @@ fn assert_sweep_resume_byte_identical(channel: &str, max_frames: u64) {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn test_sweep_sigint_resume_byte_identical_awgn_subprocess() {
     assert_sweep_resume_byte_identical("awgn", 2_000);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_sweep_sigint_resume_byte_identical_rayleigh_subprocess() {
     assert_sweep_resume_byte_identical("rayleigh", 2_000);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_sweep_sigint_resume_byte_identical_rician_subprocess() {
     assert_sweep_resume_byte_identical("rician", 2_000);

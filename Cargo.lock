@@ -560,6 +560,7 @@ dependencies = [
  "gf2-core",
  "gf2-kernels-hip",
  "gf2-kernels-simd",
+ "libm",
  "num_cpus",
  "once_cell",
  "proptest",
