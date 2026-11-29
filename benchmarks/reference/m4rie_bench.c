@@ -445,7 +445,6 @@ static int dense_main(int argc, char** argv, int option, uint64_t seed) {
             if (strcmp(argv[option + 1], dense_ops[j])) continue;
             gf2e* ff = gf2e_init(fields[i].minpoly);
             mzed_t* A = mzed_init(ff, (rci_t)n, (rci_t)n);
-            seed = derive_seed(seed, dense_ops[j], i, n, 0);
             fill_uniform_gf2m(A, ff->degree, seed);
             uint64_t ns;
             int status = dense_sample((enum dense_operation)j, A, &ns, 0);
