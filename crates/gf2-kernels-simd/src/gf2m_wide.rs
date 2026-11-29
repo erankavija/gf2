@@ -116,7 +116,7 @@ fn detect_x86_wide() -> Option<Gf2mWideFns> {
         });
     }
 
-    if is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse4.1") {
+    if crate::cpu_features::has_pclmulqdq() && is_x86_feature_detected!("sse4.1") {
         return Some(Gf2mWideFns {
             wide256: ClmulWide256Fns {
                 clmul: clmul_wide4_xmm_safe,
