@@ -5,7 +5,6 @@
  * the strict c11 + glibc combination the container's gcc-12 ships with. */
 #define _POSIX_C_SOURCE 200809L
 
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -430,11 +429,7 @@ static int dense_main(int argc, char** argv, int option, uint64_t seed) {
     if (option != 1 && !(argc == 7 && option == 3)) return 2;
     if (argc == 7) {
         char** arg = argv + (option == 1 ? 5 : 1);
-        if (strcmp(arg[0], "--seed") || *arg[1] < '0' || *arg[1] > '9') return 2;
-        char* end;
-        errno = 0;
-        seed = strtoull(arg[1], &end, 0);
-        if (errno || *end) return 2;
+        if (strcmp(arg[0], "--seed") || !cell_arg_u64(arg[1], &seed)) return 2;
     }
     uint64_t field;
     size_t n;
