@@ -5,6 +5,7 @@
  * the strict c11 + glibc combination the container's gcc-12 ships with. */
 #define _POSIX_C_SOURCE 200809L
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 
 #include <m4ri/m4ri.h>
 
+#include "dense_cell_args.h"
 #include "rect_gemm.h"
 #include "seed_helpers.h"
 
@@ -193,8 +195,8 @@ static void bench_pluq(rci_t n, const char* regime, uint64_t seed,
  *
  * Conventional dominant-term op count: n^3.
  */
-static void bench_invert(rci_t n, const char* regime, uint64_t seed,
-                         int warmup, int iters) {
+static int bench_invert(rci_t n, const char* regime, uint64_t seed,
+                        int warmup, int iters, int require_invertible) {
     rci_t rank_target = (strcmp(regime, "deficient") == 0) ? n / 2 : n;
 
     mzd_t* A0 = (rank_target == n) ? mzd_init(n, n)
@@ -234,9 +236,13 @@ static void bench_invert(rci_t n, const char* regime, uint64_t seed,
                 (int)n, regime, singular_count, iters);
     }
 
-    emit_csv("invert", n, n, n, regime, seed, mean_ns, tput);
+    /* M4RI guarantees the inverse only for full-rank input. Check the
+     * disposable original after timing, including when inv was non-NULL. */
+    int singular = require_invertible && (singular_count || mzd_echelonize(A0, 0) != n);
+    if (!singular) emit_csv("invert", n, n, n, regime, seed, mean_ns, tput);
 
     mzd_free(A0);
+    return singular ? 3 : 0;
 }
 
 /* Solve benchmark (issue 5dea7457).
@@ -248,8 +254,8 @@ static void bench_invert(rci_t n, const char* regime, uint64_t seed,
  *
  * Conventional dominant-term op count: n^3.
  */
-static void bench_solve(rci_t n, const char* regime, uint64_t seed,
-                        int warmup, int iters) {
+static int bench_solve(rci_t n, const char* regime, uint64_t seed,
+                       int warmup, int iters, int require_invertible) {
     rci_t rank_target = (strcmp(regime, "deficient") == 0) ? n / 2 : n;
 
     mzd_t* A0 = (rank_target == n) ? mzd_init(n, n)
@@ -287,15 +293,16 @@ static void bench_solve(rci_t n, const char* regime, uint64_t seed,
                 (int)n, regime, inconsistent_count, iters);
     }
 
-    emit_csv("solve", n, n, n, regime, seed, mean_ns, tput);
+    /* A consistent singular system also returns success from mzd_solve_left. */
+    int singular = require_invertible && (inconsistent_count || mzd_echelonize(A0, 0) != n);
+    if (!singular) emit_csv("solve", n, n, n, regime, seed, mean_ns, tput);
 
     mzd_free(A0);
     mzd_free(B0);
     mzd_free(A);
     mzd_free(B);
+    return singular ? 3 : 0;
 }
-
-
 
 static int smoke_pluq(uint64_t seed) {
     const rci_t n = 16;
@@ -491,12 +498,69 @@ static void bench_echelonize(rci_t n, const char* regime, uint64_t seed,
     mzd_free(A);
 }
 
+/* M4RI exposes no native matrix characteristic- or minimal-polynomial API. */
+/* The indices are the operation IDs used by the master-seed derivation. */
+enum { RREF = 1, PLUQ, INVERT, SOLVE };
+static const char* const dense_ops[] = {
+    [RREF] = "rref", [PLUQ] = "pluq", [INVERT] = "invert", [SOLVE] = "solve",
+};
+
+static int dense_usage(void) {
+    fprintf(stderr, "usage: m4ri_bench --dense-list | --dense-cell OP FIELD_ID N [--seed N]\n");
+    return 2;
+}
+
+static int dense_main(int argc, char** argv, int option, uint64_t master_seed) {
+    if (strcmp(argv[option], "--dense-list") == 0) {
+        if (argc != 2) return dense_usage();
+        for (size_t i = RREF; i < sizeof(dense_ops) / sizeof(dense_ops[0]); ++i)
+            printf("%s,2,%d\n", dense_ops[i], DENSE_CELL_MAX_ORDER);
+        return 0;
+    }
+
+    if (argc != 5 && argc != 7) return dense_usage();
+    if (option != 1 && !(option == 3 && argc == 7)) return dense_usage();
+    if (argc == 7) {
+        char** seed = argv + (option == 1 ? 5 : 1);
+        if (strcmp(seed[0], "--seed") != 0 || seed[1][0] < '0' || seed[1][0] > '9')
+            return dense_usage();
+        char* end;
+        errno = 0;
+        master_seed = strtoull(seed[1], &end, 0);
+        if (errno || *end) return dense_usage();
+    }
+
+    uint64_t field;
+    size_t order;
+    if (!dense_cell_parse(argv[option + 2], argv[option + 3], &field, &order) || field != 2)
+        return dense_usage();
+
+    for (size_t i = RREF; i < sizeof(dense_ops) / sizeof(dense_ops[0]); ++i) {
+        if (strcmp(argv[option + 1], dense_ops[i]) != 0) continue;
+        /* 4096 occupies the fourth size slot in the existing sweep. */
+        uint64_t seed = derive_seed(master_seed, i == RREF ? "echelon" : dense_ops[i], i, 3, 0);
+        rci_t n = (rci_t)order;
+        switch (i) {
+            case RREF: bench_echelonize(n, "uniform", seed, 0, 1); return 0;
+            case PLUQ: bench_pluq(n, "uniform", seed, 0, 1); return 0;
+            case INVERT: return bench_invert(n, "uniform", seed, 0, 1, 1);
+            case SOLVE: return bench_solve(n, "uniform", seed, 0, 1, 1);
+        }
+    }
+    return dense_usage();
+}
+
 int main(int argc, char** argv) {
     RectGemm rect = {0};
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
     int iters  = 5;
     int smoke  = 0;
+
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--dense-list") == 0 || strcmp(argv[i], "--dense-cell") == 0)
+            return dense_main(argc, argv, i, master_seed);
+    }
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
@@ -591,20 +655,20 @@ int main(int argc, char** argv) {
         rci_t n = INVERT_SIZES[si];
         bench_invert(n, "uniform",
                      derive_seed(master_seed, "invert", 3, (uint64_t)si, 0),
-                     warmup, iters);
+                     warmup, iters, 0);
         bench_invert(n, "deficient",
                      derive_seed(master_seed, "invert", 3, (uint64_t)si, 1),
-                     warmup, iters);
+                     warmup, iters, 0);
     }
 
     for (size_t si = 0; si < sizeof(SOLVE_SIZES) / sizeof(SOLVE_SIZES[0]); ++si) {
         rci_t n = SOLVE_SIZES[si];
         bench_solve(n, "uniform",
                     derive_seed(master_seed, "solve", 4, (uint64_t)si, 0),
-                    warmup, iters);
+                    warmup, iters, 0);
         bench_solve(n, "deficient",
                     derive_seed(master_seed, "solve", 4, (uint64_t)si, 1),
-                    warmup, iters);
+                    warmup, iters, 0);
     }
 
     return 0;
