@@ -11076,7 +11076,7 @@ mod campaign_owner {
             }
         }
         #[allow(dead_code)]
-        fn synthetic_result(case: &OwnerCase) -> neutral::ChildResult {
+        fn synthetic_result(case: &OwnerCase, elapsed_ns: u64) -> neutral::ChildResult {
             let samples = match case.identity.task {
                 Task::Probe => Vec::new(),
                 Task::Measure { execution } => (0..5)
@@ -11084,7 +11084,7 @@ mod campaign_owner {
                         execution,
                         repetition,
                         calls: 10,
-                        elapsed_ns: 1000,
+                        elapsed_ns,
                     })
                     .collect(),
             };
@@ -11173,13 +11173,16 @@ mod campaign_owner {
             OwnerManifest,
             neutral::AcceptedResultsBundle,
         ) {
-            synthetic_bundle_for(request(), proposed, elapsed)
+            synthetic_bundle_for(request(), proposed, |kind| match kind {
+                OwnerCaseKind::Extent { cell } => elapsed(cell),
+                _ => 1000,
+            })
         }
         #[allow(dead_code)]
         fn synthetic_bundle_for(
             request: neutral::ManifestRequest,
             proposed: &M4rmVector,
-            elapsed: impl Fn(&ExtentCell) -> u64,
+            elapsed: impl Fn(&OwnerCaseKind) -> u64,
         ) -> (
             neutral::ManifestRequest,
             OwnerManifest,
@@ -11208,12 +11211,7 @@ mod campaign_owner {
                         .unwrap();
                         unit.case = CanonicalJson::from_serializable(&case).unwrap();
                     }
-                    let mut result = synthetic_result(&case);
-                    if let OwnerCaseKind::Extent { cell } = &case.kind {
-                        for sample in &mut result.samples {
-                            sample.elapsed_ns = elapsed(cell);
-                        }
-                    }
+                    let result = synthetic_result(&case, elapsed(&case.kind));
                     neutral::AcceptedResult {
                         unit,
                         result,
@@ -11285,44 +11283,56 @@ mod campaign_owner {
             require_simd_arm(None);
         }
         #[test]
-        fn accepted_owner_selects_nondefault_gemm_coordinate_and_extent() {
-            require_simd_arm(simd_backend());
-            let (request, manifest, bundle) =
-                synthetic_bundle(&M4rmVector::conservative(), |cell| match cell.field {
+        fn owner_emission_preserves_timing_selected_threshold_and_extents() {
+            let (_stage, request) = owner_emit_request(false, |kind| match kind {
+                OwnerCaseKind::Threshold { spec }
+                    if spec.field == CalibratedField::DivRemFastMinLen
+                        && spec.arm == Arm::Asymptotic =>
+                {
+                    if spec.size < 128 {
+                        2000
+                    } else {
+                        500
+                    }
+                }
+                OwnerCaseKind::Extent { cell } => match cell.field {
                     ExtentField::GemmTiles => {
                         let (row, col) = cell.pair().extents();
                         (row + col) as u64 * 100
                     }
                     ExtentField::Transpose => 100 * (cell.scalar().ilog2().abs_diff(2) as u64 + 1),
                     _ => 1000,
-                });
-            let input = AnalysisInput::new(
-                &bundle,
-                &request.campaign_id,
-                &manifest.manifest_sha256,
-                true,
-            )
-            .unwrap();
-            let (section, decisions) = decide_owner(&input).unwrap();
+                },
+                _ => 1000,
+            });
+            let OwnerResponse::EmitOwner {
+                artifact,
+                decisions,
+                ..
+            } = publish_owner(&request).unwrap()
+            else {
+                panic!("owner emission returned another response");
+            };
+            let profile =
+                ProducedCoreProfile::from_json(&fs::read_to_string(artifact.path).unwrap())
+                    .unwrap();
+            assert_eq!(profile.polynomial().div_rem_fast_min_len(), 128);
             assert_eq!(
-                (section.gemm().row_tile(), section.gemm().col_tile()),
+                (profile.gemm().row_tile(), profile.gemm().col_tile()),
                 (16, 32)
             );
-            assert_eq!(
-                decisions.gemm.reason,
-                statistics::DecisionReason::SelectedNonDefault
-            );
-            assert_eq!(section.bit_matrix().transpose_macro_tile_blocks(), 4);
-            assert_eq!(
-                decisions
-                    .extents
-                    .iter()
-                    .find(|d| d.field == ExtentField::Transpose)
-                    .unwrap()
-                    .decision
-                    .reason,
-                statistics::DecisionReason::SelectedNonDefault
-            );
+            assert_eq!(profile.bit_matrix().transpose_macro_tile_blocks(), 4);
+
+            let decisions: serde_json::Value = serde_json::from_str(decisions.as_str()).unwrap();
+            let transpose = decisions["extents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|extent| extent["field"] == "transpose")
+                .unwrap();
+            let selected = serde_json::json!(statistics::DecisionReason::SelectedNonDefault);
+            assert_eq!(decisions["gemm"]["reason"], selected);
+            assert_eq!(transpose["decision"]["reason"], selected);
         }
         #[test]
         fn accepted_owner_keeps_the_proposed_m4rm_vector_after_joint_validation() {
@@ -11410,6 +11420,7 @@ mod campaign_owner {
         #[allow(dead_code)]
         fn owner_emit_request(
             source_dirty: bool,
+            elapsed: impl Fn(&OwnerCaseKind) -> u64,
         ) -> (gf2_core::test_scratch::Scratch, neutral::EmitOwnerRequest) {
             require_simd_arm(simd_backend());
             let stage_scratch = scratch("gf2-core-owner-emit");
@@ -11417,7 +11428,7 @@ mod campaign_owner {
             let (request, manifest, bundle) = synthetic_bundle_for(
                 request_at(stage.clone()),
                 &M4rmVector::conservative(),
-                |_| 1000,
+                elapsed,
             );
             let bundle_bytes = serde_json::to_vec(&bundle).unwrap();
             let bundle_path = stage.join("accepted.json");
@@ -11483,7 +11494,7 @@ mod campaign_owner {
         }
         #[test]
         fn owner_emission_refuses_by_digest_and_ignores_the_checkout_state() {
-            let (_stage, mut emit) = owner_emit_request(true);
+            let (_stage, mut emit) = owner_emit_request(true, |_| 1000);
             emit.assembly.identity.source_revision = "1".repeat(40);
             emit.assembly.identity.source_sha256 = "1".repeat(64);
             let mut changed = emit.clone();
@@ -11630,7 +11641,7 @@ mod campaign_owner {
                 CanonicalJson::from_serializable(&case).unwrap(),
             )
             .unwrap();
-            let mut result = synthetic_result(&case);
+            let mut result = synthetic_result(&case, 1000);
             validate_result(&unit, &result, false).unwrap();
             let mut evidence: OwnerEvidence = result.payload.decode().unwrap();
             let OwnerEvidence::Extent {
@@ -11665,7 +11676,7 @@ mod campaign_owner {
                     .unwrap();
                     unit.case = CanonicalJson::from_serializable(&case).unwrap();
                 }
-                let result = synthetic_result(&case);
+                let result = synthetic_result(&case, 1000);
                 accepted.push(neutral::AcceptedResult {
                     unit,
                     result,
@@ -12060,7 +12071,7 @@ mod campaign_owner {
                 CanonicalJson::from_serializable(&case).unwrap(),
             )
             .unwrap();
-            let result = synthetic_result(&case);
+            let result = synthetic_result(&case, 1000);
             validate_result(&unit, &result, false).unwrap();
             let mutations = [
                 ("/schedule/tier", serde_json::json!("small_n")),
