@@ -77,6 +77,7 @@ make_code() {
   init_repo "$1"
   mkdir -p "$1/scripts" "$1/sub/dir"
   cp "$ROOT/scripts/tracker-env" "$1/scripts/"
+  cp "$ROOT/scripts/check-references.py" "$1/scripts/"
   for name in tracker-bootstrap tracker-snapshot; do
     if [ -f "$ROOT/scripts/$name" ]; then
       cp "$ROOT/scripts/$name" "$1/scripts/"
@@ -224,7 +225,7 @@ TEST_COMMIT_FAIL=1 snapshot >"$TMP/findings" 2>&1 || rc=$?
 [ "$rc" -ne 0 ] || fail 'commit failure returned success'
 expect 'failed commit HEAD' "$(git -C "$CODE/.jit" rev-parse HEAD)" "$head"
 
-# Snapshots do not validate branch-dependent document links.
+# Snapshots run the reference checker in the invoking worktree.
 TEST_CODE=$LINKED
 start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 TEST_VALIDATE_FAIL=1 snapshot >"$TMP/findings" 2>&1 ||
@@ -300,5 +301,43 @@ change not-pushed
 snapshot >"$TMP/findings" 2>&1 || fail "unpushed snapshot: $(cat "$TMP/findings")"
 [ "$(git -C "$HOME_REMOTE" rev-parse main)" != "$(git -C "$CODE/.jit" rev-parse HEAD)" ] ||
   fail 'snapshot without --push pushed'
+
+# Refusal preserves the existing index, including staged edits. Reports cover
+# staged and untracked files, including names that Git would quote without -z.
+head=$(git -C "$CODE/.jit" rev-parse HEAD)
+store_prefix=.jit
+missing_doc="docs/snapshot-$head.md"
+printf '%s\n' "$missing_doc" >"$CODE/.jit/staged note.md"
+git -C "$CODE/.jit" add 'staged note.md'
+printf 'see /tmp/snapshot-input\n' >"$CODE/.jit/untracked: note.md"
+cp "$CODE/.jit/.git/index" "$TMP/store-index"
+rc=0
+snapshot >"$TMP/findings" 2>&1 || rc=$?
+[ "$rc" -ne 0 ] || fail 'snapshot committed staged reference faults'
+expect 'reference refusal HEAD' "$(git -C "$CODE/.jit" rev-parse HEAD)" "$head"
+cmp -s "$TMP/store-index" "$CODE/.jit/.git/index" || fail 'reference refusal changed the store index'
+grep -qxF "$store_prefix/staged note.md:1: $missing_doc" "$TMP/findings" || fail 'staged fault hidden'
+grep -qxF "$store_prefix/untracked: note.md:1: host-local path /tmp/snapshot-input" "$TMP/findings" || fail 'untracked fault hidden'
+grep -q 'refus.*2' "$TMP/findings" || fail 'reference refusal count hidden'
+
+# Seed a preexisting fault, then leave it unchanged while snapshotting an edit.
+printf 'see resolved by the test\n' >"$CODE/.jit/untracked: note.md"
+git -C "$CODE/.jit" -c core.hooksPath=/dev/null commit -qm 'seed existing reference fault'
+snapshot >"$TMP/findings" 2>&1 || fail "snapshot with unchanged fault: $(cat "$TMP/findings")"
+grep -qi 'warning' "$TMP/findings" || fail 'unchanged fault warning hidden'
+grep -qxF "$store_prefix/staged note.md:1: $missing_doc" "$TMP/findings" || fail 'unchanged fault hidden'
+expect 'snapshot committed the pending file' "$(git -C "$CODE/.jit" show 'HEAD:untracked: note.md')" 'see resolved by the test'
+
+# A checker crash cannot be mistaken for a completed scan with faults.
+mkdir "$CODE/.jit/issues"
+printf 'malformed\n' >"$CODE/.jit/issues/broken.json"
+head=$(git -C "$CODE/.jit" rev-parse HEAD)
+cp "$CODE/.jit/.git/index" "$TMP/store-index"
+rc=0
+snapshot >"$TMP/findings" 2>&1 || rc=$?
+[ "$rc" -ne 0 ] || fail 'snapshot ignored a checker crash'
+grep -qF 'reference check failed' "$TMP/findings" || fail 'checker crash hidden'
+expect 'checker crash HEAD' "$(git -C "$CODE/.jit" rev-parse HEAD)" "$head"
+cmp -s "$TMP/store-index" "$CODE/.jit/.git/index" || fail 'checker crash changed the store index'
 
 echo 'tracker lifecycle self-test passed'
