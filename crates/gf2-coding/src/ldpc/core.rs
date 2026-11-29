@@ -1904,19 +1904,18 @@ mod decoder_tests {
     #[test]
     fn test_cached_neighbors_correctness() {
         let code = LdpcCode::dvb_t2_normal(crate::CodeRate::Rate3_5);
-        let h = code.parity_check_matrix();
+        let mut expected = vec![Vec::new(); code.m()];
+        for var in 0..code.n() {
+            for check in code.parity_check_matrix().col_iter(var) {
+                expected[check].push(var as u32);
+            }
+        }
 
-        let cached: Vec<Vec<usize>> = (0..code.m())
-            .map(|check| h.row_iter(check).collect())
-            .collect();
-
-        for (check, cached_neighbors) in cached.iter().enumerate() {
-            let dynamic: Vec<usize> = h.row_iter(check).collect();
-            assert_eq!(
-                cached_neighbors, &dynamic,
-                "Cached neighbors must match dynamic iteration for check {}",
-                check
-            );
+        let decoder = LdpcDecoder::new(code);
+        let layout = decoder.edge_layout();
+        for (check, neighbors) in expected.iter().enumerate() {
+            let cached = &layout.check_edge_var()[layout.check_range(check)];
+            assert_eq!(cached, neighbors, "check {check}");
         }
     }
 
