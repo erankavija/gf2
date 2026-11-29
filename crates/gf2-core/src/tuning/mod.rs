@@ -1084,6 +1084,57 @@ impl PleSelectors {
     }
 }
 
+/// Backend preference for GEMM over Montgomery storage words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MontgomeryGemmRoute {
+    /// Require a full register tile and the minimum footprint in both operands.
+    #[default]
+    Auto = 0,
+    /// Use the portable integer block.
+    Integer = 1,
+    /// Admit ragged and small products inside the exact region on AVX2/FMA.
+    ThreeDigit = 2,
+}
+
+pub use gf2_kernels_simd::fp_medium_f64::ExactTile;
+
+/// Three-digit GEMM overrides. In a tuning profile, the `gemm.montgomery_*`
+/// fields encode the route and tile by their discriminants. A zero numeric
+/// override selects its structural default. Hardware and integer-exactness
+/// bounds apply even when the three-digit route is forced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MontgomeryGemm {
+    /// Backend preference after specialised prime kernels.
+    pub route: MontgomeryGemmRoute,
+    /// Automatic selection requires this many bytes in each operand (default L2).
+    pub min_operand_bytes: Option<std::num::NonZeroUsize>,
+    /// Register tile for signed products.
+    pub tile: ExactTile,
+    /// B micropanels traversed per A micropanel. For an `mr × nr` tile and
+    /// inner dimension `k`, the default fits `k*mr + g*nr*(k+mr)` binary64
+    /// words in L2, streaming one panel if even a single group exceeds L2.
+    pub panel_group: Option<std::num::NonZeroUsize>,
+    /// Signed radix exponent. The default is the largest `s` with
+    /// `k * 2^(2s) ≤ 2^53`. Three digits require `2s < bit_length(P−1) ≤ 3s`.
+    pub digit_width: Option<std::num::NonZeroU32>,
+}
+
+impl MontgomeryGemm {
+    const STRUCTURAL: Self = Self {
+        route: MontgomeryGemmRoute::Auto,
+        min_operand_bytes: None,
+        tile: ExactTile::FourByTwelve,
+        panel_group: None,
+        digit_width: None,
+    };
+}
+
+impl Default for MontgomeryGemm {
+    fn default() -> Self {
+        Self::STRUCTURAL
+    }
+}
+
 /// Selector values for finite-field GEMM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GemmSelectors {
@@ -1092,6 +1143,7 @@ pub struct GemmSelectors {
     axpy_fast_path_min_volume: usize,
     winograd_min_dim: usize,
     panel_parallel_min_products: usize,
+    montgomery: MontgomeryGemm,
 }
 
 impl GemmSelectors {
@@ -1122,6 +1174,7 @@ impl GemmSelectors {
             ));
         }
         Ok(Self {
+            montgomery: MontgomeryGemm::STRUCTURAL,
             row_tile,
             col_tile,
             axpy_fast_path_min_volume,
@@ -1145,6 +1198,18 @@ impl GemmSelectors {
     /// Returns the configured minimum number of simultaneously runnable panel products.
     pub fn panel_parallel_min_products(&self) -> usize {
         self.panel_parallel_min_products
+    }
+
+    /// Sets the wide Montgomery product's backend and packing parameters.
+    #[must_use]
+    pub fn with_montgomery(mut self, options: MontgomeryGemm) -> Self {
+        self.montgomery = options;
+        self
+    }
+
+    /// Returns the wide Montgomery product's backend and packing parameters.
+    pub fn montgomery(&self) -> MontgomeryGemm {
+        self.montgomery
     }
 
     /// Returns the GEMM row-tile extent.
@@ -1546,6 +1611,7 @@ impl CoreSelectors {
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
             winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
             panel_parallel_min_products: 2,
+            montgomery: MontgomeryGemm::STRUCTURAL,
         },
         field_vec: FieldVecSelectors {
             dot_chunk_len: crate::field::vec::DOT_CHUNK_LEN,
@@ -1746,7 +1812,7 @@ struct CorePresence {
 
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
-    const FIXED_SPARSE_MATVEC_COORDINATES: u64 = 1 << 46;
+    const FIXED_SPARSE_MATVEC_COORDINATES: u64 = 1 << 51;
     const FIXED_SPARSE_MATMAT_DECODE: u64 = 1 << 52;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
@@ -2058,7 +2124,26 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .gemm
                     .panel_parallel_min_products,
             ),
-        );
+        )
+        .with_montgomery(MontgomeryGemm {
+            route: match section_optional(gemm.montgomery_route)?.unwrap_or(0) {
+                0 => MontgomeryGemmRoute::Auto,
+                1 => MontgomeryGemmRoute::Integer,
+                2 => MontgomeryGemmRoute::ThreeDigit,
+                _ => return Err(SectionError::InvalidBody("unknown montgomery_route".into())),
+            },
+            tile: match section_optional(gemm.montgomery_tile)?.unwrap_or(0) {
+                0 => ExactTile::FourByTwelve,
+                1 => ExactTile::OneByFour,
+                _ => return Err(SectionError::InvalidBody("unknown montgomery_tile".into())),
+            },
+            min_operand_bytes: section_optional(gemm.montgomery_min_operand_bytes)?
+                .and_then(std::num::NonZeroUsize::new),
+            panel_group: section_optional(gemm.montgomery_panel_group)?
+                .and_then(std::num::NonZeroUsize::new),
+            digit_width: section_optional(gemm.montgomery_digit_width)?
+                .and_then(std::num::NonZeroU32::new),
+        });
         let field_vec = FieldVecSelectors::try_new(
             section_optional(field_vec.dot_chunk_len)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.field_vec.dot_chunk_len),
@@ -2347,6 +2432,11 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             axpy_fast_path_min_volume => 1 << 25,
             winograd_min_dim => 1 << 26,
             panel_parallel_min_products => 1 << 44,
+            montgomery_route => 1 << 46,
+            montgomery_tile => 1 << 47,
+            montgomery_min_operand_bytes => 1 << 48,
+            montgomery_panel_group => 1 << 49,
+            montgomery_digit_width => 1 << 50,
         ]
     );
     family!(field_vec, 1 << 8, [dot_chunk_len => 1 << 27]);
@@ -2492,6 +2582,11 @@ fn encode_core_body(
             "axpy_fast_path_min_volume" => 1 << 25 => selectors.gemm.axpy_fast_path_min_volume,
             "winograd_min_dim" => 1 << 26 => selectors.gemm.winograd_min_dim,
             "panel_parallel_min_products" => 1 << 44 => selectors.gemm.panel_parallel_min_products,
+            "montgomery_route" => 1 << 46 => selectors.gemm.montgomery.route as usize,
+            "montgomery_tile" => 1 << 47 => selectors.gemm.montgomery.tile as usize,
+            "montgomery_min_operand_bytes" => 1 << 48 => selectors.gemm.montgomery.min_operand_bytes.map_or(0, std::num::NonZeroUsize::get),
+            "montgomery_panel_group" => 1 << 49 => selectors.gemm.montgomery.panel_group.map_or(0, std::num::NonZeroUsize::get),
+            "montgomery_digit_width" => 1 << 50 => selectors.gemm.montgomery.digit_width.map_or(0, |v| v.get() as usize),
         ]
     );
     family!(
@@ -2769,6 +2864,11 @@ struct JsonGemm {
     axpy_fast_path_min_volume: Present<usize>,
     winograd_min_dim: Present<usize>,
     panel_parallel_min_products: Present<usize>,
+    montgomery_route: Present<usize>,
+    montgomery_tile: Present<usize>,
+    montgomery_min_operand_bytes: Present<usize>,
+    montgomery_panel_group: Present<usize>,
+    montgomery_digit_width: Present<u32>,
 }
 
 #[cfg(feature = "tuning-profile")]
