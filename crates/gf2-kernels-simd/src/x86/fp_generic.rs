@@ -415,16 +415,6 @@ mod tests {
     const P61: u64 = 2_305_843_009_213_693_907; // 2^61 - 45
     const P63: u64 = 9_223_372_036_854_775_783; // 2^63 - 25
 
-    const fn p_inv(p: u64) -> u64 {
-        let mut inv: u64 = 1;
-        let mut i = 0;
-        while i < 6 {
-            inv = inv.wrapping_mul(2u64.wrapping_sub(p.wrapping_mul(inv)));
-            i += 1;
-        }
-        inv.wrapping_neg()
-    }
-
     fn redc(t: u128, p: u64, p_inv: u64) -> u64 {
         let m = (t as u64).wrapping_mul(p_inv);
         let u = ((t + m as u128 * p as u128) >> 64) as u64;
@@ -439,7 +429,8 @@ mod tests {
     fn batch_mul_matches_scalar_word_boundaries() {
         crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
 
-        for &(p, p_inv) in &[(P61, p_inv(P61)), (P63, p_inv(P63))] {
+        for p in [P61, P63] {
+            let p_inv = crate::prime_batch_tests::montgomery_neg_inv(p);
             for &len in &[0usize, 1, 63, 64, 65, 127, 128, 129, 255, 256, 257] {
                 let a: Vec<u64> = (0..len as u64)
                     .map(|i| (i.wrapping_mul(123_456_789_123) + 7) % p)

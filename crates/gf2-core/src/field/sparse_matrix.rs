@@ -112,8 +112,17 @@ mod log_products {
     }
 
     #[cfg(test)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum MatmatDecoder {
+        Fixed,
+        General,
+    }
+
+    #[cfg(test)]
     thread_local! {
         static MATVEC_COORDINATES: std::cell::Cell<Option<MatvecCoordinates>> =
+            const { std::cell::Cell::new(None) };
+        static MATMAT_DECODER: std::cell::Cell<Option<MatmatDecoder>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -294,10 +303,41 @@ mod log_products {
                 rhs.push(codec.log(&matrix.tables, v)?);
             }
             let tables = &matrix.tables;
-            // A static carrier degree makes packed-lane extraction constant shifts.
-            let lanes = PackedLanes::new(self.values[0].extension_degree());
-            let unpack = |sum| codec.element(tables, sum, lanes);
             let width = b.cols();
+            let witness = &self.values[0];
+            // A static carrier degree makes packed-lane extraction constant shifts.
+            let lanes = PackedLanes::new(witness.extension_degree());
+            if crate::tuning::active()
+                .extension_field()
+                .fixed_sparse_matmat_decode()
+            {
+                if let Some((_, decode)) =
+                    witness.fixed_packed_coordinates(move |sum, i| lanes.lane_sum(sum, i))
+                {
+                    #[cfg(test)]
+                    MATMAT_DECODER.set(Some(MatmatDecoder::Fixed));
+                    return Some(self.table_matmat_with_decoder(matrix, &rhs, width, decode));
+                }
+            }
+            #[cfg(test)]
+            MATMAT_DECODER.set(Some(MatmatDecoder::General));
+            let decode = |sum| codec.element(tables, sum, lanes);
+            Some(self.table_matmat_with_decoder(matrix, &rhs, width, decode))
+        }
+
+        // Inlined so each decoder keeps the caller's constant lane shifts.
+        #[inline(always)]
+        fn table_matmat_with_decoder<D>(
+            &self,
+            matrix: &MatrixLogs,
+            rhs: &[u32],
+            width: usize,
+            decode: D,
+        ) -> FieldMatrix<F>
+        where
+            D: Fn(u64) -> F,
+        {
+            let tables = &matrix.tables;
             let block = width.min(tables.column_block());
             let mut sums = vec![0; block];
             let mut out = Vec::with_capacity(self.rows * width);
@@ -317,10 +357,10 @@ mod log_products {
                         }
                         tables.accumulate_block(sums, cols, logs, &rhs[start..], width);
                     }
-                    out.extend(sums.iter().copied().map(&unpack));
+                    out.extend(sums.iter().copied().map(&decode));
                 }
             }
-            Some(FieldMatrix::from_raw_parts(self.rows, width, out.into()))
+            FieldMatrix::from_raw_parts(self.rows, width, out.into())
         }
     }
 
@@ -363,6 +403,7 @@ mod log_products {
             ConstGf125, ConstGf81, ConstQuotient, ConstQuotientConfig, Gf9,
         };
         use crate::tuning::{self, CoreSelectors, CoreTuning};
+        use MatmatDecoder::{Fixed as FixedMatmat, General as GeneralMatmat};
         use MatvecCoordinates::{Fixed, General};
 
         mod support {
@@ -380,26 +421,39 @@ mod log_products {
             assert_eq!(MATVEC_COORDINATES.take(), None);
         }
 
-        fn install_selectors(budget: usize, fixed: bool) {
+        fn install_selectors(budget: usize, fixed_matvec: bool, fixed_matmat: bool) {
             let mut selectors = CoreSelectors::CONSERVATIVE;
             selectors.extension_field = selectors
                 .extension_field
                 .with_log_table_bytes(budget)
-                .with_fixed_sparse_matvec_coordinates(fixed);
+                .with_fixed_sparse_matvec_coordinates(fixed_matvec)
+                .with_fixed_sparse_matmat_decode(fixed_matmat);
             tuning::install(support::prepared_core(CoreTuning::from_selectors(
                 selectors,
             )))
             .unwrap();
         }
 
+        fn assert_matmat_route<F: FiniteField>(one: F, decoder: Option<MatmatDecoder>) {
+            let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, one.clone())]);
+            let rhs = FieldMatrix::new(2, 2, one.clone());
+            let mut expected = FieldMatrix::new(2, 2, one.zero_like());
+            expected.set(0, 0, one.clone());
+            expected.set(0, 1, one.clone());
+            assert_eq!(matrix.matmat(&rhs), expected);
+            assert_eq!(MATMAT_DECODER.take(), decoder);
+        }
+
         support::fresh_tuning_test!(
             forward_matvec_fixed_coordinates,
             {
-                install_selectors(usize::MAX, true);
+                install_selectors(usize::MAX, true, true);
                 assert_route(ConstGf125::one(), Some(Fixed));
                 assert_route(ConstGf81::one(), Some(General));
                 assert_route(Gf9::one(), Some(General));
                 assert_route(Fp::<3>::one(), None);
+                assert_matmat_route(ConstGf125::one(), Some(FixedMatmat));
+                assert_matmat_route(ConstGf81::one(), Some(GeneralMatmat));
 
                 struct Linear;
                 impl ConstQuotientConfig<1> for Linear {
@@ -426,13 +480,15 @@ mod log_products {
             },
             forward_matvec_general_coordinates,
             {
-                install_selectors(usize::MAX, false);
+                install_selectors(usize::MAX, false, false);
                 assert_route(ConstGf125::one(), Some(General));
+                assert_matmat_route(ConstGf125::one(), Some(GeneralMatmat));
             },
             forward_matvec_without_tables,
             {
-                install_selectors(1, true);
+                install_selectors(1, true, true);
                 assert_route(ConstGf125::one(), None);
+                assert_matmat_route(ConstGf125::one(), None);
             }
         );
     }
@@ -891,7 +947,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// and per column of `B`. Eligible small extensions share the CSR and field
     /// tables described by [`Self::matvec`]. Each call encodes all `B.rows · B.cols`
     /// entries once (four bytes each), accumulates one packed `u64` per column
-    /// in the current block, and decodes `self.rows · B.cols` results.
+    /// in the current block, and decodes `self.rows · B.cols` results. Static
+    /// prime-base quotients may fuse lane reduction with stored-coefficient
+    /// construction, controlled by
+    /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matmat_decode).
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         assert_eq!(
             self.cols,

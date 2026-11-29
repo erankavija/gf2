@@ -340,6 +340,39 @@ pub trait FiniteField:
         false
     }
 
+    /// Offers an owned panel product into an output initialized from the input
+    /// field's `zero`. The default delegates to the fused panel hook.
+    ///
+    /// # Panics
+    ///
+    /// A panel implementation may panic on a shape or field mismatch or
+    /// if forced evaluation requires more prime-subfield points.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn try_panel_gemm_owned<A, B>(
+        a: &A,
+        b: &B,
+        zero: &Self,
+        out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        threshold: crate::field::panel_gemm::PanelThreshold,
+        record_observations: bool,
+    ) -> bool
+    where
+        A: crate::matrix_like::MatrixLike<Self> + ?Sized,
+        B: crate::matrix_like::MatrixLike<Self> + ?Sized,
+    {
+        Self::try_panel_gemm(
+            &zero.one_like(),
+            a,
+            b,
+            zero,
+            out,
+            threshold,
+            record_observations,
+        )
+    }
+
     /// Runs independent matrix products over this base field in the caller's
     /// Rayon pool. Thread-shareable fields can select the panel batch kernel.
     #[doc(hidden)]

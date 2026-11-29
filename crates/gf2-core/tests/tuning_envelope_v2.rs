@@ -703,27 +703,42 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
     assert_eq!(selectors.len(), 14);
     assert_eq!(selectors["extension_field"]["log_table_bytes"], 0);
     assert_eq!(selectors["extension_field"]["max_panel_base_products"], 3);
+    let owner: serde_json::Value =
+        serde_json::from_str(include_str!("../data/tuning-profiles/conservative.json")).unwrap();
     assert_eq!(
         selectors["extension_field"]["fixed_sparse_matvec_coordinates"],
         1
     );
+    let mut canonical = selectors.clone();
+    canonical["extension_field"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fixed_sparse_matvec_coordinates");
     assert_eq!(
-        selectors
-            .values()
-            .map(|family| family.as_object().unwrap().len())
-            .sum::<usize>(),
-        47
+        selectors["extension_field"]["fixed_sparse_matmat_decode"],
+        1
+    );
+    canonical["extension_field"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fixed_sparse_matmat_decode");
+    assert_eq!(
+        &canonical,
+        owner["sections"]["gf2-core/selectors"]["selectors"]
+            .as_object()
+            .unwrap()
     );
     assert_eq!(selectors["gemm"]["panel_parallel_min_products"], 2);
 }
 
 #[test]
 fn extension_field_selectors_round_trip_independently() {
-    for (json, budget, limit, fixed) in [
+    for (json, budget, limit, fixed_matvec, fixed_matmat) in [
         (
             r#"{"extension_field":{"log_table_bytes":4358}}"#,
             4358,
             3,
+            true,
             true,
         ),
         (
@@ -731,17 +746,34 @@ fn extension_field_selectors_round_trip_independently() {
             CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
             0,
             true,
+            true,
         ),
         (
             r#"{"extension_field":{"fixed_sparse_matvec_coordinates":0}}"#,
             CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
             3,
             false,
+            true,
         ),
         (
             r#"{"extension_field":{"fixed_sparse_matvec_coordinates":1}}"#,
             CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
             3,
+            true,
+            true,
+        ),
+        (
+            r#"{"extension_field":{"fixed_sparse_matmat_decode":0}}"#,
+            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
+            3,
+            true,
+            false,
+        ),
+        (
+            r#"{"extension_field":{"fixed_sparse_matmat_decode":1}}"#,
+            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
+            3,
+            true,
             true,
         ),
     ] {
@@ -751,7 +783,11 @@ fn extension_field_selectors_round_trip_independently() {
         assert_eq!(section.extension_field().max_panel_base_products(), limit);
         assert_eq!(
             section.extension_field().fixed_sparse_matvec_coordinates(),
-            fixed
+            fixed_matvec
+        );
+        assert_eq!(
+            section.extension_field().fixed_sparse_matmat_decode(),
+            fixed_matmat
         );
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
@@ -766,12 +802,117 @@ fn extension_field_selectors_round_trip_independently() {
             value: 2,
         })
     ));
+    let invalid =
+        serde_json::from_str(r#"{"extension_field":{"fixed_sparse_matmat_decode":2}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(invalid),
+        Err(SectionError::SelectorOutOfRange {
+            family: "extension_field",
+            field: "fixed_sparse_matmat_decode",
+            value: 2,
+        })
+    ));
+}
+
+#[test]
+fn montgomery_overrides_round_trip_and_older_profiles_use_structural_defaults() {
+    use gf2_core::tuning::{ExactTile, MontgomeryGemm, MontgomeryGemmRoute};
+    for (json, expected) in [
+        (r#"{"gemm":{"row_tile":32}}"#, MontgomeryGemm::default()),
+        (
+            r#"{"gemm":{"montgomery_route":1}}"#,
+            MontgomeryGemm {
+                route: MontgomeryGemmRoute::Integer,
+                ..Default::default()
+            },
+        ),
+        (
+            r#"{"gemm":{"montgomery_route":2,"montgomery_tile":1,"montgomery_min_operand_bytes":4096,"montgomery_digit_width":21,"montgomery_panel_group":3}}"#,
+            MontgomeryGemm {
+                route: MontgomeryGemmRoute::ThreeDigit,
+                tile: ExactTile::OneByFour,
+                min_operand_bytes: 4096.try_into().ok(),
+                digit_width: 21.try_into().ok(),
+                panel_group: 3.try_into().ok(),
+            },
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(section.gemm().montgomery(), expected);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
+}
+
+#[test]
+fn panel_gemm_selectors_round_trip_independently() {
+    use std::num::NonZeroUsize;
+
+    for (json, cap, grain, signed) in [
+        (r#"{"gemm":{}}"#, None, None, true),
+        (
+            r#"{"gemm":{"panel_parallel_batch_cap":1}}"#,
+            Some(1),
+            None,
+            true,
+        ),
+        (
+            r#"{"gemm":{"panel_parallel_min_vector_chunks":0}}"#,
+            None,
+            Some(0),
+            true,
+        ),
+        (
+            r#"{"gemm":{"panel_signed_owned_finish":false}}"#,
+            None,
+            None,
+            false,
+        ),
+        (
+            r#"{"gemm":{"panel_signed_owned_finish":true}}"#,
+            None,
+            None,
+            true,
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        let selectors = section.gemm();
+        assert_eq!(
+            selectors.panel_parallel_batch_cap(),
+            cap.and_then(NonZeroUsize::new)
+        );
+        assert_eq!(selectors.panel_parallel_min_vector_chunks(), grain);
+        assert_eq!(selectors.panel_signed_owned_finish(), signed);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
+
+    let mut selectors = CoreTuning::CONSERVATIVE.selectors().clone();
+    selectors.gemm = selectors
+        .gemm
+        .with_panel_parallel_batch_cap(NonZeroUsize::new(4))
+        .with_panel_parallel_min_vector_chunks(Some(0))
+        .with_panel_signed_owned_finish(false);
+    let section = CoreTuning::from_selectors(selectors);
+    let body = CoreTuningCodec::encode_body(&section).unwrap();
+    assert_eq!(CoreTuningCodec::decode_body(body).unwrap(), section);
+
+    let zero_cap = serde_json::from_str(r#"{"gemm":{"panel_parallel_batch_cap":0}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(zero_cap),
+        Err(SectionError::SelectorOutOfRange {
+            family: "gemm",
+            field: "panel_parallel_batch_cap",
+            value: 0
+        })
+    ));
 }
 
 #[test]
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"extension_field":{"fixed_sparse_matvec_coordinates":null}}"#,
+        r#"{"extension_field":{"fixed_sparse_matmat_decode":null}}"#,
         r#"{"bit_backend":null}"#,
         r#"{"bit_backend":{"simd_min_words":null}}"#,
     ] {

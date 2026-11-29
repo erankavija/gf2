@@ -67,3 +67,72 @@ fn check_case<const P: u64, T: PackedField<Fp<P>>>(
     }
     Ok(())
 }
+
+macro_rules! matrix_layout_tests {
+    ($module:ident, $matrix:ident, $packed:ident, $prime:literal) => {
+        mod $module {
+            use super::super::{$matrix, $packed, PackedField, PackedFieldVec};
+            use gf2_core::gfp::Fp;
+
+            #[test]
+            fn test_matrix_layout() {
+                let lanes = <$packed as PackedField<Fp<$prime>>>::LANES;
+                for (rows, cols) in [
+                    (0, 0),
+                    (0, 3),
+                    (3, 0),
+                    (1, 1),
+                    (3, 1),
+                    (3, lanes - 1),
+                    (3, lanes),
+                    (3, lanes + 1),
+                    (lanes + 1, lanes - 1),
+                ] {
+                    let data: Vec<_> = (0..rows)
+                        .flat_map(|i| {
+                            (0..cols)
+                                .map(move |j| Fp::<$prime>::new((2 * i + j + 1) as u64 % $prime))
+                        })
+                        .collect();
+                    let matrix = $matrix::from_row_major(&data, rows, cols);
+                    assert_eq!(matrix.to_row_major(), data, "round trip for {rows}x{cols}");
+
+                    for i in 0..rows {
+                        let row = matrix.row(i);
+                        assert_eq!(row.len(), cols);
+                        for j in 0..cols {
+                            assert_eq!(row.get(j), data[i * cols + j], "row({i}).get({j})");
+                        }
+                    }
+
+                    let mut transposed_data = vec![Fp::<$prime>::new(0); data.len()];
+                    for i in 0..rows {
+                        for j in 0..cols {
+                            transposed_data[j * rows + i] = data[i * cols + j];
+                        }
+                    }
+                    let expected = $matrix::from_row_major(&transposed_data, cols, rows);
+                    let transposed = matrix.transpose();
+                    assert_eq!(transposed, expected, "transpose for {rows}x{cols}");
+                    assert_eq!(
+                        transposed.transpose(),
+                        matrix,
+                        "involution for {rows}x{cols}"
+                    );
+                }
+            }
+
+            #[test]
+            #[should_panic(expected = "out of range")]
+            fn test_row_panics_out_of_range() {
+                let matrix = $matrix::from_row_major(&[], 3, 0);
+                let _ = matrix.row(3);
+            }
+        }
+    };
+}
+
+#[cfg(feature = "f5")]
+matrix_layout_tests!(packed5_matrix, Packed5Matrix, Packed5, 5);
+#[cfg(feature = "f7")]
+matrix_layout_tests!(packed7_matrix, Packed7Matrix, Packed7, 7);

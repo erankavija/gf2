@@ -288,6 +288,7 @@ run_step tracked-budget-self-test python3 -B scripts/check-tracked-budget.py --s
 run_step kani-args-self-test python3 -B scripts/kani-args.test.py
 run_step tracked-budget python3 -B scripts/check-tracked-budget.py
 run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-test.py
+run_step review-parallel-self-test bash contrib/gates/tests/ai-review-parallel-test.sh
 run_step tracker-lifecycle-self-test sh scripts/tracker-lifecycle.test.sh
 run_step tuning-campaign-launcher-syntax bash -n dev/scripts/tuning-extent-campaign.sh
 run_step gpu-lock-wrapper bash scripts/nextest-gpu-lock.test.sh

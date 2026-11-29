@@ -263,6 +263,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batch_field_properties() {
+        let f = crate::contract::require_detected("fp_small::detect()", detect());
+        for p in [7, 31, 251] {
+            crate::prime_batch_tests::check_field(
+                u64::from(p),
+                1,
+                16,
+                &|a, b, out| (f.batch_add_fn)(a, b, p, out),
+                &|a, b, out| (f.batch_sub_fn)(a, b, p, out),
+                &|a, b, out| (f.batch_mul_fn)(a, b, p, out),
+            );
+        }
+    }
+
+    #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -275,78 +290,6 @@ mod tests {
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
             let _ = fns;
-        }
-    }
-
-    fn scalar_mul(a: u8, b: u8, p: u8) -> u8 {
-        ((a as u32 * b as u32) % p as u32) as u8
-    }
-
-    fn scalar_add(a: u8, b: u8, p: u8) -> u8 {
-        ((a as u32 + b as u32) % p as u32) as u8
-    }
-
-    fn scalar_sub(a: u8, b: u8, p: u8) -> u8 {
-        ((a as u32 + p as u32 - b as u32) % p as u32) as u8
-    }
-
-    #[test]
-    fn safe_wrapper_matches_scalar_batch_mul() {
-        let fns = crate::contract::require_detected("fp_small::detect()", detect());
-        for &p in &[7u8, 31, 251] {
-            for &len in &[0usize, 1, 15, 16, 17, 31, 32, 33, 100, 1024] {
-                let a: Vec<u8> = (0..len as u32)
-                    .map(|i| ((i * 17) % p as u32) as u8)
-                    .collect();
-                let b: Vec<u8> = (0..len as u32)
-                    .map(|i| ((i * 23 + 5) % p as u32) as u8)
-                    .collect();
-                let mut out = vec![0u8; len];
-                (fns.batch_mul_fn)(&a, &b, p, &mut out);
-                for i in 0..len {
-                    assert_eq!(out[i], scalar_mul(a[i], b[i], p), "p={p} len={len} i={i}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn safe_wrapper_matches_scalar_batch_add() {
-        let fns = crate::contract::require_detected("fp_small::detect()", detect());
-        for &p in &[7u8, 31, 251] {
-            for &len in &[0usize, 1, 15, 31, 32, 33, 64, 256] {
-                let a: Vec<u8> = (0..len as u32)
-                    .map(|i| ((i * 17) % p as u32) as u8)
-                    .collect();
-                let b: Vec<u8> = (0..len as u32)
-                    .map(|i| ((i * 23 + 5) % p as u32) as u8)
-                    .collect();
-                let mut out = vec![0u8; len];
-                (fns.batch_add_fn)(&a, &b, p, &mut out);
-                for i in 0..len {
-                    assert_eq!(out[i], scalar_add(a[i], b[i], p), "p={p} len={len} i={i}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn safe_wrapper_matches_scalar_batch_sub() {
-        let fns = crate::contract::require_detected("fp_small::detect()", detect());
-        for &p in &[7u8, 31, 251] {
-            for &len in &[0usize, 1, 15, 31, 32, 33, 64, 256] {
-                let a: Vec<u8> = (0..len as u32)
-                    .map(|i| ((i * 17) % p as u32) as u8)
-                    .collect();
-                let b: Vec<u8> = (0..len as u32)
-                    .map(|i| ((i * 23 + 5) % p as u32) as u8)
-                    .collect();
-                let mut out = vec![0u8; len];
-                (fns.batch_sub_fn)(&a, &b, p, &mut out);
-                for i in 0..len {
-                    assert_eq!(out[i], scalar_sub(a[i], b[i], p), "p={p} len={len} i={i}");
-                }
-            }
         }
     }
 

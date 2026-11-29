@@ -1,9 +1,12 @@
 //! Shared fused-route contract for the extension carriers.
 #![deny(unsafe_code)]
 
+#[path = "support/carrier_families.rs"]
+mod carrier_families;
 #[path = "support/panel_products.rs"]
 mod panel_products;
 
+use carrier_families::Gf243;
 use gf2_core::field::matrix::{
     fused_gemm_axpy_route, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
     FieldMatrix, GemmAxpyRoute, GemmTilePair,
@@ -113,7 +116,7 @@ fn expected_panels<F: PanelCarrier>(
     };
     PanelRoute::Panels {
         relative_degree: d,
-        concurrent: panel_products::concurrent::<F::Base>(d, algorithm),
+        concurrent: panel_products::concurrent::<F::Base>(d, algorithm, (m, k, n)),
         base_products: if algorithm == PanelAlgorithm::EvaluationInterpolation {
             2 * d - 1
         } else {
@@ -382,6 +385,15 @@ fn conformance<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F) {
 }
 
 fn conformance_shapes<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F, boundaries: &[usize]) {
+    conformance_rectangular(m, element, boundaries, boundaries);
+}
+
+fn conformance_rectangular<F: PanelCarrier>(
+    m: usize,
+    element: impl Fn(u64) -> F,
+    inner: &[usize],
+    columns: &[usize],
+) {
     let zero = element(0).zero_like();
     let one = zero.one_like();
     let scalars = [zero.clone(), one.clone(), -one.clone(), element(3)];
@@ -389,8 +401,8 @@ fn conformance_shapes<F: PanelCarrier>(m: usize, element: impl Fn(u64) -> F, bou
         scalars[3].inv().is_some(),
         "the general scalar must be a unit"
     );
-    for &k in boundaries {
-        for &n in boundaries {
+    for &k in inner {
+        for &n in columns {
             let a_parent = fixture(m + 3, k + 5, &element);
             let b_parent = fixture(k + 4, n + 3, &element);
             let before = fixture(m + 4, n + 5, &element);
@@ -590,6 +602,13 @@ fn fused_panel_runtime_field_checks_match_for_overwrite_and_fused_updates() {
 
 macro_rules! carrier_boundaries {
     ($module:ident, $element:expr) => {
+        carrier_boundaries!($module, $element,
+            m63 = (63, &BOUNDARIES),
+            m64 = (64, &BOUNDARIES),
+            m65 = (65, &BOUNDARIES),
+        );
+    };
+    ($module:ident, $element:expr, $($case:ident = ($m:literal, $inner:expr)),+ $(,)?) => {
         mod $module {
             use super::*;
             #[test]
@@ -605,18 +624,12 @@ macro_rules! carrier_boundaries {
             fn m1() {
                 conformance(1, $element);
             }
-            #[test]
-            fn m63() {
-                conformance(63, $element);
-            }
-            #[test]
-            fn m64() {
-                conformance(64, $element);
-            }
-            #[test]
-            fn m65() {
-                conformance(65, $element);
-            }
+            $(
+                #[test]
+                fn $case() {
+                    conformance_rectangular($m, $element, $inner, &BOUNDARIES);
+                }
+            )+
         }
     };
 }
@@ -637,6 +650,19 @@ carrier_boundaries!(runtime, {
     let field = runtime_field();
     move |s| field.element(vec![Fp::new(s), Fp::new(s + 1)]).unwrap()
 });
+carrier_boundaries!(
+    degree_five,
+    |s| ConstQuotient::<5, Gf243>::new(std::array::from_fn(|i| Fp::new(s + i as u64))),
+    m63_k63 = (63, &BOUNDARIES[..3]),
+    m63_k64 = (63, &BOUNDARIES[3..4]),
+    m63_k65 = (63, &BOUNDARIES[4..]),
+    m64_k63 = (64, &BOUNDARIES[..3]),
+    m64_k64 = (64, &BOUNDARIES[3..4]),
+    m64_k65 = (64, &BOUNDARIES[4..]),
+    m65_k63 = (65, &BOUNDARIES[..3]),
+    m65_k64 = (65, &BOUNDARIES[3..4]),
+    m65_k65 = (65, &BOUNDARIES[4..]),
+);
 
 fn threshold_contract<F: PanelCarrier>(zero: F) {
     let a = FieldMatrix::new(64, 64, zero.one_like());
@@ -943,11 +969,6 @@ impl ExtConfig for TowerCubic {
     type BaseField = QuadraticExt<Beta3>;
     const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(0), Fp::new(1));
 }
-struct Quintic3;
-impl ConstQuotientConfig<5> for Quintic3 {
-    type BaseField = Fp<3>;
-    const MODULUS: [Fp<3>; 5] = [Fp::new(1), Fp::new(2), Fp::new(0), Fp::new(0), Fp::new(0)];
-}
 struct Quartic62;
 impl ConstQuotientConfig<4> for Quartic62 {
     type BaseField = Fp<P62>;
@@ -973,7 +994,35 @@ fn fused_algorithms_match_for_quartic_and_insufficient_prime_points() {
     );
     conformance_shapes(
         3,
-        |s| ConstQuotient::<5, Quintic3>::new(std::array::from_fn(|i| Fp::new(s + i as u64))),
+        |s| ConstQuotient::<5, Gf243>::new(std::array::from_fn(|i| Fp::new(s + i as u64))),
         &[0, 1, 5],
     );
 }
+
+#[path = "support/core_tuning.rs"]
+mod support;
+
+fn wide_fused_products(route: gf2_core::tuning::MontgomeryGemmRoute) {
+    panel_products::install_wide(route);
+    conformance_shapes(
+        3,
+        |s| ConstQuotient::<2, P62Modulus>::new([Fp::new(s), Fp::new(s + 1)]),
+        &[0, 1, 5],
+    );
+    conformance_shapes(
+        3,
+        |s| ConstQuotient::<4, Quartic62>::new(std::array::from_fn(|i| Fp::new(s + i as u64))),
+        &[0, 1, 5],
+    );
+}
+
+support::fresh_tuning_test!(
+    fused_three_digit_montgomery,
+    {
+        wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+    },
+    fused_integer_montgomery,
+    {
+        wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::Integer);
+    }
+);

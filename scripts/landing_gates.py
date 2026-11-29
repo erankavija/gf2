@@ -2,9 +2,10 @@
 
 Runs `jit ... --json` from PATH with the caller's environment, reads gate
 definitions from the store's `gates.toml`, classifies a definition by how its
-verdict is reached, and follows a reused verdict to the run that executed the
-checker. The store is `JIT_DATA_DIR` when set, otherwise `.jit` under the
-checkout's top level.
+verdict is reached, follows a reused verdict to the run that executed the
+checker, and holds the counting rule of the landing flow in `dev/index.md`
+(`verdict_counts`), which both scripts apply. The store is `JIT_DATA_DIR`
+when set, otherwise `.jit` under the checkout's top level.
 """
 
 import json
@@ -23,6 +24,10 @@ class JitError(Exception):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+class GitError(Exception):
+    pass
 
 
 class GateKind(Enum):
@@ -156,12 +161,16 @@ def parse_gate_run(reply, run_id=None):
     return None if entry is None else GateEntry(entry, "origin" in entry)
 
 
-def run(argv):
+def run(argv, stdin=None):
     """Returns (exit status, standard output, standard error) as text."""
     with subprocess.Popen(
-        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        argv,
+        stdin=None if stdin is None else subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     ) as proc:
-        out, err = proc.communicate()
+        out, err = proc.communicate(stdin)
     return proc.returncode, out, err
 
 
@@ -185,8 +194,8 @@ def jit(*args):
     return data
 
 
-def git(*args):
-    return run(["git", *args])
+def git(*args, stdin=None):
+    return run(["git", *args], stdin)
 
 
 def data_root():
@@ -255,3 +264,200 @@ def executing_run(key, run):
             return None
         run = source_run.fields
     return run
+
+
+ISSUE_COMMITS = "issue-commits"
+
+
+def counts_by_issue_commits(definition):
+    """Whether a gate's registry entry declares, under `reserved.counts_by`,
+    that its verdict follows the issue's commits and not one commit."""
+    return (definition.get("reserved") or {}).get("counts_by") == ISSUE_COMMITS
+
+
+def _git_lines(*args):
+    status, out, err = git(*args)
+    if status != 0:
+        raise GitError(err.strip())
+    return [line for line in out.splitlines() if line]
+
+
+def issue_commits(short_id, commit):
+    """The non-merge commits reachable from `commit` whose subject scope is
+    `jit:<short_id>`."""
+    tag = f"(jit:{short_id})"
+    found = set()
+    for line in _git_lines(
+        "log", "--no-merges", "--fixed-strings", f"--grep={tag}", "--format=%H %s", commit
+    ):
+        sha, _, subject = line.partition(" ")
+        if subject.split(": ", 1)[0].endswith(tag):
+            found.add(sha)
+    return frozenset(found)
+
+
+def issue_commit_verdict(short_id, recorded, commit):
+    """Returns (counts, detail) for a verdict that follows the issue's commits.
+
+    The verdict recorded at `recorded` counts for `commit` when both hold the
+    same commits of the issue and no merge on the first-parent path between
+    them resolves, by hand, a file those commits touch. Merging other work in
+    keeps it; a new, amended or dropped issue commit ends it.
+    """
+    reviewed = issue_commits(short_id, recorded)
+    if not reviewed:
+        return False, (
+            f"the reviewed commit holds no commit of jit:{short_id}, so the"
+            " verdict counts only for that commit"
+        )
+    present = issue_commits(short_id, commit)
+    if reviewed != present:
+        changes = [f"added {sha}" for sha in sorted(present - reviewed)]
+        changes += [f"absent {sha}" for sha in sorted(reviewed - present)]
+        return False, "issue commits differ: " + ", ".join(changes)
+    touched = set()
+    for sha in reviewed:
+        touched.update(_git_lines("diff-tree", "--no-commit-id", "--name-only", "-r", sha))
+    for merge in _git_lines("rev-list", "--merges", "--first-parent", f"{recorded}..{commit}"):
+        resolved = touched.intersection(
+            _git_lines("diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", merge)
+        )
+        if resolved:
+            return False, (
+                f"merge {merge} resolves {', '.join(sorted(resolved))} by hand,"
+                " a file of the issue's commits"
+            )
+    return True, f"issue commits identical ({len(reviewed)})"
+
+
+PATH_LIMIT = 20
+SCAN_CHUNK = 256
+
+
+def commit_exists(sha):
+    return git("cat-file", "-e", f"{sha}^{{commit}}")[0] == 0
+
+
+def input_pathspecs(inputs):
+    """Git pathspecs for jit's input roots less exclusions, or None.
+
+    jit excludes a path that matches an exclusion glob and everything below it;
+    a git glob pathspec matches the path only, hence the second `/**` form.
+    """
+    roots = (inputs or {}).get("roots") or []
+    if not roots:
+        return None
+    specs = [f":(top,literal){root}" for root in roots]
+    for pattern in (inputs or {}).get("exclude") or []:
+        pattern = pattern.rstrip("/")
+        specs += [f":(top,exclude,glob){pattern}", f":(top,exclude,glob){pattern}/**"]
+    return specs
+
+
+def differing_paths(recorded, candidates, specs):
+    """Maps each of `candidates` to the paths, within `specs` when given, at
+    which it differs from `recorded`, comparing them all in one git process."""
+    args = ["diff-tree", "--stdin", "-r", "-z", "--name-only", "--no-renames"]
+    if specs is not None:
+        args += ["--", *specs]
+    status, out, err = git(*args, stdin="".join(f"{c} {recorded}\n" for c in candidates))
+    if status != 0:
+        raise GitError(err.strip())
+    found = {c: [] for c in candidates}
+    current = None
+    # Each differing pair prints its first commit, then its paths.
+    for token in out.split("\0"):
+        if token in found:
+            current = token
+        elif token and current is not None:
+            found[current].append(token)
+    return found
+
+
+def _input_verdicts(definition, recorded, candidates):
+    """Returns (counts, detail) by the declared inputs for each of
+    `candidates`; `recorded` is a commit of this repository."""
+    specs = input_pathspecs(definition.get("inputs"))
+    try:
+        paths = differing_paths(recorded, [c for c in candidates if c != recorded], specs)
+    except GitError as err:
+        paths = err
+    verdicts = []
+    for candidate in candidates:
+        if candidate == recorded:
+            verdicts.append((True, "differing input paths: none"))
+        elif isinstance(paths, GitError):
+            verdicts.append((False, f"differing input paths: unknown, git diff failed: {paths}"))
+        elif specs is not None and not paths[candidate]:
+            verdicts.append((True, "declared inputs identical"))
+        else:
+            listed = paths[candidate]
+            shown = ", ".join(listed[:PATH_LIMIT]) or "none"
+            if len(listed) > PATH_LIMIT:
+                shown += f" and {len(listed) - PATH_LIMIT} more"
+            if specs is None:
+                verdicts.append((False, (
+                    "no declared inputs, so it counts only for the recorded commit;"
+                    f" differing paths: {shown}"
+                )))
+            else:
+                verdicts.append((False, f"differing input paths: {shown}"))
+    return verdicts
+
+
+def verdict_counts(definition, short_id, recorded, commit):
+    """Returns (counts, detail): whether an executed-command gate's verdict
+    recorded at `recorded` counts for `commit` under the counting rule of the
+    landing flow in `dev/index.md`. `short_id` names the issue."""
+    if not recorded:
+        return False, "differing input paths: unknown without a recorded commit"
+    if recorded == commit:
+        return True, "differing input paths: none"
+    if not commit_exists(recorded):
+        return False, (
+            "differing input paths: unknown, the recorded commit is not in this"
+            " repository"
+        )
+    [(counts, detail)] = _input_verdicts(definition, recorded, [commit])
+    if not counts and counts_by_issue_commits(definition):
+        try:
+            counts, detail = issue_commit_verdict(short_id, recorded, commit)
+        except GitError as err:
+            detail = f"issue commits: unknown, git failed: {err}"
+    return counts, detail
+
+
+def counting_commit(definition, short_id, recorded, ref):
+    """Returns (commit, detail) for a commit reachable from `ref` for which
+    the verdict recorded at `recorded` counts under `verdict_counts`, or
+    (None, None) when there is none. `recorded` itself is returned, with no
+    detail, when `ref` reaches it.
+
+    Raises GitError when a git query fails. Compares every commit of `ref` by
+    declared inputs, in one git process per SCAN_CHUNK commits, newest first.
+    """
+    if git("merge-base", "--is-ancestor", recorded, ref)[0] == 0:
+        return recorded, None
+    if not commit_exists(recorded):
+        return None, None
+    if input_pathspecs(definition.get("inputs")) is not None:
+        reachable = _git_lines("rev-list", ref)
+        for start in range(0, len(reachable), SCAN_CHUNK):
+            chunk = reachable[start:start + SCAN_CHUNK]
+            for candidate, (same, detail) in zip(
+                chunk, _input_verdicts(definition, recorded, chunk)
+            ):
+                if same:
+                    return candidate, detail
+    if counts_by_issue_commits(definition):
+        # A commit that both reach holds no more of the issue's commits than a
+        # merge base, and no merge separates it from `recorded`, so a merge
+        # base counts whenever such a commit does.
+        status, out, err = git("merge-base", "--all", recorded, ref)
+        if status not in (0, 1):
+            raise GitError(err.strip())
+        for candidate in _git_lines("rev-list", ref, f"^{recorded}") + out.split():
+            same, detail = issue_commit_verdict(short_id, recorded, candidate)
+            if same:
+                return candidate, detail
+    return None, None

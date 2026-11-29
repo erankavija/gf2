@@ -10,10 +10,12 @@ Git runs in the current checkout.
 
 Each other required gate whose checker is an executed command is judged by
 the run that executed the checker (the origin of a reused verdict): it is on
-main when that run's recorded commit is an ancestor of refs/heads/main. A
-manual gate is listed as attested and a gate with a built-in checker as
-store-judged; neither records a commit, so neither imposes a condition. An
-issue without an executed-command gate passes with no commit judged.
+main when refs/heads/main reaches a commit for which that run's verdict
+counts under the counting rule of the landing flow in `dev/index.md`, the
+rule scripts/check-landing applies. A manual gate is listed as attested and a
+gate with a built-in checker as store-judged; neither records a commit, so
+neither imposes a condition. An issue without an executed-command gate
+passes with no commit judged.
 
 Run records are machine-local, since the tracker ignores `.jit/gate-runs`:
 on a machine that did not write an executed-command gate's run, jit lists
@@ -22,7 +24,7 @@ the run without its record, so the gate has no run here.
 Exit statuses:
     0   every judged commit is on main, or no commit was judged
     1   not landed: a judged gate has no run, its run records no commit, or
-        the commit is not an ancestor of main
+        main reaches no commit for which its verdict counts
     2   jit or the store is unavailable or failed, or the issue does not exist
     64  usage error: arguments given or JIT_ISSUE_ID unset
 """
@@ -36,12 +38,13 @@ from landing_gates import (
     GateKeyKind,
     GateKind,
     GateLabel,
+    GitError,
     JitError,
     JitUnavailable,
+    counting_commit,
     executing_run,
     gate_definition,
     gate_kind,
-    git,
     is_reused,
     jit,
     parse_gate_key,
@@ -52,7 +55,7 @@ EXIT_OK, EXIT_NOT_LANDED, EXIT_JIT, EXIT_USAGE = 0, 1, 2, 64
 MAIN = "refs/heads/main"
 
 
-def judge_executed(issue_id, key):
+def judge_executed(issue_id, key, definition):
     """Returns (on main, detail) for an executed-command gate."""
     gate = parse_gate_run(jit("gate", "status", issue_id, key.value))
     if not gate.recorded:
@@ -67,8 +70,17 @@ def judge_executed(issue_id, key):
     commit = executed.get("commit")
     if not commit:
         return False, f"run {executed['run_id']} records no commit"
-    if git("merge-base", "--is-ancestor", commit, MAIN)[0] != 0:
-        return False, f"commit {commit} of run {executed['run_id']} is not on main"
+    try:
+        counted, detail = counting_commit(definition, issue_id[:8], commit, MAIN)
+    except GitError as err:
+        return False, f"commit {commit} of run {executed['run_id']}: git failed: {err}"
+    if counted is None:
+        return False, (
+            f"commit {commit} of run {executed['run_id']} is not on main, and main"
+            " reaches no commit for which its verdict counts"
+        )
+    if counted != commit:
+        return True, f"ran at {commit}{via}; counts for {counted} on main: {detail}"
     return True, f"ran at {commit}{via}"
 
 
@@ -81,13 +93,14 @@ def check(issue_id):
         key = parse_gate_key(gate["key"])
         if key.kind is GateKeyKind.LANDED:
             continue
-        kind = gate_kind(gate_definition(key))
+        definition = gate_definition(key)
+        kind = gate_kind(definition)
         if kind is not GateKind.EXECUTED:
             label = GateLabel.STORE_JUDGED if kind is GateKind.BUILTIN else GateLabel.ATTESTED
             print(f"  {key.value}: {label.value}; imposes no condition")
             continue
         judged += 1
-        on_main, detail = judge_executed(issue_id, key)
+        on_main, detail = judge_executed(issue_id, key, definition)
         label = GateLabel.ON_MAIN if on_main else GateLabel.NOT_LANDED
         print(f"  {key.value}: {label.value}: {detail}")
         if not on_main:
@@ -98,7 +111,7 @@ def check(issue_id):
     if not judged:
         print("check-landed: no executed-command gate, so no commit was judged")
     else:
-        print("check-landed: every executed run's commit is on main")
+        print("check-landed: every executed run's verdict counts on main")
     return EXIT_OK
 
 
