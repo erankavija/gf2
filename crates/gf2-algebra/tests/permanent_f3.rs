@@ -104,13 +104,13 @@ fn test_permanent_bipedal3_gpu_bit_identity_n16() {
 }
 
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required, about 14 s on gfx1030"]
 fn test_permanent_bipedal3_gpu_bit_identity_n24() {
     run_bit_identity_check(24, 100, 0xDEAD_BEEF_CAFE_2400u64);
 }
 
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required, about 32 s on gfx1030"]
 fn test_permanent_bipedal3_gpu_bit_identity_n28() {
     // The permanent is multiplicative over a block-diagonal matrix,
     // perm(diag(A, B)) = perm(A) perm(B), so the expected value is the
