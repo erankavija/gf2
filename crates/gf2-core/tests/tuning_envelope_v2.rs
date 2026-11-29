@@ -887,6 +887,70 @@ fn montgomery_overrides_round_trip_and_older_profiles_use_structural_defaults() 
 }
 
 #[test]
+fn panel_gemm_selectors_round_trip_independently() {
+    use std::num::NonZeroUsize;
+
+    for (json, cap, grain, signed) in [
+        (r#"{"gemm":{}}"#, None, None, true),
+        (
+            r#"{"gemm":{"panel_parallel_batch_cap":1}}"#,
+            Some(1),
+            None,
+            true,
+        ),
+        (
+            r#"{"gemm":{"panel_parallel_min_vector_chunks":0}}"#,
+            None,
+            Some(0),
+            true,
+        ),
+        (
+            r#"{"gemm":{"panel_signed_owned_finish":false}}"#,
+            None,
+            None,
+            false,
+        ),
+        (
+            r#"{"gemm":{"panel_signed_owned_finish":true}}"#,
+            None,
+            None,
+            true,
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        let selectors = section.gemm();
+        assert_eq!(
+            selectors.panel_parallel_batch_cap(),
+            cap.and_then(NonZeroUsize::new)
+        );
+        assert_eq!(selectors.panel_parallel_min_vector_chunks(), grain);
+        assert_eq!(selectors.panel_signed_owned_finish(), signed);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
+
+    let mut selectors = CoreTuning::CONSERVATIVE.selectors().clone();
+    selectors.gemm = selectors
+        .gemm
+        .with_panel_parallel_batch_cap(NonZeroUsize::new(4))
+        .with_panel_parallel_min_vector_chunks(Some(0))
+        .with_panel_signed_owned_finish(false);
+    let section = CoreTuning::from_selectors(selectors);
+    let body = CoreTuningCodec::encode_body(&section).unwrap();
+    assert_eq!(CoreTuningCodec::decode_body(body).unwrap(), section);
+
+    let zero_cap = serde_json::from_str(r#"{"gemm":{"panel_parallel_batch_cap":0}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(zero_cap),
+        Err(SectionError::SelectorOutOfRange {
+            family: "gemm",
+            field: "panel_parallel_batch_cap",
+            value: 0
+        })
+    ));
+}
+
+#[test]
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"extension_field":{"fixed_sparse_matvec_coordinates":null}}"#,

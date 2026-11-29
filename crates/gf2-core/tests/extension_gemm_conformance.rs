@@ -35,7 +35,7 @@ use gf2_core::gfpn::{
 use gf2_core::{gfp, gfpn};
 
 mod common;
-use common::{Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
+use common::{Fq2Fp7NegOne, Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
 
 #[path = "support/carrier_families.rs"]
 mod carriers;
@@ -68,6 +68,54 @@ fn coordinate<const P: u64>(seed: u64) -> Fp<P> {
     } else {
         Fp::new(mix(seed) % P)
     }
+}
+
+fn prime_gemm_boundaries<const P: u64>() {
+    #[cfg(feature = "simd")]
+    use gf2_core::gfp::simd_ops::{
+        last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
+        PrimeGemmRoute,
+    };
+
+    let minus_one = Fp::<P>::new(P - 1);
+    for k in SHAPES {
+        for (m, n) in [(0, 63), (1, 64), (3, 65), (63, 0), (64, 1), (65, 3)] {
+            let a = FieldMatrix::new(m, k, minus_one);
+            let mut b = FieldMatrix::new(k, n, minus_one);
+            for i in 0..k {
+                for j in 1..n {
+                    b.set(i, j, coordinate((i * n + j) as u64));
+                }
+            }
+            let mut expected = FieldMatrix::new(m, n, Fp::zero());
+            for i in 0..m {
+                for j in 0..n {
+                    let value = (0..k).fold(Fp::zero(), |acc, t| acc + a.get(i, t) * b.get(t, j));
+                    expected.set(i, j, value);
+                }
+            }
+            #[cfg(feature = "simd")]
+            reset_last_executed_prime_gemm_route();
+            let product = gemm(&a, &b);
+            assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
+            #[cfg(feature = "simd")]
+            {
+                let route = prime_gemm_route::<P>(m, k, n);
+                assert_eq!(
+                    last_executed_prime_gemm_route(),
+                    (route != PrimeGemmRoute::Deferred).then_some(route)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn byte_lane_conversion_matches_scalar() {
+    prime_gemm_boundaries::<3>();
+    prime_gemm_boundaries::<5>();
+    prime_gemm_boundaries::<17>();
+    prime_gemm_boundaries::<7>();
 }
 
 /// Seeds at or above this give elements whose coordinates are all `p - 1`.
@@ -134,7 +182,7 @@ fn panels_under<F: PanelCarrier>(
     };
     Some(PanelRoute::Panels {
         relative_degree: d,
-        concurrent: panel_products::concurrent::<F::Base>(d, algorithm),
+        concurrent: panel_products::concurrent::<F::Base>(d, algorithm, (m, k, n)),
         base_products: if algorithm == PanelAlgorithm::EvaluationInterpolation {
             2 * d - 1
         } else {
@@ -195,6 +243,14 @@ fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
         "all coordinates p - 1"
     );
+    for value in [zero.clone(), zero.one_like(), -zero.one_like()] {
+        let a = FieldMatrix::new(2, 65, value.clone());
+        let b = FieldMatrix::new(65, 3, value);
+        assert_eq!(
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba),
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+        );
+    }
     let a = matrix(64, 64, 3, &zero, &element);
     let b = matrix(64, 64, 4, &zero, &element);
     reset_panel_observation();
@@ -463,7 +519,7 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
         panel_route(&byte_lane_zero, 64, 64, 64, PanelThreshold::Structural),
         PanelRoute::Panels {
             relative_degree: 3,
-            concurrent: panel_products::concurrent::<Fp<7>>(3, expected),
+            concurrent: panel_products::concurrent::<Fp<7>>(3, expected, (64, 64, 64)),
             base_products: if expected == PanelAlgorithm::EvaluationInterpolation {
                 5
             } else {
@@ -486,7 +542,8 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
             relative_degree: 3,
             concurrent: panel_products::concurrent::<Fp<7>>(
                 3,
-                PanelAlgorithm::EvaluationInterpolation
+                PanelAlgorithm::EvaluationInterpolation,
+                (3, 7, 5),
             ),
             base_products: 5,
             algorithm: PanelAlgorithm::EvaluationInterpolation,
@@ -504,7 +561,8 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
             relative_degree: 4,
             concurrent: panel_products::concurrent::<Fp<P62>>(
                 4,
-                PanelAlgorithm::EvaluationInterpolation
+                PanelAlgorithm::EvaluationInterpolation,
+                (64, 64, 64),
             ),
             base_products: 7,
             algorithm: PanelAlgorithm::EvaluationInterpolation,
@@ -711,10 +769,12 @@ fn runtime_context_checks_match_generic() {
         let generic = panic_message(|| {
             gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
         });
-        let panels = panic_message(|| {
-            gemm_with_panel_threshold(&a, &b, PanelThreshold::MinVolume(0));
-        });
-        assert_eq!(panels, generic);
+        for threshold in [PanelThreshold::MinVolume(0), PanelThreshold::Karatsuba] {
+            let panels = panic_message(|| {
+                gemm_with_panel_threshold(&a, &b, threshold);
+            });
+            assert_eq!(panels, generic);
+        }
         assert!(generic.contains("one algebraic field"), "{generic}");
     }
     // An `m×0 · 0×n` runtime-context product has no element to take a zero
@@ -842,7 +902,7 @@ fn algorithm_conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
         assert_eq!(gemm_with_panel_threshold(&a, &b, threshold), generic);
         let expected = PanelRoute::Panels {
             relative_degree: d,
-            concurrent: panel_products::concurrent::<F::Base>(d, algorithm),
+            concurrent: panel_products::concurrent::<F::Base>(d, algorithm, (3, 7, 5)),
             base_products: count,
             algorithm,
         };
@@ -911,12 +971,64 @@ fn insufficient_prime_points_keep_karatsuba_and_reject_forced_evaluation() {
     );
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn recursive_karatsuba_grain_tracks_private_l2() {
+    let grain = (gf2_core::tuning::host_caches().l2 / std::mem::size_of::<Fp<3>>()).max(1);
+    let zero = ConstQuotient::<5, Gf243>::zero();
+    panel_products::each_pool(|| {
+        for m in [grain - 1, grain, grain + 1] {
+            // A single inner element occupies one chunk at every lane width.
+            let expected = rayon::current_num_threads() > 1 && m >= grain;
+            assert_eq!(
+                matches!(
+                    panel_route(&zero, m, 1, 1, PanelThreshold::Karatsuba),
+                    PanelRoute::Panels {
+                        concurrent: true,
+                        ..
+                    }
+                ),
+                expected
+            );
+        }
+    });
+}
+
 #[test]
 fn cubic_comparison_modulus_matches_generic() {
     conformance(
         ConstQuotient::<3, Gf343>::zero(),
         const_quotient(coordinate::<7>),
         true,
+    );
+}
+
+#[test]
+fn quadratic_comparison_moduli_match_generic() {
+    conformance(
+        ConstQuotient::<2, Gf961>::zero(),
+        const_quotient(coordinate::<31>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<2, M31Sq>::zero(),
+        const_quotient(coordinate::<M31>),
+        true,
+    );
+}
+
+#[test]
+fn signed_towers_and_runtime_quotients_match_generic() {
+    conformance(
+        Fq2Fp7NegOne::zero(),
+        |s| Fq2Fp7NegOne::new(coordinate(s), coordinate(s + 1)),
+        true,
+    );
+    let field = runtime_field(vec![Fp::<7>::new(1), Fp::new(0), Fp::new(1)]);
+    conformance(
+        field.element(vec![]).unwrap(),
+        runtime_element(&field, 2),
+        false,
     );
 }
 
@@ -930,6 +1042,11 @@ fn characteristic_two_supplies_exactly_two_finite_points() {
     algorithm_conformance(
         ConstQuotient::<2, Gf4>::zero(),
         const_quotient(coordinate::<2>),
+    );
+    conformance(
+        ConstQuotient::<2, Gf4>::zero(),
+        const_quotient(coordinate::<2>),
+        true,
     );
 }
 

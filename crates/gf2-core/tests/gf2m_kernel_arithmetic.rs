@@ -32,8 +32,7 @@ fn test_gf256_mul() {
     let a = 0x53;
     let b = 0xCA;
     let result = (fns.mul_fn)(a, b, m, p);
-    let expected = gf2_core::gf2m::mul_raw::gf2m_mul_raw(a, b, m, p);
-    assert_eq!(result, expected);
+    assert_eq!(result, scalar_reference_mul(a, b, m, p));
 }
 
 #[test]
@@ -54,8 +53,7 @@ fn test_gf16_mul() {
     let a = 0b0101;
     let b = 0b1010;
     let result = (fns.mul_fn)(a, b, m, p);
-    let expected = gf2_core::gf2m::mul_raw::gf2m_mul_raw(a, b, m, p);
-    assert_eq!(result, expected);
+    assert_eq!(result, scalar_reference_mul(a, b, m, p));
 }
 
 /// Whether `x^m` plus the polynomial with coefficient word `low` is
@@ -82,6 +80,13 @@ fn generators(m: usize) -> [u64; 2] {
         pick(odd().find(|&low| is_irreducible(m, low))),
         pick(odd().rev().find(|&low| is_irreducible(m, low))),
     ]
+}
+
+/// Schoolbook product in `u128` storage, which takes no kernel: the one
+/// scalar reference of these tests. `poly` carries the leading coefficient.
+fn scalar_reference_mul(a: u64, b: u64, m: usize, poly: u64) -> u64 {
+    let field = Gf2mField_::<u128>::new(m, u128::from(poly));
+    (&field.element(a.into()) * &field.element(b.into())).value() as u64
 }
 
 fn kernel_mul() -> Gf2mMulFn {

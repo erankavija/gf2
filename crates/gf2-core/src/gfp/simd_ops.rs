@@ -498,10 +498,9 @@ fn route_c_gf251_enabled<const P: u64>() -> bool {
 /// `b_t` (`n × k` row-major, already transposed by the caller), runs the arm
 /// [`prime_gemm_select`] names, and unpacks into `out` (`m × n` row-major).
 ///
-/// Every arm except `F32CascadeDirect` packs and unpacks through the
-/// per-prime `from_mont` / `to_mont` tables of `build_small_prime_tables`
-/// into thread-local scratch; `F32CascadeDirect` converts each element and
-/// allocates per call.
+/// The tabled arms pack and unpack into thread-local scratch.
+/// `ByteLaneBaseline` casts directly when the Montgomery radix is one
+/// modulo `P`. `F32CascadeDirect` converts each element and allocates per call.
 ///
 /// Returns `true` when one of the fast paths executed; `false` to
 /// defer to the caller's scalar `dot_product_slices` loop.
@@ -637,7 +636,11 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
             let Some(fns) = crate::simd::maybe_fp_small() else {
                 return false;
             };
-            let tables = build_small_prime_tables::<P>();
+            let tables = if const { MontConsts::<P>::R_MOD_P == 1 } {
+                None
+            } else {
+                Some(build_small_prime_tables::<P>())
+            };
 
             GEMM_SMALL_A_SCRATCH.with_borrow_mut(|a_u8| {
                 GEMM_SMALL_BT_SCRATCH.with_borrow_mut(|bt_u8| {
@@ -649,16 +652,25 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
                         bt_u8.resize(bt_len, 0u8);
                         out_u8.resize(out_len, 0u8);
 
-                        let from_mont = tables.from_mont.as_slice();
-                        for (dst, src) in a_u8.iter_mut().zip(a.iter()) {
-                            let raw = src.raw_storage() as usize;
-                            debug_assert!(raw < from_mont.len());
-                            *dst = from_mont[raw];
-                        }
-                        for (dst, src) in bt_u8.iter_mut().zip(b_t.iter()) {
-                            let raw = src.raw_storage() as usize;
-                            debug_assert!(raw < from_mont.len());
-                            *dst = from_mont[raw];
+                        if let Some(tables) = tables {
+                            let from_mont = tables.from_mont.as_slice();
+                            for (dst, src) in a_u8.iter_mut().zip(a.iter()) {
+                                let raw = src.raw_storage() as usize;
+                                debug_assert!(raw < from_mont.len());
+                                *dst = from_mont[raw];
+                            }
+                            for (dst, src) in bt_u8.iter_mut().zip(b_t.iter()) {
+                                let raw = src.raw_storage() as usize;
+                                debug_assert!(raw < from_mont.len());
+                                *dst = from_mont[raw];
+                            }
+                        } else {
+                            for (dst, src) in a_u8.iter_mut().zip(a.iter()) {
+                                *dst = src.raw_storage() as u8;
+                            }
+                            for (dst, src) in bt_u8.iter_mut().zip(b_t.iter()) {
+                                *dst = src.raw_storage() as u8;
+                            }
                         }
 
                         for i in 0..m {
@@ -667,11 +679,17 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
                             (fns.gemm_row_panel_fn)(a_row, bt_u8, k, n, p_u8, out_row);
                         }
 
-                        let to_mont = tables.to_mont.as_slice();
-                        for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
-                            let canon = byte as usize;
-                            debug_assert!(canon < to_mont.len());
-                            *slot = Fp::<P>::from_raw_storage(to_mont[canon]);
+                        if let Some(tables) = tables {
+                            let to_mont = tables.to_mont.as_slice();
+                            for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
+                                let canon = byte as usize;
+                                debug_assert!(canon < to_mont.len());
+                                *slot = Fp::<P>::from_raw_storage(to_mont[canon]);
+                            }
+                        } else {
+                            for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
+                                *slot = Fp::<P>::from_raw_storage(u64::from(byte));
+                            }
                         }
                     });
                 });

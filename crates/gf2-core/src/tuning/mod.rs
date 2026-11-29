@@ -29,6 +29,7 @@
 //! ```
 
 use std::fmt;
+use std::num::NonZeroUsize;
 
 #[cfg(any(test, gf2_tuning_baked))]
 pub(crate) mod baked;
@@ -323,6 +324,8 @@ pub enum ProfileField {
     WinogradMinDim,
     /// The minimum number of simultaneously runnable panel products.
     PanelParallelMinProducts,
+    /// The cap on concurrently staged recursive Karatsuba pairs.
+    PanelParallelBatchCap,
     /// The maximum dimension for triangular base cases.
     BaseCaseMaxDim,
     /// The recursive PLE panel-width ceiling.
@@ -408,6 +411,7 @@ impl ProfileField {
             Self::TrsmPanelRows => "trsm_panel_rows",
             Self::WinogradMinDim => "winograd_min_dim",
             Self::PanelParallelMinProducts => "panel_parallel_min_products",
+            Self::PanelParallelBatchCap => "panel_parallel_batch_cap",
             Self::BaseCaseMaxDim => "base_case_max_dim",
             Self::PanelBaseMaxCols => "panel_base_max_cols",
             Self::ScalarBaseMaxCols => "scalar_base_max_cols",
@@ -1147,6 +1151,9 @@ pub struct GemmSelectors {
     winograd_min_dim: usize,
     panel_parallel_min_products: usize,
     montgomery: MontgomeryGemm,
+    panel_parallel_batch_cap: Option<NonZeroUsize>,
+    panel_parallel_min_vector_chunks: Option<usize>,
+    panel_signed_owned_finish: bool,
 }
 
 impl GemmSelectors {
@@ -1182,10 +1189,7 @@ impl GemmSelectors {
             col_tile,
             axpy_fast_path_min_volume,
             winograd_min_dim,
-            panel_parallel_min_products: CoreTuning::CONSERVATIVE
-                .selectors
-                .gemm
-                .panel_parallel_min_products,
+            ..CoreSelectors::CONSERVATIVE.gemm
         })
     }
 
@@ -1213,6 +1217,46 @@ impl GemmSelectors {
     /// Returns the wide Montgomery product's backend and packing parameters.
     pub fn montgomery(&self) -> MontgomeryGemm {
         self.montgomery
+    }
+
+    /// Caps each recursive Karatsuba batch at this many pairs and at the
+    /// available worker count. One disables batching. `None` uses the worker count.
+    #[must_use]
+    pub fn with_panel_parallel_batch_cap(mut self, cap: Option<NonZeroUsize>) -> Self {
+        self.panel_parallel_batch_cap = cap;
+        self
+    }
+
+    /// Returns the optional cap on staged pairs per recursive Karatsuba batch.
+    pub fn panel_parallel_batch_cap(&self) -> Option<NonZeroUsize> {
+        self.panel_parallel_batch_cap
+    }
+
+    /// Overrides the minimum `m · n · ceil(k / lanes)` work per base product
+    /// for recursive Karatsuba batches. Zero admits any non-empty shape.
+    /// `None` uses the number of base elements in private L2, at least one.
+    #[must_use]
+    pub fn with_panel_parallel_min_vector_chunks(mut self, minimum: Option<usize>) -> Self {
+        self.panel_parallel_min_vector_chunks = minimum;
+        self
+    }
+
+    /// Returns the optional override of the work threshold per base product.
+    pub fn panel_parallel_min_vector_chunks(&self) -> Option<usize> {
+        self.panel_parallel_min_vector_chunks
+    }
+
+    /// Selects the direct owned Karatsuba finish for signed moduli when enabled.
+    /// Disabling it uses the generic panel finish.
+    #[must_use]
+    pub fn with_panel_signed_owned_finish(mut self, enabled: bool) -> Self {
+        self.panel_signed_owned_finish = enabled;
+        self
+    }
+
+    /// Returns whether eligible owned Karatsuba products use the direct finish.
+    pub fn panel_signed_owned_finish(&self) -> bool {
+        self.panel_signed_owned_finish
     }
 
     /// Returns the GEMM row-tile extent.
@@ -1645,6 +1689,9 @@ impl CoreSelectors {
             winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
             panel_parallel_min_products: 2,
             montgomery: MontgomeryGemm::STRUCTURAL,
+            panel_parallel_batch_cap: None,
+            panel_parallel_min_vector_chunks: None,
+            panel_signed_owned_finish: true,
         },
         field_vec: FieldVecSelectors {
             dot_chunk_len: crate::field::vec::DOT_CHUNK_LEN,
@@ -1712,13 +1759,14 @@ impl CoreTuning {
         presence: CorePresence::CONSERVATIVE,
     };
 
-    /// Builds a complete programmatic core section from validated selector families.
+    /// Builds a programmatic core section from validated selector families.
+    /// Structural panel defaults are encoded by omission.
     #[must_use]
     pub const fn from_selectors(selectors: CoreSelectors) -> Self {
         Self {
-            selectors,
             #[cfg(feature = "tuning-profile")]
-            presence: CorePresence::COMPLETE,
+            presence: CorePresence::programmatic(&selectors.gemm),
+            selectors,
         }
     }
 
@@ -1861,6 +1909,25 @@ impl CorePresence {
             | Self::SPARSE_MATMUL_ROUTE,
         ..Self::CONSERVATIVE
     };
+
+    const PANEL_PARALLEL_BATCH_CAP: u64 = 1 << 53;
+    const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u64 = 1 << 54;
+    const PANEL_SIGNED_OWNED_FINISH: u64 = 1 << 55;
+
+    const fn programmatic(gemm: &GemmSelectors) -> Self {
+        // Preserve canonical bytes for profiles without panel overrides.
+        let mut presence = Self::COMPLETE;
+        if gemm.panel_parallel_batch_cap.is_some() {
+            presence.fields |= Self::PANEL_PARALLEL_BATCH_CAP;
+        }
+        if gemm.panel_parallel_min_vector_chunks.is_some() {
+            presence.fields |= Self::PANEL_PARALLEL_MIN_VECTOR_CHUNKS;
+        }
+        if !gemm.panel_signed_owned_finish {
+            presence.fields |= Self::PANEL_SIGNED_OWNED_FINISH;
+        }
+        presence
+    }
 
     const fn family(self, bit: u16) -> bool {
         self.families & bit != 0
@@ -2138,6 +2205,17 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
+        let batch_cap = section_optional(gemm.panel_parallel_batch_cap)?
+            .map(|cap| {
+                NonZeroUsize::new(cap).ok_or_else(|| {
+                    core_section_error(out_of_range(
+                        ProfileFamily::Gemm,
+                        ProfileField::PanelParallelBatchCap,
+                        0u64,
+                    ))
+                })
+            })
+            .transpose()?;
         let gemm = GemmSelectors::try_new(
             section_optional(gemm.row_tile)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.gemm.row_tile),
@@ -2179,7 +2257,15 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 .and_then(std::num::NonZeroUsize::new),
             digit_width: section_optional(gemm.montgomery_digit_width)?
                 .and_then(std::num::NonZeroU32::new),
-        });
+        })
+        .with_panel_parallel_batch_cap(batch_cap)
+        .with_panel_parallel_min_vector_chunks(section_optional(
+            gemm.panel_parallel_min_vector_chunks,
+        )?)
+        .with_panel_signed_owned_finish(
+            section_optional(gemm.panel_signed_owned_finish)?
+                .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.panel_signed_owned_finish),
+        );
         let field_vec = FieldVecSelectors::try_new(
             section_optional(field_vec.dot_chunk_len)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.field_vec.dot_chunk_len),
@@ -2367,9 +2453,9 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
     fn encode_body(section: &CoreTuning) -> Result<CanonicalValue, SectionError> {
         let mut families = std::collections::BTreeMap::<
             &'static str,
-            std::collections::BTreeMap<&'static str, usize>,
+            std::collections::BTreeMap<&'static str, CanonicalValue>,
         >::new();
-        encode_core_body(section, &mut families);
+        encode_core_body(section, &mut families)?;
         CanonicalValue::serialize(&families)
     }
 }
@@ -2490,6 +2576,9 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             montgomery_min_operand_bytes => 1 << 48,
             montgomery_panel_group => 1 << 49,
             montgomery_digit_width => 1 << 50,
+            panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
+            panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
+            panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
         ]
     );
     family!(field_vec, 1 << 8, [dot_chunk_len => 1 << 27]);
@@ -2546,9 +2635,9 @@ fn encode_core_body(
     section: &CoreTuning,
     families: &mut std::collections::BTreeMap<
         &'static str,
-        std::collections::BTreeMap<&'static str, usize>,
+        std::collections::BTreeMap<&'static str, CanonicalValue>,
     >,
-) {
+) -> Result<(), SectionError> {
     let presence = section.presence;
     let selectors = &section.selectors;
     macro_rules! family {
@@ -2556,7 +2645,7 @@ fn encode_core_body(
             if presence.family($family_bit) {
                 let mut values = std::collections::BTreeMap::new();
                 $(if presence.field($field_bit) {
-                    values.insert($field_name, $value);
+                    values.insert($field_name, CanonicalValue::serialize(&$value)?);
                 })*
                 families.insert($name, values);
             }
@@ -2641,6 +2730,9 @@ fn encode_core_body(
             "montgomery_min_operand_bytes" => 1 << 48 => selectors.gemm.montgomery.min_operand_bytes.map_or(0, std::num::NonZeroUsize::get),
             "montgomery_panel_group" => 1 << 49 => selectors.gemm.montgomery.panel_group.map_or(0, std::num::NonZeroUsize::get),
             "montgomery_digit_width" => 1 << 50 => selectors.gemm.montgomery.digit_width.map_or(0, |v| v.get() as usize),
+            "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
+            "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
+            "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
         ]
     );
     family!(
@@ -2701,6 +2793,7 @@ fn encode_core_body(
             "rref_pivot_lookahead" => 1 << 41 => selectors.sparse.rref_pivot_lookahead,
         ]
     );
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -2925,6 +3018,9 @@ struct JsonGemm {
     montgomery_min_operand_bytes: Present<usize>,
     montgomery_panel_group: Present<usize>,
     montgomery_digit_width: Present<u32>,
+    panel_parallel_batch_cap: Present<usize>,
+    panel_parallel_min_vector_chunks: Present<usize>,
+    panel_signed_owned_finish: Present<bool>,
 }
 
 #[cfg(feature = "tuning-profile")]

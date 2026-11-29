@@ -149,26 +149,74 @@ pub type PanelProductBatch<B> =
     fn(&[(&FieldMatrix<B>, &FieldMatrix<B>)], bool) -> Vec<FieldMatrix<B>>;
 
 #[cfg(not(verify_lean))]
+struct ConcurrentProducts<B: FiniteField> {
+    multiply: PanelProductBatch<B>,
+    limit: usize,
+    minimum: usize,
+}
+
+#[cfg(not(verify_lean))]
+impl<B: FiniteField> ConcurrentProducts<B> {
+    fn width(&self, pairs: usize) -> Option<usize> {
+        let width = pairs.min(self.limit);
+        (width >= self.minimum).then_some(width)
+    }
+}
+
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+fn terminal_group_width(d: usize) -> usize {
+    match d {
+        0..=3 => base_product_count(d),
+        _ => terminal_group_width(d.div_ceil(2)).max(terminal_group_width(d / 2)),
+    }
+}
+
+#[cfg(not(verify_lean))]
 fn concurrent_kernel<B: FiniteField>(
+    gemm: &crate::tuning::GemmSelectors,
     d: usize,
     algorithm: PanelAlgorithm,
-) -> Option<PanelProductBatch<B>> {
+    shape: (usize, usize, usize),
+) -> Option<ConcurrentProducts<B>> {
     #[cfg(feature = "parallel")]
     {
-        let kernel = B::CONCURRENT_PANEL_PRODUCTS?;
+        let multiply = B::CONCURRENT_PANEL_PRODUCTS?;
+        let minimum = gemm.panel_parallel_min_products().max(2);
+        let recursive = algorithm == PanelAlgorithm::Karatsuba && d > 2;
         let products = match algorithm {
             PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
-            PanelAlgorithm::Karatsuba if d == 2 => 3,
-            PanelAlgorithm::Karatsuba => return None,
+            PanelAlgorithm::Karatsuba => terminal_group_width(d),
         };
-        let available = products.min(rayon::current_num_threads());
-        (available >= 2
-            && available >= crate::tuning::active().gemm().panel_parallel_min_products())
-        .then_some(kernel)
+        let cap = if recursive {
+            gemm.panel_parallel_batch_cap()
+                .map_or(products, |cap| cap.get().min(products))
+        } else {
+            products
+        };
+        if cap < minimum {
+            return None;
+        }
+        if recursive {
+            let (m, k, n) = shape;
+            let lanes = B::gemm_capability(m, k, n).lane_width.max(1);
+            let chunks = m.saturating_mul(n).saturating_mul(k.div_ceil(lanes));
+            let grain = gemm.panel_parallel_min_vector_chunks().unwrap_or_else(|| {
+                (crate::tuning::host_caches().l2 / std::mem::size_of::<B>().max(1)).max(1)
+            });
+            if chunks < grain {
+                return None;
+            }
+        }
+        let available = cap.min(rayon::current_num_threads());
+        (available >= minimum).then_some(ConcurrentProducts {
+            multiply,
+            limit: if recursive { available } else { products },
+            minimum,
+        })
     }
     #[cfg(not(feature = "parallel"))]
     {
-        let _ = (d, algorithm);
+        let _ = (gemm, d, algorithm, shape);
         None
     }
 }
@@ -278,12 +326,37 @@ fn panel_route_with_policy<F: PanelCarrier>(
     threshold: PanelThreshold,
     fused: bool,
 ) -> PanelRoute {
-    if m == 0 || k == 0 || n == 0 {
+    let Some(algorithm) = panel_algorithm_with_policy(sample, m, k, n, threshold, fused) else {
         return PanelRoute::Generic;
+    };
+    let d = sample.relative_degree();
+    let tuning = crate::tuning::active();
+    PanelRoute::Panels {
+        relative_degree: d,
+        concurrent: concurrent_kernel::<F::Base>(tuning.gemm(), d, algorithm, (m, k, n)).is_some(),
+        base_products: match algorithm {
+            PanelAlgorithm::Karatsuba => base_product_count(d),
+            PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
+        },
+        algorithm,
+    }
+}
+
+#[cfg(not(verify_lean))]
+fn panel_algorithm_with_policy<F: PanelCarrier>(
+    sample: &F,
+    m: usize,
+    k: usize,
+    n: usize,
+    threshold: PanelThreshold,
+    fused: bool,
+) -> Option<PanelAlgorithm> {
+    if m == 0 || k == 0 || n == 0 {
+        return None;
     }
     let d = sample.relative_degree();
     if fused && !F::gemm_capability(m, k, n).panels {
-        return PanelRoute::Generic;
+        return None;
     }
     if fused
         && matches!(
@@ -293,7 +366,7 @@ fn panel_route_with_policy<F: PanelCarrier>(
     {
         let capability = F::Base::gemm_capability(m, k, n);
         if capability.lane_width <= 1 && !capability.panels {
-            return PanelRoute::Generic;
+            return None;
         }
     }
     let min_volume = match threshold {
@@ -302,11 +375,11 @@ fn panel_route_with_policy<F: PanelCarrier>(
         }
         PanelThreshold::MinVolume(volume) => volume,
         PanelThreshold::Karatsuba | PanelThreshold::EvaluationInterpolation => 0,
-        PanelThreshold::Generic => return PanelRoute::Generic,
+        PanelThreshold::Generic => return None,
     };
     let volume = m.saturating_mul(k).saturating_mul(n);
-    if volume >= min_volume {
-        let algorithm = select_algorithm(
+    (volume >= min_volume).then(|| {
+        select_algorithm(
             sample,
             (m, k, n),
             match threshold {
@@ -316,19 +389,8 @@ fn panel_route_with_policy<F: PanelCarrier>(
                 }
                 _ => None,
             },
-        );
-        PanelRoute::Panels {
-            relative_degree: d,
-            concurrent: concurrent_kernel::<F::Base>(d, algorithm).is_some(),
-            base_products: match algorithm {
-                PanelAlgorithm::Karatsuba => base_product_count(d),
-                PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
-            },
-            algorithm,
-        }
-    } else {
-        PanelRoute::Generic
-    }
+        )
+    })
 }
 
 // Repeated addition avoids imposing a representation or an integer conversion
@@ -456,6 +518,10 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 /// and degree-two Karatsuba use the caller's Rayon pool when the smaller of its
 /// worker count and the independent product count reaches
 /// [`crate::tuning::GemmSelectors::panel_parallel_min_products`] (at least two).
+/// Other Karatsuba products batch each terminal group of three or six
+/// independently. A base product needs one vector chunk per base element
+/// in private L2 by default. The recursive grain and batch cap are
+/// configurable through [`crate::tuning::GemmSelectors`].
 /// One worker streams the products sequentially.
 ///
 /// For `r = 2d - 1` evaluation points the concurrent batch holds at most
@@ -465,7 +531,8 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 /// sequential path. Both routes can additionally have up to
 /// `min(workers, r) - 1` extra base-kernel workspaces live (`r = 3` for
 /// quadratic Karatsuba), each including the `k × n` transpose and any packing
-/// required by the selected kernel.
+/// required by the selected kernel. Recursive Karatsuba stages sums and
+/// workspaces for at most one batch, bounded by the worker count and cap.
 #[cfg(not(verify_lean))]
 pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     alpha: &F,
@@ -475,7 +542,7 @@ pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> +
     out: &mut MatViewMut<'_, F>,
     workspace: &mut PanelWorkspace<F::Base>,
 ) {
-    panel_gemm_with_observations(alpha, a, b, beta, out, workspace, true);
+    panel_gemm_with_observations((alpha, beta), a, b, out, workspace, true, false);
 }
 
 #[cfg(not(verify_lean))]
@@ -484,13 +551,13 @@ fn panel_gemm_with_observations<
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 >(
-    alpha: &F,
+    (alpha, beta): (&F, &F),
     a: &A,
     b: &B,
-    beta: &F,
     out: &mut MatViewMut<'_, F>,
     workspace: &mut PanelWorkspace<F::Base>,
     record_observations: bool,
+    owned: bool,
 ) {
     let (m, k) = (a.rows(), a.cols());
     let n = b.cols();
@@ -527,20 +594,31 @@ fn panel_gemm_with_observations<
     let base_zero = template.coefficient(0).zero_like();
     gather(a, &template, d, &mut workspace.a_panels);
     gather(b, &template, d, &mut workspace.b_panels);
-    let mut base_products = 0;
     let algorithm = select_algorithm(&template, (m, k, n), workspace.algorithm);
-    let batch = concurrent_kernel::<F::Base>(d, algorithm);
+    let tuning = crate::tuning::active();
+    let gemm = tuning.gemm();
+    let batch = concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n));
+    let signed =
+        if owned && algorithm == PanelAlgorithm::Karatsuba && gemm.panel_signed_owned_finish() {
+            signed_modulus(&template, d, &base_zero)
+        } else {
+            None
+        };
+    let mut base_products = 0;
     match algorithm {
         PanelAlgorithm::Karatsuba => {
             workspace.coefficients = karatsuba(
                 &workspace.a_panels,
                 &workspace.b_panels,
-                &base_zero,
                 &mut base_products,
                 record_observations,
-                batch,
+                batch.as_ref(),
             );
-            fold(&template, d, &mut workspace.coefficients, &base_zero);
+            if let Some(signed) = &signed {
+                fold_signed(signed, d, &mut workspace.coefficients);
+            } else {
+                fold(&template, d, &mut workspace.coefficients, &base_zero);
+            }
         }
         PanelAlgorithm::EvaluationInterpolation => {
             evaluation_product(
@@ -548,23 +626,32 @@ fn panel_gemm_with_observations<
                 workspace,
                 &mut base_products,
                 record_observations,
-                batch,
+                batch.as_ref().map(|batch| batch.multiply),
             );
         }
     }
-    let coefficients = &workspace.coefficients;
-    let cell = &mut workspace.cell;
-    for i in 0..m {
-        for j in 0..n {
-            cell.clear();
-            cell.extend(
-                coefficients[..d]
-                    .iter()
-                    .map(|c| c.as_data_slice()[i * n + j].clone()),
-            );
-            let product = F::from_coefficients_unchecked(&template, cell);
-            let v = alpha.clone() * product + beta.clone() * out.get(i, j);
-            out.set(i, j, v);
+    if signed.is_some() {
+        scatter_owned(
+            &template,
+            &workspace.coefficients[..d],
+            &mut workspace.cell,
+            out,
+        );
+    } else {
+        let coefficients = &workspace.coefficients;
+        let cell = &mut workspace.cell;
+        for i in 0..m {
+            for j in 0..n {
+                cell.clear();
+                cell.extend(
+                    coefficients[..d]
+                        .iter()
+                        .map(|c| c.as_data_slice()[i * n + j].clone()),
+                );
+                let product = F::from_coefficients_unchecked(&template, cell);
+                let v = alpha.clone() * product + beta.clone() * out.get(i, j);
+                out.set(i, j, v);
+            }
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -578,18 +665,42 @@ fn panel_gemm_with_observations<
     }
 }
 
+#[cfg(not(verify_lean))]
+fn scatter_owned<F: PanelCarrier>(
+    template: &F,
+    coefficients: &[FieldMatrix<F::Base>],
+    cell: &mut Vec<F::Base>,
+    out: &mut MatViewMut<'_, F>,
+) {
+    let n = out.cols();
+    for i in 0..out.rows() {
+        for j in 0..n {
+            cell.clear();
+            cell.extend(
+                coefficients
+                    .iter()
+                    .map(|c| c.as_data_slice()[i * n + j].clone()),
+            );
+            out.set(i, j, F::from_coefficients_unchecked(template, cell));
+        }
+    }
+}
+
 /// The [`FiniteField::try_panel_gemm`] body every carrier shares: runs
 /// [`panel_gemm`] with a fresh workspace when [`panel_route`] selects the
 /// panels, and declines otherwise.
 #[cfg(not(verify_lean))]
+// Keep the scalar arguments in the same scatter instantiation for owned and
+// fused calls so quotient multiplication inlines inside the cell loop.
+#[inline(never)]
 pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
-    alpha: &F,
+    scalars: (&F, &F),
     a: &A,
     b: &B,
-    beta: &F,
     out: &mut MatViewMut<'_, F>,
     threshold: PanelThreshold,
     record_observations: bool,
+    owned: bool,
 ) -> bool {
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if m == 0 || k == 0 || n == 0 {
@@ -598,22 +709,27 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
         return false;
     }
     let sample = a.get(0, 0);
-    let route = if threshold == PanelThreshold::FusedStructural {
-        sample.fused_panel_route(m, k, n)
-    } else {
-        panel_route(&sample, m, k, n, threshold)
-    };
-    let PanelRoute::Panels { algorithm, .. } = route else {
+    let fused = threshold == PanelThreshold::FusedStructural;
+    let Some(algorithm) = panel_algorithm_with_policy(&sample, m, k, n, threshold, fused) else {
         return false;
     };
     let mut workspace = PanelWorkspace::new();
     workspace.set_algorithm(Some(algorithm));
-    panel_gemm_with_observations(alpha, a, b, beta, out, &mut workspace, record_observations);
+    panel_gemm_with_observations(
+        scalars,
+        a,
+        b,
+        out,
+        &mut workspace,
+        record_observations,
+        owned,
+    );
     true
 }
 
 /// Expands, inside a carrier's `FiniteField` impl, to the
-/// [`FiniteField::fused_panel_route`] and [`FiniteField::try_panel_gemm`]
+/// [`FiniteField::fused_panel_route`], [`FiniteField::try_panel_gemm`] and
+/// [`FiniteField::try_panel_gemm_owned`]
 /// overrides that select and offer panels, and the [`FiniteField::try_prepack_matvec`],
 /// [`FiniteField::try_make_basis_reducer`] and
 /// [`FiniteField::try_make_chain_poly_arith`] overrides that return
@@ -665,7 +781,39 @@ macro_rules! panel_gemm_hook {
             A: $crate::matrix_like::MatrixLike<Self> + ?Sized,
             B: $crate::matrix_like::MatrixLike<Self> + ?Sized,
         {
-            $crate::field::panel_gemm::offer(alpha, a, b, beta, out, threshold, record_observations)
+            $crate::field::panel_gemm::offer(
+                (alpha, beta),
+                a,
+                b,
+                out,
+                threshold,
+                record_observations,
+                false,
+            )
+        }
+        #[cfg(not(verify_lean))]
+        #[inline]
+        fn try_panel_gemm_owned<A, B>(
+            a: &A,
+            b: &B,
+            zero: &Self,
+            out: &mut $crate::field::matrix::MatViewMut<'_, Self>,
+            threshold: $crate::field::panel_gemm::PanelThreshold,
+            record_observations: bool,
+        ) -> bool
+        where
+            A: $crate::matrix_like::MatrixLike<Self> + ?Sized,
+            B: $crate::matrix_like::MatrixLike<Self> + ?Sized,
+        {
+            $crate::field::panel_gemm::offer(
+                (&zero.one_like(), zero),
+                a,
+                b,
+                out,
+                threshold,
+                record_observations,
+                true,
+            )
         }
         #[cfg(not(verify_lean))]
         #[inline]
@@ -1148,25 +1296,33 @@ fn evaluation_product<F: PanelCarrier>(
 fn karatsuba<B: FiniteField>(
     a: &[FieldMatrix<B>],
     b: &[FieldMatrix<B>],
-    zero: &B,
     products: &mut usize,
     record_observations: bool,
-    batch: Option<PanelProductBatch<B>>,
+    batch: Option<&ConcurrentProducts<B>>,
 ) -> Vec<FieldMatrix<B>> {
     let d = a.len();
     debug_assert_eq!(d, b.len());
     match d {
         1 => vec![base_product(&a[0], &b[0], products, record_observations)],
         2 => {
-            let [p0, mut p1, p2] = if let Some(batch) = batch {
-                let a_sum = sum(&a[0], &a[1]);
-                let b_sum = sum(&b[0], &b[1]);
-                let values = batch(
-                    &[(&a[0], &b[0]), (&a_sum, &b_sum), (&a[1], &b[1])],
-                    record_observations,
-                );
-                *products += values.len();
-                values.try_into().expect("one output per base product")
+            let pairs = [(0, 0), (0, 1), (1, 1)];
+            let [p0, mut p1, p2] = if let Some((kernel, width)) = batch.and_then(|batch| {
+                batch
+                    .width(pairs.len())
+                    .map(|width| (batch.multiply, width))
+            }) {
+                if width == pairs.len() {
+                    let a_sum = sum(&a[0], &a[1]);
+                    let b_sum = sum(&b[0], &b[1]);
+                    let values = kernel(
+                        &[(&a[0], &b[0]), (&a_sum, &b_sum), (&a[1], &b[1])],
+                        record_observations,
+                    );
+                    *products += values.len();
+                    values.try_into().expect("one output per base product")
+                } else {
+                    terminal_products(a, b, pairs, kernel, width, products, record_observations)
+                }
             } else {
                 let p0 = base_product(&a[0], &b[0], products, record_observations);
                 let p2 = base_product(&a[1], &b[1], products, record_observations);
@@ -1183,27 +1339,38 @@ fn karatsuba<B: FiniteField>(
             vec![p0, p1, p2]
         }
         3 => {
-            let p0 = base_product(&a[0], &b[0], products, record_observations);
-            let p1 = base_product(&a[1], &b[1], products, record_observations);
-            let p2 = base_product(&a[2], &b[2], products, record_observations);
-            let mut p01 = base_product(
-                &sum(&a[0], &a[1]),
-                &sum(&b[0], &b[1]),
-                products,
-                record_observations,
-            );
-            let mut p02 = base_product(
-                &sum(&a[0], &a[2]),
-                &sum(&b[0], &b[2]),
-                products,
-                record_observations,
-            );
-            let mut p12 = base_product(
-                &sum(&a[1], &a[2]),
-                &sum(&b[1], &b[2]),
-                products,
-                record_observations,
-            );
+            let pairs = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
+            let [p0, p1, p2, mut p01, mut p02, mut p12] = if let Some((kernel, width)) = batch
+                .and_then(|batch| {
+                    batch
+                        .width(pairs.len())
+                        .map(|width| (batch.multiply, width))
+                }) {
+                terminal_products(a, b, pairs, kernel, width, products, record_observations)
+            } else {
+                let p0 = base_product(&a[0], &b[0], products, record_observations);
+                let p1 = base_product(&a[1], &b[1], products, record_observations);
+                let p2 = base_product(&a[2], &b[2], products, record_observations);
+                let p01 = base_product(
+                    &sum(&a[0], &a[1]),
+                    &sum(&b[0], &b[1]),
+                    products,
+                    record_observations,
+                );
+                let p02 = base_product(
+                    &sum(&a[0], &a[2]),
+                    &sum(&b[0], &b[2]),
+                    products,
+                    record_observations,
+                );
+                let p12 = base_product(
+                    &sum(&a[1], &a[2]),
+                    &sum(&b[1], &b[2]),
+                    products,
+                    record_observations,
+                );
+                [p0, p1, p2, p01, p02, p12]
+            };
             sub_assign(&mut p01, &p0);
             sub_assign(&mut p01, &p1);
             sub_assign(&mut p02, &p0);
@@ -1217,35 +1384,67 @@ fn karatsuba<B: FiniteField>(
             let h = d.div_ceil(2);
             let (a_lo, a_hi) = a.split_at(h);
             let (b_lo, b_hi) = b.split_at(h);
-            let low = karatsuba(a_lo, b_lo, zero, products, record_observations, None);
-            let high = karatsuba(a_hi, b_hi, zero, products, record_observations, None);
+            let low = karatsuba(a_lo, b_lo, products, record_observations, batch);
+            let high = karatsuba(a_hi, b_hi, products, record_observations, batch);
             let a_mid: Vec<_> = (0..h).map(|i| sum_padded(&a_lo[i], a_hi.get(i))).collect();
             let b_mid: Vec<_> = (0..h).map(|i| sum_padded(&b_lo[i], b_hi.get(i))).collect();
-            let mut mid = karatsuba(&a_mid, &b_mid, zero, products, record_observations, None);
+            let mut mid = karatsuba(&a_mid, &b_mid, products, record_observations, batch);
             for (i, term) in mid.iter_mut().enumerate() {
                 sub_assign(term, &low[i]);
                 if let Some(high_term) = high.get(i) {
                     sub_assign(term, high_term);
                 }
             }
-            let (rows, cols) = low[0].shape();
-            let mut out: Vec<_> = (0..2 * d - 1)
-                .map(|_| {
-                    FieldMatrix::from_raw_parts(rows, cols, FieldVec::zeros_from(rows * cols, zero))
-                })
-                .collect();
-            for (i, term) in low.iter().enumerate() {
-                add_assign(&mut out[i], term);
+            let mut out = low;
+            out.reserve_exact(1 + high.len());
+            let mut middle = mid.into_iter();
+            for (target, term) in out[h..].iter_mut().zip(middle.by_ref()) {
+                add_assign(target, &term);
             }
-            for (i, term) in high.iter().enumerate() {
-                add_assign(&mut out[i + 2 * h], term);
-            }
-            for (i, term) in mid.iter().enumerate() {
-                add_assign(&mut out[i + h], term);
+            // The middle product owns slot 2h - 1, between low and high.
+            out.push(middle.next().expect("middle plane between low and high"));
+            out.extend(high);
+            for (target, term) in out[2 * h..].iter_mut().zip(middle) {
+                add_assign(target, &term);
             }
             out
         }
     }
+}
+
+#[cfg(not(verify_lean))]
+fn terminal_products<B: FiniteField, const N: usize>(
+    a: &[FieldMatrix<B>],
+    b: &[FieldMatrix<B>],
+    pairs: [(usize, usize); N],
+    multiply: PanelProductBatch<B>,
+    width: usize,
+    products: &mut usize,
+    record_observations: bool,
+) -> [FieldMatrix<B>; N] {
+    let mut values = Vec::with_capacity(N);
+    for wave in pairs.chunks(width) {
+        let sums: Vec<_> = wave
+            .iter()
+            .map(|&(i, j)| (i != j).then(|| (sum(&a[i], &a[j]), sum(&b[i], &b[j]))))
+            .collect();
+        let operands: Vec<_> = wave
+            .iter()
+            .zip(&sums)
+            .map(|(&(i, _), sum)| {
+                sum.as_ref()
+                    .map_or((&a[i], &b[i]), |(left, right)| (left, right))
+            })
+            .collect();
+        if let [(left, right)] = operands.as_slice() {
+            values.push(base_product(left, right, products, record_observations));
+        } else {
+            let results = multiply(&operands, record_observations);
+            *products += results.len();
+            values.extend(results);
+        }
+    }
+    values.try_into().expect("one output per base product")
 }
 
 /// Rewrites $t^h$ for $h \ge d$ by $t^d = -\sum_{i<d} f_i t^i$, from the top
@@ -1257,7 +1456,7 @@ fn fold<F: PanelCarrier>(
     coefficients: &mut [FieldMatrix<F::Base>],
     zero: &F::Base,
 ) {
-    let negated: Vec<F::Base> = (0..d).map(|i| -template.modulus_coefficient(i)).collect();
+    let negated: Vec<_> = (0..d).map(|i| -template.modulus_coefficient(i)).collect();
     let mut scratch = zero.clone();
     for high in (d..coefficients.len()).rev() {
         let (low, top) = coefficients.split_at_mut(high);
@@ -1273,6 +1472,57 @@ fn fold<F: PanelCarrier>(
                 .zip(top.as_data_slice())
             {
                 x.mul_add_assign(factor, y, &mut scratch);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg(not(verify_lean))]
+enum Sign {
+    Plus,
+    Minus,
+}
+
+#[cfg(not(verify_lean))]
+fn signed_modulus<F: PanelCarrier>(
+    template: &F,
+    d: usize,
+    zero: &F::Base,
+) -> Option<Vec<(usize, Sign)>> {
+    let one = zero.one_like();
+    let minus_one = -one.clone();
+    let mut terms = Vec::new();
+    for i in 0..d {
+        let factor = -template.modulus_coefficient(i);
+        if factor.is_zero() {
+            continue;
+        }
+        let sign = if factor == one {
+            Sign::Plus
+        } else if factor == minus_one {
+            Sign::Minus
+        } else {
+            return None;
+        };
+        terms.push((i, sign));
+    }
+    Some(terms)
+}
+
+#[cfg(not(verify_lean))]
+fn fold_signed<B: FiniteField>(
+    signed: &[(usize, Sign)],
+    d: usize,
+    coefficients: &mut [FieldMatrix<B>],
+) {
+    for high in (d..coefficients.len()).rev() {
+        let (low, top) = coefficients.split_at_mut(high);
+        for &(i, sign) in signed {
+            let target = &mut low[high - d + i];
+            match sign {
+                Sign::Plus => add_assign(target, &top[0]),
+                Sign::Minus => sub_assign(target, &top[0]),
             }
         }
     }
@@ -2241,7 +2491,12 @@ mod tests {
         out
     }
 
-    fn check_karatsuba<const P: u64>(d: usize, (m, k, n): (usize, usize, usize), salt: u64) {
+    fn check_karatsuba<const P: u64>(
+        d: usize,
+        (m, k, n): (usize, usize, usize),
+        salt: u64,
+        batch: Option<&ConcurrentProducts<Fp<P>>>,
+    ) {
         let zero = Fp::<P>::new(0);
         let a: Vec<_> = (0..d)
             .map(|s| random_matrix::<P>(m, k, salt + s as u64))
@@ -2250,7 +2505,7 @@ mod tests {
             .map(|t| random_matrix::<P>(k, n, salt + 100 + t as u64))
             .collect();
         let mut products = 0;
-        let coefficients = karatsuba(&a, &b, &zero, &mut products, false, None);
+        let coefficients = karatsuba(&a, &b, &mut products, false, batch);
         assert_eq!(products, base_product_count(d), "d = {d}");
         assert_eq!(coefficients.len(), 2 * d - 1, "d = {d}");
         for (h, coefficient) in coefficients.iter().enumerate() {
@@ -2274,9 +2529,41 @@ mod tests {
     fn karatsuba_matches_schoolbook_convolution() {
         for d in 1..=5 {
             for shape in [(1, 1, 1), (2, 3, 4), (3, 1, 2)] {
-                check_karatsuba::<P62>(d, shape, 7 * d as u64);
-                check_karatsuba::<11>(d, shape, 13 * d as u64);
+                check_karatsuba::<P62>(d, shape, 7 * d as u64, None);
+                check_karatsuba::<11>(d, shape, 13 * d as u64, None);
             }
+        }
+    }
+
+    #[test]
+    fn terminal_karatsuba_batches_are_bounded_and_ordered() {
+        type Base = Fp<11>;
+        static WIDTHS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+        fn record(
+            pairs: &[(&FieldMatrix<Base>, &FieldMatrix<Base>)],
+            record_observations: bool,
+        ) -> Vec<FieldMatrix<Base>> {
+            assert!(!record_observations);
+            WIDTHS.lock().unwrap().push(pairs.len());
+            pairs.iter().map(|(a, b)| naive_product(a, b)).collect()
+        }
+
+        for (degree, limit, minimum, widths) in [
+            (5, 6, 2, &[6, 3, 6][..]),
+            (5, 4, 2, &[4, 2, 3, 4, 2]),
+            (5, 2, 2, &[2, 2, 2, 2, 2, 2, 2]),
+            (5, 4, 4, &[4, 2, 4, 2]),
+            (4, 6, 2, &[3, 3, 3]),
+            (4, 4, 4, &[]),
+        ] {
+            let batch = ConcurrentProducts {
+                multiply: record,
+                limit,
+                minimum,
+            };
+            check_karatsuba(degree, (2, 3, 4), 41, Some(&batch));
+            assert_eq!(std::mem::take(&mut *WIDTHS.lock().unwrap()), widths);
         }
     }
 
