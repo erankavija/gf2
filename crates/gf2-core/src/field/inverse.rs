@@ -50,6 +50,69 @@ fn inv_route_resolved(blocked_min_dim: usize, n: usize) -> InvRoute {
     }
 }
 
+/// Solves the two triangular systems after full-rank PLE and RHS permutation.
+fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
+    l: &FieldMatrix<F>,
+    e: &FieldMatrix<F>,
+    y: &mut FieldMatrix<F>,
+) {
+    let n = l.rows();
+    let tuning = tuning::active();
+    let triangular = tuning.triangular();
+    let trsm_blocked_min_dim = triangular.trsm_blocked_min_dim();
+    let trsm_panel_rows = triangular.trsm_panel_rows();
+
+    // Solve L · Y' = Y in place. L is n×n unit lower-triangular at
+    // full rank.
+    if F::gemm_capability(0, 0, 0).classical
+        && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
+    {
+        trsm_lower_blocked_with_policy::<F, O>(
+            l.submat(.., ..),
+            y.submat_mut(.., ..),
+            trsm_panel_rows,
+        );
+    } else {
+        trsm_lower_with_policy::<F, O>(l.submat(.., ..), y.submat_mut(.., ..));
+    }
+
+    // Solve E · X = Y' in place. E is n×n upper-triangular at full
+    // rank (pivots on the leading diagonal because rank == n).
+    if F::gemm_capability(0, 0, 0).classical
+        && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
+    {
+        trsm_upper_blocked_with_policy::<F, O>(
+            e.submat(.., ..),
+            y.submat_mut(.., ..),
+            trsm_panel_rows,
+        );
+    } else {
+        trsm_upper_with_policy::<F, O>(e.submat(.., ..), y.submat_mut(.., ..));
+    }
+}
+
+/// Applies the triangular stage of [`FieldMatrix::solve_batch`] in place to
+/// a permuted right-hand side using a full-rank PLE's lower and upper factors.
+/// `record_observations` selects the ordinary matrix route witnesses.
+///
+/// # Panics
+///
+/// Panics if the triangular solve encounters incompatible shapes or a zero
+/// upper pivot.
+#[cfg(feature = "test-support")]
+pub fn solve_prefactored_for_test<F: FiniteField>(
+    l: &FieldMatrix<F>,
+    e: &FieldMatrix<F>,
+    permuted_rhs: &mut FieldMatrix<F>,
+    record_observations: bool,
+) {
+    if record_observations {
+        solve_ple_factors::<F, RecordObservations>(l, e, permuted_rhs);
+    } else {
+        solve_ple_factors::<F, QuietObservations>(l, e, permuted_rhs);
+    }
+}
+
 impl<F: FiniteField> FieldMatrix<F> {
     /// Returns the matrix inverse `A⁻¹`, or `None` if `self` is singular.
     ///
@@ -212,45 +275,14 @@ impl<F: FiniteField> FieldMatrix<F> {
         // Y = Pᵀ · B. `Permutation::apply` computes
         // (P · B)[i] = B[perm[i]], so Pᵀ takes the inverse permutation.
         let mut y = perm.inverse().apply(b);
-        let tuning = tuning::active();
-        let triangular = tuning.triangular();
-        let trsm_blocked_min_dim = triangular.trsm_blocked_min_dim();
-        let trsm_panel_rows = triangular.trsm_panel_rows();
-
-        // Solve L · Y' = Y in place. L is n×n unit lower-triangular at
-        // full rank.
-        if F::gemm_capability(0, 0, 0).classical
-            && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
-        {
-            trsm_lower_blocked_with_policy::<F, O>(
-                l.submat(.., ..),
-                y.submat_mut(.., ..),
-                trsm_panel_rows,
-            );
-        } else {
-            trsm_lower_with_policy::<F, O>(l.submat(.., ..), y.submat_mut(.., ..));
-        }
-
-        // Solve E · X = Y' in place. E is n×n upper-triangular at full
-        // rank (pivots on the leading diagonal because rank == n).
-        if F::gemm_capability(0, 0, 0).classical
-            && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
-        {
-            trsm_upper_blocked_with_policy::<F, O>(
-                e.submat(.., ..),
-                y.submat_mut(.., ..),
-                trsm_panel_rows,
-            );
-        } else {
-            trsm_upper_with_policy::<F, O>(e.submat(.., ..), y.submat_mut(.., ..));
-        }
-
+        solve_ple_factors::<F, O>(&l, &e, &mut y);
         Some(y)
     }
 
     /// [`solve_batch`](Self::solve_batch) under the zero-sized quiet
     /// observation policy: the same validation, profile reads and
-    /// computation, with no route, panel, or GEMM observations.
+    /// computation, omitting the matrix dispatch witnesses. Field-specific
+    /// test-support hooks retain their ordinary behavior.
     ///
     /// # Panics
     ///

@@ -17,6 +17,7 @@ mod support;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
+use gf2_core::field::inverse::solve_prefactored_for_test;
 use gf2_core::field::matrix::{
     gemm, gemm_axpy_route, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
     run_gemm_axpy_dispatch_for_test, run_gemm_axpy_quiet_for_test, FieldMatrix, GemmAxpyRoute,
@@ -900,14 +901,21 @@ fn the_availability_probe_declines_for_both_representations() {
 
 /// Seven adjacent pairs on identical operands. Alternating the first arm
 /// shares cache-order effects; setup and route assertions precede timing.
-fn time_probe_pair(cell: &str, output_cells: usize, routes: &[&str; 2], mut run: impl FnMut()) {
+fn time_probe_pair<T>(
+    cell: &str,
+    output_cells: usize,
+    routes: &[&str; 2],
+    prepare: impl Fn() -> T,
+    mut run: impl FnMut(&mut T),
+) {
     let mut samples = [Vec::new(), Vec::new()];
     for pair in 0..7 {
         for enabled in [pair % 2 != 0, pair % 2 == 0] {
             with_gf256_classical_for_test(enabled, || {
+                let mut inputs: [T; 3] = std::array::from_fn(|_| prepare());
                 let start = std::time::Instant::now();
-                for _ in 0..3 {
-                    run();
+                for input in &mut inputs {
+                    run(input);
                 }
                 samples[usize::from(enabled)]
                     .push(start.elapsed().as_secs_f64() * 1e9 / (3 * output_cells) as f64);
@@ -952,6 +960,9 @@ fn check_probe_consumers<F: FiniteField>(
     let a = matrix(n, n, &left);
     let x = matrix(n, cols, &x);
     let b = matrix(n, cols, &product);
+    let (p, l, e, rank) = with_gf256_classical_for_test(false, || a.ple());
+    assert_eq!(rank, n);
+    let permuted_rhs = p.inverse().apply(&b);
     let mut fused_routes = ["per-cell"; 2];
     let mut solve_routes = ["recursive"; 2];
     for enabled in [false, true] {
@@ -979,6 +990,16 @@ fn check_probe_consumers<F: FiniteField>(
             let blocked = enabled && trsm_route(n) == TrsmRoute::Blocked;
             let panel = last_effective_trsm_panel_rows();
             assert_eq!(panel.is_some(), blocked);
+            for observe in [true, false] {
+                let mut rhs = permuted_rhs.clone();
+                reset_last_effective_trsm_panel_rows();
+                solve_prefactored_for_test(&l, &e, &mut rhs, observe);
+                assert_eq!(rhs, x);
+                assert_eq!(
+                    last_effective_trsm_panel_rows(),
+                    if observe { panel } else { None }
+                );
+            }
             if let Some(rows) = panel {
                 solve_routes[usize::from(enabled)] = if n > rows {
                     "multi-panel"
@@ -997,22 +1018,33 @@ fn check_probe_consumers<F: FiniteField>(
             "host={host} field={representation} poly={:#05x} n={n} rhs={cols}",
             0x100 | u16::from(poly)
         );
-        let mut out = x.clone();
         time_probe_pair(
             &format!("{cell} consumer=fused"),
             n * cols,
             &fused_routes,
-            || {
-                run_gemm_axpy_quiet_for_test(&a, &x, &mut out);
-                std::hint::black_box(&out);
+            || x.clone(),
+            |out| {
+                run_gemm_axpy_quiet_for_test(&a, &x, out);
+                std::hint::black_box(out);
             },
         );
         time_probe_pair(
-            &format!("{cell} consumer=solve_batch"),
+            &format!("{cell} consumer=solve_batch_including_ple route_scope=trsm"),
             n * cols,
             &solve_routes,
-            || {
+            || (),
+            |_| {
                 std::hint::black_box(a.solve_batch_quiet_for_test(&b).unwrap());
+            },
+        );
+        time_probe_pair(
+            &format!("{cell} consumer=prefactored_trsm"),
+            n * cols,
+            &solve_routes,
+            || permuted_rhs.clone(),
+            |rhs| {
+                solve_prefactored_for_test(&l, &e, rhs, false);
+                std::hint::black_box(rhs);
             },
         );
     }
@@ -1027,8 +1059,9 @@ fn both_classical_probe_settings_match_the_schoolbook_product_and_known_solution
     assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
     assert_eq!(trsm_route(96), TrsmRoute::Blocked);
     assert!(panel < 96);
-    // The largest recursive and blocked trailing updates in the 96×1 solve
-    // both stay below the classical fused threshold.
+    // At 96×1 the full-rank PLE's 48³ trailing product admits the
+    // classical route. Only the prefactored lower/upper solves isolate TRSM.
+    assert_eq!(gemm_axpy_route(48, 48, 48), GemmAxpyRoute::WholeGemm);
     assert_eq!(gemm_axpy_route(48, 48, 1), GemmAxpyRoute::PerCell);
     assert_eq!(
         gemm_axpy_route(96 - panel, panel, 1),
@@ -1041,7 +1074,7 @@ fn both_classical_probe_settings_match_the_schoolbook_product_and_known_solution
             "indication"
         };
         println!(
-            "mode={mode} panel_rows={panel} trsm_min_dim={} fused_min_volume={} coefficient_panels=false",
+            "mode={mode} panel_rows={panel} trsm_min_dim={} fused_min_volume={} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
             active.triangular().trsm_blocked_min_dim(),
             active.gemm().axpy_fast_path_min_volume()
         );

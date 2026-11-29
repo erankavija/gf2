@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# @/issue/252814d8. Build once, then time the verified fused and solve routes
-# on the same pinned CPU range. The compiler runs outside the host lock.
+# @/issue/252814d8. Compare the fused product, end-to-end solve (including
+# PLE), and both triangular solves on matched precomputed factors. The
+# compiler runs outside the host lock.
 set -euo pipefail
 if [[ ${GF2_BENCH_WINDOW:-} != 1 ]]; then
     echo 'classical-probe: the window runner supplies GF2_BENCH_WINDOW=1' >&2

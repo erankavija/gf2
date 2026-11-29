@@ -2564,8 +2564,8 @@ pub fn run_gemm_axpy_dispatch_for_test<F: FiniteField>(
     run_gemm_axpy_with_policy::<F, RecordObservations>(a, b, out);
 }
 
-/// Computes the same product as [`run_gemm_axpy_dispatch_for_test`] without
-/// recording route and tile witnesses in the timed call.
+/// Computes the same product as [`run_gemm_axpy_dispatch_for_test`] with
+/// quiet matrix dispatch witnesses. Field-specific test hooks remain active.
 ///
 /// # Panics
 ///
