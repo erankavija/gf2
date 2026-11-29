@@ -271,7 +271,7 @@ impl Scheduler {
     ///
     /// [`SweepError::Load`] for an invalid/mismatched checkpoint,
     /// [`SweepError::Io`] for a failed checkpoint write, [`SweepError::Stage`]
-    /// for a GPU fault, a failed drain, or a missing `checkpoint_dir` /
+    /// for a fatal GPU fault, a failed CPU fallback or drain, or a missing `checkpoint_dir` /
     /// [`RunPlan`](crate::executor::RunPlan).
     ///
     /// # Complexity

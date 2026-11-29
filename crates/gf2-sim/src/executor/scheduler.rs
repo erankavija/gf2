@@ -573,8 +573,7 @@ mod hybrid {
         /// A thin wrapper over
         /// [`run_hybrid_double_buffer`](crate::executor::hybrid_core::run_hybrid_double_buffer):
         /// it computes the worker's strided partition, builds the per-worker
-        /// device decoder + pinned staging, and supplies the uncheckpointed
-        /// failure semantics via [`SchedulerBatchHooks`].
+        /// device decoder and pinned staging, and configures batch fallback.
         #[allow(clippy::too_many_arguments)]
         fn worker_partition_hybrid(
             &self,
