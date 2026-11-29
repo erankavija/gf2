@@ -5,6 +5,13 @@
 # store's head commit, which may hold changes another session's snapshot
 # already committed.
 #
+# Under the lock and before staging, it runs `check-references.py --scope
+# tracker` against the invoking checkout. A fault in a file the snapshot would
+# stage, or a checker error, exits nonzero with the index unchanged and prints
+# each such fault as `<file>:<line>: <reference>`. Faults only in unchanged
+# store files print as a warning. CI and the hosted job check the repository
+# scope only.
+#
 # The commit covers the pending changes of every session that shares the
 # store. Its subject is `snapshot <UTC time> main <commit>`, and its trailer
 # `Jit-Agent: <id>` names the agent that took the snapshot, JIT_AGENT_ID as
@@ -37,6 +44,45 @@ exec "$scripts/tracker-env" jit worktree exec -- sh -eu -c '
     echo "tracker-snapshot: store is not the top level of its own git repository: $data" >&2
     exit 1
   fi
+  python3 -B - "$1/check-references.py" >&2 << "PY"
+import os
+import re
+import subprocess
+import sys
+
+try:
+    subprocess.check_output(
+        [sys.executable, "-B", sys.argv[1], "--scope", "tracker"],
+        cwd=os.environ["JIT_WORKTREE_ROOT"], text=True,
+    )
+except subprocess.CalledProcessError as check:
+    lines = check.output.splitlines()
+    faults = lines[:-1]
+    if check.returncode != 1 or not faults or lines[-1] != f"check-references: {len(faults)} fault(s)":
+        print(check.output, end="", flush=True)
+        sys.exit(f"tracker-snapshot: reference check failed (exit {check.returncode})")
+else:
+    sys.exit(0)
+
+# Status must leave the index untouched, including its stat cache.
+status = subprocess.check_output([
+    "git", "--no-optional-locks", "-C", os.environ["JIT_DATA_DIR"], "status",
+    "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames",
+])
+pending = {".jit/" + os.fsdecode(record[3:]) for record in status.split(b"\0") if record}
+blocking = []
+for fault in faults:
+    location = re.match(r"^(.+?):[0-9]+: ", fault)
+    if location is None:
+        sys.exit(f"tracker-snapshot: invalid reference diagnostic: {fault}")
+    if location[1] in pending:
+        blocking.append(fault)
+if not blocking:
+    print("tracker-snapshot: warning: reference faults in unchanged store files")
+print("\n".join(blocking or faults), flush=True)
+if blocking:
+    sys.exit(f"tracker-snapshot: refusing to stage files with {len(blocking)} reference fault(s)")
+PY
   git -C "$data" add -A
   if git -C "$data" diff --cached --quiet; then
     echo "tracker-snapshot: nothing to commit; store head $(git -C "$data" rev-parse --short=12 HEAD)"
@@ -59,4 +105,4 @@ exec "$scripts/tracker-env" jit worktree exec -- sh -eu -c '
     echo "tracker-snapshot: push of main to origin $remote failed; the snapshot stays local" >&2
     exit 1
   fi
-'
+' tracker-snapshot "$scripts"
