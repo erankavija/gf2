@@ -213,6 +213,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batch_field_properties() {
+        let f = crate::contract::require_detected("fp_medium::detect()", detect());
+        for p in [257, 32_749, 65_521] {
+            crate::prime_batch_tests::check_field(
+                u64::from(p),
+                1,
+                16,
+                &|a, b, out| (f.batch_add_fn)(a, b, p, out),
+                &|a, b, out| (f.batch_sub_fn)(a, b, p, out),
+                &|a, b, out| (f.batch_mul_fn)(a, b, p, barrett_m32(p), out),
+            );
+        }
+    }
+
+    #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -225,25 +240,6 @@ mod tests {
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
             let _ = fns;
-        }
-    }
-
-    #[test]
-    fn safe_wrapper_matches_scalar_batch_mul() {
-        let fns = crate::contract::require_detected("fp_medium::detect()", detect());
-        let p = 65521u16;
-        let m = barrett_m32(p);
-        let a: Vec<u16> = (0..200)
-            .map(|i| ((i as u32 * 12345) % p as u32) as u16)
-            .collect();
-        let b: Vec<u16> = (0..200)
-            .map(|i| ((i as u32 * 67890 + 7) % p as u32) as u16)
-            .collect();
-        let mut out = vec![0u16; 200];
-        (fns.batch_mul_fn)(&a, &b, p, m, &mut out);
-        for i in 0..200 {
-            let expected = ((a[i] as u32 * b[i] as u32) % p as u32) as u16;
-            assert_eq!(out[i], expected, "i={i}");
         }
     }
 
