@@ -374,7 +374,7 @@ mod tests {
         let a = 0x53;
         let b = 0xCA;
         let result = (fns.mul_fn)(a, b, m, p);
-        let expected = scalar_mul(a, b, m, p);
+        let expected = gf2_core::gf2m::mul_raw::gf2m_mul_raw(a, b, m, p);
         assert_eq!(result, expected);
     }
 
@@ -396,7 +396,7 @@ mod tests {
         let a = 0b0101;
         let b = 0b1010;
         let result = (fns.mul_fn)(a, b, m, p);
-        let expected = scalar_mul(a, b, m, p);
+        let expected = gf2_core::gf2m::mul_raw::gf2m_mul_raw(a, b, m, p);
         assert_eq!(result, expected);
     }
 
@@ -615,25 +615,5 @@ mod tests {
                 test_field_axioms_with_cases(strategy, 2, 64);
             }
         }
-    }
-
-    fn scalar_mul(a: u64, b: u64, m: usize, primitive_poly: u64) -> u64 {
-        let mut result = 0u64;
-        let mut temp = a;
-
-        for i in 0..m {
-            if (b >> i) & 1 == 1 {
-                result ^= temp;
-            }
-
-            let will_overflow = (temp & (1u64 << (m - 1))) != 0;
-            temp <<= 1;
-
-            if will_overflow {
-                temp ^= primitive_poly;
-            }
-        }
-
-        result & ((1u64 << m) - 1)
     }
 }
