@@ -1089,11 +1089,14 @@ impl SimulationRunner {
         interrupted_flag();
     }
 
-    /// Runs a custom point simulation in configured SNR order. `simulate`
-    /// receives the original point index and Eb/N0 for each missing result,
-    /// including when earlier points are restored. A CSV row is complete at
+    /// Runs a coded simulation in configured SNR order. `simulate` receives
+    /// the original point index and Eb/N0 for each missing result, including
+    /// when earlier points are restored. It must return that point's
+    /// count-derived rates and decoder averages, as in
+    /// [`SimulationResult::from_coded_counts`]. A CSV row is complete at
     /// either stopping limit. Completed checkpoints take precedence over CSV.
-    /// With `sim-observability`, SIGINT finishes the in-flight point.
+    /// With `sim-observability`, SIGINT finishes the in-flight point and
+    /// exits the process with status 1.
     ///
     /// # Panics
     ///
