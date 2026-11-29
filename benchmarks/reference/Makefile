@@ -89,7 +89,7 @@ linbox_sparse_bench: linbox_sparse_bench.cpp
 sparse_smoke: sparse_smoke.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
 
-m4ri_bench: m4ri_bench.c
+m4ri_bench: m4ri_bench.c rect_gemm.h
 	@$(CC) $(CSTD) $(OPT) $(M4RI_CFLAGS) $< $(M4RI_LIBS) -o $@
 
 ntl_bench: ntl_bench.cpp gf2pow32_constants.h rect_gemm.h
@@ -117,7 +117,7 @@ ntl_gf2pow32_smoke: ntl_gf2pow32_smoke.cpp gf2pow32_constants.h
 linbox_bench: linbox_bench.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
 
-m4rie_bench: m4rie_bench.c
+m4rie_bench: m4rie_bench.c rect_gemm.h
 	@$(CC) $(CSTD) $(OPT) $(M4RIE_CFLAGS) $< $(M4RIE_LIBS) -o $@
 
 # Single-cell driver used to capture perf-stat for the m4rie promotion

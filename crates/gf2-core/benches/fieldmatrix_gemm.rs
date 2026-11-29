@@ -3,8 +3,10 @@
 //! seed.
 
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
+use gf2_core::alg::m4rm::multiply;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::matrix::BitMatrix;
 
 #[path = "common/seed.rs"]
 mod seed;
@@ -111,11 +113,22 @@ fn bench_rect<F, FillFn>(
     group_name: &str,
     field_label: &str,
     shapes: &[(usize, usize, usize)],
-    mut fill: FillFn,
+    fill: FillFn,
 ) where
     F: gf2_core::field::FiniteField,
     FillFn: FnMut(usize, usize, u64) -> FieldMatrix<F>,
 {
+    bench_rect_product(c, group_name, field_label, shapes, fill, gemm);
+}
+
+fn bench_rect_product<M>(
+    c: &mut Criterion,
+    group_name: &str,
+    field_label: &str,
+    shapes: &[(usize, usize, usize)],
+    mut fill: impl FnMut(usize, usize, u64) -> M,
+    product: impl Fn(&M, &M) -> M,
+) {
     let mut group = c.benchmark_group(group_name);
     group.sample_size(10);
     group.measurement_time(std::time::Duration::from_secs(5));
@@ -127,7 +140,7 @@ fn bench_rect<F, FillFn>(
         let id = BenchmarkId::new(field_label, format!("{m}x{k}x{n}"));
         group.bench_with_input(id, &(m, k, n), |bench, _| {
             bench.iter(|| {
-                let out = gemm(black_box(&a), black_box(&b));
+                let out = product(black_box(&a), black_box(&b));
                 black_box(out);
             });
         });
@@ -218,6 +231,13 @@ fn bench_gemm_fp_31(c: &mut Criterion) {
         "gemm/Fp_31",
         "Fp_31",
         SQUARE_SIZES_GF31_SMALL_N,
+        fp_matrix_from_seed::<PRIME_31>,
+    );
+    bench_rect(
+        c,
+        "gemm_rect/Fp_31",
+        "Fp_31",
+        RECT_SHAPES,
         fp_matrix_from_seed::<PRIME_31>,
     );
 }
@@ -453,6 +473,60 @@ fn bench_gemm_gf2m16(c: &mut Criterion) {
     );
 }
 
+struct RectBinaryCfg<const DEGREE: usize, const LOW: u64>;
+
+impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for RectBinaryCfg<DEGREE, LOW> {
+    const M: usize = DEGREE;
+    const MODULUS: [u64; 1] = [LOW];
+    const NAME: &'static str = "RectBinaryCfg";
+}
+
+type Conway4 = RectBinaryCfg<4, 0x3>;
+type Conway8 = RectBinaryCfg<8, 0x1d>;
+type Conway32 = RectBinaryCfg<32, 0x8299>;
+
+fn splitmix_bits(rows: usize, cols: usize, mut seed: u64) -> BitMatrix {
+    let mut matrix = BitMatrix::zeros(rows, cols);
+    for row in 0..rows {
+        for col in 0..cols {
+            matrix.set(row, col, seed::splitmix64(&mut seed) & 1 != 0);
+        }
+    }
+    matrix
+}
+
+fn bench_gemm_reference_binary(c: &mut Criterion) {
+    bench_rect_product(
+        c,
+        "gemm_rect/Gf2",
+        "Gf2",
+        RECT_SHAPES,
+        splitmix_bits,
+        multiply,
+    );
+    bench_rect(
+        c,
+        "gemm_rect/Gf2m4_0x13",
+        "Gf2m4_0x13",
+        RECT_SHAPES,
+        gf2m_wide_1_matrix_from_seed::<Conway4>,
+    );
+    bench_rect(
+        c,
+        "gemm_rect/Gf2m8_0x11d",
+        "Gf2m8_0x11d",
+        RECT_SHAPES,
+        gf2m_wide_1_matrix_from_seed::<Conway8>,
+    );
+    bench_rect(
+        c,
+        "gemm_rect/Gf2m32_0x100008299",
+        "Gf2m32_0x100008299",
+        RECT_SHAPES,
+        gf2m_wide_1_matrix_from_seed::<Conway32>,
+    );
+}
+
 criterion_group! {
     name = gemm_benches;
     config = Criterion::default()
@@ -481,38 +555,82 @@ criterion_group! {
     bench_gemm_fp_p48,
     bench_gemm_fp_p63,
         bench_gemm_gf2m8,
-        bench_gemm_gf2m16
+        bench_gemm_gf2m16,
+        bench_gemm_reference_binary
 }
-fn emit_paired_rectangles<const P: u64>(smoke: bool) {
+fn emit_rectangles<M>(
+    field: u64,
+    smoke: bool,
+    fill: impl Fn(usize, usize, u64) -> M,
+    product: impl Fn(&M, &M) -> M,
+    residue: impl Fn(&M, usize, usize) -> u64,
+) {
     for (index, &(m, k, n)) in RECT_SHAPES.iter().enumerate() {
-        let (m, k, n) = if smoke { (5, 33, n / 4) } else { (m, k, n) };
+        let (m, k, n) = if smoke { (5, 65, n / 4) } else { (m, k, n) };
         let (seed_a, seed_b) = rect_seeds(index);
-        print!("{P},{m},{k},{n},{seed_a},{seed_b}");
+        print!("{field},{m},{k},{n},{seed_a},{seed_b}");
         if smoke {
-            let a = fp_matrix_from_seed::<P>(m, k, seed_a);
-            let b = fp_matrix_from_seed::<P>(k, n, seed_b);
-            let c = gemm(&a, &b);
-            for matrix in [&a, &b, &c] {
+            let a = fill(m, k, seed_a);
+            let b = fill(k, n, seed_b);
+            let c = product(&a, &b);
+            for (matrix, rows, cols) in [(&a, m, k), (&b, k, n), (&c, m, n)] {
                 print!(",");
-                let values = (0..matrix.rows()).flat_map(|i| {
-                    (0..matrix.cols()).map(move |j| matrix.get(i, j).value().to_string())
-                });
-                print!("{}", values.collect::<Vec<_>>().join(" "));
+                for i in 0..rows {
+                    for j in 0..cols {
+                        let separator = if i == 0 && j == 0 { "" } else { " " };
+                        print!("{separator}{}", residue(matrix, i, j));
+                    }
+                }
             }
         }
         println!();
     }
 }
 
+fn emit_prime<const P: u64>(smoke: bool) {
+    emit_rectangles(P, smoke, fp_matrix_from_seed::<P>, gemm, |mat, i, j| {
+        mat.get(i, j).value()
+    });
+}
+
+fn emit_extension<C: Gf2mWideConfig<1>>(smoke: bool) {
+    let modulus = (1 << C::M) | C::MODULUS[0];
+    assert_eq!(
+        gf2_core::primitive_polys::PrimitivePolynomialDatabase::standard(C::M),
+        Some(modulus)
+    );
+    emit_rectangles(
+        modulus,
+        smoke,
+        gf2m_wide_1_matrix_from_seed::<C>,
+        gemm,
+        |mat, i, j| mat.get(i, j).words()[0],
+    );
+}
+
 fn main() {
-    if let Some(mode @ ("--rect-list" | "--rect-smoke")) = std::env::args().nth(1).as_deref() {
-        let smoke = mode == "--rect-smoke";
-        emit_paired_rectangles::<PRIME_7>(smoke);
-        emit_paired_rectangles::<PRIME_251>(smoke);
-        emit_paired_rectangles::<PRIME_65521>(smoke);
-        emit_paired_rectangles::<MERSENNE_31>(smoke);
-    } else {
-        gemm_benches();
-        Criterion::default().configure_from_args().final_summary();
+    match std::env::args().nth(1).as_deref() {
+        Some(mode @ ("--rect-list" | "--rect-smoke")) => {
+            let smoke = mode == "--rect-smoke";
+            emit_prime::<PRIME_7>(smoke);
+            emit_prime::<PRIME_31>(smoke);
+            emit_prime::<PRIME_251>(smoke);
+            emit_prime::<PRIME_65521>(smoke);
+            emit_prime::<MERSENNE_31>(smoke);
+        }
+        Some(mode @ ("--rect-binary-list" | "--rect-binary-smoke")) => {
+            let smoke = mode == "--rect-binary-smoke";
+            emit_rectangles(2, smoke, splitmix_bits, multiply, |mat, i, j| {
+                u64::from(mat.get(i, j))
+            });
+            emit_extension::<Conway4>(smoke);
+            emit_extension::<Conway8>(smoke);
+            emit_extension::<GemmGf2m16Cfg>(smoke);
+            emit_extension::<Conway32>(smoke);
+        }
+        _ => {
+            gemm_benches();
+            Criterion::default().configure_from_args().final_summary();
+        }
     }
 }

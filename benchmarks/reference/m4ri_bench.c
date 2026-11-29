@@ -13,6 +13,7 @@
 
 #include <m4ri/m4ri.h>
 
+#include "rect_gemm.h"
 #include "seed_helpers.h"
 
 /* Local thin wrappers around the shared helpers (so call-sites read
@@ -75,38 +76,60 @@ static void emit_csv(const char* op,
     fflush(stdout);
 }
 
-static void bench_matmul(rci_t n, const char* regime, uint64_t seed,
-                         int warmup, int iters) {
-    rci_t rank = (strcmp(regime, "deficient") == 0) ? n / 2 : n;
+static void dump_matrix(const mzd_t* A) {
+    for (rci_t i = 0; i < A->nrows; ++i)
+        for (rci_t j = 0; j < A->ncols; ++j)
+            rect_gemm_print_residue(mzd_read_bit(A, i, j), i == 0 && j == 0);
+    puts("");
+}
 
-    mzd_t* A = (rank == n) ? mzd_init(n, n)
-                           : alloc_rank_deficient(n, n, rank, seed);
-    mzd_t* B = mzd_init(n, n);
-    mzd_t* C = mzd_init(n, n);
-    if (rank == n) fill_uniform_gf2(A, seed);
-    fill_uniform_gf2(B, seed ^ 0x1111111111111111ULL);
+static void mul_sample(mzd_t* C, const mzd_t* A, const mzd_t* B) {
+    mzd_t* result = mzd_mul(C, A, B, 0);
+    if (!C) mzd_free(result);
+}
 
-    for (int i = 0; i < warmup; ++i) {
-        /* k=0 lets M4RI pick the optimal Method-of-Four-Russians block. */
-        mzd_mul(C, A, B, 0);
+static void bench_product(GemmCell cell, const char* regime,
+                          int warmup, int iters, int paired, int dump) {
+    const rci_t m = (rci_t)cell.m, k = (rci_t)cell.k, n = (rci_t)cell.n;
+    mzd_t* A;
+    if (strcmp(regime, "deficient") == 0 && n > 1) {
+        A = alloc_rank_deficient(n, n, n / 2, cell.seed_a);
+    } else {
+        A = mzd_init(m, k);
+        fill_uniform_gf2(A, cell.seed_a);
     }
+    mzd_t* B = mzd_init(k, n);
+    mzd_t* C = paired ? NULL : mzd_init(m, n);
+    fill_uniform_gf2(B, cell.seed_b);
 
-    uint64_t total_ns = 0;
-    for (int i = 0; i < iters; ++i) {
-        uint64_t t0 = monotonic_ns();
-        mzd_mul(C, A, B, 0);
-        total_ns += monotonic_ns() - t0;
+    if (dump) {
+        C = mzd_mul(NULL, A, B, 0);
+        dump_matrix(A);
+        dump_matrix(B);
+        dump_matrix(C);
+    } else {
+        for (int i = 0; i < warmup; ++i) mul_sample(C, A, B);
+        uint64_t total_ns = 0;
+        for (int i = 0; i < iters; ++i) {
+            uint64_t start = monotonic_ns();
+            mul_sample(C, A, B);
+            total_ns += monotonic_ns() - start;
+        }
+        uint64_t mean_ns = total_ns / (uint64_t)iters;
+        double tput = 2.0 * (double)m * (double)k * (double)n
+                      / ((double)mean_ns * 1.0e-9);
+        emit_csv("matmul", m, k, n, regime, cell.seed_a, mean_ns, tput);
     }
-    uint64_t mean_ns = total_ns / (uint64_t)iters;
-    /* GF(2) matmul: 2 n^3 bit-ops dominant term. */
-    double tput = 2.0 * (double)n * (double)n * (double)n
-                  / ((double)mean_ns * 1.0e-9);
-
-    emit_csv("matmul", n, n, n, regime, seed, mean_ns, tput);
 
     mzd_free(A);
     mzd_free(B);
-    mzd_free(C);
+    if (C) mzd_free(C);
+}
+
+static void bench_matmul(rci_t n, const char* regime, uint64_t seed,
+                         int warmup, int iters) {
+    const GemmCell cell = {n, n, n, seed, seed ^ 0x1111111111111111ULL};
+    bench_product(cell, regime, warmup, iters, 0, 0);
 }
 
 /* PLUQ benchmark (issue 5dea7457).
@@ -469,6 +492,7 @@ static void bench_echelonize(rci_t n, const char* regime, uint64_t seed,
 }
 
 int main(int argc, char** argv) {
+    RectGemm rect = {0};
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
     int iters  = 5;
@@ -484,10 +508,24 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[i], "--smoke") == 0) {
             smoke = 1;
         } else {
+            int parsed = rect_gemm_parse(&rect, argc, argv, &i);
+            if (parsed > 0) continue;
+            if (parsed < 0) return 2;
             fprintf(stderr,
-                    "usage: m4ri_bench [--seed N] [--warmup K] [--iters K] [--smoke]\n");
+                    "usage: m4ri_bench [--seed N] [--warmup K] [--iters K] [--smoke] "
+                    GF2_RECT_BINARY_GEMM_USAGE "\n");
             return 2;
         }
+    }
+
+    if (rect.field != 0) {
+        if (!rect.binary || rect.field != 2 || smoke || warmup < 0 || iters < 1 ||
+            rect.cell.m > INT_MAX || rect.cell.k > INT_MAX || rect.cell.n > INT_MAX) {
+            fprintf(stderr, "unsupported GF(2) rectangle descriptor or options\n");
+            return 2;
+        }
+        bench_product(rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump);
+        return 0;
     }
 
     fprintf(stderr,

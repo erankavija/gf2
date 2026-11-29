@@ -140,29 +140,38 @@ sparse paths.
 
 ## Paired rectangular GEMM
 
-The Rust `fieldmatrix_gemm` executable's `--rect-list` mode prints the
-paired reference grid for GF(7), GF(251), GF(65521), and GF(2³¹−1) as
-`p,m,k,n,seed_a,seed_b`, one cell per line. The seed pair is the same
-one the Rust Criterion `gemm_rect` measurements use. For each operand,
-start SplitMix64 at its seed and reduce each successive output modulo
-`p` in row-major order. Output is the canonical row-major `m × n`
-product. A reference driver can consume those six fields directly.
-The FFLAS, FLINT, and NTL drivers accept
-`--rect P M K N SEED_A SEED_B` and use the resolved operand seeds directly.
+The Rust `fieldmatrix_gemm` executable prints the paired prime grid with
+`--rect-list` and the binary grid with `--rect-binary-list`. A descriptor
+contains six decimal integers, `field,m,k,n,seed_a,seed_b`. Prime descriptors give the
+characteristic. Binary descriptors give the full polynomial bitmask,
+including its leading bit. GF(2) uses the mask for $x$ and the packed
+`BitMatrix` product. For each operand, start SplitMix64 at its seed and
+consume one output per entry in row-major order. Prime fields reduce
+the draw modulo their characteristic. Binary fields retain its low
+degree bits in the polynomial basis.
 
-Each paired timing includes the native output allocation and release,
-matching the owning Rust `gemm` call. These rows carry the
-`uniform_rect_owned` regime. The square reference sweeps reuse their
+FFLAS, FLINT, and NTL accept `--rect P M K N SEED_A SEED_B` for the
+prime fields they already cover. M4RI, M4RIE, and NTL accept
+`--rect-binary POLY M K N SEED_A SEED_B` for their supported binary
+bases. M4RIE's GF(2⁸) uses `0x11d`. The AES basis at `0x11b` remains
+a separate, Rust-only benchmark. The LinBox dense driver covers
+polynomials and solving. It contributes no existing product lane.
+
+Each paired timing includes native output allocation and release,
+matching the owning Rust product. Rectangular reference rows carry
+the `uniform_rect_owned` regime. Square reference sweeps reuse their
 output buffers across samples.
 
 Build the Rust benchmark with
 `cargo bench --locked -p gf2-core --bench fieldmatrix_gemm --no-run`.
-Pass the Rust executable and one or more reference executable paths
-to `python3 benchmarks/check-rect-gemm.py`. It validates the full-size
-cell list and checks reduced fixtures. Each driver's `--rect-smoke` prints
-one row-major line each for A, B, and the product. The checker compares
-every entry to the Rust fixtures and verifies the product by scalar
-modular arithmetic.
+Pass its executable path to `python3 benchmarks/check-rect-gemm.py`,
+followed by the FLINT executable and optional named paths
+`--fflas`, `--m4ri`, `--m4rie`, and `--ntl`. The checker validates
+both full-size cell lists and runs reduced fixtures. The reference
+modes `--rect-smoke` and `--rect-binary-smoke` print one row-major
+line each for A, B, and the product. The checker compares every
+entry with the Rust fixtures and independently multiplies the matrices
+in the specified prime field or polynomial basis.
 
 ## Gate coverage
 

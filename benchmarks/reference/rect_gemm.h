@@ -10,6 +10,7 @@
 #include <string.h>
 
 #define GF2_RECT_GEMM_USAGE "[--rect[-smoke] P M K N SEED_A SEED_B]"
+#define GF2_RECT_BINARY_GEMM_USAGE "[--rect-binary[-smoke] POLY M K N SEED_A SEED_B]"
 
 typedef struct {
     size_t m, k, n;
@@ -17,24 +18,30 @@ typedef struct {
 } GemmCell;
 
 typedef struct {
-    uint64_t prime;
+    uint64_t field;
+    int binary;
     GemmCell cell;
     int dump;
 } RectGemm;
 
-/* Prime-field descriptor emitted by the Rust benchmark's --rect-list.
+/* Field descriptor emitted by the Rust benchmark. Binary identifiers carry
+ * the full modulus, including the leading bit.
  * Return 0 for another option, 1 on success, or -1 for malformed arguments. */
 static inline int rect_gemm_parse(RectGemm* rect, int argc, char** argv, int* i) {
-    const int dump = strcmp(argv[*i], "--rect-smoke") == 0;
-    if (!dump && strcmp(argv[*i], "--rect") != 0) return 0;
-    if (argc - *i <= 6 || rect->prime != 0) {
+    const char* option = argv[*i];
+    const int binary_dump = strcmp(option, "--rect-binary-smoke") == 0;
+    const int binary = binary_dump || strcmp(option, "--rect-binary") == 0;
+    const int dump = binary_dump || strcmp(option, "--rect-smoke") == 0;
+    if (!binary && !dump && strcmp(option, "--rect") != 0) return 0;
+    if (argc - *i <= 6 || rect->field != 0) {
         fprintf(stderr, "expected one rectangle with six unsigned arguments\n");
         return -1;
     }
 
     uint64_t args[6];
     for (size_t j = 0; j < 6; ++j) {
-        const char* input = argv[++*i];
+        ++(*i);
+        const char* input = argv[*i];
         char* end = NULL;
         errno = 0;
         args[j] = strtoull(input, &end, 10);
@@ -47,10 +54,11 @@ static inline int rect_gemm_parse(RectGemm* rect, int argc, char** argv, int* i)
     if (!args[0] || !m || !k || !n ||
         m > LONG_MAX || k > LONG_MAX || n > LONG_MAX ||
         m > SIZE_MAX / k || k > SIZE_MAX / n || m > SIZE_MAX / n) {
-        fprintf(stderr, "invalid prime or rectangle dimensions\n");
+        fprintf(stderr, "invalid field or rectangle dimensions\n");
         return -1;
     }
-    rect->prime = args[0];
+    rect->field = args[0];
+    rect->binary = binary;
     rect->cell.m = (size_t)m;
     rect->cell.k = (size_t)k;
     rect->cell.n = (size_t)n;

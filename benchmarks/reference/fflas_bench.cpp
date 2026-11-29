@@ -817,7 +817,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (warmup < 0 || iters < 1 || (smoke && rect.prime != 0)) {
+    if (rect.binary || warmup < 0 || iters < 1 || (smoke && rect.field != 0)) {
         std::fprintf(stderr, "invalid warmup, iterations, or conflicting smoke modes\n");
         return 2;
     }
@@ -885,11 +885,11 @@ int main(int argc, char** argv) {
 
     bool matched_rect = false;
     auto run = [&](const auto& F, const char* label, uint64_t salt) {
-        if (rect.prime == 0) {
+        if (rect.field == 0) {
             run_field(F, label, master_seed ^ salt, warmup, iters,
                       dense_sizes, charpoly_sizes, minpoly_sizes,
                       /*fgemm_only_at_max=*/true);
-        } else if (rect.prime == static_cast<uint64_t>(F.cardinality())) {
+        } else if (rect.field == static_cast<uint64_t>(F.cardinality())) {
             matched_rect = true;
             bench_fgemm(F, label, rect.cell, warmup, iters, /*paired=*/true, rect.dump);
         }
@@ -932,7 +932,7 @@ int main(int argc, char** argv) {
         run(F, "GF(31)", 0x44ULL);
     }
 
-    if (rect.prime != 0 && !matched_rect) {
+    if (rect.field != 0 && !matched_rect) {
         std::fprintf(stderr, "prime unsupported by this FFLAS harness\n");
         return 2;
     }

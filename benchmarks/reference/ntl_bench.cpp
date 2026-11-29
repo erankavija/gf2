@@ -119,48 +119,6 @@ static void dump_matrix(const mat_zz_p& A) {
     std::puts("");
 }
 
-static void bench_mul(const char* field_label, GemmCell cell, int warmup, int iters,
-                      bool paired = false, bool dump = false) {
-    const size_t m = cell.m, k = cell.k, n = cell.n;
-    mat_zz_p A, B, C;
-    fill_uniform(A, static_cast<long>(m), static_cast<long>(k), cell.seed_a);
-    fill_uniform(B, static_cast<long>(k), static_cast<long>(n), cell.seed_b);
-
-    if (dump) {
-        mul(C, A, B);
-        dump_matrix(A);
-        dump_matrix(B);
-        dump_matrix(C);
-        return;
-    }
-    auto run_once = [&]() {
-        if (paired) {
-            mat_zz_p result;
-            mul(result, A, B);
-        } else {
-            mul(C, A, B);
-        }
-    };
-    for (int i = 0; i < warmup; ++i) run_once();
-
-    uint64_t total_ns = 0;
-    int actual_iters = 0;
-    for (int i = 0; i < iters; ++i) {
-        uint64_t t0 = monotonic_ns();
-        run_once();
-        total_ns += monotonic_ns() - t0;
-        ++actual_iters;
-        if (total_ns >= kCellBudgetNs) break;
-    }
-    uint64_t mean_ns = total_ns / static_cast<uint64_t>(actual_iters);
-    double tput = (2.0 * static_cast<double>(m)
-                   * static_cast<double>(k) * static_cast<double>(n))
-                  / (static_cast<double>(mean_ns) * 1.0e-9);
-
-    const char* regime = paired ? "uniform_rect_owned" : "uniform";
-    if (total_ns >= kCellBudgetNs) warn_early_exit("fgemm", field_label, n, regime, total_ns);
-    emit_csv("fgemm", field_label, m, k, n, regime, cell.seed_a, mean_ns, tput);
-}
 
 static void bench_inv(const char* field_label, long n, uint64_t seed,
                       int warmup, int iters) {
@@ -316,48 +274,70 @@ static NTL::GF2E gf2e_from_u32(uint32_t v) {
 // entries. Each draw consumes one full SplitMix64 step; the high 32
 // bits of the draw are discarded. `GF2E::init` must already have been
 // called.
-static void fill_uniform_gf2e(NTL::mat_GF2E& A, long n, uint64_t seed) {
-    A.SetDims(n, n);
+static void fill_uniform(NTL::mat_GF2E& A, long rows, long cols, uint64_t seed) {
+    A.SetDims(rows, cols);
     uint64_t st = seed;
-    for (long i = 0; i < n; ++i) {
-        for (long j = 0; j < n; ++j) {
-            uint64_t draw = splitmix64(st);
-            A[i][j] = gf2e_from_u32(static_cast<uint32_t>(draw & 0xFFFFFFFFULL));
-        }
-    }
+    for (long i = 0; i < rows; ++i)
+        for (long j = 0; j < cols; ++j)
+            A[i][j] = gf2e_from_u32(static_cast<uint32_t>(splitmix64(st)));
 }
 
-// Time NTL `mul(C, A, B)` over GF(2^32) at the given size and emit a
-// `matmul,GF(2^32)` CSV row using the same throughput normalizer the
-// fflas/m4ri/m4rie matmul rows use (2 * n^3).
-static void bench_mul_gf2pow32(long n, uint64_t seed,
-                               int warmup, int iters) {
-    NTL::mat_GF2E A, B, C;
-    fill_uniform_gf2e(A, n, seed);
-    fill_uniform_gf2e(B, n, seed ^ 0x1111111111111111ULL);
+static void dump_matrix(const NTL::mat_GF2E& A) {
+    for (long i = 0; i < A.NumRows(); ++i) {
+        for (long j = 0; j < A.NumCols(); ++j) {
+            unsigned char bytes[4];
+            NTL::BytesFromGF2X(bytes, NTL::rep(A[i][j]), 4);
+            uint64_t value = 0;
+            for (unsigned b = 0; b < 4; ++b)
+                value |= static_cast<uint64_t>(bytes[b]) << (8 * b);
+            rect_gemm_print_residue(value, i == 0 && j == 0);
+        }
+    }
+    std::puts("");
+}
 
-    for (int i = 0; i < warmup; ++i) NTL::mul(C, A, B);
+template <typename Matrix>
+static void bench_mul(const char* op, const char* field_label, GemmCell cell, int warmup, int iters,
+                      bool paired = false, bool dump = false) {
+    const size_t m = cell.m, k = cell.k, n = cell.n;
+    Matrix A, B, C;
+    fill_uniform(A, static_cast<long>(m), static_cast<long>(k), cell.seed_a);
+    fill_uniform(B, static_cast<long>(k), static_cast<long>(n), cell.seed_b);
+
+    if (dump) {
+        mul(C, A, B);
+        dump_matrix(A);
+        dump_matrix(B);
+        dump_matrix(C);
+        return;
+    }
+    auto run_once = [&]() {
+        if (paired) {
+            Matrix result;
+            mul(result, A, B);
+        } else {
+            mul(C, A, B);
+        }
+    };
+    for (int i = 0; i < warmup; ++i) run_once();
 
     uint64_t total_ns = 0;
     int actual_iters = 0;
-    bool early_exit = false;
     for (int i = 0; i < iters; ++i) {
         uint64_t t0 = monotonic_ns();
-        NTL::mul(C, A, B);
+        run_once();
         total_ns += monotonic_ns() - t0;
         ++actual_iters;
-        if (total_ns >= kCellBudgetNs) { early_exit = true; break; }
+        if (total_ns >= kCellBudgetNs) break;
     }
     uint64_t mean_ns = total_ns / static_cast<uint64_t>(actual_iters);
-    double tput = (2.0 * static_cast<double>(n)
-                   * static_cast<double>(n) * static_cast<double>(n))
+    double tput = (2.0 * static_cast<double>(m)
+                   * static_cast<double>(k) * static_cast<double>(n))
                   / (static_cast<double>(mean_ns) * 1.0e-9);
 
-    if (early_exit) warn_early_exit("matmul", "GF(2^32)", n, "uniform", total_ns);
-    // CSV uses `matmul` to align with the m4rie matmul rows already in
-    // the shared-data-shape requirement allowed-values list. analyze.py aliases matmul
-    // to fgemm for cross-merge.
-    emit_csv("matmul", "GF(2^32)", n, n, n, "uniform", seed, mean_ns, tput);
+    const char* regime = paired ? "uniform_rect_owned" : "uniform";
+    if (total_ns >= kCellBudgetNs) warn_early_exit(op, field_label, n, regime, total_ns);
+    emit_csv(op, field_label, m, k, n, regime, cell.seed_a, mean_ns, tput);
 }
 
 static void run_gf2pow32(uint64_t master_seed,
@@ -371,9 +351,11 @@ static void run_gf2pow32(uint64_t master_seed,
     std::fprintf(stderr, "\n");
     for (size_t si = 0; si < dense_sizes.size(); ++si) {
         long n = dense_sizes[si];
-        bench_mul_gf2pow32(n,
-                            derive_seed(master_seed, "matmul", 0, si, 0),
-                            warmup, iters);
+        size_t order = static_cast<size_t>(n);
+        uint64_t seed = derive_seed(master_seed, "matmul", 0, si, 0);
+        bench_mul<NTL::mat_GF2E>("matmul", "GF(2^32)",
+                                {order, order, order, seed, seed ^ 0x1111111111111111ULL},
+                                warmup, iters);
     }
 }
 
@@ -395,7 +377,7 @@ static void run_field(long p, const char* field_label,
         long n = dense_sizes[si];
         size_t order = static_cast<size_t>(n);
         uint64_t seed = derive_seed(master_seed, "fgemm", 0, si, 0);
-        bench_mul(field_label, {order, order, order, seed, seed ^ 0x1111111111111111ULL},
+        bench_mul<mat_zz_p>("fgemm", field_label, {order, order, order, seed, seed ^ 0x1111111111111111ULL},
                   warmup, iters);
         bench_inv(field_label, n,
                   derive_seed(master_seed, "invert", 3, si, 0),
@@ -447,19 +429,27 @@ int main(int argc, char** argv) {
             if (parsed < 0) return 2;
             std::fprintf(stderr,
                          "usage: ntl_bench [--seed N] [--warmup K] [--iters K] "
-                         "[--smoke] [--large] [--gf2pow32-only] " GF2_RECT_GEMM_USAGE "\n");
+                         "[--smoke] [--large] [--gf2pow32-only] " GF2_RECT_GEMM_USAGE " "
+                         GF2_RECT_BINARY_GEMM_USAGE "\n");
             return 2;
         }
     }
 
-    if (rect.prime != 0) {
-        const char* label = rect_gemm_prime_label(rect.prime);
+    if (rect.field != 0) {
+        const char* label = rect.binary
+            ? (rect.field == kGf2coreConwayM32 ? "GF(2^32)" : nullptr)
+            : rect_gemm_prime_label(rect.field);
         if (!label || smoke || large || gf2pow32_only || warmup < 0 || iters < 1) {
-            std::fprintf(stderr, "unsupported prime or conflicting rectangle options\n");
+            std::fprintf(stderr, "unsupported field or conflicting rectangle options\n");
             return 2;
         }
-        zz_p::init(static_cast<long>(rect.prime));
-        bench_mul(label, rect.cell, warmup, iters, /*paired=*/true, rect.dump);
+        if (rect.binary) {
+            init_gf2pow32();
+            bench_mul<NTL::mat_GF2E>("matmul", label, rect.cell, warmup, iters, true, rect.dump);
+        } else {
+            zz_p::init(static_cast<long>(rect.field));
+            bench_mul<mat_zz_p>("fgemm", label, rect.cell, warmup, iters, true, rect.dump);
+        }
         return 0;
     }
 

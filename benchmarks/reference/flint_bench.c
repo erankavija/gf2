@@ -455,13 +455,13 @@ int main(int argc, char** argv) {
 
     /* Force single-thread to satisfy the single-thread requirement of the same-hardware requirement (issue 1d6043e8). */
     flint_set_num_threads(1);
-    if (rect.prime != 0) {
-        const char* label = rect_gemm_prime_label(rect.prime);
-        if (!label || smoke || large || warmup < 0 || iters < 1) {
+    if (rect.field != 0) {
+        const char* label = rect_gemm_prime_label(rect.field);
+        if (rect.binary || !label || smoke || large || warmup < 0 || iters < 1) {
             fprintf(stderr, "unsupported prime or conflicting rectangle options\n");
             return 2;
         }
-        bench_mul(label, rect.cell, (ulong)rect.prime, warmup, iters, 1, rect.dump);
+        bench_mul(label, rect.cell, (ulong)rect.field, warmup, iters, 1, rect.dump);
         flint_cleanup();
         return 0;
     }

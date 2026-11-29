@@ -14,6 +14,7 @@
 #include <m4ri/m4ri.h>
 #include <m4rie/m4rie.h>
 
+#include "rect_gemm.h"
 #include "seed_helpers.h"
 
 /* Local thin wrappers around the shared seed helpers. */
@@ -34,9 +35,11 @@ static inline uint64_t derive_seed(uint64_t master, const char* tag,
  * polynomial swap on the gf2-core side will break smoke before the
  * timing run starts.
  */
-static const word kGf2corePoly_m04 = 0x13u;     /* x^4 + x + 1 */
-static const word kGf2corePoly_m08 = 0x11du;    /* x^8 + x^4 + x^3 + x^2 + 1 */
-static const word kGf2corePoly_m16 = 0x1002du;  /* x^16 + x^5 + x^3 + x^2 + 1 */
+enum {
+    kGf2corePoly_m04 = 0x13u,
+    kGf2corePoly_m08 = 0x11du,
+    kGf2corePoly_m16 = 0x1002du,
+};
 
 /* Reference (used for smoke only): scalar GF(2^m) multiply purely from
  * the polynomial bits. This is the canonical witness — NO calls into
@@ -126,38 +129,60 @@ static void emit_csv(const char* op, int m_field,
  * schema*) so an n=1024 cell over GF(2^8) reports the same kind of
  * Gops/s number the existing fflas/M4RI rows do.
  */
-static void bench_matmul(const gf2e* ff, int m_field, rci_t n,
-                         const char* regime, uint64_t seed,
-                         int warmup, int iters) {
-    rci_t rank = (strcmp(regime, "deficient") == 0) ? n / 2 : n;
+static void dump_matrix(const mzed_t* A) {
+    for (rci_t i = 0; i < A->nrows; ++i)
+        for (rci_t j = 0; j < A->ncols; ++j)
+            rect_gemm_print_residue(mzed_read_elem(A, i, j), i == 0 && j == 0);
+    puts("");
+}
 
-    mzed_t* A = (rank == n) ? mzed_init(ff, n, n)
-                            : alloc_rank_deficient(ff, m_field, n, rank, seed);
-    mzed_t* B = mzed_init(ff, n, n);
-    mzed_t* C = mzed_init(ff, n, n);
-    if (rank == n) fill_uniform_gf2m(A, m_field, seed);
-    fill_uniform_gf2m(B, m_field, seed ^ 0x1111111111111111ULL);
+static void mul_sample(mzed_t* C, const mzed_t* A, const mzed_t* B) {
+    mzed_t* result = mzed_mul(C, A, B);
+    if (!C) mzed_free(result);
+}
 
-    for (int i = 0; i < warmup; ++i) {
-        mzed_mul(C, A, B);
+static void bench_product(const gf2e* ff, int m_field, GemmCell cell, const char* regime,
+                          int warmup, int iters, int paired, int dump) {
+    const rci_t m = (rci_t)cell.m, k = (rci_t)cell.k, n = (rci_t)cell.n;
+    mzed_t* A;
+    if (strcmp(regime, "deficient") == 0) {
+        A = alloc_rank_deficient(ff, m_field, n, n / 2, cell.seed_a);
+    } else {
+        A = mzed_init(ff, m, k);
+        fill_uniform_gf2m(A, m_field, cell.seed_a);
     }
+    mzed_t* B = mzed_init(ff, k, n);
+    mzed_t* C = paired ? NULL : mzed_init(ff, m, n);
+    fill_uniform_gf2m(B, m_field, cell.seed_b);
 
-    uint64_t total_ns = 0;
-    for (int i = 0; i < iters; ++i) {
-        uint64_t t0 = monotonic_ns();
-        mzed_mul(C, A, B);
-        total_ns += monotonic_ns() - t0;
+    if (dump) {
+        C = mzed_mul(NULL, A, B);
+        dump_matrix(A);
+        dump_matrix(B);
+        dump_matrix(C);
+    } else {
+        for (int i = 0; i < warmup; ++i) mul_sample(C, A, B);
+        uint64_t total_ns = 0;
+        for (int i = 0; i < iters; ++i) {
+            uint64_t start = monotonic_ns();
+            mul_sample(C, A, B);
+            total_ns += monotonic_ns() - start;
+        }
+        uint64_t mean_ns = total_ns / (uint64_t)iters;
+        double tput = 2.0 * (double)m * (double)k * (double)n
+                      / ((double)mean_ns * 1.0e-9);
+        emit_csv("matmul", m_field, m, k, n, regime, cell.seed_a, mean_ns, tput);
     }
-    uint64_t mean_ns = total_ns / (uint64_t)iters;
-    double tput = 2.0 * (double)n * (double)n * (double)n
-                  / ((double)mean_ns * 1.0e-9);
-
-    emit_csv("matmul", m_field, (size_t)n, (size_t)n, (size_t)n,
-             regime, seed, mean_ns, tput);
 
     mzed_free(A);
     mzed_free(B);
-    mzed_free(C);
+    if (C) mzed_free(C);
+}
+
+static void bench_matmul(const gf2e* ff, int m_field, rci_t n, const char* regime, uint64_t seed,
+                         int warmup, int iters) {
+    const GemmCell cell = {n, n, n, seed, seed ^ 0x1111111111111111ULL};
+    bench_product(ff, m_field, cell, regime, warmup, iters, 0, 0);
 }
 
 /* ──────────────── smoke equality contract ───────────────────────────
@@ -293,6 +318,7 @@ static int run_smoke(uint64_t master_seed) {
 /* ──────────────── main: argument parsing + sweep ───────────────────── */
 
 int main(int argc, char** argv) {
+    RectGemm rect = {0};
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
     int iters  = 5;
@@ -308,11 +334,29 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[i], "--smoke") == 0) {
             smoke_only = 1;
         } else {
+            int parsed = rect_gemm_parse(&rect, argc, argv, &i);
+            if (parsed > 0) continue;
+            if (parsed < 0) return 2;
             fprintf(stderr,
                     "usage: m4rie_bench [--seed N] [--warmup K] [--iters K]\n"
-                    "                   [--smoke]\n");
+                    "                   [--smoke] " GF2_RECT_BINARY_GEMM_USAGE "\n");
             return 2;
         }
+    }
+
+    if (rect.field != 0) {
+        int degree = rect.field == kGf2corePoly_m04 ? 4 :
+                     rect.field == kGf2corePoly_m08 ? 8 :
+                     rect.field == kGf2corePoly_m16 ? 16 : 0;
+        if (!rect.binary || !degree || smoke_only || warmup < 0 || iters < 1 ||
+            rect.cell.m > INT_MAX || rect.cell.k > INT_MAX || rect.cell.n > INT_MAX) {
+            fprintf(stderr, "unsupported M4RIE rectangle modulus or options\n");
+            return 2;
+        }
+        gf2e* ff = gf2e_init((word)rect.field);
+        bench_product(ff, degree, rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump);
+        gf2e_free(ff);
+        return 0;
     }
 
     if (smoke_only) {
@@ -343,9 +387,9 @@ int main(int argc, char** argv) {
         int m;
         word minpoly;
     } FIELDS[] = {
-        {4,  0x13u},
-        {8,  0x11du},
-        {16, 0x1002du},
+        {4,  kGf2corePoly_m04},
+        {8,  kGf2corePoly_m08},
+        {16, kGf2corePoly_m16},
     };
     static const rci_t SIZES[] = {64, 256, 1024};
     static const char* REGIMES[2] = {"uniform", "deficient"};
