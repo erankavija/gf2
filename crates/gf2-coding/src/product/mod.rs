@@ -23,8 +23,76 @@ use gf2_core::{BitMatrix, BitVec};
 enum SisoEngine {
     SoGrand(SoGrand),
     Bcjr(BcjrDecoder),
+    /// The device batch decoder with the CPU trellis that answers its
+    /// recoverable failures.
     #[cfg(feature = "hip")]
-    GpuBcjr(gf2_kernels_hip::GpuBcjrBatch),
+    GpuBcjr {
+        gpu: gf2_kernels_hip::GpuBcjrBatch,
+        cpu: BcjrDecoder,
+    },
+}
+
+/// The device failure a SISO engine reports: a HIP error under the `hip`
+/// feature, and none without it.
+#[cfg(feature = "hip")]
+type DeviceError = gf2_kernels_hip::HipError;
+#[cfg(not(feature = "hip"))]
+type DeviceError = std::convert::Infallible;
+
+/// The GPU BCJR engine over `device`, or the CPU BCJR engine when `device` is
+/// a failure [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable)
+/// accepts, the safe fallback of `@/inv/accelerator-safe-fallback`. Any other
+/// failure is returned.
+#[cfg(feature = "hip")]
+fn gpu_bcjr_engine(
+    device: Result<gf2_kernels_hip::GpuBcjrBatch, gf2_kernels_hip::HipError>,
+    parity_check: &BitMatrix,
+) -> Result<SisoEngine, gf2_kernels_hip::HipError> {
+    match device {
+        Ok(gpu) => Ok(SisoEngine::GpuBcjr {
+            gpu,
+            cpu: BcjrDecoder::new(parity_check),
+        }),
+        Err(error) if error.is_recoverable() => {
+            Ok(SisoEngine::Bcjr(BcjrDecoder::new(parity_check)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The `(app, extrinsic)` rows or the failure of
+/// [`GpuBcjrBatch::decode_batch`](gf2_kernels_hip::GpuBcjrBatch::decode_batch).
+#[cfg(feature = "hip")]
+type DeviceBatch = Result<(Vec<Vec<f32>>, Vec<Vec<f32>>), gf2_kernels_hip::HipError>;
+
+/// SISO results of one device batch decode of `inputs`, decoded again on
+/// `cpu` when the device failed recoverably. Any other failure is returned.
+#[cfg(feature = "hip")]
+fn gpu_batch_or_cpu(
+    device: DeviceBatch,
+    cpu: &BcjrDecoder,
+    inputs: &[Vec<f32>],
+) -> Result<Vec<SisoResult>, gf2_kernels_hip::HipError> {
+    match device {
+        Ok((app_batch, ext_batch)) => Ok(app_batch
+            .into_iter()
+            .zip(ext_batch)
+            .map(|(app, ext)| SisoResult {
+                app_llrs: app.into_iter().map(Llr::new).collect(),
+                extrinsic_llrs: ext.into_iter().map(Llr::new).collect(),
+                list_bler_prediction: 0.0,
+                query_count: 0,
+            })
+            .collect()),
+        Err(error) if error.is_recoverable() => Ok(inputs
+            .iter()
+            .map(|llrs| {
+                let input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
+                cpu.decode_siso(&input)
+            })
+            .collect()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Product-code component adapter for an extended canonical binary BCH code.
@@ -114,56 +182,34 @@ impl SisoEngine {
         match self {
             SisoEngine::SoGrand(s) => s.decode_siso(input),
             SisoEngine::Bcjr(b) => b.decode_siso(input),
+            // The turbo loop sends GPU work through `decode_siso_batch`.
             #[cfg(feature = "hip")]
-            SisoEngine::GpuBcjr(gpu) => {
-                let llrs: Vec<f32> = input.iter().map(|l| l.value()).collect();
-                let (app, ext) = gpu.decode_batch(&[llrs]).expect("GPU decode failed");
-                SisoResult {
-                    app_llrs: app[0].iter().map(|&v| Llr::new(v)).collect(),
-                    extrinsic_llrs: ext[0].iter().map(|&v| Llr::new(v)).collect(),
-                    list_bler_prediction: 0.0,
-                    query_count: 0,
-                }
-            }
+            SisoEngine::GpuBcjr { cpu, .. } => cpu.decode_siso(input),
         }
     }
 
-    /// Batch-decode multiple inputs in one GPU launch. Falls back to serial
-    /// decode_siso for non-GPU engines.
-    fn decode_siso_batch(&self, inputs: &[Vec<f32>]) -> Vec<SisoResult> {
+    /// Batch-decodes `inputs` in one GPU launch, or serially through
+    /// `decode_siso` for CPU engines.
+    fn decode_siso_batch(&self, inputs: &[Vec<f32>]) -> Result<Vec<SisoResult>, DeviceError> {
         match self {
             #[cfg(feature = "hip")]
-            SisoEngine::GpuBcjr(gpu) => {
-                let (app_batch, ext_batch) =
-                    gpu.decode_batch(inputs).expect("GPU batch decode failed");
-                app_batch
-                    .into_iter()
-                    .zip(ext_batch)
-                    .map(|(app, ext)| SisoResult {
-                        app_llrs: app.into_iter().map(Llr::new).collect(),
-                        extrinsic_llrs: ext.into_iter().map(Llr::new).collect(),
-                        list_bler_prediction: 0.0,
-                        query_count: 0,
-                    })
-                    .collect()
+            SisoEngine::GpuBcjr { gpu, cpu } => {
+                gpu_batch_or_cpu(gpu.decode_batch(inputs), cpu, inputs)
             }
-            _ => {
-                // Serial fallback for CPU engines
-                inputs
-                    .iter()
-                    .map(|llrs| {
-                        let input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
-                        self.decode_siso(&input)
-                    })
-                    .collect()
-            }
+            _ => Ok(inputs
+                .iter()
+                .map(|llrs| {
+                    let input: Vec<Llr> = llrs.iter().map(|&v| Llr::new(v)).collect();
+                    self.decode_siso(&input)
+                })
+                .collect()),
         }
     }
 
     fn is_gpu(&self) -> bool {
         #[cfg(feature = "hip")]
         {
-            matches!(self, SisoEngine::GpuBcjr(_))
+            matches!(self, SisoEngine::GpuBcjr { .. })
         }
         #[cfg(not(feature = "hip"))]
         {
@@ -526,7 +572,10 @@ pub struct TurboDecoderConfig {
     ///
     /// When `true`, the turbo decoder batches all row (or column) SISO calls
     /// into a single GPU kernel launch. Requires the `hip` feature and an AMD
-    /// GPU with ROCm. Takes precedence over `use_bcjr`.
+    /// GPU with ROCm. Takes precedence over `use_bcjr`. A recoverable HIP
+    /// failure selects the CPU BCJR decoder, which decodes to the same output;
+    /// [`TurboDecoder::try_new`] and [`TurboDecoder::try_decode`] return the
+    /// other HIP failures.
     #[cfg(feature = "hip")]
     pub use_gpu_bcjr: bool,
 }
@@ -599,27 +648,50 @@ pub struct TurboDecoder<C: ProductComponent> {
 impl<C: ProductComponent + Clone> TurboDecoder<C> {
     /// Creates a turbo decoder for the given component code, with the SISO
     /// engine (SOGRAND, BCJR, or GPU-BCJR) selected by `config`.
+    ///
+    /// # Panics
+    ///
+    /// With `hip`, panics on a fatal GPU initialization error. `try_new`
+    /// returns that error to the caller.
     pub fn new(component: C, config: TurboDecoderConfig) -> Self {
-        #[cfg(feature = "hip")]
-        let use_gpu = config.use_gpu_bcjr;
-        #[cfg(not(feature = "hip"))]
-        let use_gpu = false;
+        Self::build(component, config)
+            .unwrap_or_else(|error| panic!("GPU BCJR initialization failed: {error}"))
+    }
 
-        let siso = if use_gpu {
-            #[cfg(feature = "hip")]
-            {
-                let h = component.comp_parity_check();
-                let h_cols = gf2_kernels_hip::extract_h_cols(h);
-                let n = component.comp_n();
-                let k = component.comp_k();
-                SisoEngine::GpuBcjr(
-                    gf2_kernels_hip::GpuBcjrBatch::new(&h_cols, n, k, n)
-                        .expect("Failed to initialize GPU BCJR"),
-                )
-            }
-            #[cfg(not(feature = "hip"))]
-            unreachable!()
-        } else if config.use_bcjr {
+    /// Creates a turbo decoder as [`new`](Self::new) does, returning a fatal
+    /// HIP failure of the GPU BCJR initialization as a value.
+    ///
+    /// Device memory exhaustion or an unsupported architecture selects CPU BCJR.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`HipError`](gf2_kernels_hip::HipError) that
+    /// [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable) rejects
+    /// when `config.use_gpu_bcjr` is set, including a missing device or a
+    /// fatal driver status.
+    #[cfg(feature = "hip")]
+    pub fn try_new(
+        component: C,
+        config: TurboDecoderConfig,
+    ) -> Result<Self, gf2_kernels_hip::HipError> {
+        Self::build(component, config)
+    }
+
+    fn build(component: C, config: TurboDecoderConfig) -> Result<Self, DeviceError> {
+        #[cfg(feature = "hip")]
+        if config.use_gpu_bcjr {
+            let h = component.comp_parity_check();
+            let n = component.comp_n();
+            let device = gf2_kernels_hip::GpuBcjrBatch::new(
+                &gf2_kernels_hip::extract_h_cols(h),
+                n,
+                component.comp_k(),
+                n,
+            );
+            let siso = gpu_bcjr_engine(device, h)?;
+            return Ok(Self::with_engine(component, config, siso));
+        }
+        let siso = if config.use_bcjr {
             SisoEngine::Bcjr(BcjrDecoder::new(component.comp_parity_check()))
         } else {
             let h = component.comp_parity_check().clone();
@@ -634,6 +706,10 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
             let orbgrand = OrbGrand::new(h, orb_config);
             SisoEngine::SoGrand(SoGrand::new(orbgrand))
         };
+        Ok(Self::with_engine(component, config, siso))
+    }
+
+    fn with_engine(component: C, config: TurboDecoderConfig, siso: SisoEngine) -> Self {
         let product_code = ProductCode::new(component.clone());
         Self {
             component,
@@ -650,12 +726,41 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     ///
     /// Panics if `channel_llrs.len() != n^2`.
     /// Panics if any LLR has a NaN magnitude and at least one iteration runs.
+    /// With `hip`, panics on a fatal GPU decode error. `try_decode`
+    /// returns that error to the caller.
     ///
     /// # Complexity
     ///
     /// O(I * n * S) where I is the number of iteration pairs, n is the
     /// component code length, and S is the per-component SISO cost.
     pub fn decode(&self, channel_llrs: &[Llr]) -> TurboDecoderResult {
+        self.run(channel_llrs)
+            .unwrap_or_else(|error| panic!("GPU BCJR decode failed: {error}"))
+    }
+
+    /// Decodes as [`decode`](Self::decode) does, returning a fatal HIP failure
+    /// of a GPU BCJR batch as a value.
+    ///
+    /// A batch whose device decode fails recoverably is decoded on the CPU
+    /// BCJR decoder, which yields the same output.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`HipError`](gf2_kernels_hip::HipError) that
+    /// [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable) rejects.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the other conditions of [`decode`](Self::decode).
+    #[cfg(feature = "hip")]
+    pub fn try_decode(
+        &self,
+        channel_llrs: &[Llr],
+    ) -> Result<TurboDecoderResult, gf2_kernels_hip::HipError> {
+        self.run(channel_llrs)
+    }
+
+    fn run(&self, channel_llrs: &[Llr]) -> Result<TurboDecoderResult, DeviceError> {
         let n = self.component.comp_n();
         let k = self.component.comp_k();
         let n_sq = n * n;
@@ -680,7 +785,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 let row_inputs: Vec<Vec<f32>> = (0..n)
                     .map(|i| (0..n).map(|j| l_ch[i][j] + l_a[i][j]).collect())
                     .collect();
-                let results = self.siso.decode_siso_batch(&row_inputs);
+                let results = self.siso.decode_siso_batch(&row_inputs)?;
                 for (i, siso_result) in results.into_iter().enumerate() {
                     total_queries += siso_result.query_count;
                     for (j, app_llr) in siso_result.app_llrs.iter().enumerate() {
@@ -716,13 +821,13 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
 
             if !self.config.no_early_termination && self.check_early_termination(&l_app_row) {
                 let decoded = self.extract_decoded_message(&l_app_row);
-                return TurboDecoderResult {
+                return Ok(TurboDecoderResult {
                     decoded_bits: decoded,
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
                     queries_per_bit: total_queries as f64 / (k * k) as f64,
-                };
+                });
             }
 
             let alpha = if let Some(a_final) = self.config.alpha_final {
@@ -742,7 +847,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 let col_inputs: Vec<Vec<f32>> = (0..n)
                     .map(|j| (0..n).map(|i| l_ch[i][j] + l_a[i][j]).collect())
                     .collect();
-                let results = self.siso.decode_siso_batch(&col_inputs);
+                let results = self.siso.decode_siso_batch(&col_inputs)?;
                 for (j, siso_result) in results.into_iter().enumerate() {
                     total_queries += siso_result.query_count;
                     for (i, app_llr) in siso_result.app_llrs.iter().enumerate() {
@@ -777,13 +882,13 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
 
             if !self.config.no_early_termination && self.check_early_termination(&l_app_col) {
                 let decoded = self.extract_decoded_message(&l_app_col);
-                return TurboDecoderResult {
+                return Ok(TurboDecoderResult {
                     decoded_bits: decoded,
                     iterations: iteration + 1,
                     converged: true,
                     total_queries,
                     queries_per_bit: total_queries as f64 / (k * k) as f64,
-                };
+                });
             }
 
             for i in 0..n {
@@ -798,13 +903,13 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
             .collect();
         let decoded = self.extract_decoded_message(&final_llrs);
 
-        TurboDecoderResult {
+        Ok(TurboDecoderResult {
             decoded_bits: decoded,
             iterations: self.config.max_iterations,
             converged: false,
             total_queries,
             queries_per_bit: total_queries as f64 / (k * k) as f64,
-        }
+        })
     }
 
     /// Checks if the hard decision on the given LLR matrix forms a valid product codeword.
@@ -1817,5 +1922,149 @@ mod additional_component_tests {
         let cw = product.encode(&msg);
         assert_eq!(cw.len(), 32 * 32);
         assert_eq!(cw.count_ones(), 0);
+    }
+
+    /// The GPU BCJR engine's answer to a HIP failure, at initialization and
+    /// per batch, driven by a synthesized `HipError`. These need no device.
+    #[cfg(feature = "hip")]
+    mod gpu_bcjr_failure {
+        use super::*;
+        use gf2_kernels_hip::HipError;
+
+        fn recoverable_failures() -> [HipError; 2] {
+            [
+                HipError::OutOfMemory {
+                    device_id: 0,
+                    bytes_requested: 1 << 40,
+                },
+                HipError::UnsupportedArch {
+                    gcn_arch_name: "gfx908".to_owned(),
+                },
+            ]
+        }
+
+        fn fatal_failures() -> [HipError; 2] {
+            [
+                HipError::Hip {
+                    code: 700,
+                    context: "hipDeviceSynchronize",
+                },
+                HipError::NoDevice,
+            ]
+        }
+
+        /// A nonzero codeword's LLRs with varied confidence and four weak
+        /// sign errors, so the turbo loop runs several half-iterations.
+        fn noisy_llrs(product: &ProductCode<ExtendedBchComponent>) -> Vec<Llr> {
+            let mut msg = BitVec::zeros(product.k());
+            for bit in [0, 1, 10, 57, 99] {
+                msg.set(bit, true);
+            }
+            let cw = product.encode(&msg);
+            (0..cw.len())
+                .map(|i| {
+                    let magnitude = 1.0 + (i % 5) as f32 * 0.5;
+                    let sign = if cw.get(i) { -1.0 } else { 1.0 };
+                    if [3, 40, 77, 130].contains(&i) {
+                        Llr::new(-0.5 * sign)
+                    } else {
+                        Llr::new(magnitude * sign)
+                    }
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_recoverable_initialization_failure_decodes_like_the_cpu_decoder() {
+            let component = ExtendedBchComponent::ebch_16_11();
+            let product = ProductCode::new(component.clone());
+            let gpu_config = TurboDecoderConfig {
+                max_iterations: 8,
+                use_bcjr: false,
+                use_gpu_bcjr: true,
+                ..TurboDecoderConfig::default()
+            };
+            let cpu = TurboDecoder::new(
+                component.clone(),
+                TurboDecoderConfig {
+                    use_bcjr: true,
+                    use_gpu_bcjr: false,
+                    ..gpu_config.clone()
+                },
+            );
+            let llrs = noisy_llrs(&product);
+            let expected = cpu.decode(&llrs);
+
+            for failure in recoverable_failures() {
+                let siso = gpu_bcjr_engine(Err(failure), component.comp_parity_check())
+                    .expect("a recoverable failure selects the CPU path");
+                let decoder =
+                    TurboDecoder::with_engine(component.clone(), gpu_config.clone(), siso);
+                let result = decoder
+                    .try_decode(&llrs)
+                    .expect("the CPU path reports no device failure");
+
+                assert_eq!(result.decoded_bits, expected.decoded_bits);
+                assert_eq!(result.iterations, expected.iterations);
+                assert_eq!(result.converged, expected.converged);
+            }
+        }
+
+        #[test]
+        fn a_fatal_initialization_failure_is_returned() {
+            let component = ExtendedBchComponent::ebch_16_11();
+            for failure in fatal_failures() {
+                let code = failure.code();
+                let result = gpu_bcjr_engine(Err(failure), component.comp_parity_check());
+                assert!(
+                    matches!(&result, Err(error) if error.code() == code),
+                    "HIP error {code} stays explicit"
+                );
+            }
+        }
+
+        fn row_inputs() -> Vec<Vec<f32>> {
+            (0..16)
+                .map(|row| {
+                    (0..16)
+                        .map(|col| if (row + col) % 7 == 0 { -1.5 } else { 2.0 })
+                        .collect()
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_recoverable_batch_failure_decodes_the_batch_on_the_cpu() {
+            let component = ExtendedBchComponent::ebch_16_11();
+            let cpu = BcjrDecoder::new(component.comp_parity_check());
+            let inputs = row_inputs();
+
+            for failure in recoverable_failures() {
+                let results = gpu_batch_or_cpu(Err(failure), &cpu, &inputs)
+                    .expect("a recoverable failure selects the CPU path");
+
+                assert_eq!(results.len(), inputs.len());
+                for (result, input) in results.iter().zip(&inputs) {
+                    let llrs: Vec<Llr> = input.iter().map(|&v| Llr::new(v)).collect();
+                    let expected = cpu.decode_siso(&llrs);
+                    assert_eq!(result.app_llrs, expected.app_llrs);
+                    assert_eq!(result.extrinsic_llrs, expected.extrinsic_llrs);
+                }
+            }
+        }
+
+        #[test]
+        fn a_fatal_batch_failure_is_returned() {
+            let component = ExtendedBchComponent::ebch_16_11();
+            let cpu = BcjrDecoder::new(component.comp_parity_check());
+            for failure in fatal_failures() {
+                let code = failure.code();
+                let result = gpu_batch_or_cpu(Err(failure), &cpu, &row_inputs());
+                assert!(
+                    matches!(&result, Err(error) if error.code() == code),
+                    "HIP error {code} stays explicit"
+                );
+            }
+        }
     }
 }

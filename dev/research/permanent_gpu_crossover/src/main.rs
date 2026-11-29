@@ -89,7 +89,8 @@ mod harness {
     fn time_gpu_batch(matrices: &[Bipedal3Matrix]) -> (f64, f64) {
         let m = matrices.len();
         let t0 = Instant::now();
-        let _ = std::hint::black_box(permanent_batch_bipedal3(matrices));
+        let _ =
+            std::hint::black_box(permanent_batch_bipedal3(matrices).expect("GPU permanent batch"));
         let elapsed = t0.elapsed().as_secs_f64();
         let pps = m as f64 / elapsed;
         (elapsed, pps)

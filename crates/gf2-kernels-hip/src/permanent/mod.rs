@@ -1677,221 +1677,152 @@ pub fn dispatch_permanent_batch_instrumented<'a>(
     Ok(dispatch)
 }
 
+/// Default-stream batch launch of one prime-specific permanent kernel, with
+/// the signature of [`compute_permanent_gf3_batch`].
+type PermanentBatchLaunch = unsafe fn(*const u8, c_int, c_int, *mut u64) -> c_int;
+
+/// Uploads `m` row-major `n×n` byte matrices, runs `launch` on the default
+/// stream, and returns the `m` permanents. `name` prefixes every panic message.
+fn permanent_batch_dispatch(
+    name: &str,
+    launch: PermanentBatchLaunch,
+    launch_context: &'static str,
+    host_matrices: &[u8],
+    n: usize,
+    m: usize,
+) -> Result<Vec<u64>, HipError> {
+    assert!(
+        (1..=63).contains(&n),
+        "{name}: n must be in 1..=63, got n = {n}"
+    );
+    assert!(m >= 1, "{name}: m must be >= 1");
+    let batch_size = c_int::try_from(m).expect("permanent batch size exceeds c_int");
+    let bytes = m
+        .checked_mul(n * n)
+        .expect("permanent batch byte count exceeds usize");
+    assert_eq!(
+        host_matrices.len(),
+        bytes,
+        "{name}: matrix batch size mismatch"
+    );
+
+    let d_mat = crate::host::DeviceBuffer::<u8>::new(bytes, 0)?;
+    let d_out = crate::host::DeviceBuffer::<u64>::new(m, 0)?;
+    d_mat.copy_from_host(host_matrices)?;
+
+    // SAFETY: d_mat and d_out are live device allocations of `m * n * n`
+    // bytes and `m` words, and `n` and `m` are validated above. The pointers
+    // are device-only and not dereferenced on the host.
+    crate::check_hip(
+        unsafe {
+            launch(
+                d_mat.as_ptr().cast(),
+                n as c_int,
+                batch_size,
+                d_out.as_mut_ptr().cast(),
+            )
+        },
+        launch_context,
+    )?;
+    // SAFETY: hipDeviceSynchronize has no preconditions.
+    crate::check_hip(
+        unsafe { crate::ffi::hip_device_synchronize() },
+        "hipDeviceSynchronize",
+    )?;
+
+    let mut out = vec![0u64; m];
+    d_out.copy_to_host(&mut out)?;
+    Ok(out)
+}
+
 /// Runs the F_3 permanent GPU kernel on `m` row-major `n×n` matrices of GF(3)
 /// values (`0..=2`) and returns the `m` permanents modulo 3.
 ///
+/// # Errors
+///
+/// Returns the [`HipError`] of the first failing HIP call; an exhausted
+/// device is [`HipError::OutOfMemory`].
+///
 /// # Panics
 ///
-/// Panics if any HIP runtime call returns a non-zero error code, if `n` is
-/// outside `1..=63`, if `m == 0`, or if `host_matrices.len() != m * n * n`.
+/// Panics if `n` is outside `1..=63`, `m` is outside `1..=i32::MAX`,
+/// or `host_matrices.len()` differs from the required `m * n * n` bytes.
 ///
 /// # Complexity
 ///
 /// `O(n · 2^n)` GPU work per matrix.
-pub fn permanent_gf3_batch_dispatch(host_matrices: &[u8], n: usize, m: usize) -> Vec<u64> {
-    assert!(
-        (1..=63).contains(&n),
-        "permanent_gf3_batch_dispatch: n must be in 1..=63, got n = {n}"
-    );
-    assert!(m >= 1, "permanent_gf3_batch_dispatch: m must be >= 1");
-    assert_eq!(
-        host_matrices.len(),
-        m * n * n,
-        "permanent_gf3_batch_dispatch: host_matrices.len() ({}) != m * n * n ({})",
-        host_matrices.len(),
-        m * n * n
-    );
-
-    let total_bytes = m * n * n;
-    let out_bytes = m * std::mem::size_of::<u64>();
-
-    let d_mat = crate::DecoderDeviceBuffer::new(total_bytes)
-        .unwrap_or_else(|e| panic!("permanent_gf3_batch_dispatch: {e}"));
-    let d_out = crate::DecoderDeviceBuffer::new(out_bytes)
-        .unwrap_or_else(|e| panic!("permanent_gf3_batch_dispatch: {e}"));
-
-    d_mat
-        .copy_from_host(host_matrices)
-        .unwrap_or_else(|e| panic!("permanent_gf3_batch_dispatch: H2D copy failed: {e}"));
-
-    // SAFETY: d_mat and d_out are valid device allocations. n and m are
-    // validated above. The FFI pointers are device-only and not
-    // dereferenced on the host.
-    let rc = unsafe {
-        compute_permanent_gf3_batch(
-            d_mat.as_ptr() as *const u8,
-            n as c_int,
-            m as c_int,
-            d_out.as_mut_ptr() as *mut u64,
-        )
-    };
-    assert_eq!(
-        rc, 0,
-        "permanent_gf3_batch_dispatch: compute_permanent_gf3_batch returned HIP error {rc}"
-    );
-
-    // SAFETY: hipDeviceSynchronize has no preconditions.
-    let rc = unsafe { crate::ffi::hip_device_synchronize() };
-    assert_eq!(
-        rc, 0,
-        "permanent_gf3_batch_dispatch: hipDeviceSynchronize returned HIP error {rc}"
-    );
-
-    let mut out = vec![0u64; m];
-    // SAFETY: `out` is a host-allocated Vec<u64>; reinterpreting as &mut [u8] is
-    // safe because u64 has no padding.
-    let out_bytes_slice = unsafe {
-        std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, m * std::mem::size_of::<u64>())
-    };
-    d_out
-        .copy_to_host(out_bytes_slice)
-        .unwrap_or_else(|e| panic!("permanent_gf3_batch_dispatch: D2H copy failed: {e}"));
-
-    out
+pub fn permanent_gf3_batch_dispatch(
+    host_matrices: &[u8],
+    n: usize,
+    m: usize,
+) -> Result<Vec<u64>, HipError> {
+    permanent_batch_dispatch(
+        "permanent_gf3_batch_dispatch",
+        compute_permanent_gf3_batch,
+        "compute_permanent_gf3_batch",
+        host_matrices,
+        n,
+        m,
+    )
 }
 
 /// Runs the F_5 permanent GPU kernel on `m` row-major `n×n` matrices of GF(5)
 /// values (`0..=4`) and returns the `m` permanents modulo 5.
 ///
+/// # Errors
+///
+/// As for [`permanent_gf3_batch_dispatch`].
+///
 /// # Panics
 ///
-/// Panics if any HIP runtime call returns a non-zero error code, if `n` is
-/// outside `1..=63`, if `m == 0`, or if `host_matrices.len() != m * n * n`.
+/// As for [`permanent_gf3_batch_dispatch`].
 ///
 /// # Complexity
 ///
 /// `O(n · 2^n)` GPU work per matrix.
-pub fn permanent_gf5_batch_dispatch(host_matrices: &[u8], n: usize, m: usize) -> Vec<u64> {
-    assert!(
-        (1..=63).contains(&n),
-        "permanent_gf5_batch_dispatch: n must be in 1..=63, got n = {n}"
-    );
-    assert!(m >= 1, "permanent_gf5_batch_dispatch: m must be >= 1");
-    assert_eq!(
-        host_matrices.len(),
-        m * n * n,
-        "permanent_gf5_batch_dispatch: host_matrices.len() ({}) != m * n * n ({})",
-        host_matrices.len(),
-        m * n * n
-    );
-
-    let total_bytes = m * n * n;
-    let out_bytes = m * std::mem::size_of::<u64>();
-
-    let d_mat = crate::DecoderDeviceBuffer::new(total_bytes)
-        .unwrap_or_else(|e| panic!("permanent_gf5_batch_dispatch: {e}"));
-    let d_out = crate::DecoderDeviceBuffer::new(out_bytes)
-        .unwrap_or_else(|e| panic!("permanent_gf5_batch_dispatch: {e}"));
-
-    d_mat
-        .copy_from_host(host_matrices)
-        .unwrap_or_else(|e| panic!("permanent_gf5_batch_dispatch: H2D copy failed: {e}"));
-
-    // SAFETY: d_mat and d_out are valid device allocations; n, m validated.
-    let rc = unsafe {
-        compute_permanent_gf5_batch(
-            d_mat.as_ptr() as *const u8,
-            n as c_int,
-            m as c_int,
-            d_out.as_mut_ptr() as *mut u64,
-        )
-    };
-    assert_eq!(
-        rc, 0,
-        "permanent_gf5_batch_dispatch: compute_permanent_gf5_batch returned HIP error {rc}"
-    );
-
-    // SAFETY: hipDeviceSynchronize has no preconditions.
-    let rc = unsafe { crate::ffi::hip_device_synchronize() };
-    assert_eq!(
-        rc, 0,
-        "permanent_gf5_batch_dispatch: hipDeviceSynchronize returned HIP error {rc}"
-    );
-
-    let mut out = vec![0u64; m];
-    // SAFETY: reinterpreting Vec<u64> as &mut [u8] is safe (no padding in u64).
-    let out_bytes_slice = unsafe {
-        std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, m * std::mem::size_of::<u64>())
-    };
-    d_out
-        .copy_to_host(out_bytes_slice)
-        .unwrap_or_else(|e| panic!("permanent_gf5_batch_dispatch: D2H copy failed: {e}"));
-
-    out
+pub fn permanent_gf5_batch_dispatch(
+    host_matrices: &[u8],
+    n: usize,
+    m: usize,
+) -> Result<Vec<u64>, HipError> {
+    permanent_batch_dispatch(
+        "permanent_gf5_batch_dispatch",
+        compute_permanent_gf5_batch,
+        "compute_permanent_gf5_batch",
+        host_matrices,
+        n,
+        m,
+    )
 }
 
 /// Runs the F_7 permanent GPU kernel on `m` row-major `n×n` matrices of GF(7)
 /// values (`0..=6`) and returns the `m` permanents modulo 7.
 ///
+/// # Errors
+///
+/// As for [`permanent_gf3_batch_dispatch`]; the launch also fails with a
+/// [`HipError::Hip`] unless [`init_permanent_gf7`] has succeeded.
+///
 /// # Panics
 ///
-/// Panics if [`init_permanent_gf7`] has not succeeded, if any HIP runtime
-/// call returns a non-zero error code, if `n` is outside `1..=63`, if
-/// `m == 0`, or if `host_matrices.len() != m * n * n`.
+/// As for [`permanent_gf3_batch_dispatch`].
 ///
 /// # Complexity
 ///
 /// `O(n · 2^n)` GPU work per matrix.
-pub fn permanent_gf7_batch_dispatch(host_matrices: &[u8], n: usize, m: usize) -> Vec<u64> {
-    assert!(
-        (1..=63).contains(&n),
-        "permanent_gf7_batch_dispatch: n must be in 1..=63, got n = {n}"
-    );
-    assert!(m >= 1, "permanent_gf7_batch_dispatch: m must be >= 1");
-    assert_eq!(
-        host_matrices.len(),
-        m * n * n,
-        "permanent_gf7_batch_dispatch: host_matrices.len() ({}) != m * n * n ({})",
-        host_matrices.len(),
-        m * n * n
-    );
-
-    let total_bytes = m * n * n;
-    let out_bytes = m * std::mem::size_of::<u64>();
-
-    let d_mat = crate::DecoderDeviceBuffer::new(total_bytes)
-        .unwrap_or_else(|e| panic!("permanent_gf7_batch_dispatch: {e}"));
-    let d_out = crate::DecoderDeviceBuffer::new(out_bytes)
-        .unwrap_or_else(|e| panic!("permanent_gf7_batch_dispatch: {e}"));
-
-    d_mat
-        .copy_from_host(host_matrices)
-        .unwrap_or_else(|e| panic!("permanent_gf7_batch_dispatch: H2D copy failed: {e}"));
-
-    // SAFETY: d_mat and d_out are valid device allocations; n, m validated.
-    // init_permanent_gf7 must have been called; compute_permanent_gf7_batch
-    // checks the memoised GF7_INIT_RC and returns non-zero if not done.
-    let rc = unsafe {
-        compute_permanent_gf7_batch(
-            d_mat.as_ptr() as *const u8,
-            n as c_int,
-            m as c_int,
-            d_out.as_mut_ptr() as *mut u64,
-        )
-    };
-    assert_eq!(
-        rc, 0,
-        "permanent_gf7_batch_dispatch: compute_permanent_gf7_batch returned HIP error {rc}. \
-         Ensure init_permanent_gf7 was called successfully first."
-    );
-
-    // SAFETY: hipDeviceSynchronize has no preconditions.
-    let rc = unsafe { crate::ffi::hip_device_synchronize() };
-    assert_eq!(
-        rc, 0,
-        "permanent_gf7_batch_dispatch: hipDeviceSynchronize returned HIP error {rc}"
-    );
-
-    let mut out = vec![0u64; m];
-    // SAFETY: reinterpreting Vec<u64> as &mut [u8] is safe (no padding in u64).
-    let out_bytes_slice = unsafe {
-        std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, m * std::mem::size_of::<u64>())
-    };
-    d_out
-        .copy_to_host(out_bytes_slice)
-        .unwrap_or_else(|e| panic!("permanent_gf7_batch_dispatch: D2H copy failed: {e}"));
-
-    out
+pub fn permanent_gf7_batch_dispatch(
+    host_matrices: &[u8],
+    n: usize,
+    m: usize,
+) -> Result<Vec<u64>, HipError> {
+    permanent_batch_dispatch(
+        "permanent_gf7_batch_dispatch",
+        compute_permanent_gf7_batch,
+        "compute_permanent_gf7_batch",
+        host_matrices,
+        n,
+        m,
+    )
 }
 
 #[cfg(test)]
