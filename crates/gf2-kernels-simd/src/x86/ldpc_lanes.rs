@@ -87,6 +87,8 @@ fn lane_variable_step_avx2(
     );
 }
 
+/// # Safety
+/// The host must support AVX2.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn load(lanes: &F32x8) -> __m256 {
@@ -95,6 +97,8 @@ fn load(lanes: &F32x8) -> __m256 {
     unsafe { _mm256_load_ps(lanes.0.as_ptr()) }
 }
 
+/// # Safety
+/// The host must support AVX2.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn store(lanes: &mut F32x8, value: __m256) {
@@ -104,6 +108,9 @@ fn store(lanes: &mut F32x8, value: __m256) {
 }
 
 /// The sign bit in each lane whose value is not `>= 0.0`.
+///
+/// # Safety
+/// The host must support AVX2.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn negative_sign(value: __m256) -> __m256 {
@@ -165,6 +172,9 @@ unsafe fn lane_check_step_avx2_unchecked(
 /// One check of equally many `inputs` and `outputs`. `finish` maps the
 /// excluded minimum, which is never NaN and never negative, and the sign bit
 /// of the output to the output.
+///
+/// # Safety
+/// The host must support AVX2.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn check_row(inputs: &[F32x8], outputs: &mut [F32x8], finish: impl Fn(__m256, __m256) -> __m256) {

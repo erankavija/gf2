@@ -29,6 +29,9 @@ fn update_layer_avx2(
 }
 
 /// Scales and saturates 32 magnitudes in `0..=127`, as `LayerParams::scale`.
+///
+/// # Safety
+/// The host must support AVX2.
 #[target_feature(enable = "avx2")]
 fn scale(params: LayerParams, magnitude: __m256i) -> __m256i {
     let scaled = match params.rule() {
