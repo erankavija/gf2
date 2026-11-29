@@ -15,8 +15,10 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "sim-observability")]
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "sim-observability")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -186,7 +188,7 @@ impl SnrCheckpoint {
 /// iteration limit and RNG seed. Output and observability paths are excluded,
 /// so changing them keeps a checkpoint directory valid.
 #[cfg(feature = "sim-observability")]
-fn compute_config_hash(config: &SimulationConfig) -> String {
+fn compute_config_hash(config: &SimulationConfig, seed: Option<u64>) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&(config.eb_n0_range_db.len() as u64).to_le_bytes());
     for &v in &config.eb_n0_range_db {
@@ -196,9 +198,9 @@ fn compute_config_hash(config: &SimulationConfig) -> String {
     hasher.update(&(config.max_frames as u64).to_le_bytes());
     hasher.update(&(config.max_decoder_iterations as u64).to_le_bytes());
     // The tag byte distinguishes `None` from `Some(0)`.
-    let seed_tag: u8 = if config.rng_seed.is_some() { 1 } else { 0 };
+    let seed_tag: u8 = if seed.is_some() { 1 } else { 0 };
     hasher.update(&[seed_tag]);
-    hasher.update(&config.rng_seed.unwrap_or(0).to_le_bytes());
+    hasher.update(&seed.unwrap_or(0).to_le_bytes());
     let hash = hasher.finalize();
     format!("blake3:{}", hash.to_hex())
 }
@@ -250,16 +252,35 @@ fn load_checkpoint(path: &Path, expected_hash: &str) -> Option<SnrCheckpoint> {
 /// Compares `config_hash.txt` in `dir` against `current_hash`, creating the
 /// directory and the file when absent. Returns an error message on mismatch.
 #[cfg(feature = "sim-observability")]
-fn validate_checkpoint_dir(dir: &Path, current_hash: &str) -> Result<(), String> {
-    if !dir.exists() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("Cannot create checkpoint directory {}: {e}", dir.display()))?;
-        std::fs::write(config_hash_path(dir), current_hash)
-            .map_err(|e| format!("Cannot write config_hash.txt: {e}"))?;
-        return Ok(());
-    }
+fn validate_checkpoint_dir(
+    dir: &Path,
+    current_hash: &str,
+    config: &SimulationConfig,
+    owned_seed: Option<u64>,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Cannot create checkpoint directory {}: {e}", dir.display()))?;
     let hash_file = config_hash_path(dir);
     if !hash_file.exists() {
+        // A missing directory marker may be reconstructed only after checking
+        // the identities in the surviving per-point checkpoints.
+        if owned_seed.is_some() {
+            for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("snr_") && n.ends_with(".json"))
+                {
+                    if load_checkpoint(&path, current_hash).is_none() {
+                        return Err(format!(
+                            "Cannot recover the RNG identity of {}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+        }
         std::fs::write(&hash_file, current_hash)
             .map_err(|e| format!("Cannot write config_hash.txt: {e}"))?;
         return Ok(());
@@ -268,9 +289,12 @@ fn validate_checkpoint_dir(dir: &Path, current_hash: &str) -> Result<(), String>
         .map_err(|e| format!("Cannot read config_hash.txt: {e}"))?;
     let stored = stored.trim();
     if stored != current_hash {
+        if owned_seed.is_some() && stored == compute_config_hash(config, None) {
+            return Err("Checkpoint directory config hash mismatch: the stored identity has no RNG seed. Start a fresh run in another directory.".into());
+        }
         return Err(format!(
             "Checkpoint directory config hash mismatch.\n  stored:  {stored}\n  current: {current_hash}\n\
-             Change checkpoint_dir or delete the directory to start fresh.",
+             Resume with the original configuration and logged seed, or choose another checkpoint directory.",
         ));
     }
     Ok(())
@@ -326,6 +350,18 @@ fn completed_checkpoint(
         );
         ckpt.result(ckpt.eb_n0_db)
     })
+}
+
+#[cfg(feature = "sim-observability")]
+fn start_campaign(config_hash: &str, seed: Option<u64>) -> tracing::span::EnteredSpan {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_nanos());
+    let run_uuid = format!("{:032x}", now ^ u128::from(seed.unwrap_or_default()));
+    let rng_source = if seed.is_some() { "runner" } else { "caller" };
+    let guard = tracing::info_span!("campaign", config_hash, run_uuid, rng_source, seed).entered();
+    tracing::info!(name: "campaign_start", event_type = "campaign_start", config_hash, run_uuid, rng_source, seed);
+    guard
 }
 
 /// Installs a JSON-lines tracing subscriber appending to
@@ -499,9 +535,10 @@ pub struct SimulationConfig {
     /// Maximum decoder iterations for iterative decoders.
     pub max_decoder_iterations: usize,
 
-    /// RNG seed of the coded runners; the uncoded runners draw from the
-    /// caller's RNG. When `None`, coded runners seed from `rand::thread_rng()`.
-    /// [`SimulationConfig::quick_test`] sets a fixed seed.
+    /// Base seed of the coded runners. With `None` they draw one seed, print
+    /// it to stderr and include it in the campaign trace. Supply that seed
+    /// to replay the same configuration or resume its CSV rows. Uncoded runners consume the
+    /// caller's RNG directly.
     pub rng_seed: Option<u64>,
 
     /// Result file of the coded runners. A `.json` path is written once at
@@ -516,22 +553,22 @@ pub struct SimulationConfig {
     /// directory records the BLAKE3 hash of this configuration; the runner
     /// panics when the directory cannot be created or a stored hash differs.
     ///
-    /// The sequential coded runners write checkpoints only when
-    /// [`rng_seed`](Self::rng_seed) is `Some`.
+    /// Coded checkpoints bind the actual base seed. Resume a run started
+    /// with `rng_seed = None` by supplying its logged seed. A coded checkpoint
+    /// whose hash identifies no seed requires a fresh checkpoint directory.
     pub checkpoint_dir: Option<PathBuf>,
 
     /// Path for JSON-lines tracing output (`sim-observability` feature),
     /// opened in append mode.
     ///
-    /// Each campaign writes a `campaign_start` record, an `snr_completed`
-    /// record per SNR point, and `heartbeat` records at the cadence of
-    /// [`heartbeat_every_frames`](Self::heartbeat_every_frames).
+    /// The `campaign_start` record identifies a runner-owned RNG by its base
+    /// seed. An uncoded runner records `rng_source = "caller"`; reproducing
+    /// its stream requires the caller's initial RNG state.
     pub tracing_log_path: Option<PathBuf>,
 
     /// Within-SNR heartbeat cadence in frames (`sim-observability` feature).
     ///
-    /// When `Some(n)`, the sequential coded runners with a set
-    /// [`rng_seed`](Self::rng_seed) and a set
+    /// When `Some(n)`, sequential coded runners with a set
     /// [`tracing_log_path`](Self::tracing_log_path) or
     /// [`checkpoint_dir`](Self::checkpoint_dir) emit a `heartbeat` tracing
     /// event every `n` frames and, with `checkpoint_dir`, write an intermediate
@@ -545,10 +582,10 @@ pub const QUICK_TEST_SEED: u64 = 0x51C4_7E57;
 
 impl SimulationConfig {
     #[cfg(feature = "sim-observability")]
-    fn checkpoint_hash(&self) -> String {
-        let hash = compute_config_hash(self);
+    fn checkpoint_hash(&self, owned_seed: Option<u64>) -> String {
+        let hash = compute_config_hash(self, owned_seed.or(self.rng_seed));
         if let Some(dir) = &self.checkpoint_dir {
-            validate_checkpoint_dir(dir, &hash).unwrap_or_else(|e| panic!("{e}"));
+            validate_checkpoint_dir(dir, &hash, self, owned_seed).unwrap_or_else(|e| panic!("{e}"));
         }
         hash
     }
@@ -592,12 +629,12 @@ impl SimulationConfig {
         }
     }
 
-    /// Seeds from `rng_seed`, or from `thread_rng()` when it is `None`.
-    fn make_rng(&self) -> StdRng {
-        match self.rng_seed {
-            Some(seed) => StdRng::seed_from_u64(seed),
-            None => StdRng::seed_from_u64(rand::thread_rng().gen()),
-        }
+    fn base_seed(&self) -> u64 {
+        self.rng_seed.unwrap_or_else(|| {
+            let seed = rand::random();
+            eprintln!("Simulation seed: {seed}");
+            seed
+        })
     }
 }
 
@@ -836,40 +873,11 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
     rng: &mut R,
 ) -> Vec<SimulationResult> {
     #[cfg(feature = "sim-observability")]
+    let config_hash = config.checkpoint_hash(None);
+    #[cfg(feature = "sim-observability")]
     let _tracing_guard = setup_tracing_guard(config);
-
     #[cfg(feature = "sim-observability")]
-    let _campaign_guard = {
-        use std::time::SystemTime;
-        let config_hash = compute_config_hash(config);
-        let run_uuid = {
-            let t = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            format!("{:032x}", t ^ (config.rng_seed.unwrap_or(0) as u128))
-        };
-        let seed_val = config.rng_seed.unwrap_or(0);
-        let guard = tracing::info_span!(
-            "campaign",
-            config_hash = %config_hash,
-            run_uuid = %run_uuid,
-            seed = seed_val,
-        )
-        .entered();
-        tracing::info!(
-            name: "campaign_start",
-            event_type = "campaign_start",
-            config_hash = %config_hash,
-            run_uuid = %run_uuid,
-            seed = seed_val,
-        );
-        guard
-    };
-
-    // Checkpoints are written at SNR-point boundaries only.
-    #[cfg(feature = "sim-observability")]
-    let config_hash = config.checkpoint_hash();
+    let _campaign_guard = start_campaign(&config_hash, None);
 
     #[cfg(feature = "sim-observability")]
     clear_interrupt();
@@ -1090,8 +1098,9 @@ impl SimulationRunner {
     }
 
     /// Runs a coded simulation in configured SNR order. `simulate` receives
-    /// the original point index and Eb/N0 for each missing result, including
-    /// when earlier points are restored. It must return that point's
+    /// the original point index, Eb/N0 and the shared base seed for each
+    /// missing result. A stochastic callback derives its randomness from that
+    /// seed and point index. It must return that point's
     /// count-derived rates and decoder averages, as in
     /// [`SimulationResult::from_coded_counts`]. A CSV row is complete at
     /// either stopping limit. Completed checkpoints take precedence over CSV.
@@ -1103,8 +1112,9 @@ impl SimulationRunner {
     /// As [`SimulationConfig::checkpoint_dir`], or if the output cannot be written.
     pub fn run_points(
         config: &SimulationConfig,
-        mut simulate: impl FnMut(usize, f64) -> SimulationResult,
+        mut simulate: impl FnMut(usize, f64, u64) -> SimulationResult,
     ) -> SimulationResults {
+        let base_seed = config.base_seed();
         let csv = config.csv_path();
         let cache = csv.map_or_else(HashMap::new, |path| {
             load_csv_results(path, |r| {
@@ -1119,8 +1129,12 @@ impl SimulationRunner {
         #[cfg(feature = "sim-observability")]
         let hash = {
             clear_interrupt();
-            config.checkpoint_hash()
+            config.checkpoint_hash(Some(base_seed))
         };
+        #[cfg(feature = "sim-observability")]
+        let _tracing_guard = setup_tracing_guard(config);
+        #[cfg(feature = "sim-observability")]
+        let _campaign_guard = start_campaign(&hash, Some(base_seed));
         let mut points = Vec::with_capacity(config.eb_n0_range_db.len());
         for (index, &db) in config.eb_n0_range_db.iter().enumerate() {
             #[cfg(feature = "sim-observability")]
@@ -1135,7 +1149,7 @@ impl SimulationRunner {
                 points.push(saved.clone());
                 continue;
             }
-            let point = simulate(index, db);
+            let point = simulate(index, db, base_seed);
             #[cfg(feature = "sim-observability")]
             save_completed_point(config, &hash, index, &point);
             if let Some(path) = csv {
@@ -1879,7 +1893,7 @@ struct SnrPointContext<'a> {
     eb_n0_db: f64,
     rate: f64,
     config: &'a SimulationConfig,
-    existing: &'a HashMap<String, SimulationResult>,
+    cached: Option<&'a SimulationResult>,
     output_path: Option<&'a Path>,
     progress_path: Option<&'a Path>,
     remaining_snr_points: &'a [f64],
@@ -1910,8 +1924,7 @@ where
     let config = ctx.config;
     let k = encoder.k();
 
-    let snr_key = format!("{:.6}", eb_n0_db);
-    if let Some(cached) = ctx.existing.get(&snr_key) {
+    if let Some(cached) = ctx.cached {
         eprintln!(
             "[{:.1} dB] RESUMED: using existing result ({} errors, {} frames)",
             eb_n0_db, cached.num_frame_errors, cached.num_frames,
@@ -2020,9 +2033,8 @@ impl ParallelResultCollector {
         }
     }
 
-    /// Stores a point restored from a completed checkpoint. Its row and log entry
+    /// Stores a point restored from a completed checkpoint or CSV row. Its row and log entry
     /// belong to the run that produced it, so no output is written.
-    #[cfg(feature = "sim-observability")]
     fn record_resumed_point(&mut self, index: usize, result: SimulationResult) {
         self.completed_points.push(CompletedPointInfo {
             eb_n0_db: result.eb_n0_db,
@@ -2110,8 +2122,8 @@ impl ParallelResultCollector {
 /// `run_with_decoder`: CSV resume, progress, incremental CSV, JSONL logging
 /// and the final file write around a per-frame `decode_frame` closure.
 ///
-/// With `sim-observability`, a set [`SimulationConfig::rng_seed`] and a set
-/// `checkpoint_dir` or `tracing_log_path`, each point runs through
+/// With `sim-observability` and a set `checkpoint_dir` or `tracing_log_path`,
+/// each point runs through
 /// `simulate_single_point_observable`.
 fn run_sequential_sweep<E, C, F>(
     encoder: &E,
@@ -2124,8 +2136,13 @@ where
     C: ChannelModel,
     F: FnMut(&[crate::llr::Llr]) -> DecoderResult,
 {
+    let base_seed = config.base_seed();
+    #[cfg(feature = "sim-observability")]
+    let config_hash = config.checkpoint_hash(Some(base_seed));
     #[cfg(feature = "sim-observability")]
     let _tracing_guard = setup_tracing_guard(config);
+    #[cfg(feature = "sim-observability")]
+    let _campaign_guard = start_campaign(&config_hash, Some(base_seed));
 
     let n = encoder.n();
     let k = encoder.k();
@@ -2138,40 +2155,8 @@ where
     let progress_path = config.output_path.as_ref().map(|p| progress_path_for(p));
 
     #[cfg(feature = "sim-observability")]
-    let config_hash = config.checkpoint_hash();
-
-    #[cfg(feature = "sim-observability")]
     clear_interrupt();
-
-    #[cfg(feature = "sim-observability")]
-    let _campaign_guard = {
-        use std::time::SystemTime;
-        let run_uuid = {
-            let t = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            format!("{:032x}", t ^ (config.rng_seed.unwrap_or(0) as u128))
-        };
-        let seed_val = config.rng_seed.unwrap_or(0);
-        let guard = tracing::info_span!(
-            "campaign",
-            config_hash = %config_hash,
-            run_uuid = %run_uuid,
-            seed = seed_val,
-        )
-        .entered();
-        tracing::info!(
-            name: "campaign_start",
-            event_type = "campaign_start",
-            config_hash = %config_hash,
-            run_uuid = %run_uuid,
-            seed = seed_val,
-        );
-        guard
-    };
-
-    let mut rng = config.make_rng();
+    let mut rng = StdRng::seed_from_u64(base_seed);
     let mut points = Vec::with_capacity(config.eb_n0_range_db.len());
     let mut completed_points: Vec<CompletedPointInfo> = Vec::new();
 
@@ -2180,6 +2165,7 @@ where
         if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
             stop_at_point_boundary();
         }
+        let cached = existing.get(&format!("{eb_n0_db:.6}"));
         let remaining_snr: Vec<f64> = config.eb_n0_range_db[point_idx + 1..].to_vec();
         let point_start = Instant::now();
 
@@ -2228,66 +2214,49 @@ where
         // Checkpoint and heartbeat resume need a seeded, seekable per-SNR ChaCha20Rng.
         #[cfg(feature = "sim-observability")]
         let sim_result = if config.checkpoint_dir.is_some() || config.tracing_log_path.is_some() {
-            if let Some(base_seed) = config.rng_seed {
-                let resume_word_pos: u128 = {
-                    #[allow(clippy::option_if_let_else)]
-                    if let Some(ref ckpt) = ckpt_resume {
-                        ckpt.rng_word_pos
-                    } else {
-                        0
-                    }
-                };
-                let resume_frames: usize = ckpt_resume.as_ref().map_or(0, |c| c.frames_completed);
-                let resume_errors: usize = ckpt_resume.as_ref().map_or(0, |c| c.errors_accumulated);
-                let resume_iters: usize = ckpt_resume.as_ref().map_or(0, |c| c.total_iterations);
-                let resume_queries: usize = ckpt_resume.as_ref().map_or(0, |c| c.total_queries);
-                let resume_bits: usize = ckpt_resume.as_ref().map_or(0, |c| c.total_bits);
-                let resume_bit_errors: usize =
-                    ckpt_resume.as_ref().map_or(0, |c| c.total_bit_errors);
-                let mut chacha = make_chacha_rng(base_seed, point_idx, resume_word_pos);
-                simulate_single_point_observable(
-                    encoder,
-                    channel,
-                    &mut chacha,
-                    eb_n0_db,
-                    rate,
-                    config,
-                    &existing,
-                    point_idx,
-                    &config_hash,
-                    resume_frames,
-                    resume_errors,
-                    resume_iters,
-                    resume_queries,
-                    resume_bits,
-                    resume_bit_errors,
-                    config.output_path.as_deref(),
-                    progress_path.as_deref(),
-                    &remaining_snr,
-                    &completed_points,
-                    &mut decode_frame,
-                )
-            } else {
-                // No seed: the plain path, without checkpoints or heartbeats.
-                let ctx = SnrPointContext {
-                    eb_n0_db,
-                    rate,
-                    config,
-                    existing: &existing,
-                    output_path: config.output_path.as_deref(),
-                    progress_path: progress_path.as_deref(),
-                    remaining_snr_points: &remaining_snr,
-                    completed_points: &completed_points,
-                    suppress_completion_side_effects: false,
-                };
-                simulate_single_point(encoder, channel, &mut rng, &ctx, &mut decode_frame)
-            }
+            let resume_word_pos: u128 = {
+                #[allow(clippy::option_if_let_else)]
+                if let Some(ref ckpt) = ckpt_resume {
+                    ckpt.rng_word_pos
+                } else {
+                    0
+                }
+            };
+            let resume_frames: usize = ckpt_resume.as_ref().map_or(0, |c| c.frames_completed);
+            let resume_errors: usize = ckpt_resume.as_ref().map_or(0, |c| c.errors_accumulated);
+            let resume_iters: usize = ckpt_resume.as_ref().map_or(0, |c| c.total_iterations);
+            let resume_queries: usize = ckpt_resume.as_ref().map_or(0, |c| c.total_queries);
+            let resume_bits: usize = ckpt_resume.as_ref().map_or(0, |c| c.total_bits);
+            let resume_bit_errors: usize = ckpt_resume.as_ref().map_or(0, |c| c.total_bit_errors);
+            let mut chacha = make_chacha_rng(base_seed, point_idx, resume_word_pos);
+            simulate_single_point_observable(
+                encoder,
+                channel,
+                &mut chacha,
+                eb_n0_db,
+                rate,
+                config,
+                cached,
+                point_idx,
+                &config_hash,
+                resume_frames,
+                resume_errors,
+                resume_iters,
+                resume_queries,
+                resume_bits,
+                resume_bit_errors,
+                config.output_path.as_deref(),
+                progress_path.as_deref(),
+                &remaining_snr,
+                &completed_points,
+                &mut decode_frame,
+            )
         } else {
             let ctx = SnrPointContext {
                 eb_n0_db,
                 rate,
                 config,
-                existing: &existing,
+                cached,
                 output_path: config.output_path.as_deref(),
                 progress_path: progress_path.as_deref(),
                 remaining_snr_points: &remaining_snr,
@@ -2303,7 +2272,7 @@ where
                 eb_n0_db,
                 rate,
                 config,
-                existing: &existing,
+                cached,
                 output_path: config.output_path.as_deref(),
                 progress_path: progress_path.as_deref(),
                 remaining_snr_points: &remaining_snr,
@@ -2349,7 +2318,7 @@ fn simulate_single_point_observable<E, C, F>(
     eb_n0_db: f64,
     rate: f64,
     config: &SimulationConfig,
-    existing: &HashMap<String, SimulationResult>,
+    cached: Option<&SimulationResult>,
     snr_index: usize,
     config_hash: &str,
     resume_frames: usize,
@@ -2372,8 +2341,7 @@ where
     let k = encoder.k();
 
     // CSV-based resume applies only when no partial checkpoint exists.
-    let snr_key = format!("{:.6}", eb_n0_db);
-    if let Some(cached) = existing.get(&snr_key) {
+    if let Some(cached) = cached {
         if resume_frames == 0 {
             eprintln!(
                 "[{:.1} dB] RESUMED: using existing CSV result ({} errors, {} frames)",
@@ -2696,46 +2664,15 @@ impl SimulationRunner {
         let n = encoder.n();
         let k = encoder.k();
         let rate = k as f64 / n as f64;
-        let base_seed = config.rng_seed.unwrap_or_else(rand::random);
-
+        let base_seed = config.base_seed();
+        #[cfg(feature = "sim-observability")]
+        let config_hash = config.checkpoint_hash(Some(base_seed));
         #[cfg(feature = "sim-observability")]
         let _tracing_guard = setup_tracing_guard(config);
-
-        // Checkpoints are written at SNR-point boundaries only, after a worker
-        // completes its point.
         #[cfg(feature = "sim-observability")]
-        let config_hash = config.checkpoint_hash();
-
+        let _campaign_guard = start_campaign(&config_hash, Some(base_seed));
         #[cfg(feature = "sim-observability")]
         clear_interrupt();
-
-        #[cfg(feature = "sim-observability")]
-        let _campaign_guard = {
-            use std::time::SystemTime;
-            let run_uuid = {
-                let t = SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0);
-                format!("{:032x}", t ^ (base_seed as u128))
-            };
-            let seed_val = base_seed;
-            let guard = tracing::info_span!(
-                "campaign",
-                config_hash = %config_hash,
-                run_uuid = %run_uuid,
-                seed = seed_val,
-            )
-            .entered();
-            tracing::info!(
-                name: "campaign_start",
-                event_type = "campaign_start",
-                config_hash = %config_hash,
-                run_uuid = %run_uuid,
-                seed = seed_val,
-            );
-            guard
-        };
 
         // Rayon workers re-enter the current thread-local Dispatch.
         #[cfg(feature = "sim-observability")]
@@ -2753,54 +2690,30 @@ impl SimulationRunner {
         let progress_path = config.output_path.as_ref().map(|p| progress_path_for(p));
         let worker_progress_path = progress_path.clone();
 
-        #[cfg(feature = "sim-observability")]
-        let checkpoint_results: Vec<_> = (0..total_points)
-            .map(|idx| completed_checkpoint(config, &config_hash, idx))
-            .collect();
-
-        let pending_points: Vec<(usize, f64)> = {
-            #[cfg(feature = "sim-observability")]
-            {
-                config
-                    .eb_n0_range_db
-                    .iter()
-                    .enumerate()
-                    .filter(|&(idx, _)| checkpoint_results[idx].is_none())
-                    .map(|(idx, &db)| (idx, db))
-                    .collect()
-            }
-            #[cfg(not(feature = "sim-observability"))]
-            {
-                config
-                    .eb_n0_range_db
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, &db)| (idx, db))
-                    .collect()
-            }
-        };
-
-        let collector = Arc::new(Mutex::new(ParallelResultCollector::new(
+        let mut collector = ParallelResultCollector::new(
             total_points,
             csv_output,
             progress_path,
             config.eb_n0_range_db.clone(),
             config.min_errors,
             config.max_frames,
-        )));
-
-        // Checkpointed points enter the collector so the results cover every SNR point.
-        #[cfg(feature = "sim-observability")]
-        {
-            let mut coll = collector
-                .lock()
-                .expect("ParallelResultCollector lock poisoned");
-            for (idx, opt) in checkpoint_results.iter().enumerate() {
-                if let Some(ref result) = opt {
-                    coll.record_resumed_point(idx, result.clone());
-                }
+        );
+        let mut pending_points = Vec::new();
+        for (idx, &db) in config.eb_n0_range_db.iter().enumerate() {
+            #[cfg(feature = "sim-observability")]
+            if let Some(point) = completed_checkpoint(config, &config_hash, idx) {
+                collector.record_resumed_point(idx, point);
+                continue;
+            }
+            if let Some(point) = existing.get(&format!("{db:.6}")) {
+                #[cfg(feature = "sim-observability")]
+                save_completed_point(config, &config_hash, idx, point);
+                collector.record_resumed_point(idx, point.clone());
+            } else {
+                pending_points.push((idx, db));
             }
         }
+        let collector = Mutex::new(collector);
 
         let simulate_and_record = |(idx, eb_n0_db): (usize, f64)| {
             // Workers that have not started skip their point; the flag is
@@ -2834,7 +2747,7 @@ impl SimulationRunner {
                 eb_n0_db,
                 rate,
                 config,
-                existing: &existing,
+                cached: None,
                 // CSV writes handled by ParallelResultCollector under Mutex.
                 output_path: None,
                 // Entries carry eb_n0_db so readers can demultiplex concurrent
@@ -2891,8 +2804,7 @@ impl SimulationRunner {
             std::process::exit(1);
         }
 
-        let points = Arc::try_unwrap(collector)
-            .expect("ParallelResultCollector Arc has outstanding references")
+        let points = collector
             .into_inner()
             .expect("ParallelResultCollector Mutex poisoned")
             .into_results();
@@ -3479,26 +3391,26 @@ mod tests {
         }
     }
 
+    struct RngProbeChannel(Mutex<Vec<[u64; 4]>>);
+
+    impl ChannelModel for RngProbeChannel {
+        fn transmit_and_demodulate<R: Rng>(
+            &self,
+            bits: &BitVec,
+            eb_n0_db: f64,
+            rate: f64,
+            rng: &mut R,
+        ) -> Vec<Llr> {
+            self.0.lock().unwrap().push(rng.gen());
+            DeterministicChannel {
+                flip_positions: vec![],
+            }
+            .transmit_and_demodulate(bits, eb_n0_db, rate, rng)
+        }
+    }
+
     #[test]
     fn test_parallel_runner_without_seed_draws_fresh_rng_stream() {
-        struct RngProbeChannel(Mutex<Vec<[u64; 4]>>);
-
-        impl ChannelModel for RngProbeChannel {
-            fn transmit_and_demodulate<R: Rng>(
-                &self,
-                bits: &BitVec,
-                eb_n0_db: f64,
-                rate: f64,
-                rng: &mut R,
-            ) -> Vec<Llr> {
-                self.0.lock().unwrap().push(rng.gen());
-                DeterministicChannel {
-                    flip_positions: vec![],
-                }
-                .transmit_and_demodulate(bits, eb_n0_db, rate, rng)
-            }
-        }
-
         let probe = |seed| {
             let channel = RngProbeChannel(Mutex::new(Vec::new()));
             let mut config = SimulationConfig::quick_test();
@@ -4083,7 +3995,7 @@ mod tests {
         let k = encoder.k();
         let n = encoder.n();
         let rate = k as f64 / n as f64;
-        let mut rng = config.make_rng();
+        let mut rng = StdRng::seed_from_u64(config.base_seed());
         let mut acc = SnrAccumulator::new(5.0, k);
 
         while !acc.should_stop(config.min_errors, config.max_frames) {
@@ -4826,14 +4738,14 @@ mod tests {
             let mut config = SimulationConfig::quick_test();
             config.rng_seed = Some(42);
 
-            let h1 = compute_config_hash(&config);
-            let h2 = compute_config_hash(&config);
+            let h1 = compute_config_hash(&config, config.rng_seed);
+            let h2 = compute_config_hash(&config, config.rng_seed);
             assert_eq!(h1, h2, "Same config must produce same hash");
             assert!(h1.starts_with("blake3:"), "Hash must have blake3: prefix");
 
             let mut config2 = config.clone();
             config2.min_errors += 1;
-            let h3 = compute_config_hash(&config2);
+            let h3 = compute_config_hash(&config2, config2.rng_seed);
             assert_ne!(h1, h3, "Different config must produce different hash");
         }
 
@@ -4861,6 +4773,87 @@ mod tests {
         }
 
         #[test]
+        fn generated_coded_seed_replays_trace_and_checkpoint_identity() {
+            let _serial = TRACING_SUBSCRIBER_GUARD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for parallel in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut cfg = SimulationConfig::quick_test();
+                cfg.eb_n0_range_db = vec![1.0, 2.0];
+                cfg.max_frames = 3;
+                cfg.rng_seed = None;
+                cfg.tracing_log_path = Some(dir.path().join("trace.jsonl"));
+                let checkpoints = dir.path().join("first");
+                cfg.checkpoint_dir = Some(checkpoints.clone());
+                let run = |cfg: &SimulationConfig| {
+                    let channel = RngProbeChannel(Mutex::new(Vec::new()));
+                    let results = if parallel {
+                        SimulationRunner::run_coded_iterative_parallel(
+                            &MockEncoder,
+                            || MockIterativeDecoder { last_iterations: 0 },
+                            &channel,
+                            cfg,
+                        )
+                    } else {
+                        SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &channel, cfg)
+                    };
+                    let mut words = channel.0.into_inner().unwrap();
+                    words.sort_unstable();
+                    (results.to_csv(true), words)
+                };
+                let (first, words) = run(&cfg);
+                assert_eq!(words.len(), 6);
+                let log = std::fs::read_to_string(cfg.tracing_log_path.as_ref().unwrap()).unwrap();
+                let start = log
+                    .lines()
+                    .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+                    .find(|v| v["fields"]["event_type"] == "campaign_start")
+                    .unwrap();
+                let seed = start["fields"]["seed"].as_u64().unwrap();
+                cfg.rng_seed = Some(seed);
+                cfg.checkpoint_dir = Some(dir.path().join("replay"));
+                assert_eq!(run(&cfg), (first.clone(), words));
+                cfg.checkpoint_dir = Some(checkpoints);
+                assert_eq!(run(&cfg), (first, Vec::new()));
+            }
+        }
+
+        #[test]
+        fn legacy_unseeded_identity_refuses_resume_before_writing() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = SimulationConfig::quick_test();
+            cfg.checkpoint_dir = Some(dir.path().join("ckpts"));
+            cfg.eb_n0_range_db = vec![0.0];
+            cfg.max_frames = 1;
+            let run = |cfg: &SimulationConfig| {
+                SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &BpskAwgnChannel, cfg)
+            };
+            run(&cfg);
+            let ckpts = cfg.checkpoint_dir.as_ref().unwrap();
+            let marker = config_hash_path(ckpts);
+            let point = checkpoint_path(ckpts, 0);
+            let seeded_hash = std::fs::read_to_string(&marker).unwrap();
+            let old_hash = compute_config_hash(&cfg, None);
+            let legacy = std::fs::read_to_string(&point)
+                .unwrap()
+                .replace(&seeded_hash, &old_hash);
+            std::fs::write(&point, &legacy).unwrap();
+            std::fs::write(&marker, &old_hash).unwrap();
+            cfg.rng_seed = None;
+            cfg.tracing_log_path = Some(dir.path().join("trace.jsonl"));
+            assert!(std::panic::catch_unwind(|| run(&cfg)).is_err());
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), old_hash);
+            assert_eq!(std::fs::read_to_string(&point).unwrap(), legacy);
+            assert!(!cfg.tracing_log_path.as_ref().unwrap().exists());
+
+            std::fs::remove_file(&marker).unwrap();
+            assert!(std::panic::catch_unwind(|| run(&cfg)).is_err());
+            assert!(!marker.exists());
+            assert_eq!(std::fs::read_to_string(&point).unwrap(), legacy);
+        }
+
+        #[test]
         fn test_uncoded_tracing_events() {
             let _serial = TRACING_SUBSCRIBER_GUARD
                 .lock()
@@ -4873,11 +4866,23 @@ mod tests {
             config.eb_n0_range_db = vec![4.0, 8.0];
             config.min_errors = 3;
             config.max_frames = 30;
-            config.rng_seed = Some(77);
+            config.rng_seed = Some(18);
             config.tracing_log_path = Some(tlog.clone());
 
             let mut rng = rand::rngs::StdRng::seed_from_u64(77);
-            let _ = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config, &mut rng);
+            let traced =
+                SimulationRunner::run_uncoded_ber_with_channel(&channel, &config, &mut rng);
+            let mut plain = config.clone();
+            plain.tracing_log_path = None;
+            plain.rng_seed = None;
+            let mut expected_rng = StdRng::seed_from_u64(77);
+            let expected =
+                SimulationRunner::run_uncoded_ber_with_channel(&channel, &plain, &mut expected_rng);
+            assert_eq!(
+                SimulationRunner::results_to_csv(&traced, true),
+                SimulationRunner::results_to_csv(&expected, true)
+            );
+            assert_eq!(rng.gen::<u64>(), expected_rng.gen::<u64>());
 
             let content = std::fs::read_to_string(&tlog).unwrap();
 
@@ -4921,7 +4926,8 @@ mod tests {
                 cs.contains_key("run_uuid"),
                 "campaign_start missing run_uuid"
             );
-            assert!(cs.contains_key("seed"), "campaign_start missing seed");
+            assert_eq!(cs["rng_source"], "caller");
+            assert!(!cs.contains_key("seed"));
 
             for (i, sc) in snr_completeds.iter().enumerate() {
                 let f = sc["fields"]
@@ -5111,7 +5117,7 @@ mod tests {
 
         #[cfg(feature = "parallel")]
         #[test]
-        fn test_parallel_checkpoint_results_match_across_resume_and_workers() {
+        fn test_parallel_checkpoints_restore_results_and_recompute_a_missing_point() {
             for max_frames in [0, 20] {
                 for extension in ["csv", "json"] {
                     let tmpdir = tempfile::tempdir().unwrap();
@@ -5157,6 +5163,56 @@ mod tests {
                     assert_eq!(original_output, std::fs::read(&path).unwrap());
                 }
             }
+        }
+
+        #[test]
+        fn csv_resume_skips_completed_points_without_appending() {
+            let dir = tempfile::tempdir().unwrap();
+            let csv = dir.path().join("results.csv");
+            let mut config = SimulationConfig::quick_test();
+            config.eb_n0_range_db = vec![1.0, 2.0];
+            config.min_errors = 1;
+            config.max_frames = 2;
+            config.output_path = Some(csv.clone());
+            let channel = DeterministicChannel {
+                flip_positions: vec![0, 1],
+            };
+            let run = |make_decoder| {
+                SimulationRunner::run_coded_iterative_parallel(
+                    &MockEncoder,
+                    make_decoder,
+                    &channel,
+                    &config,
+                )
+            };
+            let first =
+                run((|| MockIterativeDecoder { last_iterations: 0 })
+                    as fn() -> MockIterativeDecoder);
+            let rows = std::fs::read(&csv).unwrap();
+            let progress = progress_path_for(&csv);
+            let events = std::fs::read(&progress).unwrap();
+            let resumed = run(|| {
+                panic!("CSV-resumed points must skip the worker that appends completion records")
+            });
+            assert_eq!(resumed.to_csv(true), first.to_csv(true));
+            assert_eq!(std::fs::read(&csv).unwrap(), rows);
+            assert_eq!(std::fs::read(progress).unwrap(), events);
+
+            // Inspect the CSV while the uncached point is running, before the
+            // final ordered rewrite could hide an appended duplicate.
+            let prefix = first.points[..1].to_vec();
+            let partial = SimulationResults { points: prefix }.to_csv(true);
+            std::fs::write(&csv, &partial).unwrap();
+            let mixed = SimulationRunner::run_coded_iterative_parallel(
+                &MockEncoder,
+                || {
+                    assert_eq!(std::fs::read_to_string(&csv).unwrap(), partial);
+                    MockIterativeDecoder { last_iterations: 0 }
+                },
+                &channel,
+                &config,
+            );
+            assert_eq!(mixed.to_csv(true), first.to_csv(true));
         }
 
         #[test]
