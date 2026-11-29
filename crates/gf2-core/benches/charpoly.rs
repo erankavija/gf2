@@ -196,8 +196,8 @@ fn bench_dispatch_crossover(c: &mut Criterion) {
     );
 }
 
-/// Keller–Gehrig requires `q > 2n²`: for `q = 65521` that holds at `n = 128`
-/// (`2·128² = 32768`) and fails from `n = 181`.
+/// The forced KG arm also covers `n = 128`, where the dispatcher's strict
+/// cardinality gate `2^floor(log2(65521)) > 2n²` fails at equality.
 fn bench_dispatch_crossover_fp65521(c: &mut Criterion) {
     bench_dispatch_arms::<PRIME_65521>(
         c,
