@@ -465,7 +465,8 @@ pub fn trtri_lower<F: FiniteField>(a: MatViewMut<'_, F>) {
 /// written over the `l` view.
 ///
 /// `l` holds the strictly lower part of `L`: its diagonal is implicitly `1`
-/// and is not read, and its strictly upper cells must be zero.
+/// and is not read, and its strictly upper cells must be zero. Cells strictly
+/// below the diagonal of `u` are not read.
 ///
 /// # Panics
 ///
@@ -1006,8 +1007,8 @@ fn trtri_lower_base<F: FiniteField>(a: &mut MatViewMut<'_, F>) {
 /// ```
 ///
 /// written in the order `A12 → A11 → A21 → A22`, so each step reads only
-/// intact cells of `L`. `A21` overwrites its own operand `L21` and is staged
-/// in one `(m-h) × h` scratch per level.
+/// intact cells of `L`. `A21` overwrites its own operand `L21` through
+/// [`trmm_upper`].
 fn trtrm_inner<F: FiniteField>(l: MatViewMut<'_, F>, u: MatView<'_, F>, base_case_max_dim: usize) {
     let m = l.rows();
     if m == 0 {
@@ -1062,23 +1063,13 @@ fn trtrm_inner<F: FiniteField>(l: MatViewMut<'_, F>, u: MatView<'_, F>, base_cas
         );
     }
 
-    // A21 = U22 · L21 overwrites its own operand `L21`, so the product is
-    // staged in a scratch and copied back.
-    let zero: F = bot.as_view().get(0, 0).zero_like();
-    let mut scratch = FieldMatrix::<F>::new(m - h, h, zero);
-    {
-        let u22 = u.submat(h..m, h..m);
-        let l21 = bot.submat(0..(m - h), 0..h);
-        gemm_into_view(&u22, &l21, scratch.submat_mut(.., ..));
-    }
-    {
-        let mut a21 = bot.submat_mut(0..(m - h), 0..h);
-        for r in 0..(m - h) {
-            for c in 0..h {
-                a21.set(r, c, scratch.get(r, c));
-            }
-        }
-    }
+    // A21 = U22 · L21 in place; `trmm_upper` reads only the upper triangle
+    // of `U22`.
+    trmm_upper_inner(
+        u.submat(h..m, h..m),
+        bot.submat_mut(0..(m - h), 0..h),
+        base_case_max_dim,
+    );
 
     // A22 = U22 · L22; `L22` is still intact.
     trtrm_inner(
@@ -1544,10 +1535,11 @@ mod tests {
                 l.set(r, c, Fp::<P>::new(0));
             }
         }
-        let mut u = random_fp::<P>(m, m, seed.wrapping_add(7));
+        let u = random_fp::<P>(m, m, seed.wrapping_add(7));
+        let mut upper = u.clone();
         for r in 0..m {
             for c in 0..r {
-                u.set(r, c, Fp::<P>::new(0));
+                upper.set(r, c, Fp::<P>::new(0));
             }
         }
         let l_dense = {
@@ -1557,7 +1549,7 @@ mod tests {
             }
             tmp
         };
-        let expected = gemm(&u, &l_dense);
+        let expected = gemm(&upper, &l_dense);
         let mut got = l.clone();
         trtrm(got.submat_mut(.., ..), u.submat(.., ..));
         assert_eq!(got, expected, "trtrm m={}", m);
@@ -2101,9 +2093,12 @@ mod tests {
     #[serial]
     fn test_trtrm_allocation_budget() {
         let m = 64;
-        // 7 non-leaf levels × 5 allocs/level (the `U12 · L21` fold, the `A21`
-        // scratch and its `gemm_into_view` transpose).
-        const EXPECTED: u64 = 35;
+        // Two allocs per `gemm_axpy_into_view`: one call for the `U12 · L21`
+        // fold at each of the 7 non-leaf `trtrm` nodes (sizes 64, 32×2,
+        // 16×4) and one per non-leaf node of each in-place `A21`
+        // `trmm_upper` (3 for the size-32 call, 1 for each of the 2 size-16
+        // calls, none at size 8).
+        const EXPECTED: u64 = 2 * (7 + 3 + 2);
         let mut l = random_fp::<MERSENNE_31>(m, m, 0xA4FC);
         for r in 0..m {
             for c in r..m {
@@ -2121,9 +2116,8 @@ mod tests {
         let allocs = fieldmatrix_new_count();
         assert_eq!(
             allocs, EXPECTED,
-            "trtrm at m={} expected {} FieldMatrix-class allocs (7 non-leaf levels × \
-             5 allocs/level: step 2b gemm_axpy + step 3 chain scratch + step 3 \
-             gemm_into_view's MatView::transpose); got {}",
+            "trtrm at m={} expected {} FieldMatrix-class allocs (2 per gemm_axpy: \
+             7 U12 · L21 folds + 5 non-leaf A21 trmm_upper nodes); got {}",
             m, EXPECTED, allocs
         );
     }

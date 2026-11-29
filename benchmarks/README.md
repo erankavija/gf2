@@ -94,13 +94,12 @@ derive(master, tag, op_idx, size_idx, regime_idx):
     return splitmix64(&s)
 ```
 
-The exact tag strings used per row are listed in the harness sources
-(`benchmarks/reference/fflas_bench.cpp` and `benchmarks/reference/m4ri_bench.c`). For the gf2-side benches to
-produce the *same* matrix, they must use the same SplitMix64 seed
-followed by the same uniform-fill routine (one `splitmix64` call per
-field element, reduced mod `p`). The reduction-into-field step is
-biased only for non-power-of-two fields, but the bias is identical on
-both sides.
+The reference harnesses define the tags and matrix fills for each row.
+`fp_matrix_from_seed` and the FFLAS prime-field fill reduce successive
+SplitMix64 outputs modulo the characteristic. The GF(2) fills differ.
+`bitmatrix_from_seed` draws packed words with `BitMatrix::random_seeded`
+and `StdRng`. The M4RI harness takes one low bit per SplitMix64 output.
+Consequently a shared cell seed produces different GF(2) matrix entries.
 
 ## Coverage of `fflas_bench` and `m4ri_bench`
 

@@ -17,6 +17,22 @@ impl Header {
         Ok(())
     }
 
+    /// Reads exactly the declared metadata bytes, allocating as input arrives.
+    pub(super) fn read_metadata<T: serde::de::DeserializeOwned>(
+        &self,
+        reader: &mut impl Read,
+    ) -> Result<T> {
+        let mut bytes = Vec::new();
+        reader
+            .take(u64::from(self.metadata_len))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() != self.metadata_len as usize {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|e| IoError::InvalidData(format!("Failed to parse metadata: {e}")))
+    }
+
     /// Reads and validates the 32-byte header.
     pub fn read_from<R: Read>(reader: &mut R) -> Result<Self> {
         let mut magic = [0u8; 8];
@@ -61,6 +77,14 @@ impl Header {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn partial_metadata_is_an_error_even_if_its_json_parses() {
+        let header = Header::new(TypeTag::BitVec, 3, 0);
+        assert!(header
+            .read_metadata::<serde_json::Value>(&mut b"{}".as_slice())
+            .is_err());
+    }
 
     #[test]
     fn test_header_write_read_roundtrip() {

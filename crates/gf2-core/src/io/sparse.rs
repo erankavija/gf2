@@ -27,6 +27,183 @@ struct SpBitMatrixDualMetadata {
     version: u32,
 }
 
+fn checked_u32(value: usize, field: &str) -> Result<u32> {
+    u32::try_from(value).map_err(|_| {
+        IoError::InvalidData(format!(
+            "{} does not fit in the sparse binary format",
+            field
+        ))
+    })
+}
+
+fn coo_payload_bytes(nnz: usize) -> Result<u64> {
+    (nnz as u64)
+        .checked_mul(8)
+        .ok_or_else(|| IoError::InvalidData("COO payload length overflows u64".into()))
+}
+
+impl SpBitMatrixDualMetadata {
+    fn payload_bytes(&self) -> Result<u64> {
+        [self.rows, self.nnz, self.cols, self.nnz]
+            .into_iter()
+            .try_fold(2u64, |words, len| words.checked_add(len as u64))
+            .and_then(|words| words.checked_mul(4))
+            .ok_or_else(|| IoError::InvalidData("CSR/CSC payload length overflows u64".into()))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ARRAY_BYTE_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+fn check_array_size<T>(count: usize) -> Result<()> {
+    let layout = std::alloc::Layout::array::<T>(count).ok();
+    #[cfg(test)]
+    let layout = layout.filter(|layout| layout.size() <= ARRAY_BYTE_LIMIT.get());
+    layout.map(|_| ()).ok_or_else(|| {
+        IoError::InvalidData("Sparse index array exceeds addressable storage".into())
+    })
+}
+
+fn read_indices(reader: &mut impl Read, count: usize) -> Result<Vec<usize>> {
+    check_array_size::<usize>(count)?;
+    let mut values = Vec::new();
+    for _ in 0..count {
+        let mut buf = [0; 4];
+        reader.read_exact(&mut buf)?;
+        values.push(u32::from_le_bytes(buf) as usize);
+    }
+    Ok(values)
+}
+
+fn offset_count(dim: usize) -> Result<usize> {
+    dim.checked_add(1)
+        .ok_or_else(|| IoError::InvalidData("Sparse offset count overflows usize".into()))
+}
+
+fn check_coordinate(row: usize, col: usize, rows: usize, cols: usize) -> Result<()> {
+    if row >= rows || col >= cols {
+        return Err(IoError::InvalidData(format!(
+            "COO coordinate ({row}, {col}) is outside {rows}×{cols}"
+        )));
+    }
+    Ok(())
+}
+
+fn write_u32<W: Write>(writer: &mut W, value: usize, field: &str) -> Result<()> {
+    writer.write_all(&checked_u32(value, field)?.to_le_bytes())?;
+    Ok(())
+}
+
+fn validate_compressed_arrays(
+    name: &str,
+    inner_bound: usize,
+    offsets: &[usize],
+    indices: &[usize],
+) -> Result<()> {
+    let nnz = indices.len();
+    if offsets.first() != Some(&0) || offsets.last() != Some(&nnz) {
+        return Err(IoError::InvalidData(format!(
+            "{} offsets must start at zero and end at nnz ({})",
+            name, nnz
+        )));
+    }
+    for range in offsets.windows(2) {
+        let segment = indices.get(range[0]..range[1]).ok_or_else(|| {
+            IoError::InvalidData(format!(
+                "{name} offsets must be monotone and bounded by {nnz}"
+            ))
+        })?;
+        if segment.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(IoError::InvalidData(format!(
+                "{name} indices must be strictly increasing within each segment"
+            )));
+        }
+        if segment.last().is_some_and(|index| *index >= inner_bound) {
+            return Err(IoError::InvalidData(format!(
+                "{name} index outside dimension {inner_bound}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_csr_csc_consistency(
+    row_offsets: &[usize],
+    row_indices: &[usize],
+    col_offsets: &[usize],
+    col_indices: &[usize],
+) -> Result<()> {
+    for (row, range) in row_offsets.windows(2).enumerate() {
+        for &col in &row_indices[range[0]..range[1]] {
+            let column_rows = &col_indices[col_offsets[col]..col_offsets[col + 1]];
+            if column_rows.binary_search(&row).is_err() {
+                return Err(IoError::InvalidData(format!(
+                    "CSR entry ({}, {}) is missing from CSC",
+                    row, col
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Coo {
+    rows: usize,
+    cols: usize,
+    edges: Vec<(usize, usize)>,
+}
+
+fn read_text_coo(reader: &mut impl Read) -> Result<Coo> {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(reader);
+
+    let mut first_line = String::new();
+    reader.read_line(&mut first_line)?;
+    let dims: Vec<&str> = first_line.split_whitespace().collect();
+    if dims.len() != 3 {
+        return Err(IoError::InvalidData(
+            "Text format must start with 'rows cols nnz'".to_string(),
+        ));
+    }
+
+    let rows: usize = dims[0]
+        .parse()
+        .map_err(|_| IoError::InvalidData("Invalid row count".to_string()))?;
+    let cols: usize = dims[1]
+        .parse()
+        .map_err(|_| IoError::InvalidData("Invalid column count".to_string()))?;
+    let nnz: usize = dims[2]
+        .parse()
+        .map_err(|_| IoError::InvalidData("Invalid nnz count".to_string()))?;
+    check_array_size::<Vec<usize>>(rows)?;
+    check_array_size::<(usize, usize)>(nnz)?;
+
+    let mut edges = Vec::new();
+    for _ in 0..nnz {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() != 2 {
+            return Err(IoError::InvalidData(format!(
+                "Expected 'row col' pair, got: {}",
+                line
+            )));
+        }
+        let row: usize = parts[0]
+            .parse()
+            .map_err(|_| IoError::InvalidData("Invalid row in edge".to_string()))?;
+        let col: usize = parts[1]
+            .parse()
+            .map_err(|_| IoError::InvalidData("Invalid col in edge".to_string()))?;
+        check_coordinate(row, col, rows, cols)?;
+        edges.push((row, col));
+    }
+
+    Ok(Coo { rows, cols, edges })
+}
+
 impl SpBitMatrix {
     /// Save SpBitMatrix to a file with specified format
     pub fn save_to_file_with_format<P: AsRef<std::path::Path>>(
@@ -94,12 +271,10 @@ impl SpBitMatrix {
         let metadata_json = serde_json::to_vec(&metadata)
             .map_err(|e| IoError::InvalidData(format!("Failed to serialize metadata: {}", e)))?;
 
-        let data_len = self.nnz() * 8; // 2 u32s per edge
-
         let header = Header::new(
             TypeTag::SpBitMatrix,
-            metadata_json.len() as u32,
-            data_len as u64,
+            checked_u32(metadata_json.len(), "metadata length")?,
+            coo_payload_bytes(self.nnz())?,
         );
         header.write_to(writer)?;
 
@@ -107,8 +282,8 @@ impl SpBitMatrix {
 
         for row in 0..self.rows() {
             for col in self.row_iter(row) {
-                writer.write_all(&(row as u32).to_le_bytes())?;
-                writer.write_all(&(col as u32).to_le_bytes())?;
+                write_u32(writer, row, "COO row index")?;
+                write_u32(writer, col, "COO column index")?;
             }
         }
 
@@ -156,11 +331,7 @@ impl SpBitMatrix {
             )));
         }
 
-        let mut metadata_buf = vec![0u8; header.metadata_len as usize];
-        reader.read_exact(&mut metadata_buf)?;
-
-        let metadata: SpBitMatrixMetadata = serde_json::from_slice(&metadata_buf)
-            .map_err(|e| IoError::InvalidData(format!("Failed to parse metadata: {}", e)))?;
+        let metadata: SpBitMatrixMetadata = header.read_metadata(reader)?;
 
         if metadata.type_name != "SpBitMatrix" {
             return Err(IoError::InvalidData(format!(
@@ -175,16 +346,17 @@ impl SpBitMatrix {
                 metadata.format
             )));
         }
-
-        let expected_bytes = metadata.nnz * 8;
-        if header.data_len as usize != expected_bytes {
+        check_array_size::<Vec<usize>>(metadata.rows)?;
+        check_array_size::<(usize, usize)>(metadata.nnz)?;
+        let expected_bytes = coo_payload_bytes(metadata.nnz)?;
+        if header.data_len != expected_bytes {
             return Err(IoError::InvalidData(format!(
                 "Data length mismatch: header says {} bytes, expected {} for {} edges",
                 header.data_len, expected_bytes, metadata.nnz
             )));
         }
 
-        let mut edges = Vec::with_capacity(metadata.nnz);
+        let mut edges = Vec::new();
         for _ in 0..metadata.nnz {
             let mut row_buf = [0u8; 4];
             let mut col_buf = [0u8; 4];
@@ -192,6 +364,7 @@ impl SpBitMatrix {
             reader.read_exact(&mut col_buf)?;
             let row = u32::from_le_bytes(row_buf) as usize;
             let col = u32::from_le_bytes(col_buf) as usize;
+            check_coordinate(row, col, metadata.rows, metadata.cols)?;
             edges.push((row, col));
         }
 
@@ -203,49 +376,8 @@ impl SpBitMatrix {
     }
 
     fn read_text<R: Read>(reader: &mut R) -> Result<Self> {
-        use std::io::BufRead;
-        let mut reader = std::io::BufReader::new(reader);
-
-        let mut first_line = String::new();
-        reader.read_line(&mut first_line)?;
-        let dims: Vec<&str> = first_line.split_whitespace().collect();
-        if dims.len() != 3 {
-            return Err(IoError::InvalidData(
-                "Text format must start with 'rows cols nnz'".to_string(),
-            ));
-        }
-
-        let rows: usize = dims[0]
-            .parse()
-            .map_err(|_| IoError::InvalidData("Invalid row count".to_string()))?;
-        let cols: usize = dims[1]
-            .parse()
-            .map_err(|_| IoError::InvalidData("Invalid column count".to_string()))?;
-        let nnz: usize = dims[2]
-            .parse()
-            .map_err(|_| IoError::InvalidData("Invalid nnz count".to_string()))?;
-
-        let mut edges = Vec::with_capacity(nnz);
-        for _ in 0..nnz {
-            let mut line = String::new();
-            reader.read_line(&mut line)?;
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() != 2 {
-                return Err(IoError::InvalidData(format!(
-                    "Expected 'row col' pair, got: {}",
-                    line
-                )));
-            }
-            let row: usize = parts[0]
-                .parse()
-                .map_err(|_| IoError::InvalidData("Invalid row in edge".to_string()))?;
-            let col: usize = parts[1]
-                .parse()
-                .map_err(|_| IoError::InvalidData("Invalid col in edge".to_string()))?;
-            edges.push((row, col));
-        }
-
-        Ok(SpBitMatrix::from_coo_deduplicated(rows, cols, &edges))
+        let Coo { rows, cols, edges } = read_text_coo(reader)?;
+        Ok(Self::from_coo_deduplicated(rows, cols, &edges))
     }
 }
 
@@ -315,35 +447,24 @@ impl SpBitMatrixDual {
         let metadata_json = serde_json::to_vec(&metadata)
             .map_err(|e| IoError::InvalidData(format!("Failed to serialize metadata: {}", e)))?;
 
-        let data_len = (self.rows() + 1 + self.nnz() + self.cols() + 1 + self.nnz()) * 4;
-
         let header = Header::new(
             TypeTag::SpBitMatrixDual,
-            metadata_json.len() as u32,
-            data_len as u64,
+            checked_u32(metadata_json.len(), "metadata length")?,
+            metadata.payload_bytes()?,
         );
         header.write_to(writer)?;
 
         writer.write_all(&metadata_json)?;
 
-        let row_offsets = self.row_offsets();
-        for &offset in row_offsets {
-            writer.write_all(&(offset as u32).to_le_bytes())?;
-        }
-
-        let row_indices = self.row_indices();
-        for &idx in row_indices {
-            writer.write_all(&(idx as u32).to_le_bytes())?;
-        }
-
-        let col_offsets = self.col_offsets();
-        for &offset in col_offsets {
-            writer.write_all(&(offset as u32).to_le_bytes())?;
-        }
-
-        let col_indices = self.col_indices();
-        for &idx in col_indices {
-            writer.write_all(&(idx as u32).to_le_bytes())?;
+        for array in [
+            self.row_offsets(),
+            self.row_indices(),
+            self.col_offsets(),
+            self.col_indices(),
+        ] {
+            for &value in array {
+                write_u32(writer, value, "offset or index")?;
+            }
         }
 
         Ok(())
@@ -390,11 +511,7 @@ impl SpBitMatrixDual {
             )));
         }
 
-        let mut metadata_buf = vec![0u8; header.metadata_len as usize];
-        reader.read_exact(&mut metadata_buf)?;
-
-        let metadata: SpBitMatrixDualMetadata = serde_json::from_slice(&metadata_buf)
-            .map_err(|e| IoError::InvalidData(format!("Failed to parse metadata: {}", e)))?;
+        let metadata: SpBitMatrixDualMetadata = header.read_metadata(reader)?;
 
         if metadata.type_name != "SpBitMatrixDual" {
             return Err(IoError::InvalidData(format!(
@@ -402,43 +519,22 @@ impl SpBitMatrixDual {
                 metadata.type_name
             )));
         }
-
-        let expected_bytes =
-            (metadata.rows + 1 + metadata.nnz + metadata.cols + 1 + metadata.nnz) * 4;
-        if header.data_len as usize != expected_bytes {
+        let expected_bytes = metadata.payload_bytes()?;
+        if header.data_len != expected_bytes {
             return Err(IoError::InvalidData(format!(
                 "Data length mismatch: header says {} bytes, expected {}",
                 header.data_len, expected_bytes
             )));
         }
 
-        let mut row_offsets = Vec::with_capacity(metadata.rows + 1);
-        for _ in 0..=metadata.rows {
-            let mut buf = [0u8; 4];
-            reader.read_exact(&mut buf)?;
-            row_offsets.push(u32::from_le_bytes(buf) as usize);
-        }
+        let row_offsets = read_indices(reader, offset_count(metadata.rows)?)?;
+        let row_indices = read_indices(reader, metadata.nnz)?;
+        let col_offsets = read_indices(reader, offset_count(metadata.cols)?)?;
+        let col_indices = read_indices(reader, metadata.nnz)?;
 
-        let mut row_indices = Vec::with_capacity(metadata.nnz);
-        for _ in 0..metadata.nnz {
-            let mut buf = [0u8; 4];
-            reader.read_exact(&mut buf)?;
-            row_indices.push(u32::from_le_bytes(buf) as usize);
-        }
-
-        let mut col_offsets = Vec::with_capacity(metadata.cols + 1);
-        for _ in 0..=metadata.cols {
-            let mut buf = [0u8; 4];
-            reader.read_exact(&mut buf)?;
-            col_offsets.push(u32::from_le_bytes(buf) as usize);
-        }
-
-        let mut col_indices = Vec::with_capacity(metadata.nnz);
-        for _ in 0..metadata.nnz {
-            let mut buf = [0u8; 4];
-            reader.read_exact(&mut buf)?;
-            col_indices.push(u32::from_le_bytes(buf) as usize);
-        }
+        validate_compressed_arrays("CSR", metadata.cols, &row_offsets, &row_indices)?;
+        validate_compressed_arrays("CSC", metadata.rows, &col_offsets, &col_indices)?;
+        validate_csr_csc_consistency(&row_offsets, &row_indices, &col_offsets, &col_indices)?;
 
         Ok(SpBitMatrixDual::from_csr_csc(
             metadata.rows,
@@ -451,56 +547,153 @@ impl SpBitMatrixDual {
     }
 
     fn read_text<R: Read>(reader: &mut R) -> Result<Self> {
-        use std::io::BufRead;
-        let mut reader = std::io::BufReader::new(reader);
-
-        let mut first_line = String::new();
-        reader.read_line(&mut first_line)?;
-        let dims: Vec<&str> = first_line.split_whitespace().collect();
-        if dims.len() != 3 {
-            return Err(IoError::InvalidData(
-                "Text format must start with 'rows cols nnz'".to_string(),
-            ));
-        }
-
-        let rows: usize = dims[0]
-            .parse()
-            .map_err(|_| IoError::InvalidData("Invalid row count".to_string()))?;
-        let cols: usize = dims[1]
-            .parse()
-            .map_err(|_| IoError::InvalidData("Invalid column count".to_string()))?;
-        let nnz: usize = dims[2]
-            .parse()
-            .map_err(|_| IoError::InvalidData("Invalid nnz count".to_string()))?;
-
-        let mut edges = Vec::with_capacity(nnz);
-        for _ in 0..nnz {
-            let mut line = String::new();
-            reader.read_line(&mut line)?;
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() != 2 {
-                return Err(IoError::InvalidData(format!(
-                    "Expected 'row col' pair, got: {}",
-                    line
-                )));
-            }
-            let row: usize = parts[0]
-                .parse()
-                .map_err(|_| IoError::InvalidData("Invalid row in edge".to_string()))?;
-            let col: usize = parts[1]
-                .parse()
-                .map_err(|_| IoError::InvalidData("Invalid col in edge".to_string()))?;
-            edges.push((row, col));
-        }
-
-        Ok(SpBitMatrixDual::from_coo_deduplicated(rows, cols, &edges))
+        let Coo { rows, cols, edges } = read_text_coo(reader)?;
+        check_array_size::<usize>(offset_count(cols)?)?;
+        Ok(Self::from_coo_deduplicated(rows, cols, &edges))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::test_scratch::scratch;
     use crate::{SpBitMatrix, SpBitMatrixDual};
+    use serde_json::json;
+
+    fn sparse_binary_input(
+        type_tag: TypeTag,
+        metadata: serde_json::Value,
+        declared_data_len: u64,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let metadata = serde_json::to_vec(&metadata).unwrap();
+        let mut bytes = Vec::new();
+        Header::new(type_tag, metadata.len() as u32, declared_data_len)
+            .write_to(&mut bytes)
+            .unwrap();
+        bytes.extend_from_slice(&metadata);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    fn u32_payload(values: &[u32]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn coo_loaders_reject_invalid_entries_and_missing_payload() {
+        let metadata =
+            json!({"type":"SpBitMatrix", "rows":2, "cols":1, "nnz":1, "format":"coo", "version":1});
+        for payload in [vec![], u32_payload(&[2, 0]), u32_payload(&[0, 1])] {
+            let input = sparse_binary_input(TypeTag::SpBitMatrix, metadata.clone(), 8, &payload);
+            assert!(SpBitMatrix::read_from(&mut input.as_slice()).is_err());
+        }
+        for text in ["2 1 1\n", "2 1 1\n2 0\n", "2 1 1\n0 1\n"] {
+            assert!(SpBitMatrix::read_text(&mut text.as_bytes()).is_err());
+            assert!(SpBitMatrixDual::read_text(&mut text.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn compressed_loader_requires_consistent_ordered_adjacencies() {
+        // CSR and CSC for the 2x2 identity. Each adjacency is individually
+        // checked, and valid adjacencies must also encode the same entries.
+        let valid = [0, 1, 2, 0, 1, 0, 1, 2, 0, 1];
+        let metadata = json!({"type":"SpBitMatrixDual","rows":2,"cols":2,"nnz":2,"version":1});
+        for (slot, value) in [
+            (0, 1),
+            (1, 3),
+            (2, 0),
+            (3, 2),
+            (5, 1),
+            (6, 3),
+            (7, 0),
+            (8, 2),
+            (9, 0),
+        ] {
+            let mut words = valid;
+            words[slot] = value;
+            let input = sparse_binary_input(
+                TypeTag::SpBitMatrixDual,
+                metadata.clone(),
+                40,
+                &u32_payload(&words),
+            );
+            assert!(
+                SpBitMatrixDual::read_from(&mut input.as_slice()).is_err(),
+                "slot {slot}"
+            );
+        }
+        for offset in [0, 5] {
+            let mut words = valid;
+            words[offset + 1] = 2;
+            words[offset + 4] = 0; // Duplicate neighbour within one segment.
+            let input = sparse_binary_input(
+                TypeTag::SpBitMatrixDual,
+                metadata.clone(),
+                40,
+                &u32_payload(&words),
+            );
+            assert!(SpBitMatrixDual::read_from(&mut input.as_slice()).is_err());
+        }
+        let truncated = sparse_binary_input(
+            TypeTag::SpBitMatrixDual,
+            metadata,
+            40,
+            &u32_payload(&valid[..8]),
+        );
+        assert!(SpBitMatrixDual::read_from(&mut truncated.as_slice()).is_err());
+    }
+
+    #[test]
+    fn sparse_readers_report_unaddressable_index_storage() {
+        use crate::io::SerializationFormat::{Binary, Text};
+
+        // A separate thread confines the simulated address-space limit to these reads.
+        std::thread::spawn(|| {
+            let edges: Vec<_> = (0..9).map(|i| (i / 5, i % 5)).collect();
+            let sparse = SpBitMatrix::from_coo_deduplicated(2, 5, &edges);
+            let dual = SpBitMatrixDual::from_coo_deduplicated(2, 5, &edges);
+            ARRAY_BYTE_LIMIT.set(8 * size_of::<usize>());
+            for format in [Binary, Text] {
+                let mut coo_bytes = Vec::new();
+                let mut dual_bytes = Vec::new();
+                sparse.write_to_with_format(&mut coo_bytes, format).unwrap();
+                dual.write_to_with_format(&mut dual_bytes, format).unwrap();
+                let coo = SpBitMatrix::read_from_with_format(&mut coo_bytes.as_slice(), format);
+                let compressed =
+                    SpBitMatrixDual::read_from_with_format(&mut dual_bytes.as_slice(), format);
+                for error in [coo.unwrap_err(), compressed.unwrap_err()] {
+                    assert!(matches!(error, IoError::InvalidData(message)
+                        if message == "Sparse index array exceeds addressable storage"));
+                }
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn sparse_count_bounds_are_checked_before_storage() {
+        assert!(offset_count(usize::MAX).is_err());
+        assert!(check_array_size::<Vec<usize>>(usize::MAX).is_err());
+        assert!(check_array_size::<(usize, usize)>(usize::MAX).is_err());
+        assert!(check_array_size::<usize>(usize::MAX).is_err());
+        #[cfg(target_pointer_width = "64")]
+        assert!(coo_payload_bytes(usize::MAX).is_err());
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn coo_writer_rejects_an_unencodable_column_index() {
+        // CSR stores one row and one entry independently of the column count.
+        let col = u32::MAX as usize + 1;
+        let matrix = SpBitMatrix::from_coo_deduplicated(1, col + 1, &[(0, col)]);
+        assert!(matrix.write_to(&mut Vec::new()).is_err());
+    }
 
     fn create_test_sparse() -> SpBitMatrix {
         let edges = vec![(0, 1), (0, 3), (1, 2), (2, 0), (2, 3)];
