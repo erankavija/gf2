@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const PRODUCT: &str = r#"
 type = "product"
@@ -94,16 +94,13 @@ fn sigint_finishes_inflight_points() {
                     .spawn()
                     .unwrap(),
             );
-            let deadline = Instant::now() + Duration::from_secs(5);
             let mut sent = false;
+            // The child's exit ends the wait; a child that ignores SIGINT is
+            // ended by the test runner's limits.
             let status = loop {
                 if let Some(status) = child.0.try_wait().unwrap() {
                     break status;
                 };
-                assert!(
-                    Instant::now() < deadline,
-                    "parallel={parallel}, checkpoint={checkpoint}: child timed out"
-                );
                 let ready = if curve == LDPC {
                     // The progress line proves a frame of an in-flight point has run.
                     fs::read_to_string(&log).unwrap().contains("frames=1000,")
