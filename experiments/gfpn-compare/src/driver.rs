@@ -418,20 +418,38 @@ fn variants(
     result
 }
 
-fn bounded(command: &[String], cpus: &str, deadline: Instant) -> Result<Output> {
-    let remaining = deadline
-        .checked_duration_since(Instant::now())
-        .ok_or("deadline exceeded")?;
-    let output = Command::new("timeout")
-        .args([
-            "--signal=KILL",
-            &format!("{:.6}s", remaining.as_secs_f64().max(0.000001)),
-        ])
-        .args(["taskset", "-c", cpus])
+#[derive(Clone, Copy)]
+enum ChildDeadline {
+    Wall(Instant),
+    #[cfg(test)]
+    FromStub,
+}
+
+fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Output> {
+    let mut child = match deadline {
+        ChildDeadline::Wall(deadline) => {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or("deadline exceeded")?;
+            let mut child = Command::new("timeout");
+            child.args([
+                "--signal=KILL",
+                &format!("{:.6}s", remaining.as_secs_f64().max(0.000001)),
+                "taskset",
+            ]);
+            child
+        }
+        #[cfg(test)]
+        ChildDeadline::FromStub => Command::new("taskset"),
+    };
+    let output = child
+        .args(["-c", cpus])
         .args(command)
         .env_remove("RAYON_NUM_THREADS")
         .output()?;
-    if Instant::now() >= deadline || matches!(output.status.code(), Some(124 | 137)) {
+    if matches!(deadline, ChildDeadline::Wall(end) if Instant::now() >= end)
+        || matches!(output.status.code(), Some(124 | 137))
+    {
         return Err("deadline exceeded".into());
     }
     Ok(output)
@@ -465,7 +483,7 @@ fn invoke(
     out: &Path,
     minimum: u64,
     cpus: &str,
-    deadline: Instant,
+    deadline: ChildDeadline,
 ) -> Result<std::result::Result<Measurement, String>> {
     if out.exists() {
         fs::remove_dir_all(out)?;
@@ -531,7 +549,7 @@ struct Engine<'a> {
     variants: Vec<Variant>,
     affinity: String,
     mode: Mode,
-    deadline: Instant,
+    deadline: ChildDeadline,
     minimum_ms: u64,
 }
 impl Engine<'_> {
@@ -1033,7 +1051,11 @@ pub fn compare_main() -> Result<()> {
                     "--out".into(),
                     fixture.to_string_lossy().into_owned(),
                 ];
-                let output = bounded(&command, &cpus.affinity(budget), deadline);
+                let output = bounded(
+                    &command,
+                    &cpus.affinity(budget),
+                    ChildDeadline::Wall(deadline),
+                );
                 match output {
                     Ok(output) if output.status.success() => {}
                     other => {
@@ -1070,7 +1092,7 @@ pub fn compare_main() -> Result<()> {
                     variants: variants(&gf2, &arms, &identity, budget, &cpus, cell),
                     affinity: cpus.affinity(budget),
                     mode,
-                    deadline,
+                    deadline: ChildDeadline::Wall(deadline),
                     minimum_ms: 100,
                 }
                 .measure(cell, budget, &fixture, &workspace)?
