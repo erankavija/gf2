@@ -284,6 +284,31 @@ fn sparse_product_routes(
     comparison_field(ConstQuotient::<2, Gf49A>::zero());
     comparison_field(ConstQuotient::<3, Gf343>::zero());
     comparison_field(ConstQuotient::<2, Gf961>::zero());
+    comparison_field(ConstQuotient::<4, Binary4>::zero());
+    comparison_field(ConstQuotient::<8, Binary8>::zero());
+}
+
+// x^4 + x + 1.
+struct Binary4;
+impl ConstQuotientConfig<4> for Binary4 {
+    type BaseField = Fp<2>;
+    const MODULUS: [Fp<2>; 4] = [Fp::new(1), Fp::new(1), Fp::new(0), Fp::new(0)];
+}
+
+// x^8 + x^4 + x^3 + x^2 + 1.
+struct Binary8;
+impl ConstQuotientConfig<8> for Binary8 {
+    type BaseField = Fp<2>;
+    const MODULUS: [Fp<2>; 8] = [
+        Fp::new(1),
+        Fp::new(0),
+        Fp::new(1),
+        Fp::new(1),
+        Fp::new(1),
+        Fp::new(0),
+        Fp::new(0),
+        Fp::new(0),
+    ];
 }
 
 fn comparison_field<F: FieldIdentity>(zero: F) {
@@ -377,20 +402,6 @@ fn degree_one_binary_table_matches_generic_sparse_products() {
 
 #[test]
 fn sums_cross_packed_lane_boundaries_in_both_directions() {
-    struct Binary8;
-    impl ConstQuotientConfig<8> for Binary8 {
-        type BaseField = Fp<2>;
-        const MODULUS: [Fp<2>; 8] = [
-            Fp::new(1),
-            Fp::new(0),
-            Fp::new(1),
-            Fp::new(1),
-            Fp::new(1),
-            Fp::new(0),
-            Fp::new(0),
-            Fp::new(0),
-        ];
-    }
     type F = ConstQuotient<8, Binary8>;
     let a = F::new([Fp::one(); 8]);
     let chunk = (1usize << (u64::BITS / 8)) - 2;
