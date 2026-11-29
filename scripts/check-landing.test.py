@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from landing_gates_fixture import (
-    DEFINITIONS, ISSUE, Harness, attested, builtin, executed, expect_status, fixture,
+    DEFINITIONS, ISSUE, Harness, attested, builtin, errored, executed, expect_status, fixture,
     gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import RunStatus
 
@@ -109,6 +109,9 @@ def run_cases(h):
                   f"recorded commit {base}", f"expected {base}",
                   "differing input paths: none", f"latest run {run_id(1)} is failed",
                   absent=(SUCCESS,))
+    result = h.check(fixture(dict(all_kinds, ci=errored("ci", base, 1))), short, base)
+    expect_status("latest error", result, 1, "ci: refused",
+                  f"latest run {run_id(1)} is error", absent=(SUCCESS,))
     for key, run in (("att", attested(3, RunStatus.FAILED)), ("val", builtin(4, RunStatus.FAILED))):
         result = h.check(fixture(dict(all_kinds, **{key: run})), short, base)
         expect_status(f"{key} failed", result, 1, f"{key}: refused", "is failed",
@@ -151,12 +154,13 @@ def run_cases(h):
 
     # REQ-03: a reused verdict is judged by the run that executed the checker.
     source = executed("ci", base, 10)
-    history = {"ci": [reused("ci", run_id(10), 11), source]}
+    history = {"ci": [reused("ci", run_id(10), 11), source, errored("ci", outside, 12)]}
     runs = dict(all_kinds, ci=reused("ci", run_id(10), 5),
                 plain=executed("plain", excluded, 2))
     result = h.check(fixture(runs, history), short, excluded)
-    expect_status("reused counts", result, 0, SUCCESS, f"ran at {base}",
+    expect_status("historical error then passing source", result, 0, SUCCESS, f"ran at {base}",
                   f"via origin run {run_id(10)}")
+    history = {"ci": [reused("ci", run_id(10), 11), source]}
     runs["plain"] = executed("plain", in_root, 2)
     result = h.check(fixture(runs, history), short, in_root)
     expect_status("reused refused", result, 1, "ci: refused",
@@ -170,6 +174,16 @@ def run_cases(h):
                   f"expected {in_root}", "differing input paths: src/a",
                   f"latest run {run_id(5)} is failed", "needs a forced evaluation at",
                   absent=(SUCCESS,))
+    for label, origin in (("reused origin error", errored("ci", base, 10)),
+                          ("reused origin failed", executed("ci", base, 10, RunStatus.FAILED))):
+        bad_origin_history = {"ci": [origin]}
+        result = h.check(fixture(dict(all_kinds, ci=reused("ci", run_id(10), 5)),
+                                 bad_origin_history), short, base)
+        expect_status(label, result, 1, "ci: refused",
+                      f"recorded commit {base} via origin run {run_id(10)}",
+                      f"expected {base}", "differing input paths: none",
+                      f"origin run {run_id(10)} is {origin['status']}",
+                      "needs a forced evaluation at", "--force", absent=(SUCCESS,))
     missing = {"ci": [executed("ci", base, 12)]}
     result = h.check(fixture(runs, missing), short, in_root)
     expect_status("reused source missing", result, 1, "ci: refused",

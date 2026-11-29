@@ -10,8 +10,8 @@ definitions from the store's `gates.toml`; run it through
 checkout.
 
 A gate whose checker is an executed command counts when its latest run passed
-and the run that executed the checker (the origin of a reused verdict) records
-the revision's commit, or a commit at which the gate's declared inputs are
+and the run that executed the checker (the origin of a reused verdict) passed
+and records the revision's commit, or a commit at which the gate's declared inputs are
 identical: `git diff` reports nothing over the input roots less the exclusions.
 A gate without declared inputs counts only for the exact commit. A manual gate
 counts by its attestation, a built-in checker by its pass: the status jit
@@ -22,7 +22,8 @@ executed-command gate whose run another machine wrote has no run here. The
 
 Exit statuses:
     0   every required verdict counts for the revision
-    1   refused: a run did not pass, records no commit, or does not count
+    1   refused: the latest run or a reused verdict's origin is failed, error
+        or pending, records no commit, or does not count
     2   jit or the store is unavailable or failed, or the issue does not exist
     64  usage error or a revision git cannot resolve
 """
@@ -125,6 +126,7 @@ def judge_executed(issue_id, key, definition, run, status, commit, revision):
     """
     reused = is_reused(run)
     executed = executing_run(key, run) if run.get("run_id") else None
+    origin_status = parse_run_status(executed.get("status")) if executed else None
     recorded = (executed or {}).get("commit")
     via = f" via origin run {executed.get('run_id')}" if reused and executed else ""
     same, paths = compared_paths(recorded, commit, definition)
@@ -134,6 +136,11 @@ def judge_executed(issue_id, key, definition, run, status, commit, revision):
         reason = f"latest run {run['run_id']} is {status.value}"
     elif reused and executed is None:
         reason = "the run that executed the checker is not found"
+    elif reused and origin_status is not RunStatus.PASSED:
+        reason = (
+            f"origin run {executed['run_id']} is "
+            f"{origin_status.value if origin_status else 'unknown'}"
+        )
     elif not same:
         reason = None
     elif recorded == commit:
