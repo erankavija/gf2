@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::time::{Duration, Instant};
 
-use crate::host::streams::StreamDrainOnError;
+use crate::host::completion::StreamCompletion;
 use crate::host::{DeviceBuffer, HipEvent, HipEventSpan, HipStream, PinnedHostBuffer};
 use crate::HipError;
 
@@ -1527,8 +1527,13 @@ pub unsafe fn launch_permanent_batch_instrumented_on_stream(
 /// The boundary owns its buffers so their lifetimes cover all asynchronous
 /// operations. [`finish`](Self::finish) synchronizes only its caller-supplied
 /// stream, not the device, and returns the results with complete event spans.
+/// Dropping an unfinished handle waits for the stream before its buffers are
+/// freed. A failed wait in either keeps the buffers allocated for the life of
+/// the process.
 pub struct InstrumentedPermanentDispatch<'a> {
-    stream: &'a HipStream,
+    /// Declared first so it drops, and waits, before the buffers; `None` once
+    /// [`finish`](Self::finish) has discharged it.
+    pending: Option<StreamCompletion<'a>>,
     _matrices: DeviceBuffer<u8>,
     _output: DeviceBuffer<u64>,
     _input_staging: PinnedHostBuffer<u8>,
@@ -1564,19 +1569,17 @@ impl InstrumentedPermanentDispatch<'_> {
     ///
     /// This is a per-stream wait; it does not synchronize unrelated streams or
     /// the whole HIP device.
-    pub fn finish(self) -> Result<(Vec<u64>, PermanentPhaseTimings), HipError> {
-        self.stream.synchronize()?;
+    ///
+    /// # Errors
+    ///
+    /// Returns the stream wait failure, after which the dispatch's buffers stay
+    /// allocated, or an event timing failure.
+    pub fn finish(mut self) -> Result<(Vec<u64>, PermanentPhaseTimings), HipError> {
+        if let Some(pending) = self.pending.take() {
+            pending.complete()?;
+        }
         let timings = self.phase_timings()?;
         Ok((self.output_staging.as_slice().to_vec(), timings))
-    }
-}
-
-impl Drop for InstrumentedPermanentDispatch<'_> {
-    fn drop(&mut self) {
-        // Keep the pinned staging and device allocations alive until queued
-        // stream work drains, even when a caller abandons an in-flight handle.
-        // This is stream-local cleanup rather than a device-wide synchronization.
-        let _ = self.stream.synchronize();
     }
 }
 
@@ -1588,6 +1591,12 @@ impl Drop for InstrumentedPermanentDispatch<'_> {
 /// can inspect completion with [`InstrumentedPermanentDispatch::is_complete`]
 /// and receives `hipErrorNotReady` rather than a partial duration before it is
 /// complete.
+///
+/// # Errors
+///
+/// Returns the HIP error from allocation, an enqueue, or event creation; after
+/// an enqueue it waits for `stream` first, and a failed wait is returned in
+/// place of a recoverable error and keeps the buffers allocated.
 ///
 /// # Panics
 ///
@@ -1625,44 +1634,55 @@ pub fn dispatch_permanent_batch_instrumented<'a>(
 
     let h2d = HipEventSpan::new_on_device(device_id)?;
     h2d.record_start(stream)?;
-    // Declared after the storage it protects and before the first async copy,
-    // so its Drop runs first on every later error path and drains the caller
-    // stream before these allocations can be released, even when the
-    // async-copy call itself reports the error.
-    let mut drain_on_error = StreamDrainOnError::armed(stream);
-    // SAFETY: `input_staging` is never written again. On an error return
-    // `drain_on_error` synchronizes `stream` before `matrices` and
-    // `input_staging` drop; otherwise the returned handle owns both and
-    // synchronizes `stream` in `finish` or in its `Drop`, before its fields
-    // drop.
-    unsafe { matrices.copy_from_pinned_async(&input_staging, stream) }?;
-    h2d.record_stop(stream)?;
-
-    // SAFETY: `matrices` and `output` are live device buffers of exactly the
-    // required sizes, field validation remains the caller's semantic contract,
-    // n/m were checked above, and the returned handle owns both buffers until
-    // its caller-supplied stream has drained.
-    let launch = unsafe {
-        launch_permanent_batch_instrumented_on_stream(
-            field,
-            matrices.as_ptr() as *const u8,
-            n as c_int,
-            m as c_int,
-            output.as_mut_ptr() as *mut u64,
-            stream,
-        )
-    }?;
-
-    let d2h = HipEventSpan::new_on_device(device_id)?;
-    d2h.record_start(stream)?;
-    // SAFETY: `output_staging` is read only by `finish`, after it
-    // synchronizes `stream`. The guard and the returned handle keep it and
-    // `output` allocated until `stream` drains, as for the H2D copy above.
-    unsafe { output.copy_to_pinned_async(&mut output_staging, stream) }?;
-    d2h.record_stop(stream)?;
-
-    let dispatch = InstrumentedPermanentDispatch {
+    // Declared after the storage it lists, so on an unwind it drops, and
+    // waits, before that storage is released.
+    let pending = StreamCompletion::new(
         stream,
+        [
+            matrices.allocation(),
+            output.allocation(),
+            input_staging.allocation(),
+            output_staging.allocation(),
+        ],
+    );
+    let enqueued = (|| -> Result<_, HipError> {
+        // SAFETY: `input_staging` is never written again. `pending` lists it
+        // and `matrices`; it, or the returned handle that owns it, confirms
+        // completion before they are freed, or retains them.
+        unsafe { matrices.copy_from_pinned_async(&input_staging, stream) }?;
+        h2d.record_stop(stream)?;
+
+        // SAFETY: `matrices` and `output` are live device buffers of exactly
+        // the required sizes, field validation remains the caller's semantic
+        // contract, n/m were checked above, and `pending` keeps both allocated
+        // until the stream has drained.
+        let launch = unsafe {
+            launch_permanent_batch_instrumented_on_stream(
+                field,
+                matrices.as_ptr() as *const u8,
+                n as c_int,
+                m as c_int,
+                output.as_mut_ptr() as *mut u64,
+                stream,
+            )
+        }?;
+
+        let d2h = HipEventSpan::new_on_device(device_id)?;
+        d2h.record_start(stream)?;
+        // SAFETY: `output_staging` is read only by `finish`, after `pending`
+        // confirms completion; `pending` keeps it and `output` allocated as for
+        // the H2D copy above.
+        unsafe { output.copy_to_pinned_async(&mut output_staging, stream) }?;
+        d2h.record_stop(stream)?;
+        Ok((launch, d2h))
+    })();
+    let (launch, d2h) = match enqueued {
+        Ok(enqueued) => enqueued,
+        Err(failure) => return Err(pending.fail(failure)),
+    };
+
+    Ok(InstrumentedPermanentDispatch {
+        pending: Some(pending),
         _matrices: matrices,
         _output: output,
         _input_staging: input_staging,
@@ -1670,11 +1690,7 @@ pub fn dispatch_permanent_batch_instrumented<'a>(
         h2d,
         launch,
         d2h,
-    };
-    // The handle now owns every allocation and drains its stream on Drop, so
-    // this construction-only guard must not perform a second cleanup wait.
-    drain_on_error.disarm();
-    Ok(dispatch)
+    })
 }
 
 /// Default-stream batch launch of one prime-specific permanent kernel, with
@@ -1819,6 +1835,76 @@ pub fn permanent_gf7_batch_dispatch(
         n,
         m,
     )
+}
+
+#[cfg(test)]
+mod dispatch_completion_tests {
+    use super::{dispatch_permanent_batch_instrumented, InstrumentedPermanentDispatch};
+    use super::{HipStream, PermanentField};
+    use crate::host::completion::{seam, Allocation};
+
+    fn dispatch(stream: &HipStream) -> InstrumentedPermanentDispatch<'_> {
+        let (n, m) = (3usize, 4usize);
+        let matrices: Vec<u8> = (0..m * n * n).map(|index| (index % 3) as u8).collect();
+        dispatch_permanent_batch_instrumented(PermanentField::F3, &matrices, n, m, stream)
+            .expect("enqueue permanent dispatch")
+    }
+
+    fn allocations(dispatch: &InstrumentedPermanentDispatch<'_>) -> Vec<Allocation> {
+        [
+            dispatch._matrices.allocation(),
+            dispatch._output.allocation(),
+            dispatch._input_staging.allocation(),
+            dispatch.output_staging.allocation(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    #[test]
+    fn test_dispatch_finish_returns_with_stream_idle() {
+        let stream = HipStream::new().expect("create stream");
+        let (output, _timings) = dispatch(&stream).finish().expect("finish dispatch");
+        assert_eq!(output.len(), 4);
+        assert!(stream.is_idle().expect("query stream"));
+    }
+
+    #[test]
+    fn test_dispatch_failed_finish_wait_retains_buffers() {
+        let stream = HipStream::new().expect("create stream");
+        let pending = dispatch(&stream);
+        let allocations = allocations(&pending);
+        seam::fail_next_wait(seam::injected_failure());
+        assert_eq!(pending.finish(), Err(seam::injected_failure()));
+        for allocation in allocations {
+            assert!(!seam::freed(allocation), "{allocation:?} must stay allocated");
+        }
+    }
+
+    #[test]
+    fn test_dropped_dispatch_waits_before_freeing_buffers() {
+        let stream = HipStream::new().expect("create stream");
+        let abandoned = dispatch(&stream);
+        let allocations = allocations(&abandoned);
+        drop(abandoned);
+        assert!(stream.is_idle().expect("query stream"));
+        for allocation in allocations {
+            assert!(seam::freed(allocation), "{allocation:?} must be freed");
+        }
+    }
+
+    #[test]
+    fn test_dropped_dispatch_failed_wait_retains_buffers() {
+        let stream = HipStream::new().expect("create stream");
+        let abandoned = dispatch(&stream);
+        let allocations = allocations(&abandoned);
+        seam::fail_next_wait(seam::injected_failure());
+        drop(abandoned);
+        for allocation in allocations {
+            assert!(!seam::freed(allocation), "{allocation:?} must stay allocated");
+        }
+    }
 }
 
 #[cfg(test)]

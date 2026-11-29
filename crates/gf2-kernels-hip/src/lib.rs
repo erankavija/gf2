@@ -162,6 +162,10 @@ impl DecoderDeviceBuffer {
         self.inner.as_mut_ptr()
     }
 
+    pub(crate) fn allocation(&self) -> Option<host::completion::Allocation> {
+        self.inner.allocation()
+    }
+
     pub(crate) fn copy_from_host(&self, src: &[u8]) -> Result<(), HipError> {
         self.inner.copy_from_host(src)
     }
@@ -437,6 +441,9 @@ pub struct GpuGrayQamDemapper {
 /// stages all transfers through these page-locked buffers with
 /// `hipMemcpyAsync`. A scratch is sized for one demapper's `max_batch` / `m`
 /// and is `Send`-only: one per worker thread.
+///
+/// A call whose stream wait fails keeps the staging allocated for the life of
+/// the process; every later call with this scratch returns that failure.
 pub struct DemapStreamScratch {
     rx_i: host::PinnedHostBuffer<u8>,
     rx_q: host::PinnedHostBuffer<u8>,
@@ -460,6 +467,17 @@ impl DemapStreamScratch {
     #[must_use]
     pub fn m(&self) -> u8 {
         self.m
+    }
+
+    fn allocations(&self) -> [Option<host::completion::Allocation>; 6] {
+        [
+            self.rx_i.allocation(),
+            self.rx_q.allocation(),
+            self.gain_i.allocation(),
+            self.gain_q.allocation(),
+            self.noise_var.allocation(),
+            self.out_llrs.allocation(),
+        ]
     }
 }
 
@@ -611,13 +629,14 @@ impl GpuGrayQamDemapper {
 
     /// Like [`demap_batch`](Self::demap_batch), with the kernel launch and
     /// every transfer enqueued on the caller-owned `stream` and completion
-    /// awaited with [`host::HipStream::synchronize`]. `scratch` comes from
-    /// [`new_stream_scratch`](Self::new_stream_scratch).
+    /// awaited with [`host::HipStream::synchronize`] before it returns.
+    /// `scratch` comes from [`new_stream_scratch`](Self::new_stream_scratch).
     ///
     /// # Errors
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or stream
-    /// synchronization failure.
+    /// synchronization failure, and the retaining failure for a scratch a
+    /// failed wait retained (see [`DemapStreamScratch`]).
     ///
     /// # Panics
     ///
@@ -644,6 +663,7 @@ impl GpuGrayQamDemapper {
             "DemapStreamScratch m {} does not match demapper m {}",
             scratch.m, self.m
         );
+        host::completion::ensure_unretained(scratch.allocations())?;
         self.demap_inner(
             rx_i,
             rx_q,
@@ -724,129 +744,150 @@ impl GpuGrayQamDemapper {
         }
 
         let payload_bytes = std::mem::size_of_val(rx_i);
+        let out_len = num_symbols * self.m as usize;
+        let mut out = vec![0.0f32; out_len];
+        // On the stream path `pending` lists every buffer an async copy below
+        // touches; it confirms their completion before the pinned output is
+        // read, or retains them.
+        let pending = match (stream, staging.as_deref()) {
+            (Some(stream), Some(scratch)) => Some(host::completion::StreamCompletion::new(
+                stream,
+                [
+                    self.d_rx_i.allocation(),
+                    self.d_rx_q.allocation(),
+                    self.d_gain_i.allocation(),
+                    self.d_gain_q.allocation(),
+                    self.d_noise_var.allocation(),
+                    self.d_out_llrs.allocation(),
+                ]
+                .into_iter()
+                .chain(scratch.allocations()),
+            )),
+            _ => None,
+        };
         // The stream path's async-copy contract, cited by each enqueue below:
         // the device buffers and the pinned `scratch` buffers are borrowed for
         // this call; each input staging buffer is written only before its
-        // enqueue and `scratch.out_llrs` is read only after the synchronize;
-        // and `drain` synchronizes `stream` on an error return, before the
-        // borrows end.
-        let mut drain = stream.map(host::streams::StreamDrainOnError::armed);
-        match (stream, staging.as_deref_mut()) {
-            (Some(stream), Some(scratch)) => {
-                scratch.rx_i.as_mut_slice()[..payload_bytes]
-                    .copy_from_slice(f32_slice_as_bytes(rx_i));
-                // SAFETY: the stream path's async-copy contract above.
-                unsafe { self.d_rx_i.copy_from_pinned_async(&scratch.rx_i, stream) }?;
-                scratch.rx_q.as_mut_slice()[..payload_bytes]
-                    .copy_from_slice(f32_slice_as_bytes(rx_q));
-                // SAFETY: the stream path's async-copy contract above.
-                unsafe { self.d_rx_q.copy_from_pinned_async(&scratch.rx_q, stream) }?;
-                scratch.noise_var.as_mut_slice()[..payload_bytes]
-                    .copy_from_slice(f32_slice_as_bytes(noise_var));
-                // SAFETY: the stream path's async-copy contract above.
-                unsafe {
-                    self.d_noise_var
-                        .copy_from_pinned_async(&scratch.noise_var, stream)
-                }?;
-            }
-            _ => {
-                self.d_rx_i.copy_from_host(f32_slice_as_bytes(rx_i))?;
-                self.d_rx_q.copy_from_host(f32_slice_as_bytes(rx_q))?;
-                self.d_noise_var
-                    .copy_from_host(f32_slice_as_bytes(noise_var))?;
-            }
-        }
-
-        if gains_present {
-            let gi = gain_i.expect("gains_present invariant");
-            let gq = gain_q.expect("gains_present invariant");
+        // enqueue and `scratch.out_llrs` is read only after `pending` confirms
+        // completion; otherwise `pending` retains every buffer.
+        let enqueued = (|| -> Result<(), HipError> {
             match (stream, staging.as_deref_mut()) {
                 (Some(stream), Some(scratch)) => {
-                    scratch.gain_i.as_mut_slice()[..payload_bytes]
-                        .copy_from_slice(f32_slice_as_bytes(gi));
+                    scratch.rx_i.as_mut_slice()[..payload_bytes]
+                        .copy_from_slice(f32_slice_as_bytes(rx_i));
+                    // SAFETY: the stream path's async-copy contract above.
+                    unsafe { self.d_rx_i.copy_from_pinned_async(&scratch.rx_i, stream) }?;
+                    scratch.rx_q.as_mut_slice()[..payload_bytes]
+                        .copy_from_slice(f32_slice_as_bytes(rx_q));
+                    // SAFETY: the stream path's async-copy contract above.
+                    unsafe { self.d_rx_q.copy_from_pinned_async(&scratch.rx_q, stream) }?;
+                    scratch.noise_var.as_mut_slice()[..payload_bytes]
+                        .copy_from_slice(f32_slice_as_bytes(noise_var));
                     // SAFETY: the stream path's async-copy contract above.
                     unsafe {
-                        self.d_gain_i
-                            .copy_from_pinned_async(&scratch.gain_i, stream)
-                    }?;
-                    scratch.gain_q.as_mut_slice()[..payload_bytes]
-                        .copy_from_slice(f32_slice_as_bytes(gq));
-                    // SAFETY: the stream path's async-copy contract above.
-                    unsafe {
-                        self.d_gain_q
-                            .copy_from_pinned_async(&scratch.gain_q, stream)
+                        self.d_noise_var
+                            .copy_from_pinned_async(&scratch.noise_var, stream)
                     }?;
                 }
                 _ => {
-                    self.d_gain_i.copy_from_host(f32_slice_as_bytes(gi))?;
-                    self.d_gain_q.copy_from_host(f32_slice_as_bytes(gq))?;
+                    self.d_rx_i.copy_from_host(f32_slice_as_bytes(rx_i))?;
+                    self.d_rx_q.copy_from_host(f32_slice_as_bytes(rx_q))?;
+                    self.d_noise_var
+                        .copy_from_host(f32_slice_as_bytes(noise_var))?;
                 }
             }
-        }
 
-        // SAFETY: all device pointers originate from `DeviceBuffer::new` and
-        // are sized for `max_batch` symbols; `num_symbols <= max_batch` is
-        // asserted above. The gain pointers are null when `gains_present == 0`,
-        // in which case the kernel does not dereference them (see
-        // hip/gray_qam_demapper.hip). `stream_raw` is either null (default
-        // stream) or the caller's live stream handle.
-        let (gain_i_ptr, gain_q_ptr) = if gains_present {
-            (
-                self.d_gain_i.as_ptr() as *const f32,
-                self.d_gain_q.as_ptr() as *const f32,
-            )
-        } else {
-            (ptr::null::<f32>(), ptr::null::<f32>())
-        };
-        check_hip(
-            unsafe {
-                ffi::launch_gray_qam_demap(
-                    self.d_rx_i.as_ptr() as *const f32,
-                    self.d_rx_q.as_ptr() as *const f32,
-                    gain_i_ptr,
-                    gain_q_ptr,
-                    self.d_noise_var.as_ptr() as *const f32,
-                    self.d_pam_levels.as_ptr() as *const f32,
-                    self.d_out_llrs.as_mut_ptr() as *mut f32,
-                    num_symbols as i32,
-                    self.axis_len as i32,
-                    self.m as i32,
-                    self.m_half as i32,
-                    if self.is_bpsk { 1 } else { 0 },
-                    if gains_present { 1 } else { 0 },
-                    stream_raw,
-                )
-            },
-            "launch_gray_qam_demap",
-        )?;
-
-        let out_len = num_symbols * self.m as usize;
-        let mut out = vec![0.0f32; out_len];
-        match (stream, staging) {
-            (Some(stream), Some(scratch)) => {
-                // SAFETY: the stream path's async-copy contract above.
-                unsafe {
-                    self.d_out_llrs
-                        .copy_to_pinned_async(&mut scratch.out_llrs, stream)
-                }?;
-                stream.synchronize()?;
-                if let Some(drain) = drain.as_mut() {
-                    drain.disarm();
+            if gains_present {
+                let gi = gain_i.expect("gains_present invariant");
+                let gq = gain_q.expect("gains_present invariant");
+                match (stream, staging.as_deref_mut()) {
+                    (Some(stream), Some(scratch)) => {
+                        scratch.gain_i.as_mut_slice()[..payload_bytes]
+                            .copy_from_slice(f32_slice_as_bytes(gi));
+                        // SAFETY: the stream path's async-copy contract above.
+                        unsafe {
+                            self.d_gain_i
+                                .copy_from_pinned_async(&scratch.gain_i, stream)
+                        }?;
+                        scratch.gain_q.as_mut_slice()[..payload_bytes]
+                            .copy_from_slice(f32_slice_as_bytes(gq));
+                        // SAFETY: the stream path's async-copy contract above.
+                        unsafe {
+                            self.d_gain_q
+                                .copy_from_pinned_async(&scratch.gain_q, stream)
+                        }?;
+                    }
+                    _ => {
+                        self.d_gain_i.copy_from_host(f32_slice_as_bytes(gi))?;
+                        self.d_gain_q.copy_from_host(f32_slice_as_bytes(gq))?;
+                    }
                 }
+            }
+
+            // SAFETY: all device pointers originate from `DeviceBuffer::new`
+            // and are sized for `max_batch` symbols; `num_symbols <= max_batch`
+            // is asserted above. The gain pointers are null when
+            // `gains_present == 0`, in which case the kernel does not
+            // dereference them (see hip/gray_qam_demapper.hip). `stream_raw` is
+            // either null (default stream) or the caller's live stream handle.
+            let (gain_i_ptr, gain_q_ptr) = if gains_present {
+                (
+                    self.d_gain_i.as_ptr() as *const f32,
+                    self.d_gain_q.as_ptr() as *const f32,
+                )
+            } else {
+                (ptr::null::<f32>(), ptr::null::<f32>())
+            };
+            check_hip(
+                unsafe {
+                    ffi::launch_gray_qam_demap(
+                        self.d_rx_i.as_ptr() as *const f32,
+                        self.d_rx_q.as_ptr() as *const f32,
+                        gain_i_ptr,
+                        gain_q_ptr,
+                        self.d_noise_var.as_ptr() as *const f32,
+                        self.d_pam_levels.as_ptr() as *const f32,
+                        self.d_out_llrs.as_mut_ptr() as *mut f32,
+                        num_symbols as i32,
+                        self.axis_len as i32,
+                        self.m as i32,
+                        self.m_half as i32,
+                        if self.is_bpsk { 1 } else { 0 },
+                        if gains_present { 1 } else { 0 },
+                        stream_raw,
+                    )
+                },
+                "launch_gray_qam_demap",
+            )?;
+
+            match (stream, staging.as_deref_mut()) {
+                (Some(stream), Some(scratch)) => {
+                    // SAFETY: the stream path's async-copy contract above.
+                    unsafe {
+                        self.d_out_llrs
+                            .copy_to_pinned_async(&mut scratch.out_llrs, stream)
+                    }
+                }
+                _ => {
+                    // SAFETY: hipDeviceSynchronize blocks until all preceding
+                    // default-stream work completes; no preconditions.
+                    check_hip(
+                        unsafe { ffi::hip_device_synchronize() },
+                        "hipDeviceSynchronize",
+                    )?;
+                    self.d_out_llrs
+                        .copy_to_host(f32_slice_as_bytes_mut(&mut out))
+                }
+            }
+        })();
+        match (pending, staging) {
+            (Some(pending), Some(scratch)) => {
+                pending.finish(enqueued)?;
                 let out_bytes = out_len * std::mem::size_of::<f32>();
                 f32_slice_as_bytes_mut(&mut out)
                     .copy_from_slice(&scratch.out_llrs.as_slice()[..out_bytes]);
             }
-            _ => {
-                // SAFETY: hipDeviceSynchronize blocks until all preceding
-                // default-stream work completes; no preconditions.
-                check_hip(
-                    unsafe { ffi::hip_device_synchronize() },
-                    "hipDeviceSynchronize",
-                )?;
-                self.d_out_llrs
-                    .copy_to_host(f32_slice_as_bytes_mut(&mut out))?;
-            }
+            _ => enqueued?,
         }
         Ok(out)
     }
@@ -974,6 +1015,72 @@ mod tests {
                 s.to_bits(),
                 "LLR {i} differs: default={d} stream={s}"
             );
+        }
+    }
+
+    #[cfg(feature = "hip")]
+    fn qam16_demapper() -> GpuGrayQamDemapper {
+        let pam_levels: Vec<f32> = [-3.0f32, -1.0, 1.0, 3.0]
+            .iter()
+            .map(|v| v / 10.0f32.sqrt())
+            .collect();
+        GpuGrayQamDemapper::new(&pam_levels, 4, false, 64).expect("build demapper")
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn test_demap_on_stream_returns_with_stream_idle() {
+        let demapper = qam16_demapper();
+        let stream = host::HipStream::new().expect("create stream");
+        let mut scratch = demapper.new_stream_scratch().expect("pinned staging");
+        let rx = vec![0.5f32; 64];
+        let nv = vec![0.25f32; 64];
+        demapper
+            .demap_batch_on_stream(&rx, &rx, Some(&rx), Some(&rx), &nv, &stream, &mut scratch)
+            .expect("stream-ordered demap");
+        assert!(stream.is_idle().expect("query stream"));
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn test_demap_on_stream_failed_wait_retains_buffers() {
+        use crate::host::completion::seam;
+
+        let demapper = qam16_demapper();
+        let stream = host::HipStream::new().expect("create stream");
+        let mut scratch = demapper.new_stream_scratch().expect("pinned staging");
+        let allocations: Vec<_> = [
+            demapper.d_rx_i.allocation(),
+            demapper.d_rx_q.allocation(),
+            demapper.d_gain_i.allocation(),
+            demapper.d_gain_q.allocation(),
+            demapper.d_noise_var.allocation(),
+            demapper.d_out_llrs.allocation(),
+        ]
+        .into_iter()
+        .chain(scratch.allocations())
+        .flatten()
+        .collect();
+        let rx = vec![0.5f32; 64];
+        let nv = vec![0.25f32; 64];
+
+        seam::fail_next_wait(seam::injected_failure());
+        let first = demapper.demap_batch_on_stream(
+            &rx,
+            &rx,
+            Some(&rx),
+            Some(&rx),
+            &nv,
+            &stream,
+            &mut scratch,
+        );
+        assert_eq!(first, Err(seam::injected_failure()));
+        let reuse = demapper.demap_batch_on_stream(&rx, &rx, None, None, &nv, &stream, &mut scratch);
+        assert_eq!(reuse, Err(seam::injected_failure()));
+
+        drop((demapper, scratch));
+        for allocation in allocations {
+            assert!(!seam::freed(allocation), "{allocation:?} must stay allocated");
         }
     }
 }

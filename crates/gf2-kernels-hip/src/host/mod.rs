@@ -5,6 +5,10 @@
 //! Every `unsafe` FFI call sits behind a wrapper with a `// SAFETY:` comment;
 //! the wrappers are safe except the asynchronous pinned copies, whose
 //! `# Safety` sections state what the caller owes until the stream drains.
+//! The crate's safe stream paths discharge that obligation themselves: they
+//! wait for their stream before a successful return, and a wait that fails
+//! leaves the allocations its copies touch allocated for the life of the
+//! process.
 //!
 //! [`HipStream`]: streams::HipStream
 //! [`HipStreamPool`]: streams::HipStreamPool
@@ -16,6 +20,7 @@
 
 pub mod alloc;
 pub mod arch;
+pub(crate) mod completion;
 pub mod events;
 pub mod streams;
 

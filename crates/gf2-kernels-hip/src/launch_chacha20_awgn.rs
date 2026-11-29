@@ -11,7 +11,7 @@
 
 use std::ffi::c_void;
 
-use crate::host::streams::StreamDrainOnError;
+use crate::host::completion::{self, StreamCompletion};
 use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
 use crate::{check_hip, ffi, HipError};
 
@@ -41,6 +41,9 @@ pub fn chacha20_key_from_seed(seed: u64) -> [u32; 8] {
 
 /// Pinned host staging for [`GpuChaChaAwgn::noise_samples_into_on_stream`],
 /// sized for one generator's `capacity` and `Send`-only: one per worker thread.
+///
+/// A call whose stream wait fails keeps the staging allocated for the life of
+/// the process; every later call with this scratch returns that failure.
 pub struct AwgnStreamScratch {
     out: PinnedHostBuffer<u32>,
     capacity: usize,
@@ -269,13 +272,14 @@ impl GpuChaChaAwgn {
 
     /// Like [`noise_samples_into`](Self::noise_samples_into), with the kernel
     /// launch and the D2H read-back enqueued on the caller-owned `stream` and
-    /// completion awaited with [`HipStream::synchronize`]. `scratch` comes
-    /// from [`new_stream_scratch`](Self::new_stream_scratch).
+    /// completion awaited with [`HipStream::synchronize`] before it returns.
+    /// `scratch` comes from [`new_stream_scratch`](Self::new_stream_scratch).
     ///
     /// # Errors
     ///
     /// Returns [`HipError`] on kernel launch, stream synchronization, or D2H
-    /// failure.
+    /// failure, and the retaining failure for a scratch a failed wait
+    /// retained (see [`AwgnStreamScratch`]).
     ///
     /// # Panics
     ///
@@ -293,18 +297,22 @@ impl GpuChaChaAwgn {
             "AwgnStreamScratch capacity {} does not match generator capacity {}",
             scratch.capacity, self.capacity
         );
+        completion::ensure_unretained([scratch.out.allocation()])?;
         let n_samples = out.len();
         if n_samples == 0 {
             return Ok(());
         }
-        let mut drain = StreamDrainOnError::armed(stream);
-        self.enqueue_noise_samples(base_word_pos, n_samples, stream)?;
-        // SAFETY: `scratch.out` and `self.d_out` are borrowed for this call and
-        // `scratch.out` is first read after the synchronize below; on an error
-        // return `drain` synchronizes `stream` before the borrows end.
-        unsafe { self.d_out.copy_to_pinned_async(&mut scratch.out, stream) }?;
-        stream.synchronize()?;
-        drain.disarm();
+        let pending =
+            StreamCompletion::new(stream, [self.d_out.allocation(), scratch.out.allocation()]);
+        let enqueued = self
+            .enqueue_noise_samples(base_word_pos, n_samples, stream)
+            .and_then(|()| {
+                // SAFETY: `scratch.out` and `self.d_out` are borrowed for this
+                // call and `scratch.out` is first read after `pending` confirms
+                // the copy; otherwise `pending` retains both.
+                unsafe { self.d_out.copy_to_pinned_async(&mut scratch.out, stream) }
+            });
+        pending.finish(enqueued)?;
         // The device lanes are IEEE-754 f32 bit patterns stored in raw 4-byte
         // lanes; `from_bits` is the exact, bit-preserving reinterpretation.
         for (dst, &bits) in out.iter_mut().zip(scratch.out.as_slice()) {
@@ -399,6 +407,41 @@ mod tests {
                     "sample {s} at base {base} differs: default={d} stream={st}"
                 );
             }
+        }
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn test_noise_on_stream_returns_with_stream_idle() {
+        let gen = GpuChaChaAwgn::new(42, 0, 1 << 16).expect("build generator");
+        let stream = HipStream::new().expect("create stream");
+        let mut scratch = gen.new_stream_scratch().expect("pinned staging");
+        let mut out = vec![0.0f32; 1 << 16];
+        gen.noise_samples_into_on_stream(0, &mut out, &stream, &mut scratch)
+            .expect("stream-ordered noise");
+        assert!(stream.is_idle().expect("query stream"));
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn test_noise_on_stream_failed_wait_retains_buffers() {
+        use crate::host::completion::seam;
+
+        let gen = GpuChaChaAwgn::new(42, 0, 256).expect("build generator");
+        let stream = HipStream::new().expect("create stream");
+        let mut scratch = gen.new_stream_scratch().expect("pinned staging");
+        let allocations = [gen.d_out.allocation(), scratch.out.allocation()];
+        let mut out = vec![0.0f32; 256];
+
+        seam::fail_next_wait(seam::injected_failure());
+        let first = gen.noise_samples_into_on_stream(0, &mut out, &stream, &mut scratch);
+        assert_eq!(first, Err(seam::injected_failure()));
+        let reuse = gen.noise_samples_into_on_stream(0, &mut out, &stream, &mut scratch);
+        assert_eq!(reuse, Err(seam::injected_failure()));
+
+        drop((gen, scratch));
+        for allocation in allocations.into_iter().flatten() {
+            assert!(!seam::freed(allocation), "{allocation:?} must stay allocated");
         }
     }
 
