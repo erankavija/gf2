@@ -1006,12 +1006,7 @@ where
         "the generator is monic"
     );
 
-    let zero = code.extension().base_zero();
-    let one = zero.one_like();
-    let mut coefficients = vec![zero.clone(); length + 1];
-    coefficients[length] = one.clone();
-    coefficients[0] = -one;
-    let cyclic = FieldPoly::new(coefficients);
+    let cyclic = FieldPoly::x_pow_minus_one(&code.extension().base_zero(), length);
     assert!(
         cyclic.div_rem(generator).1.is_zero(),
         "the generator divides x^n - 1 over the base field"

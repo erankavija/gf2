@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use crate::field::irreducibility::prove_irreducible;
 use crate::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
+use crate::gcd_u64;
 use crate::gf2m::{Gf2mElement_, Gf2mField_, Gf2mWide, Gf2mWideConfig, UintExt};
 use crate::gfp::Fp;
 use crate::gfpn::{CubicExt, ExtConfig, QuadraticExt};
@@ -1611,16 +1612,6 @@ fn modular_pow_usize(mut base: u64, mut exponent: usize, modulus: u64) -> u64 {
         }
     }
     result
-}
-
-/// Returns the greatest common divisor of two `u64`s.
-fn gcd_u64(mut lhs: u64, mut rhs: u64) -> u64 {
-    while rhs != 0 {
-        let remainder = lhs % rhs;
-        lhs = rhs;
-        rhs = remainder;
-    }
-    lhs
 }
 
 /// Deterministic Miller–Rabin primality test for a `u64`.

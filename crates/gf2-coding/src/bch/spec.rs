@@ -20,7 +20,7 @@ use gf2_core::field::extension::{
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::modulus_select::SelectExtension;
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField, FiniteFieldExt};
-use gf2_core::{BitMatrix, BitVec};
+use gf2_core::{gcd_u64, BitMatrix, BitVec};
 
 use crate::bch::error::BchError;
 use crate::error::CodeError;
@@ -851,7 +851,7 @@ fn normalize_generator_polynomial<X: FieldExtension>(
             size: u128::from(length.get()),
         })?;
     let restricted = restrict_generator_polynomial(&extension, &generator)?;
-    let cyclic = cyclic_polynomial(&extension.base_zero(), in_memory_length);
+    let cyclic = FieldPoly::x_pow_minus_one(&extension.base_zero(), in_memory_length);
     let (_, remainder) = cyclic.div_rem(&restricted);
     if !remainder.is_zero() {
         return Err(BchError::GeneratorNotDivisorOfCyclicPolynomial {
@@ -944,7 +944,7 @@ fn validate_length_coprime_to_characteristic(
     length: BchLength,
 ) -> Result<(), BchError> {
     let n = length.get();
-    if integer_gcd(characteristic % n, n) == 1 {
+    if gcd_u64(characteristic, n) == 1 {
         Ok(())
     } else {
         Err(BchError::LengthNotCoprimeToCharacteristic {
@@ -1098,20 +1098,6 @@ fn consecutive_seeds(
         .collect()
 }
 
-/// Euclid's algorithm on unsigned integers.
-///
-/// The field layer keeps an equivalent routine private to its own module; the
-/// construction path needs the same decision one stage earlier, before any
-/// cyclotomic partition is built.
-fn integer_gcd(mut left: u64, mut right: u64) -> u64 {
-    while right != 0 {
-        let remainder = left % right;
-        left = right;
-        right = remainder;
-    }
-    left
-}
-
 /// Forms the monic generator from the closure's coset minimal polynomials and
 /// validates that it divides $x^n - 1$.
 fn derive_generator<X: FieldExtension>(
@@ -1133,7 +1119,7 @@ fn derive_generator<X: FieldExtension>(
         usize::try_from(length.get()).map_err(|_| CodeError::UnsupportedSize {
             size: u128::from(length.get()),
         })?;
-    let cyclic = cyclic_polynomial(&extension.base_zero(), in_memory_length);
+    let cyclic = FieldPoly::x_pow_minus_one(&extension.base_zero(), in_memory_length);
     let (_, remainder) = cyclic.div_rem(&generator);
     if remainder.is_zero() {
         Ok(generator)
@@ -1142,15 +1128,6 @@ fn derive_generator<X: FieldExtension>(
             length: length.get(),
         })
     }
-}
-
-/// Returns $x^{n} - 1$ over the field of `zero`.
-fn cyclic_polynomial<F: FiniteField>(zero: &F, length: usize) -> FieldPoly<F> {
-    let one = zero.one_like();
-    let mut coefficients = vec![zero.clone(); length + 1];
-    coefficients[0] = -one.clone();
-    coefficients[length] = one;
-    FieldPoly::new(coefficients)
 }
 
 /// Derives the dimension, the sorted defining set, the bound witness and the
@@ -1609,7 +1586,7 @@ mod tests {
         S: SymbolSequence<X::Base>,
         M: SymbolMatrix<X::Base>,
     {
-        let cyclic = cyclic_polynomial(&code.extension().base_zero(), code.n());
+        let cyclic = FieldPoly::x_pow_minus_one(&code.extension().base_zero(), code.n());
         cyclic.div_rem(code.generator()).1.is_zero()
     }
 
@@ -2324,7 +2301,7 @@ mod tests {
         assert!(full_space.defining_set().is_empty());
         assert_eq!(full_space.distance_bound().first_root(), None);
 
-        let cyclic = cyclic_polynomial(&extension.ext_zero(), 15);
+        let cyclic = FieldPoly::x_pow_minus_one(&extension.ext_zero(), 15);
         let zero_dimensional = BinaryBchCode::construct(BchSpec::GeneratorPolynomial {
             extension,
             length: BchLength::try_from(15).expect("positive"),

@@ -78,6 +78,30 @@ impl<F: FiniteField> FieldPoly<F> {
         FieldPoly { coeffs }
     }
 
+    /// Returns `x^degree - 1` over the field of `sample`.
+    ///
+    /// Degree zero gives the zero polynomial. For positive degrees, the
+    /// dense representation uses `degree + 1` coefficients.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `degree + 1` overflows `usize` or the coefficient buffer
+    /// would exceed `isize::MAX` bytes.
+    #[must_use]
+    pub fn x_pow_minus_one(sample: &F, degree: usize) -> Self {
+        if degree == 0 {
+            return Self::zero_like(sample);
+        }
+        assert!(
+            degree < usize::MAX,
+            "polynomial coefficient count overflows usize"
+        );
+        let one = sample.one_like();
+        let mut poly = Self::monomial(one.clone(), degree);
+        poly.coeffs[0] = -one;
+        poly
+    }
+
     /// Returns the degree of the polynomial, or `None` for the zero
     /// polynomial.
     pub fn degree(&self) -> Option<usize> {
@@ -1715,6 +1739,38 @@ mod tests {
         assert_eq!(p.try_coeff(0), Some(&fp7(0)));
         assert_eq!(p.try_coeff(3), Some(&fp7(0)));
         assert_eq!(p.try_coeff(4), Some(&fp7(3)));
+    }
+
+    #[test]
+    fn x_pow_minus_one_for_prime_fields() {
+        let sample = fp7(3);
+        assert!(FieldPoly::x_pow_minus_one(&sample, 0).is_zero());
+        assert_eq!(
+            FieldPoly::x_pow_minus_one(&sample, 1),
+            FieldPoly::new(vec![fp7(6), fp7(1)])
+        );
+        assert_eq!(
+            FieldPoly::x_pow_minus_one(&sample, 3),
+            FieldPoly::new(vec![fp7(6), fp7(0), fp7(0), fp7(1)])
+        );
+    }
+
+    #[test]
+    fn x_pow_minus_one_preserves_runtime_field_context() {
+        let field = Gf2mField::new(4, 0b10011);
+        let sample = field.element(7);
+        let poly = FieldPoly::x_pow_minus_one(&sample, 2);
+        assert_eq!(
+            poly,
+            FieldPoly::new(vec![field.one(), field.zero(), field.one()])
+        );
+        assert!(poly.eval(&field.one()).is_zero());
+    }
+
+    #[test]
+    #[should_panic(expected = "polynomial coefficient count overflows usize")]
+    fn x_pow_minus_one_rejects_unrepresentable_length() {
+        let _ = FieldPoly::x_pow_minus_one(&fp7(0), usize::MAX);
     }
 
     #[test]
