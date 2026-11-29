@@ -3,6 +3,8 @@
 //! write the same codewords before it is timed; the `W6` cells need the
 //! `parallel` feature and `RAYON_NUM_THREADS=6`.
 
+#[path = "support/bch_family.rs"]
+mod bch_family;
 mod bch_workloads;
 
 use gf2_coding::traits::block::BatchEncoder;
@@ -403,29 +405,7 @@ fn main() {
         }
         return;
     }
-    use gf2_coding::tuning::{CodingSelectors, CodingTuning, EncodeSelectors};
-    use gf2_core::tuning::{CompiledProfileProvenance, PreparedEnvelope, ProfileId};
-    let closed = usize::MAX;
-    let encode = match active_family() {
-        EncodeFamily::REFERENCE => EncodeSelectors::try_new(closed, closed, closed, closed),
-        EncodeFamily::TableRemainder => EncodeSelectors::try_new(0, 0, closed, closed),
-        EncodeFamily::BitsliceInterleaved => EncodeSelectors::try_new(closed, closed, 0, closed),
-        EncodeFamily::ClmulFold => EncodeSelectors::try_new(closed, closed, closed, 0),
-        _ => unreachable!("registered family"),
-    }
-    .expect("family selectors");
-    let id = ProfileId::parse("w1-family").unwrap();
-    gf2_core::tuning::install(
-        PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })
-            .insert(CodingTuning::from_selectors(CodingSelectors {
-                encode,
-                ..CodingSelectors::CONSERVATIVE
-            }))
-            .unwrap()
-            .build()
-            .unwrap(),
-    )
-    .expect("install before construction");
+    bch_family::install_family(active_family());
     force_scalar_encode_kernels(std::env::var("GF2_W1_SCALAR").is_ok_and(|value| value == "true"));
     benches();
     Criterion::default().configure_from_args().final_summary();
