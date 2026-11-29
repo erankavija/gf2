@@ -363,6 +363,8 @@ pub enum ProfileField {
     F64KChunkCap,
     /// The fixed-coordinate sparse matvec switch.
     FixedSparseMatvecCoordinates,
+    /// The fixed packed-output decoder switch for sparse matmat.
+    FixedSparseMatmatDecode,
     /// The row count per block of the default block-CSR layout.
     BlockCsrDefaultRows,
     /// The sparse RREF pivot-column lookahead.
@@ -422,6 +424,7 @@ impl ProfileField {
             Self::F32KChunkCap => "f32_k_chunk_cap",
             Self::F64KChunkCap => "f64_k_chunk_cap",
             Self::FixedSparseMatvecCoordinates => "fixed_sparse_matvec_coordinates",
+            Self::FixedSparseMatmatDecode => "fixed_sparse_matmat_decode",
             Self::BlockCsrDefaultRows => "block_csr_default_rows",
             Self::RrefDirectMaxDegree => "rref_direct_max_degree",
             Self::RrefPivotLookahead => "rref_pivot_lookahead",
@@ -1326,6 +1329,7 @@ pub struct ExtensionFieldSelectors {
     log_table_bytes: usize,
     max_panel_base_products: usize,
     fixed_sparse_matvec_coordinates: bool,
+    fixed_sparse_matmat_decode: bool,
 }
 
 impl ExtensionFieldSelectors {
@@ -1342,6 +1346,21 @@ impl ExtensionFieldSelectors {
     /// conversion when the field and table are eligible.
     pub fn fixed_sparse_matvec_coordinates(&self) -> bool {
         self.fixed_sparse_matvec_coordinates
+    }
+
+    /// Enables fixed packed-result decoding in admitted sparse matmat tables.
+    /// Unsupported field presentations keep using the general decoder. Profiles
+    /// encode this switch as 0 or 1 and default to enabled.
+    #[must_use]
+    pub fn with_fixed_sparse_matmat_decode(mut self, enabled: bool) -> Self {
+        self.fixed_sparse_matmat_decode = enabled;
+        self
+    }
+
+    /// Returns whether sparse matmat may use fixed packed-result decoding when
+    /// the field and table are eligible.
+    pub fn fixed_sparse_matmat_decode(&self) -> bool {
+        self.fixed_sparse_matmat_decode
     }
 
     /// Sets the packed log-table budget in bytes. Zero selects the private L2
@@ -1553,6 +1572,7 @@ impl CoreSelectors {
             log_table_bytes: 0,
             max_panel_base_products: 3,
             fixed_sparse_matvec_coordinates: true,
+            fixed_sparse_matmat_decode: true,
         },
         sparse: SparseSelectors {
             block_csr_default_rows: crate::sparse::DEFAULT_BLOCK_ROWS,
@@ -1727,13 +1747,16 @@ struct CorePresence {
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
     const FIXED_SPARSE_MATVEC_COORDINATES: u64 = 1 << 46;
+    const FIXED_SPARSE_MATMAT_DECODE: u64 = 1 << 52;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
         fields: Self::FIXED_SPARSE_MATVEC_COORDINATES - 1,
     };
     const COMPLETE: Self = Self {
-        fields: Self::CONSERVATIVE.fields | Self::FIXED_SPARSE_MATVEC_COORDINATES,
+        fields: Self::CONSERVATIVE.fields
+            | Self::FIXED_SPARSE_MATVEC_COORDINATES
+            | Self::FIXED_SPARSE_MATMAT_DECODE,
         ..Self::CONSERVATIVE
     };
 
@@ -2137,6 +2160,24 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     )));
                 }
             },
+            fixed_sparse_matmat_decode: match section_optional(
+                extension_field.fixed_sparse_matmat_decode,
+            )? {
+                None => {
+                    CoreSelectors::CONSERVATIVE
+                        .extension_field
+                        .fixed_sparse_matmat_decode
+                }
+                Some(0) => false,
+                Some(1) => true,
+                Some(value) => {
+                    return Err(core_section_error(out_of_range(
+                        ProfileFamily::ExtensionField,
+                        ProfileField::FixedSparseMatmatDecode,
+                        value,
+                    )));
+                }
+            },
         };
         let sparse = SparseSelectors::try_new(
             section_optional(sparse.block_csr_default_rows)?.unwrap_or(
@@ -2343,6 +2384,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             log_table_bytes => 1 << 43,
             max_panel_base_products => 1 << 45,
             fixed_sparse_matvec_coordinates => CorePresence::FIXED_SPARSE_MATVEC_COORDINATES,
+            fixed_sparse_matmat_decode => CorePresence::FIXED_SPARSE_MATMAT_DECODE,
         ]
     );
     family!(
@@ -2495,6 +2537,8 @@ fn encode_core_body(
             "max_panel_base_products" => 1 << 45 => selectors.extension_field.max_panel_base_products,
             "fixed_sparse_matvec_coordinates" => CorePresence::FIXED_SPARSE_MATVEC_COORDINATES
                 => usize::from(selectors.extension_field.fixed_sparse_matvec_coordinates),
+            "fixed_sparse_matmat_decode" => CorePresence::FIXED_SPARSE_MATMAT_DECODE
+                => usize::from(selectors.extension_field.fixed_sparse_matmat_decode),
         ]
     );
     family!(
@@ -2771,6 +2815,7 @@ struct JsonExtensionField {
     log_table_bytes: Present<usize>,
     max_panel_base_products: Present<usize>,
     fixed_sparse_matvec_coordinates: Present<u64>,
+    fixed_sparse_matmat_decode: Present<u64>,
 }
 
 #[cfg(feature = "tuning-profile")]

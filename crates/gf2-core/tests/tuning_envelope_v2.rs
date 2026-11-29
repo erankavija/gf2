@@ -708,22 +708,27 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         1
     );
     assert_eq!(
+        selectors["extension_field"]["fixed_sparse_matmat_decode"],
+        1
+    );
+    assert_eq!(
         selectors
             .values()
             .map(|family| family.as_object().unwrap().len())
             .sum::<usize>(),
-        47
+        48
     );
     assert_eq!(selectors["gemm"]["panel_parallel_min_products"], 2);
 }
 
 #[test]
 fn extension_field_selectors_round_trip_independently() {
-    for (json, budget, limit, fixed) in [
+    for (json, budget, limit, fixed_matvec, fixed_matmat) in [
         (
             r#"{"extension_field":{"log_table_bytes":4358}}"#,
             4358,
             3,
+            true,
             true,
         ),
         (
@@ -731,17 +736,34 @@ fn extension_field_selectors_round_trip_independently() {
             CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
             0,
             true,
+            true,
         ),
         (
             r#"{"extension_field":{"fixed_sparse_matvec_coordinates":0}}"#,
             CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
             3,
             false,
+            true,
         ),
         (
             r#"{"extension_field":{"fixed_sparse_matvec_coordinates":1}}"#,
             CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
             3,
+            true,
+            true,
+        ),
+        (
+            r#"{"extension_field":{"fixed_sparse_matmat_decode":0}}"#,
+            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
+            3,
+            true,
+            false,
+        ),
+        (
+            r#"{"extension_field":{"fixed_sparse_matmat_decode":1}}"#,
+            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
+            3,
+            true,
             true,
         ),
     ] {
@@ -751,7 +773,11 @@ fn extension_field_selectors_round_trip_independently() {
         assert_eq!(section.extension_field().max_panel_base_products(), limit);
         assert_eq!(
             section.extension_field().fixed_sparse_matvec_coordinates(),
-            fixed
+            fixed_matvec
+        );
+        assert_eq!(
+            section.extension_field().fixed_sparse_matmat_decode(),
+            fixed_matmat
         );
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
@@ -766,12 +792,23 @@ fn extension_field_selectors_round_trip_independently() {
             value: 2,
         })
     ));
+    let invalid =
+        serde_json::from_str(r#"{"extension_field":{"fixed_sparse_matmat_decode":2}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(invalid),
+        Err(SectionError::SelectorOutOfRange {
+            family: "extension_field",
+            field: "fixed_sparse_matmat_decode",
+            value: 2,
+        })
+    ));
 }
 
 #[test]
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"extension_field":{"fixed_sparse_matvec_coordinates":null}}"#,
+        r#"{"extension_field":{"fixed_sparse_matmat_decode":null}}"#,
         r#"{"bit_backend":null}"#,
         r#"{"bit_backend":{"simd_min_words":null}}"#,
     ] {

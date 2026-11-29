@@ -226,20 +226,34 @@ fn exact_weights<F: FieldIdentity>(zero: &F) {
     }
 }
 
-fn install_selectors(table_budget: usize, enable_fixed: bool) {
+fn install_selectors(
+    table_budget: usize,
+    enable_fixed_matvec: bool,
+    enable_fixed_matmat_decode: bool,
+) {
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 
     let mut selectors = CoreSelectors::CONSERVATIVE;
     selectors.extension_field = selectors
         .extension_field
         .with_log_table_bytes(table_budget)
-        .with_fixed_sparse_matvec_coordinates(enable_fixed);
+        .with_fixed_sparse_matvec_coordinates(enable_fixed_matvec)
+        .with_fixed_sparse_matmat_decode(enable_fixed_matmat_decode);
     let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
     tuning::install(profile).unwrap();
 }
 
-fn sparse_product_routes(table_budget: usize, enable_fixed: bool, runtime_first: bool) {
-    install_selectors(table_budget, enable_fixed);
+fn sparse_product_routes(
+    table_budget: usize,
+    enable_fixed_matvec: bool,
+    enable_fixed_matmat_decode: bool,
+    runtime_first: bool,
+) {
+    install_selectors(
+        table_budget,
+        enable_fixed_matvec,
+        enable_fixed_matmat_decode,
+    );
 
     conformance(test_fields::Gf9::zero(), false);
 
@@ -280,23 +294,23 @@ fn comparison_field<F: FieldIdentity>(zero: F) {
 support::fresh_tuning_test!(
     sparse_products_with_fixed_coordinates,
     {
-        sparse_product_routes(usize::MAX, true, false);
+        sparse_product_routes(usize::MAX, true, true, false);
     },
     sparse_products_with_fixed_coordinates_runtime_first,
     {
-        sparse_product_routes(usize::MAX, true, true);
+        sparse_product_routes(usize::MAX, true, true, true);
     },
     sparse_products_with_general_coordinates,
     {
-        sparse_product_routes(usize::MAX, false, false);
+        sparse_product_routes(usize::MAX, false, false, false);
     },
     sparse_products_with_generic_arithmetic,
     {
-        sparse_product_routes(1, true, false);
+        sparse_product_routes(1, true, true, false);
     },
     sparse_products_at_the_table_order_limit,
     {
-        install_selectors(usize::MAX, true);
+        install_selectors(usize::MAX, true, true);
         binary_order_limit();
     }
 );
