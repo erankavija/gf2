@@ -281,14 +281,18 @@ def plan_dense(references, seed, budget, image):
     return plan
 
 
-def execute(plan, budget, regime, image):
-    host = socket.gethostname()
+def result_writer():
     print("Criterion reports its sample mean in ns/call. Each native row is one measured call.",
           file=sys.stderr)
     print("The outer budget covers startup, seed/input setup, the call and driver cleanup. "
           "Container recovery has separate bounded control calls.", file=sys.stderr)
     writer = csv.writer(sys.stdout)
     writer.writerow(("host", "lib", "operation", "field", "m", "k", "n", "seed", "budget_s", "status", "wall_ns"))
+    return writer
+
+
+def execute(plan, budget, regime, image, writer):
+    host = socket.gethostname()
     okay = True
     for lib, op, field, m, k, n, seed, command, benchmark_id in plan:
         with tempfile.TemporaryDirectory(prefix="gf2-criterion-") as output_dir:
@@ -327,13 +331,14 @@ def main():
     mode.add_argument("--window", action="store_true", help="qualify and time the complete rectangle grid")
     mode.add_argument("--dense-list", action="store_true", help="validate and print requested 4096 commands")
     mode.add_argument("--dense-window", action="store_true", help="time the requested 4096 cells")
+    mode.add_argument("--all-window", action="store_true", help="time both full grids under one lock")
     parser.add_argument("--budget", type=int, default=30, help="outer wall deadline in seconds per cell")
     parser.add_argument("--seed", type=effective_seed, help="effective dense-cell seed (default 0xC0FFEE)")
     parser.add_argument("--image", type=image_id, help="override the local locked image ID")
     args = parser.parse_args()
     if args.budget < 1:
         parser.error("--budget must be positive")
-    if args.window or args.dense_window:
+    if args.window or args.dense_window or args.all_window:
         if os.environ.get("GF2_BENCH_WINDOW") != "1":
             parser.error("measurements require the benchmark window")
         if not args.image:
@@ -351,37 +356,47 @@ def main():
         for signum in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(signum, shutdown)
     refs = vars(args)
-    dense = args.dense_list or args.dense_window
+    dense = args.dense_list or args.dense_window or args.all_window
+    rectangles = args.list or args.check or args.window or args.all_window
     if dense:
         if not any(refs[driver] for driver in DENSE):
-            parser.error("provide only established dense driver options: " + ", ".join(DENSE))
+            parser.error("provide at least one dense driver: " + ", ".join(DENSE))
+        if args.all_window and not all(refs[driver] for driver in DENSE):
+            parser.error("provide all six reference drivers for the combined window")
         seed = DENSE_DEFAULT_SEED if args.seed is None else args.seed
-        plan = plan_dense(refs, seed, args.budget, args.image)
-    else:
-        if args.seed is not None:
-            parser.error("--seed applies to the dense cells; rectangles use their paired seeds")
+        dense_plan = plan_dense(refs, seed, args.budget, args.image)
+    elif args.seed is not None:
+        parser.error("--seed applies to the dense cells; rectangles use their paired seeds")
+
+    if rectangles:
         if not args.rust or not all(refs[driver] for driver in ("fflas", "flint", "ntl", "m4ri", "m4rie")):
-            parser.error("provide the Rust executable and all five reference drivers")
-        plan = plan_rectangles(args.rust, refs, args.budget)
-        verify_criterion(args.rust, plan, args.budget)
+            parser.error("provide the Rust executable and all five rectangle reference drivers")
+        rect_plan = plan_rectangles(args.rust, refs, args.budget)
+        verify_criterion(args.rust, rect_plan, args.budget)
+
     if args.list or args.dense_list:
+        plan = dense_plan if dense else rect_plan
         for *_, command, _ in plan:
             print(shlex.join(command))
         return 0
-    if dense:
-        return 0 if execute(plan, args.budget, "uniform", args.image) else 1
-    def invoke(binary, mode, *values):
-        image = None if binary == args.rust else args.image
-        return bounded_read([binary, mode, *map(str, values)], args.budget, image)
 
-    # Preserve the CSV stream for timing rows.
-    with redirect_stdout(sys.stderr):
-        for fields, binary in ((PRIME, False), (BINARY, True)):
-            selected = {p: [refs[ref] for ref in entry[2]] for p, entry in fields.items()}
-            check_rectangles(args.rust, selected, binary, invoke=invoke)
-    if args.check:
-        return 0
-    return 0 if execute(plan, args.budget, "uniform_rect_owned", args.image) else 1
+    if rectangles:
+        def invoke(binary, mode, *values):
+            image = None if binary == args.rust else args.image
+            return bounded_read([binary, mode, *map(str, values)], args.budget, image)
+
+        # Preserve the CSV stream for timing rows.
+        with redirect_stdout(sys.stderr):
+            for fields, binary in ((PRIME, False), (BINARY, True)):
+                selected = {p: [refs[ref] for ref in entry[2]] for p, entry in fields.items()}
+                check_rectangles(args.rust, selected, binary, invoke=invoke)
+        if args.check:
+            return 0
+
+    writer = result_writer()
+    rectangles_ok = not rectangles or execute(rect_plan, args.budget, "uniform_rect_owned", args.image, writer)
+    dense_ok = not dense or execute(dense_plan, args.budget, "uniform", args.image, writer)
+    return 0 if rectangles_ok and dense_ok else 1
 
 
 if __name__ == "__main__":

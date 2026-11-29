@@ -222,6 +222,18 @@ rank before the inversion timer. Both steps count toward the outer
 deadline. LinBox's dense operations delegate to FFPACK, so its rows
 identify the LinBox interface to that backend.
 
+Use `--all` as the first launcher argument and add `--linbox LINBOX`
+to run both grids under one lock. Completed, singular, and expired
+cells retain their rows. An incomplete rectangle measurement still
+allows the dense measurements to run. Failed qualification or
+unconfirmed container cleanup ends the run.
+
+The paired grid has 56 cells including Rust. The dense grid has 106.
+At the default 30-second cap, their measurement allowances alone
+total 28 and 53 minutes respectively. Qualification and bounded
+container recovery are additional. Queue the combined run for a
+window sized for both grids.
+
 To build the local pinned image without timing any cells, run
 `bash benchmarks/run.sh --skip-fflas --skip-m4ri --skip-ntl`.
 Build the current checkout's native drivers with the existing
