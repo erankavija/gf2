@@ -4,7 +4,7 @@
 use super::builder::ModemSpecBuilder;
 use super::demapper::BatchSoftDemapper;
 use super::mapper::BatchMapper;
-use super::scalar::{DefaultScalar, ModemScalar};
+use super::scalar::ModemScalar;
 use super::types::{BitChannelSemantics, LabelWord, ModemCapabilities, Normalization, SymbolPoint};
 use super::view::ModemView;
 
@@ -271,9 +271,6 @@ impl<S: ModemScalar> BatchMapper<S> for GrayQamMapperFactory<S> {
         self.inner.map_bits(bits, out_i, out_q);
     }
 }
-
-#[allow(dead_code)]
-pub(super) type DefaultSpec = ModemSpec<DefaultScalar>;
 
 #[cfg(test)]
 mod tests {

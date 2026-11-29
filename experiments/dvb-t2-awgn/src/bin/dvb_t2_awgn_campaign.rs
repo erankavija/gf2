@@ -753,7 +753,7 @@ fn run_campaign(args: &Args) -> Result<(), String> {
         sweep.results
     } else {
         pipeline
-            .run_with_decoder()
+            .run()
             .map_err(|e| format!("Pipeline run failed: {e}"))?
     };
 

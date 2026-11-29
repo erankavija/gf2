@@ -264,44 +264,28 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
             }
 
             let syndrome = self.compute_syndrome(&candidate);
-            let codeword = if syndrome == 0 {
-                Some(candidate)
-            } else {
-                // Try single-error correction: find H column matching syndrome
-                let corrected = (0..n).find(|&j| self.h_cols[j] == syndrome).map(|j| {
-                    let mut c = candidate.clone();
-                    c[j] = !c[j];
-                    c
-                });
-                if corrected.is_some() {
-                    corrected
+            if syndrome != 0 {
+                if let Some(j) = (0..n).find(|&j| self.h_cols[j] == syndrome) {
+                    candidate[j] = !candidate[j];
                 } else {
-                    // Re-encode from systematic bits as fallback
                     let mut msg = BitVec::with_capacity(k);
                     for &bit in candidate.iter().take(k) {
                         msg.push_bit(bit);
                     }
                     let encoded = self.component.encode(&msg);
-                    Some((0..n).map(|j| encoded.get(j)).collect())
+                    candidate = (0..n).map(|j| encoded.get(j)).collect();
                 }
-            };
-
-            if let Some(cw) = codeword {
-                // M = sum_j L_j * (1 - 2*bit_j)
-                let corr: f32 = (0..n)
-                    .map(|j| {
-                        let bipolar = if cw[j] { -1.0f32 } else { 1.0 };
-                        input[j] * bipolar
-                    })
-                    .sum();
-
-                codewords.push(cw);
-                correlations.push(corr);
             }
-        }
 
-        if codewords.is_empty() {
-            return input.to_vec();
+            // M = sum_j L_j * (1 - 2*bit_j)
+            let corr: f32 = (0..n)
+                .map(|j| {
+                    let bipolar = if candidate[j] { -1.0f32 } else { 1.0 };
+                    input[j] * bipolar
+                })
+                .sum();
+            codewords.push(candidate);
+            correlations.push(corr);
         }
 
         let (ml_idx, &ml_corr) = correlations

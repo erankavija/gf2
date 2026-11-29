@@ -170,14 +170,6 @@ impl SisoEngine {
             false
         }
     }
-
-    /// Returns `true` if the SISO engine produces
-    /// [`SisoResult::list_bler_prediction`] values: SOGRAND does, while BCJR
-    /// and GPU-BCJR always return 0.0.
-    #[allow(dead_code)]
-    fn has_list_bler_prediction(&self) -> bool {
-        matches!(self, SisoEngine::SoGrand(_))
-    }
 }
 
 /// Trait abstracting a component code for use in product code constructions.
