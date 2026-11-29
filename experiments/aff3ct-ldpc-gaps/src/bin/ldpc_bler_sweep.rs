@@ -12,6 +12,7 @@ use std::time::Instant;
 use aff3ct_ldpc_gaps::bler_sweep;
 use aff3ct_ldpc_gaps::comparison_code::ComparisonCode;
 use gf2_coding::LdpcCode;
+use gf2_sim::channels::es_n0_db_to_sigma_f64;
 
 struct Cfg {
     code: ComparisonCode,
@@ -103,14 +104,6 @@ fn die(msg: &str) -> ! {
     std::process::exit(2);
 }
 
-/// Es/N0 (dB) -> AWGN noise std for unit-energy BPSK (`Es = 1`):
-/// `sigma = sqrt(1 / (2 · 10^(EsN0/10)))`. Equivalent to `N0 = 1/10^(EsN0/10)`
-/// and `sigma² = N0/2`.
-fn esn0_db_to_sigma(esn0_db: f64) -> f64 {
-    let esn0_lin = 10f64.powf(esn0_db / 10.0);
-    (1.0 / (2.0 * esn0_lin)).sqrt()
-}
-
 /// Times [`bler_sweep::run_point`] and returns `(bler, frames, errors, fps)`.
 fn run_point(
     code: &LdpcCode,
@@ -155,7 +148,7 @@ fn main() {
 
     let mut rows: Vec<(f64, f64, f64)> = Vec::with_capacity(cfg.esn0.len());
     for (idx, &esn0_db) in cfg.esn0.iter().enumerate() {
-        let sigma = esn0_db_to_sigma(esn0_db);
+        let sigma = es_n0_db_to_sigma_f64(esn0_db);
         let point_seed = cfg.seed ^ (idx as u64).wrapping_mul(0x1234_5678_9ABC_DEF1);
         let (bler, frames, errors, fps) = run_point(
             &code,
@@ -219,21 +212,5 @@ mod tests {
         assert!(parse_range("1:2:c").is_err());
         assert!(parse_range("1:2:0").is_err());
         assert!(parse_range("1:2:-0.5").is_err());
-    }
-
-    #[test]
-    fn test_esn0_db_to_sigma_known_values() {
-        assert!((esn0_db_to_sigma(0.0) - 0.5f64.sqrt()).abs() < 1e-12);
-        assert!((esn0_db_to_sigma(10.0) - 0.05f64.sqrt()).abs() < 1e-12);
-        assert!((esn0_db_to_sigma(-10.0) - 5.0f64.sqrt()).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_esn0_db_to_sigma_n0_relation() {
-        for &db in &[-4.3, -1.4, 0.0, 3.7] {
-            let sigma = esn0_db_to_sigma(db);
-            let n0 = 2.0 * sigma * sigma;
-            assert!((n0 - 10f64.powf(-db / 10.0)).abs() < 1e-12, "EsN0={db} dB");
-        }
     }
 }
