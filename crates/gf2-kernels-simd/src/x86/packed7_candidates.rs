@@ -75,7 +75,11 @@ unsafe fn run<const GATHER: bool, const OP: u8>(a: &[u64], b: &[u64], out: &mut 
     }
 }
 
-// Each of the eight dwords contributes the byte at SHIFT to a vector lookup.
+/// Each of the eight dwords contributes the byte at SHIFT to a vector lookup.
+///
+/// # Safety
+///
+/// The host must support AVX2.
 #[target_feature(enable = "avx2")]
 fn gather_byte<const SHIFT: i32>(a: __m256i, b: __m256i, lut: &[u8; 65536]) -> __m256i {
     let mask = _mm256_set1_epi32(255);
@@ -91,6 +95,11 @@ fn gather_byte<const SHIFT: i32>(a: __m256i, b: __m256i, lut: &[u8; 65536]) -> _
     _mm256_slli_epi32::<SHIFT>(byte)
 }
 
+/// Maps both nibbles of every byte and clears bytes containing invalid digits.
+///
+/// # Safety
+///
+/// The host must support AVX2.
 #[target_feature(enable = "avx2")]
 fn nibble_bytes<const OP: u8>(a: __m256i, b: __m256i) -> __m256i {
     let mask = _mm256_set1_epi8(15);
@@ -105,6 +114,11 @@ fn nibble_bytes<const OP: u8>(a: __m256i, b: __m256i) -> __m256i {
     _mm256_and_si256(valid, _mm256_or_si256(lo, _mm256_slli_epi16::<4>(hi)))
 }
 
+/// Computes one field operation per byte lane.
+///
+/// # Safety
+///
+/// The host must support AVX2.
 #[target_feature(enable = "avx2")]
 fn nibble_op<const OP: u8>(a: __m256i, b: __m256i) -> __m256i {
     if OP == MUL {
