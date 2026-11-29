@@ -4,6 +4,7 @@
 //! heartbeat-sized chunks over [`run_snr_point_range`] and flush a checkpoint
 //! after each chunk.
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -75,7 +76,7 @@ pub struct CheckpointV2 {
     pub snr_index: usize,
     /// The Es/N0 (dB) of this SNR point (diagnostic).
     pub esn0_db: f64,
-    /// The `"blake3:<hex>"` identity of the writing run: [`pipeline_config_hash`]
+    /// The `"blake3:<hex>"` identity of the writing run: [`crate::Scheduler::checkpoint_hash`]
     /// for a [`Pipeline`] sweep, the caller's `expected_hash` otherwise.
     pub config_hash: String,
     /// Target frame count for the point; equals `max_frames`.
@@ -130,8 +131,9 @@ mod u128_string {
 
 /// Computes the run-configuration hash of a [`PipelineConfig`]:
 /// `"blake3:<64 lowercase hex chars>"` over every field except
-/// `checkpoint_dir`, `tracing_log_path`, `diagnostic_dump_dir` and
-/// `inject_gpu_oom_modulus`.
+/// `checkpoint_dir`, `tracing_log_path` and `diagnostic_dump_dir`.
+/// The injected fallback schedule uses zero for disabled and the positive
+/// modulus otherwise.
 ///
 /// The hash identifies the sweep schedule only. A caller of
 /// [`run_sweep_checkpointed`] whose frame kernel has its own configuration
@@ -145,7 +147,7 @@ mod u128_string {
 #[must_use]
 pub fn config_hash(config: &PipelineConfig) -> String {
     let mut hasher = blake3::Hasher::new();
-    hash_run_config(&mut hasher, config);
+    hash_run_config(&mut hasher, config, None);
     finish_hash(&hasher)
 }
 
@@ -157,7 +159,7 @@ pub fn config_hash(config: &PipelineConfig) -> String {
 #[must_use]
 pub fn kernel_config_hash(config: &PipelineConfig, kernel_identity: &str) -> String {
     let mut hasher = blake3::Hasher::new();
-    hash_run_config(&mut hasher, config);
+    hash_run_config(&mut hasher, config, None);
     hasher.update(b"frame-kernel:");
     hasher.update(&(kernel_identity.len() as u64).to_le_bytes());
     hasher.update(kernel_identity.as_bytes());
@@ -170,13 +172,26 @@ pub fn kernel_config_hash(config: &PipelineConfig, kernel_identity: &str) -> Str
 /// cell mapping, [`DVB_T2_CELL_MAPPING`]. A pipeline without a run plan has
 /// the [`config_hash`] identity of its configuration.
 ///
-/// [`Scheduler::run_sweep_checkpointed`](crate::Scheduler::run_sweep_checkpointed)
-/// writes this identity into each checkpoint and rejects a resume whose
-/// pipeline has another one with
-/// [`BuildError::ConfigHashMismatch`].
+/// This describes the requested executor. [`crate::Scheduler::checkpoint_hash`]
+/// gives the identity used at execution, including CPU degradation and any
+/// scheduler overrides to hybrid seed or parallelism.
 #[must_use]
 pub fn pipeline_config_hash(pipeline: &Pipeline) -> String {
-    pipeline_hash_with_mapping(pipeline, Some(DVB_T2_CELL_MAPPING))
+    #[cfg(feature = "hip")]
+    let config = pipeline.config();
+    #[cfg(feature = "hip")]
+    let hybrid = (config.gpu_enabled && crate::executor::find_gpu_ldpc_stage(pipeline).is_some())
+        .then_some((config.seed, config.parallelism));
+    #[cfg(not(feature = "hip"))]
+    let hybrid = None;
+    pipeline_hash_for_route(pipeline, hybrid)
+}
+
+pub(crate) fn pipeline_hash_for_route(
+    pipeline: &Pipeline,
+    hybrid: Option<(u64, NonZeroUsize)>,
+) -> String {
+    pipeline_hash_with_mapping(pipeline, Some(DVB_T2_CELL_MAPPING), hybrid)
 }
 
 /// The cell mapping of the DVB-T2 chain's [`RunPlan`]: the
@@ -188,10 +203,21 @@ pub const DVB_T2_CELL_MAPPING: &str = "dvb-t2-cell-demux";
 
 /// [`pipeline_config_hash`] with `mapping` hashed after the run plan, or no
 /// mapping when `None`.
-fn pipeline_hash_with_mapping(pipeline: &Pipeline, mapping: Option<&str>) -> String {
+fn pipeline_hash_with_mapping(
+    pipeline: &Pipeline,
+    mapping: Option<&str>,
+    hybrid: Option<(u64, NonZeroUsize)>,
+) -> String {
+    let plan = pipeline.run_plan();
+    let hybrid = hybrid.filter(|_| plan.is_some());
     let mut hasher = blake3::Hasher::new();
-    hash_run_config(&mut hasher, pipeline.config());
-    if let Some(plan) = pipeline.run_plan() {
+    hash_run_config(&mut hasher, pipeline.config(), hybrid);
+    #[cfg(feature = "hip")]
+    if hybrid.is_some() {
+        hasher.update(b"hybrid-batch:");
+        hasher.update(&(crate::executor::BATCH_FRAMES as u64).to_le_bytes());
+    }
+    if let Some(plan) = plan {
         hash_run_plan(&mut hasher, &plan);
         if let Some(mapping) = mapping {
             hasher.update(b"cell-mapping:");
@@ -208,7 +234,11 @@ fn finish_hash(hasher: &blake3::Hasher) -> String {
 
 /// The destructuring is exhaustive: a field added to [`PipelineConfig`] does
 /// not compile until it is hashed or excluded here.
-fn hash_run_config(hasher: &mut blake3::Hasher, config: &PipelineConfig) {
+fn hash_run_config(
+    hasher: &mut blake3::Hasher,
+    config: &PipelineConfig,
+    hybrid: Option<(u64, NonZeroUsize)>,
+) {
     let PipelineConfig {
         seed,
         esn0_db_points,
@@ -221,8 +251,9 @@ fn hash_run_config(hasher: &mut blake3::Hasher, config: &PipelineConfig) {
         checkpoint_dir: _,
         tracing_log_path: _,
         diagnostic_dump_dir: _,
-        inject_gpu_oom_modulus: _,
+        inject_gpu_oom_modulus,
     } = config;
+    let (seed, parallelism) = hybrid.unwrap_or((*seed, *parallelism));
     hasher.update(&seed.to_le_bytes());
     hasher.update(&(esn0_db_points.len() as u64).to_le_bytes());
     for v in esn0_db_points {
@@ -234,6 +265,7 @@ fn hash_run_config(hasher: &mut blake3::Hasher, config: &PipelineConfig) {
     hasher.update(&(parallelism.get() as u64).to_le_bytes());
     hasher.update(&[u8::from(*gpu_enabled)]);
     hasher.update(&[u8::from(*strict_gpu)]);
+    hasher.update(&inject_gpu_oom_modulus.unwrap_or(0).to_le_bytes());
 }
 
 /// The destructuring and every `match` are exhaustive: a field added to
@@ -415,7 +447,7 @@ impl CheckpointReader {
     }
 }
 
-/// Process-wide SIGINT/SIGTERM interrupt flag, lazily installing the `ctrlc`
+/// Process-wide SIGINT interrupt flag, lazily installing the `ctrlc`
 /// handler on first access.
 static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
@@ -441,14 +473,14 @@ pub fn clear_interrupt() {
     interrupted_flag().store(false, Ordering::SeqCst);
 }
 
-/// Returns `true` if SIGINT/SIGTERM was received since the last
-/// [`clear_interrupt`].
+/// Returns `true` if SIGINT or [`request_interrupt`] set the flag since the
+/// last [`clear_interrupt`].
 #[must_use]
 pub fn is_interrupted() -> bool {
     interrupted_flag().load(Ordering::SeqCst)
 }
 
-/// Requests a graceful interrupt, with the effect of a SIGINT/SIGTERM.
+/// Requests a graceful interrupt, with the effect of SIGINT.
 ///
 /// [`run_snr_point_checkpointed`] and [`run_sweep_checkpointed`] observe the
 /// request at the next chunk boundary, after the chunk's checkpoint is
@@ -490,7 +522,7 @@ pub struct CheckpointedRun {
     pub counters: WorkerCounters,
     /// `true` if the point reached `target_errors` or `max_frames`.
     pub completed: bool,
-    /// `true` if the run stopped early on SIGINT/SIGTERM.
+    /// `true` if the run stopped early on an interrupt request.
     pub interrupted: bool,
 }
 
@@ -634,7 +666,7 @@ pub struct SweepRun {
     /// One [`CheckpointedRun`] per SNR point that was run or loaded, in
     /// SNR-point order, ending at the interrupted point if any.
     pub per_point: Vec<CheckpointedRun>,
-    /// `true` if the sweep stopped early on SIGINT/SIGTERM.
+    /// `true` if the sweep stopped early on an interrupt request.
     pub interrupted: bool,
 }
 
@@ -1057,8 +1089,8 @@ mod tests {
         let current = pipeline_config_hash(&pipeline);
 
         for stale in [
-            pipeline_hash_with_mapping(&pipeline, None),
-            pipeline_hash_with_mapping(&pipeline, Some("gray-square-qam")),
+            pipeline_hash_with_mapping(&pipeline, None, None),
+            pipeline_hash_with_mapping(&pipeline, Some("gray-square-qam"), None),
         ] {
             assert_ne!(stale, current);
             let ckpt = build_checkpoint(

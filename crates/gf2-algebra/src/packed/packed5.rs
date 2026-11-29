@@ -660,21 +660,7 @@ impl Packed5Matrix {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-
-    fn fp5_strat() -> impl Strategy<Value = Fp<5>> {
-        (0u64..5).prop_map(Fp::<5>::new)
-    }
-
-    fn packed5_strat() -> impl Strategy<Value = Packed5> {
-        prop::collection::vec(fp5_strat(), 64).prop_map(|v| {
-            let mut p = Packed5::zero();
-            for (i, x) in v.into_iter().enumerate() {
-                p = p.with_lane(i, x);
-            }
-            p
-        })
-    }
+    use crate::packed::tests::check_arithmetic;
 
     fn scalar_add(a: u64, b: u64) -> u64 {
         (a + b) % 5
@@ -869,53 +855,17 @@ mod tests {
         assert!(!Packed5::one().all_zero());
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig { cases: 1000, ..ProptestConfig::default() })]
-
-        #[test]
-        fn test_proptest_add_matches_scalar(
-            a in packed5_strat(),
-            b in packed5_strat(),
-        ) {
-            let r = a.add(b);
-            for i in 0..64 {
-                let expected = scalar_add(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected, "add lane {}", i);
-            }
-        }
-
-        #[test]
-        fn test_proptest_sub_matches_scalar(
-            a in packed5_strat(),
-            b in packed5_strat(),
-        ) {
-            let r = a.sub(b);
-            for i in 0..64 {
-                let expected = scalar_sub(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected, "sub lane {}", i);
-            }
-        }
-
-        #[test]
-        fn test_proptest_mul_matches_scalar(
-            a in packed5_strat(),
-            b in packed5_strat(),
-        ) {
-            let r = a.mul(b);
-            for i in 0..64 {
-                let expected = scalar_mul(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected, "mul lane {}", i);
-            }
-        }
-
-        #[test]
-        fn test_proptest_neg_matches_scalar(a in packed5_strat()) {
-            let r = a.neg();
-            for i in 0..64 {
-                let expected = scalar_neg(a.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected, "neg lane {}", i);
-            }
-        }
+    #[test]
+    fn packed_arithmetic_properties() {
+        check_arithmetic(|lanes: &[Fp<5>]| {
+            lanes
+                .iter()
+                .copied()
+                .enumerate()
+                .fold(Packed5::zero(), |packed, (i, value)| {
+                    packed.with_lane(i, value)
+                })
+        });
     }
 
     fn make_vec(len: usize) -> Packed5Vec {

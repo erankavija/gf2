@@ -1724,11 +1724,7 @@ fn permanent_batch_dispatch(
         },
         launch_context,
     )?;
-    // SAFETY: hipDeviceSynchronize has no preconditions.
-    crate::check_hip(
-        unsafe { crate::ffi::hip_device_synchronize() },
-        "hipDeviceSynchronize",
-    )?;
+    crate::host::synchronize_device()?;
 
     let mut out = vec![0u64; m];
     d_out.copy_to_host(&mut out)?;

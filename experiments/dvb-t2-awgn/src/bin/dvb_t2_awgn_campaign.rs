@@ -746,8 +746,7 @@ fn run_campaign(args: &Args) -> Result<(), String> {
             .map_err(|e| format!("Checkpointed sweep failed: {e}"))?;
         if sweep.interrupted {
             eprintln!(
-                "Sweep interrupted (SIGINT/SIGTERM); a resumable checkpoint was flushed. \
-                 Re-run with --resume to continue."
+                "Sweep interrupted. Re-run with --resume to continue from the last checkpoint."
             );
         }
         sweep.results

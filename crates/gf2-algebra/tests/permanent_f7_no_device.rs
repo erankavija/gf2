@@ -3,7 +3,7 @@
 //! missing device as a HIP status code, and the LUT checksum launch reports it
 //! the same way.
 
-#![cfg(feature = "hip")]
+#![cfg(all(feature = "hip", feature = "f7"))]
 
 use gf2_algebra::packed::packed7::{ADD_LUT, MUL_LUT, SUB_LUT};
 use gf2_kernels_hip::permanent::{compute_lut_checksum_gpu, init_permanent_gf7_from_slices};

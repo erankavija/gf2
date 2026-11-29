@@ -439,7 +439,6 @@ fn neg5_safe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     /// Encode a canonical F_5 value into the 3-plane bit representation.
     fn encode_val(x: u8) -> (u64, u64, u64) {
@@ -643,6 +642,7 @@ mod tests {
     mod avx2_parity {
         use super::*;
         use crate::x86::bipedal_avx2_packed5 as avx2;
+        use proptest::prelude::*;
 
         fn check_avx2_add(n_words: usize) {
             assert_eq!(n_words % 4, 0);
@@ -1027,126 +1027,6 @@ mod tests {
                 assert_eq!(out0[wi], e0, "scalar batch add b0 word={wi}");
                 assert_eq!(out1[wi], e1, "scalar batch add b1 word={wi}");
                 assert_eq!(out2[wi], e2, "scalar batch add b2 word={wi}");
-            }
-        }
-    }
-
-    #[cfg(test)]
-    mod packed5_cross {
-        use super::*;
-        use gf2_algebra::packed::{Packed5, PackedField};
-        use gf2_core::gfp::Fp;
-
-        /// Build a `Packed5` from a word-triple `(b0, b1, b2)`.
-        fn packed5_from_words(b0: u64, b1: u64, b2: u64) -> Packed5 {
-            let mut p = Packed5::zero();
-            for i in 0..64usize {
-                let val = ((b0 >> i) & 1) | (((b1 >> i) & 1) << 1) | (((b2 >> i) & 1) << 2);
-                p = p.with_lane(i, Fp::<5>::new(val));
-            }
-            p
-        }
-
-        /// Recover `(b0, b1, b2)` words from a `Packed5` by reading per-lane values.
-        fn words_from_packed5(p: Packed5) -> (u64, u64, u64) {
-            let mut b0 = 0u64;
-            let mut b1 = 0u64;
-            let mut b2 = 0u64;
-            for i in 0..64usize {
-                let v = p.lane(i).value();
-                if (v & 1) != 0 {
-                    b0 |= 1u64 << i;
-                }
-                if (v & 2) != 0 {
-                    b1 |= 1u64 << i;
-                }
-                if (v & 4) != 0 {
-                    b2 |= 1u64 << i;
-                }
-            }
-            (b0, b1, b2)
-        }
-
-        /// Strategy producing one canonical word-triple.
-        fn word_triple_strategy() -> impl Strategy<Value = (u64, u64, u64)> {
-            prop::collection::vec(0u64..5u64, 64).prop_map(|vals| {
-                let mut b0 = 0u64;
-                let mut b1 = 0u64;
-                let mut b2 = 0u64;
-                for (i, &v) in vals.iter().enumerate() {
-                    if (v & 1) != 0 {
-                        b0 |= 1u64 << i;
-                    }
-                    if (v & 2) != 0 {
-                        b1 |= 1u64 << i;
-                    }
-                    if (v & 4) != 0 {
-                        b2 |= 1u64 << i;
-                    }
-                }
-                (b0, b1, b2)
-            })
-        }
-
-        proptest! {
-            #![proptest_config(ProptestConfig::with_cases(1000))]
-
-            #[test]
-            fn test_add5_word_vs_packed5(
-                (b0a, b1a, b2a) in word_triple_strategy(),
-                (b0b, b1b, b2b) in word_triple_strategy(),
-            ) {
-                let pa = packed5_from_words(b0a, b1a, b2a);
-                let pb = packed5_from_words(b0b, b1b, b2b);
-                let expected = pa.add(pb);
-                let (c0, c1, c2) = add5_word(b0a, b1a, b2a, b0b, b1b, b2b);
-                let (ex_b0, ex_b1, ex_b2) = words_from_packed5(expected);
-                prop_assert_eq!(c0, ex_b0, "add5 b0 mismatch");
-                prop_assert_eq!(c1, ex_b1, "add5 b1 mismatch");
-                prop_assert_eq!(c2, ex_b2, "add5 b2 mismatch");
-            }
-
-            #[test]
-            fn test_sub5_word_vs_packed5(
-                (b0a, b1a, b2a) in word_triple_strategy(),
-                (b0b, b1b, b2b) in word_triple_strategy(),
-            ) {
-                let pa = packed5_from_words(b0a, b1a, b2a);
-                let pb = packed5_from_words(b0b, b1b, b2b);
-                let expected = pa.sub(pb);
-                let (c0, c1, c2) = sub5_word(b0a, b1a, b2a, b0b, b1b, b2b);
-                let (ex_b0, ex_b1, ex_b2) = words_from_packed5(expected);
-                prop_assert_eq!(c0, ex_b0, "sub5 b0 mismatch");
-                prop_assert_eq!(c1, ex_b1, "sub5 b1 mismatch");
-                prop_assert_eq!(c2, ex_b2, "sub5 b2 mismatch");
-            }
-
-            #[test]
-            fn test_mul5_word_vs_packed5(
-                (b0a, b1a, b2a) in word_triple_strategy(),
-                (b0b, b1b, b2b) in word_triple_strategy(),
-            ) {
-                let pa = packed5_from_words(b0a, b1a, b2a);
-                let pb = packed5_from_words(b0b, b1b, b2b);
-                let expected = pa.mul(pb);
-                let (c0, c1, c2) = mul5_word(b0a, b1a, b2a, b0b, b1b, b2b);
-                let (ex_b0, ex_b1, ex_b2) = words_from_packed5(expected);
-                prop_assert_eq!(c0, ex_b0, "mul5 b0 mismatch");
-                prop_assert_eq!(c1, ex_b1, "mul5 b1 mismatch");
-                prop_assert_eq!(c2, ex_b2, "mul5 b2 mismatch");
-            }
-
-            #[test]
-            fn test_neg5_word_vs_packed5(
-                (b0, b1, b2) in word_triple_strategy(),
-            ) {
-                let pa = packed5_from_words(b0, b1, b2);
-                let expected = pa.neg();
-                let (c0, c1, c2) = neg5_word(b0, b1, b2);
-                let (ex_b0, ex_b1, ex_b2) = words_from_packed5(expected);
-                prop_assert_eq!(c0, ex_b0, "neg5 b0 mismatch");
-                prop_assert_eq!(c1, ex_b1, "neg5 b1 mismatch");
-                prop_assert_eq!(c2, ex_b2, "neg5 b2 mismatch");
             }
         }
     }

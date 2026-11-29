@@ -2,7 +2,7 @@
 //! exactly the requested number of LDPC-sized matvecs, where Criterion would
 //! adapt the iteration count.
 
-use gf2_core::sparse::{deterministic_ldpc_like_fixture, deterministic_sparse_bitvec_fixture};
+use gf2_core::sparse::{deterministic_sparse_bitvec_fixture, deterministic_sparse_fixture};
 use std::env;
 use std::hint::black_box;
 use std::time::Instant;
@@ -30,7 +30,7 @@ fn main() {
     let prefetch_distance = parse_arg(&args, "--prefetch-distance", 16);
     let iters = parse_arg(&args, "--iters", 100_000);
 
-    let csr = deterministic_ldpc_like_fixture(rows, cols, row_weight);
+    let csr = deterministic_sparse_fixture(rows, cols, row_weight);
     let block = csr.to_block_csr(block_rows);
     let x = deterministic_sparse_bitvec_fixture(cols);
     assert_eq!(

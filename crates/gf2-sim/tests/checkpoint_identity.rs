@@ -13,7 +13,8 @@ use gf2_coding::CodeRate;
 use gf2_sim::error::{BuildError, FatalError};
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::snr_checkpoint::{
-    checkpoint_path, clear_interrupt, pipeline_config_hash, request_interrupt, SweepError,
+    checkpoint_path, clear_interrupt, pipeline_config_hash, request_interrupt, CheckpointReader,
+    CheckpointWriter, SweepError,
 };
 use gf2_sim::{Pipeline, Scheduler};
 
@@ -276,4 +277,52 @@ fn resumed_sweep_equals_uninterrupted_sweep() {
     assert!(!resumed.interrupted);
     assert_eq!(resumed.results.per_point[0].frames, MAX_FRAMES);
     assert_eq!(resumed.results, uninterrupted.results);
+}
+
+#[test]
+fn fallback_schedule_and_legacy_v2_are_checked_before_resume() {
+    let _guard = sweep_lock();
+    let dir = gf2_core::test_scratch::scratch("gf2sim-fallback-identity");
+    let mut pipeline = Link::base().pipeline(Some(dir.path().to_path_buf()));
+    let off = pipeline_config_hash(&pipeline);
+    pipeline.config_mut().inject_gpu_oom_modulus = Some(0);
+    assert_eq!(off, pipeline_config_hash(&pipeline));
+    pipeline.config_mut().inject_gpu_oom_modulus = Some(32);
+    let enabled = pipeline_config_hash(&pipeline);
+    let scheduler = Scheduler::from_pipeline(&pipeline);
+    scheduler
+        .run_sweep_checkpointed(&pipeline, false, &|_, _| {})
+        .unwrap();
+    let mut saved = CheckpointReader::new(dir.path(), enabled.clone())
+        .load(0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.schema_version, 2);
+    let assert_refused = |pipeline: &Pipeline, written: &str| {
+        let before = checkpoint_bytes(dir.path());
+        let expected_hash = scheduler.checkpoint_hash(pipeline);
+        let error = scheduler
+            .run_sweep_checkpointed(pipeline, true, &|_, _| panic!("refused resume ran a frame"))
+            .unwrap_err();
+        assert!(matches!(error,
+            SweepError::Load(FatalError::BuildError(BuildError::ConfigHashMismatch { loaded, expected }))
+            if loaded == written && expected == expected_hash
+        ));
+        assert_eq!(checkpoint_bytes(dir.path()), before);
+    };
+    for modulus in [None, Some(16)] {
+        pipeline.config_mut().inject_gpu_oom_modulus = modulus;
+        assert_refused(&pipeline, &enabled);
+    }
+
+    // Captured from the V2 writer before routing entered its hash. The base
+    // Link had this same digest for both disabled injection and modulus 32.
+    let legacy = "blake3:599b742f35e883010c0a8ff3048fb05e93f8883b1413514c0702404491696ef1";
+    saved.config_hash = legacy.into();
+    CheckpointWriter::new(dir.path())
+        .unwrap()
+        .write(&saved)
+        .unwrap();
+    pipeline.config_mut().inject_gpu_oom_modulus = None;
+    assert_refused(&pipeline, legacy);
 }
