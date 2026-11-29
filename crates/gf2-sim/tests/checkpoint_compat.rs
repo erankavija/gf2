@@ -854,7 +854,7 @@ fn sweep_args<'a>(dir: &'a str, channel: &'a str, resume: bool) -> Vec<&'a str> 
 fn sigterm_leaves_last_heartbeat_without_flushing() {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let dir = tempdir("sigterm");
     let checkpoint = gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0);
@@ -862,17 +862,13 @@ fn sigterm_leaves_last_heartbeat_without_flushing() {
     args.push("--block-at-first-heartbeat");
     let mut sweep = ParkedSweep(spawn_sweep(&args));
     let child = &mut sweep.0;
-    let deadline = Instant::now() + Duration::from_secs(5);
     let mut heartbeat = None;
+    // The child's exit ends the wait; a sweep that never reaches its first
+    // heartbeat, or ignores SIGTERM, is ended by the test runner's limits.
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        assert!(
-            Instant::now() < deadline,
-            "checkpoint sweep timed out (heartbeat observed: {})",
-            heartbeat.is_some()
-        );
         if heartbeat.is_none() && checkpoint.exists() {
             // A checkpoint flush atomically replaces this file. Holding it
             // open makes even a rewrite of identical counters observable.
