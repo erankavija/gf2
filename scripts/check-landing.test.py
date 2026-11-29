@@ -272,6 +272,12 @@ def review_cases(h):
     expect_status("review: merge of main", check(reviewed, clean), 0, SUCCESS,
                   f"ran at {reviewed}", "issue commits identical (1)")
 
+    # A merge recreated with the same tree on a reworded parent keeps it.
+    reworded = h.commit({"other/x": "main\n"}, parent=base, message="reworded")
+    recreated = merged(reviewed, reworded)
+    expect_status("review: recreated merge", check(clean, recreated), 0, SUCCESS,
+                  f"ran at {clean}", "issue commits identical (1)")
+
     # A new commit of the issue ends it and is named.
     added = h.commit({"src/b": "more\n"}, parent=clean, message=tag + "two")
     expect_status("review: new issue commit", check(reviewed, added), 1, "rev: refused",
