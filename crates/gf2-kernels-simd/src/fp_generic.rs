@@ -73,62 +73,21 @@ mod tests {
     use super::*;
 
     const P: u64 = 2_147_483_629; // 2^31 - 19, prime and Montgomery-stored in gf2-core.
-    const P_INV: u64 = {
-        let mut inv: u64 = 1;
-        let mut i = 0;
-        while i < 6 {
-            inv = inv.wrapping_mul(2u64.wrapping_sub(P.wrapping_mul(inv)));
-            i += 1;
-        }
-        inv.wrapping_neg()
-    };
-
-    fn redc(t: u128) -> u64 {
-        let m = (t as u64).wrapping_mul(P_INV);
-        let u = ((t + m as u128 * P as u128) >> 64) as u64;
-        if u >= P {
-            u - P
-        } else {
-            u
-        }
-    }
 
     #[test]
-    fn safe_wrappers_match_scalar_word_boundaries() {
-        let fns = crate::contract::require_detected("fp_generic::detect()", detect());
-
-        for &len in &[0usize, 1, 63, 64, 65, 127, 128, 129, 255, 256, 257] {
-            let a: Vec<u64> = (0..len as u64)
-                .map(|i| (i.wrapping_mul(1_000_003) + 17) % P)
-                .collect();
-            let b: Vec<u64> = (0..len as u64)
-                .map(|i| (i.wrapping_mul(2_000_033) + 23) % P)
-                .collect();
-
-            let mut add = vec![0u64; len];
-            (fns.batch_add_fn)(&a, &b, P, &mut add);
-            for i in 0..len {
-                assert_eq!(add[i], ((a[i] as u128 + b[i] as u128) % P as u128) as u64);
-            }
-
-            let mut sub = vec![0u64; len];
-            (fns.batch_sub_fn)(&a, &b, P, &mut sub);
-            for i in 0..len {
-                assert_eq!(
-                    sub[i],
-                    ((a[i] as u128 + P as u128 - b[i] as u128) % P as u128) as u64
-                );
-            }
-
-            let mut mul = vec![0u64; len];
-            (fns.batch_mul_fn)(&a, &b, P, P_INV, &mut mul);
-            for i in 0..len {
-                assert_eq!(
-                    mul[i],
-                    redc(a[i] as u128 * b[i] as u128),
-                    "len={len}, i={i}"
-                );
-            }
+    fn batch_field_properties() {
+        let f = crate::contract::require_detected("fp_generic::detect()", detect());
+        for p in [P, (1u64 << 63) - 25] {
+            let unit = ((1u128 << 64) % u128::from(p)) as u64;
+            let p_inv = crate::prime_batch_tests::montgomery_neg_inv(p);
+            crate::prime_batch_tests::check_field(
+                p,
+                unit,
+                4,
+                &|a, b, out| (f.batch_add_fn)(a, b, p, out),
+                &|a, b, out| (f.batch_sub_fn)(a, b, p, out),
+                &|a, b, out| (f.batch_mul_fn)(a, b, p, p_inv, out),
+            );
         }
     }
 }

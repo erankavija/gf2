@@ -613,6 +613,22 @@ impl Packed5Matrix {
         }
     }
 
+    /// Decode the matrix to a row-major vector of length `rows * cols`.
+    ///
+    /// Takes `O(rows * cols)` time.
+    pub fn to_row_major(&self) -> Vec<Fp<5>> {
+        if self.cols == 0 {
+            return Vec::new();
+        }
+        let mut data = Vec::with_capacity(self.rows * self.cols);
+        for i in 0..self.rows {
+            for column in &self.columns {
+                data.push(column.get(i));
+            }
+        }
+        data
+    }
+
     /// Number of rows.
     #[inline]
     pub fn rows(&self) -> usize {
@@ -641,6 +657,23 @@ impl Packed5Matrix {
         &self.columns[j]
     }
 
+    /// Reconstruct row `i` as an owned [`Packed5Vec`] of length `cols`.
+    ///
+    /// Takes `O(cols)` time.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `i >= self.rows()`.
+    pub fn row(&self, i: usize) -> Packed5Vec {
+        assert!(
+            i < self.rows,
+            "Packed5Matrix::row: index {i} out of range (rows = {})",
+            self.rows
+        );
+        let data: Vec<_> = self.columns.iter().map(|column| column.get(i)).collect();
+        Packed5Vec::from_field_slice(&data)
+    }
+
     /// Decode entry at row `i`, column `j` to a canonical `F_5` value.
     ///
     /// # Panics
@@ -654,6 +687,21 @@ impl Packed5Matrix {
             self.rows
         );
         self.column(j).get(i)
+    }
+
+    /// Return a `cols × rows` matrix with `transposed.get(j, i) == self.get(i, j)`.
+    ///
+    /// Takes `O(rows * (cols + 1))` time, including one output column per input row.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the transposed column storage exceeds the maximum vector capacity.
+    pub fn transpose(&self) -> Self {
+        Self {
+            columns: (0..self.rows).map(|i| self.row(i)).collect(),
+            rows: self.cols,
+            cols: self.rows,
+        }
     }
 }
 
