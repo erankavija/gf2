@@ -97,6 +97,34 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
     }
 }
 
+/// One product per visited `(A entry, B entry)` pair of a CSR matmul.
+trait PairProducts<F> {
+    /// State hoisted out of the inner loop for one entry of `A`.
+    type Left;
+    fn left(&self, a: usize) -> Self::Left;
+    fn product(&self, left: &Self::Left, b: usize) -> F;
+}
+
+/// Field multiplication of the stored values.
+struct NativePairs<'a, F> {
+    a: &'a [F],
+    b: &'a [F],
+}
+
+impl<'a, F: FiniteField> PairProducts<F> for NativePairs<'a, F> {
+    type Left = &'a F;
+
+    #[inline]
+    fn left(&self, a: usize) -> &'a F {
+        &self.a[a]
+    }
+
+    #[inline]
+    fn product(&self, left: &&'a F, b: usize) -> F {
+        (*left).clone() * self.b[b].clone()
+    }
+}
+
 mod log_products {
     use super::*;
     #[cfg(not(verify_lean))]
@@ -124,11 +152,38 @@ mod log_products {
             const { std::cell::Cell::new(None) };
         static MATMAT_DECODER: std::cell::Cell<Option<MatmatDecoder>> =
             const { std::cell::Cell::new(None) };
+        static MATMUL_TABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     pub(super) struct MatrixLogs {
         tables: Arc<PackedPowers>,
         values: Vec<u16>,
+    }
+
+    /// Products of nonzero values through one decoded period of generator powers.
+    #[cfg(not(verify_lean))]
+    struct PowerPairs<'a, F> {
+        a: &'a [u16],
+        b: &'a [u16],
+        powers: &'a [F],
+    }
+
+    #[cfg(not(verify_lean))]
+    impl<F: FiniteField> PairProducts<F> for PowerPairs<'_, F> {
+        type Left = usize;
+
+        #[inline]
+        fn left(&self, a: usize) -> usize {
+            usize::from(self.a[a])
+        }
+
+        #[inline]
+        fn product(&self, &left: &usize, b: usize) -> F {
+            // Both logs are below the period, so one subtraction reduces the sum.
+            let sum = left + usize::from(self.b[b]);
+            let period = self.powers.len();
+            self.powers[if sum >= period { sum - period } else { sum }].clone()
+        }
     }
 
     impl PackedPowers {
@@ -296,6 +351,74 @@ mod log_products {
             Some(sums.into_iter().map(unpack).collect())
         }
 
+        /// Whether the visited pairs reach the logs still to encode plus one
+        /// decoded period. An operand used twice is encoded once.
+        fn matmul_pairs_amortise(&self, other: &Self, period: usize) -> bool {
+            let uncached = |m: &Self| match m.log_values.get() {
+                Some(_) => 0,
+                None => m.values.len(),
+            };
+            let other_cost = if std::ptr::eq(self, other) {
+                0
+            } else {
+                uncached(other)
+            };
+            let needed = uncached(self)
+                .saturating_add(other_cost)
+                .saturating_add(period);
+            let mut pairs = 0usize;
+            for &k in &self.col_idx {
+                pairs = pairs.saturating_add(other.row_ptr[k + 1] - other.row_ptr[k]);
+                if pairs >= needed {
+                    return true;
+                }
+            }
+            false
+        }
+
+        pub(super) fn table_matmul(&self, other: &Self) -> Option<Self> {
+            use crate::tuning::SparseMatmulRoute;
+            let selectors = crate::tuning::active();
+            let selectors = selectors.extension_field();
+            let route = selectors.sparse_matmul_route();
+            // Heap-owning carriers would allocate on every cloned product.
+            if route == SparseMatmulRoute::Generic || std::mem::needs_drop::<F>() {
+                return None;
+            }
+            let witness = self.values.first()?;
+            other.values.first()?;
+            let q = coordinates(witness)?.order()?;
+            if !(2..=1 << 16).contains(&q) {
+                return None;
+            }
+            let period = q - 1;
+            let bytes = PackedPowers::bytes(q).checked_add(period.checked_mul(size_of::<F>())?)?;
+            if bytes > selectors.log_table_bytes()
+                || (route == SparseMatmulRoute::Auto && !self.matmul_pairs_amortise(other, period))
+            {
+                return None;
+            }
+            let (left, codec) = self.log_product_codec()?;
+            let (right, _) = other.log_product_codec()?;
+            if !Arc::ptr_eq(&left.tables, &right.tables) {
+                return None;
+            }
+            let tables = &left.tables;
+            let powers: Vec<F> = (0..tables.period())
+                .map(|log| codec.element(tables, tables.power(log), tables.lanes))
+                .collect();
+            #[cfg(test)]
+            MATMUL_TABLE.set(true);
+            Some(self.matmul_with(
+                other,
+                PowerPairs {
+                    a: &left.values,
+                    b: &right.values,
+                    powers: &powers,
+                },
+            ))
+        }
+
         pub(super) fn table_matmat(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
             let (matrix, mut codec) = self.log_product_codec()?;
             let mut rhs = Vec::with_capacity(b.as_data_slice().len());
@@ -434,6 +557,115 @@ mod log_products {
             .unwrap();
         }
 
+        fn install_matmul(route: tuning::SparseMatmulRoute, budget: usize) {
+            let mut selectors = CoreSelectors::CONSERVATIVE;
+            selectors.extension_field = selectors
+                .extension_field
+                .with_log_table_bytes(budget)
+                .with_sparse_matmul_route(route);
+            tuning::install(support::prepared_core(CoreTuning::from_selectors(
+                selectors,
+            )))
+            .unwrap();
+        }
+
+        fn matmul_bytes<F>(q: usize) -> usize {
+            PackedPowers::bytes(q) + (q - 1) * size_of::<F>()
+        }
+
+        /// Runs the public product, reports whether it took the table, and
+        /// checks it against the native traversal of the same operands.
+        fn table_taken<F: FiniteField>(a: &SparseFieldMatrix<F>, b: &SparseFieldMatrix<F>) -> bool {
+            MATMUL_TABLE.take();
+            let product = a.matmul(b);
+            let taken = MATMUL_TABLE.take();
+            let native = a.matmul_with(
+                b,
+                NativePairs {
+                    a: &a.values,
+                    b: &b.values,
+                },
+            );
+            assert_eq!(product.shape(), native.shape());
+            assert_eq!(product.as_raw_parts(), native.as_raw_parts());
+            taken
+        }
+
+        /// `rows × 1` ones times a `1 × 2` row: `2·rows` pairs against
+        /// `rows + 2` cold logs.
+        fn column_times_row<F: FiniteField>(one: &F, rows: usize) -> [SparseFieldMatrix<F>; 2] {
+            [
+                SparseFieldMatrix::from_triplets(rows, 1, (0..rows).map(|r| (r, 0, one.clone()))),
+                SparseFieldMatrix::from_triplets(1, 2, [(0, 0, one.clone()), (0, 1, one.clone())]),
+            ]
+        }
+
+        /// The issue's GF(243) presentation, x⁵ + 2x + 1 over GF(3).
+        struct Gf243;
+        impl ConstQuotientConfig<5> for Gf243 {
+            type BaseField = Fp<3>;
+            const MODULUS: [Fp<3>; 5] =
+                [Fp::new(1), Fp::new(2), Fp::new(0), Fp::new(0), Fp::new(0)];
+        }
+
+        /// GF(2⁸) as x⁸ + x⁴ + x³ + x² + 1 over GF(2).
+        struct Binary8;
+        impl ConstQuotientConfig<8> for Binary8 {
+            type BaseField = Fp<2>;
+            const MODULUS: [Fp<2>; 8] = [
+                Fp::new(1),
+                Fp::new(0),
+                Fp::new(1),
+                Fp::new(1),
+                Fp::new(1),
+                Fp::new(0),
+                Fp::new(0),
+                Fp::new(0),
+            ];
+        }
+
+        /// Table route of the prime-base quotients at `rows` rows of
+        /// [`column_times_row`].
+        fn quotient_routes(rows: usize) -> [bool; 2] {
+            let [a, b] = column_times_row(&ConstQuotient::<5, Gf243>::one(), rows);
+            let gf243 = table_taken(&a, &b);
+            let [a, b] = column_times_row(&ConstQuotient::<8, Binary8>::one(), rows);
+            [gf243, table_taken(&a, &b)]
+        }
+
+        fn mixed_fixture<F: FiniteField>(generator: &F) -> [SparseFieldMatrix<F>; 2] {
+            // High powers wrap the log sum; opposite signs cancel a collision.
+            let power = |e: usize| (0..e).fold(generator.one_like(), |acc, _| acc * generator);
+            let a = SparseFieldMatrix::from_triplets(
+                5,
+                4,
+                [
+                    (0, 0, power(3)),
+                    (0, 1, power(11)),
+                    (0, 3, -power(11)),
+                    (1, 2, power(123)),
+                    (3, 0, power(122)),
+                    (3, 3, power(7)),
+                    (4, 3, generator.one_like()),
+                ],
+            );
+            let b = SparseFieldMatrix::from_triplets(
+                4,
+                6,
+                [
+                    (0, 5, power(2)),
+                    (0, 0, power(123)),
+                    (1, 1, power(9)),
+                    (1, 4, power(100)),
+                    (2, 2, power(1)),
+                    (3, 1, power(9)),
+                    (3, 4, power(100)),
+                    (3, 0, power(50)),
+                ],
+            );
+            [a, b]
+        }
+
         fn assert_matmat_route<F: FiniteField>(one: F, decoder: Option<MatmatDecoder>) {
             let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, one.clone())]);
             let rhs = FieldMatrix::new(2, 2, one.clone());
@@ -489,6 +721,107 @@ mod log_products {
                 install_selectors(1, true, true);
                 assert_route(ConstGf125::one(), None);
                 assert_matmat_route(ConstGf125::one(), None);
+            },
+            matmul_forced_table,
+            {
+                install_matmul(tuning::SparseMatmulRoute::Table, usize::MAX);
+                assert_eq!(quotient_routes(1), [true, true]);
+                let x = ConstGf125::new([Fp::new(0), Fp::new(1), Fp::new(0)]);
+                let [a, b] = mixed_fixture(&x);
+                assert!(table_taken(&a, &b));
+                assert!(table_taken(&a, &b), "warm logs");
+                assert!(table_taken(
+                    &b.matmul(&b.transpose().to_sparse()),
+                    &a.transpose().to_sparse()
+                ));
+                assert!(
+                    table_taken(&a.matmul(&b), &b.transpose().to_sparse()),
+                    "product as operand"
+                );
+                let [a, b] = column_times_row(&ConstGf125::one(), 1);
+                assert!(table_taken(&a, &b), "below the reuse threshold");
+                assert!(table_taken(&b.transpose().to_sparse(), &b));
+                assert!(table_taken(&a, &a.transpose().to_sparse()));
+                let y = Gf9::new(Fp::new(1), Fp::new(1));
+                let [a, b] = column_times_row(&y, 3);
+                assert!(table_taken(&a, &b));
+                // Prime fields and heap-owning carriers keep native products.
+                let [a, b] = column_times_row(&Fp::<3>::one(), 200);
+                assert!(!table_taken(&a, &b));
+                let empty = SparseFieldMatrix::<ConstGf125>::zeros(2, 2);
+                let [a, _] = column_times_row(&ConstGf125::one(), 2);
+                assert!(!table_taken(&a.transpose().to_sparse(), &empty));
+                assert!(!table_taken(&empty, &empty));
+            },
+            matmul_table_budget_cutoff,
+            {
+                let bytes = matmul_bytes::<ConstGf125>(125);
+                install_matmul(tuning::SparseMatmulRoute::Table, bytes);
+                let [a, b] = column_times_row(&ConstGf125::one(), 1);
+                assert!(table_taken(&a, &b));
+            },
+            matmul_table_budget_below_cutoff,
+            {
+                let bytes = matmul_bytes::<ConstGf125>(125);
+                install_matmul(tuning::SparseMatmulRoute::Table, bytes - 1);
+                let [a, b] = column_times_row(&ConstGf125::one(), 1);
+                // Warm CSR logs do not bypass the combined footprint.
+                let x = FieldVec::from(vec![ConstGf125::one()]);
+                assert_eq!(a.matvec(&x).len(), 1);
+                assert!(a.log_values.get().is_some_and(Option::is_some));
+                assert!(!table_taken(&a, &b));
+            },
+            matmul_auto_amortisation,
+            {
+                install_matmul(tuning::SparseMatmulRoute::Auto, usize::MAX);
+                // Periods 242 and 255 first amortise at 244 and 257 rows.
+                assert_eq!(quotient_routes(243), [false, false]);
+                assert_eq!(quotient_routes(244), [true, false]);
+                assert_eq!(quotient_routes(257), [true, true]);
+                let one = ConstGf125::one();
+                // 2·rows ≥ rows + 2 + 124 first holds at 126 rows.
+                let [a, b] = column_times_row(&one, 125);
+                assert!(!table_taken(&a, &b));
+                let [a, b] = column_times_row(&one, 126);
+                assert!(table_taken(&a, &b));
+                // Warm logs only charge the period: 2·62 = 124 pairs.
+                let [a, b] = column_times_row(&one, 62);
+                let _ = (
+                    a.table_product(&FieldVec::from(vec![one]), false),
+                    b.table_product(&FieldVec::from(vec![one, one]), false),
+                );
+                assert!(table_taken(&a, &b));
+                let [a, b] = column_times_row(&one, 61);
+                let _ = (
+                    a.table_product(&FieldVec::from(vec![one]), false),
+                    b.table_product(&FieldVec::from(vec![one, one]), false),
+                );
+                assert!(!table_taken(&a, &b));
+                // A full first row and column: 2n − 1 logs and n² + n − 1 pairs.
+                // Charged once, n² − n ≥ 124 first holds at n = 12; charged
+                // twice, n = 12 would need 170 pairs against 155.
+                let arrow = |n: usize| {
+                    SparseFieldMatrix::from_triplets(
+                        n,
+                        n,
+                        (0..n)
+                            .map(|r| (r, 0, one))
+                            .chain((1..n).map(|c| (0, c, one))),
+                    )
+                };
+                let a = arrow(12);
+                assert!(!table_taken(&a, &a.clone()));
+                assert!(table_taken(&a, &a));
+                let a = arrow(11);
+                assert!(!table_taken(&a, &a));
+            },
+            matmul_generic_route,
+            {
+                install_matmul(tuning::SparseMatmulRoute::Generic, usize::MAX);
+                assert_eq!(quotient_routes(1000), [false, false]);
+                let [a, b] = column_times_row(&ConstGf125::one(), 1000);
+                assert!(!table_taken(&a, &b));
+                assert!(a.log_values.get().is_none());
             }
         );
     }
@@ -1085,32 +1418,46 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// `O(Σ_i Σ_{k ∈ row_i(A)} nnz(row_k(B)))` field operations, plus a
     /// sort of each output row's column indices and one `O(B.cols)` scatter
-    /// buffer.
+    /// buffer. Eligible small extensions of order q with drop-free elements
+    /// can replace each multiplication by one lookup in q − 1 decoded
+    /// generator powers, using the CSR logs and field tables described by
+    /// [`Self::matvec`]. Their footprint, about q·(18 + `size_of::<F>()`) bytes,
+    /// must fit [the log-table budget](crate::tuning::ExtensionFieldSelectors::log_table_bytes).
+    /// [`SparseMatmulRoute::Auto`](crate::tuning::SparseMatmulRoute::Auto)
+    /// also requires at least as many visited pairs as uncached operand
+    /// logs plus q − 1, set through
+    /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_sparse_matmul_route).
     pub fn matmul(&self, other: &Self) -> Self {
         assert_eq!(
             self.cols, other.rows,
             "SparseFieldMatrix::matmul: A.cols ({}) != B.rows ({})",
             self.cols, other.rows
         );
+        if self.rows == 0 || other.cols == 0 {
+            return Self::zeros(self.rows, other.cols);
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(product) = self.table_matmul(other) {
+            return product;
+        }
+        self.matmul_with(
+            other,
+            NativePairs {
+                a: &self.values,
+                b: &other.values,
+            },
+        )
+    }
+
+    /// The CSR scatter of [`Self::matmul`] for nonempty output shapes.
+    #[inline]
+    fn matmul_with(&self, other: &Self, pairs: impl PairProducts<F>) -> Self {
         let out_rows = self.rows;
         let out_cols = other.cols;
-
         let mut row_ptr = Vec::with_capacity(out_rows + 1);
         let mut col_idx: Vec<usize> = Vec::new();
         let mut values: Vec<F> = Vec::new();
         row_ptr.push(0);
-
-        if out_rows == 0 || out_cols == 0 {
-            row_ptr.resize(out_rows + 1, 0);
-            return Self {
-                log_values: Default::default(),
-                rows: out_rows,
-                cols: out_cols,
-                row_ptr,
-                col_idx,
-                values,
-            };
-        }
 
         // Scatter buffer (`Option<F>`-style) and a touched-column list.
         // `marker[c]` records the row-index for which `accum[c]` holds a
@@ -1127,15 +1474,13 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             let a_end = self.row_ptr[r + 1];
             touched.clear();
 
-            for ka in a_start..a_end {
-                let k = self.col_idx[ka];
-                let a_rk = &self.values[ka];
+            for (ka, &k) in (a_start..a_end).zip(&self.col_idx[a_start..a_end]) {
+                let a_rk = pairs.left(ka);
 
                 let b_start = other.row_ptr[k];
                 let b_end = other.row_ptr[k + 1];
-                for kb in b_start..b_end {
-                    let c = other.col_idx[kb];
-                    let prod = a_rk.clone() * other.values[kb].clone();
+                for (kb, &c) in (b_start..b_end).zip(&other.col_idx[b_start..b_end]) {
+                    let prod = pairs.product(&a_rk, kb);
                     if marker[c] == r_tag {
                         // Existing partial sum; fold via `Option::take` to
                         // sidestep `+=` requiring a pre-existing zero on
