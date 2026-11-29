@@ -9,7 +9,7 @@ import subprocess
 def run(binary, mode, *args):
     env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
     return subprocess.check_output(
-        [binary, mode, *map(str, args)], env=env, text=True
+        [binary, mode, *map(str, args)], env=env, text=True, timeout=30
     ).splitlines()
 
 
@@ -49,15 +49,15 @@ def scalar_product(a, b, field, m, k, n, binary):
     return tuple(product)
 
 
-def check(rust, references_by_field, binary):
+def check(rust, references_by_field, binary, invoke=run):
     mode = "--rect-binary" if binary else "--rect"
-    listed = [integers(line, ",") for line in run(rust, mode + "-list")]
+    listed = [integers(line, ",") for line in invoke(rust, mode + "-list")]
     fields = BINARY_FIELDS if binary else (*SHARED_PRIMES, 31)
     expected = {(field, 1024, 1024, n) for field in fields for n in (8, 32)}
     if len(listed) != len(expected) or {cell[:4] for cell in listed} != expected:
         raise ValueError(f"unexpected paired grid: {listed}")
 
-    fixtures = run(rust, mode + "-smoke")
+    fixtures = invoke(rust, mode + "-smoke")
     for full, fixture in zip(listed, fixtures, strict=True):
         descriptor = fixture.split(",")
         case = tuple(map(int, descriptor[:6]))
@@ -72,7 +72,7 @@ def check(rust, references_by_field, binary):
             raise ValueError(f"product differs from independent scalar multiplication: {case}")
         references = references_by_field.get(field, ())
         for reference in references:
-            matrices = tuple(integers(row) for row in run(reference, mode + "-smoke", *case))
+            matrices = tuple(integers(row) for row in invoke(reference, mode + "-smoke", *case))
             if matrices != (a, b, c):
                 raise ValueError(f"{reference} and gf2 entries differ: {case}")
         label = f"binary modulus {field:#x}" if binary else f"GF({field})"

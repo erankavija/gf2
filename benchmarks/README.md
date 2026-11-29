@@ -175,28 +175,35 @@ in the specified prime field or polynomial basis.
 
 ## Bounded benchmark-window runs
 
-`bash benchmarks/reference-window.sh RUST --fflas FFLAS --flint FLINT
---ntl NTL --m4ri M4RI --m4rie M4RIE` runs the paired rectangle sweep
+`bash benchmarks/reference-window.sh RUST --image IMAGE --fflas FFLAS
+--flint FLINT --ntl NTL --m4ri M4RI --m4rie M4RIE` runs the paired rectangle sweep
 under the benchmark-window lock. The arguments are executable paths
-built ahead of the window. Use the locked reference build for stated
-results. `python3 benchmarks/reference-window.py --list` accepts the
+built from the current checkout ahead of the window. `IMAGE` is the
+full local ID of the image built from the locked references. When
+`--image` is omitted, the launcher resolves `GF2_BENCH_TAG` (default
+`gf2-bench:ref`) once and uses the observed immutable ID throughout.
+Native commands run in that image
+with the driver's directory mounted read-only and networking disabled.
+The launcher propagates the lock wrapper's effective CPU affinity and
+sets one thread for the reference drivers and Rust.
+`python3 benchmarks/reference-window.py --list` accepts the
 same paths and prints the untimed command plan after checking the
 Criterion filter against its actual benchmark IDs.
 
 The launcher repeats the reduced exact checks before measuring
-rectangles. It reads the per-cell Criterion mean from a fresh output
-directory and uses one timed native call for each reference cell.
+rectangles. Use `--check` to run only those checks. It reads the
+Criterion sample mean in nanoseconds per call from a fresh directory.
+Each native row is a single measured call.
 Each row gives the host, operation, field, dimensions, outer budget,
 status, and measured time. The default outer budget is 30 seconds per
 cell and `--budget` sets it in seconds. It covers process startup,
-seed and input setup, the call and cleanup. The timing column covers
-the benchmarked operation. An expired deadline prints
-`timeout_pending` with an empty timing column. Executable wrappers
-that use a container also enforce the supplied
-`GF2_REFERENCE_BUDGET_S` deadline inside the container and return 124
-when that deadline expires.
+seed and input setup, the measured call, and driver cleanup. The
+timing column covers the benchmarked operation. An expired deadline
+prints `timeout_pending` with an empty timing column. Native commands
+also have an in-container deadline. The launcher verifies removal
+of each container with separately bounded lifecycle commands.
 
-`bash benchmarks/reference-window.sh --dense --flint FLINT` runs
+`bash benchmarks/reference-window.sh --dense --image IMAGE --flint FLINT` runs
 the selected order-4096 cells. Supply any combination of established
 dense driver paths. Inspect their operation and field selections
 with `python3 benchmarks/reference-window.py --dense-list --flint FLINT`
@@ -210,6 +217,17 @@ each selected input generator and checks it against completed rows.
 `--seed` overrides the dense default of `0xC0FFEE`. A common seed
 starts the same stream. Matching matrix entries also require matching
 draw order, residue encoding, and any driver-specific preconditioning.
+
+To build the local pinned image without timing any cells, run
+`bash benchmarks/run.sh --skip-fflas --skip-m4ri --skip-ntl`.
+Build the current checkout's native drivers with the existing
+`benchmarks/reference/Makefile` in that image. Copy the reference
+sources to a writable staging directory outside the tracked tree,
+mount it in the container, and run
+`make fflas_bench flint_bench linbox_bench m4ri_bench m4rie_bench ntl_bench`
+there. Build `fieldmatrix_gemm` on the host with the `cargo bench
+--no-run` command above. The launcher needs those executable paths,
+a local rootless Podman installation, and the pinned image.
 
 ## Gate coverage
 
