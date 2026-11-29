@@ -113,11 +113,9 @@ impl Pipeline {
     /// before every flush. With `resume`, existing checkpoints in
     /// `config.checkpoint_dir` are loaded: completed points contribute their
     /// saved counters and a partial point continues. A checkpoint written
-    /// under another
-    /// [`pipeline_config_hash`](crate::snr_checkpoint::pipeline_config_hash)
-    /// fails the sweep. A recoverable GPU fault
-    /// aborts the sweep and leaves the last committed checkpoint, where
-    /// [`run`](Pipeline::run) substitutes the CPU fallback.
+    /// under another [`Scheduler::checkpoint_hash`] fails before counters
+    /// are used. Recoverable GPU dispatch errors retry the same batch through
+    /// its CPU fallback. Strict GPU mode promotes OOM to a fatal error.
     ///
     /// # Errors
     ///

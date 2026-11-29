@@ -9,6 +9,10 @@ mod drain;
 pub mod failure;
 #[cfg(feature = "hip")]
 mod hybrid_core;
+#[cfg(feature = "hip")]
+pub(crate) use hybrid_core::BATCH_FRAMES;
+#[cfg(feature = "hip")]
+pub(crate) use scheduler::find_gpu_ldpc_stage;
 mod results;
 mod scheduler;
 mod topology;

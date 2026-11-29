@@ -121,14 +121,18 @@ It writes `checkpoints/snr_<index>.json` under `--output-dir` at each SNR
 boundary and every `--heartbeat-frames` frames within a point. SIGINT lets
 in-flight work reach a checkpoint boundary before the sweep stops. SIGTERM
 ends the process without requesting a flush. Repeat the same command with
-`--resume` to continue from the last checkpoint on disk. The checkpoints
-carry the BLAKE3 identity that
-[`pipeline_config_hash`](../../crates/gf2-sim/src/snr_checkpoint.rs) defines
-over the run configuration and the link, and a resume whose identity differs
-fails with a configuration-hash mismatch. The identity excludes
-`--output-dir`. A run without `--resume` deletes existing checkpoints. The deterministic CSV columns of a resumed run equal, byte for
-byte, those of an uninterrupted run with that seed
-([`campaign_cli_flags.rs`](../../experiments/dvb-t2-awgn/tests/campaign_cli_flags.rs)).
+`--resume` to continue from the last checkpoint on disk. The checkpoint identity covers the run configuration, link and
+effective CPU or hybrid decode route, including the injected fallback schedule.
+A mismatch on resume leaves the saved checkpoint intact. Checkpoints whose
+identity predates the fallback schedule also report a configuration-hash
+mismatch. The output directory can be relocated. Starting a run without
+`--resume` deletes existing checkpoints in that directory.
+[Scheduler checkpoint identity](../../crates/gf2-sim/src/executor/drain.rs)
+
+A recoverable GPU batch error retries the same prepared frames on the CPU.
+At a fixed seed and fallback schedule, the deterministic CSV columns match an
+uninterrupted run byte for byte.
+[Campaign resume tests](../../experiments/dvb-t2-awgn/tests/campaign_cli_flags.rs)
 
 The output directory also holds `curve_<rate>_<modulation>.csv` with columns
 `es_n0_db`, `fer`, `ber`, `frames`, `errors`, `mean_iters` and `wall_seconds`,

@@ -51,11 +51,9 @@ pub struct PipelineConfig {
     /// instead of launching the kernel: the topology executor on each frame
     /// whose global index `g` satisfies `g % m == 0`, the scheduler and the
     /// checkpointed sweep on each batch whose first global frame index does.
-    /// The topology executor and the scheduler route the error through the
-    /// fallback dispatch (CPU fallback, or fatal under `strict_gpu`); the
-    /// checkpointed sweep propagates it before any flush, leaving the run
-    /// resumable. Excluded from
-    /// [`config_hash`](crate::snr_checkpoint::config_hash).
+    /// All three paths use the registered CPU fallback, or promote OOM to a
+    /// fatal error under `strict_gpu`. The effective modulus is part of the
+    /// checkpoint identity. Zero and `None` both disable injection.
     pub inject_gpu_oom_modulus: Option<u64>,
 }
 
