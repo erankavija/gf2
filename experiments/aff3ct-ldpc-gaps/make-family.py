@@ -16,6 +16,9 @@ import sys
 from campaign import (HERE, ROOT, OUTPUT, INPUT_VAR, digest, files, input_root, output_path, read,
                       repository_relative, write)
 
+PROTOCOL_OPENING = files.PROTOCOL_OPENING
+PROTOCOL_ID = "zen3-benchmark-protocol"
+
 spec = importlib.util.spec_from_file_location(
     "campaign_plan", ROOT / files.live_file(ROOT, "campaign_plan.py"))
 projection = importlib.util.module_from_spec(spec)
@@ -30,18 +33,20 @@ def merged(base, overlay):
 
 
 def shared():
-    schema = read(ROOT / files.live_file(ROOT, "addendum.schema.json"))
-    protocol = schema["properties"]["protocol"]["properties"]
-    identity = {key: protocol[key]["const"] for key in ("id", "version")}
-    # The schema's protocol version selects the live document among its versions.
-    opening = files.PROTOCOL_OPENING + f"{identity['version']}.".encode()
-    document = ROOT / files.document(ROOT, "protocol*.md", opening)
-    text = document.read_text().split("## Frozen shared settings", 1)[1]
+    document = ROOT / files.document(ROOT, "protocol.md", PROTOCOL_OPENING)
+    version = int(document.read_bytes().split(PROTOCOL_OPENING, 1)[1].split(b".", 1)[0])
+    identity = {"id": PROTOCOL_ID, "version": version}
+    document_text = document.read_text()
+    found = re.search(r"The current addendum identity is\s+`([^`]+)`", document_text)
+    if found is None:
+        raise SystemExit("protocol.md names no addendum identity")
+    schema = found.group(1)
+    text = document_text.split("## Frozen shared settings", 1)[1]
     section = text.split("\n## ", 1)[0]
     import json
     settings = {name: json.loads(value) for name, value in
                 re.findall(r"^\| `(\w+)` \| `([^`]+)` \|", section, re.M)}
-    return schema["properties"]["schema"]["const"], identity, settings
+    return schema, identity, settings
 
 
 def addendum_cell(cell, declaration, catalogue, settings):

@@ -292,7 +292,7 @@ pub struct NextAttempt {
     pub max_cells: u32,
 }
 
-/// Evaluates one more reservation on the ledger `bytes` as acceptance counts
+/// Evaluates one more reservation on the ledger `bytes` as the runner counts
 /// it: an attempt of its own in [`attempt_alpha`], whose cells join every
 /// comparison the chain already holds in the Bonferroni divisor of [`verify`].
 pub fn next_attempt(

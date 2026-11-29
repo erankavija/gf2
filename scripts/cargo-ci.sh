@@ -241,7 +241,6 @@ FEAT_FLAGS=$("$CARGO_FEATURES")
 # stops there, before the compile and test steps, and reports the quick checks
 # only.
 run_step fmt    cargo fmt --all -- --check
-run_step tuning-campaign-validator python3 dev/scripts/validate-tuning-extent-campaign.py --self-test
 run_step gfpn-compare-render python3 -B -m unittest discover -s experiments/gfpn-compare/tests -p 'test_render.py'
 run_step aff3ct-ldpc-gaps-python python3 -m pytest -q experiments/aff3ct-ldpc-gaps
 run_step repository-files-self-test python3 dev/scripts/repository_files_test.py

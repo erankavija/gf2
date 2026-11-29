@@ -65,7 +65,7 @@ pub const DECLARATION_FILE: &str = "campaign-declaration.json";
 /// field is `issue`, wherever it lies below `root` among the files
 /// [`crate::repository::listed_files`] reports. Byte-identical copies are
 /// one declaration, named by its lexicographically first path. The launcher
-/// and the independent validator apply the same rule.
+/// apply the same rule.
 ///
 /// # Errors
 ///
@@ -4595,11 +4595,9 @@ pub fn publish_artifact(stage: &Path, path: &Path, content: &[u8]) -> io::Result
     })
 }
 
-/// Reports whether the campaign closed `complete`: no session or preparation
-/// claim remains, and the journal ends at the `complete` or
-/// [`validation_rejected`] terminal of a checksummed, retired session. Only
-/// such a stage is publishable, and publication first requires the current
-/// independent validator to accept it.
+/// Reports whether the campaign closed complete in a checksummed, retired
+/// session with no active session or preparation claim. Reopens the retained
+/// checksum and verifies the staged artifacts before reporting completion.
 pub fn campaign_complete(channels: &SessionChannels, campaign_id: &Token) -> io::Result<bool> {
     channels.validate()?;
     let stage = &channels.stage;
@@ -4615,380 +4613,23 @@ pub fn campaign_complete(channels: &SessionChannels, campaign_id: &Token) -> io:
         return Ok(false);
     };
     let session = stage.join("sessions").join(&last.session_id);
-    Ok(
-        (last.event == JournalEvent::Complete || validation_rejected(&records))
-            && session.join("checksum.json").try_exists()?
-            && session.join("retired.json").try_exists()?,
-    )
-}
-
-/// Whether `records` end in a `failed` terminal whose sole cause is the
-/// finalize-time validator verdict: that verdict's diagnostic directly
-/// follows the session's lock release. The measurement finished complete
-/// (finalize validates only a complete work finish), and the validator's
-/// identity is not measurement behavior, so a later validator may accept the
-/// stage.
-pub fn validation_rejected(records: &[JournalRecord]) -> bool {
-    let [.., release, verdict, terminal] = records else {
-        return false;
-    };
-    terminal.event == JournalEvent::Failed
-        && verdict.event == JournalEvent::DriverDiagnostic
-        && verdict
-            .details
-            .as_object()
-            .is_some_and(|details| details.len() == 1 && details.contains_key("validation_error"))
-        && release.event == JournalEvent::LockRelease
-        && release.session_id == verdict.session_id
-        && verdict.session_id == terminal.session_id
-}
-
-/// Stage directory holding the repository-publication journal. Written only
-/// after the final session checksum, it lies outside that checksum boundary.
-pub const REPOSITORY_PUBLICATION_DIR: &str = "repository-publication";
-/// Schema of [`RepositoryPlan`].
-pub const REPOSITORY_PLAN_SCHEMA: &str = "tuning-campaign-repository-plan-v2";
-/// Hard upper bound on every committed publication destination.
-pub const COMMITTED_LIMIT_BYTES: u64 = 1 << 20;
-
-/// One stage file copied byte for byte to a repository destination.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RepositoryEntry {
-    /// Stage-relative source path.
-    pub source: String,
-    /// Repository-relative destination path.
-    pub destination: String,
-    pub bytes: u64,
-    pub sha256: Sha256Digest,
-}
-
-/// Immutable plan publishing a validated stage into a repository checkout.
-///
-/// Destinations under `archive_root` form the uncommitted evidence archive;
-/// every other destination is committed and at most
-/// [`COMMITTED_LIMIT_BYTES`] long. Entries are sorted by destination.
-/// `record` (archived) receives this plan and `archive_manifest` (archived)
-/// the digest of every other archived file. `verification` (committed)
-/// receives the caller's post-copy verification evidence. `checksum_manifest`
-/// (committed, written last) lists every committed destination, then the
-/// archive manifest and each `pinned_archive` destination. The file set under
-/// each committed directory and under the archive root must equal the plan.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RepositoryPlan {
-    pub schema: String,
-    pub campaign_id: Token,
-    pub entries: Vec<RepositoryEntry>,
-    pub committed_directories: Vec<String>,
-    pub archive_root: String,
-    pub record: String,
-    pub archive_manifest: String,
-    pub pinned_archive: Vec<String>,
-    pub verification: String,
-    pub checksum_manifest: String,
-}
-
-fn relative_path(value: &str) -> io::Result<&Path> {
-    let path = Path::new(value);
-    if value.is_empty()
-        || value.contains('\0')
-        || value.ends_with('/')
-        || !path
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
-        || path.components().collect::<PathBuf>().as_os_str() != path.as_os_str()
+    let retired = session.join("retired.json");
+    if last.event != JournalEvent::Complete
+        || !session.join("checksum.json").try_exists()?
+        || !retired.try_exists()?
     {
-        return Err(invalid("publication path must be relative and normalized"));
+        return Ok(false);
     }
-    Ok(path)
-}
-
-fn committed_size(destination: &str, bytes: u64) -> io::Result<()> {
-    if bytes > COMMITTED_LIMIT_BYTES {
-        return Err(invalid(format!(
-            "committed destination {destination} is {bytes} bytes, over the \
-             {COMMITTED_LIMIT_BYTES}-byte committed limit"
-        )));
-    }
-    Ok(())
-}
-
-impl RepositoryPlan {
-    /// Sizes and hashes each stage source of `entries` (destination to
-    /// stage-relative source) and validates the resulting plan.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        stage: &Path,
-        campaign_id: Token,
-        mapping: BTreeMap<String, String>,
-        committed_directories: Vec<String>,
-        archive_root: String,
-        pinned_archive: Vec<String>,
-        verification: String,
-        checksum_manifest: String,
-    ) -> io::Result<Self> {
-        let mut entries = Vec::with_capacity(mapping.len());
-        for (destination, source) in mapping {
-            let path = stage.join(relative_path(&source)?);
-            if !fs::symlink_metadata(&path)?.file_type().is_file() {
-                return Err(invalid("publication source is not a regular stage file"));
-            }
-            let content = fs::read(&path)?;
-            entries.push(RepositoryEntry {
-                bytes: content.len() as u64,
-                sha256: Sha256Digest::of(&content),
-                source,
-                destination,
-            });
-        }
-        let plan = Self {
-            schema: REPOSITORY_PLAN_SCHEMA.into(),
-            campaign_id,
-            entries,
-            committed_directories,
-            record: format!("{archive_root}/{REPOSITORY_PUBLICATION_DIR}/plan.json"),
-            archive_manifest: format!("{archive_root}/SHA256SUMS"),
-            archive_root,
-            pinned_archive,
-            verification,
-            checksum_manifest,
-        };
-        plan.validate()?;
-        Ok(plan)
-    }
-
-    fn archived(&self, destination: &str) -> bool {
-        Path::new(destination).starts_with(&self.archive_root)
-    }
-
-    /// Rejects unnormalized paths, unsorted or duplicate destinations,
-    /// misplaced generated destinations, pins outside the archived entries,
-    /// and any committed entry over [`COMMITTED_LIMIT_BYTES`].
-    pub fn validate(&self) -> io::Result<()> {
-        if self.schema != REPOSITORY_PLAN_SCHEMA || self.entries.is_empty() {
-            return Err(invalid("repository plan schema or entries mismatch"));
-        }
-        relative_path(&self.archive_root)?;
-        let mut destinations = BTreeSet::new();
-        for entry in &self.entries {
-            relative_path(&entry.source)?;
-            relative_path(&entry.destination)?;
-            if destinations
-                .last()
-                .is_some_and(|last: &&str| *last >= entry.destination.as_str())
-            {
-                return Err(invalid("repository plan destinations are unsorted"));
-            }
-            destinations.insert(entry.destination.as_str());
-            if !self.archived(&entry.destination) {
-                committed_size(&entry.destination, entry.bytes)?;
-            }
-        }
-        for (generated, archived) in [
-            (&self.record, true),
-            (&self.archive_manifest, true),
-            (&self.verification, false),
-            (&self.checksum_manifest, false),
-        ] {
-            relative_path(generated)?;
-            if self.archived(generated) != archived || !destinations.insert(generated.as_str()) {
-                return Err(invalid(
-                    "repository plan generated destination is misplaced",
-                ));
-            }
-        }
-        for directory in &self.committed_directories {
-            relative_path(directory)?;
-            if self.archived(directory) {
-                return Err(invalid("committed directory lies inside the archive"));
-            }
-        }
-        if !self.pinned_archive.iter().all(|pin| {
-            self.archived(pin) && self.entries.iter().any(|entry| entry.destination == *pin)
-        }) {
-            return Err(invalid(
-                "pinned archive destination is not an archived entry",
-            ));
-        }
-        Ok(())
-    }
-
-    fn rows(rows: &mut [(String, Sha256Digest)]) -> Vec<u8> {
-        rows.sort();
-        rows.iter()
-            .map(|(path, digest)| format!("{}  {path}\n", digest.as_str()))
-            .collect::<String>()
-            .into_bytes()
-    }
-
-    fn archive_text(&self, record: &[u8]) -> Vec<u8> {
-        let mut rows: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|entry| self.archived(&entry.destination))
-            .map(|entry| (entry.destination.clone(), entry.sha256.clone()))
-            .collect();
-        rows.push((self.record.clone(), Sha256Digest::of(record)));
-        Self::rows(&mut rows)
-    }
-
-    fn checksum_text(&self, archive: &[u8], verification: &[u8]) -> Vec<u8> {
-        let mut committed: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|entry| !self.archived(&entry.destination))
-            .map(|entry| (entry.destination.clone(), entry.sha256.clone()))
-            .collect();
-        committed.push((self.verification.clone(), Sha256Digest::of(verification)));
-        let mut archived: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|entry| self.pinned_archive.contains(&entry.destination))
-            .map(|entry| (entry.destination.clone(), entry.sha256.clone()))
-            .collect();
-        archived.push((self.archive_manifest.clone(), Sha256Digest::of(archive)));
-        let mut text = Self::rows(&mut committed);
-        text.extend(Self::rows(&mut archived));
-        text
-    }
-
-    fn verify_owned_directories(&self, repository: &Path) -> io::Result<()> {
-        fn collect(directory: &Path, files: &mut BTreeSet<PathBuf>) -> io::Result<()> {
-            for entry in fs::read_dir(directory)? {
-                let entry = entry?;
-                let kind = entry.file_type()?;
-                if kind.is_dir() {
-                    collect(&entry.path(), files)?;
-                } else if kind.is_file() {
-                    files.insert(entry.path());
-                } else {
-                    return Err(invalid("owned publication tree contains a non-file"));
-                }
-            }
-            Ok(())
-        }
-        let planned: BTreeSet<PathBuf> = self
-            .entries
-            .iter()
-            .map(|entry| entry.destination.as_str())
-            .chain([
-                self.record.as_str(),
-                self.archive_manifest.as_str(),
-                self.verification.as_str(),
-            ])
-            .map(|destination| repository.join(destination))
-            .collect();
-        for directory in self
-            .committed_directories
-            .iter()
-            .chain([&self.archive_root])
-        {
-            let root = repository.join(directory);
-            let mut found = BTreeSet::new();
-            collect(&root, &mut found)?;
-            let expected: BTreeSet<_> = planned
-                .iter()
-                .filter(|path| path.starts_with(&root))
-                .cloned()
-                .collect();
-            if found != expected {
-                return Err(invalid(format!(
-                    "owned publication tree {directory} differs from its plan"
-                )));
-            }
-        }
-        Ok(())
-    }
-}
-
-fn create_repository_directories(repository: &Path, directory: &Path) -> io::Result<()> {
-    let relative = directory
-        .strip_prefix(repository)
-        .map_err(|_| invalid("publication directory escapes the repository"))?;
-    let mut current = repository.to_path_buf();
-    for component in relative.components() {
-        let parent = current.clone();
-        current.push(component);
-        match fs::create_dir(&current) {
-            Ok(()) => File::open(&parent)?.sync_all()?,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if !fs::symlink_metadata(&current)?.file_type().is_dir() {
-                    return Err(invalid("publication directory is not a real directory"));
-                }
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn publish_repository_file(
-    stage: &Path,
-    repository: &Path,
-    destination: &str,
-    content: &[u8],
-) -> io::Result<ArtifactIdentity> {
-    let target = repository.join(relative_path(destination)?);
-    create_repository_directories(
-        repository,
-        target
-            .parent()
-            .ok_or_else(|| invalid("publication target lacks parent"))?,
-    )?;
-    publish_artifact(stage, &target, content)
-}
-
-/// Publishes a validated stage into `repository` under `plan` and returns the
-/// checksum manifest, which is written last and marks a complete publication.
-///
-/// The plan is validated, including the committed size limit, and journaled
-/// at `stage/repository-publication/plan.json` before any destination is
-/// touched, so a limit violation leaves nothing durable to contradict a
-/// corrected plan. Every destination then goes through [`publish_artifact`]:
-/// a durable per-path intent, a create-new temporary in the destination
-/// directory, sync, atomic rename and directory sync. An existing destination
-/// with different bytes is refused and left unchanged. `verify` runs after
-/// every entry, the plan record and the archive manifest are in place; it
-/// strictly reopens the published files and returns deterministic evidence.
-/// Retrying the same plan after any interruption reverifies each published
-/// file by its bytes and finishes the rest; a changed plan is refused.
-pub fn publish_repository(
-    stage: &Path,
-    repository: &Path,
-    plan: &RepositoryPlan,
-    verify: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
-) -> io::Result<ArtifactIdentity> {
-    absolute_path(stage)?;
-    absolute_path(repository)?;
-    if fs::canonicalize(stage)? != stage
-        || fs::canonicalize(repository)? != repository
-        || !repository.is_dir()
+    let descriptor: SessionDescriptor = decode(&fs::read(session.join("descriptor.json"))?)?;
+    if &descriptor.channels != channels
+        || &descriptor.campaign_id != campaign_id
+        || descriptor.session_id.as_str() != last.session_id
     {
-        return Err(invalid("publication stage or repository is not canonical"));
+        return Err(invalid("completed session descriptor identity mismatch"));
     }
-    plan.validate()?;
-    let record = bytes(plan)?;
-    let journal = stage.join(REPOSITORY_PUBLICATION_DIR);
-    create_repository_directories(stage, &journal)?;
-    publish_artifact(stage, &journal.join("plan.json"), &record)?;
-    for entry in &plan.entries {
-        let content = fs::read(stage.join(&entry.source))?;
-        if content.len() as u64 != entry.bytes || Sha256Digest::of(&content) != entry.sha256 {
-            return Err(invalid("stage source changed after publication planning"));
-        }
-        publish_repository_file(stage, repository, &entry.destination, &content)?;
-    }
-    publish_repository_file(stage, repository, &plan.record, &record)?;
-    let archive = plan.archive_text(&record);
-    publish_repository_file(stage, repository, &plan.archive_manifest, &archive)?;
-    let evidence = verify(repository)?;
-    committed_size(&plan.verification, evidence.len() as u64)?;
-    publish_repository_file(stage, repository, &plan.verification, &evidence)?;
-    plan.verify_owned_directories(repository)?;
-    let checksum = plan.checksum_text(&archive, &evidence);
-    committed_size(&plan.checksum_manifest, checksum.len() as u64)?;
-    publish_repository_file(stage, repository, &plan.checksum_manifest, &checksum)
+    let retirement: RetirementRecord = decode(&fs::read(retired)?)?;
+    retirement.validate(&descriptor)?;
+    Ok(true)
 }
 
 #[derive(Serialize)]

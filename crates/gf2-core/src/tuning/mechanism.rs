@@ -141,7 +141,7 @@ pub enum MeasurementProvenance {
         os_kernel: String,
         /// Runtime-observed CPU governor description.
         governor: String,
-        /// Repository-relative committed receipt path.
+        /// Repository-relative run record path.
         receipt: RepoRelPath,
     },
 }

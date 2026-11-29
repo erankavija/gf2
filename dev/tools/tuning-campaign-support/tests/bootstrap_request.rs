@@ -1,4 +1,4 @@
-//! `benchmark-acceptance --bootstrap`: the canonical bootstrap of caller-given
+//! `benchmark-statistics --bootstrap`: the canonical bootstrap of caller-given
 //! pairs, the entry a sizing script reads instead of resampling on its own.
 
 use std::io::Write;
@@ -22,7 +22,7 @@ fn request() -> BootstrapRequest {
 }
 
 fn run(input: &[u8]) -> std::process::Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_benchmark-acceptance"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_benchmark-statistics"))
         .arg("--bootstrap")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

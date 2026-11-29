@@ -521,7 +521,7 @@ fn open_output(path: &Path, append: bool) -> io::Result<File> {
 /// Resolves a path the caller gave on the command line.
 ///
 /// A relative path is repository-relative: `cargo bench` runs this binary from the
-/// package root, while committed receipts are named from the repository root.
+/// package root, while run records are named from the repository root.
 fn resolve_repository_path(path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_owned()
