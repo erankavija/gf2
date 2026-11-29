@@ -247,6 +247,32 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn bitvec_reads_v1_payload_with_reserved_byte() {
+        let metadata = br#"{"type":"BitVec","len_bits":65,"version":1}"#;
+        let mut file = b"GF2DATA\0\x01\x00\x01\x00".to_vec();
+        file.extend_from_slice(&[0; 8]);
+        file.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        file.extend_from_slice(&16u64.to_le_bytes());
+        file.extend_from_slice(metadata);
+        file.extend_from_slice(&[0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01]);
+        file.extend_from_slice(&1u64.to_le_bytes());
+
+        let expected = BitVec::from_words(vec![0x0123_4567_89ab_cdef, 1], 65);
+        let mut encoded = Vec::new();
+        expected.write_to(&mut encoded).unwrap();
+        assert_eq!(encoded, file);
+
+        for reserved in [0, 0x83] {
+            file[11] = reserved;
+            let header = Header::read_from(&mut file.as_slice()).unwrap();
+            let mut rewritten = Vec::new();
+            header.write_to(&mut rewritten).unwrap();
+            assert_eq!(rewritten, file[..32]);
+            assert_eq!(BitVec::read_from(&mut file.as_slice()).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn test_bitvec_write_read_roundtrip_empty() {
         let original = BitVec::new();
 

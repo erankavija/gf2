@@ -36,51 +36,6 @@ impl TypeTag {
     }
 }
 
-/// Header flags byte: bit 0 compression, bit 1 checksum.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Flags {
-    bits: u8,
-}
-
-impl Flags {
-    /// Flags with no bit set.
-    pub fn new() -> Self {
-        Self { bits: 0 }
-    }
-
-    /// Sets the compression bit.
-    pub fn with_compression(mut self) -> Self {
-        self.bits |= 0x01;
-        self
-    }
-
-    /// Sets the checksum bit.
-    pub fn with_checksum(mut self) -> Self {
-        self.bits |= 0x02;
-        self
-    }
-
-    /// Whether the compression bit is set.
-    pub fn has_compression(&self) -> bool {
-        self.bits & 0x01 != 0
-    }
-
-    /// Whether the checksum bit is set.
-    pub fn has_checksum(&self) -> bool {
-        self.bits & 0x02 != 0
-    }
-
-    /// The flags byte as stored in the header.
-    pub fn to_u8(&self) -> u8 {
-        self.bits
-    }
-
-    /// Flags from a stored header byte; unassigned bits are kept.
-    pub fn from_u8(bits: u8) -> Self {
-        Self { bits }
-    }
-}
-
 /// Decoded fields of the fixed header.
 #[derive(Debug, Clone)]
 pub struct Header {
@@ -88,8 +43,8 @@ pub struct Header {
     pub version: u16,
     /// Data structure type
     pub type_tag: TypeTag,
-    /// Optional feature flags
-    pub flags: Flags,
+    /// Opaque byte at offset 11, preserved when a header is read and written.
+    pub reserved_byte: u8,
     /// Length of JSON metadata in bytes
     pub metadata_len: u32,
     /// Length of binary payload in bytes
@@ -97,12 +52,12 @@ pub struct Header {
 }
 
 impl Header {
-    /// Header at [`FORMAT_VERSION`] with no flag set.
+    /// Header at [`FORMAT_VERSION`] with a zero reserved byte.
     pub fn new(type_tag: TypeTag, metadata_len: u32, data_len: u64) -> Self {
         Self {
             version: FORMAT_VERSION,
             type_tag,
-            flags: Flags::new(),
+            reserved_byte: 0,
             metadata_len,
             data_len,
         }
@@ -153,48 +108,6 @@ mod tests {
     }
 
     #[test]
-    fn test_flags_default() {
-        let flags = Flags::new();
-        assert!(!flags.has_compression());
-        assert!(!flags.has_checksum());
-        assert_eq!(flags.to_u8(), 0);
-    }
-
-    #[test]
-    fn test_flags_compression() {
-        let flags = Flags::new().with_compression();
-        assert!(flags.has_compression());
-        assert!(!flags.has_checksum());
-        assert_eq!(flags.to_u8(), 0x01);
-    }
-
-    #[test]
-    fn test_flags_checksum() {
-        let flags = Flags::new().with_checksum();
-        assert!(!flags.has_compression());
-        assert!(flags.has_checksum());
-        assert_eq!(flags.to_u8(), 0x02);
-    }
-
-    #[test]
-    fn test_flags_both() {
-        let flags = Flags::new().with_compression().with_checksum();
-        assert!(flags.has_compression());
-        assert!(flags.has_checksum());
-        assert_eq!(flags.to_u8(), 0x03);
-    }
-
-    #[test]
-    fn test_flags_roundtrip() {
-        let original = Flags::new().with_compression().with_checksum();
-        let byte = original.to_u8();
-        let restored = Flags::from_u8(byte);
-
-        assert_eq!(original.has_compression(), restored.has_compression());
-        assert_eq!(original.has_checksum(), restored.has_checksum());
-    }
-
-    #[test]
     fn test_header_creation() {
         let header = Header::new(TypeTag::BitVec, 100, 8000);
 
@@ -202,7 +115,6 @@ mod tests {
         assert_eq!(header.type_tag, TypeTag::BitVec);
         assert_eq!(header.metadata_len, 100);
         assert_eq!(header.data_len, 8000);
-        assert!(!header.flags.has_compression());
-        assert!(!header.flags.has_checksum());
+        assert_eq!(header.reserved_byte, 0);
     }
 }
