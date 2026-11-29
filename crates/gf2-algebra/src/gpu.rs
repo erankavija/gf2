@@ -241,7 +241,7 @@ pub fn serialise_permanent_packed7(matrices: &[Packed7Matrix]) -> (Vec<u8>, usiz
 ///
 /// # Panics
 ///
-/// * If `matrices` is empty.
+/// * If the batch length is outside `1..=i32::MAX`.
 /// * If any matrix is not square or `n` differs across the batch.
 /// * If `n == 0` or `n > 63` (GPU Gray-walk limit).
 ///
@@ -267,9 +267,7 @@ pub fn permanent_batch_bipedal3(matrices: &[Bipedal3Matrix]) -> Result<Vec<Fp<3>
 ///
 /// # Panics
 ///
-/// * If `matrices` is empty.
-/// * If any matrix is not square or `n` differs across the batch.
-/// * If `n == 0` or `n > 63`.
+/// As for [`permanent_batch_bipedal3`].
 ///
 /// # Complexity
 ///
@@ -299,9 +297,7 @@ pub fn permanent_batch_bipedal5(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>
 ///
 /// # Panics
 ///
-/// * If `matrices` is empty.
-/// * If any matrix is not square or `n` differs across the batch.
-/// * If `n == 0` or `n > 63`.
+/// As for [`permanent_batch_bipedal3`].
 ///
 /// # Complexity
 ///

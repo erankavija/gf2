@@ -651,8 +651,11 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     ///
     /// # Panics
     ///
-    /// With `hip`, panics on a fatal GPU initialization error. `try_new`
-    /// returns that error to the caller.
+    /// SOGRAND panics for a zero list size ([`OrbGrand::new`]). CPU BCJR
+    /// panics if the parity-check matrix has more than 20 rows or fewer
+    /// columns than rows ([`BcjrDecoder::new`]). With `hip`, GPU BCJR additionally
+    /// enforces the GPU trellis limits described by `try_new` and panics
+    /// on a fatal device initialization error.
     pub fn new(component: C, config: TurboDecoderConfig) -> Self {
         Self::build(component, config)
             .unwrap_or_else(|error| panic!("GPU BCJR initialization failed: {error}"))
@@ -669,6 +672,14 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     /// [`is_recoverable`](gf2_kernels_hip::HipError::is_recoverable) rejects
     /// when `config.use_gpu_bcjr` is set, including a missing device or a
     /// fatal driver status.
+    ///
+    /// # Panics
+    ///
+    /// SOGRAND and CPU BCJR have the same preconditions as [`Self::new`].
+    /// For GPU BCJR, [`gf2_kernels_hip::extract_h_cols`] accepts at most
+    /// 32 parity-check rows. [`gf2_kernels_hip::GpuBcjrBatch::new`] requires
+    /// `n` columns, `k <= n`, and at most [`gf2_kernels_hip::MAX_GPU_STATES`]
+    /// trellis states (`2^(n-k)`).
     #[cfg(feature = "hip")]
     pub fn try_new(
         component: C,

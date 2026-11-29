@@ -1682,7 +1682,7 @@ pub fn dispatch_permanent_batch_instrumented<'a>(
 type PermanentBatchLaunch = unsafe fn(*const u8, c_int, c_int, *mut u64) -> c_int;
 
 /// Uploads `m` row-major `n×n` byte matrices, runs `launch` on the default
-/// stream, and returns the `m` permanents. `name` prefixes every panic message.
+/// stream, and returns the `m` permanents.
 fn permanent_batch_dispatch(
     name: &str,
     launch: PermanentBatchLaunch,
