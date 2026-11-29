@@ -1283,6 +1283,15 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         true
     }
 
+    #[cfg(feature = "test-support")]
+    fn gemm_capability(
+        _m: usize,
+        _k: usize,
+        _n: usize,
+    ) -> crate::field::panel_gemm::GemmCapability {
+        super::byte_table::classical_capability(V::IS_U64)
+    }
+
     /// Routes a dense GF(2^8) product through the blocked byte product;
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
     /// that selects this lane.

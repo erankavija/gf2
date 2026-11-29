@@ -398,11 +398,7 @@ pub trait FiniteField:
     #[inline]
     fn gemm_capability(m: usize, k: usize, n: usize) -> crate::field::panel_gemm::GemmCapability {
         let _ = (m, k, n);
-        crate::field::panel_gemm::GemmCapability {
-            classical: false,
-            panels: false,
-            lane_width: 1,
-        }
+        crate::field::panel_gemm::GemmCapability::PER_CELL
     }
 
     /// Hook returning a reducer that holds packed basis columns and computes

@@ -2561,13 +2561,39 @@ pub fn run_gemm_axpy_dispatch_for_test<F: FiniteField>(
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) {
+    run_gemm_axpy_with_policy::<F, RecordObservations>(a, b, out);
+}
+
+/// Computes the same product as [`run_gemm_axpy_dispatch_for_test`] without
+/// recording route and tile witnesses in the timed call.
+///
+/// # Panics
+///
+/// Panics under the same conditions as [`run_gemm_axpy_dispatch_for_test`].
+#[cfg(feature = "test-support")]
+pub fn run_gemm_axpy_quiet_for_test<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    out: &mut FieldMatrix<F>,
+) {
+    run_gemm_axpy_with_policy::<F, QuietObservations>(a, b, out);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    out: &mut FieldMatrix<F>,
+) {
     assert!(a.rows() > 0 && a.cols() > 0 && b.cols() > 0);
     let one = a.get(0, 0).one_like();
     let zero = one.zero_like();
     let a_view = a.submat(.., ..);
     let b_view = b.submat(.., ..);
     let out_view = out.submat_mut(.., ..);
-    gemm_axpy_into_view(one, &a_view, &b_view, zero, out_view);
+    gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
+        one, &a_view, &b_view, zero, out_view,
+    );
 }
 
 /// Function-pointer type for a monomorphized fused GEMM candidate.

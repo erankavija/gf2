@@ -18,15 +18,15 @@ use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
 use gf2_core::field::matrix::{
-    gemm, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
-    run_gemm_axpy_dispatch_for_test, FieldMatrix, GemmAxpyRoute,
+    gemm, gemm_axpy_route, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
+    run_gemm_axpy_dispatch_for_test, run_gemm_axpy_quiet_for_test, FieldMatrix, GemmAxpyRoute,
 };
 use gf2_core::field::triangular::{
     last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows, trsm_route, TrsmRoute,
 };
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route, Gf256GemmRoute,
+    force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route, with_gf256_classical_for_test, Gf256GemmRoute,
     Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, GF256_SCALAR_LANE,
     GF256_TABLE_LANE,
 };
@@ -898,49 +898,184 @@ fn the_availability_probe_declines_for_both_representations() {
     assert!(!<Gf2mWide<1, Gf256Poly11dCfg> as FiniteField>::gemm_capability(0, 0, 0).classical);
 }
 
-#[test]
-fn the_gemm_axpy_fold_keeps_its_per_cell_route() {
-    let field = element_field(POLY_11D);
-    let n = 16;
-    let bytes = seeded_bytes(0x9eed_0011, n * n);
-    let a = element_matrix(&field, n, n, &bytes);
-    let b = element_matrix(&field, n, n, &bytes);
-    let mut out = element_matrix(&field, n, n, &vec![0u8; n * n]);
+/// Seven adjacent pairs on identical operands. Alternating the first arm
+/// shares cache-order effects; setup and route assertions precede timing.
+fn time_probe_pair(cell: &str, output_cells: usize, routes: &[&str; 2], mut run: impl FnMut()) {
+    let mut samples = [Vec::new(), Vec::new()];
+    for pair in 0..7 {
+        for enabled in [pair % 2 != 0, pair % 2 == 0] {
+            with_gf256_classical_for_test(enabled, || {
+                let start = std::time::Instant::now();
+                for _ in 0..3 {
+                    run();
+                }
+                samples[usize::from(enabled)]
+                    .push(start.elapsed().as_secs_f64() * 1e9 / (3 * output_cells) as f64);
+            });
+        }
+    }
+    for (i, samples) in samples.iter().enumerate() {
+        let summary = tuning_campaign_support::statistics::empirical_summary(samples).unwrap();
+        println!(
+            "{cell} classical={} route={} ns_per_output_cell={:.3} iqr=[{:.3},{:.3}]",
+            i == 1,
+            routes[i],
+            summary.median,
+            summary.iqr_low,
+            summary.iqr_high
+        );
+    }
+}
 
-    reset_last_gemm_axpy_dispatch_route();
-    run_gemm_axpy_dispatch_for_test(&a, &b, &mut out);
-
-    assert_eq!(
-        last_gemm_axpy_dispatch_route(),
-        Some(GemmAxpyRoute::PerCell),
-        "the probe gates this fold and keeps declining for GF(2^8)"
-    );
-    assert_eq!(element_bytes(&out), element_bytes(&gemm(&a, &b)));
+fn check_probe_consumers<F: FiniteField>(
+    n: usize,
+    cols: usize,
+    poly: u8,
+    representation: &str,
+    host: Option<&str>,
+    matrix: impl Fn(usize, usize, &[u8]) -> FieldMatrix<F>,
+) {
+    // Start with a unit upper triangle, then add each completed row to the
+    // next. Both triangular factors participate and the result is invertible.
+    let mut left = seeded_bytes(0x9eed_0011, n * n);
+    for i in 0..n {
+        left[i * n..i * n + i].fill(0);
+        left[i * n + i] = 1;
+        if i > 0 {
+            for j in 0..n {
+                left[i * n + j] ^= left[(i - 1) * n + j];
+            }
+        }
+    }
+    let x = seeded_bytes(0x9eed_0012, n * cols);
+    let product = schoolbook_gemm(&left, &x, (n, n, cols), poly);
+    let a = matrix(n, n, &left);
+    let x = matrix(n, cols, &x);
+    let b = matrix(n, cols, &product);
+    let mut fused_routes = ["per-cell"; 2];
+    let mut solve_routes = ["recursive"; 2];
+    for enabled in [false, true] {
+        with_gf256_classical_for_test(enabled, || {
+            let cap = F::gemm_capability(n, n, cols);
+            assert!(!cap.panels);
+            assert_eq!(cap.lane_width, 1);
+            assert_eq!(cap.classical, enabled);
+            reset_last_gemm_axpy_dispatch_route();
+            let mut out = x.clone();
+            run_gemm_axpy_dispatch_for_test(&a, &x, &mut out);
+            assert_eq!(out, b);
+            let route = if enabled {
+                gemm_axpy_route(n, n, cols)
+            } else {
+                GemmAxpyRoute::PerCell
+            };
+            assert_eq!(last_gemm_axpy_dispatch_route(), Some(route));
+            if route == GemmAxpyRoute::WholeGemm {
+                assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+                fused_routes[usize::from(enabled)] = "classical-byte-product";
+            }
+            reset_last_effective_trsm_panel_rows();
+            assert_eq!(a.solve_batch(&b).as_ref(), Some(&x));
+            let blocked = enabled && trsm_route(n) == TrsmRoute::Blocked;
+            let panel = last_effective_trsm_panel_rows();
+            assert_eq!(panel.is_some(), blocked);
+            if let Some(rows) = panel {
+                solve_routes[usize::from(enabled)] = if n > rows {
+                    "multi-panel"
+                } else {
+                    "single-panel-recursive"
+                };
+            }
+            out = x.clone();
+            run_gemm_axpy_quiet_for_test(&a, &x, &mut out);
+            assert_eq!(out, b);
+            assert_eq!(a.solve_batch_quiet_for_test(&b).as_ref(), Some(&x));
+        });
+    }
+    if let Some(host) = host {
+        let cell = format!(
+            "host={host} field={representation} poly={:#05x} n={n} rhs={cols}",
+            0x100 | u16::from(poly)
+        );
+        let mut out = x.clone();
+        time_probe_pair(
+            &format!("{cell} consumer=fused"),
+            n * cols,
+            &fused_routes,
+            || {
+                run_gemm_axpy_quiet_for_test(&a, &x, &mut out);
+                std::hint::black_box(&out);
+            },
+        );
+        time_probe_pair(
+            &format!("{cell} consumer=solve_batch"),
+            n * cols,
+            &solve_routes,
+            || {
+                std::hint::black_box(a.solve_batch_quiet_for_test(&b).unwrap());
+            },
+        );
+    }
 }
 
 #[test]
-fn the_blocked_triangular_solve_stays_unselected() {
-    let field = element_field(POLY_11D);
-    let n = 64;
+fn both_classical_probe_settings_match_the_schoolbook_product_and_known_solution() {
+    let _guard = DISPATCH_LANE_MUTEX.lock().unwrap();
+    let host = std::env::var("GF2_CLASSICAL_PROBE_HOST").ok();
+    let active = gf2_core::tuning::active();
+    let panel = active.triangular().trsm_panel_rows();
+    assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
+    assert_eq!(trsm_route(96), TrsmRoute::Blocked);
+    assert!(panel < 96);
+    // The largest recursive and blocked trailing updates in the 96×1 solve
+    // both stay below the classical fused threshold.
+    assert_eq!(gemm_axpy_route(48, 48, 1), GemmAxpyRoute::PerCell);
     assert_eq!(
-        trsm_route(n),
-        TrsmRoute::Blocked,
-        "the dimension must be one the probe would route to the blocked solve"
+        gemm_axpy_route(96 - panel, panel, 1),
+        GemmAxpyRoute::PerCell
     );
-
-    let mut a = FieldMatrix::new(n, n, field.element(0));
-    for i in 0..n {
-        a.set(i, i, field.element(1));
+    if host.is_some() {
+        let mode = if std::env::var("GF2_BENCH_WINDOW").as_deref() == Ok("1") {
+            "window"
+        } else {
+            "indication"
+        };
+        println!(
+            "mode={mode} panel_rows={panel} trsm_min_dim={} fused_min_volume={} coefficient_panels=false",
+            active.triangular().trsm_blocked_min_dim(),
+            active.gemm().axpy_fast_path_min_volume()
+        );
     }
-    let b = element_matrix(&field, n, 2, &seeded_bytes(0x9eed_0012, n * 2));
-
-    reset_last_effective_trsm_panel_rows();
-    let solution = a.solve_batch(&b).expect("the identity is non-singular");
-
-    assert_eq!(
-        last_effective_trsm_panel_rows(),
-        None,
-        "the probe gates the blocked solve and keeps declining for GF(2^8)"
-    );
-    assert_eq!(element_bytes(&solution), element_bytes(&b));
+    for (n, cols) in [
+        (12, 12),
+        (16, 16),
+        (32, 16),
+        (64, 16),
+        (96, 1),
+        (96, 16),
+        (128, 32),
+    ] {
+        for poly in SWEEP_POLYNOMIALS {
+            let field = element_field(poly);
+            check_probe_consumers(n, cols, poly, "Gf2mElement", host.as_deref(), |r, c, b| {
+                element_matrix(&field, r, c, b)
+            });
+        }
+        check_probe_consumers(
+            n,
+            cols,
+            POLY_11B,
+            "Gf2mWide",
+            host.as_deref(),
+            wide_matrix::<Gf256Poly11bCfg>,
+        );
+        check_probe_consumers(
+            n,
+            cols,
+            POLY_11D,
+            "Gf2mWide",
+            host.as_deref(),
+            wide_matrix::<Gf256Poly11dCfg>,
+        );
+    }
 }
