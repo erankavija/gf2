@@ -93,7 +93,7 @@ f5 = []
 
 # F_7 packed permanent (`packed7::Packed7`, encoding per `@/issue/f10152f6`),
 # default-on. Same opt-out semantics as `f5`.
-f7 = []
+f7 = ["dep:gf2-kernels-simd"]
 
 # Serde Serialize/Deserialize for packed types. Off by default because
 # permanent computation does not typically involve serialisation; users

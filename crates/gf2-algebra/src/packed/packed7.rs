@@ -15,86 +15,9 @@ use gf2_core::gfp::Fp;
 
 use super::{PackedField, PackedFieldVec};
 
-const fn build_add_lut() -> [u8; 65536] {
-    let mut lut = [0u8; 65536];
-    let mut ap: usize = 0;
-    while ap < 256 {
-        let a0 = (ap & 0xf) as u8;
-        let a1 = (ap >> 4) as u8;
-        let mut bp: usize = 0;
-        while bp < 256 {
-            let b0 = (bp & 0xf) as u8;
-            let b1 = (bp >> 4) as u8;
-            if a0 < 7 && a1 < 7 && b0 < 7 && b1 < 7 {
-                let r0 = (a0 + b0) % 7;
-                let r1 = (a1 + b1) % 7;
-                let key = (bp << 8) | ap;
-                lut[key] = r0 | (r1 << 4);
-            }
-            bp += 1;
-        }
-        ap += 1;
-    }
-    lut
-}
-
-const fn build_sub_lut() -> [u8; 65536] {
-    let mut lut = [0u8; 65536];
-    let mut ap: usize = 0;
-    while ap < 256 {
-        let a0 = (ap & 0xf) as u8;
-        let a1 = (ap >> 4) as u8;
-        let mut bp: usize = 0;
-        while bp < 256 {
-            let b0 = (bp & 0xf) as u8;
-            let b1 = (bp >> 4) as u8;
-            if a0 < 7 && a1 < 7 && b0 < 7 && b1 < 7 {
-                let r0 = (a0 + 7 - b0) % 7;
-                let r1 = (a1 + 7 - b1) % 7;
-                let key = (bp << 8) | ap;
-                lut[key] = r0 | (r1 << 4);
-            }
-            bp += 1;
-        }
-        ap += 1;
-    }
-    lut
-}
-
-const fn build_mul_lut() -> [u8; 65536] {
-    let mut lut = [0u8; 65536];
-    let mut ap: usize = 0;
-    while ap < 256 {
-        let a0 = (ap & 0xf) as u8;
-        let a1 = (ap >> 4) as u8;
-        let mut bp: usize = 0;
-        while bp < 256 {
-            let b0 = (bp & 0xf) as u8;
-            let b1 = (bp >> 4) as u8;
-            if a0 < 7 && a1 < 7 && b0 < 7 && b1 < 7 {
-                let r0 = (a0 * b0) % 7;
-                let r1 = (a1 * b1) % 7;
-                let key = (bp << 8) | ap;
-                lut[key] = r0 | (r1 << 4);
-            }
-            bp += 1;
-        }
-        ap += 1;
-    }
-    lut
-}
-
-/// Addition LUT, indexed by `a_byte | (b_byte << 8)`: each result nibble is
-/// `(a + b) % 7` of the matching operand nibbles; 0 when any nibble is ≥ 7.
-pub static ADD_LUT: [u8; 65536] = build_add_lut();
-
-/// Subtraction LUT, indexed by `a_byte | (b_byte << 8)`: each result nibble is
-/// `(a - b + 7) % 7` of the matching operand nibbles; 0 when any nibble is ≥ 7.
-pub static SUB_LUT: [u8; 65536] = build_sub_lut();
-
-/// Multiplication LUT, indexed by `a_byte | (b_byte << 8)`: each result nibble is
-/// `(a * b) % 7` of the matching operand nibbles; 0 when any nibble is ≥ 7.
-pub static MUL_LUT: [u8; 65536] = build_mul_lut();
+pub use gf2_kernels_simd::bipedal::packed7::{
+    ADD7_LUT as ADD_LUT, MUL7_LUT as MUL_LUT, SUB7_LUT as SUB_LUT,
+};
 
 /// Apply a binary LUT op to one pair of packed `u64` words: 8 lookups.
 #[inline]

@@ -6,95 +6,63 @@
 //! words of a register. The encoding uses one stream per operand, so it does
 //! not go through [`super::framework::BipedalLikeConfig`].
 
-// The LUTs duplicate the construction in `gf2_algebra::packed::packed7`
-// because `gf2-algebra` is a dev-dependency only.
+#[derive(Clone, Copy)]
+enum Operation {
+    Add,
+    Sub,
+    Mul,
+}
 
-/// `ADD7_LUT[key]` where `key = (a_byte as usize) | ((b_byte as usize) << 8)`.
-/// Low nibble of result = `(a_lo + b_lo) % 7`; high nibble = `(a_hi + b_hi) % 7`.
-/// Non-canonical nibbles (≥ 7) produce 0.
-const fn build_add7_lut() -> [u8; 65536] {
-    let mut lut = [0u8; 65536];
-    let mut ap: usize = 0;
-    while ap < 256 {
-        let a0 = (ap & 0xf) as u8;
-        let a1 = (ap >> 4) as u8;
-        let mut bp: usize = 0;
-        while bp < 256 {
-            let b0 = (bp & 0xf) as u8;
-            let b1 = (bp >> 4) as u8;
-            if a0 < 7 && a1 < 7 && b0 < 7 && b1 < 7 {
-                let r0 = (a0 + b0) % 7;
-                let r1 = (a1 + b1) % 7;
-                let key = (bp << 8) | ap;
-                lut[key] = r0 | (r1 << 4);
-            }
-            bp += 1;
+impl Operation {
+    const fn apply(self, a: u8, b: u8) -> u8 {
+        match self {
+            Self::Add => (a + b) % 7,
+            Self::Sub => (a + 7 - b) % 7,
+            Self::Mul => (a * b) % 7,
         }
-        ap += 1;
+    }
+}
+
+const fn build_lut(op: Operation) -> [u8; 65536] {
+    let mut lut = [0; 65536];
+    let mut key = 0;
+    while key < lut.len() {
+        let a = key as u8;
+        let b = (key >> 8) as u8;
+        let (a0, a1) = (a & 15, a >> 4);
+        let (b0, b1) = (b & 15, b >> 4);
+        if a0 < 7 && a1 < 7 && b0 < 7 && b1 < 7 {
+            lut[key] = op.apply(a0, b0) | (op.apply(a1, b1) << 4);
+        }
+        key += 1;
     }
     lut
 }
 
-/// `SUB7_LUT[key]` where `key = (a_byte as usize) | ((b_byte as usize) << 8)`.
-/// Low nibble of result = `(a_lo - b_lo + 7) % 7`; high nibble = `(a_hi - b_hi + 7) % 7`.
-/// Non-canonical nibbles (≥ 7) produce 0.
-const fn build_sub7_lut() -> [u8; 65536] {
-    let mut lut = [0u8; 65536];
-    let mut ap: usize = 0;
-    while ap < 256 {
-        let a0 = (ap & 0xf) as u8;
-        let a1 = (ap >> 4) as u8;
-        let mut bp: usize = 0;
-        while bp < 256 {
-            let b0 = (bp & 0xf) as u8;
-            let b1 = (bp >> 4) as u8;
-            if a0 < 7 && a1 < 7 && b0 < 7 && b1 < 7 {
-                let r0 = (a0 + 7 - b0) % 7;
-                let r1 = (a1 + 7 - b1) % 7;
-                let key = (bp << 8) | ap;
-                lut[key] = r0 | (r1 << 4);
-            }
-            bp += 1;
-        }
-        ap += 1;
-    }
-    lut
+/// Builds the packed-byte addition table described by [`ADD7_LUT`].
+pub const fn build_add7_lut() -> [u8; 65536] {
+    build_lut(Operation::Add)
 }
 
-/// `MUL7_LUT[key]` where `key = (a_byte as usize) | ((b_byte as usize) << 8)`.
-/// Low nibble of result = `(a_lo * b_lo) % 7`; high nibble = `(a_hi * b_hi) % 7`.
-/// Non-canonical nibbles (≥ 7) produce 0.
-const fn build_mul7_lut() -> [u8; 65536] {
-    let mut lut = [0u8; 65536];
-    let mut ap: usize = 0;
-    while ap < 256 {
-        let a0 = (ap & 0xf) as u8;
-        let a1 = (ap >> 4) as u8;
-        let mut bp: usize = 0;
-        while bp < 256 {
-            let b0 = (bp & 0xf) as u8;
-            let b1 = (bp >> 4) as u8;
-            if a0 < 7 && a1 < 7 && b0 < 7 && b1 < 7 {
-                let r0 = (a0 * b0) % 7;
-                let r1 = (a1 * b1) % 7;
-                let key = (bp << 8) | ap;
-                lut[key] = r0 | (r1 << 4);
-            }
-            bp += 1;
-        }
-        ap += 1;
-    }
-    lut
+/// Builds the packed-byte subtraction table described by [`SUB7_LUT`].
+pub const fn build_sub7_lut() -> [u8; 65536] {
+    build_lut(Operation::Sub)
 }
 
-/// F_7 addition LUT.
-pub(crate) static ADD7_LUT: [u8; 65536] = build_add7_lut();
+/// Builds the packed-byte multiplication table described by [`MUL7_LUT`].
+pub const fn build_mul7_lut() -> [u8; 65536] {
+    build_lut(Operation::Mul)
+}
 
-/// F_7 subtraction LUT.
-pub(crate) static SUB7_LUT: [u8; 65536] = build_sub7_lut();
+/// Pairwise addition modulo 7, indexed by `a_byte | (b_byte << 8)`.
+/// An index containing any noncanonical nibble (≥ 7) maps to zero.
+pub static ADD7_LUT: [u8; 65536] = build_add7_lut();
 
-/// F_7 multiplication LUT.
-pub(crate) static MUL7_LUT: [u8; 65536] = build_mul7_lut();
+/// Pairwise subtraction modulo 7 with the byte-pair indexing of [`ADD7_LUT`].
+pub static SUB7_LUT: [u8; 65536] = build_sub7_lut();
+
+/// Pairwise multiplication modulo 7 with the byte-pair indexing of [`ADD7_LUT`].
+pub static MUL7_LUT: [u8; 65536] = build_mul7_lut();
 
 /// Apply a binary LUT op to a single pair of packed-F_7 `u64` words.
 ///
