@@ -308,6 +308,30 @@ impl Gf2mWideConfig<4> for Gf2m256Config {
 
 #[test]
 fn public_product_matches_the_oracle_at_every_width() {
+    #[cfg(feature = "simd")]
+    let implementations = {
+        let mut implementations = vec![(PORTABLE_LANE, true)];
+        let dispatched_lanes = [
+            expected_lane::<1>(),
+            expected_lane::<2>(),
+            expected_lane::<3>(),
+            expected_lane::<4>(),
+            expected_lane::<5>(),
+            expected_lane::<8>(),
+            expected_lane::<9>(),
+            expected_lane::<16>(),
+        ];
+        for lane in dispatched_lanes {
+            if lane != PORTABLE_LANE && !implementations.iter().any(|(name, _)| *name == lane) {
+                implementations.push((lane, true));
+            }
+        }
+        implementations
+    };
+    #[cfg(not(feature = "simd"))]
+    let implementations = vec![(PORTABLE_LANE, true)];
+    gf2_kernels_simd::contract::require(&implementations);
+
     let _guard = DISPATCH_LANE_MUTEX
         .lock()
         .unwrap_or_else(|e| e.into_inner());
