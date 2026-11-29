@@ -79,8 +79,8 @@ The family declares one worthwhile speedup and equivalence 1.1. The worthwhile
 speedup is 1.25 for a candidate carrying QC and 1.1 for a variant alone. The
 freezer refuses margins not above one plus resolution. Losing cells the
 candidate targets carry objective `improvement` and all other cells
-`non-regression`. A candidate qualifies only when the canonical evaluator's
-receipt reports `qualifies` true and the conformance suites pass. The frozen
+`non-regression`. A candidate requires `improved` in every improvement cell, `improved` or
+`not-worse` in every non-regression cell, and passing conformance suites. The frozen
 complexity budget is `max_new_unsafe_kernels` 1 and `max_added_source_lines`
 1,500 for QC, and 0 and 150 for a variant. A combined candidate sums them. An
 inconclusive or failed result leaves production unchanged, with one attempt per
@@ -93,5 +93,5 @@ against AFF3CT, using the six cells, tuned arm, ratio direction and margins of
 `1362381c-ldpc-aff3ct-integration`, through a same-family pilot and freeze, and
 one confirmation only in an owner-armed window. The family has its own ledger:
 the earlier family's AFF3CT candidate holds that ledger's confirmation
-reservation. Tables reuse `benchmark-acceptance` of the
+reservation. Tables project the runner summary of the
 `tuning-campaign-support` package.

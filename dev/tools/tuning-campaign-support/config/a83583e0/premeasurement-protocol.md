@@ -553,10 +553,6 @@ launcher runs `prepare-session` outside the benchmark lock, invokes
 `run-session` inside one full-host lock wrapper, then calls `finalize-session`
 after that wrapper returns. These modes share one typed session state machine
 in `src/campaign.rs`; shell traps do not implement journal or checkpoint rules.
-The launcher then calls the non-session `publish-campaign` mode, which
-publishes a `complete` campaign into the repository checkout (§9) and exits 3
-for a campaign that is not complete. Relaunching the ID of a complete campaign
-runs only that mode, and preparation refuses a complete campaign.
 
 `prepare-session` creates or strictly reopens the stage, validates immutable
 resume identity and completed units, and claims the sole active session writer.
@@ -688,14 +684,13 @@ the repository in the stage. Narrative-only changes after completion do not
 invalidate evidence; their producing-behavior identity remains pinned.
 
 Host admission is the exact static `HostAdmissionPolicy` binding in the
-campaign configuration, which the driver and the independent validator both
-require to equal the reviewed declaration, together with the single full-host
-outer lock below. The lock serializes this campaign against every other
+campaign configuration, which the driver requires to equal the reviewed
+declaration, together with the single full-host outer lock below. The lock serializes this campaign against every other
 benchmark job that honors it. Directly after the held-lock affinity record,
 the driver journals one runtime `HostObservation` (hostname, CPU model and
 flags, OS, governors, SMT, affinity, topology, load average, available memory,
 and observation time) as retained descriptive data; the policy names its exact
-field set, which the validator checks. Load average and available memory are
+field set. Load average and available memory are
 not admission checks or resume identity, and no live competing-work evidence
 is produced. (Amendment 2026-09-28, invoker option C.)
 
@@ -739,7 +734,7 @@ Every probe and timed child, including direct baked candidate calls:
 5. returns one canonical `GF2_TUNING_RESULT=` result with the complete evidence
    and, for timed tasks, exactly five windows.
 
-No parent, driver, validator, or composer installs a profile. Reopen/inspection
+No parent, driver, or composer installs a profile. Reopen/inspection
 uses prepared typed entries without accessing process-global tuning. A late
 install, `DefaultedMissing`, `FrozenBeforeInstall`, nonzero child, duplicate
 or missing result, noncanonical case/result, wrong protocol/owner, unknown
@@ -806,10 +801,8 @@ identify their exact field shapes; no historical result is relabeled.
 The behavior-source manifest hashes each owner harness and every extracted
 support source module it uses, including `src/campaign.rs`, the neutral driver
 entry point, progress transport, journal recovery, and coupled statistical
-analyzers, plus the shell launcher's build/lock/finalize behavior. The independent validator's
-digest is recorded for information only; checking is not measurement
-behavior, so a validator change never invalidates a stage. It also hashes the committed candidate production
-bodies, dot observation correction, and shared TRSM/GEMM observation-policy
+analyzers, plus the shell launcher's build/lock/finalize behavior. It also
+hashes the committed candidate production bodies, dot observation correction, and shared TRSM/GEMM observation-policy
 specializations. Runtime provenance records that manifest's
 digest and each staged owner/driver/composer executable digest in the execution
 log and receipt. The session descriptor and resume checks bind these identities
@@ -846,42 +839,11 @@ The run ID is `gf2-a83583e0-<UTC-stamp>-<launcher-pid>`, fixed before launch;
 the stamp is `date -u +%Y%m%dt%H%M%Sz`. The run ID is also the `ProfileId` of
 every emitted envelope, so it is lowercase kebab case, and each owner's
 campaign manifest rejects an ID that `ProfileId::parse` rejects.
-Repository destinations are derived from that one ID:
-
-| Artifact | Destination |
-|---|---|
-| Core-owner envelope | `crates/gf2-core/data/tuning-profiles/<run-id>.json` |
-| Algebra-owner envelope | `crates/gf2-algebra/data/tuning-profiles/<run-id>.json` |
-| Complete envelope | `target/benchmarks/tuning_profiles/<run-id>-complete.json` |
-| Receipt | `target/benchmarks/tuning_profiles/<run-id>.md` |
-| Repository-relative checksum manifest | `target/benchmarks/tuning_profiles/<run-id>.sha256` |
-| Declared small build/provenance/composition/validation/reopen records | `target/benchmarks/tuning_profiles/<run-id>-session/` |
-| Execution log (archived) | `.agents/campaign-evidence/<run-id>/execution.log` |
-| Archive manifest (archived) | `.agents/campaign-evidence/<run-id>/SHA256SUMS` |
-| Raw accepted results, checkpoints and every other stage record (archived) | `.agents/campaign-evidence/<run-id>/` |
-
-The first six rows are committed. Every committed destination is at most
-1 MiB, a hard publication rule that the driver and the independent validator
-both enforce. The archive under `.agents/campaign-evidence/` is git-ignored and
-keeps the stage's relative paths. The split keeps bulk evidence, tens of
-megabytes per file for the journal, manifests, accepted bundles and
-checkpoints, out of git (invoker decision 2026-09-29, repository size). The
-archive is host-local: a fresh checkout holds the committed receipt, envelopes
-and checksum manifest, and re-validating the raw evidence requires the
-producing host's archive. REQ-03 is satisfied by the committed receipt's
-records and summaries together with that digest-pinned archive (invoker
-decision 2026-09-30). The
-committed checksum manifest pins the archive: it lists the execution log's
-and the archive manifest's SHA-256 after the committed rows, and the archive
-manifest lists every archived file. Listing every archived file in the
-committed manifest would itself exceed the committed limit.
 
 Each owner writes to an absent stage destination by create-new temporary file,
 flush/sync, atomic rename, and strict owner-only reopen. The result must have
 exactly its owner ID. No artifact is publishable until both owners and all
-717 cells validate. A driver interruption may leave a stage candidate, but
-the publication manifest has no accepted terminal state until the complete
-bundle passes; consumers never select a stage file as current authority.
+717 cells validate.
 
 The existing composer strictly reads both owner artifacts with both codecs,
 rejects duplicate or unexpected IDs, records each canonical section wrapper
@@ -902,62 +864,6 @@ and attempted accounting; interruptions/resume provenance; semantic and
 effective-route evidence; owner/content/wrapper/artifact hashes; and separate
 measurement versus assembly timestamps/revisions. The raw records are the
 source of numerical tables; the receipt cites or projects them.
-
-Independent validation recomputes the accounting, deterministic seed/operand
-identities, every extent estimator and threshold decision, schedule plateaus,
-all fallbacks, measured-set complement, canonical wrapper equality, and every
-hash. It does not treat a scratch validator's own untested assertions as
-evidence. Rust strict reopen remains authoritative for codec semantics.
-Validation also verifies log/checkpoint completeness and the absence of a
-publishable partial campaign.
-
-Repository publication requires a `complete` terminal whose session is
-checksummed and retired, followed by a passing full independent validation.
-`publish-campaign` records that validation output and journals a plan at
-`plan.json` before touching any destination.
-The plan maps each stage file onto the table above. The owner, complete and
-receipt files take their own rows. A declared list of small records (build
-source observations, staging manifest, preflight reports, composition record)
-the validation record and the reopen evidence go to `<run-id>-session/`. Every other stage file,
-including the journal, accepted checkpoints, raw attempt streams, accepted
-bundles, manifests and session control state, keeps its relative path in the
-archive, beside the plan record and the archive manifest. The declared list,
-not an observed size, decides the split; a committed file over 1 MiB fails
-publication before its plan is journaled. Every committed file has a size
-fixed by the declared grid and code, independent of accepted-result and
-attempt counts: the envelopes carry one typed section each; the validation,
-reopen, composition, staging and build-source records have fixed fields; the
-preflight reports are written before any child runs; the checksum manifest
-has one row per committed file plus two archive rows; and the receipt holds
-fixed sections, the sample-summarized owner decisions and two archive
-digests. With all 4,302 accepted keys and all 7,650 retained-threshold
-windows at the 2^32-call and 120-second bounds, the receipt stays within
-256 KiB. Staged executables stay pinned by
-digest in the staging manifest and are not copied. Each destination
-goes through the stage's durable per-path publication intent: a create-new
-temporary in the destination directory, sync, atomic rename and directory
-sync. A destination holding different bytes is refused and left unchanged,
-so existing evidence is never overwritten. After every copy the staged
-composer's complete loader strictly reopens both published owners with their
-owner-only codecs and recomposes the complete envelope, which must equal the
-published one byte for byte. The independent validator then checks the
-published tree against its own mapping of this table, including the archive,
-whose absence is an explicit failure, and the archived journal against the
-stage journal. The repository-relative
-checksum manifest is written last and marks a complete publication. The
-destinations live in the checkout the publishing driver runs in. A retry
-under the same run ID reverifies every published file by its bytes and
-finishes the rest; a changed plan is refused. The publication journal lies
-outside the stage checksum boundary, so it never alters validated stage
-evidence.
-
-The current-reader cutover above (measured v4 owner and complete envelopes
-as the committed current readers, baked constants and citations, removal of
-`PREPUBLICATION_HARNESS_SCHEMA`, and the v3 rejection test) is the single
-publication commit, authored from the published destinations after the
-action; the action edits no source. Current authority is selected only by
-committed readers, so a published envelope becomes current only with that
-commit.
 
 ## 10. Exact implementation boundary and premeasurement checks
 
@@ -1015,15 +921,15 @@ before edits; it is not silently taken from another issue's completed scope.
   `crates/gf2-algebra/src/tuning.rs`,
   `crates/gf2-algebra/tests/tuning_section.rs`, and
   `crates/gf2-algebra/tests/tuning_repository_envelopes.rs`.
-- Thin build/stage/lock/finalize launcher, independent validation, CI, and
+- Thin build/stage/lock/finalize launcher, CI, and
   the evidence-archive ignore rule: `dev/scripts/tuning-extent-campaign.sh`,
-  `dev/scripts/validate-tuning-extent-campaign.py`, `scripts/cargo-ci.sh`,
+  `scripts/cargo-ci.sh`,
   and `.gitignore`.
 - Present-tense API/provenance citations:
   rustdoc in the above
   changed production modules; append-only amendments to
   the selector design documents;
-  this protocol; the exact generated evidence destinations in §9.
+  this protocol.
 
 The generic profile registry/process cell, composer algorithm, isolated kernel
 interfaces, finite-field semantics, conservative values, threshold

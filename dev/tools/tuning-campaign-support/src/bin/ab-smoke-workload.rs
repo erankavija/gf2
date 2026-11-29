@@ -1,7 +1,10 @@
 //! Synthetic arm for protocol smoke runs: XOR-folds a seeded buffer. It exists
 //! to prove the receipt pipeline end to end and measures nothing that is
 //! claimed as a performance result. It reads the canonical child-v2 request on
-//! stdin and writes exactly one result line.
+//! stdin and writes exactly one result line. `GF2_SMOKE_FAULT` names one
+//! contract violation a timed execution reports, so tests drive the runner's
+//! checks of fresh results: `calibrate`, `cold-calls`, `cache-state`,
+//! `workers`, `cpus`, `iteration-cap`, `stopping` or an invalid quality field.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,7 +14,7 @@ use std::time::Duration;
 use tuning_campaign_support::abtest::SplitMix64;
 use tuning_campaign_support::abtest::{frame_ber_interval, wilson_interval_95};
 use tuning_campaign_support::host::CpuAffinity;
-use tuning_campaign_support::protocol::DecoderCell;
+use tuning_campaign_support::protocol::{DecoderCell, StoppingKind};
 use tuning_campaign_support::receipt::{ArmQuality, DecoderArmSettings, IterationDistribution};
 use tuning_campaign_support::timing::{execution_windows_fixed_or_calibrated, FIXTURE_BANKS};
 use tuning_campaign_support::transport;
@@ -133,10 +136,14 @@ fn main() {
         Vec::new()
     };
     black_box(sink);
-    let cpus_observed = CpuAffinity::observe()
+    let mut cpus_observed = CpuAffinity::observe()
         .map(|affinity| affinity.cpus().to_vec())
         .unwrap_or_default();
-    let result = Result_ {
+    let fault = std::env::var("GF2_SMOKE_FAULT")
+        .ok()
+        .filter(|_| timed)
+        .unwrap_or_default();
+    let mut result = Result_ {
         schema: "zen3-benchmark-arm-result-v1".into(),
         windows: samples
             .iter()
@@ -147,12 +154,56 @@ fn main() {
             .collect(),
         cache_state_applied: request.cache_state.clone(),
         workers_observed: 1,
-        cpus_observed,
+        cpus_observed: Vec::new(),
         selected_path: Some("xor-fold-scalar".into()),
         conversion: None,
-        quality: request.decoder.as_ref().map(synthetic_quality),
+        quality: request
+            .decoder
+            .as_ref()
+            .map(|decoder| synthetic_quality(decoder, &fault)),
         calibrated: timed && request.cold_calls.is_none(),
     };
+    match fault.as_str() {
+        "" | "aggregate-v1" | "degraded-aggregate-v1" => {}
+        "calibrate" => result.calibrated = true,
+        "cold-calls" => result.windows[0].calls += 1,
+        "cache-state" => result.cache_state_applied = "streaming".into(),
+        "workers" => result.workers_observed += 1,
+        "cpus" => cpus_observed.push(u32::MAX),
+        "iteration-cap" | "stopping" => {
+            let settings = &mut result
+                .quality
+                .as_mut()
+                .expect("the settings faults need a decoder cell")
+                .settings;
+            if fault == "iteration-cap" {
+                settings.iteration_cap += 1;
+            } else {
+                settings.stopping.kind = StoppingKind::Fixed;
+            }
+        }
+        "frame-count"
+        | "bit-denominator"
+        | "aggregate-errors"
+        | "quality-interval"
+        | "aggregate-v1-interval" => {
+            let quality = result
+                .quality
+                .as_mut()
+                .expect("the quality faults need a decoder cell");
+            match fault.as_str() {
+                "frame-count" => quality.frames += 1,
+                "bit-denominator" => quality.bits += 1,
+                "aggregate-errors" => quality.bit_errors += 1,
+                _ => quality.ber_interval = [0.0, 1.0],
+            }
+        }
+        other => {
+            eprintln!("ab-smoke-workload: unknown GF2_SMOKE_FAULT {other:?}");
+            std::process::exit(2);
+        }
+    }
+    result.cpus_observed = cpus_observed;
     if let Err(error) = transport::write_result_line(io::stdout().lock(), &result) {
         eprintln!("ab-smoke-workload: {error}");
         std::process::exit(1);
@@ -160,16 +211,29 @@ fn main() {
 }
 
 // Deterministic pipeline fixture, not a decoder performance/Monte Carlo result.
-// Half of the independent frame slots carry one information-bit error.
-fn synthetic_quality(decoder: &DecoderCell) -> ArmQuality {
+fn synthetic_quality(decoder: &DecoderCell, fault: &str) -> ArmQuality {
+    let degraded = fault == "degraded-aggregate-v1";
+    let aggregate = degraded || matches!(fault, "aggregate-v1" | "aggregate-v1-interval");
     let frame_bit_errors: Vec<_> = (0..decoder.input.frames)
-        .map(|i| u64::from(i % 2 == 0))
+        .map(|i| u64::from(degraded || i % 2 == 0))
         .collect();
     let frame_errors = frame_bit_errors.iter().filter(|e| **e != 0).count() as u64;
     let bit_errors = frame_errors;
     let bits = decoder.input.frames * decoder.code.k;
     let fer = wilson_interval_95(frame_errors, decoder.input.frames).unwrap();
-    let ber = frame_ber_interval(&frame_bit_errors, decoder.code.k, 0.95).unwrap();
+    let (ber, frame_bit_errors, interval_method) = if aggregate {
+        (
+            wilson_interval_95(bit_errors, bits).unwrap(),
+            Vec::new(),
+            "wilson-95",
+        )
+    } else {
+        (
+            frame_ber_interval(&frame_bit_errors, decoder.code.k, 0.95).unwrap(),
+            frame_bit_errors,
+            "frame-hoeffding-95+fer-wilson-95",
+        )
+    };
     ArmQuality {
         frame_bit_errors,
         frames: decoder.input.frames,
@@ -180,7 +244,7 @@ fn synthetic_quality(decoder: &DecoderCell) -> ArmQuality {
         fer_interval: [fer.0, fer.1],
         ber: bit_errors as f64 / bits as f64,
         ber_interval: [ber.0, ber.1],
-        interval_method: "frame-hoeffding-95+fer-wilson-95".into(),
+        interval_method: interval_method.into(),
         iterations: IterationDistribution {
             mean: 1.0,
             p50: 1,

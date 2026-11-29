@@ -1,9 +1,5 @@
-//! Zen 3 benchmark protocol identity, frozen shared settings, and the
-//! family/cell addendum contract. The protocol document, the addendum schema
-//! and this module describe one versioned contract. A campaign freezes the
-//! document, contract, schema and addendum into its `configuration/` directory
-//! and pins them by content digest; acceptance reads those copies and recomputes
-//! statistics. The source revision is the rebuild pointer.
+//! Shared benchmark settings and typed family/cell configuration. A run keeps
+//! copies of its protocol, measurement contract and addendum in its stage.
 
 use crate::abtest::Margins;
 use crate::host::CoreArm;
@@ -18,21 +14,16 @@ use std::path::Path;
 pub const PROTOCOL_ID: &str = "zen3-benchmark-protocol";
 /// Protocol version described by this module and the committed document.
 pub const PROTOCOL_VERSION: u32 = 4;
+/// First protocol version that freezes its settings and decoder frame evidence.
+/// From this version, cold cells fix `cold_calls` and execute uncalibrated.
+pub const FROZEN_PROTOCOL_VERSION: u32 = 2;
 /// Schema identity carried by every addendum.
 pub const ADDENDUM_SCHEMA_ID: &str = "zen3-benchmark-addendum-v4";
 /// Schema identity carried by every runner plan.
 pub const PLAN_SCHEMA_ID: &str = "zen3-benchmark-plan-v1";
 /// Schema identity carried by every receipt.
 pub const RECEIPT_SCHEMA_ID: &str = "zen3-benchmark-receipt-v1";
-/// Schema identity carried by every acceptance summary.
 ///
-/// `zen3-benchmark-acceptance-v1` reports the sequential-attempt allocation
-/// under the field name `family_alpha`; `zen3-benchmark-acceptance-v2`
-/// separates that allocation (`attempt_alpha`) from the
-/// frozen total (`family_alpha`) and the per-comparison corrected level
-/// (`corrected_alpha`). A reader of acceptance summaries branches on this
-/// identity.
-pub const ACCEPTANCE_SCHEMA_ID: &str = "zen3-benchmark-acceptance-v2";
 /// Lifecycle schema recorded in the runner's resume identity.
 pub const RUNNER_LIFECYCLE_SCHEMA: &str = "zen3-benchmark-runner-session-v1";
 
@@ -68,7 +59,7 @@ pub struct SharedSettings {
     pub quality_confidence: f64,
 }
 
-/// Frozen settings shared by the versioned evaluators.
+/// Frozen settings shared by every protocol version.
 pub const SHARED_SETTINGS: SharedSettings = SharedSettings {
     family_alpha: 0.05,
     bootstrap_resamples: 10_000,
@@ -146,22 +137,11 @@ pub enum SharedInput {
     Protocol,
     /// The normative measurement contract.
     Contract,
-    /// The addendum JSON Schema of one protocol version.
-    AddendumSchema,
 }
 
 impl SharedInput {
     const PROTOCOL_OPENING: &'static str = "# Zen 3 benchmark protocol\n\nProtocol `";
     const CONTRACT_TITLE: &'static str = "Zen 3 performance measurement contract";
-
-    /// Name used in acceptance findings.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Protocol => "protocol",
-            Self::Contract => "contract",
-            Self::AddendumSchema => "addendum schema",
-        }
-    }
 
     /// File name of this input inside a frozen configuration, which no lookup
     /// of a live document matches.
@@ -169,7 +149,6 @@ impl SharedInput {
         match self {
             Self::Protocol => "benchmark-protocol.md",
             Self::Contract => "contract.md",
-            Self::AddendumSchema => "family-addendum.schema.json",
         }
     }
 
@@ -178,7 +157,6 @@ impl SharedInput {
         match self {
             Self::Protocol => "protocol*.md",
             Self::Contract => "measurement-contract.md",
-            Self::AddendumSchema => "addendum*.schema.json",
         }
     }
 
@@ -189,8 +167,7 @@ impl SharedInput {
 
     /// The identity `bytes` declare as this input, or `None` when they are no
     /// edition of it: the protocol document opens with its title and a
-    /// sentence naming [`PROTOCOL_ID`] and its version, the schema's `$id`
-    /// names an addendum schema version, and the contract opens with its title.
+    /// sentence naming [`PROTOCOL_ID`] and its version, the contract opens with its title.
     pub fn identity(self, bytes: &[u8]) -> Option<String> {
         match self {
             Self::Protocol => {
@@ -207,15 +184,6 @@ impl SharedInput {
                 .strip_prefix(Self::CONTRACT_TITLE.as_bytes())?
                 .starts_with(b"\n")
                 .then(Self::contract_identity),
-            Self::AddendumSchema => {
-                let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-                let id = value.get("$id")?.as_str()?;
-                let family = ADDENDUM_SCHEMA_ID.trim_end_matches(|c: char| c.is_ascii_digit());
-                id.strip_prefix(family)?
-                    .parse::<u32>()
-                    .ok()
-                    .map(|_| id.to_owned())
-            }
         }
     }
 
@@ -288,8 +256,8 @@ impl ArtifactPin {
         Ok(bytes)
     }
 
-    /// Returns the bytes of `file` in the frozen configuration of the stage or
-    /// receipt directory `campaign_dir`, whose digest matches this pin.
+    /// Returns the bytes of `file` in this run's stage configuration, whose
+    /// digest matches this pin.
     pub fn verify_frozen(&self, campaign_dir: &Path, file: &str) -> Result<Vec<u8>, String> {
         self.validate_shape()?;
         let bytes = fs::read(
@@ -741,36 +709,6 @@ impl FamilyAddendum {
         serde_json::from_slice(bytes).map_err(|error| format!("addendum does not decode: {error}"))
     }
 
-    /// Violations of the addendum `bytes` against the live addendum schema
-    /// below `root` that declares the schema identity the addendum names, one
-    /// line each; empty when the addendum conforms.
-    ///
-    /// # Errors
-    ///
-    /// Fails when `bytes` are not JSON naming a schema, or when not exactly
-    /// one live schema document declares that identity or it cannot be read.
-    pub fn schema_violations(root: &Path, bytes: &[u8]) -> io::Result<Vec<String>> {
-        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
-        let instance: serde_json::Value = serde_json::from_slice(bytes)
-            .map_err(|error| invalid(format!("addendum is not JSON: {error}")))?;
-        let identity = instance
-            .get("schema")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| invalid("addendum names no schema".to_owned()))?;
-        let path = SharedInput::AddendumSchema.locate(root, identity)?;
-        let schema = serde_json::from_slice(&fs::read(root.join(&path))?)
-            .map_err(|error| invalid(format!("{path} is not JSON: {error}")))?;
-        Ok(crate::schema::validate(&schema, &instance)
-            .into_iter()
-            .map(|violation| {
-                format!(
-                    "addendum schema violation at {}: {}",
-                    violation.instance_path, violation.message
-                )
-            })
-            .collect())
-    }
-
     /// Structural and semantic validation independent of freezing state.
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
@@ -821,7 +759,7 @@ impl FamilyAddendum {
                 ));
             }
         }
-        if self.protocol.version >= 2 {
+        if self.protocol.version >= FROZEN_PROTOCOL_VERSION {
             if self
                 .frozen
                 .frozen_utc

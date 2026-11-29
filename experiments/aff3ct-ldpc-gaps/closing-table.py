@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Project preserved comparator pilots and prepared quality into a closing table.
 
-This reports the evaluator's intervals without pooling pilots or promoting an
+This reports the runner's intervals without pooling pilots or promoting an
 exploratory result to confirmation. Output is restricted to target/.
 """
 
@@ -14,17 +14,17 @@ from campaign import HERE, digest, output_path, read
 def load_pilot(directory, declaration):
     directory = Path(directory)
     receipt = read(directory / "receipt.json")
-    summary = read(directory / "acceptance-summary.json")
+    summary = read(directory / "run-summary.json")
     sha = digest(directory / "receipt.json")
     if summary["receipt_sha256"] != sha:
-        raise ValueError("acceptance summary evaluates a different receipt")
+        raise ValueError("run summary describes a different receipt")
     family = declaration["family"]["id"]
     if receipt["family_id"] != family or summary["family"]["family_id"] != family:
         raise ValueError("pilot belongs to another comparator family")
     if receipt["campaign_id"] != summary["campaign_id"]:
         raise ValueError("receipt and summary name different campaigns")
-    if receipt["label"] != "pilot" or summary["label"] != "pilot" or summary["verdict"] != "accepted":
-        raise ValueError("closing evidence must be an accepted pilot")
+    if receipt["label"] != "pilot" or summary["label"] != "pilot" or summary["verdict"] != "complete":
+        raise ValueError("closing evidence must be a completed pilot")
     expected = {cell["cell_id"] for cell in declaration["cells"]}
     for source in (receipt, summary):
         ids = [cell["cell_id"] for cell in source["cells"]]
@@ -59,19 +59,18 @@ def render(primary, historical, quality_dir):
     lines = ["# Integrated LDPC comparator closing table", "",
              f"Family: {declaration['family']['id']}; comparator AFF3CT [Cassagne2019].",
              "Ratio direction throughout: gf2 time / AFF3CT time (ratio of medians).",
-             "Below one favors gf2. Evaluator improved favors AFF3CT; regressed favors gf2.",
-             "Intervals and evaluator labels are projected from acceptance summaries.",
+             "Below one favors gf2. Runner improved favors AFF3CT; regressed favors gf2.",
+             "Intervals and runner labels are projected from run summaries.",
              "No comparator confirmation ran. All losing-cell closures preserve an experiment.",
              "Historical pilots remain separate; no samples are pooled.", ""]
     for index, (receipt, summary, sha) in enumerate(pilots):
-        lines += ["## Freeze-accepted pilot" if index == 0 else (
+        lines += ["## Freeze-completed pilot" if index == 0 else (
             "## Historical pilots" if index == 1 else ""), "",
             f"Campaign: {summary['campaign_id']}; host {receipt['host']['hostname']} "
             f"({receipt['host']['cpu_model']}).",
             f"Receipt SHA-256: {sha}.",
-            f"Evaluator label: {summary['label']}; verdict: {summary['verdict']}; "
-            f"qualifies: {str(summary['qualifies']).lower()}; findings: {len(summary['findings'])}.", "",
-            "| Cell | Pairs | gf2 time / AFF3CT time | Interval | Confidence | Evaluator decision / outcome | gf2 comparison | Closure or lead | Receipt SHA-256 |",
+            f"Runner label: {summary['label']}; verdict: {summary['verdict']}.", "",
+            "| Cell | Pairs | gf2 time / AFF3CT time | Interval | Confidence | Runner decision / outcome | gf2 comparison | Closure or lead | Receipt SHA-256 |",
             "|---|---:|---:|---|---:|---|---|---|---|"]
         measured = {cell["cell_id"]: cell for cell in receipt["cells"]}
         evaluated = {cell["cell_id"]: cell for cell in summary["cells"]}
@@ -103,7 +102,7 @@ def render(primary, historical, quality_dir):
     lines += ["## Prepared quality", "",
               "These fixed-seed frames are shared by all timing cells and pilots; repetitions do not add frames.",
               "FER intervals are the prepared 95% Wilson intervals, not timing intervals.", "",
-              "| Code | Arm | Frame errors / frames | FER Wilson 95% interval | Quality SHA-256 | Freeze-accepted pilot receipt SHA-256 |",
+              "| Code | Arm | Frame errors / frames | FER Wilson 95% interval | Quality SHA-256 | Freeze-completed pilot receipt SHA-256 |",
               "|---|---|---:|---|---|---|"]
     for (code, side), (quality, sha) in qualities.items():
         lower, upper = quality["fer_interval"]

@@ -81,8 +81,7 @@ Seed tags 28, 29 and 30 follow the extent tags; the retained
 
 Semantic witnesses are the scalar product, `A*X = B`, and `P*(L*E) = A` with
 full rank. Operand digests use the domains `gf2-calibration-m31-matrix-v1`
-and `gf2-calibration-{winograd,solve,ple}-m31-banks-v1`; the independent
-validator reconstructs them from the seeds.
+and `gf2-calibration-{winograd,solve,ple}-m31-banks-v1`.
 
 PLE gains an executed-route observer: `ple_in_place` publishes the resolved
 `ple.scalar_base_max_cols` and its top-level `PleBaseRoute` once, after the
@@ -125,46 +124,15 @@ through the staged composer: a conservative core probe and a complete
 composition that reopens the algebra owner with the owner-only codec. Both
 composer runs are journaled verification actions before any timed child; the
 algebra phase has no cells and no producer is built or staged.
-Composition under the lock uses the staged copy unchanged. Publication writes
-no algebra-owner destination, strictly reopens the committed import in its
-place, and archives the staged copy. The validator requires the complete
-envelope's algebra wrapper to equal the imported owner's.
-
-## 7. Receipt and evidence index
-
-The receipt names files only by repository-relative committed paths or
-archived paths with their SHA-256: the protocol and declaration by
-repository path and digest, owner artifacts by their archived paths, and a
-cited-evidence table resolving each cited stage record to its committed or
-archived destination. The execution journal is cited through its row in the
-committed checksum manifest.
-
-Publication also renders the evidence index, a committed destination of at
-most 1 MiB, listing every cited record, the execution journal, every measured,
-imported and complete envelope and the receipt with repository path and
-SHA-256. The validator re-renders it from the stage and requires equality.
-
-Repository destinations are derived from the run ID:
-
-| Artifact | Destination |
-|---|---|
-| Core-owner envelope | `crates/gf2-core/data/tuning-profiles/<run-id>.json` |
-| Complete envelope | `target/benchmarks/tuning_profiles/<run-id>-complete.json` |
-| Receipt | `target/benchmarks/tuning_profiles/<run-id>.md` |
-| Evidence index | `target/benchmarks/tuning_profiles/<run-id>-evidence.md` |
-| Repository-relative checksum manifest | `target/benchmarks/tuning_profiles/<run-id>.sha256` |
-| Declared small records | `target/benchmarks/tuning_profiles/<run-id>-session/` |
-| Execution log (archived) | `.agents/campaign-evidence/<run-id>/execution.log` |
-| Archive manifest (archived) | `.agents/campaign-evidence/<run-id>/SHA256SUMS` |
-| Every other stage record (archived) | `.agents/campaign-evidence/<run-id>/` |
+Composition under the lock uses the staged copy unchanged.
 
 ## 8. Campaign declaration
 
 [`campaign-declaration.json`](campaign-declaration.json) is the one committed
 declaration of this campaign: issue (and so the run-ID prefix), protocol,
 producing manifest, measured owners with their cell counts, imported owners
-with their digests, and whether publication renders an evidence index. The
-launcher, driver and validator each locate the one `campaign-declaration.json`
+with their digests. The
+launcher and driver each locate the one `campaign-declaration.json`
 in the checkout whose `issue` is the run ID's issue, wherever it lies, and
 identify it in a campaign's recorded behavior and lifecycle sources by its
 digest; the a835 declaration describes the published a835 campaign. The launcher takes an issue
@@ -176,21 +144,4 @@ to resume one, and builds only the declared producers.
 Before the first timed child: wrapped formatting, focused release-profile
 tests, `./scripts/cargo-ci.sh`, `git diff --check`, and untimed
 `--self-check`, `--list-grid` and `--capability-report` of the Rust 1.95
-release core producer. A cross-check runs the validator's operand
-reconstruction against the producer's digests for the three seam fields, and
-the preserved a835 stage still validates as `published`.
-
-## 10. Validation identity
-
-The validator reads every identity source — protocol, producing manifest,
-behavior, build and lifecycle inputs — at the stage's producing revision, so
-any checkout containing that revision validates the stage. Recorded protocol,
-validator and producing-manifest paths name the producing checkout and are
-informational; their digests are compared. The validator's own digest is
-excluded from behavior identity, and the driver runs the validator of the
-checkout it executes in.
-
-A final session that ends `failed` directly after its lock release, with the
-finalize-time validator verdict as its sole diagnostic, has a complete
-measurement: finalize validates only a complete work finish. Such a stage is
-publishable once the current validator accepts it in full.
+release core producer.

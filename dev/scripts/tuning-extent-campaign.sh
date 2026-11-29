@@ -6,8 +6,7 @@
 # gf2-<issue>-<yyyymmddthhmmssz UTC>-<launcher-pid> with its exact /tmp stage.
 # Passing a run ID resumes that already-created stage; arbitrary destinations
 # are invalid. The ID becomes the emitted profiles' ProfileId, so it stays
-# lowercase kebab case. A complete campaign ends by publishing its stage into
-# this checkout; resuming a complete campaign only finishes that publication.
+# lowercase kebab case. Completed profiles and records are exported under target/.
 set -euo pipefail
 usage='usage: tuning-extent-campaign.sh <issue> | <campaign-id>'
 if [[ $# -ne 1 ]]; then
@@ -28,7 +27,7 @@ fi
 repo=$(git rev-parse --show-toplevel)
 cd "$repo"
 # The declaration names the issue, owners and staged executables; the driver
-# and validator locate it by the same rule and verify it in full.
+# locates it by the same rule.
 producers=$(python3 - "$issue" <<'PY_DECLARATION'
 import json,os,subprocess,sys
 listing=subprocess.run(['git','ls-files','-z','--cached','--others','--exclude-standard','--',':(glob)**/campaign-declaration.json'],check=True,capture_output=True).stdout.decode()
@@ -74,17 +73,14 @@ export RAYON_NUM_THREADS=4
 # A build takes its flags, wrapper, profile and target from this script alone.
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER \
   "${!CARGO_BUILD_@}" "${!CARGO_PROFILE_@}" "${!CARGO_TARGET_@}"
-# publish-campaign exits 3 while the campaign is not complete.
-publish() {
-  set +e
-  "$stage/bin/driver" publish-campaign "$stage"
-  publication=$?
-  set -e
-}
 if [[ -x "$stage/bin/driver" && -f "$stage/campaign.json" ]]; then
-  publish
-  if [[ $publication != 3 ]]; then
-    exit "$publication"
+  status=0
+  "$stage/bin/driver" export-run "$stage" || status=$?
+  if [[ $status == 0 ]]; then
+    printf "GF2_CAMPAIGN_STAGE=%s\n" "$stage"
+    exit 0
+  elif [[ $status != 3 ]]; then
+    exit "$status"
   fi
 fi
 pending=null
@@ -170,9 +166,4 @@ wrapper_exit=$?
 trap - INT TERM
 set -e
 "$stage/bin/driver" finalize-session "$stage" "$session" "$wrapper_exit"
-publish
-if [[ $publication == 3 ]]; then
-  # Paused or budget-exhausted: resume later under the same campaign ID.
-  exit 0
-fi
-exit "$publication"
+printf "GF2_CAMPAIGN_STAGE=%s\n" "$stage"
