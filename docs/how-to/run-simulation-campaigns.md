@@ -135,6 +135,7 @@ mismatch. The output directory can be relocated. Starting a run without
 [Scheduler checkpoint identity](../../crates/gf2-sim/src/executor/drain.rs)
 
 A recoverable GPU batch error retries the same prepared frames on the CPU.
+With `--strict-gpu`, GPU out-of-memory errors end the run.
 At a fixed seed and fallback schedule, the deterministic CSV columns match an
 uninterrupted run byte for byte.
 [Campaign resume tests](../../experiments/dvb-t2-awgn/tests/campaign_cli_flags.rs)
