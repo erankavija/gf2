@@ -287,7 +287,7 @@ static std::vector<uint8_t> serialise_sparse_elim_input(
 //
 // Mirrors the gf2-core `Gf2mWide<1, _>` byte representation: each
 // element is a `M`-bit polynomial coefficient packed into the LSBs of
-// a u64. The standard primitive polynomials used here:
+// a u64. The irreducible polynomials used here:
 //
 //   - GF(2^8)  : `x^8  + x^4 + x^3 + x + 1`  (low byte = 0x1B)
 //   - GF(2^16) : `x^16 + x^5 + x^3 + x^2 + 1` (low 16 = 0x002D)
@@ -296,9 +296,21 @@ static std::vector<uint8_t> serialise_sparse_elim_input(
 // `EmitterGf2m16Cfg::MODULUS = [0x002D]` in
 // `crates/gf2-coding/examples/sparse_smoke_emit_expected.rs`.
 struct Gf2mField {
+    using Element = uint64_t;
+    using Element_ptr = Element*;
+
     uint64_t mask;        // (1 << M) - 1
     uint64_t low_modulus; // low M bits of the irreducible poly (no x^M term)
     int m_bits;
+
+    void init(Element& out, Element value) const { out = value; }
+    void convert(int64_t& out, Element value) const { out = static_cast<int64_t>(value); }
+    bool isZero(Element value) const { return value == 0; }
+    void addin(Element& out, Element value) const { out ^= value; }
+    void subin(Element& out, Element value) const { addin(out, value); }
+    void mul(Element& out, Element a, Element b) const;
+    void mulin(Element& out, Element value) const { mul(out, out, value); }
+    void inv(Element& out, Element value) const;
 };
 
 static const Gf2mField GF2M8 = {/*mask=*/0xFFu, /*low_modulus=*/0x1Bu, /*m_bits=*/8};
@@ -326,6 +338,19 @@ static inline uint64_t gf2m_mul(uint64_t a, uint64_t b, const Gf2mField& F) {
         b >>= 1;
     }
     return result;
+}
+
+void Gf2mField::mul(Element& out, Element a, Element b) const {
+    out = gf2m_mul(a, b, *this);
+}
+
+void Gf2mField::inv(Element& out, Element value) const {
+    // The pivot is nonzero. Its inverse is value^(2^m - 2).
+    out = 1;
+    for (uint64_t exponent = mask - 1; exponent != 0; exponent >>= 1) {
+        if (exponent & 1) mulin(out, value);
+        mulin(value, value);
+    }
 }
 
 // GF(2^m) build_csr_walk — mirror of the Rust `build_csr_gf2m_walk`.
@@ -510,6 +535,35 @@ static void scalar_spmv(const Field& F,
         F.mul(prod, values[k], x[j]);
         F.addin(y[i], prod);
     }
+}
+
+static int oracle_spmv_gf2m(const Gf2mField& F, const char* field_label,
+                            uint64_t seed, const ExpectedTable& et) {
+    constexpr size_t n = 16;
+    constexpr double density = 0.25;
+    const std::string tag = std::string("spmv,") + field_label;
+    const auto it = et.find(tag);
+    if (it == et.end()) {
+        std::fprintf(stderr, "[sparse_smoke] FAIL %s missing from ground-truth file\n",
+                     tag.c_str());
+        return 1;
+    }
+
+    std::vector<uint64_t> rows, cols, values;
+    build_csr_gf2m(n, n, density, seed, F, rows, cols, values);
+    auto x = build_dense_mat_gf2m(seed, n, 1, F);
+    if (serialise_spmv_input(F, rows, cols, values, x.data(), n) != it->second.in) {
+        return fail_l1_drift(tag);
+    }
+
+    std::vector<uint64_t> y(n);
+    scalar_spmv(F, n, n, rows, cols, values, x.data(), y.data());
+    if (serialise_spmv_output(F, y.data(), n) != it->second.out) {
+        return fail_output_mismatch("spmv", field_label, tag);
+    }
+    std::fprintf(stderr, "[sparse_smoke] OK spmv field=%s nnz=%zu\n",
+                 field_label, values.size());
+    return 0;
 }
 
 template <typename Field>
@@ -1130,6 +1184,50 @@ static size_t scalar_rref(const Field& F,
     return pivot_row;
 }
 
+// LinBox 1.7.1 has no SparseElimination overload for reducedRowEchelon
+// on these fields. GaussDomain::NoReordering destroys pivot rows and
+// provides a rank witness. Use scalar Gauss–Jordan for full RREF bytes.
+static int oracle_sparse_elim_gf2m(const Gf2mField& F, const char* field_label,
+                                   uint64_t seed, const ExpectedTable& et) {
+    constexpr size_t n = 16;
+    constexpr double density = 0.25;
+    const std::string tag = std::string("sparse_elim,") + field_label;
+    const auto it = et.find(tag);
+    if (it == et.end()) {
+        std::fprintf(stderr, "[sparse_smoke] FAIL %s missing from ground-truth file\n",
+                     tag.c_str());
+        return 1;
+    }
+
+    std::vector<uint64_t> rows, cols, values;
+    constexpr size_t corner = n - 2;
+    // The separate [x^(m-1), 1] row contributes an extension coefficient
+    // to RREF. The last row stays zero.
+    build_csr_gf2m(corner, corner, density, seed, F, rows, cols, values);
+    rows.insert(rows.end(), {corner, corner});
+    cols.insert(cols.end(), {corner, corner + 1});
+    values.insert(values.end(), {1ULL << (F.m_bits - 1), 1});
+    if (serialise_sparse_elim_input(F, rows, cols, values) != it->second.in) {
+        return fail_l1_drift(tag);
+    }
+
+    std::vector<uint64_t> dense(n * n);
+    for (size_t k = 0; k < values.size(); ++k) {
+        dense[rows[k] * n + cols[k]] = values[k];
+    }
+    const size_t rank = scalar_rref(F, n, n, dense.data());
+    std::vector<uint8_t> output;
+    append_u64_le(output, rank);
+    const auto rref = serialise_dense_gf2m_output(dense, n, n);
+    output.insert(output.end(), rref.begin(), rref.end());
+    if (output != it->second.out) {
+        return fail_output_mismatch("sparse_elim", field_label, tag);
+    }
+    std::fprintf(stderr, "[sparse_smoke] OK sparse_elim field=%s nnz=%zu rank=%zu\n",
+                 field_label, values.size(), rank);
+    return 0;
+}
+
 template <typename Field>
 static int oracle_sparse_elim(const Field& F, const char* field_label, uint64_t seed,
                               const ExpectedTable& et) {
@@ -1377,6 +1475,11 @@ int main(int argc, char** argv) {
         rc |= oracle_spmv(F, "GF(2)",
                           gf2_bench_derive_seed(master_seed ^ 0x55ULL, "smoke-spmv", 0, 0, 0), et);
     }
+    rc |= oracle_spmv_gf2m(GF2M8, "GF(2^8)",
+                          gf2_bench_derive_seed(master_seed ^ 0x66ULL, "smoke-spmv", 0, 0, 0), et);
+    rc |= oracle_spmv_gf2m(GF2M16, "GF(2^16)",
+                          gf2_bench_derive_seed(master_seed ^ 0x77ULL, "smoke-spmv", 0, 0, 0), et);
+
 
     {
         using Field = Givaro::Modular<int64_t>;
@@ -1576,9 +1679,14 @@ int main(int argc, char** argv) {
         rc |= oracle_sparse_elim(F, "GF(2)",
                                  gf2_bench_derive_seed(master_seed ^ 0x55ULL, "smoke-spelim", 0, 0, 0), et);
     }
+    rc |= oracle_sparse_elim_gf2m(
+        GF2M8, "GF(2^8)", gf2_bench_derive_seed(master_seed ^ 0x66ULL, "smoke-spelim", 0, 0, 0), et);
+    rc |= oracle_sparse_elim_gf2m(
+        GF2M16, "GF(2^16)", gf2_bench_derive_seed(master_seed ^ 0x77ULL, "smoke-spelim", 0, 0, 0), et);
+
 
     if (rc != 0) {
-        std::fprintf(stderr, "[sparse_smoke] FAIL — %d cell(s) mismatched\n", rc);
+        std::fprintf(stderr, "[sparse_smoke] FAIL — one or more checks failed\n");
         return 1;
     }
     std::fprintf(stderr, "[sparse_smoke] all OK\n");

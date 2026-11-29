@@ -524,6 +524,31 @@ fn emit_spmv_fp<const P: u64>(field_label: &str, seed: u64) -> Cell {
     }
 }
 
+fn emit_spmv_gf2m<C: Gf2mWideConfig<1>>(field_label: &str, seed: u64) -> Cell {
+    let triples = build_csr_gf2m_walk(seed, CELL_N, CELL_DENSITY, C::M);
+    let x_vals = build_dense_mat_gf2m_walk(seed, CELL_N, 1, C::M);
+    let a = gf2m_csr_from_triples::<C>(CELL_N, CELL_N, &triples);
+    let x: FieldVec<_> = x_vals
+        .iter()
+        .map(|&value| Gf2mWide::<1, C>::new([value]))
+        .collect();
+    let y = a.matvec(&x);
+    let y_vals: Vec<_> = y.iter().map(|value| value.words()[0]).collect();
+
+    let mut input = Vec::new();
+    append_triples(&mut input, &triples);
+    append_vec(&mut input, &x_vals);
+    let mut output = Vec::new();
+    append_vec(&mut output, &y_vals);
+
+    Cell {
+        tag: format!("spmv,{field_label}"),
+        seed,
+        input,
+        output,
+    }
+}
+
 fn emit_sparse_dense_gf2(seed: u64) -> Cell {
     let triples = build_csr_cpp_walk(seed, CELL_N, CELL_DENSITY, 2);
     let b_vals = build_dense_mat_cpp_walk(seed, CELL_N, CELL_N, 2);
@@ -594,6 +619,42 @@ fn emit_sparse_elim_gf2(seed: u64) -> Cell {
 
     Cell {
         tag: "sparse_elim,GF(2)".to_string(),
+        seed,
+        input,
+        output,
+    }
+}
+
+fn emit_sparse_elim_gf2m<C: Gf2mWideConfig<1>>(field_label: &str, seed: u64) -> Cell {
+    let corner = CELL_N - 2;
+    let mut triples = build_csr_gf2m_walk(seed, corner, CELL_DENSITY, C::M);
+    // A separate [x^(m−1), 1] row forces an extension coefficient in RREF.
+    // The last row stays zero so the square fixture is always rank deficient.
+    triples.push(Triple {
+        row: corner as u64,
+        col: corner as u64,
+        val: 1 << (C::M - 1),
+    });
+    triples.push(Triple {
+        row: corner as u64,
+        col: (corner + 1) as u64,
+        val: 1,
+    });
+    let a = gf2m_csr_from_triples::<C>(CELL_N, CELL_N, &triples);
+    let rref = a.rref();
+    let rank = (0..rref.rows())
+        .filter(|&row| rref.row_iter(row).len() != 0)
+        .count() as u64;
+    let dense = gf2m_sparse_to_dense_u64(&rref);
+
+    let mut input = Vec::new();
+    append_triples(&mut input, &triples);
+    let mut output = Vec::new();
+    output.extend_from_slice(&rank.to_le_bytes());
+    append_dense_mat(&mut output, CELL_N, CELL_N, &dense);
+
+    Cell {
+        tag: format!("sparse_elim,{field_label}"),
         seed,
         input,
         output,
@@ -789,6 +850,14 @@ fn collect_cells(master_seed: u64) -> Vec<Cell> {
         ),
         emit_spmv_fp::<PRIME_7>("GF(7)", cell_seed(master_seed, FIELD_XOR_7, "smoke-spmv")),
         emit_spmv_gf2(cell_seed(master_seed, FIELD_XOR_GF2, "smoke-spmv")),
+        emit_spmv_gf2m::<EmitterGf2m8Cfg>(
+            "GF(2^8)",
+            cell_seed(master_seed, FIELD_XOR_GF2M8, "smoke-spmv"),
+        ),
+        emit_spmv_gf2m::<EmitterGf2m16Cfg>(
+            "GF(2^16)",
+            cell_seed(master_seed, FIELD_XOR_GF2M16, "smoke-spmv"),
+        ),
         emit_sparse_matmul_fp::<M31>(
             "GF(2^31-1)",
             cell_seed(master_seed, FIELD_XOR_M31, "smoke-spmatmul"),
@@ -853,6 +922,14 @@ fn collect_cells(master_seed: u64) -> Vec<Cell> {
             cell_seed(master_seed, FIELD_XOR_7, "smoke-spelim"),
         ),
         emit_sparse_elim_gf2(cell_seed(master_seed, FIELD_XOR_GF2, "smoke-spelim")),
+        emit_sparse_elim_gf2m::<EmitterGf2m8Cfg>(
+            "GF(2^8)",
+            cell_seed(master_seed, FIELD_XOR_GF2M8, "smoke-spelim"),
+        ),
+        emit_sparse_elim_gf2m::<EmitterGf2m16Cfg>(
+            "GF(2^16)",
+            cell_seed(master_seed, FIELD_XOR_GF2M16, "smoke-spelim"),
+        ),
     ]
 }
 
@@ -969,13 +1046,6 @@ mod tests {
     #[test]
     fn round_trip_binary_format() {
         let cells = collect_cells(DEFAULT_MASTER_SEED);
-        assert_eq!(
-            cells.len(),
-            24,
-            "expected 5 spmv + 7 sparse_matmul + 7 sparse_dense + 5 sparse_elim cells \
-             (post code-review R1 expansion to GF(2^m) + sparse-matmul)"
-        );
-
         let tmp = tempfile::NamedTempFile::new().expect("tmpfile");
         let path = tmp.path().to_path_buf();
         write_cells(&path, &cells).expect("write");
@@ -994,17 +1064,9 @@ mod tests {
     #[test]
     fn cells_cover_all_op_field_tracks() {
         let cells = collect_cells(DEFAULT_MASTER_SEED);
-        let tags: Vec<&str> = cells.iter().map(|c| c.tag.as_str()).collect();
-
-        for f in ["GF(2^31-1)", "GF(65521)", "GF(251)", "GF(7)", "GF(2)"] {
-            let want = format!("spmv,{f}");
-            assert!(
-                tags.contains(&want.as_str()),
-                "missing cell {want}; tags={tags:?}"
-            );
-        }
-
-        for f in [
+        let tags: std::collections::BTreeSet<_> =
+            cells.iter().map(|cell| cell.tag.as_str()).collect();
+        let fields = [
             "GF(2^31-1)",
             "GF(65521)",
             "GF(251)",
@@ -1012,35 +1074,33 @@ mod tests {
             "GF(2)",
             "GF(2^8)",
             "GF(2^16)",
-        ] {
-            let want = format!("sparse_dense,{f}");
-            assert!(
-                tags.contains(&want.as_str()),
-                "missing cell {want}; tags={tags:?}"
-            );
+        ];
+        let operations = ["spmv", "sparse_matmul", "sparse_dense", "sparse_elim"];
+        for operation in operations {
+            for field in fields {
+                let wanted = format!("{operation},{field}");
+                assert!(tags.contains(wanted.as_str()), "missing cell {wanted}");
+            }
         }
+        assert_eq!(cells.len(), operations.len() * fields.len());
+    }
 
-        for f in [
-            "GF(2^31-1)",
-            "GF(65521)",
-            "GF(251)",
-            "GF(7)",
-            "GF(2)",
-            "GF(2^8)",
-            "GF(2^16)",
-        ] {
-            let want = format!("sparse_matmul,{f}");
+    #[test]
+    fn binary_extension_elimination_exercises_nontrivial_rref() {
+        let cells = collect_cells(DEFAULT_MASTER_SEED);
+        for field in ["GF(2^8)", "GF(2^16)"] {
+            let tag = format!("sparse_elim,{field}");
+            let cell = cells.iter().find(|cell| cell.tag == tag).expect(&tag);
+            let mut words = cell
+                .output
+                .chunks_exact(8)
+                .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()));
+            assert!(words.next().unwrap() < CELL_N as u64, "{tag} rank");
+            assert_eq!(words.next(), Some(CELL_N as u64), "{tag} rows");
+            assert_eq!(words.next(), Some(CELL_N as u64), "{tag} columns");
             assert!(
-                tags.contains(&want.as_str()),
-                "missing cell {want}; tags={tags:?}"
-            );
-        }
-
-        for f in ["GF(2^31-1)", "GF(65521)", "GF(251)", "GF(7)", "GF(2)"] {
-            let want = format!("sparse_elim,{f}");
-            assert!(
-                tags.contains(&want.as_str()),
-                "missing cell {want}; tags={tags:?}"
+                words.any(|value| value > 1),
+                "{tag} has no extension coefficient"
             );
         }
     }
