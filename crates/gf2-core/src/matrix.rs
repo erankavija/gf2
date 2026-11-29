@@ -294,9 +294,15 @@ impl BitMatrix {
     }
 
     /// Creates a new zero-initialized matrix with the given dimensions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the word count `rows * cols.div_ceil(64)` overflows `usize`.
     pub fn zeros(rows: usize, cols: usize) -> Self {
         let stride_words = if cols == 0 { 0 } else { cols.div_ceil(64) };
-        let total_words = rows * stride_words;
+        let total_words = rows
+            .checked_mul(stride_words)
+            .expect("BitMatrix::zeros: rows * cols.div_ceil(64) overflows usize");
         Self {
             data: vec![0u64; total_words],
             rows,
@@ -315,9 +321,15 @@ impl BitMatrix {
     }
 
     /// Creates a matrix with all bits set to 1.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the word count `rows * cols.div_ceil(64)` overflows `usize`.
     pub fn ones(rows: usize, cols: usize) -> Self {
         let stride_words = if cols == 0 { 0 } else { cols.div_ceil(64) };
-        let total_words = rows * stride_words;
+        let total_words = rows
+            .checked_mul(stride_words)
+            .expect("BitMatrix::ones: rows * cols.div_ceil(64) overflows usize");
 
         if total_words == 0 {
             return Self {
@@ -499,50 +511,19 @@ impl BitMatrix {
         }
     }
 
-    /// Gets a word from the matrix at the specified row and word index.
-    ///
-    /// # Panics
-    ///
-    /// Panics if row >= rows or word_idx >= stride_words.
-    #[inline]
+    /// Takes ownership of a validated row-major payload and clears row padding.
     #[cfg(feature = "io")]
-    pub(crate) fn get_word(&self, row: usize, word_idx: usize) -> u64 {
-        assert!(
-            row < self.rows,
-            "row index {} out of bounds (rows={})",
-            row,
-            self.rows
-        );
-        assert!(
-            word_idx < self.stride_words,
-            "word_idx {} out of bounds (stride_words={})",
-            word_idx,
-            self.stride_words
-        );
-        self.data[row * self.stride_words + word_idx]
-    }
-
-    /// Sets a word in the matrix at the specified row and word index.
-    ///
-    /// # Panics
-    ///
-    /// Panics if row >= rows or word_idx >= stride_words.
-    #[inline]
-    #[cfg(feature = "io")]
-    pub(crate) fn set_word(&mut self, row: usize, word_idx: usize, word: u64) {
-        assert!(
-            row < self.rows,
-            "row index {} out of bounds (rows={})",
-            row,
-            self.rows
-        );
-        assert!(
-            word_idx < self.stride_words,
-            "word_idx {} out of bounds (stride_words={})",
-            word_idx,
-            self.stride_words
-        );
-        self.data[row * self.stride_words + word_idx] = word;
+    pub(crate) fn from_row_words(rows: usize, cols: usize, data: Vec<u64>) -> Self {
+        let stride_words = cols.div_ceil(64);
+        debug_assert_eq!(rows.checked_mul(stride_words), Some(data.len()));
+        let mut matrix = Self {
+            data,
+            rows,
+            cols,
+            stride_words,
+        };
+        matrix.mask_padding_bits();
+        matrix
     }
 
     /// Returns an immutable slice of the u64 words for the given row.
