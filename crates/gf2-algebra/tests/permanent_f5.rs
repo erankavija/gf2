@@ -1,7 +1,7 @@
 //! GPU bit-identity tests for the F_5 HIP permanent kernel against the CPU
 //! reference `permanent_bipedal5_singleword`, for n ∈ {8, 12}.
 
-#![cfg(feature = "hip")]
+#![cfg(all(feature = "hip", feature = "f5"))]
 
 #[path = "common/mod.rs"]
 mod common;

@@ -1,8 +1,6 @@
 //! Shared helpers for the GPU Gray-QAM correctness tests and benchmark,
 //! included via `#[path] mod gpu_bench_support;`.
 
-#![allow(dead_code)]
-
 use gf2_coding::modem::test_oracle::Lcg;
 use gf2_coding::modem::ModemSpec;
 

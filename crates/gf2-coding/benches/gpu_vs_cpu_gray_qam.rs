@@ -9,7 +9,7 @@ use gf2_coding::modem::{
     BatchSoftDemapper, DemapInput, DemapMethod, FastGrayQamDemapper, GpuGrayQamSoftDemapper,
 };
 
-#[path = "../tests/gpu_bench_support.rs"]
+#[path = "../tests/common/gpu_bench_support.rs"]
 mod gpu_bench_support;
 use gpu_bench_support::{gen_batch, spec_for_order};
 

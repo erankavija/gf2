@@ -3,8 +3,7 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::matrix::BitMatrix;
 use gf2_core::sparse::{
-    deterministic_ldpc_like_fixture, deterministic_sparse_bitvec_fixture, SpBitMatrix,
-    SpBitMatrixDual,
+    deterministic_sparse_bitvec_fixture, deterministic_sparse_fixture, SpBitMatrix, SpBitMatrixDual,
 };
 use gf2_core::BitVec;
 use rand::SeedableRng;
@@ -181,7 +180,7 @@ fn bench_ldpc_block_csr_matvec(c: &mut Criterion) {
         (8192, 16384, 6),
         (4096, 32768, 32),
     ] {
-        let csr = deterministic_ldpc_like_fixture(rows, cols, row_weight);
+        let csr = deterministic_sparse_fixture(rows, cols, row_weight);
         let block = csr.to_default_block_csr();
         let x = deterministic_sparse_bitvec_fixture(cols);
         let case = format!("{rows}x{cols}_w{row_weight}");
@@ -220,7 +219,7 @@ fn bench_ldpc_rcm_amortized_matvec(c: &mut Criterion) {
         (8192, 16384, 6),
         (4096, 32768, 32),
     ] {
-        let csr = deterministic_ldpc_like_fixture(rows, cols, row_weight);
+        let csr = deterministic_sparse_fixture(rows, cols, row_weight);
         let (rcm, permutation) = csr.reorder_rcm();
         let x = deterministic_sparse_bitvec_fixture(cols);
         let x_rcm = permutation.apply_cols(&x);

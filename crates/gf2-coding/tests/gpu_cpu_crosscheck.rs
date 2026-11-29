@@ -1,5 +1,7 @@
 //! Cross-validation: GPU BCJR vs CPU BCJR.
 
+#![cfg(feature = "hip")]
+
 use gf2_coding::bcjr::BcjrDecoder;
 use gf2_coding::drm::DrmCode;
 use gf2_coding::llr::Llr;
@@ -261,10 +263,8 @@ fn test_gpu_turbo_ebch16_convergence() {
     );
 }
 
-#[cfg(feature = "hip")]
 use proptest::prelude::*;
 
-#[cfg(feature = "hip")]
 proptest! {
     #[test]
     #[ignore = "external: gfx1030 device required"]

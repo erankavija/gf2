@@ -3,7 +3,7 @@
 //! `d_MUL_LUT` against the host `MUL_LUT`. The CPU reference panics for n > 16
 //! (`Packed7::LANES`), so the bit-identity tests use n ∈ {8, 12}.
 
-#![cfg(feature = "hip")]
+#![cfg(all(feature = "hip", feature = "f7"))]
 
 #[path = "common/mod.rs"]
 mod common;

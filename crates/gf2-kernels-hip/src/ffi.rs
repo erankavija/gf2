@@ -17,7 +17,7 @@ extern "C" {
     ///
     /// `values` must point to `length` initialized `f32` values and
     /// `excluded` must be a valid index in that slice.
-    #[cfg(test)]
+    #[cfg(feature = "test-support")]
     pub fn gf2_ldpc_min_sum_contract_reduce(
         values: *const f32,
         length: c_int,

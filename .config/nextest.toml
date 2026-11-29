@@ -83,7 +83,14 @@ filter = '''
         or binary(gpu_nr_5g_byte_identity) or binary(dvb_t2_regression)
         or binary(gpu_bch_syndrome_byte_identity)
     ))
-    or (package(gf2-algebra) and (binary(gpu_dispatcher) or binary(gpu_hidden_device)))
+    or (package(gf2-algebra) and (
+        binary(gpu_dispatcher) or binary(gpu_hidden_device) or binary(permanent_f3)
+        or binary(permanent_f5) or binary(permanent_f7) or binary(permanent_f7_no_device)
+    ))
+    or (package(gf2-coding) and (
+        binary(gpu_cpu_crosscheck) or binary(gpu_gray_qam_demapper) or binary(gpu_ldpc_min_sum)
+        or binary(throughput_bench)
+    ))
     or (package(gf2-sim) and kind(lib) and test(/^gpu::/))
     or (package(gf2-sim) and binary(dag_topology) and test(/^gpu::/))
     or (package(gf2-coding) and kind(lib) and test(/::gpu::/))
@@ -130,7 +137,14 @@ filter = '''
         or binary(gpu_nr_5g_byte_identity) or binary(dvb_t2_regression)
         or binary(gpu_bch_syndrome_byte_identity)
     ))
-    or (package(gf2-algebra) and (binary(gpu_dispatcher) or binary(gpu_hidden_device)))
+    or (package(gf2-algebra) and (
+        binary(gpu_dispatcher) or binary(gpu_hidden_device) or binary(permanent_f3)
+        or binary(permanent_f5) or binary(permanent_f7) or binary(permanent_f7_no_device)
+    ))
+    or (package(gf2-coding) and (
+        binary(gpu_cpu_crosscheck) or binary(gpu_gray_qam_demapper) or binary(gpu_ldpc_min_sum)
+        or binary(throughput_bench)
+    ))
     or (package(gf2-sim) and kind(lib) and test(/^gpu::/))
     or (package(gf2-sim) and binary(dag_topology) and test(/^gpu::/))
     or (package(gf2-coding) and kind(lib) and test(/::gpu::/))

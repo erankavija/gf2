@@ -1,6 +1,6 @@
 //! CPU scalar-vs-AVX2 probe of the `f64` Gray-PAM squared-distance kernel
 //! behind `FastGrayQamDemapper`, on the `(order, batch)` sweep of
-//! `crates/gf2-kernels-hip/benches/gpu_vs_cpu_gray_qam.rs`. The demapper
+//! `crates/gf2-coding/benches/gpu_vs_cpu_gray_qam.rs`. The demapper
 //! auto-dispatches, so the raw `gf2_kernels_simd::modem` kernel bundles are
 //! benched against a scalar reference.
 

@@ -13,6 +13,8 @@ publish = false
 # (permanent_bipedal{3,5,7}) to the static kernel library, which `build.rs`
 # compiles for gfx1030 only. Requires hipcc.
 hip = []
+# Expose check-node messages to the coding crate's conformance tests.
+test-support = []
 
 [dependencies]
 gf2-core = { path = "../gf2-core" }
@@ -22,10 +24,6 @@ tracing = "0.1"
 cc = "1"
 
 [dev-dependencies]
-gf2-algebra = { path = "../gf2-algebra" }
-gf2-coding = { path = "../gf2-coding", features = ["hip"] }
-proptest = "1.0"
-criterion = "0.5"
 # Used by the `launch_chacha20_awgn` unit tests to confirm the host key
 # derivation matches `rand_chacha 0.9`'s `ChaCha20Rng::seed_from_u64`. (The full
 # GPU byte-identity + 1-ulp regression lives in `gf2-sim`'s `gpu::awgn` tests,
@@ -36,7 +34,3 @@ criterion = "0.5"
 rand = "0.9"
 rand_chacha = "0.9"
 rand_core = "0.9"
-
-[[bench]]
-name = "gpu_vs_cpu_gray_qam"
-harness = false
