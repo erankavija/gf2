@@ -45,6 +45,12 @@ The workflow rules are in the JIT workflow section of
   commits. Each snapshot commits the pending changes of every session sharing
   the store, and its `Jit-Agent` trailer names the agent that took it, when
   `JIT_AGENT_ID` is set.
+  Under the store lock and before staging, the snapshot runs
+  `scripts/check-references.py --scope tracker` against the invoking checkout.
+  A fault in a file it would stage refuses the snapshot with the index
+  unchanged and prints `<file>:<line>: <reference>`; a fault only in unchanged
+  store files prints as a warning. `scripts/cargo-ci.sh` and the hosted job run
+  `--scope repository`, so store text fails no branch's CI.
 
 ## Landing flow
 
