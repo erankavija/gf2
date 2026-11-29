@@ -226,20 +226,34 @@ fn exact_weights<F: FieldIdentity>(zero: &F) {
     }
 }
 
-fn install_selectors(table_budget: usize, enable_fixed: bool) {
+fn install_selectors(
+    table_budget: usize,
+    enable_fixed_matvec: bool,
+    enable_fixed_matmat_decode: bool,
+) {
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 
     let mut selectors = CoreSelectors::CONSERVATIVE;
     selectors.extension_field = selectors
         .extension_field
         .with_log_table_bytes(table_budget)
-        .with_fixed_sparse_matvec_coordinates(enable_fixed);
+        .with_fixed_sparse_matvec_coordinates(enable_fixed_matvec)
+        .with_fixed_sparse_matmat_decode(enable_fixed_matmat_decode);
     let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
     tuning::install(profile).unwrap();
 }
 
-fn sparse_product_routes(table_budget: usize, enable_fixed: bool, runtime_first: bool) {
-    install_selectors(table_budget, enable_fixed);
+fn sparse_product_routes(
+    table_budget: usize,
+    enable_fixed_matvec: bool,
+    enable_fixed_matmat_decode: bool,
+    runtime_first: bool,
+) {
+    install_selectors(
+        table_budget,
+        enable_fixed_matvec,
+        enable_fixed_matmat_decode,
+    );
 
     conformance(test_fields::Gf9::zero(), false);
 
@@ -270,6 +284,31 @@ fn sparse_product_routes(table_budget: usize, enable_fixed: bool, runtime_first:
     comparison_field(ConstQuotient::<2, Gf49A>::zero());
     comparison_field(ConstQuotient::<3, Gf343>::zero());
     comparison_field(ConstQuotient::<2, Gf961>::zero());
+    comparison_field(ConstQuotient::<4, Binary4>::zero());
+    comparison_field(ConstQuotient::<8, Binary8>::zero());
+}
+
+// x^4 + x + 1.
+struct Binary4;
+impl ConstQuotientConfig<4> for Binary4 {
+    type BaseField = Fp<2>;
+    const MODULUS: [Fp<2>; 4] = [Fp::new(1), Fp::new(1), Fp::new(0), Fp::new(0)];
+}
+
+// x^8 + x^4 + x^3 + x^2 + 1.
+struct Binary8;
+impl ConstQuotientConfig<8> for Binary8 {
+    type BaseField = Fp<2>;
+    const MODULUS: [Fp<2>; 8] = [
+        Fp::new(1),
+        Fp::new(0),
+        Fp::new(1),
+        Fp::new(1),
+        Fp::new(1),
+        Fp::new(0),
+        Fp::new(0),
+        Fp::new(0),
+    ];
 }
 
 fn comparison_field<F: FieldIdentity>(zero: F) {
@@ -280,23 +319,23 @@ fn comparison_field<F: FieldIdentity>(zero: F) {
 support::fresh_tuning_test!(
     sparse_products_with_fixed_coordinates,
     {
-        sparse_product_routes(usize::MAX, true, false);
+        sparse_product_routes(usize::MAX, true, true, false);
     },
     sparse_products_with_fixed_coordinates_runtime_first,
     {
-        sparse_product_routes(usize::MAX, true, true);
+        sparse_product_routes(usize::MAX, true, true, true);
     },
     sparse_products_with_general_coordinates,
     {
-        sparse_product_routes(usize::MAX, false, false);
+        sparse_product_routes(usize::MAX, false, false, false);
     },
     sparse_products_with_generic_arithmetic,
     {
-        sparse_product_routes(1, true, false);
+        sparse_product_routes(1, true, true, false);
     },
     sparse_products_at_the_table_order_limit,
     {
-        install_selectors(usize::MAX, true);
+        install_selectors(usize::MAX, true, true);
         binary_order_limit();
     }
 );
@@ -363,20 +402,6 @@ fn degree_one_binary_table_matches_generic_sparse_products() {
 
 #[test]
 fn sums_cross_packed_lane_boundaries_in_both_directions() {
-    struct Binary8;
-    impl ConstQuotientConfig<8> for Binary8 {
-        type BaseField = Fp<2>;
-        const MODULUS: [Fp<2>; 8] = [
-            Fp::new(1),
-            Fp::new(0),
-            Fp::new(1),
-            Fp::new(1),
-            Fp::new(1),
-            Fp::new(0),
-            Fp::new(0),
-            Fp::new(0),
-        ];
-    }
     type F = ConstQuotient<8, Binary8>;
     let a = F::new([Fp::one(); 8]);
     let chunk = (1usize << (u64::BITS / 8)) - 2;

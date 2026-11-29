@@ -76,7 +76,7 @@ impl Harness {
         let path = self.root.path().join(format!("{name}.py"));
         let source = format!(
             r#"#!/usr/bin/env python3
-import json, pathlib, shutil, sys, time
+import json, pathlib, shutil, sys
 source = pathlib.Path({template})
 behavior = {behavior:?}
 times = {times:?}
@@ -91,9 +91,10 @@ if behavior == 'ineligible':
 if behavior == 'fail': sys.exit(1)
 if behavior == 'garbage':
     print('not json'); sys.exit(0)
-if behavior == 'sleep': time.sleep(2)
-if behavior == 'one-round' and k >= 2: time.sleep(10)
-if behavior == 'no-round' and k >= 1: time.sleep(10)
+# Use the timeout exit status to report a deadline at a fixed invocation.
+if behavior == 'deadline': sys.exit(124)
+if behavior == 'one-round' and k >= 2: sys.exit(124)
+if behavior == 'no-round' and k >= 1: sys.exit(124)
 if behavior == 'fail-timing' and k > 0: sys.exit(1)
 out = pathlib.Path(args['--out'])
 shutil.copytree(source, out)
@@ -176,7 +177,7 @@ print(json.dumps(reply))
             variants,
             affinity: self.cpus.affinity(Budget::OneCore),
             mode: Mode::Window,
-            deadline: Instant::now() + Duration::from_secs(10),
+            deadline: ChildDeadline::FromStub,
             minimum_ms: 0,
         }
         .measure(self.cell, Budget::OneCore, &self.fixture, self.root.path())
@@ -311,7 +312,7 @@ fn indication_deadline_keeps_one_complete_round() {
         variants: arms,
         affinity: h.cpus.affinity(Budget::OneCore),
         mode: Mode::Indication,
-        deadline: Instant::now() + Duration::from_secs(3),
+        deadline: ChildDeadline::FromStub,
         minimum_ms: 0,
     }
     .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
@@ -341,7 +342,7 @@ fn indication_deadline_before_first_round_has_no_ratio() {
         variants: arms,
         affinity: h.cpus.affinity(Budget::OneCore),
         mode: Mode::Indication,
-        deadline: Instant::now() + Duration::from_secs(2),
+        deadline: ChildDeadline::FromStub,
         minimum_ms: 0,
     }
     .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
@@ -369,7 +370,7 @@ fn window_deadline_after_one_round_remains_incomplete() {
         variants: arms,
         affinity: h.cpus.affinity(Budget::OneCore),
         mode: Mode::Window,
-        deadline: Instant::now() + Duration::from_secs(3),
+        deadline: ChildDeadline::FromStub,
         minimum_ms: 0,
     }
     .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
@@ -517,14 +518,14 @@ fn slow_check_reduces_rounds_and_timing_failure_is_not_complete() {
 #[test]
 fn child_deadline_and_sample_floor_are_enforced() {
     let mut h = Harness::new(Operation::Gemm);
-    let gf2 = h.stub("gf2", "sleep", &[1]);
+    let gf2 = h.stub("gf2", "deadline", &[1]);
     let unit = Engine {
         log: &mut h.log,
         identity: &h.identity,
         variants: vec![gf2],
         affinity: h.cpus.affinity(Budget::OneCore),
         mode: Mode::Window,
-        deadline: Instant::now() + Duration::from_millis(100),
+        deadline: ChildDeadline::FromStub,
         minimum_ms: 0,
     }
     .measure(h.cell, Budget::OneCore, &h.fixture, h.root.path())
@@ -534,16 +535,18 @@ fn child_deadline_and_sample_floor_are_enforced() {
         matches!(&unit.checks[0].outcome, Check::Failed {reason} if reason.contains("deadline exceeded"))
     );
     let gf2 = h.stub("gf2", "good", &[1]);
-    assert!(invoke(
+    let error = invoke(
         &gf2,
         h.cell,
         &h.fixture,
         &h.root.path().join("floor"),
         100,
         &h.cpus.affinity(Budget::OneCore),
-        Instant::now() + Duration::from_secs(2)
+        ChildDeadline::FromStub,
     )
-    .is_err());
+    .err()
+    .expect("a reply below the sample floor must fail");
+    assert_eq!(error.to_string(), "invalid cell or timing in arm reply");
 }
 
 #[test]
