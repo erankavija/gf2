@@ -892,8 +892,8 @@ pub struct OsdCampaign {
 impl OsdCampaign {
     /// Constructs a campaign over an ordered collection of explicit cells.
     ///
-    /// Cell identities must be unique. Cell order controls execution and
-    /// receipt order but does not affect the identity-derived cell seeds.
+    /// Cell identities must be unique. Their order defines the receipt grid
+    /// and default execution order. Each cell's seed derives from its identity.
     ///
     /// # Errors
     ///
@@ -1135,6 +1135,37 @@ where
     M: Fn() -> E + Sync,
     E: FnMut(OsdBlockContext<'_>) -> OsdBlockOutcome,
 {
+    run_osd_campaign_by_priority(
+        checkpoint_path,
+        campaign,
+        max_samples,
+        workers,
+        |_| (),
+        make_evaluator,
+    )
+}
+
+/// Runs [`run_osd_campaign`] in ascending priority-key order. Cells with equal
+/// keys retain their configured order. Priority affects only this invocation's
+/// traversal of pending cells. The serialized grid and the checkpoint identity
+/// retain the configured order.
+///
+/// # Errors
+///
+/// Returns the same validation, evaluator and persistence errors as
+/// [`run_osd_campaign`].
+pub fn run_osd_campaign_by_priority<E, M, K: Ord>(
+    checkpoint_path: impl AsRef<Path>,
+    campaign: &OsdCampaign,
+    max_samples: u64,
+    workers: NonZeroUsize,
+    priority: impl Fn(&OsdCell) -> K,
+    make_evaluator: M,
+) -> Result<OsdCampaignReceipt, OsdCampaignError>
+where
+    M: Fn() -> E + Sync,
+    E: FnMut(OsdBlockContext<'_>) -> OsdBlockOutcome,
+{
     validate_campaign(campaign)?;
     if max_samples == 0 {
         return Err(OsdCampaignError::InvalidConfiguration(
@@ -1170,10 +1201,13 @@ where
     })?;
     let mut invocation_recorded = false;
 
-    for cell in &campaign.cells {
-        if completed.contains(&cell.id) {
-            continue;
-        }
+    let mut pending: Vec<_> = campaign
+        .cells
+        .iter()
+        .filter(|cell| !completed.contains(&cell.id))
+        .collect();
+    pending.sort_by_key(|cell| priority(cell));
+    for cell in pending {
         let resume = latest_resume(&checkpoint.cell_results, &cell.id);
         let run = sample_cell(
             cell,

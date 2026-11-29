@@ -29,6 +29,7 @@ tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", optional = true, features = ["json", "env-filter"] }
 
 [dev-dependencies]
+libm = "0.2"
 gf2-core = { path = "../gf2-core", default-features = false, features = ["rand", "io", "test-support"] }
 gf2-kernels-simd = { path = "../gf2-kernels-simd", features = ["test-support"] }
 proptest = { workspace = true }

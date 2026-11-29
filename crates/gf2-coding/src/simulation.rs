@@ -3435,8 +3435,8 @@ mod tests {
         let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
         assert_eq!(results.points.len(), 1);
         assert!(results.points[0].num_frames > 0);
-        assert!(results.points[0].ber >= 0.0);
-        assert!(results.points[0].bler >= 0.0);
+        assert!((0.0..=1.0).contains(&results.points[0].ber));
+        assert!((0.0..=1.0).contains(&results.points[0].bler));
     }
 
     #[test]
@@ -4290,8 +4290,8 @@ mod tests {
     fn test_run_uncoded_ber_with_channel_matches_legacy_bpsk() {
         let mut config = SimulationConfig::quick_test();
         config.eb_n0_range_db = vec![5.0];
-        config.min_errors = 200;
-        config.max_frames = 200_000;
+        config.min_errors = 4096;
+        config.max_frames = 4096;
         config.rng_seed = Some(0xC0FFEE_u64);
 
         let mut rng_legacy = StdRng::seed_from_u64(config.rng_seed.unwrap());
@@ -4305,22 +4305,14 @@ mod tests {
         assert_eq!(legacy.len(), 1);
         assert_eq!(modem_path.len(), 1);
 
-        let ber_legacy = legacy[0].ber;
-        let ber_modem = modem_path[0].ber;
-
-        assert!(
-            ber_legacy.is_finite() && ber_modem.is_finite(),
-            "both BERs must be finite: legacy={ber_legacy}, modem={ber_modem}",
-        );
-        assert!(
-            ber_legacy > 0.0 && ber_modem > 0.0,
-            "at 5 dB both paths should observe some errors: legacy={ber_legacy}, modem={ber_modem}",
-        );
-        let ratio = ber_modem / ber_legacy;
-        assert!(
-            ratio > 0.6 && ratio < 1.4,
-            "modem BER should track legacy BER within ~40% (got ratio={ratio}: legacy={ber_legacy}, modem={ber_modem})",
-        );
+        // The convenience entry delegates to the same channel loop and both
+        // streams start at the same seed, so counts and subsequent draws agree.
+        let left = &legacy[0];
+        let right = &modem_path[0];
+        assert_eq!(left.num_bits, right.num_bits);
+        assert_eq!(left.num_bit_errors, right.num_bit_errors);
+        assert_eq!(left.ber.to_bits(), right.ber.to_bits());
+        assert_eq!(rng_legacy.gen::<u64>(), rng_modem.gen::<u64>());
     }
 
     #[test]
@@ -4452,24 +4444,7 @@ mod tests {
                 prop_assert!(count_bit_errors(&a, &b) <= len);
             }
 
-            #[test]
-            fn prop_ber_between_zero_and_one(
-                num_bit_errors in 0usize..1000,
-                num_bits in 1usize..10000,
-            ) {
-                let ber = num_bit_errors as f64 / num_bits as f64;
-                prop_assert!(ber >= 0.0);
-                // BER can exceed 1.0 if errors > bits (e.g., random decode)
-            }
 
-            #[test]
-            fn prop_bler_between_zero_and_one(
-                num_block_errors in 0usize..100,
-                num_frames in 1usize..1000,
-            ) {
-                let bler = num_block_errors as f64 / num_frames as f64;
-                prop_assert!(bler >= 0.0);
-            }
         }
     }
 

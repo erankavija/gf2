@@ -1,7 +1,10 @@
 //! 5G NR LDPC BICM preset: a typestate fluent builder over the graph API.
 //! [`Pipeline::nr_5g`](crate::Pipeline::nr_5g) returns a
-//! `Builder<NeedsBaseGraph>`. The built pipeline carries no run plan; drive it
-//! with [`TopologyExecutor::run`](crate::TopologyExecutor::run).
+//! `Builder<NeedsBaseGraph>`. [`Pipeline::run`] drives its configured Es/N0 sweep.
+//! Set the points and frame budget through [`Pipeline::config_mut`]. For a
+//! resumable sweep, set a checkpoint directory and use
+//! [`Pipeline::run_checkpointed`]. [`TopologyExecutor::run`](crate::TopologyExecutor::run)
+//! processes a supplied batch at the Es/N0 specified by [`Builder::channel`].
 //!
 //! # Setter order
 //!
@@ -30,7 +33,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gf2_coding::ldpc::nr_5g::{lifting_set_index, max_payload_for_lifting};
+use gf2_coding::ldpc::nr_5g::{lifting_set_index, max_payload_for_lifting, Nr5gRateMatchedCode};
 use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
 use gf2_coding::modem::DemapMethod;
 
@@ -82,7 +85,7 @@ pub enum Nr5gRate {
 }
 
 impl Nr5gRate {
-    fn num_den(self) -> (usize, usize) {
+    pub(crate) fn num_den(self) -> (usize, usize) {
         match self {
             Nr5gRate::R1_3 => (1, 3),
             Nr5gRate::R1_2 => (1, 2),
@@ -450,9 +453,7 @@ impl Builder<Ready> {
     ///
     /// # Complexity
     ///
-    /// Dominated by the rate-matched mother-code construction
-    /// ([`QuasiCyclicLdpc::nr_5g_rate_matched`]: RREF on the `N_b * Z`-column
-    /// parity-check matrix).
+    /// Builds the rate-matched code once and shares it across sweep points.
     pub fn build(self) -> Result<Pipeline, BuildError> {
         // The required fields are `Some` by typestate.
         let base_graph = self.cfg_base_graph.expect("base graph set before Ready");
@@ -536,7 +537,7 @@ impl Builder<Ready> {
             });
         }
 
-        let demap_noise_var = channel.validate()?;
+        channel.validate()?;
         let code = Arc::new(QuasiCyclicLdpc::nr_5g_rate_matched(
             base_graph.number(),
             target_n,
@@ -555,30 +556,6 @@ impl Builder<Ready> {
             });
         }
 
-        let mut chain = Chain::new();
-        let ids = [
-            chain.add(erase(Nr5gEncode::new(code.clone()))),
-            chain.add(erase(Nr5gBitInterleave::new(q_m))),
-            chain.add(erase(NrGrayQamMap::new(q_m))),
-            chain.add(channel.into_stage(q_m)),
-            chain.add(erase(NrGrayQamDemap::with_noise_var(
-                q_m,
-                demap,
-                demap_noise_var,
-            ))),
-            chain.add(erase(Nr5gLlrDeinterleave::new(q_m))),
-            chain.add(erase(Nr5gDecode::with_algorithm(
-                code,
-                decoder.algorithm,
-                decoder.max_iterations,
-            ))),
-        ];
-        for pair in ids.windows(2) {
-            chain
-                .connect(pair[0], pair[1])
-                .expect("consecutive 5G NR chain stages are type-compatible");
-        }
-
         let config = PipelineConfig {
             seed: self.cfg_seed,
             esn0_db_points: Vec::new(),
@@ -593,6 +570,87 @@ impl Builder<Ready> {
             diagnostic_dump_dir: None,
             inject_gpu_oom_modulus: None,
         };
+
+        let plan = Nr5gRunPlan {
+            base_graph,
+            lifting_size: z,
+            rate,
+            modulation,
+            decoder,
+            demap,
+        };
+        let mut pipeline = plan.build_point(code, channel, config)?;
+        pipeline.set_run_plan(crate::executor::RunPlan::Nr5g(plan));
+        Ok(pipeline)
+    }
+}
+
+/// The code, modulation and decoder used at every Es/N0 of an NR sweep.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Nr5gRunPlan {
+    pub(crate) base_graph: BaseGraph,
+    pub(crate) lifting_size: usize,
+    pub(crate) rate: Nr5gRate,
+    pub(crate) modulation: NrModulation,
+    pub(crate) decoder: Nr5gDecoderConfig,
+    pub(crate) demap: DemapMethod,
+}
+
+impl Nr5gRunPlan {
+    pub(crate) fn message_bits(&self) -> usize {
+        max_payload_for_lifting(self.base_graph.number(), self.lifting_size)
+    }
+
+    pub(crate) fn point_pipeline(
+        &self,
+        original: &Pipeline,
+        es_n0_db: f64,
+    ) -> Result<Pipeline, BuildError> {
+        let encoder = original
+            .stages()
+            .iter()
+            .find_map(|stage| stage.stage_as_any()?.downcast_ref::<Nr5gEncode>())
+            .ok_or_else(|| BuildError::ExecutionValidation {
+                reason: "the NR run plan requires an NR encoder".into(),
+            })?;
+        self.build_point(
+            encoder.shared_code(),
+            Channel::awgn(es_n0_db as f32),
+            original.config().clone(),
+        )
+    }
+
+    fn build_point(
+        &self,
+        code: Arc<Nr5gRateMatchedCode>,
+        channel: Channel,
+        config: PipelineConfig,
+    ) -> Result<Pipeline, BuildError> {
+        let q_m = self.modulation.bits_per_symbol();
+        let demap_noise_var = channel.validate()?;
+        let mut chain = Chain::new();
+        let ids = [
+            chain.add(erase(Nr5gEncode::new(code.clone()))),
+            chain.add(erase(Nr5gBitInterleave::new(q_m))),
+            chain.add(erase(NrGrayQamMap::new(q_m))),
+            chain.add(channel.into_stage(q_m)),
+            chain.add(erase(NrGrayQamDemap::with_noise_var(
+                q_m,
+                self.demap,
+                demap_noise_var,
+            ))),
+            chain.add(erase(Nr5gLlrDeinterleave::new(q_m))),
+            chain.add(erase(Nr5gDecode::with_algorithm(
+                code,
+                self.decoder.algorithm,
+                self.decoder.max_iterations,
+            ))),
+        ];
+        for pair in ids.windows(2) {
+            chain
+                .connect(pair[0], pair[1])
+                .expect("consecutive 5G NR chain stages are type-compatible");
+        }
 
         chain.with_config(config).build()
     }
@@ -626,63 +684,28 @@ impl Pipeline {
     ///
     /// # Examples
     ///
-    /// The BG1 / `Z` = 384 / rate-1/2 chain driven through
-    /// [`TopologyExecutor::run`](crate::TopologyExecutor::run): one QPSK frame
-    /// at 6 dB Es/N0 decodes back to the transmitted message.
+    /// Run two QPSK points using the same rate-matched BG2 code.
     ///
     /// ```
-    /// use std::num::NonZeroUsize;
-    /// use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch};
+    /// use gf2_coding::modem::DemapMethod;
     /// use gf2_sim::presets::nr_5g::{
     ///     BaseGraph, Channel, Nr5gDecoderConfig, Nr5gRate, NrModulation,
     /// };
-    /// use gf2_sim::stage::TypedBatch;
-    /// use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
-    /// use gf2_coding::ldpc::nr_5g::lifting_set_index;
-    /// use gf2_coding::modem::DemapMethod;
-    /// use gf2_core::BitVec;
+    /// use gf2_sim::Pipeline;
     ///
-    /// // Z = 384 belongs to lifting set i_LS = 1 (the a = 3 set of TS 38.212
-    /// // Table 5.3.2-1: 384 = 3 * 2^7) — derive the index, don't hardcode it.
-    /// let i_ls = lifting_set_index(384).expect("384 is a valid lifting size");
-    /// assert_eq!(i_ls, 1);
-    ///
-    /// let pipeline = Pipeline::nr_5g()
-    ///     .base_graph(BaseGraph::Bg1)
-    ///     .lifting_set(i_ls)
-    ///     .lifting_size(384)
-    ///     .rate(Nr5gRate::R1_2)
-    ///     .decoder(Nr5gDecoderConfig::normalized_min_sum(25))
+    /// let mut pipeline = Pipeline::nr_5g()
+    ///     .base_graph(BaseGraph::Bg2)
+    ///     .lifting_size(52)
+    ///     .rate(Nr5gRate::R1_3)
+    ///     .decoder(Nr5gDecoderConfig::normalized_min_sum(12))
     ///     .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-    ///     .channel(Channel::awgn(6.0))
-    ///     .seed(0x5697_4242)
-    ///     .build()
-    ///     .expect("BG1 / Z = 384 / rate 1/2 / QPSK builds");
-    /// assert_eq!(pipeline.stage_count(), 7);
-    ///
-    /// // BG1 full payload at Z = 384: k = 22 * 384 = 8448 message bits.
-    /// let k = 22 * 384;
-    /// let mut msg = BitVec::with_capacity(k);
-    /// for i in 0..k {
-    ///     msg.push_bit(i % 5 < 2);
-    /// }
-    ///
-    /// // Drive one frame end-to-end (encode → … → decode) through the
-    /// // generic per-stage executor.
-    /// let sched = Scheduler::new(NonZeroUsize::new(2).unwrap(), false, 42);
-    /// let out = TopologyExecutor::run(
-    ///     &pipeline,
-    ///     &sched,
-    ///     Box::new(BitPackedBatch::new(vec![msg.clone()])),
-    /// )
-    /// .expect("the 5G NR chain runs to completion")
-    /// .into_single()
-    /// .expect("a linear chain has exactly one sink");
-    /// let decoded = out
-    ///     .as_any()
-    ///     .downcast_ref::<HardDecisionBatch>()
-    ///     .expect("the chain ends in recovered message bits");
-    /// assert_eq!(decoded.frames[0], msg, "the chain recovers the message");
+    ///     .channel(Channel::awgn(3.0))
+    ///     .seed(42)
+    ///     .build().unwrap();
+    /// pipeline.config_mut().esn0_db_points = vec![2.0, 3.0];
+    /// pipeline.config_mut().max_frames = 4;
+    /// let results = pipeline.run().unwrap();
+    /// assert_eq!(results.per_point.len(), 2);
     /// ```
     #[must_use]
     pub fn nr_5g() -> Builder<NeedsBaseGraph> {
@@ -729,6 +752,18 @@ mod tests {
         assert_eq!(
             pipeline.config().checkpoint_dir.as_deref(),
             Some(dir.as_path())
+        );
+    }
+
+    #[test]
+    fn checkpoint_identity_includes_nr_decoder_settings() {
+        let pipeline = small_builder().build().unwrap();
+        let mut other = small_builder();
+        other.cfg_decoder = Some(Nr5gDecoderConfig::normalized_min_sum(1));
+        let other = other.build().unwrap();
+        assert_ne!(
+            crate::snr_checkpoint::pipeline_config_hash(&pipeline),
+            crate::snr_checkpoint::pipeline_config_hash(&other),
         );
     }
 
