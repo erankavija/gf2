@@ -417,7 +417,7 @@ static int run_smoke(uint64_t master_seed) {
 /* ──────────────── main: argument parsing + sweep ───────────────────── */
 
 static int dense_main(int argc, char** argv, int option) {
-    uint64_t seed = UINT64_C(0xC0FFEE);
+    uint64_t seed = DENSE_CELL_DEFAULT_SEED;
     if (strcmp(argv[option], "--dense-list") == 0) {
         if (argc != 2) return 2;
         for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); ++i)
@@ -430,7 +430,7 @@ static int dense_main(int argc, char** argv, int option) {
     if (option != 1 && !(argc == 7 && option == 3)) return 2;
     if (argc == 7) {
         char** arg = argv + (option == 1 ? 5 : 1);
-        if (strcmp(arg[0], "--seed") || !cell_arg_u64(arg[1], &seed)) return 2;
+        if (strcmp(arg[0], "--seed") || !dense_cell_seed_parse(arg[1], &seed)) return 2;
     }
     uint64_t field;
     size_t n;
