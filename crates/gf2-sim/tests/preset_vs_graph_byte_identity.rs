@@ -4,10 +4,9 @@
 //! through `TopologyExecutor::run_dvb_t2_snr_point` at a fixed seed. Every leg
 //! runs at a waterfall Es/N0 where `0 < errors < frames`.
 //!
-//! The 5G NR preset (`Pipeline::nr_5g`) and its hand-wired `Chain` have no
-//! sweep entry point: one batch of seeded messages is folded through each
-//! pipeline's stages for the decoded frames and the same four columns, and
-//! run through `TopologyExecutor::run` at one worker and at the pool size.
+//! For 5G NR, the preset and its hand-wired chain process the same batch of
+//! seeded messages. The stage fold checks decoded frames and counters, and
+//! `TopologyExecutor::run` checks the outputs at one worker and at the pool size.
 
 mod common;
 

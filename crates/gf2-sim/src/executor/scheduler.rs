@@ -124,19 +124,11 @@ impl OverlapTimeline {
     }
 }
 
-/// How a built [`Pipeline`] is run: the parameters the scheduler needs to drive
-/// frames. The DVB-T2 BICM preset is the only run plan.
-///
-/// Attached to the [`Pipeline`] by the preset builder ([`Pipeline::dvb_t2`]) so
-/// [`Pipeline::run`] can reconstruct the [`DvbT2BicmFrameSim`] kernel per SNR
-/// point. Stage routing is separate: the scheduler walks the type-erased stage
-/// list by execution class, while the per-frame CPU work runs through this
-/// plan's frame kernel.
-///
-/// [`Pipeline::dvb_t2`]: crate::Pipeline::dvb_t2
-/// [`Pipeline::run`]: crate::Pipeline::run
+/// Preset parameters used by the scheduler to run each SNR point of a sweep.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RunPlan {
+    /// A 5G NR LDPC BICM-AWGN run over the preset topology.
+    Nr5g(crate::presets::nr_5g::Nr5gRunPlan),
     /// A DVB-T2 BICM-AWGN run over the Normal FECFRAME.
     Dvbt2 {
         /// The LDPC code rate.
@@ -378,12 +370,42 @@ impl Scheduler {
         dump_dir: &std::path::Path,
         inject_oom_modulus: Option<u64>,
     ) -> Result<WorkerCounters, StageError> {
-        let RunPlan::Dvbt2 {
-            rate,
-            modulation,
-            decoder,
-            demap,
-        } = plan;
+        let (rate, modulation, decoder, demap) = match plan {
+            RunPlan::Dvbt2 {
+                rate,
+                modulation,
+                decoder,
+                demap,
+            } => (rate, modulation, decoder, demap),
+            RunPlan::Nr5g(plan) => {
+                let point = super::topology::NrPoint::new(plan, pipeline, es_n0_db)?;
+                let config = pipeline.config();
+                let chunk = if config.target_errors > 0 && config.heartbeat_every_frames > 0 {
+                    usize::try_from(config.heartbeat_every_frames).unwrap_or(usize::MAX)
+                } else {
+                    max_frames.max(1)
+                };
+                return self.rayon_pool.install(|| {
+                    let mut total = WorkerCounters::default();
+                    for start in (0..max_frames).step_by(chunk) {
+                        let range = start..start.saturating_add(chunk).min(max_frames);
+                        let part = crate::parallel::try_run_snr_point_range(
+                            config.seed,
+                            snr_idx,
+                            range,
+                            config.parallelism,
+                            || point.worker_scratch(),
+                            |g, ctx, scratch| point.frame(self, snr_idx, g, ctx, scratch),
+                        )?;
+                        total = WorkerCounters::reduce_in_worker_order(&[total, part.counters]);
+                        if config.target_errors > 0 && total.errors >= config.target_errors {
+                            break;
+                        }
+                    }
+                    Ok(total)
+                });
+            }
+        };
         let template = DvbT2BicmFrameSim::new(rate, modulation, es_n0_db, decoder, demap);
 
         #[cfg(feature = "hip")]

@@ -123,9 +123,9 @@ fn axis4_non_gray_spec() -> ModemSpec<f64> {
         ])
         .labels(vec![
             LabelWord::new(0b00, 2),
+            LabelWord::new(0b01, 2),
             LabelWord::new(0b10, 2),
             LabelWord::new(0b11, 2),
-            LabelWord::new(0b01, 2),
         ])
         .normalization(Normalization::UnitAverageSymbolEnergy)
         .build()

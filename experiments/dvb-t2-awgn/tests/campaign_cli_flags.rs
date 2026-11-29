@@ -299,119 +299,7 @@ fn cli_calibrate_writes_calibration_csv() {
     );
 }
 
-#[test]
-#[ignore = "sim: kill/resume campaign subprocess smoke for checkpoint byte-identity"]
-fn cli_resume_byte_identical_to_uninterrupted() {
-    use std::time::Duration;
-
-    let (_ref_dir_scratch, ref_dir) = output_dir("cli-resume-ref");
-    let ref_status = Command::new(binary_path())
-        .args([
-            "--rate",
-            "1/2",
-            "--modulation",
-            "16qam",
-            "--esn0-range",
-            "6.25:6.25:0.5",
-            "--max-frames",
-            "8",
-            "--target-errors",
-            "1000",
-            "--decoder",
-            "sumproduct",
-            "--demap",
-            "exactlogmap",
-            "--output-dir",
-            &ref_dir,
-            "--seed",
-            "42",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("spawn reference campaign");
-    assert!(ref_status.success(), "reference run must succeed");
-    let ref_csv = std::fs::read_to_string(format!("{ref_dir}/curve_1_2_16qam.csv"))
-        .expect("reference curve CSV");
-    let ref_rows = parse_det_rows(&ref_csv);
-    assert_eq!(ref_rows.len(), 1, "one SNR point");
-
-    let (_int_dir_scratch, int_dir) = output_dir("cli-resume-int");
-    let mut child = Command::new(binary_path())
-        .args([
-            "--rate",
-            "1/2",
-            "--modulation",
-            "16qam",
-            "--esn0-range",
-            "6.25:6.25:0.5",
-            "--max-frames",
-            "8",
-            "--target-errors",
-            "1000",
-            "--decoder",
-            "sumproduct",
-            "--demap",
-            "exactlogmap",
-            "--output-dir",
-            &int_dir,
-            "--seed",
-            "42",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn interrupted campaign");
-    std::thread::sleep(Duration::from_millis(500));
-    let pid = child.id();
-    #[cfg(unix)]
-    {
-        let _ = std::process::Command::new("kill")
-            .args(["-INT", &pid.to_string()])
-            .status();
-    }
-    let _ = child.wait();
-
-    let resume_status = Command::new(binary_path())
-        .args([
-            "--rate",
-            "1/2",
-            "--modulation",
-            "16qam",
-            "--esn0-range",
-            "6.25:6.25:0.5",
-            "--max-frames",
-            "8",
-            "--target-errors",
-            "1000",
-            "--decoder",
-            "sumproduct",
-            "--demap",
-            "exactlogmap",
-            "--output-dir",
-            &int_dir,
-            "--seed",
-            "42",
-            "--resume",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("spawn resumed campaign");
-    assert!(resume_status.success(), "resumed run must succeed");
-
-    let res_csv = std::fs::read_to_string(format!("{int_dir}/curve_1_2_16qam.csv"))
-        .expect("resumed curve CSV");
-    let res_rows = parse_det_rows(&res_csv);
-    assert_eq!(res_rows.len(), 1, "one SNR point");
-
-    assert_eq!(
-        ref_rows, res_rows,
-        "resumed run must be byte-identical to the reference on \
-         fer/frames/errors/mean_iters (§11 CPU-only contract)"
-    );
-}
-
+#[cfg(unix)]
 fn parse_det_rows(csv: &str) -> Vec<DetRow> {
     csv.lines()
         .skip(1)
@@ -430,6 +318,7 @@ fn parse_det_rows(csv: &str) -> Vec<DetRow> {
         .collect()
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq)]
 struct DetRow {
     es_n0_db: String,
@@ -454,6 +343,7 @@ fn event_line_indices(jsonl: &str, event_type: &str) -> Vec<usize> {
     idxs
 }
 
+#[cfg(unix)]
 fn completed_point_keys(jsonl: &str) -> Vec<String> {
     let mut keys = Vec::new();
     for (i, line) in jsonl.lines().enumerate() {
@@ -553,6 +443,7 @@ fn cli_snr_point_completed_emitted_live_during_sweep() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "sim: multi-SNR kill/resume campaign subprocess for checkpoint byte-identity"]
 fn cli_multi_snr_resume_skips_completed_points() {
@@ -633,14 +524,15 @@ fn cli_multi_snr_resume_skips_completed_points() {
 
     let ckpt_before = std::fs::read(&first_ckpt).expect("read snr_0000.json before interrupt");
 
-    let pid = child.id();
-    #[cfg(unix)]
-    {
-        let _ = std::process::Command::new("kill")
-            .args(["-INT", &pid.to_string()])
-            .status();
-    }
-    let _ = child.wait();
+    let signal = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("send SIGINT to the live campaign");
+    assert!(signal.success());
+    assert_eq!(
+        child.wait().expect("wait for graceful interruption").code(),
+        Some(0)
+    );
 
     assert!(
         std::path::Path::new(&first_ckpt).exists(),

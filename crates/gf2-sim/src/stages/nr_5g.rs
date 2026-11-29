@@ -35,6 +35,10 @@ impl Nr5gEncode {
         Self { code }
     }
 
+    pub(crate) fn shared_code(&self) -> Arc<Nr5gRateMatchedCode> {
+        Arc::clone(&self.code)
+    }
+
     /// The message length `k` (= `target_k`) this stage encodes.
     #[inline]
     #[must_use]
