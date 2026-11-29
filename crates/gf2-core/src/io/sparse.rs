@@ -657,7 +657,7 @@ mod tests {
             let edges: Vec<_> = (0..9).map(|i| (i / 5, i % 5)).collect();
             let sparse = SpBitMatrix::from_coo_deduplicated(2, 5, &edges);
             let dual = SpBitMatrixDual::from_coo_deduplicated(2, 5, &edges);
-            ARRAY_BYTE_LIMIT.set(8 * size_of::<usize>());
+            ARRAY_BYTE_LIMIT.set(size_of::<[usize; 8]>());
             for format in [Binary, Text] {
                 let mut coo_bytes = Vec::new();
                 let mut dual_bytes = Vec::new();
