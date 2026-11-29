@@ -2447,13 +2447,11 @@ impl SimulationRunner {
     ///
     /// ```
     /// use gf2_coding::simulation::{SimulationRunner, BpskAwgnChannel, SimulationConfig};
-    /// use gf2_coding::grand::{OrbGrand, OrbGrandConfig};
+    /// use gf2_coding::osd::{GeneratorMatrixOsdDecoder, OsdConfig};
     /// use gf2_coding::linear::LinearBlockCode;
-    /// use gf2_coding::traits::GeneratorMatrixAccess;
     ///
     /// let code = LinearBlockCode::hamming(3);
-    /// let h = code.parity_check().unwrap().clone();
-    /// let decoder = OrbGrand::new(h, OrbGrandConfig::default());
+    /// let decoder = GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1));
     /// let channel = BpskAwgnChannel;
     /// let mut config = SimulationConfig::quick_test();
     /// config.eb_n0_range_db = vec![6.0];
