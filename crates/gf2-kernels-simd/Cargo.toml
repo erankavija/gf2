@@ -13,6 +13,10 @@ crate-type = ["rlib"]
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(gf2_tuning_baked)'] }
 
+[[example]]
+name = "compare_packed7"
+required-features = ["test-support"]
+
 [features]
 default = []
 # Gate no code; backend selection is runtime detection.
