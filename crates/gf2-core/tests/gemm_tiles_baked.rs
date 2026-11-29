@@ -11,7 +11,7 @@ mod support;
 use gf2_core::field::matrix::{
     gemm, gemm_tile_observations, reset_gemm_tile_observations, FieldMatrix, GemmTileSite,
 };
-use gf2_core::field::triangular::trtrm;
+use gf2_core::field::triangular::{trtri_upper, trtrm};
 use gf2_core::gfp::Fp;
 use gf2_core::tuning;
 
@@ -33,8 +33,14 @@ support::fresh_tuning_test!(baked_tiles_reach_all_seven_blocked_loops, {
     let b = FieldMatrix::<F>::identity(2);
     assert_eq!(gemm(&a, &b), a);
 
-    // One recursive trtrm level reaches gemm_into_view, gemm_axpy_into_view,
-    // and the implicit-diagonal gemm_axpy_into_view_diag loop.
+    // Recursive triangular inversion reaches gemm_into_view.
+    let mut upper = FieldMatrix::<F>::identity(9);
+    upper.set(0, 8, F::new(2));
+    let original = upper.clone();
+    trtri_upper(upper.submat_mut(.., ..));
+    assert_eq!(gemm(&original, &upper), FieldMatrix::<F>::identity(9));
+
+    // The triangular product reaches both accumulating view loops.
     let mut l = FieldMatrix::<F>::identity(9);
     let u = FieldMatrix::<F>::identity(9);
     trtrm(l.submat_mut(.., ..), u.submat(.., ..));
