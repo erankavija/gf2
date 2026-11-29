@@ -4,6 +4,19 @@
 #include "cell_args.h"
 
 enum { DENSE_CELL_MAX_ORDER = 4096 };
+#define DENSE_CELL_DEFAULT_SEED UINT64_C(0xC0FFEE)
+
+/* Dense cells take an effective seed directly, as decimal or 0x hex. */
+static inline int dense_cell_seed_parse(const char* input, uint64_t* output) {
+    if (input[0] != '0' || (input[1] != 'x' && input[1] != 'X'))
+        return cell_arg_u64(input, output);
+    char* end = NULL;
+    errno = 0;
+    const uintmax_t value = strtoumax(input, &end, 16);
+    if (*end || errno || value > UINT64_MAX) return 0;
+    *output = (uint64_t)value;
+    return 1;
+}
 
 /* Parse FIELD_ID and N. The driver decides which fields and operations it
  * supports. Return 0 on malformed arguments, leaving outputs unchanged. */

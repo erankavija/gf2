@@ -197,13 +197,19 @@ that use a container also enforce the supplied
 when that deadline expires.
 
 `bash benchmarks/reference-window.sh --dense --flint FLINT` runs
-the FLINT order-4096 slice. Inspect it without invoking a cell with
-`python3 benchmarks/reference-window.py --dense-list --flint FLINT`.
-The slice includes RREF, inversion, one-column solve, characteristic
-polynomial and matrix minimal polynomial over the existing prime
-fields. Its timing covers one native operation. Inversion or solve
-on a singular seeded input reports `singular` with an empty timing
-column.
+the selected order-4096 cells. Supply any combination of established
+dense driver paths. Inspect their operation and field selections
+with `python3 benchmarks/reference-window.py --dense-list --flint FLINT`
+and the same driver options. The FLINT slice includes RREF, inversion,
+one-column solve, characteristic polynomial, and matrix minimal
+polynomial over its existing prime fields. The table distinguishes
+REF from RREF. Each timing covers one native operation. Inversion
+or solve on a singular seeded input reports `singular` with an empty
+timing column. The launcher explicitly passes the effective seed to
+each selected input generator and checks it against completed rows.
+`--seed` overrides the dense default of `0xC0FFEE`. A common seed
+starts the same stream. Matching matrix entries also require matching
+draw order, residue encoding, and any driver-specific preconditioning.
 
 ## Gate coverage
 

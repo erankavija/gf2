@@ -40,6 +40,26 @@ BINARY = {
     0x100008299: ("Gf2m32_0x100008299", "GF(2^32)", ("ntl",)),
 }
 
+# Operation tokens mirror each native manifest. Legacy CSV aliases are
+# validated below before the more precise planned name is printed.
+DENSE = {
+    "fflas": {p: ("pluq", "ref", "invert", "solve", "charpoly") for p in PRIME},
+    "flint": {p: ("rref", "invert", "solve", "charpoly", "minpoly") for p in check["SHARED_PRIMES"]},
+    "m4ri": {2: ("rref", "pluq", "invert", "solve")},
+    "m4rie": {p: ("pluq", "rref", "invert") for p in (0x13, 0x11D, 0x1002D)},
+    "ntl": {
+        **{p: ("ref", "invert", "solve", "charpoly") for p in check["SHARED_PRIMES"]},
+        0x100008299: ("ref", "invert", "solve"),
+    },
+}
+
+DENSE_DEFAULT_SEED = 0xC0FFEE
+
+DENSE_CSV_OP = {
+    ("flint", "rref"): "echelon",
+    ("m4ri", "rref"): "echelon",
+}
+
 # The native loops use one thread and one measured call. The external deadline
 # also covers native initialization, input generation and output cleanup.
 ENV = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", RAYON_NUM_THREADS="1")
@@ -113,31 +133,44 @@ def criterion_ns(output_dir, benchmark_id):
 
 def native_sample(output, lib, op, field, m, k, n, regime, seed):
     row, = csv.reader(output.splitlines())
-    native_op = "echelon" if op == "rref" else op
+    native_op = DENSE_CSV_OP.get((lib, op), op)
     native_lib = "fflas-ffpack" if lib == "fflas" else lib
-    if row[:7] != [native_lib, native_op, field, str(m), str(k), str(n), regime]:
+    if len(row) != 10 or row[:7] != [native_lib, native_op, field, str(m), str(k), str(n), regime]:
         raise ValueError(f"unexpected native row {row!r}")
     observed_seed = int(row[7])
-    if seed is not None and observed_seed != seed:
+    if not 0 <= observed_seed < 2**64 or (seed is not None and observed_seed != seed):
         raise ValueError(f"unexpected native seed {observed_seed!r}")
     return int(row[8]), observed_seed
 
 
-def plan_flint(flint):
+def effective_seed(value):
+    if re.fullmatch(r"[0-9]+", value):
+        seed = int(value, 10)
+    elif re.fullmatch(r"0[xX][0-9a-fA-F]+", value):
+        seed = int(value, 16)
+    else:
+        raise argparse.ArgumentTypeError("seed must be unsigned decimal or 0x hexadecimal")
+    if seed >= 2**64:
+        raise argparse.ArgumentTypeError("seed exceeds uint64_t")
+    return seed
+
+
+def plan_dense(references, seed):
     plan = []
-    descriptors = [line.split(",") for line in run(flint, "--dense-list")]
-    expected = {
-        (op, str(p), "4096")
-        for op in ("rref", "invert", "solve", "charpoly", "minpoly")
-        for p in check["SHARED_PRIMES"]
-    }
-    if len(descriptors) != len(expected) or set(map(tuple, descriptors)) != expected:
-        raise ValueError("unexpected FLINT dense cell list")
-    for op, p, order in descriptors:
-        label = PRIME[int(p)][1]
-        n = int(order)
-        plan.append(("flint", op, label, n, n, n, None,
-                     [flint, "--dense-cell", op, p, order], None))
+    for driver, fields in DENSE.items():
+        binary = references[driver]
+        if not binary:
+            continue
+        descriptors = [line.split(",") for line in run(binary, "--dense-list")]
+        expected = {(op, str(p), "4096") for p, operations in fields.items() for op in operations}
+        if len(descriptors) != len(expected) or set(map(tuple, descriptors)) != expected:
+            raise ValueError(f"unexpected {driver} dense cell list")
+        for op, p, order in descriptors:
+            field_id = int(p)
+            label = (PRIME if field_id in PRIME else BINARY)[field_id][1]
+            n = int(order)
+            plan.append((driver, op, label, n, n, n, seed,
+                         [binary, "--dense-cell", op, p, order, "--seed", str(seed)], None))
     return plan
 
 
@@ -178,9 +211,10 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--list", action="store_true", help="validate and print commands without timing")
     mode.add_argument("--window", action="store_true", help="qualify and time the complete rectangle grid")
-    mode.add_argument("--dense-list", action="store_true", help="validate and print FLINT 4096 commands")
-    mode.add_argument("--dense-window", action="store_true", help="time the FLINT 4096 cells")
+    mode.add_argument("--dense-list", action="store_true", help="validate and print requested 4096 commands")
+    mode.add_argument("--dense-window", action="store_true", help="time the requested 4096 cells")
     parser.add_argument("--budget", type=int, default=30, help="outer wall deadline in seconds per cell")
+    parser.add_argument("--seed", type=effective_seed, help="effective dense-cell seed (default 0xC0FFEE)")
     args = parser.parse_args()
     if args.budget < 1:
         parser.error("--budget must be positive")
@@ -189,10 +223,15 @@ def main():
     refs = vars(args)
     dense = args.dense_list or args.dense_window
     if dense:
-        if not args.flint:
-            parser.error("provide --flint for the dense cells")
-        plan = plan_flint(args.flint)
+        unpaired = [driver for driver in ("fflas", "m4ri", "m4rie", "flint", "ntl")
+                    if refs[driver] and driver not in DENSE]
+        if unpaired or not any(refs[driver] for driver in DENSE):
+            parser.error("provide only established dense driver options: " + ", ".join(DENSE))
+        seed = DENSE_DEFAULT_SEED if args.seed is None else args.seed
+        plan = plan_dense(refs, seed)
     else:
+        if args.seed is not None:
+            parser.error("--seed applies to the dense cells; rectangles use their paired seeds")
         if not args.rust or not all(refs[driver] for driver in ("fflas", "flint", "ntl", "m4ri", "m4rie")):
             parser.error("provide the Rust executable and all five reference drivers")
         plan = plan_rectangles(args.rust, refs)

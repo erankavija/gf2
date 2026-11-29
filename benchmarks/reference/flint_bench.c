@@ -52,6 +52,7 @@
 #include <flint/nmod_poly.h>
 #include <flint/nmod_vec.h>
 
+#include "dense_cell_args.h"
 #include "rect_gemm.h"
 #include "seed_helpers.h"
 
@@ -431,28 +432,22 @@ static void run_field(ulong p, const char* field_label,
 
 static const char* DENSE_OPS[] = {"rref", "invert", "solve", "charpoly", "minpoly"};
 static const ulong DENSE_PRIMES[] = {7, 251, 65521, 2147483647};
-#define DENSE_ORDER 4096
 
 static int run_dense_cell(const char* op, const char* prime, const char* order,
-                          uint64_t master_seed) {
-    char* end;
-    errno = 0;
-    const ulong p = strtoul(prime, &end, 10);
-    const char* label = rect_gemm_prime_label(p);
-    if (errno || !label || *end || *prime < '0' || *prime > '9') return 2;
-    errno = 0;
-    const slong n = strtol(order, &end, 10);
-    if (errno || n < 1 || n > DENSE_ORDER || *end || *order < '0' || *order > '9') return 2;
+                          uint64_t seed) {
+    uint64_t field_id;
+    size_t order_value;
+    if (!dense_cell_parse(prime, order, &field_id, &order_value)) return 2;
+    const char* label = rect_gemm_prime_label(field_id);
+    if (!label) return 2;
+    const ulong p = (ulong)field_id;
+    const slong n = (slong)order_value;
 
     size_t index = 0;
     while (index < sizeof(DENSE_OPS) / sizeof(*DENSE_OPS) && strcmp(op, DENSE_OPS[index]))
         ++index;
     if (index == sizeof(DENSE_OPS) / sizeof(*DENSE_OPS)) return 2;
 
-    // Continue the existing operation-tag seed domains. Small qualification
-    // inputs use the first size index. The fourth dense order uses index 3.
-    const char* tag = index == 0 ? "echelon" : op;
-    const uint64_t seed = derive_seed(master_seed, tag, index + 2, n == DENSE_ORDER ? 3 : 0, 0);
     switch (index) {
         case 0: bench_rref(label, n, p, seed, 0, 1); break;
         case 1: return bench_inv(label, n, p, seed, 0, 1, 1);
@@ -468,6 +463,7 @@ int main(int argc, char** argv) {
     const char* dense_op = NULL;
     const char* dense_prime = NULL;
     const char* dense_order = NULL;
+    const char* seed_arg = NULL;
     int dense_list = 0;
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
@@ -477,7 +473,8 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
-            master_seed = (uint64_t)strtoull(argv[++i], NULL, 0);
+            seed_arg = argv[++i];
+            master_seed = (uint64_t)strtoull(seed_arg, NULL, 0);
         } else if (strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
             warmup = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
@@ -514,10 +511,15 @@ int main(int argc, char** argv) {
         if (dense_list) {
             for (size_t p = 0; p < sizeof(DENSE_PRIMES) / sizeof(*DENSE_PRIMES); ++p)
                 for (size_t op = 0; op < sizeof(DENSE_OPS) / sizeof(*DENSE_OPS); ++op)
-                    printf("%s,%lu,%d\n", DENSE_OPS[op], DENSE_PRIMES[p], DENSE_ORDER);
+                    printf("%s,%lu,%d\n", DENSE_OPS[op], DENSE_PRIMES[p], DENSE_CELL_MAX_ORDER);
             return 0;
         }
-        int status = run_dense_cell(dense_op, dense_prime, dense_order, master_seed);
+        uint64_t seed = DENSE_CELL_DEFAULT_SEED;
+        if (seed_arg && !dense_cell_seed_parse(seed_arg, &seed)) {
+            fprintf(stderr, "invalid dense cell seed\n");
+            return 2;
+        }
+        int status = run_dense_cell(dense_op, dense_prime, dense_order, seed);
         if (status == 2) fprintf(stderr, "unsupported FLINT dense cell\n");
         if (status == 3) fprintf(stderr, "seeded uniform input is singular\n");
         flint_cleanup();

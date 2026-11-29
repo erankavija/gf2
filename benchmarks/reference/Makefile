@@ -89,13 +89,13 @@ linbox_sparse_bench: linbox_sparse_bench.cpp
 sparse_smoke: sparse_smoke.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
 
-m4ri_bench: m4ri_bench.c rect_gemm.h cell_args.h
+m4ri_bench: m4ri_bench.c rect_gemm.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(M4RI_CFLAGS) $< $(M4RI_LIBS) -o $@
 
 ntl_bench: ntl_bench.cpp gf2pow32_constants.h rect_gemm.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $< $(NTL_LIBS) -o $@
 
-flint_bench: flint_bench.c rect_gemm.h cell_args.h
+flint_bench: flint_bench.c rect_gemm.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(FLINT_CFLAGS) $< $(FLINT_LIBS) -o $@
 
 # Cross-equality oracle exercising the comparable-semantics requirement contracts at n=16

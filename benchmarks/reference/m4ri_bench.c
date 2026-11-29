@@ -499,8 +499,7 @@ static void bench_echelonize(rci_t n, const char* regime, uint64_t seed,
 }
 
 /* M4RI exposes no native matrix characteristic- or minimal-polynomial API. */
-/* The indices are the operation IDs used by the master-seed derivation. */
-enum { RREF = 1, PLUQ, INVERT, SOLVE };
+enum { RREF, PLUQ, INVERT, SOLVE };
 static const char* const dense_ops[] = {
     [RREF] = "rref", [PLUQ] = "pluq", [INVERT] = "invert", [SOLVE] = "solve",
 };
@@ -510,7 +509,7 @@ static int dense_usage(void) {
     return 2;
 }
 
-static int dense_main(int argc, char** argv, int option, uint64_t master_seed) {
+static int dense_main(int argc, char** argv, int option) {
     if (strcmp(argv[option], "--dense-list") == 0) {
         if (argc != 2) return dense_usage();
         for (size_t i = RREF; i < sizeof(dense_ops) / sizeof(dense_ops[0]); ++i)
@@ -520,14 +519,12 @@ static int dense_main(int argc, char** argv, int option, uint64_t master_seed) {
 
     if (argc != 5 && argc != 7) return dense_usage();
     if (option != 1 && !(option == 3 && argc == 7)) return dense_usage();
+    uint64_t seed = DENSE_CELL_DEFAULT_SEED;
     if (argc == 7) {
-        char** seed = argv + (option == 1 ? 5 : 1);
-        if (strcmp(seed[0], "--seed") != 0 || seed[1][0] < '0' || seed[1][0] > '9')
+        char** option_seed = argv + (option == 1 ? 5 : 1);
+        if (strcmp(option_seed[0], "--seed") != 0 ||
+            !dense_cell_seed_parse(option_seed[1], &seed))
             return dense_usage();
-        char* end;
-        errno = 0;
-        master_seed = strtoull(seed[1], &end, 0);
-        if (errno || *end) return dense_usage();
     }
 
     uint64_t field;
@@ -537,8 +534,6 @@ static int dense_main(int argc, char** argv, int option, uint64_t master_seed) {
 
     for (size_t i = RREF; i < sizeof(dense_ops) / sizeof(dense_ops[0]); ++i) {
         if (strcmp(argv[option + 1], dense_ops[i]) != 0) continue;
-        /* 4096 occupies the fourth size slot in the existing sweep. */
-        uint64_t seed = derive_seed(master_seed, i == RREF ? "echelon" : dense_ops[i], i, 3, 0);
         rci_t n = (rci_t)order;
         switch (i) {
             case RREF: bench_echelonize(n, "uniform", seed, 0, 1); return 0;
@@ -559,7 +554,7 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--dense-list") == 0 || strcmp(argv[i], "--dense-cell") == 0)
-            return dense_main(argc, argv, i, master_seed);
+            return dense_main(argc, argv, i);
     }
 
     for (int i = 1; i < argc; ++i) {
