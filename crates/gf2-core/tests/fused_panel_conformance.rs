@@ -977,3 +977,31 @@ fn fused_algorithms_match_for_quartic_and_insufficient_prime_points() {
         &[0, 1, 5],
     );
 }
+
+#[path = "support/core_tuning.rs"]
+mod support;
+
+fn wide_fused_products(route: gf2_core::tuning::MontgomeryGemmRoute) {
+    panel_products::install_wide(route);
+    conformance_shapes(
+        3,
+        |s| ConstQuotient::<2, P62Modulus>::new([Fp::new(s), Fp::new(s + 1)]),
+        &[0, 1, 5],
+    );
+    conformance_shapes(
+        3,
+        |s| ConstQuotient::<4, Quartic62>::new(std::array::from_fn(|i| Fp::new(s + i as u64))),
+        &[0, 1, 5],
+    );
+}
+
+support::fresh_tuning_test!(
+    fused_three_digit_montgomery,
+    {
+        wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+    },
+    fused_integer_montgomery,
+    {
+        wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::Integer);
+    }
+);

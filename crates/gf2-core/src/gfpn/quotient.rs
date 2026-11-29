@@ -1825,6 +1825,30 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
 
     #[cfg(not(verify_lean))]
+    #[inline]
+    fn fixed_packed_coordinates(
+        &self,
+        lane_sum: impl Fn(u64, usize) -> u32,
+    ) -> Option<(impl Fn(&Self) -> u16, impl Fn(u64) -> Self)> {
+        if !(2..=16).contains(&R) {
+            return None;
+        }
+        let (prime, digit, coefficient) = C::BaseField::small_prime_coordinates()?;
+        if prime.checked_pow(R as u32)? > 1 << 16 {
+            return None;
+        }
+        Some((
+            move |v: &Self| {
+                v.coefficients
+                    .iter()
+                    .rev()
+                    .fold(0, |code, c| code * prime + digit(c)) as u16
+            },
+            move |sum| Self::new(std::array::from_fn(|i| coefficient(lane_sum(sum, i)))),
+        ))
+    }
+
+    #[cfg(not(verify_lean))]
     fn small_field_coordinates(
         &self,
     ) -> Option<(

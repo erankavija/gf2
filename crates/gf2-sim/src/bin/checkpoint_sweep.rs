@@ -1,8 +1,8 @@
 //! Checkpointed SNR-sweep driver over the [`gf2_sim::channels`] models: runs
 //! [`gf2_sim::snr_checkpoint::run_sweep_checkpointed`] with `--resume`, and
-//! exits `130` when SIGINT interrupts the sweep. `--crash-loop` and
-//! `--crash-during-fsync` rewrite the SNR-0 checkpoint forever so that a parent
-//! test can SIGKILL the process mid-write.
+//! exits `130` when SIGINT interrupts the sweep. `--crash-before-fsync` and
+//! `--crash-during-fsync` let a parent test SIGKILL the writer during a
+//! checkpoint write.
 
 #![deny(unsafe_code)]
 
@@ -32,7 +32,7 @@ struct Args {
     seed: u64,
     max_frames: u64,
     heartbeat: u64,
-    crash_loop: bool,
+    crash_before_fsync: bool,
     crash_during_fsync: bool,
     /// Milliseconds to pause after each completed SNR point, which widens the
     /// mid-sweep SIGINT window.
@@ -67,7 +67,7 @@ impl Channel {
 const USAGE: &str = "checkpoint_sweep --checkpoint-dir <dir> [--resume] \
 [--channel awgn|rayleigh|rician] [--snr-points N] [--seed S] \
 [--max-frames N] [--heartbeat N] [--point-delay-ms N] \
-[--block-at-first-heartbeat] [--crash-loop] [--crash-during-fsync]";
+[--block-at-first-heartbeat] [--crash-before-fsync] [--crash-during-fsync]";
 
 fn parse_args() -> Result<Args, String> {
     let mut checkpoint_dir: Option<PathBuf> = None;
@@ -77,7 +77,7 @@ fn parse_args() -> Result<Args, String> {
     let mut seed: u64 = 42;
     let mut max_frames: u64 = 8;
     let mut heartbeat: u64 = 4;
-    let mut crash_loop = false;
+    let mut crash_before_fsync = false;
     let mut crash_during_fsync = false;
     let mut point_delay_ms: u64 = 0;
     let mut block_at_first_heartbeat = false;
@@ -91,7 +91,7 @@ fn parse_args() -> Result<Args, String> {
                 ));
             }
             "--resume" => resume = true,
-            "--crash-loop" => crash_loop = true,
+            "--crash-before-fsync" => crash_before_fsync = true,
             "--crash-during-fsync" => crash_during_fsync = true,
             "--channel" => {
                 channel = match it.next().ok_or("--channel needs a value")?.as_str() {
@@ -150,7 +150,7 @@ fn parse_args() -> Result<Args, String> {
         seed,
         max_frames,
         heartbeat,
-        crash_loop,
+        crash_before_fsync,
         crash_during_fsync,
         point_delay_ms,
         block_at_first_heartbeat,
@@ -348,17 +348,22 @@ fn crash_checkpoint(
     }
 }
 
-/// `--crash-loop` mode: rewrites the SNR-0 checkpoint forever so that a parent
-/// can SIGKILL mid-write.
-fn crash_loop(config: &PipelineConfig, channel: Channel, writer: &CheckpointWriter) -> ! {
+/// Parks after writing the temporary file, before fsync and the atomic rename.
+fn crash_before_fsync(config: &PipelineConfig, channel: Channel, writer: &CheckpointWriter) -> ! {
+    use std::io::Write as _;
+
     let hash = kernel_config_hash(config, &channel.identity());
-    let mut frames = 0u64;
-    loop {
-        frames = frames.wrapping_add(1) % 1000 + 1;
-        let ckpt = crash_checkpoint(config, &hash, frames, 0);
-        // Ignore write errors: the parent may SIGKILL us mid-syscall.
-        let _ = writer.write(&ckpt);
-    }
+    let ckpt = crash_checkpoint(config, &hash, 2, 0);
+    writer
+        .write_with_fsync_hook(&ckpt, || {
+            println!("BEGIN_FSYNC");
+            std::io::stdout().flush().expect("flush pre-fsync marker");
+            loop {
+                std::thread::park();
+            }
+        })
+        .expect("write temporary checkpoint");
+    unreachable!("pre-fsync hook parks until killed");
 }
 
 /// Synthetic `worker_states` entries in the `--crash-during-fsync` payload,
@@ -413,8 +418,8 @@ fn main() -> ExitCode {
     if args.crash_during_fsync {
         crash_during_fsync(&config, args.channel, &writer);
     }
-    if args.crash_loop {
-        crash_loop(&config, args.channel, &writer);
+    if args.crash_before_fsync {
+        crash_before_fsync(&config, args.channel, &writer);
     }
 
     match run(&args, &config, &writer) {

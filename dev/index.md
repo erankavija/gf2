@@ -58,7 +58,12 @@ One branch lands on `main` at a time, in these steps:
 
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
    through `scripts/tracker-env` in the branch's worktree.
-2. `scripts/check-landing <issue> <tip>` passes.
+2. `scripts/check-landing <issue> <tip>` passes. A `code-review` or
+   `doc-review` verdict counts for every commit that holds the same commits
+   of the issue as the reviewed one, so merging `main` into the branch keeps
+   it; a new or amended commit of the issue, or a merge that resolves one of
+   the issue's files by hand, ends it. The reviewer judges the issue's
+   commits and disregards the state of `main`, and reviews run concurrently.
 3. The tip merges into `main` with `git merge --no-ff`, under a
    `chore(jit:<id>): merge ...` subject.
 4. The merged-tree step: the required executed-command gates hold for the tree
@@ -87,7 +92,8 @@ repairs it there in that window, with `jit validate --fix` or otherwise.
 
 Task-level `scripts/cargo-ci.sh` runs nextest's `ci` profile, which reports slow
 fast-tier tests without killing them. `scripts/test-budgets-gate.sh` waits for
-a quiet host and runs the nextest steps with `CARGO_CI_BUDGET=1`, selecting
+a quiet host and runs the nextest steps of `scripts/cargo-ci.sh --all` with
+`CARGO_CI_BUDGET=1`, selecting
 `budget`: a default fifteen-second per-test kill and a sixty-second suite
 limit per invocation, with the configured per-binary exceptions. If foreign
 work makes the host busy during a run, the gate retries after it becomes quiet.
