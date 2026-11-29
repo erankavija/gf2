@@ -214,6 +214,7 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = 20;
+// Structural panel defaults are omitted from the programmatic selector inventory.
 const EXPECTED_CORE_SCHEMA_FIELDS: usize = 53;
 #[cfg(test)]
 #[allow(dead_code)]
