@@ -1,10 +1,10 @@
 #![cfg(feature = "tuning-profile")]
 
 use gf2_core::tuning::{
-    AssemblyProvenance, CanonicalValue, CompiledProfileProvenance, CoreTuning, CoreTuningCodec,
-    GitRevision, HarnessSchema, MeasurementProvenance, PreparedEnvelope, ProfileError, ProfileId,
-    ProfileRegistryBuilder, RegistryError, RepoRelPath, Rfc3339Utc, SectionCodec, SectionError,
-    SectionId, Sha256, TuningSection, PROFILE_FORMAT_VERSION,
+    AssemblyProvenance, CanonicalValue, CompiledProfileProvenance, CoreSelectors, CoreTuning,
+    CoreTuningCodec, GitRevision, HarnessSchema, MeasurementProvenance, PreparedEnvelope,
+    ProfileError, ProfileId, ProfileRegistryBuilder, RegistryError, RepoRelPath, Rfc3339Utc,
+    SectionCodec, SectionError, SectionId, Sha256, TuningSection, PROFILE_FORMAT_VERSION,
 };
 use sha2::{Digest, Sha256 as Sha256Hasher};
 
@@ -690,8 +690,9 @@ fn core_omission_is_encoding_state_but_not_dispatch_state() {
 
 #[test]
 fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
+    let section = CoreTuning::from_selectors(CoreSelectors::CONSERVATIVE);
     let json = core_registry()
-        .to_json(&core_envelope(CoreTuning::CONSERVATIVE), &assembly())
+        .to_json(&core_envelope(section), &assembly())
         .unwrap();
     let wire: serde_json::Value = serde_json::from_str(&json).unwrap();
     let sections = wire["sections"].as_object().unwrap();
@@ -703,36 +704,74 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
     assert_eq!(selectors["extension_field"]["log_table_bytes"], 0);
     assert_eq!(selectors["extension_field"]["max_panel_base_products"], 3);
     assert_eq!(
+        selectors["extension_field"]["fixed_sparse_matvec_coordinates"],
+        1
+    );
+    assert_eq!(
         selectors
             .values()
             .map(|family| family.as_object().unwrap().len())
             .sum::<usize>(),
-        46
+        47
     );
     assert_eq!(selectors["gemm"]["panel_parallel_min_products"], 2);
 }
 
 #[test]
 fn extension_field_selectors_round_trip_independently() {
-    for (json, budget, limit) in [
-        (r#"{"extension_field":{"log_table_bytes":4358}}"#, 4358, 3),
+    for (json, budget, limit, fixed) in [
+        (
+            r#"{"extension_field":{"log_table_bytes":4358}}"#,
+            4358,
+            3,
+            true,
+        ),
         (
             r#"{"extension_field":{"max_panel_base_products":0}}"#,
             CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
             0,
+            true,
+        ),
+        (
+            r#"{"extension_field":{"fixed_sparse_matvec_coordinates":0}}"#,
+            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
+            3,
+            false,
+        ),
+        (
+            r#"{"extension_field":{"fixed_sparse_matvec_coordinates":1}}"#,
+            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
+            3,
+            true,
         ),
     ] {
         let body: CanonicalValue = serde_json::from_str(json).unwrap();
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
         assert_eq!(section.extension_field().log_table_bytes(), budget);
         assert_eq!(section.extension_field().max_panel_base_products(), limit);
+        assert_eq!(
+            section.extension_field().fixed_sparse_matvec_coordinates(),
+            fixed
+        );
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
+    let invalid =
+        serde_json::from_str(r#"{"extension_field":{"fixed_sparse_matvec_coordinates":2}}"#)
+            .unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(invalid),
+        Err(SectionError::SelectorOutOfRange {
+            family: "extension_field",
+            field: "fixed_sparse_matvec_coordinates",
+            value: 2,
+        })
+    ));
 }
 
 #[test]
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
+        r#"{"extension_field":{"fixed_sparse_matvec_coordinates":null}}"#,
         r#"{"bit_backend":null}"#,
         r#"{"bit_backend":{"simd_min_words":null}}"#,
     ] {
