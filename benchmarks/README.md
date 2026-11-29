@@ -141,28 +141,28 @@ sparse paths.
 ## Paired rectangular GEMM
 
 The Rust `fieldmatrix_gemm` executable's `--rect-list` mode prints the
-paired FFLAS grid for GF(7), GF(251), GF(65521), and GF(2³¹−1) as
+paired reference grid for GF(7), GF(251), GF(65521), and GF(2³¹−1) as
 `p,m,k,n,seed_a,seed_b`, one cell per line. The seed pair is the same
 one the Rust Criterion `gemm_rect` measurements use. For each operand,
 start SplitMix64 at its seed and reduce each successive output modulo
 `p` in row-major order. Output is the canonical row-major `m × n`
 product. A reference driver can consume those six fields directly.
-The pinned FFLAS driver accepts them as
-`fflas_bench --rect P M K N SEED_A SEED_B` and uses the resolved
-operand seeds directly.
+The FFLAS, FLINT, and NTL drivers accept
+`--rect P M K N SEED_A SEED_B` and use the resolved operand seeds directly.
 
-The paired FFLAS timing includes output allocation, zeroing, and
-release like the owning Rust `gemm` call. Its rows carry the
-`uniform_rect_owned` regime. The square reference sweep uses a
-preallocated output.
+Each paired timing includes the native output allocation and release,
+matching the owning Rust `gemm` call. These rows carry the
+`uniform_rect_owned` regime. The square reference sweeps reuse their
+output buffers across samples.
 
 Build the Rust benchmark with
 `cargo bench --locked -p gf2-core --bench fieldmatrix_gemm --no-run`.
-Pass the Rust and FFLAS executable paths to
-`python3 benchmarks/check-rect-gemm.py`. It checks the full-size
-manifest without running those cells. It reduces the dimensions for
-a smoke check that compares every input and output entry across the
-two binaries and checks the result by scalar modular arithmetic.
+Pass the Rust executable and one or more reference executable paths
+to `python3 benchmarks/check-rect-gemm.py`. It validates the full-size
+cell list and checks reduced fixtures. Each driver's `--rect-smoke` prints
+one row-major line each for A, B, and the product. The checker compares
+every entry to the Rust fixtures and verifies the product by scalar
+modular arithmetic.
 
 ## Gate coverage
 

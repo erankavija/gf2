@@ -52,6 +52,7 @@
 #include <flint/nmod_poly.h>
 #include <flint/nmod_vec.h>
 
+#include "rect_gemm.h"
 #include "seed_helpers.h"
 
 static inline uint64_t splitmix64(uint64_t* state) {
@@ -99,14 +100,14 @@ static void warn_early_exit(const char* op, const char* field, size_t n,
             (unsigned long long)kCellBudgetNs);
 }
 
-/* Fill an n×n nmod_mat with deterministic uniform entries reduced
+/* Fill an nmod_mat with deterministic uniform entries reduced
  * to canonical [0, p). The modulus is read from `A->mod.n` (FLINT 3.x
  * exposes `nmod_t mod` directly on the matrix struct). */
-static void fill_uniform(nmod_mat_t A, slong n, uint64_t seed) {
+static void fill_uniform(nmod_mat_t A, uint64_t seed) {
     uint64_t st = seed;
     ulong p = A->mod.n;
-    for (slong i = 0; i < n; ++i)
-        for (slong j = 0; j < n; ++j) {
+    for (slong i = 0; i < nmod_mat_nrows(A); ++i)
+        for (slong j = 0; j < nmod_mat_ncols(A); ++j) {
             uint64_t r = splitmix64(&st);
             nmod_mat_set_entry(A, i, j, (ulong)(r % (uint64_t)p));
         }
@@ -122,36 +123,59 @@ static void fill_uniform_vec(ulong* v, slong n, ulong p, uint64_t seed) {
 
 /* ---------- per-operation timers ---------- */
 
-static void bench_mul(const char* field_label, slong n, ulong p,
-                      uint64_t seed, int warmup, int iters) {
+static void dump_matrix(const nmod_mat_t A) {
+    for (slong i = 0; i < nmod_mat_nrows(A); ++i)
+        for (slong j = 0; j < nmod_mat_ncols(A); ++j)
+            rect_gemm_print_residue(nmod_mat_get_entry(A, i, j), i == 0 && j == 0);
+    puts("");
+}
+
+static void mul_sample(nmod_mat_t C, const nmod_mat_t A, const nmod_mat_t B, int owned) {
+    if (owned) nmod_mat_init(C, nmod_mat_nrows(A), nmod_mat_ncols(B), A->mod.n);
+    nmod_mat_mul(C, A, B);
+    if (owned) nmod_mat_clear(C);
+}
+
+static void bench_mul(const char* field_label, GemmCell cell, ulong p,
+                      int warmup, int iters, int paired, int dump) {
+    const slong m = (slong)cell.m, k = (slong)cell.k, n = (slong)cell.n;
     nmod_mat_t A, B, C;
-    nmod_mat_init(A, n, n, p);
-    nmod_mat_init(B, n, n, p);
-    nmod_mat_init(C, n, n, p);
-    fill_uniform(A, n, seed);
-    fill_uniform(B, n, seed ^ 0x1111111111111111ULL);
+    nmod_mat_init(A, m, k, p);
+    nmod_mat_init(B, k, n, p);
+    fill_uniform(A, cell.seed_a);
+    fill_uniform(B, cell.seed_b);
 
-    for (int i = 0; i < warmup; ++i) nmod_mat_mul(C, A, B);
-
-    uint64_t total_ns = 0;
-    int actual_iters = 0;
-    int early_exit = 0;
-    for (int i = 0; i < iters; ++i) {
-        uint64_t t0 = monotonic_ns();
+    const int owned = paired && !dump;
+    if (!owned) nmod_mat_init(C, m, n, p);
+    if (dump) {
         nmod_mat_mul(C, A, B);
-        total_ns += monotonic_ns() - t0;
-        ++actual_iters;
-        if (total_ns >= kCellBudgetNs) { early_exit = 1; break; }
+        dump_matrix(A);
+        dump_matrix(B);
+        dump_matrix(C);
+    } else {
+        for (int i = 0; i < warmup; ++i) mul_sample(C, A, B, owned);
+
+        uint64_t total_ns = 0;
+        int actual_iters = 0;
+        for (int i = 0; i < iters; ++i) {
+            uint64_t t0 = monotonic_ns();
+            mul_sample(C, A, B, owned);
+            total_ns += monotonic_ns() - t0;
+            ++actual_iters;
+            if (total_ns >= kCellBudgetNs) break;
+        }
+        uint64_t mean_ns = total_ns / (uint64_t)actual_iters;
+        double tput = (2.0 * (double)m * (double)k * (double)n)
+                      / ((double)mean_ns * 1.0e-9);
+        const char* regime = paired ? "uniform_rect_owned" : "uniform";
+        if (total_ns >= kCellBudgetNs)
+            warn_early_exit("fgemm", field_label, n, regime, total_ns);
+        emit_csv("fgemm", field_label, m, k, n, regime, cell.seed_a, mean_ns, tput);
     }
-    uint64_t mean_ns = total_ns / (uint64_t)actual_iters;
-    double tput = (2.0 * (double)n * (double)n * (double)n)
-                  / ((double)mean_ns * 1.0e-9);
-    if (early_exit) warn_early_exit("fgemm", field_label, n, "uniform", total_ns);
-    emit_csv("fgemm", field_label, n, n, n, "uniform", seed, mean_ns, tput);
 
     nmod_mat_clear(A);
     nmod_mat_clear(B);
-    nmod_mat_clear(C);
+    if (!owned) nmod_mat_clear(C);
 }
 
 static void bench_lu(const char* field_label, slong n, ulong p,
@@ -161,7 +185,7 @@ static void bench_lu(const char* field_label, slong n, ulong p,
     nmod_mat_t A0, A;
     nmod_mat_init(A0, n, n, p);
     nmod_mat_init(A, n, n, p);
-    fill_uniform(A0, n, seed);
+    fill_uniform(A0, seed);
 
     slong* P = (slong*)flint_malloc(sizeof(slong) * n);
 
@@ -198,7 +222,7 @@ static void bench_rref(const char* field_label, slong n, ulong p,
     nmod_mat_t A0, A;
     nmod_mat_init(A0, n, n, p);
     nmod_mat_init(A, n, n, p);
-    fill_uniform(A0, n, seed);
+    fill_uniform(A0, seed);
 
     for (int i = 0; i < warmup; ++i) {
         nmod_mat_set(A, A0);
@@ -231,7 +255,7 @@ static void bench_inv(const char* field_label, slong n, ulong p,
     nmod_mat_t A, X;
     nmod_mat_init(A, n, n, p);
     nmod_mat_init(X, n, n, p);
-    fill_uniform(A, n, seed);
+    fill_uniform(A, seed);
 
     for (int i = 0; i < warmup; ++i) (void)nmod_mat_inv(X, A);
 
@@ -264,7 +288,7 @@ static void bench_solve(const char* field_label, slong n, ulong p,
     nmod_mat_init(A, n, n, p);
     nmod_mat_init(B, n, 1, p);
     nmod_mat_init(X, n, 1, p);
-    fill_uniform(A, n, seed);
+    fill_uniform(A, seed);
 
     /* fill B (n×1) deterministically */
     {
@@ -301,7 +325,7 @@ static void bench_charpoly(const char* field_label, slong n, ulong p,
                            uint64_t seed, int warmup, int iters) {
     nmod_mat_t A;
     nmod_mat_init(A, n, n, p);
-    fill_uniform(A, n, seed);
+    fill_uniform(A, seed);
     nmod_poly_t f;
     nmod_poly_init(f, p);
 
@@ -331,7 +355,7 @@ static void bench_minpoly(const char* field_label, slong n, ulong p,
                           uint64_t seed, int warmup, int iters) {
     nmod_mat_t A;
     nmod_mat_init(A, n, n, p);
-    fill_uniform(A, n, seed);
+    fill_uniform(A, seed);
     nmod_poly_t f;
     nmod_poly_init(f, p);
 
@@ -373,9 +397,9 @@ static void run_field(ulong p, const char* field_label,
 
     for (size_t si = 0; si < n_dense; ++si) {
         slong n = dense_sizes[si];
-        bench_mul(field_label, n, p,
-                  derive_seed(master_seed, "fgemm", 0, si, 0),
-                  warmup, iters);
+        uint64_t seed = derive_seed(master_seed, "fgemm", 0, si, 0);
+        bench_mul(field_label, (GemmCell){n, n, n, seed, seed ^ 0x1111111111111111ULL},
+                  p, warmup, iters, 0, 0);
         bench_lu(field_label, n, p,
                  derive_seed(master_seed, "pluq", 1, si, 0),
                  warmup, iters);
@@ -400,6 +424,7 @@ static void run_field(ulong p, const char* field_label,
 }
 
 int main(int argc, char** argv) {
+    RectGemm rect = {0};
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
     int iters  = 5;
@@ -418,15 +443,28 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[i], "--large") == 0) {
             large = 1;
         } else {
+            int parsed = rect_gemm_parse(&rect, argc, argv, &i);
+            if (parsed > 0) continue;
+            if (parsed < 0) return 2;
             fprintf(stderr,
                     "usage: flint_bench [--seed N] [--warmup K] [--iters K] "
-                    "[--smoke] [--large]\n");
+                    "[--smoke] [--large] " GF2_RECT_GEMM_USAGE "\n");
             return 2;
         }
     }
 
     /* Force single-thread to satisfy the single-thread requirement of the same-hardware requirement (issue 1d6043e8). */
     flint_set_num_threads(1);
+    if (rect.prime != 0) {
+        const char* label = rect_gemm_prime_label(rect.prime);
+        if (!label || smoke || large || warmup < 0 || iters < 1) {
+            fprintf(stderr, "unsupported prime or conflicting rectangle options\n");
+            return 2;
+        }
+        bench_mul(label, rect.cell, (ulong)rect.prime, warmup, iters, 1, rect.dump);
+        flint_cleanup();
+        return 0;
+    }
 
     fprintf(stderr,
             "[flint_bench] master_seed=0x%llx warmup=%d iters=%d "

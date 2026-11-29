@@ -1,13 +1,11 @@
 // Seeded FFLAS reference harness; smoke mode checks polynomial identities.
 
-#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
-#include <limits>
 #include <random>
 #include <string>
 #include <utility>
@@ -18,6 +16,7 @@
 #include <fflas-ffpack/fflas/fflas.h>
 #include <fflas-ffpack/ffpack/ffpack.h>
 
+#include "rect_gemm.h"
 #include "seed_helpers.h"
 
 namespace {
@@ -139,11 +138,6 @@ static void fill_rank_deficient(const Field& F,
 
 // ----- per-operation timers ----------------------------------------------
 
-struct GemmCell {
-    size_t m, k, n;
-    uint64_t seed_a, seed_b;
-};
-
 template <typename Field>
 static void bench_fgemm(const Field& F, const char* field_label,
                         GemmCell cell, int warmup, int iters,
@@ -170,9 +164,7 @@ static void bench_fgemm(const Field& F, const char* field_label,
                                    std::make_pair(B, k * n),
                                    std::make_pair(C, m * n)}) {
             for (size_t i = 0; i < matrix.second; ++i) {
-                uint64_t value = static_cast<uint64_t>(matrix.first[i]);
-                std::printf("%s%llu", i == 0 ? "" : " ",
-                            static_cast<unsigned long long>(value));
+                rect_gemm_print_residue(static_cast<uint64_t>(matrix.first[i]), i == 0);
             }
             std::puts("");
         }
@@ -799,9 +791,7 @@ static void run_field(const Field& F,
 }  // namespace
 
 int main(int argc, char** argv) {
-    GemmCell rect{};
-    uint64_t rect_prime = 0;
-    bool rect_dump = false;
+    RectGemm rect{};
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
     int iters  = 5;
@@ -814,41 +804,20 @@ int main(int argc, char** argv) {
             warmup = static_cast<int>(std::strtol(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
             iters = static_cast<int>(std::strtol(argv[++i], nullptr, 10));
-        } else if ((std::strcmp(argv[i], "--rect") == 0 ||
-                    std::strcmp(argv[i], "--rect-smoke") == 0) && i + 6 < argc) {
-            rect_dump = std::strcmp(argv[i], "--rect-smoke") == 0;
-            uint64_t args[6]{};
-            for (uint64_t& arg : args) {
-                const char* input = argv[++i];
-                char* end = nullptr;
-                errno = 0;
-                arg = std::strtoull(input, &end, 10);
-                if (*input < '0' || *input > '9' || *end || errno) {
-                    std::fprintf(stderr, "invalid unsigned rectangle argument: %s\n", input);
-                    return 2;
-                }
-            }
-            const size_t limit = std::numeric_limits<size_t>::max();
-            if (args[0] == 0 || args[1] == 0 || args[2] == 0 || args[3] == 0 ||
-                args[1] > limit / args[2] || args[2] > limit / args[3] ||
-                args[1] > limit / args[3]) {
-                std::fprintf(stderr, "invalid prime or rectangle dimensions\n");
-                return 2;
-            }
-            rect_prime = args[0];
-            rect = {static_cast<size_t>(args[1]), static_cast<size_t>(args[2]),
-                    static_cast<size_t>(args[3]), args[4], args[5]};
         } else if (std::strcmp(argv[i], "--smoke") == 0) {
             smoke = true;
         } else {
+            int parsed = rect_gemm_parse(&rect, argc, argv, &i);
+            if (parsed > 0) continue;
+            if (parsed < 0) return 2;
             std::fprintf(stderr,
                          "usage: fflas_bench [--seed N] [--warmup K] [--iters K] "
-                         "[--smoke | --rect[-smoke] P M K N SEED_A SEED_B]\n");
+                         "[--smoke] " GF2_RECT_GEMM_USAGE "\n");
             return 2;
         }
     }
 
-    if (warmup < 0 || iters < 1 || (smoke && rect_prime != 0)) {
+    if (warmup < 0 || iters < 1 || (smoke && rect.prime != 0)) {
         std::fprintf(stderr, "invalid warmup, iterations, or conflicting smoke modes\n");
         return 2;
     }
@@ -916,13 +885,13 @@ int main(int argc, char** argv) {
 
     bool matched_rect = false;
     auto run = [&](const auto& F, const char* label, uint64_t salt) {
-        if (rect_prime == 0) {
+        if (rect.prime == 0) {
             run_field(F, label, master_seed ^ salt, warmup, iters,
                       dense_sizes, charpoly_sizes, minpoly_sizes,
                       /*fgemm_only_at_max=*/true);
-        } else if (rect_prime == static_cast<uint64_t>(F.cardinality())) {
+        } else if (rect.prime == static_cast<uint64_t>(F.cardinality())) {
             matched_rect = true;
-            bench_fgemm(F, label, rect, warmup, iters, /*paired=*/true, rect_dump);
+            bench_fgemm(F, label, rect.cell, warmup, iters, /*paired=*/true, rect.dump);
         }
     };
 
@@ -963,7 +932,7 @@ int main(int argc, char** argv) {
         run(F, "GF(31)", 0x44ULL);
     }
 
-    if (rect_prime != 0 && !matched_rect) {
+    if (rect.prime != 0 && !matched_rect) {
         std::fprintf(stderr, "prime unsupported by this FFLAS harness\n");
         return 2;
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check paired Rust and FFLAS rectangular GEMM cells without timing them."""
+"""Check paired Rust and reference rectangular GEMM cells without timing them."""
 
 import argparse
 import os
@@ -17,7 +17,7 @@ def integers(text, separator=None):
     return tuple(map(int, text.split(separator)))
 
 
-def check(rust, fflas):
+def check(rust, references):
     listed = [integers(line, ",") for line in run(rust, "--rect-list")]
     expected = {
         (prime, 1024, 1024, n)
@@ -38,9 +38,6 @@ def check(rust, fflas):
         a, b, c = map(integers, descriptor[6:])
         if (len(a), len(b), len(c)) != (m * k, k * n, m * n):
             raise ValueError(f"wrong fixture lengths: {case}")
-        reference = tuple(integers(row) for row in run(fflas, "--rect-smoke", *case))
-        if reference != (a, b, c):
-            raise ValueError(f"FFLAS and gf2 entries differ: {case}")
         scalar = tuple(
             sum(a[i * k + t] * b[t * n + j] for t in range(k)) % p
             for i in range(m)
@@ -48,12 +45,16 @@ def check(rust, fflas):
         )
         if c != scalar:
             raise ValueError(f"product differs from scalar modular multiplication: {case}")
-        print(f"GF({p}) {m}x{k}x{n}: exact paired inputs and product")
+        for reference in references:
+            matrices = tuple(integers(row) for row in run(reference, "--rect-smoke", *case))
+            if matrices != (a, b, c):
+                raise ValueError(f"{reference} and gf2 entries differ: {case}")
+        print(f"GF({p}) {m}x{k}x{n}: exact inputs and product across {len(references)} references")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust", help="compiled fieldmatrix_gemm benchmark")
-    parser.add_argument("fflas", help="compiled fflas_bench reference")
+    parser.add_argument("references", nargs="+", help="compiled reference benchmarks")
     args = parser.parse_args()
-    check(args.rust, args.fflas)
+    check(args.rust, args.references)
