@@ -50,6 +50,21 @@ pub use sparse::{
     RowPermutation, SpBitMatrix, SpBitMatrixBlockCsr, SpBitMatrixDual, SparseBitMatrix,
 };
 
+/// Returns the greatest common divisor of two unsigned integers.
+///
+/// If either operand is zero, returns the other operand. For two positive
+/// operands, Euclid's algorithm takes logarithmically many remainder steps
+/// in the smaller operand.
+#[must_use]
+pub const fn gcd_u64(mut lhs: u64, mut rhs: u64) -> u64 {
+    while rhs != 0 {
+        let remainder = lhs % rhs;
+        lhs = rhs;
+        rhs = remainder;
+    }
+    lhs
+}
+
 /// The GF(2^8) byte-region kernels: the AVX2 ones with the `simd` feature on
 /// an AVX2 host, the portable ones otherwise.
 pub(crate) fn gf256_region() -> &'static gf2_kernels_simd::gf256_region::Gf256RegionFns {
@@ -427,3 +442,14 @@ pub(crate) mod simd {
 
 #[cfg(test)]
 mod bitvec_sync_tests;
+
+#[cfg(test)]
+#[test]
+fn gcd_u64_handles_order_zero_and_word_limits() {
+    for (left, right, expected) in [(12, 8, 4), (7, 5, 1), (21, 14, 7), (5, 0, 5), (0, 0, 0)] {
+        assert_eq!(gcd_u64(left, right), expected);
+        assert_eq!(gcd_u64(right, left), expected);
+    }
+    assert_eq!(gcd_u64(u64::MAX, u64::MAX - 1), 1);
+    assert_eq!(gcd_u64(u64::MAX, 0), u64::MAX);
+}

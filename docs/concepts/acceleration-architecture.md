@@ -96,16 +96,13 @@ pin the scalar route's behavior.
 
 `gf2-kernels-hip` holds the device kernels, listed in its
 [crate documentation](../../crates/gf2-kernels-hip/src/lib.rs), and a `host`
-layer of safe wrappers: `HipStreamPool`, `DeviceBuffer`, `PinnedHostBuffer`,
-`LaunchDims` and `GfxTarget`. `LaunchDims` derives grid and block dimensions
-from the problem size alone, so launch geometry is independent of device
-occupancy. `GfxTarget::detect`
-matches the device's `gcnArchName` against the code objects `../../crates/gf2-kernels-hip/build.rs`
-compiled.
+layer for device resources, including `HipStreamPool`, `DeviceBuffer`, and
+`PinnedHostBuffer`. `GfxTarget::detect` matches the device's `gcnArchName`
+against the architecture of the linked kernels.
 
 A GPU path runs only when the caller or the pipeline configuration selects it.
 `HipError::is_recoverable` divides the failure vocabulary into recoverable
-cases (device memory exhaustion, an architecture without a code object) and
+cases (device memory exhaustion, an unsupported architecture) and
 fatal ones, and the consumers differ in how they act on it:
 
 - `gf2_sim::gpu::map_hip_error` maps recoverable errors to

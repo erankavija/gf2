@@ -5,16 +5,20 @@
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::gldpc::{self, GldpcDecoder, QcGldpcCode};
 use gf2_coding::grand::{OrbGrand, OrbGrandConfig};
-use gf2_coding::ldpc::nr_5g::{self, Nr5gRateMatchedCode, Nr5gRateMatchedDecoder};
-use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc};
+use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedCode, Nr5gRateMatchedDecoder};
+use gf2_coding::ldpc::{
+    DecoderAlgorithm, DecoderConfig, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
+    SOFT_DECODE_MAX_ITERATIONS,
+};
 use gf2_coding::linear::LinearBlockCode;
 use gf2_coding::llr::Llr;
 use gf2_coding::osd::{GeneratorMatrixOsdDecoder, OsdConfig};
+use gf2_coding::test_support::{generic_ebch_16_11, ldpc_batch_code};
 use gf2_coding::traits::block::ParityCheckMatrixAccess;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{
-    BatchSoftDecoder, BlockEncoder, DecodeOutcome, IterativeBatchDecoder, IterativeSoftDecoder,
-    SoftDecoder,
+    BatchSoftDecoder, BlockEncoder, DecodeOutcome, DecoderResult, IterativeBatchDecoder,
+    IterativeSoftDecoder, SoftDecoder,
 };
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
@@ -101,16 +105,6 @@ const SIGMAS: [f64; 12] = [
 
 const CAP: usize = 20;
 
-/// A (96, 48) quasi-cyclic code of column weight three.
-fn ldpc_code() -> LdpcCode {
-    let base = vec![
-        vec![0, 3, 7, 1, 0, -1],
-        vec![5, 0, 11, -1, 2, 9],
-        vec![9, 13, 0, 6, -1, 4],
-    ];
-    LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::new(base, 16))
-}
-
 fn gldpc_code() -> QcGldpcCode {
     QcGldpcCode::lentmaier(7, 4, 1)
 }
@@ -128,7 +122,7 @@ fn osd_default_path_satisfies_the_batch_contract() {
 
 #[test]
 fn orbgrand_default_path_satisfies_the_batch_contract() {
-    let code = LinearBlockCode::hamming(4);
+    let code = generic_ebch_16_11();
     let decoder = || {
         let config = OrbGrandConfig {
             max_queries: 6,
@@ -145,8 +139,8 @@ fn orbgrand_default_path_satisfies_the_batch_contract() {
 
 #[test]
 fn ldpc_default_path_satisfies_the_batch_contract() {
-    let frames = frame_set(&LdpcEncoder::new(ldpc_code()));
-    let decoder = || LdpcDecoder::new(ldpc_code());
+    let frames = frame_set(&LdpcEncoder::new(ldpc_batch_code()));
+    let decoder = || LdpcDecoder::new(ldpc_batch_code());
     assert_default_path(decoder(), decoder(), &frames);
 }
 
@@ -167,27 +161,25 @@ fn rate_matched_nr_default_path_satisfies_the_batch_contract() {
 }
 
 /// Asserts that the per-frame path of `decoder` reports the word and metadata
-/// of `iterative` at `cap`, over the frames of `encoder` at one converging and
+/// of `reference` at `cap`, over the frames of `encoder` at one converging and
 /// one capped noise deviation.
-fn assert_default_outcome_is_the_iterative_result<D: BatchSoftDecoder, I: IterativeSoftDecoder>(
+fn assert_default_outcome_is_the_iterative_result<D: SoftDecoder>(
     encoder: &impl BlockEncoder,
     mut decoder: D,
-    mut iterative: I,
+    mut reference: impl FnMut(&[Llr], usize) -> DecoderResult,
     cap: usize,
 ) {
     let codewords = random_codewords(encoder, 2);
     let frames = noisy_frames(&codewords, &[0.5, 3.0]);
     let mut verdicts = Vec::new();
     for frame in &frames {
-        let expected = iterative.decode_iterative(frame, cap);
+        let expected = reference(frame, cap);
+        let result = decoder.decode_soft_with_result(frame);
+        assert_eq!(result, expected);
+        assert_eq!(decoder.decode_soft(frame), expected.decoded_bits);
         let (word, outcome) = decode_one(&mut decoder, frame);
         assert_eq!(word, expected.decoded_bits);
-        assert_eq!(outcome.iterations, expected.iterations);
-        assert_eq!(outcome.converged, expected.converged);
-        assert_eq!(
-            outcome.syndrome_check_passed,
-            expected.syndrome_check_passed
-        );
+        assert_eq!(outcome, expected.outcome());
         if !expected.converged {
             assert_eq!(expected.iterations, cap);
         }
@@ -202,20 +194,42 @@ fn rate_matched_nr_code_default_path_outcome_is_the_iterative_result() {
     assert_default_outcome_is_the_iterative_result(
         &code,
         code.clone(),
-        Nr5gRateMatchedDecoder::new(code.clone()),
-        nr_5g::SOFT_DECODE_MAX_ITERATIONS,
+        |llrs, cap| Nr5gRateMatchedDecoder::new(code.clone()).decode_iterative(llrs, cap),
+        SOFT_DECODE_MAX_ITERATIONS,
     );
 }
 
 #[test]
 fn rate_matched_nr_decoder_default_path_outcome_is_the_iterative_result() {
     let code = nr_code();
-    let decoder = || Nr5gRateMatchedDecoder::new(code.clone());
+    for algorithm in [
+        DecoderAlgorithm::MinSum,
+        DecoderAlgorithm::NormalizedMinSum(0.55),
+        DecoderAlgorithm::OffsetMinSum(0.5),
+        DecoderAlgorithm::SumProduct,
+    ] {
+        let decoder = || Nr5gRateMatchedDecoder::with_algorithm(code.clone(), algorithm);
+        assert_default_outcome_is_the_iterative_result(
+            &code,
+            decoder(),
+            |llrs, cap| decoder().decode_iterative(llrs, cap),
+            SOFT_DECODE_MAX_ITERATIONS,
+        );
+    }
+    let decoder = || Nr5gRateMatchedDecoder::with_scale(code.clone(), 0.6);
+    let mut used = decoder();
+    used.decode_iterative(&noiseless_frame(&code.encode(&BitVec::zeros(code.k()))), 1);
+    let frame = frame_set(&code).pop().unwrap();
+    assert_eq!(
+        used.decode_soft_with_result(&frame),
+        decoder().decode_soft_with_result(&frame)
+    );
+    assert_eq!(used.last_iteration_count(), 1);
     assert_default_outcome_is_the_iterative_result(
         &code,
-        decoder(),
-        decoder(),
-        nr_5g::SOFT_DECODE_MAX_ITERATIONS,
+        used,
+        |llrs, cap| decoder().decode_iterative(llrs, cap),
+        SOFT_DECODE_MAX_ITERATIONS,
     );
 }
 
@@ -225,71 +239,165 @@ fn gldpc_default_path_outcome_is_the_iterative_result() {
     assert_default_outcome_is_the_iterative_result(
         &gldpc_code(),
         decoder(),
-        decoder(),
+        |llrs, cap| decoder().decode_iterative(llrs, cap),
         gldpc::SOFT_DECODE_MAX_ITERATIONS,
     );
 }
 
-/// Asserts that `SoftDecoder::decode_soft` of a decoder contracted to decode
-/// agrees with `decode_soft_with_result` on every frame of `encoder`, and
-/// returns the word decoded from the noiseless frame of the codeword for at
-/// least one frame whose hard decision (the word at an iteration cap of zero)
-/// is another word.
-fn assert_decode_soft_decodes<D: SoftDecoder + IterativeSoftDecoder>(
-    encoder: &impl BlockEncoder,
-    decoder: impl Fn() -> D,
-) {
-    let codewords = random_codewords(encoder, SIGMAS.len());
-    let mut corrected = 0;
-    for (frame, codeword) in noisy_frames(&codewords, &SIGMAS).iter().zip(&codewords) {
-        let word = decoder().decode_soft(frame);
-        assert_eq!(word, decoder().decode_soft_with_result(frame).decoded_bits);
-        let sent = decoder().decode_soft(&noiseless_frame(codeword));
-        let hard = decoder().decode_iterative(frame, 0);
-        if hard.decoded_bits != sent && word == sent {
-            corrected += 1;
+#[test]
+fn ldpc_default_path_outcome_is_the_iterative_codeword_result() {
+    let code = ldpc_batch_code();
+    let encoder = LdpcEncoder::new(code.clone());
+    for algorithm in [
+        DecoderAlgorithm::MinSum,
+        DecoderAlgorithm::NormalizedMinSum(0.55),
+        DecoderAlgorithm::OffsetMinSum(0.5),
+        DecoderAlgorithm::SumProduct,
+    ] {
+        for early_termination in [true, false] {
+            let config = DecoderConfig::new(algorithm, early_termination);
+            assert_default_outcome_is_the_iterative_result(
+                &encoder,
+                LdpcDecoder::with_config(code.clone(), config),
+                |llrs, cap| {
+                    let expected = LdpcDecoder::with_config(code.clone(), config)
+                        .decode_to_codeword(llrs, cap);
+                    assert_eq!(
+                        expected.converged,
+                        code.is_valid_codeword(&expected.decoded_bits)
+                    );
+                    expected
+                },
+                SOFT_DECODE_MAX_ITERATIONS,
+            );
         }
     }
-    assert!(corrected > 0);
+}
+
+#[test]
+fn ldpc_shared_reference_decode_preserves_the_last_mutable_decode() {
+    let code = ldpc_batch_code();
+    let frames = frame_set(&LdpcEncoder::new(code.clone()));
+    let mut decoder = LdpcDecoder::new(code);
+    decoder.decode_to_codeword(&frames[0], 1);
+    let posterior = decoder.posterior_llrs().to_vec();
+    let expected = LdpcDecoder::new(ldpc_batch_code()).decode_soft_with_result(&frames[1]);
+    assert_eq!(decoder.decode_soft_with_result(&frames[1]), expected);
+    assert_eq!(decoder.posterior_llrs(), posterior);
+    assert_eq!(decoder.last_iteration_count(), 1);
+}
+
+/// Both soft entry points decode the transmitted word on a correctable noisy
+/// frame, agree on every frame, and report successful decoding consistently.
+fn assert_decode_soft_decodes<D: SoftDecoder>(
+    encoder: &impl BlockEncoder,
+    decoder: impl Fn() -> D,
+    hard_output: impl Fn(&[Llr]) -> BitVec,
+) {
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let messages: Vec<_> = (0..SIGMAS.len())
+        .map(|_| BitVec::random(encoder.k(), &mut rng))
+        .collect();
+    let codewords: Vec<_> = messages
+        .iter()
+        .map(|message| encoder.encode(message))
+        .collect();
+    let mut corrected = 0;
+    for ((frame, codeword), message) in noisy_frames(&codewords, &SIGMAS)
+        .iter()
+        .zip(&codewords)
+        .zip(&messages)
+    {
+        let mut decoder = decoder();
+        let sent = if decoder.soft_decoded_len() == encoder.n() {
+            codeword
+        } else {
+            message
+        };
+        assert_eq!(decoder.decode_soft(&noiseless_frame(codeword)), *sent);
+        let word = decoder.decode_soft(frame);
+        let result = decoder.decode_soft_with_result(frame);
+        assert_eq!(word, result.decoded_bits);
+        assert_eq!(word.len(), decoder.soft_decoded_len());
+        assert!(result.iterations > 0);
+        assert_eq!(result.converged, result.syndrome_check_passed);
+        let (batched, outcome) = decode_one(&mut decoder, frame);
+        assert_eq!(batched, word);
+        assert_eq!(outcome, result.outcome());
+        if word == *sent {
+            assert!(result.converged && result.syndrome_check_passed);
+            if hard_output(frame) != *sent {
+                corrected += 1;
+            }
+        }
+    }
+    assert!(
+        corrected > 0,
+        "a noisy frame must be corrected, not just hard-decided"
+    );
+}
+
+#[test]
+fn ldpc_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
+    let code = ldpc_batch_code();
+    let positions: Vec<_> = (0..code.n()).collect();
+    assert_decode_soft_decodes(
+        &LdpcEncoder::new(code.clone()),
+        || LdpcDecoder::new(code.clone()),
+        |frame| hard_decisions(frame, &positions),
+    );
 }
 
 #[test]
 fn gldpc_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
-    assert_decode_soft_decodes(&gldpc_code(), || GldpcDecoder::new(gldpc_code()));
-}
-
-#[test]
-fn rate_matched_nr_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
-    let code = nr_code();
-    assert_decode_soft_decodes(&code, || Nr5gRateMatchedDecoder::new(code.clone()));
-}
-
-/// The per-frame batch path returns the sent message of a frame whose hard
-/// decision at the systematic positions is another word.
-#[test]
-fn gldpc_default_path_corrects_a_frame_its_hard_decision_gets_wrong() {
     let code = gldpc_code();
-    let positions = code.systematic_positions();
-    let codewords = random_codewords(&code, SIGMAS.len());
-    let corrected = noisy_frames(&codewords, &SIGMAS)
-        .iter()
-        .zip(&codewords)
-        .filter(|(frame, codeword)| {
-            let sent = hard_decisions(&noiseless_frame(codeword), positions);
-            let (word, outcome) = decode_one(&mut GldpcDecoder::new(gldpc_code()), frame);
-            hard_decisions(frame, positions) != sent
-                && word == sent
-                && outcome.converged
-                && outcome.iterations > 0
-        })
-        .count();
-    assert!(corrected > 0);
+    assert_decode_soft_decodes(
+        &code,
+        || GldpcDecoder::new(code.clone()),
+        |frame| hard_decisions(frame, code.systematic_positions()),
+    );
+}
+
+#[test]
+fn rate_matched_nr_soft_entry_points_correct_a_frame_their_hard_decision_gets_wrong() {
+    let code = nr_code();
+    let decoder = || Nr5gRateMatchedDecoder::new(code.clone());
+    let hard = |frame: &[Llr]| decoder().decode_iterative(frame, 0).decoded_bits;
+    assert_decode_soft_decodes(&code, || code.clone(), hard);
+    assert_decode_soft_decodes(&code, decoder, hard);
+}
+
+#[test]
+fn osd_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
+    let code = LinearBlockCode::hamming(4);
+    let positions: Vec<_> = (0..code.n()).collect();
+    assert_decode_soft_decodes(
+        &code,
+        || GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1)),
+        |frame| code.project_message(&hard_decisions(frame, &positions)),
+    );
+}
+
+#[test]
+fn orbgrand_decode_soft_corrects_a_frame_its_hard_decision_gets_wrong() {
+    let code = generic_ebch_16_11();
+    let positions: Vec<_> = (0..code.k()).collect();
+    assert_decode_soft_decodes(
+        &code,
+        || {
+            OrbGrand::new(
+                code.parity_check_matrix().unwrap(),
+                OrbGrandConfig::default(),
+            )
+        },
+        |frame| hard_decisions(frame, &positions),
+    );
 }
 
 #[test]
 fn ldpc_adapter_satisfies_the_batch_contract() {
-    let frames = frame_set(&LdpcEncoder::new(ldpc_code()));
-    let decoder = || LdpcDecoder::new(ldpc_code());
+    let frames = frame_set(&LdpcEncoder::new(ldpc_batch_code()));
+    let decoder = || LdpcDecoder::new(ldpc_batch_code());
     assert_adapter(decoder(), decoder(), CAP, &frames);
 }
 
@@ -324,88 +432,11 @@ fn hard_decisions(frame: &[Llr], positions: &[usize]) -> BitVec {
     bits
 }
 
-/// Asserts that the per-frame path of a decoder writes the hard decisions of
-/// the LLRs at `positions` where the adapter iterates to another word. The
-/// frame is the first whose word without iteration is wrong and which the
-/// adapter decodes.
-fn assert_default_path_is_the_hard_decision<D: IterativeSoftDecoder>(
-    encoder: &impl BlockEncoder,
-    decoder: impl Fn() -> D,
-    positions: &[usize],
-) {
-    let adapter =
-        |frame: &[Llr], cap| decode_one(&mut IterativeBatchDecoder::new(decoder(), cap), frame);
-    let codewords = random_codewords(encoder, SIGMAS.len());
-    let (frame, (uniterated, at_zero)) = noisy_frames(&codewords, &SIGMAS)
-        .into_iter()
-        .zip(&codewords)
-        .find_map(|(frame, codeword)| {
-            let (sent, _) = adapter(&noiseless_frame(codeword), CAP);
-            let uniterated = adapter(&frame, 0);
-            (uniterated.0 != sent && adapter(&frame, CAP).0 == sent).then_some((frame, uniterated))
-        })
-        .expect("a frame that needs decoding and is decodable");
-    assert_eq!(at_zero.iterations, 0);
-
-    let (word, _) = decode_one(&mut decoder(), &frame);
-    assert_eq!(word, hard_decisions(&frame, positions));
-
-    let (iterated, at_cap) = adapter(&frame, CAP);
-    assert!(at_cap.converged && at_cap.iterations > 0);
-    assert_ne!(iterated, uniterated);
-}
-
-#[test]
-fn ldpc_default_path_is_the_hard_decision_and_the_adapter_iterates() {
-    let code = ldpc_code();
-    let positions: Vec<usize> = (0..code.n()).collect();
-    assert_default_path_is_the_hard_decision(
-        &LdpcEncoder::new(code.clone()),
-        || LdpcDecoder::new(code.clone()),
-        &positions,
-    );
-}
-
-/// Asserts that the per-frame path reports no iteration and the parity test
-/// of the hard decisions of every frame, over a set holding frames on both
-/// sides of the test.
-fn assert_default_outcome_is_the_parity_test<D: SoftDecoder>(
-    encoder: &impl BlockEncoder,
-    decoder: impl Fn() -> D,
-    is_codeword: impl Fn(&BitVec) -> bool,
-    n: usize,
-) {
-    let positions: Vec<usize> = (0..n).collect();
-    let mut frames = frame_set(encoder);
-    frames.push(noiseless_frame(&random_codewords(encoder, 1)[0]));
-    let mut verdicts = Vec::new();
-    for frame in &frames {
-        let expected = is_codeword(&hard_decisions(frame, &positions));
-        let (_, outcome) = decode_one(&mut decoder(), frame);
-        assert_eq!(outcome.iterations, 0);
-        assert_eq!(outcome.converged, expected);
-        assert_eq!(outcome.syndrome_check_passed, expected);
-        verdicts.push(expected);
-    }
-    assert!(verdicts.contains(&true) && verdicts.contains(&false));
-}
-
-#[test]
-fn ldpc_default_path_outcome_is_the_parity_test_of_the_hard_decision() {
-    let code = ldpc_code();
-    assert_default_outcome_is_the_parity_test(
-        &LdpcEncoder::new(code.clone()),
-        || LdpcDecoder::new(code.clone()),
-        |word| code.is_valid_codeword(word),
-        code.n(),
-    );
-}
-
 #[test]
 fn trait_object_worker_context_defaults_to_the_same_decode() {
-    let frames = frame_set(&LdpcEncoder::new(ldpc_code()));
+    let frames = frame_set(&LdpcEncoder::new(ldpc_batch_code()));
     let views: Vec<_> = frames.iter().map(Vec::as_slice).collect();
-    let mut decoder = IterativeBatchDecoder::new(LdpcDecoder::new(ldpc_code()), CAP);
+    let mut decoder = IterativeBatchDecoder::new(LdpcDecoder::new(ldpc_batch_code()), CAP);
     let mut expected = vec![BitVec::new(); frames.len()];
     let mut expected_outcomes = vec![DecodeOutcome::default(); frames.len()];
     decoder.decode_batch(&views, &mut expected, &mut expected_outcomes);

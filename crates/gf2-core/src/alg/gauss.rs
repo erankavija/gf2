@@ -1,11 +1,10 @@
 //! Matrix inversion over GF(2) by Gauss–Jordan elimination on the augmented
 //! matrix `[A | I]`: [`invert`] selects between a scalar path
-//! ([`invert_scalar`]) and an M4RM Gray-table path ([`invert_m4ri`]), and
+//! ([`invert_scalar`]) and a blocked M4RI path ([`invert_m4ri`]), and
 //! [`invert_route`] reports the selected arm.
 
-use crate::alg::m4rm::build_gray_table_flat;
-use crate::alg::rref::default_block_size;
-use crate::kernels::ops::{resolve_xor_inplace, xor_inplace, XorInplaceFn};
+use crate::alg::rref::{default_block_size, eliminate_block, find_block_pivot};
+use crate::kernels::ops::{resolve_xor_inplace, xor_inplace};
 use crate::matrix::BitMatrix;
 use crate::tuning;
 
@@ -20,7 +19,7 @@ pub const INVERT_M4RI_THRESHOLD: usize = 8;
 pub enum InvertRoute {
     /// Use the scalar Gauss–Jordan path ([`invert_scalar`]).
     Scalar,
-    /// Use the M4RM Gray-table path ([`invert_m4ri`]).
+    /// Use the blocked M4RI path ([`invert_m4ri`]).
     M4ri,
 }
 
@@ -28,7 +27,7 @@ pub enum InvertRoute {
 ///
 /// The comparison uses the active `dense_inverse.m4ri_min_dim()` profile
 /// value: matrices with `n` strictly below it take the scalar path, at or
-/// above it the M4RM Gray-table path.
+/// above it the blocked M4RI path.
 #[must_use]
 pub fn invert_route(n: usize) -> InvertRoute {
     invert_route_resolved(tuning::active().dense_inverse().m4ri_min_dim(), n)
@@ -109,9 +108,8 @@ pub fn invert_scalar(m: &BitMatrix) -> Option<BitMatrix> {
 }
 
 /// Inverts a square matrix by Gauss–Jordan elimination on `[A | I]` in
-/// column blocks of width `k`: each block's pivot rows feed a 2ᵏ-entry
-/// Gray-code table ([`crate::alg::m4rm::build_gray_table_flat`]), and every
-/// row outside the pivot stripe clears the block with one suffix XOR.
+/// column blocks of width `k`. A table of pivot-row combinations clears the block
+/// in each row outside the pivot stripe with at most one suffix XOR.
 ///
 /// Returns `None` if the matrix is non-square or singular.
 ///
@@ -142,71 +140,29 @@ pub fn invert_m4ri(m: &BitMatrix) -> Option<BitMatrix> {
         dst[word] |= mask;
     }
 
-    let stride_words = aug.stride_words();
-    let xor = resolve_xor_inplace(stride_words);
+    let xor = resolve_xor_inplace(aug.stride_words());
 
     let block_size = default_block_size(n);
     debug_assert!((1..=10).contains(&block_size));
 
-    let mut col = 0usize;
-    let mut current_row = 0usize;
-    while current_row < n {
-        let block_row_start = current_row;
-        let first_block_word = col / 64;
-        let mut block_pivots: Vec<usize> = Vec::with_capacity(block_size);
-
-        while current_row < n && col < n && block_pivots.len() < block_size {
-            // No pivot in this column means the matrix is singular, so `?`
-            // returns `None`.
-            let pivot_row = find_block_pivot_invert(
-                &mut aug,
-                block_row_start,
-                current_row,
-                col,
-                &block_pivots,
-            )?;
-
-            if pivot_row != current_row {
-                aug.swap_rows(current_row, pivot_row);
+    for block_start in (0..n).step_by(block_size) {
+        let mut block_pivots = Vec::with_capacity(block_size);
+        for col in block_start..n.min(block_start + block_size) {
+            // An invertible matrix has a pivot in every left-half column.
+            let pivot_row = find_block_pivot(&mut aug, block_start, col, col, &block_pivots)?;
+            if pivot_row != col {
+                aug.swap_rows(col, pivot_row);
             }
-            // Earlier pivot rows of this block may still carry a bit in the
-            // new pivot column; clear it so the block's pivot square is the
-            // identity.
-            for (offset, &prev_pivot_col) in block_pivots.iter().enumerate() {
-                let prev_row = block_row_start + offset;
-                debug_assert!(
-                    !aug.get(current_row, prev_pivot_col),
-                    "block pivot reduction left an earlier pivot bit set"
-                );
-                if aug.get(prev_row, col) {
-                    aug.row_xor_from(prev_row, current_row, col / 64);
+            for &prev_col in &block_pivots {
+                debug_assert!(!aug.get(col, prev_col));
+                if aug.get(prev_col, col) {
+                    aug.row_xor_from(prev_col, col, col / 64);
                 }
             }
-
             block_pivots.push(col);
-            current_row += 1;
-            col += 1;
         }
 
-        if block_pivots.is_empty() {
-            break;
-        }
-
-        eliminate_block_full(
-            &mut aug,
-            n,
-            block_row_start,
-            &block_pivots,
-            first_block_word,
-            stride_words,
-            xor,
-        );
-    }
-
-    if current_row < n {
-        // Unreachable: the inner loop returns `None` on the first singular
-        // column.
-        return None;
+        eliminate_block(&mut aug, block_start, &block_pivots, block_start / 64, xor);
     }
 
     let mut inv = BitMatrix::zeros(n, n);
@@ -246,94 +202,6 @@ pub fn invert_m4ri(m: &BitMatrix) -> Option<BitMatrix> {
     }
 
     Some(inv)
-}
-
-/// Find a pivot row at or below `start_row` for column `col`, reducing
-/// scanned rows by the pivots collected so far in the block so that
-/// their column-`col` bit reflects the post-elimination state.
-fn find_block_pivot_invert(
-    aug: &mut BitMatrix,
-    block_row_start: usize,
-    start_row: usize,
-    col: usize,
-    block_pivots: &[usize],
-) -> Option<usize> {
-    for row in start_row..aug.rows() {
-        for (offset, &pivot_col) in block_pivots.iter().enumerate() {
-            if aug.get(row, pivot_col) {
-                aug.row_xor_from(row, block_row_start + offset, pivot_col / 64);
-            }
-        }
-        if aug.get(row, col) {
-            return Some(row);
-        }
-    }
-    None
-}
-
-/// Eliminate a `k`-pivot block from every row outside the pivot stripe
-/// using a Gray-code table of pivot-row XOR combinations.
-#[allow(clippy::too_many_arguments)]
-fn eliminate_block_full(
-    aug: &mut BitMatrix,
-    rows: usize,
-    block_row_start: usize,
-    block_pivots: &[usize],
-    first_word: usize,
-    stride_words: usize,
-    xor: XorInplaceFn,
-) {
-    let block_rows = block_pivots.len();
-    debug_assert!(block_rows > 0);
-    let suffix_words = stride_words - first_word;
-    if suffix_words == 0 {
-        return;
-    }
-
-    // table[g] = XOR of the pivot rows selected by the bits of g, over the
-    // full row width; the lookup slices each entry from `first_word` on.
-    let table_rows = 1usize << block_rows;
-    let aug_cols = aug.cols();
-    let mut table = vec![0u64; table_rows * stride_words];
-    build_gray_table_flat(aug, block_row_start, block_rows, aug_cols, &mut table, xor);
-
-    let stripe_end = block_row_start + block_rows;
-    for row in 0..rows {
-        if (block_row_start..stripe_end).contains(&row) {
-            continue;
-        }
-        let table_idx = block_table_index_invert(aug, row, block_pivots);
-        if table_idx != 0 {
-            let entry_start = table_idx * stride_words + first_word;
-            aug.row_xor_slice_from(
-                row,
-                first_word,
-                &table[entry_start..entry_start + suffix_words],
-            );
-        }
-    }
-}
-
-/// Extract the k-bit index into the Gray table for a single row.
-///
-/// When the pivots are contiguous within a single word, a single mask-and-shift
-/// reads the index; otherwise the index is rebuilt bit-by-bit.
-fn block_table_index_invert(aug: &BitMatrix, row: usize, block_pivots: &[usize]) -> usize {
-    if let (Some(&first), Some(&last)) = (block_pivots.first(), block_pivots.last()) {
-        let width = block_pivots.len();
-        if last + 1 == first + width && first / 64 == last / 64 {
-            let mask = (1usize << width) - 1;
-            return ((aug.row_words(row)[first / 64] >> (first & 63)) as usize) & mask;
-        }
-    }
-
-    let mut table_idx = 0usize;
-    for (bit, &pivot_col) in block_pivots.iter().enumerate() {
-        if aug.get(row, pivot_col) {
-            table_idx |= 1usize << bit;
-        }
-    }
-    table_idx
 }
 
 #[cfg(test)]

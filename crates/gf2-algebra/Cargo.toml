@@ -22,9 +22,6 @@ rayon = { workspace = true, optional = true }
 # (root `Cargo.toml` lines 9-11) and is opt-in via `--features hip`. The
 # path-dep is therefore optional. See D1c §5.2.
 gf2-kernels-hip = { path = "../gf2-kernels-hip", optional = true }
-# SIMD kernel bundle for the bipedal3 SIMD dispatch path (T13). Optional:
-# only pulled in when the `simd` feature is active; the crate is always in
-# the workspace so no build-config friction. See D1c §2 row `simd`.
 gf2-kernels-simd = { path = "../gf2-kernels-simd", optional = true }
 # Serde Serialize/Deserialize derives on the packed types. Off by default;
 # users who need round-trip serialisation opt in via `--features serde`.
@@ -93,7 +90,7 @@ f5 = []
 
 # F_7 packed permanent (`packed7::Packed7`, encoding per `@/issue/f10152f6`),
 # default-on. Same opt-out semantics as `f5`.
-f7 = []
+f7 = ["dep:gf2-kernels-simd"]
 
 # Serde Serialize/Deserialize for packed types. Off by default because
 # permanent computation does not typically involve serialisation; users

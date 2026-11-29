@@ -97,38 +97,20 @@ theorem byteN_shift (w bi : Nat) :
 
 /-! ## §3.2 LUT characterisation axioms (Path B — the three table axioms)
 
-Per D6 §4.3 the three 64 KiB LUTs are extracted as opaque external
-constants of type `Result (Array Std.U8 65536#usize)`. The three axioms
-below characterise those opaque values. Each is the Lean transcription
-of the corresponding `build_*_lut` `const fn` and is cross-validated by
-the exhaustive Rust `test_*_lut_contract_exhaustive` tests. They are
-**not** proved from the extracted loop (Path A out of scope, D6 §4.2 /
-§7). This is the user-accepted Path-B limitation (D6 §8).
+D6 §4.3 models the three algebra statics as opaque external constants of
+type `Result (Array Std.U8 65536#usize)`. Their initializers import the
+builders from `crates/gf2-kernels-simd/src/bipedal/packed7.rs`.
+The shared builder splits each key into operand bytes and each byte into
+two nibbles. A key with any nibble ≥ 7 retains the initial zero byte.
+Otherwise the result packs the two componentwise field operations in
+the same order. The key as a `Nat` is `a0 + 16·a1 + 256·b0 + 4096·b1`.
 
-Key/byte layout transcribed verbatim from the `const fn` source
-(`build_add_lut`, packed7.rs; the loop writes
-`lut[(bp<<8)|ap] = r0 | (r1<<4)` with `ap = a0|(a1<<4)`,
-`bp = b0|(b1<<4)`, only when `a0,a1,b0,b1 < 7`, else the array
-zero-init at packed7.rs leaves `0`). The 16-bit key, as a `Nat`, is
-`a0 + 16·a1 + 256·b0 + 4096·b1`. -/
+The axioms below describe the resulting bytes. D6 §8 accepts this
+opaque-table boundary. Exhaustive Rust tests compare the algebra
+statics with the arithmetic specified here. -/
 
-/-- **ADD_LUT contract axiom (Path B).**
-
-JUSTIFICATION / cited source: `build_add_lut`
-(`crates/gf2-algebra/src/packed/packed7.rs`) zero-inits the array
-(`packed7.rs`) then, for every `ap,bp < 256`, writes
-`lut[(bp<<8)|ap] = r0 | (r1<<4)` with `r0 = (a0+b0)%7`,
-`r1 = (a1+b1)%7`, `a0 = ap&0xf`, `a1 = ap>>4`, `b0 = bp&0xf`,
-`b1 = bp>>4`, **only** under the guard `a0<7 && a1<7 && b0<7 && b1<7`
-(`packed7.rs`); non-canonical keys keep the zero-init value
-(`packed7.rs`). The static `ADD_LUT = build_add_lut()`
-(`packed7.rs`).
-
-NOT proved from the extracted loop (Path B, D6 §4.3; Path A out of
-scope per the user decision 2026-05-16 / D6 §7). Cross-validated by the
-exhaustive Rust test `test_add_lut_contract_exhaustive` which asserts
-all 65536 `ADD_LUT` entries against this identical contract — axiom ⟺
-tested-Rust-contract is mechanically checkable. -/
+/-- `ADD_LUT` uses `build_add7_lut` and addition modulo 7.
+`test_add_lut_contract_exhaustive` checks all 65536 entries. -/
 axiom add_lut_spec :
     ∃ L : Array Std.U8 65536#usize, packed.packed7.ADD_LUT = ok L ∧
       ∀ a0 a1 b0 b1 : Nat, a0 < 16 → a1 < 16 → b0 < 16 → b1 < 16 →
@@ -137,17 +119,8 @@ axiom add_lut_spec :
             ((a0 + b0) % 7) + 16 * ((a1 + b1) % 7)
           else 0
 
-/-- **SUB_LUT contract axiom (Path B).**
-
-JUSTIFICATION / cited source: `build_sub_lut`
-(`crates/gf2-algebra/src/packed/packed7.rs`), identical structure
-to `build_add_lut` with `r0 = (a0+7-b0)%7`, `r1 = (a1+7-b1)%7`
-(`packed7.rs`), guarded by `a0<7 && a1<7 && b0<7 && b1<7`
-(`packed7.rs`); non-canonical keys keep the `packed7.rs`
-zero-init. The static `SUB_LUT = build_sub_lut()` (`packed7.rs`).
-
-NOT proved from the extracted loop (Path B, D6 §4.3). Cross-validated by
-the exhaustive Rust test `test_sub_lut_contract_exhaustive`. -/
+/-- `SUB_LUT` uses `build_sub7_lut` and subtraction modulo 7.
+`test_sub_lut_contract_exhaustive` checks all 65536 entries. -/
 axiom sub_lut_spec :
     ∃ L : Array Std.U8 65536#usize, packed.packed7.SUB_LUT = ok L ∧
       ∀ a0 a1 b0 b1 : Nat, a0 < 16 → a1 < 16 → b0 < 16 → b1 < 16 →
@@ -156,17 +129,8 @@ axiom sub_lut_spec :
             ((a0 + 7 - b0) % 7) + 16 * ((a1 + 7 - b1) % 7)
           else 0
 
-/-- **MUL_LUT contract axiom (Path B).**
-
-JUSTIFICATION / cited source: `build_mul_lut`
-(`crates/gf2-algebra/src/packed/packed7.rs`), identical
-structure to `build_add_lut` with `r0 = (a0*b0)%7`, `r1 = (a1*b1)%7`
-(`packed7.rs`), guarded by `a0<7 && a1<7 && b0<7 && b1<7`
-(`packed7.rs`); non-canonical keys keep the `packed7.rs`
-zero-init. The static `MUL_LUT = build_mul_lut()` (`packed7.rs`).
-
-NOT proved from the extracted loop (Path B, D6 §4.3). Cross-validated by
-the exhaustive Rust test `test_mul_lut_contract_exhaustive`. -/
+/-- `MUL_LUT` uses `build_mul7_lut` and multiplication modulo 7.
+`test_mul_lut_contract_exhaustive` checks all 65536 entries. -/
 axiom mul_lut_spec :
     ∃ L : Array Std.U8 65536#usize, packed.packed7.MUL_LUT = ok L ∧
       ∀ a0 a1 b0 b1 : Nat, a0 < 16 → a1 < 16 → b0 < 16 → b1 < 16 →
