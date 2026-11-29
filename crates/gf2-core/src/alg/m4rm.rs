@@ -883,6 +883,22 @@ fn extract_bits_from_row_words(row_words: &[u64], col_start: usize, k_block: usi
 ///
 /// Panics if the number of columns in A doesn't match the number of rows in B.
 pub fn multiply(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
+    multiply_with_row_strips::<false>(a, b)
+}
+
+/// Runs the M4RM product with the output rows partitioned over the current
+/// Rayon pool, including when the pool has a single worker.
+///
+/// # Panics
+///
+/// Panics if the inner dimensions differ.
+#[doc(hidden)]
+#[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
+pub fn multiply_parallel_for_test(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
+    multiply_with_row_strips::<true>(a, b)
+}
+
+fn multiply_with_row_strips<const PARALLEL: bool>(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     let m = a.rows();
     let k = a.cols();
     let n = b.cols();
@@ -906,13 +922,14 @@ pub fn multiply(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     let tuning = crate::tuning::active();
     let m4rm = tuning.m4rm();
     let route = m4rm_schedule_route_resolved(m4rm, k, n);
-    let result = multiply_with_k_block(a, b, route.panel_width(), m4rm.tiled_min_stride_words());
+    let result =
+        multiply_with_k_block::<PARALLEL>(a, b, route.panel_width(), m4rm.tiled_min_stride_words());
     #[cfg(any(test, feature = "test-support"))]
     record_m4rm_effective_schedule(route, m4rm_tiled_effective_observation());
     result
 }
 
-fn multiply_with_k_block(
+fn multiply_with_k_block<const PARALLEL: bool>(
     a: &BitMatrix,
     b: &BitMatrix,
     k_block: usize,
@@ -930,20 +947,20 @@ fn multiply_with_k_block(
     let xor = resolve_xor_inplace(stride_words);
 
     if k_block == 1 {
-        return a.mul_row_xor_dispatch(b);
+        return a.mul_row_xor_dispatch::<PARALLEL>(b);
     }
 
     if use_register_tiled_schedule(tiled_min_stride_words, m, stride_words) {
         if let Some(tile8xn) = resolve_m4rm_tile8xn() {
             #[cfg(any(test, feature = "test-support"))]
             record_m4rm_tiled_effective_observation(M4rmTiledEffectiveObservation::RegisterTiled);
-            return multiply_register_tiled(a, b, k_block, stride_words, xor, tile8xn);
+            return multiply_panels::<PARALLEL>(a, b, k_block, stride_words, xor, Some(tile8xn));
         }
     }
 
     #[cfg(any(test, feature = "test-support"))]
     record_m4rm_tiled_effective_observation(M4rmTiledEffectiveObservation::RowWise);
-    multiply_rowwise_panels(a, b, k_block, stride_words, xor)
+    multiply_panels::<PARALLEL>(a, b, k_block, stride_words, xor, None)
 }
 
 /// Multiplies two matrices with an explicit Gray-table byte budget and
@@ -986,7 +1003,7 @@ pub fn multiply_with_table_schedule_for_test(
     assert!(max_k_block > 0, "max_k_block must be positive");
 
     let k_block = choose_k_block_with_limit(k, n, target_table_bytes, max_k_block);
-    multiply_with_k_block(
+    multiply_with_k_block::<false>(
         a,
         b,
         k_block,
@@ -1017,12 +1034,12 @@ pub fn multiply_rowwise_for_test(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 
     let k_block = choose_k_block(crate::tuning::active().m4rm(), k, n);
     if k_block == 1 {
-        return a.mul_row_xor_dispatch(b);
+        return a.mul_row_xor_dispatch::<false>(b);
     }
 
     let stride_words = n.div_ceil(64);
     let xor = resolve_xor_inplace(stride_words);
-    multiply_rowwise_panels(a, b, k_block, stride_words, xor)
+    multiply_panels::<false>(a, b, k_block, stride_words, xor, None)
 }
 
 /// Reports whether the register-tiled C-update schedule applies: at least
@@ -1058,123 +1075,79 @@ fn resolve_m4rm_tile8xn() -> Option<M4rmTile8xNFn> {
     }
 }
 
-fn multiply_rowwise_panels(
+fn multiply_panels<const PARALLEL: bool>(
     a: &BitMatrix,
     b: &BitMatrix,
     k_block: usize,
     stride_words: usize,
     xor: XorInplaceFn,
+    tile8xn: Option<M4rmTile8xNFn>,
 ) -> BitMatrix {
-    let m = a.rows();
-    let k = a.cols();
-    let n = b.cols();
-    let table_size = 1usize << k_block;
-    let mut c = BitMatrix::zeros(m, n);
-
-    let mut table_buffer = vec![0u64; table_size * stride_words];
-
-    let mut panel_start = 0;
-    while panel_start < k {
-        let panel_size = k_block.min(k - panel_start);
-        build_gray_table_flat(b, panel_start, panel_size, n, &mut table_buffer, xor);
-        update_panel_rowwise(
-            a,
-            &mut c,
-            panel_start,
-            panel_size,
-            &table_buffer,
-            stride_words,
-            xor,
-        );
-        panel_start += k_block;
+    let mut c = BitMatrix::zeros(a.rows(), b.cols());
+    let mut table = vec![0u64; (1 << k_block) * stride_words];
+    for start in (0..a.cols()).step_by(k_block) {
+        let size = k_block.min(a.cols() - start);
+        build_gray_table_flat(b, start, size, b.cols(), &mut table, xor);
+        c.for_each_row_strip::<PARALLEL>(M4RM_TILE_ROWS, |mut first, mut output| {
+            if let Some(tile) = tile8xn {
+                let full_rows = output.len() / stride_words / M4RM_TILE_ROWS * M4RM_TILE_ROWS;
+                let (tiles, tail) = output.split_at_mut(full_rows * stride_words);
+                update_panel_register_tiled(
+                    a,
+                    first,
+                    tiles,
+                    start,
+                    size,
+                    &table,
+                    stride_words,
+                    tile,
+                );
+                first += full_rows;
+                output = tail;
+            }
+            for (offset, row) in output.chunks_exact_mut(stride_words).enumerate() {
+                let idx = extract_bits_from_row_words(a.row_words(first + offset), start, size);
+                xor(row, &table[idx * stride_words..(idx + 1) * stride_words]);
+            }
+        });
     }
-
     c
-}
-
-fn multiply_register_tiled(
-    a: &BitMatrix,
-    b: &BitMatrix,
-    k_block: usize,
-    stride_words: usize,
-    xor: XorInplaceFn,
-    tile8xn: M4rmTile8xNFn,
-) -> BitMatrix {
-    let m = a.rows();
-    let k = a.cols();
-    let n = b.cols();
-    let table_size = 1usize << k_block;
-    let mut c = BitMatrix::zeros(m, n);
-    let mut table_buffer = vec![0u64; table_size * stride_words];
-
-    let mut panel_start = 0usize;
-    while panel_start < k {
-        let panel_size = k_block.min(k - panel_start);
-        build_gray_table_flat(b, panel_start, panel_size, n, &mut table_buffer, xor);
-        update_panel_register_tiled(
-            a,
-            &mut c,
-            panel_start,
-            panel_size,
-            &table_buffer,
-            stride_words,
-            xor,
-            tile8xn,
-        );
-        panel_start += k_block;
-    }
-
-    c
-}
-
-fn update_panel_rowwise(
-    a: &BitMatrix,
-    c: &mut BitMatrix,
-    panel_start: usize,
-    panel_size: usize,
-    table_buffer: &[u64],
-    stride_words: usize,
-    xor: XorInplaceFn,
-) {
-    for i in 0..a.rows() {
-        let idx = extract_bits_from_row_words(a.row_words(i), panel_start, panel_size);
-        let entry_start = idx * stride_words;
-        let table_entry = &table_buffer[entry_start..entry_start + stride_words];
-        xor(c.row_words_mut(i), table_entry);
-    }
 }
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn update_panel_register_tiled(
     a: &BitMatrix,
-    c: &mut BitMatrix,
+    first: usize,
+    output: &mut [u64],
     panel_start: usize,
     panel_size: usize,
     table_buffer: &[u64],
     stride_words: usize,
-    xor: XorInplaceFn,
     tile8xn: M4rmTile8xNFn,
 ) {
-    let full_rows = a.rows() / M4RM_TILE_ROWS * M4RM_TILE_ROWS;
-
-    for row_start in (0..full_rows).step_by(M4RM_TILE_ROWS) {
-        let idx = row_tile_indices::<M4RM_TILE_ROWS>(a, row_start, panel_start, panel_size);
-
-        let c_block = c.row_words_block_mut(row_start, M4RM_TILE_ROWS);
+    for (block, c_block) in output
+        .chunks_exact_mut(M4RM_TILE_ROWS * stride_words)
+        .enumerate()
+    {
+        let idx = row_tile_indices::<M4RM_TILE_ROWS>(
+            a,
+            first + block * M4RM_TILE_ROWS,
+            panel_start,
+            panel_size,
+        );
         tile8xn(c_block, stride_words, table_buffer, &idx);
 
         let full_words = stride_words / M4RM_TILE_WORDS * M4RM_TILE_WORDS;
         if full_words < stride_words {
-            update_row_tile_tail(c, row_start, full_words, stride_words, table_buffer, &idx);
+            for (row, index) in c_block.chunks_exact_mut(stride_words).zip(idx) {
+                let entry =
+                    &table_buffer[index * stride_words + full_words..(index + 1) * stride_words];
+                for (dst, src) in row[full_words..].iter_mut().zip(entry) {
+                    *dst ^= src;
+                }
+            }
         }
-    }
-
-    for row in full_rows..a.rows() {
-        let idx = extract_bits_from_row_words(a.row_words(row), panel_start, panel_size);
-        let entry_start = idx * stride_words;
-        let table_entry = &table_buffer[entry_start..entry_start + stride_words];
-        xor(c.row_words_mut(row), table_entry);
     }
 }
 
@@ -1315,25 +1288,6 @@ fn xor_acc4(acc: &mut [u64; M4RM_TILE_WORDS], src: &[u64]) {
     acc[1] ^= src[1];
     acc[2] ^= src[2];
     acc[3] ^= src[3];
-}
-
-#[allow(clippy::too_many_arguments)]
-fn update_row_tile_tail(
-    c: &mut BitMatrix,
-    row_start: usize,
-    word_start: usize,
-    stride_words: usize,
-    table_buffer: &[u64],
-    idx: &[usize; M4RM_TILE_ROWS],
-) {
-    for r in 0..M4RM_TILE_ROWS {
-        let start = idx[r] * stride_words + word_start;
-        let table_entry = &table_buffer[start..idx[r] * stride_words + stride_words];
-        let c_tail = &mut c.row_words_mut(row_start + r)[word_start..stride_words];
-        for (dst, &src) in c_tail.iter_mut().zip(table_entry) {
-            *dst ^= src;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1640,8 +1594,14 @@ mod tests {
         let k_block = choose_k_block(conservative_m4rm(), k, n);
         let stride_words = n.div_ceil(64);
         let xor = resolve_xor_inplace(stride_words);
-        let tiled =
-            multiply_register_tiled(&a, &b, k_block, stride_words, xor, xor_tile8xn_scalar_block);
+        let tiled = multiply_panels::<false>(
+            &a,
+            &b,
+            k_block,
+            stride_words,
+            xor,
+            Some(xor_tile8xn_scalar_block),
+        );
 
         for r in 0..m {
             for c in 0..n {

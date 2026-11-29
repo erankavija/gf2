@@ -306,3 +306,47 @@ fn test_multiply_incompatible_dimensions() {
 
     let _ = multiply(&a, &b);
 }
+
+#[cfg(all(feature = "parallel", feature = "test-support"))]
+#[test]
+fn serial_and_rayon_match_bitwise_on_rectangular_boundaries() {
+    use gf2_core::alg::m4rm::multiply_parallel_for_test;
+    use gf2_core::compute::field::run_in_dedicated_parallel_pool;
+
+    let boundaries = [0, 1, 63, 64, 65];
+    let mut shapes = Vec::new();
+    for m in boundaries {
+        for k in boundaries {
+            for n in boundaries {
+                shapes.push((m, k, n));
+            }
+        }
+    }
+    // A complete eight-row tile, a trailing row, and a trailing column word.
+    shapes.extend([(8, 65, 256), (65, 65, 257), (65, 1, 257)]);
+    let cases = shapes
+        .into_iter()
+        .map(|(m, k, n)| {
+            let a = BitMatrix::random_seeded(m, k, 0x378);
+            let b = BitMatrix::random_seeded(k, n, 0xD23);
+            let expected = naive_multiply(&a, &b);
+            assert_eq!(multiply(&a, &b), expected, "serial {m} × {k} × {n}");
+            (a, b, expected)
+        })
+        .collect::<Vec<_>>();
+
+    for workers in [1, 2, 4] {
+        run_in_dedicated_parallel_pool(workers, || {
+            for (a, b, expected) in &cases {
+                assert_eq!(
+                    multiply_parallel_for_test(a, b),
+                    *expected,
+                    "{} × {} × {} with {workers} workers",
+                    a.rows(),
+                    a.cols(),
+                    b.cols()
+                );
+            }
+        });
+    }
+}
