@@ -106,6 +106,11 @@ runs derive each point's randomness from its original sweep index and
 or `--parallel`, points share one stream and resumed rows are statistically
 equivalent.
 
+The [runner](../../crates/gf2-coding/src/bin/sim_runner.rs) delegates point
+completion to the [simulation library](../../crates/gf2-coding/src/simulation.rs).
+The [CLI regression tests](../../crates/gf2-coding/tests/sim_runner_resume.rs)
+exercise SIGINT during a point and resume a partially populated product-code CSV.
+
 ## Checkpointed DVB-T2 campaigns
 
 `dvb_t2_awgn_campaign` takes its configuration on the command line:

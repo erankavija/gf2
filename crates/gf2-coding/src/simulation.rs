@@ -52,7 +52,7 @@ fn interrupted_flag() -> &'static Arc<AtomicBool> {
     })
 }
 
-/// Called at the start of each campaign so an earlier interrupt does not end it.
+/// Independent campaigns clear prior interrupts. The CLI retains SIGINT across its curves.
 #[cfg(feature = "sim-observability")]
 fn clear_interrupt() {
     if !FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
