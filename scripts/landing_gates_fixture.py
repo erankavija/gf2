@@ -52,6 +52,14 @@ DEFINITIONS = {
         "mode": GateMode.AUTO.value, "priority": 100, "reserved": {}, "stage": "postcheck",
         "title": "plain", "version": 1,
     },
+    "rev": {
+        "checker": {"command": "./review.sh", "env": {}, "pass_context": True,
+                    "timeout_seconds": 30, "type": CheckerType.EXEC.value},
+        "description": "rev", "key": "rev",
+        "mode": GateMode.AUTO.value, "priority": 100,
+        "reserved": {"counts_by": "issue-commits"}, "stage": "postcheck",
+        "title": "rev", "version": 1,
+    },
     "att": {
         "description": "att", "key": "att",
         "mode": GateMode.MANUAL.value, "priority": 100, "reserved": {}, "stage": "postcheck",
@@ -246,7 +254,7 @@ class Harness:
             cwd=self.repo, env={**self.env, "PATH": self.bin}, check=True,
             capture_output=True, text=True).stdout.strip()
 
-    def commit(self, files, parent=None):
+    def commit(self, files, parent=None, message="c"):
         if parent:
             self.git("checkout", "-q", "--detach", parent)
         for path, text in files.items():
@@ -255,7 +263,7 @@ class Harness:
             with open(full, "w") as f:
                 f.write(text)
         self.git("add", "-A")
-        self.git("commit", "-q", "-m", "c")
+        self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
     def check(self, calls, *args, jit_on_path=True, env=None):
