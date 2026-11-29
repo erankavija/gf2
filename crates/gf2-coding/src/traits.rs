@@ -2047,7 +2047,7 @@ where
 /// Result of a soft-decision decoding operation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecoderResult {
-    /// The decoded message bits
+    /// Estimated message or codeword bits, according to the decoder's output contract.
     pub decoded_bits: BitVec,
 
     /// Number of iterations performed (for iterative decoders)
@@ -2146,6 +2146,9 @@ pub trait HardDecisionDecoder {
 ///
 /// A positive LLR means the bit is more likely 0, a negative one more likely
 /// 1; the magnitude is the confidence.
+/// Both entry points apply the decoding algorithm with its documented
+/// configuration and work limit. They return the same estimate, including
+/// when decoding fails.
 pub trait SoftDecoder {
     /// Returns the number of message bits (dimension).
     fn k(&self) -> usize;
@@ -2168,17 +2171,16 @@ pub trait SoftDecoder {
         self.k()
     }
 
-    /// Decodes and returns the bits with decoder metadata; the default
-    /// reports [`DecoderResult::success`]: one iteration, convergence and a
-    /// passed syndrome check, whatever the word. An implementer whose
-    /// `decode_soft` does not find a codeword reports its own metadata:
-    /// [`LdpcDecoder`](crate::ldpc::LdpcDecoder) reports zero iterations and
-    /// the parity test of the hard decisions, the OSD and OrbGrand decoders
-    /// report their search outcome, and
-    /// [`GldpcDecoder`](crate::gldpc::GldpcDecoder),
-    /// [`Nr5gRateMatchedCode`](crate::ldpc::nr_5g::Nr5gRateMatchedCode) and
-    /// [`Nr5gRateMatchedDecoder`](crate::ldpc::nr_5g::Nr5gRateMatchedDecoder)
-    /// report the iterative decode that produced the word.
+    /// Returns the same bits as [`Self::decode_soft`], with metadata for the
+    /// decode that produced them. Iterative decoders report the iterations
+    /// performed. Search decoders document their work-count convention.
+    /// `converged` reports whether decoding found a valid codeword, and
+    /// `syndrome_check_passed` reports its parity-check outcome, before any
+    /// message extraction. Convergence does not guarantee the transmitted word.
+    ///
+    /// The default uses [`DecoderResult::success`] for a successful single-shot
+    /// decode with one iteration and a passed syndrome check. Implementers
+    /// that can fail or count work differently must override it.
     ///
     /// # Panics
     ///
@@ -2221,10 +2223,9 @@ pub trait IterativeSoftDecoder: SoftDecoder {
 ///
 /// Every [`SoftDecoder`] is a batch decoder of granularity one that decodes
 /// each frame with [`SoftDecoder::decode_soft_with_result`], into words of
-/// [`SoftDecoder::soft_decoded_len`] bits. For
-/// [`LdpcDecoder`](crate::ldpc::LdpcDecoder) that path is its hard-decision
-/// `decode_soft`, which returns all `n` codeword bits;
-/// [`IterativeBatchDecoder`] reaches its iterative decoding, into words of
+/// [`SoftDecoder::soft_decoded_len`] bits, with the same decoding algorithm,
+/// work limit and outcome as a single-frame call. [`IterativeBatchDecoder`]
+/// uses a caller-selected iteration cap, into words of
 /// [`IterativeSoftDecoder::iterative_decoded_len`] bits.
 ///
 /// # Allocation
