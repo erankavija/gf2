@@ -200,7 +200,7 @@ description = "Review issue-attributable implementation changes against reposito
 stage = "postcheck"
 mode = "auto"
 priority = 100
-reserved = {}
+reserved = { counts_by = "issue-commits" }
 
 [contribution.value.checker]
 type = "exec"
@@ -278,7 +278,7 @@ description = "Automatically review issue-attributable documentation impact acro
 stage = "postcheck"
 mode = "auto"
 priority = 100
-reserved = {}
+reserved = { counts_by = "issue-commits" }
 
 [contribution.value.checker]
 type = "exec"

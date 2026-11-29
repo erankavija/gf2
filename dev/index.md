@@ -58,7 +58,12 @@ One branch lands on `main` at a time, in these steps:
 
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
    through `scripts/tracker-env` in the branch's worktree.
-2. `scripts/check-landing <issue> <tip>` passes.
+2. `scripts/check-landing <issue> <tip>` passes. A `code-review` or
+   `doc-review` verdict counts for every commit that holds the same commits
+   of the issue as the reviewed one, so merging `main` into the branch keeps
+   it; a new or amended commit of the issue, or a merge that resolves one of
+   the issue's files by hand, ends it. The reviewer judges the issue's
+   commits and disregards the state of `main`, and reviews run concurrently.
 3. The tip merges into `main` with `git merge --no-ff`, under a
    `chore(jit:<id>): merge ...` subject.
 4. The merged-tree step: the required executed-command gates hold for the tree
