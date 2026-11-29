@@ -9,11 +9,15 @@ This run is inspection-only. Do not edit files or request wider permissions. Do 
 ## Establish the attributable footprint
 
 1. Read the context issue, its success criteria, relationship labels, linked documents, latest required-gate projections, and latest prior structured findings.
-2. Construct the literal tag `jit:<short-id>` and enumerate commits reachable from the current branch whose commit messages contain that tag, including merge commits.
+2. Construct the literal tag `jit:<short-id>` and enumerate the commits whose commit messages contain that tag, including merge commits, in the history of the reviewed revision (`HEAD` of this checkout).
 3. For each tagged non-merge commit, inspect diff statistics, changed-file lists, and its individual patch with rename/copy detection so renames and deletions remain visible. For attribution, a non-merge commit that carries the tag contributes its patch. A merge commit that carries the tag contributes only its combined diff (`git show --cc <merge>`), which shows the conflict resolution the issue's author wrote; changes that reached the branch from the merge's other parent are outside the footprint. Do not substitute one broad range from the earliest commit to `HEAD`; unrelated commits may be interleaved.
 4. Form the attributable footprint from the union of non-merge patches and tagged merges' combined diffs. Use the current tree to verify the behavior that will ship, including directly affected callers, tests, documentation, and configuration.
 
 Do not attribute uncommitted changes to the issue automatically. If no tagged commit exists, state that commit attribution was unavailable and fall back to issue intent and linked documents. Keep that fallback issue-scoped; do not expand it into a repository-wide audit.
+
+## State of main
+
+Judge the issue's commits wherever they are: on a branch, on `main`, or under later merges. Whether the reviewed history is behind, ahead of, merged into or diverged from `main` is neither a finding nor evidence, and neither is any change that another issue's commits brought in. Read the tree only to understand the code the issue's commits touch. Other reviews run at the same time; rely on no state outside this context and the repository's history.
 
 ## Discover applicable canonical policy
 

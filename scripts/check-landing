@@ -13,7 +13,12 @@ A gate whose checker is an executed command counts when its latest run passed
 and the run that executed the checker (the origin of a reused verdict) passed
 and records the revision's commit, or a commit at which the gate's declared inputs are
 identical: `git diff` reports nothing over the input roots less the exclusions.
-A gate without declared inputs counts only for the exact commit. A manual gate
+A gate without declared inputs counts only for the exact commit, unless its
+registry entry declares `reserved.counts_by = "issue-commits"`: such a verdict,
+a review of the issue's work, counts for every commit that holds the same
+non-merge commits of scope `jit:<short-id>` as the reviewed one, with no merge
+on the first-parent path between them that resolves a file of those commits by
+hand. A manual gate
 counts by its attestation, a built-in checker by its pass: the status jit
 lists for the gate, whether or not its run record is on this machine. Run
 records are machine-local, since the tracker ignores `.jit/gate-runs`, so an
@@ -36,14 +41,17 @@ from landing_gates import (
     GateKeyKind,
     GateKind,
     GateLabel,
+    GitError,
     JitError,
     JitUnavailable,
     RunStatus,
+    counts_by_issue_commits,
     executing_run,
     gate_definition,
     gate_kind,
     git,
     is_reused,
+    issue_commit_verdict,
     jit,
     parse_gate_key,
     parse_gate_run,
@@ -52,10 +60,6 @@ from landing_gates import (
 
 EXIT_OK, EXIT_REFUSED, EXIT_JIT, EXIT_USAGE = 0, 1, 2, 64
 PATH_LIMIT = 20
-
-
-class GitError(Exception):
-    pass
 
 
 def resolve_commit(revision):
@@ -130,6 +134,12 @@ def judge_executed(issue_id, key, definition, run, status, commit, revision):
     recorded = (executed or {}).get("commit")
     via = f" via origin run {executed.get('run_id')}" if reused and executed else ""
     same, paths = compared_paths(recorded, commit, definition)
+    if not same and recorded and counts_by_issue_commits(definition):
+        if git("cat-file", "-e", f"{recorded}^{{commit}}")[0] == 0:
+            try:
+                same, paths = issue_commit_verdict(issue_id[:8], recorded, commit)
+            except GitError as err:
+                paths = f"issue commits: unknown, git failed: {err}"
     if not run.get("run_id") or status is None:
         reason = "has no run"
     elif status is not RunStatus.PASSED:

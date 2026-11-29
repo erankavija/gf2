@@ -14,6 +14,9 @@ support::fresh_tuning_test!(
         assert!(tuning::active()
             .extension_field()
             .fixed_sparse_matvec_coordinates());
+        assert!(tuning::active()
+            .extension_field()
+            .fixed_sparse_matmat_decode());
         assert!(tuning::install(support::prepared_core(CoreTuning::CONSERVATIVE)).is_err());
     },
     installs_general_sparse_matvec_coordinates,
@@ -24,5 +27,14 @@ support::fresh_tuning_test!(
         assert!(!tuning::active()
             .extension_field()
             .fixed_sparse_matvec_coordinates());
+    },
+    installs_general_sparse_matmat_decode,
+    {
+        let text = r#"{"extension_field":{"fixed_sparse_matmat_decode":0}}"#;
+        let profile = support::prepared_core_json(text).unwrap();
+        assert_eq!(tuning::install(profile), Ok(()));
+        assert!(!tuning::active()
+            .extension_field()
+            .fixed_sparse_matmat_decode());
     }
 );

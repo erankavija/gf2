@@ -591,26 +591,11 @@ impl<const P: u64> FiniteField for Fp<P> {
         <Self as simd_ops::SimdVecOps>::try_simd_dot_vec(a, b)
     }
 
-    /// Whole-gemm fast path, dispatched by `P`: SIMD arms pack operands as
-    /// needed and run their kernels, while Montgomery-stored primes without
-    /// an existing whole-product kernel use the portable register-blocked
-    /// scalar arm, which leaves `a` row-major and packs only `b_t` rows into
-    /// interleaved panels once per call.
-    ///
-    /// * `P = 2^31 − 1` — `fp_m31_try_gemm_classical`.
-    /// * `P ≤ 251` — byte-lane Route C / Route A / Candidate C
-    ///   (`fp_small_try_gemm_classical`).
-    /// * `P ∈ (251, 65535]` — u16-lane panelized GEMM kernel
-    ///   (`fp_medium_try_gemm_panel`).
-    /// * Montgomery-stored primes no existing whole-product kernel serves
-    ///   on this build and host — the register-blocked scalar kernel of
-    ///   `block_gemm`, with chunk length from [`Self::max_unreduced_additions`]
-    ///   and `u128` accumulators over one row of `a` and a block of packed
-    ///   rows of `b_t` (columns of `b`), at every non-empty shape.
-    ///
-    /// Returns `false` (declining the fast path) for other primes, and for
-    /// the SIMD arms when the `simd` feature is disabled or AVX2 is
-    /// unavailable at runtime.
+    /// Dispatches to the Mersenne31, byte-lane or medium-prime kernels first.
+    /// Other Montgomery products use six exact binary64 digit products on
+    /// eligible AVX2/FMA shapes, or the portable blocked integer product.
+    /// [`crate::tuning::MontgomeryGemm`] controls wide-product selection.
+    /// Returns false when the selected backend declines the shape or storage.
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_gemm_classical(
@@ -645,6 +630,14 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn gemm_capability(m: usize, k: usize, n: usize) -> crate::field::panel_gemm::GemmCapability {
+        #[cfg(feature = "simd")]
+        if block_gemm::three_digit_plan::<P>(m, k, n).is_some() {
+            return crate::field::panel_gemm::GemmCapability {
+                classical: true,
+                panels: false,
+                lane_width: simd_ops::PrimeGemmRoute::ThreeDigit.lane_width(),
+            };
+        }
         crate::field::panel_gemm::GemmCapability {
             classical: simd_ops::fp_m31_gemm_classical_available::<P>()
                 || simd_ops::fp_small_gemm_classical_available::<P>(),
