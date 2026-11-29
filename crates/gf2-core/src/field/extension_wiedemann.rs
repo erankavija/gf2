@@ -1,15 +1,14 @@
 //! Extension-field scalar Wiedemann minimal polynomial for `n × n` `Fp<P>`
-//! matrices with `P ≤ n`: [`try_extension_wiedemann_fp`] runs scalar Wiedemann
-//! over an extension of degree `k` with `P^k > n` while the matrix stays in
-//! base form.
+//! matrices with `P ≤ n`: [`try_extension_wiedemann_fp`] projects Krylov vectors
+//! from an extension of degree `k` with `P^k > n` onto base-field component
+//! sequences. The matrix and the recovered polynomial stay over the base field.
 
-use crate::field::charpoly::{berlekamp_massey, poly_lcm, splitmix64};
+use crate::field::charpoly::{berlekamp_massey, poly_annihilates_a_lasvegas, poly_lcm, splitmix64};
 use crate::field::matrix::FieldMatrix;
 use crate::field::poly::FieldPoly;
 use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
 use crate::gfp::Fp;
-use crate::gfpn::{CubicExt, ExtConfig, QuadraticExt};
 
 // The embedded matrix has zero `α`-components, so
 // `embed(A) · (v_0 + v_1·u) = (A·v_0) + (A·v_1)·u`: an extension matvec is `k`
@@ -263,213 +262,54 @@ fn gen_cubic_random_vec<F: FiniteField>(n: usize, zero: &F, one: &F, seed: u64) 
     v
 }
 
-/// Lifts each coefficient of `p` into `QuadraticExt<C>` and returns `p` when
-/// every lifted α-component is zero. Returns `None` otherwise, for the zero
-/// polynomial, and when `F::zero_hint()` is `None`.
-fn descend_quadratic_runtime<F, C>(p: &FieldPoly<F>) -> Option<FieldPoly<F>>
-where
-    F: FiniteField + Clone,
-    C: ExtConfig<BaseField = F>,
-    QuadraticExt<C>: FiniteField,
-{
-    let deg = p.degree()?;
-    let mut coeffs: Vec<F> = Vec::with_capacity(deg + 1);
-    for k in 0..=deg {
-        let base = p.coeff(k);
-        let lifted: QuadraticExt<C> = QuadraticExt::<C>::new(base.clone(), F::zero_hint()?);
-        let (c0, c1) = (lifted.c0().clone(), lifted.c1().clone());
-        if !c1.is_zero() {
-            return None;
-        }
-        coeffs.push(c0);
-    }
-    Some(FieldPoly::from_coeffs_trimmed(coeffs))
-}
-
-/// Cubic form of [`descend_quadratic_runtime`]: checks the α and α²
-/// components.
-fn descend_cubic_runtime<F, C>(p: &FieldPoly<F>) -> Option<FieldPoly<F>>
-where
-    F: FiniteField + Clone,
-    C: ExtConfig<BaseField = F>,
-    CubicExt<C>: FiniteField,
-{
-    let deg = p.degree()?;
-    let mut coeffs: Vec<F> = Vec::with_capacity(deg + 1);
-    let zero = F::zero_hint()?;
-    for k in 0..=deg {
-        let base = p.coeff(k);
-        let lifted: CubicExt<C> = CubicExt::<C>::new(base.clone(), zero.clone(), zero.clone());
-        let (c0, c1, c2) = (
-            lifted.c0().clone(),
-            lifted.c1().clone(),
-            lifted.c2().clone(),
-        );
-        if !c1.is_zero() || !c2.is_zero() {
-            return None;
-        }
-        coeffs.push(c0);
-    }
-    Some(FieldPoly::from_coeffs_trimmed(coeffs))
-}
-
-#[inline]
-fn p_annihilates_a<F: FiniteField>(p: &FieldPoly<F>, a: &FieldMatrix<F>, seed: u64) -> bool {
-    crate::field::charpoly::poly_annihilates_a_lasvegas(p, a, seed)
-}
-
-/// Tries the extension-field scalar Wiedemann minpoly path for
-/// `Fp<P>` matrices.
+/// Tries the extension-field scalar Wiedemann path for a square `Fp<P>` matrix.
 ///
-/// Engages when `q ≤ n` and `q^k > n` for the smallest supported extension
-/// degree `k`: `P = 7` with `7 ≤ n ≤ 48` (`k = 2`) or `49 ≤ n ≤ 342`
-/// (`k = 3`), and `P = 251` with `251 ≤ n ≤ 63_000` (`k = 2`). Returns
-/// `Some(p)` when an attempt within the retry budget yields a candidate that
-/// passes the coefficient-descent guard and either has degree `n` or passes
-/// the Las-Vegas annihilation check; `None` otherwise.
+/// Selects the smallest supported extension degree `k` with `P ≤ n < P^k`:
+/// degrees two and three for `P = 7` and degree two for `P = 251`. Returns the
+/// base-field minimal polynomial when a component-projection candidate has degree
+/// `n` or passes the annihilation check. Returns `None` when all attempts fail
+/// or the extension path does not engage.
+///
+/// # Panics
+///
+/// May panic if the matrix is not square.
 pub fn try_extension_wiedemann_fp<const P: u64>(
     a: &FieldMatrix<Fp<P>>,
 ) -> Option<FieldPoly<Fp<P>>> {
-    let n = a.rows();
-    if n < 2 {
-        return None;
-    }
-
-    if P == 7 {
-        if n < 7 {
-            return None;
-        }
-        if n <= 48 {
-            return run_quadratic_generic::<P, FpQuadraticSeven<P>>(a);
-        }
-        if n <= 342 {
-            return run_cubic_generic::<P, FpCubicSeven<P>>(a);
-        }
-        return None;
-    }
-    if P == 251 {
-        if n < 251 {
-            return None;
-        }
-        if n <= 63_000 {
-            return run_quadratic_generic::<P, FpQuadraticTwoFiftyOne<P>>(a);
-        }
-        return None;
-    }
-    None
-}
-
-/// Generic quadratic-extension config over `Fp<P>` where the runtime
-/// guarantees `P == 7`. The non-residue is `−1` (= `P − 1`).
-struct FpQuadraticSeven<const P: u64>;
-impl<const P: u64> ExtConfig for FpQuadraticSeven<P> {
-    type BaseField = Fp<P>;
-    #[cfg(not(verify_lean))]
-    const NON_RESIDUE: Fp<P> = Fp::<P>::new(6); // −1 mod 7 (sound only when P==7)
-    #[cfg(verify_lean)]
-    #[allow(non_snake_case)]
-    fn NON_RESIDUE() -> Fp<P> {
-        Fp::<P>::new(6)
-    }
-    #[inline]
-    fn mul_by_non_residue(x: Fp<P>) -> Fp<P> {
-        -x
+    match (P, a.rows()) {
+        (7, 7..=48) | (251, 251..=63_000) => run_quadratic(a),
+        (7, 49..=342) => run_cubic(a),
+        _ => None,
     }
 }
 
-/// Generic cubic-extension config over `Fp<P>` where the runtime
-/// guarantees `P == 7`. The non-residue `2` makes `x³ − 2` irreducible
-/// over `Fp<7>` because the cubes mod 7 are `{0, 1, 6}`.
-struct FpCubicSeven<const P: u64>;
-impl<const P: u64> ExtConfig for FpCubicSeven<P> {
-    type BaseField = Fp<P>;
-    #[cfg(not(verify_lean))]
-    const NON_RESIDUE: Fp<P> = Fp::<P>::new(2);
-    #[cfg(verify_lean)]
-    #[allow(non_snake_case)]
-    fn NON_RESIDUE() -> Fp<P> {
-        Fp::<P>::new(2)
-    }
+fn run_quadratic<const P: u64>(a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>> {
+    run_attempts(a, 0x6C92_6DE0_E3DA_DDA1, wiedemann_attempt_quadratic)
 }
 
-/// Generic quadratic-extension config over `Fp<P>` where the runtime
-/// guarantees `P == 251`. The non-residue is `−1` (= `P − 1`).
-struct FpQuadraticTwoFiftyOne<const P: u64>;
-impl<const P: u64> ExtConfig for FpQuadraticTwoFiftyOne<P> {
-    type BaseField = Fp<P>;
-    #[cfg(not(verify_lean))]
-    const NON_RESIDUE: Fp<P> = Fp::<P>::new(250); // −1 mod 251 (sound only when P==251)
-    #[cfg(verify_lean)]
-    #[allow(non_snake_case)]
-    fn NON_RESIDUE() -> Fp<P> {
-        Fp::<P>::new(250)
-    }
-    #[inline]
-    fn mul_by_non_residue(x: Fp<P>) -> Fp<P> {
-        -x
-    }
+fn run_cubic<const P: u64>(a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>> {
+    run_attempts(a, 0x6C92_6DE0_E3DA_DDA2, wiedemann_attempt_cubic)
 }
 
-/// Runs the quadratic-extension Wiedemann path for a generic config `C`.
-///
-/// Each retry runs [`wiedemann_attempt_quadratic`], then
-/// [`descend_quadratic_runtime`]. A descended candidate of degree `n` is the
-/// minimal polynomial (it divides the minimal polynomial, which divides the
-/// degree-`n` characteristic polynomial); a lower-degree candidate must pass
-/// [`p_annihilates_a`].
-fn run_quadratic_generic<const P: u64, C>(a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>>
-where
-    C: ExtConfig<BaseField = Fp<P>>,
-    QuadraticExt<C>: FiniteField,
-{
-    const SEED: u64 = 0x6C92_6DE0_E3DA_DDA1;
-    const MAX_RETRIES: u32 = 4;
-
-    let n = a.rows();
+/// Each candidate is a monic base-field divisor of the minimal polynomial. Degree
+/// `n` establishes equality directly. Smaller divisors undergo a separate
+/// annihilation check for each retry.
+fn run_attempts<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    seed: u64,
+    attempt: impl Fn(&PackedBaseMatrix<'_, F>, u64) -> Option<FieldPoly<F>>,
+) -> Option<FieldPoly<F>> {
+    const MAX_ATTEMPTS: u64 = 4;
     let pa = PackedBaseMatrix::new(a);
-    for retry in 0..MAX_RETRIES {
-        if let Some(base_poly) =
-            wiedemann_attempt_quadratic::<Fp<P>>(&pa, SEED.wrapping_add(retry as u64))
+    for retry in 0..MAX_ATTEMPTS {
+        let attempt_seed = seed.wrapping_add(retry);
+        let Some(candidate) = attempt(&pa, attempt_seed) else {
+            continue;
+        };
+        if candidate.degree() == Some(pa.rows)
+            || poly_annihilates_a_lasvegas(&candidate, a, attempt_seed.wrapping_add(0xA1))
         {
-            let descended: FieldPoly<Fp<P>> = descend_quadratic_runtime::<Fp<P>, C>(&base_poly)?;
-            if descended.degree() == Some(n) {
-                return Some(descended);
-            }
-            // Per-retry verifier seed: retries probe independently.
-            let probe_seed = SEED.wrapping_add(0xA1).wrapping_add(retry as u64);
-            if p_annihilates_a(&descended, a, probe_seed) {
-                return Some(descended);
-            }
-        }
-    }
-    None
-}
-
-/// Cubic form of [`run_quadratic_generic`] over three sequences and
-/// `CubicExt<C>`.
-fn run_cubic_generic<const P: u64, C>(a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>>
-where
-    C: ExtConfig<BaseField = Fp<P>>,
-    CubicExt<C>: FiniteField,
-{
-    const SEED: u64 = 0x6C92_6DE0_E3DA_DDA2;
-    const MAX_RETRIES: u32 = 4;
-
-    let n = a.rows();
-    let pa = PackedBaseMatrix::new(a);
-    for retry in 0..MAX_RETRIES {
-        if let Some(base_poly) =
-            wiedemann_attempt_cubic::<Fp<P>>(&pa, SEED.wrapping_add(retry as u64))
-        {
-            let descended: FieldPoly<Fp<P>> = descend_cubic_runtime::<Fp<P>, C>(&base_poly)?;
-            if descended.degree() == Some(n) {
-                return Some(descended);
-            }
-            // Per-retry verifier seed: retries probe independently.
-            let probe_seed = SEED.wrapping_add(0xA1).wrapping_add(retry as u64);
-            if p_annihilates_a(&descended, a, probe_seed) {
-                return Some(descended);
-            }
+            return Some(candidate);
         }
     }
     None
@@ -492,7 +332,7 @@ mod tests {
             "minpoly should be monic"
         );
         assert!(
-            p_annihilates_a(&mp, &a, 0xDEAD_BEEF),
+            poly_annihilates_a_lasvegas(&mp, &a, 0xDEAD_BEEF),
             "extension Wiedemann result must annihilate A"
         );
     }
@@ -506,7 +346,7 @@ mod tests {
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n);
         assert!(mp.leading_coeff().unwrap().is_one());
-        assert!(p_annihilates_a(&mp, &a, 0xDEAD_BEEF));
+        assert!(poly_annihilates_a_lasvegas(&mp, &a, 0xDEAD_BEEF));
     }
 
     #[test]
@@ -538,7 +378,7 @@ mod tests {
             try_extension_wiedemann_fp::<7>(&a).expect("Fp<7> n=64 must engage extension path");
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n, "minpoly degree {} exceeds n={}", d, n);
-        assert!(p_annihilates_a(&mp, &a, 0xDEAD_BEEF));
+        assert!(poly_annihilates_a_lasvegas(&mp, &a, 0xDEAD_BEEF));
     }
 
     /// Engages for `Fp<7>` n=10 (q=7 ≤ 10 and 7^2 = 49 > 10) through the
@@ -551,7 +391,7 @@ mod tests {
             .expect("Fp<7> n=10 must engage extension quadratic path");
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n, "minpoly degree {} exceeds n={}", d, n);
-        assert!(p_annihilates_a(&mp, &a, 0xDEAD_BEEF));
+        assert!(poly_annihilates_a_lasvegas(&mp, &a, 0xDEAD_BEEF));
     }
 
     /// Adversarial Jordan-block correctness over the base field: J_3(2) ⊕ J_2(0)
@@ -573,9 +413,9 @@ mod tests {
         a.set(3, 4, Fp::<7>::new(1));
 
         let mp_via_dispatch = a.minpoly();
-        if let Some(mp) = run_quadratic_generic::<7, FpQuadraticSeven<7>>(&a) {
+        if let Some(mp) = run_quadratic(&a) {
             assert!(
-                p_annihilates_a(&mp, &a, 0xCAFE),
+                poly_annihilates_a_lasvegas(&mp, &a, 0xCAFE),
                 "adversarial Jordan extension minpoly must annihilate A"
             );
             assert_eq!(
@@ -597,7 +437,7 @@ mod tests {
             for seed in [1u64, 17, 42, 1000] {
                 let a = make_random_fp::<7>(n, seed);
                 let dispatch_mp = a.minpoly();
-                if let Some(ext_mp) = run_quadratic_generic::<7, FpQuadraticSeven<7>>(&a) {
+                if let Some(ext_mp) = run_quadratic(&a) {
                     assert_returned_poly_is_consistent_divisor::<7>(
                         &ext_mp,
                         &dispatch_mp,
@@ -607,7 +447,7 @@ mod tests {
                         seed,
                     );
                 }
-                if let Some(ext_mp) = run_cubic_generic::<7, FpCubicSeven<7>>(&a) {
+                if let Some(ext_mp) = run_cubic(&a) {
                     assert_returned_poly_is_consistent_divisor::<7>(
                         &ext_mp,
                         &dispatch_mp,
@@ -627,8 +467,7 @@ mod tests {
             for seed in [1u64, 17, 42, 1000] {
                 let a = make_random_fp::<251>(n, seed);
                 let dispatch_mp = a.minpoly();
-                if let Some(ext_mp) = run_quadratic_generic::<251, FpQuadraticTwoFiftyOne<251>>(&a)
-                {
+                if let Some(ext_mp) = run_quadratic(&a) {
                     assert_returned_poly_is_consistent_divisor::<251>(
                         &ext_mp,
                         &dispatch_mp,
@@ -681,10 +520,10 @@ mod tests {
     }
 
     #[test]
-    fn test_extension_descent_fp7_random() {
+    fn test_quadratic_projection_fp7_random() {
         let n = 16;
         let a = make_random_fp::<7>(n, 0x1234_5678);
-        let mp = run_quadratic_generic::<7, FpQuadraticSeven<7>>(&a).expect("must engage at n=16");
+        let mp = run_quadratic(&a).expect("must engage at n=16");
         let dispatch_mp = a.minpoly();
         assert_eq!(mp, dispatch_mp);
         let zero = Fp::<7>::new(0);
@@ -697,11 +536,10 @@ mod tests {
     }
 
     #[test]
-    fn test_extension_descent_fp251_random() {
+    fn test_quadratic_projection_fp251_random() {
         let n = 16;
         let a = make_random_fp::<251>(n, 0xDEAD_BEEF);
-        let mp = run_quadratic_generic::<251, FpQuadraticTwoFiftyOne<251>>(&a)
-            .expect("must engage at n=16");
+        let mp = run_quadratic(&a).expect("must engage at n=16");
         let dispatch_mp = a.minpoly();
         assert_eq!(mp, dispatch_mp);
         let zero = Fp::<251>::new(0);
@@ -713,40 +551,35 @@ mod tests {
         }
     }
 
-    /// A pure-base polynomial passes [`descend_quadratic_runtime`] and
-    /// [`descend_cubic_runtime`] unchanged. `FieldPoly<Fp<P>>` cannot carry a
-    /// non-zero α component, so the rejecting branch is exercised only as the
-    /// per-coefficient predicate in [`runtime_descent_synthetic_alpha_test`].
     #[test]
-    fn test_extension_descent_helpers_runtime_guard() {
-        let pure: FieldPoly<Fp<7>> =
-            FieldPoly::from_coeffs_trimmed(vec![Fp::<7>::new(3), Fp::<7>::new(0), Fp::<7>::new(1)]);
-        let q = descend_quadratic_runtime::<Fp<7>, FpQuadraticSeven<7>>(&pure)
-            .expect("pure-base poly must descend");
-        assert_eq!(q, pure);
-        let c = descend_cubic_runtime::<Fp<7>, FpCubicSeven<7>>(&pure)
-            .expect("pure-base poly must descend (cubic)");
-        assert_eq!(c, pure);
+    fn extension_projections_recover_base_scalar_minpoly() {
+        use crate::field::extension::FieldExtension;
+        use crate::field::FiniteFieldExt;
+        use crate::gfpn::QuotientField;
 
-        runtime_descent_synthetic_alpha_test();
-    }
-
-    fn runtime_descent_synthetic_alpha_test() {
-        use crate::gfpn::{CubicExt, QuadraticExt};
-
-        let bad_quad: QuadraticExt<FpQuadraticSeven<7>> =
-            QuadraticExt::new(Fp::<7>::new(3), Fp::<7>::new(2));
-        assert!(
-            !bad_quad.c1().is_zero(),
-            "non-zero α component must trip rejection",
-        );
-
-        let bad_cubic: CubicExt<FpCubicSeven<7>> =
-            CubicExt::new(Fp::<7>::new(3), Fp::<7>::new(0), Fp::<7>::new(1));
-        assert!(
-            !bad_cubic.c1().is_zero() || !bad_cubic.c2().is_zero(),
-            "non-zero α² component must trip rejection",
-        );
+        let zero = Fp::<7>::new(0);
+        let one = Fp::<7>::new(1);
+        let minus_three = Fp::<7>::new(4);
+        // In either extension defined by x^k - 3, the generator's kth power
+        // is 3. The scalar matrix therefore has minimal polynomial x - 3.
+        for (k, n) in [(2, 7), (3, 49)] {
+            let mut modulus = vec![zero; k + 1];
+            modulus[0] = minus_three;
+            modulus[k] = one;
+            let field = QuotientField::new(zero, FieldPoly::new(modulus)).unwrap();
+            let scalar = field
+                .restrict(&field.indeterminate().pow(k as u64))
+                .unwrap();
+            let mut a = FieldMatrix::zeros(n, n);
+            for i in 0..n {
+                a.set(i, i, scalar);
+            }
+            assert_eq!(
+                try_extension_wiedemann_fp(&a),
+                Some(FieldPoly::new(vec![minus_three, one])),
+                "extension degree {k}"
+            );
+        }
     }
 
     fn make_random_fp<const P: u64>(n: usize, seed: u64) -> FieldMatrix<Fp<P>> {
