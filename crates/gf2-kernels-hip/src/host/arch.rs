@@ -1,17 +1,7 @@
-//! gfx target detection and per-arch kernel-blob loading: [`GfxTarget::detect`]
-//! maps the device's `gcnArchName` (e.g. `"gfx1030"`, `"gfx942"`) to a target.
-//! The name is the discriminator because compute capability cannot distinguish
-//! the gfx940 and gfx942 CDNA3 steppings. `build.rs` produces one `*.co` blob
-//! per source under `kernels/<target>/`; gfx1030 is the only target exercised
-//! by tests.
-
-use std::path::PathBuf;
+//! HIP device architecture detection uses `gcnArchName` because architectures
+//! such as gfx940 and gfx942 share a compute capability.
 
 use crate::{check_hip, ffi, HipError};
-
-/// Comma-separated list of gfx targets this build compiled a kernel blob for,
-/// emitted by `build.rs`. Empty when none compiled.
-const COMPILED_ARCHS: &str = env!("GF2_HIP_COMPILED_ARCHS");
 
 /// Capacity of the arch-name buffer handed to `hip_device_get_arch_name`.
 /// `gcnArchName` plus any feature suffix (e.g. `"gfx942:sramecc+:xnack-"`) is
@@ -19,7 +9,7 @@ const COMPILED_ARCHS: &str = env!("GF2_HIP_COMPILED_ARCHS");
 /// suffix, never the `gfxNNNN` head.
 const ARCH_NAME_BUF_LEN: usize = 256;
 
-/// A compile-time gfx kernel target.
+/// A recognized AMD GPU architecture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GfxTarget {
     /// RDNA2.
@@ -47,9 +37,7 @@ impl GfxTarget {
         GfxTarget::Gfx942,
     ];
 
-    /// The canonical gfx identifier string (e.g. `"gfx1030"`), matching the
-    /// `--offload-arch=<target>` argument and the `kernels/<target>/` blob
-    /// directory name.
+    /// The canonical gfx identifier used by HIP's `--offload-arch` option.
     pub fn as_str(self) -> &'static str {
         match self {
             GfxTarget::Gfx1030 => "gfx1030",
@@ -71,13 +59,17 @@ impl GfxTarget {
         GfxTarget::ALL.into_iter().find(|t| t.as_str() == head)
     }
 
+    fn for_linked_kernels(name: &str) -> Option<Self> {
+        Self::from_arch_name(name).filter(|target| target.as_str() == env!("GF2_HIP_KERNEL_ARCH"))
+    }
+
     /// Detects the gfx target of HIP device 0; see
     /// [`detect_device`](Self::detect_device).
     ///
     /// # Errors
     ///
     /// Returns [`HipError::NoDevice`] if no device is present,
-    /// [`HipError::UnsupportedArch`] for an arch with no blob, or
+    /// [`HipError::UnsupportedArch`] for an arch outside the linked kernel target, or
     /// [`HipError::Hip`] if the underlying HIP query fails.
     pub fn detect() -> Result<Self, HipError> {
         Self::detect_device(0)
@@ -85,13 +77,13 @@ impl GfxTarget {
 
     /// Detects the gfx target of HIP device `device_id` from its `gcnArchName`.
     ///
-    /// An arch without a compiled kernel blob in this build is logged through
+    /// An arch outside the linked kernel target is logged through
     /// `tracing::warn!` with the device id and arch name.
     ///
     /// # Errors
     ///
     /// Returns [`HipError::NoDevice`] if the device count is zero,
-    /// [`HipError::UnsupportedArch`] for an arch with no blob, or
+    /// [`HipError::UnsupportedArch`] for an arch outside the linked kernel target, or
     /// [`HipError::Hip`] if the underlying HIP query fails.
     pub fn detect_device(device_id: i32) -> Result<Self, HipError> {
         let mut count: i32 = 0;
@@ -105,33 +97,16 @@ impl GfxTarget {
         }
 
         let arch_name = Self::query_arch_name(device_id)?;
-        match Self::from_arch_name(&arch_name) {
-            Some(target) if target.has_compiled_blob() => Ok(target),
-            // Reporting a recognized arch without a compiled blob as a target
-            // would fail at blob load.
-            Some(target) => {
-                tracing::warn!(
-                    device_id,
-                    gcn_arch_name = %arch_name,
-                    "recognized gfx arch '{arch_name}' has no compiled kernel blob \
-                     in this build; falling back to CPU stage"
-                );
-                let _ = target;
-                Err(HipError::UnsupportedArch {
-                    gcn_arch_name: arch_name,
-                })
+        Self::for_linked_kernels(&arch_name).ok_or_else(|| {
+            tracing::warn!(
+                device_id,
+                gcn_arch_name = %arch_name,
+                "unsupported gfx arch '{arch_name}'; falling back to CPU stage"
+            );
+            HipError::UnsupportedArch {
+                gcn_arch_name: arch_name,
             }
-            None => {
-                tracing::warn!(
-                    device_id,
-                    gcn_arch_name = %arch_name,
-                    "unsupported gfx arch '{arch_name}'; falling back to CPU stage"
-                );
-                Err(HipError::UnsupportedArch {
-                    gcn_arch_name: arch_name,
-                })
-            }
-        }
+        })
     }
 
     /// Reads the raw `gcnArchName` string of `device_id`.
@@ -158,42 +133,6 @@ impl GfxTarget {
         let bytes: Vec<u8> = buf[..nul].iter().map(|&b| b as u8).collect();
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
-
-    /// Directory holding this target's kernel blobs, `kernels/<target>/` under
-    /// the crate root.
-    pub fn blob_dir(self) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("kernels")
-            .join(self.as_str())
-    }
-
-    /// Returns `true` if this build compiled a kernel blob for this target.
-    ///
-    /// The answer comes from the `GF2_HIP_COMPILED_ARCHS` manifest emitted by
-    /// `build.rs`, which compiles gfx1030 unconditionally and skips any other
-    /// target whose compilation fails.
-    pub fn has_compiled_blob(self) -> bool {
-        arch_in_manifest(self.as_str(), COMPILED_ARCHS)
-    }
-
-    /// Reads the kernel blob `<kernel>.co` of this target.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`HipError::BlobLoad`] carrying the path if the blob file is
-    /// missing or unreadable.
-    pub fn load_blob(self, kernel: &str) -> Result<Vec<u8>, HipError> {
-        let path = self.blob_dir().join(format!("{kernel}.co"));
-        std::fs::read(&path).map_err(|e| HipError::BlobLoad {
-            path,
-            source: e.to_string(),
-        })
-    }
-}
-
-/// Returns `true` if `name` is an entry of the comma-separated manifest `csv`.
-fn arch_in_manifest(name: &str, csv: &str) -> bool {
-    csv.split(',').any(|entry| entry == name)
 }
 
 #[cfg(test)]
@@ -256,34 +195,16 @@ mod tests {
     }
 
     #[test]
-    fn test_blob_dir_layout() {
-        let dir = GfxTarget::Gfx1030.blob_dir();
-        assert!(dir.ends_with("kernels/gfx1030"));
-    }
-
-    #[test]
-    fn test_load_blob_missing_is_typed_blobload_not_success_code() {
-        let err = GfxTarget::Gfx1030
-            .load_blob("definitely_no_such_kernel_xyz")
-            .expect_err("missing blob must fail");
-        match &err {
-            HipError::BlobLoad { path, source } => {
-                assert!(
-                    path.ends_with("definitely_no_such_kernel_xyz.co"),
-                    "BlobLoad must carry the offending path, got {path:?}"
-                );
-                assert!(!source.is_empty(), "BlobLoad should describe the io error");
-            }
-            other => panic!("expected HipError::BlobLoad, got {other:?}"),
-        }
-        // hipErrorFileNotFound is 301.
-        assert_ne!(
-            err.code(),
-            0,
-            "blob-load failure must not report hipSuccess"
+    fn detection_matches_the_linked_kernels() {
+        assert_eq!(
+            GfxTarget::for_linked_kernels("gfx1030:xnack-"),
+            Some(GfxTarget::Gfx1030)
         );
-        assert_eq!(err.code(), 301);
-        assert!(err.to_string().contains("definitely_no_such_kernel_xyz"));
+        assert_eq!(
+            GfxTarget::for_linked_kernels("gfx942:sramecc+:xnack-"),
+            None
+        );
+        assert_eq!(GfxTarget::for_linked_kernels("gfx908"), None);
     }
 
     #[cfg(feature = "hip")]
@@ -297,38 +218,5 @@ mod tests {
             ),
             Err(e) => panic!("arch detection failed on gfx1030 host: {e}"),
         }
-    }
-
-    #[test]
-    fn test_gfx1030_has_compiled_blob_after_build() {
-        // build.rs compiles gfx1030 unconditionally, so its blob dir holds at
-        // least the probe `.co` after a build.
-        assert!(
-            GfxTarget::Gfx1030.has_compiled_blob(),
-            "gfx1030 blob must exist after build"
-        );
-    }
-
-    #[test]
-    fn test_arch_in_manifest_membership() {
-        let csv = "gfx1030,gfx942";
-        assert!(arch_in_manifest("gfx1030", csv));
-        assert!(arch_in_manifest("gfx942", csv));
-        assert!(
-            !arch_in_manifest("gfx940", csv),
-            "an arch absent from the manifest (build skipped it) has no blob"
-        );
-        assert!(!arch_in_manifest("gfx1100", csv));
-
-        assert!(arch_in_manifest("gfx1030", "gfx1030"));
-        assert!(!arch_in_manifest("gfx942", "gfx1030"));
-    }
-
-    /// `"".split(',')` yields one empty entry, which must match no arch name.
-    #[test]
-    fn test_arch_in_manifest_empty_matches_nothing() {
-        assert!(!arch_in_manifest("gfx1030", ""));
-        assert!(!arch_in_manifest("gfx942", ""));
-        assert!(!arch_in_manifest("", "gfx1030"));
     }
 }

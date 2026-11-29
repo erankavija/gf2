@@ -39,12 +39,10 @@ states which detection the `simd` feature gates:
 ## GPU
 
 GPU acceleration targets AMD GPUs through HIP. The statically linked kernels
-are compiled for gfx1030 only. `../../crates/gf2-kernels-hip/build.rs` also compiles per-architecture code
-objects for the targets listed in its `GFX_TARGETS`; gfx1030 is mandatory and
-the others are best-effort. `gf2_kernels_hip::host::GfxTarget::detect` returns
-`HipError::UnsupportedArch` for a device without a compiled object, and the
-`gf2-sim` dispatcher falls back to the CPU stage; a host without a visible
-device yields `HipError::NoDevice`, which that dispatcher reports as
+target gfx1030. On other architectures,
+`gf2_kernels_hip::host::GfxTarget::detect` returns `HipError::UnsupportedArch`,
+and the `gf2-sim` dispatcher falls back to the CPU stage. A host without
+a visible device yields `HipError::NoDevice`, which the dispatcher reports as
 `FatalError::DeviceUnavailable`. The kernel set is listed in the
 [`gf2-kernels-hip` crate documentation](../../crates/gf2-kernels-hip/src/lib.rs).
 

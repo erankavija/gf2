@@ -8,8 +8,7 @@
 //! - ROCm with `hipcc`; the tests run against ROCm 7.2.4 (HIP 7.2.53211).
 //! - An AMD GPU with the gfx1030 ISA for the linked kernels, which `build.rs`
 //!   compiles for gfx1030 only. [`host::GfxTarget::detect`] returns
-//!   [`HipError::UnsupportedArch`] for a device whose arch has no compiled
-//!   blob.
+//!   [`HipError::UnsupportedArch`] for other device architectures.
 
 pub(crate) mod ffi;
 
@@ -57,28 +56,18 @@ pub enum HipError {
     },
     /// No HIP device is visible to the runtime (`hipGetDeviceCount() == 0`).
     NoDevice,
-    /// The detected device runs a gfx arch this build does not have a kernel
-    /// blob for.
+    /// The linked kernels target a different gfx architecture.
     UnsupportedArch {
         /// The device's GCN arch name as reported by `gcnArchName` (e.g.
-        /// `"gfx908"`), with any feature suffix stripped.
+        /// `"gfx942:sramecc+:xnack-"`).
         gcn_arch_name: String,
-    },
-    /// A precompiled kernel blob (`*.co`) could not be read from disk.
-    BlobLoad {
-        /// The blob path that failed to load.
-        path: std::path::PathBuf,
-        /// The underlying `std::io::Error` rendered as a string (kept as a
-        /// `String` so `HipError` stays `Clone`).
-        source: String,
     },
 }
 
 impl HipError {
     /// Returns the underlying `hipError_t` code for a [`HipError::Hip`], or the
     /// canonical sentinel for each typed variant: `hipErrorOutOfMemory` (2),
-    /// `hipErrorNoDevice` (100), `hipErrorInvalidDevice` (101), or
-    /// `hipErrorFileNotFound` (301) for a [`HipError::BlobLoad`]. Never returns
+    /// `hipErrorNoDevice` (100), or `hipErrorInvalidDevice` (101). Never returns
     /// `0` (which means `hipSuccess`).
     pub fn code(&self) -> i32 {
         match self {
@@ -86,18 +75,17 @@ impl HipError {
             HipError::OutOfMemory { .. } => 2,
             HipError::NoDevice => 100,
             HipError::UnsupportedArch { .. } => 101,
-            HipError::BlobLoad { .. } => 301,
         }
     }
 
     /// Reports whether a caller may answer this failure with a safe fallback
     /// (`@/inv/accelerator-safe-fallback`): [`HipError::OutOfMemory`] and
-    /// [`HipError::UnsupportedArch`] are recoverable; [`HipError::NoDevice`],
-    /// [`HipError::BlobLoad`] and [`HipError::Hip`] are fatal.
+    /// [`HipError::UnsupportedArch`] are recoverable; [`HipError::NoDevice`] and
+    /// [`HipError::Hip`] are fatal.
     pub fn is_recoverable(&self) -> bool {
         match self {
             HipError::OutOfMemory { .. } | HipError::UnsupportedArch { .. } => true,
-            HipError::Hip { .. } | HipError::NoDevice | HipError::BlobLoad { .. } => false,
+            HipError::Hip { .. } | HipError::NoDevice => false,
         }
     }
 }
@@ -118,12 +106,7 @@ impl std::fmt::Display for HipError {
             HipError::NoDevice => write!(f, "no HIP device visible to the runtime"),
             HipError::UnsupportedArch { gcn_arch_name } => write!(
                 f,
-                "unsupported gfx arch '{gcn_arch_name}': no kernel blob for this build"
-            ),
-            HipError::BlobLoad { path, source } => write!(
-                f,
-                "failed to load kernel blob '{}': {source}",
-                path.display()
+                "unsupported gfx arch '{gcn_arch_name}': no linked kernels for this architecture"
             ),
         }
     }
