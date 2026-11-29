@@ -89,7 +89,7 @@ pub fn detect_with_clmul_batch_preference(preference: ClmulBatchLane) -> Option<
 fn detect_x86(preference: ClmulBatchLane) -> Option<Gf2mFns> {
     use std::arch::is_x86_feature_detected;
 
-    if is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse4.1") {
+    if crate::cpu_features::has_pclmulqdq() && is_x86_feature_detected!("sse4.1") {
         let (batch, path): (ClmulBatchFn, _) =
             if preference == ClmulBatchLane::Ymm && crate::x86::clmul::ymm_batch_lane_supported() {
                 (
