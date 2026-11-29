@@ -463,13 +463,8 @@ mod tests {
         // A permanent is invariant under transpose, so it cannot check layout.
         let mat = Bipedal3Matrix::from_row_major(&[0, 1, 2, 0].map(Fp::new), 2, 2);
         let columns = pack_singleword_columns(2, |j| mat.column(j));
-        assert_eq!(
-            columns,
-            [
-                Bipedal3::zero().with_lane(1, Fp::new(2)),
-                Bipedal3::zero().with_lane(0, Fp::new(1)),
-            ]
-        );
+        let words: Vec<_> = columns.iter().map(|col| (col.mag(), col.sgn())).collect();
+        assert_eq!(words, [(0b10, 0b10), (0b01, 0)]);
     }
 
     /// Calling the public dispatcher for one matrix must neither probe for
