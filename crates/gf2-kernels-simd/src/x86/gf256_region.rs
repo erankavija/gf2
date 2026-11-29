@@ -40,6 +40,9 @@ fn gemm_block_avx2(block: &GemmBlock<'_>, c: &mut [u8], c_stride: usize) {
 }
 
 /// Both nibble tables of `table`, each in both 128-bit halves.
+///
+/// # Safety
+/// The host must support AVX2.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn broadcast(table: &SplitTable) -> (__m256i, __m256i) {
@@ -53,6 +56,9 @@ fn broadcast(table: &SplitTable) -> (__m256i, __m256i) {
 }
 
 /// The products of 32 values through one constant's broadcast tables.
+///
+/// # Safety
+/// The host must support AVX2.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn products(low: __m256i, high: __m256i, x: __m256i) -> __m256i {
