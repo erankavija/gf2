@@ -239,6 +239,8 @@ pub enum ProfileFamily {
     Polynomial,
     /// The prime-route selector family.
     PrimeRoute,
+    /// The extension-field selector family.
+    ExtensionField,
     /// The sparse-matrix selector family.
     Sparse,
 }
@@ -264,6 +266,7 @@ impl ProfileFamily {
             Self::Charpoly => "charpoly",
             Self::Polynomial => "polynomial",
             Self::PrimeRoute => "prime_route",
+            Self::ExtensionField => "extension_field",
             Self::Sparse => "sparse",
         }
     }
@@ -358,6 +361,8 @@ pub enum ProfileField {
     F32KChunkCap,
     /// The k-axis chunk cap of the F64 route.
     F64KChunkCap,
+    /// The fixed-coordinate sparse matvec switch.
+    FixedSparseMatvecCoordinates,
     /// The row count per block of the default block-CSR layout.
     BlockCsrDefaultRows,
     /// The sparse RREF pivot-column lookahead.
@@ -416,6 +421,7 @@ impl ProfileField {
             Self::F64MinCols => "f64_min_cols",
             Self::F32KChunkCap => "f32_k_chunk_cap",
             Self::F64KChunkCap => "f64_k_chunk_cap",
+            Self::FixedSparseMatvecCoordinates => "fixed_sparse_matvec_coordinates",
             Self::BlockCsrDefaultRows => "block_csr_default_rows",
             Self::RrefDirectMaxDegree => "rref_direct_max_degree",
             Self::RrefPivotLookahead => "rref_pivot_lookahead",
@@ -1319,9 +1325,25 @@ impl PrimeRouteSelectors {
 pub struct ExtensionFieldSelectors {
     log_table_bytes: usize,
     max_panel_base_products: usize,
+    fixed_sparse_matvec_coordinates: bool,
 }
 
 impl ExtensionFieldSelectors {
+    /// Enables automatic fixed-coordinate conversion in forward sparse
+    /// matvec. When disabled, admitted tables use the general codec.
+    /// Profiles encode this switch as 0 or 1 and default to enabled.
+    #[must_use]
+    pub fn with_fixed_sparse_matvec_coordinates(mut self, enabled: bool) -> Self {
+        self.fixed_sparse_matvec_coordinates = enabled;
+        self
+    }
+
+    /// Returns whether forward sparse matvec may use fixed-coordinate
+    /// conversion when the field and table are eligible.
+    pub fn fixed_sparse_matvec_coordinates(&self) -> bool {
+        self.fixed_sparse_matvec_coordinates
+    }
+
     /// Sets the packed log-table budget in bytes. Zero selects the private L2
     /// cache capacity. One byte disables table admission.
     pub fn with_log_table_bytes(mut self, bytes: usize) -> Self {
@@ -1530,6 +1552,7 @@ impl CoreSelectors {
         extension_field: ExtensionFieldSelectors {
             log_table_bytes: 0,
             max_panel_base_products: 3,
+            fixed_sparse_matvec_coordinates: true,
         },
         sparse: SparseSelectors {
             block_csr_default_rows: crate::sparse::DEFAULT_BLOCK_ROWS,
@@ -1566,7 +1589,7 @@ impl CoreTuning {
     pub const CONSERVATIVE: Self = Self {
         selectors: CoreSelectors::CONSERVATIVE,
         #[cfg(feature = "tuning-profile")]
-        presence: CorePresence::COMPLETE,
+        presence: CorePresence::CONSERVATIVE,
     };
 
     /// Builds a complete programmatic core section from validated selector families.
@@ -1703,9 +1726,15 @@ struct CorePresence {
 
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
-    const COMPLETE: Self = Self {
+    const FIXED_SPARSE_MATVEC_COORDINATES: u64 = 1 << 46;
+    // Omit the structural default from the canonical conservative profile.
+    const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
-        fields: (1 << 46) - 1,
+        fields: Self::FIXED_SPARSE_MATVEC_COORDINATES - 1,
+    };
+    const COMPLETE: Self = Self {
+        fields: Self::CONSERVATIVE.fields | Self::FIXED_SPARSE_MATVEC_COORDINATES,
+        ..Self::CONSERVATIVE
     };
 
     const fn family(self, bit: u16) -> bool {
@@ -2090,6 +2119,24 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                         .extension_field
                         .max_panel_base_products,
                 ),
+            fixed_sparse_matvec_coordinates: match section_optional(
+                extension_field.fixed_sparse_matvec_coordinates,
+            )? {
+                None => {
+                    CoreSelectors::CONSERVATIVE
+                        .extension_field
+                        .fixed_sparse_matvec_coordinates
+                }
+                Some(0) => false,
+                Some(1) => true,
+                Some(value) => {
+                    return Err(core_section_error(out_of_range(
+                        ProfileFamily::ExtensionField,
+                        ProfileField::FixedSparseMatvecCoordinates,
+                        value,
+                    )));
+                }
+            },
         };
         let sparse = SparseSelectors::try_new(
             section_optional(sparse.block_csr_default_rows)?.unwrap_or(
@@ -2292,7 +2339,11 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
     family!(
         extension_field,
         1 << 13,
-        [log_table_bytes => 1 << 43, max_panel_base_products => 1 << 45]
+        [
+            log_table_bytes => 1 << 43,
+            max_panel_base_products => 1 << 45,
+            fixed_sparse_matvec_coordinates => CorePresence::FIXED_SPARSE_MATVEC_COORDINATES,
+        ]
     );
     family!(
         sparse, 1 << 12, [
@@ -2442,6 +2493,8 @@ fn encode_core_body(
         [
             "log_table_bytes" => 1 << 43 => selectors.extension_field.log_table_bytes,
             "max_panel_base_products" => 1 << 45 => selectors.extension_field.max_panel_base_products,
+            "fixed_sparse_matvec_coordinates" => CorePresence::FIXED_SPARSE_MATVEC_COORDINATES
+                => usize::from(selectors.extension_field.fixed_sparse_matvec_coordinates),
         ]
     );
     family!(
@@ -2717,6 +2770,7 @@ struct JsonPrimeRoute {
 struct JsonExtensionField {
     log_table_bytes: Present<usize>,
     max_panel_base_products: Present<usize>,
+    fixed_sparse_matvec_coordinates: Present<u64>,
 }
 
 #[cfg(feature = "tuning-profile")]

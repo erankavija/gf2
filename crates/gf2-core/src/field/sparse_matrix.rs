@@ -104,6 +104,19 @@ mod log_products {
     use crate::field::packed_powers::{PackedLanes, PackedPowers};
     use std::sync::Arc;
 
+    #[cfg(test)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum MatvecCoordinates {
+        Fixed,
+        General,
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static MATVEC_COORDINATES: std::cell::Cell<Option<MatvecCoordinates>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     pub(super) struct MatrixLogs {
         tables: Arc<PackedPowers>,
         values: Vec<u16>,
@@ -216,15 +229,37 @@ mod log_products {
             transpose: bool,
         ) -> Option<FieldVec<F>> {
             let (matrix, mut codec) = self.log_product_codec()?;
+            let tables = &matrix.tables;
+            if !transpose
+                && crate::tuning::active()
+                    .extension_field()
+                    .fixed_sparse_matvec_coordinates()
+            {
+                let witness = &self.values[0];
+                let lanes = PackedLanes::new(witness.extension_degree());
+                if let Some((encode, decode)) =
+                    witness.fixed_packed_coordinates(move |sum, i| lanes.lane_sum(sum, i))
+                {
+                    #[cfg(test)]
+                    MATVEC_COORDINATES.set(Some(MatvecCoordinates::Fixed));
+                    let rhs: Vec<_> = x.as_slice().iter().map(|v| tables.log(encode(v))).collect();
+                    return Some(
+                        self.log_rows(matrix)
+                            .map(|(cols, values)| decode(tables.row_sum(cols, values, &rhs)))
+                            .collect(),
+                    );
+                }
+            }
             let rhs = x
                 .as_slice()
                 .iter()
                 .map(|v| codec.log(&matrix.tables, v))
                 .collect::<Option<Vec<_>>>()?;
-            let tables = &matrix.tables;
             let unpack = |sum| codec.element(tables, sum, tables.lanes);
             let rows = self.log_rows(matrix);
             if !transpose {
+                #[cfg(test)]
+                MATVEC_COORDINATES.set(Some(MatvecCoordinates::General));
                 return Some(
                     rows.map(|(cols, values)| unpack(tables.row_sum(cols, values, &rhs)))
                         .collect(),
@@ -318,6 +353,88 @@ mod log_products {
         assert_eq!(matrix.matvec(&x), x);
         assert!(matrix.log_values.get().is_some_and(Option::is_some));
         assert_eq!(matrix.matvec_transpose(&x), x);
+    }
+
+    #[cfg(test)]
+    mod matvec_routes {
+        use super::*;
+        use crate::gfp::Fp;
+        use crate::gfpn::quotient::{
+            ConstGf125, ConstGf81, ConstQuotient, ConstQuotientConfig, Gf9,
+        };
+        use crate::tuning::{self, CoreSelectors, CoreTuning};
+        use MatvecCoordinates::{Fixed, General};
+
+        mod support {
+            use crate as gf2_core;
+            include!("../../tests/support/core_tuning.rs");
+        }
+
+        fn assert_route<F: FiniteField>(one: F, coordinates: Option<MatvecCoordinates>) {
+            let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, one.clone())]);
+            let x = FieldVec::from(vec![one.clone(), one.clone()]);
+            let expected = FieldVec::from(vec![one.clone(), one.zero_like()]);
+            assert_eq!(matrix.matvec(&x), expected);
+            assert_eq!(MATVEC_COORDINATES.take(), coordinates);
+            assert_eq!(matrix.matvec_transpose(&x), expected);
+            assert_eq!(MATVEC_COORDINATES.take(), None);
+        }
+
+        fn install_selectors(budget: usize, fixed: bool) {
+            let mut selectors = CoreSelectors::CONSERVATIVE;
+            selectors.extension_field = selectors
+                .extension_field
+                .with_log_table_bytes(budget)
+                .with_fixed_sparse_matvec_coordinates(fixed);
+            tuning::install(support::prepared_core(CoreTuning::from_selectors(
+                selectors,
+            )))
+            .unwrap();
+        }
+
+        support::fresh_tuning_test!(
+            forward_matvec_fixed_coordinates,
+            {
+                install_selectors(usize::MAX, true);
+                assert_route(ConstGf125::one(), Some(Fixed));
+                assert_route(ConstGf81::one(), Some(General));
+                assert_route(Gf9::one(), Some(General));
+                assert_route(Fp::<3>::one(), None);
+
+                struct Linear;
+                impl ConstQuotientConfig<1> for Linear {
+                    type BaseField = Fp<3>;
+                    const MODULUS: [Fp<3>; 1] = [Fp::new(1)];
+                }
+                let one = ConstQuotient::<1, Linear>::one();
+                assert!(one
+                    .fixed_packed_coordinates(|_, _| unreachable!())
+                    .is_none());
+                assert_route(one, None);
+
+                // 2 is a noncube modulo 67, so x³ − 2 is irreducible.
+                struct AboveTableLimit;
+                impl ConstQuotientConfig<3> for AboveTableLimit {
+                    type BaseField = Fp<67>;
+                    const MODULUS: [Fp<67>; 3] = [Fp::new(65), Fp::new(0), Fp::new(0)];
+                }
+                let one = ConstQuotient::<3, AboveTableLimit>::one();
+                assert!(one
+                    .fixed_packed_coordinates(|_, _| unreachable!())
+                    .is_none());
+                assert_route(one, None);
+            },
+            forward_matvec_general_coordinates,
+            {
+                install_selectors(usize::MAX, false);
+                assert_route(ConstGf125::one(), Some(General));
+            },
+            forward_matvec_without_tables,
+            {
+                install_selectors(1, true);
+                assert_route(ConstGf125::one(), None);
+            }
+        );
     }
 }
 
@@ -638,6 +755,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// O(nnz) multiply-adds. Eligible small extensions cache one log per
     /// stored entry on the first product and encode the input on each call.
+    /// Static prime-base quotients can use fixed coordinates, controlled by
+    /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates).
     /// The cache holds one `u16` per stored entry (2·nnz bytes) and shares,
     /// per field of order q, a `u16` log table and a doubled `u64` power
     /// table, about 18q bytes.

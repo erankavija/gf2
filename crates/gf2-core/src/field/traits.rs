@@ -111,6 +111,36 @@ pub trait FiniteField:
         None::<(_, fn(&Self) -> Option<u16>, fn(&mut Self, &[u64]))>
     }
 
+    /// Supplies the characteristic, canonical digit encoder and lane-sum
+    /// decoder for a type that represents one prime field of order at most 256.
+    /// The encoder returns a digit in `0..p`. The decoder reduces any `u32`
+    /// sum modulo `p`. Both take O(1) time and do not panic. The default declines.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[allow(clippy::type_complexity)]
+    fn small_prime_coordinates() -> Option<(u32, impl Fn(&Self) -> u32, impl Fn(u32) -> Self)> {
+        None::<(_, fn(&Self) -> u32, fn(u32) -> Self)>
+    }
+
+    /// Supplies conversions for a type that represents one prime-base
+    /// quotient of degree 2 through 16 and order at most 2¹⁶. The encoder uses
+    /// the same canonical base-`p` index as [`Self::small_field_coordinates`].
+    /// The default declines.
+    ///
+    /// The caller supplies the packed layout through `lane_sum(sum, i)`,
+    /// which returns the unreduced sum for coefficient `i` in constant-first
+    /// order. Both conversions take O(degree). The decoder propagates
+    /// panics from the extractor.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[allow(clippy::type_complexity)]
+    fn fixed_packed_coordinates(
+        &self,
+        _lane_sum: impl Fn(u64, usize) -> u32,
+    ) -> Option<(impl Fn(&Self) -> u16, impl Fn(u64) -> Self)> {
+        None::<(fn(&Self) -> u16, fn(u64) -> Self)>
+    }
+
     /// Converts this element to the wide accumulator type.
     fn to_wide(&self) -> Self::Wide;
 
