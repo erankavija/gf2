@@ -320,7 +320,7 @@ identity = "cargo-ci"
 version = 1
 key = "cargo-ci"
 title = "Rust CI checks pass"
-description = "Run the full release-mode Rust workspace CI pipeline: build, tests, clippy, and formatting."
+description = "Run the task-level Rust CI contract: formatting, clippy over all targets, the workspace test build, and the fast test tier."
 stage = "postcheck"
 mode = "auto"
 priority = 100
@@ -329,6 +329,63 @@ reserved = {}
 [contribution.value.checker]
 type = "exec"
 command = "./scripts/cargo-ci.sh"
+timeout_seconds = 900
+pass_context = false
+env = {}
+
+[contribution.value.inputs]
+roots = [
+    ".cargo",
+    ".config",
+    ".gitattributes",
+    ".github",
+    ".gitignore",
+    ".research",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE-MIT",
+    "README.md",
+    "benches",
+    "benchmarks",
+    "contrib",
+    "crates",
+    "dev",
+    "docs",
+    "packages",
+    "patches",
+    "proofs",
+    "scripts",
+    "tests",
+]
+exclude = [
+    "**/target",
+    "**/__pycache__",
+    "proofs/.lake",
+    "proofs/build",
+    "proofs/scratch",
+    "crates/gf2-core/benchmarks-cpp/build",
+]
+
+[[contribution]]
+kind = "keyed-array"
+target = "gates"
+identity = "cargo-ci-all"
+
+[contribution.value]
+version = 1
+key = "cargo-ci-all"
+title = "Full Rust CI contract passes"
+description = "Run every step of the Rust CI contract at epic level: the task-level steps plus the mechanical checks, feature-matrix and scalar-lane builds, tuning packages, benchmark build, MSRV guard, and documentation."
+stage = "postcheck"
+mode = "auto"
+priority = 100
+reserved = {}
+
+[contribution.value.checker]
+type = "exec"
+command = "./scripts/cargo-ci.sh --all"
 timeout_seconds = 1800
 pass_context = false
 env = {}
