@@ -1,16 +1,15 @@
 //! Equivalence of the GF(2^m) batch element-wise multiply, `m ∈ {8, 16, 32}`,
-//! with three independent references: bit-by-bit shift-and-add, per-element
+//! with three independent references: bitwise polynomial multiplication and long division, per-element
 //! `Gf2mField` multiplication, and log/exp tables for `m ∈ {8, 16}`; the batch
 //! square is checked against it. The batch entry points answer on every host;
 //! [`batch_entries`] names the kernel they dispatch to.
 
 mod simd_equiv;
 
+use gf2_core::gf2m::barrett::{clmul, naive_reduce};
 use gf2_core::gf2m::batch::{batch_mul, batch_square};
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::kernels::backend::contract::{assert_each, Implementation};
-use proptest::prelude::any;
-use proptest::strategy::Strategy;
 use simd_equiv::{assert_simd_matches_scalar, WORD_BOUNDARY_LENGTHS};
 
 /// The kernel `batch_mul` and `batch_square` run for `m ∈ {8, 16, 32}`.
@@ -35,26 +34,6 @@ fn batch_entries() -> Vec<Implementation<Batch>> {
             square: batch_square,
         },
     )]
-}
-
-/// Bit-by-bit GF(2^m) multiplication, independent of every PCLMULQDQ path.
-fn scalar_bitwise_mul(a: u64, b: u64, m: u32, poly: u64) -> u64 {
-    if a == 0 || b == 0 {
-        return 0;
-    }
-    let mut result = 0u64;
-    let mut temp = a;
-    for i in 0..m {
-        if (b >> i) & 1 == 1 {
-            result ^= temp;
-        }
-        let will_overflow = (temp >> (m - 1)) & 1 == 1;
-        temp <<= 1;
-        if will_overflow {
-            temp ^= poly;
-        }
-    }
-    result & if m == 64 { u64::MAX } else { (1u64 << m) - 1 }
 }
 
 /// Log/exp-table GF(2^m) multiplication; valid for `m ≤ 16`.
@@ -118,7 +97,7 @@ fn run_boundary_test(m: u32, poly: u64) {
             (batch.mul)(&field, &a, &b, &mut got);
 
             for i in 0..len {
-                let bitwise = scalar_bitwise_mul(a[i], b[i], m, poly);
+                let bitwise = naive_reduce(clmul(a[i], b[i]), poly.into(), m);
                 assert_eq!(
                     got[i], bitwise,
                     "bitwise oracle disagrees at m={m}, len={len}, i={i}"
@@ -159,101 +138,51 @@ fn boundary_lengths_gf2_32() {
     run_boundary_test(32, 0b1_0000_0000_0100_0000_0000_0000_0000_0111);
 }
 
-/// Build a `(Vec<u64>, Vec<u64>)` strategy for batches up to length `max_len`,
-/// each element pre-masked to `m` bits.
-fn batch_pair_strategy(
-    m: u32,
-    max_len: usize,
-) -> impl Strategy<Value = (Vec<u64>, Vec<u64>, u32, u64)> {
-    let mask = if m == 64 { u64::MAX } else { (1u64 << m) - 1 };
-    let poly = match m {
-        8 => 0b100011101u64,
-        16 => 0b1_0001_0000_0000_1011u64,
-        32 => 0b1_0000_0000_0100_0000_0000_0000_0000_0111u64,
-        _ => unreachable!(),
-    };
-    (
-        proptest::collection::vec(any::<u64>().prop_map(move |v| v & mask), 0..=max_len),
-        proptest::collection::vec(any::<u64>().prop_map(move |v| v & mask), 0..=max_len),
-    )
-        .prop_map(move |(mut a, mut b)| {
-            let n = a.len().min(b.len());
-            a.truncate(n);
-            b.truncate(n);
-            (a, b, m, poly)
-        })
-}
-
-#[test]
-fn proptest_gf2_8_batch_mul_matches_field_single_shot() {
-    let field = Gf2mField::new(8, 0b100011101);
+fn check_batch_products(m: u32, poly: u64) {
+    let field = Gf2mField::new(m as usize, poly);
+    let mask = (1u64 << m) - 1;
     assert_each(&batch_entries(), |batch| {
-        assert_simd_matches_scalar::<(Vec<u64>, Vec<u64>, u32, u64), (), _, _, _>(
-            |input| {
-                let (a, b, m, poly) = input;
-                let mut out = vec![0u64; a.len()];
-                for i in 0..a.len() {
-                    out[i] = scalar_bitwise_mul(a[i], b[i], *m, *poly);
+        assert_simd_matches_scalar(
+            |pairs: &mut Vec<(u64, u64)>| {
+                pairs
+                    .iter()
+                    .map(|&(a, b)| naive_reduce(clmul(a, b), poly.into(), m))
+                    .collect::<Vec<_>>()
+            },
+            |pairs| {
+                let (a, b): (Vec<_>, Vec<_>) = pairs.iter().copied().unzip();
+                let mut product = vec![0; a.len()];
+                let mut swapped = vec![0; a.len()];
+                (batch.mul)(&field, &a, &b, &mut product);
+                (batch.mul)(&field, &b, &a, &mut swapped);
+                assert_eq!(swapped, product);
+                assert!(product.iter().all(|&x| x <= mask));
+
+                let mut squared = vec![0; a.len()];
+                (batch.square)(&field, &a, &mut squared);
+                for (&x, &square) in a.iter().zip(&squared) {
+                    assert_eq!(square, naive_reduce(clmul(x, x), poly.into(), m));
                 }
-                *a = out;
+                product
             },
-            |input| {
-                let (a, b, _m, _poly) = input;
-                let mut out = vec![0u64; a.len()];
-                (batch.mul)(&field, a, b, &mut out);
-                *a = out;
-            },
-            batch_pair_strategy(8, 257),
+            proptest::collection::vec((0..=mask, 0..=mask), 0..=257),
         );
     });
 }
 
 #[test]
-fn proptest_gf2_16_batch_mul_matches_field_single_shot() {
-    let field = Gf2mField::new(16, 0b1_0001_0000_0000_1011);
-    assert_each(&batch_entries(), |batch| {
-        assert_simd_matches_scalar::<(Vec<u64>, Vec<u64>, u32, u64), (), _, _, _>(
-            |input| {
-                let (a, b, m, poly) = input;
-                let mut out = vec![0u64; a.len()];
-                for i in 0..a.len() {
-                    out[i] = scalar_bitwise_mul(a[i], b[i], *m, *poly);
-                }
-                *a = out;
-            },
-            |input| {
-                let (a, b, _m, _poly) = input;
-                let mut out = vec![0u64; a.len()];
-                (batch.mul)(&field, a, b, &mut out);
-                *a = out;
-            },
-            batch_pair_strategy(16, 257),
-        );
-    });
+fn proptest_batch_products_gf2_8() {
+    check_batch_products(8, 0b100011101);
 }
 
 #[test]
-fn proptest_gf2_32_batch_mul_matches_field_single_shot() {
-    let field = Gf2mField::new(32, 0b1_0000_0000_0100_0000_0000_0000_0000_0111);
-    assert_each(&batch_entries(), |batch| {
-        assert_simd_matches_scalar::<(Vec<u64>, Vec<u64>, u32, u64), (), _, _, _>(
-            |input| {
-                let (a, b, m, poly) = input;
-                let mut out = vec![0u64; a.len()];
-                for i in 0..a.len() {
-                    out[i] = scalar_bitwise_mul(a[i], b[i], *m, *poly);
-                }
-                *a = out;
-            },
-            |input| {
-                let (a, b, _m, _poly) = input;
-                let mut out = vec![0u64; a.len()];
-                (batch.mul)(&field, a, b, &mut out);
-                *a = out;
-            },
-            batch_pair_strategy(32, 257),
-        );
-    });
+fn proptest_batch_products_gf2_16() {
+    check_batch_products(16, 0b1_0001_0000_0000_1011);
+}
+
+#[test]
+fn proptest_batch_products_gf2_32() {
+    check_batch_products(32, 0b1_0000_0000_0100_0000_0000_0000_0000_0111);
 }
 
 #[test]
