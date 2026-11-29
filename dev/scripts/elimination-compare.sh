@@ -26,7 +26,7 @@ for arm in base candidate; do
     (
         cd "$tree"
         CARGO_TARGET_DIR="$tree/target" cargo build --release --locked -p gf2-core \
-            --example compare_elimination --features test-support --message-format=json
+            --example compare_elimination --features rand --message-format=json
     ) > "$work/$arm-build.jsonl"
     executable=$(python3 - "$work/$arm-build.jsonl" <<'PY'
 import json, sys

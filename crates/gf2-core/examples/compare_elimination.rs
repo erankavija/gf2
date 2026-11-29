@@ -1,17 +1,17 @@
 //! Fixed-input workload for the cross-revision elimination comparison.
 
 use gf2_core::alg::rref::{ordered_column_elimination, rref};
-use gf2_core::bench_seed::bitmatrix_from_seed;
+use gf2_core::BitMatrix;
 use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use sha2::{Digest, Sha256};
 use std::{fmt::Debug, hint::black_box, time::Instant};
 
-fn cell<T: Debug>(n: usize, route: &str, check: bool, run: impl Fn() -> T) {
+fn cell<T: Debug>(n: usize, route: &str, check: bool, inputs: impl Debug, run: impl Fn() -> T) {
     let result = run();
     if check {
         // The derived Debug includes the reduced matrix, pivot order, rank,
         // and the row permutation or transform, including matrix dimensions.
-        let digest = Sha256::digest(format!("{result:?}").as_bytes());
+        let digest = Sha256::digest(format!("{inputs:?}\n{result:?}").as_bytes());
         println!("{n}\t{route}\t{digest:x}");
     } else {
         drop(black_box(result));
@@ -33,9 +33,9 @@ fn main() {
     };
     for n in [64, 256, 1024] {
         let seed = 0xc0bb_2ab1 + n as u64;
-        let matrix = bitmatrix_from_seed(n, n, seed);
+        let matrix = BitMatrix::random_seeded(n, n, seed);
         for (name, right) in [("rref-left", false), ("rref-right", true)] {
-            cell(n, name, check, || rref(black_box(&matrix), right));
+            cell(n, name, check, &matrix, || rref(black_box(&matrix), right));
         }
         let natural: Vec<_> = (0..n).collect();
         let reversed = natural.iter().rev().copied().collect();
@@ -46,7 +46,7 @@ fn main() {
             ("ordered-reversed", reversed),
             ("ordered-random", random),
         ] {
-            cell(n, name, check, || {
+            cell(n, name, check, (&matrix, &order), || {
                 ordered_column_elimination(black_box(&matrix), black_box(&order)).unwrap()
             });
         }
