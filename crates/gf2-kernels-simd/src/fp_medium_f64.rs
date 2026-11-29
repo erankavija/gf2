@@ -2,6 +2,7 @@
 //! with `P ∈ (251, 65536)`. [`detect`] returns the safe function-pointer
 //! wrapper in [`FpMediumF64Fns`], or `None` without AVX2 and FMA3; callers then
 //! fall back to the u16-lane [`crate::fp_medium`] panel kernel or scalar code.
+//! [`ExactGemm`] uses the same accumulator for bounded signed integer products.
 
 /// Whole-gemm fast path for canonical-residue `Fp<P>` operands with
 /// `P ∈ (251, 65535]`, dispatched on AVX2 + FMA3 hosts.
@@ -86,6 +87,131 @@ fn batch_gemm_safe(
     unsafe { crate::x86::fp_medium_f64::fp_medium_f64_gemm(a, bt, m, k, n, p, k_chunk_cap, c) }
 }
 
+/// Register tiles for exact signed products on four-lane binary64 vectors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExactTile {
+    /// Twelve accumulators, three B vectors, and one A broadcast.
+    #[default]
+    FourByTwelve = 0,
+    /// One row and one B vector.
+    OneByFour = 1,
+}
+
+impl ExactTile {
+    /// Returns the number of output rows and columns per tile.
+    pub const fn shape(self) -> (usize, usize) {
+        match self {
+            Self::FourByTwelve => (4, 12),
+            Self::OneByFour => (1, 4),
+        }
+    }
+}
+
+/// Largest positive s for which a length-k dot of signed integers of
+/// magnitude at most 2^s is exact. After t FMAs, the absolute value of
+/// every lane is at most t * 2^(2s), including when signs cancel. Integer
+/// products and every partial sum through 2^53 inclusive are exact in
+/// binary64. Padding adds zeros and the tile never sums across lanes.
+/// Returns None for an empty dot or when no positive width fits.
+pub fn max_exact_digit_width(k: usize) -> Option<u32> {
+    let budget = (1u64 << f64::MANTISSA_DIGITS).checked_div(u64::try_from(k).ok()?)?;
+    let width = budget.checked_ilog2()? / 2;
+    (width > 0).then_some(width)
+}
+
+/// A detected single-threaded kernel for a bounded signed matrix product.
+#[derive(Clone, Copy, Debug)]
+pub struct ExactGemm {
+    shape: [usize; 3],
+    width: u32,
+    tile: ExactTile,
+    group: usize,
+}
+
+impl ExactGemm {
+    /// Selects a kernel for nonempty m × k and k × n operands. Returns None
+    /// for unavailable AVX2/FMA, unrepresentable extents, a zero panel group,
+    /// or a width outside the exact region of [`max_exact_digit_width`].
+    pub fn detect(shape: [usize; 3], width: u32, tile: ExactTile, group: usize) -> Option<Self> {
+        let [m, k, n] = shape;
+        if m == 0 || n == 0 || group == 0 || !(1..=max_exact_digit_width(k)?).contains(&width) {
+            return None;
+        }
+        let (mr, nr) = tile.shape();
+        for (rows, lanes) in [(m, mr), (n, nr)] {
+            let packed = rows.checked_next_multiple_of(lanes)?.checked_mul(k)?;
+            std::alloc::Layout::array::<f64>(packed).ok()?;
+        }
+        std::alloc::Layout::array::<f64>(m.checked_mul(n)?).ok()?;
+        detect()?;
+        Some(Self {
+            shape,
+            width,
+            tile,
+            group: group.min(n.div_ceil(nr)),
+        })
+    }
+
+    /// The exponent of the inclusive input magnitude bound.
+    pub fn digit_width(self) -> u32 {
+        self.width
+    }
+
+    /// Writes the row-major signed product, projecting one integer form
+    /// from each element of row-major A and transposed B. Each operand is
+    /// packed once. Work is O(mkn) with O(k(m+n)) scratch.
+    ///
+    /// # Panics
+    ///
+    /// Panics for mismatched slice lengths or a form of magnitude above 2^s.
+    pub fn product<T>(self, a: &[T], bt: &[T], form: impl Fn(&T) -> i32, out: &mut [f64]) {
+        let [m, k, n] = self.shape;
+        assert_eq!(a.len(), m * k, "exact_gemm: a shape");
+        assert_eq!(bt.len(), n * k, "exact_gemm: bt shape");
+        assert_eq!(out.len(), m * n, "exact_gemm: out shape");
+        let (mr, nr) = self.tile.shape();
+        let pack = |src: &[T], lanes: usize| {
+            let stride = lanes * k;
+            let mut packed = vec![0.; src.len().div_ceil(stride) * stride];
+            for (panel, dst) in src.chunks(stride).zip(packed.chunks_exact_mut(stride)) {
+                for (j, row) in panel.chunks_exact(k).enumerate() {
+                    for (x, step) in row.iter().zip(dst.chunks_exact_mut(lanes)) {
+                        let value = form(x);
+                        assert!(
+                            value.unsigned_abs() <= 1 << self.width,
+                            "exact_gemm: digit magnitude"
+                        );
+                        step[j] = f64::from(value);
+                    }
+                }
+            }
+            packed
+        };
+        let a = pack(a, mr);
+        let bt = pack(bt, nr);
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        // SAFETY: detect checked the ISA and padded extents. Each allocation
+        // holds all interleaved panels including the ragged edges. The shape
+        // check bounds every live output store.
+        unsafe {
+            use crate::x86::fp_medium_f64::signed_product;
+            match self.tile {
+                ExactTile::FourByTwelve => {
+                    signed_product::<4, 3>(&a, &bt, self.shape, self.group, out)
+                }
+                ExactTile::OneByFour => {
+                    signed_product::<1, 1>(&a, &bt, self.shape, self.group, out)
+                }
+            }
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        unreachable!(
+            "exact GEMM requires AVX2 and FMA: {:?}",
+            (a.len(), bt.len(), self.group)
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +228,79 @@ mod tests {
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
             assert!(fns.is_none());
+        }
+    }
+
+    #[test]
+    fn signed_tile_is_exact_at_the_inclusive_bound() {
+        for tile in [ExactTile::FourByTwelve, ExactTile::OneByFour] {
+            let (mr, nr) = tile.shape();
+            for k in [2047, 2048, 2049] {
+                let shape = [mr + 1, k, 2 * nr + 1];
+                let plan = ExactGemm::detect(shape, 21, tile, 2);
+                assert_eq!(plan.is_some(), detect().is_some() && k <= 2048);
+                if let Some(plan) = plan {
+                    let digit = 1 << 21;
+                    let a = vec![digit; shape[0] * k];
+                    let b: Vec<_> = (0..shape[2] * k)
+                        .map(|x| {
+                            if (x / k).is_multiple_of(2) {
+                                digit
+                            } else {
+                                -digit
+                            }
+                        })
+                        .collect();
+                    let mut out = vec![f64::NAN; shape[0] * shape[2]];
+                    plan.product(&a, &b, |&x| x, &mut out);
+                    for row in out.chunks_exact(shape[2]) {
+                        for (j, &dot) in row.iter().enumerate() {
+                            let magnitude = (k as i64) << 42;
+                            assert_eq!(
+                                dot,
+                                if j.is_multiple_of(2) {
+                                    magnitude
+                                } else {
+                                    -magnitude
+                                } as f64
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signed_product_validates_bound_and_extents_before_stores() {
+        let tile = ExactTile::FourByTwelve;
+        for shape in [
+            [0, 1, 1],
+            [1, 0, 1],
+            [1, 1, 0],
+            [usize::MAX, 2, 1],
+            [1, 2, usize::MAX],
+            [1, 1, isize::MAX as usize / size_of::<f64>()],
+            [isize::MAX as usize / size_of::<f64>(), 1, 1],
+            [1 << (usize::BITS / 2 - 1), 1, 1 << (usize::BITS / 2 - 1)],
+        ] {
+            assert!(ExactGemm::detect(shape, 21, tile, 1).is_none());
+        }
+        assert!(ExactGemm::detect([1; 3], 32, tile, 1).is_none());
+        let Some(plan) = ExactGemm::detect([1; 3], 2, tile, 1) else {
+            return;
+        };
+        for (a, bt) in [
+            (&[1][..], &[5][..]),
+            (&[][..], &[0][..]),
+            (&[i32::MIN][..], &[0][..]),
+        ] {
+            let mut out = [31.];
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                plan.product(a, bt, |&x| x, &mut out);
+            }))
+            .is_err());
+            assert_eq!(out, [31.]);
         }
     }
 
