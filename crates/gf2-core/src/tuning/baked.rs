@@ -3,48 +3,59 @@
 //! `RUSTFLAGS="--cfg gf2_tuning_baked"` selects them at their defining
 //! modules' selection sites; the default build keeps each module's
 //! conservative constant.
+//!
+//! The bit backend, bit matrix, GEMM and field vector values come from the
+//! measured core owner
+//! `crates/gf2-core/data/tuning-profiles/gf2-63bad95d-20261006t230547z-2073085.json`.
 
-// Outside a baked build only the `tuning-profile` unit tests read these.
-#![cfg_attr(
-    not(any(gf2_tuning_baked, feature = "tuning-profile")),
-    allow(dead_code)
-)]
-
-/// `bit_backend.simd_min_words`, from the measured core owner
-/// `crates/gf2-core/data/tuning-profiles/gf2-63bad95d-20261006t230547z-2073085.json`.
+/// `bit_backend.simd_min_words`.
+#[cfg(any(
+    all(
+        gf2_tuning_baked,
+        any(test, feature = "simd", feature = "test-support")
+    ),
+    all(test, feature = "tuning-profile")
+))]
 pub(crate) const SIMD_MIN_WORDS: usize = 4;
 
-/// `bit_matrix.matvec_simd_min_words`, mirroring
-/// `crate::matrix::MATVEC_SIMD_MIN_WORDS`, from the measured owner cited at
-/// [`SIMD_MIN_WORDS`]: its non-monotone lane sweep keeps the conservative
-/// value.
+/// `bit_matrix.matvec_simd_min_words`. The measured lane sweep retains the
+/// conservative value.
+#[cfg(any(
+    all(gf2_tuning_baked, any(feature = "simd", feature = "test-support")),
+    all(test, feature = "tuning-profile")
+))]
 pub(crate) const MATVEC_SIMD_MIN_WORDS: usize = 8;
 
-/// `gemm.row_tile`, mirroring `crate::field::matrix::GEMM_ROW_TILE` and
-/// selected jointly with [`GEMM_COL_TILE`] by the measured owner at
-/// [`SIMD_MIN_WORDS`].
+/// `gemm.row_tile`, selected jointly with [`GEMM_COL_TILE`].
+#[cfg(any(gf2_tuning_baked, all(test, feature = "tuning-profile")))]
 pub(crate) const GEMM_ROW_TILE: usize = 32;
 
-/// `gemm.col_tile`, mirroring `crate::field::matrix::GEMM_COL_TILE`; see
-/// [`GEMM_ROW_TILE`].
+/// `gemm.col_tile`, selected jointly with [`GEMM_ROW_TILE`].
+#[cfg(any(gf2_tuning_baked, all(test, feature = "tuning-profile")))]
 pub(crate) const GEMM_COL_TILE: usize = 64;
 
-/// `field_vec.dot_chunk_len`, mirroring `crate::field::vec::DOT_CHUNK_LEN`,
-/// from the measured owner cited at [`SIMD_MIN_WORDS`].
+/// `field_vec.dot_chunk_len`.
+#[cfg(any(
+    all(gf2_tuning_baked, feature = "simd"),
+    all(test, feature = "tuning-profile")
+))]
 pub(crate) const DOT_CHUNK_LEN: usize = 256;
 
 /// `prime_route.f32_min_prime`, mirroring
 /// `crate::gfp::simd_ops::N_THRESH_PRIME`: the core section's conservative
 /// value, a `u64` because its read site compares it with a const-generic
 /// prime `P: u64`.
+#[cfg(any(test, all(gf2_tuning_baked, feature = "simd")))]
 pub(crate) const N_THRESH_PRIME: u64 = 251;
 
 /// `prime_route.f32_min_cols`, mirroring `crate::gfp::simd_ops::F32_MIN_COLS`:
 /// the core section's conservative value.
+#[cfg(any(test, all(gf2_tuning_baked, feature = "simd")))]
 pub(crate) const F32_MIN_COLS: usize = 512;
 
 /// `prime_route.f64_min_cols`, mirroring `crate::gfp::simd_ops::F64_MIN_COLS`:
 /// the core section's conservative value.
+#[cfg(any(test, all(gf2_tuning_baked, feature = "simd")))]
 pub(crate) const F64_MIN_COLS: usize = 512;
 
 #[cfg(test)]

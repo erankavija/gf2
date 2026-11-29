@@ -31,6 +31,7 @@ mod hip_bench {
     use gf2_coding::Llr;
     use gf2_core::BitVec;
     use gf2_kernels_hip::host::device_mem_info;
+    use gf2_sim::channels::es_n0_db_to_sigma_f64;
     use gf2_sim::gpu::nr_5g_ldpc::GpuNr5gDecoder;
     use gf2_sim::testutil::AwgnLlrSource;
     use gf2_sim::LlrBatch;
@@ -42,11 +43,6 @@ mod hip_bench {
 
     const BATCH_SIZES: [usize; 5] = [64, 128, 256, 512, 1024];
     const MAX_ITERS: [usize; 4] = [10, 15, 20, 25];
-
-    fn sigma_for_es_n0_db(es_n0_db: f64) -> f64 {
-        let lin = 10f64.powf(es_n0_db / 10.0);
-        (1.0 / (2.0 * lin)).sqrt()
-    }
 
     fn env_f64(key: &str, default: f64) -> f64 {
         std::env::var(key)
@@ -87,7 +83,7 @@ mod hip_bench {
         assert!(attested_mbps.is_finite() && attested_mbps > 0.0);
         let bler_blocks = env_usize("NR5G_BLER_BLOCKS", 3000);
         let thrput_reps = env_usize("NR5G_THRPUT_REPS", 5);
-        let sigma = sigma_for_es_n0_db(es_n0_db);
+        let sigma = es_n0_db_to_sigma_f64(es_n0_db);
 
         println!("# 5G NR LDPC GPU real-time decode-rate sweep (issue 23d3525f)");
         println!("# config: BG1 i_LS=1 Z=384 rate 1/2 QPSK, n={TARGET_N} k={TARGET_K}");

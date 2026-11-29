@@ -167,17 +167,8 @@ pub fn scalar_neg7_batch(a: &[u64], out: &mut [u64]) {
     }
 }
 
-/// Returns `true` when the CPU supports AVX2; the result is cached in a
-/// `OnceLock`.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub fn has_avx2_f7() -> bool {
-    use std::sync::OnceLock;
-    static AVX2: OnceLock<bool> = OnceLock::new();
-    *AVX2.get_or_init(|| {
-        use std::arch::is_x86_feature_detected;
-        is_x86_feature_detected!("avx2")
-    })
-}
+pub use crate::cpu_features::has_avx2 as has_avx2_f7;
 
 /// Binary batch kernel for F_7: `a_words op b_words -> out_words`.
 ///
@@ -227,8 +218,7 @@ pub fn detect_avx2_f7() -> Option<F7AvxFns> {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_avx2_f7_uncached() -> Option<F7AvxFns> {
-    use std::arch::is_x86_feature_detected;
-    if is_x86_feature_detected!("avx2") {
+    if has_avx2_f7() {
         Some(F7AvxFns {
             add_fn: add7_safe,
             sub_fn: sub7_safe,

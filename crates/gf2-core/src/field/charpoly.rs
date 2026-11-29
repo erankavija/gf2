@@ -1119,8 +1119,8 @@ enum KrylovSequence<F: FiniteField> {
     /// the minimal polynomial of `A`.
     Certified(FieldPoly<F>),
     /// The Berlekamp–Massey polynomial of all `2n + 1` terms, a divisor of
-    /// the minimal polynomial, and the early offer the check rejected.
-    Full(FieldPoly<F>, Option<FieldPoly<F>>),
+    /// the minimal polynomial.
+    Full(FieldPoly<F>),
 }
 
 /// Runs Berlekamp–Massey on `s_k = ⟨v, A^k · u⟩`, `k ≤ 2n`.
@@ -1138,13 +1138,13 @@ fn krylov_sequence<F: FiniteField>(
     u: FieldVec<F>,
     v: &FieldVec<F>,
     early: bool,
+    mut on_rejected_offer: impl FnMut(FieldPoly<F>),
 ) -> KrylovSequence<F> {
     let n = driver.rows;
     let seq_len = 2 * n + 1;
     let mut bm = BerlekampMassey::new(u.get(0).zero_like());
     let delta = minpoly_route::<F>(n).early_stop_window;
     let mut offered = !early;
-    let mut rejected = None;
     let mut cur = u;
     for k in 0..seq_len {
         bm.push(v.dot_product(&cur));
@@ -1155,13 +1155,13 @@ fn krylov_sequence<F: FiniteField>(
             if annihilates(&q, driver, true) {
                 return KrylovSequence::Certified(q);
             }
-            rejected = Some(q);
+            on_rejected_offer(q);
         }
         if k + 1 < seq_len {
             cur = driver.matvec(&cur);
         }
     }
-    KrylovSequence::Full(bm.annihilator(), rejected)
+    KrylovSequence::Full(bm.annihilator())
 }
 
 /// One scalar Wiedemann minpoly attempt with the given seed.
@@ -1209,9 +1209,9 @@ fn wiedemann_minpoly_attempt<F: FiniteField>(
     let v = gen_vec(&mut state);
 
     let driver = MatvecDriver::with_packing(a, packed);
-    let candidate = match krylov_sequence(&driver, u, &v, packed) {
+    let candidate = match krylov_sequence(&driver, u, &v, packed, |_| {}) {
         KrylovSequence::Certified(q) => return Some(q),
-        KrylovSequence::Full(p, _) => p,
+        KrylovSequence::Full(p) => p,
     };
 
     // The minpoly has degree ≤ n.
@@ -1464,9 +1464,9 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
         let v = gen_random_vec(&mut state, n);
 
         // BM yields a divisor of the minimal polynomial of A acting on u.
-        let p = match krylov_sequence(driver, u, &v, packed && attempt == 0) {
+        let p = match krylov_sequence(driver, u, &v, packed && attempt == 0, |_| {}) {
             KrylovSequence::Certified(q) => return Some(q),
-            KrylovSequence::Full(p, _) => p,
+            KrylovSequence::Full(p) => p,
         };
         if p.degree().map(|d| d > n).unwrap_or(true) {
             continue;
@@ -1816,9 +1816,12 @@ impl<F: FiniteField> FieldMatrix<F> {
         );
         assert_eq!(u.len(), self.rows(), "minpoly_krylov_offer: u length");
         assert_eq!(v.len(), self.rows(), "minpoly_krylov_offer: v length");
-        match krylov_sequence(&MatvecDriver::new(self), u.clone(), v, true) {
+        let mut rejected = None;
+        match krylov_sequence(&MatvecDriver::new(self), u.clone(), v, true, |q| {
+            rejected = Some(q);
+        }) {
             KrylovSequence::Certified(q) => (Some(q), true),
-            KrylovSequence::Full(_, rejected) => (rejected, false),
+            KrylovSequence::Full(_) => (rejected, false),
         }
     }
 

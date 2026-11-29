@@ -72,7 +72,7 @@ tuning-profile = ["dep:serde", "dep:serde_json", "dep:sha2"]
 # Exposes the canonical field axiom test harness (`field::axiom_tests`) to
 # integration tests, benchmarks, and downstream crates. Off by default; gets
 # auto-enabled under `cargo test` via the self-dev-dependency above.
-test-support = ["dep:proptest", "dep:tempfile"]
+test-support = ["rand", "dep:proptest", "dep:tempfile"]
 
 [[bench]]
 name = "bitvec"

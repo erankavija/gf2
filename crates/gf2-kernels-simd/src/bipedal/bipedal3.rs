@@ -8,17 +8,8 @@ use super::framework::BipedalLikeConfig;
 use super::lanes::Avx2Lane;
 use super::lanes::BipedalLogicalLanes;
 
-/// Returns `true` when the CPU supports AVX2; the result is cached in a
-/// `OnceLock`.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub fn has_avx2() -> bool {
-    use std::sync::OnceLock;
-    static AVX2: OnceLock<bool> = OnceLock::new();
-    *AVX2.get_or_init(|| {
-        use std::arch::is_x86_feature_detected;
-        is_x86_feature_detected!("avx2")
-    })
-}
+pub use crate::cpu_features::has_avx2;
 
 /// F_3 arithmetic recipe for the generic bipedal-like framework.
 ///

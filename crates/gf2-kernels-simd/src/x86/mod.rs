@@ -1,6 +1,3 @@
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use std::arch::is_x86_feature_detected;
-
 use crate::LogicalFns;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -13,11 +10,6 @@ pub(crate) mod bipedal_avx2;
 pub(crate) mod bipedal_avx2_packed5;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) mod bipedal_avx2_packed7;
-#[cfg(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    target_feature = "avx512f"
-))]
-pub(crate) mod bipedal_avx512;
 pub(crate) mod clmul;
 pub(crate) mod fp65537;
 pub(crate) mod fp_generic;
@@ -50,7 +42,7 @@ pub(crate) mod transpose;
 
 #[allow(dead_code)]
 pub(crate) fn detect_x86() -> Option<LogicalFns> {
-    if cfg!(any(target_arch = "x86", target_arch = "x86_64")) && is_x86_feature_detected!("avx2") {
+    if crate::cpu_features::has_avx2() {
         return Some(avx2::fns());
     }
     None

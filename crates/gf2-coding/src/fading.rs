@@ -813,10 +813,33 @@ mod channel_model_tests {
         config.min_errors = 1;
         config.rng_seed = Some(1);
 
-        let results = SimulationRunner::run_coded(&ebch, &decoder, &channel, &config);
+        let run = |config: &SimulationConfig| {
+            SimulationRunner::run_coded(&ebch, &decoder, &channel, config)
+        };
+        let results = run(&config);
         assert_eq!(results.points.len(), 1);
         assert!(results.points[0].num_frames > 0);
         assert!(results.points[0].ber < 0.5, "BER too high at 10 dB");
+
+        let expected = results.to_json();
+        assert_eq!(run(&config).to_json(), expected);
+
+        // Exercise the sequential runner from callers with different Rayon pools.
+        #[cfg(feature = "parallel")]
+        for workers in [1, 2, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            assert_eq!(
+                pool.install(|| run(&config)).to_json(),
+                expected,
+                "caller pool with {workers} workers"
+            );
+        }
+
+        config.rng_seed = Some(2);
+        assert_ne!(run(&config).to_json(), expected, "the seed drives the run");
     }
 }
 

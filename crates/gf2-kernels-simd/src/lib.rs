@@ -10,8 +10,7 @@
 //! callers then run scalar code. The [`bipedal`] modules also expose
 //! `unsafe fn` entry points with documented preconditions. Implemented
 //! targets: x86/x86_64, with per-bundle use of AVX2, FMA, BMI2, PCLMULQDQ,
-//! VPCLMULQDQ, SSE4.1, and POPCNT. The AVX-512F bipedal module is a
-//! compile-time stub without kernels. Other architectures run scalar code.
+//! VPCLMULQDQ, SSE4.1, and POPCNT. Other architectures run scalar code.
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
@@ -21,6 +20,8 @@ pub mod bipedal;
 pub mod clmul_scalar;
 #[cfg(any(test, feature = "test-support"))]
 pub mod contract;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub mod cpu_features;
 mod entry_check;
 pub mod fp65537;
 pub mod fp_generic;
