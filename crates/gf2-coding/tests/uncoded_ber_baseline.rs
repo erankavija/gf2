@@ -51,27 +51,26 @@ fn test_uncoded_ber_decreases_monotonically() {
 }
 
 #[test]
-#[ignore = "sim: BER precision, 500 000 frames, 200 min errors"]
-fn test_uncoded_ber_reasonable_values() {
+fn uncoded_bpsk_ber_matches_the_awgn_error_probability() {
     let mut config = SimulationConfig::quick_test();
     config.eb_n0_range_db = vec![3.0, 6.0];
-    config.min_errors = 200;
-    config.max_frames = 500_000;
-
+    config.max_frames = 32_768; // In the uncoded runner, each frame is one bit.
+    config.min_errors = config.max_frames; // Fixed sample size at each SNR.
     let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
-    let results = SimulationRunner::run_uncoded_ber(&config, &mut rng);
-
-    assert!(
-        results[0].ber > 0.001 && results[0].ber < 0.03,
-        "BER at 3 dB should be around 0.004, got {}",
-        results[0].ber
-    );
-
-    assert!(
-        results[1].ber < 0.005,
-        "BER at 6 dB should be small, got {}",
-        results[1].ber
-    );
+    for point in SimulationRunner::run_uncoded_ber(&config, &mut rng) {
+        let n = point.num_bits as f64;
+        assert_eq!(point.num_bits, config.max_frames);
+        // Q(sqrt(2 Eb/N0)) = erfc(sqrt(Eb/N0))/2 for antipodal signaling.
+        let p = 0.5 * libm::erfc(10f64.powf(point.eb_n0_db / 20.0));
+        let sigma = (p * (1.0 - p) / n).sqrt();
+        assert!(
+            (point.ber - p).abs() <= 6.0 * sigma,
+            "at {} dB: observed {}, expected {p} ± {}",
+            point.eb_n0_db,
+            point.ber,
+            6.0 * sigma
+        );
+    }
 }
 
 #[test]

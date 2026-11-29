@@ -89,13 +89,14 @@ mod mathematical_property_validation {
 
     #[test]
     fn test_syndrome_linearity() {
-        let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
-
-        let c1 = BitVec::zeros(code.n());
-        let c2 = BitVec::zeros(code.n());
+        let code = create_test_ldpc();
+        let c1 = BitVec::from_words(vec![1], code.n());
+        let c2 = BitVec::from_words(vec![2], code.n());
 
         let s1 = code.syndrome(&c1);
         let s2 = code.syndrome(&c2);
+        assert!(s1.count_ones() > 0 && s2.count_ones() > 0);
+        assert_ne!(s1, s2);
 
         let mut c1_xor_c2 = c1.clone();
         for i in 0..code.n() {
@@ -156,9 +157,12 @@ mod mathematical_property_validation {
     fn test_codeword_closure_under_xor() {
         let code = create_test_ldpc();
 
-        let c1 = BitVec::zeros(code.n());
-        let c2 = BitVec::zeros(code.n());
+        // Columns {0, 3, 4} and {1, 3, 5} each meet every parity row an even number of times.
+        let c1 = BitVec::from_words(vec![0b001_1001], code.n());
+        let c2 = BitVec::from_words(vec![0b010_1010], code.n());
 
+        assert!(c1.count_ones() > 0 && c2.count_ones() > 0);
+        assert_ne!(c1, c2);
         assert!(code.is_valid_codeword(&c1));
         assert!(code.is_valid_codeword(&c2));
 
