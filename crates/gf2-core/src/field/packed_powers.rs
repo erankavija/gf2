@@ -32,6 +32,12 @@ impl PackedLanes {
             mask: (1 << bits) - 1,
         }
     }
+
+    #[cfg(not(verify_lean))]
+    #[inline]
+    pub(super) fn lane_sum(self, packed: u64, index: usize) -> u32 {
+        ((packed >> (index * self.bits)) & self.mask) as u32
+    }
 }
 
 impl PackedPowers {
@@ -144,7 +150,8 @@ impl PackedPowers {
         (self.powers.len() - 1) as u32
     }
 
-    fn log(&self, code: u16) -> u32 {
+    #[inline]
+    pub(super) fn log(&self, code: u16) -> u32 {
         let log = self.logs[usize::from(code)];
         if log == u16::MAX {
             self.zero_log()
@@ -277,6 +284,48 @@ mod tests {
         let zero = Fp::<3>::zero();
         assert!(zero.small_field_coordinates().is_some());
         assert!(coordinates(&zero).is_none());
+    }
+
+    #[test]
+    fn fixed_prime_coordinates_cover_admitted_geometries() {
+        use crate::gfp::Fp;
+
+        fn check<const P: u64>() {
+            let (prime, encode, decode) = Fp::<P>::small_prime_coordinates().unwrap();
+            assert_eq!(u64::from(prime), P);
+            for reduced in 0..P {
+                let value = Fp::<P>::new(reduced);
+                assert_eq!(u64::from(encode(&value)), value.value());
+                assert_eq!(decode(reduced as u32), value);
+            }
+            for degree in (2..=16).take_while(|&d| P.checked_pow(d).is_some_and(|q| q <= 1 << 16)) {
+                let lanes = PackedLanes::new(degree as usize);
+                for reduced in 0..P {
+                    let lifted = reduced + (lanes.mask - reduced) / P * P;
+                    let packed = (0..lanes.degree).rev().fold(0, |sum, i| {
+                        (sum << lanes.bits) | if i % 2 == 0 { lifted } else { 0 }
+                    });
+                    for i in 0..lanes.degree {
+                        let actual = decode(lanes.lane_sum(packed, i));
+                        let expected = Fp::<P>::new(if i % 2 == 0 { reduced } else { 0 });
+                        assert_eq!(actual, expected, "p = {P}, degree = {degree}, lane {i}");
+                    }
+                }
+            }
+        }
+
+        macro_rules! check_primes {
+            ($($p:literal),+ $(,)?) => {
+                $(check::<$p>();)+
+            };
+        }
+        // P² ≤ 2¹⁶ is necessary for a table over a proper extension.
+        check_primes!(
+            2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83,
+            89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179,
+            181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251,
+        );
+        assert!(Fp::<257>::small_prime_coordinates().is_none());
     }
 
     #[test]
