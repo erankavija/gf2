@@ -416,7 +416,8 @@ static int run_smoke(uint64_t master_seed) {
 
 /* ──────────────── main: argument parsing + sweep ───────────────────── */
 
-static int dense_main(int argc, char** argv, int option, uint64_t seed) {
+static int dense_main(int argc, char** argv, int option) {
+    uint64_t seed = UINT64_C(0xC0FFEE);
     if (strcmp(argv[option], "--dense-list") == 0) {
         if (argc != 2) return 2;
         for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); ++i)
@@ -465,7 +466,7 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--dense-cell") == 0 || strcmp(argv[i], "--dense-list") == 0) {
-            int rc = dense_main(argc, argv, i, master_seed);
+            int rc = dense_main(argc, argv, i);
             if (rc == 2) fprintf(stderr, "usage: m4rie_bench --dense-list | --dense-cell OP FIELD_ID N [--seed N]\n");
             return rc;
         }
