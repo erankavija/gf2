@@ -80,9 +80,15 @@ jobs:
         find crates dev/research -name Cargo.toml \
           -exec sed -i 's/^rust-version = .*/rust-version = "1.80"/' {} +
 
+    - name: Select nightly Kani harnesses
+      # .config/kani-harnesses.toml assigns the GF(256) tables to this job.
+      id: kani-args
+      run: |
+        args=$(python3 scripts/kani-args.py nightly)
+        printf 'args=%s\n' "$args" >> "$GITHUB_OUTPUT"
+
     - name: Kani verification (GF(256) tables)
       uses: model-checking/kani-github-action@v1
       with:
         kani-version: '0.66.0'
-        # `gf256` matches the three table_*_gf256 harnesses only.
-        args: -p gf2-core --harness gf256
+        args: ${{ steps.kani-args.outputs.args }}
