@@ -4596,7 +4596,8 @@ pub fn publish_artifact(stage: &Path, path: &Path, content: &[u8]) -> io::Result
 }
 
 /// Reports whether the campaign closed complete in a checksummed, retired
-/// session with no active session or preparation claim.
+/// session with no active session or preparation claim. Reopens the retained
+/// checksum and verifies the staged artifacts before reporting completion.
 pub fn campaign_complete(channels: &SessionChannels, campaign_id: &Token) -> io::Result<bool> {
     channels.validate()?;
     let stage = &channels.stage;
@@ -4612,9 +4613,23 @@ pub fn campaign_complete(channels: &SessionChannels, campaign_id: &Token) -> io:
         return Ok(false);
     };
     let session = stage.join("sessions").join(&last.session_id);
-    Ok(last.event == JournalEvent::Complete
-        && session.join("checksum.json").try_exists()?
-        && session.join("retired.json").try_exists()?)
+    let retired = session.join("retired.json");
+    if last.event != JournalEvent::Complete
+        || !session.join("checksum.json").try_exists()?
+        || !retired.try_exists()?
+    {
+        return Ok(false);
+    }
+    let descriptor: SessionDescriptor = decode(&fs::read(session.join("descriptor.json"))?)?;
+    if &descriptor.channels != channels
+        || &descriptor.campaign_id != campaign_id
+        || descriptor.session_id.as_str() != last.session_id
+    {
+        return Err(invalid("completed session descriptor identity mismatch"));
+    }
+    let retirement: RetirementRecord = decode(&fs::read(retired)?)?;
+    retirement.validate(&descriptor)?;
+    Ok(true)
 }
 
 #[derive(Serialize)]

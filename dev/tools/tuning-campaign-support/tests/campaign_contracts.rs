@@ -1172,8 +1172,28 @@ fn only_a_retired_complete_terminal_makes_a_campaign_publishable() {
     }
     // The synced terminal alone is not publishable: the claim is still active.
     assert!(!campaign_complete(&first.channels, &campaign).unwrap());
-    let pin = store.write_checksum(&mut log, vec![]).unwrap();
+    let profile = first.channels.stage.join("complete.json");
+    let original = br#"{"profile":"completed"}"#;
+    fs::write(&profile, original).unwrap();
+    let pin = store
+        .write_checksum(
+            &mut log,
+            vec![ArtifactIdentity {
+                path: profile.clone(),
+                sha256: Sha256Digest::of(original),
+            }],
+        )
+        .unwrap();
     store.retire(&mut log, &pin).unwrap();
+    assert!(campaign_complete(&first.channels, &campaign).unwrap());
+
+    for changed in [b"{".as_slice(), br#"{"profile":"changed"}"#.as_slice()] {
+        fs::write(&profile, changed).unwrap();
+        let error = campaign_complete(&first.channels, &campaign).unwrap_err();
+        assert!(error.to_string().contains("checksum artifact mismatch"));
+    }
+
+    fs::write(&profile, original).unwrap();
     assert!(campaign_complete(&first.channels, &campaign).unwrap());
 }
 
