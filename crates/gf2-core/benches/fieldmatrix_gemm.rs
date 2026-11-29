@@ -96,11 +96,11 @@ fn bench_square<F, FillFn>(
         group.throughput(Throughput::Elements(seed::ops_gemm(n, n, n) as u64));
         let seed_a = derive_seed(MASTER_SEED, "fgemm", 0, si as u64, 0);
         let seed_b = derive_seed(MASTER_SEED, "fgemm_b", 0, si as u64, 0);
-        let a = fill(n, n, seed_a);
-        let b = fill(n, n, seed_b);
+        let mut operands = None;
         group.bench_with_input(BenchmarkId::new(field_label, n), &n, |bench, _| {
+            let (a, b) = operands.get_or_insert_with(|| (fill(n, n, seed_a), fill(n, n, seed_b)));
             bench.iter(|| {
-                let out = gemm(black_box(&a), black_box(&b));
+                let out = gemm(black_box(&*a), black_box(&*b));
                 black_box(out);
             });
         });
@@ -135,12 +135,12 @@ fn bench_rect_product<M>(
     for (si, &(m, k, n)) in shapes.iter().enumerate() {
         group.throughput(Throughput::Elements(seed::ops_gemm(m, k, n) as u64));
         let (seed_a, seed_b) = rect_seeds(si);
-        let a = fill(m, k, seed_a);
-        let b = fill(k, n, seed_b);
+        let mut operands = None;
         let id = BenchmarkId::new(field_label, format!("{m}x{k}x{n}"));
         group.bench_with_input(id, &(m, k, n), |bench, _| {
+            let (a, b) = operands.get_or_insert_with(|| (fill(m, k, seed_a), fill(k, n, seed_b)));
             bench.iter(|| {
-                let out = product(black_box(&a), black_box(&b));
+                let out = product(black_box(&*a), black_box(&*b));
                 black_box(out);
             });
         });

@@ -173,6 +173,38 @@ line each for A, B, and the product. The checker compares every
 entry with the Rust fixtures and independently multiplies the matrices
 in the specified prime field or polynomial basis.
 
+## Bounded benchmark-window runs
+
+`bash benchmarks/reference-window.sh RUST --fflas FFLAS --flint FLINT
+--ntl NTL --m4ri M4RI --m4rie M4RIE` runs the paired rectangle sweep
+under the benchmark-window lock. The arguments are executable paths
+built ahead of the window. Use the locked reference build for stated
+results. `python3 benchmarks/reference-window.py --list` accepts the
+same paths and prints the untimed command plan after checking the
+Criterion filter against its actual benchmark IDs.
+
+The launcher repeats the reduced exact checks before measuring
+rectangles. It reads the per-cell Criterion mean from a fresh output
+directory and uses one timed native call for each reference cell.
+Each row gives the host, operation, field, dimensions, outer budget,
+status, and measured time. The default outer budget is 30 seconds per
+cell and `--budget` sets it in seconds. It covers process startup,
+seed and input setup, the call and cleanup. The timing column covers
+the benchmarked operation. An expired deadline prints
+`timeout_pending` with an empty timing column. Executable wrappers
+that use a container also enforce the supplied
+`GF2_REFERENCE_BUDGET_S` deadline inside the container and return 124
+when that deadline expires.
+
+`bash benchmarks/reference-window.sh --dense --flint FLINT` runs
+the FLINT order-4096 slice. Inspect it without invoking a cell with
+`python3 benchmarks/reference-window.py --dense-list --flint FLINT`.
+The slice includes RREF, inversion, one-column solve, characteristic
+polynomial and matrix minimal polynomial over the existing prime
+fields. Its timing covers one native operation. Inversion or solve
+on a singular seeded input reports `singular` with an empty timing
+column.
+
 ## Gate coverage
 
 `cargo-ci` validates neither the container build nor the harness

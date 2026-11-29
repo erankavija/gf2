@@ -250,8 +250,8 @@ static void bench_rref(const char* field_label, slong n, ulong p,
     nmod_mat_clear(A);
 }
 
-static void bench_inv(const char* field_label, slong n, ulong p,
-                      uint64_t seed, int warmup, int iters) {
+static int bench_inv(const char* field_label, slong n, ulong p,
+                      uint64_t seed, int warmup, int iters, int require_success) {
     nmod_mat_t A, X;
     nmod_mat_init(A, n, n, p);
     nmod_mat_init(X, n, n, p);
@@ -262,9 +262,10 @@ static void bench_inv(const char* field_label, slong n, ulong p,
     uint64_t total_ns = 0;
     int actual_iters = 0;
     int early_exit = 0;
+    int success = 1;
     for (int i = 0; i < iters; ++i) {
         uint64_t t0 = monotonic_ns();
-        (void)nmod_mat_inv(X, A);
+        success = nmod_mat_inv(X, A);
         total_ns += monotonic_ns() - t0;
         ++actual_iters;
         if (total_ns >= kCellBudgetNs) { early_exit = 1; break; }
@@ -273,14 +274,16 @@ static void bench_inv(const char* field_label, slong n, ulong p,
     double tput = ((double)n * (double)n * (double)n)
                   / ((double)mean_ns * 1.0e-9);
     if (early_exit) warn_early_exit("invert", field_label, n, "uniform", total_ns);
-    emit_csv("invert", field_label, n, n, n, "uniform", seed, mean_ns, tput);
+    if (!require_success || success)
+        emit_csv("invert", field_label, n, n, n, "uniform", seed, mean_ns, tput);
 
     nmod_mat_clear(A);
     nmod_mat_clear(X);
+    return require_success && !success ? 3 : 0;
 }
 
-static void bench_solve(const char* field_label, slong n, ulong p,
-                        uint64_t seed, int warmup, int iters) {
+static int bench_solve(const char* field_label, slong n, ulong p,
+                        uint64_t seed, int warmup, int iters, int require_success) {
     /* nmod_mat_solve takes A x = B as matrices; we run with B as a
      * single column so it matches the fflas-ffpack/NTL `solve(Ax=b)`
      * shape. */
@@ -303,9 +306,10 @@ static void bench_solve(const char* field_label, slong n, ulong p,
     uint64_t total_ns = 0;
     int actual_iters = 0;
     int early_exit = 0;
+    int success = 1;
     for (int i = 0; i < iters; ++i) {
         uint64_t t0 = monotonic_ns();
-        (void)nmod_mat_solve(X, A, B);
+        success = nmod_mat_solve(X, A, B);
         total_ns += monotonic_ns() - t0;
         ++actual_iters;
         if (total_ns >= kCellBudgetNs) { early_exit = 1; break; }
@@ -314,11 +318,13 @@ static void bench_solve(const char* field_label, slong n, ulong p,
     double tput = ((double)n * (double)n * (double)n)
                   / ((double)mean_ns * 1.0e-9);
     if (early_exit) warn_early_exit("solve", field_label, n, "uniform", total_ns);
-    emit_csv("solve", field_label, n, n, n, "uniform", seed, mean_ns, tput);
+    if (!require_success || success)
+        emit_csv("solve", field_label, n, n, n, "uniform", seed, mean_ns, tput);
 
     nmod_mat_clear(A);
     nmod_mat_clear(B);
     nmod_mat_clear(X);
+    return require_success && !success ? 3 : 0;
 }
 
 static void bench_charpoly(const char* field_label, slong n, ulong p,
@@ -408,10 +414,10 @@ static void run_field(ulong p, const char* field_label,
                    warmup, iters);
         bench_inv(field_label, n, p,
                   derive_seed(master_seed, "invert", 3, si, 0),
-                  warmup, iters);
+                  warmup, iters, 0);
         bench_solve(field_label, n, p,
                     derive_seed(master_seed, "solve", 4, si, 0),
-                    warmup, iters);
+                    warmup, iters, 0);
     }
     for (size_t ci = 0; ci < n_poly; ++ci) {
         bench_charpoly(field_label, poly_sizes[ci], p,
@@ -423,8 +429,46 @@ static void run_field(ulong p, const char* field_label,
     }
 }
 
+static const char* DENSE_OPS[] = {"rref", "invert", "solve", "charpoly", "minpoly"};
+static const ulong DENSE_PRIMES[] = {7, 251, 65521, 2147483647};
+#define DENSE_ORDER 4096
+
+static int run_dense_cell(const char* op, const char* prime, const char* order,
+                          uint64_t master_seed) {
+    char* end;
+    errno = 0;
+    const ulong p = strtoul(prime, &end, 10);
+    const char* label = rect_gemm_prime_label(p);
+    if (errno || !label || *end || *prime < '0' || *prime > '9') return 2;
+    errno = 0;
+    const slong n = strtol(order, &end, 10);
+    if (errno || n < 1 || n > DENSE_ORDER || *end || *order < '0' || *order > '9') return 2;
+
+    size_t index = 0;
+    while (index < sizeof(DENSE_OPS) / sizeof(*DENSE_OPS) && strcmp(op, DENSE_OPS[index]))
+        ++index;
+    if (index == sizeof(DENSE_OPS) / sizeof(*DENSE_OPS)) return 2;
+
+    // Continue the existing operation-tag seed domains. Small qualification
+    // inputs use the first size index. The fourth dense order uses index 3.
+    const char* tag = index == 0 ? "echelon" : op;
+    const uint64_t seed = derive_seed(master_seed, tag, index + 2, n == DENSE_ORDER ? 3 : 0, 0);
+    switch (index) {
+        case 0: bench_rref(label, n, p, seed, 0, 1); break;
+        case 1: return bench_inv(label, n, p, seed, 0, 1, 1);
+        case 2: return bench_solve(label, n, p, seed, 0, 1, 1);
+        case 3: bench_charpoly(label, n, p, seed, 0, 1); break;
+        case 4: bench_minpoly(label, n, p, seed, 0, 1); break;
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     RectGemm rect = {0};
+    const char* dense_op = NULL;
+    const char* dense_prime = NULL;
+    const char* dense_order = NULL;
+    int dense_list = 0;
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
     int iters  = 5;
@@ -438,6 +482,12 @@ int main(int argc, char** argv) {
             warmup = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
             iters  = (int)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--dense-list") == 0) {
+            dense_list = 1;
+        } else if (strcmp(argv[i], "--dense-cell") == 0 && argc - i > 3 && !dense_op) {
+            dense_op = argv[++i];
+            dense_prime = argv[++i];
+            dense_order = argv[++i];
         } else if (strcmp(argv[i], "--smoke") == 0) {
             smoke = 1;
         } else if (strcmp(argv[i], "--large") == 0) {
@@ -448,13 +498,31 @@ int main(int argc, char** argv) {
             if (parsed < 0) return 2;
             fprintf(stderr,
                     "usage: flint_bench [--seed N] [--warmup K] [--iters K] "
-                    "[--smoke] [--large] " GF2_RECT_GEMM_USAGE "\n");
+                    "[--smoke] [--large] " GF2_RECT_GEMM_USAGE
+                    " [--dense-list | --dense-cell OP P N]\n");
             return 2;
         }
     }
 
     /* Force single-thread to satisfy the single-thread requirement of the same-hardware requirement (issue 1d6043e8). */
     flint_set_num_threads(1);
+    if (dense_list || dense_op) {
+        if (rect.field || smoke || large || (dense_list && dense_op)) {
+            fprintf(stderr, "conflicting dense cell options\n");
+            return 2;
+        }
+        if (dense_list) {
+            for (size_t p = 0; p < sizeof(DENSE_PRIMES) / sizeof(*DENSE_PRIMES); ++p)
+                for (size_t op = 0; op < sizeof(DENSE_OPS) / sizeof(*DENSE_OPS); ++op)
+                    printf("%s,%lu,%d\n", DENSE_OPS[op], DENSE_PRIMES[p], DENSE_ORDER);
+            return 0;
+        }
+        int status = run_dense_cell(dense_op, dense_prime, dense_order, master_seed);
+        if (status == 2) fprintf(stderr, "unsupported FLINT dense cell\n");
+        if (status == 3) fprintf(stderr, "seeded uniform input is singular\n");
+        flint_cleanup();
+        return status;
+    }
     if (rect.field != 0) {
         const char* label = rect_gemm_prime_label(rect.field);
         if (rect.binary || !label || smoke || large || warmup < 0 || iters < 1) {
