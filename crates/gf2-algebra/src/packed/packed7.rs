@@ -15,9 +15,16 @@ use gf2_core::gfp::Fp;
 
 use super::{PackedField, PackedFieldVec};
 
-pub use gf2_kernels_simd::bipedal::packed7::{
-    ADD7_LUT as ADD_LUT, MUL7_LUT as MUL_LUT, SUB7_LUT as SUB_LUT,
-};
+use gf2_kernels_simd::bipedal::packed7::{build_add7_lut, build_mul7_lut, build_sub7_lut};
+
+/// Packed-byte addition modulo 7 using the [kernel table layout](gf2_kernels_simd::bipedal::packed7::ADD7_LUT).
+pub static ADD_LUT: [u8; 65536] = build_add7_lut();
+
+/// Packed-byte subtraction modulo 7 using the [kernel table layout](gf2_kernels_simd::bipedal::packed7::SUB7_LUT).
+pub static SUB_LUT: [u8; 65536] = build_sub7_lut();
+
+/// Packed-byte multiplication modulo 7 using the [kernel table layout](gf2_kernels_simd::bipedal::packed7::MUL7_LUT).
+pub static MUL_LUT: [u8; 65536] = build_mul7_lut();
 
 /// Apply a binary LUT op to one pair of packed `u64` words: 8 lookups.
 #[inline]

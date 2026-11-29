@@ -109,9 +109,9 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg=verify_lean" charon cargo \
   --opaque 'gf2_algebra::packed::packed7::ADD_LUT' \
   --opaque 'gf2_algebra::packed::packed7::SUB_LUT' \
   --opaque 'gf2_algebra::packed::packed7::MUL_LUT' \
-  --opaque 'gf2_algebra::packed::packed7::build_add_lut' \
-  --opaque 'gf2_algebra::packed::packed7::build_sub_lut' \
-  --opaque 'gf2_algebra::packed::packed7::build_mul_lut' \
+  --opaque 'gf2_kernels_simd::bipedal::packed7::build_add7_lut' \
+  --opaque 'gf2_kernels_simd::bipedal::packed7::build_sub7_lut' \
+  --opaque 'gf2_kernels_simd::bipedal::packed7::build_mul7_lut' \
   --opaque 'gf2_algebra::permanent::bipedal3' \
   --opaque 'gf2_algebra::permanent::bipedal3_multiword' \
   --opaque 'gf2_algebra::permanent::ryser' \
