@@ -27,6 +27,30 @@ pub type MediumPrimeBatchSubFn = fn(&[u16], &[u16], u16, &mut [u16]);
 /// reduced sum.
 pub type MediumPrimeBatchDotFn = fn(&[u16], &[u16], u16) -> u32;
 
+/// Computes the dot of `x` with each contiguous row in `rows`, reduced modulo
+/// the odd prime `p` in `(251, 65535]`. All input residues must be below `p`.
+///
+/// # Panics
+///
+/// Panics unless `rows.len() == out.len() * x.len()` without overflow.
+pub type MediumPrimeRowPanelFn = fn(x: &[u16], rows: &[u16], p: u16, out: &mut [u16]);
+
+/// Returns the medium-prime row-panel kernel when AVX2 is available.
+pub fn detect_row_panel() -> Option<MediumPrimeRowPanelFn> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        detect_x86().map(|_| row_panel_safe as MediumPrimeRowPanelFn)
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    None
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn row_panel_safe(x: &[u16], rows: &[u16], p: u16, out: &mut [u16]) {
+    // SAFETY: detect_row_panel publishes the wrapper only on AVX2 hosts.
+    unsafe { crate::x86::fp_medium::fp_medium_row_panel(x, rows, p, out) }
+}
+
 /// Sparse-times-dense row kernel without the column check, the kernel
 /// [`MediumPrimeSpmmFn`] sweeps.
 ///
@@ -303,6 +327,19 @@ mod tests {
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
             let _ = fns;
+        }
+    }
+
+    #[test]
+    fn row_panel_drains_before_a_u32_lane_overflows() {
+        let panel = crate::contract::require_detected("fp_medium::detect_row_panel()", detect_row_panel());
+        let data = vec![256; 5 * 524_289];
+        for len in [524_287, 524_288, 524_289] {
+            let row = &data[..len];
+            let expected = (len % 257) as u16;
+            let mut out = [0; 5];
+            panel(row, &data[..5 * len], 257, &mut out);
+            assert_eq!(out, [expected; 5]);
         }
     }
 
