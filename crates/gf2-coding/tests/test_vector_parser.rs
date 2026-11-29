@@ -13,9 +13,6 @@ fn both_helper_modules_resolve_the_same_vector_tree() {
 }
 
 #[test]
-fn test_parser_module_available() {}
-
-#[test]
 #[ignore = "slow: reads the VV001-CR35 reference stream from $DVB_TEST_VECTORS_PATH"]
 fn test_parse_vv001_cr35_all_test_points() {
     if !test_vectors_available() {

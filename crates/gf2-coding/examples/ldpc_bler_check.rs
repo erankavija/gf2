@@ -9,7 +9,7 @@ fn main() {
     println!("Code: n={}, k={}", rm_code.n(), rm_code.k());
 
     let mut decoder_nms = Nr5gRateMatchedDecoder::new(rm_code.clone());
-    let mut decoder_bp = Nr5gRateMatchedDecoder::with_scale(rm_code.clone(), 1.0);
+    let mut decoder_min_sum = Nr5gRateMatchedDecoder::with_scale(rm_code.clone(), 1.0);
 
     let channel = BpskAwgnChannel;
     let config = SimulationConfig {
@@ -33,11 +33,13 @@ fn main() {
         nms.points[0].num_frame_errors
     );
 
-    let bp = SimulationRunner::run_coded_iterative(&rm_code, &mut decoder_bp, &channel, &config);
+    let min_sum =
+        SimulationRunner::run_coded_iterative(&rm_code, &mut decoder_min_sum, &channel, &config);
     println!(
-        "BP  @3dB: BLER={:.4e}, BER={:.4e}, frames={}, errors={}",
-        bp.points[0].bler, bp.points[0].ber, bp.points[0].num_frames, bp.points[0].num_frame_errors
+        "Min-sum @3dB: BLER={:.4e}, BER={:.4e}, frames={}, errors={}",
+        min_sum.points[0].bler,
+        min_sum.points[0].ber,
+        min_sum.points[0].num_frames,
+        min_sum.points[0].num_frame_errors
     );
-
-    println!("\nPaper reference: BLER_BP ≈ 0.001, BLER_NMS ≈ 0.005");
 }
