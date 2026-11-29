@@ -217,6 +217,10 @@ each selected input generator and checks it against completed rows.
 `--seed` overrides the dense default of `0xC0FFEE`. A common seed
 starts the same stream. Matching matrix entries also require matching
 draw order, residue encoding, and any driver-specific preconditioning.
+M4RIE prepares the bit-sliced input before the PLUQ timer and checks
+rank before the inversion timer. Both steps count toward the outer
+deadline. LinBox's dense operations delegate to FFPACK, so its rows
+identify the LinBox interface to that backend.
 
 To build the local pinned image without timing any cells, run
 `bash benchmarks/run.sh --skip-fflas --skip-m4ri --skip-ntl`.
