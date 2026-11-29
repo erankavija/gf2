@@ -444,13 +444,11 @@ pub trait FiniteField:
         false
     }
 
-    /// Hook for the minimal polynomial of the square matrix `a`, computed by
-    /// scalar Wiedemann over an extension field and descended to the base
-    /// field.
-    ///
-    /// An override verifies that the descended polynomial annihilates `a`
-    /// over the base field before returning `Some`. `None` (the default)
-    /// sends the caller to the base-field path.
+    /// Hook for the base-field minimal polynomial of the square matrix `a`,
+    /// computed using extension-field Wiedemann projections. An override may
+    /// return a monic divisor of the minimal polynomial once its degree equals
+    /// `a.rows()` or it has been verified to annihilate `a`. Either condition
+    /// proves equality. Returning `None` (the default) selects the base-field path.
     #[doc(hidden)]
     #[inline]
     fn try_extension_wiedemann_minpoly(
