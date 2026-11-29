@@ -9,21 +9,15 @@ definitions from the store's `gates.toml`; run it through
 `scripts/tracker-env` from a linked worktree. Git runs in the current
 checkout.
 
-A gate whose checker is an executed command counts when its latest run passed
-and the run that executed the checker (the origin of a reused verdict) passed
-and records the revision's commit, or a commit at which the gate's declared inputs are
-identical: `git diff` reports nothing over the input roots less the exclusions.
-A gate without declared inputs counts only for the exact commit, unless its
-registry entry declares `reserved.counts_by = "issue-commits"`: such a verdict,
-a review of the issue's work, counts for every commit that holds the same
-non-merge commits of scope `jit:<short-id>` as the reviewed one, with no merge
-on the first-parent path between them that resolves a file of those commits by
-hand. A manual gate
-counts by its attestation, a built-in checker by its pass: the status jit
-lists for the gate, whether or not its run record is on this machine. Run
-records are machine-local, since the tracker ignores `.jit/gate-runs`, so an
-executed-command gate whose run another machine wrote has no run here. The
-`landed` gate is skipped and listed as judged after the merge.
+A verdict counts for the revision under the counting rule of the landing
+flow in `dev/index.md`. An executed-command gate is judged by its latest run
+and the run that executed the checker (the origin of a reused verdict), both
+passed, and the commit that run records. A manual or built-in gate is judged
+by the status jit lists for it, whether or not its run record is on this
+machine. Run records are machine-local, since the tracker ignores
+`.jit/gate-runs`, so an executed-command gate whose run another machine wrote
+has no run here. The `landed` gate is skipped and listed as judged after the
+merge.
 
 Exit statuses:
     0   every required verdict counts for the revision
@@ -41,85 +35,27 @@ from landing_gates import (
     GateKeyKind,
     GateKind,
     GateLabel,
-    GitError,
     JitError,
     JitUnavailable,
     RunStatus,
-    counts_by_issue_commits,
     executing_run,
     gate_definition,
     gate_kind,
     git,
     is_reused,
-    issue_commit_verdict,
     jit,
     parse_gate_key,
     parse_gate_run,
     parse_run_status,
+    verdict_counts,
 )
 
 EXIT_OK, EXIT_REFUSED, EXIT_JIT, EXIT_USAGE = 0, 1, 2, 64
-PATH_LIMIT = 20
 
 
 def resolve_commit(revision):
     status, out, _ = git("rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}")
     return out.strip() if status == 0 else None
-
-
-def input_pathspecs(inputs):
-    """Git pathspecs for jit's input roots less exclusions, or None.
-
-    jit excludes a path that matches an exclusion glob and everything below it;
-    a git glob pathspec matches the path only, hence the second `/**` form.
-    """
-    roots = (inputs or {}).get("roots") or []
-    if not roots:
-        return None
-    specs = [f":(top,literal){root}" for root in roots]
-    for pattern in (inputs or {}).get("exclude") or []:
-        pattern = pattern.rstrip("/")
-        specs += [f":(top,exclude,glob){pattern}", f":(top,exclude,glob){pattern}/**"]
-    return specs
-
-
-def differing_paths(recorded, expected, specs):
-    args = ["diff", "--name-only", "-z", "--no-renames", recorded, expected]
-    if specs is not None:
-        args += ["--", *specs]
-    status, out, err = git(*args)
-    if status != 0:
-        raise GitError(err.strip())
-    return [p for p in out.split("\0") if p]
-
-
-def compared_paths(recorded, commit, definition):
-    """Returns (counts by commit, paths text) for a recorded commit."""
-    if not recorded:
-        return False, "differing input paths: unknown without a recorded commit"
-    if recorded == commit:
-        return True, "differing input paths: none"
-    if git("cat-file", "-e", f"{recorded}^{{commit}}")[0] != 0:
-        return False, (
-            "differing input paths: unknown, the recorded commit is not in this"
-            " repository"
-        )
-    specs = input_pathspecs(definition.get("inputs"))
-    try:
-        paths = differing_paths(recorded, commit, specs)
-    except GitError as err:
-        return False, f"differing input paths: unknown, git diff failed: {err}"
-    if specs is not None and not paths:
-        return True, "declared inputs identical"
-    shown = ", ".join(paths[:PATH_LIMIT]) or "none"
-    if len(paths) > PATH_LIMIT:
-        shown += f" and {len(paths) - PATH_LIMIT} more"
-    if specs is None:
-        return False, (
-            "no declared inputs, so it counts only for the recorded commit;"
-            f" differing paths: {shown}"
-        )
-    return False, f"differing input paths: {shown}"
 
 
 def judge_executed(issue_id, key, definition, run, status, commit, revision):
@@ -133,13 +69,7 @@ def judge_executed(issue_id, key, definition, run, status, commit, revision):
     origin_status = parse_run_status(executed.get("status")) if executed else None
     recorded = (executed or {}).get("commit")
     via = f" via origin run {executed.get('run_id')}" if reused and executed else ""
-    same, paths = compared_paths(recorded, commit, definition)
-    if not same and recorded and counts_by_issue_commits(definition):
-        if git("cat-file", "-e", f"{recorded}^{{commit}}")[0] == 0:
-            try:
-                same, paths = issue_commit_verdict(issue_id[:8], recorded, commit)
-            except GitError as err:
-                paths = f"issue commits: unknown, git failed: {err}"
+    same, paths = verdict_counts(definition, issue_id[:8], recorded, commit)
     if not run.get("run_id") or status is None:
         reason = "has no run"
     elif status is not RunStatus.PASSED:

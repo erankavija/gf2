@@ -216,7 +216,8 @@ def fixture(runs, history=None, ref=ISSUE[:8]):
 
 
 class Harness:
-    """Runs `script` in a scratch repository with the stand-in jit on PATH.
+    """Runs `script`, or the one `check` names, in a scratch repository with
+    the stand-in jit on PATH.
 
     The caller's git and JIT_* settings are dropped; JIT_DATA_DIR names the
     scratch store.
@@ -266,12 +267,12 @@ class Harness:
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def check(self, calls, *args, jit_on_path=True, env=None):
+    def check(self, calls, *args, jit_on_path=True, env=None, script=None):
         with open(os.path.join(self.bin, "fixture.json"), "w") as f:
             json.dump(calls, f)
         env = {**self.env, "JIT_DATA_DIR": self.store, **(env or {}),
                "PATH": self.bin if jit_on_path else self.bare_bin}
-        proc = subprocess.run([sys.executable, "-B", self.script, *args],
+        proc = subprocess.run([sys.executable, "-B", script or self.script, *args],
                               cwd=self.repo, env=env, capture_output=True, text=True)
         return proc.returncode, proc.stdout, proc.stderr
 
