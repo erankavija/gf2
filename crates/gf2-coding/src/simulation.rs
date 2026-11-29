@@ -1440,6 +1440,19 @@ impl SnrAccumulator {
         }
     }
 
+    fn record_decoded_message(&mut self, message: &BitVec, result: DecoderResult) {
+        assert_eq!(
+            result.decoded_bits.len(),
+            message.len(),
+            "coded simulation requires decoded message bits in the encoder's message order"
+        );
+        self.record_frame(
+            count_bit_errors(message, &result.decoded_bits),
+            result.iterations,
+            result.queries,
+        );
+    }
+
     fn record_frame(&mut self, bit_errors: usize, iterations: usize, queries: Option<usize>) {
         self.total_bit_errors += bit_errors;
         self.total_bits += self.k;
@@ -1735,8 +1748,7 @@ where
         let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, rng);
 
         let result = decode_frame(&llrs);
-        let bit_errors = count_bit_errors(&message, &result.decoded_bits);
-        acc.record_frame(bit_errors, result.iterations, result.queries);
+        acc.record_decoded_message(&message, result);
 
         if acc.should_report() {
             report_progress(
@@ -2278,8 +2290,7 @@ where
         let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, rng);
 
         let result = decode_frame(&llrs);
-        let bit_errors = count_bit_errors(&message, &result.decoded_bits);
-        acc.record_frame(bit_errors, result.iterations, result.queries);
+        acc.record_decoded_message(&message, result);
 
         if acc.should_report() {
             report_progress(
@@ -2404,15 +2415,33 @@ where
     sim_result
 }
 
+fn decode_iterative_frame<D: IterativeSoftDecoder>(
+    decoder: &mut D,
+    llrs: &[Llr],
+    max_iterations: usize,
+) -> DecoderResult {
+    decoder.reset();
+    let mut result = decoder.decode_iterative(llrs, max_iterations);
+    result.decoded_bits = decoder.iterative_decoded_message(result.decoded_bits);
+    result
+}
+
 impl SimulationRunner {
     /// Coded sweep with an immutable [`SoftDecoder`]: per SNR point, frames
     /// are encoded, sent through `channel` and decoded until
     /// `config.min_errors` frame errors or `config.max_frames` frames.
     ///
+    /// BER counts differences in the encoder's `k` message bits. A frame
+    /// error is any such difference. A codeword-output decoder provides its
+    /// message projection through [`SoftDecoder::soft_decoded_message`].
+    /// Resume CSVs and checkpoints only with the same message projection:
+    /// saved counters contain no decisions from which to recompute errors.
+    ///
     /// # Panics
     ///
-    /// Panics if `output_path` is set and the file cannot be written, and under
-    /// the conditions stated at [`SimulationConfig::checkpoint_dir`].
+    /// Panics if the projected word has a length other than `k`, if
+    /// `output_path` is set and the file cannot be written, or under the
+    /// conditions stated at [`SimulationConfig::checkpoint_dir`].
     ///
     /// # Examples
     ///
@@ -2448,13 +2477,16 @@ impl SimulationRunner {
         C: ChannelModel,
     {
         run_sequential_sweep(encoder, channel, config, |llrs| {
-            decoder.decode_soft_with_result(llrs)
+            let mut result = decoder.decode_soft_with_result(llrs);
+            result.decoded_bits = decoder.soft_decoded_message(result.decoded_bits);
+            result
         })
     }
 
     /// [`run_coded`](Self::run_coded) for an [`IterativeSoftDecoder`], which
     /// is reset before each frame and run for at most
-    /// `config.max_decoder_iterations` iterations.
+    /// `config.max_decoder_iterations` iterations. The message projection
+    /// comes from [`IterativeSoftDecoder::iterative_decoded_message`].
     ///
     /// # Panics
     ///
@@ -2476,8 +2508,7 @@ impl SimulationRunner {
     {
         let max_iter = config.max_decoder_iterations;
         run_sequential_sweep(encoder, channel, config, |llrs| {
-            decoder.reset();
-            decoder.decode_iterative(llrs, max_iter)
+            decode_iterative_frame(decoder, llrs, max_iter)
         })
     }
 
@@ -2736,8 +2767,7 @@ impl SimulationRunner {
 
             let point_start = Instant::now();
             let result = simulate_single_point(encoder, channel, &mut rng, &ctx, |llrs| {
-                decoder.reset();
-                decoder.decode_iterative(llrs, max_iter)
+                decode_iterative_frame(&mut decoder, llrs, max_iter)
             });
             let point_elapsed = point_start.elapsed();
 
@@ -2822,7 +2852,9 @@ impl SimulationRunner {
 
     /// [`run_coded`](Self::run_coded) with a decode closure, for decoders
     /// outside the decoder traits (e.g.
-    /// [`TurboDecoder`](crate::product::TurboDecoder)).
+    /// [`TurboDecoder`](crate::product::TurboDecoder)). The closure returns
+    /// a result with the `k` decoded message bits. For a codeword-output
+    /// decoder, apply the encoder's message projection inside the closure.
     ///
     /// # Panics
     ///
@@ -3201,6 +3233,138 @@ mod tests {
         fn reset(&mut self) {
             self.last_iterations = 0;
         }
+    }
+
+    struct CodewordDecoder;
+
+    impl SoftDecoder for CodewordDecoder {
+        fn k(&self) -> usize {
+            MockEncoder.k()
+        }
+        fn n(&self) -> usize {
+            MockEncoder.n()
+        }
+        fn soft_decoded_len(&self) -> usize {
+            self.n()
+        }
+        fn soft_decoded_message(&self, decoded: BitVec) -> BitVec {
+            let mut message = BitVec::with_capacity(self.k());
+            for col in [0, 2] {
+                message.push_bit(decoded.get(col));
+            }
+            message
+        }
+        fn decode_soft(&self, llrs: &[Llr]) -> BitVec {
+            let mut decoded = BitVec::with_capacity(llrs.len());
+            for llr in llrs {
+                decoded.push_bit(llr.hard_decision());
+            }
+            decoded
+        }
+    }
+
+    impl IterativeSoftDecoder for CodewordDecoder {
+        fn decode_iterative(&mut self, llrs: &[Llr], _: usize) -> DecoderResult {
+            self.decode_soft_with_result(llrs)
+        }
+        fn iterative_decoded_len(&self) -> usize {
+            self.n()
+        }
+        fn iterative_decoded_message(&self, decoded: BitVec) -> BitVec {
+            self.soft_decoded_message(decoded)
+        }
+        fn last_iteration_count(&self) -> usize {
+            1
+        }
+        fn reset(&mut self) {}
+    }
+
+    #[test]
+    fn coded_sweeps_compare_full_codewords() {
+        let mut config = SimulationConfig::quick_test();
+        config.eb_n0_range_db = vec![0.0, 1.0];
+        config.max_frames = 5;
+        config.min_errors = 5;
+        config.rng_seed = Some(42);
+        for (flip_positions, message_errors) in [(vec![], 0), (vec![1, 3], 0), (vec![1, 2], 1)] {
+            let channel = DeterministicChannel { flip_positions };
+            for results in [
+                SimulationRunner::run_coded(&MockEncoder, &CodewordDecoder, &channel, &config),
+                SimulationRunner::run_coded_iterative(
+                    &MockEncoder,
+                    &mut CodewordDecoder,
+                    &channel,
+                    &config,
+                ),
+                SimulationRunner::run_coded_iterative_parallel(
+                    &MockEncoder,
+                    || CodewordDecoder,
+                    &channel,
+                    &config,
+                ),
+                SimulationRunner::run_with_decoder(
+                    &MockEncoder,
+                    |llrs| {
+                        let word = CodewordDecoder.decode_soft(llrs);
+                        DecoderResult::success(CodewordDecoder.soft_decoded_message(word))
+                    },
+                    &channel,
+                    &config,
+                ),
+            ] {
+                for point in results.points {
+                    assert_eq!(point.num_bits, MockEncoder.k() * config.max_frames);
+                    assert_eq!(point.num_bit_errors, message_errors * config.max_frames);
+                    assert_eq!(
+                        point.num_frame_errors,
+                        usize::from(message_errors != 0) * config.max_frames
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ldpc_simulation_uses_the_encoders_information_positions() {
+        use crate::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
+
+        let code = LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 1), (1, 2)]);
+        let decoder = LdpcDecoder::new(code.clone());
+        let encoder = LdpcEncoder::new(code);
+        let channel = DeterministicChannel {
+            flip_positions: vec![],
+        };
+        let mut config = SimulationConfig::quick_test();
+        config.eb_n0_range_db = vec![0.0];
+        config.max_frames = 16;
+        config.min_errors = 16;
+        config.rng_seed = Some(42);
+        let results = SimulationRunner::run_coded(&encoder, &decoder, &channel, &config);
+        let point = &results.points[0];
+        assert_eq!(point.num_bits, encoder.k() * config.max_frames);
+        assert_eq!(point.num_bit_errors, 0);
+        assert_eq!(point.num_frame_errors, 0);
+    }
+
+    #[cfg(feature = "sim-observability")]
+    #[test]
+    fn codeword_decoder_checkpoint_resumes_message_counts() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = SimulationConfig::quick_test();
+        config.eb_n0_range_db = vec![0.0];
+        config.max_frames = 4;
+        config.min_errors = 4;
+        config.rng_seed = Some(42);
+        config.checkpoint_dir = Some(directory.path().to_owned());
+        let channel = DeterministicChannel {
+            flip_positions: vec![1, 2],
+        };
+        let first = SimulationRunner::run_coded(&MockEncoder, &CodewordDecoder, &channel, &config);
+        assert_eq!(first.points[0].num_bit_errors, 4);
+        assert_eq!(first.points[0].num_bits, 8);
+        let resumed =
+            SimulationRunner::run_coded(&MockEncoder, &CodewordDecoder, &channel, &config);
+        assert_eq!(resumed.to_json(), first.to_json());
     }
 
     #[test]
@@ -4283,6 +4447,23 @@ mod tests {
         for threads in [2, 4] {
             assert_eq!(reference, run(threads).to_json(), "{threads} workers");
         }
+
+        let run_codewords = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    SimulationRunner::run_coded_iterative_parallel(
+                        &encoder,
+                        || CodewordDecoder,
+                        &channel,
+                        &config,
+                    )
+                    .to_json()
+                })
+        };
+        assert_eq!(run_codewords(1), run_codewords(4));
     }
 
     #[cfg(feature = "sim-observability")]

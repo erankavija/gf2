@@ -33,7 +33,7 @@ pub struct LdpcCode {
     cached_generator: std::sync::Arc<std::sync::Mutex<Option<gf2_core::BitMatrix>>>,
     /// Cached systematic column positions: the k column indices in the full
     /// codeword that carry message bits.
-    cached_systematic_cols: std::sync::Arc<std::sync::Mutex<Option<Vec<usize>>>>,
+    cached_systematic_cols: Arc<OnceLock<Vec<usize>>>,
     /// Encoder preparation, built once and shared by clones.
     prepared_encoder: Arc<OnceLock<Result<EncoderImpl, PreprocessError>>>,
     /// Fingerprint of H, computed at construction so workspace checks
@@ -57,7 +57,7 @@ impl LdpcCode {
             n,
             m,
             cached_generator: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            cached_systematic_cols: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            cached_systematic_cols: Arc::new(OnceLock::new()),
             prepared_encoder: Arc::new(OnceLock::new()),
         }
     }
@@ -254,16 +254,20 @@ impl LdpcCode {
     /// # Complexity
     ///
     /// First call: that of [`message_cols`](crate::ldpc::encoding::message_cols).
-    pub(crate) fn systematic_cols(&self) -> Vec<usize> {
-        let mut cache = self.cached_systematic_cols.lock().unwrap();
-        if let Some(ref cols) = *cache {
-            cols.clone()
-        } else {
-            let cols = crate::ldpc::encoding::message_cols(&self.h)
-                .expect("LDPC parity-check matrix is not full rank");
-            *cache = Some(cols.clone());
-            cols
+    pub(crate) fn systematic_cols(&self) -> &[usize] {
+        self.cached_systematic_cols.get_or_init(|| {
+            crate::ldpc::encoding::message_cols(&self.h)
+                .expect("LDPC parity-check matrix is not full rank")
+        })
+    }
+
+    fn message_from_codeword(&self, decoded: &BitVec) -> BitVec {
+        let cols = self.systematic_cols();
+        let mut message = BitVec::with_capacity(cols.len());
+        for &col in cols {
+            message.push_bit(decoded.get(col));
         }
+        message
     }
 }
 
@@ -797,8 +801,6 @@ pub struct LdpcDecoder {
     /// Number of iterations in last decode
     last_iterations: usize,
     config: DecoderConfig,
-    /// [`LdpcCode::systematic_cols`], resolved on the first `decode_iterative`.
-    systematic_cols: Option<Vec<usize>>,
 }
 
 impl LdpcDecoder {
@@ -825,7 +827,6 @@ impl LdpcDecoder {
             hard_bits: vec![false; n],
             last_iterations: 0,
             config,
-            systematic_cols: None,
         }
     }
 
@@ -1062,6 +1063,10 @@ impl LdpcDecoder {
 }
 
 impl SoftDecoder for LdpcDecoder {
+    fn soft_decoded_message(&self, decoded: BitVec) -> BitVec {
+        self.code.message_from_codeword(&decoded)
+    }
+
     fn k(&self) -> usize {
         self.code.k()
     }
@@ -1114,14 +1119,7 @@ impl IterativeSoftDecoder for LdpcDecoder {
             queries: _,
         } = outcome;
 
-        // Resolved here so that construction never runs a row reduction.
-        let sys_cols = self
-            .systematic_cols
-            .get_or_insert_with(|| self.code.systematic_cols());
-        let mut message = BitVec::with_capacity(sys_cols.len());
-        for &col in sys_cols.iter() {
-            message.push_bit(decoded_codeword.get(col));
-        }
+        let message = self.code.message_from_codeword(&decoded_codeword);
 
         DecoderResult::new(message, iterations, converged, syndrome_passed)
     }
