@@ -909,6 +909,11 @@ fn pilot_cell() -> CellDeclaration {
 
 #[test]
 fn a_pilot_without_effect_margins_keeps_its_interval() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "a_pilot_without_effect_margins_keeps_its_interval",
+    ) {
+        return;
+    }
     let mut family = fault_family(pilot_cell());
     family.effect.worthwhile_speedup = None;
     let (run, summary) = fault_pilot("unresolved-margin-pilot", family, ["", ""]);
@@ -924,6 +929,11 @@ fn a_pilot_without_effect_margins_keeps_its_interval() {
 
 #[test]
 fn timed_results_that_break_the_declared_execution_contract_refuse() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "timed_results_that_break_the_declared_execution_contract_refuse",
+    ) {
+        return;
+    }
     let mut cold = pilot_cell();
     cold.cache_state = CacheState::Cold;
     cold.cold_calls = Some(64);
@@ -954,6 +964,11 @@ fn timed_results_that_break_the_declared_execution_contract_refuse() {
 
 #[test]
 fn v1_aggregate_decoder_quality_is_classified_during_finalization() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "v1_aggregate_decoder_quality_is_classified_during_finalization",
+    ) {
+        return;
+    }
     let mut declared = pilot_cell();
     declared.decoder = Some(decoder(DecoderArmKind::FastestQualityCompatible));
     let mut family = addendum(vec![declared]);
@@ -980,6 +995,11 @@ fn v1_aggregate_decoder_quality_is_classified_during_finalization() {
 
 #[test]
 fn v2_timed_decoder_results_require_consistent_frame_quality() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "v2_timed_decoder_results_require_consistent_frame_quality",
+    ) {
+        return;
+    }
     let mut declared = pilot_cell();
     declared.decoder = Some(decoder(DecoderArmKind::MatchedAlgorithm));
     let mut family = fault_family(declared);
