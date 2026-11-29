@@ -45,7 +45,7 @@ fn test_crossover_sim_runs_one_cell() {
 
     // GPU batch path.
     let t_gpu = Instant::now();
-    let gpu_results = permanent_batch_bipedal3(&matrices);
+    let gpu_results = permanent_batch_bipedal3(&matrices).expect("GPU permanent batch");
     let gpu_elapsed = t_gpu.elapsed().as_secs_f64();
     assert!(gpu_elapsed < 60.0, "GPU path took too long: {gpu_elapsed}s");
 

@@ -135,11 +135,7 @@ impl BitVec {
             )));
         }
 
-        let mut metadata_bytes = vec![0u8; header.metadata_len as usize];
-        reader.read_exact(&mut metadata_bytes)?;
-
-        let metadata: BitVecMetadata = serde_json::from_slice(&metadata_bytes)
-            .map_err(|e| IoError::InvalidData(format!("Failed to parse metadata: {}", e)))?;
+        let metadata: BitVecMetadata = header.read_metadata(reader)?;
 
         if metadata.type_name != "BitVec" {
             return Err(IoError::InvalidData(format!(
@@ -151,14 +147,15 @@ impl BitVec {
         let num_words = metadata.len_bits.div_ceil(64);
         let expected_data_len = num_words * 8;
 
-        if header.data_len as usize != expected_data_len {
+        if header.data_len != expected_data_len as u64 {
             return Err(IoError::InvalidData(format!(
                 "Data length mismatch: expected {} bytes, got {}",
                 expected_data_len, header.data_len
             )));
         }
 
-        let mut words = Vec::with_capacity(num_words);
+        // `num_words` is untrusted; the vector grows with the payload actually read.
+        let mut words = Vec::new();
         for _ in 0..num_words {
             let mut word_bytes = [0u8; 8];
             reader.read_exact(&mut word_bytes)?;
@@ -228,6 +225,15 @@ impl BitVec {
                 words.push(word);
             }
             line.clear();
+        }
+
+        let expected_words = len_bits.div_ceil(64);
+        if words.len() != expected_words {
+            return Err(IoError::InvalidData(format!(
+                "Word count mismatch: expected {}, got {}",
+                expected_words,
+                words.len()
+            )));
         }
 
         Ok(BitVec::from_words(words, len_bits))
@@ -352,6 +358,16 @@ mod tests {
         let result = BitVec::read_from(&mut cursor);
 
         assert!(matches!(result, Err(IoError::InvalidData(_))));
+    }
+
+    #[test]
+    fn rejects_incomplete_or_excess_hex_words() {
+        for input in ["65\n1\n", "1\n1\n2\n"] {
+            assert!(matches!(
+                BitVec::read_hex(&mut input.as_bytes()),
+                Err(IoError::InvalidData(_))
+            ));
+        }
     }
 
     #[test]
