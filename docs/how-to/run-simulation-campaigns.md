@@ -84,24 +84,27 @@ or worker count preserves seeded results.
 
 ## Stop and resume
 
-`sim_runner` writes no checkpoint files; its CSV is the resume record. A
-stopped run keeps the rows of finished points and loses all progress of
-in-flight points. Rerunning the same command reuses every row whose
-frame-error count reached `min_errors` and simulates the remaining points from
-their start; a point that ended at `max_frames` is simulated again. Product-code
-curves run with `--parallel` reuse no rows and recompute every point.
+With the default `sim-observability` feature, SIGINT stops the campaign
+after in-flight SNR points finish. The runner persists their rows and exits
+with status 1. SIGTERM ends the process without requesting a flush.
 
-- On LDPC, GLDPC and sequential product-code curves, SIGINT does not
-  interrupt an in-flight point. With `--parallel` the run exits with
-  status 1 once its in-flight points finish; a sequential run continues.
-  Ending the process otherwise, for example with SIGTERM, flushes
-  nothing and discards in-flight points as described above.
-- Reused rows are keyed by Eb/N0 alone. After changing a curve's parameters,
-  delete its CSV or change `output_dir`.
-- With `--parallel`, each point draws from its own stream derived from
-  `--seed`, so a resumed run reproduces the rows of an uninterrupted one.
-  Without it, all points share one stream and resumed rows are statistically
-  equivalent, not identical.
+The CSV is the default resume record. Rerunning the same command reuses
+rows whose frame-error count reached `min_errors`. Parallel product curves
+also reuse rows that reached `max_frames`. Other missing or incomplete
+points start from their first frame.
+
+For per-point JSON checkpoints, set `checkpoint_dir = "checkpoints"` in a
+`[[curve]]` table. Like `output_dir`, this path resolves against the working
+directory. The runner stores checkpoints beneath it in a subdirectory named
+for the curve. A completed checkpoint takes precedence over its CSV row,
+including when the point stopped at `max_frames`.
+
+CSV rows are keyed by Eb/N0. Use fresh output and checkpoint directories
+after changing the code, decoder, channel or execution mode. Parallel
+runs derive each point's randomness from its original sweep index and
+`--seed`, so resumed rows reproduce an uninterrupted run. Without checkpoints
+or `--parallel`, points share one stream and resumed rows are statistically
+equivalent.
 
 ## Checkpointed DVB-T2 campaigns
 

@@ -34,6 +34,9 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "sim-observability")]
 static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
+#[cfg(feature = "sim-observability")]
+static FINISH_CURRENT_POINTS: AtomicBool = AtomicBool::new(false);
+
 /// The process-wide interrupt flag; the first call registers the `ctrlc` handler.
 #[cfg(feature = "sim-observability")]
 fn interrupted_flag() -> &'static Arc<AtomicBool> {
@@ -52,12 +55,22 @@ fn interrupted_flag() -> &'static Arc<AtomicBool> {
 /// Called at the start of each campaign so an earlier interrupt does not end it.
 #[cfg(feature = "sim-observability")]
 fn clear_interrupt() {
-    interrupted_flag().store(false, Ordering::SeqCst);
+    if !FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
+        interrupted_flag().store(false, Ordering::SeqCst);
+    }
 }
 
 #[cfg(feature = "sim-observability")]
 fn is_interrupted() -> bool {
     interrupted_flag().load(Ordering::SeqCst)
+}
+
+#[cfg(feature = "sim-observability")]
+fn stop_at_point_boundary() {
+    if is_interrupted() {
+        eprintln!("Interrupted at an SNR boundary. Resume by re-running with the same config.");
+        std::process::exit(1);
+    }
 }
 
 /// Per-SNR-point checkpoint stored at `<checkpoint_dir>/snr_<index>.json`.
@@ -86,6 +99,18 @@ struct SnrCheckpoint {
 
 #[cfg(feature = "sim-observability")]
 impl SnrCheckpoint {
+    fn result(&self, eb_n0_db: f64) -> SimulationResult {
+        SimulationResult::from_coded_counts(
+            eb_n0_db,
+            self.total_bits,
+            self.total_bit_errors,
+            self.frames_completed,
+            self.errors_accumulated,
+            self.total_iterations,
+            self.total_queries,
+        )
+    }
+
     fn to_json(&self) -> String {
         format!(
             concat!(
@@ -249,6 +274,58 @@ fn validate_checkpoint_dir(dir: &Path, current_hash: &str) -> Result<(), String>
         ));
     }
     Ok(())
+}
+
+#[cfg(feature = "sim-observability")]
+fn save_completed_point(
+    config: &SimulationConfig,
+    config_hash: &str,
+    idx: usize,
+    result: &SimulationResult,
+) {
+    if let Some(ref ckpt_dir) = config.checkpoint_dir {
+        let ckpt = SnrCheckpoint {
+            snr_index: idx,
+            eb_n0_db: result.eb_n0_db,
+            frames_completed: result.num_frames,
+            errors_accumulated: result.num_frame_errors,
+            total_iterations: result
+                .avg_iterations
+                .map(|a| (a * result.num_frames as f64).round() as usize)
+                .unwrap_or(0),
+            total_queries: result
+                .avg_queries_per_bit
+                .map(|q| (q * result.num_bits as f64).round() as usize)
+                .unwrap_or(0),
+            total_bits: result.num_bits,
+            total_bit_errors: result.num_bit_errors,
+            rng_word_pos: 0, // no seek support on parallel path
+            frames_target: config.max_frames,
+            errors_target: config.min_errors,
+            completed: true,
+            config_hash: config_hash.to_owned(),
+        };
+        if let Err(e) = write_checkpoint_atomic(&checkpoint_path(ckpt_dir, idx), &ckpt) {
+            eprintln!("[sim-observability] Failed to write completed checkpoint: {e}");
+        }
+    }
+}
+
+#[cfg(feature = "sim-observability")]
+fn completed_checkpoint(
+    config: &SimulationConfig,
+    hash: &str,
+    index: usize,
+) -> Option<SimulationResult> {
+    let dir = config.checkpoint_dir.as_deref()?;
+    let ckpt = load_checkpoint(&checkpoint_path(dir, index), hash)?;
+    ckpt.completed.then(|| {
+        eprintln!(
+            "[{:.1} dB] CHECKPOINT RESUMED: skipping completed parallel point ({} frame errors / {} frames)",
+            ckpt.eb_n0_db, ckpt.errors_accumulated, ckpt.frames_completed
+        );
+        ckpt.result(ckpt.eb_n0_db)
+    })
 }
 
 /// Installs a JSON-lines tracing subscriber appending to
@@ -467,6 +544,21 @@ pub struct SimulationConfig {
 pub const QUICK_TEST_SEED: u64 = 0x51C4_7E57;
 
 impl SimulationConfig {
+    #[cfg(feature = "sim-observability")]
+    fn checkpoint_hash(&self) -> String {
+        let hash = compute_config_hash(self);
+        if let Some(dir) = &self.checkpoint_dir {
+            validate_checkpoint_dir(dir, &hash).unwrap_or_else(|e| panic!("{e}"));
+        }
+        hash
+    }
+
+    fn csv_path(&self) -> Option<&Path> {
+        self.output_path
+            .as_deref()
+            .filter(|p| p.extension().and_then(|e| e.to_str()) != Some("json"))
+    }
+
     /// A small sweep for quick tests, seeded with [`QUICK_TEST_SEED`] so a run
     /// is reproducible; set [`rng_seed`](Self::rng_seed) to vary the noise.
     ///
@@ -544,6 +636,33 @@ pub struct SimulationResult {
 }
 
 impl SimulationResult {
+    /// Computes the error rates and decoder averages from totals at one
+    /// coded SNR point. `num_bits` counts message bits. An empty population
+    /// has zero error rate and no decoder average.
+    pub fn from_coded_counts(
+        eb_n0_db: f64,
+        num_bits: usize,
+        num_bit_errors: usize,
+        num_frames: usize,
+        num_frame_errors: usize,
+        iterations: usize,
+        queries: usize,
+    ) -> Self {
+        let per_bit = |n: usize| (num_bits > 0).then(|| n as f64 / num_bits as f64);
+        let per_frame = |n: usize| (num_frames > 0).then(|| n as f64 / num_frames as f64);
+        Self {
+            eb_n0_db,
+            num_bits,
+            num_bit_errors,
+            num_frames,
+            num_frame_errors,
+            ber: per_bit(num_bit_errors).unwrap_or(0.0),
+            bler: per_frame(num_frame_errors).unwrap_or(0.0),
+            avg_iterations: per_frame(iterations),
+            avg_queries_per_bit: per_bit(queries),
+        }
+    }
+
     /// Returns `true` if this result has collected at least `min_errors` frame errors.
     pub fn is_complete(&self, min_errors: usize) -> bool {
         self.num_frame_errors >= min_errors
@@ -750,13 +869,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
 
     // Checkpoints are written at SNR-point boundaries only.
     #[cfg(feature = "sim-observability")]
-    let config_hash = compute_config_hash(config);
-    #[cfg(feature = "sim-observability")]
-    if let Some(ref ckpt_dir) = config.checkpoint_dir {
-        if let Err(e) = validate_checkpoint_dir(ckpt_dir, &config_hash) {
-            panic!("{e}");
-        }
-    }
+    let config_hash = config.checkpoint_hash();
 
     #[cfg(feature = "sim-observability")]
     clear_interrupt();
@@ -966,6 +1079,76 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
 pub struct SimulationRunner;
 
 impl SimulationRunner {
+    /// Installs the process-wide SIGINT policy for a standalone campaign.
+    /// In-flight points finish and the process exits with status 1 at their
+    /// boundary. Call once before the first sweep to cover consecutive curves.
+    /// Library sweeps otherwise retain their within-point checkpoint handling.
+    #[cfg(feature = "sim-observability")]
+    pub fn finish_points_on_interrupt() {
+        FINISH_CURRENT_POINTS.store(true, Ordering::SeqCst);
+        interrupted_flag();
+    }
+
+    /// Runs a custom point simulation in configured SNR order. `simulate`
+    /// receives the original point index and Eb/N0 for each missing result,
+    /// including when earlier points are restored. A CSV row is complete at
+    /// either stopping limit. Completed checkpoints take precedence over CSV.
+    /// With `sim-observability`, SIGINT finishes the in-flight point.
+    ///
+    /// # Panics
+    ///
+    /// As [`SimulationConfig::checkpoint_dir`], or if the output cannot be written.
+    pub fn run_points(
+        config: &SimulationConfig,
+        mut simulate: impl FnMut(usize, f64) -> SimulationResult,
+    ) -> SimulationResults {
+        let csv = config.csv_path();
+        let cache = csv.map_or_else(HashMap::new, |path| {
+            load_csv_results(path, |r| {
+                point_completed(
+                    r.num_frame_errors,
+                    r.num_frames,
+                    config.min_errors,
+                    config.max_frames,
+                )
+            })
+        });
+        #[cfg(feature = "sim-observability")]
+        let hash = {
+            clear_interrupt();
+            config.checkpoint_hash()
+        };
+        let mut points = Vec::with_capacity(config.eb_n0_range_db.len());
+        for (index, &db) in config.eb_n0_range_db.iter().enumerate() {
+            #[cfg(feature = "sim-observability")]
+            {
+                stop_at_point_boundary();
+                if let Some(saved) = completed_checkpoint(config, &hash, index) {
+                    points.push(saved);
+                    continue;
+                }
+            }
+            if let Some(saved) = cache.get(&format!("{db:.6}")) {
+                points.push(saved.clone());
+                continue;
+            }
+            let point = simulate(index, db);
+            #[cfg(feature = "sim-observability")]
+            save_completed_point(config, &hash, index, &point);
+            if let Some(path) = csv {
+                point.append_csv_row_to(path);
+            }
+            points.push(point);
+        }
+        #[cfg(feature = "sim-observability")]
+        stop_at_point_boundary();
+        let results = SimulationResults { points };
+        if let Some(path) = &config.output_path {
+            results.write_to(path);
+        }
+        results
+    }
+
     /// Simulates uncoded BPSK over AWGN; equals
     /// [`SimulationRunner::run_uncoded_ber_with_channel`] with [`BpskAwgnChannel`].
     ///
@@ -1384,6 +1567,13 @@ pub fn try_load_existing_results(
     path: &Path,
     min_errors: usize,
 ) -> HashMap<String, SimulationResult> {
+    load_csv_results(path, |result| result.is_complete(min_errors))
+}
+
+fn load_csv_results(
+    path: &Path,
+    complete: impl Fn(&SimulationResult) -> bool,
+) -> HashMap<String, SimulationResult> {
     let content = match std::fs::read_to_string(path) {
         Ok(c) => c,
         Err(_) => return HashMap::new(),
@@ -1395,13 +1585,17 @@ pub fn try_load_existing_results(
             continue;
         }
         if let Some(result) = SimulationResult::from_csv_row(trimmed) {
-            if result.is_complete(min_errors) {
+            if complete(&result) {
                 let key = format!("{:.6}", result.eb_n0_db);
                 map.insert(key, result);
             }
         }
     }
     map
+}
+
+fn point_completed(errors: usize, frames: usize, min_errors: usize, max_frames: usize) -> bool {
+    errors >= min_errors || frames >= max_frames
 }
 
 /// Accumulator for per-SNR-point statistics during simulation.
@@ -1469,7 +1663,12 @@ impl SnrAccumulator {
     }
 
     fn should_stop(&self, min_errors: usize, max_frames: usize) -> bool {
-        self.total_frame_errors >= min_errors || self.total_frames >= max_frames
+        point_completed(
+            self.total_frame_errors,
+            self.total_frames,
+            min_errors,
+            max_frames,
+        )
     }
 
     fn should_report(&self) -> bool {
@@ -1558,38 +1757,15 @@ impl SnrAccumulator {
     }
 
     fn into_result(self) -> SimulationResult {
-        let ber = if self.total_bits > 0 {
-            self.total_bit_errors as f64 / self.total_bits as f64
-        } else {
-            0.0
-        };
-        let bler = if self.total_frames > 0 {
-            self.total_frame_errors as f64 / self.total_frames as f64
-        } else {
-            0.0
-        };
-        let avg_iterations = if self.total_frames > 0 {
-            Some(self.total_iterations as f64 / self.total_frames as f64)
-        } else {
-            None
-        };
-        let avg_queries_per_bit = if self.total_bits > 0 {
-            Some(self.total_queries as f64 / self.total_bits as f64)
-        } else {
-            None
-        };
-
-        SimulationResult {
-            eb_n0_db: self.eb_n0_db,
-            ber,
-            bler,
-            avg_iterations,
-            avg_queries_per_bit,
-            num_bits: self.total_bits,
-            num_bit_errors: self.total_bit_errors,
-            num_frames: self.total_frames,
-            num_frame_errors: self.total_frame_errors,
-        }
+        SimulationResult::from_coded_counts(
+            self.eb_n0_db,
+            self.total_bits,
+            self.total_bit_errors,
+            self.total_frames,
+            self.total_frame_errors,
+            self.total_iterations,
+            self.total_queries,
+        )
     }
 }
 
@@ -1953,23 +2129,13 @@ where
     let rate = k as f64 / n as f64;
 
     // Resume from existing CSV results (not applicable for JSON outputs).
-    let existing = config
-        .output_path
-        .as_ref()
-        .filter(|p| p.extension().and_then(|e| e.to_str()) != Some("json"))
-        .map_or_else(HashMap::new, |p| {
-            try_load_existing_results(p, config.min_errors)
-        });
+    let existing = config.csv_path().map_or_else(HashMap::new, |p| {
+        try_load_existing_results(p, config.min_errors)
+    });
     let progress_path = config.output_path.as_ref().map(|p| progress_path_for(p));
 
     #[cfg(feature = "sim-observability")]
-    let config_hash = compute_config_hash(config);
-    #[cfg(feature = "sim-observability")]
-    if let Some(ref ckpt_dir) = config.checkpoint_dir {
-        if let Err(e) = validate_checkpoint_dir(ckpt_dir, &config_hash) {
-            panic!("{e}");
-        }
-    }
+    let config_hash = config.checkpoint_hash();
 
     #[cfg(feature = "sim-observability")]
     clear_interrupt();
@@ -2007,6 +2173,10 @@ where
     let mut completed_points: Vec<CompletedPointInfo> = Vec::new();
 
     for (point_idx, &eb_n0_db) in config.eb_n0_range_db.iter().enumerate() {
+        #[cfg(feature = "sim-observability")]
+        if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
+            stop_at_point_boundary();
+        }
         let remaining_snr: Vec<f64> = config.eb_n0_range_db[point_idx + 1..].to_vec();
         let point_start = Instant::now();
 
@@ -2025,37 +2195,7 @@ where
                      ({} errors / {} frames)",
                     eb_n0_db, ckpt.errors_accumulated, ckpt.frames_completed
                 );
-                let ber = if ckpt.total_bits > 0 {
-                    ckpt.total_bit_errors as f64 / ckpt.total_bits as f64
-                } else {
-                    0.0
-                };
-                let bler = if ckpt.frames_completed > 0 {
-                    ckpt.errors_accumulated as f64 / ckpt.frames_completed as f64
-                } else {
-                    0.0
-                };
-                let avg_iterations = if ckpt.frames_completed > 0 {
-                    Some(ckpt.total_iterations as f64 / ckpt.frames_completed as f64)
-                } else {
-                    None
-                };
-                let avg_queries_per_bit = if ckpt.total_bits > 0 {
-                    Some(ckpt.total_queries as f64 / ckpt.total_bits as f64)
-                } else {
-                    None
-                };
-                let sim_result = SimulationResult {
-                    eb_n0_db,
-                    ber,
-                    bler,
-                    avg_iterations,
-                    avg_queries_per_bit,
-                    num_bits: ckpt.total_bits,
-                    num_bit_errors: ckpt.total_bit_errors,
-                    num_frames: ckpt.frames_completed,
-                    num_frame_errors: ckpt.errors_accumulated,
-                };
+                let sim_result = ckpt.result(eb_n0_db);
                 let point_elapsed = point_start.elapsed();
                 completed_points.push(CompletedPointInfo {
                     eb_n0_db,
@@ -2180,6 +2320,10 @@ where
         points.push(sim_result);
     }
 
+    #[cfg(feature = "sim-observability")]
+    if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
+        stop_at_point_boundary();
+    }
     let results = SimulationResults { points };
     if let Some(ref path) = config.output_path {
         results.write_to(path);
@@ -2252,7 +2396,7 @@ where
     acc.total_bit_errors = resume_bit_errors;
 
     while !acc.should_stop(config.min_errors, config.max_frames) {
-        if is_interrupted() {
+        if is_interrupted() && !FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
             if let Some(ref ckpt_dir) = config.checkpoint_dir {
                 let word_pos = rng.get_word_pos();
                 let ckpt = SnrCheckpoint {
@@ -2557,13 +2701,7 @@ impl SimulationRunner {
         // Checkpoints are written at SNR-point boundaries only, after a worker
         // completes its point.
         #[cfg(feature = "sim-observability")]
-        let config_hash = compute_config_hash(config);
-        #[cfg(feature = "sim-observability")]
-        if let Some(ref ckpt_dir) = config.checkpoint_dir {
-            if let Err(e) = validate_checkpoint_dir(ckpt_dir, &config_hash) {
-                panic!("{e}");
-            }
-        }
+        let config_hash = config.checkpoint_hash();
 
         #[cfg(feature = "sim-observability")]
         clear_interrupt();
@@ -2601,82 +2739,21 @@ impl SimulationRunner {
         let worker_dispatch = tracing::dispatcher::get_default(|d| d.clone());
 
         // Resume from existing CSV results (not applicable for JSON outputs).
-        let existing = config
-            .output_path
-            .as_ref()
-            .filter(|p| p.extension().and_then(|e| e.to_str()) != Some("json"))
-            .map_or_else(HashMap::new, |p| {
-                try_load_existing_results(p, config.min_errors)
-            });
+        let existing = config.csv_path().map_or_else(HashMap::new, |p| {
+            try_load_existing_results(p, config.min_errors)
+        });
 
         let max_iter = config.max_decoder_iterations;
         let total_points = config.eb_n0_range_db.len();
 
-        let csv_output = config.output_path.as_ref().and_then(|p| {
-            if p.extension().and_then(|e| e.to_str()) == Some("json") {
-                None
-            } else {
-                Some(p.clone())
-            }
-        });
+        let csv_output = config.csv_path().map(Path::to_owned);
         let progress_path = config.output_path.as_ref().map(|p| progress_path_for(p));
         let worker_progress_path = progress_path.clone();
 
         #[cfg(feature = "sim-observability")]
-        let checkpoint_results: Vec<Option<SimulationResult>> = {
-            (0..total_points)
-                .map(|idx| {
-                    let ckpt_opt = config
-                        .checkpoint_dir
-                        .as_ref()
-                        .and_then(|dir| load_checkpoint(&checkpoint_path(dir, idx), &config_hash));
-                    if let Some(ckpt) = ckpt_opt {
-                        if ckpt.completed {
-                            let ber = if ckpt.total_bits > 0 {
-                                ckpt.total_bit_errors as f64 / ckpt.total_bits as f64
-                            } else {
-                                0.0
-                            };
-                            let bler = if ckpt.frames_completed > 0 {
-                                ckpt.errors_accumulated as f64 / ckpt.frames_completed as f64
-                            } else {
-                                0.0
-                            };
-                            let avg_iterations = if ckpt.frames_completed > 0 {
-                                Some(ckpt.total_iterations as f64 / ckpt.frames_completed as f64)
-                            } else {
-                                None
-                            };
-                            let avg_queries_per_bit = if ckpt.total_bits > 0 {
-                                Some(ckpt.total_queries as f64 / ckpt.total_bits as f64)
-                            } else {
-                                None
-                            };
-                            eprintln!(
-                                "[{:.1} dB] CHECKPOINT RESUMED: skipping completed parallel point \
-                                 ({} frame errors / {} frames)",
-                                ckpt.eb_n0_db, ckpt.errors_accumulated, ckpt.frames_completed
-                            );
-                            Some(SimulationResult {
-                                eb_n0_db: ckpt.eb_n0_db,
-                                ber,
-                                bler,
-                                avg_iterations,
-                                avg_queries_per_bit,
-                                num_bits: ckpt.total_bits,
-                                num_bit_errors: ckpt.total_bit_errors,
-                                num_frames: ckpt.frames_completed,
-                                num_frame_errors: ckpt.errors_accumulated,
-                            })
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
+        let checkpoint_results: Vec<_> = (0..total_points)
+            .map(|idx| completed_checkpoint(config, &config_hash, idx))
+            .collect();
 
         let pending_points: Vec<(usize, f64)> = {
             #[cfg(feature = "sim-observability")]
@@ -2784,32 +2861,7 @@ impl SimulationRunner {
             );
 
             #[cfg(feature = "sim-observability")]
-            if let Some(ref ckpt_dir) = config.checkpoint_dir {
-                let ckpt = SnrCheckpoint {
-                    snr_index: idx,
-                    eb_n0_db,
-                    frames_completed: result.num_frames,
-                    errors_accumulated: result.num_frame_errors,
-                    total_iterations: result
-                        .avg_iterations
-                        .map(|a| (a * result.num_frames as f64).round() as usize)
-                        .unwrap_or(0),
-                    total_queries: result
-                        .avg_queries_per_bit
-                        .map(|q| (q * result.num_bits as f64).round() as usize)
-                        .unwrap_or(0),
-                    total_bits: result.num_bits,
-                    total_bit_errors: result.num_bit_errors,
-                    rng_word_pos: 0, // no seek support on parallel path
-                    frames_target: config.max_frames,
-                    errors_target: config.min_errors,
-                    completed: true,
-                    config_hash: config_hash.clone(),
-                };
-                if let Err(e) = write_checkpoint_atomic(&checkpoint_path(ckpt_dir, idx), &ckpt) {
-                    eprintln!("[sim-observability] Failed to write parallel checkpoint: {e}");
-                }
-            }
+            save_completed_point(config, &config_hash, idx, &result);
 
             let mut coll = collector
                 .lock()
