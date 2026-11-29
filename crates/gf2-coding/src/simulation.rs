@@ -2436,6 +2436,8 @@ impl SimulationRunner {
     /// message projection through [`SoftDecoder::soft_decoded_message`].
     /// Resume CSVs and checkpoints only with the same message projection:
     /// saved counters contain no decisions from which to recompute errors.
+    /// Start a fresh run when earlier results counted full codewords against
+    /// messages, since those aggregates already include the length mismatch.
     ///
     /// # Panics
     ///
