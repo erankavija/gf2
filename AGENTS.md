@@ -181,6 +181,6 @@ mechanical documentation check resolves.
 - Use `jit issue status`, `jit query available`, and the dependency graph to select and sequence work.
 - Save an issue's documents in the directory `jit doc dir <id>` prints, under `.jit/docs/`, and create every issue with a slug (`--slug`). `jit doc add` links only documents outside that directory; one that exists only on a branch is pinned to a branch commit (`--commit`) and re-linked unpinned when it lands.
 - A branch lands by the landing flow in `dev/index.md`, which defines each step, including the merged-tree step. A code-producing issue carries the `landed` gate through the `code-task` preset.
-- A lead runs `scripts/tracker-snapshot` after each landing, and the steward at the end of a session. `scripts/tracker-snapshot --push` also pushes the store to its home; without `--push` it commits locally, and `git -C .jit push origin main` sends the commits.
+- Tracker changes are committed at will with `scripts/tracker-snapshot`. `scripts/tracker-snapshot --push` also pushes the store to its home; without `--push` it commits locally, and `git -C .jit push origin main` sends the commits.
 - Run the configured gates before completing an issue; a passing review placeholder is advisory evidence only.
 <!-- jit:profile-sim-research-guidance:end -->
