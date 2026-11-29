@@ -230,6 +230,12 @@ fn neg7_safe(a: &[u64], out: &mut [u64]) {
     unsafe { crate::x86::bipedal_avx2_packed7::run_neg7_batch(a, out) }
 }
 
+#[cfg(all(
+    any(test, feature = "test-support"),
+    any(target_arch = "x86", target_arch = "x86_64")
+))]
+pub use crate::x86::packed7_candidates::{detect_avx2_f7_gather, detect_avx2_f7_nibble};
+
 #[cfg(test)]
 mod tests {
     use super::*;
