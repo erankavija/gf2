@@ -171,6 +171,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batch_field_properties() {
+        let f = crate::contract::require_detected("fp65537::detect()", detect());
+        crate::prime_batch_tests::check_field(
+            65_537,
+            1,
+            8,
+            &f.batch_add_fn,
+            &f.batch_sub_fn,
+            &f.batch_mul_fn,
+        );
+    }
+
+    #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -183,45 +196,6 @@ mod tests {
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
             let _ = fns;
-        }
-    }
-
-    #[test]
-    fn safe_wrapper_matches_scalar_batch_mul() {
-        let fns = crate::contract::require_detected("fp65537::detect()", detect());
-        let a: Vec<u32> = (0..50u32).map(|i| (i * 12345) % 65537).collect();
-        let b: Vec<u32> = (0..50u32).map(|i| (i * 67890 + 7) % 65537).collect();
-        let mut out = vec![0u32; 50];
-        (fns.batch_mul_fn)(&a, &b, &mut out);
-        for i in 0..50 {
-            let expected = ((a[i] as u64 * b[i] as u64) % 65537u64) as u32;
-            assert_eq!(out[i], expected, "i={i}");
-        }
-    }
-
-    #[test]
-    fn safe_wrapper_matches_scalar_batch_add() {
-        let fns = crate::contract::require_detected("fp65537::detect()", detect());
-        let a: Vec<u32> = (0..50u32).map(|i| (i * 12345) % 65537).collect();
-        let b: Vec<u32> = (0..50u32).map(|i| (i * 67890 + 7) % 65537).collect();
-        let mut out = vec![0u32; 50];
-        (fns.batch_add_fn)(&a, &b, &mut out);
-        for i in 0..50 {
-            let expected = (a[i] + b[i]) % 65537;
-            assert_eq!(out[i], expected, "i={i}");
-        }
-    }
-
-    #[test]
-    fn safe_wrapper_matches_scalar_batch_sub() {
-        let fns = crate::contract::require_detected("fp65537::detect()", detect());
-        let a: Vec<u32> = (0..50u32).map(|i| (i * 12345) % 65537).collect();
-        let b: Vec<u32> = (0..50u32).map(|i| (i * 67890 + 7) % 65537).collect();
-        let mut out = vec![0u32; 50];
-        (fns.batch_sub_fn)(&a, &b, &mut out);
-        for i in 0..50 {
-            let expected = (a[i] + 65537 - b[i]) % 65537;
-            assert_eq!(out[i], expected, "i={i}");
         }
     }
 

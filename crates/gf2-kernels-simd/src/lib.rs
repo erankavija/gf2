@@ -46,6 +46,8 @@ pub mod m4rm;
 pub mod mersenne;
 pub mod modem;
 pub mod prefetch;
+#[cfg(test)]
+mod prime_batch_tests;
 pub mod shift_funnel;
 pub mod transpose;
 
