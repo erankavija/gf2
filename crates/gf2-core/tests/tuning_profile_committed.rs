@@ -159,6 +159,7 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
         "charpoly.minpoly_early_stop_bits".to_owned(),
         "extension_field.fixed_sparse_matvec_coordinates".to_owned(),
         "extension_field.fixed_sparse_matmat_decode".to_owned(),
+        "extension_field.sparse_matmul_route".to_owned(),
         "extension_field.log_table_bytes".to_owned(),
         "extension_field.max_panel_base_products".to_owned(),
         "gemm.panel_parallel_min_products".to_owned(),
