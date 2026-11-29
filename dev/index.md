@@ -87,7 +87,8 @@ repairs it there in that window, with `jit validate --fix` or otherwise.
 
 Task-level `scripts/cargo-ci.sh` runs nextest's `ci` profile, which reports slow
 fast-tier tests without killing them. `scripts/test-budgets-gate.sh` waits for
-a quiet host and runs the nextest steps with `CARGO_CI_BUDGET=1`, selecting
+a quiet host and runs the nextest steps of `scripts/cargo-ci.sh --all` with
+`CARGO_CI_BUDGET=1`, selecting
 `budget`: a default fifteen-second per-test kill and a sixty-second suite
 limit per invocation, with the configured per-binary exceptions. If foreign
 work makes the host busy during a run, the gate retries after it becomes quiet.

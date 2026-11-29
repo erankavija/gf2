@@ -167,7 +167,7 @@ run_budget() {
   if [[ -n "${GF2_TEST_BUDGETS_CMD:-}" ]]; then
     bash -c "$GF2_TEST_BUDGETS_CMD" &
   else
-    CARGO_CI_BUDGET=1 CARGO_CI_STEPS='^(test|test-build)$|-(build|nextest)$' "$ROOT/scripts/cargo-ci.sh" &
+    CARGO_CI_BUDGET=1 CARGO_CI_STEPS='^(test|test-build)$|-(build|nextest)$' "$ROOT/scripts/cargo-ci.sh" --all &
   fi
   budget=$!
   local result=0

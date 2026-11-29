@@ -14,7 +14,13 @@ results. Optimization never relaxes mathematical or standards conformance.
 ## Supported toolchain and commands
 
 - The Rust MSRV is 1.95. Use that toolchain for compatibility-sensitive work.
-- Run the repository CI contract with `./scripts/cargo-ci.sh`.
+- Run the task-level CI contract with `./scripts/cargo-ci.sh`: fmt, clippy over
+  all targets, the workspace test build and the fast test tier. It is the
+  `cargo-ci` gate of every task and landing.
+- `./scripts/cargo-ci.sh --all` runs every step and is the epic-level
+  `cargo-ci-all` gate. A change to an area only its steps check (docs, a
+  feature matrix, the scalar lane, tuning inventories, MSRV snapshots, script
+  self-tests) runs those steps with `CARGO_CI_STEPS` before it lands.
 - Workspace commands take their features from `./scripts/cargo-features.sh`,
   as the CI contract does: `--all-features` where ROCm `hipcc` exists, a set
   without the `hip` features elsewhere.
@@ -44,8 +50,8 @@ release mode.
   A stated result is a queue line for the benchmark window (`GF2_BENCH_WINDOW=1`,
   exported by the window runner); outside it `dev/scripts/ccx1-bench-flock.sh`
   refuses to run.
-- `CARGO_CI_STEPS=<pcre>` makes `./scripts/cargo-ci.sh` run matching steps
-  only, no CI verdict; `^$` lists them.
+- `CARGO_CI_STEPS=<pcre>` makes `./scripts/cargo-ci.sh` run the matching steps
+  of the invoked tier only, no CI verdict; `^$` with `--all` lists every step.
 - `RAYON_NUM_THREADS` in `.cargo/config.toml` pairs with `threads-required` in
   `.config/nextest.toml`; change one and change the other. A binary run directly
   from `target/` inherits neither.
