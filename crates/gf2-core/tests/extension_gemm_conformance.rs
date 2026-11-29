@@ -979,3 +979,153 @@ fn reused_evaluation_workspace_tracks_runtime_modulus_changes() {
         );
     }
 }
+
+#[path = "support/core_tuning.rs"]
+mod support;
+
+fn wide_extension_cases() {
+    evaluation_default_uses_the_immediate_base_lane_width();
+    let sq = const_quotient::<2, P62Sq>(coordinate::<P62>);
+    let fourth = const_quotient::<4, P62Fourth>(coordinate::<P62>);
+    fused_update_on_views(sq(0).zero_like(), &sq);
+    fused_update_on_views(fourth(0).zero_like(), &fourth);
+
+    struct WideTower;
+    impl ExtConfig for WideTower {
+        type BaseField = Fp<P62>;
+        const NON_RESIDUE: Fp<P62> = Fp::new(P62 - 1);
+    }
+    struct Linear;
+    impl ConstQuotientConfig<1> for Linear {
+        type BaseField = Fp<P62>;
+        const MODULUS: [Fp<P62>; 1] = [Fp::new(4)];
+    }
+    struct NestedLinear;
+    impl ConstQuotientConfig<1> for NestedLinear {
+        type BaseField = QuadraticExt<WideTower>;
+        const MODULUS: [Self::BaseField; 1] = [QuadraticExt::new(Fp::new(4), Fp::new(0))];
+    }
+    let check = || {
+        #[cfg(feature = "simd")]
+        gf2_core::gfp::simd_ops::reset_last_executed_prime_gemm_route();
+        algorithm_conformance(sq(0).zero_like(), &sq);
+        algorithm_conformance(fourth(0).zero_like(), &fourth);
+        #[cfg(feature = "simd")]
+        {
+            use gf2_core::gfp::simd_ops::{
+                last_executed_prime_gemm_route, prime_gemm_route, PrimeGemmRoute,
+            };
+            let route = prime_gemm_route::<P62>(3, 7, 5);
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                (route == PrimeGemmRoute::ThreeDigit).then_some(route)
+            );
+        }
+        algorithm_conformance(QuadraticExt::<WideTower>::zero(), |s| {
+            QuadraticExt::new(coordinate(s), coordinate(s + 1))
+        });
+        algorithm_conformance(
+            ConstQuotient::<1, Linear>::zero(),
+            const_quotient(coordinate::<P62>),
+        );
+        algorithm_conformance(
+            ConstQuotient::<1, NestedLinear>::zero(),
+            const_quotient(|s| QuadraticExt::new(coordinate(s), coordinate(s + 1))),
+        );
+        let field = runtime_field(vec![Fp::<P62>::new(2), Fp::new(1), Fp::new(1)]);
+        algorithm_conformance(field.element(vec![]).unwrap(), runtime_element(&field, 2));
+    };
+    #[cfg(feature = "parallel")]
+    panel_products::each_pool(check);
+    #[cfg(not(feature = "parallel"))]
+    check();
+}
+
+fn wide_base_dispatch(three_digit: bool) {
+    type F = Fp<P62>;
+    let half = 1 << 20;
+    let pair_tie = (half - 1) * (2 * half) + half;
+    let r = F::new(((1u128 << 64) % u128::from(P62)) as u64);
+    let tied = F::new(pair_tie) * r.inv().unwrap();
+    for k in [1, 63, 64, 65, 2047, 2048, 2049] {
+        let a = FieldMatrix::new(1, k, tied);
+        let mut b = FieldMatrix::new(k, 5, tied);
+        for i in 0..k {
+            b.set(i, 1, -b.get(i, 0));
+            b.set(i, 4, F::zero());
+            if i % 2 == 1 {
+                b.set(i, 2, -b.get(i, 0));
+            }
+            if i != 0 {
+                b.set(i, 3, F::zero());
+            }
+        }
+        #[cfg(feature = "simd")]
+        gf2_core::gfp::simd_ops::reset_last_executed_prime_gemm_route();
+        let got = gemm(&a, &b);
+        let term = a.get(0, 0) * b.get(0, 0);
+        let sum = term * F::new(k as u64);
+        assert_eq!(
+            got.row(0),
+            &[sum, -sum, term * F::new(k as u64 & 1), term, F::zero()]
+        );
+        let accelerated = cfg!(feature = "simd")
+            && gf2_kernels_simd::fp_medium_f64::detect().is_some()
+            && three_digit
+            && k <= 2048;
+        assert_eq!(F::gemm_capability(1, k, b.cols()).classical, accelerated);
+        #[cfg(feature = "simd")]
+        {
+            use gf2_core::gfp::simd_ops::{
+                last_executed_prime_gemm_route, prime_gemm_route, PrimeGemmRoute,
+            };
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                accelerated.then_some(PrimeGemmRoute::ThreeDigit)
+            );
+            assert_eq!(
+                prime_gemm_route::<P62>(1, k, b.cols()) == PrimeGemmRoute::ThreeDigit,
+                accelerated
+            );
+        }
+        if !accelerated {
+            // With the exact route unavailable the portable Montgomery hook
+            // still accepts this dot and overwrites a nonzero destination.
+            let mut out = [F::one()];
+            assert!(F::try_simd_gemm_classical(
+                a.row(0),
+                a.row(0),
+                1,
+                k,
+                1,
+                &mut out
+            ));
+            assert_eq!(out, [sum]);
+        }
+    }
+}
+
+support::fresh_tuning_test!(
+    forced_three_digit_quadratic_boundaries,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        montgomery_prime_base_matches_generic();
+    },
+    forced_three_digit_quartic_boundaries,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        recursive_karatsuba_degree_matches_generic();
+    },
+    forced_three_digit_panel_products,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        wide_base_dispatch(true);
+        wide_extension_cases();
+    },
+    forced_integer_panel_products,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Integer);
+        wide_base_dispatch(false);
+        wide_extension_cases();
+    }
+);

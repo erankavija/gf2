@@ -679,7 +679,10 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
             true
         }
 
-        PrimeGemmRoute::F64Cascade | PrimeGemmRoute::U16Panel | PrimeGemmRoute::Deferred => false,
+        PrimeGemmRoute::F64Cascade
+        | PrimeGemmRoute::U16Panel
+        | PrimeGemmRoute::ThreeDigit
+        | PrimeGemmRoute::Deferred => false,
     }
 }
 
@@ -1202,11 +1205,8 @@ const fn select_f64_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
 
 /// The arm the prime-field GEMM dispatchers run for one cell.
 ///
-/// Each variant names one kernel invocation site: `prime_gemm_select`
-/// chooses the variant and the dispatcher's `match` runs the site it names, so
-/// the enum is the whole vocabulary of prime-field GEMM arms. The two cascades
-/// cover disjoint prime windows — the f32 variants are reachable only for
-/// small primes and [`PrimeGemmRoute::F64Cascade`] only for medium ones.
+/// Covers the small- and medium-prime arms and the three-digit Montgomery arm.
+/// Mersenne31 has a separate dispatcher.
 #[cfg(feature = "simd")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrimeGemmRoute {
@@ -1227,11 +1227,9 @@ pub enum PrimeGemmRoute {
     ByteLaneBaseline,
     /// The u16 panel kernel, the medium-prime baseline.
     U16Panel,
-    /// Neither dispatcher runs a SIMD arm: the prime falls outside both
-    /// windows, the shape is degenerate, or no kernel is registered on this
-    /// host. The caller's own fallback computes the product — its scalar loop
-    /// for an in-window prime, or the generic Montgomery kernel for
-    /// `P >= 65536`.
+    /// Six exact binary64 products on balanced Montgomery digits.
+    ThreeDigit,
+    /// The observed dispatchers defer to the caller's fallback.
     Deferred,
 }
 
@@ -1245,7 +1243,7 @@ impl PrimeGemmRoute {
     pub fn lane_width(self) -> usize {
         match self {
             Self::F32CascadeTabled | Self::F32CascadeDirect => 32 / 4,
-            Self::F64Cascade => 32 / 8,
+            Self::F64Cascade | Self::ThreeDigit => 32 / 8,
             Self::U8Panel | Self::ByteLaneBaseline => 32,
             Self::U16Panel => 32 / 2,
             Self::Deferred => 1,
@@ -1265,10 +1263,7 @@ impl PrimeGemmRoute {
 /// Selects the prime-field GEMM arm for `Fp<P>` at output shape `m × n` with
 /// inner dimension `k`.
 ///
-/// This is the single selection authority for prime-field GEMM: both
-/// dispatchers `match` on its result to choose which kernel to invoke, and
-/// [`prime_gemm_route`] exposes it unchanged, so a reported route and an
-/// executed arm cannot drift apart. The chain runs in dispatch order:
+/// The small- and medium-prime dispatchers match on this selector. It checks:
 ///
 /// 1. the degenerate-shape guard both dispatchers apply before selecting;
 /// 2. the eligibility windows `fp_small_enabled` and `fp_medium_eligible`;
@@ -1331,15 +1326,20 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 /// Reports the prime-field GEMM arm for the field `Fp<P>` at output shape
 /// `m × n` with inner dimension `k`.
 ///
-/// The reporter is `prime_gemm_select`, the function the dispatchers
-/// themselves select on, so what this reports is what the dispatcher runs.
-/// The window bounds (`prime_route.f32_min_prime`, `prime_route.f32_min_cols`
-/// and `prime_route.f64_min_cols`) are baked at compile time; the
-/// host-detected kernels and the GF(251) switches are runtime state.
+/// Uses the execution selectors for the small-, medium- and Montgomery-prime
+/// kernels. The small and medium windows are baked at compile time. Wide
+/// Montgomery products use the installed GEMM tuning and detected ISA.
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
-    prime_gemm_select::<P>(m, k, n)
+    let route = prime_gemm_select::<P>(m, k, n);
+    #[cfg(not(verify_lean))]
+    if route == PrimeGemmRoute::Deferred
+        && super::block_gemm::three_digit_plan::<P>(m, k, n).is_some()
+    {
+        return PrimeGemmRoute::ThreeDigit;
+    }
+    route
 }
 
 #[cfg(feature = "simd")]
@@ -1370,6 +1370,7 @@ pub fn prime_gemm_k_chunk_cap(route: PrimeGemmRoute) -> Option<usize> {
         PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
         | PrimeGemmRoute::U16Panel
+        | PrimeGemmRoute::ThreeDigit
         | PrimeGemmRoute::Deferred => None,
     }
 }
@@ -1385,7 +1386,7 @@ static LAST_EXECUTED_PRIME_GEMM_ROUTE: AtomicUsize = AtomicUsize::new(usize::MAX
 /// Records `route` as the arm the running dispatcher chose.
 #[cfg(all(feature = "simd", any(test, feature = "test-support")))]
 #[inline]
-fn record_executed_prime_gemm_route(route: PrimeGemmRoute) {
+pub(super) fn record_executed_prime_gemm_route(route: PrimeGemmRoute) {
     let encoded = match route {
         PrimeGemmRoute::F32CascadeTabled => 0,
         PrimeGemmRoute::F32CascadeDirect => 1,
@@ -1394,6 +1395,7 @@ fn record_executed_prime_gemm_route(route: PrimeGemmRoute) {
         PrimeGemmRoute::ByteLaneBaseline => 4,
         PrimeGemmRoute::U16Panel => 5,
         PrimeGemmRoute::Deferred => 6,
+        PrimeGemmRoute::ThreeDigit => 7,
     };
     LAST_EXECUTED_PRIME_GEMM_ROUTE.store(encoded, Ordering::Relaxed);
 }
@@ -1421,6 +1423,7 @@ pub fn last_executed_prime_gemm_route() -> Option<PrimeGemmRoute> {
         4 => Some(PrimeGemmRoute::ByteLaneBaseline),
         5 => Some(PrimeGemmRoute::U16Panel),
         6 => Some(PrimeGemmRoute::Deferred),
+        7 => Some(PrimeGemmRoute::ThreeDigit),
         _ => None,
     }
 }
@@ -1496,6 +1499,7 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
         | PrimeGemmRoute::F32CascadeDirect
         | PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
+        | PrimeGemmRoute::ThreeDigit
         | PrimeGemmRoute::Deferred => false,
     }
 }
