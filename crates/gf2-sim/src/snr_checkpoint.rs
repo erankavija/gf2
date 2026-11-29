@@ -1,7 +1,7 @@
 //! SNR-point checkpoint payload and resumable sweep execution over the
 //! persistence mechanism of [`crate::checkpoint`]:
 //! [`run_snr_point_checkpointed`] and [`run_sweep_checkpointed`] run frames in
-//! heartbeat-sized chunks over [`run_snr_point_range`] and flush a checkpoint
+//! heartbeat-sized chunks over [`crate::parallel::run_snr_point_range`] and flush a checkpoint
 //! after each chunk.
 
 use std::num::NonZeroUsize;
@@ -25,7 +25,7 @@ use crate::config::PipelineConfig;
 use crate::error::{BuildError, FatalError, StageError};
 use crate::executor::RunPlan;
 use crate::parallel::{
-    run_snr_point_range, worker_offset, FrameOutcome, WorkerCounters, WorkerCtx,
+    try_run_snr_point_range, worker_offset, FrameOutcome, WorkerCounters, WorkerCtx,
 };
 use crate::pipeline::Pipeline;
 
@@ -168,8 +168,7 @@ pub fn kernel_config_hash(config: &PipelineConfig, kernel_identity: &str) -> Str
 
 /// Computes the checkpoint identity of a [`Pipeline`]: the fields
 /// [`config_hash`] covers, followed by every field of the pipeline's
-/// [`RunPlan`] (code rate, modulation, decoder and demapper) and the chain's
-/// cell mapping, [`DVB_T2_CELL_MAPPING`]. A pipeline without a run plan has
+/// [`RunPlan`] and, for DVB-T2, the chain's [`DVB_T2_CELL_MAPPING`]. A pipeline without a run plan has
 /// the [`config_hash`] identity of its configuration.
 ///
 /// This describes the requested executor. [`crate::Scheduler::checkpoint_hash`]
@@ -191,7 +190,9 @@ pub(crate) fn pipeline_hash_for_route(
     pipeline: &Pipeline,
     hybrid: Option<(u64, NonZeroUsize)>,
 ) -> String {
-    pipeline_hash_with_mapping(pipeline, Some(DVB_T2_CELL_MAPPING), hybrid)
+    let mapping =
+        matches!(pipeline.run_plan(), Some(RunPlan::Dvbt2 { .. })).then_some(DVB_T2_CELL_MAPPING);
+    pipeline_hash_with_mapping(pipeline, mapping, hybrid)
 }
 
 /// The cell mapping of the DVB-T2 chain's [`RunPlan`]: the
@@ -273,28 +274,58 @@ fn hash_run_config(
 /// it is hashed here. Each tag is the encoded identity of its variant and
 /// stays fixed. The decoder configuration is read through its accessors.
 fn hash_run_plan(hasher: &mut blake3::Hasher, plan: &RunPlan) {
-    let RunPlan::Dvbt2 {
-        rate,
-        modulation,
-        decoder,
-        demap,
-    } = plan;
-    hasher.update(b"run-plan:dvbt2");
-    hasher.update(&[match rate {
-        CodeRate::Rate1_2 => 0,
-        CodeRate::Rate3_5 => 1,
-        CodeRate::Rate2_3 => 2,
-        CodeRate::Rate3_4 => 3,
-        CodeRate::Rate4_5 => 4,
-        CodeRate::Rate5_6 => 5,
+    let demap = match plan {
+        RunPlan::Dvbt2 {
+            rate,
+            modulation,
+            decoder,
+            demap,
+        } => {
+            hasher.update(b"run-plan:dvbt2");
+            hasher.update(&[match rate {
+                CodeRate::Rate1_2 => 0,
+                CodeRate::Rate3_5 => 1,
+                CodeRate::Rate2_3 => 2,
+                CodeRate::Rate3_4 => 3,
+                CodeRate::Rate4_5 => 4,
+                CodeRate::Rate5_6 => 5,
+            }]);
+            hasher.update(&[match modulation {
+                DvbT2Modulation::Qpsk => 0,
+                DvbT2Modulation::Qam16 => 1,
+                DvbT2Modulation::Qam64 => 2,
+                DvbT2Modulation::Qam256 => 3,
+            }]);
+            hash_decoder_algorithm(hasher, decoder.algorithm());
+            hasher.update(&[u8::from(decoder.early_termination())]);
+            demap
+        }
+        RunPlan::Nr5g(crate::presets::nr_5g::Nr5gRunPlan {
+            base_graph,
+            lifting_size,
+            rate,
+            decoder,
+            modulation,
+            demap,
+        }) => {
+            hasher.update(b"run-plan:nr5g");
+            hasher.update(&base_graph.number().to_le_bytes());
+            hasher.update(&(*lifting_size as u64).to_le_bytes());
+            let (num, den) = rate.num_den();
+            hasher.update(&[num as u8, den as u8, modulation.bits_per_symbol() as u8]);
+            hash_decoder_algorithm(hasher, decoder.algorithm);
+            hasher.update(&(decoder.max_iterations as u64).to_le_bytes());
+            demap
+        }
+    };
+    hasher.update(&[match demap {
+        DemapMethod::ExactLogMap => 0,
+        DemapMethod::MaxLog => 1,
     }]);
-    hasher.update(&[match modulation {
-        DvbT2Modulation::Qpsk => 0,
-        DvbT2Modulation::Qam16 => 1,
-        DvbT2Modulation::Qam64 => 2,
-        DvbT2Modulation::Qam256 => 3,
-    }]);
-    let (algorithm, parameter) = match decoder.algorithm() {
+}
+
+fn hash_decoder_algorithm(hasher: &mut blake3::Hasher, algorithm: DecoderAlgorithm) {
+    let (algorithm, parameter) = match algorithm {
         DecoderAlgorithm::MinSum => (0u8, 0u32),
         DecoderAlgorithm::NormalizedMinSum(alpha) => (1, alpha.to_bits()),
         DecoderAlgorithm::OffsetMinSum(beta) => (2, beta.to_bits()),
@@ -302,11 +333,6 @@ fn hash_run_plan(hasher: &mut blake3::Hasher, plan: &RunPlan) {
     };
     hasher.update(&[algorithm]);
     hasher.update(&parameter.to_le_bytes());
-    hasher.update(&[u8::from(decoder.early_termination())]);
-    hasher.update(&[match demap {
-        DemapMethod::ExactLogMap => 0,
-        DemapMethod::MaxLog => 1,
-    }]);
 }
 
 /// The checkpoint file path for SNR point `index` (`<dir>/snr_<NNNN>.json`).
@@ -500,7 +526,7 @@ pub(crate) fn set_interrupted_for_test() {
 /// [`Scheduler::drain_for_checkpoint`](crate::Scheduler::drain_for_checkpoint);
 /// a no-op.
 ///
-/// The rayon join inside [`run_snr_point_range`] completes every in-flight
+/// The rayon join inside [`crate::parallel::run_snr_point_range`] completes every in-flight
 /// frame before it returns, so the CPU path has nothing to synchronise.
 #[inline]
 pub fn drain_for_checkpoint() {}
@@ -529,7 +555,7 @@ pub struct CheckpointedRun {
 /// Runs one SNR point with heartbeat, SNR-boundary and interrupt
 /// checkpointing.
 ///
-/// Frames are dispatched over [`run_snr_point_range`] in chunks of
+/// Frames are dispatched over [`crate::parallel::run_snr_point_range`] in chunks of
 /// `config.heartbeat_every_frames` (one chunk when it is `0`). After each
 /// chunk the runner adds the chunk's counters to the total, records each
 /// worker's cumulative frame count in `worker_states[]`, and writes a
@@ -564,11 +590,42 @@ pub fn run_snr_point_checkpointed<S, M, F, H>(
     resume: Option<CheckpointV2>,
     make_state: M,
     sim_frame: F,
-    mut on_heartbeat_flush: H,
+    on_heartbeat_flush: H,
 ) -> std::io::Result<CheckpointedRun>
 where
     M: Fn() -> S + Sync,
     F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome + Sync,
+    H: FnMut(usize, u64),
+{
+    try_run_snr_point_checkpointed(
+        config,
+        snr_index,
+        esn0_db,
+        writer,
+        expected_hash,
+        resume,
+        make_state,
+        |g, ctx, state| Ok(sim_frame(g, ctx, state)),
+        on_heartbeat_flush,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_run_snr_point_checkpointed<S, M, F, H, E>(
+    config: &PipelineConfig,
+    snr_index: usize,
+    esn0_db: f64,
+    writer: &CheckpointWriter,
+    expected_hash: &str,
+    resume: Option<CheckpointV2>,
+    make_state: M,
+    sim_frame: F,
+    mut on_heartbeat_flush: H,
+) -> Result<CheckpointedRun, E>
+where
+    M: Fn() -> S + Sync,
+    F: Fn(usize, &mut WorkerCtx, &mut S) -> Result<FrameOutcome, E> + Sync,
+    E: From<std::io::Error> + Send,
     H: FnMut(usize, u64),
 {
     let parallelism = config.parallelism;
@@ -617,14 +674,14 @@ where
         }
 
         let end = (start + chunk.max(1)).min(max_frames);
-        let out = run_snr_point_range(
+        let out = try_run_snr_point_range(
             config.seed,
             snr_index,
             start..end,
             parallelism,
             &make_state,
             &sim_frame,
-        );
+        )?;
         drain_for_checkpoint();
 
         total = WorkerCounters::reduce_in_worker_order(&[total, out.counters]);
@@ -804,6 +861,12 @@ pub enum SweepError {
     /// a GPU decode fault, a failed per-stream drain, or a config validation
     /// error (e.g. a missing `checkpoint_dir`).
     Stage(StageError),
+}
+
+impl From<std::io::Error> for SweepError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
 }
 
 impl std::fmt::Display for SweepError {
@@ -1202,6 +1265,38 @@ mod tests {
             tmp.exists(),
             "the half-written tmp is still on disk (orphaned)"
         );
+    }
+
+    #[test]
+    fn frame_error_keeps_last_complete_heartbeat() {
+        let _guard = interrupt_test_lock();
+        let cfg = test_config(2);
+        let hash = config_hash(&cfg);
+        let dir = tempdir();
+        let writer = CheckpointWriter::new(dir.path()).unwrap();
+        let result = try_run_snr_point_checkpointed(
+            &cfg,
+            0,
+            6.25,
+            &writer,
+            &hash,
+            None,
+            || (),
+            |g, ctx, state| {
+                if g == 9 {
+                    return Err(std::io::Error::other("frame failed"));
+                }
+                Ok(synth_frame(g, ctx, state))
+            },
+            |_, _| {},
+        );
+        assert_eq!(result.unwrap_err().to_string(), "frame failed");
+        let saved = CheckpointReader::new(dir.path(), hash)
+            .load(0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.frames_completed, cfg.heartbeat_every_frames);
+        assert!(!saved.completed);
     }
 
     #[test]

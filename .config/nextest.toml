@@ -120,7 +120,7 @@ filter = '''
         or binary(parallel_determinism) or binary(channels_determinism)
         or binary(dvb_t2_regression) or binary(stage_driven_byte_identity)
         or binary(hybrid_scheduler) or binary(executor_oom_fallback_run)
-        or binary(batch_decode_worker_determinism)
+        or binary(batch_decode_worker_determinism) or binary(nr_5g_sweep)
     )
 '''
 threads-required = 4

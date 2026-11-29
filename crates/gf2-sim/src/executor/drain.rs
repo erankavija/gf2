@@ -300,13 +300,6 @@ impl Scheduler {
         let writer = CheckpointWriter::new(&dir).map_err(SweepError::Io)?;
         let reader = CheckpointReader::new(dir, expected_hash.clone());
 
-        let RunPlan::Dvbt2 {
-            rate,
-            modulation,
-            decoder,
-            demap,
-        } = plan;
-
         let mut per_point = Vec::with_capacity(config.esn0_db_points.len());
         let mut interrupted = false;
         for (snr_idx, &es_n0_db) in config.esn0_db_points.iter().enumerate() {
@@ -319,19 +312,52 @@ impl Scheduler {
             // skipped with `completed = true`; it must not be logged again
             // below. Captured before `loaded` is moved.
             let was_loaded_complete = loaded.as_ref().is_some_and(|c| c.completed);
-            let template = DvbT2BicmFrameSim::new(rate, modulation, es_n0_db, decoder, demap);
             let point_start = std::time::Instant::now();
-            let run = self.run_point_checkpointed(
-                pipeline,
-                &template,
-                config,
-                snr_idx,
-                es_n0_db,
-                &writer,
-                &expected_hash,
-                loaded,
-                frame_observer,
-            )?;
+            let run = match plan {
+                RunPlan::Dvbt2 {
+                    rate,
+                    modulation,
+                    decoder,
+                    demap,
+                } => {
+                    let template =
+                        DvbT2BicmFrameSim::new(rate, modulation, es_n0_db, decoder, demap);
+                    self.run_point_checkpointed(
+                        pipeline,
+                        &template,
+                        config,
+                        snr_idx,
+                        es_n0_db,
+                        &writer,
+                        &expected_hash,
+                        loaded,
+                        frame_observer,
+                    )?
+                }
+                RunPlan::Nr5g(plan) => {
+                    let point = super::topology::NrPoint::new(plan, pipeline, es_n0_db)
+                        .map_err(SweepError::Stage)?;
+                    self.rayon_pool().install(|| {
+                        crate::snr_checkpoint::try_run_snr_point_checkpointed(
+                            config,
+                            snr_idx,
+                            es_n0_db,
+                            &writer,
+                            &expected_hash,
+                            loaded,
+                            || point.worker_scratch(),
+                            |g, ctx, scratch| {
+                                let outcome = point
+                                    .frame(self, snr_idx, g, ctx, scratch)
+                                    .map_err(SweepError::Stage)?;
+                                frame_observer(snr_idx, g);
+                                Ok::<_, SweepError>(outcome)
+                            },
+                            |_, _| {},
+                        )
+                    })?
+                }
+            };
             let point_wall_seconds = point_start.elapsed().as_secs_f64();
             let point = SnrPointResult::from_counters(es_n0_db, run.counters);
             // Emit `snr_point_completed` only for a point that completed in
