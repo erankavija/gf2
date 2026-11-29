@@ -23,3 +23,16 @@ pub use alloc::{device_mem_info, device_mem_info_for, DeviceBuffer, PinnedHostBu
 pub use arch::GfxTarget;
 pub use events::{HipEvent, HipEventSpan};
 pub use streams::{HipStream, HipStreamPool};
+
+/// Waits for all work on the calling host thread's current HIP device.
+///
+/// # Errors
+///
+/// Returns [`crate::HipError::Hip`] if `hipDeviceSynchronize` fails.
+pub fn synchronize_device() -> Result<(), crate::HipError> {
+    // SAFETY: hipDeviceSynchronize takes no pointers or caller-owned state.
+    crate::check_hip(
+        unsafe { crate::ffi::hip_device_synchronize() },
+        "hipDeviceSynchronize",
+    )
+}
