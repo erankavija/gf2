@@ -270,6 +270,7 @@
     "crates/gf2-kernels-simd/src/x86/bipedal_avx2.rs",
     "crates/gf2-kernels-simd/src/x86/bipedal_avx2_packed5.rs",
     "crates/gf2-kernels-simd/src/x86/bipedal_avx2_packed7.rs",
+    "crates/gf2-kernels-simd/src/x86/bipedal_avx512.rs",
     "crates/gf2-kernels-simd/src/x86/clmul.rs",
     "crates/gf2-kernels-simd/src/x86/fp65537.rs",
     "crates/gf2-kernels-simd/src/x86/fp_generic.rs",
