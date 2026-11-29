@@ -18,6 +18,7 @@ pub use core::*;
 pub use edge_layout::EdgeLayout;
 pub use layered::{LayerError, LayeredConfig, LayeredDecoder, LayeredRule};
 pub use min_sum::{min_sum_check_row, MinSumRule};
+pub use nr_5g::SOFT_DECODE_MAX_ITERATIONS;
 pub use qc::QcDecoder;
 pub use route::{
     decide_batch_route, BatchRoute, LaneBackend, LaneCapability, QcCapability, QcRouteBounds,

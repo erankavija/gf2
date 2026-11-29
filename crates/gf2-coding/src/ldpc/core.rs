@@ -841,7 +841,7 @@ impl LdpcDecoder {
     /// The returned slice has exactly [`LdpcCode::n`] entries and is read-only;
     /// it does not expose the decoder's message-passing state for mutation.
     /// A newly constructed decoder and a decoder after [`IterativeSoftDecoder::reset`]
-    /// return zero beliefs. After decoding, the slice contains the beliefs from
+    /// return zero beliefs. After a mutable decode, the slice contains the beliefs from
     /// the final BP iteration, including when the final hard word fails its
     /// syndrome check, so callers can use it for immediate post-processing.
     /// After a decode with a cap of zero they equal the frame's channel LLRs.
@@ -1070,30 +1070,35 @@ impl SoftDecoder for LdpcDecoder {
         self.code.n()
     }
 
-    /// Returns the hard decisions of all `n` LLRs.
+    /// Runs belief propagation with the configured algorithm and termination
+    /// rule up to [`super::SOFT_DECODE_MAX_ITERATIONS`], returning all `n`
+    /// codeword bits.
     ///
     /// # Panics
     ///
     /// Panics if `llrs.len() != n`.
+    ///
+    /// # Complexity
+    ///
+    /// Allocates a fresh decoder workspace and the returned word per call.
+    /// The receiver retains its posterior and last-iteration count.
+    /// Setup takes O(n + m + E) time and storage for E edges. Iteration cost
+    /// is as in [`Self::decode_codeword_into`]. Reuse a mutable decoder
+    /// through that method to retain its workspace.
     fn decode_soft(&self, llrs: &[Llr]) -> BitVec {
-        assert_eq!(llrs.len(), self.n());
-        let mut decoded = BitVec::with_capacity(self.n());
-        for &llr in llrs {
-            decoded.push_bit(llr.hard_decision());
-        }
-        decoded
+        self.decode_soft_with_result(llrs).decoded_bits
     }
 
     fn soft_decoded_len(&self) -> usize {
         self.n()
     }
 
-    /// Reports no iteration; `converged` and `syndrome_check_passed` are the
-    /// parity test of the returned word.
+    /// Returns [`Self::decode_soft`]'s BP result, including its iteration
+    /// count and final syndrome check. Both methods allocate the same workspace.
     fn decode_soft_with_result(&self, llrs: &[Llr]) -> DecoderResult {
-        let decoded = self.decode_soft(llrs);
-        let is_codeword = self.code.is_valid_codeword(&decoded);
-        DecoderResult::new(decoded, 0, is_codeword, is_codeword)
+        assert_eq!(llrs.len(), self.n(), "LLR length must equal n");
+        Self::with_config(self.code.clone(), self.config)
+            .decode_to_codeword(llrs, super::SOFT_DECODE_MAX_ITERATIONS)
     }
 }
 
