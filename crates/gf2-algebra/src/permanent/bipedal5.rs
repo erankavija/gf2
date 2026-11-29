@@ -5,7 +5,7 @@ use gf2_core::gfp::Fp;
 
 use crate::gray::gray_code_iter;
 use crate::packed::packed5::{Packed5, Packed5Matrix};
-use crate::packed::{PackedField, PackedFieldVec};
+use crate::packed::PackedField;
 
 /// Compute the permanent of an `n × n` matrix over `F_5`, using the single-word
 /// Gray-code Ryser fast path.
@@ -85,16 +85,7 @@ pub fn permanent_bipedal5_singleword(mat: &Packed5Matrix) -> Fp<5> {
         return Fp::<5>::new(1);
     }
 
-    // Lane i of columns[j] holds A[i,j] for i in 0..n; lanes n..63 are 0.
-    let mut columns: Vec<Packed5> = Vec::with_capacity(n);
-    for j in 0..n {
-        let col_vec = mat.column(j);
-        let mut col = Packed5::zero();
-        for i in 0..n {
-            col = col.with_lane(i, col_vec.get(i));
-        }
-        columns.push(col);
-    }
+    let columns = super::pack_singleword_columns(n, |j| mat.column(j));
 
     // Lane i of col_sum holds Σ_{j ∈ S} A[i,j] mod 5; lanes n..63 stay 0.
     let mut col_sum = Packed5::zero();

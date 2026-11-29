@@ -22,14 +22,7 @@ where
         return Fp::new(1);
     }
 
-    // Lane i of columns[j] holds A[i,j]. Unused lanes are zero.
-    let columns: Vec<_> = (0..n)
-        .map(|j| {
-            let col = column(j);
-            (0..n).fold(V::Element::zero(), |word, i| word.with_lane(i, col.get(i)))
-        })
-        .collect();
-
+    let columns = crate::permanent::pack_singleword_columns(n, column);
     let total_subsets = (1u64 << n) - 1;
     let partial_total = (1..=total_subsets)
         .step_by(chunk_subsets)

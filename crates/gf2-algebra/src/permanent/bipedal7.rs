@@ -76,16 +76,7 @@ pub fn permanent_bipedal7_singleword(mat: &Packed7Matrix) -> Fp<7> {
         return Fp::<7>::new(1);
     }
 
-    // Lane i of columns[j] holds A[i,j] for i in 0..n; lanes n..15 are 0.
-    let mut columns: Vec<Packed7> = Vec::with_capacity(n);
-    for j in 0..n {
-        let col_vec = mat.column(j);
-        let mut col = Packed7::zero();
-        for i in 0..n {
-            col = col.with_lane(i, col_vec.get(i));
-        }
-        columns.push(col);
-    }
+    let columns = super::pack_singleword_columns(n, |j| mat.column(j));
 
     // Lane i of col_sum holds Σ_{j ∈ S} A[i,j] mod 7; lanes n..15 stay 0.
     let mut col_sum = Packed7::zero();
