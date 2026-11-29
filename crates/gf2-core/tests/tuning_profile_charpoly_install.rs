@@ -2,6 +2,7 @@ use gf2_core::field::charpoly::{charpoly_route, CharpolyRoute};
 #[path = "support/core_tuning.rs"]
 mod support;
 
+use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::test_random_matrix::random_fp;
 use gf2_core::gfp::Fp;
 use gf2_core::tuning;
@@ -16,6 +17,13 @@ support::fresh_tuning_test!(
         {"charpoly": {"keller_gehrig_min_dim": 2}}"#,
         )
         .expect("test profile is valid");
+        // Only a nontrivial KG attempt consumes the solve's tuning profile.
+        for n in [0, 1] {
+            let a = FieldMatrix::<Fp<MERSENNE_31>>::zeros(n, n);
+            assert_eq!(a.charpoly_keller_gehrig(0).unwrap().degree(), Some(n));
+        }
+        let nonsquare = FieldMatrix::<Fp<MERSENNE_31>>::zeros(2, 0);
+        assert!(std::panic::catch_unwind(|| nonsquare.charpoly_keller_gehrig(0)).is_err());
         assert_eq!(tuning::install(profile), Ok(()));
         assert_eq!(tuning::active().charpoly().keller_gehrig_min_dim(), 2);
 

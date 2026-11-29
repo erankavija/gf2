@@ -751,7 +751,7 @@ fn charpoly_dispatch<F: FiniteField>(a: &FieldMatrix<F>) -> FieldPoly<F> {
             return a.charpoly_cubic();
         }
     }
-    if let Some(p) = keller_gehrig_charpoly(a, KG_DEFAULT_SEED, SchurProduct::Fused) {
+    if let Some(p) = keller_gehrig_charpoly(a, KG_DEFAULT_SEED, || SchurProduct::Fused) {
         return p;
     }
     a.charpoly_cubic()
@@ -767,7 +767,7 @@ const KG_DEFAULT_SEED: u64 = 0x4B65_6C6C_6572_4768; // ASCII "KellerGh"
 fn keller_gehrig_charpoly<F: FiniteField>(
     a: &FieldMatrix<F>,
     base_seed: u64,
-    product: SchurProduct,
+    resolve_product: impl FnOnce() -> SchurProduct,
 ) -> Option<FieldPoly<F>> {
     let (m, n) = a.shape();
     assert_eq!(
@@ -788,6 +788,7 @@ fn keller_gehrig_charpoly<F: FiniteField>(
         return Some(FieldPoly::from_coeffs_trimmed(vec![neg_a00, one]));
     }
 
+    let product = resolve_product();
     for retry in 0..KG_MAX_RETRIES {
         let seed = base_seed.wrapping_add(retry as u64);
         if let Some(p) = keller_gehrig_attempt(a, seed, product) {
@@ -1723,13 +1724,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// active Winograd threshold and field headroom. The exact annihilation
     /// check applies [`FieldPoly::eval_at_matrix`] with `n` dense products.
     pub fn charpoly_keller_gehrig(&self, seed: u64) -> Option<FieldPoly<F>> {
-        keller_gehrig_charpoly(
-            self,
-            seed,
-            SchurProduct::Winograd {
-                min_dim: tuning::active().gemm().winograd_min_dim(),
-            },
-        )
+        keller_gehrig_charpoly(self, seed, || SchurProduct::Winograd {
+            min_dim: tuning::active().gemm().winograd_min_dim(),
+        })
     }
 
     /// Returns the minimal polynomial of `self`: the monic generator of
@@ -2877,11 +2874,11 @@ mod tests {
         let cubic = a.charpoly_cubic();
         WINOGRAD_SPLITS.set(0);
         assert_eq!(
-            keller_gehrig_charpoly(&a, 0x100, SchurProduct::Fused).as_ref(),
+            keller_gehrig_charpoly(&a, 0x100, || SchurProduct::Fused).as_ref(),
             Some(&cubic)
         );
         assert_eq!(WINOGRAD_SPLITS.get(), 0);
-        let kg = keller_gehrig_charpoly(&a, 0x100, SchurProduct::Winograd { min_dim: 4 });
+        let kg = keller_gehrig_charpoly(&a, 0x100, || SchurProduct::Winograd { min_dim: 4 });
         assert_eq!(kg, Some(cubic));
         assert!(
             WINOGRAD_SPLITS.get() > 0,
@@ -2899,7 +2896,7 @@ mod tests {
             assert!(keller_gehrig_attempt(&a, 0, product).is_none());
             let expected = Some(a.charpoly_cubic());
             assert_eq!(keller_gehrig_attempt(&a, 1, product), expected);
-            assert_eq!(keller_gehrig_charpoly(&a, 0, product), expected);
+            assert_eq!(keller_gehrig_charpoly(&a, 0, || product), expected);
         }
     }
 
