@@ -5,6 +5,7 @@
 
 use crate::linear::LinearBlockCode;
 use crate::traits::{BlockEncoder, GeneratorMatrixAccess};
+use gf2_core::alg::rref::rref;
 use gf2_core::{BitMatrix, BitVec};
 use std::sync::OnceLock;
 
@@ -48,7 +49,7 @@ impl DrmCode {
             }
         }
 
-        let (g_sys, h) = Self::systematic_form(g, k, n);
+        let (g_sys, h) = Self::systematic_form(g);
 
         let inner = LinearBlockCode::new_systematic(g_sys, Some(h));
         Self { inner }
@@ -290,7 +291,7 @@ impl DrmCode {
             }
         }
 
-        let (g_sys, h) = Self::systematic_form(g, k, n);
+        let (g_sys, h) = Self::systematic_form(g);
         LinearBlockCode::new_systematic(g_sys, Some(h))
     }
 
@@ -371,44 +372,13 @@ impl DrmCode {
 
     /// Row-reduces `g` and moves the pivot columns first, giving [I_k | P] in
     /// a permuted coordinate order, and computes H = [P^T | I_r].
-    fn systematic_form(g: BitMatrix, k: usize, n: usize) -> (BitMatrix, BitMatrix) {
+    fn systematic_form(g: BitMatrix) -> (BitMatrix, BitMatrix) {
+        let (k, n) = (g.rows(), g.cols());
         let r = n - k;
-        let mut work = g;
-
-        let mut pivot_cols = Vec::with_capacity(k);
-        let mut current_row = 0;
-
-        for col in 0..n {
-            if current_row >= k {
-                break;
-            }
-            let mut pivot = None;
-            for row in current_row..k {
-                if work.get(row, col) {
-                    pivot = Some(row);
-                    break;
-                }
-            }
-            if let Some(pivot_row) = pivot {
-                if pivot_row != current_row {
-                    work.swap_rows(current_row, pivot_row);
-                }
-                for row in 0..k {
-                    if row != current_row && work.get(row, col) {
-                        work.row_xor(row, current_row);
-                    }
-                }
-                pivot_cols.push(col);
-                current_row += 1;
-            }
-        }
-
-        assert_eq!(
-            pivot_cols.len(),
-            k,
-            "Generator matrix must have rank k = {}",
-            k
-        );
+        let reduction = rref(&g, false);
+        drop(g);
+        assert_eq!(reduction.rank, k, "Generator matrix must have rank k = {k}");
+        let (work, pivot_cols) = (reduction.reduced, reduction.pivot_cols);
 
         let non_pivot_cols: Vec<usize> = (0..n).filter(|c| !pivot_cols.contains(c)).collect();
         assert_eq!(non_pivot_cols.len(), r);
@@ -511,6 +481,40 @@ impl GeneratorMatrixAccess for DrmCode {
 mod tests {
     use super::*;
     use crate::traits::BlockEncoder;
+
+    #[test]
+    fn systematic_form_orders_pivots_then_non_pivots() {
+        for n in [7, 63, 64, 65] {
+            let mut generator = BitMatrix::zeros(3, n);
+            let rows: [&[usize]; 3] = [&[3, 4, n - 2], &[1, 2, 3, n - 1], &[n - 2, n - 1]];
+            for (row, cols) in rows.into_iter().enumerate() {
+                for &col in cols {
+                    generator.set(row, col, true);
+                }
+            }
+
+            let (systematic, _) = DrmCode::systematic_form(generator);
+            let expected: [&[usize]; 3] = [&[0, 4, 5], &[1, 5, n - 1], &[2, n - 1]];
+            for (row, cols) in expected.into_iter().enumerate() {
+                let actual: Vec<_> = (0..n).filter(|&col| systematic.get(row, col)).collect();
+                assert_eq!(actual, cols, "width {n}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn systematic_form_handles_empty_and_single_column_matrices() {
+        for (generator, parity_check) in [
+            (BitMatrix::zeros(0, 0), BitMatrix::zeros(0, 0)),
+            (BitMatrix::zeros(0, 1), BitMatrix::identity(1)),
+            (BitMatrix::identity(1), BitMatrix::zeros(0, 1)),
+        ] {
+            assert_eq!(
+                DrmCode::systematic_form(generator.clone()),
+                (generator, parity_check)
+            );
+        }
+    }
 
     #[test]
     fn test_drm_32_21_parameters() {
