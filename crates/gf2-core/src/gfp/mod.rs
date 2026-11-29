@@ -357,6 +357,34 @@ impl<const P: u64> FiniteField for Fp<P> {
     type Wide = u128;
 
     #[cfg(not(verify_lean))]
+    #[inline]
+    fn small_prime_coordinates() -> Option<(u32, impl Fn(&Self) -> u32, impl Fn(u32) -> Self)> {
+        if P > 256 {
+            return None;
+        }
+        let scale = const { Self::new(1).raw_storage() };
+        let inverse = const {
+            if Self::new(1).raw_storage() == 1 {
+                1
+            } else {
+                from_mont::<P>(1) as u32
+            }
+        };
+        Some((
+            P as u32,
+            move |v: &Self| {
+                let raw = v.raw_storage() as u32;
+                if inverse == 1 {
+                    raw
+                } else {
+                    (raw * inverse) % P as u32
+                }
+            },
+            move |sum| Self::from_raw_storage((u64::from(sum) * scale) % P),
+        ))
+    }
+
+    #[cfg(not(verify_lean))]
     fn small_field_coordinates(
         &self,
     ) -> Option<(

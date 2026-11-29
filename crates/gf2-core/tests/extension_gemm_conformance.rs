@@ -36,6 +36,10 @@ use gf2_core::{gfp, gfpn};
 mod common;
 use common::{Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
 
+#[path = "support/carrier_families.rs"]
+mod carriers;
+use carriers::{Gf243, Gf343, Gf49A, Gf961};
+
 #[path = "support/quotient_fields.rs"]
 #[allow(dead_code)]
 mod test_fields;
@@ -210,13 +214,6 @@ impl ExtConfig for Fp7Beta3 {
 }
 type Gf49Tower = QuadraticExt<Fp7Beta3>;
 
-/// $x^2 + 6x + 3$ over $\mathbb{F}_7$, the comparison grid's presentation.
-struct Gf49A;
-impl ConstQuotientConfig<2> for Gf49A {
-    type BaseField = Fp<7>;
-    const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(6)];
-}
-
 /// $x^2 + x + 3$ over $\mathbb{F}_7$: a second irreducible modulus of degree 2.
 struct Gf49B;
 impl ConstQuotientConfig<2> for Gf49B {
@@ -230,13 +227,6 @@ struct P62Sq;
 impl ConstQuotientConfig<2> for P62Sq {
     type BaseField = Fp<P62>;
     const MODULUS: [Fp<P62>; 2] = [Fp::new(2), Fp::new(1)];
-}
-
-/// $x^5 + 2x + 1$ over $\mathbb{F}_3$, exercising the recursive Karatsuba.
-struct Gf243;
-impl ConstQuotientConfig<5> for Gf243 {
-    type BaseField = Fp<3>;
-    const MODULUS: [Fp<3>; 5] = [Fp::new(1), Fp::new(2), Fp::new(0), Fp::new(0), Fp::new(0)];
 }
 
 /// $x + 4$ over $\mathbb{F}_7$: relative degree 1.
@@ -399,17 +389,6 @@ impl ConstQuotientConfig<4> for P62Fourth {
     const MODULUS: [Fp<P62>; 4] = [Fp::new(2), Fp::new(1), Fp::new(0), Fp::new(0)];
 }
 
-/// The remaining presentations of the comparison grid of `@/issue/47c1538f`.
-struct Gf343;
-impl ConstQuotientConfig<3> for Gf343 {
-    type BaseField = Fp<7>;
-    const MODULUS: [Fp<7>; 3] = [Fp::new(4), Fp::new(0), Fp::new(6)];
-}
-struct Gf961;
-impl ConstQuotientConfig<2> for Gf961 {
-    type BaseField = Fp<31>;
-    const MODULUS: [Fp<31>; 2] = [Fp::new(3), Fp::new(29)];
-}
 const M31: u64 = (1 << 31) - 1;
 struct M31Sq;
 impl ConstQuotientConfig<2> for M31Sq {

@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Refuses host-local paths and repository paths that do not resolve.
 
-Enforces `@/inv/resolvable-references` over tracked text. Text is searched for
+Enforces `@/inv/resolvable-references`. The CI contract and hosted job run
+`--scope repository` on tracked text outside the store. Tracker snapshots run
+`--scope tracker` under the store lock, before staging, and refuse faults in
+files they would stage. Each scope selects the files that hold references.
+Both scopes use the two trees for reference resolution and writer discovery
+when the store is mounted. Text is searched for
 paths under the repository's top-level directories, relative and inline paths,
 links, Cargo path dependencies and Rust includes. A JSON, TOML or YAML file is
 also parsed: a string under a path-named member (`DATA_PATH_MEMBER`) shaped
@@ -57,13 +62,10 @@ identifier of the projection between the `jit:invariants` markers of
 
 A tracker reference is a path under `.jit/` named in text. The data root is
 `JIT_DATA_DIR` when set, otherwise `.jit` under the repository root. A linked
-worktree has no store of its own: a plain run there checks no tracker prose,
-refuses a `.jit` of the worktree's own as a stale or worktree-local store, and
-its no-store note names the `scripts/tracker-env` form, which sets
-`JIT_DATA_DIR` to the primary checkout's store. Through that form the
-shared store's prose is judged against the worktree's own tree, which can be
-older than the store: merge `main` first. The CI contract's plain run in
-a worktree thus judges the code tree alone, not the shared store's state.
+worktree has no store of its own and refuses a worktree-local `.jit`.
+`scripts/tracker-env` sets `JIT_DATA_DIR` to the primary checkout's store.
+Through that form, including in a snapshot, shared store prose is judged
+against the invoking worktree's tree, which can be older than the store.
 The store is mounted when the data root holds `index.json`. The files of the store
 are the tracked and the untracked unignored files of the git repository that
 contains the data root, whether that is the code repository or the store's own.
@@ -72,10 +74,10 @@ ignore rules of the store's repository cover; the code repository's ignore
 rules excuse no tracker reference. Equivalent spellings, with `.` and `..`
 components crossing into or out of `.jit/`, normalize to one path and so use
 the same files and ignore rules. Without a store,
-as on a fresh clone or a CI runner, tracker references pass and the checker
-prints how many it left unchecked; every other check runs.
+as on a fresh clone or a CI runner, repository scope counts the tracker
+references it leaves unchecked. Tracker scope requires a mounted store.
 
-The files of the mounted store are scanned as `.jit/` paths wherever the data
+Tracker scope scans mounted store files as `.jit/` paths wherever the data
 root lies, including outside a linked worktree. Issue records are checked under
 their exception entries whichever repository tracks them. In an issue record, a
 tracker path in prose or a document entry resolves only against the mounted
@@ -124,11 +126,13 @@ from pathlib import Path
 EXCEPTIONS = "scripts/reference-exceptions.toml"
 MAX_TEXT_BYTES = 4 * 1024 * 1024
 HOST_LOCAL = re.compile(
-    r"(?<![\w.*?\]}>.-])(?:/home/[a-z_][\w-]*/|/Users/[A-Za-z]\w*/|/run/user/\d"
+    r"(?:(?<![\w.*?\]}>.-])(?:/home/[a-z_][\w-]*/|/Users/[A-Za-z]\w*/|/run/user/\d"
     r"|/(?:mnt|root|data|scratch|var/tmp)/\w)"
     # The toolchain's own directories exist wherever the toolchain does.
-    r"|(?<![\w.])(?:~|\$HOME|\$\{HOME\})/(?!\.cargo\b|\.rustup\b|\.elan\b)[\w.]"
+    r"|(?<![\w.])(?:~|\$HOME|\$\{HOME\})/(?!\.cargo\b|\.rustup\b|\.elan\b)[\w.])"
+    r"[\w./+=-]*"
 )
+HOST_LOCAL_FAULT = "host-local path "
 # Every /tmp citation needs a writer or lock on its own line.
 TEMP_PATH = re.compile(r"(?<![\w.-])/tmp(?![\w.-])(?:/[\w.+=-]+(?:/[\w.+=-]+)*)?/?")
 TEMP_WRITER = re.compile(
@@ -359,12 +363,11 @@ def faults_in(
                 if name not in invariants
             ]
         before = line
-        if HOST_LOCAL.search(line):
-            faults.append(f"{path}:{number}: host-local path")
-        elif prose and any(
-            not _temp_written(line, m) for m in TEMP_PATH.finditer(line)
-        ):
-            faults.append(f"{path}:{number}: host-local path")
+        host = HOST_LOCAL.search(line)
+        if host is None and prose:
+            host = next((m for m in TEMP_PATH.finditer(line) if not _temp_written(line, m)), None)
+        if host:
+            faults.append(f"{path}:{number}: {HOST_LOCAL_FAULT}{_trimmed(host[0])}")
         for match in REPOSITORY_PATH.finditer(line):
             if _within(match.span(1), spans):
                 continue
@@ -1131,7 +1134,8 @@ def excepted(
     `removed` holds paths deleted in checkout history and their directories; such a
     path is not to come. A `history` entry exempts no fault (`history`).
     """
-    path, target = fault.split(":", 1)[0], fault.rsplit(": ", 1)[1]
+    location, target = fault.rsplit(": ", 1)
+    path = location.rsplit(":", 1)[0]
     for entry in exceptions:
         if "history" in entry:
             continue
@@ -1140,7 +1144,8 @@ def excepted(
             if planned is None:
                 return True
             if (
-                _canonical(target)
+                not target.startswith(HOST_LOCAL_FAULT)
+                and _canonical(target)
                 and target.startswith(tuple(planned))
                 and target.rstrip("/") not in removed
                 and _open_issue(root, path, text)
@@ -1179,7 +1184,8 @@ def data_root(root: Path, environ=os.environ) -> Path:
     if local.exists():
         raise SystemExit(
             "check-references: the linked worktree holds a .jit of its own, a stale or "
-            "worktree-local store; remove it or run `scripts/tracker-env python3 scripts/check-references.py`"
+            "worktree-local store; remove it or run "
+            "`scripts/tracker-env python3 scripts/check-references.py --scope repository`"
         )
     return local
 
@@ -1342,14 +1348,19 @@ def scan(
     return faults
 
 
-def check(root: Path, data: Path | None = None, notes: list[str] | None = None) -> list[str]:
-    """Faults of the checkout at `root` with the store at the data root `data`.
+def check(
+    root: Path, data: Path | None = None, notes: list[str] | None = None, *, scope: str | None = None,
+) -> list[str]:
+    """Faults in `scope` of the checkout at `root` with the store at `data`.
 
-    `notes` receives the counts of what the checker left unchecked.
+    `notes` receives the counts of what the checker left unchecked. The
+    self-test uses `None` to compare scoped results with the full scan.
     """
     data = data_root(root) if data is None else data
     notes = [] if notes is None else notes
     store = Store(data)
+    if scope == "tracker" and not store.mounted:
+        raise SystemExit(f"check-references: no tracker store at {data} (missing {STORE_INDEX})")
     tracked = git(root, "ls-files", "-z").split("\0")[:-1]
     files = {path: root / path for path in tracked}
     if store.mounted:
@@ -1366,8 +1377,15 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
     configuration = tomllib.loads(config.read_text()) if config.exists() else {}
     exceptions = configuration.get('exception', [])
     helpers = configuration.get('writer_helpers', {})
+
+    def in_scope(path: str) -> bool:
+        return scope is None or scope == ("tracker" if _tracker(path) else "repository")
+
     texts = {}
     for path, file in files.items():
+        # Sources in either tree can establish that an evidence name is written.
+        if not in_scope(path) and not path.endswith(WRITER_SUFFIXES):
+            continue
         if file.is_symlink() or not file.is_file():
             continue
         if file.stat().st_size > MAX_TEXT_BYTES:
@@ -1380,7 +1398,7 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
     invariants = invariant_ids(root)
     removed = removed_paths(root)
     trees = Trees(root)
-    faults = writer_helper_faults(texts, helpers)
+    faults = writer_helper_faults(texts, helpers) if in_scope(EXCEPTIONS) else []
 
     def is_ignored(target: str) -> bool:
         # The code repository's rules never excuse a tracker reference, and
@@ -1389,6 +1407,8 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
             return False
         return store.ignored(target) if _tracker(target) else ignored(root, target)
     for path, text in texts.items():
+        if not in_scope(path):
+            continue
         found = scan(
             path,
             text,
@@ -1405,7 +1425,7 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
             fault for fault in dict.fromkeys(found)
             if not excepted(root, fault, exceptions, removed, text=text)
             and not (
-                not (target := fault.rsplit(": ", 1)[1]).startswith("@/")
+                not (target := fault.rsplit(": ", 1)[1]).startswith(("@/", HOST_LOCAL_FAULT))
                 and ("/" in target or not _evidence_kind(target))
                 and is_ignored(target)
             )
@@ -1415,6 +1435,7 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
             if (
                 _qualified_prose(path)
                 and not location.endswith(":0")
+                and not target.startswith(HOST_LOCAL_FAULT)
                 and not _tracker(target)
                 and target in removed
             ):
@@ -1425,7 +1446,8 @@ def check(root: Path, data: Path | None = None, notes: list[str] | None = None) 
         notes.append(
             f"check-references: {len(known.tracker)} tracker reference(s) left unchecked: "
             "no store index at the data root"
-            + ("; a linked worktree runs it as `scripts/tracker-env python3 scripts/check-references.py`"
+            + ("; a linked worktree runs it as "
+               "`scripts/tracker-env python3 scripts/check-references.py --scope repository`"
                if linked_worktree(root) else "")
         )
     return faults
@@ -1508,7 +1530,7 @@ def self_test() -> None:
         "src/read.py": 'open(out / "read-open.log", "r")',
     }), "a read-mode open must not excuse a citation"
     assert faults_in("docs/page.md", "see /tmp/cache/config.json", set()) == [
-        "docs/page.md:1: host-local path"
+        "docs/page.md:1: host-local path /tmp/cache/config.json"
     ], "all cited /tmp paths are host-local"
     for line in ("crates/*/data/tuning-profiles/", "experiments/<name>/data/x.json"):
         assert not any("host-local path" in fault
@@ -1672,8 +1694,9 @@ def self_test() -> None:
     assert not any(f.endswith((": docs", ": dev/$template", "x.pdf")) for f in faults), faults
     assert sum("host-local" in f for f in faults) == 6, faults
     assert {f for f in faults if f.startswith("docs/temp.md")} == {
-        "docs/temp.md:1: host-local path", "docs/temp.md:2: host-local path",
-        "docs/temp.md:5: host-local path"}, faults
+        "docs/temp.md:1: host-local path /tmp/bench/run.csv",
+        "docs/temp.md:2: host-local path /var/tmp/alice/run.json",
+        "docs/temp.md:5: host-local path /tmp/charon"}, faults
     assert sum("tilde.md" in f for f in faults) == 1, faults
     assert [f for f in faults if "dot-root.md" in f] == ["docs/dot-root.md:1: .jit/absent.toml"], faults
     assert not any(f.startswith("docs/listed-") for f in faults), faults
@@ -1741,6 +1764,7 @@ def self_test() -> None:
     ], faults
     assert not any("absent_outside.rs" in f for f in faults), faults
     layout_self_test()
+    scope_self_test()
     worktree_self_test()
     linked_target_self_test()
 
@@ -2333,6 +2357,59 @@ def layout_self_test() -> None:
     assert data_root(root, {"JIT_DATA_DIR": "/shared/.jit"}) == Path("/shared/.jit")
 
 
+def scope_self_test() -> None:
+    """Each scope preserves its part of the unscoped verdict."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "code"
+        root.mkdir()
+        git(root, "init", "-q", "-b", "main")
+        (root / "README.md").write_text(
+            ".jit/index.json and .jit/missing.json\n"
+            "docs/missing.md and `tracker-writes.log`\n"
+        )
+        (root / "writer.py").write_text('open("code-writes.log", "w")')
+        _commit(root, "code")
+        data = Path(directory) / "store"
+        data.mkdir()
+        git(data, "init", "-q", "-b", "main")
+        (data / STORE_INDEX).write_text("{}")
+        (data / "record.md").write_text("docs/other-missing.md and `code-writes.log`\n")
+        (data / "writer.py").write_text('open("tracker-writes.log", "w")')
+        _commit(data, "store")
+
+        def run(*args: str, mounted: bool = True) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-B", str(Path(__file__).resolve()), *args], cwd=root,
+                env={**os.environ, "JIT_DATA_DIR": str(data if mounted else root / STORE)},
+                capture_output=True, text=True,
+            )
+
+        repository = run("--scope", "repository")
+        tracker = run("--scope", "tracker")
+        assert repository.returncode == tracker.returncode == 1, (repository, tracker)
+        repo_faults = repository.stdout.splitlines()[:-1]
+        tracker_faults = tracker.stdout.splitlines()[:-1]
+        assert repo_faults == ["README.md:1: .jit/missing.json", "README.md:2: docs/missing.md"], repository
+        assert tracker_faults == [".jit/record.md:1: docs/other-missing.md"], tracker
+        assert sorted(repo_faults + tracker_faults) == sorted(check(root, data))
+        absent = run("--scope", "repository", mounted=False)
+        assert absent.returncode == 1 and absent.stdout.splitlines() == [
+            "README.md:2: tracker-writes.log", "README.md:2: docs/missing.md",
+            "check-references: 2 tracker reference(s) left unchecked: no store index at the data root",
+            "check-references: 2 fault(s)",
+        ], absent
+        absent = run("--scope", "tracker", mounted=False)
+        assert absent.returncode != 0 and str(root / STORE) in absent.stderr, absent
+        for args in ((), ("--scope",), ("--scope", "unknown")):
+            invalid = run(*args)
+            assert invalid.returncode == 2 and "usage:" in invalid.stderr, invalid
+            assert "{repository,tracker}" in invalid.stderr, invalid
+
+        (data / "issues").mkdir()
+        (data / "issues/broken.json").write_text("malformed")
+        assert run("--scope", "repository").stdout == repository.stdout
+
+
 def worktree_self_test() -> None:
     """A plain run gives guidance, and `JIT_DATA_DIR` mounts the shared store."""
     with tempfile.TemporaryDirectory() as directory:
@@ -2381,7 +2458,7 @@ def worktree_self_test() -> None:
         assert data_root(linked, {}) == linked / ".jit", data_root(linked, {})
         assert data_root(linked, {"JIT_DATA_DIR": str(data)}) == data
         plain = subprocess.run(
-            [sys.executable, "-B", str(Path(__file__).resolve())],
+            [sys.executable, "-B", str(Path(__file__).resolve()), "--scope", "repository"],
             cwd=linked, env={**os.environ, "JIT_DATA_DIR": ""}, capture_output=True, text=True,
         )
         assert plain.returncode == 0 and "scripts/tracker-env" in plain.stdout, plain
@@ -2411,14 +2488,17 @@ def worktree_self_test() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--self-test", action="store_true")
-    if parser.parse_args().self_test:
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--scope", choices=("repository", "tracker"))
+    mode.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
         self_test()
         print("check-references: self-test ok")
         return 0
     root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").removesuffix("\n"))
     notes = []
-    faults = check(root, data_root(root), notes)
+    faults = check(root, data_root(root), notes, scope=args.scope)
     for fault in faults:
         print(fault)
     for note in notes:
