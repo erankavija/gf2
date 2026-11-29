@@ -2037,6 +2037,11 @@ impl<const P: u64> PackedFpMatrix<P> {
                 MEDIUM_A_SCRATCH.with_borrow_mut(|packed| {
                     packed.clear();
                     packed.extend(x.iter().map(|v| v.raw_storage() as u16));
+                    if let [cell] = out {
+                        *cell = fp_medium_try_dot_packed(data, packed)
+                            .expect("packed medium-prime matrix has an AVX2 dot kernel");
+                        return;
+                    }
                     MEDIUM_OUT_SCRATCH.with_borrow_mut(|sums| {
                         sums.resize(*m, 0);
                         row_panel(packed, data, P as u16, sums);
