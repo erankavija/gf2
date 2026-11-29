@@ -6,7 +6,8 @@
 #![cfg(feature = "test-support")]
 
 use gf2_core::gf2m::wide::{
-    clmul_wide, clmul_wide_slice, force_scalar_clmul_wide, last_clmul_wide_lane, PORTABLE_LANE,
+    clmul_wide, clmul_wide_slice, clmul_wide_slice_portable, force_scalar_clmul_wide,
+    last_clmul_wide_lane, PORTABLE_LANE,
 };
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
 use std::sync::Mutex;
@@ -123,14 +124,25 @@ fn pairs<const N: usize>(seed: u64) -> Vec<([u64; N], [u64; N])> {
     all
 }
 
+fn polynomial_degree(words: &[u64]) -> Option<usize> {
+    let i = words.iter().rposition(|&word| word != 0)?;
+    Some(64 * i + words[i].ilog2() as usize)
+}
+
 /// Asserts that both public entry points agree with the oracle at width `N`,
 /// over the complete `M == 2 * N`-word output, and that the slice form's
 /// XOR-accumulating contract holds on a dirty destination.
-fn check_public_product<const N: usize, const M: usize>(seed: u64) {
-    for (a, b) in pairs::<N>(seed) {
+fn check_public_product<const N: usize, const M: usize>() {
+    let check = |(a, b): ([u64; N], [u64; N])| {
         let expected = bitwise_product::<N>(&a, &b);
 
         let owned = clmul_wide::<N, M>(&a, &b);
+        let mut portable = [0u64; M];
+        clmul_wide_slice_portable(&a, &b, &mut portable);
+        assert_eq!(owned, portable);
+        assert_eq!(owned, clmul_wide::<N, M>(&b, &a));
+        let degree = polynomial_degree(&a).zip(polynomial_degree(&b));
+        assert_eq!(polynomial_degree(&owned), degree.map(|(a, b)| a + b));
         assert_eq!(
             owned.as_slice(),
             expected.as_slice(),
@@ -161,7 +173,13 @@ fn check_public_product<const N: usize, const M: usize>(seed: u64) {
             dirty, accumulated,
             "clmul_wide_slice::<{N}> did not XOR-accumulate for a={a:?}, b={b:?}"
         );
+    };
+    for pair in adversarial_pairs::<N>() {
+        check(pair);
     }
+    let words = proptest::array::uniform(proptest::prelude::any::<u64>());
+    let config = proptest::test_runner::Config::with_cases(RANDOM_PAIRS as u32);
+    proptest::proptest!(config, |(pair in (words, words))| check(pair));
 }
 
 /// The lane a width is required to run on when the host has the capability
@@ -290,14 +308,17 @@ impl Gf2mWideConfig<4> for Gf2m256Config {
 
 #[test]
 fn public_product_matches_the_oracle_at_every_width() {
-    check_public_product::<1, 2>(0x1C60_2857_0001);
-    check_public_product::<2, 4>(0x1C60_2857_0002);
-    check_public_product::<3, 6>(0x1C60_2857_0003);
-    check_public_product::<4, 8>(0x1C60_2857_0004);
-    check_public_product::<5, 10>(0x1C60_2857_0005);
-    check_public_product::<8, 16>(0x1C60_2857_0008);
-    check_public_product::<9, 18>(0x1C60_2857_0009);
-    check_public_product::<16, 32>(0x1C60_2857_0010);
+    let _guard = DISPATCH_LANE_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    check_public_product::<1, 2>();
+    check_public_product::<2, 4>();
+    check_public_product::<3, 6>();
+    check_public_product::<4, 8>();
+    check_public_product::<5, 10>();
+    check_public_product::<8, 16>();
+    check_public_product::<9, 18>();
+    check_public_product::<16, 32>();
 }
 
 #[test]

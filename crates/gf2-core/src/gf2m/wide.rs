@@ -1225,48 +1225,6 @@ mod tests {
         const MODULUS: [u64; 1] = [0x0000_8299];
     }
 
-    fn naive_gf2m_gemm<Cfg: Gf2mWideConfig<1>>(
-        a: &[Gf2mWide<1, Cfg>],
-        b: &[Gf2mWide<1, Cfg>],
-        m: usize,
-        k: usize,
-        n: usize,
-    ) -> Vec<Gf2mWide<1, Cfg>> {
-        let mut out = vec![<Gf2mWide<1, Cfg> as crate::field::ConstField>::zero(); m * n];
-        for i in 0..m {
-            for j in 0..n {
-                let mut acc = <Gf2mWide<1, Cfg> as crate::field::ConstField>::zero();
-                for ki in 0..k {
-                    acc += a[i * k + ki] * b[ki * n + j];
-                }
-                out[i * n + j] = acc;
-            }
-        }
-        out
-    }
-
-    fn build_test_matrix<Cfg: Gf2mWideConfig<1>>(
-        rows: usize,
-        cols: usize,
-        seed: u64,
-    ) -> Vec<Gf2mWide<1, Cfg>> {
-        let mask = if Cfg::M == 64 {
-            u64::MAX
-        } else {
-            (1u64 << Cfg::M) - 1
-        };
-        let mut out = Vec::with_capacity(rows * cols);
-        let mut x = seed;
-        for _ in 0..rows * cols {
-            x = x
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            let v = x & mask;
-            out.push(<Gf2mWide<1, Cfg>>::from_u64(v));
-        }
-        out
-    }
-
     /// Transpose `b` from row-major `(k, n)` to row-major `(n, k)` —
     /// the form `try_simd_gemm_classical` and the scalar fallback
     /// expect for the right-hand operand.
@@ -1284,29 +1242,95 @@ mod tests {
         b_t
     }
 
-    #[test]
-    fn test_scalar_panelized_gemm_fallback_matches_naive() {
-        fn check<Cfg: Gf2mWideConfig<1>>(m: usize, k: usize, n: usize, seed: u64) {
-            let a = build_test_matrix::<Cfg>(m, k, seed);
-            let b = build_test_matrix::<Cfg>(k, n, seed.wrapping_add(0x1234_5678));
-            let b_t = transpose_for_gemm::<Cfg>(&b, k, n);
-            let mut got = vec![<Gf2mWide<1, Cfg> as crate::field::ConstField>::zero(); m * n];
-            let used = Gf2mWide::<1, Cfg>::scalar_panelized_gemm_fallback_for_test(
-                &a, &b_t, m, k, n, &mut got,
-            );
-            assert!(used, "scalar fallback should run for m={m} k={k} n={n}");
-            let want = naive_gf2m_gemm::<Cfg>(&a, &b, m, k, n);
-            assert_eq!(got, want, "scalar fallback mismatch on m={m} k={k} n={n}");
+    fn check_panelized_product<Cfg: Gf2mWideConfig<1>>(
+        (m, k, n): (usize, usize, usize),
+        simd: Option<&gf2_kernels_simd::gf2m_gemm::Gf2mGemmFns>,
+        left: &[u32],
+        right: &[u32],
+    ) {
+        use crate::gf2m::barrett::{clmul, naive_reduce};
+        let degree = Cfg::M;
+        let modulus = (1u64 << degree) | Cfg::MODULUS[0];
+        let elements = |input: &[u32]| -> Vec<_> {
+            input
+                .iter()
+                .map(|&x| Gf2mWide::<1, Cfg>::from_u64(u64::from(x)))
+                .collect()
+        };
+        let a = elements(left);
+        let b = elements(right);
+        let mut expected = vec![0u64; m * n];
+        for i in 0..m {
+            for j in 0..n {
+                for ki in 0..k {
+                    expected[i * n + j] ^= naive_reduce(
+                        clmul(a[i * k + ki].words[0], b[ki * n + j].words[0]),
+                        modulus.into(),
+                        degree as u32,
+                    );
+                }
+            }
         }
-        check::<ScalarFallbackGf2m8Cfg>(4, 4, 4, 0xA1);
-        check::<ScalarFallbackGf2m8Cfg>(8, 16, 8, 0xA2);
-        check::<ScalarFallbackGf2m8Cfg>(13, 7, 11, 0xA3);
-        check::<ScalarFallbackGf2m16Cfg>(4, 4, 4, 0xB1);
-        check::<ScalarFallbackGf2m16Cfg>(8, 16, 8, 0xB2);
-        check::<ScalarFallbackGf2m16Cfg>(11, 9, 13, 0xB3);
-        check::<ScalarFallbackGf2m32Cfg>(4, 4, 4, 0xC1);
-        check::<ScalarFallbackGf2m32Cfg>(8, 16, 8, 0xC2);
-        check::<ScalarFallbackGf2m32Cfg>(7, 11, 9, 0xC3);
+
+        let b_t = transpose_for_gemm(&b, k, n);
+        let mut scalar = vec![Gf2mWide::<1, Cfg>::zero(); m * n];
+        assert!(Gf2mWide::scalar_panelized_gemm_fallback_for_test(
+            &a,
+            &b_t,
+            m,
+            k,
+            n,
+            &mut scalar
+        ));
+        let scalar: Vec<_> = scalar.iter().map(|x| x.words[0]).collect();
+        assert_eq!(scalar, expected, "scalar degree {degree}, {m} x {k} x {n}");
+
+        if let Some(fns) = simd {
+            let a: Vec<_> = a.iter().map(|x| x.words[0]).collect();
+            let b: Vec<_> = b.iter().map(|x| x.words[0]).collect();
+            let mu = crate::gf2m::barrett::BarrettReducer::new(modulus.into(), degree as u32).mu()
+                as u64;
+            let mut product = vec![0; m * n];
+            (fns.gemm_fn)(&a, &b, &mut product, m, k, n, mu, modulus, degree as u32);
+            assert!(product.iter().all(|&x| x < 1 << degree));
+            assert_eq!(product, expected, "SIMD degree {degree}, {m} x {k} x {n}");
+        }
+    }
+
+    #[test]
+    fn prop_panelized_gemm_matches_scalar_dot_products() {
+        use proptest::prelude::*;
+
+        #[cfg(feature = "simd")]
+        let simd = crate::simd::maybe_gf2m_gemm();
+        #[cfg(not(feature = "simd"))]
+        let simd: Option<&gf2_kernels_simd::gf2m_gemm::Gf2mGemmFns> = None;
+
+        println!("implementation: scalar panelized GEMM");
+        if let Some(fns) = simd {
+            println!("implementation: {}", fns.name);
+        }
+        let check = |shape, left: &[u32], right: &[u32]| {
+            check_panelized_product::<ScalarFallbackGf2m8Cfg>(shape, simd, left, right);
+            check_panelized_product::<ScalarFallbackGf2m16Cfg>(shape, simd, left, right);
+            check_panelized_product::<ScalarFallbackGf2m32Cfg>(shape, simd, left, right);
+        };
+        let mut rng = crate::rng::Lcg::new(0x1234_5678);
+        let mut words = |len: usize| (0..len).map(|_| rng.next_u32()).collect::<Vec<_>>();
+        for (m, k, n) in [(4, 4, 4), (8, 16, 8), (5, 7, 4), (4, 7, 5), (13, 7, 11)] {
+            check((m, k, n), &words(m * k), &words(k * n));
+        }
+
+        let cases = (0usize..=13, 0usize..=16, 0usize..=13).prop_flat_map(|(m, k, n)| {
+            (
+                Just((m, k, n)),
+                proptest::collection::vec(any::<u32>(), m * k),
+                proptest::collection::vec(any::<u32>(), k * n),
+            )
+        });
+        proptest!(ProptestConfig::with_cases(64), |((shape, left, right) in cases)| {
+            check(shape, &left, &right);
+        });
     }
 
     #[test]
