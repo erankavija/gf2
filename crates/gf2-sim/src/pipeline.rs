@@ -107,7 +107,7 @@ impl Pipeline {
     ///
     /// Every SNR point checkpoints to `config.checkpoint_dir` at the
     /// `heartbeat_every_frames` cadence, at the SNR boundary, and on
-    /// SIGINT/SIGTERM. On the hybrid CPU+GPU path the in-flight GPU batches
+    /// SIGINT. On the hybrid CPU+GPU path the in-flight GPU batches
     /// are drained per stream
     /// ([`Scheduler::drain_for_checkpoint`](crate::Scheduler::drain_for_checkpoint))
     /// before every flush. With `resume`, existing checkpoints in

@@ -109,7 +109,7 @@ impl StreamInFlight {
 ///
 /// `results.per_point` holds one [`SnrPointResult`] per SNR point reached, in
 /// sweep order; when `interrupted` is `true` the sweep stopped early on
-/// SIGINT/SIGTERM and the **last** entry is the interrupted point's partial
+/// an interrupt request and the **last** entry is the interrupted point's partial
 /// aggregate. If the point completed at least one heartbeat round before the
 /// interrupt, its latest heartbeat checkpoint is on disk and resume continues
 /// from it; if the interrupt landed before the first round committed, no
@@ -120,7 +120,7 @@ impl StreamInFlight {
 pub struct CheckpointedSweep {
     /// The per-SNR-point aggregates for every point reached.
     pub results: SimulationResults,
-    /// `true` if the sweep stopped early on SIGINT/SIGTERM.
+    /// `true` if the sweep stopped early on an interrupt request.
     pub interrupted: bool,
 }
 

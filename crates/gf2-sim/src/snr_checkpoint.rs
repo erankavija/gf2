@@ -415,7 +415,7 @@ impl CheckpointReader {
     }
 }
 
-/// Process-wide SIGINT/SIGTERM interrupt flag, lazily installing the `ctrlc`
+/// Process-wide SIGINT interrupt flag, lazily installing the `ctrlc`
 /// handler on first access.
 static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
@@ -441,14 +441,14 @@ pub fn clear_interrupt() {
     interrupted_flag().store(false, Ordering::SeqCst);
 }
 
-/// Returns `true` if SIGINT/SIGTERM was received since the last
-/// [`clear_interrupt`].
+/// Returns `true` if SIGINT or [`request_interrupt`] set the flag since the
+/// last [`clear_interrupt`].
 #[must_use]
 pub fn is_interrupted() -> bool {
     interrupted_flag().load(Ordering::SeqCst)
 }
 
-/// Requests a graceful interrupt, with the effect of a SIGINT/SIGTERM.
+/// Requests a graceful interrupt, with the effect of SIGINT.
 ///
 /// [`run_snr_point_checkpointed`] and [`run_sweep_checkpointed`] observe the
 /// request at the next chunk boundary, after the chunk's checkpoint is
@@ -490,7 +490,7 @@ pub struct CheckpointedRun {
     pub counters: WorkerCounters,
     /// `true` if the point reached `target_errors` or `max_frames`.
     pub completed: bool,
-    /// `true` if the run stopped early on SIGINT/SIGTERM.
+    /// `true` if the run stopped early on an interrupt request.
     pub interrupted: bool,
 }
 
@@ -634,7 +634,7 @@ pub struct SweepRun {
     /// One [`CheckpointedRun`] per SNR point that was run or loaded, in
     /// SNR-point order, ending at the interrupted point if any.
     pub per_point: Vec<CheckpointedRun>,
-    /// `true` if the sweep stopped early on SIGINT/SIGTERM.
+    /// `true` if the sweep stopped early on an interrupt request.
     pub interrupted: bool,
 }
 

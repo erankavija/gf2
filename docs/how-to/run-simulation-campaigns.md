@@ -115,9 +115,11 @@ cargo run -p dvb-t2-awgn --release --bin dvb_t2_awgn_campaign -- \
 ```
 
 It writes `checkpoints/snr_<index>.json` under `--output-dir` at each SNR
-boundary and every `--heartbeat-frames` frames within a point. SIGINT flushes
-the in-progress checkpoint and ends the run. Repeat the same command with
-`--resume` to continue. The checkpoints carry the BLAKE3 identity that
+boundary and every `--heartbeat-frames` frames within a point. SIGINT lets
+in-flight work reach a checkpoint boundary before the sweep stops. SIGTERM
+ends the process without requesting a flush. Repeat the same command with
+`--resume` to continue from the last checkpoint on disk. The checkpoints
+carry the BLAKE3 identity that
 [`pipeline_config_hash`](../../crates/gf2-sim/src/snr_checkpoint.rs) defines
 over the run configuration and the link, and a resume whose identity differs
 fails with a configuration-hash mismatch. The identity excludes

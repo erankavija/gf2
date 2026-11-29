@@ -29,8 +29,8 @@ use rand_chacha::ChaCha20Rng;
 static JSONL_WRITE_LOCK: Mutex<()> = Mutex::new(());
 use std::time::{Duration, Instant};
 
-/// Set by the `ctrlc` handler on SIGINT or SIGTERM; the simulation loops poll
-/// it and exit after flushing a checkpoint.
+/// The `ctrlc` handler sets this flag on SIGINT. SIGTERM ends the process
+/// without requesting a checkpoint.
 #[cfg(feature = "sim-observability")]
 static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
@@ -989,7 +989,7 @@ impl SimulationRunner {
     /// `config.max_frames` transmitted bits; `max_decoder_iterations` and
     /// `heartbeat_every_frames` are unused. With `sim-observability`, a
     /// checkpoint is written per completed SNR point, completed points are
-    /// skipped on resume, and SIGINT or SIGTERM exits the process at the next
+    /// skipped on resume, and SIGINT exits the process at the next
     /// SNR boundary.
     ///
     /// Returns one [`SimulationResult`] per entry of `config.eb_n0_range_db`
@@ -2521,7 +2521,7 @@ impl SimulationRunner {
     /// `heartbeat_every_frames` is unused, since the per-worker
     /// [`rand::rngs::StdRng`] has no stream seek
     /// ([`SimulationRunner::run_coded_iterative`] resumes within a point). On
-    /// SIGINT or SIGTERM, workers that have not started skip their point and
+    /// SIGINT, workers that have not started skip their point and
     /// the process exits non-zero once the running ones finish.
     ///
     /// Results are in the order of `config.eb_n0_range_db`.
