@@ -603,6 +603,7 @@ fn spawn_sweep(args: &[&str]) -> std::process::Child {
         .expect("checkpoint_sweep must spawn")
 }
 
+#[cfg(unix)]
 fn spawn_sweep_piped(args: &[&str]) -> std::process::Child {
     std::process::Command::new(env!("CARGO_BIN_EXE_checkpoint_sweep"))
         .args(args)
@@ -631,6 +632,7 @@ fn run_full_sweep(dir: &Path, channel: &str, snr_points: usize, max_frames: u64,
     assert!(status.success(), "full sweep must exit 0, got {status}");
 }
 
+#[cfg(unix)]
 fn completed_count(dir: &Path) -> usize {
     load_all_normalized(dir)
         .iter()
