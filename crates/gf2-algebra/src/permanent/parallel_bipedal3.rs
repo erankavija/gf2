@@ -2,18 +2,13 @@
 //! [`permanent_bipedal3_parallel`] reads its chunk length from
 //! [`permanent_chunk_len`].
 
-use gf2_core::gfp::Fp;
-use rayon::prelude::*;
-
-use crate::gray::gray_code_index_to_subset;
 use crate::packed::bipedal3::{Bipedal3, Bipedal3Matrix};
-use crate::packed::PackedField;
-use crate::packed::PackedFieldVec;
+use crate::parallel::permanent_blocks;
+use gf2_core::gfp::Fp;
 
 pub use super::CHUNK_SUBSETS;
 
-/// Returns the Gray-code chunk length [`permanent_bipedal3_parallel`] passes
-/// to [`permanent_bipedal3_parallel_with_chunk`].
+/// Returns the configured Gray-code chunk length for parallel permanents.
 ///
 /// Reads [`crate::tuning::AlgebraTuning::permanent`]'s
 /// [`crate::tuning::PermanentSelectors::gray_chunk_subsets`] once per call.
@@ -175,94 +170,19 @@ pub fn permanent_bipedal3_parallel_with_chunk(mat: &Bipedal3Matrix, chunk_subset
     #[cfg(any(test, feature = "test-support"))]
     LAST_EFFECTIVE_CHUNK.store(chunk_subsets, std::sync::atomic::Ordering::SeqCst);
 
-    // 0×0: one (empty) permutation, product = 1.
-    if n == 0 {
-        return Fp::<3>::new(1);
-    }
-
-    // Lane i of columns[j] holds A[i,j] for i in 0..n; lanes n..63 are 0.
-    let columns: Vec<Bipedal3> = (0..n)
-        .map(|j| {
-            let col_vec = mat.column(j);
-            let mut col = Bipedal3::zero();
-            for i in 0..n {
-                col = col.with_lane(i, col_vec.get(i));
-            }
-            col
-        })
-        .collect();
-
-    let total_subsets = (1u64 << n) - 1; // count of non-empty subsets
-
-    // Each chunk covers [chunk_start, chunk_end) of the Gray-code index space
-    // 1..=total_subsets. F_3 addition is commutative and associative, so the
-    // reduce is independent of rayon's scheduling.
-    let partial_total: Fp<3> = (1..=total_subsets)
-        .step_by(chunk_subsets)
-        .par_bridge()
-        .map(|chunk_start| {
-            process_chunk(
-                &columns,
-                n,
-                chunk_start,
-                chunk_start
-                    .saturating_add(chunk_subsets as u64)
-                    .min(total_subsets + 1),
-            )
-        })
-        .reduce(|| Fp::<3>::new(0), |a, b| a + b);
+    let result = permanent_blocks(
+        n,
+        chunk_subsets,
+        |j| mat.column(j),
+        Bipedal3::fold_mul_first_n,
+    );
 
     #[cfg(any(test, feature = "test-support"))]
-    record_effective_partition(total_subsets, chunk_subsets);
-
-    // Outer (-1)^n factor from Ryser's formula.
-    if n % 2 == 1 {
-        -partial_total
-    } else {
-        partial_total
-    }
-}
-
-/// Partial Ryser sum over the Gray-code indices `[start, end)`, `start ≥ 1`,
-/// for `n` active lanes per column word.
-fn process_chunk(columns: &[Bipedal3], n: usize, start: u64, end: u64) -> Fp<3> {
-    // g(start) = start ^ (start >> 1) is the bitmask of columns in the subset.
-    let start_mask = gray_code_index_to_subset(start);
-    let mut col_sum = Bipedal3::zero();
-    for (j, &col) in columns.iter().enumerate().take(n) {
-        if (start_mask >> j) & 1 == 1 {
-            col_sum = col_sum.add(col);
-        }
+    if n != 0 {
+        record_effective_partition((1u64 << n) - 1, chunk_subsets);
     }
 
-    let mut subset_size: usize = start_mask.count_ones() as usize;
-
-    let term = col_sum.fold_mul_first_n(n);
-    let mut partial = if subset_size % 2 == 1 { -term } else { term };
-
-    // Step k flips column trailing_zeros(k); bit `flip` of g(k) gives add vs sub.
-    for k in (start + 1)..end {
-        let flip = k.trailing_zeros() as usize;
-        let g_k = k ^ (k >> 1);
-        let parity: i8 = if ((g_k >> flip) & 1) == 1 { 1 } else { -1 };
-
-        if parity == 1 {
-            subset_size += 1;
-            col_sum = col_sum.add(columns[flip]);
-        } else {
-            subset_size -= 1;
-            col_sum = col_sum.sub(columns[flip]);
-        }
-
-        let term = col_sum.fold_mul_first_n(n);
-        if subset_size % 2 == 1 {
-            partial = partial - term;
-        } else {
-            partial += term;
-        }
-    }
-
-    partial
+    result
 }
 
 #[cfg(test)]

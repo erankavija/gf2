@@ -10,6 +10,11 @@ mod tests {
     use gf2_algebra::permanent::{permanent_bipedal5, permanent_bipedal7};
     use gf2_core::gfp::Fp;
 
+    #[cfg(feature = "parallel")]
+    use gf2_algebra::permanent::{
+        permanent_bipedal5_parallel_with_chunk, permanent_bipedal7_parallel_with_chunk,
+    };
+
     /// Parse the CAS CSV and return `(q, n, row_major_entries, expected)` for
     /// every data row (non-comment, non-header lines).
     fn parse_csv(csv: &str) -> Vec<(u64, usize, Vec<u64>, u64)> {
@@ -79,6 +84,12 @@ mod tests {
                 got.value(),
                 exp.value(),
             );
+            #[cfg(feature = "parallel")]
+            assert_eq!(
+                permanent_bipedal5_parallel_with_chunk(&mat, 31),
+                exp,
+                "F_5 parallel CAS mismatch at row {idx}"
+            );
         }
     }
 
@@ -104,6 +115,12 @@ mod tests {
                  computed={}, expected={}",
                 got.value(),
                 exp.value(),
+            );
+            #[cfg(feature = "parallel")]
+            assert_eq!(
+                permanent_bipedal7_parallel_with_chunk(&mat, 31),
+                exp,
+                "F_7 parallel CAS mismatch at row {idx}"
             );
         }
     }

@@ -121,6 +121,48 @@ pub fn permanent_bipedal7_singleword(mat: &Packed7Matrix) -> Fp<7> {
     }
 }
 
+/// Computes the same permanent as [`permanent_bipedal7`] using Rayon Gray-code
+/// blocks of the configured [`super::parallel_bipedal3::permanent_chunk_len`].
+///
+/// The conservative chunk length is larger than the entire supported F7
+/// walk. Use [`permanent_bipedal7_parallel_with_chunk`] to choose smaller
+/// chunks without changing process tuning.
+///
+/// # Panics
+/// Panics if the matrix is not square or its order exceeds [`LANES`].
+/// # Complexity
+/// `O(n^2)` preparation and `O(n · 2^n)` total work, with independent
+/// chunks distributed across the workers.
+#[cfg(feature = "parallel")]
+pub fn permanent_bipedal7_parallel(mat: &Packed7Matrix) -> Fp<7> {
+    permanent_bipedal7_parallel_with_chunk(mat, super::parallel_bipedal3::permanent_chunk_len())
+}
+
+/// Computes the parallel permanent using at most `chunk_subsets` consecutive
+/// Gray-code subsets per block. Each block starts by reconstructing its
+/// initial subset. Results are identical across chunk sizes and worker counts.
+/// # Panics
+/// Panics if the matrix is not square, its order exceeds [`LANES`], or the chunk
+/// length is zero.
+/// # Complexity
+/// As [`permanent_bipedal7_parallel`], with `O(n)` setup per block.
+#[cfg(feature = "parallel")]
+pub fn permanent_bipedal7_parallel_with_chunk(mat: &Packed7Matrix, chunk_subsets: usize) -> Fp<7> {
+    let n = mat.cols();
+    assert_eq!(mat.rows(), n, "matrix must be square");
+    assert!(
+        n <= LANES,
+        "single-word path requires n <= {LANES}; got n = {n}"
+    );
+    assert!(chunk_subsets >= 1, "chunk_subsets must be >= 1");
+    crate::parallel::permanent_blocks(
+        n,
+        chunk_subsets,
+        |j| mat.column(j),
+        Packed7::fold_mul_first_n,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

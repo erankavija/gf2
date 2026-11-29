@@ -130,6 +130,40 @@ pub fn permanent_bipedal5_singleword(mat: &Packed5Matrix) -> Fp<5> {
     }
 }
 
+/// Computes the same permanent as [`permanent_bipedal5`] using Rayon Gray-code
+/// blocks of the configured [`super::parallel_bipedal3::permanent_chunk_len`].
+///
+/// # Panics
+/// Panics if the matrix is not square or its order exceeds 63.
+/// # Complexity
+/// `O(n^2)` preparation and `O(n · 2^n)` total work, with independent
+/// chunks distributed across the workers.
+#[cfg(feature = "parallel")]
+pub fn permanent_bipedal5_parallel(mat: &Packed5Matrix) -> Fp<5> {
+    permanent_bipedal5_parallel_with_chunk(mat, super::parallel_bipedal3::permanent_chunk_len())
+}
+
+/// Computes the parallel permanent using at most `chunk_subsets` consecutive
+/// Gray-code subsets per block. Each block starts by reconstructing its
+/// initial subset. Results are identical across chunk sizes and worker counts.
+/// # Panics
+/// Panics if the matrix is not square, its order exceeds 63, or the chunk length is zero.
+/// # Complexity
+/// As [`permanent_bipedal5_parallel`], with `O(n)` setup per block.
+#[cfg(feature = "parallel")]
+pub fn permanent_bipedal5_parallel_with_chunk(mat: &Packed5Matrix, chunk_subsets: usize) -> Fp<5> {
+    let n = mat.cols();
+    assert_eq!(mat.rows(), n, "matrix must be square");
+    assert!(n <= 63, "single-word path requires n <= 63; got n = {n}");
+    assert!(chunk_subsets >= 1, "chunk_subsets must be >= 1");
+    crate::parallel::permanent_blocks(
+        n,
+        chunk_subsets,
+        |j| mat.column(j),
+        Packed5::fold_mul_first_n,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
