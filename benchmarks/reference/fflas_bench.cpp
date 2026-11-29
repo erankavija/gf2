@@ -16,6 +16,7 @@
 #include <fflas-ffpack/fflas/fflas.h>
 #include <fflas-ffpack/ffpack/ffpack.h>
 
+#include "dense_cell_args.h"
 #include "rect_gemm.h"
 #include "seed_helpers.h"
 
@@ -412,11 +413,8 @@ static void bench_solve(const Field& F,
                         const char* regime,
                         uint64_t seed,
                         int warmup, int iters) {
-    // Same regime semantics as bench_invert: `deficient` builds a
-    // singular A so Solve enters its rank-deficient branch. fflas-ffpack
-    // returns the trivial / particular solution from the LU pivots in
-    // that case — we time the work, which is what the comparison cares
-    // about.
+    // The legacy deficient case times singularity detection. In the pinned
+    // FFPACK implementation Solve returns x without writing a solution.
     const size_t rank_target = (std::strcmp(regime, "deficient") == 0)
                                    ? n / 2 : n;
 
@@ -479,7 +477,7 @@ static void bench_charpoly(const Field& F,
                            const char* field_label,
                            size_t n,
                            uint64_t seed,
-                           int warmup, int iters) {
+                           int warmup, int iters, bool dense_cell_mode = false) {
     typename Field::Element_ptr A0 = FFLAS::fflas_new(F, n * n);
     typename Field::Element_ptr A  = FFLAS::fflas_new(F, n * n);
     fill_uniform(F, A0, n * n, seed);
@@ -493,7 +491,8 @@ static void bench_charpoly(const Field& F,
     // reproducibility contract documented in benchmarks/README.md only
     // applies to the input matrix, not to CharPoly's iteration count or
     // wall-clock measurements.
-    typename Field::RandIter G(F, /*seed*/ static_cast<uint64_t>(seed));
+    // Givaro reserves zero for a nondeterministic iterator seed.
+    typename Field::RandIter G(F, dense_cell_mode && seed == 0 ? 1 : seed);
 
     auto run_once = [&]() {
         FFLAS::fassign(F, n, n, A0, n, A, n);
@@ -687,6 +686,69 @@ static int smoke_minpoly_equality(const Field& F,
     return 0;
 }
 
+// The pinned MinPoly computes a random-vector annihilator. Divisibility by
+// CharPoly does not certify the matrix minimal polynomial, so it is omitted.
+static const char* const dense_ops[] = {"pluq", "ref", "rref", "invert", "solve", "charpoly"};
+
+template <typename Field>
+static int dense_cell(const Field& F, const char* label, const char* op,
+                      size_t n, uint64_t seed) {
+    if (std::strcmp(op, "pluq") == 0) {
+        bench_pluq(F, label, n, "uniform", seed, 0, 1);
+        return 0;
+    }
+    if (std::strcmp(op, "charpoly") == 0) {
+        bench_charpoly(F, label, n, seed, 0, 1, true);
+        return 0;
+    }
+    using Element = typename Field::Element;
+    std::vector<Element> a(n * n);
+    fill_uniform(F, a.data(), a.size(), seed);
+    uint64_t ns;
+    if (std::strcmp(op, "invert") == 0) {
+        std::vector<Element> inverse(n * n);
+        int nullity = 0;
+        const uint64_t start = monotonic_ns();
+        // Invert2 restores both pivot orders on the GF(7) permutation
+        // witness of @/issue/720f5f74.
+        FFPACK::Invert2(F, n, a.data(), n, inverse.data(), n, nullity);
+        ns = monotonic_ns() - start;
+        if (nullity != 0) {
+            std::fprintf(stderr, "singular matrix for dense inversion\n");
+            return 3;
+        }
+    } else if (std::strcmp(op, "solve") == 0) {
+        std::vector<Element> rhs(n);
+        fill_uniform(F, rhs.data(), n, seed ^ 0xDEADBEEFCAFEBABEULL);
+        // Square fgesv solves A*x=b in place and reports rank. Solve's
+        // return pointer is the same even when its singular branch exits.
+        int info = 0;
+        const uint64_t start = monotonic_ns();
+        size_t rank = FFPACK::fgesv(F, FFLAS::FflasLeft, n, 1, a.data(), n,
+                                    rhs.data(), 1, &info);
+        ns = monotonic_ns() - start;
+        if (rank < n || info != 0) {
+            std::fprintf(stderr, "singular matrix for dense solve\n");
+            return 3;
+        }
+    } else {
+        std::vector<size_t> p(n), q(n);
+        const uint64_t start = monotonic_ns();
+        if (std::strcmp(op, "ref") == 0) {
+            const size_t rank = FFPACK::RowEchelonForm(F, n, n, a.data(), n, p.data(), q.data(), false);
+            FFPACK::getEchelonForm(F, FFLAS::FflasUpper, FFLAS::FflasUnit,
+                                   n, n, rank, q.data(), a.data(), n);
+        } else {
+            const size_t rank = FFPACK::ReducedRowEchelonForm(F, n, n, a.data(), n, p.data(), q.data(), false);
+            FFPACK::getReducedEchelonForm(F, FFLAS::FflasUpper, n, n, rank, q.data(), a.data(), n);
+        }
+        ns = monotonic_ns() - start;
+    }
+    emit_csv("fflas-ffpack", op, label, n, n, n, "uniform", seed, ns,
+             static_cast<double>(n) * n * n * 1e9 / ns);
+    return 0;
+}
+
 // ----- per-field driver --------------------------------------------------
 
 // A single field driver runs the full op suite at the configured sizes
@@ -797,12 +859,39 @@ int main(int argc, char** argv) {
     int iters  = 5;
     bool smoke = false;
 
+    bool dense_list = false;
+    const char* dense_op = nullptr;
+    uint64_t dense_field = 0;
+    size_t order = 0;
+    uint64_t dense_seed = DENSE_CELL_DEFAULT_SEED;
+    int dense_rc = 2;
+    bool legacy_counts = false, seed_seen = false, valid_seed = true;
+    auto dense_usage = [] {
+        std::fprintf(stderr, "expected --dense-list or --dense-cell OP FIELD_ID N [--seed UINT64]\n");
+        return 2;
+    };
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
-            master_seed = static_cast<uint64_t>(std::strtoull(argv[++i], nullptr, 0));
+        if (std::strcmp(argv[i], "--dense-list") == 0) {
+            if (argc != 2) return dense_usage();
+            dense_list = true;
+        } else if (std::strcmp(argv[i], "--dense-cell") == 0) {
+            if (dense_op || argc - i < 4 ||
+                !dense_cell_parse(argv[i + 2], argv[i + 3], &dense_field, &order)) return dense_usage();
+            for (auto op : dense_ops) {
+                if (std::strcmp(argv[i + 1], op) == 0) dense_op = op;
+            }
+            if (!dense_op) return dense_usage();
+            i += 3;
+        } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            const char* value = argv[++i];
+            valid_seed = !seed_seen && dense_cell_seed_parse(value, &dense_seed);
+            master_seed = std::strtoull(value, nullptr, 0);
+            seed_seen = true;
         } else if (std::strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
+            legacy_counts = true;
             warmup = static_cast<int>(std::strtol(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
+            legacy_counts = true;
             iters = static_cast<int>(std::strtol(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--smoke") == 0) {
             smoke = true;
@@ -812,11 +901,12 @@ int main(int argc, char** argv) {
             if (parsed < 0) return 2;
             std::fprintf(stderr,
                          "usage: fflas_bench [--seed N] [--warmup K] [--iters K] "
-                         "[--smoke] " GF2_RECT_GEMM_USAGE "\n");
+                         "[--smoke] " GF2_RECT_GEMM_USAGE " | --dense-list | --dense-cell OP FIELD_ID N [--seed N]\n");
             return 2;
         }
     }
 
+    if (dense_op && (!valid_seed || legacy_counts || smoke || rect.field != 0)) return dense_usage();
     if (rect.binary || warmup < 0 || iters < 1 || (smoke && rect.field != 0)) {
         std::fprintf(stderr, "invalid warmup, iterations, or conflicting smoke modes\n");
         return 2;
@@ -824,10 +914,12 @@ int main(int argc, char** argv) {
 
     // CSV header is emitted by run.sh; this binary only emits rows so it
     // can be concatenated with the m4ri output.
-    std::fprintf(stderr,
+    if (!dense_list && !dense_op) {
+        std::fprintf(stderr,
                  "[fflas_bench] master_seed=0x%llx warmup=%d iters=%d smoke=%d\n",
                  static_cast<unsigned long long>(master_seed), warmup, iters,
                  smoke ? 1 : 0);
+    }
 
     // Smoke-mode equality oracle for new operations (issue 5dea7457).
     // Per the comparable-semantics requirement the per-operation correctness contract is enforced
@@ -885,7 +977,13 @@ int main(int argc, char** argv) {
 
     bool matched_rect = false;
     auto run = [&](const auto& F, const char* label, uint64_t salt) {
-        if (rect.field == 0) {
+        if (dense_list) {
+            for (auto op : dense_ops)
+                std::printf("%s,%llu,%d\n", op, static_cast<unsigned long long>(F.cardinality()), DENSE_CELL_MAX_ORDER);
+        } else if (dense_op) {
+            if (dense_field == static_cast<uint64_t>(F.cardinality()))
+                dense_rc = dense_cell(F, label, dense_op, order, dense_seed);
+        } else if (rect.field == 0) {
             run_field(F, label, master_seed ^ salt, warmup, iters,
                       dense_sizes, charpoly_sizes, minpoly_sizes,
                       /*fgemm_only_at_max=*/true);
@@ -932,6 +1030,10 @@ int main(int argc, char** argv) {
         run(F, "GF(31)", 0x44ULL);
     }
 
+    if (dense_op) {
+        if (dense_rc == 2) std::fprintf(stderr, "unsupported FFLAS dense field\n");
+        return dense_rc;
+    }
     if (rect.field != 0 && !matched_rect) {
         std::fprintf(stderr, "prime unsupported by this FFLAS harness\n");
         return 2;
