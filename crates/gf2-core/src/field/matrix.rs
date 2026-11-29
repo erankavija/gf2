@@ -1753,7 +1753,10 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// ([`crate::field::panel_gemm::PanelCarrier`]) whose product reaches
 /// [`crate::field::panel_gemm::structural_min_volume`] runs it as
 /// base-field `gemm` calls on coefficient panels, with the algorithm and count
-/// reported by [`crate::field::panel_gemm::panel_route`];
+/// reported by [`crate::field::panel_gemm::panel_route`]. Karatsuba products
+/// reduce signed moduli with base-field sums and differences and write the
+/// reconstructed elements directly when
+/// [`crate::tuning::GemmSelectors::panel_signed_owned_finish`] is enabled.
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
 /// per-cell route.
 ///
@@ -1868,6 +1871,18 @@ pub(crate) fn gemm_tiled_with<
         kmax
     );
 
+    #[cfg(not(verify_lean))]
+    if F::try_panel_gemm_owned(
+        &a.submat(.., ..),
+        &b.submat(.., ..),
+        &zero,
+        &mut out.submat_mut(.., ..),
+        threshold,
+        O::ENABLED,
+    ) {
+        return out;
+    }
+    #[cfg(verify_lean)]
     if F::try_panel_gemm(
         &zero.one_like(),
         &a.submat(.., ..),
