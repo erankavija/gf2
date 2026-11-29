@@ -25,21 +25,12 @@ use gf2_core::tuning::{CompiledProfileProvenance, PreparedEnvelope, ProfileId, S
 use gf2_core::BitVec;
 
 #[cfg(feature = "tuning-profile")]
-use gf2_coding::ldpc::{
-    BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode,
-    LdpcDecoder,
-};
-#[cfg(feature = "tuning-profile")]
-use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-#[cfg(feature = "tuning-profile")]
 use gf2_coding::tuning::CodingTuningCodec;
 #[cfg(feature = "tuning-profile")]
 use gf2_core::tuning::{
     AssemblyProvenance, GitRevision, ProfileRegistry, ProfileRegistryBuilder, RepoRelPath,
     Rfc3339Utc, Sha256,
 };
-#[cfg(feature = "tuning-profile")]
-use gf2_kernels_simd::ldpc_lanes::LANES;
 
 const SENTINEL: &str = "GF2_TUNING_FRESH_CASE";
 const SENTINEL_VALUE: &str = "child-v1";
@@ -138,20 +129,6 @@ pub enum FreshProcessCase {
     /// JSON.
     #[cfg(feature = "tuning-profile")]
     DecodeFamilyEncoded,
-    /// [`MEASURED_OWNER`] installed, with the batch decoder's routes
-    /// reported on either side of its decode selectors.
-    #[cfg(feature = "tuning-profile")]
-    MeasuredOwnerRoutes,
-    /// [`MEASURED_OWNER`] installed, with the batch decoder held to the
-    /// shared batch contract on the LDPC batch suite's frames, with the
-    /// suite code's QC structure retained and without it.
-    #[cfg(feature = "tuning-profile")]
-    MeasuredOwnerDecode,
-    /// [`MEASURED_OWNER`] installed, with the batch decoder's routes and
-    /// results reported on NR BG1 Z=384 at each of [`QC_CALLS`], on the
-    /// detected lane backend and held on the portable one.
-    #[cfg(feature = "tuning-profile")]
-    MeasuredOwnerQc,
 }
 
 impl FreshProcessCase {
@@ -189,12 +166,6 @@ impl FreshProcessCase {
             Self::DecodeFamilyCompiled => "decode-family-compiled",
             #[cfg(feature = "tuning-profile")]
             Self::DecodeFamilyEncoded => "decode-family-encoded",
-            #[cfg(feature = "tuning-profile")]
-            Self::MeasuredOwnerRoutes => "measured-owner-routes",
-            #[cfg(feature = "tuning-profile")]
-            Self::MeasuredOwnerDecode => "measured-owner-decode",
-            #[cfg(feature = "tuning-profile")]
-            Self::MeasuredOwnerQc => "measured-owner-qc",
         }
         .to_owned()
     }
@@ -253,12 +224,6 @@ impl FreshProcessCase {
             Some("decode-family-compiled") => Ok(Self::DecodeFamilyCompiled),
             #[cfg(feature = "tuning-profile")]
             Some("decode-family-encoded") => Ok(Self::DecodeFamilyEncoded),
-            #[cfg(feature = "tuning-profile")]
-            Some("measured-owner-routes") => Ok(Self::MeasuredOwnerRoutes),
-            #[cfg(feature = "tuning-profile")]
-            Some("measured-owner-decode") => Ok(Self::MeasuredOwnerDecode),
-            #[cfg(feature = "tuning-profile")]
-            Some("measured-owner-qc") => Ok(Self::MeasuredOwnerQc),
             _ => Err("fresh-process case has an unknown case name".to_owned()),
         }
     }
@@ -424,18 +389,6 @@ pub fn coding_registry() -> ProfileRegistry {
         .unwrap()
 }
 
-/// The committed production coding owner envelope: the calibrated selectors
-/// of the decoder calibration campaign `@/issue/20af7e6e`.
-#[cfg(feature = "tuning-profile")]
-pub const MEASURED_OWNER: &str =
-    include_str!("../../data/tuning-profiles/gf2-c62356d2-20261109t233411z-3067230.json");
-
-/// [`MEASURED_OWNER`] read through the owner codec.
-#[cfg(feature = "tuning-profile")]
-pub fn measured_owner() -> PreparedEnvelope {
-    coding_registry().from_json(MEASURED_OWNER).unwrap()
-}
-
 #[cfg(feature = "tuning-profile")]
 fn encoded_envelope(selectors: CodingSelectors) -> PreparedEnvelope {
     let typed = compiled_envelope(selectors);
@@ -523,12 +476,6 @@ pub fn execute_child(case: FreshProcessCase) -> serde_json::Value {
         FreshProcessCase::DecodeFamilyEncoded => {
             execute_install_child(encoded_envelope(selectors_carrying_a_decode_family()))
         }
-        #[cfg(feature = "tuning-profile")]
-        FreshProcessCase::MeasuredOwnerRoutes => execute_measured_routes_child(),
-        #[cfg(feature = "tuning-profile")]
-        FreshProcessCase::MeasuredOwnerDecode => execute_measured_decode_child(),
-        #[cfg(feature = "tuning-profile")]
-        FreshProcessCase::MeasuredOwnerQc => execute_measured_qc_child(),
     }
 }
 
@@ -754,206 +701,6 @@ fn execute_allocation_child(
         "workspace_shape_stable_from_creation": workspace_stable,
         "allocation_free": allocation_free,
         "scratch_shape_stable_after_first_batch": scratch_stable,
-        "resolution": "installed",
-    })
-}
-
-/// A batch route as the child reports it and the parent compares it.
-#[cfg(feature = "tuning-profile")]
-pub fn route_report(route: BatchRoute) -> serde_json::Value {
-    format!("{route:?}").into()
-}
-
-/// Installs [`MEASURED_OWNER`] and returns its decode family.
-#[cfg(feature = "tuning-profile")]
-fn install_measured_owner() -> &'static DecodeSelectors {
-    gf2_core::tuning::install(measured_owner()).unwrap();
-    let active = tuning::active();
-    assert!(matches!(
-        active.resolution,
-        SectionResolution::Installed { .. }
-    ));
-    active.section.decode()
-}
-
-/// A code of exactly `edges` Tanner-graph edges, each variable of degree one
-/// over eight checks; only its edge count matters to a route.
-#[cfg(feature = "tuning-profile")]
-fn code_with_edges(edges: usize) -> LdpcCode {
-    const CHECKS: usize = 8;
-    let coordinates: Vec<(usize, usize)> = (0..edges).map(|v| (v % CHECKS, v)).collect();
-    LdpcCode::from_edges(CHECKS, edges, &coordinates)
-}
-
-/// Reports, for codes at the decode family's edge bound and one edge past
-/// it, the route of every wave size up to two waves, on the detected lane
-/// backend and held on the portable one.
-#[cfg(feature = "tuning-profile")]
-fn execute_measured_routes_child() -> serde_json::Value {
-    let decode = install_measured_owner();
-    let bound = decode.lane_max_edges();
-    let mut routes = Vec::new();
-    for edges in [bound, bound + 1] {
-        let decoder = LdpcBatchDecoder::new(
-            code_with_edges(edges),
-            DecoderConfig::default(),
-            test_support::LDPC_BATCH_CAP,
-            DecodedWord::Codeword,
-        );
-        let detected: Vec<BatchRoute> = (0..=2 * LANES)
-            .map(|frames| decoder.batch_route(frames))
-            .collect();
-        let portable = decoder.with_portable_lanes();
-        for (frames, detected) in detected.into_iter().enumerate() {
-            routes.push(serde_json::json!({
-                "edges": edges,
-                "frames": frames,
-                "detected": route_report(detected),
-                "portable": route_report(portable.batch_route(frames)),
-            }));
-        }
-    }
-    serde_json::json!({
-        "decode": decode_report(decode),
-        "routes": routes,
-        "resolution": "installed",
-    })
-}
-
-/// The LDPC batch suite's code without its retained QC structure.
-#[cfg(feature = "tuning-profile")]
-pub fn unstructured_batch_code() -> LdpcCode {
-    test_support::ldpc_batch_code().without_quasi_cyclic()
-}
-
-/// Holds the installed decoder of every min-sum rule to the shared batch
-/// contract against the single-frame decoder, on the suite's code with its
-/// QC structure and without it, and reports the route of each wave size of
-/// both.
-#[cfg(feature = "tuning-profile")]
-fn execute_measured_decode_child() -> serde_json::Value {
-    let decode = install_measured_owner();
-    let frames = test_support::ldpc_batch_frames();
-    let cap = test_support::LDPC_BATCH_CAP;
-    let mut wave_routes = serde_json::Map::new();
-    for (name, code) in [
-        ("structured", test_support::ldpc_batch_code()),
-        ("unstructured", unstructured_batch_code()),
-    ] {
-        for algorithm in [
-            DecoderAlgorithm::MinSum,
-            DecoderAlgorithm::NormalizedMinSum(0.75),
-            DecoderAlgorithm::OffsetMinSum(0.5),
-        ] {
-            let config = DecoderConfig::new(algorithm, true);
-            let mut decoder =
-                LdpcBatchDecoder::new(code.clone(), config, cap, DecodedWord::Codeword);
-            let mut single = LdpcDecoder::with_config(code.clone(), config);
-            batch_soft_decoder_contract(
-                &mut decoder,
-                |llrs| single.decode_to_codeword(llrs, cap),
-                &frames,
-                ConvergenceMix::EarlyLateAndNonConverging,
-            );
-        }
-        let decoder =
-            LdpcBatchDecoder::new(code, DecoderConfig::default(), cap, DecodedWord::Codeword);
-        let routes: Vec<serde_json::Value> = (0..=LANES)
-            .map(|frames| route_report(decoder.batch_route(frames)))
-            .collect();
-        wave_routes.insert(name.to_owned(), routes.into());
-    }
-    serde_json::json!({
-        "decode": decode_report(decode),
-        "wave_routes": wave_routes,
-        "resolution": "installed",
-    })
-}
-
-/// The `(workers, frames)` calls [`FreshProcessCase::MeasuredOwnerQc`]
-/// reports: a wave of one, two and eight frames, a longer batch, and worker
-/// counts on either side of the lane route's worker bound.
-#[cfg(feature = "tuning-profile")]
-pub const QC_CALLS: &[(usize, usize)] = &[
-    (1, 1),
-    (1, 2),
-    (1, 8),
-    (1, 9),
-    (6, 8),
-    (12, 1),
-    (12, 8),
-    (24, 8),
-];
-
-/// Reports the route of each of [`QC_CALLS`] on NR BG1 Z=384 with its
-/// structure attached and without it, and decodes the attached code's calls
-/// against the single-frame decoder on both lane backends.
-#[cfg(feature = "tuning-profile")]
-fn execute_measured_qc_child() -> serde_json::Value {
-    use gf2_coding::llr::Llr;
-    use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
-
-    let decode = install_measured_owner();
-    let attached = LdpcCode::nr_5g(1, 384);
-    let unattached = attached.clone().without_quasi_cyclic();
-    let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
-    let cap = 2;
-    let mut single = LdpcDecoder::with_config(attached.clone(), config);
-    let mut reports = Vec::new();
-    for (structured, code) in [(true, &attached), (false, &unattached)] {
-        for portable in [false, true] {
-            let mut decoder =
-                LdpcBatchDecoder::new(code.clone(), config, cap, DecodedWord::Codeword);
-            if portable {
-                decoder = decoder.with_portable_lanes();
-            }
-            for &(workers, frames) in QC_CALLS {
-                let workers = NonZeroUsize::new(workers).unwrap();
-                let route = decoder.batch_route_with_workers(frames, workers);
-                let mut executed = serde_json::Value::Null;
-                if structured {
-                    let llrs: Vec<Vec<Llr>> = (0..frames)
-                        .map(|frame| {
-                            (0..code.n())
-                                .map(|i| {
-                                    Llr::new(if (i + frame).is_multiple_of(31) {
-                                        -1.0
-                                    } else {
-                                        2.0
-                                    })
-                                })
-                                .collect()
-                        })
-                        .collect();
-                    let views: Vec<&[Llr]> = llrs.iter().map(Vec::as_slice).collect();
-                    let mut decoded = vec![BitVec::new(); frames];
-                    let mut outcomes = vec![DecodeOutcome::default(); frames];
-                    decoder.decode_batch_with_workers(&views, &mut decoded, &mut outcomes, workers);
-                    for (frame, view) in views.iter().enumerate() {
-                        let expected = single.decode_to_codeword(view, cap);
-                        assert_eq!(decoded[frame], expected.decoded_bits, "frame {frame}");
-                        assert_eq!(outcomes[frame], expected.outcome(), "frame {frame}");
-                    }
-                    executed = route_report(
-                        decoder
-                            .last_wave_route()
-                            .expect("a decoded call has a last wave"),
-                    );
-                }
-                reports.push(serde_json::json!({
-                    "structured": structured,
-                    "portable": portable,
-                    "workers": workers.get(),
-                    "frames": frames,
-                    "route": route_report(route),
-                    "executed": executed,
-                }));
-            }
-        }
-    }
-    serde_json::json!({
-        "decode": decode_report(decode),
-        "routes": reports,
         "resolution": "installed",
     })
 }

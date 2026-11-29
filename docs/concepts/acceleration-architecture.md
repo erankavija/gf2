@@ -51,9 +51,9 @@ detected bundle is used:
 - **Compile-time word thresholds.**
   `gf2_core::kernels::select_backend_for_size` and
   `gf2_core::matrix::matvec_route` compare a word count with a constant. The
-  default build uses the conservative table; building with
-  `RUSTFLAGS="--cfg gf2_tuning_baked"` substitutes the values of the committed
-  tuning profile. A runtime profile does not move these boundaries.
+  default build uses the conservative constants; building with
+  `RUSTFLAGS="--cfg gf2_tuning_baked"` selects the compiled literals in
+  `gf2_core::tuning::baked`. A runtime profile does not move these boundaries.
 - **Runtime tuning selectors.** Algorithm schedules (M4RM tiers and panel
   widths, PLE, triangular solves, polynomial arithmetic, BCH encode family,
   parallel thresholds, LDPC batch decode route) read the process-wide tuning

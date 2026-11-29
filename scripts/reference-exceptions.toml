@@ -69,10 +69,6 @@ reason = "Lake writes it; `subDir` names a directory inside the upstream reposit
 path = "dev/tools/tuning-campaign-support/config/a83583e0/producing-build-inputs.json"
 reason = "input list of finished campaign a83583e0; the campaign validator reads it under the digest the run recorded, so it keeps the files the run built from"
 
-[[exception]]
-path = "dev/tools/tuning-campaign-support/config/dbd8787d/producing-build-inputs.json"
-reason = "input list of finished campaign dbd8787d; the campaign validator reads it under the digest the run recorded, so it keeps the files the run built from"
-
 # Dated session records state the tree at their date; owner ruling 2026-11-12.
 # The entries name the session-record forms in issue document directories: handoffs, session
 # notes, per-session prompt directories, and dispatch and rework prompts.

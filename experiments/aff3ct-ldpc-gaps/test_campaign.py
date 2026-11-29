@@ -24,16 +24,8 @@ runner = load("run-family-campaign")
 recorder = load("record-gf2-arms-build")
 
 
-@pytest.mark.parametrize("declaration", sorted((HERE / "families").glob("*.json")))
-def test_declarations_reproduce_their_tracked_configuration(declaration, tmp_path):
-    generator.generate(declaration, tmp_path, configuration=True)
-    tracked = HERE / "plans" / declaration.stem
-    for name in ("addendum.json", "plan.json"):
-        assert (tmp_path / name).read_bytes() == (tracked / name).read_bytes()
-
-
 def test_generation_locates_shared_files_by_content_not_directory(tmp_path):
-    """A checkout that keeps the campaign library elsewhere still generates the tracked plans."""
+    """A relocated campaign library still generates a plan from a declaration."""
     listing = subprocess.check_output(
         ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"], text=True)
     support = ROOT / files.package_directory(ROOT, "tuning-campaign-support")
@@ -56,9 +48,12 @@ def test_generation_locates_shared_files_by_content_not_directory(tmp_path):
         [sys.executable, str(checkout / HERE.relative_to(ROOT) / "make-family.py"),
          "--configuration", str(declaration), str(out)], capture_output=True, text=True, cwd=checkout)
     assert result.returncode == 0, result.stderr
-    tracked = HERE / "plans" / declaration.stem
-    for name in ("addendum.json", "plan.json"):
-        assert (out / name).read_bytes() == (tracked / name).read_bytes()
+    plan = json.loads((out / "plan.json").read_text())
+    addendum = json.loads((out / "addendum.json").read_text())
+    family = json.loads(declaration.read_text())
+    assert plan["schema"] == "zen3-benchmark-plan-v1"
+    assert plan["campaign_id"] == family["campaign"]["id"]
+    assert addendum["family"]["issue"] == plan["issue"]
 
 
 def test_input_root_is_explicit_and_independent_of_cwd(tmp_path, monkeypatch):

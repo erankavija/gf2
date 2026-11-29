@@ -412,12 +412,9 @@ CODING_DOC_FEAT_FLAGS=$("$CARGO_FEATURES" simd,parallel,visualization,bench-csv,
 run_step doc-coding env RUSTDOCFLAGS="-D warnings" cargo doc -p gf2-coding --profile ci-test --no-deps $CODING_DOC_FEAT_FLAGS
 
 # The gf2_tuning_baked cfg is not a Cargo feature, so --all-features never
-# builds it; this scoped step executes the
-# baked routing witnesses and drift tests. Each baked family names its witness
-# target here. The frozen selector non-regression harness is excluded
-# deliberately: its self-tests bracket the default configuration's threshold
-# and are expected to report a re-pinning need under the baked cfg.
-run_step baked-core env RUSTFLAGS="--cfg gf2_tuning_baked" cargo test -p gf2-core --profile ci-test --features simd,test-support,tuning-profile --lib --test backend_selection_baked --test matrix_selection_baked --test gemm_tiles_baked --test prime_route_baked --test field_vec_baked --test tuning_conservative_cfg --test backend_selection --test backend_selection_profile --test backend_selection_tunable --test tuning_profile_prime_k_chunk_install --test tuning_profile_sparse_block_rows_install
+# builds it. This scoped step checks the remaining baked selection and
+# conservative-profile behavior, including the backend boundary after install.
+run_step baked-core env RUSTFLAGS="--cfg gf2_tuning_baked" cargo test -p gf2-core --profile ci-test --features simd,test-support,tuning-profile --lib --test matrix_selection_baked --test tuning_conservative_cfg --test backend_selection --test backend_selection_profile --test backend_selection_tunable --test tuning_profile_prime_k_chunk_install --test tuning_profile_sparse_block_rows_install
 
 # Format-2 artifacts are opt-in I/O surfaces rather than ordinary feature
 # defaults. Validate each explicit owner and the mechanically composed complete

@@ -108,14 +108,6 @@ reason = "synthetic dataset member the schema-3 verifier requires; pools the see
 path = "crates/*/tests/compile_fail/*.stderr"
 reason = "expected compiler diagnostics of the trybuild tests"
 [[exception]]
-path = "crates/*/data/tuning-profiles/*.json"
-reason = "tuning profiles the library and its tests load; the profile format's strict codec requires each section's measurement provenance"
-
-[[exception]]
-path = "dev/reference_data/tuning-profiles/*.json"
-reason = "complete tuning profiles the composer and gf2-algebra envelope tests load"
-
-[[exception]]
 path = "experiments/*/tuning-profiles/*.json"
 reason = "tuning profiles an experiment arm installs"
 
