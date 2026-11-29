@@ -795,9 +795,6 @@ impl BitMatrix {
     }
 
     /// XORs a precomputed row slice into row `dst`, starting at `start_word`.
-    ///
-    /// Used by Gray-table elimination, where `src` is a row combination stored
-    /// outside the matrix.
     pub(crate) fn row_xor_slice_from(&mut self, dst: usize, start_word: usize, src: &[u64]) {
         debug_assert!(dst < self.rows, "dst row {} out of bounds", dst);
         debug_assert!(

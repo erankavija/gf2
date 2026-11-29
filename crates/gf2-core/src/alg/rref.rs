@@ -31,7 +31,7 @@ pub struct RrefResult {
 /// # Algorithm
 ///
 /// Left-to-right pivoting uses an M4RI-style (`@/citation/AlbrechtBard2026`)
-/// blocked schedule: pivot rows are collected in small blocks, a Gray table
+/// blocked schedule: pivot rows are collected in small blocks, a table
 /// of row combinations is built, and each non-pivot row clears the whole
 /// block with at most one suffix XOR. Right-to-left pivoting uses an
 /// unblocked path.
@@ -55,7 +55,7 @@ pub fn rref_with_block_size_for_test(
     rref_with_block_size(matrix, pivot_from_right, block_size)
 }
 
-/// Default Gray-table block width shared by [`rref`] and
+/// Default block width shared by [`rref`] and
 /// `gauss::invert_m4ri`.
 pub(crate) fn default_block_size(cols: usize) -> usize {
     match cols {
@@ -136,7 +136,6 @@ fn rref_with_block_size(
         if !block_pivots.is_empty() {
             eliminate_block(
                 &mut work,
-                m,
                 block_row_start,
                 &block_pivots,
                 first_block_word,
@@ -174,7 +173,8 @@ fn tail_has_nonzero_from(work: &BitMatrix, start_row: usize, start_col: usize) -
     false
 }
 
-fn find_block_pivot(
+/// Reduces candidate rows against earlier pivots before testing their column bit.
+pub(super) fn find_block_pivot(
     work: &mut BitMatrix,
     block_row_start: usize,
     start_row: usize,
@@ -194,9 +194,9 @@ fn find_block_pivot(
     None
 }
 
-fn eliminate_block(
+/// Clears the pivot columns from every row outside the pivot stripe.
+pub(super) fn eliminate_block(
     work: &mut BitMatrix,
-    rows: usize,
     block_row_start: usize,
     block_pivots: &[usize],
     first_word: usize,
@@ -224,7 +224,7 @@ fn eliminate_block(
         );
     }
 
-    for row in 0..rows {
+    for row in 0..work.rows() {
         if (block_row_start..block_row_start + block_rows).contains(&row) {
             continue;
         }
