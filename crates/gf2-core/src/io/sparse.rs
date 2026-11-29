@@ -52,10 +52,18 @@ impl SpBitMatrixDualMetadata {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ARRAY_BYTE_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
 fn check_array_size<T>(count: usize) -> Result<()> {
-    std::alloc::Layout::array::<T>(count)
-        .map(|_| ())
-        .map_err(|_| IoError::InvalidData("Sparse index array exceeds addressable storage".into()))
+    let layout = std::alloc::Layout::array::<T>(count).ok();
+    #[cfg(test)]
+    let layout = layout.filter(|layout| layout.size() <= ARRAY_BYTE_LIMIT.get());
+    layout.map(|_| ()).ok_or_else(|| {
+        IoError::InvalidData("Sparse index array exceeds addressable storage".into())
+    })
 }
 
 fn read_indices(reader: &mut impl Read, count: usize) -> Result<Vec<usize>> {
@@ -638,6 +646,34 @@ mod tests {
             &u32_payload(&valid[..8]),
         );
         assert!(SpBitMatrixDual::read_from(&mut truncated.as_slice()).is_err());
+    }
+
+    #[test]
+    fn sparse_readers_report_unaddressable_index_storage() {
+        use crate::io::SerializationFormat::{Binary, Text};
+
+        // A separate thread confines the simulated address-space limit to these reads.
+        std::thread::spawn(|| {
+            let edges: Vec<_> = (0..9).map(|i| (i / 5, i % 5)).collect();
+            let sparse = SpBitMatrix::from_coo_deduplicated(2, 5, &edges);
+            let dual = SpBitMatrixDual::from_coo_deduplicated(2, 5, &edges);
+            ARRAY_BYTE_LIMIT.set(8 * size_of::<usize>());
+            for format in [Binary, Text] {
+                let mut coo_bytes = Vec::new();
+                let mut dual_bytes = Vec::new();
+                sparse.write_to_with_format(&mut coo_bytes, format).unwrap();
+                dual.write_to_with_format(&mut dual_bytes, format).unwrap();
+                let coo = SpBitMatrix::read_from_with_format(&mut coo_bytes.as_slice(), format);
+                let compressed =
+                    SpBitMatrixDual::read_from_with_format(&mut dual_bytes.as_slice(), format);
+                for error in [coo.unwrap_err(), compressed.unwrap_err()] {
+                    assert!(matches!(error, IoError::InvalidData(message)
+                        if message == "Sparse index array exceeds addressable storage"));
+                }
+            }
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
