@@ -1,13 +1,13 @@
 #ifndef GF2_BENCH_RECT_GEMM_H
 #define GF2_BENCH_RECT_GEMM_H
 
-#include <errno.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+
+#include "cell_args.h"
 
 #define GF2_RECT_GEMM_USAGE "[--rect[-smoke] P M K N SEED_A SEED_B]"
 #define GF2_RECT_BINARY_GEMM_USAGE "[--rect-binary[-smoke] POLY M K N SEED_A SEED_B]"
@@ -42,10 +42,7 @@ static inline int rect_gemm_parse(RectGemm* rect, int argc, char** argv, int* i)
     for (size_t j = 0; j < 6; ++j) {
         ++(*i);
         const char* input = argv[*i];
-        char* end = NULL;
-        errno = 0;
-        args[j] = strtoull(input, &end, 10);
-        if (*input < '0' || *input > '9' || *end || errno) {
+        if (!cell_arg_u64(input, &args[j])) {
             fprintf(stderr, "invalid unsigned rectangle argument: %s\n", input);
             return -1;
         }
