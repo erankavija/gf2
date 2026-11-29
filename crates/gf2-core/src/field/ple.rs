@@ -2,10 +2,11 @@
 //! (`@/citation/DumasPernet2012` §2.2, alg. 2.5) and the row-echelon, RREF,
 //! rank, nullspace and LU operations derived from it.
 
+use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{
     gemm_sub_into_view, FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations,
 };
-use crate::field::triangular::{trsm_lower, trsm_lower_with_policy, trsm_upper};
+use crate::field::triangular::{trsm_lower, trsm_lower_with_product, trsm_upper};
 use crate::field::vec::FieldVec;
 use crate::field::{FiniteField, PlePanelLane};
 use crate::tuning;
@@ -260,6 +261,7 @@ fn try_panel_base_dispatch<F: FiniteField, O: ObservationPolicy>(
 /// [`ple_in_place_window_no_panel`], so no recursion node reads the profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PleWidths {
+    product: SchurProduct,
     /// `ple.scalar_base_max_cols()` — the widest window handed to the direct
     /// column-by-column base case.
     scalar_base_max_cols: usize,
@@ -272,10 +274,11 @@ struct PleWidths {
 }
 
 impl PleWidths {
-    fn resolve<F: FiniteField>() -> Self {
+    fn resolve<F: FiniteField>(product: SchurProduct) -> Self {
         let tuning = tuning::active();
         let ple = tuning.ple();
         let widths = Self {
+            product,
             scalar_base_max_cols: ple.scalar_base_max_cols(),
             panel_base_max_cols: ple.panel_base_max_cols(),
             panel_lane_max_cols: ple_lane_max_cols(ple, F::simd_ple_panel_lane()),
@@ -319,9 +322,10 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     mut a: MatViewMut<'_, F>,
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
+    product: SchurProduct,
 ) -> usize {
     let n = a.cols();
-    let widths = PleWidths::resolve::<F>();
+    let widths = PleWidths::resolve::<F>(product);
     let rank = ple_in_place_window::<F, O>(a.reborrow(), 0, n, perm, pivot_cols, widths);
     O::ple_base_route(
         widths.scalar_base_max_cols,
@@ -523,7 +527,11 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
     if r1 > 0 && mid < col_hi {
         let left_pivots: &[usize] = &pivot_cols[pivot_cols_start..pivot_cols_start + r1];
         let l1 = materialise_l1_unit_at_cols(&a.as_view(), 0, left_pivots);
-        trsm_lower_with_policy::<F, O>(l1.submat(.., ..), a.submat_mut(0..r1, mid..col_hi));
+        trsm_lower_with_product::<F, O>(
+            l1.submat(.., ..),
+            a.submat_mut(0..r1, mid..col_hi),
+            widths.product,
+        );
 
         // a[r1..m, mid..col_hi] -= L1_bot · a[0..r1, mid..col_hi].
         if r1 < m {
@@ -531,7 +539,9 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
             let right = a.submat_mut(.., mid..col_hi);
             let (a3_mut, a4_mut) = right.split_rows_mut(r1);
             let a3_view = a3_mut.as_view();
-            gemm_sub_into_view::<F, O>(&l1_bot.submat(.., ..), &a3_view, a4_mut);
+            widths
+                .product
+                .subtract::<F, O>(&l1_bot.submat(.., ..), &a3_view, a4_mut);
         }
     }
 
@@ -625,9 +635,10 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
                 pivot_cols[pivot_cols_start..pivot_cols_start + r_i].to_vec();
 
             let l1 = materialise_l1_unit_at_cols(&a.as_view(), rank_total, &new_pivots);
-            trsm_lower_with_policy::<F, O>(
+            trsm_lower_with_product::<F, O>(
                 l1.submat(.., ..),
                 a.submat_mut(rank_total..rank_total + r_i, sub_hi..col_hi),
+                widths.product,
             );
 
             // Schur complement on rows below the new pivots.
@@ -641,7 +652,9 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
                 let right = a.submat_mut(rank_total.., sub_hi..col_hi);
                 let (a3_mut, a4_mut) = right.split_rows_mut(r_i);
                 let a3_view = a3_mut.as_view();
-                gemm_sub_into_view::<F, O>(&l1_bot.submat(.., ..), &a3_view, a4_mut);
+                widths
+                    .product
+                    .subtract::<F, O>(&l1_bot.submat(.., ..), &a3_view, a4_mut);
             }
         }
 
@@ -681,13 +694,19 @@ fn ple_in_place_window_no_panel<F: FiniteField, O: ObservationPolicy>(
     if r1 > 0 && mid < col_hi {
         let left_pivots: &[usize] = &pivot_cols[pivot_cols_start..pivot_cols_start + r1];
         let l1 = materialise_l1_unit_at_cols(&a.as_view(), 0, left_pivots);
-        trsm_lower_with_policy::<F, O>(l1.submat(.., ..), a.submat_mut(0..r1, mid..col_hi));
+        trsm_lower_with_product::<F, O>(
+            l1.submat(.., ..),
+            a.submat_mut(0..r1, mid..col_hi),
+            widths.product,
+        );
         if r1 < m {
             let l1_bot = materialise_block_at_cols(&a.as_view(), r1, left_pivots, m - r1);
             let right = a.submat_mut(.., mid..col_hi);
             let (a3_mut, a4_mut) = right.split_rows_mut(r1);
             let a3_view = a3_mut.as_view();
-            gemm_sub_into_view::<F, O>(&l1_bot.submat(.., ..), &a3_view, a4_mut);
+            widths
+                .product
+                .subtract::<F, O>(&l1_bot.submat(.., ..), &a3_view, a4_mut);
         }
     }
 
@@ -834,18 +853,19 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// `O(m · n · min(m, n))` field operations.
     pub fn ple(&self) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
-        self.ple_with_policy::<RecordObservations>()
+        self.ple_with_policy::<RecordObservations>(SchurProduct::Fused)
     }
 
     /// [`ple`](Self::ple) without the test-support route, panel and GEMM
     /// observation writes; the computation is identical.
     #[cfg(any(test, feature = "test-support"))]
     pub fn ple_quiet_for_test(&self) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
-        self.ple_with_policy::<crate::field::matrix::QuietObservations>()
+        self.ple_with_policy::<crate::field::matrix::QuietObservations>(SchurProduct::Fused)
     }
 
-    pub(crate) fn ple_with_policy<O: ObservationPolicy>(
+    pub(super) fn ple_with_policy<O: ObservationPolicy>(
         &self,
+        product: SchurProduct,
     ) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
         let (m, n) = self.shape();
         if m == 0 || n == 0 {
@@ -853,7 +873,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             let e = zero_matrix_like(0, n, self);
             return (Permutation::identity(m), l, e, 0);
         }
-        let (working, perm, pivot_cols) = self.ple_compact::<O>();
+        let (working, perm, pivot_cols) = self.ple_compact::<O>(product);
         let rank = pivot_cols.len();
         let (l, e) = split_compact(&working, rank, &pivot_cols);
         // The recursion's `perm` is the destination → source map: applying
@@ -864,12 +884,20 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     #[inline]
-    fn ple_compact<O: ObservationPolicy>(&self) -> (Self, Vec<usize>, Vec<usize>) {
+    fn ple_compact<O: ObservationPolicy>(
+        &self,
+        product: SchurProduct,
+    ) -> (Self, Vec<usize>, Vec<usize>) {
         let (m, n) = self.shape();
         let mut working = self.clone();
         let mut perm: Vec<usize> = (0..m).collect();
         let mut pivot_cols = Vec::with_capacity(m.min(n));
-        let rank = ple_in_place::<F, O>(working.submat_mut(.., ..), &mut perm, &mut pivot_cols);
+        let rank = ple_in_place::<F, O>(
+            working.submat_mut(.., ..),
+            &mut perm,
+            &mut pivot_cols,
+            product,
+        );
         debug_assert_eq!(pivot_cols.len(), rank);
         (working, perm, pivot_cols)
     }
@@ -977,7 +1005,8 @@ impl<F: FiniteField> FieldMatrix<F> {
             return (self.clone(), 0);
         }
 
-        let (mut working, _, pivot_cols) = self.ple_compact::<RecordObservations>();
+        let (mut working, _, pivot_cols) =
+            self.ple_compact::<RecordObservations>(SchurProduct::Fused);
         let rank = pivot_cols.len();
         if rank == 0 {
             return (working, 0);

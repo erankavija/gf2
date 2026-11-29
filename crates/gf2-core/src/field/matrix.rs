@@ -2234,6 +2234,41 @@ fn packed_sub_product<F: FiniteField>(
     Some(())
 }
 
+/// Product used for the wide trailing updates during a pivoted factorization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SchurProduct {
+    Fused,
+    Winograd { min_dim: usize },
+}
+
+impl SchurProduct {
+    pub(super) fn subtract<F: FiniteField, O: ObservationPolicy>(
+        self,
+        a: &MatView<'_, F>,
+        b: &MatView<'_, F>,
+        mut out: MatViewMut<'_, F>,
+    ) {
+        use super::winograd::{
+            gemm_winograd_with_threshold, winograd_takes_base_case, within_winograd_headroom,
+        };
+        let min_dim = match self {
+            Self::Winograd { min_dim }
+                if !winograd_takes_base_case(min_dim, a.rows(), a.cols(), b.cols())
+                    && within_winograd_headroom::<F>(0, a.cols()) =>
+            {
+                min_dim
+            }
+            _ => return gemm_sub_into_view::<F, O>(a, b, out),
+        };
+        let product = gemm_winograd_with_threshold(&a.to_owned(), &b.to_owned(), min_dim);
+        for i in 0..out.rows() {
+            for j in 0..out.cols() {
+                out.set(i, j, out.get(i, j) - product.get(i, j));
+            }
+        }
+    }
+}
+
 /// Elimination update `out -= a * b` on strided views.
 ///
 /// An admitted table supplies the dot unless the fused panel selector admits

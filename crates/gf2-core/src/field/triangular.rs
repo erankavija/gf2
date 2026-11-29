@@ -6,6 +6,7 @@
 //! [`trsm_upper_blocked`] and [`trsm_lower_blocked`] follow
 //! `@/citation/Higham2002` §14.1.
 
+use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{
     gemm_axpy_into_view, gemm_axpy_into_view_diag, gemm_into_view, gemm_sub_into_view, FieldMatrix,
     MatView, MatViewMut, ObservationPolicy, RecordObservations, UnitDiag,
@@ -223,6 +224,14 @@ pub(crate) fn trsm_lower_with_policy<F: FiniteField, O: ObservationPolicy>(
     a: MatView<'_, F>,
     b: MatViewMut<'_, F>,
 ) {
+    trsm_lower_with_product::<F, O>(a, b, SchurProduct::Fused);
+}
+
+pub(super) fn trsm_lower_with_product<F: FiniteField, O: ObservationPolicy>(
+    a: MatView<'_, F>,
+    b: MatViewMut<'_, F>,
+    product: SchurProduct,
+) {
     assert_eq!(
         a.rows(),
         a.cols(),
@@ -239,7 +248,7 @@ pub(crate) fn trsm_lower_with_policy<F: FiniteField, O: ObservationPolicy>(
     );
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    trsm_lower_inner::<F, O>(a, b, base_case_max_dim);
+    trsm_lower_inner::<F, O>(a, b, base_case_max_dim, product);
     O::triangular_route(base_case_max_dim, triangular_route_code(route));
 }
 
@@ -589,6 +598,7 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
     a: MatView<'_, F>,
     b: MatViewMut<'_, F>,
     base_case_max_dim: usize,
+    product: SchurProduct,
 ) {
     let m = a.rows();
     let n = b.cols();
@@ -602,14 +612,19 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
     }
     let h = m / 2;
     let (mut b1_mut, mut b2_mut) = b.split_rows_mut(h);
-    trsm_lower_inner::<F, O>(a.submat(0..h, 0..h), b1_mut.reborrow(), base_case_max_dim);
+    trsm_lower_inner::<F, O>(
+        a.submat(0..h, 0..h),
+        b1_mut.reborrow(),
+        base_case_max_dim,
+        product,
+    );
     // B2 ← B2 − A21 · X1.
     {
         let a21 = a.submat(h..m, 0..h);
         let b1 = b1_mut.as_view();
-        gemm_sub_into_view::<F, O>(&a21, &b1, b2_mut.reborrow());
+        product.subtract::<F, O>(&a21, &b1, b2_mut.reborrow());
     }
-    trsm_lower_inner::<F, O>(a.submat(h..m, h..m), b2_mut, base_case_max_dim);
+    trsm_lower_inner::<F, O>(a.submat(h..m, h..m), b2_mut, base_case_max_dim, product);
 }
 
 pub(super) fn trsm_lower_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
@@ -687,7 +702,7 @@ fn trsm_lower_blocked_inner<F: FiniteField, O: ObservationPolicy>(
         return;
     }
     if block_size == 0 || m <= block_size {
-        trsm_lower_inner::<F, O>(a, b, base_case_max_dim);
+        trsm_lower_inner::<F, O>(a, b, base_case_max_dim, SchurProduct::Fused);
         return;
     }
     let bs = block_size;
@@ -700,6 +715,7 @@ fn trsm_lower_blocked_inner<F: FiniteField, O: ObservationPolicy>(
             a.submat(row_start..row_end, row_start..row_end),
             b_top.submat_mut(row_start..row_end, ..),
             base_case_max_dim,
+            SchurProduct::Fused,
         );
         // B_bot -= A[row_end..m, row_start..row_end] · X_panel.
         if row_end < m {
