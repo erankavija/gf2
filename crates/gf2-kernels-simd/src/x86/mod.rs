@@ -1,6 +1,3 @@
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use std::arch::is_x86_feature_detected;
-
 use crate::LogicalFns;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -50,7 +47,7 @@ pub(crate) mod transpose;
 
 #[allow(dead_code)]
 pub(crate) fn detect_x86() -> Option<LogicalFns> {
-    if cfg!(any(target_arch = "x86", target_arch = "x86_64")) && is_x86_feature_detected!("avx2") {
+    if crate::cpu_features::has_avx2() {
         return Some(avx2::fns());
     }
     None
