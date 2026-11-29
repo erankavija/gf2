@@ -267,17 +267,15 @@ fn validate_checkpoint_dir(
         if owned_seed.is_some() {
             for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
                 let path = entry.map_err(|e| e.to_string())?.path();
-                if path
+                let point = path
                     .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("snr_") && n.ends_with(".json"))
-                {
-                    if load_checkpoint(&path, current_hash).is_none() {
-                        return Err(format!(
-                            "Cannot recover the RNG identity of {}",
-                            path.display()
-                        ));
-                    }
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("snr_") && name.ends_with(".json"));
+                if point && load_checkpoint(&path, current_hash).is_none() {
+                    return Err(format!(
+                        "Cannot recover the RNG identity of {}",
+                        path.display()
+                    ));
                 }
             }
         }
