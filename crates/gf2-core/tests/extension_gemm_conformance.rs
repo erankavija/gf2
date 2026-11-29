@@ -28,7 +28,8 @@ use gf2_core::field::panel_gemm::{
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
-    ConstQuotient, ConstQuotientConfig, ExtConfig, QuadraticExt, QuotientElement, QuotientField,
+    ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
+    QuotientField,
 };
 #[allow(unused_imports)]
 use gf2_core::{gfp, gfpn};
@@ -962,6 +963,61 @@ fn reused_evaluation_workspace_tracks_runtime_modulus_changes() {
 #[path = "support/core_tuning.rs"]
 mod support;
 
+struct WideTower;
+impl ExtConfig for WideTower {
+    type BaseField = Fp<P62>;
+    const NON_RESIDUE: Fp<P62> = Fp::new(P62 - 1);
+}
+struct WideCubic;
+impl ExtConfig for WideCubic {
+    type BaseField = Fp<P62>;
+    const NON_RESIDUE: Fp<P62> = Fp::new(3);
+}
+struct Linear;
+impl ConstQuotientConfig<1> for Linear {
+    type BaseField = Fp<P62>;
+    const MODULUS: [Fp<P62>; 1] = [Fp::new(4)];
+}
+struct NestedLinear;
+impl ConstQuotientConfig<1> for NestedLinear {
+    type BaseField = QuadraticExt<WideTower>;
+    const MODULUS: [Self::BaseField; 1] = [QuadraticExt::new(Fp::new(4), Fp::new(0))];
+}
+
+/// Every wide carrier the forced 62-bit base routes reach, through the shared
+/// suite at every boundary shape.
+fn wide_tower_boundaries() {
+    conformance(
+        QuadraticExt::<WideTower>::zero(),
+        |s| QuadraticExt::new(coordinate(s), coordinate(s + 1)),
+        true,
+    );
+    conformance(
+        CubicExt::<WideCubic>::zero(),
+        |s| CubicExt::new(coordinate(s), coordinate(s + 1), coordinate(s + 2)),
+        true,
+    );
+}
+
+fn wide_quotient_boundaries() {
+    conformance(
+        ConstQuotient::<1, Linear>::zero(),
+        const_quotient(coordinate::<P62>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<1, NestedLinear>::zero(),
+        const_quotient(|s| QuadraticExt::new(coordinate(s), coordinate(s + 1))),
+        true,
+    );
+    let field = runtime_field(vec![Fp::<P62>::new(2), Fp::new(1), Fp::new(1)]);
+    conformance(
+        field.element(vec![]).unwrap(),
+        runtime_element(&field, 2),
+        false,
+    );
+}
+
 fn wide_extension_cases() {
     evaluation_default_uses_the_immediate_base_lane_width();
     let sq = const_quotient::<2, P62Sq>(coordinate::<P62>);
@@ -969,21 +1025,6 @@ fn wide_extension_cases() {
     fused_update_on_views(sq(0).zero_like(), &sq);
     fused_update_on_views(fourth(0).zero_like(), &fourth);
 
-    struct WideTower;
-    impl ExtConfig for WideTower {
-        type BaseField = Fp<P62>;
-        const NON_RESIDUE: Fp<P62> = Fp::new(P62 - 1);
-    }
-    struct Linear;
-    impl ConstQuotientConfig<1> for Linear {
-        type BaseField = Fp<P62>;
-        const MODULUS: [Fp<P62>; 1] = [Fp::new(4)];
-    }
-    struct NestedLinear;
-    impl ConstQuotientConfig<1> for NestedLinear {
-        type BaseField = QuadraticExt<WideTower>;
-        const MODULUS: [Self::BaseField; 1] = [QuadraticExt::new(Fp::new(4), Fp::new(0))];
-    }
     let check = || {
         #[cfg(feature = "simd")]
         gf2_core::gfp::simd_ops::reset_last_executed_prime_gemm_route();
@@ -1100,6 +1141,16 @@ support::fresh_tuning_test!(
         panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
         wide_base_dispatch(true);
         wide_extension_cases();
+    },
+    forced_three_digit_wide_tower_boundaries,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        wide_tower_boundaries();
+    },
+    forced_three_digit_wide_quotient_boundaries,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        wide_quotient_boundaries();
     },
     forced_integer_panel_products,
     {
