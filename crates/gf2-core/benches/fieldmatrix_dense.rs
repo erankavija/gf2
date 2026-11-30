@@ -19,6 +19,7 @@ const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
 
 #[derive(Clone, Copy)]
 enum Operation {
+    Pluq,
     Ref,
     Rref,
     Invert,
@@ -30,6 +31,7 @@ enum Operation {
 impl Operation {
     fn parse(token: &str) -> Option<Self> {
         match token {
+            "pluq" => Some(Self::Pluq),
             "ref" => Some(Self::Ref),
             "rref" => Some(Self::Rref),
             "invert" => Some(Self::Invert),
@@ -110,6 +112,18 @@ impl Cell<'_> {
             dump_matrix(&matrix, residue);
         }
         match self.operation {
+            Operation::Pluq => self.measure(
+                label,
+                || Some(matrix.ple()),
+                |(permutation, lower, echelon, rank)| {
+                    assert_eq!(
+                        gemm(&permutation.apply(lower), echelon),
+                        matrix,
+                        "wrong PLE factorization"
+                    );
+                    dump([*rank as u64]);
+                },
+            ),
             Operation::Ref | Operation::Rref => self.measure(
                 label,
                 || {

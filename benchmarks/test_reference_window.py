@@ -23,6 +23,7 @@ Mode = window.Mode
 Operation = window.Operation
 Route = window.Route
 Status = window.Status
+DenseNote = window.DenseNote
 
 
 class ReferencePlan(unittest.TestCase):
@@ -173,11 +174,47 @@ class ReferencePlan(unittest.TestCase):
             self.assertIs(cell.library, Library.GF2)
             self.assertEqual(cell.shape, (4096, 4096, 4096))
             if cell.op is Operation.PLUQ:
-                self.assertIs(window.exclusion(cell).status, Status.UNSUPPORTED)
-                self.assertFalse(cell.command)
+                if cell.field.id == 2:
+                    self.assertIs(window.exclusion(cell).status, Status.UNSUPPORTED)
+                    self.assertFalse(cell.command)
+                else:
+                    self.assertIs(cell.note, DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION)
+                    self.assertEqual(cell.command, ("fieldmatrix_dense", "--dense-cell", "pluq",
+                                                     str(cell.field.id), "4096", "--seed", "80"))
             else:
                 self.assertEqual(cell.command, ("fieldmatrix_dense", "--dense-cell", cell.op.value,
                                                  str(cell.field.id), "4096", "--seed", "80"))
+
+    def test_gf2_pluq_plans_and_serializes_eight_ple_cells(self):
+        selection = window.parse_selection("gf2:pluq:*")
+        plan = window.plan_dense(
+            dict.fromkeys(window.DENSE, None), 80, 600, "image",
+            lambda *key: window.selection_matches(selection, *key), gf2="fieldmatrix_dense",
+        )
+        supported = [cell for cell in plan if not window.exclusion(cell)]
+        self.assertEqual(len(plan), 9)
+        self.assertEqual(len(supported), 8)
+        self.assertEqual(
+            {cell.field.id for cell in supported},
+            set(window.PRIME) | {0x13, 0x11D, 0x1002D},
+        )
+        for cell in supported:
+            self.assertIs(cell.op, Operation.PLUQ)
+            self.assertIs(cell.note, DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION)
+            self.assertEqual(cell.command[2], "pluq")
+            self.assertEqual(cell.shape, (4096, 4096, 4096))
+            sample = (f"gf2,pluq,{cell.field.label},4096,4096,4096,uniform,80,123,1")
+            self.assertEqual(window.csv_sample(sample, cell), (123, 80))
+
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_plan([], supported, 600, "image")
+        self.assertEqual(output.getvalue().count(DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION.value), 8)
+        with (patch("sys.stdout", new_callable=StringIO) as output,
+              patch.object(window, "executable_digest", return_value="digest")):
+            writer = window.result_writer("image")
+            window.write_result(writer, supported[0], 600, "image", Status.OK, [123])
+        row, = csv.DictReader(line for line in output.getvalue().splitlines() if not line.startswith("#"))
+        self.assertEqual(row["reason"], DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION.value)
 
     def test_dense_pair_keeps_gf2_time_when_a_reference_times_out(self):
         refs = dict.fromkeys(window.DENSE, None) | {Library.FFLAS: "fflas", Library.FLINT: "flint"}
@@ -212,14 +249,14 @@ class ReferencePlan(unittest.TestCase):
         with patch("sys.stdout", new_callable=StringIO) as output:
             window.print_plan([], [cell], 30, "image")
             self.assertIn(Status.UNSUPPORTED.value, output.getvalue())
-            self.assertIn(window.exclusion(cell).reason, output.getvalue())
+            self.assertIn(window.exclusion(cell).reason.value, output.getvalue())
         counts = Counter()
         with patch("sys.stdout", new_callable=StringIO) as output:
             window.execute_dense([cell], 30, "image", window.result_writer("image"), counts, set())
         row, = csv.DictReader(line for line in output.getvalue().splitlines() if not line.startswith("#"))
         self.assertEqual(counts, {Status.UNSUPPORTED: 1})
         self.assertEqual(row["status"], Status.UNSUPPORTED.value)
-        self.assertEqual(row["reason"], window.exclusion(cell).reason)
+        self.assertEqual(row["reason"], window.exclusion(cell).reason.value)
         self.assertEqual(row["wall_ns"], "")
 
     def test_gf2_dense_qualification_checks_input_and_output_and_blocks_timing(self):
@@ -250,6 +287,27 @@ class ReferencePlan(unittest.TestCase):
             window.execute_dense([cell], 30, "image", None, counts, {cell})
         time.assert_not_called()
         self.assertEqual(counts, {Status.QUALIFICATION_FAILED: 1})
+
+    def test_gf2_pluq_qualification_checks_seeded_input_and_reference_rank(self):
+        selection = window.parse_selection("gf2:pluq:7")
+        refs = dict.fromkeys(window.DENSE, None) | {Library.FFLAS: "fflas"}
+        cell, = window.plan_dense(
+            refs, 80, 30, "image", lambda *key: window.selection_matches(selection, *key),
+            gf2="fieldmatrix_dense",
+        )
+        n = window.DENSE_QUALIFICATION_ORDER
+        matrix = ["1"] * (n * n)
+        reduced = ["1"] * n + ["0"] * (n * n - n)
+        expected = [" ".join(matrix), " ".join(reduced)]
+        for rank, passed in (("1", True), ("2", False)):
+            actual = [" ".join(matrix), rank]
+            with (patch.object(window, "bounded_read", side_effect=[expected, actual]) as read,
+                  patch("sys.stderr", new_callable=StringIO)):
+                self.assertEqual(window.qualify_dense(cell, refs, "dense_seed", 30, "image"), passed)
+            self.assertEqual([call.args for call in read.call_args_list], [
+                (["fflas", "--dense-smoke", "rref", "7", str(n), "--seed", "80"], 30, "image"),
+                (["fieldmatrix_dense", "--dense-smoke", "pluq", "7", str(n), "--seed", "80"], 30),
+            ])
 
     def test_dense_gf2_times_out_with_the_host_runner(self):
         selection = window.parse_selection("gf2:invert:0x11d")
