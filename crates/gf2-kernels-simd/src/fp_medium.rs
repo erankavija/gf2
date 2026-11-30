@@ -172,6 +172,7 @@ pub type MediumPrimeBatchDotWithChunkFn = fn(&[u16], &[u16], u16, usize) -> u32;
     any(target_arch = "x86", target_arch = "x86_64")
 ))]
 fn batch_dot_chunked(a: &[u16], b: &[u16], p: u16, cap: usize) -> u32 {
+    assert!(cap > 0, "fp_medium_batch_dot: chunk cap must be positive");
     // SAFETY: detection requires AVX2, and the caller supplies the cap and residues.
     unsafe { crate::x86::fp_medium::fp_medium_batch_dot_chunked(a, b, p, cap) }
 }

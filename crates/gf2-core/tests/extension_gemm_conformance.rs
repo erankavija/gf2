@@ -290,7 +290,7 @@ fn u16_panel_gemm_matches_schoolbook_across_u64_chunks() {
     let cap = 32;
     let m = 3;
     for p in [257u16, 65_521] {
-        for k in [0, 1, 63, 64, 65, 3 * cap] {
+        for k in [0, 1, cap, cap + 1, 63, 64, 65, 3 * cap] {
             for n in SHAPES {
                 let a = vec![p - 1; m * k];
                 let mut bt = vec![p - 1; n * k];
@@ -328,7 +328,7 @@ fn medium_prime_dot_and_matvec_chunk_boundaries<const P: u64>() {
     let inverse_radix = radix.inv().unwrap();
     // Choose a field element with the largest possible packed residue.
     let value = Fp::<P>::new(P - 1) * inverse_radix;
-    for k in [0, 1, 63, 64, 65, 3 * cap] {
+    for k in [0, 1, cap, cap + 1, 63, 64, 65, 3 * cap] {
         let packed_row = vec![(P - 1) as u16; k];
         let raw_total: u128 = packed_row.iter().map(|&x| u128::from(x).pow(2)).sum();
         let raw_dot = dot(&packed_row, &packed_row, P as u16, cap);
