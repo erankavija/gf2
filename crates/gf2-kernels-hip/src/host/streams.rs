@@ -7,14 +7,25 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::alloc::Owner;
+use super::completion::{Pending, StreamState};
+use std::sync::MutexGuard;
+
 use crate::{check_hip, ffi, HipError, HIP_ERROR_NOT_READY};
 
 /// RAII wrapper over a non-default `hipStream_t`.
 ///
-/// The handle is an opaque pointer managed by the thread-safe HIP runtime and
-/// never dereferenced on the host. [`HipStream`] is [`Send`] and [`Sync`]: its
-/// `&self` methods only issue HIP runtime calls or return the handle.
+/// A stream owns every allocation its queued work can touch until completion.
+/// A failed wait retains every allocation pending on that stream and saves the
+/// failure cause. Every later `synchronize` and safe launch on the stream
+/// returns that cause without calling HIP.
+///
+/// Distinct pending allocations accumulate until a wait, and a fatal wait
+/// failure retains their storage for the life of the process. When one waiter
+/// succeeds while another fails, the failing waiter may retain a batch the
+/// successful wait covered; that over-retention is the safe direction.
 pub struct HipStream {
+    pending: StreamState,
     raw: *mut c_void,
     device_id: i32,
 }
@@ -23,6 +34,7 @@ impl HipStream {
     #[cfg(all(test, feature = "hip"))]
     pub(super) fn default_stream_for_test() -> Self {
         Self {
+            pending: StreamState::default(),
             raw: ptr::null_mut(),
             device_id: 0,
         }
@@ -50,7 +62,11 @@ impl HipStream {
             unsafe { ffi::hip_stream_create(&mut raw) },
             "hipStreamCreate",
         )?;
-        Ok(Self { raw, device_id })
+        Ok(Self {
+            raw,
+            device_id,
+            pending: StreamState::default(),
+        })
     }
 
     /// Returns the raw `hipStream_t` handle for passing to kernel-launch FFI.
@@ -71,8 +87,38 @@ impl HipStream {
     ///
     /// # Errors
     ///
-    /// Returns [`HipError::Hip`] if `hipStreamSynchronize` fails.
+    /// Returns [`HipError::Hip`] if `hipStreamSynchronize` fails. After a wait
+    /// fails, later calls return the saved cause without calling HIP.
     pub fn synchronize(&self) -> Result<(), HipError> {
+        self.pending.wait(|| self.raw_wait(), |_| {})
+    }
+
+    pub(crate) fn wait_on_drop(&self) {
+        use std::io::Write;
+        let _ = self.pending.wait(
+            || self.raw_wait(),
+            |cause| {
+                let _ = writeln!(std::io::stderr().lock(), "HIP stream cleanup: {cause}");
+            },
+        );
+    }
+
+    pub(crate) fn submit<'a>(
+        &self,
+        operands: impl IntoIterator<Item = Option<&'a Owner>, IntoIter: Clone>,
+    ) -> Result<MutexGuard<'_, Pending>, HipError> {
+        let mut state = self.admit()?;
+        let operands = operands.into_iter();
+        super::completion::check_owners(operands.clone())?;
+        state.register(operands);
+        Ok(state)
+    }
+
+    pub(crate) fn admit(&self) -> Result<MutexGuard<'_, Pending>, HipError> {
+        self.pending.admit()
+    }
+
+    fn raw_wait(&self) -> Result<(), HipError> {
         #[cfg(all(test, feature = "hip"))]
         if let Some(result) = super::completion::seam::on_wait(self) {
             return result;
@@ -108,6 +154,9 @@ impl HipStream {
 
 impl Drop for HipStream {
     fn drop(&mut self) {
+        if self.pending.needs_teardown_wait() {
+            self.wait_on_drop();
+        }
         if !self.raw.is_null() {
             // SAFETY: `self.raw` was created by `hipStreamCreate` in `new` and
             // is destroyed exactly once here (Drop runs once). We ignore the
@@ -126,14 +175,8 @@ impl Drop for HipStream {
 // sound; all access goes through HIP API calls that synchronize internally.
 unsafe impl Send for HipStream {}
 
-// SAFETY: sharing a `&HipStream` across threads is sound. None of `HipStream`'s
-// `&self` methods mutate host-visible state: `as_raw` only copies the opaque
-// handle, and `synchronize` / `is_idle` issue `hipStreamSynchronize` /
-// `hipStreamQuery`, which the HIP runtime documents as thread-safe for
-// concurrent calls (it serializes them internally). `Drop` runs once with
-// exclusive ownership, so there is no shared-`&` destroy race. Two threads
-// calling these on the SAME stream observe well-defined HIP-runtime behaviour
-// (e.g. both block until the stream drains), not a Rust-level data race.
+// SAFETY: HIP supports concurrent calls on the opaque handle. The mutex
+// protects all host-side pending state, and destruction requires exclusivity.
 unsafe impl Sync for HipStream {}
 
 /// A fixed-size pool of [`HipStream`]s bound to a single device.
@@ -282,6 +325,42 @@ mod sync_contract {
 #[cfg(all(test, feature = "hip"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn teardown_settles_a_batch_left_parked_by_unwind() {
+        use crate::host::alloc::Storage;
+        use crate::host::completion::{ensure_unretained, seam, Allocation};
+
+        for fail in [false, true] {
+            let stream = HipStream::default_stream_for_test();
+            let id = Allocation::PinnedHost(if fail { 17 } else { 16 });
+            let owner = Storage::synthetic(id);
+            drop(stream.submit([Some(&owner)]).unwrap());
+            drop(owner);
+            let unwound = std::panic::catch_unwind(|| {
+                stream
+                    .pending
+                    .wait(|| panic!("unwind while parked"), |_| {})
+            });
+            assert!(unwound.is_err());
+            assert_eq!(seam::free_count(id), 0);
+            seam::start_recording();
+            if fail {
+                seam::fail_next_wait(seam::injected_failure());
+            }
+            drop(stream);
+            assert_eq!(seam::wait_count(), 1);
+            assert_eq!(seam::free_count(id), usize::from(!fail));
+            assert_eq!(
+                ensure_unretained([Some(id)]),
+                if fail {
+                    Err(seam::injected_failure())
+                } else {
+                    Ok(())
+                }
+            );
+        }
+    }
 
     #[test]
     fn test_acquire_round_robin_order() {

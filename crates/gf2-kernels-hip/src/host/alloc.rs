@@ -7,6 +7,7 @@
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ptr;
+use std::sync::Arc;
 
 use crate::host::completion::{self, Allocation};
 use crate::host::streams::HipStream;
@@ -101,13 +102,80 @@ pub(crate) fn restore_device(prev: i32) -> i32 {
     unsafe { ffi::hip_set_device(prev) }
 }
 
+/// A stream can extend the allocation's lifetime without acquiring typed access.
+pub(crate) struct Storage(Backing);
+
+enum Backing {
+    Device {
+        ptr: *mut c_void,
+        device_id: i32,
+    },
+    Pinned(*mut c_void),
+    #[cfg(all(test, feature = "hip"))]
+    Synthetic(Allocation),
+}
+
+pub(crate) type Owner = Arc<Storage>;
+
+impl Storage {
+    #[cfg(all(test, feature = "hip"))]
+    pub(crate) fn synthetic(id: Allocation) -> Owner {
+        Arc::new(Self(Backing::Synthetic(id)))
+    }
+
+    pub(crate) fn id(&self) -> Allocation {
+        match self.0 {
+            Backing::Device { ptr, device_id } => Allocation::Device {
+                device_id,
+                address: ptr as usize,
+            },
+            Backing::Pinned(ptr) => Allocation::PinnedHost(ptr as usize),
+            #[cfg(all(test, feature = "hip"))]
+            Backing::Synthetic(id) => id,
+        }
+    }
+}
+
+// SAFETY: shared ownership grants no access to the contents. HIP permits the
+// final owner to free the original pointer from another host thread.
+unsafe impl Send for Storage {}
+// SAFETY: shared references only identify storage. Typed access stays with
+// the DeviceBuffer or PinnedHostBuffer, neither of which implements Sync.
+unsafe impl Sync for Storage {}
+
+impl Drop for Storage {
+    fn drop(&mut self) {
+        let id = self.id();
+        if completion::ensure_unretained([Some(id)]).is_err() {
+            return;
+        }
+        #[cfg(all(test, feature = "hip"))]
+        completion::seam::record_free(id);
+        // SAFETY: the last strong reference owns the original HIP pointer.
+        // Every stream using it confirmed completion or published retention.
+        unsafe {
+            match self.0 {
+                Backing::Device { ptr, .. } => {
+                    ffi::hip_free(ptr);
+                }
+                Backing::Pinned(ptr) => {
+                    ffi::hip_host_free(ptr);
+                }
+                #[cfg(all(test, feature = "hip"))]
+                Backing::Synthetic(_) => {}
+            }
+        }
+    }
+}
+
 /// An RAII device allocation of `len` values of type `T`.
 ///
-/// The allocation is made by `hipMalloc` and freed by `hipFree` on drop, unless
-/// a safe stream path of this crate retained it after a failed stream wait. `T`
+/// The last owner frees the `hipMalloc` allocation with `hipFree`, unless a
+/// failed stream wait retained it. `T`
 /// must be `Copy` and plain-old-data (no destructor is run on device elements;
 /// the host never constructs a `T` in the device buffer).
 pub struct DeviceBuffer<T> {
+    owner: Option<Owner>,
     ptr: *mut c_void,
     len: usize,
     device_id: i32,
@@ -129,6 +197,7 @@ impl<T> DeviceBuffer<T> {
         let bytes = len.saturating_mul(std::mem::size_of::<T>());
         if len == 0 || bytes == 0 {
             return Ok(Self {
+                owner: None,
                 ptr: ptr::null_mut(),
                 len,
                 device_id,
@@ -163,6 +232,7 @@ impl<T> DeviceBuffer<T> {
         // Bind the buffer before checking the restore status so that a failed
         // restore frees the allocation on the error path.
         let buf = Self {
+            owner: Some(Arc::new(Storage(Backing::Device { ptr, device_id }))),
             ptr,
             len,
             device_id,
@@ -236,10 +306,11 @@ impl<T> DeviceBuffer<T> {
     /// The allocation tracked during stream work; `None` when
     /// empty.
     pub(crate) fn allocation(&self) -> Option<Allocation> {
-        (!self.ptr.is_null()).then_some(Allocation::Device {
-            device_id: self.device_id,
-            address: self.ptr as usize,
-        })
+        self.owner().map(|owner| owner.id())
+    }
+
+    pub(crate) fn owner(&self) -> Option<&Owner> {
+        self.owner.as_ref()
     }
 
     /// Copies `src` (host) into this device buffer (synchronous H2D).
@@ -411,25 +482,6 @@ impl<T> DeviceBuffer<T> {
     }
 }
 
-impl<T> Drop for DeviceBuffer<T> {
-    fn drop(&mut self) {
-        if let Some(allocation) = self.allocation() {
-            if completion::ensure_unretained([Some(allocation)]).is_err() {
-                return;
-            }
-            #[cfg(all(test, feature = "hip"))]
-            completion::seam::record_free(allocation);
-            // SAFETY: `self.ptr` was allocated by `hip_malloc` in `new` and is
-            // freed exactly once here (Drop runs once). Return code ignored —
-            // no recovery during teardown.
-            unsafe {
-                let _ = ffi::hip_free(self.ptr);
-            }
-            self.ptr = ptr::null_mut();
-        }
-    }
-}
-
 // SAFETY: device pointers are opaque handles managed by the thread-safe HIP
 // runtime and never dereferenced on the host. Moving across threads is sound.
 //
@@ -441,10 +493,10 @@ unsafe impl<T: Send> Send for DeviceBuffer<T> {}
 /// An RAII page-locked (pinned) host allocation of `len` values of `T`.
 ///
 /// Pinned host memory enables asynchronous, overlap-capable `hipMemcpyAsync`
-/// transfers. Allocated by `hipHostMalloc`, freed by `hipHostFree` on drop
-/// unless a safe stream path of this crate retained it after a failed stream
-/// wait.
+/// transfers. The last owner frees the `hipHostMalloc` allocation with
+/// `hipHostFree`, unless a failed stream wait retained it.
 pub struct PinnedHostBuffer<T> {
+    owner: Option<Owner>,
     ptr: *mut T,
     len: usize,
 }
@@ -464,6 +516,7 @@ impl<T: Copy + Default> PinnedHostBuffer<T> {
         let bytes = len.saturating_mul(std::mem::size_of::<T>());
         if len == 0 || bytes == 0 {
             return Ok(Self {
+                owner: None,
                 ptr: ptr::null_mut(),
                 len,
             });
@@ -479,6 +532,7 @@ impl<T: Copy + Default> PinnedHostBuffer<T> {
             });
         }
         crate::check_hip(code, "hipHostMalloc")?;
+        let owner = Some(Arc::new(Storage(Backing::Pinned(raw))));
         let ptr = raw as *mut T;
         // SAFETY: `ptr` points to `bytes == len * size_of::<T>()` valid,
         // suitably aligned, freshly allocated (pinned) host bytes. Writing
@@ -489,7 +543,7 @@ impl<T: Copy + Default> PinnedHostBuffer<T> {
                 ptr.add(i).write(T::default());
             }
         }
-        Ok(Self { ptr, len })
+        Ok(Self { ptr, len, owner })
     }
 
     /// Number of `T` elements.
@@ -536,27 +590,13 @@ impl<T: Copy + Default> PinnedHostBuffer<T> {
 impl<T> PinnedHostBuffer<T> {
     /// The allocation tracked during stream work; `None` when
     /// empty.
+    #[cfg(all(test, feature = "hip"))]
     pub(crate) fn allocation(&self) -> Option<Allocation> {
-        (!self.ptr.is_null()).then_some(Allocation::PinnedHost(self.ptr as usize))
+        self.owner().map(|owner| owner.id())
     }
-}
 
-impl<T> Drop for PinnedHostBuffer<T> {
-    fn drop(&mut self) {
-        if let Some(allocation) = self.allocation() {
-            if completion::ensure_unretained([Some(allocation)]).is_err() {
-                return;
-            }
-            #[cfg(all(test, feature = "hip"))]
-            completion::seam::record_free(allocation);
-            // SAFETY: `self.ptr` was allocated by `hipHostMalloc` in `new` and
-            // is freed exactly once here. The elements are `Copy`, so no
-            // per-element drop is required.
-            unsafe {
-                let _ = ffi::hip_host_free(self.ptr as *mut c_void);
-            }
-            self.ptr = ptr::null_mut();
-        }
+    pub(crate) fn owner(&self) -> Option<&Owner> {
+        self.owner.as_ref()
     }
 }
 
@@ -627,18 +667,19 @@ mod tests {
         }
         let dev = DeviceBuffer::<f32>::new(n, 0).expect("device buffer");
         let mut d2h = PinnedHostBuffer::<f32>::new(n, 0).expect("pinned out");
-        let pending = completion::StreamCompletion::new(
-            &stream,
-            [dev.allocation(), h2d.allocation(), d2h.allocation()],
-        );
-        // SAFETY: pending waits or retains both endpoints even on unwind;
-        // the host accesses staging only after successful completion.
+        let pending = completion::StreamCompletion::new(&stream);
+        let submission = stream
+            .submit([dev.owner(), h2d.owner(), d2h.owner()])
+            .unwrap();
+        // SAFETY: submit registers both endpoints with the stream, which
+        // retains them if its wait fails; staging is read only after completion.
         unsafe {
             dev.copy_from_pinned_async(&h2d, &stream)
                 .expect("async H2D");
             dev.copy_to_pinned_async(&mut d2h, &stream)
                 .expect("async D2H");
         }
+        drop(submission);
         pending.complete().expect("drain stream");
         assert_eq!(
             h2d.as_slice(),

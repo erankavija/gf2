@@ -11,7 +11,7 @@
 use std::ffi::c_void;
 use std::ptr;
 
-use crate::host::completion::{self, Allocation, StreamCompletion};
+use crate::host::completion::{self, StreamCompletion};
 use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
 use crate::{check_hip, ffi, HipError};
 
@@ -127,12 +127,12 @@ impl LdpcStreamScratch {
         self.n
     }
 
-    fn allocations(&self) -> [Option<Allocation>; 4] {
+    fn owners(&self) -> [Option<&crate::host::alloc::Owner>; 4] {
         [
-            self.channel.allocation(),
-            self.hard.allocation(),
-            self.unsat.allocation(),
-            self.done.allocation(),
+            self.channel.owner(),
+            self.hard.owner(),
+            self.unsat.owner(),
+            self.done.owner(),
         ]
     }
 }
@@ -374,8 +374,8 @@ impl GpuLdpcBp {
     /// # Errors
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or stream
-    /// synchronization failure. A failed wait permanently leaks the decoder
-    /// and scratch allocations. Later calls using either return the recorded failure.
+    /// synchronization failure. If a prior wait on `stream` failed, this call
+    /// returns its saved cause without calling HIP.
     ///
     /// # Panics
     ///
@@ -426,6 +426,27 @@ impl GpuLdpcBp {
         )
     }
 
+    fn operands<'a>(
+        &'a self,
+        scratch: Option<&'a LdpcStreamScratch>,
+    ) -> impl Iterator<Item = Option<&'a crate::host::alloc::Owner>> + Clone {
+        [
+            self.d_channel.owner(),
+            self.d_hard.owner(),
+            self.d_unsatisfied.owner(),
+            self.d_frame_done.owner(),
+            self.d_v2c.owner(),
+            self.d_c2v.owner(),
+            self.d_check_row_ptr.owner(),
+            self.d_check_edge_var.owner(),
+            self.d_check_edge_to_var_edge.owner(),
+            self.d_var_col_ptr.owner(),
+            self.d_var_edge_to_check_edge.owner(),
+        ]
+        .into_iter()
+        .chain(scratch.map(LdpcStreamScratch::owners).unwrap_or([None; 4]))
+    }
+
     /// `io == None` is the default-stream path; `io == Some((stream,
     /// scratch))` orders every launch and pinned-staged transfer on `stream`.
     fn decode_inner(
@@ -443,27 +464,10 @@ impl GpuLdpcBp {
             Some((s, sc)) => (Some(s), Some(sc)),
             None => (None, None),
         };
-        let allocations = [
-            self.d_channel.allocation(),
-            self.d_hard.allocation(),
-            self.d_unsatisfied.allocation(),
-            self.d_frame_done.allocation(),
-            self.d_v2c.allocation(),
-            self.d_c2v.allocation(),
-            self.d_check_row_ptr.allocation(),
-            self.d_check_edge_var.allocation(),
-            self.d_check_edge_to_var_edge.allocation(),
-            self.d_var_col_ptr.allocation(),
-            self.d_var_edge_to_check_edge.allocation(),
-        ]
-        .into_iter()
-        .chain(
-            staging
-                .as_deref()
-                .map(LdpcStreamScratch::allocations)
-                .unwrap_or([None; 4]),
-        );
-        completion::ensure_unretained(allocations.clone())?;
+        let pending;
+        let mut submission = stream.map(HipStream::admit).transpose()?;
+        let operands = self.operands(staging.as_deref());
+        completion::check_owners(operands)?;
         if let Some(scratch) = staging.as_deref() {
             assert_eq!(
                 scratch.max_batch, self.max_batch,
@@ -502,14 +506,12 @@ impl GpuLdpcBp {
         for blk in llr_blocks {
             flat.extend_from_slice(blk);
         }
-        // On the stream path `pending` lists every buffer an async copy below
-        // touches. The stream path's async-copy contract, cited by each
-        // enqueue below: the device buffers and the pinned `scratch` buffers
-        // are borrowed for this call; the host touches a pinned buffer only
-        // before its first enqueue or after `pending` confirms completion; and
-        // a wait that fails, or an exit that leaves completion unconfirmed,
-        // retains every listed buffer.
-        let mut pending = stream.map(|stream| StreamCompletion::new(stream, allocations));
+        // The stream owns every kernel operand and copy endpoint. Input staging
+        // is filled before enqueue, and host readback follows the guard's wait.
+        if let Some(state) = &mut submission {
+            state.register(self.operands(staging.as_deref()));
+        }
+        pending = stream.map(StreamCompletion::new);
         let mut hard = vec![0u8; batch * self.n];
         let mut iters = vec![max_iterations as u32; batch];
         let enqueued = (|| -> Result<(), HipError> {
@@ -553,6 +555,20 @@ impl GpuLdpcBp {
                 ptr::null()
             };
 
+            #[cfg(all(test, feature = "hip"))]
+            let done_operand = self.d_frame_done.allocation().filter(|_| early_termination);
+
+            #[cfg(all(test, feature = "hip"))]
+            if let Some(stream) = stream {
+                completion::seam::kernel(
+                    stream,
+                    [
+                        self.d_channel.allocation(),
+                        self.d_v2c.allocation(),
+                        self.d_var_col_ptr.allocation(),
+                    ],
+                );
+            }
             // SAFETY: all device pointers were allocated in `new` sized for
             // `max_batch` frames; `batch <= max_batch` and every block has
             // length `n` (asserted). The kernel writes only the leading
@@ -578,6 +594,19 @@ impl GpuLdpcBp {
             let beta = algorithm.beta();
 
             for iter in 0..max_iterations {
+                #[cfg(all(test, feature = "hip"))]
+                if let Some(stream) = stream {
+                    completion::seam::kernel(
+                        stream,
+                        [
+                            self.d_v2c.allocation(),
+                            self.d_c2v.allocation(),
+                            self.d_check_row_ptr.allocation(),
+                            self.d_check_edge_to_var_edge.allocation(),
+                            done_operand,
+                        ],
+                    );
+                }
                 // SAFETY: device pointers from `new`; kernel reads `v2c`, writes
                 // `c2v`, both sized `>= batch * edges`. `frame_done_ptr` is
                 // either null (early-term off) or the live `[batch]` flag
@@ -603,6 +632,21 @@ impl GpuLdpcBp {
                     "launch_ldpc_check_update",
                 )?;
 
+                #[cfg(all(test, feature = "hip"))]
+                if let Some(stream) = stream {
+                    completion::seam::kernel(
+                        stream,
+                        [
+                            self.d_channel.allocation(),
+                            self.d_v2c.allocation(),
+                            self.d_c2v.allocation(),
+                            self.d_var_col_ptr.allocation(),
+                            self.d_var_edge_to_check_edge.allocation(),
+                            self.d_hard.allocation(),
+                            done_operand,
+                        ],
+                    );
+                }
                 // SAFETY: device pointers from `new`; kernel reads
                 // `channel`/`c2v`, writes `v2c` and `hard_bits` (sized
                 // `>= batch * n`). `stream_raw` is null (default stream) or the
@@ -645,6 +689,19 @@ impl GpuLdpcBp {
                         }
                         _ => self.clear_unsatisfied(batch)?,
                     }
+                    #[cfg(all(test, feature = "hip"))]
+                    if let Some(stream) = stream {
+                        completion::seam::kernel(
+                            stream,
+                            [
+                                self.d_hard.allocation(),
+                                self.d_check_row_ptr.allocation(),
+                                self.d_check_edge_var.allocation(),
+                                self.d_unsatisfied.allocation(),
+                                done_operand,
+                            ],
+                        );
+                    }
                     // SAFETY: device pointers from `new`; kernel reads
                     // `hard_bits`, writes the leading `batch`
                     // `frame_unsatisfied` bytes; skips frames flagged in
@@ -667,7 +724,7 @@ impl GpuLdpcBp {
                         "launch_ldpc_syndrome",
                     )?;
                     let mut flags = vec![0u8; batch];
-                    match (stream, staging.as_deref_mut(), pending.as_mut()) {
+                    match (stream, staging.as_deref_mut(), pending.as_ref()) {
                         (Some(stream), Some(scratch), Some(pending)) => {
                             // SAFETY: the stream path's async-copy contract
                             // above; `scratch.unsat` is read after the wait
@@ -676,7 +733,9 @@ impl GpuLdpcBp {
                                 self.d_unsatisfied
                                     .copy_to_pinned_async(&mut scratch.unsat, stream)
                             }?;
+                            drop(submission.take());
                             pending.wait()?;
+                            submission = Some(stream.submit(self.operands(Some(scratch)))?);
                             flags.copy_from_slice(&scratch.unsat.as_slice()[..batch]);
                         }
                         _ => {
@@ -740,6 +799,7 @@ impl GpuLdpcBp {
                 }
             }
         })();
+        drop(submission);
         match (pending, staging) {
             (Some(pending), Some(scratch)) => {
                 pending.finish(enqueued)?;
@@ -881,9 +941,10 @@ mod tests {
     /// Early termination makes the first wait the per-iteration one; without
     /// it the first wait is the final one.
     #[cfg(feature = "hip")]
-    fn assert_failed_wait_retains_buffers(early_termination: bool) {
+    fn assert_failed_wait_retains_buffers(early_termination: bool, successful_waits: usize) {
         use crate::host::completion::seam;
 
+        let _guard = seam::lock_retention_tests();
         let dec = GpuLdpcBp::new(&single_check_layout(), 4, 0).expect("build decoder");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = dec.new_stream_scratch().expect("pinned staging");
@@ -894,25 +955,28 @@ mod tests {
             dec.d_frame_done.allocation(),
         ]
         .into_iter()
-        .chain(scratch.allocations())
+        .chain(scratch.owners().map(|owner| owner.map(|o| o.id())))
         .flatten()
         .collect();
         let llrs = vec![vec![2.0f32, -2.0, 2.0]; 4];
         let mut decode = || {
             dec.decode_batch_on_stream(
                 &llrs,
-                GpuBpAlgorithm::MinSum,
-                5,
+                GpuBpAlgorithm::SumProduct,
+                2,
                 early_termination,
                 &stream,
                 &mut scratch,
             )
         };
 
+        seam::allow_real_waits_before_injection(successful_waits);
         seam::fail_next_wait(seam::injected_failure());
         assert_eq!(decode(), Err(seam::injected_failure()));
         assert_eq!(decode(), Err(seam::injected_failure()));
 
+        assert_eq!(seam::wait_count(), successful_waits + 1);
+        let fresh_stream = HipStream::new().unwrap();
         let other = GpuLdpcBp::new(&single_check_layout(), 1, 0).unwrap();
         assert_eq!(
             other.decode_batch_with_iters_on_stream(
@@ -920,7 +984,7 @@ mod tests {
                 GpuBpAlgorithm::MinSum,
                 5,
                 false,
-                &stream,
+                &fresh_stream,
                 &mut scratch
             ),
             Err(seam::injected_failure())
@@ -933,7 +997,7 @@ mod tests {
                 GpuBpAlgorithm::MinSum,
                 5,
                 false,
-                &stream,
+                &fresh_stream,
                 &mut fresh
             ),
             Err(seam::injected_failure())
@@ -943,7 +1007,7 @@ mod tests {
             Err(seam::injected_failure())
         );
         drop((dec, scratch));
-        seam::assert_copies_retained();
+        seam::assert_operands_retained();
         for allocation in allocations {
             assert!(
                 !seam::freed(allocation),
@@ -955,12 +1019,24 @@ mod tests {
     #[cfg(feature = "hip")]
     #[test]
     fn test_decode_on_stream_failed_final_wait_retains_buffers() {
-        assert_failed_wait_retains_buffers(false);
+        assert_failed_wait_retains_buffers(false, 0);
     }
 
     #[cfg(feature = "hip")]
     #[test]
     fn test_decode_on_stream_failed_iteration_wait_retains_buffers() {
-        assert_failed_wait_retains_buffers(true);
+        assert_failed_wait_retains_buffers(true, 0);
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn next_iteration_registers_again_after_success() {
+        assert_failed_wait_retains_buffers(true, 1);
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn final_readback_registers_again_after_iteration_waits() {
+        assert_failed_wait_retains_buffers(true, 2);
     }
 }

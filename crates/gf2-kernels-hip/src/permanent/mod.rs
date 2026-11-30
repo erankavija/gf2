@@ -6,7 +6,8 @@ use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::time::{Duration, Instant};
 
-use crate::host::completion::{Allocation, StreamCompletion};
+use crate::host::alloc::Owner;
+use crate::host::completion::StreamCompletion;
 use crate::host::{DeviceBuffer, HipEvent, HipEventSpan, HipStream, PinnedHostBuffer};
 use crate::HipError;
 
@@ -693,10 +694,10 @@ fn stage_input<T: Copy + Default>(
 }
 
 impl MicroInput {
-    fn allocations(&self) -> [Option<Allocation>; 2] {
+    fn owners(&self) -> [Option<&Owner>; 2] {
         match self {
-            Self::Bytes(d, h) => [d.allocation(), h.allocation()],
-            Self::Planes(d, h) => [d.allocation(), h.allocation()],
+            Self::Bytes(d, h) => [d.owner(), h.owner()],
+            Self::Planes(d, h) => [d.owner(), h.owner()],
         }
     }
 
@@ -801,19 +802,26 @@ pub fn measure_gray_update_kernel(
     let mut update_staging = PinnedHostBuffer::<u64>::new(2, device_id)?;
     let update = HipEventSpan::new_on_device(device_id)?;
     let compiler_barrier_baseline = HipEventSpan::new_on_device(device_id)?;
-    let pending = StreamCompletion::new(
-        &stream,
-        input.allocations().into_iter().chain([
-            update_checksum.allocation(),
-            baseline_checksum.allocation(),
-            update_staging.allocation(),
-        ]),
-    );
+    let pending;
+    let submission = stream.submit(input.owners().into_iter().chain([
+        update_checksum.owner(),
+        baseline_checksum.owner(),
+        update_staging.owner(),
+    ]))?;
+    pending = StreamCompletion::new(&stream);
     let enqueued = (|| {
-        // SAFETY: input stays immutable and pending waits or retains both allocations.
+        // SAFETY: the stream owns both allocations and input staging stays immutable.
         unsafe { input.upload(&stream) }?;
         let (bytes, planes) = input.pointers();
         update.record_start(&stream)?;
+        #[cfg(test)]
+        crate::host::completion::seam::kernel(
+            &stream,
+            [
+                input.owners()[0].map(|o| o.id()),
+                update_checksum.allocation(),
+            ],
+        );
         // SAFETY: the input and update-output allocations are live device ranges of
         // the required lengths; the field values and dimensions were checked above,
         // and both buffers remain alive through the stream-local synchronization.
@@ -836,6 +844,8 @@ pub fn measure_gray_update_kernel(
         }
         update.record_stop(&stream)?;
         compiler_barrier_baseline.record_start(&stream)?;
+        #[cfg(test)]
+        crate::host::completion::seam::kernel(&stream, [baseline_checksum.allocation()]);
         // SAFETY: `q`, `n`, and `steps` were validated above; `baseline_checksum`
         // is a live device output allocation of the required length; and the live
         // stream and allocation both outlast the queued work through synchronization.
@@ -855,9 +865,10 @@ pub fn measure_gray_update_kernel(
             });
         }
         compiler_barrier_baseline.record_stop(&stream)?;
-        // SAFETY: pending covers both buffers, and the host reads only after its wait.
+        // SAFETY: the stream owns both endpoints and the host reads after the wait.
         unsafe { update_checksum.copy_to_pinned_async(&mut update_staging, &stream) }
     })();
+    drop(submission);
     pending.finish(enqueued)?;
     let update_checksum = if matches!(input, MicroInput::Planes(..)) {
         GrayUpdateChecksum::Bipedal3 {
@@ -1047,24 +1058,28 @@ pub fn measure_horizontal_product_kernel(
     let mut output_staging = PinnedHostBuffer::<u64>::new(sample_count, device_id)?;
     let product = HipEventSpan::new_on_device(device_id)?;
     let compiler_barrier_baseline = HipEventSpan::new_on_device(device_id)?;
-    let pending = StreamCompletion::new(
-        &stream,
-        input.allocations().into_iter().chain([
-            output.allocation(),
-            baseline_output.allocation(),
-            iteration_input.allocation(),
-            iteration_staging.allocation(),
-            output_staging.allocation(),
-        ]),
-    );
+    let pending;
+    let submission = stream.submit(input.owners().into_iter().chain([
+        output.owner(),
+        baseline_output.owner(),
+        iteration_input.owner(),
+        iteration_staging.owner(),
+        output_staging.owner(),
+    ]))?;
+    pending = StreamCompletion::new(&stream);
     let enqueued = (|| {
-        // SAFETY: both inputs stay immutable and pending covers all four allocations.
+        // SAFETY: the stream owns all four allocations and input staging stays immutable.
         unsafe {
             iteration_input.copy_from_pinned_async(&iteration_staging, &stream)?;
             input.upload(&stream)?;
         }
         let (bytes, planes) = input.pointers();
         product.record_start(&stream)?;
+        #[cfg(test)]
+        crate::host::completion::seam::kernel(
+            &stream,
+            [input.owners()[0].map(|o| o.id()), output.allocation()],
+        );
         // SAFETY: exactly one input allocation has the representation and length
         // selected by `circuit`; all canonical values, dimensions, and sample count
         // were validated above. The live stream and input/output allocations outlast
@@ -1089,6 +1104,11 @@ pub fn measure_horizontal_product_kernel(
         }
         product.record_stop(&stream)?;
         compiler_barrier_baseline.record_start(&stream)?;
+        #[cfg(test)]
+        crate::host::completion::seam::kernel(
+            &stream,
+            [iteration_input.allocation(), baseline_output.allocation()],
+        );
         // SAFETY: the circuit, branch, dimensions, and sample count were checked
         // above. `iteration_input` supplies one live device byte per sample and
         // `baseline_output` supplies one live output word per sample; both and the
@@ -1111,9 +1131,10 @@ pub fn measure_horizontal_product_kernel(
             });
         }
         compiler_barrier_baseline.record_stop(&stream)?;
-        // SAFETY: pending covers both buffers, and the host reads only after its wait.
+        // SAFETY: the stream owns both endpoints and the host reads after the wait.
         unsafe { output.copy_to_pinned_async(&mut output_staging, &stream) }
     })();
+    drop(submission);
     pending.finish(enqueued)?;
     Ok(HorizontalProductTimings {
         product: product.elapsed()?,
@@ -1564,7 +1585,7 @@ pub unsafe fn launch_permanent_batch_instrumented_on_stream(
 pub struct InstrumentedPermanentDispatch<'a> {
     /// Declared first so it drops, and waits, before the buffers; `None` once
     /// [`finish`](Self::finish) has discharged it.
-    pending: Option<StreamCompletion<'a, [Option<Allocation>; 4]>>,
+    pending: Option<StreamCompletion<'a>>,
     _matrices: DeviceBuffer<u8>,
     _output: DeviceBuffer<u64>,
     _input_staging: PinnedHostBuffer<u8>,
@@ -1657,6 +1678,7 @@ pub fn dispatch_permanent_batch_instrumented<'a>(
         m * n * n
     );
 
+    drop(stream.admit()?);
     let device_id = stream.device_id();
     let mut input_staging = PinnedHostBuffer::<u8>::new(host_matrices.len(), device_id)?;
     input_staging.as_mut_slice().copy_from_slice(host_matrices);
@@ -1665,29 +1687,26 @@ pub fn dispatch_permanent_batch_instrumented<'a>(
     let output = DeviceBuffer::<u64>::new(m, device_id)?;
 
     let h2d = HipEventSpan::new_on_device(device_id)?;
-    h2d.record_start(stream)?;
-    // Declared after the storage it lists, so on an unwind it drops, and
-    // waits, before that storage is released.
-    let pending = StreamCompletion::new(
-        stream,
-        [
-            matrices.allocation(),
-            output.allocation(),
-            input_staging.allocation(),
-            output_staging.allocation(),
-        ],
-    );
+    let pending;
+    let submission = stream.submit([
+        matrices.owner(),
+        output.owner(),
+        input_staging.owner(),
+        output_staging.owner(),
+    ])?;
+    pending = StreamCompletion::new(stream);
     let enqueued = (|| -> Result<_, HipError> {
-        // SAFETY: `input_staging` is never written again. `pending` lists it
-        // and `matrices`; it, or the returned handle that owns it, confirms
-        // completion before they are freed, or retains them.
+        h2d.record_start(stream)?;
+        // SAFETY: the stream holds both allocations, and input staging stays immutable.
         unsafe { matrices.copy_from_pinned_async(&input_staging, stream) }?;
         h2d.record_stop(stream)?;
 
+        #[cfg(test)]
+        crate::host::completion::seam::kernel(stream, [matrices.allocation(), output.allocation()]);
         // SAFETY: `matrices` and `output` are live device buffers of exactly
         // the required sizes, field validation remains the caller's semantic
-        // contract, n/m were checked above, and `pending` keeps both allocated
-        // until the stream has drained.
+        // contract, n/m were checked above, and the stream's submission
+        // registration keeps both allocated until the stream has drained.
         let launch = unsafe {
             launch_permanent_batch_instrumented_on_stream(
                 field,
@@ -1708,6 +1727,7 @@ pub fn dispatch_permanent_batch_instrumented<'a>(
         d2h.record_stop(stream)?;
         Ok((launch, d2h))
     })();
+    drop(submission);
     let (launch, d2h) = match enqueued {
         Ok(enqueued) => enqueued,
         Err(failure) => return Err(pending.fail(failure)),
@@ -1924,6 +1944,7 @@ mod dispatch_completion_tests {
 
     #[test]
     fn measured_gray_update_retains_copies_on_failed_wait() {
+        let _guard = seam::lock_retention_tests();
         for (field, operand) in [
             (
                 PermanentField::F3,
@@ -1941,12 +1962,13 @@ mod dispatch_completion_tests {
                 super::measure_gray_update_kernel(field, operand, 1),
                 Err(seam::injected_failure())
             );
-            seam::assert_copies_retained();
+            seam::assert_operands_retained();
         }
     }
 
     #[test]
     fn measured_horizontal_product_retains_copies_on_failed_wait() {
+        let _guard = seam::lock_retention_tests();
         for circuit in [
             super::HorizontalProductCircuit::Bipedal3ZeroMaskSignPopcount,
             super::HorizontalProductCircuit::F5Byte,
@@ -1962,12 +1984,13 @@ mod dispatch_completion_tests {
                 ),
                 Err(seam::injected_failure())
             );
-            seam::assert_copies_retained();
+            seam::assert_operands_retained();
         }
     }
 
     #[test]
     fn dispatch_reports_failed_wait_after_partial_enqueue() {
+        let _guard = seam::lock_retention_tests();
         let stream = HipStream::new().unwrap();
         seam::fail_after_copy(crate::HipError::OutOfMemory {
             device_id: stream.device_id(),
@@ -1977,7 +2000,7 @@ mod dispatch_completion_tests {
         let result = dispatch_permanent_batch_instrumented(PermanentField::F3, &[1], 1, 1, &stream);
         assert_eq!(result.err(), Some(seam::injected_failure()));
         seam::assert_waited_on(&stream);
-        seam::assert_copies_retained();
+        seam::assert_operands_retained();
     }
 
     #[test]
@@ -1991,18 +2014,38 @@ mod dispatch_completion_tests {
 
     #[test]
     fn test_dispatch_failed_finish_wait_retains_buffers() {
+        let _guard = seam::lock_retention_tests();
         let stream = HipStream::new().expect("create stream");
         let pending = dispatch(&stream);
         let allocations = allocations(&pending);
         seam::fail_next_wait(seam::injected_failure());
         assert_eq!(pending.finish(), Err(seam::injected_failure()));
-        seam::assert_copies_retained();
+        seam::assert_operands_retained();
         for allocation in allocations {
             assert!(
                 !seam::freed(allocation),
                 "{allocation:?} must stay allocated"
             );
         }
+    }
+
+    #[test]
+    fn direct_wait_publishes_before_dispatch_finish() {
+        let _guard = seam::lock_retention_tests();
+        let stream = HipStream::new().unwrap();
+        let pending = dispatch(&stream);
+        let ids = allocations(&pending);
+        seam::fail_next_wait(seam::injected_failure());
+        assert_eq!(stream.synchronize(), Err(seam::injected_failure()));
+        for &id in &ids {
+            assert_eq!(
+                crate::host::completion::ensure_unretained([Some(id)]),
+                Err(seam::injected_failure())
+            );
+        }
+        assert_eq!(pending.finish(), Err(seam::injected_failure()));
+        assert_eq!(seam::wait_count(), 1);
+        assert!(ids.iter().all(|&id| seam::free_count(id) == 0));
     }
 
     #[test]
@@ -2014,17 +2057,20 @@ mod dispatch_completion_tests {
         crate::host::completion::seam::assert_waited_on(&stream);
         assert!(stream.is_idle().expect("query stream"));
         for allocation in allocations {
-            assert!(seam::freed(allocation), "{allocation:?} must be freed");
+            assert_eq!(seam::free_count(allocation), 1, "{allocation:?}");
         }
     }
 
     #[test]
     fn test_dropped_dispatch_failed_wait_retains_buffers() {
+        let _guard = seam::lock_retention_tests();
         let stream = HipStream::new().expect("create stream");
         let abandoned = dispatch(&stream);
         let allocations = allocations(&abandoned);
         seam::fail_next_wait(seam::injected_failure());
         drop(abandoned);
+        assert_eq!(seam::wait_count(), 1);
+        seam::assert_operands_retained();
         for allocation in allocations {
             assert!(
                 !seam::freed(allocation),

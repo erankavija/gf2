@@ -5,10 +5,9 @@
 //! Every `unsafe` FFI call sits behind a wrapper with a `// SAFETY:` comment;
 //! the wrappers are safe except the asynchronous pinned copies, whose
 //! `# Safety` sections state what the caller owes until the stream drains.
-//! The crate's safe stream paths discharge that obligation themselves: they
-//! wait on the copy stream before returning reusable buffers to a caller.
-//! An in-flight permanent dispatch owns the buffers until finish or drop. A
-//! failed wait permanently retains its allocations and prevents their reuse.
+//! Safe stream paths transfer that obligation to the stream. Streams own the
+//! allocations their queued work can touch. A failed wait retains every
+//! allocation pending on that stream and prevents its reuse.
 //!
 //! [`HipStream`]: streams::HipStream
 //! [`HipStreamPool`]: streams::HipStreamPool
