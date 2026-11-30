@@ -128,9 +128,15 @@ fn byte_lane_conversion_matches_scalar() {
     prime_gemm_boundaries::<7>();
 }
 
+const fn chunk_boundary_depths(cap: usize) -> [usize; 3] {
+    [cap, cap + 1, 3 * cap]
+}
+
+const REDUCED_BYTE_LANE_CHUNK: usize = 32;
+
 fn byte_lane_inner_dimensions<const P: u64>() -> [usize; 3] {
     let cap = (u32::MAX as u64 / ((P - 1) * (P - 1))) as usize;
-    [cap, cap + 1, 3 * cap]
+    chunk_boundary_depths(cap)
 }
 
 fn prime_gemm_long_boundaries<const P: u64>() {
@@ -162,6 +168,46 @@ fn prime_gemm_long_boundaries<const P: u64>() {
     }
 }
 
+fn prime_gemm_reduced_chunk_boundaries<const P: u64>() {
+    let chunk = REDUCED_BYTE_LANE_CHUNK;
+    let minus_one = Fp::<P>::new(P - 1);
+    for k in chunk_boundary_depths(chunk) {
+        let a = FieldMatrix::new(4, k, minus_one);
+        for n in [1, 4] {
+            let b = FieldMatrix::new(k, n, minus_one);
+            let expected = prime_schoolbook(&a, &b);
+            assert_eq!(gemm(&a, &b), expected, "Fp<{P}>, shape 4×{k}×{n}");
+
+            #[cfg(feature = "simd")]
+            if let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() {
+                let row = vec![(P - 1) as u8; k];
+                let bt = vec![(P - 1) as u8; k * n];
+                for i in 0..4 {
+                    let mut out = [P as u8; 4];
+                    row_panel(&row, &bt, k, n, P as u8, chunk, &mut out[..n]);
+                    for (j, &value) in out[..n].iter().enumerate() {
+                        assert_eq!(
+                            u64::from(value),
+                            expected.get(i, j).value(),
+                            "Fp<{P}>, k={k}, n={n}, i={i}, j={j}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn byte_lane_prime_gemm_reduced_chunk_boundaries() {
+    prime_gemm_reduced_chunk_boundaries::<3>();
+    prime_gemm_reduced_chunk_boundaries::<5>();
+    prime_gemm_reduced_chunk_boundaries::<7>();
+    prime_gemm_reduced_chunk_boundaries::<17>();
+    prime_gemm_reduced_chunk_boundaries::<241>();
+    prime_gemm_reduced_chunk_boundaries::<251>();
+}
+
 #[test]
 fn byte_lane_prime_gemm_long_inner_dimensions() {
     prime_gemm_long_boundaries::<251>();
@@ -180,24 +226,59 @@ fn byte_lane_prime_gemm_long_inner_dimensions() {
     }
 }
 
-#[test]
-fn small_prime_matvec_long_inner_dimensions() {
-    type F = Fp<251>;
-    let minus_one = F::new(250);
-    for k in byte_lane_inner_dimensions::<251>() {
+fn small_prime_matvec_boundaries<const P: u64>(depths: [usize; 3]) {
+    let minus_one = Fp::<P>::new(P - 1);
+    for k in depths {
         let x = FieldVec::from(vec![minus_one; k]);
         for m in [1, 4] {
             let a = FieldMatrix::new(m, k, minus_one);
-            let expected = [F::new(k as u64 % 251); 4];
+            let expected = [Fp::new(k as u64 % P); 4];
             assert_eq!(a.matvec(&x).as_slice(), &expected[..m], "shape {m}×{k}");
             let rows = vec![minus_one; m * k];
-            if let Some(packed) = F::try_prepack_matvec(&rows, m, k) {
-                let mut out = [F::zero(); 4];
+            if let Some(packed) = Fp::<P>::try_prepack_matvec(&rows, m, k) {
+                let mut out = [Fp::zero(); 4];
                 packed.matvec(x.as_slice(), &mut out[..m]);
                 assert_eq!(out[..m], expected[..m], "packed shape {m}×{k}");
             }
+            #[cfg(feature = "simd")]
+            if let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() {
+                let x_bytes = vec![(P - 1) as u8; k];
+                let packed_rows = vec![(P - 1) as u8; m * k];
+                let mut out = [0; 4];
+                row_panel(
+                    &x_bytes,
+                    &packed_rows,
+                    k,
+                    m,
+                    P as u8,
+                    depths[0],
+                    &mut out[..m],
+                );
+                assert_eq!(
+                    out[..m],
+                    [(k as u64 % P) as u8; 4][..m],
+                    "Fp<{P}>, shape {m}×{k}"
+                );
+            }
         }
     }
+}
+
+#[test]
+fn small_prime_matvec_long_inner_dimensions() {
+    small_prime_matvec_boundaries::<241>(byte_lane_inner_dimensions::<241>());
+    small_prime_matvec_boundaries::<251>(byte_lane_inner_dimensions::<251>());
+}
+
+#[test]
+fn small_prime_matvec_reduced_chunk_boundaries() {
+    let depths = chunk_boundary_depths(REDUCED_BYTE_LANE_CHUNK);
+    small_prime_matvec_boundaries::<3>(depths);
+    small_prime_matvec_boundaries::<5>(depths);
+    small_prime_matvec_boundaries::<7>(depths);
+    small_prime_matvec_boundaries::<17>(depths);
+    small_prime_matvec_boundaries::<241>(depths);
+    small_prime_matvec_boundaries::<251>(depths);
 }
 
 struct Fp251NegOne;

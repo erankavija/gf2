@@ -248,7 +248,7 @@ pub unsafe fn fp_medium_batch_sub(a: &[u16], b: &[u16], p: u16, out: &mut [u16])
 /// * `p ≤ 32767`: `_mm256_madd_epi16` fuses two adjacent u16 × u16
 ///   products into one i32 lane; lanes are below `2^15`, so the signed
 ///   interpretation is exact. The per-pair bound is `2 · (p-1)² < 2^31`, so
-///   a u32 lane absorbs `floor(2^32 / (2 · (p-1)²))` pair-MACs before it
+///   a u32 lane absorbs `floor(u32::MAX / (2 · (p-1)²))` pair-MACs before it
 ///   drains to u64.
 /// * `p > 32767`: `_mm256_mullo_epi16` + `_mm256_mulhi_epu16` reconstruct
 ///   the full u32 product, widened to u64 every iteration.
@@ -268,9 +268,18 @@ pub unsafe fn fp_medium_batch_dot(a: &[u16], b: &[u16], p: u16) -> u32 {
     assert_eq!(a.len(), b.len(), "fp_medium_batch_dot: length mismatch");
 
     if p <= 32_767 {
-        fp_medium_batch_dot_madd(a, b, p)
+        fp_medium_batch_dot_madd(a, b, p, madd_drain_len(p))
     } else {
         fp_medium_batch_dot_mulhi(a, b, p)
+    }
+}
+
+/// Number of vector steps before draining a u32 lane holding two products per step.
+fn madd_drain_len(p: u16) -> usize {
+    let pair_bound = 2 * (u64::from(p) - 1).pow(2);
+    match u64::from(u32::MAX).checked_div(pair_bound) {
+        Some(raw) => raw.max(1) as usize,
+        None => usize::MAX,
     }
 }
 
@@ -279,11 +288,16 @@ pub unsafe fn fp_medium_batch_dot(a: &[u16], b: &[u16], p: u16) -> u32 {
 ///
 /// # Safety
 ///
-/// The host supports AVX2 and `b` is at least as long as `a`. Both slices are
-/// only read, through references that carry pointer validity.
+/// The host supports AVX2, `b` is at least as long as `a`, the values are
+/// canonical, and `panel_chunks` is in `1..=madd_drain_len(p)`.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn fp_medium_batch_dot_madd(a: &[u16], b: &[u16], p: u16) -> u32 {
+pub(crate) unsafe fn fp_medium_batch_dot_madd(
+    a: &[u16],
+    b: &[u16],
+    p: u16,
+    panel_chunks: usize,
+) -> u32 {
     debug_assert!(p > 0 && p <= 32_767);
 
     let n = a.len();
@@ -291,15 +305,6 @@ unsafe fn fp_medium_batch_dot_madd(a: &[u16], b: &[u16], p: u16) -> u32 {
 
     let a_ptr = a.as_ptr() as *const __m256i;
     let b_ptr = b.as_ptr() as *const __m256i;
-
-    // Each madd_epi16 lane holds `a[2i]*b[2i] + a[2i+1]*b[2i+1] ≤
-    // 2 * (p-1)²`, so a u32 lane absorbs `floor(u32::MAX / (2 * (p-1)²))`
-    // chunks before the panel drains into the u64 accumulator.
-    let pair_bound = 2u64 * (p as u64 - 1) * (p as u64 - 1);
-    let panel_chunks: usize = match u64::from(u32::MAX).checked_div(pair_bound) {
-        Some(raw) => raw.max(1) as usize,
-        None => usize::MAX,
-    };
 
     let zero = _mm256_setzero_si256();
     let mut acc_u64 = _mm256_setzero_si256(); // 4 × u64 accumulators
@@ -1102,6 +1107,29 @@ mod tests {
                 expected += (a[i] as u64) * (b[i] as u64);
             }
             assert_eq!(got as u64, expected % P_65521 as u64, "len={len}");
+        }
+    }
+
+    #[test]
+    fn batch_dot_madd_matches_scalar_with_reduced_drains() {
+        crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
+        for p in [257u16, 4093, 32749] {
+            let residue = u64::from(p - 1);
+            let structural_cap = u64::from(u32::MAX) / (2 * residue * residue);
+            assert_eq!(madd_drain_len(p) as u64, structural_cap);
+
+            let cap = 1;
+            for vectors in [cap, cap + 1, 3 * cap] {
+                let a = vec![p - 1; 16 * vectors + 1];
+                // SAFETY: AVX2 is available, the operands are canonical and
+                // one vector step is within the structural cap.
+                let got = unsafe { fp_medium_batch_dot_madd(&a, &a, p, cap) };
+                assert_eq!(
+                    got,
+                    (a.len() % usize::from(p)) as u32,
+                    "p={p}, vectors={vectors}"
+                );
+            }
         }
     }
 

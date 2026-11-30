@@ -66,6 +66,28 @@ pub unsafe fn fp_small_f32_gemm(
     c: &mut [u8],
 ) {
     assert!(k_chunk_cap > 0, "fp_small_f32_gemm: k_chunk_cap");
+    let k_chunk = compute_k_max(p).min(k_chunk_cap);
+    let reduce_every = integer_reduction_interval(p, k_chunk, i32::MAX as u32);
+    fp_small_f32_gemm_chunked(a, bt, m, k, n, p, k_chunk, reduce_every, c);
+}
+
+/// # Safety
+///
+/// As [`fp_small_f32_gemm`]. The positive `k_chunk` is at most
+/// `compute_k_max(p)`. The positive `reduce_every` is a multiple of `k_chunk`
+/// and no greater than the integer-stage bound for this kernel.
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn fp_small_f32_gemm_chunked(
+    a: &[f32],
+    bt: &[f32],
+    m: usize,
+    k: usize,
+    n: usize,
+    p: u8,
+    k_chunk: usize,
+    reduce_every: usize,
+    c: &mut [u8],
+) {
     assert_eq!(a.len(), m * k, "fp_small_f32_gemm: a shape");
     assert_eq!(bt.len(), n * k, "fp_small_f32_gemm: bt shape");
     assert_eq!(c.len(), m * n, "fp_small_f32_gemm: c shape");
@@ -100,13 +122,6 @@ pub unsafe fn fp_small_f32_gemm(
     }
 
     let p_i32 = p as i32;
-
-    // k_max(p) = floor(2^24 / (p-1)²): the number of `(p-1)²`-magnitude
-    // FMA accumulations an f32 lane absorbs within the exact-integer range
-    // `[0, 2^24]`; 268 for `p = 251`.
-    let k_max = compute_k_max(p);
-    let k_chunk = k_max.min(k_chunk_cap);
-    let reduce_every = integer_reduction_interval(p, k_chunk, i32::MAX as u32);
 
     // A-pack (per row-tile): `a_pack_f32[t*M_R + i] = a[(i_blk + i) * k + t]`,
     // so the inner kernel reads the M_EFF a-rows as `_mm256_broadcast_ss`
@@ -224,6 +239,28 @@ pub unsafe fn fp_small_f32_gemm_route_a(
     c: &mut [u8],
 ) {
     assert!(k_chunk_cap > 0, "fp_small_f32_gemm_route_a: k_chunk_cap");
+    let k_chunk = compute_k_max(p).min(k_chunk_cap);
+    let reduce_every = integer_reduction_interval(p, k_chunk, u32::MAX);
+    fp_small_f32_gemm_route_a_chunked(a, bt, m, k, n, p, k_chunk, reduce_every, c);
+}
+
+/// # Safety
+///
+/// As [`fp_small_f32_gemm_route_a`]. The positive `k_chunk` is at most
+/// `compute_k_max(p)`. The positive `reduce_every` is a multiple of `k_chunk`
+/// and no greater than the integer-stage bound for this kernel.
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn fp_small_f32_gemm_route_a_chunked(
+    a: &[f32],
+    bt: &[f32],
+    m: usize,
+    k: usize,
+    n: usize,
+    p: u8,
+    k_chunk: usize,
+    reduce_every: usize,
+    c: &mut [u8],
+) {
     assert_eq!(a.len(), m * k, "fp_small_f32_gemm_route_a: a shape");
     assert_eq!(bt.len(), n * k, "fp_small_f32_gemm_route_a: bt shape");
     assert_eq!(c.len(), m * n, "fp_small_f32_gemm_route_a: c shape");
@@ -251,9 +288,6 @@ pub unsafe fn fp_small_f32_gemm_route_a(
     }
 
     let p_i32 = p as i32;
-    let k_max = compute_k_max(p);
-    let k_chunk = k_max.min(k_chunk_cap);
-    let reduce_every = integer_reduction_interval(p, k_chunk, u32::MAX);
     let mut a_pack_f32: Vec<f32> = vec![0.0; M_R * k];
 
     let n_c_panels = n_c_panels_outer(n_panels, k);
@@ -1024,6 +1058,48 @@ mod tests {
                 assert_eq!(got, want, "route A p={p} cap={cap}");
             }
         });
+    }
+
+    #[test]
+    fn both_integer_stage_intervals_match_their_bounds() {
+        for p in crate::prime_batch_tests::BYTE_LANE_BOUNDARY_PRIMES {
+            let residue = u32::from(p - 1);
+            let product = residue * residue;
+            let k_chunk = compute_k_max(p).min(K_CHUNK_CAP);
+            for lane_max in [i32::MAX as u32, u32::MAX] {
+                let expected =
+                    ((lane_max - residue) / (product * k_chunk as u32)) as usize * k_chunk;
+                assert_eq!(integer_reduction_interval(p, k_chunk, lane_max), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn both_integer_stages_match_scalar_with_reduced_intervals() {
+        crate::contract::require_detected("fp_small_f32::detect()", crate::fp_small_f32::detect());
+        let k_chunk = 16;
+        let reduce_every = 2 * k_chunk;
+        let m = 5;
+        for p in crate::prime_batch_tests::BYTE_LANE_BOUNDARY_PRIMES {
+            for k in [reduce_every, reduce_every + 1, 3 * reduce_every] {
+                let a = vec![f32::from(p - 1); m * k];
+                for n in [1, 4] {
+                    let bt = vec![f32::from(p - 1); n * k];
+                    let mut out = vec![0; m * n];
+                    for kernel in [fp_small_f32_gemm_chunked, fp_small_f32_gemm_route_a_chunked] {
+                        out.fill(p);
+                        // SAFETY: AVX2 and FMA are available, shapes match and the
+                        // interval is two exact f32 chunks within either lane cap.
+                        unsafe { kernel(&a, &bt, m, k, n, p, k_chunk, reduce_every, &mut out) };
+                        assert_eq!(
+                            out,
+                            vec![(k % usize::from(p)) as u8; m * n],
+                            "p={p}, k={k}, n={n}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -186,6 +186,39 @@ fn batch_dot_safe(a: &[u8], b: &[u8], p: u8) -> u8 {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn gemm_row_panel_safe(a: &[u8], bt: &[u8], k: usize, n: usize, p: u8, out: &mut [u8]) {
+    let cap = crate::x86::fp_small::dot_chunk_len(p, u32::MAX);
+    gemm_row_panel_chunked(a, bt, k, n, p, cap, out);
+}
+
+/// Returns the row-panel kernel with an explicit chunk cap for conformance tests.
+///
+/// The arguments match [`SmallPrimeGemmRowPanelFn`] with an additional cap
+/// before the output slice. Pass a cap in `1..=floor(u32::MAX / (p-1)²)`.
+#[cfg(feature = "test-support")]
+pub fn detect_row_panel_with_chunk() -> Option<SmallPrimeGemmRowPanelWithChunkFn> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if detect_x86().is_some() {
+        return Some(gemm_row_panel_chunked);
+    }
+    None
+}
+
+/// Row-panel function pointer with an explicit chunk cap before the output slice.
+/// The shape and residue contract is that of [`SmallPrimeGemmRowPanelFn`].
+/// Panics if the cap is zero for a non-empty product.
+#[cfg(feature = "test-support")]
+pub type SmallPrimeGemmRowPanelWithChunkFn = fn(&[u8], &[u8], usize, usize, u8, usize, &mut [u8]);
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) fn gemm_row_panel_chunked(
+    a: &[u8],
+    bt: &[u8],
+    k: usize,
+    n: usize,
+    p: u8,
+    cap: usize,
+    out: &mut [u8],
+) {
     crate::entry_check::assert_shape("fp_small_gemm_row_panel", "bt", bt.len(), n, k);
     assert_eq!(a.len(), k, "fp_small_gemm_row_panel: a.len() != k");
     assert_eq!(out.len(), n, "fp_small_gemm_row_panel: out.len() != n");
@@ -194,8 +227,7 @@ fn gemm_row_panel_safe(a: &[u8], bt: &[u8], k: usize, n: usize, p: u8, out: &mut
         return;
     }
 
-    use crate::x86::fp_small::{dot_chunk_len, fp_small_gemm_row_panel_chunk};
-    let cap = dot_chunk_len(p, u32::MAX);
+    use crate::x86::fp_small::fp_small_gemm_row_panel_chunk;
     let (first, rest) = a.split_at(k.min(cap));
     // SAFETY: dispatch requires AVX2. The shape checks cover every right row
     // at stride k and the left chunk is at most k elements long.

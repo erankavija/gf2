@@ -598,15 +598,37 @@ pub unsafe fn fp_small_spmm_row(
     p: u8,
     out: &mut [u8],
 ) {
+    assert_eq!(out.len(), n, "fp_small_spmm_row: out.len() != n");
+    let cap = spmm_chunk_len(p);
+    fp_small_spmm_row_chunked(a_vals, a_cols, b, b_stride, p, cap, out);
+}
+
+fn spmm_chunk_len(p: u8) -> usize {
+    dot_chunk_len(p, u32::MAX - u32::from(p - 1))
+}
+
+/// # Safety
+///
+/// As [`fp_small_spmm_row`], with `n = out.len()` and `cap` in
+/// `1..=spmm_chunk_len(p)`.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn fp_small_spmm_row_chunked(
+    a_vals: &[u8],
+    a_cols: &[usize],
+    b: &[u8],
+    b_stride: usize,
+    p: u8,
+    cap: usize,
+    out: &mut [u8],
+) {
     assert_eq!(
         a_vals.len(),
         a_cols.len(),
         "fp_small_spmm_row: a_vals/a_cols length mismatch"
     );
-    assert_eq!(out.len(), n, "fp_small_spmm_row: out.len() != n");
+    let n = out.len();
 
     let p_u32 = p as u32;
-    let cap = dot_chunk_len(p, u32::MAX - (p_u32 - 1));
     let p_vec = _mm256_set1_epi32(p_u32 as i32);
     // `barrett_reduce_lane32` reads only the low 32 bits of each 64-bit
     // lane of `mu_vec`, where the `epi64x` broadcast places `μ = ⌊2³² / p⌋`.
@@ -955,6 +977,45 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn byte_lane_row_and_spmm_caps_match_their_bounds() {
+        for p in crate::prime_batch_tests::BYTE_LANE_BOUNDARY_PRIMES {
+            let residue = usize::from(p) - 1;
+            assert_eq!(
+                dot_chunk_len(p, u32::MAX),
+                u32::MAX as usize / (residue * residue)
+            );
+            assert_eq!(
+                spmm_chunk_len(p),
+                (u32::MAX as usize - residue) / (residue * residue)
+            );
+        }
+    }
+
+    #[test]
+    fn spmm_row_matches_scalar_with_reduced_chunks() {
+        crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
+        let cap = 32;
+        for p in crate::prime_batch_tests::BYTE_LANE_BOUNDARY_PRIMES {
+            for len in [cap, cap + 1, 3 * cap] {
+                let a = vec![p - 1; len];
+                let cols: Vec<_> = (0..len).collect();
+                for n in [1, 4, 17] {
+                    let b = vec![p - 1; len * n];
+                    let mut out = vec![p; n];
+                    // SAFETY: AVX2 is available, every column names a B row, and
+                    // the chunk is smaller than the arithmetic cap.
+                    unsafe { fp_small_spmm_row_chunked(&a, &cols, &b, n, p, cap, &mut out) };
+                    assert_eq!(
+                        out,
+                        vec![(len % usize::from(p)) as u8; n],
+                        "p={p}, len={len}, n={n}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
