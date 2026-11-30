@@ -77,44 +77,22 @@ clock_policies() {
   done
 }
 
-# Prints the live processes of the terminal job.
-clock_marked() {
-  local environ pid
-  for environ in /proc/[0-9]*/environ; do
-    pid=${environ#/proc/}
-    pid=${pid%/environ}
-    if ((pid != $$ && pid != BASHPID)) && grep -zqxF -- "$clock_marker" "$environ" 2>/dev/null; then
-      printf '%s\n' "$pid"
-    fi
-  done
-}
-
 clock_signal() {
   clock_signal_status=$2
   clock_signal_name=$1
   if ((clock_transition == 0)); then
     trap '' HUP INT TERM
     if [[ -n $clock_pid ]]; then
-      if [[ $clock_target == -* ]]; then
-        kill -s "$clock_signal_name" -- "$clock_target" 2>/dev/null || true
-      else
-        clock_marked | xargs -r kill -s "$clock_signal_name" -- 2>/dev/null || true
-      fi
+      kill -s "$clock_signal_name" -- "-$clock_pid" 2>/dev/null || true
       wait "$clock_pid" || true
-      # The policy stays held until every measured descendant has exited; a
-      # job shell can exit before a nested wrapper finishes releasing.
-      if [[ $clock_target == -* ]]; then
-        while ps -eo pgid=,stat= | awk -v group="$clock_pid" '
-          $1 == group && $2 !~ /^Z/ { live = 1 }
-          END { exit !live }
-        '; do
-          sleep 0.02
-        done
-      else
-        while [[ -n $(clock_marked) ]]; do
-          sleep 0.02
-        done
-      fi
+      # The policy stays held until the whole job has exited; a job shell can
+      # exit before a nested wrapper finishes releasing.
+      while ps -eo pgid=,stat= | awk -v group="$clock_pid" '
+        $1 == group && $2 !~ /^Z/ { live = 1 }
+        END { exit !live }
+      '; do
+        sleep 0.02
+      done
     fi
     exit "$clock_signal_status"
   fi
@@ -193,21 +171,20 @@ clock_hold() {
 clock_run() {
   local monitor=$- rc=0
   clock_transition=1
+  # The job has its own process group, so a signal reaches its descendants.
+  set -m
   if [[ -t 0 ]]; then
     # Terminal reads require the foreground process group.
-    set +m
-    # It shares the wrapper's group, so an environment marker finds the job.
-    clock_marker="GF2_CLOCK_RUN=$$-$RANDOM-$SECONDS"
-    (trap - INT QUIT; export "${clock_marker?}"; "$@") <&0 &
-    clock_pid=$!
-    clock_target=$clock_pid
+    (
+      python3 -c 'import os, signal
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+os.tcsetpgrp(0, os.getpgrp())' 2>/dev/null || true
+      "$@"
+    ) <&0 &
   else
-    # Signal the whole job, including descendants.
-    set -m
     "$@" <&0 &
-    clock_pid=$!
-    clock_target=-$clock_pid
   fi
+  clock_pid=$!
   if [[ $monitor == *m* ]]; then set -m; else set +m; fi
   clock_ready
   wait "$clock_pid" || rc=$?

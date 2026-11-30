@@ -156,8 +156,8 @@ grep -Fq 'helper failed to restore the saved policy' <<<"$output"
 "$TMP/helper" release
 test ! -e "$TMP/clock.state"
 
-# On a terminal the job shares the wrapper's process group; a signal to the
-# wrapper still reaches a descendant, and the policy stays held until it exits.
+# On a terminal a signal to the wrapper reaches a descendant, one with a
+# cleared environment included, and the policy stays held until it exits.
 cat >"$TMP/descendant" <<'EOF_JOB'
 #!/usr/bin/env bash
 governor=$1 dir=$2
@@ -167,7 +167,7 @@ while :; do sleep 0.02; done
 EOF_JOB
 chmod +x "$TMP/descendant"
 # shellcheck disable=SC2016 # the inner shells expand their own arguments
-script -qfec "bash -c 'echo \$\$ >\"$TMP/wrapper.pid\"; exec \"$clock\" --cpus 0 bash -c \"\\\"$TMP/descendant\\\" \\\"$governor\\\" \\\"$TMP\\\" & wait\"'" \
+script -qfec "bash -c 'echo \$\$ >\"$TMP/wrapper.pid\"; exec \"$clock\" --cpus 0 bash -c \"env -i \\\"$TMP/descendant\\\" \\\"$governor\\\" \\\"$TMP\\\" & wait\"'" \
   /dev/null >"$TMP/tty.out" 2>&1 </dev/null &
 session=$!
 wait_for_file "$TMP/descendant-ready"
