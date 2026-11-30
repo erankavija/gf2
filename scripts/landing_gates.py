@@ -296,6 +296,15 @@ def _git_lines(*args):
     return [line for line in out.splitlines() if line]
 
 
+def _git_paths(*args):
+    """Runs git with `-z` and returns the NUL-separated paths it prints, so
+    no path arrives in git's quoted form."""
+    status, out, err = git(*args[:1], "-z", *args[1:])
+    if status != 0:
+        raise GitError(err.strip())
+    return [path for path in out.split("\0") if path]
+
+
 def is_ancestor(commit, ref):
     status, _, err = git("merge-base", "--is-ancestor", commit, ref)
     if status not in (0, 1):
@@ -380,7 +389,7 @@ def issue_commit_verdict(short_id, recorded, commit):
         return True, f"issue patches identical ({len(reviewed)})"
     touched = set()
     for sha in present:
-        touched.update(_git_lines("diff-tree", "--no-commit-id", "--name-only", "-r", sha))
+        touched.update(_git_paths("diff-tree", "--no-commit-id", "--name-only", "-r", sha))
     for merge, *parents in merges:
         resolved = hand_resolved(merge, parents, touched)
         if resolved:
@@ -401,14 +410,14 @@ def hand_resolved(merge, parents, files):
         return []
     specs = [f":(top,literal){path}" for path in sorted(files)]
     if len(parents) != 2:
-        return sorted(_git_lines("diff-tree", "-r", "--name-only", "--no-renames",
+        return sorted(_git_paths("diff-tree", "-r", "--name-only", "--no-renames",
                                  parents[0], merge, "--", *specs))
-    status, out, err = git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+    status, out, err = git("merge-tree", "--write-tree", "-z", "--name-only", "--no-messages",
                            *parents)
     if status not in (0, 1):
         raise GitError(f"cannot replay merge {merge}: {err.strip()}")
-    tree, *conflicted = [line for line in out.splitlines() if line]
-    differing = _git_lines("diff-tree", "-r", "--name-only", "--no-renames", tree, merge,
+    tree, *conflicted = [field for field in out.split("\0") if field]
+    differing = _git_paths("diff-tree", "-r", "--name-only", "--no-renames", tree, merge,
                            "--", *specs)
     return sorted(files.intersection(conflicted).union(differing))
 

@@ -32,6 +32,7 @@ def main():
         run_cases(Harness(tmp, SCRIPT))
         review_cases(Harness(os.path.join(tmp, "review"), SCRIPT))
         pin_cases(Harness(os.path.join(tmp, "pins"), SCRIPT))
+        quoted_path_cases(Harness(os.path.join(tmp, "quoted"), SCRIPT))
     finally:
         shutil.rmtree(tmp)
     return report("check-landing")
@@ -399,6 +400,33 @@ def pin_cases(h):
     expect_status("check-landing also sweeps", h.check(done_calls, short, rebased), 0, SUCCESS)
     refs = h.git("for-each-ref", "--format=%(refname)", "refs/jit/pinned").splitlines()
     expect("sweep removes done issue pins", refs == [unknown], refs)
+
+
+
+def quoted_path_cases(h):
+    """An issue file whose name git quotes (non-ASCII) is still judged."""
+    os.makedirs(h.repo)
+    h.git("init", "-q", "--initial-branch=main")
+    short = ISSUE[:8]
+    merge_message = f"chore(jit:{short}): merge issue"
+    base = h.commit({"src/\u00e4": "head\ntail\n"})
+    reviewed = h.commit({"src/\u00e4": "head\nissue\ntail\n"}, parent=base,
+                        message=f"fix(jit:{short}): quoted name")
+    main = h.commit({"src/z": "main\n"}, parent=base)
+    h.git("branch", "-f", "main", main)
+    integration = h.merge(main, reviewed, merge_message)
+    other = h.commit({"src/y": "other\n"}, parent=main)
+    h.git("checkout", "-q", "--detach", integration)
+    h.git("merge", "-q", "--no-ff", "--no-commit", other)
+    with open(os.path.join(h.repo, "src/\u00e4"), "w") as f:
+        f.write("head\nissue\nedited\ntail\n")
+    h.git("add", "-A")
+    h.git("commit", "-q", "-m", merge_message)
+    hand_edit = h.git("rev-parse", "HEAD")
+    calls = fixture({"rev": executed("rev", reviewed, 1)})
+    expect_status("review: hand edit in an issue file with a quoted name",
+                  h.check(calls, short, hand_edit), 1, "rev: refused",
+                  f"merge {hand_edit} resolves src/\u00e4 by hand", absent=(SUCCESS,))
 
 
 if __name__ == "__main__":
