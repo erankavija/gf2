@@ -722,6 +722,11 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         .as_object_mut()
         .unwrap()
         .remove("fixed_sparse_matmat_decode");
+    assert_eq!(selectors["extension_field"]["sparse_matmul_route"], 0);
+    canonical["extension_field"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sparse_matmul_route");
     assert_eq!(
         &canonical,
         owner["sections"]["gf2-core/selectors"]["selectors"]
@@ -810,6 +815,43 @@ fn extension_field_selectors_round_trip_independently() {
             family: "extension_field",
             field: "fixed_sparse_matmat_decode",
             value: 2,
+        })
+    ));
+}
+
+#[test]
+fn sparse_matmul_route_round_trips_by_discriminant() {
+    use gf2_core::tuning::SparseMatmulRoute;
+    let budget = CoreTuning::CONSERVATIVE.extension_field().log_table_bytes();
+    for (json, route) in [
+        (
+            r#"{"extension_field":{"sparse_matmul_route":0}}"#,
+            SparseMatmulRoute::Auto,
+        ),
+        (
+            r#"{"extension_field":{"sparse_matmul_route":1}}"#,
+            SparseMatmulRoute::Generic,
+        ),
+        (
+            r#"{"extension_field":{"sparse_matmul_route":2}}"#,
+            SparseMatmulRoute::Table,
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(section.extension_field().sparse_matmul_route(), route);
+        assert_eq!(section.extension_field().log_table_bytes(), budget);
+        assert!(section.extension_field().fixed_sparse_matmat_decode());
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
+    let invalid: CanonicalValue =
+        serde_json::from_str(r#"{"extension_field":{"sparse_matmul_route":3}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(invalid),
+        Err(SectionError::SelectorOutOfRange {
+            family: "extension_field",
+            field: "sparse_matmul_route",
+            value: 3,
         })
     ));
 }
@@ -913,6 +955,7 @@ fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"extension_field":{"fixed_sparse_matvec_coordinates":null}}"#,
         r#"{"extension_field":{"fixed_sparse_matmat_decode":null}}"#,
+        r#"{"extension_field":{"sparse_matmul_route":null}}"#,
         r#"{"bit_backend":null}"#,
         r#"{"bit_backend":{"simd_min_words":null}}"#,
     ] {

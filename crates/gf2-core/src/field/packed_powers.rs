@@ -41,7 +41,7 @@ impl PackedLanes {
 }
 
 impl PackedPowers {
-    fn bytes(q: usize) -> usize {
+    pub(super) fn bytes(q: usize) -> usize {
         q * size_of::<u16>() + 2 * (q - 1) * size_of::<u64>()
     }
 
@@ -206,6 +206,8 @@ impl PackedPowers {
 }
 
 pub(super) trait PowerCoordinates<F> {
+    /// The field order, when it fits `usize`.
+    fn order(&self) -> Option<usize>;
     fn tables(&mut self) -> Option<Arc<PackedPowers>>;
     fn log(&mut self, tables: &PackedPowers, value: &F) -> Option<u32>;
     fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F;
@@ -236,6 +238,10 @@ struct Coordinates<'a, F, E, D> {
 impl<F: FiniteField, E: FnMut(&F) -> Option<u16>, D: Fn(&mut F, &[u64])> PowerCoordinates<F>
     for Coordinates<'_, F, E, D>
 {
+    fn order(&self) -> Option<usize> {
+        usize::try_from(self.id.order()?).ok()
+    }
+
     fn tables(&mut self) -> Option<Arc<PackedPowers>> {
         PackedPowers::for_field(
             self.id.clone(),

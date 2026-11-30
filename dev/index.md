@@ -69,7 +69,7 @@ recreating such a merge on a reworded parent, keeps a verdict; a new or
 amended commit of the issue ends a review. A manual gate counts by its
 attestation and a built-in checker by its pass.
 
-One branch lands on `main` at a time, in these steps:
+A branch lands on `main` alone, in these steps, or with others as a batch:
 
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
    through `scripts/tracker-env` in the branch's worktree.
@@ -92,6 +92,19 @@ One branch lands on `main` at a time, in these steps:
    commit for which its verdict counts, so a tip that passed step 2 passes
    once it is on `main`.
 7. `scripts/tracker-snapshot` records the `landed` verdict.
+
+A batch lands several branches behind one build, and its lead chooses its
+size. An integration branch starts at `main` and merges each branch with
+`git merge --no-ff` under that issue's `chore(jit:<id>): merge ...`
+subject, with no file of an issue resolved by hand. Each issue's gates are
+evaluated at the integration tip: `cargo-ci` executes once and counts for the
+other issues through its declared inputs, and a review counts by the issue's
+commits. When `scripts/check-landing <issue> <integration-tip>` passes for
+every issue and `main` has not moved, `main` fast-forwards to the
+integration tip in one update, so its tip always holds a gated tree; the
+merge commits below the tip are gated through it. Steps 5 to 7 follow for
+each issue. A batch whose build fails lands its failing issue alone and
+batches the rest.
 
 A store-sourced projection, such as the invariant list in `AGENTS.md`
 rendered from `.jit/invariants.toml`, lands in this order: the tracked copy

@@ -4,11 +4,12 @@ use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::FieldVec;
-use gf2_core::field::{ConstField, FieldPoly, FiniteField};
+use gf2_core::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
 };
+use gf2_core::tuning::SparseMatmulRoute;
 use gf2_core::{gfp, gfpn};
 
 #[path = "support/carrier_families.rs"]
@@ -71,8 +72,115 @@ fn coordinate_conformance<F: FieldIdentity>(zero: &F, fixed: bool) {
     }
 }
 
+/// Canonical CSR of `a · b` from every pair product, summed by `from_triplets`.
+fn matmul_oracle<F: FieldIdentity>(
+    a: &SparseFieldMatrix<F>,
+    b: &SparseFieldMatrix<F>,
+) -> SparseFieldMatrix<F> {
+    let mut triplets = Vec::new();
+    for r in 0..a.rows() {
+        for (k, x) in a.row_iter(r) {
+            for (c, y) in b.row_iter(k) {
+                triplets.push((r, c, x.clone() * y.clone()));
+            }
+        }
+    }
+    SparseFieldMatrix::from_triplets(a.rows(), b.cols(), triplets)
+}
+
+fn assert_matmul<F: FieldIdentity>(a: &SparseFieldMatrix<F>, b: &SparseFieldMatrix<F>) {
+    let expected = matmul_oracle(a, b);
+    let actual = a.matmul(b);
+    assert_eq!(actual.shape(), expected.shape());
+    assert_eq!(
+        actual.as_raw_parts(),
+        expected.as_raw_parts(),
+        "{:?} · {:?}",
+        a.shape(),
+        b.shape()
+    );
+    let (row_ptr, cols, values) = actual.as_raw_parts();
+    for bounds in row_ptr.windows(2) {
+        assert!(cols[bounds[0]..bounds[1]].is_sorted_by(|x, y| x < y));
+    }
+    assert!(values.iter().all(|v| !v.is_zero()));
+}
+
+/// Sparse-times-sparse products over every word-boundary shape: full,
+/// singleton and empty rows of `A`, and strided, last-column-only and empty
+/// rows of `B`, so several products collide in one output cell.
+fn matmul_conformance<F: FieldIdentity>(zero: &F) {
+    let left = |rows: usize, inner: usize| {
+        let mut entries = Vec::new();
+        for r in 0..rows {
+            let weight = match r % 3 {
+                0 => inner,
+                1 => inner.min(1),
+                _ => 0,
+            };
+            for k in 0..weight {
+                entries.push((r, k, element(zero, 1 + (r * 79 + k * 31) as u64)));
+            }
+        }
+        SparseFieldMatrix::from_triplets(rows, inner, entries)
+    };
+    let right = |inner: usize, cols: usize| {
+        let mut entries = Vec::new();
+        for k in 0..inner {
+            let columns: Vec<_> = match k % 3 {
+                0 => (0..cols).filter(|c| (c + k) % 5 == 0).collect(),
+                1 => cols.checked_sub(1).into_iter().collect(),
+                _ => Vec::new(),
+            };
+            for c in columns {
+                entries.push((k, c, element(zero, 2 + (k * 47 + c * 53) as u64)));
+            }
+        }
+        SparseFieldMatrix::from_triplets(inner, cols, entries)
+    };
+    for rows in ORDERS {
+        for inner in ORDERS {
+            let a = left(rows, inner);
+            for cols in ORDERS {
+                let b = right(inner, cols);
+                assert_matmul(&a, &b);
+                // The repeated call reuses both operands' cached logs.
+                assert_matmul(&a, &b);
+            }
+            if rows == inner {
+                assert_matmul(&a, &a);
+                let product = a.matmul(&a);
+                assert_matmul(&product, &a);
+            }
+        }
+    }
+    // A full cancellation in one cell followed by a later contribution.
+    let x = element(zero, 5);
+    let a = SparseFieldMatrix::from_triplets(
+        1,
+        3,
+        [(0, 0, x.clone()), (0, 1, -x.clone()), (0, 2, x.clone())],
+    );
+    let b = SparseFieldMatrix::from_triplets(
+        3,
+        65,
+        [
+            (0, 64, x.clone()),
+            (1, 64, x.clone()),
+            (2, 64, x.clone()),
+            (1, 0, x.clone()),
+            (0, 0, x.clone()),
+        ],
+    );
+    assert_matmul(&a, &b);
+    let mut replaced = a.clone();
+    replaced.clone_from(&SparseFieldMatrix::from_triplets(1, 3, [(0, 1, x.clone())]));
+    assert_matmul(&replaced, &b);
+}
+
 fn conformance<F: FieldIdentity>(zero: F, fixed: bool) {
     coordinate_conformance(&zero, fixed);
+    matmul_conformance(&zero);
 
     // A square CSR with one long row, one singleton and empty trailing rows.
     for order in ORDERS {
@@ -230,6 +338,7 @@ fn install_selectors(
     table_budget: usize,
     enable_fixed_matvec: bool,
     enable_fixed_matmat_decode: bool,
+    matmul: SparseMatmulRoute,
 ) {
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 
@@ -238,7 +347,8 @@ fn install_selectors(
         .extension_field
         .with_log_table_bytes(table_budget)
         .with_fixed_sparse_matvec_coordinates(enable_fixed_matvec)
-        .with_fixed_sparse_matmat_decode(enable_fixed_matmat_decode);
+        .with_fixed_sparse_matmat_decode(enable_fixed_matmat_decode)
+        .with_sparse_matmul_route(matmul);
     let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
     tuning::install(profile).unwrap();
 }
@@ -248,11 +358,13 @@ fn sparse_product_routes(
     enable_fixed_matvec: bool,
     enable_fixed_matmat_decode: bool,
     runtime_first: bool,
+    matmul: SparseMatmulRoute,
 ) {
     install_selectors(
         table_budget,
         enable_fixed_matvec,
         enable_fixed_matmat_decode,
+        matmul,
     );
 
     conformance(test_fields::Gf9::zero(), false);
@@ -319,23 +431,23 @@ fn comparison_field<F: FieldIdentity>(zero: F) {
 support::fresh_tuning_test!(
     sparse_products_with_fixed_coordinates,
     {
-        sparse_product_routes(usize::MAX, true, true, false);
+        sparse_product_routes(usize::MAX, true, true, false, SparseMatmulRoute::Table);
     },
     sparse_products_with_fixed_coordinates_runtime_first,
     {
-        sparse_product_routes(usize::MAX, true, true, true);
+        sparse_product_routes(usize::MAX, true, true, true, SparseMatmulRoute::Auto);
     },
     sparse_products_with_general_coordinates,
     {
-        sparse_product_routes(usize::MAX, false, false, false);
+        sparse_product_routes(usize::MAX, false, false, false, SparseMatmulRoute::Generic);
     },
     sparse_products_with_generic_arithmetic,
     {
-        sparse_product_routes(1, true, true, false);
+        sparse_product_routes(1, true, true, false, SparseMatmulRoute::Table);
     },
     sparse_products_at_the_table_order_limit,
     {
-        install_selectors(usize::MAX, true, true);
+        install_selectors(usize::MAX, true, true, SparseMatmulRoute::Table);
         binary_order_limit();
     }
 );
@@ -453,12 +565,30 @@ fn binary_order_limit() {
     F::extension().unwrap();
     let zero = F::zero();
     coordinate_conformance(&zero, true);
-    let largest = element(&zero, u64::from(u16::MAX));
-    let matrix = SparseFieldMatrix::from_triplets(3, 2, [(0, 0, largest), (1, 1, F::one())]);
-    let rhs = FieldVec::from(vec![F::one(), largest]);
-    assert_forward(&matrix, &rhs, &[largest, largest, zero], &zero);
+    let largest_coordinate = element(&zero, u64::from(u16::MAX));
+    let matrix =
+        SparseFieldMatrix::from_triplets(3, 2, [(0, 0, largest_coordinate), (1, 1, F::one())]);
+    let rhs = FieldVec::from(vec![F::one(), largest_coordinate]);
+    assert_forward(
+        &matrix,
+        &rhs,
+        &[largest_coordinate, largest_coordinate, zero],
+        &zero,
+    );
     let rhs = FieldVec::from(vec![zero, F::one()]);
     assert_forward(&matrix, &rhs, &[zero, F::one(), zero], &zero);
+    // The log tables take the first generator in encoding order, and x is
+    // primitive, so x^(q − 2) has log q − 2. Squaring it gives the log sum
+    // 2(q − 2) ≥ q − 1, which the table matmul reduces by one period.
+    let period = u64::try_from(zero.field_id().order().unwrap()).unwrap() - 1;
+    for prime in [3, 5, 17, 257] {
+        assert_ne!(F::indeterminate().pow(period / prime), F::one());
+    }
+    let largest_log = F::indeterminate().pow(period - 1);
+    let square = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, largest_log)]);
+    let product = square.matmul(&square);
+    assert_matmul(&square, &square);
+    assert_eq!(product.as_raw_parts().2, &[largest_log * largest_log]);
 }
 
 #[test]
