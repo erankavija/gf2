@@ -141,6 +141,16 @@ work makes the host busy during a run, the gate retries after it becomes quiet.
 The gate runner bounds the wait; a sustained busy host produces an error, not
 a test-budget verdict. GPU locking and thread reservations apply in both profiles.
 
+## Cargo CI cache
+
+When `scripts/cargo-ci.sh` finds `sccache` and no `RUSTC_WRAPPER` is set, it
+checks that it can reach or start the sccache server (`sccache --show-stats`)
+before running steps; when it cannot, the run continues without the cache and
+says so in one line. Set `CARGO_CI_NO_SCCACHE=1` to skip that check and run
+without the cache, for example where a sandbox prevents starting the server.
+The run then loses compile caching across runs and worktrees; correctness is
+unaffected.
+
 ## Issue documents
 
 Each issue owns one document directory in the tracker,
