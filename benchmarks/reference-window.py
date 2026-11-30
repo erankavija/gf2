@@ -792,9 +792,21 @@ def argument_parser():
     return parser
 
 
+MODE_ALIASES = {"--dense": Mode.DENSE_WINDOW, "--all": Mode.ALL_WINDOW}
+
+
+def window_arguments(argv):
+    """Resolve the wrapper's mode aliases; arguments without a mode time rectangles."""
+    if argv and argv[0] in MODE_ALIASES:
+        return [MODE_ALIASES[argv[0]].value, *argv[1:]]
+    if not any(arg in {mode.value for mode in Mode} for arg in argv):
+        return [Mode.WINDOW.value, *argv]
+    return list(argv)
+
+
 def main():
     parser = argument_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(window_arguments(sys.argv[1:]))
     selectors = set().union(*args.cell)
     if args.budget < 1:
         parser.error("--budget must be positive")

@@ -17,6 +17,7 @@ sys.modules[spec.name] = window
 spec.loader.exec_module(window)
 FieldFamily = window.FieldFamily
 Library = window.Library
+Mode = window.Mode
 Operation = window.Operation
 Route = window.Route
 Status = window.Status
@@ -86,6 +87,21 @@ class ReferencePlan(unittest.TestCase):
                 self.assertEqual(mode.value, flag)
         for token in ("ok", "timeout_pending", "singular", "qualification_failed", "failed"):
             self.assertEqual(Status(token).value, token)
+
+    def test_queued_window_invocations_parse(self):
+        parser = window.argument_parser()
+        staged = ["--staged", "s"]
+        for argv, mode in (
+            ([*staged, "--budget", "30"], Mode.WINDOW),
+            (["--window", *staged, "--budget", "30"], Mode.WINDOW),
+            (["--dense", *staged, "--budget", "600", "--cell", "ntl:ref:0x100008299"], Mode.DENSE_WINDOW),
+            (["--dense-window", *staged, "--budget", "600", "--cell", "fflas,linbox:invert:2147483647"],
+             Mode.DENSE_WINDOW),
+            (["--all", *staged], Mode.ALL_WINDOW),
+            (["--all-window", *staged], Mode.ALL_WINDOW),
+        ):
+            with self.subTest(argv=argv):
+                self.assertIs(parser.parse_args(window.window_arguments(argv)).mode, mode)
 
     def test_unknown_tokens_are_rejected(self):
         parser = window.argument_parser()

@@ -176,8 +176,8 @@ reference sweeps reuse their output buffers.
 ## Benchmark window
 
 `bash benchmarks/reference-window.sh --staged STAGE` qualifies and times
-rectangles under the benchmark-window lock. `--dense` runs dense cells
-and `--all` runs both grids. Individual driver paths can also be supplied
+rectangles under the benchmark-window lock. `--dense` or `--dense-window`
+runs dense cells and `--all` or `--all-window` runs both grids. Individual driver paths can also be supplied
 with `--fflas`, `--flint`, `--linbox`, `--m4ri`, `--m4rie` and `--ntl`.
 The launcher accepts `--list` and `--dense-list` for the command plan
 and `--check` for rectangle qualification without timing.
