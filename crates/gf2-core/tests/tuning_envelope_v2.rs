@@ -898,9 +898,14 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
         min_cols: NonZeroUsize::new(4),
         max_cols: NonZeroUsize::new(16),
         max_bytes: NonZeroUsize::new(4096),
+        slab_bytes: NonZeroUsize::new(512),
     };
-    const ALL_LIMITS: &str = r#"{"gemm":{"skinny_output_route":2,"skinny_output_min_rows":64,"skinny_output_min_inner":128,"skinny_output_min_cols":4,"skinny_output_max_cols":16,"skinny_output_max_bytes":4096}}"#;
-    const ALL_ZERO: &str = r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0}}"#;
+    let slab_only = SkinnyOutputGemm {
+        slab_bytes: all_limits.slab_bytes,
+        ..SkinnyOutputGemm::default()
+    };
+    const ALL_LIMITS: &str = r#"{"gemm":{"skinny_output_route":2,"skinny_output_min_rows":64,"skinny_output_min_inner":128,"skinny_output_min_cols":4,"skinny_output_max_cols":16,"skinny_output_max_bytes":4096,"skinny_output_slab_bytes":512}}"#;
+    const ALL_ZERO: &str = r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0,"skinny_output_slab_bytes":0}}"#;
     for (json, expected, canonical) in [
         (
             r#"{"gemm":{"row_tile":32}}"#,
@@ -914,12 +919,22 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
             ALL_ZERO,
         ),
         (
+            r#"{"gemm":{"skinny_output_slab_bytes":0}}"#,
+            SkinnyOutputGemm::default(),
+            ALL_ZERO,
+        ),
+        (
+            r#"{"gemm":{"skinny_output_slab_bytes":512}}"#,
+            slab_only,
+            r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0,"skinny_output_slab_bytes":512}}"#,
+        ),
+        (
             r#"{"gemm":{"skinny_output_min_inner":128}}"#,
             SkinnyOutputGemm {
                 min_inner: all_limits.min_inner,
                 ..SkinnyOutputGemm::default()
             },
-            r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":128,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0}}"#,
+            r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":128,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0,"skinny_output_slab_bytes":0}}"#,
         ),
         (
             r#"{"gemm":{"skinny_output_route":1,"skinny_output_min_rows":64}}"#,
@@ -928,7 +943,7 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
                 min_rows: all_limits.min_rows,
                 ..SkinnyOutputGemm::default()
             },
-            r#"{"gemm":{"skinny_output_route":1,"skinny_output_min_rows":64,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0}}"#,
+            r#"{"gemm":{"skinny_output_route":1,"skinny_output_min_rows":64,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0,"skinny_output_slab_bytes":0}}"#,
         ),
         (ALL_LIMITS, all_limits, ALL_LIMITS),
     ] {
@@ -939,11 +954,13 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
         assert_eq!(CoreTuningCodec::decode_body(canonical).unwrap(), section);
     }
 
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_skinny_output(all_limits);
-    let section = CoreTuning::from_selectors(selectors);
-    let body = CoreTuningCodec::encode_body(&section).unwrap();
-    assert_eq!(CoreTuningCodec::decode_body(body).unwrap(), section);
+    for options in [all_limits, slab_only] {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_skinny_output(options);
+        let section = CoreTuning::from_selectors(selectors);
+        let body = CoreTuningCodec::encode_body(&section).unwrap();
+        assert_eq!(CoreTuningCodec::decode_body(body).unwrap(), section);
+    }
 
     let invalid = serde_json::from_str(r#"{"gemm":{"skinny_output_route":3}}"#).unwrap();
     assert!(matches!(
@@ -957,6 +974,8 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
     for json in [
         r#"{"gemm":{"skinny_output_route":null}}"#,
         r#"{"gemm":{"skinny_output_max_bytes":null}}"#,
+        r#"{"gemm":{"skinny_output_slab_bytes":null}}"#,
+        r#"{"gemm":{"skinny_output_slab_bytes":-1}}"#,
         r#"{"gemm":{"skinny_output_min_cols":-1}}"#,
         r#"{"gemm":{"skinny_output_min_rows":"64"}}"#,
         r#"{"gemm":{"skinny_output_max_rows":8}}"#,

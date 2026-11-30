@@ -82,6 +82,24 @@ automatic shape and budget limits or select a route explicitly.
   `Baseline` uses the regular byte product, which uses the scalar byte kernel
   when AVX2 is unavailable. The padding comparison is in `@/issue/e5797469`.
 
+Owned Mersenne31 products, square or rectangular, offer an AVX2 row-major
+kernel after panel selection. It shares each packed right strip across two
+left rows and folds groups of four products inside slabs sized for half of
+private L1 data cache. `SkinnyOutputGemm::slab_bytes` overrides the byte budget
+for one resident slab. By default, `Auto` requires at least two rows, four
+inner coefficients and one full vector of output columns. To keep one fold
+group of right source rows within half of L1 for reuse across strips at short
+depths, it caps the column count at $N = g\lfloor (C_1/2)/(f g s)\rfloor$.
+Here $C_1$ is the private L1 data capacity in bytes, $g$ is the strip width,
+$f$ is the fold group size and $s$ is the size of a source residue in bytes.
+The padded packed right operand must also fit in half of private L2.
+`SkinnyOutputGemm::max_cols` and `SkinnyOutputGemm::max_bytes` override the two
+bounds.
+`ForceSkinny` bypasses the automatic shape and footprint requirements
+and streams slabs when one full strip exceeds that budget. `Baseline`
+selects the transposed AVX2 dot product. Hosts without AVX2 use the scalar product
+(`@/issue/0d6bb452`).
+
 The `CodingTuning` section carries an `encode` family for BCH batch encoding
 and a `decode` family for LDPC batch decoding, whose canonical selectors
 are defined by [`DecodeSelectors`](../../crates/gf2-coding/src/tuning.rs). `LdpcBatchDecoder` gives each wave of a batch a route through
