@@ -363,18 +363,35 @@ mod tests {
 
     #[test]
     fn test_acquire_idle_prefers_a_drained_stream_over_a_busy_one() {
+        use std::sync::mpsc::{channel, Receiver};
+
+        // SAFETY: the declaration matches `hipLaunchHostFunc` in
+        // hip/hip_runtime_api.h; the HIP runtime this crate links exports it.
+        unsafe extern "C" {
+            fn hipLaunchHostFunc(
+                stream: *mut c_void,
+                callback: extern "C" fn(*mut c_void),
+                data: *mut c_void,
+            ) -> i32;
+        }
+        extern "C" fn hold(data: *mut c_void) {
+            // SAFETY: `data` is the boxed receiver below, alive until the
+            // stream has drained past this callback.
+            let release = unsafe { &*data.cast::<Receiver<()>>() };
+            let _ = release.recv();
+        }
+
         let pool = HipStreamPool::new(0, 2).expect("create 2-stream pool");
         let (busy, drained) = (pool.get(0), pool.get(1));
-        let samples = 1 << 24;
-        let gen = crate::GpuChaChaAwgn::new(7, 0, samples).expect("build generator");
-        for launch in 0..8u128 {
-            gen.enqueue_noise_samples(launch * samples as u128 * 4, samples, busy)
-                .expect("enqueue noise kernel");
-        }
+        // Drain first: once `busy` is held, another thread's null-stream work
+        // waits on it, and a blocking stream synchronized now would wait too.
         drained.synchronize().expect("drain");
-        // Another thread's null-stream work can make the drained stream read
-        // busy for a moment (see `HipStream::is_idle`), which selects the
-        // documented fallback; one of a few probes finds it idle.
+        let (release, held) = channel::<()>();
+        let held = Box::into_raw(Box::new(held));
+        // SAFETY: `busy` is a live stream handle and `held` outlives the
+        // callback, which returns once `release` sends or drops.
+        let status = unsafe { hipLaunchHostFunc(busy.as_raw(), hold, held.cast()) };
+        assert_eq!(status, 0, "hipLaunchHostFunc");
         let picked_drained = (0..4).any(|_| {
             std::ptr::eq(
                 pool.acquire_idle()
@@ -382,11 +399,18 @@ mod tests {
                 drained,
             )
         });
-        let still_busy = !busy.is_idle().expect("query busy stream");
-        busy.synchronize().expect("drain busy stream");
-        assert!(still_busy, "the queued kernels must outlast the probes");
+        let still_busy = !busy.is_idle().expect("query held stream");
+        // While `busy` is held, null-stream work queued by another thread
+        // cannot complete, so a dependency it added to `drained` persists;
+        // `drained` reading busy here is the documented all-busy fallback.
+        let drained_busy = !drained.is_idle().expect("query drained stream");
+        release.send(()).expect("release the held stream");
+        busy.synchronize().expect("drain held stream");
+        // SAFETY: the callback has returned; nothing else references `held`.
+        drop(unsafe { Box::from_raw(held) });
+        assert!(still_busy, "the host callback holds the stream");
         assert!(
-            picked_drained,
+            picked_drained || drained_busy,
             "a drained stream must be preferred over a busy one"
         );
     }
