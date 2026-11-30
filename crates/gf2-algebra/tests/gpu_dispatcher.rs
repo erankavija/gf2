@@ -41,7 +41,8 @@ fn test_permanent_batch_bipedal3_matches_cpu_n24() {
         gpu_inputs.push(Bipedal3Matrix::from_row_major(&row_major, N, N));
     }
 
-    let gpu_results = gf2_algebra::gpu::permanent_batch_bipedal3(&gpu_inputs);
+    let gpu_results =
+        gf2_algebra::gpu::permanent_batch_bipedal3(&gpu_inputs).expect("GPU permanent batch");
     assert_eq!(
         gpu_results.len(),
         M,
@@ -75,7 +76,8 @@ fn test_permanent_batch_bipedal5_matches_cpu_n24() {
         gpu_inputs.push(Packed5Matrix::from_row_major(&row_major, N, N));
     }
 
-    let gpu_results = gf2_algebra::gpu::permanent_batch_bipedal5(&gpu_inputs);
+    let gpu_results =
+        gf2_algebra::gpu::permanent_batch_bipedal5(&gpu_inputs).expect("GPU permanent batch");
     assert_eq!(
         gpu_results.len(),
         M,
@@ -111,7 +113,8 @@ fn test_permanent_batch_bipedal7_matches_cpu_n24() {
         gpu_inputs.push(mat);
     }
 
-    let gpu_results = gf2_algebra::gpu::permanent_batch_bipedal7(&gpu_inputs);
+    let gpu_results =
+        gf2_algebra::gpu::permanent_batch_bipedal7(&gpu_inputs).expect("GPU permanent batch");
     assert_eq!(
         gpu_results.len(),
         M,
@@ -144,7 +147,8 @@ fn test_permanent_batch_bipedal3_smoke_n16() {
         gpu_inputs.push(Bipedal3Matrix::from_row_major(&row_major, N_SMOKE, N_SMOKE));
     }
 
-    let gpu_results = gf2_algebra::gpu::permanent_batch_bipedal3(&gpu_inputs);
+    let gpu_results =
+        gf2_algebra::gpu::permanent_batch_bipedal3(&gpu_inputs).expect("GPU permanent batch");
     assert_eq!(gpu_results.len(), M_SMOKE);
     for i in 0..M_SMOKE {
         assert_eq!(
@@ -172,7 +176,8 @@ fn test_permanent_batch_bipedal5_smoke_n16() {
         gpu_inputs.push(Packed5Matrix::from_row_major(&row_major, N_SMOKE, N_SMOKE));
     }
 
-    let gpu_results = gf2_algebra::gpu::permanent_batch_bipedal5(&gpu_inputs);
+    let gpu_results =
+        gf2_algebra::gpu::permanent_batch_bipedal5(&gpu_inputs).expect("GPU permanent batch");
     assert_eq!(gpu_results.len(), M_SMOKE);
     for i in 0..M_SMOKE {
         assert_eq!(
@@ -204,7 +209,8 @@ fn test_permanent_batch_bipedal7_smoke_n16() {
         gpu_inputs.push(Packed7Matrix::from_row_major(&row_major, N_SMOKE, N_SMOKE));
     }
 
-    let gpu_results = gf2_algebra::gpu::permanent_batch_bipedal7(&gpu_inputs);
+    let gpu_results =
+        gf2_algebra::gpu::permanent_batch_bipedal7(&gpu_inputs).expect("GPU permanent batch");
     assert_eq!(gpu_results.len(), M_SMOKE);
     for i in 0..M_SMOKE {
         assert_eq!(

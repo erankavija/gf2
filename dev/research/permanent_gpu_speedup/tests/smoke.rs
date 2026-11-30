@@ -36,7 +36,7 @@ fn test_gpu_matches_simd_at_n36() {
     let cpu_result = permanent_bipedal3(&mat);
 
     // GPU batch result (batch of 1).
-    let gpu_results = permanent_batch_bipedal3(&[mat]);
+    let gpu_results = permanent_batch_bipedal3(&[mat]).expect("GPU permanent batch");
     assert_eq!(gpu_results.len(), 1);
     let gpu_result = gpu_results[0];
 
@@ -65,7 +65,7 @@ fn test_gpu_matches_simd_n8() {
         .collect();
 
     let cpu_results: Vec<Fp<3>> = matrices.iter().map(permanent_bipedal3).collect();
-    let gpu_results = permanent_batch_bipedal3(&matrices);
+    let gpu_results = permanent_batch_bipedal3(&matrices).expect("GPU permanent batch");
 
     assert_eq!(cpu_results.len(), gpu_results.len());
     for (i, (cpu_r, gpu_r)) in cpu_results.iter().zip(gpu_results.iter()).enumerate() {
@@ -94,7 +94,7 @@ fn test_gpu_liveness_n36_small_batch() {
         })
         .collect();
 
-    let results = permanent_batch_bipedal3(&matrices);
+    let results = permanent_batch_bipedal3(&matrices).expect("GPU permanent batch");
     assert_eq!(results.len(), m, "result count mismatch");
     println!("liveness n={n} M={m}: GPU returned {m} results without panic");
 }

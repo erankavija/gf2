@@ -84,24 +84,32 @@ or worker count preserves seeded results.
 
 ## Stop and resume
 
-`sim_runner` writes no checkpoint files; its CSV is the resume record. A
-stopped run keeps the rows of finished points and loses all progress of
-in-flight points. Rerunning the same command reuses every row whose
-frame-error count reached `min_errors` and simulates the remaining points from
-their start; a point that ended at `max_frames` is simulated again. Product-code
-curves run with `--parallel` reuse no rows and recompute every point.
+With the default `sim-observability` feature, SIGINT stops the campaign
+after in-flight SNR points finish. The runner persists their rows and exits
+with status 1. SIGTERM ends the process without requesting a flush.
 
-- On LDPC, GLDPC and sequential product-code curves, SIGINT does not
-  interrupt an in-flight point. With `--parallel` the run exits with
-  status 1 once its in-flight points finish; a sequential run continues.
-  Ending the process otherwise, for example with SIGTERM, flushes
-  nothing and discards in-flight points as described above.
-- Reused rows are keyed by Eb/N0 alone. After changing a curve's parameters,
-  delete its CSV or change `output_dir`.
-- With `--parallel`, each point draws from its own stream derived from
-  `--seed`, so a resumed run reproduces the rows of an uninterrupted one.
-  Without it, all points share one stream and resumed rows are statistically
-  equivalent, not identical.
+The CSV is the default resume record. Rerunning the same command reuses
+rows whose frame-error count reached `min_errors`. Parallel product curves
+also reuse rows that reached `max_frames`. Other missing or incomplete
+points start from their first frame.
+
+For per-point JSON checkpoints, set `checkpoint_dir = "checkpoints"` in a
+`[[curve]]` table. Like `output_dir`, this path resolves against the working
+directory. The runner stores checkpoints beneath it in a subdirectory named
+for the curve. A completed checkpoint takes precedence over its CSV row,
+including when the point stopped at `max_frames`.
+
+CSV rows are keyed by Eb/N0. Use fresh output and checkpoint directories
+after changing the code, decoder, channel or execution mode. Parallel
+runs derive each point's randomness from its original sweep index and
+`--seed`, so resumed rows reproduce an uninterrupted run. Without checkpoints
+or `--parallel`, points share one stream and resumed rows are statistically
+equivalent.
+
+The [runner](../../crates/gf2-coding/src/bin/sim_runner.rs) delegates point
+completion to the [simulation library](../../crates/gf2-coding/src/simulation.rs).
+The [CLI regression tests](../../crates/gf2-coding/tests/sim_runner_resume.rs)
+exercise SIGINT during a point and resume a partially populated product-code CSV.
 
 ## Checkpointed DVB-T2 campaigns
 
@@ -115,15 +123,22 @@ cargo run -p dvb-t2-awgn --release --bin dvb_t2_awgn_campaign -- \
 ```
 
 It writes `checkpoints/snr_<index>.json` under `--output-dir` at each SNR
-boundary and every `--heartbeat-frames` frames within a point. SIGINT flushes
-the in-progress checkpoint and ends the run. Repeat the same command with
-`--resume` to continue. The checkpoints carry the BLAKE3 identity that
-[`pipeline_config_hash`](../../crates/gf2-sim/src/snr_checkpoint.rs) defines
-over the run configuration and the link, and a resume whose identity differs
-fails with a configuration-hash mismatch. The identity excludes
-`--output-dir`. A run without `--resume` deletes existing checkpoints. The deterministic CSV columns of a resumed run equal, byte for
-byte, those of an uninterrupted run with that seed
-([`campaign_cli_flags.rs`](../../experiments/dvb-t2-awgn/tests/campaign_cli_flags.rs)).
+boundary and every `--heartbeat-frames` frames within a point. SIGINT lets
+in-flight work reach a checkpoint boundary before the sweep stops. SIGTERM
+ends the process without requesting a flush. Repeat the same command with
+`--resume` to continue from the last checkpoint on disk. The checkpoint identity covers the run configuration, link and
+effective CPU or hybrid decode route, including the injected fallback schedule.
+A mismatch on resume leaves the saved checkpoint intact. Checkpoints whose
+identity predates the fallback schedule also report a configuration-hash
+mismatch. The output directory can be relocated. Starting a run without
+`--resume` deletes existing checkpoints in that directory.
+[Scheduler checkpoint identity](../../crates/gf2-sim/src/executor/drain.rs)
+
+A recoverable GPU batch error retries the same prepared frames on the CPU.
+With `--strict-gpu`, GPU out-of-memory errors end the run.
+At a fixed seed and fallback schedule, the deterministic CSV columns match an
+uninterrupted run byte for byte.
+[Campaign resume tests](../../experiments/dvb-t2-awgn/tests/campaign_cli_flags.rs)
 
 The output directory also holds `curve_<rate>_<modulation>.csv` with columns
 `es_n0_db`, `fer`, `ber`, `frames`, `errors`, `mean_iters` and `wall_seconds`,

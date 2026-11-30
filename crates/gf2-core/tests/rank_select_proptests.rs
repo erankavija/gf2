@@ -1,7 +1,39 @@
-//! Property-based tests for rank and select operations using proptest.
+//! BitVec storage, mutation, rank and select properties.
 
 use gf2_core::BitVec;
 use proptest::prelude::*;
+
+const WORD_BOUNDARIES: [usize; 5] = [0, 1, 63, 64, 65];
+
+fn bitvec_from_bits(bits: &[bool]) -> BitVec {
+    let mut bv = BitVec::with_capacity(bits.len());
+    for &bit in bits {
+        bv.push_bit(bit);
+    }
+    bv
+}
+
+fn check_padding(bv: &BitVec, operation: &str) -> Result<(), TestCaseError> {
+    let len = bv.len();
+    prop_assert_eq!(
+        bv.words().len(),
+        len.div_ceil(64),
+        "{}: word count at length {}",
+        operation,
+        len
+    );
+    let used = len % 64;
+    if used != 0 {
+        prop_assert_eq!(
+            bv.words()[len / 64] >> used,
+            0,
+            "{}: padding at length {}",
+            operation,
+            len
+        );
+    }
+    Ok(())
+}
 
 proptest! {
     #[test]
@@ -173,8 +205,9 @@ enum Mutation {
     Clear,
     BitSliceMutFill(usize, usize),
     BitReverse,
-    Polar,
+    Polar { inverse: bool },
     WriteBits(usize, Vec<bool>),
+    CopyBits(usize, usize, Vec<bool>),
 }
 
 fn mutation_strategy() -> impl Strategy<Value = Mutation> {
@@ -193,9 +226,19 @@ fn mutation_strategy() -> impl Strategy<Value = Mutation> {
         Just(Mutation::Clear),
         (0usize..200, 0usize..200).prop_map(|(a, b)| Mutation::BitSliceMutFill(a, b)),
         Just(Mutation::BitReverse),
-        Just(Mutation::Polar),
+        any::<bool>().prop_map(|inverse| Mutation::Polar { inverse }),
         (0usize..200, prop::collection::vec(any::<bool>(), 0..130))
             .prop_map(|(offset, bits)| Mutation::WriteBits(offset, bits)),
+        (
+            0usize..200,
+            0usize..130,
+            prop::collection::vec(any::<bool>(), 0..130)
+        )
+            .prop_map(|(offset, source_offset, bits)| Mutation::CopyBits(
+                offset,
+                source_offset,
+                bits
+            )),
     ]
 }
 
@@ -203,11 +246,6 @@ fn apply(bv: &mut BitVec, reference: &mut Vec<bool>, m: &Mutation) {
     let n = reference.len();
     let from_mask =
         |mask: &[bool]| -> Vec<bool> { (0..n).map(|i| *mask.get(i).unwrap_or(&false)).collect() };
-    let to_bitvec = |bits: &[bool]| -> BitVec {
-        let mut v = BitVec::new();
-        bits.iter().for_each(|&b| v.push_bit(b));
-        v
-    };
     match m {
         Mutation::Set(i, b) if n > 0 => {
             let i = i % n;
@@ -224,17 +262,17 @@ fn apply(bv: &mut BitVec, reference: &mut Vec<bool>, m: &Mutation) {
         }
         Mutation::And(mask) => {
             let m = from_mask(mask);
-            bv.bit_and_into(&to_bitvec(&m));
+            bv.bit_and_into(&bitvec_from_bits(&m));
             reference.iter_mut().zip(&m).for_each(|(r, &x)| *r &= x);
         }
         Mutation::Or(mask) => {
             let m = from_mask(mask);
-            bv.bit_or_into(&to_bitvec(&m));
+            bv.bit_or_into(&bitvec_from_bits(&m));
             reference.iter_mut().zip(&m).for_each(|(r, &x)| *r |= x);
         }
         Mutation::Xor(mask) => {
             let m = from_mask(mask);
-            bv.bit_xor_into(&to_bitvec(&m));
+            bv.bit_xor_into(&bitvec_from_bits(&m));
             reference.iter_mut().zip(&m).for_each(|(r, &x)| *r ^= x);
         }
         Mutation::Not => {
@@ -285,14 +323,18 @@ fn apply(bv: &mut BitVec, reference: &mut Vec<bool>, m: &Mutation) {
                 reference[i.reverse_bits() >> (usize::BITS - width)] = bit;
             }
         }
-        Mutation::Polar => {
+        Mutation::Polar { inverse } => {
             let p = if n == 0 {
                 0
             } else {
                 1usize << (usize::BITS - 1 - n.leading_zeros())
             };
-            if p > 1 {
-                bv.polar_transform_into(p);
+            if p > 0 {
+                if *inverse {
+                    bv.polar_transform_inverse_into(p);
+                } else {
+                    bv.polar_transform_into(p);
+                }
                 for stride in
                     std::iter::successors(Some(1usize), |s| Some(s * 2)).take_while(|&s| s < p)
                 {
@@ -307,14 +349,23 @@ fn apply(bv: &mut BitVec, reference: &mut Vec<bool>, m: &Mutation) {
         Mutation::WriteBits(offset, bits) => {
             let offset = offset % (n + 1);
             let len = bits.len().min(n - offset);
-            bv.write_bits(offset, to_bitvec(&bits[..len]).words(), len);
+            bv.write_bits(offset, bitvec_from_bits(bits).words(), len);
             reference[offset..offset + len].copy_from_slice(&bits[..len]);
+        }
+        Mutation::CopyBits(offset, source_offset, bits) => {
+            let offset = offset % (n + 1);
+            let source_offset = source_offset % (bits.len() + 1);
+            let len = (bits.len() - source_offset).min(n - offset);
+            bv.copy_bits(offset, &bitvec_from_bits(bits), source_offset, len);
+            reference[offset..offset + len]
+                .copy_from_slice(&bits[source_offset..source_offset + len]);
         }
     }
 }
 
 fn check_queries(bv: &BitVec, reference: &[bool]) -> Result<(), TestCaseError> {
     prop_assert_eq!(bv.len(), reference.len());
+    check_padding(bv, "interleaved mutation")?;
     let mut ones = 0usize;
     let mut positions = Vec::new();
     for (i, &b) in reference.iter().enumerate() {
@@ -334,13 +385,12 @@ fn check_queries(bv: &BitVec, reference: &[bool]) -> Result<(), TestCaseError> {
 proptest! {
     #[test]
     fn rank_select_track_interleaved_mutations(
-        start_len in prop_oneof![Just(0usize), Just(1), Just(63), Just(64), Just(65), 0usize..200],
+        start_len in prop_oneof![prop::sample::select(WORD_BOUNDARIES.to_vec()), 0usize..200],
         seed_bits in prop::collection::vec(any::<bool>(), 200),
         mutations in prop::collection::vec(mutation_strategy(), 1..12),
     ) {
         let mut reference: Vec<bool> = seed_bits[..start_len].to_vec();
-        let mut bv = BitVec::new();
-        reference.iter().for_each(|&b| bv.push_bit(b));
+        let mut bv = bitvec_from_bits(&reference);
 
         check_queries(&bv, &reference)?;
         for m in &mutations {
@@ -348,13 +398,128 @@ proptest! {
             check_queries(&bv, &reference)?;
         }
     }
+
+    #[test]
+    fn constructors_keep_zero_padding(len in 0usize..200, words in any::<[u64; 4]>()) {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let source = BitVec::from_bytes_le(&bytes);
+        for len in WORD_BOUNDARIES.into_iter().chain([len]) {
+            let mut dirty = words;
+            // Set the first discarded bit, even when every generated word is zero.
+            dirty[len / 64] |= 1 << (len % 64);
+            for (constructor, bv) in [
+                ("new", BitVec::new()),
+                ("with_capacity", BitVec::with_capacity(len)),
+                ("zeros", BitVec::zeros(len)),
+                ("ones", BitVec::ones(len)),
+                ("from_words", BitVec::from_words(dirty.to_vec(), len)),
+                ("from_bytes_le", BitVec::from_bytes_le(&bytes[..len.div_ceil(8)])),
+                ("from_bitslice", BitVec::from_bitslice(source.bit_slice(1..1 + len))),
+            ] {
+                check_padding(&bv, constructor)?;
+            }
+        }
+    }
+
+    #[cfg(feature = "rand")]
+    #[test]
+    fn random_construction_and_fill_keep_zero_padding(len in 0usize..200, seed in any::<u64>()) {
+        use rand::rngs::mock::StepRng;
+
+        let mut ones = StepRng::new(u64::MAX, 0);
+        for len in WORD_BOUNDARIES.into_iter().chain([len]) {
+            check_padding(&BitVec::random(len, &mut ones), "random")?;
+            check_padding(&BitVec::random_seeded(len, seed), "random_seeded")?;
+            for p in [0.0, 0.25, 0.5, 1.0] {
+                check_padding(&BitVec::random_with_probability(len, p, &mut ones), "random_with_probability")?;
+            }
+            let mut bv = BitVec::zeros(len);
+            bv.fill_random(&mut ones);
+            check_padding(&bv, "fill_random")?;
+        }
+    }
+
+    #[test]
+    fn inversion_and_append_round_trip(
+        len in 0usize..200,
+        words in any::<[u64; 4]>(),
+        bit in any::<bool>(),
+    ) {
+        for len in WORD_BOUNDARIES.into_iter().chain([len]) {
+            let original = BitVec::from_words(words.to_vec(), len);
+            let mut bv = original.clone();
+            bv.not_into();
+            check_padding(&bv, "first inversion")?;
+            bv.not_into();
+            check_padding(&bv, "second inversion")?;
+            prop_assert_eq!(&bv, &original);
+
+            bv.push_bit(bit);
+            check_padding(&bv, "push")?;
+            prop_assert_eq!(bv.pop_bit(), Some(bit));
+            check_padding(&bv, "pop")?;
+            prop_assert_eq!(&bv, &original);
+        }
+    }
+
+    #[test]
+    fn opposite_shifts_recover_only_bits_not_discarded(
+        len in 0usize..200,
+        words in any::<[u64; 4]>(),
+        k in 0usize..240,
+    ) {
+        for len in WORD_BOUNDARIES.into_iter().chain([len]) {
+            let original = BitVec::from_words(words.to_vec(), len);
+            let bits: Vec<bool> = (0..len).map(|i| original.get(i)).collect();
+            for k in WORD_BOUNDARIES.into_iter().chain([k, len, len + 1]) {
+                // Each first shift loses at most len bits. Its inverse shift
+                // returns the surviving bits to their original indices.
+                let discarded = k.min(len);
+                let mut high_zero = bits.clone();
+                high_zero[len - discarded..].fill(false);
+                let mut bv = original.clone();
+                bv.shift_left(k);
+                check_padding(&bv, "shift left")?;
+                bv.shift_right(k);
+                check_padding(&bv, "left then right")?;
+                prop_assert_eq!(bv, bitvec_from_bits(&high_zero), "length {}, shift {}", len, k);
+
+                let mut low_zero = bits.clone();
+                low_zero[..discarded].fill(false);
+                let mut bv = original.clone();
+                bv.shift_right(k);
+                check_padding(&bv, "shift right")?;
+                bv.shift_left(k);
+                check_padding(&bv, "right then left")?;
+                prop_assert_eq!(bv, bitvec_from_bits(&low_zero), "length {}, shift {}", len, k);
+            }
+        }
+    }
+
+    #[test]
+    fn polar_butterfly_is_its_own_inverse(
+        len in 0usize..200,
+        words in any::<[u64; 4]>(),
+    ) {
+        for len in WORD_BOUNDARIES.into_iter().chain([len]) {
+            let original = BitVec::from_words(words.to_vec(), len);
+            for n in std::iter::successors(Some(1), |n| Some(n * 2)).take_while(|&n| n <= len) {
+                let mut bv = original.clone();
+                bv.polar_transform_into(n);
+                check_padding(&bv, "first polar transform")?;
+                prop_assert!((n..len).all(|i| bv.get(i) == original.get(i)));
+                bv.polar_transform_into(n);
+                check_padding(&bv, "second polar transform")?;
+                prop_assert_eq!(&bv, &original, "length {}, prefix {}", len, n);
+            }
+        }
+    }
 }
 
 #[test]
 fn rank_after_write_bits_sees_the_written_bits_at_the_word_boundaries() {
-    let boundaries = [0usize, 1, 63, 64, 65];
-    for &len in &boundaries {
-        for &offset in boundaries.iter().filter(|&&offset| offset <= len) {
+    for len in WORD_BOUNDARIES {
+        for &offset in WORD_BOUNDARIES.iter().filter(|&&offset| offset <= len) {
             let mut reference = vec![false; len];
             let mut bv = BitVec::zeros(len);
             // The query builds the index the write must then discard.

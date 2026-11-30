@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cargo CI gate wrapper for jit.
+# Cargo CI gate wrapper for jit, in two tiers that share one step list.
 #
-# Runs the full Rust CI pipeline (fmt and the mechanical checks first, then
-# check, test, clippy, the benchmark build, the MSRV compile-fail guard, doc,
-# doctest), a superset of the hosted Test job's steps, and produces concise
-# output: one-line summaries on success, full diagnostics on failure. A failed
-# quick check stops the run before the compile and test steps.
+# The light tier is the default and is the `cargo-ci` gate of every task and
+# landing: fmt, clippy over all targets, the workspace test build and the
+# workspace fast test tier. A failed fmt stops the run before the compile.
+#
+# `--all` runs every step and is the epic-level `cargo-ci-all` gate: the light
+# tier plus the mechanical checks, the feature-matrix checks, the scalar lane,
+# the tuning packages, the benchmark build, the MSRV compile-fail guard, doc,
+# doctest and the baked-tuning build, a superset of the hosted Test job's
+# steps. A failed quick check stops it before the compile and test steps.
+#
+# Output is concise: one-line summaries on success, full diagnostics on
+# failure.
 #
 # Exit codes:
 #   0 — all steps passed
 #   1 — one or more steps failed
-#   2 — environment problem: no real cargo available on PATH
+#   2 — environment problem (no real cargo available on PATH) or bad usage
 #
 # A failed step prints the path of its full log under `target/cargo-ci-logs/`;
 # a failed nextest step (`test`, `test-build` and the per-package `*-build` and
@@ -128,14 +135,35 @@ fixture_inventory() {
 
 fixtures_before=$(fixture_inventory)
 
+# The light tier's steps. Every other step runs under `--all` only.
+LIGHT_STEPS=" fmt clippy test-build test "
+CARGO_CI_ALL=0
+for arg in "$@"; do
+  case "$arg" in
+    --all) CARGO_CI_ALL=1 ;;
+    *) echo "usage: scripts/cargo-ci.sh [--all]" >&2; exit 2 ;;
+  esac
+done
+
 failed=0
 skipped=0
+all_only=0
 summary=""
+
+# Whether the step belongs to the tier this invocation runs. A step outside
+# it is listed in the summary and not run.
+outside_tier() {
+  [ "$CARGO_CI_ALL" = 1 ] || [[ "$LIGHT_STEPS" == *" $1 "* ]] && return 1
+  all_only=$((all_only + 1))
+  summary+="  - $1: runs under --all"$'\n'
+  return 0
+}
 
 run_step() {
   local name="$1"
   shift
 
+  if outside_tier "$name"; then return 0; fi
   if [ -n "${CARGO_CI_STEPS:-}" ] && ! grep -qP -- "$CARGO_CI_STEPS" <<<"$name"; then
     skipped=$((skipped + 1))
     summary+="  - $name: skipped by CARGO_CI_STEPS"$'\n'
@@ -160,6 +188,7 @@ run_step() {
 # Records a step this host cannot run, with the reason, in the summary.
 skip_step() {
   local name="$1" reason="$2"
+  if outside_tier "$name"; then return 0; fi
   if [ -n "${CARGO_CI_STEPS:-}" ] && ! grep -qP -- "$CARGO_CI_STEPS" <<<"$name"; then
     skipped=$((skipped + 1))
     summary+="  - $name: skipped by CARGO_CI_STEPS"$'\n'
@@ -248,14 +277,18 @@ run_step commit-subject-self-test python3 -B scripts/check-commit-subject.py --s
 run_step landing-check-self-test python3 -B scripts/check-landing.test.py
 run_step landed-check-self-test python3 -B scripts/check-landed.test.py
 run_step landed-gate-integration sh scripts/check-landed.test.sh
+# CI and the hosted job check repository text. The snapshot checks tracker
+# text under the store lock before staging.
 run_step reference-check-self-test python3 -B scripts/check-references.py --self-test
-run_step reference-check python3 -B scripts/check-references.py
-# The hosted runner and a fresh clone have no tracker: run the check as they do.
-run_step reference-check-no-tracker env JIT_DATA_DIR="$RUN_ROOT/no-tracker" python3 -B scripts/check-references.py
+run_step reference-check python3 -B scripts/check-references.py --scope repository
+# Also exercise repository scope without a store, as on a fresh clone.
+run_step reference-check-no-tracker env JIT_DATA_DIR="$RUN_ROOT/no-tracker" python3 -B scripts/check-references.py --scope repository
 run_step ci-status-syntax sh -n scripts/ci-status.sh
 run_step tracked-budget-self-test python3 -B scripts/check-tracked-budget.py --self-test
+run_step kani-args-self-test python3 -B scripts/kani-args.test.py
 run_step tracked-budget python3 -B scripts/check-tracked-budget.py
 run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-test.py
+run_step review-parallel-self-test bash contrib/gates/tests/ai-review-parallel-test.sh
 run_step tracker-lifecycle-self-test sh scripts/tracker-lifecycle.test.sh
 run_step tuning-campaign-launcher-syntax bash -n dev/scripts/tuning-extent-campaign.sh
 run_step gpu-lock-wrapper bash scripts/nextest-gpu-lock.test.sh
@@ -385,6 +418,12 @@ else
 fi
 
 echo "$summary"
+
+if [ "$CARGO_CI_ALL" = 1 ]; then
+  echo "TIER: all steps, the cargo-ci-all contract."
+else
+  echo "TIER: light, the cargo-ci contract; $all_only steps run under --all."
+fi
 
 if [ -n "${CARGO_CI_STEPS:-}" ]; then
   echo "FILTERED RUN: CARGO_CI_STEPS='$CARGO_CI_STEPS' skipped $skipped steps; this is not the CI contract's verdict."

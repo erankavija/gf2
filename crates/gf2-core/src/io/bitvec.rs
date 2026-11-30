@@ -135,11 +135,7 @@ impl BitVec {
             )));
         }
 
-        let mut metadata_bytes = vec![0u8; header.metadata_len as usize];
-        reader.read_exact(&mut metadata_bytes)?;
-
-        let metadata: BitVecMetadata = serde_json::from_slice(&metadata_bytes)
-            .map_err(|e| IoError::InvalidData(format!("Failed to parse metadata: {}", e)))?;
+        let metadata: BitVecMetadata = header.read_metadata(reader)?;
 
         if metadata.type_name != "BitVec" {
             return Err(IoError::InvalidData(format!(
@@ -151,14 +147,15 @@ impl BitVec {
         let num_words = metadata.len_bits.div_ceil(64);
         let expected_data_len = num_words * 8;
 
-        if header.data_len as usize != expected_data_len {
+        if header.data_len != expected_data_len as u64 {
             return Err(IoError::InvalidData(format!(
                 "Data length mismatch: expected {} bytes, got {}",
                 expected_data_len, header.data_len
             )));
         }
 
-        let mut words = Vec::with_capacity(num_words);
+        // `num_words` is untrusted; the vector grows with the payload actually read.
+        let mut words = Vec::new();
         for _ in 0..num_words {
             let mut word_bytes = [0u8; 8];
             reader.read_exact(&mut word_bytes)?;
@@ -230,6 +227,15 @@ impl BitVec {
             line.clear();
         }
 
+        let expected_words = len_bits.div_ceil(64);
+        if words.len() != expected_words {
+            return Err(IoError::InvalidData(format!(
+                "Word count mismatch: expected {}, got {}",
+                expected_words,
+                words.len()
+            )));
+        }
+
         Ok(BitVec::from_words(words, len_bits))
     }
 }
@@ -239,6 +245,32 @@ mod tests {
     use super::*;
     use crate::test_scratch::scratch;
     use std::io::Cursor;
+
+    #[test]
+    fn bitvec_reads_v1_payload_with_reserved_byte() {
+        let metadata = br#"{"type":"BitVec","len_bits":65,"version":1}"#;
+        let mut file = b"GF2DATA\0\x01\x00\x01\x00".to_vec();
+        file.extend_from_slice(&[0; 8]);
+        file.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        file.extend_from_slice(&16u64.to_le_bytes());
+        file.extend_from_slice(metadata);
+        file.extend_from_slice(&[0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01]);
+        file.extend_from_slice(&1u64.to_le_bytes());
+
+        let expected = BitVec::from_words(vec![0x0123_4567_89ab_cdef, 1], 65);
+        let mut encoded = Vec::new();
+        expected.write_to(&mut encoded).unwrap();
+        assert_eq!(encoded, file);
+
+        for reserved in [0, 0x83] {
+            file[11] = reserved;
+            let header = Header::read_from(&mut file.as_slice()).unwrap();
+            let mut rewritten = Vec::new();
+            header.write_to(&mut rewritten).unwrap();
+            assert_eq!(rewritten, file[..32]);
+            assert_eq!(BitVec::read_from(&mut file.as_slice()).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn test_bitvec_write_read_roundtrip_empty() {
@@ -352,6 +384,16 @@ mod tests {
         let result = BitVec::read_from(&mut cursor);
 
         assert!(matches!(result, Err(IoError::InvalidData(_))));
+    }
+
+    #[test]
+    fn rejects_incomplete_or_excess_hex_words() {
+        for input in ["65\n1\n", "1\n1\n2\n"] {
+            assert!(matches!(
+                BitVec::read_hex(&mut input.as_bytes()),
+                Err(IoError::InvalidData(_))
+            ));
+        }
     }
 
     #[test]

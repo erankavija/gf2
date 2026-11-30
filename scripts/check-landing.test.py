@@ -7,11 +7,12 @@ A stand-in `jit` on PATH replays recorded `--json` output shaped like jit
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 
 from landing_gates_fixture import (
-    DEFINITIONS, ISSUE, Harness, attested, builtin, executed, expect_status, fixture,
+    DEFINITIONS, ISSUE, Harness, attested, builtin, errored, executed, expect_status, fixture,
     gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import RunStatus
 
@@ -23,6 +24,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="check-landing-test.", dir=os.environ.get("TMPDIR"))
     try:
         run_cases(Harness(tmp, SCRIPT))
+        review_cases(Harness(os.path.join(tmp, "review"), SCRIPT))
     finally:
         shutil.rmtree(tmp)
     return report("check-landing")
@@ -109,6 +111,9 @@ def run_cases(h):
                   f"recorded commit {base}", f"expected {base}",
                   "differing input paths: none", f"latest run {run_id(1)} is failed",
                   absent=(SUCCESS,))
+    result = h.check(fixture(dict(all_kinds, ci=errored("ci", base, 1))), short, base)
+    expect_status("latest error", result, 1, "ci: refused",
+                  f"latest run {run_id(1)} is error", absent=(SUCCESS,))
     for key, run in (("att", attested(3, RunStatus.FAILED)), ("val", builtin(4, RunStatus.FAILED))):
         result = h.check(fixture(dict(all_kinds, **{key: run})), short, base)
         expect_status(f"{key} failed", result, 1, f"{key}: refused", "is failed",
@@ -151,12 +156,13 @@ def run_cases(h):
 
     # REQ-03: a reused verdict is judged by the run that executed the checker.
     source = executed("ci", base, 10)
-    history = {"ci": [reused("ci", run_id(10), 11), source]}
+    history = {"ci": [reused("ci", run_id(10), 11), source, errored("ci", outside, 12)]}
     runs = dict(all_kinds, ci=reused("ci", run_id(10), 5),
                 plain=executed("plain", excluded, 2))
     result = h.check(fixture(runs, history), short, excluded)
-    expect_status("reused counts", result, 0, SUCCESS, f"ran at {base}",
+    expect_status("historical error then passing source", result, 0, SUCCESS, f"ran at {base}",
                   f"via origin run {run_id(10)}")
+    history = {"ci": [reused("ci", run_id(10), 11), source]}
     runs["plain"] = executed("plain", in_root, 2)
     result = h.check(fixture(runs, history), short, in_root)
     expect_status("reused refused", result, 1, "ci: refused",
@@ -170,6 +176,16 @@ def run_cases(h):
                   f"expected {in_root}", "differing input paths: src/a",
                   f"latest run {run_id(5)} is failed", "needs a forced evaluation at",
                   absent=(SUCCESS,))
+    for label, origin in (("reused origin error", errored("ci", base, 10)),
+                          ("reused origin failed", executed("ci", base, 10, RunStatus.FAILED))):
+        bad_origin_history = {"ci": [origin]}
+        result = h.check(fixture(dict(all_kinds, ci=reused("ci", run_id(10), 5)),
+                                 bad_origin_history), short, base)
+        expect_status(label, result, 1, "ci: refused",
+                      f"recorded commit {base} via origin run {run_id(10)}",
+                      f"expected {base}", "differing input paths: none",
+                      f"origin run {run_id(10)} is {origin['status']}",
+                      "needs a forced evaluation at", "--force", absent=(SUCCESS,))
     missing = {"ci": [executed("ci", base, 12)]}
     result = h.check(fixture(runs, missing), short, in_root)
     expect_status("reused source missing", result, 1, "ci: refused",
@@ -221,6 +237,73 @@ def run_cases(h):
     expect_status("no arguments", h.check({}), 64, "usage", absent=(SUCCESS,))
     expect_status("bad revision", h.check(fixture(all_kinds), short, "no-such-rev"),
                   64, "cannot resolve revision", absent=(SUCCESS,))
+
+
+def review_cases(h):
+    """A verdict declared to follow the issue's commits (`reserved.counts_by`)."""
+    os.makedirs(h.repo)
+    h.git("init", "-q")
+    short = ISSUE[:8]
+    tag = f"fix(jit:{short}): "
+    base = h.commit({"src/a": "a\n", "other/x": "x\n", "other/y": "y\n"})
+    reviewed = h.commit({"src/a": "issue\n"}, message=tag + "one")
+    main1 = h.commit({"other/x": "main\n"}, parent=base)
+    main2 = h.commit({"src/a": "main\n"}, parent=main1)
+
+    def merged(ours, theirs, resolution=None):
+        h.git("checkout", "-q", "--detach", ours)
+        try:
+            h.git("merge", "-q", "--no-ff", "-m", f"chore(jit:{short}): merge main", theirs)
+        except subprocess.CalledProcessError:
+            if resolution is None:
+                raise
+            for path, text in resolution.items():
+                with open(os.path.join(h.repo, path), "w") as f:
+                    f.write(text)
+            h.git("add", "-A")
+            h.git("commit", "-q", "-m", f"chore(jit:{short}): merge main")
+        return h.git("rev-parse", "HEAD")
+
+    def check(recorded, revision):
+        return h.check(fixture({"rev": executed("rev", recorded, 1)}), short, revision)
+
+    # Merging other work in keeps the review.
+    clean = merged(reviewed, main1)
+    expect_status("review: merge of main", check(reviewed, clean), 0, SUCCESS,
+                  f"ran at {reviewed}", "issue commits identical (1)")
+
+    # A merge recreated with the same tree on a reworded parent keeps it.
+    reworded = h.commit({"other/x": "main\n"}, parent=base, message="reworded")
+    recreated = merged(reviewed, reworded)
+    expect_status("review: recreated merge", check(clean, recreated), 0, SUCCESS,
+                  f"ran at {clean}", "issue commits identical (1)")
+
+    # A new commit of the issue ends it and is named.
+    added = h.commit({"src/b": "more\n"}, parent=clean, message=tag + "two")
+    expect_status("review: new issue commit", check(reviewed, added), 1, "rev: refused",
+                  f"issue commits differ: added {added}", absent=(SUCCESS,))
+
+    # An amended commit of the issue is another commit.
+    amended = h.commit({"src/a": "issue\n"}, parent=base, message=tag + "one, reworded")
+    expect_status("review: amended issue commit", check(reviewed, amended), 1,
+                  "rev: refused", f"added {amended}", f"absent {reviewed}",
+                  absent=(SUCCESS,))
+
+    # A merge that resolves a file of the issue by hand ends it and is named.
+    by_hand = merged(reviewed, main2, {"src/a": "resolved\n"})
+    expect_status("review: manual resolution", check(reviewed, by_hand), 1,
+                  "rev: refused", f"merge {by_hand} resolves src/a by hand",
+                  absent=(SUCCESS,))
+
+    # A commit of other work between review and revision changes nothing.
+    other = h.commit({"other/y": "z\n"}, parent=clean, message="fix(jit:none): other")
+    expect_status("review: unrelated commit", check(reviewed, other), 0, SUCCESS,
+                  "issue commits identical (1)")
+
+    # A review at a commit without work of the issue counts for that commit only.
+    expect_status("review: no issue commit", check(base, main1), 1, "rev: refused",
+                  "holds no commit of", absent=(SUCCESS,))
+    expect_status("review: exact commit", check(base, base), 0, SUCCESS)
 
 
 if __name__ == "__main__":

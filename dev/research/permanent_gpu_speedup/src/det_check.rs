@@ -64,7 +64,8 @@ fn main() {
     // runs concurrently during this call.
     println!("  Running GPU path (permanent_batch_bipedal3, M=1)...");
     let t_gpu = Instant::now();
-    let gpu_results = permanent_batch_bipedal3(std::slice::from_ref(&mat));
+    let gpu_results =
+        permanent_batch_bipedal3(std::slice::from_ref(&mat)).expect("GPU permanent batch");
     let gpu_s = t_gpu.elapsed().as_secs_f64();
     let gpu_result = gpu_results[0];
 

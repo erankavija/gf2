@@ -3856,7 +3856,8 @@ mod tests {
     }
     #[test]
     fn host_admission_policy_names_exactly_the_recorded_host_observation() {
-        let recorded = serde_json::to_value(HostObservation::observe().unwrap()).unwrap();
+        let recorded =
+            serde_json::to_value(tuning_campaign_support::test_host::fixed_observation()).unwrap();
         let mut fields: Vec<String> = recorded.as_object().unwrap().keys().cloned().collect();
         fields.sort_unstable();
         assert_eq!(

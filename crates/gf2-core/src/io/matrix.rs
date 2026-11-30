@@ -14,6 +14,19 @@ struct BitMatrixMetadata {
     version: u32,
 }
 
+/// Word count of a `rows × cols` [`BitMatrix`], or an error when its storage
+/// exceeds `isize::MAX` bytes.
+fn checked_word_count(rows: usize, cols: usize) -> Result<usize> {
+    let words = rows.checked_mul(cols.div_ceil(64));
+    match words {
+        Some(words) if std::alloc::Layout::array::<u64>(words).is_ok() => Ok(words),
+        _ => Err(IoError::InvalidData(format!(
+            "{}x{} exceeds the addressable BitMatrix size",
+            rows, cols
+        ))),
+    }
+}
+
 impl BitMatrix {
     /// Save BitMatrix to a file with specified format
     pub fn save_to_file_with_format<P: AsRef<std::path::Path>>(
@@ -77,12 +90,7 @@ impl BitMatrix {
         let metadata_json = serde_json::to_vec(&metadata)
             .map_err(|e| IoError::InvalidData(format!("Failed to serialize metadata: {}", e)))?;
 
-        let stride_words = if self.cols() == 0 {
-            0
-        } else {
-            self.cols().div_ceil(64)
-        };
-        let data_len = self.rows() * stride_words * 8;
+        let data_len = self.rows() * self.stride_words() * 8;
 
         let header = Header::new(
             TypeTag::BitMatrix,
@@ -94,8 +102,7 @@ impl BitMatrix {
         writer.write_all(&metadata_json)?;
 
         for row_idx in 0..self.rows() {
-            for word_idx in 0..stride_words {
-                let word = self.get_word(row_idx, word_idx);
+            for word in self.row_words(row_idx) {
                 writer.write_all(&word.to_le_bytes())?;
             }
         }
@@ -119,14 +126,8 @@ impl BitMatrix {
     fn write_hex<W: Write>(&self, writer: &mut W) -> Result<()> {
         writeln!(writer, "{} {}", self.rows(), self.cols())?;
 
-        let stride_words = if self.cols() == 0 {
-            0
-        } else {
-            self.cols().div_ceil(64)
-        };
         for row in 0..self.rows() {
-            for word_idx in 0..stride_words {
-                let word = self.get_word(row, word_idx);
+            for word in self.row_words(row) {
                 write!(writer, "{:016X}", word)?;
             }
             writeln!(writer)?;
@@ -162,11 +163,7 @@ impl BitMatrix {
             )));
         }
 
-        let mut metadata_buf = vec![0u8; header.metadata_len as usize];
-        reader.read_exact(&mut metadata_buf)?;
-
-        let metadata: BitMatrixMetadata = serde_json::from_slice(&metadata_buf)
-            .map_err(|e| IoError::InvalidData(format!("Failed to parse metadata: {}", e)))?;
+        let metadata: BitMatrixMetadata = header.read_metadata(reader)?;
 
         if metadata.type_name != "BitMatrix" {
             return Err(IoError::InvalidData(format!(
@@ -175,33 +172,25 @@ impl BitMatrix {
             )));
         }
 
-        let mut matrix = BitMatrix::zeros(metadata.rows, metadata.cols);
-
-        let stride_words = if metadata.cols == 0 {
-            0
-        } else {
-            metadata.cols.div_ceil(64)
-        };
-        let expected_words = metadata.rows * stride_words;
+        let expected_words = checked_word_count(metadata.rows, metadata.cols)?;
+        // `checked_word_count` bounds the byte count by `isize::MAX`.
         let expected_bytes = expected_words * 8;
 
-        if header.data_len as usize != expected_bytes {
+        if header.data_len != expected_bytes as u64 {
             return Err(IoError::InvalidData(format!(
                 "Data length mismatch: header says {} bytes, expected {} bytes for {}x{} matrix",
                 header.data_len, expected_bytes, metadata.rows, metadata.cols
             )));
         }
 
-        for row in 0..metadata.rows {
-            for word_idx in 0..stride_words {
-                let mut word_buf = [0u8; 8];
-                reader.read_exact(&mut word_buf)?;
-                let word = u64::from_le_bytes(word_buf);
-                matrix.set_word(row, word_idx, word);
-            }
+        let mut words = Vec::new();
+        for _ in 0..expected_words {
+            let mut word_buf = [0u8; 8];
+            reader.read_exact(&mut word_buf)?;
+            words.push(u64::from_le_bytes(word_buf));
         }
 
-        Ok(matrix)
+        Ok(Self::from_row_words(metadata.rows, metadata.cols, words))
     }
 
     fn read_text<R: Read>(reader: &mut R) -> Result<Self> {
@@ -224,11 +213,18 @@ impl BitMatrix {
             .parse()
             .map_err(|_| IoError::InvalidData("Invalid column count".to_string()))?;
 
-        let mut matrix = BitMatrix::zeros(rows, cols);
+        checked_word_count(rows, cols)?;
+        let stride_words = cols.div_ceil(64);
+        let mut words = Vec::new();
 
         for row in 0..rows {
             let mut line = String::new();
-            reader.read_line(&mut line)?;
+            if reader.read_line(&mut line)? == 0 {
+                return Err(IoError::InvalidData(format!(
+                    "Input ends at row {} of {}",
+                    row, rows
+                )));
+            }
             let line = line.trim();
 
             if line.len() != cols {
@@ -240,10 +236,12 @@ impl BitMatrix {
                 )));
             }
 
+            let row_start = words.len();
+            words.resize(row_start + stride_words, 0);
             for (col, ch) in line.chars().enumerate() {
                 match ch {
-                    '0' => { /* already zero */ }
-                    '1' => matrix.set(row, col, true),
+                    '0' => {}
+                    '1' => words[row_start + (col >> 6)] |= 1u64 << (col & 63),
                     _ => {
                         return Err(IoError::InvalidData(format!(
                             "Invalid character '{}' at row {}, col {}",
@@ -254,7 +252,7 @@ impl BitMatrix {
             }
         }
 
-        Ok(matrix)
+        Ok(Self::from_row_words(rows, cols, words))
     }
 
     fn read_hex<R: Read>(reader: &mut R) -> Result<Self> {
@@ -277,12 +275,18 @@ impl BitMatrix {
             .parse()
             .map_err(|_| IoError::InvalidData("Invalid column count".to_string()))?;
 
-        let mut matrix = BitMatrix::zeros(rows, cols);
-        let stride_words = if cols == 0 { 0 } else { cols.div_ceil(64) };
+        checked_word_count(rows, cols)?;
+        let stride_words = cols.div_ceil(64);
+        let mut words = Vec::new();
 
         for row in 0..rows {
             let mut line = String::new();
-            reader.read_line(&mut line)?;
+            if reader.read_line(&mut line)? == 0 {
+                return Err(IoError::InvalidData(format!(
+                    "Input ends at row {} of {}",
+                    row, rows
+                )));
+            }
             let line = line.trim();
 
             let expected_hex_chars = stride_words * 16;
@@ -295,6 +299,11 @@ impl BitMatrix {
                 )));
             }
 
+            if !line.is_ascii() {
+                return Err(IoError::InvalidData(format!(
+                    "Non-ASCII hex digit at row {row}"
+                )));
+            }
             for word_idx in 0..stride_words {
                 let start = word_idx * 16;
                 let end = start + 16;
@@ -305,11 +314,11 @@ impl BitMatrix {
                         hex_word, row, word_idx
                     ))
                 })?;
-                matrix.set_word(row, word_idx, word);
+                words.push(word);
             }
         }
 
-        Ok(matrix)
+        Ok(Self::from_row_words(rows, cols, words))
     }
 }
 
@@ -528,6 +537,35 @@ mod tests {
 
         let result = BitMatrix::read_from(&mut buffer.as_slice());
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn checked_dense_shape_rejects_word_and_byte_overflow() {
+        assert!(checked_word_count(usize::MAX, 65).is_err());
+        assert!(checked_word_count(isize::MAX as usize, 64).is_err());
+    }
+
+    #[test]
+    fn dense_loaders_reject_missing_rows_and_words() {
+        use super::super::SerializationFormat;
+        for format in [SerializationFormat::Text, SerializationFormat::Hex] {
+            for shape in ["2 0\n\n", "1 65\n"] {
+                assert!(BitMatrix::read_from_with_format(&mut shape.as_bytes(), format).is_err());
+            }
+        }
+        let mut binary = Vec::new();
+        BitMatrix::zeros(2, 65).write_to(&mut binary).unwrap();
+        binary.pop();
+        assert!(BitMatrix::read_from(&mut binary.as_slice()).is_err());
+    }
+
+    #[test]
+    fn hex_row_requires_ascii_and_clears_tail_padding() {
+        let input = "1 65\n0000000000000000FFFFFFFFFFFFFFFF\n";
+        let loaded = BitMatrix::read_hex(&mut input.as_bytes()).unwrap();
+        assert_eq!(loaded.row_words(0), &[0, 1]);
+        let invalid = "1 65\n000000000000000é000000000000000\n";
+        assert!(BitMatrix::read_hex(&mut invalid.as_bytes()).is_err());
     }
 
     #[cfg(test)]

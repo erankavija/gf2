@@ -4,7 +4,6 @@
 #![deny(unsafe_code)]
 
 use serde::Deserialize;
-#[cfg(feature = "parallel")]
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -152,6 +151,8 @@ struct CurveConfig {
     channel: Option<ChannelToml>,
     /// Eb/N0 sweep range.
     snr: SnrRange,
+    /// Root beneath which this curve stores its own point checkpoints.
+    checkpoint_dir: Option<PathBuf>,
     /// Minimum number of frame errors to collect per SNR point.
     min_errors: usize,
     /// Maximum number of frames to transmit per SNR point.
@@ -197,7 +198,6 @@ struct TurboConfig {
     /// one frame each: a frame can contribute at most one frame error. Batches
     /// are capped by the remaining frame limit. Ordered folding keeps results
     /// identical for every batch size and worker count.
-    #[cfg(feature = "parallel")]
     frames_per_worker_chunk: Option<NonZeroUsize>,
     max_iterations: usize,
     alpha: f32,
@@ -334,7 +334,18 @@ fn parse_args() -> Result<CliArgs, String> {
 fn load_campaign(path: &str) -> Result<CampaignConfig, String> {
     let content =
         std::fs::read_to_string(path).map_err(|e| format!("failed to read {path}: {e}"))?;
-    toml::from_str(&content).map_err(|e| format!("failed to parse {path}: {e}"))
+    let campaign: CampaignConfig =
+        toml::from_str(&content).map_err(|e| format!("failed to parse {path}: {e}"))?;
+    #[cfg(not(feature = "parallel"))]
+    if campaign
+        .curve
+        .iter()
+        .filter_map(|curve| curve.turbo.as_ref())
+        .any(|turbo| turbo.frames_per_worker_chunk.is_some())
+    {
+        return Err("frames_per_worker_chunk requires the parallel feature".into());
+    }
+    Ok(campaign)
 }
 
 fn resolve_algorithm(name: &str, scale: Option<f32>) -> Result<DecoderAlgorithm, String> {
@@ -360,7 +371,10 @@ fn build_sim_config(curve: &CurveConfig, output_dir: &str, seed: u64) -> Simulat
         max_decoder_iterations: 50,
         rng_seed: Some(seed),
         output_path: Some(PathBuf::from(output_csv)),
-        checkpoint_dir: None,
+        checkpoint_dir: curve
+            .checkpoint_dir
+            .as_ref()
+            .map(|root| root.join(&curve.name)),
         tracing_log_path: None,
         heartbeat_every_frames: None,
     }
@@ -372,6 +386,10 @@ fn run_curve(
     parallel: bool,
     seed: u64,
 ) -> Result<SimulationResults, String> {
+    #[cfg(not(feature = "sim-observability"))]
+    if curve.checkpoint_dir.is_some() {
+        return Err("checkpoint_dir requires sim-observability".into());
+    }
     let config = build_sim_config(curve, output_dir, seed);
     let channel = build_channel(curve.channel.as_ref())?;
 
@@ -626,7 +644,8 @@ fn splitmix64(mut x: u64) -> u64 {
 }
 
 /// RNG seed of frame `frame_idx` at SNR point `point_idx`: a hash of the three
-/// indices, so streams of different points do not overlap at any `max_frames`.
+/// indices. Different points share a frame seed exactly when their point seeds
+/// XORed with their respective frame indices coincide.
 #[cfg(feature = "parallel")]
 fn frame_seed(base_seed: u64, point_idx: usize, frame_idx: usize) -> u64 {
     let point_seed = splitmix64(base_seed ^ (point_idx as u64).rotate_left(32));
@@ -669,7 +688,6 @@ where
     let n = product.n();
     let k = product.k();
     let rate = k as f64 / n as f64;
-    let base_seed = config.rng_seed.unwrap_or_else(rand::random);
 
     let is_chase_pyndiah = turbo_cfg.chase_pyndiah.is_some();
     let cp_config = turbo_cfg
@@ -682,10 +700,7 @@ where
         None
     };
 
-    let mut points = Vec::with_capacity(config.eb_n0_range_db.len());
-    let mut completed_points: Vec<(f64, std::time::Duration, usize, f64)> = Vec::new();
-
-    for (point_idx, &eb_n0_db) in config.eb_n0_range_db.iter().enumerate() {
+    SimulationRunner::run_points(config, |point_idx, eb_n0_db, base_seed| {
         let point_start = std::time::Instant::now();
 
         let mut frames = 0usize;
@@ -759,44 +774,19 @@ where
             next_frame = chunk_end;
         }
 
-        let bits = frames * k;
-
-        let ber = if bits > 0 {
-            bit_errors as f64 / bits as f64
-        } else {
-            0.0
-        };
-        let bler = if frames > 0 {
-            frame_errors as f64 / frames as f64
-        } else {
-            0.0
-        };
-        let avg_iterations = if frames > 0 {
-            Some(iterations as f64 / frames as f64)
-        } else {
-            None
-        };
-        let avg_queries_per_bit = if bits > 0 {
-            Some(queries as f64 / bits as f64)
-        } else {
-            None
-        };
-
-        let sim_result = SimulationResult {
+        let sim_result = SimulationResult::from_coded_counts(
             eb_n0_db,
-            ber,
-            bler,
-            avg_iterations,
-            avg_queries_per_bit,
-            num_bits: bits,
-            num_bit_errors: bit_errors,
-            num_frames: frames,
-            num_frame_errors: frame_errors,
-        };
+            frames * k,
+            bit_errors,
+            frames,
+            frame_errors,
+            iterations,
+            queries,
+        );
 
         let point_elapsed = point_start.elapsed();
 
-        let remaining: Vec<f64> = config.eb_n0_range_db[point_idx + 1..].to_vec();
+        let remaining = config.eb_n0_range_db.len() - point_idx - 1;
         let secs = point_elapsed.as_secs();
         let elapsed_str = if secs >= 3600 {
             format!(
@@ -812,28 +802,11 @@ where
         };
         eprintln!(
             "[{:.1} dB] DONE: BER={:.2e} BLER={:.2e} ({} errs / {} frames) in {} [{} pts remain]",
-            eb_n0_db,
-            ber,
-            bler,
-            frame_errors,
-            frames,
-            elapsed_str,
-            remaining.len(),
+            eb_n0_db, sim_result.ber, sim_result.bler, frame_errors, frames, elapsed_str, remaining,
         );
 
-        if let Some(ref path) = config.output_path {
-            sim_result.append_csv_row_to(path);
-        }
-
-        completed_points.push((eb_n0_db, point_elapsed, frames, bler));
-        points.push(sim_result);
-    }
-
-    let results = SimulationResults { points };
-    if let Some(ref path) = config.output_path {
-        results.write_to(path);
-    }
-    results
+        sim_result
+    })
 }
 
 fn print_dry_run(campaign: &CampaignConfig, curves: &[&CurveConfig], seed: u64, parallel: bool) {
@@ -962,6 +935,9 @@ fn main() {
             campaign.campaign.output_dir
         )
     });
+
+    #[cfg(feature = "sim-observability")]
+    SimulationRunner::finish_points_on_interrupt();
 
     let total = selected.len();
     for (i, curve) in selected.iter().enumerate() {
@@ -1134,6 +1110,19 @@ max_frames = 1000
             "max_iterations = 20, frames_per_worker_chunk = 0, alpha = 0.5",
         );
         assert!(toml::from_str::<CampaignConfig>(&config).is_err());
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    #[test]
+    fn frame_chunk_override_requires_parallel_build() {
+        let path = tempfile::NamedTempFile::new().unwrap();
+        let config = SAMPLE_TOML.replace(
+            "max_iterations = 20, alpha = 0.5",
+            "max_iterations = 20, frames_per_worker_chunk = 3, alpha = 0.5",
+        );
+        std::fs::write(path.path(), config).unwrap();
+        let error = load_campaign(path.path().to_str().unwrap()).unwrap_err();
+        assert!(error.contains("frames_per_worker_chunk"), "{error}");
     }
 
     #[test]
@@ -1461,12 +1450,13 @@ taps = 4
         let turbo_cfg: TurboConfig =
             toml::from_str("max_iterations = 1\nalpha = 0.5\nlist_size = 1\nmax_queries = 100")
                 .unwrap();
-        let probe = |seed| {
+        let probe = |seed, trace| {
             let channel = RngProbeChannel(std::sync::Mutex::new(Vec::new()));
             let mut config = SimulationConfig::quick_test();
             config.eb_n0_range_db = vec![0.0];
             config.max_frames = 1;
             config.rng_seed = seed;
+            config.tracing_log_path = trace;
             run_product_frame_parallel(
                 ProductCode::new(ExtendedBchComponent::ebch_16_11()),
                 ExtendedBchComponent::ebch_16_11(),
@@ -1478,11 +1468,29 @@ taps = 4
             assert_eq!(words.len(), 1);
             words[0]
         };
-        let fixed = probe(Some(0xDEAD_BEEF));
-        assert_eq!(fixed, probe(Some(0xDEAD_BEEF)));
-        let first = probe(None);
+        let fixed = probe(Some(0xDEAD_BEEF), None);
+        assert_eq!(fixed, probe(Some(0xDEAD_BEEF), None));
+        let first = probe(None, None);
         assert_ne!(first, fixed, "None must not select the fixed fallback seed");
-        assert_ne!(first, probe(None), "None must draw a fresh stream per run");
+        assert_ne!(
+            first,
+            probe(None, None),
+            "None must draw a fresh stream per run"
+        );
+        #[cfg(feature = "sim-observability")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("trace.jsonl");
+            let words = probe(None, Some(path.clone()));
+            let log = std::fs::read_to_string(path).unwrap();
+            let start = log
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .find(|v| v["fields"]["event_type"] == "campaign_start")
+                .unwrap();
+            let seed = start["fields"]["seed"].as_u64().unwrap();
+            assert_eq!(words, probe(Some(seed), None));
+        }
     }
 
     #[cfg(feature = "parallel")]

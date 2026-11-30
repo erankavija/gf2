@@ -24,7 +24,7 @@ jobs:
       run: python3 -B scripts/check-references.py --self-test
 
     - name: Check references
-      run: python3 -B scripts/check-references.py
+      run: python3 -B scripts/check-references.py --scope repository
 
     - name: Check tracked budget
       run: python3 -B scripts/check-tracked-budget.py
@@ -202,19 +202,19 @@ jobs:
         find crates dev/research -name Cargo.toml \
           -exec sed -i 's/^rust-version = .*/rust-version = "1.80"/' {} +
 
+    - name: Select blocking Kani harnesses
+      # .config/kani-harnesses.toml adds the hosted blocking filters to the
+      # local set. Disabling default features keeps the proofs on portable routes.
+      id: kani-args
+      run: |
+        args=$(python3 scripts/kani-args.py blocking)
+        printf 'args=%s\n' "$args" >> "$GITHUB_OUTPUT"
+
     - name: Kani verification
       uses: model-checking/kani-github-action@v1
       with:
         kani-version: '0.66.0'
-        # Run every harness EXCEPT the three heavy GF(256) ones (verified
-        # nightly). `--harness` is an OR-matched substring filter, repeatable:
-        # `bitvec` (15) + `gf16` (3) + `kernels::ops` (4) = all 22 lighter
-        # harnesses. Sequential (no -j) keeps peak CBMC memory to one harness.
-        # Without the default `simd` feature no runtime CPU detection is
-        # compiled: Kani cannot model the `cpuid` inline assembly behind
-        # `is_x86_feature_detected!`, and the harnesses verify the portable
-        # routes.
-        args: -p gf2-core --no-default-features --harness bitvec --harness gf16 --harness kernels::ops
+        args: ${{ steps.kani-args.outputs.args }}
 
   lean-verify:
     name: Lean Verification

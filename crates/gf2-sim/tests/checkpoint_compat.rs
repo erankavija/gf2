@@ -603,12 +603,25 @@ fn spawn_sweep(args: &[&str]) -> std::process::Child {
         .expect("checkpoint_sweep must spawn")
 }
 
+#[cfg(unix)]
 fn spawn_sweep_piped(args: &[&str]) -> std::process::Child {
     std::process::Command::new(env!("CARGO_BIN_EXE_checkpoint_sweep"))
         .args(args)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("checkpoint_sweep must spawn")
+}
+
+// A failed assertion must also release a child parked at a test marker.
+#[cfg(unix)]
+struct ParkedSweep(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for ParkedSweep {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 fn run_full_sweep(dir: &Path, channel: &str, snr_points: usize, max_frames: u64, heartbeat: u64) {
@@ -631,6 +644,7 @@ fn run_full_sweep(dir: &Path, channel: &str, snr_points: usize, max_frames: u64,
     assert!(status.success(), "full sweep must exit 0, got {status}");
 }
 
+#[cfg(unix)]
 fn completed_count(dir: &Path) -> usize {
     load_all_normalized(dir)
         .iter()
@@ -641,6 +655,7 @@ fn completed_count(dir: &Path) -> usize {
 /// Sends SIGINT on the child's first `HEARTBEAT_<snr>_<frames>` marker, which
 /// the binary prints on a within-point checkpoint flush, then resumes the
 /// sweep to completion.
+#[cfg(unix)]
 fn interrupt_then_resume(
     dir: &Path,
     channel: &str,
@@ -771,9 +786,7 @@ fn send_sigint(pid: u32) {
         .status();
 }
 
-#[cfg(not(unix))]
-fn send_sigint(_pid: u32) {}
-
+#[cfg(unix)]
 fn assert_sweep_resume_byte_identical(channel: &str, max_frames: u64) {
     let snr_points = 10;
     let heartbeat = max_frames / 4;
@@ -795,16 +808,19 @@ fn assert_sweep_resume_byte_identical(channel: &str, max_frames: u64) {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn test_sweep_sigint_resume_byte_identical_awgn_subprocess() {
     assert_sweep_resume_byte_identical("awgn", 2_000);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_sweep_sigint_resume_byte_identical_rayleigh_subprocess() {
     assert_sweep_resume_byte_identical("rayleigh", 2_000);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_sweep_sigint_resume_byte_identical_rician_subprocess() {
     assert_sweep_resume_byte_identical("rician", 2_000);
@@ -831,6 +847,47 @@ fn sweep_args<'a>(dir: &'a str, channel: &'a str, resume: bool) -> Vec<&'a str> 
         args.push("--resume");
     }
     args
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_leaves_last_heartbeat_without_flushing() {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::Duration;
+
+    let dir = tempdir("sigterm");
+    let checkpoint = gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0);
+    let mut args = sweep_args(dir.path().to_str().unwrap(), "awgn", false);
+    args.push("--block-at-first-heartbeat");
+    let mut sweep = ParkedSweep(spawn_sweep(&args));
+    let child = &mut sweep.0;
+    let mut heartbeat = None;
+    // The child's exit ends the wait; a sweep that never reaches its first
+    // heartbeat, or ignores SIGTERM, is ended by the test runner's limits.
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if heartbeat.is_none() && checkpoint.exists() {
+            // A checkpoint flush atomically replaces this file. Holding it
+            // open makes even a rewrite of identical counters observable.
+            heartbeat = Some(std::fs::File::open(&checkpoint).unwrap());
+            let sent = std::process::Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .expect("send SIGTERM to the parked sweep");
+            assert!(sent.success(), "kill -TERM failed: {sent}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let heartbeat = heartbeat.expect("child must reach its first partial checkpoint");
+    assert_eq!(status.signal(), Some(15), "child must terminate by SIGTERM");
+    assert_eq!(
+        heartbeat.metadata().unwrap().ino(),
+        std::fs::metadata(checkpoint).unwrap().ino(),
+        "SIGTERM triggered another checkpoint flush"
+    );
 }
 
 fn sweep_checkpoint_identity(channel: &str) -> String {
@@ -984,35 +1041,39 @@ fn test_kill_during_fsync_deterministic() {
 #[test]
 #[cfg(unix)]
 fn test_kill_mid_write_randomized_defense_in_depth() {
-    // The kill delay sweeps 0.2-58 ms so that some iteration lets the child
-    // finish a checkpoint; the complete-or-absent property holds at every
-    // kill point.
-    let iterations = 30;
-    let mut observed_present = 0usize;
-    for i in 0..iterations {
-        let dir = tempdir(&format!("crashkill-{i}"));
-        let mut child = spawn_sweep(&[
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::ExitStatusExt;
+
+    for (tag, has_prior) in [("first-write", false), ("overwrite", true)] {
+        let dir = tempdir(tag);
+        let canonical = gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0);
+        let prior = has_prior.then(|| {
+            run_full_sweep(dir.path(), "awgn", 1, 8, 4);
+            std::fs::read(&canonical).unwrap()
+        });
+
+        let mut sweep = ParkedSweep(spawn_sweep_piped(&[
             "--checkpoint-dir",
             dir.path().to_str().unwrap(),
-            "--channel",
-            "awgn",
             "--snr-points",
             "1",
-            "--seed",
-            "1",
-            "--crash-loop",
-        ]);
-        let micros = 200 + (i as u64 * 2000) % 60_000;
-        std::thread::sleep(std::time::Duration::from_micros(micros));
-        let _ = child.kill();
-        let _ = child.wait();
-        if assert_canonical_complete_or_absent(dir.path(), &format!("iter {i}")) {
-            observed_present += 1;
+            "--crash-before-fsync",
+        ]));
+        let mut marker = String::new();
+        BufReader::new(sweep.0.stdout.take().unwrap())
+            .read_line(&mut marker)
+            .unwrap();
+        assert_eq!(marker.trim_end(), "BEGIN_FSYNC", "{tag}");
+        sweep.0.kill().unwrap();
+        assert_eq!(sweep.0.wait().unwrap().signal(), Some(9), "{tag}");
+
+        assert_eq!(
+            assert_canonical_complete_or_absent(dir.path(), tag),
+            has_prior,
+            "{tag}"
+        );
+        if let Some(prior) = prior {
+            assert_eq!(std::fs::read(&canonical).unwrap(), prior, "{tag}");
         }
     }
-    assert!(
-        observed_present > 0,
-        "expected the canonical checkpoint present in at least one of \
-         {iterations} kill iterations"
-    );
 }

@@ -11,7 +11,7 @@ use tuning_campaign_support::abtest::{
     bonferroni_confidence, bootstrap_seed, decide, pair_orders, paired_bootstrap_speedup, ArmOrder,
     BootstrapInterval, Decision, Margins, PairedObservation, SplitMix64,
 };
-use tuning_campaign_support::host::{CoreArm, HostObservation};
+use tuning_campaign_support::host::CoreArm;
 use tuning_campaign_support::journal::{ExecutionLog, JournalEvent, JournalRecord};
 use tuning_campaign_support::outcome::{
     claim, qualifies, summarize_cell, CellOutcome, CellSummary, OutcomeContext,
@@ -551,6 +551,11 @@ fn git(repo: &Path, args: &[&str]) {
 
 #[test]
 fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "runner_announces_the_log_before_work_and_resumes_without_repeating",
+    ) {
+        return;
+    }
     let root = scratch("runner");
     let repo = root.join("repo");
     stage_repo(&repo);
@@ -904,6 +909,11 @@ fn pilot_cell() -> CellDeclaration {
 
 #[test]
 fn a_pilot_without_effect_margins_keeps_its_interval() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "a_pilot_without_effect_margins_keeps_its_interval",
+    ) {
+        return;
+    }
     let mut family = fault_family(pilot_cell());
     family.effect.worthwhile_speedup = None;
     let (run, summary) = fault_pilot("unresolved-margin-pilot", family, ["", ""]);
@@ -919,6 +929,11 @@ fn a_pilot_without_effect_margins_keeps_its_interval() {
 
 #[test]
 fn timed_results_that_break_the_declared_execution_contract_refuse() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "timed_results_that_break_the_declared_execution_contract_refuse",
+    ) {
+        return;
+    }
     let mut cold = pilot_cell();
     cold.cache_state = CacheState::Cold;
     cold.cold_calls = Some(64);
@@ -949,6 +964,11 @@ fn timed_results_that_break_the_declared_execution_contract_refuse() {
 
 #[test]
 fn v1_aggregate_decoder_quality_is_classified_during_finalization() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "v1_aggregate_decoder_quality_is_classified_during_finalization",
+    ) {
+        return;
+    }
     let mut declared = pilot_cell();
     declared.decoder = Some(decoder(DecoderArmKind::FastestQualityCompatible));
     let mut family = addendum(vec![declared]);
@@ -975,6 +995,11 @@ fn v1_aggregate_decoder_quality_is_classified_during_finalization() {
 
 #[test]
 fn v2_timed_decoder_results_require_consistent_frame_quality() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "v2_timed_decoder_results_require_consistent_frame_quality",
+    ) {
+        return;
+    }
     let mut declared = pilot_cell();
     declared.decoder = Some(decoder(DecoderArmKind::MatchedAlgorithm));
     let mut family = fault_family(declared);
@@ -1316,7 +1341,7 @@ fn check_plan() -> Value {
 
 #[test]
 fn material_host_changes_reject_resume_but_observation_time_load_memory_do_not() {
-    let original = HostObservation::observe().unwrap();
+    let original = tuning_campaign_support::test_host::fixed_observation();
     let mut benign = original.clone();
     benign.observed_utc = "2026-09-08T00:00:00Z".into();
     benign.load_average = [10.0, 20.0, 30.0];
@@ -1495,6 +1520,11 @@ fn append(path: &Path, bytes: &[u8]) {
 
 #[test]
 fn resume_and_finalize_read_the_campaigns_frozen_configuration() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "resume_and_finalize_read_the_campaigns_frozen_configuration",
+    ) {
+        return;
+    }
     let campaign = TimedCampaign::new("frozen-configuration", |_| {});
     assert_exit(&campaign.run(), 3);
     let frozen_protocol = fs::read(
@@ -1524,6 +1554,11 @@ fn resume_and_finalize_read_the_campaigns_frozen_configuration() {
 
 #[test]
 fn resume_refuses_a_changed_executable() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "resume_refuses_a_changed_executable",
+    ) {
+        return;
+    }
     let campaign = TimedCampaign::new("changed-executable", |_| {});
     assert_exit(&campaign.run(), 3);
     append(&campaign.arm, b"\0");
@@ -1534,6 +1569,11 @@ fn resume_refuses_a_changed_executable() {
 
 #[test]
 fn resume_after_the_ledger_lost_the_campaign_refuses_without_appending() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "resume_after_the_ledger_lost_the_campaign_refuses_without_appending",
+    ) {
+        return;
+    }
     let campaign = TimedCampaign::new("lost-ledger", |_| {});
     assert_exit(&campaign.run(), 3);
     assert!(!campaign.ledger().is_empty());
@@ -1777,6 +1817,11 @@ fn cell_starts(records: &[JournalRecord], key: &str) -> Vec<u64> {
 
 #[test]
 fn runner_restarts_an_interrupted_cell_and_discards_abandoned_samples() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "runner_restarts_an_interrupted_cell_and_discards_abandoned_samples",
+    ) {
+        return;
+    }
     let campaign = interrupted_campaign("interrupted-accepted");
     let records = &campaign.records;
     assert_eq!(cell_starts(records, "first").len(), 1);
@@ -2054,6 +2099,11 @@ mod arm_wire {
 
 #[test]
 fn staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage() {
+    if tuning_campaign_support::test_host::governors_unobservable(
+        "staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage",
+    ) {
+        return;
+    }
     use std::io::Write as _;
     use tuning_campaign_support::arm::{PairPosition, SmokeRecord};
     let root = scratch("staged-smoke");
@@ -2284,14 +2334,21 @@ mod arm_smoke {
     const CELLS: [&str; 2] = ["first", "second"];
 
     /// A conforming arm: the crate's own synthetic workload, which serves the
-    /// validation position with one untimed dispatch.
+    /// validation position with one untimed dispatch. Under coverage the arm
+    /// declares the profiler's output path, since the runner passes a child
+    /// only declared variables and an instrumented child otherwise writes its
+    /// profile into its working directory, the fixture repository.
     fn conforming(passes: &str) -> Value {
+        let mut environment = json!({"GF2_SMOKE_PASSES": passes});
+        if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+            environment["LLVM_PROFILE_FILE"] = profile.into();
+        }
         json!({
             "build": "conservative-portable",
             "description": format!("xor-fold {passes} pass"),
             "executable": env!("CARGO_BIN_EXE_ab-smoke-workload"),
             "arguments": [],
-            "environment": {"GF2_SMOKE_PASSES": passes},
+            "environment": environment,
             "rustflags": null,
             "tuning_profile": null
         })

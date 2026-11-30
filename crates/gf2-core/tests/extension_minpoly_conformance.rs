@@ -31,7 +31,7 @@ use common::{Fq2Large, Fq2Small, Fq4Large, Fq6Small};
 mod carriers;
 use carriers::{
     companion, const_quotient, coordinate, diagonal, direct_sum, nonzero, random, repeated_blocks,
-    runtime_element, runtime_field, Gf243, Gf49Tower, ORDERS, P62,
+    runtime_element, runtime_field, Gf243, Gf343, Gf49Tower, ORDERS, P62,
 };
 
 /// The companion matrix of $x^r + x + 1$, or of $x + 1$ at `r = 1`.
@@ -172,13 +172,6 @@ impl ExtConfig for Fp7Cube3 {
     const NON_RESIDUE: Fp<7> = Fp::new(3);
 }
 type Gf343Tower = CubicExt<Fp7Cube3>;
-
-/// $x^3 + 6x^2 + 4$ over $\mathbb{F}_7$, the comparison grid's presentation.
-struct Gf343;
-impl ConstQuotientConfig<3> for Gf343 {
-    type BaseField = Fp<7>;
-    const MODULUS: [Fp<7>; 3] = [Fp::new(4), Fp::new(0), Fp::new(6)];
-}
 
 /// $x^4 + x + 2$ over $\mathbb{F}_{p_{62}}$, the comparison grid's
 /// presentation, whose order exceeds `u128`.

@@ -320,17 +320,6 @@ proptest! {
     }
 
     #[test]
-    fn prop_bitvec_random_tail_masking_invariant(len in 1usize..1000) {
-        let mut rng = StdRng::seed_from_u64(99);
-        let bv = BitVec::random(len, &mut rng);
-
-        for i in 0..bv.len() {
-            let _ = bv.get(i);
-        }
-        assert_eq!(bv.len(), len);
-    }
-
-    #[test]
     fn prop_bitmatrix_random_has_correct_dimensions(
         rows in 0usize..500,
         cols in 0usize..500

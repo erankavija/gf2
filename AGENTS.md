@@ -14,7 +14,13 @@ results. Optimization never relaxes mathematical or standards conformance.
 ## Supported toolchain and commands
 
 - The Rust MSRV is 1.95. Use that toolchain for compatibility-sensitive work.
-- Run the repository CI contract with `./scripts/cargo-ci.sh`.
+- Run the task-level CI contract with `./scripts/cargo-ci.sh`: fmt, clippy over
+  all targets, the workspace test build and the fast test tier. It is the
+  `cargo-ci` gate of every task and landing.
+- `./scripts/cargo-ci.sh --all` runs every step and is the epic-level
+  `cargo-ci-all` gate. A change to an area only its steps check (docs, a
+  feature matrix, the scalar lane, tuning inventories, MSRV snapshots, script
+  self-tests) runs those steps with `CARGO_CI_STEPS` before it lands.
 - Workspace commands take their features from `./scripts/cargo-features.sh`,
   as the CI contract does: `--all-features` where ROCm `hipcc` exists, a set
   without the `hip` features elsewhere.
@@ -44,8 +50,8 @@ release mode.
   A stated result is a queue line for the benchmark window (`GF2_BENCH_WINDOW=1`,
   exported by the window runner); outside it `dev/scripts/ccx1-bench-flock.sh`
   refuses to run.
-- `CARGO_CI_STEPS=<pcre>` makes `./scripts/cargo-ci.sh` run matching steps
-  only, no CI verdict; `^$` lists them.
+- `CARGO_CI_STEPS=<pcre>` makes `./scripts/cargo-ci.sh` run the matching steps
+  of the invoked tier only, no CI verdict; `^$` with `--all` lists every step.
 - `RAYON_NUM_THREADS` in `.cargo/config.toml` pairs with `threads-required` in
   `.config/nextest.toml`; change one and change the other. A binary run directly
   from `target/` inherits neither.
@@ -181,6 +187,6 @@ mechanical documentation check resolves.
 - Use `jit issue status`, `jit query available`, and the dependency graph to select and sequence work.
 - Save an issue's documents in the directory `jit doc dir <id>` prints, under `.jit/docs/`, and create every issue with a slug (`--slug`). `jit doc add` links only documents outside that directory; one that exists only on a branch is pinned to a branch commit (`--commit`) and re-linked unpinned when it lands.
 - A branch lands by the landing flow in `dev/index.md`, which defines each step, including the merged-tree step. A code-producing issue carries the `landed` gate through the `code-task` preset.
-- A lead runs `scripts/tracker-snapshot` after each landing, and the steward at the end of a session. `scripts/tracker-snapshot --push` also pushes the store to its home; without `--push` it commits locally, and `git -C .jit push origin main` sends the commits.
+- Tracker changes are committed at will with `scripts/tracker-snapshot`. `scripts/tracker-snapshot --push` also pushes the store to its home; without `--push` it commits locally, and `git -C .jit push origin main` sends the commits. Before committing, the snapshot checks the store's references with `scripts/check-references.py --scope tracker` and refuses a fault in a file it would stage; `./scripts/cargo-ci.sh` and the hosted job check `--scope repository` only.
 - Run the configured gates before completing an issue; a passing review placeholder is advisory evidence only.
 <!-- jit:profile-sim-research-guidance:end -->

@@ -13,6 +13,18 @@ cleanup() {
   rm -rf "$TMP"
 }
 trap cleanup EXIT
+# shellcheck source=dev/scripts/with-held-clock.test.sh
+source "$ROOT/dev/scripts/with-held-clock.test.sh"
+fake_clock_tree "$TMP/cpu"
+fake_clock_helper "$ROOT/dev/scripts" "$TMP"
+export GF2_CPUFREQ_ROOT="$TMP/cpu" GF2_CLOCK_HELPER="$TMP/trace-helper"
+unset GF2_CLOCK_UNHELD
+cat >"$GF2_CLOCK_HELPER" <<'EOF'
+#!/usr/bin/env bash
+echo "helper $1"
+exec "$(dirname "$0")/helper" "$1"
+EOF
+chmod +x "$GF2_CLOCK_HELPER"
 
 # The wrapper runs only inside a benchmark window. Every lock below is a file
 # under $TMP, so the host mutex is never touched.
@@ -23,8 +35,8 @@ unset GF2_CCX1_CPUS
 # --- 1. Command composition, against stubbed flock, taskset and nice ---------
 #
 # The stubs print what they are asked to do instead of doing it, so this
-# asserts the exact sequence: take the mutex, run the command, then unlock the
-# mutex. The flock stub names the file behind the descriptor it is given.
+# asserts the order of the mutex, policy and command. The flock stub names
+# the file behind the descriptor it is given.
 
 mkdir "$TMP/bin"
 cat >"$TMP/bin/flock" <<'EOF'
@@ -49,10 +61,12 @@ full_host=$(
     "$ROOT/dev/scripts/ccx1-bench-flock.sh" --full-host probe arg
 )
 
-expected_default=$(printf '%s\n' "flock -x $lock" \
-  "taskset -c 6-11 nice -n -5 probe arg" "flock -u $lock")
-expected_full_host=$(printf '%s\n' "flock -x $lock" \
-  "nice -n -5 probe arg" "flock -u $lock")
+policy0='clock: cpus=0,1,2,3 governor=performance epp=balance_performance min_khz=800000 max_khz=4500000 held=yes'
+policy6='clock: cpus=6,7,8,9,10,11 governor=performance epp=unavailable min_khz=800000 max_khz=4500000 held=yes'
+expected_default=$(printf '%s\n' "flock -x $lock" 'helper hold' "$policy6" \
+  "taskset -c 6-11 nice -n -5 probe arg" 'helper release' "flock -u $lock")
+expected_full_host=$(printf '%s\n' "flock -x $lock" 'helper hold' "$policy0" "$policy6" \
+  "nice -n -5 probe arg" 'helper release' "flock -u $lock")
 
 test "$default" = "$expected_default"
 test "$full_host" = "$expected_full_host"
@@ -62,7 +76,13 @@ pinned=$(
   PATH="$TMP/bin:$PATH" GF2_CCX1_LOCK="$TMP/lock" GF2_CCX1_CPUS=0-3 \
     "$ROOT/dev/scripts/ccx1-bench-flock.sh" probe arg
 )
-test "$pinned" = "${expected_default/taskset -c 6-11/taskset -c 0-3}"
+expected_pinned=${expected_default/taskset -c 6-11/taskset -c 0-3}
+test "$pinned" = "${expected_pinned/"$policy6"/"$policy0"}"
+
+rc=0
+output=$(env -u GF2_BENCH_WINDOW "$ROOT/dev/scripts/ccx1-bench-flock.sh" true 2>&1) || rc=$?
+test "$rc" = 3
+grep -Fq 'refusing to take the host mutex outside a benchmark window' <<<"$output"
 
 if ! command -v flock >/dev/null 2>&1; then
   echo "ccx1-bench-flock.test: flock unavailable, skipping the release test" >&2
@@ -143,5 +163,17 @@ check_release bench \
   "exclusive=held shared=held descriptors=mutex" \
   "exclusive=free shared=free descriptors=mutex" \
   "$ROOT/dev/scripts/ccx1-bench-flock.sh" --full-host
+
+# shellcheck disable=SC2016 # bash -c expands its own arguments
+"$ROOT/dev/scripts/ccx1-bench-flock.sh" --full-host \
+  bash -c 'touch "$1"; exec sleep 60' _ "$TMP/ready" >"$TMP/signal.out" &
+wrapper=$!
+wait_for_file "$TMP/ready"
+kill -TERM "$wrapper"
+rc=0
+wait "$wrapper" || rc=$?
+test "$rc" = 143
+test ! -e "$TMP/clock.state"
+flock -nx "$GF2_CCX1_LOCK" true
 
 echo "ccx1-bench-flock.test: ok"

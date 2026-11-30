@@ -413,11 +413,35 @@ where
     M: Fn() -> S + Sync,
     F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome + Sync,
 {
+    try_run_snr_point_range(
+        seed,
+        snr_idx,
+        frames,
+        parallelism,
+        make_state,
+        |g, ctx, state| Ok::<_, std::convert::Infallible>(sim_frame(g, ctx, state)),
+    )
+    .unwrap_or_else(|never| match never {})
+}
+
+pub(crate) fn try_run_snr_point_range<S, M, F, E>(
+    seed: u64,
+    snr_idx: usize,
+    frames: std::ops::Range<usize>,
+    parallelism: NonZeroUsize,
+    make_state: M,
+    sim_frame: F,
+) -> Result<SnrPointRangeOutcome, E>
+where
+    M: Fn() -> S + Sync,
+    F: Fn(usize, &mut WorkerCtx, &mut S) -> Result<FrameOutcome, E> + Sync,
+    E: Send,
+{
     let num_workers = parallelism.get();
     let start = frames.start;
     let end = frames.end;
 
-    let per_worker: Vec<(WorkerCounters, u64)> = (0..num_workers)
+    let per_worker = (0..num_workers)
         .into_par_iter()
         .map(|worker_idx| {
             // Logical worker 0: the seek is keyed on the global frame index;
@@ -425,11 +449,11 @@ where
             let mut ctx = WorkerCtx::new(seed, snr_idx, 0);
             let mut state = make_state();
 
-            let mut frames_done: u64 = 0;
+            let mut frames_done = 0;
             for g in worker_index_partition(start as u64..end as u64, worker_idx, parallelism) {
                 let g = usize::try_from(g).expect("frame index fits the host word size");
                 ctx.reseek_to_frame(g);
-                let outcome = sim_frame(g, &mut ctx, &mut state);
+                let outcome = sim_frame(g, &mut ctx, &mut state)?;
                 ctx.debug_assert_frame_budget(g);
                 ctx.counters_mut().record_frame(
                     outcome.errored,
@@ -439,16 +463,15 @@ where
                 );
                 frames_done += 1;
             }
-            (ctx.counters(), frames_done)
+            Ok((ctx.counters(), frames_done))
         })
-        .collect();
+        .collect::<Result<Vec<_>, E>>()?;
 
-    let counters_only: Vec<WorkerCounters> = per_worker.iter().map(|(c, _)| *c).collect();
-    let per_worker_frames: Vec<u64> = per_worker.iter().map(|(_, f)| *f).collect();
-    SnrPointRangeOutcome {
-        counters: WorkerCounters::reduce_in_worker_order(&counters_only),
+    let (counters, per_worker_frames): (Vec<_>, Vec<_>) = per_worker.into_iter().unzip();
+    Ok(SnrPointRangeOutcome {
+        counters: WorkerCounters::reduce_in_worker_order(&counters),
         per_worker_frames,
-    }
+    })
 }
 
 /// [`run_snr_point`] for per-frame kernels without per-worker mutable state.

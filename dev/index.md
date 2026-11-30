@@ -39,35 +39,72 @@ The workflow rules are in the JIT workflow section of
   checker's fault prints that spelling.
 - A branch lands by the [landing flow](#landing-flow). A code-producing issue
   carries the `landed` gate (`code-task` preset).
-- A lead runs `scripts/tracker-snapshot` after each landing, the steward at the
-  end of a session. With `--push` it also pushes the store to its home;
+- Tracker changes are committed at will with `scripts/tracker-snapshot`.
+  With `--push` it also pushes the store to its home;
   without it, it commits locally and `git -C .jit push origin main` sends the
   commits. Each snapshot commits the pending changes of every session sharing
   the store, and its `Jit-Agent` trailer names the agent that took it, when
   `JIT_AGENT_ID` is set.
+  Under the store lock and before staging, the snapshot runs
+  `scripts/check-references.py --scope tracker` against the invoking checkout.
+  A fault in a file it would stage refuses the snapshot with the index
+  unchanged and prints `<file>:<line>: <reference>`; a fault only in unchanged
+  store files prints as a warning. `scripts/cargo-ci.sh` and the hosted job run
+  `--scope repository`, so store text fails no branch's CI.
 
 ## Landing flow
 
-One branch lands on `main` at a time, in these steps:
+A gate verdict counts for a commit under one counting rule, which
+`scripts/landing_gates.py` implements for both landing checkers. A verdict of
+an executed-command gate, judged by the run that executed the checker (the
+origin of a reused verdict), counts for the commit that run records and, when
+the gate declares inputs, for every commit at which `git diff` reports
+nothing over the input roots less the exclusions. A gate whose registry entry
+declares `reserved.counts_by = "issue-commits"`, such as `code-review` or
+`doc-review`, judges the issue's work: its verdict also counts for every
+commit that holds the same non-merge commits of scope `jit:<short-id>` as the
+reviewed one, with no merge on the first-parent path between them that
+resolves a file of those commits by hand. Merging `main` into the branch, or
+recreating such a merge on a reworded parent, keeps a verdict; a new or
+amended commit of the issue ends a review. A manual gate counts by its
+attestation and a built-in checker by its pass.
+
+A branch lands on `main` alone, in these steps, or with others as a batch:
 
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
    through `scripts/tracker-env` in the branch's worktree.
-2. `scripts/check-landing <issue> <tip>` passes.
+2. `scripts/check-landing <issue> <tip>` passes: every verdict counts for the
+   tip. The reviewer judges the issue's commits and disregards the state of
+   `main`, and reviews run concurrently.
 3. The tip merges into `main` with `git merge --no-ff`, under a
    `chore(jit:<id>): merge ...` subject.
 4. The merged-tree step: the required executed-command gates hold for the tree
    on `main` after the merge. The step is met without a run when `cargo-ci`'s
-   verdict at the tip counts for the merge commit under the counting rule of
-   `scripts/check-landing`: the gate's declared inputs are identical at both
-   commits. A merge tree equal to the gated tip's tree, which a `--no-ff`
-   merge of a tip that contains `main` gives, is the common case. Otherwise,
-   when `main` moved between gating and merging, `cargo-ci` reruns at `main`
-   before the next step. Running the whole landing check at the merge commit
-   is not this step: it refuses the gates that declare no inputs.
+   verdict at the tip counts for the merge commit, its declared inputs being
+   identical at both commits. A merge tree equal to the gated tip's tree,
+   which a `--no-ff` merge of a tip that contains `main` gives, is the common
+   case. Otherwise, when `main` moved between gating and merging, `cargo-ci`
+   reruns at `main` before the next step. Running the whole landing check at
+   the merge commit is not this step: it refuses the gates that declare no
+   inputs.
 5. `scripts/tracker-snapshot` records the merge-time store.
-6. The `landed` gate passes; it judges that each gated commit is an ancestor
-   of `main`.
+6. The `landed` gate passes: for each executed-command gate, `main` reaches a
+   commit for which its verdict counts, so a tip that passed step 2 passes
+   once it is on `main`.
 7. `scripts/tracker-snapshot` records the `landed` verdict.
+
+A batch lands several branches behind one build, and its lead chooses its
+size. An integration branch starts at `main` and merges each branch with
+`git merge --no-ff` under that issue's `chore(jit:<id>): merge ...`
+subject, with no file of an issue resolved by hand. Each issue's gates are
+evaluated at the integration tip: `cargo-ci` executes once and counts for the
+other issues through its declared inputs, and a review counts by the issue's
+commits. When `scripts/check-landing <issue> <integration-tip>` passes for
+every issue and `main` has not moved, `main` fast-forwards to the
+integration tip in one update, so its tip always holds a gated tree; the
+merge commits below the tip are gated through it. Steps 5 to 7 follow for
+each issue. A batch whose build fails lands its failing issue alone and
+batches the rest.
 
 A store-sourced projection, such as the invariant list in `AGENTS.md`
 rendered from `.jit/invariants.toml`, lands in this order: the tracked copy
@@ -81,7 +118,8 @@ repairs it there in that window, with `jit validate --fix` or otherwise.
 
 Task-level `scripts/cargo-ci.sh` runs nextest's `ci` profile, which reports slow
 fast-tier tests without killing them. `scripts/test-budgets-gate.sh` waits for
-a quiet host and runs the nextest steps with `CARGO_CI_BUDGET=1`, selecting
+a quiet host and runs the nextest steps of `scripts/cargo-ci.sh --all` with
+`CARGO_CI_BUDGET=1`, selecting
 `budget`: a default fifteen-second per-test kill and a sixty-second suite
 limit per invocation, with the configured per-binary exceptions. If foreign
 work makes the host busy during a run, the gate retries after it becomes quiet.

@@ -117,3 +117,32 @@ fn a_degenerate_shape_reaches_no_dispatcher_arm() {
     );
     assert_eq!(prime_gemm_route::<251>(M, K, 0), PrimeGemmRoute::Deferred);
 }
+
+#[test]
+fn wide_montgomery_dispatch_obeys_l2_and_exactness() {
+    const P: u64 = (1 << 62) - 57;
+    let k = 2048;
+    let rows = gf2_core::tuning::host_caches().l2.div_ceil(8 * k).max(4);
+    let cols = rows.max(12);
+    let route = prime_gemm_route::<P>(rows, k, cols);
+    assert_eq!(
+        route,
+        if gf2_kernels_simd::fp_medium_f64::detect().is_some() {
+            PrimeGemmRoute::ThreeDigit
+        } else {
+            PrimeGemmRoute::Deferred
+        }
+    );
+    assert_eq!(
+        prime_gemm_route::<P>(rows - 1, k, cols),
+        PrimeGemmRoute::Deferred
+    );
+    assert_eq!(
+        prime_gemm_route::<P>(rows, k, cols - 1),
+        PrimeGemmRoute::Deferred
+    );
+    assert_eq!(
+        prime_gemm_route::<P>(rows, k + 1, cols),
+        PrimeGemmRoute::Deferred
+    );
+}

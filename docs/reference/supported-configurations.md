@@ -145,7 +145,7 @@ set that the doc and doctest steps of both CI entry points use.
 - SIMD kernels exist for x86 and x86_64 only.
 - GPU support is limited to AMD HIP, and gfx1030 is the only exercised
   device architecture.
-- `gf2_algebra::gpu` exists only with the `hip` feature and panics on a HIP
-  runtime failure; callers without a device use the CPU permanents directly.
+- `gf2_algebra::gpu` exists only with the `hip` feature. Batch permanent
+  functions return the HIP error on device failure.
 - Lean proofs cover the functions `scripts/verify-lean.sh` extracts; see
   [Run and extend the Lean 4 proofs](../how-to/formal-verification.md).

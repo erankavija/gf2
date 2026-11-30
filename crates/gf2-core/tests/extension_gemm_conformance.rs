@@ -28,13 +28,18 @@ use gf2_core::field::panel_gemm::{
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
-    ConstQuotient, ConstQuotientConfig, ExtConfig, QuadraticExt, QuotientElement, QuotientField,
+    ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
+    QuotientField,
 };
 #[allow(unused_imports)]
 use gf2_core::{gfp, gfpn};
 
 mod common;
-use common::{Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
+use common::{Fq2Fp7NegOne, Fq2Large, Fq2Small, Fq3Fp31Beta11, Fq4Large, Fq6Small};
+
+#[path = "support/carrier_families.rs"]
+mod carriers;
+use carriers::{Gf243, Gf343, Gf49A, Gf961};
 
 #[path = "support/quotient_fields.rs"]
 #[allow(dead_code)]
@@ -63,6 +68,54 @@ fn coordinate<const P: u64>(seed: u64) -> Fp<P> {
     } else {
         Fp::new(mix(seed) % P)
     }
+}
+
+fn prime_gemm_boundaries<const P: u64>() {
+    #[cfg(feature = "simd")]
+    use gf2_core::gfp::simd_ops::{
+        last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
+        PrimeGemmRoute,
+    };
+
+    let minus_one = Fp::<P>::new(P - 1);
+    for k in SHAPES {
+        for (m, n) in [(0, 63), (1, 64), (3, 65), (63, 0), (64, 1), (65, 3)] {
+            let a = FieldMatrix::new(m, k, minus_one);
+            let mut b = FieldMatrix::new(k, n, minus_one);
+            for i in 0..k {
+                for j in 1..n {
+                    b.set(i, j, coordinate((i * n + j) as u64));
+                }
+            }
+            let mut expected = FieldMatrix::new(m, n, Fp::zero());
+            for i in 0..m {
+                for j in 0..n {
+                    let value = (0..k).fold(Fp::zero(), |acc, t| acc + a.get(i, t) * b.get(t, j));
+                    expected.set(i, j, value);
+                }
+            }
+            #[cfg(feature = "simd")]
+            reset_last_executed_prime_gemm_route();
+            let product = gemm(&a, &b);
+            assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
+            #[cfg(feature = "simd")]
+            {
+                let route = prime_gemm_route::<P>(m, k, n);
+                assert_eq!(
+                    last_executed_prime_gemm_route(),
+                    (route != PrimeGemmRoute::Deferred).then_some(route)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn byte_lane_conversion_matches_scalar() {
+    prime_gemm_boundaries::<3>();
+    prime_gemm_boundaries::<5>();
+    prime_gemm_boundaries::<17>();
+    prime_gemm_boundaries::<7>();
 }
 
 /// Seeds at or above this give elements whose coordinates are all `p - 1`.
@@ -129,7 +182,7 @@ fn panels_under<F: PanelCarrier>(
     };
     Some(PanelRoute::Panels {
         relative_degree: d,
-        concurrent: panel_products::concurrent::<F::Base>(d, algorithm),
+        concurrent: panel_products::concurrent::<F::Base>(d, algorithm, (m, k, n)),
         base_products: if algorithm == PanelAlgorithm::EvaluationInterpolation {
             2 * d - 1
         } else {
@@ -190,6 +243,14 @@ fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
         "all coordinates p - 1"
     );
+    for value in [zero.clone(), zero.one_like(), -zero.one_like()] {
+        let a = FieldMatrix::new(2, 65, value.clone());
+        let b = FieldMatrix::new(65, 3, value);
+        assert_eq!(
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba),
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+        );
+    }
     let a = matrix(64, 64, 3, &zero, &element);
     let b = matrix(64, 64, 4, &zero, &element);
     reset_panel_observation();
@@ -210,13 +271,6 @@ impl ExtConfig for Fp7Beta3 {
 }
 type Gf49Tower = QuadraticExt<Fp7Beta3>;
 
-/// $x^2 + 6x + 3$ over $\mathbb{F}_7$, the comparison grid's presentation.
-struct Gf49A;
-impl ConstQuotientConfig<2> for Gf49A {
-    type BaseField = Fp<7>;
-    const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(6)];
-}
-
 /// $x^2 + x + 3$ over $\mathbb{F}_7$: a second irreducible modulus of degree 2.
 struct Gf49B;
 impl ConstQuotientConfig<2> for Gf49B {
@@ -230,13 +284,6 @@ struct P62Sq;
 impl ConstQuotientConfig<2> for P62Sq {
     type BaseField = Fp<P62>;
     const MODULUS: [Fp<P62>; 2] = [Fp::new(2), Fp::new(1)];
-}
-
-/// $x^5 + 2x + 1$ over $\mathbb{F}_3$, exercising the recursive Karatsuba.
-struct Gf243;
-impl ConstQuotientConfig<5> for Gf243 {
-    type BaseField = Fp<3>;
-    const MODULUS: [Fp<3>; 5] = [Fp::new(1), Fp::new(2), Fp::new(0), Fp::new(0), Fp::new(0)];
 }
 
 /// $x + 4$ over $\mathbb{F}_7$: relative degree 1.
@@ -399,17 +446,6 @@ impl ConstQuotientConfig<4> for P62Fourth {
     const MODULUS: [Fp<P62>; 4] = [Fp::new(2), Fp::new(1), Fp::new(0), Fp::new(0)];
 }
 
-/// The remaining presentations of the comparison grid of `@/issue/47c1538f`.
-struct Gf343;
-impl ConstQuotientConfig<3> for Gf343 {
-    type BaseField = Fp<7>;
-    const MODULUS: [Fp<7>; 3] = [Fp::new(4), Fp::new(0), Fp::new(6)];
-}
-struct Gf961;
-impl ConstQuotientConfig<2> for Gf961 {
-    type BaseField = Fp<31>;
-    const MODULUS: [Fp<31>; 2] = [Fp::new(3), Fp::new(29)];
-}
 const M31: u64 = (1 << 31) - 1;
 struct M31Sq;
 impl ConstQuotientConfig<2> for M31Sq {
@@ -483,7 +519,7 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
         panel_route(&byte_lane_zero, 64, 64, 64, PanelThreshold::Structural),
         PanelRoute::Panels {
             relative_degree: 3,
-            concurrent: panel_products::concurrent::<Fp<7>>(3, expected),
+            concurrent: panel_products::concurrent::<Fp<7>>(3, expected, (64, 64, 64)),
             base_products: if expected == PanelAlgorithm::EvaluationInterpolation {
                 5
             } else {
@@ -506,7 +542,8 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
             relative_degree: 3,
             concurrent: panel_products::concurrent::<Fp<7>>(
                 3,
-                PanelAlgorithm::EvaluationInterpolation
+                PanelAlgorithm::EvaluationInterpolation,
+                (3, 7, 5),
             ),
             base_products: 5,
             algorithm: PanelAlgorithm::EvaluationInterpolation,
@@ -524,7 +561,8 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
             relative_degree: 4,
             concurrent: panel_products::concurrent::<Fp<P62>>(
                 4,
-                PanelAlgorithm::EvaluationInterpolation
+                PanelAlgorithm::EvaluationInterpolation,
+                (64, 64, 64),
             ),
             base_products: 7,
             algorithm: PanelAlgorithm::EvaluationInterpolation,
@@ -731,10 +769,12 @@ fn runtime_context_checks_match_generic() {
         let generic = panic_message(|| {
             gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
         });
-        let panels = panic_message(|| {
-            gemm_with_panel_threshold(&a, &b, PanelThreshold::MinVolume(0));
-        });
-        assert_eq!(panels, generic);
+        for threshold in [PanelThreshold::MinVolume(0), PanelThreshold::Karatsuba] {
+            let panels = panic_message(|| {
+                gemm_with_panel_threshold(&a, &b, threshold);
+            });
+            assert_eq!(panels, generic);
+        }
         assert!(generic.contains("one algebraic field"), "{generic}");
     }
     // An `m×0 · 0×n` runtime-context product has no element to take a zero
@@ -862,7 +902,7 @@ fn algorithm_conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
         assert_eq!(gemm_with_panel_threshold(&a, &b, threshold), generic);
         let expected = PanelRoute::Panels {
             relative_degree: d,
-            concurrent: panel_products::concurrent::<F::Base>(d, algorithm),
+            concurrent: panel_products::concurrent::<F::Base>(d, algorithm, (3, 7, 5)),
             base_products: count,
             algorithm,
         };
@@ -931,12 +971,64 @@ fn insufficient_prime_points_keep_karatsuba_and_reject_forced_evaluation() {
     );
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn recursive_karatsuba_grain_tracks_private_l2() {
+    let grain = (gf2_core::tuning::host_caches().l2 / std::mem::size_of::<Fp<3>>()).max(1);
+    let zero = ConstQuotient::<5, Gf243>::zero();
+    panel_products::each_pool(|| {
+        for m in [grain - 1, grain, grain + 1] {
+            // A single inner element occupies one chunk at every lane width.
+            let expected = rayon::current_num_threads() > 1 && m >= grain;
+            assert_eq!(
+                matches!(
+                    panel_route(&zero, m, 1, 1, PanelThreshold::Karatsuba),
+                    PanelRoute::Panels {
+                        concurrent: true,
+                        ..
+                    }
+                ),
+                expected
+            );
+        }
+    });
+}
+
 #[test]
 fn cubic_comparison_modulus_matches_generic() {
     conformance(
         ConstQuotient::<3, Gf343>::zero(),
         const_quotient(coordinate::<7>),
         true,
+    );
+}
+
+#[test]
+fn quadratic_comparison_moduli_match_generic() {
+    conformance(
+        ConstQuotient::<2, Gf961>::zero(),
+        const_quotient(coordinate::<31>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<2, M31Sq>::zero(),
+        const_quotient(coordinate::<M31>),
+        true,
+    );
+}
+
+#[test]
+fn signed_towers_and_runtime_quotients_match_generic() {
+    conformance(
+        Fq2Fp7NegOne::zero(),
+        |s| Fq2Fp7NegOne::new(coordinate(s), coordinate(s + 1)),
+        true,
+    );
+    let field = runtime_field(vec![Fp::<7>::new(1), Fp::new(0), Fp::new(1)]);
+    conformance(
+        field.element(vec![]).unwrap(),
+        runtime_element(&field, 2),
+        false,
     );
 }
 
@@ -950,6 +1042,11 @@ fn characteristic_two_supplies_exactly_two_finite_points() {
     algorithm_conformance(
         ConstQuotient::<2, Gf4>::zero(),
         const_quotient(coordinate::<2>),
+    );
+    conformance(
+        ConstQuotient::<2, Gf4>::zero(),
+        const_quotient(coordinate::<2>),
+        true,
     );
 }
 
@@ -979,3 +1076,203 @@ fn reused_evaluation_workspace_tracks_runtime_modulus_changes() {
         );
     }
 }
+
+#[path = "support/core_tuning.rs"]
+mod support;
+
+struct WideTower;
+impl ExtConfig for WideTower {
+    type BaseField = Fp<P62>;
+    const NON_RESIDUE: Fp<P62> = Fp::new(P62 - 1);
+}
+struct WideCubic;
+impl ExtConfig for WideCubic {
+    type BaseField = Fp<P62>;
+    const NON_RESIDUE: Fp<P62> = Fp::new(3);
+}
+struct Linear;
+impl ConstQuotientConfig<1> for Linear {
+    type BaseField = Fp<P62>;
+    const MODULUS: [Fp<P62>; 1] = [Fp::new(4)];
+}
+struct NestedLinear;
+impl ConstQuotientConfig<1> for NestedLinear {
+    type BaseField = QuadraticExt<WideTower>;
+    const MODULUS: [Self::BaseField; 1] = [QuadraticExt::new(Fp::new(4), Fp::new(0))];
+}
+
+/// Every wide carrier the forced 62-bit base routes reach, through the shared
+/// suite at every boundary shape.
+fn wide_tower_boundaries() {
+    conformance(
+        QuadraticExt::<WideTower>::zero(),
+        |s| QuadraticExt::new(coordinate(s), coordinate(s + 1)),
+        true,
+    );
+    conformance(
+        CubicExt::<WideCubic>::zero(),
+        |s| CubicExt::new(coordinate(s), coordinate(s + 1), coordinate(s + 2)),
+        true,
+    );
+}
+
+fn wide_quotient_boundaries() {
+    conformance(
+        ConstQuotient::<1, Linear>::zero(),
+        const_quotient(coordinate::<P62>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<1, NestedLinear>::zero(),
+        const_quotient(|s| QuadraticExt::new(coordinate(s), coordinate(s + 1))),
+        true,
+    );
+    let field = runtime_field(vec![Fp::<P62>::new(2), Fp::new(1), Fp::new(1)]);
+    conformance(
+        field.element(vec![]).unwrap(),
+        runtime_element(&field, 2),
+        false,
+    );
+}
+
+fn wide_extension_cases() {
+    evaluation_default_uses_the_immediate_base_lane_width();
+    let sq = const_quotient::<2, P62Sq>(coordinate::<P62>);
+    let fourth = const_quotient::<4, P62Fourth>(coordinate::<P62>);
+    fused_update_on_views(sq(0).zero_like(), &sq);
+    fused_update_on_views(fourth(0).zero_like(), &fourth);
+
+    let check = || {
+        #[cfg(feature = "simd")]
+        gf2_core::gfp::simd_ops::reset_last_executed_prime_gemm_route();
+        algorithm_conformance(sq(0).zero_like(), &sq);
+        algorithm_conformance(fourth(0).zero_like(), &fourth);
+        #[cfg(feature = "simd")]
+        {
+            use gf2_core::gfp::simd_ops::{
+                last_executed_prime_gemm_route, prime_gemm_route, PrimeGemmRoute,
+            };
+            let route = prime_gemm_route::<P62>(3, 7, 5);
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                (route == PrimeGemmRoute::ThreeDigit).then_some(route)
+            );
+        }
+        algorithm_conformance(QuadraticExt::<WideTower>::zero(), |s| {
+            QuadraticExt::new(coordinate(s), coordinate(s + 1))
+        });
+        algorithm_conformance(
+            ConstQuotient::<1, Linear>::zero(),
+            const_quotient(coordinate::<P62>),
+        );
+        algorithm_conformance(
+            ConstQuotient::<1, NestedLinear>::zero(),
+            const_quotient(|s| QuadraticExt::new(coordinate(s), coordinate(s + 1))),
+        );
+        let field = runtime_field(vec![Fp::<P62>::new(2), Fp::new(1), Fp::new(1)]);
+        algorithm_conformance(field.element(vec![]).unwrap(), runtime_element(&field, 2));
+    };
+    #[cfg(feature = "parallel")]
+    panel_products::each_pool(check);
+    #[cfg(not(feature = "parallel"))]
+    check();
+}
+
+fn wide_base_dispatch(three_digit: bool) {
+    type F = Fp<P62>;
+    let half = 1 << 20;
+    let pair_tie = (half - 1) * (2 * half) + half;
+    let r = F::new(((1u128 << 64) % u128::from(P62)) as u64);
+    let tied = F::new(pair_tie) * r.inv().unwrap();
+    for k in [1, 63, 64, 65, 2047, 2048, 2049] {
+        let a = FieldMatrix::new(1, k, tied);
+        let mut b = FieldMatrix::new(k, 5, tied);
+        for i in 0..k {
+            b.set(i, 1, -b.get(i, 0));
+            b.set(i, 4, F::zero());
+            if i % 2 == 1 {
+                b.set(i, 2, -b.get(i, 0));
+            }
+            if i != 0 {
+                b.set(i, 3, F::zero());
+            }
+        }
+        #[cfg(feature = "simd")]
+        gf2_core::gfp::simd_ops::reset_last_executed_prime_gemm_route();
+        let got = gemm(&a, &b);
+        let term = a.get(0, 0) * b.get(0, 0);
+        let sum = term * F::new(k as u64);
+        assert_eq!(
+            got.row(0),
+            &[sum, -sum, term * F::new(k as u64 & 1), term, F::zero()]
+        );
+        let accelerated = cfg!(feature = "simd")
+            && gf2_kernels_simd::fp_medium_f64::detect().is_some()
+            && three_digit
+            && k <= 2048;
+        assert_eq!(F::gemm_capability(1, k, b.cols()).classical, accelerated);
+        #[cfg(feature = "simd")]
+        {
+            use gf2_core::gfp::simd_ops::{
+                last_executed_prime_gemm_route, prime_gemm_route, PrimeGemmRoute,
+            };
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                accelerated.then_some(PrimeGemmRoute::ThreeDigit)
+            );
+            assert_eq!(
+                prime_gemm_route::<P62>(1, k, b.cols()) == PrimeGemmRoute::ThreeDigit,
+                accelerated
+            );
+        }
+        if !accelerated {
+            // With the exact route unavailable the portable Montgomery hook
+            // still accepts this dot and overwrites a nonzero destination.
+            let mut out = [F::one()];
+            assert!(F::try_simd_gemm_classical(
+                a.row(0),
+                a.row(0),
+                1,
+                k,
+                1,
+                &mut out
+            ));
+            assert_eq!(out, [sum]);
+        }
+    }
+}
+
+support::fresh_tuning_test!(
+    forced_three_digit_quadratic_boundaries,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        montgomery_prime_base_matches_generic();
+    },
+    forced_three_digit_quartic_boundaries,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        recursive_karatsuba_degree_matches_generic();
+    },
+    forced_three_digit_panel_products,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        wide_base_dispatch(true);
+        wide_extension_cases();
+    },
+    forced_three_digit_wide_tower_boundaries,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        wide_tower_boundaries();
+    },
+    forced_three_digit_wide_quotient_boundaries,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        wide_quotient_boundaries();
+    },
+    forced_integer_panel_products,
+    {
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Integer);
+        wide_base_dispatch(false);
+        wide_extension_cases();
+    }
+);

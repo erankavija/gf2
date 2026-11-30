@@ -58,7 +58,7 @@ const USAGE: &str = "Usage: ebch_osd_awgn_campaign --checkpoint PATH --receipt P
 
 Pinned campaign:
   eBCH(128,64,22), BI-AWGN/BPSK, rate 1/2, BER vs Eb/N0 (dB)
-  order 2 is the Fossorier target; order 1 is an internal control
+  order-1 internal controls run before order-2 Fossorier targets
   cells: Eb/N0 = 1.55, 2.22, 3.01, 3.47, 3.98, 4.56, 5.23 dB
 
 Options:
@@ -136,15 +136,13 @@ fn run() -> Result<(), String> {
     let campaign = pinned_campaign(args.seed, args.target_block_errors, provenance)
         .map_err(|error| error.to_string())?;
     let code = ebch_128_64();
-    let receipt = osd_ebch::osd_campaign::run_osd_campaign(
+    let receipt = osd_ebch::osd_campaign::run_osd_campaign_by_priority(
         &args.checkpoint,
         &campaign,
         args.max_samples,
         args.workers,
-        || {
-            let mut evaluator = CellEvaluator::new(&code);
-            move |context: OsdBlockContext<'_>| evaluator.sample(context)
-        },
+        |cell| cell.osd_order,
+        || block_evaluator(&code),
     )
     .map_err(|error| error.to_string())?;
     write_receipt(&args.receipt, &receipt)?;
@@ -307,6 +305,11 @@ struct CellEvaluator<'a> {
     code: &'a Ebch128,
     channel: BpskAwgnChannel,
     binding: Option<CellBinding>,
+}
+
+fn block_evaluator(code: &Ebch128) -> impl FnMut(OsdBlockContext<'_>) -> OsdBlockOutcome + '_ {
+    let mut evaluator = CellEvaluator::new(code);
+    move |context| evaluator.sample(context)
 }
 
 struct CellBinding {
@@ -506,6 +509,36 @@ fn write_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order_two_target_matches_the_pinned_evidence() {
+        let dir = gf2_core::test_scratch::scratch("osd-target-fixture");
+        let provenance = campaign_provenance(42, vec!["test".to_owned()]).unwrap();
+        let campaign = pinned_campaign(42, 1_000_000, provenance).unwrap();
+        let code = ebch_128_64();
+        let receipt = osd_ebch::osd_campaign::run_osd_campaign(
+            dir.path().join("checkpoint.json"),
+            &campaign,
+            64,
+            NonZeroUsize::MIN,
+            || block_evaluator(&code),
+        )
+        .unwrap();
+        let cell = receipt
+            .cell_results
+            .iter()
+            .find(|r| r.cell.id.as_str() == "order-2-point-00")
+            .expect("the pinned target was sampled");
+        assert_eq!(cell.seed, 6873647415619822776_u64);
+        assert_eq!(cell.samples, 64);
+        assert_eq!(cell.sampled_bits, 64 * 64);
+        assert_eq!(cell.bit_errors, 112);
+        assert_eq!(cell.block_errors, 8);
+        assert_eq!(cell.squared_block_bit_errors, Some(1584));
+        assert_eq!(cell.work.eliminations, 64);
+        assert_eq!(cell.work.generated_patterns, 133_184);
+        assert_eq!(cell.work.tested_candidates, 133_184);
+    }
 
     #[test]
     fn artifact_identity_records_the_repository_path_and_content_digest() {

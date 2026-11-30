@@ -13,13 +13,11 @@
 //! 0x00   | 8    | Magic "GF2DATA\0"
 //! 0x08   | 2    | Version (u16)
 //! 0x0A   | 1    | Type: 1=BitVec, 2=BitMatrix, 3=SpBitMatrix, 4=SpBitMatrixDual
-//! 0x0B   | 1    | Flags: bit 0 compression, bit 1 checksum
+//! 0x0B   | 1    | Reserved byte, zero in new headers and preserved by header I/O
 //! 0x0C   | 8    | Reserved: written as zeros, ignored on read
 //! 0x14   | 4    | Metadata length in bytes (u32)
 //! 0x18   | 8    | Payload length in bytes (u64)
 //! ```
-//!
-//! The readers and writers of this module neither set nor interpret the flags.
 //!
 //! Metadata keys and payload by type:
 //!
@@ -44,5 +42,5 @@ mod sparse;
 
 pub use error::{IoError, Result};
 pub use field_matrix::{FIELD_MATRIX_FORMAT_VERSION, FIELD_MATRIX_HEADER_SIZE, FIELD_MATRIX_MAGIC};
-pub use format::{Flags, Header, TypeTag, FORMAT_VERSION, HEADER_SIZE, MAGIC_BYTES};
+pub use format::{Header, TypeTag, FORMAT_VERSION, HEADER_SIZE, MAGIC_BYTES};
 pub use formats::SerializationFormat;

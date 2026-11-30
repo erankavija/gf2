@@ -108,12 +108,12 @@ done
 # Every nextest step preserves the entire log outside its disposable root.
 (
   # shellcheck disable=SC1090 # load only these function definitions
-  source <(sed -n '/^run_step() {/,/^}/p; /^summarize_fail() {/,/^}/p' "$ROOT/scripts/cargo-ci.sh")
+  source <(sed -n '/^outside_tier() {/,/^}/p; /^run_step() {/,/^}/p; /^summarize_fail() {/,/^}/p' "$ROOT/scripts/cargo-ci.sh")
   RUN_ROOT="$TMP/run"
   LOGDIR="$RUN_ROOT/logs"
   mkdir -p "$LOGDIR"
   # shellcheck disable=SC2034 # read by the loaded run_step function
-  CARGO_CI_STEPS='' failed=0 skipped=0 summary=''
+  CARGO_CI_STEPS='' CARGO_CI_ALL=1 LIGHT_STEPS='' failed=0 skipped=0 all_only=0 summary=''
   # shellcheck disable=SC2329 # invoked by the loaded run_step function
   nextest_failure() { cat "$TMP/chain.out"; return 100; }
   while read -r name; do
@@ -123,6 +123,27 @@ done
   done < <(awk '/^run_step / && /cargo nextest|\$SCALAR_LANE/ { print $2 }' "$ROOT/scripts/cargo-ci.sh")
   rm -rf "$RUN_ROOT"
   cmp -s "$TMP/chain.out" "$CARGO_CI_LOG_DIR/test.log" || fail "log lost with run root"
+)
+
+# The light tier lists a step outside it without running it; --all runs it.
+(
+  # shellcheck disable=SC1090 # load only these function definitions
+  source <(sed -n '/^outside_tier() {/,/^}/p; /^run_step() {/,/^}/p' "$ROOT/scripts/cargo-ci.sh")
+  LOGDIR="$TMP/tier"
+  mkdir -p "$LOGDIR"
+  # shellcheck disable=SC2329 # invoked by the loaded run_step function
+  summarize_pass() { echo ok; }
+  # shellcheck disable=SC2034 # read by the loaded functions
+  CARGO_CI_STEPS='' CARGO_CI_ALL=0 LIGHT_STEPS=' fmt ' failed=0 skipped=0 all_only=0 summary=''
+  run_step doc touch "$TMP/tier/doc-ran"
+  run_step fmt touch "$TMP/tier/fmt-ran"
+  [ ! -e "$TMP/tier/doc-ran" ] || fail "light tier ran a step outside it"
+  [ -e "$TMP/tier/fmt-ran" ] || fail "light tier skipped its own step"
+  [ "$all_only" = 1 ] || fail "light tier miscounted: $all_only"
+  has "$summary" '^  - doc: runs under --all$'
+  CARGO_CI_ALL=1
+  run_step doc touch "$TMP/tier/doc-ran"
+  [ -e "$TMP/tier/doc-ran" ] || fail "--all skipped a step"
 )
 
 # An unwritable log directory is reported and does not abort the caller.

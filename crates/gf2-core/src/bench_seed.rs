@@ -358,7 +358,7 @@ pub fn gf2m_wide_1_rank_deficient_from_seed<C: Gf2mWideConfig<1>>(
     crate::field::matrix::gemm(&l, &rmat)
 }
 
-/// Uniform `m × n` matrix over GF(2) determined by `seed`.
+/// Packed GF(2) matrix filled by [`BitMatrix::random_seeded`] using `StdRng`.
 pub fn bitmatrix_from_seed(m: usize, n: usize, seed: u64) -> BitMatrix {
     BitMatrix::random_seeded(m, n, seed)
 }
@@ -520,6 +520,19 @@ pub fn format_csv_row(row: &CsvRow<'_>) -> String {
 
 /// Header row of the CSV schema in `benchmarks/README.md`.
 pub const CSV_HEADER: &str = "lib,operation,field,m,k,n,rank_regime,seed,wall_ns,throughput_ops\n";
+
+#[cfg(test)]
+#[test]
+fn bitmatrix_fill_differs_from_m4ri_low_bit_stream() {
+    let mut state = MASTER_SEED;
+    let mut reference = BitMatrix::zeros(2, 65);
+    for r in 0..reference.rows() {
+        for c in 0..reference.cols() {
+            reference.set(r, c, splitmix64(&mut state) & 1 == 1);
+        }
+    }
+    assert_ne!(bitmatrix_from_seed(2, 65, MASTER_SEED), reference);
+}
 
 #[cfg(test)]
 mod seeded_field_matrix_tests {
