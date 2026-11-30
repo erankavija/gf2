@@ -1,6 +1,4 @@
 # issue	worktree	est_minutes	command
-# 720f5f74 estimates 165 minutes for 56 rectangle and 106 dense reference calls, qualification and cleanup.
-720f5f74	.agents/worktrees/jit-720f5f74-run	165	s="$GF2_EXT_ROOT/720f5f74/reference-window"; bash benchmarks/reference-window.sh --all "$s/fieldmatrix_gemm" --fflas "$s/fflas_bench" --flint "$s/flint_bench" --linbox "$s/linbox_bench" --m4ri "$s/m4ri_bench" --m4rie "$s/m4rie_bench" --ntl "$s/ntl_bench"
 # Single-core lines run first, before the multi-worker jobs leave a load tail.
 # a6039c72 REQ-03: GF(2^8) region axpy and square products against ISA-L and M4RIE on core 8 after the overlapping-edge axpy and aligned-operand product fixes; est_minutes is an estimate from the c9cb0dd2 line
 a6039c72	.agents/worktrees/jit-a6039c72-run	5	GF256_BASELINE_PREFIX="$GF2_EXT_ROOT/6c6b09b1/prefix" GF256_BASELINE_CORE=8 bash experiments/gf256-baselines/run.sh
