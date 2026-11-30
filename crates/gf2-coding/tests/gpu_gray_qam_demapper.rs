@@ -1,6 +1,8 @@
 //! Cross-validation: GPU Gray-QAM max-log demapper vs the CPU
 //! `FastGrayQamDemapper` with `DemapMethod::MaxLog`.
 
+#![cfg(feature = "hip")]
+
 use gf2_coding::llr::Llr;
 use gf2_coding::modem::{
     BatchSoftDemapper, DemapInput, DemapMethod, FastGrayQamDemapper, GpuGrayQamSoftDemapper,
@@ -8,7 +10,7 @@ use gf2_coding::modem::{
 };
 use gf2_core::rng::Lcg;
 
-#[path = "gpu_bench_support.rs"]
+#[path = "common/gpu_bench_support.rs"]
 mod gpu_bench_support;
 use gpu_bench_support::{gen_batch, spec_for_order};
 

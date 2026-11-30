@@ -613,6 +613,22 @@ impl Packed5Matrix {
         }
     }
 
+    /// Decode the matrix to a row-major vector of length `rows * cols`.
+    ///
+    /// Takes `O(rows * cols)` time.
+    pub fn to_row_major(&self) -> Vec<Fp<5>> {
+        if self.cols == 0 {
+            return Vec::new();
+        }
+        let mut data = Vec::with_capacity(self.rows * self.cols);
+        for i in 0..self.rows {
+            for column in &self.columns {
+                data.push(column.get(i));
+            }
+        }
+        data
+    }
+
     /// Number of rows.
     #[inline]
     pub fn rows(&self) -> usize {
@@ -641,6 +657,23 @@ impl Packed5Matrix {
         &self.columns[j]
     }
 
+    /// Reconstruct row `i` as an owned [`Packed5Vec`] of length `cols`.
+    ///
+    /// Takes `O(cols)` time.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `i >= self.rows()`.
+    pub fn row(&self, i: usize) -> Packed5Vec {
+        assert!(
+            i < self.rows,
+            "Packed5Matrix::row: index {i} out of range (rows = {})",
+            self.rows
+        );
+        let data: Vec<_> = self.columns.iter().map(|column| column.get(i)).collect();
+        Packed5Vec::from_field_slice(&data)
+    }
+
     /// Decode entry at row `i`, column `j` to a canonical `F_5` value.
     ///
     /// # Panics
@@ -655,26 +688,27 @@ impl Packed5Matrix {
         );
         self.column(j).get(i)
     }
+
+    /// Return a `cols × rows` matrix with `transposed.get(j, i) == self.get(i, j)`.
+    ///
+    /// Takes `O(rows * (cols + 1))` time, including one output column per input row.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the transposed column storage exceeds the maximum vector capacity.
+    pub fn transpose(&self) -> Self {
+        Self {
+            columns: (0..self.rows).map(|i| self.row(i)).collect(),
+            rows: self.cols,
+            cols: self.rows,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-
-    fn fp5_strat() -> impl Strategy<Value = Fp<5>> {
-        (0u64..5).prop_map(Fp::<5>::new)
-    }
-
-    fn packed5_strat() -> impl Strategy<Value = Packed5> {
-        prop::collection::vec(fp5_strat(), 64).prop_map(|v| {
-            let mut p = Packed5::zero();
-            for (i, x) in v.into_iter().enumerate() {
-                p = p.with_lane(i, x);
-            }
-            p
-        })
-    }
+    use crate::packed::tests::check_arithmetic;
 
     fn scalar_add(a: u64, b: u64) -> u64 {
         (a + b) % 5
@@ -869,53 +903,17 @@ mod tests {
         assert!(!Packed5::one().all_zero());
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig { cases: 1000, ..ProptestConfig::default() })]
-
-        #[test]
-        fn test_proptest_add_matches_scalar(
-            a in packed5_strat(),
-            b in packed5_strat(),
-        ) {
-            let r = a.add(b);
-            for i in 0..64 {
-                let expected = scalar_add(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected, "add lane {}", i);
-            }
-        }
-
-        #[test]
-        fn test_proptest_sub_matches_scalar(
-            a in packed5_strat(),
-            b in packed5_strat(),
-        ) {
-            let r = a.sub(b);
-            for i in 0..64 {
-                let expected = scalar_sub(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected, "sub lane {}", i);
-            }
-        }
-
-        #[test]
-        fn test_proptest_mul_matches_scalar(
-            a in packed5_strat(),
-            b in packed5_strat(),
-        ) {
-            let r = a.mul(b);
-            for i in 0..64 {
-                let expected = scalar_mul(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected, "mul lane {}", i);
-            }
-        }
-
-        #[test]
-        fn test_proptest_neg_matches_scalar(a in packed5_strat()) {
-            let r = a.neg();
-            for i in 0..64 {
-                let expected = scalar_neg(a.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected, "neg lane {}", i);
-            }
-        }
+    #[test]
+    fn packed_arithmetic_properties() {
+        check_arithmetic(|lanes: &[Fp<5>]| {
+            lanes
+                .iter()
+                .copied()
+                .enumerate()
+                .fold(Packed5::zero(), |packed, (i, value)| {
+                    packed.with_lane(i, value)
+                })
+        });
     }
 
     fn make_vec(len: usize) -> Packed5Vec {

@@ -381,13 +381,13 @@ pub fn block_csr_from_csr(csr: &SpBitMatrix, block_rows: usize) -> SpBitMatrixBl
     }
 }
 
-/// Deterministic LDPC-like sparse fixture shared by sparse benches and examples.
+/// Deterministic sparse matrix shared by benchmarks and examples.
 ///
 /// # Panics
 ///
 /// Panics if `cols == 0` while `rows` and `row_weight` are nonzero.
 #[doc(hidden)]
-pub fn deterministic_ldpc_like_fixture(rows: usize, cols: usize, row_weight: usize) -> SpBitMatrix {
+pub fn deterministic_sparse_fixture(rows: usize, cols: usize, row_weight: usize) -> SpBitMatrix {
     let mut entries = Vec::with_capacity(rows * row_weight);
     for r in 0..rows {
         let base = r.wrapping_mul(1_315_423_911usize) ^ rows.rotate_left(7);
@@ -1513,7 +1513,7 @@ mod tests {
 
     #[test]
     fn rcm_maps_indices_bijectively() {
-        let matrix = deterministic_ldpc_like_fixture(128, 257, 6);
+        let matrix = deterministic_sparse_fixture(128, 257, 6);
         let (_reordered, permutation) = matrix.reorder_rcm();
 
         let mut rows_seen = vec![false; permutation.rows_len()];

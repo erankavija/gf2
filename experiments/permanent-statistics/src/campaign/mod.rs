@@ -24,6 +24,9 @@ pub enum CampaignError {
     Checkpoint(gf2_sim::checkpoint::CheckpointLoadError),
     /// A requested backend cannot run on this build or host.
     BackendUnavailable,
+    /// The accelerator failed during a batch dispatch.
+    #[cfg(feature = "hip")]
+    Accelerator(gf2_algebra::gpu::HipError),
 }
 impl std::fmt::Display for CampaignError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -33,6 +36,8 @@ impl std::fmt::Display for CampaignError {
             Self::Json(e) => e.fmt(f),
             Self::Checkpoint(e) => e.fmt(f),
             Self::BackendUnavailable => f.write_str("backend unavailable"),
+            #[cfg(feature = "hip")]
+            Self::Accelerator(e) => e.fmt(f),
         }
     }
 }

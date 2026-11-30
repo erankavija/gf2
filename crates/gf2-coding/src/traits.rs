@@ -2189,6 +2189,14 @@ pub trait SoftDecoder {
         let decoded = self.decode_soft(llrs);
         DecoderResult::success(decoded)
     }
+
+    /// Projects the word from [`decode_soft`](Self::decode_soft) into the
+    /// encoder's `k()` message bits, in their original order. The default
+    /// returns a message-output decoder's word directly. A decoder returning
+    /// codewords supplies the projection for its code, including at rate one.
+    fn soft_decoded_message(&self, decoded: BitVec) -> BitVec {
+        decoded
+    }
 }
 
 /// Iterative soft-decision decoder for LDPC and turbo codes.
@@ -2202,6 +2210,14 @@ pub trait IterativeSoftDecoder: SoftDecoder {
     /// message bits, unless the implementer returns another word.
     fn iterative_decoded_len(&self) -> usize {
         self.k()
+    }
+
+    /// Projects the word from [`decode_iterative`](Self::decode_iterative)
+    /// into the encoder's `k()` message bits, in their original order. The
+    /// default is the identity for message output. The iterative and immutable
+    /// decoding methods can have different output domains.
+    fn iterative_decoded_message(&self, decoded: BitVec) -> BitVec {
+        decoded
     }
 
     /// Returns the number of iterations used in the last decode.

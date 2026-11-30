@@ -124,19 +124,11 @@ impl OverlapTimeline {
     }
 }
 
-/// How a built [`Pipeline`] is run: the parameters the scheduler needs to drive
-/// frames. The DVB-T2 BICM preset is the only run plan.
-///
-/// Attached to the [`Pipeline`] by the preset builder ([`Pipeline::dvb_t2`]) so
-/// [`Pipeline::run`] can reconstruct the [`DvbT2BicmFrameSim`] kernel per SNR
-/// point. Stage routing is separate: the scheduler walks the type-erased stage
-/// list by execution class, while the per-frame CPU work runs through this
-/// plan's frame kernel.
-///
-/// [`Pipeline::dvb_t2`]: crate::Pipeline::dvb_t2
-/// [`Pipeline::run`]: crate::Pipeline::run
+/// Preset parameters used by the scheduler to run each SNR point of a sweep.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RunPlan {
+    /// A 5G NR LDPC BICM-AWGN run over the preset topology.
+    Nr5g(crate::presets::nr_5g::Nr5gRunPlan),
     /// A DVB-T2 BICM-AWGN run over the Normal FECFRAME.
     Dvbt2 {
         /// The LDPC code rate.
@@ -378,12 +370,42 @@ impl Scheduler {
         dump_dir: &std::path::Path,
         inject_oom_modulus: Option<u64>,
     ) -> Result<WorkerCounters, StageError> {
-        let RunPlan::Dvbt2 {
-            rate,
-            modulation,
-            decoder,
-            demap,
-        } = plan;
+        let (rate, modulation, decoder, demap) = match plan {
+            RunPlan::Dvbt2 {
+                rate,
+                modulation,
+                decoder,
+                demap,
+            } => (rate, modulation, decoder, demap),
+            RunPlan::Nr5g(plan) => {
+                let point = super::topology::NrPoint::new(plan, pipeline, es_n0_db)?;
+                let config = pipeline.config();
+                let chunk = if config.target_errors > 0 && config.heartbeat_every_frames > 0 {
+                    usize::try_from(config.heartbeat_every_frames).unwrap_or(usize::MAX)
+                } else {
+                    max_frames.max(1)
+                };
+                return self.rayon_pool.install(|| {
+                    let mut total = WorkerCounters::default();
+                    for start in (0..max_frames).step_by(chunk) {
+                        let range = start..start.saturating_add(chunk).min(max_frames);
+                        let part = crate::parallel::try_run_snr_point_range(
+                            config.seed,
+                            snr_idx,
+                            range,
+                            config.parallelism,
+                            || point.worker_scratch(),
+                            |g, ctx, scratch| point.frame(self, snr_idx, g, ctx, scratch),
+                        )?;
+                        total = WorkerCounters::reduce_in_worker_order(&[total, part.counters]);
+                        if config.target_errors > 0 && total.errors >= config.target_errors {
+                            break;
+                        }
+                    }
+                    Ok(total)
+                });
+            }
+        };
         let template = DvbT2BicmFrameSim::new(rate, modulation, es_n0_db, decoder, demap);
 
         #[cfg(feature = "hip")]
@@ -442,8 +464,7 @@ pub(crate) use hybrid::find_gpu_ldpc_stage;
 mod hybrid {
     use super::*;
     use crate::executor::hybrid_core::{
-        run_hybrid_double_buffer, BatchHooks, GpuBatchResult, HybridRunCtx, WorkerDevice,
-        BATCH_FRAMES,
+        run_hybrid_double_buffer, HybridDecode, HybridRunCtx, WorkerDevice, BATCH_FRAMES,
     };
     use crate::stage::ExecutionClass;
     use gf2_kernels_hip::host::HipStream;
@@ -552,8 +573,7 @@ mod hybrid {
         /// A thin wrapper over
         /// [`run_hybrid_double_buffer`](crate::executor::hybrid_core::run_hybrid_double_buffer):
         /// it computes the worker's strided partition, builds the per-worker
-        /// device decoder + pinned staging, and supplies the uncheckpointed
-        /// failure semantics via [`SchedulerBatchHooks`].
+        /// device decoder and pinned staging, and configures batch fallback.
         #[allow(clippy::too_many_arguments)]
         fn worker_partition_hybrid(
             &self,
@@ -593,13 +613,14 @@ mod hybrid {
                 timeline: Some(timeline),
                 run_start,
             };
-            let mut hooks = SchedulerBatchHooks {
+            let decode = HybridDecode {
                 gpu_stage,
-                strict_gpu,
-                dump_dir,
-                inject_oom_modulus,
-                worker_idx,
-                snr_idx,
+                policy: crate::executor::failure::FailurePolicy {
+                    strict_gpu,
+                    dump_dir,
+                    inject_gpu_oom_modulus: inject_oom_modulus,
+                },
+                tally: None,
             };
 
             // The uncheckpointed scheduler runs every batch (no SIGINT stop) and
@@ -610,105 +631,10 @@ mod hybrid {
                 stream,
                 &run_ctx,
                 &my_frames,
-                &mut hooks,
+                &decode,
                 &|_g| {},
             )?;
             Ok(counters)
-        }
-    }
-
-    /// The uncheckpointed scheduler's per-batch decode dispatch: every GPU
-    /// decode wrapped in
-    /// [`dispatch_with_fallback`](crate::executor::failure::dispatch_with_fallback)
-    /// (substitute the CPU LDPC fallback on a recoverable fault unless
-    /// `strict_gpu`), plus the test-only OOM injection. The checkpointed drain
-    /// loop propagates the fault instead (see `executor/drain.rs`).
-    struct SchedulerBatchHooks<'a> {
-        gpu_stage: &'a crate::gpu::ldpc_bp::GpuLdpcBp,
-        strict_gpu: bool,
-        dump_dir: &'a std::path::Path,
-        inject_oom_modulus: Option<u64>,
-        worker_idx: usize,
-        snr_idx: usize,
-    }
-
-    impl BatchHooks for SchedulerBatchHooks<'_> {
-        fn decode_batch(
-            &mut self,
-            device: &mut WorkerDevice<'_>,
-            stream: &HipStream,
-            _batch_idx: usize,
-            first_global_frame: u64,
-            preps: &[crate::frame_sim::FramePrep],
-        ) -> GpuBatchResult {
-            use crate::executor::failure::{dispatch_with_fallback, FailurePolicy, FaultContext};
-            use crate::stage::Stage as _;
-
-            let llr_batch_for_fallback =
-                crate::batch::LlrBatch::new(preps.iter().map(|p| p.llrs.clone()).collect());
-            let fault_ctx = FaultContext {
-                batch_id: first_global_frame,
-                snr_idx: self.snr_idx,
-                device_id: 0,
-                worker_idx: self.worker_idx,
-            };
-            let policy = FailurePolicy {
-                strict_gpu: self.strict_gpu,
-                dump_dir: self.dump_dir,
-                inject_gpu_oom_modulus: self.inject_oom_modulus,
-            };
-            // Test-only OOM injection: the batch's first global frame index
-            // keys the modulus and the whole batch is injected (or not) as one
-            // unit, driving the production `dispatch_with_fallback` path as a
-            // genuine device OOM would.
-            let raw: GpuBatchResult = if policy.injects_oom_at(first_global_frame) {
-                Err(StageError::Recoverable(
-                    crate::error::RecoverableError::OutOfMemory {
-                        device_id: 0,
-                        bytes_requested: 1024 * 1024 * 1024,
-                    },
-                ))
-            } else {
-                self.gpu_stage
-                    .decode_batch_with_iters_on_stream(
-                        &llr_batch_for_fallback,
-                        device.device,
-                        stream,
-                        device.scratch,
-                    )
-                    .map(|(hard, iters)| (hard.frames, iters))
-            };
-            dispatch_with_fallback(
-                raw,
-                || {
-                    // CPU fallback: run the registered CpuLdpcBp on the same LLR
-                    // batch. The per-frame iteration count is recorded as
-                    // `max_iterations` (the stage's cap), the convention shared
-                    // with the topology executor's `gpu_ldpc_max_iters`;
-                    // `mean_iters` is excluded from the CPU-vs-GPU
-                    // byte-identity contract.
-                    let max_iters = self.gpu_stage.max_iterations() as u32;
-                    let fb = self.gpu_stage.cpu_fallback().ok_or_else(|| {
-                        StageError::Fatal(crate::error::FatalError::CpuFallbackAlsoFailed {
-                            original: Box::new(crate::error::RecoverableError::Transient(
-                                "no CPU fallback on GpuLdpcBp".into(),
-                            )),
-                        })
-                    })?;
-                    let hard = fb.process(&llr_batch_for_fallback, &mut ())?;
-                    let n = hard.frames.len();
-                    Ok((hard.frames, vec![max_iters; n]))
-                },
-                fault_ctx,
-                self.strict_gpu,
-                self.dump_dir,
-            )
-        }
-
-        fn stop_after_batch(&self, _batch_idx: usize) -> bool {
-            // The uncheckpointed scheduler has no SIGINT stop: it runs every
-            // batch of the worker's partition to completion.
-            false
         }
     }
 }

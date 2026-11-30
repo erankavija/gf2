@@ -491,6 +491,22 @@ impl Packed7Matrix {
         }
     }
 
+    /// Decode the matrix to a row-major vector of length `rows * cols`.
+    ///
+    /// Takes `O(rows * cols)` time.
+    pub fn to_row_major(&self) -> Vec<Fp<7>> {
+        if self.cols == 0 {
+            return Vec::new();
+        }
+        let mut data = Vec::with_capacity(self.rows * self.cols);
+        for i in 0..self.rows {
+            for column in &self.columns {
+                data.push(column.get(i));
+            }
+        }
+        data
+    }
+
     /// Number of rows.
     #[inline]
     pub fn rows(&self) -> usize {
@@ -532,23 +548,44 @@ impl Packed7Matrix {
         );
         &self.columns[j]
     }
+
+    /// Reconstruct row `i` as an owned [`Packed7Vec`] of length `cols`.
+    ///
+    /// Takes `O(cols)` time.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `i >= self.rows()`.
+    pub fn row(&self, i: usize) -> Packed7Vec {
+        assert!(
+            i < self.rows,
+            "Packed7Matrix::row: index {i} out of range (rows = {})",
+            self.rows
+        );
+        let data: Vec<_> = self.columns.iter().map(|column| column.get(i)).collect();
+        Packed7Vec::from_field_slice(&data)
+    }
+
+    /// Return a `cols × rows` matrix with `transposed.get(j, i) == self.get(i, j)`.
+    ///
+    /// Takes `O(rows * (cols + 1))` time, including one output column per input row.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the transposed column storage exceeds the maximum vector capacity.
+    pub fn transpose(&self) -> Self {
+        Self {
+            columns: (0..self.rows).map(|i| self.row(i)).collect(),
+            rows: self.cols,
+            cols: self.rows,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-
-    fn fp7_strat() -> impl Strategy<Value = Fp<7>> {
-        (0u64..7).prop_map(Fp::<7>::new)
-    }
-
-    fn packed7_strat() -> impl Strategy<Value = Packed7> {
-        prop::collection::vec(fp7_strat(), 16).prop_map(|v| {
-            let arr: [Fp<7>; 16] = core::array::from_fn(|i| v[i]);
-            Packed7::pack(&arr)
-        })
-    }
+    use crate::packed::tests::check_arithmetic;
 
     fn scalar_add(a: u64, b: u64) -> u64 {
         (a + b) % 7
@@ -811,53 +848,9 @@ mod tests {
         }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig { cases: 1000, .. ProptestConfig::default() })]
-
-        #[test]
-        fn test_proptest_add_matches_scalar(
-            a in packed7_strat(),
-            b in packed7_strat(),
-        ) {
-            let r = a.add(b);
-            for i in 0..16 {
-                let expected = scalar_add(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected);
-            }
-        }
-
-        #[test]
-        fn test_proptest_sub_matches_scalar(
-            a in packed7_strat(),
-            b in packed7_strat(),
-        ) {
-            let r = a.sub(b);
-            for i in 0..16 {
-                let expected = scalar_sub(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected);
-            }
-        }
-
-        #[test]
-        fn test_proptest_mul_matches_scalar(
-            a in packed7_strat(),
-            b in packed7_strat(),
-        ) {
-            let r = a.mul(b);
-            for i in 0..16 {
-                let expected = scalar_mul(a.lane(i).value(), b.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected);
-            }
-        }
-
-        #[test]
-        fn test_proptest_neg_matches_scalar(a in packed7_strat()) {
-            let r = a.neg();
-            for i in 0..16 {
-                let expected = scalar_neg(a.lane(i).value());
-                prop_assert_eq!(r.lane(i).value(), expected);
-            }
-        }
+    #[test]
+    fn packed_arithmetic_properties() {
+        check_arithmetic::<7, _>(|lanes| Packed7::pack(lanes.try_into().unwrap()));
     }
 
     fn make_vec(len: usize) -> (Packed7Vec, Packed7Vec) {

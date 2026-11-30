@@ -14,6 +14,9 @@ pub mod packed5;
 #[cfg(feature = "f7")]
 pub mod packed7;
 
+#[cfg(all(test, any(feature = "f5", feature = "f7")))]
+mod tests;
+
 pub use bipedal3::{Bipedal3, Bipedal3Matrix, Bipedal3Vec};
 pub use scalar::{ScalarPackedFp3, ScalarPackedFp3Vec};
 

@@ -1,6 +1,8 @@
 //! Throughput comparison: GPU batch BCJR vs CPU serial BCJR over 64 dRM(32,21)
 //! SISO decodes.
 
+#![cfg(feature = "hip")]
+
 use gf2_coding::bcjr::BcjrDecoder;
 use gf2_coding::drm::DrmCode;
 use gf2_coding::llr::Llr;

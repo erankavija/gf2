@@ -560,6 +560,7 @@ dependencies = [
  "gf2-core",
  "gf2-kernels-hip",
  "gf2-kernels-simd",
+ "libm",
  "num_cpus",
  "once_cell",
  "proptest",
@@ -587,6 +588,7 @@ dependencies = [
  "gf2-core",
  "gf2-kernels-simd",
  "image",
+ "num-bigint",
  "proptest",
  "rand 0.8.5",
  "rayon",
@@ -613,8 +615,6 @@ name = "gf2-kernels-simd"
 version = "0.1.0"
 dependencies = [
  "f3-bipedal-prototype",
- "gf2-algebra",
- "gf2-core",
  "proptest",
 ]
 

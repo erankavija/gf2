@@ -253,35 +253,54 @@ pub fn build_nr_5g_graph_chain_with_decode(
         Arc<gf2_coding::ldpc::nr_5g::Nr5gRateMatchedCode>,
     ) -> gf2_sim::stages::nr_5g::Nr5gDecode,
 ) -> gf2_sim::pipeline::Pipeline {
+    nr_graph_with_channel_and_decode(
+        base_graph,
+        target_n,
+        target_k,
+        q_m,
+        demap,
+        demap_n0,
+        seed,
+        parallelism,
+        gf2_sim::erase(gf2_sim::channels::Awgn::new(es_n0_db, q_m)),
+        |code| gf2_sim::erase(decode(code)),
+    )
+}
+
+/// Builds the same NR chain with caller-supplied channel and decoder stages.
+#[allow(clippy::too_many_arguments)]
+pub fn nr_graph_with_channel_and_decode(
+    base_graph: u8,
+    target_n: usize,
+    target_k: usize,
+    q_m: usize,
+    demap: gf2_coding::modem::DemapMethod,
+    demap_n0: f32,
+    seed: u64,
+    parallelism: std::num::NonZeroUsize,
+    channel: Box<dyn gf2_sim::AnyStage>,
+    decode: impl FnOnce(Arc<gf2_coding::ldpc::nr_5g::Nr5gRateMatchedCode>) -> Box<dyn gf2_sim::AnyStage>,
+) -> gf2_sim::Pipeline {
     use gf2_sim::stage::erase;
     use gf2_sim::stages::nr_5g::{
         Nr5gBitInterleave, Nr5gEncode, Nr5gLlrDeinterleave, NrGrayQamDemap, NrGrayQamMap,
     };
-
     let code = Arc::new(gf2_coding::ldpc::QuasiCyclicLdpc::nr_5g_rate_matched(
         base_graph, target_n, target_k,
     ));
-
-    let mut chain = gf2_sim::graph::Chain::new();
-    let ids = [
-        chain.add(erase(Nr5gEncode::new(code.clone()))),
-        chain.add(erase(Nr5gBitInterleave::new(q_m))),
-        chain.add(erase(NrGrayQamMap::new(q_m))),
-        chain.add(erase(gf2_sim::channels::Awgn::new(es_n0_db, q_m))),
-        chain.add(erase(NrGrayQamDemap::with_noise_var(q_m, demap, demap_n0))),
-        chain.add(erase(Nr5gLlrDeinterleave::new(q_m))),
-        chain.add(erase(decode(code))),
-    ];
-    for pair in ids.windows(2) {
-        chain
-            .connect(pair[0], pair[1])
-            .expect("each consecutive 5G NR hop is type-compatible");
-    }
-
-    chain
-        .with_config(graph_chain_config(seed, parallelism))
-        .build()
-        .expect("the full 5G NR chain is a valid DAG")
+    linear_pipeline(
+        vec![
+            erase(Nr5gEncode::new(code.clone())),
+            erase(Nr5gBitInterleave::new(q_m)),
+            erase(NrGrayQamMap::new(q_m)),
+            channel,
+            erase(NrGrayQamDemap::with_noise_var(q_m, demap, demap_n0)),
+            erase(Nr5gLlrDeinterleave::new(q_m)),
+            decode(code),
+        ],
+        seed,
+        parallelism,
+    )
 }
 
 /// A linear pipeline over `stages` with the CPU-only config of a hand-wired

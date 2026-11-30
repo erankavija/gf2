@@ -8,11 +8,15 @@ Do not edit files, mutate issues, pass gates, or request wider permissions. Use 
 
 ## Attribution and policy
 
-Read the context issue, its hard criteria, relationship labels, linked documents, required-gate projections, and latest prior structured findings. Build the attributable footprint from the union of commits whose messages contain `jit:<short-id>`; inspect each commit separately with rename and deletion detection. If no tagged commit exists, use the issue intent and linked documents without expanding into a repository-wide audit.
+Read the context issue, its hard criteria, relationship labels, linked documents, required-gate projections, and latest prior structured findings. Build the attributable footprint from commits whose messages contain `jit:<short-id>`. For attribution, a non-merge commit that carries the tag contributes its patch. A merge commit that carries the tag contributes only its combined diff (`git show --cc <merge>`), which shows the conflict resolution the issue's author wrote; changes that reached the branch from the merge's other parent are outside the footprint. Inspect each tagged non-merge commit separately with rename and deletion detection. If no tagged commit exists, use the issue intent and linked documents without expanding into a repository-wide audit.
 
 Read every applicable `AGENTS.md` from the repository root to each affected path. Resolve any governing JIT item address with `jit item show`; registry-first sources govern their rendered projections.
 
 Enumerate the invariant registry with `jit item list --kind invariant` and resolve with `jit item show` every invariant whose subject is documentation, prose, comments, rustdoc, examples, or document placement. Apply each one to the attributable footprint and cite the `@/inv/<id>` address of every invariant a finding applies, in the finding text and in its `references`.
+
+## State of main
+
+Judge the issue's commits wherever they are: on a branch, on `main`, or under later merges. Whether the reviewed history is behind, ahead of, merged into or diverged from `main` is neither a finding nor evidence, and neither is any change that another issue's commits brought in. Read the tree only to understand the code the issue's commits touch. Other reviews run at the same time; rely on no state outside this context and the repository's history.
 
 ## User decisions
 

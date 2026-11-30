@@ -52,6 +52,14 @@ DEFINITIONS = {
         "mode": GateMode.AUTO.value, "priority": 100, "reserved": {}, "stage": "postcheck",
         "title": "plain", "version": 1,
     },
+    "rev": {
+        "checker": {"command": "./review.sh", "env": {}, "pass_context": True,
+                    "timeout_seconds": 30, "type": CheckerType.EXEC.value},
+        "description": "rev", "key": "rev",
+        "mode": GateMode.AUTO.value, "priority": 100,
+        "reserved": {"counts_by": "issue-commits"}, "stage": "postcheck",
+        "title": "rev", "version": 1,
+    },
     "att": {
         "description": "att", "key": "att",
         "mode": GateMode.MANUAL.value, "priority": 100, "reserved": {}, "stage": "postcheck",
@@ -73,14 +81,23 @@ def executed(key, commit, n, status=RunStatus.PASSED):
     record = {
         "by": "auto:executor", "command": DEFINITIONS[key]["checker"]["command"],
         "completed_at": "2026-11-15T16:56:20.547212530+00:00", "duration_ms": 100,
-        "evaluation_stability": "stable", "exit_code": 0 if status is RunStatus.PASSED else 1,
+        "evaluation_stability": "stable",
         "key": key, "origin": {"derivation": RunDerivation.EXECUTED.value},
         "run_id": run_id(n),
         "stage": "postcheck", "started_at": "2026-11-15T16:56:20.446969674+00:00",
         "status": status.value, "stderr": "", "stdout": "",
     }
+    if status is not RunStatus.ERROR:
+        record["exit_code"] = 0 if status is RunStatus.PASSED else 1
     if commit is not None:
         record.update(branch="main", commit=commit)
+    return record
+
+
+def errored(key, commit, n):
+    """An executed run the runner could not complete, as jit records a timeout."""
+    record = executed(key, commit, n, RunStatus.ERROR)
+    record["termination"] = {"cause": "timeout", "timeout_seconds": 30}
     return record
 
 
@@ -199,7 +216,8 @@ def fixture(runs, history=None, ref=ISSUE[:8]):
 
 
 class Harness:
-    """Runs `script` in a scratch repository with the stand-in jit on PATH.
+    """Runs `script`, or the one `check` names, in a scratch repository with
+    the stand-in jit on PATH.
 
     The caller's git and JIT_* settings are dropped; JIT_DATA_DIR names the
     scratch store.
@@ -237,7 +255,7 @@ class Harness:
             cwd=self.repo, env={**self.env, "PATH": self.bin}, check=True,
             capture_output=True, text=True).stdout.strip()
 
-    def commit(self, files, parent=None):
+    def commit(self, files, parent=None, message="c"):
         if parent:
             self.git("checkout", "-q", "--detach", parent)
         for path, text in files.items():
@@ -246,15 +264,15 @@ class Harness:
             with open(full, "w") as f:
                 f.write(text)
         self.git("add", "-A")
-        self.git("commit", "-q", "-m", "c")
+        self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def check(self, calls, *args, jit_on_path=True, env=None):
+    def check(self, calls, *args, jit_on_path=True, env=None, script=None):
         with open(os.path.join(self.bin, "fixture.json"), "w") as f:
             json.dump(calls, f)
         env = {**self.env, "JIT_DATA_DIR": self.store, **(env or {}),
                "PATH": self.bin if jit_on_path else self.bare_bin}
-        proc = subprocess.run([sys.executable, "-B", self.script, *args],
+        proc = subprocess.run([sys.executable, "-B", script or self.script, *args],
                               cwd=self.repo, env=env, capture_output=True, text=True)
         return proc.returncode, proc.stdout, proc.stderr
 

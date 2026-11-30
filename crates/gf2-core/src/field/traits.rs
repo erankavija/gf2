@@ -111,6 +111,36 @@ pub trait FiniteField:
         None::<(_, fn(&Self) -> Option<u16>, fn(&mut Self, &[u64]))>
     }
 
+    /// Supplies the characteristic, canonical digit encoder and lane-sum
+    /// decoder for a type that represents one prime field of order at most 256.
+    /// The encoder returns a digit in `0..p`. The decoder reduces any `u32`
+    /// sum modulo `p`. Both take O(1) time and do not panic. The default declines.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[allow(clippy::type_complexity)]
+    fn small_prime_coordinates() -> Option<(u32, impl Fn(&Self) -> u32, impl Fn(u32) -> Self)> {
+        None::<(_, fn(&Self) -> u32, fn(u32) -> Self)>
+    }
+
+    /// Supplies conversions for a type that represents one prime-base
+    /// quotient of degree 2 through 16 and order at most 2¹⁶. The encoder uses
+    /// the same canonical base-`p` index as [`Self::small_field_coordinates`].
+    /// The default declines.
+    ///
+    /// The caller supplies the packed layout through `lane_sum(sum, i)`,
+    /// which returns the unreduced sum for coefficient `i` in constant-first
+    /// order. Both conversions take O(degree). The decoder propagates
+    /// panics from the extractor.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[allow(clippy::type_complexity)]
+    fn fixed_packed_coordinates(
+        &self,
+        _lane_sum: impl Fn(u64, usize) -> u32,
+    ) -> Option<(impl Fn(&Self) -> u16, impl Fn(u64) -> Self)> {
+        None::<(fn(&Self) -> u16, fn(u64) -> Self)>
+    }
+
     /// Converts this element to the wide accumulator type.
     fn to_wide(&self) -> Self::Wide;
 
@@ -308,6 +338,39 @@ pub trait FiniteField:
     {
         let _ = (alpha, a, b, beta, out, threshold, record_observations);
         false
+    }
+
+    /// Offers an owned panel product into an output initialized from the input
+    /// field's `zero`. The default delegates to the fused panel hook.
+    ///
+    /// # Panics
+    ///
+    /// A panel implementation may panic on a shape or field mismatch or
+    /// if forced evaluation requires more prime-subfield points.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn try_panel_gemm_owned<A, B>(
+        a: &A,
+        b: &B,
+        zero: &Self,
+        out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        threshold: crate::field::panel_gemm::PanelThreshold,
+        record_observations: bool,
+    ) -> bool
+    where
+        A: crate::matrix_like::MatrixLike<Self> + ?Sized,
+        B: crate::matrix_like::MatrixLike<Self> + ?Sized,
+    {
+        Self::try_panel_gemm(
+            &zero.one_like(),
+            a,
+            b,
+            zero,
+            out,
+            threshold,
+            record_observations,
+        )
     }
 
     /// Runs independent matrix products over this base field in the caller's

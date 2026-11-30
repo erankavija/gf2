@@ -322,6 +322,7 @@ fn dispatch_accelerator<const Q: u64>(
                 })
                 .collect();
             gf2_algebra::gpu::$function(&operands)
+                .map_err(CampaignError::Accelerator)?
                 .into_iter()
                 .map(|v| v.value())
                 .collect()

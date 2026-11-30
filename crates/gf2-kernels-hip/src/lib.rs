@@ -219,7 +219,8 @@ impl GpuBcjrBatch {
     ///
     /// # Errors
     ///
-    /// Returns `HipError` if device memory allocation or the upload fails.
+    /// Returns the error from [`host::GfxTarget::detect`] for device 0, or
+    /// the HIP error from a device allocation or the trellis upload.
     ///
     /// # Panics
     ///
@@ -238,6 +239,7 @@ impl GpuBcjrBatch {
             MAX_GPU_STATES
         );
 
+        host::GfxTarget::detect()?;
         let d_h_cols = DecoderDeviceBuffer::new(n * std::mem::size_of::<u32>())?;
         let d_llrs = DecoderDeviceBuffer::new(max_batch * n * std::mem::size_of::<f32>())?;
         let d_app = DecoderDeviceBuffer::new(max_batch * n * std::mem::size_of::<f32>())?;

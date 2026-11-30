@@ -94,6 +94,24 @@ mod tests {
     const P31: u32 = (1u32 << 31) - 1;
 
     #[test]
+    fn batch_field_properties() {
+        let f = crate::contract::require_detected("mersenne::detect()", detect());
+        // The M31 bundle exposes addition through its multiply-accumulate.
+        let add_scaled = |a: &[u32], b: &[u32], scale, out: &mut [u32]| {
+            out.copy_from_slice(a);
+            (f.m31_batch_mul_add_fn)(b, &vec![scale; a.len()], out);
+        };
+        crate::prime_batch_tests::check_field(
+            u64::from(P31),
+            1,
+            8,
+            &|a, b, out| add_scaled(a, b, 1, out),
+            &|a, b, out| add_scaled(a, b, P31 - 1, out),
+            &f.m31_batch_mul_fn,
+        );
+    }
+
+    #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -102,19 +120,6 @@ mod tests {
             if is_x86_feature_detected!("avx2") {
                 assert!(fns.is_some());
             }
-        }
-    }
-
-    #[test]
-    fn safe_wrapper_matches_scalar_batch_mul() {
-        let fns = crate::contract::require_detected("mersenne::detect()", detect());
-        let a: Vec<u32> = (0..50u32).map(|i| (i * 12345) % P31).collect();
-        let b: Vec<u32> = (0..50u32).map(|i| (i * 67890 + 7) % P31).collect();
-        let mut out = vec![0u32; 50];
-        (fns.m31_batch_mul_fn)(&a, &b, &mut out);
-        for i in 0..50 {
-            let expected = ((a[i] as u64 * b[i] as u64) % P31 as u64) as u32;
-            assert_eq!(out[i], expected, "i={i}");
         }
     }
 

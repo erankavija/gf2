@@ -233,7 +233,6 @@ fn neg7_safe(a: &[u64], out: &mut [u64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     fn scalar_f7_add(a: u64, b: u64) -> u64 {
         (a + b) % 7
@@ -404,6 +403,7 @@ mod tests {
     mod avx2_parity {
         use super::*;
         use crate::x86::bipedal_avx2_packed7 as avx2;
+        use proptest::prelude::*;
 
         fn check_avx2_add7(n_words: usize) {
             assert_eq!(n_words % 4, 0);
@@ -637,78 +637,6 @@ mod tests {
                     binary7_op_word(a[i], b[i], &ADD7_LUT),
                     "scalar batch add word={i}"
                 );
-            }
-        }
-    }
-
-    mod packed7_cross {
-        use super::*;
-        use gf2_algebra::packed::{Packed7, PackedField};
-        use gf2_core::gfp::Fp;
-
-        fn packed7_from_word(w: u64) -> Packed7 {
-            let mut p = Packed7::zero();
-            for i in 0..16 {
-                let v = (w >> (4 * i)) & 0xf;
-                p = p.with_lane(i, Fp::<7>::new(v));
-            }
-            p
-        }
-
-        fn word_from_packed7(p: Packed7) -> u64 {
-            let mut w = 0u64;
-            for i in 0..16 {
-                w |= p.lane(i).value() << (4 * i);
-            }
-            w
-        }
-
-        fn f7_word_strategy() -> impl Strategy<Value = u64> {
-            prop::collection::vec(0u64..7u64, 16).prop_map(|vals| {
-                let mut w = 0u64;
-                for (i, &v) in vals.iter().enumerate() {
-                    w |= v << (4 * i);
-                }
-                w
-            })
-        }
-
-        proptest! {
-            #![proptest_config(ProptestConfig::with_cases(1000))]
-
-            #[test]
-            fn test_add7_word_vs_packed7(a in f7_word_strategy(), b in f7_word_strategy()) {
-                let pa = packed7_from_word(a);
-                let pb = packed7_from_word(b);
-                let expected = word_from_packed7(pa.add(pb));
-                let got = binary7_op_word(a, b, &ADD7_LUT);
-                prop_assert_eq!(got, expected, "add7 word mismatch");
-            }
-
-            #[test]
-            fn test_sub7_word_vs_packed7(a in f7_word_strategy(), b in f7_word_strategy()) {
-                let pa = packed7_from_word(a);
-                let pb = packed7_from_word(b);
-                let expected = word_from_packed7(pa.sub(pb));
-                let got = binary7_op_word(a, b, &SUB7_LUT);
-                prop_assert_eq!(got, expected, "sub7 word mismatch");
-            }
-
-            #[test]
-            fn test_mul7_word_vs_packed7(a in f7_word_strategy(), b in f7_word_strategy()) {
-                let pa = packed7_from_word(a);
-                let pb = packed7_from_word(b);
-                let expected = word_from_packed7(pa.mul(pb));
-                let got = binary7_op_word(a, b, &MUL7_LUT);
-                prop_assert_eq!(got, expected, "mul7 word mismatch");
-            }
-
-            #[test]
-            fn test_neg7_word_vs_packed7(a in f7_word_strategy()) {
-                let pa = packed7_from_word(a);
-                let expected = word_from_packed7(pa.neg());
-                let got = neg7_word(a);
-                prop_assert_eq!(got, expected, "neg7 word mismatch");
             }
         }
     }

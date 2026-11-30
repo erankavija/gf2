@@ -1,5 +1,5 @@
 //! Coordinate sources, matrix families and field declarations shared by the
-//! extension-carrier conformance suites of `charpoly` and `minpoly`.
+//! extension-carrier conformance suites.
 
 // Each suite uses a subset of the shared items.
 #![allow(dead_code)]
@@ -142,6 +142,27 @@ pub(crate) struct Gf243;
 impl ConstQuotientConfig<5> for Gf243 {
     type BaseField = Fp<3>;
     const MODULUS: [Fp<3>; 5] = [Fp::new(1), Fp::new(2), Fp::new(0), Fp::new(0), Fp::new(0)];
+}
+
+/// $x^2 + 6x + 3$ over $\mathbb{F}_7$, the comparison grid's presentation.
+pub(crate) struct Gf49A;
+impl ConstQuotientConfig<2> for Gf49A {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(6)];
+}
+
+/// $x^3 + 6x^2 + 4$ over $\mathbb{F}_7$, the comparison grid's presentation.
+pub(crate) struct Gf343;
+impl ConstQuotientConfig<3> for Gf343 {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 3] = [Fp::new(4), Fp::new(0), Fp::new(6)];
+}
+
+/// $x^2 + 29x + 3$ over $\mathbb{F}_{31}$, the comparison grid's presentation.
+pub(crate) struct Gf961;
+impl ConstQuotientConfig<2> for Gf961 {
+    type BaseField = Fp<31>;
+    const MODULUS: [Fp<31>; 2] = [Fp::new(3), Fp::new(29)];
 }
 
 pub(crate) fn const_quotient<const R: usize, C: ConstQuotientConfig<R>>(

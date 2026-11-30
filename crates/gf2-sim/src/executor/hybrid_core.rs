@@ -4,13 +4,13 @@
 //! each worker owns one HIP stream and double-buffers the CPU preparation of
 //! batch `N+1` against the stream-ordered GPU LDPC decode of batch `N`.
 //! [`run_hybrid_double_buffer`] also emits the `pipeline_stage` spans, so both
-//! callers instrument identically. The callers differ only in their
-//! [`BatchHooks`].
+//! callers instrument identically. Checkpointed runs also drain the streams before writing.
 
 use std::time::Instant;
 
 use gf2_kernels_hip::host::HipStream;
 
+use crate::error::StageError;
 use crate::executor::scheduler::{ActivityKind, OverlapTimeline};
 use crate::frame_sim::{DvbT2BicmFrameSim, FramePrep};
 use crate::parallel::{WorkerCounters, WorkerCtx};
@@ -57,35 +57,90 @@ pub(crate) struct HybridRunCtx<'a> {
     pub(crate) run_start: Instant,
 }
 
-/// The per-batch behaviours that differ between the hybrid callers.
-pub(crate) trait BatchHooks {
-    /// Decodes one already-CPU-prepped batch on the GPU and returns its
-    /// per-frame hard codewords + BP iteration counts.
-    ///
-    /// This is the SOLE failure-semantics decision point. The scheduler's impl
-    /// wraps [`dispatch_with_fallback`](crate::executor::failure::dispatch_with_fallback)
-    /// (substitute the CPU fallback on a recoverable fault, unless
-    /// `strict_gpu`); the checkpointed drain loop's impl brackets the decode
-    /// with the [`StreamInFlight`](crate::executor::StreamInFlight) tally and
-    /// **propagates** a recoverable fault unchanged (abort-resumably).
-    ///
-    /// * `batch_idx` — the worker-local batch index (0-based).
-    /// * `first_global_frame` — the batch's first global frame index (the
-    ///   OOM-injection keying surface, and the `FaultContext::batch_id`).
-    /// * `preps` — the CPU-prepared frames whose `llrs` feed the GPU decode.
+/// The LDPC batch policy shared by both hybrid executors. A checkpoint
+/// writer tracks completed batches and observes interrupts at their boundaries.
+pub(crate) struct HybridDecode<'a> {
+    pub(super) gpu_stage: &'a crate::gpu::ldpc_bp::GpuLdpcBp,
+    pub(super) policy: crate::executor::failure::FailurePolicy<'a>,
+    pub(super) tally: Option<&'a crate::executor::StreamInFlight>,
+}
+
+impl HybridDecode<'_> {
     fn decode_batch(
-        &mut self,
+        &self,
         device: &mut WorkerDevice<'_>,
         stream: &HipStream,
-        batch_idx: usize,
+        ctx: &HybridRunCtx<'_>,
         first_global_frame: u64,
         preps: &[FramePrep],
-    ) -> GpuBatchResult;
+    ) -> GpuBatchResult {
+        use crate::executor::failure::{dispatch_with_fallback, FaultContext};
+        use crate::stage::Stage as _;
 
-    /// Whether the worker should stop after recording `batch_idx` (a SIGINT
-    /// landed at a batch boundary). The scheduler returns `false` always; the
-    /// checkpointed loop returns [`is_interrupted`](crate::snr_checkpoint::is_interrupted).
-    fn stop_after_batch(&self, batch_idx: usize) -> bool;
+        let llr_batch_for_fallback =
+            crate::batch::LlrBatch::new(preps.iter().map(|p| p.llrs.clone()).collect());
+        let fault_ctx = FaultContext {
+            batch_id: first_global_frame,
+            snr_idx: ctx.snr_idx,
+            device_id: 0,
+            worker_idx: ctx.worker_idx,
+        };
+        // Test-only OOM injection: the batch's first global frame index
+        // keys the modulus and the whole batch is injected (or not) as one
+        // unit, driving the production `dispatch_with_fallback` path as a
+        // genuine device OOM would.
+        if let Some(tally) = self.tally {
+            tally.enqueued(ctx.stream_id);
+        }
+        let raw: GpuBatchResult = if self.policy.injects_oom_at(first_global_frame) {
+            Err(StageError::Recoverable(
+                crate::error::RecoverableError::OutOfMemory {
+                    device_id: 0,
+                    bytes_requested: 1024 * 1024 * 1024,
+                },
+            ))
+        } else {
+            self.gpu_stage
+                .decode_batch_with_iters_on_stream(
+                    &llr_batch_for_fallback,
+                    device.device,
+                    stream,
+                    device.scratch,
+                )
+                .map(|(hard, iters)| (hard.frames, iters))
+        };
+        let result = dispatch_with_fallback(
+            raw,
+            || {
+                // CPU fallback: run the registered CpuLdpcBp on the same LLR
+                // batch. The per-frame iteration count is recorded as
+                // `max_iterations` (the stage's cap), the convention shared
+                // with the topology executor's `gpu_ldpc_max_iters`;
+                // `mean_iters` is excluded from the CPU-vs-GPU
+                // byte-identity contract.
+                let max_iters = self.gpu_stage.max_iterations() as u32;
+                let fb = self.gpu_stage.cpu_fallback().ok_or_else(|| {
+                    StageError::Fatal(crate::error::FatalError::CpuFallbackAlsoFailed {
+                        original: Box::new(crate::error::RecoverableError::Transient(
+                            "no CPU fallback on GpuLdpcBp".into(),
+                        )),
+                    })
+                })?;
+                let hard = fb.process(&llr_batch_for_fallback, &mut ())?;
+                let n = hard.frames.len();
+                Ok((hard.frames, vec![max_iters; n]))
+            },
+            fault_ctx,
+            self.policy.strict_gpu,
+            self.policy.dump_dir,
+        );
+        if result.is_ok() {
+            if let Some(tally) = self.tally {
+                tally.completed(ctx.stream_id);
+            }
+        }
+        result
+    }
 }
 
 /// Runs one worker's strided frame partition through the shared double-buffer
@@ -94,10 +149,10 @@ pub(crate) trait BatchHooks {
 /// `my_frames` is the worker's global-frame partition (already filtered to the
 /// round / point range). The core: (1) chunks it into [`BATCH_FRAMES`] batches;
 /// (2) CPU-preps batch 0; (3) for each batch overlaps its GPU decode (on the
-/// worker thread, via [`BatchHooks::decode_batch`]) against the CPU prep of the
+/// worker thread, via [`HybridDecode::decode_batch`]) against the CPU prep of the
 /// next batch (on a scoped helper thread); (4) runs the SSOT BCH decode-tail +
 /// error count for the just-decoded batch and records the per-frame counters;
-/// (5) stops after a batch when [`BatchHooks::stop_after_batch`] returns `true`.
+/// (5) stops after a batch on a checkpoint interrupt.
 /// Every CPU-prep, GPU-decode, and decode-tail interval is wrapped in a
 /// `pipeline_stage` `tracing` span and appended to the
 /// [`OverlapTimeline`](crate::executor::OverlapTimeline).
@@ -122,20 +177,17 @@ pub(crate) trait BatchHooks {
 ///
 /// # Errors
 ///
-/// Propagates the first [`StageError`](crate::error::StageError) a batch's
-/// [`BatchHooks::decode_batch`] returns (a fatal GPU fault, or — on the
-/// checkpointed caller — a propagated recoverable fault).
-pub(crate) fn run_hybrid_double_buffer<H, O>(
+/// Returns a stage error if a fatal GPU fault occurs or the CPU fallback fails.
+pub(crate) fn run_hybrid_double_buffer<O>(
     sim: &DvbT2BicmFrameSim,
     device: &mut WorkerDevice<'_>,
     stream: &HipStream,
     run_ctx: &HybridRunCtx<'_>,
     my_frames: &[usize],
-    hooks: &mut H,
+    decode: &HybridDecode<'_>,
     observe_frame: &O,
 ) -> Result<(WorkerCounters, u64), crate::error::StageError>
 where
-    H: BatchHooks,
     O: Fn(usize) + Sync,
 {
     if my_frames.is_empty() {
@@ -189,12 +241,9 @@ where
                 }
             });
 
-            // The caller's hook owns the failure semantics (fallback vs
-            // propagate) and any tally bracketing; the core only times and
-            // routes it.
             let gpu_res =
                 traced_interval(run_ctx, bi, "GpuLdpcBp", ActivityKind::GpuDecode, || {
-                    hooks.decode_batch(device, stream, bi, first_global_frame, &cur_preps)
+                    decode.decode_batch(device, stream, run_ctx, first_global_frame, &cur_preps)
                 });
 
             let next_preps = cpu_handle.join().expect("CPU prep helper thread");
@@ -218,7 +267,7 @@ where
         });
         frames_done += cur_preps.len() as u64;
 
-        if hooks.stop_after_batch(bi) {
+        if decode.tally.is_some() && crate::snr_checkpoint::is_interrupted() {
             break;
         }
     }
@@ -249,8 +298,7 @@ fn elapsed_us(run_start: Instant) -> u128 {
 /// checkpointed path passes `None` and gets spans only).
 ///
 /// The `GpuLdpcBp` interval brackets the
-/// caller's whole `decode_batch` hook, which on the scheduler path includes
-/// the host-side staging of the fallback LLR clone — the GPU-active time in
+/// batch decode, including host-side staging of the fallback LLRs — the GPU-active time in
 /// the overlap attestation is therefore a slight over-count of device time.
 fn traced_interval<T>(
     run_ctx: &HybridRunCtx<'_>,

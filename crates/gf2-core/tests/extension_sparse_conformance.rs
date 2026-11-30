@@ -9,6 +9,7 @@ use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
 };
+use gf2_core::tuning::SparseMatmulRoute;
 use gf2_core::{gfp, gfpn};
 
 #[path = "support/carrier_families.rs"]
@@ -20,7 +21,7 @@ mod support;
 #[allow(dead_code)]
 mod test_fields;
 
-use carrier_families::{Gf243, ORDERS};
+use carrier_families::{Gf243, Gf343, Gf49A, Gf961, ORDERS};
 
 fn element<F: FieldIdentity>(zero: &F, mut index: u64) -> F {
     let p = zero.characteristic();
@@ -34,22 +35,152 @@ fn element<F: FieldIdentity>(zero: &F, mut index: u64) -> F {
     zero.from_prime_coords(&coordinates).unwrap()
 }
 
-fn conformance<F: FieldIdentity>(zero: F) {
+fn coordinate_conformance<F: FieldIdentity>(zero: &F, fixed: bool) {
     let id = zero.field_id();
     let codec = zero.small_field_coordinates();
     assert_eq!(codec.is_some(), id.order().is_some_and(|q| q <= 1 << 16));
+    let bits = u64::BITS as usize / id.degree();
+    let mask = u64::MAX >> (u64::BITS as usize - bits);
+    let fixed_codec = zero.fixed_packed_coordinates(|sum, i| ((sum >> (i * bits)) & mask) as u32);
+    assert_eq!(fixed_codec.is_some(), fixed, "{id:?}");
     if let Some((presentation, mut encode, decode)) = codec {
         assert_eq!(presentation, id);
         let mut digits = Vec::new();
         let mut rebuilt = zero.clone();
         for i in 0..id.order().unwrap() as u64 {
-            let value = element(&zero, i);
+            let value = element(zero, i);
             assert_eq!(encode(&value), Some(i as u16));
             value.write_prime_coords(&mut digits);
             decode(&mut rebuilt, &digits);
             assert_eq!(rebuilt, value);
+            if let Some((encode_fixed, decode_fixed)) = &fixed_codec {
+                assert_eq!(encode_fixed(&value), i as u16);
+                let pack = |lift| {
+                    digits.iter().enumerate().fold(0, |sum, (i, &digit)| {
+                        let lane = if lift {
+                            digit + (mask - digit) / id.characteristic() * id.characteristic()
+                        } else {
+                            digit
+                        };
+                        sum | (lane << (i * bits))
+                    })
+                };
+                assert_eq!(decode_fixed(pack(false)), rebuilt);
+                assert_eq!(decode_fixed(pack(true)), rebuilt);
+            }
         }
     }
+}
+
+/// Canonical CSR of `a · b` from every pair product, summed by `from_triplets`.
+fn matmul_oracle<F: FieldIdentity>(
+    a: &SparseFieldMatrix<F>,
+    b: &SparseFieldMatrix<F>,
+) -> SparseFieldMatrix<F> {
+    let mut triplets = Vec::new();
+    for r in 0..a.rows() {
+        for (k, x) in a.row_iter(r) {
+            for (c, y) in b.row_iter(k) {
+                triplets.push((r, c, x.clone() * y.clone()));
+            }
+        }
+    }
+    SparseFieldMatrix::from_triplets(a.rows(), b.cols(), triplets)
+}
+
+fn assert_matmul<F: FieldIdentity>(a: &SparseFieldMatrix<F>, b: &SparseFieldMatrix<F>) {
+    let expected = matmul_oracle(a, b);
+    let actual = a.matmul(b);
+    assert_eq!(actual.shape(), expected.shape());
+    assert_eq!(
+        actual.as_raw_parts(),
+        expected.as_raw_parts(),
+        "{:?} · {:?}",
+        a.shape(),
+        b.shape()
+    );
+    let (row_ptr, cols, values) = actual.as_raw_parts();
+    for bounds in row_ptr.windows(2) {
+        assert!(cols[bounds[0]..bounds[1]].is_sorted_by(|x, y| x < y));
+    }
+    assert!(values.iter().all(|v| !v.is_zero()));
+}
+
+/// Sparse-times-sparse products over every word-boundary shape: full,
+/// singleton and empty rows of `A`, and strided, last-column-only and empty
+/// rows of `B`, so several products collide in one output cell.
+fn matmul_conformance<F: FieldIdentity>(zero: &F) {
+    let left = |rows: usize, inner: usize| {
+        let mut entries = Vec::new();
+        for r in 0..rows {
+            let weight = match r % 3 {
+                0 => inner,
+                1 => inner.min(1),
+                _ => 0,
+            };
+            for k in 0..weight {
+                entries.push((r, k, element(zero, 1 + (r * 79 + k * 31) as u64)));
+            }
+        }
+        SparseFieldMatrix::from_triplets(rows, inner, entries)
+    };
+    let right = |inner: usize, cols: usize| {
+        let mut entries = Vec::new();
+        for k in 0..inner {
+            let columns: Vec<_> = match k % 3 {
+                0 => (0..cols).filter(|c| (c + k) % 5 == 0).collect(),
+                1 => cols.checked_sub(1).into_iter().collect(),
+                _ => Vec::new(),
+            };
+            for c in columns {
+                entries.push((k, c, element(zero, 2 + (k * 47 + c * 53) as u64)));
+            }
+        }
+        SparseFieldMatrix::from_triplets(inner, cols, entries)
+    };
+    for rows in ORDERS {
+        for inner in ORDERS {
+            let a = left(rows, inner);
+            for cols in ORDERS {
+                let b = right(inner, cols);
+                assert_matmul(&a, &b);
+                // The repeated call reuses both operands' cached logs.
+                assert_matmul(&a, &b);
+            }
+            if rows == inner {
+                assert_matmul(&a, &a);
+                let product = a.matmul(&a);
+                assert_matmul(&product, &a);
+            }
+        }
+    }
+    // A full cancellation in one cell followed by a later contribution.
+    let x = element(zero, 5);
+    let a = SparseFieldMatrix::from_triplets(
+        1,
+        3,
+        [(0, 0, x.clone()), (0, 1, -x.clone()), (0, 2, x.clone())],
+    );
+    let b = SparseFieldMatrix::from_triplets(
+        3,
+        65,
+        [
+            (0, 64, x.clone()),
+            (1, 64, x.clone()),
+            (2, 64, x.clone()),
+            (1, 0, x.clone()),
+            (0, 0, x.clone()),
+        ],
+    );
+    assert_matmul(&a, &b);
+    let mut replaced = a.clone();
+    replaced.clone_from(&SparseFieldMatrix::from_triplets(1, 3, [(0, 1, x.clone())]));
+    assert_matmul(&replaced, &b);
+}
+
+fn conformance<F: FieldIdentity>(zero: F, fixed: bool) {
+    coordinate_conformance(&zero, fixed);
+    matmul_conformance(&zero);
 
     // A square CSR with one long row, one singleton and empty trailing rows.
     for order in ORDERS {
@@ -117,7 +248,9 @@ fn conformance<F: FieldIdentity>(zero: F) {
                 }))
                 .is_err());
             } else {
-                assert_eq!(matrix.matvec(&right).as_slice(), forward, "{rows} × {cols}");
+                assert_forward(&matrix, &right, &forward, &zero);
+                let all_zero = FieldVec::from(vec![zero.clone(); cols]);
+                assert_forward(&matrix, &all_zero, &vec![zero.clone(); rows], &zero);
             }
             if rows == 0 && cols > 0 && F::zero_hint().is_none() {
                 assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -142,7 +275,9 @@ fn conformance<F: FieldIdentity>(zero: F) {
                 let mut expected = FieldMatrix::new(rows, 1, zero.clone());
                 expected.set(0, 0, element(&zero, 2));
                 assert_eq!(changed.matmat(&rhs), expected);
-                assert_eq!(changed.matvec(&right)[0], element(&zero, 2) * &right[0]);
+                let mut forward = vec![zero.clone(); rows];
+                forward[0] = element(&zero, 2) * &right[0];
+                assert_forward(&changed, &right, &forward, &zero);
                 assert_eq!(changed, replacement);
                 assert_eq!(
                     changed.matvec_transpose(&left),
@@ -154,15 +289,85 @@ fn conformance<F: FieldIdentity>(zero: F) {
     }
 }
 
-fn identity_radix_sparse_products(table_budget: usize) {
+fn assert_forward<F: FieldIdentity>(
+    matrix: &SparseFieldMatrix<F>,
+    rhs: &FieldVec<F>,
+    expected: &[F],
+    zero: &F,
+) {
+    let actual = matrix.matvec(rhs);
+    assert_eq!(actual.as_slice(), expected, "{:?}", matrix.shape());
+    let mut actual_digits = Vec::new();
+    let mut expected_digits = Vec::new();
+    for (a, b) in actual.as_slice().iter().zip(expected) {
+        a.write_prime_coords(&mut actual_digits);
+        b.write_prime_coords(&mut expected_digits);
+        assert_eq!(actual_digits, expected_digits, "{:?}", zero.field_id());
+    }
+}
+
+fn exact_weights<F: FieldIdentity>(zero: &F) {
+    let largest = element(zero, zero.field_id().order().unwrap() as u64 - 1);
+    let one = zero.one_like();
+    for weight in [8, 32] {
+        let matrix = SparseFieldMatrix::from_triplets(
+            2,
+            65,
+            (0..weight).map(|c| {
+                (
+                    0,
+                    c,
+                    if c % 2 == 0 {
+                        largest.clone()
+                    } else {
+                        -largest.clone()
+                    },
+                )
+            }),
+        );
+        assert_eq!(matrix.row_iter(0).count(), weight);
+        let rhs = FieldVec::from(vec![one.clone(); 65]);
+        assert_forward(&matrix, &rhs, &[zero.clone(), zero.clone()], zero);
+        let mut rhs = rhs;
+        rhs.set(weight - 1, zero.clone());
+        assert_forward(&matrix, &rhs, &[largest.clone(), zero.clone()], zero);
+    }
+}
+
+fn install_selectors(
+    table_budget: usize,
+    enable_fixed_matvec: bool,
+    enable_fixed_matmat_decode: bool,
+    matmul: SparseMatmulRoute,
+) {
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.extension_field = selectors.extension_field.with_log_table_bytes(table_budget);
+    selectors.extension_field = selectors
+        .extension_field
+        .with_log_table_bytes(table_budget)
+        .with_fixed_sparse_matvec_coordinates(enable_fixed_matvec)
+        .with_fixed_sparse_matmat_decode(enable_fixed_matmat_decode)
+        .with_sparse_matmul_route(matmul);
     let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
     tuning::install(profile).unwrap();
+}
 
-    conformance(test_fields::Gf9::zero());
+fn sparse_product_routes(
+    table_budget: usize,
+    enable_fixed_matvec: bool,
+    enable_fixed_matmat_decode: bool,
+    runtime_first: bool,
+    matmul: SparseMatmulRoute,
+) {
+    install_selectors(
+        table_budget,
+        enable_fixed_matvec,
+        enable_fixed_matmat_decode,
+        matmul,
+    );
+
+    conformance(test_fields::Gf9::zero(), false);
 
     // Over GF(25) = GF(5)[u]/(u² − 2), (1 + u)^8 ≠ 1, so 1 + u is a noncube.
     struct Square;
@@ -175,39 +380,98 @@ fn identity_radix_sparse_products(table_budget: usize) {
         type BaseField = QuadraticExt<Square>;
         const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(1), Fp::new(1));
     }
-    conformance(CubicExt::<Cube>::zero());
+    conformance(CubicExt::<Cube>::zero(), false);
 
-    type F = ConstQuotient<5, Gf243>;
-    conformance(F::zero());
-    let runtime = QuotientField::new(Fp::zero(), F::modulus()).unwrap();
-    conformance(runtime.element(vec![]).unwrap());
+    let static_zero = ConstQuotient::<5, Gf243>::zero();
+    let runtime = ConstQuotient::<5, Gf243>::runtime_field().unwrap();
+    let runtime_zero = runtime.element(vec![]).unwrap();
+    assert_eq!(static_zero.field_id(), runtime_zero.field_id());
+    if runtime_first {
+        conformance(runtime_zero.clone(), false);
+    }
+    comparison_field(static_zero);
+    if !runtime_first {
+        conformance(runtime_zero, false);
+    }
+    comparison_field(ConstQuotient::<2, Gf49A>::zero());
+    comparison_field(ConstQuotient::<3, Gf343>::zero());
+    comparison_field(ConstQuotient::<2, Gf961>::zero());
+    comparison_field(ConstQuotient::<4, Binary4>::zero());
+    comparison_field(ConstQuotient::<8, Binary8>::zero());
+}
+
+// x^4 + x + 1.
+struct Binary4;
+impl ConstQuotientConfig<4> for Binary4 {
+    type BaseField = Fp<2>;
+    const MODULUS: [Fp<2>; 4] = [Fp::new(1), Fp::new(1), Fp::new(0), Fp::new(0)];
+}
+
+// x^8 + x^4 + x^3 + x^2 + 1.
+struct Binary8;
+impl ConstQuotientConfig<8> for Binary8 {
+    type BaseField = Fp<2>;
+    const MODULUS: [Fp<2>; 8] = [
+        Fp::new(1),
+        Fp::new(0),
+        Fp::new(1),
+        Fp::new(1),
+        Fp::new(1),
+        Fp::new(0),
+        Fp::new(0),
+        Fp::new(0),
+    ];
+}
+
+fn comparison_field<F: FieldIdentity>(zero: F) {
+    exact_weights(&zero);
+    conformance(zero, true);
 }
 
 support::fresh_tuning_test!(
-    identity_radix_sparse_products_with_tables,
+    sparse_products_with_fixed_coordinates,
     {
-        identity_radix_sparse_products(usize::MAX);
+        sparse_product_routes(usize::MAX, true, true, false, SparseMatmulRoute::Table);
     },
-    identity_radix_sparse_products_with_generic_arithmetic,
+    sparse_products_with_fixed_coordinates_runtime_first,
     {
-        identity_radix_sparse_products(1);
+        sparse_product_routes(usize::MAX, true, true, true, SparseMatmulRoute::Auto);
+    },
+    sparse_products_with_general_coordinates,
+    {
+        sparse_product_routes(usize::MAX, false, false, false, SparseMatmulRoute::Generic);
+    },
+    sparse_products_with_generic_arithmetic,
+    {
+        sparse_product_routes(1, true, true, false, SparseMatmulRoute::Table);
+    },
+    sparse_products_at_the_table_order_limit,
+    {
+        install_selectors(usize::MAX, true, true, SparseMatmulRoute::Table);
+        binary_order_limit();
     }
 );
 
 #[test]
 fn quadratic_sparse_products() {
-    conformance(common::Fq2Small::zero());
+    conformance(common::Fq2Small::zero(), false);
 }
 
 #[test]
 fn cubic_sparse_products() {
-    conformance(common::Fq3Fp7Beta3::zero());
+    conformance(common::Fq3Fp7Beta3::zero(), false);
 }
 
 #[test]
 fn const_quotient_sparse_products() {
-    conformance(ConstQuotient::<3, test_fields::Gf125QuotientConfig>::zero());
-    conformance(ConstQuotient::<2, test_fields::Gf81QuotientConfig>::zero());
+    conformance(
+        ConstQuotient::<3, test_fields::Gf125QuotientConfig>::zero(),
+        true,
+    );
+    conformance(
+        ConstQuotient::<2, test_fields::Gf81QuotientConfig>::zero(),
+        false,
+    );
 }
 
 #[test]
@@ -215,13 +479,13 @@ fn runtime_quotient_sparse_products() {
     for linear in [1, 6] {
         let modulus = FieldPoly::new(vec![Fp::<7>::new(3), Fp::new(linear), Fp::one()]);
         let field = QuotientField::new(Fp::zero(), modulus).unwrap();
-        conformance(field.element(vec![]).unwrap());
+        conformance(field.element(vec![]).unwrap(), false);
     }
 }
 
 #[test]
 fn large_field_sparse_products() {
-    conformance(common::Fq2Large::zero());
+    conformance(common::Fq2Large::zero(), false);
 }
 
 #[test]
@@ -250,37 +514,66 @@ fn degree_one_binary_table_matches_generic_sparse_products() {
 
 #[test]
 fn sums_cross_packed_lane_boundaries_in_both_directions() {
-    struct Binary8;
-    impl ConstQuotientConfig<8> for Binary8 {
-        type BaseField = Fp<2>;
-        const MODULUS: [Fp<2>; 8] = [
-            Fp::new(1),
-            Fp::new(0),
-            Fp::new(1),
-            Fp::new(1),
-            Fp::new(1),
-            Fp::new(0),
-            Fp::new(0),
-            Fp::new(0),
-        ];
-    }
     type F = ConstQuotient<8, Binary8>;
     let a = F::new([Fp::one(); 8]);
-    let x = FieldVec::from(vec![F::one(); 1025]);
-    for transpose in [false, true] {
-        let (m, n) = if transpose { (1025, 1) } else { (1, 1025) };
-        let matrix = SparseFieldMatrix::from_triplets(m, n, (0..1025).map(|i| (i % m, i % n, a)));
-        if !transpose {
-            let rhs = FieldMatrix::new(n, 65, F::one());
-            assert_eq!(matrix.matmat(&rhs), FieldMatrix::new(m, 65, a));
+    let chunk = (1usize << (u64::BITS / 8)) - 2;
+    for weight in [chunk - 1, chunk, chunk + 1, 1025] {
+        let matrix = SparseFieldMatrix::from_triplets(
+            3,
+            weight,
+            (0..weight).map(|i| (0, i, a)).chain([(1, 0, a)]),
+        );
+        let mut x = FieldVec::from(vec![F::one(); weight]);
+        let expected = a * F::new(std::array::from_fn(|i| {
+            Fp::new(if i == 0 { weight as u64 } else { 0 })
+        }));
+        assert_forward(&matrix, &x, &[expected, a, F::zero()], &F::zero());
+        x.set(weight - 1, F::zero());
+        assert_forward(&matrix, &x, &[expected + a, a, F::zero()], &F::zero());
+
+        if weight == 1025 {
+            let rhs = FieldMatrix::new(weight, 3, F::one());
+            let y = FieldMatrix::from_rows(vec![
+                vec![a; 3].into(),
+                vec![a; 3].into(),
+                vec![F::zero(); 3].into(),
+            ]);
+            assert_eq!(matrix.matmat(&rhs), y);
+            let transpose =
+                SparseFieldMatrix::from_triplets(weight, 1, (0..weight).map(|i| (i, 0, a)));
+            let x = FieldVec::from(vec![F::one(); weight]);
+            assert_eq!(transpose.matvec_transpose(&x).as_slice(), &[a]);
         }
-        let y = if transpose {
-            matrix.matvec_transpose(&x)
-        } else {
-            matrix.matvec(&x)
-        };
-        assert_eq!(y.as_slice(), &[a]);
     }
+}
+
+fn binary_order_limit() {
+    // x^16 + x^12 + x^3 + x + 1.
+    struct Binary16;
+    impl ConstQuotientConfig<16> for Binary16 {
+        type BaseField = Fp<2>;
+        const MODULUS: [Fp<2>; 16] = {
+            let mut coefficients = [Fp::new(0); 16];
+            coefficients[0] = Fp::new(1);
+            coefficients[1] = Fp::new(1);
+            coefficients[3] = Fp::new(1);
+            coefficients[12] = Fp::new(1);
+            coefficients
+        };
+    }
+    type F = ConstQuotient<16, Binary16>;
+    F::extension().unwrap();
+    let zero = F::zero();
+    coordinate_conformance(&zero, true);
+    let largest = element(&zero, u64::from(u16::MAX));
+    let matrix = SparseFieldMatrix::from_triplets(3, 2, [(0, 0, largest), (1, 1, F::one())]);
+    let rhs = FieldVec::from(vec![F::one(), largest]);
+    assert_forward(&matrix, &rhs, &[largest, largest, zero], &zero);
+    let rhs = FieldVec::from(vec![zero, F::one()]);
+    assert_forward(&matrix, &rhs, &[zero, F::one(), zero], &zero);
+    // Two largest logs give the largest exponent sum, 2(q − 2).
+    let square = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, largest), (1, 0, largest)]);
+    assert_matmul(&square, &square);
 }
 
 #[test]
@@ -293,7 +586,7 @@ fn runtime_quotient_handles_an_extension_base_and_unused_foreign_input() {
     };
     let a = field(2).element(vec![]).unwrap();
     let b = field(3).element(vec![]).unwrap();
-    conformance(a.clone());
+    conformance(a.clone(), false);
     let one = a.one_like();
     let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, one.clone())]);
     let rhs = FieldMatrix::from_rows(vec![vec![one.clone()].into(), vec![b.clone()].into()]);
