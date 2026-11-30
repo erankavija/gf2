@@ -261,11 +261,18 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
             } else {
                 Gf256GemmRoute::Scalar
             };
-            let wide_route = if options.route == SkinnyOutputRoute::ForceSkinny && n < strip {
-                Gf256GemmRoute::PaddedVector
-            } else {
-                unpadded
-            };
+            // Auto pads from five columns while one padded strip per row of
+            // both operands fits in the packed left operand.
+            let auto_pads = options.route == SkinnyOutputRoute::Auto
+                && options == SkinnyOutputGemm::default()
+                && (5..strip).contains(&n)
+                && strip * (m + k) <= m * k;
+            let wide_route =
+                if (options.route == SkinnyOutputRoute::ForceSkinny && n < strip) || auto_pads {
+                    Gf256GemmRoute::PaddedVector
+                } else {
+                    unpadded
+                };
 
             for reduction_low in SWEEP_POLYNOMIALS {
                 let expected = schoolbook_gemm(&left, &right, shape, reduction_low);
@@ -310,6 +317,10 @@ support::fresh_tuning_test!(
             route: SkinnyOutputRoute::Baseline,
             ..SkinnyOutputGemm::default()
         });
+    },
+    skinny_gemm_auto_matches_the_schoolbook_product,
+    {
+        rectangular_route_conformance(SkinnyOutputGemm::default());
     }
 );
 

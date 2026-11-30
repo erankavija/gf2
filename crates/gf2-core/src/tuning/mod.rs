@@ -1190,9 +1190,11 @@ pub enum SkinnyOutputRoute {
 ///
 /// For an owned field matrix product, the row-major hook resolves admission once
 /// after the panel offer and carrier and backend checks, before packing or
-/// transposing the right operand. For one-word GF(2^8), `Auto` and `Baseline`
-/// use the regular byte product. `ForceSkinny` pads a nonempty sub-strip output
-/// to one strip when AVX2 is available and the padded sizes are representable.
+/// transposing the right operand. For one-word GF(2^8) with AVX2, `Auto` pads
+/// outputs of at least five and fewer than one strip of columns whose padded
+/// scratch fits in the packed left operand's size, `Baseline` uses the regular
+/// byte product, and `ForceSkinny` pads every nonempty sub-strip output whose
+/// padded sizes are representable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SkinnyOutputGemm {
     /// Route preference for eligible products.
