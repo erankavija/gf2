@@ -308,6 +308,9 @@ run_step bench-ppc-compare-self-test bash dev/scripts/ppc-compare.test.sh
 run_step bench-smoke-campaign-self-test bash dev/scripts/smoke-campaign-arms.test.sh
 run_step bench-with-held-clock-self-test bash dev/scripts/with-held-clock.test.sh
 run_step bench-core-clock-self-test bash dev/scripts/gf2-core-clock.test.sh
+# Both build their fixture repositories under a temporary directory.
+run_step cargo-ci-pair-self-test python3 -B dev/scripts/cargo-ci-pair.test.py
+run_step content-anchor-self-test python3 -B dev/scripts/content_anchor_test.py
 
 if [ "$failed" -ne 0 ]; then
   echo "$summary"
