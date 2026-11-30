@@ -1219,7 +1219,10 @@ fn evaluate<B: FiniteField>(
     }
 }
 
+// Kept out of line: inlined, its pooled branch changes the code generated for
+// the serial Karatsuba path of the caller.
 #[cfg(not(verify_lean))]
+#[inline(never)]
 fn evaluation_product<F: PanelCarrier>(
     template: &F,
     workspace: &mut PanelWorkspace<F::Base>,
