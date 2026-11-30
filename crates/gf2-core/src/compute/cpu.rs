@@ -3,8 +3,9 @@
 use super::backend::ComputeBackend;
 use crate::{alg::rref::RrefResult, kernels::Backend, BitMatrix, BitVec};
 
-/// [`ComputeBackend`] over a kernel backend chosen at construction; the batch
-/// operations use rayon's global pool under the `parallel` feature.
+/// [`ComputeBackend`] over a kernel backend chosen at construction.
+/// With the `parallel` feature, batch operations use the current Rayon pool,
+/// and matrix products use it when their shape meets the M4RM work threshold.
 pub struct CpuBackend {
     kernel: Box<dyn Backend>,
 }
@@ -55,8 +56,14 @@ impl ComputeBackend for CpuBackend {
     }
 
     fn matmul(&self, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-        // Serial in every configuration.
-        a * b
+        #[cfg(feature = "parallel")]
+        {
+            crate::alg::m4rm::multiply_automatic(a, b)
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            a * b
+        }
     }
 
     fn rref(&self, matrix: &BitMatrix, pivot_from_right: bool) -> RrefResult {
