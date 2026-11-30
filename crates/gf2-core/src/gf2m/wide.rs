@@ -727,9 +727,12 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         Some(Self::from_u64(value))
     }
 
-    /// Offers the padded GF(2^8) byte product after panels and before the
-    /// right operand is transposed. Resolves skinny admission once, after
-    /// carrier, strip and table eligibility, before packing either operand.
+    /// Offers packed Newton–John tables for one-word degrees 2 through 7 and
+    /// the padded byte product for degree 8. The owned product calls this
+    /// after panels and before transposing the right operand. Each eligible
+    /// arm resolves skinny admission once before packing either operand.
+    /// Newton–John builds one entry per field element and packed output word
+    /// for each right row. A decline leaves the destination untouched.
     fn try_simd_gemm_row_major(
         a: &[Self],
         b: &[Self],
@@ -741,8 +744,18 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         use crate::gf2m::byte_table::{gemm_region_padded, gf256_table_dispatch, GemmShape};
         use crate::tuning;
 
-        if N != 1 || Cfg::M != 8 {
+        if N != 1 {
             return false;
+        }
+        match Cfg::M {
+            2..=7 => {
+                let accepted = super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
+                #[cfg(any(test, feature = "test-support"))]
+                super::newton_john::record_route(accepted);
+                return accepted;
+            }
+            8 => {}
+            _ => return false,
         }
         let strip = crate::gf256_region().gemm_strip;
         if m == 0 || k == 0 || n == 0 || n >= strip {
@@ -1289,6 +1302,29 @@ mod tests {
                 expected,
                 "shape ({m}, {k}, {n})"
             );
+        }
+    }
+
+    #[test]
+    fn newton_john_auto_admission_inventory() {
+        use crate::gf2m::newton_john::skinny_output_params;
+        use crate::tuning::{self, admit_skinny_output, SkinnyOutputGemm};
+
+        let caches = tuning::host_caches();
+        // @/issue/a6610fce uses these quartic rectangles from the reference
+        // window's fieldmatrix_gemm harness. The in-tree benchmarks have no
+        // additional GEMM cells over one-word degrees 2 through 7.
+        for degree in 2..=7 {
+            for shape in [(1024, 1024, 32), (1024, 1024, 8)] {
+                assert!(
+                    admit_skinny_output(
+                        shape,
+                        SkinnyOutputGemm::default(),
+                        skinny_output_params(degree, caches),
+                    ),
+                    "degree {degree}, shape {shape:?}"
+                );
+            }
         }
     }
 

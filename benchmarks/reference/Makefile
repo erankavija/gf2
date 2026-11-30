@@ -52,9 +52,9 @@ FLINT_CFLAGS := -I/usr/local/include
 FLINT_LIBS   := -L/usr/local/lib -lflint -lmpfr -lgmp -lm
 
 .PHONY: all clean
-all: fflas_bench m4ri_bench linbox_bench m4rie_bench ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+all: dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
 
-fflas_bench: fflas_bench.cpp
+fflas_bench: fflas_bench.cpp rect_gemm.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(FFLAS_CFLAGS) $< $(FFLAS_LIBS) -lopenblas -o $@
 
 # fflas-ffpack sparse SpMV / SpMM harness (jit:47698404). Same link line
@@ -89,13 +89,13 @@ linbox_sparse_bench: linbox_sparse_bench.cpp
 sparse_smoke: sparse_smoke.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
 
-m4ri_bench: m4ri_bench.c
+m4ri_bench: m4ri_bench.c rect_gemm.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(M4RI_CFLAGS) $< $(M4RI_LIBS) -o $@
 
-ntl_bench: ntl_bench.cpp gf2pow32_constants.h
+ntl_bench: ntl_bench.cpp gf2pow32_constants.h rect_gemm.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $< $(NTL_LIBS) -o $@
 
-flint_bench: flint_bench.c
+flint_bench: flint_bench.c rect_gemm.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(FLINT_CFLAGS) $< $(FLINT_LIBS) -o $@
 
 # Cross-equality oracle exercising the comparable-semantics requirement contracts at n=16
@@ -114,10 +114,10 @@ ntl_flint_smoke: ntl_flint_smoke.cpp
 ntl_gf2pow32_smoke: ntl_gf2pow32_smoke.cpp gf2pow32_constants.h
 	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $< $(NTL_LIBS) -o $@
 
-linbox_bench: linbox_bench.cpp
+linbox_bench: linbox_bench.cpp rect_gemm.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
 
-m4rie_bench: m4rie_bench.c
+m4rie_bench: m4rie_bench.c rect_gemm.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(M4RIE_CFLAGS) $< $(M4RIE_LIBS) -o $@
 
 # Single-cell driver used to capture perf-stat for the m4rie promotion
@@ -135,4 +135,7 @@ charpoly_minpoly_smoke: charpoly_minpoly_smoke.cpp
 	  $(LINBOX_LIBS) $(FFLAS_LIBS) $(FLINT_LIBS) -lopenblas -o $@
 
 clean:
-	rm -f fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+	rm -f dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+
+dense_seed: dense_seed.cpp dense_cell_args.h cell_args.h seed_helpers.h
+	@$(CXX) $(CXXSTD) $(OPT) $< -o $@

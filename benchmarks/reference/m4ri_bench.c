@@ -5,6 +5,7 @@
  * the strict c11 + glibc combination the container's gcc-12 ships with. */
 #define _POSIX_C_SOURCE 200809L
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +13,11 @@
 #include <time.h>
 
 #include <m4ri/m4ri.h>
+#include <m4ri/djb.h>
+#include <m4ri/mp.h>
 
+#include "dense_cell_args.h"
+#include "rect_gemm.h"
 #include "seed_helpers.h"
 
 /* Local thin wrappers around the shared helpers (so call-sites read
@@ -75,38 +80,131 @@ static void emit_csv(const char* op,
     fflush(stdout);
 }
 
-static void bench_matmul(rci_t n, const char* regime, uint64_t seed,
-                         int warmup, int iters) {
-    rci_t rank = (strcmp(regime, "deficient") == 0) ? n / 2 : n;
+static void dump_matrix(const mzd_t* A) {
+    for (rci_t i = 0; i < A->nrows; ++i)
+        for (rci_t j = 0; j < A->ncols; ++j)
+            rect_gemm_print_residue(mzd_read_bit(A, i, j), i == 0 && j == 0);
+    puts("");
+}
 
-    mzd_t* A = (rank == n) ? mzd_init(n, n)
-                           : alloc_rank_deficient(n, n, rank, seed);
-    mzd_t* B = mzd_init(n, n);
-    mzd_t* C = mzd_init(n, n);
-    if (rank == n) fill_uniform_gf2(A, seed);
-    fill_uniform_gf2(B, seed ^ 0x1111111111111111ULL);
+enum rect_product {
+    AUTO, M4RM, NAIVE, M4RM_CLEAR, M4RM_ACCUMULATE, ADD_AUTO, ADD_M4RM,
+    ADD_NAIVE, PRETRANSPOSED, PRETRANSPOSED_ADD, VECTOR_ROWS,
+    VECTOR_ROWS_ADD, DJB, DJB_TRANSPOSED, AUTO_TRANSPOSED, M4RM_TRANSPOSED, NAIVE_TRANSPOSED,
+};
 
-    for (int i = 0; i < warmup; ++i) {
-        /* k=0 lets M4RI pick the optimal Method-of-Four-Russians block. */
-        mzd_mul(C, A, B, 0);
+static const char* const rect_configs[] = {
+    "auto", "m4rm", "naive", "m4rm-clear", "m4rm-accumulate", "add-auto", "add-m4rm",
+    "add-naive", "pretransposed", "pretransposed-add", "vector-rows",
+    "vector-rows-add", "djb", "djb-transposed", "auto-transposed", "m4rm-transposed", "naive-transposed",
+};
+
+static mzd_t* rect_product(enum rect_product config, const mzd_t* A, const mzd_t* B,
+                           const mzd_t* At, const mzd_t* Bt, djb_t* map) {
+    switch (config) {
+        case AUTO: return mzd_mul(NULL, A, B, 0);
+        case M4RM: return mzd_mul_m4rm(NULL, A, B, 0);
+        case NAIVE: return mzd_mul_naive(NULL, A, B);
+        case AUTO_TRANSPOSED:
+        case M4RM_TRANSPOSED:
+        case NAIVE_TRANSPOSED:
+        case DJB_TRANSPOSED: {
+            mzd_t* transposed;
+            if (config == DJB_TRANSPOSED) {
+                transposed = mzd_init(Bt->nrows, At->ncols);
+                djb_apply_mzd(map, transposed, At);
+            } else if (config == M4RM_TRANSPOSED) {
+                transposed = mzd_mul_m4rm(NULL, Bt, At, 0);
+            } else if (config == NAIVE_TRANSPOSED) {
+                transposed = mzd_mul_naive(NULL, Bt, At);
+            } else {
+                transposed = mzd_mul(NULL, Bt, At, 0);
+            }
+            mzd_t* result = mzd_transpose(NULL, transposed);
+            mzd_free(transposed);
+            return result;
+        }
+        default: break;
+    }
+    mzd_t* C = mzd_init(A->nrows, B->ncols);
+    switch (config) {
+        case M4RM_CLEAR: _mzd_mul_m4rm(C, A, B, 0, 1); break;
+        case M4RM_ACCUMULATE: _mzd_mul_m4rm(C, A, B, 0, 0); break;
+        case ADD_AUTO: mzd_addmul(C, A, B, 0); break;
+        case ADD_M4RM: mzd_addmul_m4rm(C, A, B, 0); break;
+        case ADD_NAIVE: mzd_addmul_naive(C, A, B); break;
+        case PRETRANSPOSED: _mzd_mul_naive(C, A, Bt, 1); break;
+        case PRETRANSPOSED_ADD: _mzd_mul_naive(C, A, Bt, 0); break;
+        case VECTOR_ROWS: _mzd_mul_va(C, A, B, 1); break;
+        case VECTOR_ROWS_ADD: _mzd_mul_va(C, A, B, 0); break;
+        case DJB: djb_apply_mzd(map, C, B); break;
+        default: abort();
+    }
+    return C;
+}
+
+static void mul_sample(mzd_t* C, enum rect_product config, const mzd_t* A, const mzd_t* B,
+                       const mzd_t* At, const mzd_t* Bt, djb_t* map) {
+    if (C) mzd_mul(C, A, B, 0);
+    else mzd_free(rect_product(config, A, B, At, Bt, map));
+}
+
+static void bench_product(GemmCell cell, const char* regime,
+                          int warmup, int iters, int paired, int dump, enum rect_product config) {
+    const rci_t m = (rci_t)cell.m, k = (rci_t)cell.k, n = (rci_t)cell.n;
+    mzd_t* A;
+    if (strcmp(regime, "deficient") == 0 && n > 1) {
+        A = alloc_rank_deficient(n, n, n / 2, cell.seed_a);
+    } else {
+        A = mzd_init(m, k);
+        fill_uniform_gf2(A, cell.seed_a);
+    }
+    mzd_t* B = mzd_init(k, n);
+    mzd_t* C = paired ? NULL : mzd_init(m, n);
+    fill_uniform_gf2(B, cell.seed_b);
+
+    const int transposed = config >= DJB_TRANSPOSED && config <= NAIVE_TRANSPOSED;
+    mzd_t* At = transposed ? mzd_transpose(NULL, A) : NULL;
+    mzd_t* Bt = (transposed || config == PRETRANSPOSED || config == PRETRANSPOSED_ADD)
+        ? mzd_transpose(NULL, B) : NULL;
+    djb_t* map = NULL;
+    if (config == DJB || config == DJB_TRANSPOSED) {
+        mzd_t* copy = mzd_copy(NULL, transposed ? Bt : A);
+        map = djb_compile(copy);
+        mzd_free(copy);
     }
 
-    uint64_t total_ns = 0;
-    for (int i = 0; i < iters; ++i) {
-        uint64_t t0 = monotonic_ns();
-        mzd_mul(C, A, B, 0);
-        total_ns += monotonic_ns() - t0;
+    if (dump) {
+        C = rect_product(config, A, B, At, Bt, map);
+        dump_matrix(A);
+        dump_matrix(B);
+        dump_matrix(C);
+    } else {
+        for (int i = 0; i < warmup; ++i) mul_sample(C, config, A, B, At, Bt, map);
+        uint64_t total_ns = 0;
+        for (int i = 0; i < iters; ++i) {
+            uint64_t start = monotonic_ns();
+            mul_sample(C, config, A, B, At, Bt, map);
+            total_ns += monotonic_ns() - start;
+        }
+        uint64_t mean_ns = total_ns / (uint64_t)iters;
+        double tput = 2.0 * (double)m * (double)k * (double)n
+                      / ((double)mean_ns * 1.0e-9);
+        emit_csv("matmul", m, k, n, regime, cell.seed_a, mean_ns, tput);
     }
-    uint64_t mean_ns = total_ns / (uint64_t)iters;
-    /* GF(2) matmul: 2 n^3 bit-ops dominant term. */
-    double tput = 2.0 * (double)n * (double)n * (double)n
-                  / ((double)mean_ns * 1.0e-9);
 
-    emit_csv("matmul", n, n, n, regime, seed, mean_ns, tput);
-
+    if (map) djb_free(map);
+    if (At) mzd_free(At);
+    if (Bt) mzd_free(Bt);
     mzd_free(A);
     mzd_free(B);
-    mzd_free(C);
+    if (C) mzd_free(C);
+}
+
+static void bench_matmul(rci_t n, const char* regime, uint64_t seed,
+                         int warmup, int iters) {
+    const GemmCell cell = {n, n, n, seed, seed ^ 0x1111111111111111ULL};
+    bench_product(cell, regime, warmup, iters, 0, 0, AUTO);
 }
 
 /* PLUQ benchmark (issue 5dea7457).
@@ -170,8 +268,8 @@ static void bench_pluq(rci_t n, const char* regime, uint64_t seed,
  *
  * Conventional dominant-term op count: n^3.
  */
-static void bench_invert(rci_t n, const char* regime, uint64_t seed,
-                         int warmup, int iters) {
+static int bench_invert(rci_t n, const char* regime, uint64_t seed,
+                        int warmup, int iters, int require_invertible) {
     rci_t rank_target = (strcmp(regime, "deficient") == 0) ? n / 2 : n;
 
     mzd_t* A0 = (rank_target == n) ? mzd_init(n, n)
@@ -211,9 +309,13 @@ static void bench_invert(rci_t n, const char* regime, uint64_t seed,
                 (int)n, regime, singular_count, iters);
     }
 
-    emit_csv("invert", n, n, n, regime, seed, mean_ns, tput);
+    /* M4RI guarantees the inverse only for full-rank input. Check the
+     * disposable original after timing, including when inv was non-NULL. */
+    int singular = require_invertible && (singular_count || mzd_echelonize(A0, 0) != n);
+    if (!singular) emit_csv("invert", n, n, n, regime, seed, mean_ns, tput);
 
     mzd_free(A0);
+    return singular ? 3 : 0;
 }
 
 /* Solve benchmark (issue 5dea7457).
@@ -225,8 +327,8 @@ static void bench_invert(rci_t n, const char* regime, uint64_t seed,
  *
  * Conventional dominant-term op count: n^3.
  */
-static void bench_solve(rci_t n, const char* regime, uint64_t seed,
-                        int warmup, int iters) {
+static int bench_solve(rci_t n, const char* regime, uint64_t seed,
+                       int warmup, int iters, int require_invertible) {
     rci_t rank_target = (strcmp(regime, "deficient") == 0) ? n / 2 : n;
 
     mzd_t* A0 = (rank_target == n) ? mzd_init(n, n)
@@ -264,15 +366,16 @@ static void bench_solve(rci_t n, const char* regime, uint64_t seed,
                 (int)n, regime, inconsistent_count, iters);
     }
 
-    emit_csv("solve", n, n, n, regime, seed, mean_ns, tput);
+    /* A consistent singular system also returns success from mzd_solve_left. */
+    int singular = require_invertible && (inconsistent_count || mzd_echelonize(A0, 0) != n);
+    if (!singular) emit_csv("solve", n, n, n, regime, seed, mean_ns, tput);
 
     mzd_free(A0);
     mzd_free(B0);
     mzd_free(A);
     mzd_free(B);
+    return singular ? 3 : 0;
 }
-
-
 
 static int smoke_pluq(uint64_t seed) {
     const rci_t n = 16;
@@ -468,11 +571,70 @@ static void bench_echelonize(rci_t n, const char* regime, uint64_t seed,
     mzd_free(A);
 }
 
+/* M4RI exposes no native matrix characteristic- or minimal-polynomial API. */
+enum { RREF, PLUQ, INVERT, SOLVE };
+static const char* const dense_ops[] = {
+    [RREF] = "rref", [PLUQ] = "pluq", [INVERT] = "invert", [SOLVE] = "solve",
+};
+
+static int dense_usage(void) {
+    fprintf(stderr, "usage: m4ri_bench --dense-list | --dense-cell OP FIELD_ID N [--seed N]\n");
+    return 2;
+}
+
+static int dense_main(int argc, char** argv, int option) {
+    if (strcmp(argv[option], "--dense-list") == 0) {
+        if (argc != 2) return dense_usage();
+        for (size_t i = RREF; i < sizeof(dense_ops) / sizeof(dense_ops[0]); ++i)
+            printf("%s,2,%d\n", dense_ops[i], DENSE_CELL_MAX_ORDER);
+        return 0;
+    }
+
+    if (argc != 5 && argc != 7) return dense_usage();
+    if (option != 1 && !(option == 3 && argc == 7)) return dense_usage();
+    uint64_t seed = DENSE_CELL_DEFAULT_SEED;
+    if (argc == 7) {
+        char** option_seed = argv + (option == 1 ? 5 : 1);
+        if (strcmp(option_seed[0], "--seed") != 0 ||
+            !dense_cell_seed_parse(option_seed[1], &seed))
+            return dense_usage();
+    }
+
+    uint64_t field;
+    size_t order;
+    if (!dense_cell_parse(argv[option + 2], argv[option + 3], &field, &order) || field != 2)
+        return dense_usage();
+
+    for (size_t i = RREF; i < sizeof(dense_ops) / sizeof(dense_ops[0]); ++i) {
+        if (strcmp(argv[option + 1], dense_ops[i]) != 0) continue;
+        rci_t n = (rci_t)order;
+        switch (i) {
+            case RREF: bench_echelonize(n, "uniform", seed, 0, 1); return 0;
+            case PLUQ: bench_pluq(n, "uniform", seed, 0, 1); return 0;
+            case INVERT: return bench_invert(n, "uniform", seed, 0, 1, 1);
+            case SOLVE: return bench_solve(n, "uniform", seed, 0, 1, 1);
+        }
+    }
+    return dense_usage();
+}
+
 int main(int argc, char** argv) {
+    if (argc == 2 && strcmp(argv[1], "--rect-config-list") == 0) {
+        for (size_t i = 0; i < sizeof(rect_configs) / sizeof(*rect_configs); ++i)
+            puts(rect_configs[i]);
+        return 0;
+    }
+
+    RectGemm rect = {0};
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
     int iters  = 5;
     int smoke  = 0;
+
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--dense-list") == 0 || strcmp(argv[i], "--dense-cell") == 0)
+            return dense_main(argc, argv, i);
+    }
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
@@ -484,10 +646,27 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[i], "--smoke") == 0) {
             smoke = 1;
         } else {
+            int parsed = rect_gemm_parse(&rect, argc, argv, &i);
+            if (parsed > 0) continue;
+            if (parsed < 0) return 2;
             fprintf(stderr,
-                    "usage: m4ri_bench [--seed N] [--warmup K] [--iters K] [--smoke]\n");
+                    "usage: m4ri_bench [--seed N] [--warmup K] [--iters K] [--smoke] "
+                    GF2_RECT_BINARY_GEMM_USAGE "\n");
             return 2;
         }
+    }
+
+    if (rect.config && !rect.field) return 2;
+    if (rect.field != 0) {
+        const int config = rect_gemm_config(&rect, rect_configs, sizeof(rect_configs) / sizeof(*rect_configs));
+        if (config < 0) return 2;
+        if (!rect.binary || rect.field != 2 || smoke || warmup < 0 || iters < 1 ||
+            rect.cell.m > INT_MAX || rect.cell.k > INT_MAX || rect.cell.n > INT_MAX) {
+            fprintf(stderr, "unsupported GF(2) rectangle descriptor or options\n");
+            return 2;
+        }
+        bench_product(rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump, (enum rect_product)config);
+        return 0;
     }
 
     fprintf(stderr,
@@ -553,20 +732,20 @@ int main(int argc, char** argv) {
         rci_t n = INVERT_SIZES[si];
         bench_invert(n, "uniform",
                      derive_seed(master_seed, "invert", 3, (uint64_t)si, 0),
-                     warmup, iters);
+                     warmup, iters, 0);
         bench_invert(n, "deficient",
                      derive_seed(master_seed, "invert", 3, (uint64_t)si, 1),
-                     warmup, iters);
+                     warmup, iters, 0);
     }
 
     for (size_t si = 0; si < sizeof(SOLVE_SIZES) / sizeof(SOLVE_SIZES[0]); ++si) {
         rci_t n = SOLVE_SIZES[si];
         bench_solve(n, "uniform",
                     derive_seed(master_seed, "solve", 4, (uint64_t)si, 0),
-                    warmup, iters);
+                    warmup, iters, 0);
         bench_solve(n, "deficient",
                     derive_seed(master_seed, "solve", 4, (uint64_t)si, 1),
-                    warmup, iters);
+                    warmup, iters, 0);
     }
 
     return 0;
