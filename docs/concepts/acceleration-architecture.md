@@ -61,6 +61,19 @@ detected bundle is used:
   first access; a section read before installation resolves to its owner's
   conservative defaults for the rest of the process.
 
+Owned one-word $\mathrm{GF}(2^8)$ products offer the skinny-output route
+after panel selection and before transposing the right operand. With
+`SkinnyOutputRoute::ForceSkinny`, the row-major hook packs eligible short
+right rows into one AVX2 byte strip, then widens only the logical output
+columns. One padded vector pass costs the same for any number of live
+columns, while the scalar column tail pays per live column, so `Auto` takes
+this route for every nonempty output narrower than one strip whose padded
+scratch fits in the packed left operand's size; the padding comparison in
+`@/issue/e5797469` is the example. `Baseline` keeps the regular byte product. On a host
+without the AVX2 byte kernel, the regular product uses the scalar byte
+kernel. Use `GemmSelectors::with_skinny_output` in Rust or the integer
+`gemm.skinny_output_*` selectors in a tuning profile (`@/issue/e5797469`).
+
 The `CodingTuning` section carries an `encode` family for BCH batch encoding
 and a `decode` family for LDPC batch decoding, whose canonical selectors
 are defined by [`DecodeSelectors`](../../crates/gf2-coding/src/tuning.rs). `LdpcBatchDecoder` gives each wave of a batch a route through
@@ -150,7 +163,15 @@ exists. Examples are extension-field batch arithmetic in `gf2-core` above
 pool. `RAYON_NUM_THREADS` sizes the global pool, and `gf2-sim` builds its
 own pool from `parallelism`.
 
-`CpuBackend::matmul` shares each M4RM Gray table across disjoint strips of
+Packed GF(2) products test skinny-output admission before selecting M4RM or
+Rayon row strips. By default, at least 64 rows and 64 inner bits amortize
+the transpose, the output fits in one word, and the grouped transposed columns
+fit in half the L1 data cache. AVX2 groups four columns and scalar execution
+uses one. Admitted products run serially, including through `CpuBackend::matmul`.
+`GemmSelectors::with_skinny_output` can override the bounds, force parity
+across multiple output words, or select baseline M4RM (@/issue/0598cfec).
+
+For M4RM, `CpuBackend::matmul` shares each Gray table across disjoint strips of
 output rows. To amortize the fan-out, it requires at least one whole output
 tile per worker and estimates work from an even share of the rows rounded down
 to whole tiles. It selects rayon when the estimated per-worker output reads

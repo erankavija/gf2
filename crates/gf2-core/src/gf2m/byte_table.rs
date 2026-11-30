@@ -220,14 +220,14 @@ pub(crate) fn gemm_bytes(
     // Whole-strip rows and blocks preserve an aligned base. Copy once so
     // every row group reuses loads that do not straddle cache lines.
     let mut packed = Vec::new();
-    let b = if n.is_multiple_of(strip)
+    let b: &[u8] = if n.is_multiple_of(strip)
         && blocking.width().is_multiple_of(strip)
         && b.as_ptr().align_offset(strip) != 0
     {
         packed.resize(b.len() + strip - 1, 0);
-        let offset = packed.as_ptr().align_offset(strip);
-        packed[offset..offset + b.len()].copy_from_slice(b);
-        &packed[offset..offset + b.len()]
+        let aligned = aligned_bytes(&mut packed, b.len(), strip);
+        aligned.copy_from_slice(b);
+        aligned
     } else {
         b
     };
@@ -249,6 +249,76 @@ pub(crate) fn gemm_bytes(
             kernel(&block, &mut c[column..], n);
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_GF256_GEMM_ROUTE.set(Some(if strip > 1 && n.min(blocking.width()) >= strip {
+        Gf256GemmRoute::Vector
+    } else {
+        Gf256GemmRoute::Scalar
+    }));
+}
+
+fn aligned_bytes(storage: &mut [u8], len: usize, strip: usize) -> &mut [u8] {
+    let offset = storage.as_ptr().align_offset(strip);
+    &mut storage[offset..offset + len]
+}
+
+/// Writes the logical product through one full byte strip. The caller
+/// supplies a vector strip wider than the nonempty logical rows.
+/// Returns `false` with `out` intact if padded sizes cannot be represented.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemm_region_padded<T>(
+    a: &[T],
+    b: &[T],
+    shape: &GemmShape,
+    out: &mut [T],
+    tables: &Gf256SplitTables,
+    strip: usize,
+    byte_of: impl Fn(&T) -> u8,
+    store: impl Fn(&mut T, u8),
+) -> bool {
+    let GemmShape { m, k, n } = *shape;
+    debug_assert!(n > 0 && n < strip);
+    debug_assert_eq!((a.len(), b.len(), out.len()), (m * k, k * n, m * n));
+    let Some(right_storage_len) = k
+        .checked_mul(strip)
+        .and_then(|len| len.checked_add(strip - 1))
+        .filter(|&len| len <= isize::MAX as usize)
+    else {
+        return false;
+    };
+    let Some(products_len) = m
+        .checked_mul(strip)
+        .filter(|&len| len <= isize::MAX as usize)
+    else {
+        return false;
+    };
+
+    let left: Vec<u8> = a.iter().map(&byte_of).collect();
+    let mut right_storage = vec![0u8; right_storage_len];
+    let right = aligned_bytes(&mut right_storage, k * strip, strip);
+    for (src, dst) in b.chunks_exact(n).zip(right.chunks_exact_mut(strip)) {
+        for (value, slot) in src.iter().zip(dst) {
+            *slot = byte_of(value);
+        }
+    }
+
+    let mut products = vec![0u8; products_len];
+    gemm_bytes(
+        tables,
+        &GemmShape { m, k, n: strip },
+        Gf256GemmBlocking::structural(),
+        &left,
+        right,
+        &mut products,
+    );
+    for (src, dst) in products.chunks_exact(strip).zip(out.chunks_exact_mut(n)) {
+        for (&product, slot) in src.iter().zip(dst) {
+            store(slot, product);
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_GF256_GEMM_ROUTE.set(Some(Gf256GemmRoute::PaddedVector));
+    true
 }
 
 /// [`gemm_bytes`] with the right operand given transposed, `n × k`
@@ -372,12 +442,10 @@ pub const GF256_SCALAR_LANE: &str = "gf256-table-declined";
 /// 4. The test-only force switch is clear. [`force_scalar_gf256_table`] sets
 ///    it, and outside `test` and `test-support` builds it does not exist.
 ///
-/// No processor feature and no cargo feature takes part: the table lane is
-/// safe scalar Rust in this crate and calls no kernel crate, so `simd` neither
-/// enables nor disables it. Every other degree, every other backing width,
-/// every multi-word configuration, a mixed field context and a forced scalar
-/// lane all decline, and the consumer runs the element loop it runs without
-/// this dispatch.
+/// Table eligibility is independent of SIMD. The byte product dispatches its
+/// blocks to the host vector kernel or the portable scalar kernel. Other
+/// degrees or backing widths, multi-word values, mixed field contexts and
+/// the force switch leave the consumer on its ordinary path.
 ///
 /// Either lane records itself through the witness
 /// [`last_gf256_table_lane`] reads.
@@ -415,6 +483,26 @@ std::thread_local! {
     /// Lane of the most recent GF(2^8) table dispatch on this thread.
     static LAST_GF256_TABLE_LANE: std::cell::Cell<&'static str> =
         const { std::cell::Cell::new(GF256_SCALAR_LANE) };
+    static LAST_GF256_GEMM_ROUTE: std::cell::Cell<Option<Gf256GemmRoute>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The byte blocks used in a completed nonempty GF(2^8) product.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gf256GemmRoute {
+    /// All columns ran on the portable kernel or the scalar tail.
+    Scalar,
+    /// One or more full vector strips ran on the logical columns.
+    Vector,
+    /// The row-major hook packed each short row into one vector strip.
+    PaddedVector,
+}
+
+/// Reads and clears this thread's last completed nonempty GF(2^8) byte product route.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_last_gf256_gemm_route() -> Option<Gf256GemmRoute> {
+    LAST_GF256_GEMM_ROUTE.replace(None)
 }
 
 /// The lane the most recent GF(2^8) table dispatch took on this thread:
