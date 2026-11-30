@@ -397,7 +397,7 @@ pub(crate) mod seam {
         })
     }
 
-    /// Run the real launch, including its normal and ambiguous error exits.
+    /// Run the real launch and inject an error at the named submitting HIP call.
     /// Each injected device failure needs a fresh map because the error is sticky.
     pub(crate) fn check_device_launch<T>(
         context: &'static str,
@@ -406,24 +406,26 @@ pub(crate) mod seam {
         launch: impl Fn() -> Result<T, HipError>,
     ) {
         let _guard = lock_retention_tests();
-        for launch_error in [false, true] {
-            let intermediate = if launch_error { 0 } else { intermediate_waits };
+        for failure_context in [None, Some(context)] {
+            let intermediate = if failure_context.is_some() {
+                0
+            } else {
+                intermediate_waits
+            };
             for fail_at in std::iter::once(None).chain((0..=intermediate).map(Some)) {
                 let wait_error = fail_at.is_some();
                 super::super::device::with_test_devices(Default::default(), || {
                     start_recording();
-                    LAUNCH_ERROR.with(|next| next.set(launch_error.then_some(context)));
+                    LAUNCH_ERROR.with(|next| next.set(failure_context));
                     let expected_waits = fail_at.unwrap_or(intermediate) + 1;
                     if let Some(index) = fail_at {
                         allow_real_waits_before_injection(index);
                         fail_next_wait(injected_failure());
                     }
                     let outcome = launch().err();
-                    let expected = if launch_error {
-                        Some(HipError::Hip { code: 98, context })
-                    } else {
-                        wait_error.then(injected_failure)
-                    };
+                    let expected = failure_context
+                        .map(|context| HipError::Hip { code: 98, context })
+                        .or_else(|| wait_error.then(injected_failure));
                     assert_eq!(outcome, expected, "{context}");
                     assert_eq!(wait_count(), expected_waits, "{context}");
                     if wait_error {

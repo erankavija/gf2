@@ -34,8 +34,7 @@ pub fn device_mem_info() -> Result<(usize, usize), HipError> {
     }
 }
 
-/// Returns the free / total device memory (bytes) for `device_id`.
-///
+/// Returns the calling host thread's current HIP device index.
 pub(super) fn current_device() -> Result<i32, HipError> {
     let mut current = 0;
     // SAFETY: HIP writes the current device index to a valid out-pointer.
@@ -43,6 +42,8 @@ pub(super) fn current_device() -> Result<i32, HipError> {
     Ok(current)
 }
 
+/// Returns the free / total device memory (bytes) for `device_id`.
+///
 /// Selects `device_id` around the query and restores the device that was
 /// current even when the query fails; if the initial `hipGetDevice` fails, no
 /// device switch is performed.
@@ -169,10 +170,10 @@ impl Drop for Storage {
 
 /// An RAII device allocation of `len` values of type `T`.
 ///
-/// The last owner frees the `hipMalloc` allocation with `hipFree`, unless a
-/// failed stream wait retained it. `T`
-/// must be `Copy` and plain-old-data (no destructor is run on device elements;
-/// the host never constructs a `T` in the device buffer).
+/// The last owner frees the `hipMalloc` allocation with `hipFree` unless a
+/// failed stream or device wait retains it. `T` must be `Copy` and plain-old-data
+/// (no destructor is run on device elements; the host never constructs a `T`
+/// in the device buffer).
 pub struct DeviceBuffer<T> {
     owner: Option<Owner>,
     ptr: *mut c_void,

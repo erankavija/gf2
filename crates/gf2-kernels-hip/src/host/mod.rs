@@ -5,9 +5,9 @@
 //! Every `unsafe` FFI call sits behind a wrapper with a `// SAFETY:` comment;
 //! the wrappers are safe except the asynchronous pinned copies, whose
 //! `# Safety` sections state what the caller owes until the stream drains.
-//! Safe stream paths transfer that obligation to the stream. Streams own the
-//! allocations their queued work can touch. A failed wait retains every
-//! allocation pending on that stream and prevents its reuse.
+//! Explicit streams and per-device default-stream state own the allocations
+//! their queued work can touch. A failed stream wait or device wait retains the
+//! allocations pending in the corresponding state and prevents their reuse.
 //!
 //! [`HipStream`]: streams::HipStream
 //! [`HipStreamPool`]: streams::HipStreamPool

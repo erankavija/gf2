@@ -1912,6 +1912,13 @@ mod dispatch_completion_tests {
     }
 
     #[test]
+    fn default_permanent_retains_operands_after_first_copy_error() {
+        seam::check_device_launch("hipMemcpy H2D", 2, 0, || {
+            super::permanent_gf3_batch_dispatch(&[0], 1, 1)
+        });
+    }
+
+    #[test]
     fn default_gf5_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch(
             "compute_permanent_gf5_batch",
@@ -1924,6 +1931,7 @@ mod dispatch_completion_tests {
     #[test]
     fn default_gf7_waits_on_every_exit() {
         use gf2_kernels_simd::bipedal::packed7::{ADD7_LUT, MUL7_LUT, SUB7_LUT};
+        // hipMemcpyToSymbol writes device-global LUTs that other GF(7) tests read.
         assert_eq!(
             super::init_permanent_gf7_from_slices(&ADD7_LUT, &SUB7_LUT, &MUL7_LUT),
             0
