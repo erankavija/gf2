@@ -38,6 +38,10 @@ use std::ffi::c_void;
 use std::ptr;
 
 /// Error type for HIP operations.
+///
+/// If a fatal enqueue error is followed by a failed cleanup wait, the call
+/// returns the enqueue error. The wait failure permanently leaks the guarded
+/// allocations, and later safe calls using them return that wait error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HipError {
     /// A HIP API call failed with a non-zero `hipError_t` code.

@@ -740,10 +740,10 @@ impl MicroInput {
 ///
 /// # Errors
 ///
-/// Returns the HIP error from stream creation, allocation, upload, launch,
+/// Returns the [`HipError`] from stream creation, allocation, upload, launch,
 /// synchronization, or event timing.
-/// A failed stream wait permanently leaks the private HIP allocations and
-/// returns the wait error. Later calls allocate fresh storage.
+/// A failed stream wait permanently leaks the private HIP allocations.
+/// Later calls allocate fresh storage.
 pub fn measure_gray_update_kernel(
     field: PermanentField,
     operand: GrayUpdateOperand<'_>,
@@ -984,10 +984,10 @@ pub struct HorizontalProductTimings {
 ///
 /// # Errors
 ///
-/// Returns HIP errors from stream creation, allocation, upload, launch,
+/// Returns the [`HipError`] from stream creation, allocation, upload, launch,
 /// synchronization, output download, or event timing.
-/// A failed stream wait permanently leaks the private HIP allocations and
-/// returns the wait error. Later calls allocate fresh storage.
+/// A failed stream wait permanently leaks the private HIP allocations.
+/// Later calls allocate fresh storage.
 pub fn measure_horizontal_product_kernel(
     circuit: HorizontalProductCircuit,
     values: &[u8],
@@ -1625,7 +1625,7 @@ impl InstrumentedPermanentDispatch<'_> {
 ///
 /// # Errors
 ///
-/// Returns the HIP error from allocation, an enqueue, or event creation; after
+/// Returns the [`HipError`] from allocation, an enqueue, or event creation; after
 /// an enqueue it waits for `stream` first, and a failed wait is returned in
 /// place of a recoverable error. A failed wait permanently leaks the private
 /// allocations and prevents further access to them. Later calls use fresh storage.

@@ -316,15 +316,22 @@ impl GpuChaChaAwgn {
         Ok(())
     }
 
-    /// Enqueues the noise kernel for `n_samples` samples on `stream` and
-    /// returns without synchronizing or copying back; the samples stay in the
-    /// device buffer.
+    /// Enqueues a kernel that reads the generator's device key and writes
+    /// `n_samples` lanes of its device output. The kernel can still be running
+    /// when this call returns. The caller must wait on `stream` with
+    /// [`HipStream::synchronize`] before using the generator on another
+    /// stream or dropping it.
+    ///
+    /// If that later wait fails, this enqueue leaves both allocations owned
+    /// by the generator. Dropping it can free storage still in use. Keep the
+    /// generator alive and unused if completion cannot be confirmed. The safe
+    /// layer does not retain them for the caller (`@/issue/95bdee56`).
     ///
     /// # Errors
     ///
-    /// Returns [`HipError`] if the kernel fails to launch.
-    /// A failed stream wait permanently leaks the generator's in-flight buffers.
-    /// Later launches using this generator return the recorded failure.
+    /// Returns the launch error or the recorded wait error if a previous
+    /// [`noise_samples_into_on_stream`](Self::noise_samples_into_on_stream)
+    /// call permanently retained this generator's buffers.
     ///
     /// # Panics
     ///
@@ -428,6 +435,61 @@ mod tests {
             .expect("stream-ordered noise");
         crate::host::completion::seam::assert_waited_on(&stream);
         assert!(stream.is_idle().expect("query stream"));
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn noise_on_stream_unwind_after_copy_waits_before_free() {
+        use crate::host::completion::seam;
+
+        let stream = &HipStream::new().unwrap();
+        let gen = GpuChaChaAwgn::new(42, 0, 1).unwrap();
+        let mut scratch = gen.new_stream_scratch().unwrap();
+        let allocations = [
+            gen.d_key.allocation(),
+            gen.d_out.allocation(),
+            scratch.out.allocation(),
+        ];
+        seam::panic_after_copy();
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            gen.noise_samples_into_on_stream(0, &mut [0.0], stream, &mut scratch)
+        }));
+        let panic = unwind.expect_err("copy seam must unwind through the entry point");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"injected panic after copy")
+        );
+        seam::assert_completed_copies();
+        seam::assert_waited_on(stream);
+        for allocation in allocations.into_iter().flatten() {
+            assert_eq!(seam::free_count(allocation), 1);
+        }
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn noise_on_stream_returns_fatal_enqueue_error_then_wait_error_on_reuse() {
+        use crate::host::completion::seam;
+
+        let stream = HipStream::new().unwrap();
+        let gen = GpuChaChaAwgn::new(42, 0, 1).unwrap();
+        let mut scratch = gen.new_stream_scratch().unwrap();
+        let enqueue = HipError::Hip {
+            code: 98,
+            context: "injected enqueue failure",
+        };
+        seam::fail_after_copy(enqueue.clone());
+        seam::fail_next_wait(seam::injected_failure());
+        assert_eq!(
+            gen.noise_samples_into_on_stream(0, &mut [0.0], &stream, &mut scratch),
+            Err(enqueue)
+        );
+        assert_eq!(
+            gen.noise_samples_into_on_stream(0, &mut [0.0], &stream, &mut scratch),
+            Err(seam::injected_failure())
+        );
+        drop((gen, scratch));
+        seam::assert_copies_retained();
     }
 
     #[cfg(feature = "hip")]

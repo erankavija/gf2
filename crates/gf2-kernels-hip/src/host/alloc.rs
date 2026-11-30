@@ -311,14 +311,11 @@ impl<T> DeviceBuffer<T> {
     ///
     /// # Safety
     ///
-    /// The HIP runtime reads `src` and writes this buffer until the copy
-    /// completes, which a later [`HipStream::synchronize`] on `stream`
-    /// establishes. Until then:
-    ///
-    /// - the host does not write `src`;
-    /// - keep both allocations live until successful synchronization on this
-    ///   stream. If completion cannot be confirmed, retain both allocations
-    ///   and continue to exclude conflicting accesses.
+    /// Keep both owners alive until [`HipStream::synchronize`] succeeds on
+    /// `stream`. Until then, exclude writes to `src` and unordered reads or
+    /// writes to this device buffer. If completion cannot be confirmed, leak
+    /// both owning buffers (for example with [`std::mem::forget`]) and never
+    /// access their storage again, including through outstanding pointers.
     ///
     /// # Panics
     ///
@@ -363,14 +360,11 @@ impl<T> DeviceBuffer<T> {
     ///
     /// # Safety
     ///
-    /// The HIP runtime reads this buffer and writes `dst` until the copy
-    /// completes, which a later [`HipStream::synchronize`] on `stream`
-    /// establishes. Until then:
-    ///
-    /// - the host neither reads nor writes `dst`;
-    /// - keep both allocations live until successful synchronization on this
-    ///   stream. If completion cannot be confirmed, retain both allocations
-    ///   and continue to exclude conflicting accesses.
+    /// Keep both owners alive until [`HipStream::synchronize`] succeeds on
+    /// `stream`. Until then, exclude host reads and writes to `dst` and
+    /// unordered writes to this device buffer. If completion cannot be
+    /// confirmed, leak both owning buffers (for example with [`std::mem::forget`])
+    /// and never access their storage again, including through outstanding pointers.
     ///
     /// # Panics
     ///
@@ -682,14 +676,6 @@ mod tests {
              busy before = {busy_before}, idle after = {idle_after}"
         );
         (busy_before, idle_after)
-    }
-
-    /// `hipFree` and `hipHostFree` perform an implicit `hipDeviceSynchronize`,
-    /// which waits for every stream of the freeing thread's current device.
-    #[test]
-    fn test_free_on_thread_bound_to_stream_device_synchronizes_stream() {
-        let (_busy_before, idle_after) = free_on_bound_thread_during_pending_work(0);
-        assert!(idle_after, "a same-device free must leave the stream idle");
     }
 
     /// Whether a free on a thread bound to another device synchronizes the

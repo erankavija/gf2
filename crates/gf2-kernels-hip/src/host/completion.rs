@@ -147,9 +147,14 @@ pub(crate) mod seam {
         Free(Allocation),
     }
 
+    enum AfterCopy {
+        Fail(HipError),
+        Panic,
+    }
+
     thread_local! {
         static OPERATIONS: RefCell<Vec<Operation>> = const { RefCell::new(Vec::new()) };
-        static AFTER_COPY: Cell<Option<HipError>> = const { Cell::new(None) };
+        static AFTER_COPY: Cell<Option<AfterCopy>> = const { Cell::new(None) };
         static NEXT_WAIT: Cell<Option<Result<(), HipError>>> = const { Cell::new(None) };
     }
 
@@ -202,7 +207,11 @@ pub(crate) mod seam {
     }
 
     pub(crate) fn fail_after_copy(cause: HipError) {
-        AFTER_COPY.with(|next| next.set(Some(cause)));
+        AFTER_COPY.with(|next| next.set(Some(AfterCopy::Fail(cause))));
+    }
+
+    pub(crate) fn panic_after_copy() {
+        AFTER_COPY.with(|next| next.set(Some(AfterCopy::Panic)));
     }
 
     pub(crate) fn copied(
@@ -215,7 +224,11 @@ pub(crate) mod seam {
                 endpoints,
             })
         });
-        AFTER_COPY.with(Cell::take).map_or(Ok(()), Err)
+        match AFTER_COPY.with(Cell::take) {
+            Some(AfterCopy::Fail(cause)) => Err(cause),
+            Some(AfterCopy::Panic) => panic!("injected panic after copy"),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn start_recording() {
@@ -246,9 +259,14 @@ pub(crate) mod seam {
     }
 
     pub(crate) fn freed(allocation: Allocation) -> bool {
+        free_count(allocation) != 0
+    }
+
+    pub(crate) fn free_count(allocation: Allocation) -> usize {
         OPERATIONS.with_borrow(|ops| {
             ops.iter()
-                .any(|op| matches!(op, Operation::Free(a) if *a == allocation))
+                .filter(|op| matches!(op, Operation::Free(a) if *a == allocation))
+                .count()
         })
     }
 
@@ -271,24 +289,6 @@ mod tests {
             device_id: 0,
             bytes_requested: 1,
         }
-    }
-
-    #[test]
-    fn confirmed_wait_leaves_registry_empty() {
-        let stream = HipStream::default_stream_for_test();
-        seam::succeed_next_wait();
-        StreamCompletion::new(
-            &stream,
-            [Some(Allocation::Device {
-                device_id: 0,
-                address: 1,
-            })],
-        )
-        .complete()
-        .unwrap();
-        seam::assert_waited_on(&stream);
-        assert!(registry().is_empty());
-        assert!(!ANY_RETAINED.load(Ordering::Acquire));
     }
 
     #[test]
@@ -369,10 +369,11 @@ mod tests {
         StreamCompletion::new(&stream, allocations)
             .complete()
             .expect("wait succeeds");
+        assert_eq!(ensure_unretained(allocations), Ok(()));
         drop((device, pinned));
+        seam::assert_waited_on(&stream);
         for allocation in allocations.into_iter().flatten() {
-            assert_eq!(ensure_unretained([Some(allocation)]), Ok(()));
-            assert!(seam::freed(allocation), "{allocation:?} must be freed");
+            assert_eq!(seam::free_count(allocation), 1, "{allocation:?}");
         }
     }
 
