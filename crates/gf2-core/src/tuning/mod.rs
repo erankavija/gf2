@@ -1170,6 +1170,26 @@ impl Default for MontgomeryGemm {
     }
 }
 
+/// Route preference for GF(251) GEMM. Format-2 profiles encode the
+/// discriminant as `gemm.gf251_route`. Omission defaults to [`Self::Auto`].
+///
+/// Explicit routes apply to nonempty products when their SIMD kernel is
+/// available. If a requested kernel is unavailable, dispatch tries the
+/// byte-lane baseline and then defers to the portable product.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gf251GemmRoute {
+    /// Select the f32 cascade within the baked window when available, and
+    /// otherwise select the byte-lane baseline when available.
+    #[default]
+    Auto = 0,
+    /// Use the tabled f32/FMA cascade at any eligible shape (route A).
+    F32Cascade = 1,
+    /// Use the pure-integer panel kernel at any eligible shape (route C).
+    IntegerPanel = 2,
+    /// Use the byte-lane row-panel baseline at any eligible shape.
+    ByteLaneBaseline = 3,
+}
+
 /// Route preference for an owned product with a skinny output.
 /// Profiles encode it by its discriminant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1354,6 +1374,7 @@ pub struct GemmSelectors {
     winograd_min_dim: usize,
     panel_parallel_min_products: usize,
     montgomery: MontgomeryGemm,
+    gf251_route: Gf251GemmRoute,
     skinny_output: SkinnyOutputGemm,
     panel_parallel_batch_cap: Option<NonZeroUsize>,
     panel_parallel_min_vector_chunks: Option<usize>,
@@ -1421,6 +1442,18 @@ impl GemmSelectors {
     /// Returns the wide Montgomery product's backend and packing parameters.
     pub fn montgomery(&self) -> MontgomeryGemm {
         self.montgomery
+    }
+
+    /// Sets the GF(251) product route.
+    #[must_use]
+    pub fn with_gf251_route(mut self, route: Gf251GemmRoute) -> Self {
+        self.gf251_route = route;
+        self
+    }
+
+    /// Returns the configured GF(251) product route.
+    pub fn gf251_route(&self) -> Gf251GemmRoute {
+        self.gf251_route
     }
 
     /// Sets the route, admission, and slab overrides for skinny-output products.
@@ -1906,6 +1939,7 @@ impl CoreSelectors {
             winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
             panel_parallel_min_products: 2,
             montgomery: MontgomeryGemm::STRUCTURAL,
+            gf251_route: Gf251GemmRoute::Auto,
             skinny_output: SkinnyOutputGemm::STRUCTURAL,
             panel_parallel_batch_cap: None,
             panel_parallel_min_vector_chunks: None,
@@ -2118,6 +2152,7 @@ impl CorePresence {
     const SPARSE_MATMUL_ROUTE: u64 = 1 << 56;
     const M4RM_PARALLEL_MIN_WORKER_BYTES: u64 = 1 << 58;
     const SKINNY_OUTPUT: u64 = 1 << 59;
+    const GF251_ROUTE: u64 = 1 << 60;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -2149,6 +2184,9 @@ impl CorePresence {
         }
         if !gemm.skinny_output.is_structural() {
             presence.fields |= Self::SKINNY_OUTPUT;
+        }
+        if !matches!(gemm.gf251_route, Gf251GemmRoute::Auto) {
+            presence.fields |= Self::GF251_ROUTE;
         }
         if m4rm.parallel_min_worker_bytes.is_some() {
             presence.fields |= Self::M4RM_PARALLEL_MIN_WORKER_BYTES;
@@ -2497,6 +2535,19 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             digit_width: section_optional(gemm.montgomery_digit_width)?
                 .and_then(std::num::NonZeroU32::new),
         })
+        .with_gf251_route(match section_optional(gemm.gf251_route)?.unwrap_or(0) {
+            0 => Gf251GemmRoute::Auto,
+            1 => Gf251GemmRoute::F32Cascade,
+            2 => Gf251GemmRoute::IntegerPanel,
+            3 => Gf251GemmRoute::ByteLaneBaseline,
+            value => {
+                return Err(SectionError::SelectorOutOfRange {
+                    family: "gemm",
+                    field: "gf251_route",
+                    value,
+                });
+            }
+        })
         .with_skinny_output(SkinnyOutputGemm {
             route: match section_optional(gemm.skinny_output_route)?.unwrap_or(0) {
                 0 => SkinnyOutputRoute::Auto,
@@ -2840,6 +2891,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
             panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
+            gf251_route => CorePresence::GF251_ROUTE,
             skinny_output_route => CorePresence::SKINNY_OUTPUT,
             skinny_output_min_rows => CorePresence::SKINNY_OUTPUT,
             skinny_output_min_inner => CorePresence::SKINNY_OUTPUT,
@@ -3002,6 +3054,7 @@ fn encode_core_body(
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
             "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
+            "gf251_route" => CorePresence::GF251_ROUTE => selectors.gemm.gf251_route as usize,
             "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
             "skinny_output_min_rows" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_rows.map_or(0, NonZeroUsize::get),
             "skinny_output_min_inner" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_inner.map_or(0, NonZeroUsize::get),
@@ -3299,6 +3352,7 @@ struct JsonGemm {
     panel_parallel_batch_cap: Present<usize>,
     panel_parallel_min_vector_chunks: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
+    gf251_route: Present<u64>,
     skinny_output_route: Present<u64>,
     skinny_output_min_rows: Present<usize>,
     skinny_output_min_inner: Present<usize>,

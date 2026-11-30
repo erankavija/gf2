@@ -1,18 +1,13 @@
 //! Production-dispatch parity for prime-field GEMM: the public `gemm` entry
-//! point, with the route-A debug switch at its `false` default, agrees with a
-//! scalar reference at boundary widths and at n = 512, 1024 and 4096.
+//! point with structural routing agrees with a scalar reference at boundary
+//! widths and at n = 512, 1024 and 4096.
 
 #![cfg(feature = "simd")]
 
 use gf2_core::bench_seed::fp_matrix_from_seed;
 use gf2_core::field::matrix::gemm;
-use gf2_core::gfp::simd_ops::set_route_a_gf251_enabled;
 use gf2_core::gfp::Fp;
 use proptest::prelude::*;
-use std::sync::Mutex;
-
-// The switch is process-wide; tests serialise their set/restore pairs.
-static DISPATCH_MUTEX: Mutex<()> = Mutex::new(());
 
 /// Scalar reference `C = A · B`, returned row-major.
 fn naive_gemm_gf<const Q: u64>(
@@ -49,10 +44,7 @@ fn check_production_vs_scalar<const Q: u64>(
     let a_mat = fp_matrix_from_seed::<Q>(m, k, seed_a);
     let b_mat = fp_matrix_from_seed::<Q>(k, n, seed_b);
 
-    let _guard = DISPATCH_MUTEX.lock().unwrap();
-    set_route_a_gf251_enabled(false);
     let c_prod = gemm(&a_mat, &b_mat);
-    set_route_a_gf251_enabled(false);
 
     let c_scalar = naive_gemm_gf::<Q>(&a_mat, &b_mat, m, k, n);
 

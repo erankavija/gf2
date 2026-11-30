@@ -7,6 +7,10 @@ use gf2_core::alg::m4rm::multiply;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
 use gf2_core::matrix::BitMatrix;
+use gf2_core::tuning::{
+    self, CompiledProfileProvenance, CoreSelectors, CoreTuning, Gf251GemmRoute, PreparedEnvelope,
+    ProfileId,
+};
 
 #[path = "common/seed.rs"]
 mod seed;
@@ -262,15 +266,27 @@ fn bench_gemm_fp_241(c: &mut Criterion) {
     );
 }
 
+fn install_gf251_benchmark_route() {
+    let route = if std::env::var("GF2_GF251_ROUTE_A").as_deref() == Ok("1") {
+        Gf251GemmRoute::F32Cascade
+    } else if std::env::var("GF2_GF251_ROUTE_C").as_deref() == Ok("1") {
+        Gf251GemmRoute::IntegerPanel
+    } else {
+        return;
+    };
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_gf251_route(route);
+    let id = ProfileId::parse("fieldmatrix-gemm").unwrap();
+    let prepared =
+        PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })
+            .insert(CoreTuning::from_selectors(selectors))
+            .unwrap()
+            .build()
+            .unwrap();
+    tuning::install(prepared).unwrap();
+}
+
 fn bench_gemm_fp_251(c: &mut Criterion) {
-    let route_a = std::env::var("GF2_GF251_ROUTE_A")
-        .map(|v| v == "1")
-        .unwrap_or(false);
-    let route_c = std::env::var("GF2_GF251_ROUTE_C")
-        .map(|v| v == "1")
-        .unwrap_or(false);
-    gf2_core::gfp::simd_ops::set_route_a_gf251_enabled(route_a);
-    gf2_core::gfp::simd_ops::set_route_c_gf251_enabled(route_c);
     bench_square::<gf2_core::gfp::Fp<PRIME_251>, _>(
         c,
         "gemm/Fp_251",
@@ -285,9 +301,6 @@ fn bench_gemm_fp_251(c: &mut Criterion) {
         RECT_SHAPES,
         fp_matrix_from_seed::<PRIME_251>,
     );
-    // The route toggles are process-wide: restore the default for later groups.
-    gf2_core::gfp::simd_ops::set_route_a_gf251_enabled(false);
-    gf2_core::gfp::simd_ops::set_route_c_gf251_enabled(false);
 }
 
 fn bench_gemm_fp_65521(c: &mut Criterion) {
@@ -642,6 +655,7 @@ fn main() {
             emit_extension::<Conway32>(smoke);
         }
         _ => {
+            install_gf251_benchmark_route();
             gemm_benches();
             Criterion::default().configure_from_args().final_summary();
         }

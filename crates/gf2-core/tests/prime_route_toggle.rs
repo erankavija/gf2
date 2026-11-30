@@ -1,47 +1,55 @@
-//! Toggle observation for the prime-field GEMM route reporter: the reported
-//! route follows the GF(251) route-A debug switch. The switch is a
-//! process-wide `AtomicBool`, so this binary holds exactly one test.
+//! GF(251) route reporting with structural and installed GEMM preferences.
 #![cfg(all(feature = "simd", not(gf2_tuning_baked)))]
 
-use gf2_core::gfp::simd_ops::{prime_gemm_route, set_route_a_gf251_enabled, PrimeGemmRoute};
-use gf2_core::tuning::CoreTuning;
+use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+use gf2_core::tuning::{CoreTuning, Gf251GemmRoute};
 
-#[test]
-fn the_route_a_switch_moves_gf251_below_the_column_bound() {
-    const M: usize = 64;
-    const K: usize = 64;
-    let below = CoreTuning::CONSERVATIVE
-        .prime_route()
-        .f32_min_cols()
-        .checked_sub(1)
-        .expect("the bound admits a cell below it");
+#[path = "support/core_tuning.rs"]
+mod support;
 
-    let untoggled = prime_gemm_route::<251>(M, K, below);
-    assert!(
-        !untoggled.is_f32_cascade(),
-        "below the column bound the production default is not the cascade"
-    );
+fn check_route(preference: Gf251GemmRoute) {
+    support::install_gf251_route(preference);
 
-    set_route_a_gf251_enabled(true);
-    let toggled = prime_gemm_route::<251>(M, K, below);
-    set_route_a_gf251_enabled(false);
-
-    if toggled.is_f32_cascade() {
-        // The switch forces route A at any width when the kernel is present.
-        assert_eq!(toggled, PrimeGemmRoute::F32CascadeTabled);
+    let baseline = if gf2_kernels_simd::fp_small::detect().is_some() {
+        PrimeGemmRoute::ByteLaneBaseline
     } else {
-        // Without the f32 kernel the dispatcher falls through the route-A
-        // arm exactly as it does untoggled.
-        assert_eq!(
-            toggled, untoggled,
-            "this host registers no f32 cascade kernel, so the switch cannot \
-             move the arm"
-        );
-    }
+        PrimeGemmRoute::Deferred
+    };
+    let f32_available = gf2_kernels_simd::fp_small_f32::detect().is_some();
+    let panel_available = gf2_kernels_simd::fp_small_panel::detect().is_some();
+    let bound = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
 
+    for n in [bound - 1, bound, bound + 1] {
+        let expected = match preference {
+            Gf251GemmRoute::Auto if n >= bound && f32_available => PrimeGemmRoute::F32CascadeTabled,
+            Gf251GemmRoute::F32Cascade if f32_available => PrimeGemmRoute::F32CascadeTabled,
+            Gf251GemmRoute::IntegerPanel if panel_available => PrimeGemmRoute::U8Panel,
+            _ => baseline,
+        };
+        assert_eq!(prime_gemm_route::<251>(64, 64, n), expected, "{n} columns");
+        assert_eq!(prime_gemm_route::<241>(64, 64, n), baseline);
+    }
     assert_eq!(
-        prime_gemm_route::<251>(M, K, below),
-        untoggled,
-        "restoring the switch restores the production arm"
+        prime_gemm_route::<251>(64, 0, bound),
+        PrimeGemmRoute::Deferred
     );
 }
+
+support::fresh_tuning_test!(
+    gf251_auto,
+    {
+        check_route(Gf251GemmRoute::Auto);
+    },
+    gf251_f32_cascade,
+    {
+        check_route(Gf251GemmRoute::F32Cascade);
+    },
+    gf251_integer_panel,
+    {
+        check_route(Gf251GemmRoute::IntegerPanel);
+    },
+    gf251_byte_lane_baseline,
+    {
+        check_route(Gf251GemmRoute::ByteLaneBaseline);
+    }
+);

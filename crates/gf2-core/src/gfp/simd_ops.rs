@@ -13,6 +13,8 @@ use super::Fp;
 #[cfg(feature = "simd")]
 use crate::field::FiniteField;
 use crate::field::PlePanelLane;
+#[cfg(feature = "simd")]
+use crate::tuning::Gf251GemmRoute;
 #[cfg(all(feature = "simd", not(verify_lean)))]
 use crate::tuning::{self, SkinnyOutputParams};
 #[cfg(feature = "simd")]
@@ -587,7 +589,7 @@ const F32_MIN_COLS_SELECTED: usize = crate::tuning::baked::F32_MIN_COLS;
 #[cfg(all(feature = "simd", not(gf2_tuning_baked)))]
 const F32_MIN_COLS_SELECTED: usize = F32_MIN_COLS;
 
-/// Per-(P, m, k, n) Candidate-F / route-A selector.
+/// Per-(P, m, k, n) automatic f32 cascade selector.
 ///
 /// Returns `true` when the f32 cascade is the default arm for this
 /// (prime, size) cell. The two bounds come from the tuning profile's
@@ -602,64 +604,7 @@ const fn select_f32_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
 }
 
 #[cfg(all(feature = "simd", any(test, feature = "test-support")))]
-use std::sync::atomic::AtomicUsize;
-#[cfg(feature = "simd")]
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Process-wide debug switch forcing GF(251) GEMM onto the route-A f32/FMA
-/// cascade; set through [`set_route_a_gf251_enabled`].
-#[cfg(feature = "simd")]
-static ROUTE_A_GF251_ENABLED: AtomicBool = AtomicBool::new(false);
-
-/// Sets the runtime debug switch that forces every GF(251) GEMM call onto
-/// route A (the f32-FMA cascade with lookup-table pack / unpack and
-/// vectorized AVX2 Barrett output reduction).
-///
-/// With the switch `false` (default), GF(251) still takes route A in the
-/// cells `select_f32_path` admits (`n ≥ 512` at the default thresholds).
-/// The flag is a process-wide `AtomicBool`: restore `false` after use to
-/// avoid cross-test interference. Primes other than 251 ignore it.
-#[cfg(feature = "simd")]
-pub fn set_route_a_gf251_enabled(enabled: bool) {
-    ROUTE_A_GF251_ENABLED.store(enabled, Ordering::Relaxed);
-}
-
-#[cfg(feature = "simd")]
-#[inline]
-fn route_a_gf251_enabled<const P: u64>() -> bool {
-    if P != 251 {
-        return false;
-    }
-    ROUTE_A_GF251_ENABLED.load(Ordering::Relaxed)
-}
-
-/// Process-wide debug switch for the route-C GF(251) pure-integer
-/// panelized micro-kernel (`@/citation/GotoGeijn2008`); set through
-/// [`set_route_c_gf251_enabled`]. If both switches are on for `P == 251`,
-/// route A wins (the dispatch checks route A first).
-#[cfg(feature = "simd")]
-static ROUTE_C_GF251_ENABLED: AtomicBool = AtomicBool::new(false);
-
-/// Sets the runtime debug switch that opts GF(251) GEMM calls into the
-/// route-C pure-integer panelized micro-kernel
-/// (`crate::simd::maybe_fp_small_panel`, `@/citation/GotoGeijn2008`).
-///
-/// The switch applies to the `P == 251` cells that route A's guard in
-/// `prime_gemm_select` leaves. The flag is a process-wide `AtomicBool`:
-/// restore `false` after use to avoid cross-test interference.
-#[cfg(feature = "simd")]
-pub fn set_route_c_gf251_enabled(enabled: bool) {
-    ROUTE_C_GF251_ENABLED.store(enabled, Ordering::Relaxed);
-}
-
-#[cfg(feature = "simd")]
-#[inline]
-fn route_c_gf251_enabled<const P: u64>() -> bool {
-    if P != 251 {
-        return false;
-    }
-    ROUTE_C_GF251_ENABLED.load(Ordering::Relaxed)
-}
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Whole-gemm fast path for `P ≤ 251`. Packs `a` (`m × k` row-major) and
 /// `b_t` (`n × k` row-major, already transposed by the caller), runs the arm
@@ -1462,7 +1407,7 @@ pub enum PrimeGemmRoute {
     /// The f64-FMA cascade in `fp_medium_f64_try_gemm`.
     F64Cascade,
     /// Route C's pure-integer panelized micro-kernel for GF(251), reachable
-    /// only through [`set_route_c_gf251_enabled`].
+    /// through [`Gf251GemmRoute::IntegerPanel`].
     U8Panel,
     /// Candidate C's byte-lane row-panel kernel, the small-prime baseline.
     ByteLaneBaseline,
@@ -1509,25 +1454,10 @@ impl PrimeGemmRoute {
 /// Selects the prime-field GEMM arm for `Fp<P>` at output shape `m × n` with
 /// inner dimension `k`.
 ///
-/// The small- and medium-prime dispatchers match on this selector. It checks:
-///
-/// 1. the degenerate-shape guard both dispatchers apply before selecting;
-/// 2. the eligibility windows `fp_small_enabled` and `fp_medium_eligible`;
-/// 3. within the small window — route A's guard (the
-///    [`set_route_a_gf251_enabled`] switch or the window predicate at
-///    `P == 251`), then route C's switch, then Candidate F's window predicate,
-///    then Candidate C;
-/// 4. within the medium window — [`select_f64_path`], then the u16 panel.
-///
-/// Every step that names a kernel also consults that kernel's registration in
-/// [`crate::simd`], because a dispatcher whose kernel is absent falls through
-/// to the next arm rather than running the one its predicate named.
-///
-/// The window predicates [`select_f32_path`] and [`select_f64_path`] take
-/// their bounds from the tuning profile's `prime_route.f32_min_prime`,
-/// `prime_route.f32_min_cols` and `prime_route.f64_min_cols` fields, baked at
-/// compile time; the rest of the chain is runtime state, so the selected arm
-/// depends on the host's detected kernels and on the current switch settings.
+/// For GF(251), resolve the installed [`Gf251GemmRoute`] preference after the
+/// nonempty shape check. The automatic f32 and f64 cascade windows use the
+/// baked `prime_route` bounds. An unavailable kernel falls through to the
+/// corresponding integer baseline, then to the caller's portable path.
 #[cfg(feature = "simd")]
 #[must_use]
 pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
@@ -1537,15 +1467,22 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 
     if fp_small_enabled::<P>() {
         let f32_selected = select_f32_path::<P>(m, k, n);
-        if (route_a_gf251_enabled::<P>() || (f32_selected && P == 251))
-            && crate::simd::maybe_fp_small_f32().is_some()
-        {
-            return PrimeGemmRoute::F32CascadeTabled;
-        }
-        if route_c_gf251_enabled::<P>() && crate::simd::maybe_fp_small_panel().is_some() {
-            return PrimeGemmRoute::U8Panel;
-        }
-        if f32_selected && crate::simd::maybe_fp_small_f32().is_some() {
+        if P == 251 {
+            let route = crate::tuning::active().gemm().gf251_route();
+            let use_f32 = match route {
+                Gf251GemmRoute::Auto => f32_selected,
+                Gf251GemmRoute::F32Cascade => true,
+                Gf251GemmRoute::IntegerPanel | Gf251GemmRoute::ByteLaneBaseline => false,
+            };
+            if use_f32 && crate::simd::maybe_fp_small_f32().is_some() {
+                return PrimeGemmRoute::F32CascadeTabled;
+            }
+            if route == Gf251GemmRoute::IntegerPanel
+                && crate::simd::maybe_fp_small_panel().is_some()
+            {
+                return PrimeGemmRoute::U8Panel;
+            }
+        } else if f32_selected && crate::simd::maybe_fp_small_f32().is_some() {
             return PrimeGemmRoute::F32CascadeDirect;
         }
         return if crate::simd::maybe_fp_small().is_some() {
@@ -1574,8 +1511,8 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 ///
 /// Uses the execution selectors for the small-, medium-, Mersenne31 and
 /// Montgomery-prime kernels. The small and medium windows are baked at
-/// compile time. Mersenne31 and wide Montgomery products use the installed
-/// GEMM tuning and detected ISA.
+/// compile time. GF(251), Mersenne31 and wide Montgomery products also use
+/// the installed GEMM tuning and detected ISA.
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {

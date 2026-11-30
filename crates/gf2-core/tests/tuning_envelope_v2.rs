@@ -989,6 +989,46 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
 }
 
 #[test]
+fn gf251_gemm_route_round_trips_as_an_optional_selector() {
+    use gf2_core::tuning::Gf251GemmRoute;
+
+    for (json, route) in [
+        (r#"{"gemm":{"row_tile":32}}"#, Gf251GemmRoute::Auto),
+        (r#"{"gemm":{"gf251_route":0}}"#, Gf251GemmRoute::Auto),
+        (r#"{"gemm":{"gf251_route":1}}"#, Gf251GemmRoute::F32Cascade),
+        (
+            r#"{"gemm":{"gf251_route":2}}"#,
+            Gf251GemmRoute::IntegerPanel,
+        ),
+        (
+            r#"{"gemm":{"gf251_route":3}}"#,
+            Gf251GemmRoute::ByteLaneBaseline,
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(section.gemm().gf251_route(), route);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_gf251_route(route);
+        let programmatic = CoreTuning::from_selectors(selectors);
+        let encoded = CoreTuningCodec::encode_body(&programmatic).unwrap();
+        assert_eq!(CoreTuningCodec::decode_body(encoded).unwrap(), programmatic);
+    }
+
+    let invalid = serde_json::from_str(r#"{"gemm":{"gf251_route":4}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(invalid),
+        Err(SectionError::SelectorOutOfRange {
+            family: "gemm",
+            field: "gf251_route",
+            value: 4,
+        })
+    ));
+}
+
+#[test]
 fn panel_gemm_selectors_round_trip_independently() {
     use std::num::NonZeroUsize;
 
