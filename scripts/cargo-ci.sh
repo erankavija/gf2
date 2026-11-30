@@ -299,6 +299,15 @@ run_step cargo-features-self-test sh scripts/cargo-features.test.sh
 run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
+# These fixtures exercise benchmark wrappers and the window runner without
+# touching the host clock, host lock, or benchmark state.
+run_step bench-ccx1-flock-self-test bash dev/scripts/ccx1-bench-flock.test.sh
+run_step bench-window-runner-self-test bash dev/scripts/bench-window/run-window.test.sh
+run_step bench-criterion-wrapper-self-test bash dev/scripts/criterion-1.5x.test.sh
+run_step bench-ppc-compare-self-test bash dev/scripts/ppc-compare.test.sh
+run_step bench-smoke-campaign-self-test bash dev/scripts/smoke-campaign-arms.test.sh
+run_step bench-with-held-clock-self-test bash dev/scripts/with-held-clock.test.sh
+run_step bench-core-clock-self-test bash dev/scripts/gf2-core-clock.test.sh
 
 if [ "$failed" -ne 0 ]; then
   echo "$summary"
