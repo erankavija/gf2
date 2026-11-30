@@ -1378,6 +1378,7 @@ pub struct GemmSelectors {
     skinny_output: SkinnyOutputGemm,
     panel_parallel_batch_cap: Option<NonZeroUsize>,
     panel_parallel_min_vector_chunks: Option<usize>,
+    panel_evaluation_min_operand_bytes: Option<usize>,
     panel_signed_owned_finish: bool,
 }
 
@@ -1493,6 +1494,20 @@ impl GemmSelectors {
     /// Returns the optional override of the work threshold per base product.
     pub fn panel_parallel_min_vector_chunks(&self) -> Option<usize> {
         self.panel_parallel_min_vector_chunks
+    }
+
+    /// Sets the minimum size in bytes of the larger base operand panel for
+    /// parallel evaluation and folding in a concurrent batch. Zero admits
+    /// any batch. `None` uses the private L2 capacity.
+    #[must_use]
+    pub fn with_panel_evaluation_min_operand_bytes(mut self, minimum: Option<usize>) -> Self {
+        self.panel_evaluation_min_operand_bytes = minimum;
+        self
+    }
+
+    /// Returns the optional operand-panel size threshold in bytes.
+    pub fn panel_evaluation_min_operand_bytes(&self) -> Option<usize> {
+        self.panel_evaluation_min_operand_bytes
     }
 
     /// Selects the direct owned Karatsuba finish for signed moduli when enabled.
@@ -1943,6 +1958,7 @@ impl CoreSelectors {
             skinny_output: SkinnyOutputGemm::STRUCTURAL,
             panel_parallel_batch_cap: None,
             panel_parallel_min_vector_chunks: None,
+            panel_evaluation_min_operand_bytes: None,
             panel_signed_owned_finish: true,
         },
         field_vec: FieldVecSelectors {
@@ -2169,6 +2185,7 @@ impl CorePresence {
     const PANEL_PARALLEL_BATCH_CAP: u64 = 1 << 53;
     const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u64 = 1 << 54;
     const PANEL_SIGNED_OWNED_FINISH: u64 = 1 << 55;
+    const PANEL_EVALUATION_MIN_OPERAND_BYTES: u64 = 1 << 57;
 
     const fn programmatic(gemm: &GemmSelectors, m4rm: &M4rmSelectors) -> Self {
         // Preserve canonical bytes for profiles without optional overrides.
@@ -2181,6 +2198,9 @@ impl CorePresence {
         }
         if !gemm.panel_signed_owned_finish {
             presence.fields |= Self::PANEL_SIGNED_OWNED_FINISH;
+        }
+        if gemm.panel_evaluation_min_operand_bytes.is_some() {
+            presence.fields |= Self::PANEL_EVALUATION_MIN_OPERAND_BYTES;
         }
         if !gemm.skinny_output.is_structural() {
             presence.fields |= Self::SKINNY_OUTPUT;
@@ -2573,6 +2593,9 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         .with_panel_parallel_min_vector_chunks(section_optional(
             gemm.panel_parallel_min_vector_chunks,
         )?)
+        .with_panel_evaluation_min_operand_bytes(section_optional(
+            gemm.panel_evaluation_min_operand_bytes,
+        )?)
         .with_panel_signed_owned_finish(
             section_optional(gemm.panel_signed_owned_finish)?
                 .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.panel_signed_owned_finish),
@@ -2890,6 +2913,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             montgomery_digit_width => 1 << 50,
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
             panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
+            panel_evaluation_min_operand_bytes => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
             gf251_route => CorePresence::GF251_ROUTE,
             skinny_output_route => CorePresence::SKINNY_OUTPUT,
@@ -3053,6 +3077,7 @@ fn encode_core_body(
             "montgomery_digit_width" => 1 << 50 => selectors.gemm.montgomery.digit_width.map_or(0, |v| v.get() as usize),
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
             "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
+            "panel_evaluation_min_operand_bytes" => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES => selectors.gemm.panel_evaluation_min_operand_bytes.expect("declared operand size"),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
             "gf251_route" => CorePresence::GF251_ROUTE => selectors.gemm.gf251_route as usize,
             "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
@@ -3351,6 +3376,7 @@ struct JsonGemm {
     montgomery_digit_width: Present<u32>,
     panel_parallel_batch_cap: Present<usize>,
     panel_parallel_min_vector_chunks: Present<usize>,
+    panel_evaluation_min_operand_bytes: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
     gf251_route: Present<u64>,
     skinny_output_route: Present<u64>,

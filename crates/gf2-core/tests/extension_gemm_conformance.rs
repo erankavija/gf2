@@ -1857,6 +1857,116 @@ impl ConstQuotientConfig<1> for NestedLinear {
     const MODULUS: [Self::BaseField; 1] = [QuadraticExt::new(Fp::new(4), Fp::new(0))];
 }
 
+#[cfg(feature = "parallel")]
+fn evaluation_boundary_conformance<F: PanelCarrier + Send + Sync>(
+    zero: F,
+    element: impl Fn(u64) -> F,
+    empty_inner: bool,
+    serial: &rayon::ThreadPool,
+    parallel: &rayon::ThreadPool,
+) {
+    use gf2_core::field::panel_gemm::last_panel_evaluation_parallel;
+
+    for m in SHAPES {
+        for k in SHAPES {
+            for n in SHAPES {
+                if k == 0 && m > 0 && n > 0 && !empty_inner {
+                    continue;
+                }
+                let a = matrix(m, k, 91, &zero, &element);
+                let b = matrix(k, n, 92, &zero, &element);
+                let reference = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+                let check = |parallel| {
+                    reset_panel_observation();
+                    let result =
+                        gemm_with_panel_threshold(&a, &b, PanelThreshold::EvaluationInterpolation);
+                    let expected = (m > 0 && k > 0 && n > 0).then_some(parallel);
+                    assert_eq!(last_panel_evaluation_parallel(), expected, "{m}×{k}×{n}");
+                    result
+                };
+                let serial = serial.install(|| check(false));
+                let parallel = parallel.install(|| check(true));
+                assert_eq!(parallel, serial, "{m}×{k}×{n}");
+                assert_eq!(parallel, reference, "{m}×{k}×{n}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+fn check_forced_parallel_evaluation() {
+    use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors
+        .gemm
+        .with_panel_evaluation_min_operand_bytes(Some(0));
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    let pool = |workers| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+    };
+    let (serial, parallel) = (pool(1), pool(3));
+    evaluation_boundary_conformance(
+        QuadraticExt::<WideTower>::zero(),
+        |s| QuadraticExt::new(coordinate(s), coordinate(s + 1)),
+        true,
+        &serial,
+        &parallel,
+    );
+    evaluation_boundary_conformance(
+        CubicExt::<WideCubic>::zero(),
+        |s| CubicExt::new(coordinate(s), coordinate(s + 1), coordinate(s + 2)),
+        true,
+        &serial,
+        &parallel,
+    );
+    evaluation_boundary_conformance(
+        ConstQuotient::<3, Gf343>::zero(),
+        const_quotient(coordinate::<7>),
+        true,
+        &serial,
+        &parallel,
+    );
+    evaluation_boundary_conformance(
+        ConstQuotient::<4, P62Fourth>::zero(),
+        const_quotient(coordinate::<P62>),
+        true,
+        &serial,
+        &parallel,
+    );
+    let field = runtime_field(vec![Fp::<5>::new(1), Fp::new(1), Fp::new(0), Fp::new(1)]);
+    evaluation_boundary_conformance(
+        field.element(vec![]).unwrap(),
+        runtime_element(&field, 3),
+        false,
+        &serial,
+        &parallel,
+    );
+    let field = runtime_field([P62Fourth::MODULUS.as_slice(), &[Fp::one()]].concat());
+    evaluation_boundary_conformance(
+        field.element(vec![]).unwrap(),
+        runtime_element(&field, 4),
+        false,
+        &serial,
+        &parallel,
+    );
+}
+
+#[cfg(feature = "parallel")]
+mod forced_evaluation {
+    use super::*;
+
+    support::fresh_tuning_test!(forced_parallel_evaluation_boundaries, {
+        check_forced_parallel_evaluation();
+    });
+}
+
 /// Every wide carrier the forced 62-bit base routes reach, through the shared
 /// suite at every boundary shape.
 fn wide_tower_boundaries() {

@@ -148,6 +148,13 @@ pub enum PanelAlgorithm {
 pub type PanelProductBatch<B> =
     fn(&[(&FieldMatrix<B>, &FieldMatrix<B>)], bool) -> Vec<FieldMatrix<B>>;
 
+/// Evaluates both operands, runs the base GEMM batch, and folds the products.
+/// Returns the number of base products.
+#[doc(hidden)]
+#[cfg(not(verify_lean))]
+pub type PanelEvaluationBatch<B> =
+    fn(&mut PanelWorkspace<B>, &B, PanelProductBatch<B>, bool) -> usize;
+
 #[cfg(not(verify_lean))]
 struct ConcurrentProducts<B: FiniteField> {
     multiply: PanelProductBatch<B>,
@@ -518,6 +525,9 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 /// and degree-two Karatsuba use the caller's Rayon pool when the smaller of its
 /// worker count and the independent product count reaches
 /// [`crate::tuning::GemmSelectors::panel_parallel_min_products`] (at least two).
+/// Point evaluation and coefficient folding also use the pool when the larger
+/// base operand panel reaches the private L2 capacity, or the override in
+/// [`crate::tuning::GemmSelectors::panel_evaluation_min_operand_bytes`].
 /// Other Karatsuba products batch each terminal group of three or six
 /// independently. A base product needs one vector chunk per base element
 /// in private L2 by default. The recursive grain and batch cap are
@@ -627,6 +637,8 @@ fn panel_gemm_with_observations<
                 &mut base_products,
                 record_observations,
                 batch.as_ref().map(|batch| batch.multiply),
+                gemm,
+                || crate::tuning::host_caches().l2,
             );
         }
     }
@@ -1214,6 +1226,8 @@ fn evaluation_product<F: PanelCarrier>(
     products: &mut usize,
     record_observations: bool,
     batch: Option<PanelProductBatch<F::Base>>,
+    selectors: &crate::tuning::GemmSelectors,
+    private_l2: impl FnOnce() -> usize,
 ) {
     let d = template.relative_degree();
     let r = 2 * d - 1;
@@ -1232,6 +1246,23 @@ fn evaluation_product<F: PanelCarrier>(
     size_panels(&mut workspace.evaluated_a, slots, m, k, &zero);
     size_panels(&mut workspace.evaluated_b, slots, k, n, &zero);
     size_panels(&mut workspace.coefficients, d, m, n, &zero);
+    if let Some((batch, evaluate_in_pool)) =
+        batch.zip(F::Base::CONCURRENT_PANEL_EVALUATION).filter(|_| {
+            let bytes = m
+                .max(n)
+                .saturating_mul(k)
+                .saturating_mul(std::mem::size_of::<F::Base>());
+            bytes
+                >= selectors
+                    .panel_evaluation_min_operand_bytes()
+                    .unwrap_or_else(private_l2)
+        })
+    {
+        workspace.point_product = None;
+        *products += evaluate_in_pool(workspace, &zero, batch, record_observations);
+        record_executed_panel_evaluation(record_observations, true);
+        return;
+    }
     let mut scratch = zero.clone();
     let evaluate_point = |weights: &[F::Base],
                           a: &mut FieldMatrix<F::Base>,
@@ -1260,12 +1291,12 @@ fn evaluation_product<F: PanelCarrier>(
                 &mut scratch,
             );
         }
-        let pairs: Vec<_> = workspace
-            .evaluated_a
-            .iter()
-            .zip(&workspace.evaluated_b)
-            .collect();
-        let values = batch(&pairs, record_observations);
+        let values = multiply_evaluated(
+            &workspace.evaluated_a,
+            &workspace.evaluated_b,
+            batch,
+            record_observations,
+        );
         *products += values.len();
         for (j, product) in values.iter().enumerate() {
             fold_point(j, product, &mut scratch);
@@ -1288,6 +1319,57 @@ fn evaluation_product<F: PanelCarrier>(
             fold_point(j, product, &mut scratch);
         }
     }
+    record_executed_panel_evaluation(record_observations, false);
+}
+
+#[cfg(not(verify_lean))]
+fn multiply_evaluated<B: FiniteField>(
+    a: &[FieldMatrix<B>],
+    b: &[FieldMatrix<B>],
+    batch: PanelProductBatch<B>,
+    record_observations: bool,
+) -> Vec<FieldMatrix<B>> {
+    let pairs: Vec<_> = a.iter().zip(b).collect();
+    batch(&pairs, record_observations)
+}
+
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+pub(crate) fn parallel_evaluation_product<B: FiniteField + Send + Sync>(
+    workspace: &mut PanelWorkspace<B>,
+    zero: &B,
+    batch: PanelProductBatch<B>,
+    record_observations: bool,
+) -> usize {
+    use rayon::prelude::*;
+
+    let plan = workspace.evaluation.as_ref().expect("evaluation plan");
+    workspace
+        .evaluated_a
+        .par_iter_mut()
+        .zip(&mut workspace.evaluated_b)
+        .zip(&plan.evaluation)
+        .for_each(|((a, b), weights)| {
+            let mut scratch = zero.clone();
+            evaluate(a, &workspace.a_panels, weights, zero, &mut scratch);
+            evaluate(b, &workspace.b_panels, weights, zero, &mut scratch);
+        });
+    let values = multiply_evaluated(
+        &workspace.evaluated_a,
+        &workspace.evaluated_b,
+        batch,
+        record_observations,
+    );
+    workspace
+        .coefficients
+        .par_iter_mut()
+        .enumerate()
+        .for_each(|(i, coefficient)| {
+            let mut scratch = zero.clone();
+            for (factor, product) in plan.recombination.row(i).iter().zip(&values) {
+                scaled_add_assign(coefficient, factor, product, &mut scratch);
+            }
+        });
+    values.len()
 }
 
 /// The `2d - 1` coefficient matrices of $(\sum_i a_i t^i)(\sum_j b_j t^j)$
@@ -1670,11 +1752,35 @@ fn sub_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 static LAST_PANEL: Mutex<Option<PanelRoute>> = Mutex::new(None);
 
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+std::thread_local! {
+    static LAST_PANEL_EVALUATION_PARALLEL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(not(verify_lean))]
+#[inline]
+fn record_executed_panel_evaluation(observe: bool, parallel: bool) {
+    #[cfg(any(test, feature = "test-support"))]
+    if observe {
+        LAST_PANEL_EVALUATION_PARALLEL.set(Some(parallel));
+    }
+    let _ = (observe, parallel);
+}
+
+/// Whether the last observed point evaluation and fold on this thread ran in
+/// parallel, or `None` if neither ran since [`reset_panel_observation`].
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+#[must_use]
+pub fn last_panel_evaluation_parallel() -> Option<bool> {
+    LAST_PANEL_EVALUATION_PARALLEL.get()
+}
+
 /// Clears the test-support observation of the last completed
-/// [`panel_gemm`] call.
+/// [`panel_gemm`] call and this thread's point evaluation and fold.
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 pub fn reset_panel_observation() {
     *LAST_PANEL.lock().unwrap() = None;
+    LAST_PANEL_EVALUATION_PARALLEL.set(None);
 }
 
 /// The route of the last completed [`panel_gemm`] call since
@@ -2554,6 +2660,58 @@ mod tests {
             }
         }
         out
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn evaluation_parallelism_tracks_private_l2_and_override() {
+        type Base = Fp<P62>;
+        let template = ConstQuotient::<4, Dense<P62>>::new([Base::new(0); 4]);
+        let algorithm = PanelAlgorithm::EvaluationInterpolation;
+        let l2 = 8 * std::mem::size_of::<Base>();
+        for workers in [1, 3] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    for (shape, minimum, enough_bytes) in [
+                        ((3, 2, 3), None, false),
+                        ((4, 2, 3), None, true),
+                        ((3, 2, 4), None, true),
+                        ((5, 2, 3), None, true),
+                        ((3, 2, 5), None, true),
+                        ((3, 2, 3), Some(0), true),
+                        ((5, 2, 3), Some(usize::MAX), false),
+                    ] {
+                        let (m, k, n) = shape;
+                        let selectors = crate::tuning::CoreSelectors::CONSERVATIVE
+                            .gemm
+                            .with_panel_evaluation_min_operand_bytes(minimum);
+                        let batch = concurrent_kernel::<Base>(&selectors, 4, algorithm, shape);
+                        assert_eq!(batch.is_some(), workers > 1);
+                        let mut workspace = PanelWorkspace::new();
+                        workspace.a_panels = (0..4).map(|i| random_matrix(m, k, i)).collect();
+                        workspace.b_panels = (4..8).map(|i| random_matrix(k, n, i)).collect();
+                        let mut products = 0;
+                        evaluation_product(
+                            &template,
+                            &mut workspace,
+                            &mut products,
+                            true,
+                            batch.map(|batch| batch.multiply),
+                            &selectors,
+                            || l2,
+                        );
+                        assert_eq!(products, 7);
+                        assert_eq!(
+                            last_panel_evaluation_parallel(),
+                            Some(workers > 1 && enough_bytes),
+                            "{workers} workers, shape {shape:?}, override {minimum:?}"
+                        );
+                    }
+                });
+        }
     }
 
     fn check_karatsuba<const P: u64>(
