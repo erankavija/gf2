@@ -298,12 +298,16 @@ fn bench_gemm_fp_65537(c: &mut Criterion) {
     );
 }
 
+// Seeds follow list position, so the small squares the Mersenne31 route
+// admits follow the shared sizes and leave their inputs unchanged.
+const SQUARE_SIZES_M31: &[usize] = &[64, 256, 1024, 4096, 16, 32, 128];
+
 fn bench_gemm_fp_m31(c: &mut Criterion) {
     bench_square::<gf2_core::gfp::Fp<MERSENNE_31>, _>(
         c,
         "gemm/Fp_M31",
         "Fp_M31",
-        SQUARE_SIZES,
+        SQUARE_SIZES_M31,
         fp_matrix_from_seed::<MERSENNE_31>,
     );
     bench_rect::<gf2_core::gfp::Fp<MERSENNE_31>, _>(

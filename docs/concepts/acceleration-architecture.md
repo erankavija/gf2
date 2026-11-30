@@ -74,10 +74,11 @@ without the AVX2 byte kernel, the regular product uses the scalar byte
 kernel. Use `GemmSelectors::with_skinny_output` in Rust or the integer
 `gemm.skinny_output_*` selectors in a tuning profile (`@/issue/e5797469`).
 
-Owned Mersenne31 products use an AVX2 row-major kernel that shares each
-packed right strip across two left rows and folds groups of four products
-inside slabs sized for half of private L1 data cache. By default, `Auto`
-requires at least two rows, four inner coefficients and one full vector
+Owned Mersenne31 products, square or rectangular, use an AVX2 row-major
+kernel whenever the packed right operand stays cache-resident. It shares
+each packed right strip across two left rows and folds groups of four
+products inside slabs sized for half of private L1 data cache. By default,
+`Auto` requires at least two rows, four inner coefficients and one full vector
 of output columns. It admits the product when the padded packed right
 operand fits in half of private L2, or the `max_bytes` override.
 `ForceSkinny` bypasses the automatic shape and footprint requirements
