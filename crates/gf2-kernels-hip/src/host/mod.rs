@@ -25,6 +25,22 @@ pub(crate) use device::DefaultStream;
 pub mod events;
 pub mod streams;
 
+/// Number of HIP devices visible to the runtime for tests that need several;
+/// `hipErrorNoDevice` from the count query means zero devices.
+#[cfg(test)]
+pub(crate) fn test_device_count() -> i32 {
+    let mut count = 0;
+    // SAFETY: `count` is a valid writable out-pointer for the runtime's query.
+    match crate::check_hip(
+        unsafe { crate::ffi::hip_device_get_count(&mut count) },
+        "hipGetDeviceCount",
+    ) {
+        Ok(()) => count,
+        Err(cause) if cause.code() == crate::HipError::NoDevice.code() => 0,
+        Err(cause) => panic!("query HIP device count: {cause}"),
+    }
+}
+
 pub use alloc::{device_mem_info, device_mem_info_for, DeviceBuffer, PinnedHostBuffer};
 pub use arch::GfxTarget;
 pub use events::{HipEvent, HipEventSpan};
