@@ -668,6 +668,53 @@ unsafe fn avx2_shift_right_words(buf: &mut [u64], word_shift: usize) {
         .for_each(|x| *x = 0);
 }
 
+/// # Safety
+///
+/// The host must support AVX2. Every vector load and store spans one
+/// four-word array supplied by the slices or by the local lane buffer.
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_batched_parity(row: &[u64], groups: &[[u64; 4]]) -> u64 {
+    assert!(
+        !row.is_empty() && groups.len().is_multiple_of(row.len()),
+        "batched_parity: invalid group depth"
+    );
+    assert!(
+        groups.len() / row.len() <= 16,
+        "batched_parity: more than 64 columns"
+    );
+    let (left, left_tail) = row.as_chunks::<4>();
+    let mut bits = 0;
+    for (group_index, group) in groups.chunks_exact(row.len()).enumerate() {
+        let (right, right_tail) = group.as_chunks::<4>();
+        let mut acc = [_mm256_setzero_si256(); 4];
+        for (a, b) in left.iter().zip(right) {
+            for i in 0..4 {
+                // Each array contains exactly one unaligned YMM load.
+                let cols = _mm256_loadu_si256(b[i].as_ptr().cast());
+                let lhs = _mm256_set1_epi64x(a[i] as i64);
+                acc[i] = _mm256_xor_si256(acc[i], _mm256_and_si256(lhs, cols));
+            }
+        }
+        let mut fold = _mm256_xor_si256(
+            _mm256_xor_si256(acc[0], acc[1]),
+            _mm256_xor_si256(acc[2], acc[3]),
+        );
+        for (&a, b) in left_tail.iter().zip(right_tail) {
+            let cols = _mm256_loadu_si256(b.as_ptr().cast());
+            fold = _mm256_xor_si256(fold, _mm256_and_si256(_mm256_set1_epi64x(a as i64), cols));
+        }
+
+        let mut lanes = [0u64; 4];
+        _mm256_storeu_si256(lanes.as_mut_ptr().cast(), fold);
+        let mut quartet = 0;
+        for (i, lane) in lanes.into_iter().enumerate() {
+            quartet |= u64::from(lane.count_ones() & 1) << i;
+        }
+        bits |= quartet << (4 * group_index);
+    }
+    bits
+}
+
 pub(crate) fn fns() -> LogicalFns {
     fn and_fn(dst: &mut [u64], src: &[u64]) {
         if dst.is_empty() {
@@ -811,6 +858,11 @@ pub(crate) fn fns() -> LogicalFns {
         // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
         unsafe { avx2_and_popcnt(lhs, rhs) }
     }
+    fn batched_parity_fn(row: &[u64], groups: &[[u64; 4]]) -> u64 {
+        // SAFETY: detection gates this bundle on AVX2.
+        unsafe { avx2_batched_parity(row, groups) }
+    }
+
     fn and_parity_fn(lhs: &[u64], rhs: &[u64]) -> bool {
         // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
         unsafe { avx2_and_parity(lhs, rhs) }
@@ -862,6 +914,7 @@ pub(crate) fn fns() -> LogicalFns {
         popcnt_fn,
         and_popcnt_fn,
         and_parity_fn,
+        batched_parity_fn,
         // POPCNT is a capability of its own: AVX2 hosts carry it in practice,
         // but the bundle is built from what this host reports, not from what
         // AVX2 implies.

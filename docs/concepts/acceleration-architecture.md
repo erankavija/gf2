@@ -180,7 +180,15 @@ exists. Examples are extension-field batch arithmetic in `gf2-core` above
 pool. `RAYON_NUM_THREADS` sizes the global pool, and `gf2-sim` builds its
 own pool from `parallelism`.
 
-`CpuBackend::matmul` shares each M4RM Gray table across disjoint strips of
+Packed GF(2) products test skinny-output admission before selecting M4RM or
+Rayon row strips. By default, at least 64 rows and 64 inner bits amortize
+the transpose, the output fits in one word, and the grouped transposed columns
+fit in half the L1 data cache. AVX2 groups four columns and scalar execution
+uses one. Admitted products run serially, including through `CpuBackend::matmul`.
+`GemmSelectors::with_skinny_output` can override the bounds, force parity
+across multiple output words, or select baseline M4RM (@/issue/0598cfec).
+
+For M4RM, `CpuBackend::matmul` shares each Gray table across disjoint strips of
 output rows. To amortize the fan-out, it requires at least one whole output
 tile per worker and estimates work from an even share of the rows rounded down
 to whole tiles. It selects rayon when the estimated per-worker output reads
