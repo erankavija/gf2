@@ -1298,47 +1298,42 @@ pub(crate) fn admit_skinny_output(
     options: SkinnyOutputGemm,
     params: SkinnyOutputParams,
 ) -> bool {
-    admit_skinny_output_panel((m, k, n), n, options, params)
+    match options.route {
+        SkinnyOutputRoute::Baseline => false,
+        SkinnyOutputRoute::ForceSkinny => true,
+        SkinnyOutputRoute::Auto => {
+            params.admits_minima((m, k, n), options) && params.fits(m, n, options)
+        }
+    }
 }
 
-/// Applies the shape limits to the whole product and prices the resident panel.
-pub(crate) fn admit_skinny_output_panel(
-    (m, k, n): (usize, usize, usize),
-    resident_cols: usize,
-    options: SkinnyOutputGemm,
-    params: SkinnyOutputParams,
-) -> bool {
-    match options.route {
-        SkinnyOutputRoute::Baseline => return false,
-        SkinnyOutputRoute::ForceSkinny => return true,
-        SkinnyOutputRoute::Auto => {}
-    }
-    if !params.auto_enabled
-        || m < options.min_rows.map_or(params.min_rows, NonZeroUsize::get)
-        || k < options
-            .min_inner
-            .map_or(params.min_inner, NonZeroUsize::get)
-        || n < options.min_cols.map_or(params.min_cols, NonZeroUsize::get)
-        || options
-            .max_cols
-            .map_or(resident_cols > params.max_cols, |cols| n > cols.get())
-    {
-        return false;
+impl SkinnyOutputParams {
+    pub(crate) fn admits_minima(
+        &self,
+        (m, k, n): (usize, usize, usize),
+        options: SkinnyOutputGemm,
+    ) -> bool {
+        self.auto_enabled
+            && m >= options.min_rows.map_or(self.min_rows, NonZeroUsize::get)
+            && k >= options.min_inner.map_or(self.min_inner, NonZeroUsize::get)
+            && n >= options.min_cols.map_or(self.min_cols, NonZeroUsize::get)
     }
 
-    let padded_rows = if params.padded_output { m } else { 0 };
-    let depth = params.resident_depth.checked_add(padded_rows);
-    resident_cols
-        .div_ceil(params.cols_per_group)
-        .checked_mul(params.bytes_per_group)
-        .zip(depth)
-        .and_then(|(bytes, depth)| bytes.checked_mul(depth))
-        .is_some_and(|bytes| {
-            bytes
-                <= options
-                    .max_bytes
-                    .map_or(params.max_bytes, NonZeroUsize::get)
-        })
+    /// Tests the width and packed byte extent of the resident right operand.
+    pub(crate) fn fits(&self, rows: usize, cols: usize, options: SkinnyOutputGemm) -> bool {
+        if cols > options.max_cols.map_or(self.max_cols, NonZeroUsize::get) {
+            return false;
+        }
+        let padded_rows = if self.padded_output { rows } else { 0 };
+        let depth = self.resident_depth.checked_add(padded_rows);
+        cols.div_ceil(self.cols_per_group)
+            .checked_mul(self.bytes_per_group)
+            .zip(depth)
+            .and_then(|(bytes, depth)| bytes.checked_mul(depth))
+            .is_some_and(|bytes| {
+                bytes <= options.max_bytes.map_or(self.max_bytes, NonZeroUsize::get)
+            })
+    }
 }
 
 #[cfg(test)]
