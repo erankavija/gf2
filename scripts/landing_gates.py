@@ -313,8 +313,12 @@ def unlanded_merges(commit):
 
 
 def merge_of_main(commit):
-    """Finds a merge with a non-first parent reachable from main, if any."""
-    for merge, _, *other_parents in unlanded_merges(commit):
+    """Finds a merge that `commit` reaches, through any parent, and `main` does
+    not, whose non-first parent `main` reaches, if any."""
+    merges = [line.split() for line in _git_lines(
+        "rev-list", "--merges", "--parents", commit, f"^{MAIN}"
+    )]
+    for merge, _, *other_parents in merges:
         if any(is_ancestor(parent, MAIN) for parent in other_parents):
             return merge
     return None

@@ -86,8 +86,9 @@ alone or joins a batch.
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
    through `scripts/tracker-env` in the branch's worktree.
 2. `scripts/check-landing <issue> <tip>` verifies that every verdict counts
-   for the tip and refuses any first-parent merge outside `main` with a
-   non-first parent reachable from `main`. Reviews run concurrently and
+   for the tip and refuses a merge of `main`: any merge the tip reaches and
+   `main` does not, through any parent, with a non-first parent reachable
+   from `main`. Reviews run concurrently and
    judge the issue's commits.
 3. The tip merges into `main` with `git merge --no-ff`, under a
    `chore(jit:<id>): merge ...` subject.

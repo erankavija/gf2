@@ -21,8 +21,8 @@
 #   tracker-env <command> [args...]   run the command in that environment
 #   tracker-env                       print export lines for `eval`
 #
-# After a gate evaluation it pins the recorded commit, preserving jit's
-# exit status.
+# After a gate evaluation it pins the recorded commit and exits with jit's
+# status; when jit succeeded and the pin fails, it exits 1.
 #
 # It refuses, running nothing, when the primary checkout holds no store
 # (no index.json under its .jit) and when a linked worktree holds a .jit of
@@ -117,7 +117,10 @@ if [ "$#" -gt 0 ]; then
     "$@" || result=$?
     case $result in
     0|4|10)
-      python3 -B "$(dirname "$0")/pin-verdict-run.py" "$1" "$gate_issue" "$gate_key" || :
+      if ! python3 -B "$(dirname "$0")/pin-verdict-run.py" "$1" "$gate_issue" "$gate_key"; then
+        printf 'tracker-env: the recorded commit of %s %s is not pinned\n' "$gate_issue" "$gate_key" >&2
+        [ "$result" -ne 0 ] || result=1
+      fi
       ;;
     esac
     exit "$result"

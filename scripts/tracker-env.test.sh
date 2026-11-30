@@ -189,6 +189,12 @@ for shell in sh bash zsh; do
   run_jit "$P" gate evaluate --gate=cargo-ci 051c
   expect "$shell primary evaluation pins the recorded commit" "$(gitq -C "$P" rev-parse "$pin")" "$PINNED_COMMIT"
   gitq -C "$P" update-ref -d "$pin"
+  # A ref at the issue's pin directory makes the pin fail; the command fails.
+  gitq -C "$P" update-ref refs/jit/pinned/051c2ade "$PINNED_COMMIT"
+  rc=0
+  run_jit "$P" gate evaluate --gate=cargo-ci 051c 2>/dev/null || rc=$?
+  expect "$shell failed pin fails a passed evaluation" "$rc" 1
+  gitq -C "$P" update-ref -d refs/jit/pinned/051c2ade
 
   # --- REQ-05: the command's exit status passes through ---------------------
   rc=0

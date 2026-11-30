@@ -293,6 +293,9 @@ def review_cases(h):
     expect_status("review: refuse catch-up merge", check(reviewed, catch_up), 1,
                   catch_up, "merge of main", absent=(SUCCESS,))
     integration = h.merge(main, clean, merge_message)
+    carried = h.merge(main, catch_up, merge_message)
+    expect_status("review: refuse a merge of main carried by an integrated branch",
+                  check(reviewed, carried), 1, catch_up, "merge of main", absent=(SUCCESS,))
     expect_status("review: batch integration", check(reviewed, integration), 0, SUCCESS,
                   "issue patches identical (2)")
     appended = h.commit({"src/b": "head\ntail\nend\n"}, parent=main)
