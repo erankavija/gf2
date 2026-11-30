@@ -710,7 +710,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         simd_ops::fp_try_matvec::<P>(a, x, m, k, out)
     }
 
-    /// Pre-packs an `m × k` matrix into the AVX2 canonical-byte
+    /// Pre-packs an `m × k` matrix into the AVX2 Montgomery-storage byte
     /// (`P ≤ 251`) or storage-`u16` (`252 ≤ P < 65536`) layout used by
     /// the matvec kernel. Returns `None` when the field is out of range
     /// or the SIMD path is unavailable. The iterative drivers in

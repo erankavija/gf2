@@ -276,9 +276,9 @@ pub(crate) fn fp_gemm_lane_width<const P: u64>(_m: usize, _k: usize, _n: usize) 
     1
 }
 
-// The kernels take canonical bytes in `[0, P)`; `P <= 251` is
-// Montgomery-stored, so pack and unpack convert through `value()` /
-// `Fp::new`.
+// The elementwise and dot-product kernels take canonical bytes in `[0, P)`.
+// Their `fp_small_pack` / `fp_small_unpack` helpers convert Montgomery
+// storage through `value()` / `Fp::new`; GEMM routes pack operands separately.
 
 /// Whether the small-prime byte-lane dispatch handles `P`. `P = 2` is
 /// excluded because the byte-lane Barrett constant assumes `p ≥ 3`.

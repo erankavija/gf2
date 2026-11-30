@@ -52,6 +52,20 @@ const SHAPES: [usize; 5] = [0, 1, 63, 64, 65];
 /// Montgomery form.
 const P62: u64 = 4_611_686_018_427_387_847;
 
+#[cfg(feature = "simd")]
+static GF251_ROUTE_SWITCH_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(feature = "simd")]
+struct RestoreGf251RouteSwitches;
+
+#[cfg(feature = "simd")]
+impl Drop for RestoreGf251RouteSwitches {
+    fn drop(&mut self) {
+        gf2_core::gfp::simd_ops::set_route_a_gf251_enabled(false);
+        gf2_core::gfp::simd_ops::set_route_c_gf251_enabled(false);
+    }
+}
+
 /// SplitMix64 step: the deterministic coordinate source of the suite.
 fn mix(state: u64) -> u64 {
     let mut z = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -130,6 +144,12 @@ fn prime_byte_lane_products<const P: u64>() {
     let byte_lane = gf2_kernels_simd::fp_small::detect().is_some();
     #[cfg(feature = "simd")]
     let u8_panel = P == 251 && gf2_kernels_simd::fp_small_panel::detect().is_some();
+    #[cfg(feature = "simd")]
+    let _route_switch_guard = (P == 251).then(|| {
+        GF251_ROUTE_SWITCH_MUTEX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    });
     let zero = Fp::<P>::zero();
     for m in [3, 5] {
         for k in [31, 32, 33, 63, 64, 65] {
@@ -203,6 +223,72 @@ fn byte_lane_montgomery_product_matches_canonical_and_schoolbook() {
     prime_byte_lane_products::<31>();
     prime_byte_lane_products::<251>();
     prime_byte_lane_products::<3>(); // R mod 3 == 1
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn gf251_route_switches_change_executed_rectangular_route_and_match_oracle() {
+    use gf2_core::gfp::simd_ops::{
+        last_executed_prime_gemm_route, reset_last_executed_prime_gemm_route,
+        set_route_a_gf251_enabled, set_route_c_gf251_enabled, PrimeGemmRoute,
+    };
+
+    // The measured window rectangle 1024 x 1024 x 8.
+    const M: usize = 1024;
+    const K: usize = 1024;
+    const N: usize = 8;
+
+    let _switch_guard = GF251_ROUTE_SWITCH_MUTEX
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    set_route_a_gf251_enabled(false);
+    set_route_c_gf251_enabled(false);
+    let _restore_switches = RestoreGf251RouteSwitches;
+
+    if gf2_kernels_simd::fp_small::detect().is_none() {
+        return;
+    }
+
+    let zero = Fp::<251>::zero();
+    let a = matrix(M, K, 0x251a, &zero, &coordinate::<251>);
+    let b = matrix(K, N, 0x251b, &zero, &coordinate::<251>);
+    let mut expected = FieldMatrix::new(M, N, zero);
+    for i in 0..M {
+        for j in 0..N {
+            let sum: u64 = (0..K)
+                .map(|t| a.get(i, t).value() * b.get(t, j).value())
+                .sum();
+            expected.set(i, j, Fp::new(sum % 251));
+        }
+    }
+
+    let run_and_observe = || {
+        reset_last_executed_prime_gemm_route();
+        let product = gemm(&a, &b);
+        let route = last_executed_prime_gemm_route()
+            .expect("gemm did not report its executed prime-field route");
+        (product, route)
+    };
+
+    let (baseline, baseline_route) = run_and_observe();
+    assert_eq!(baseline_route, PrimeGemmRoute::ByteLaneBaseline);
+    assert_eq!(baseline, expected);
+
+    if gf2_kernels_simd::fp_small_f32::detect().is_some() {
+        set_route_a_gf251_enabled(true);
+        let (product, route) = run_and_observe();
+        set_route_a_gf251_enabled(false);
+        assert_eq!(route, PrimeGemmRoute::F32CascadeTabled);
+        assert_eq!(product, expected, "route A");
+    }
+
+    if gf2_kernels_simd::fp_small_panel::detect().is_some() {
+        set_route_c_gf251_enabled(true);
+        let (product, route) = run_and_observe();
+        set_route_c_gf251_enabled(false);
+        assert_eq!(route, PrimeGemmRoute::U8Panel);
+        assert_eq!(product, expected, "route C");
+    }
 }
 
 /// Seeds at or above this give elements whose coordinates are all `p - 1`.
