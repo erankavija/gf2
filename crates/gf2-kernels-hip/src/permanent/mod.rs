@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::time::{Duration, Instant};
 
-use crate::host::completion::StreamCompletion;
+use crate::host::completion::{Allocation, StreamCompletion};
 use crate::host::{DeviceBuffer, HipEvent, HipEventSpan, HipStream, PinnedHostBuffer};
 use crate::HipError;
 
@@ -677,6 +677,50 @@ pub enum GrayUpdateOperand<'a> {
     Bytes(&'a [u8]),
 }
 
+/// The two input layouts used by the permanent microkernels.
+enum MicroInput {
+    Bytes(DeviceBuffer<u8>, PinnedHostBuffer<u8>),
+    Planes(DeviceBuffer<u64>, PinnedHostBuffer<u64>),
+}
+
+fn stage_input<T: Copy + Default>(
+    values: &[T],
+    device: i32,
+) -> Result<(DeviceBuffer<T>, PinnedHostBuffer<T>), HipError> {
+    let mut staging = PinnedHostBuffer::new(values.len(), device)?;
+    staging.as_mut_slice().copy_from_slice(values);
+    Ok((DeviceBuffer::new(values.len(), device)?, staging))
+}
+
+impl MicroInput {
+    fn allocations(&self) -> [Option<Allocation>; 2] {
+        match self {
+            Self::Bytes(d, h) => [d.allocation(), h.allocation()],
+            Self::Planes(d, h) => [d.allocation(), h.allocation()],
+        }
+    }
+
+    /// # Safety
+    ///
+    /// Both allocations must outlive the upload and staging must stay unwritten.
+    unsafe fn upload(&self, stream: &HipStream) -> Result<(), HipError> {
+        // SAFETY: the caller upholds the async upload contract in either layout.
+        unsafe {
+            match self {
+                Self::Bytes(d, h) => d.copy_from_pinned_async(h, stream),
+                Self::Planes(d, h) => d.copy_from_pinned_async(h, stream),
+            }
+        }
+    }
+
+    fn pointers(&self) -> (*const u8, *const u64) {
+        match self {
+            Self::Bytes(d, _) => (d.as_ptr().cast(), std::ptr::null()),
+            Self::Planes(d, _) => (std::ptr::null(), d.as_ptr().cast()),
+        }
+    }
+}
+
 /// Measure one dependency-chained Gray update on the HIP device clock.
 ///
 /// The submitted update kernel holds one row-sum accumulator and alternates
@@ -698,6 +742,8 @@ pub enum GrayUpdateOperand<'a> {
 ///
 /// Returns the HIP error from stream creation, allocation, upload, launch,
 /// synchronization, or event timing.
+/// A failed stream wait permanently leaks the private HIP allocations and
+/// returns the wait error. Later calls allocate fresh storage.
 pub fn measure_gray_update_kernel(
     field: PermanentField,
     operand: GrayUpdateOperand<'_>,
@@ -742,83 +788,78 @@ pub fn measure_gray_update_kernel(
     let n = operand_len(&operand);
     let update_checksum = DeviceBuffer::<u64>::new(2, device_id)?;
     let baseline_checksum = DeviceBuffer::<u64>::new(1, device_id)?;
-    let (byte_input, bipedal_input, is_bipedal3) = match operand {
+    let input = match operand {
         GrayUpdateOperand::Bipedal3 { mag, sgn, .. } => {
-            let mut staging = PinnedHostBuffer::<u64>::new(2, device_id)?;
-            staging.as_mut_slice().copy_from_slice(&[mag, sgn]);
-            let input = DeviceBuffer::<u64>::new(2, device_id)?;
-            // SAFETY: as for the `Bytes` arm below.
-            unsafe { input.copy_from_pinned_async(&staging, &stream) }?;
-            (None, Some((input, staging)), true)
+            let (d, h) = stage_input(&[mag, sgn], device_id)?;
+            MicroInput::Planes(d, h)
         }
         GrayUpdateOperand::Bytes(column) => {
-            let mut staging = PinnedHostBuffer::<u8>::new(n, device_id)?;
-            staging.as_mut_slice().copy_from_slice(column);
-            let input = DeviceBuffer::<u8>::new(n, device_id)?;
-            // SAFETY: `staging` is not written again. It and `input` are locals
-            // dropped on this thread, whose current device is the one `stream`
-            // was created on, so their frees complete a pending copy.
-            unsafe { input.copy_from_pinned_async(&staging, &stream) }?;
-            (Some((input, staging)), None, false)
+            let (d, h) = stage_input(column, device_id)?;
+            MicroInput::Bytes(d, h)
         }
     };
-
-    let update = HipEventSpan::new_on_device(device_id)?;
-    update.record_start(&stream)?;
-    // SAFETY: the input and update-output allocations are live device ranges of
-    // the required lengths; the field values and dimensions were checked above,
-    // and both buffers remain alive through the stream-local synchronization.
-    let code = unsafe {
-        launch_gray_update_micro(
-            byte_input
-                .as_ref()
-                .map_or(std::ptr::null(), |(input, _)| input.as_ptr() as *const u8),
-            bipedal_input
-                .as_ref()
-                .map_or(std::ptr::null(), |(input, _)| input.as_ptr() as *const u64),
-            q,
-            n as c_int,
-            steps,
-            update_checksum.as_mut_ptr() as *mut u64,
-            stream.as_raw(),
-        )
-    };
-    if code != 0 {
-        return Err(HipError::Hip {
-            code,
-            context: "launch_gray_update_micro",
-        });
-    }
-    update.record_stop(&stream)?;
-    let compiler_barrier_baseline = HipEventSpan::new_on_device(device_id)?;
-    compiler_barrier_baseline.record_start(&stream)?;
-    // SAFETY: `q`, `n`, and `steps` were validated above; `baseline_checksum`
-    // is a live device output allocation of the required length; and the live
-    // stream and allocation both outlast the queued work through synchronization.
-    let code = unsafe {
-        launch_gray_update_compiler_barrier_baseline(
-            q,
-            n as c_int,
-            steps,
-            baseline_checksum.as_mut_ptr() as *mut u64,
-            stream.as_raw(),
-        )
-    };
-    if code != 0 {
-        return Err(HipError::Hip {
-            code,
-            context: "launch_gray_update_compiler_barrier_baseline",
-        });
-    }
-    compiler_barrier_baseline.record_stop(&stream)?;
     let mut update_staging = PinnedHostBuffer::<u64>::new(2, device_id)?;
-    // SAFETY: `update_staging` is first read after the synchronize below. It
-    // and `update_checksum` are locals dropped on this thread, whose current
-    // device is the one `stream` was created on, so their frees complete a
-    // pending copy.
-    unsafe { update_checksum.copy_to_pinned_async(&mut update_staging, &stream) }?;
-    stream.synchronize()?;
-    let update_checksum = if is_bipedal3 {
+    let update = HipEventSpan::new_on_device(device_id)?;
+    let compiler_barrier_baseline = HipEventSpan::new_on_device(device_id)?;
+    let pending = StreamCompletion::new(
+        &stream,
+        input.allocations().into_iter().chain([
+            update_checksum.allocation(),
+            baseline_checksum.allocation(),
+            update_staging.allocation(),
+        ]),
+    );
+    let enqueued = (|| {
+        // SAFETY: input stays immutable and pending waits or retains both allocations.
+        unsafe { input.upload(&stream) }?;
+        let (bytes, planes) = input.pointers();
+        update.record_start(&stream)?;
+        // SAFETY: the input and update-output allocations are live device ranges of
+        // the required lengths; the field values and dimensions were checked above,
+        // and both buffers remain alive through the stream-local synchronization.
+        let code = unsafe {
+            launch_gray_update_micro(
+                bytes,
+                planes,
+                q,
+                n as c_int,
+                steps,
+                update_checksum.as_mut_ptr() as *mut u64,
+                stream.as_raw(),
+            )
+        };
+        if code != 0 {
+            return Err(HipError::Hip {
+                code,
+                context: "launch_gray_update_micro",
+            });
+        }
+        update.record_stop(&stream)?;
+        compiler_barrier_baseline.record_start(&stream)?;
+        // SAFETY: `q`, `n`, and `steps` were validated above; `baseline_checksum`
+        // is a live device output allocation of the required length; and the live
+        // stream and allocation both outlast the queued work through synchronization.
+        let code = unsafe {
+            launch_gray_update_compiler_barrier_baseline(
+                q,
+                n as c_int,
+                steps,
+                baseline_checksum.as_mut_ptr() as *mut u64,
+                stream.as_raw(),
+            )
+        };
+        if code != 0 {
+            return Err(HipError::Hip {
+                code,
+                context: "launch_gray_update_compiler_barrier_baseline",
+            });
+        }
+        compiler_barrier_baseline.record_stop(&stream)?;
+        // SAFETY: pending covers both buffers, and the host reads only after its wait.
+        unsafe { update_checksum.copy_to_pinned_async(&mut update_staging, &stream) }
+    })();
+    pending.finish(enqueued)?;
+    let update_checksum = if matches!(input, MicroInput::Planes(..)) {
         GrayUpdateChecksum::Bipedal3 {
             mag: update_staging.as_slice()[0],
             sgn: update_staging.as_slice()[1],
@@ -945,6 +986,8 @@ pub struct HorizontalProductTimings {
 ///
 /// Returns HIP errors from stream creation, allocation, upload, launch,
 /// synchronization, output download, or event timing.
+/// A failed stream wait permanently leaks the private HIP allocations and
+/// returns the wait error. Later calls allocate fresh storage.
 pub fn measure_horizontal_product_kernel(
     circuit: HorizontalProductCircuit,
     values: &[u8],
@@ -989,101 +1032,89 @@ pub fn measure_horizontal_product_kernel(
     let output = DeviceBuffer::<u64>::new(sample_count, device_id)?;
     let baseline_output = DeviceBuffer::<u64>::new(sample_count, device_id)?;
     let baseline_iterations = horizontal_product_baseline_iterations(circuit, values, n, branch);
-    let mut iteration_staging = PinnedHostBuffer::<u8>::new(sample_count, device_id)?;
-    iteration_staging
-        .as_mut_slice()
-        .copy_from_slice(&baseline_iterations);
-    let iteration_input = DeviceBuffer::<u8>::new(sample_count, device_id)?;
-    // SAFETY: no staging buffer of this function is written after its copy
-    // is enqueued. Each is a local dropped, like its device buffer, on this
-    // thread, whose current device is the one `stream` was created on, so
-    // their frees complete a pending copy. The two enqueues below share this
-    // justification.
-    unsafe { iteration_input.copy_from_pinned_async(&iteration_staging, &stream) }?;
-
-    let (byte_input, plane_input) = match circuit {
+    let (iteration_input, iteration_staging) = stage_input(&baseline_iterations, device_id)?;
+    let input = match circuit {
         HorizontalProductCircuit::F5Byte | HorizontalProductCircuit::F7Lookup => {
-            let mut staging = PinnedHostBuffer::<u8>::new(values.len(), device_id)?;
-            staging.as_mut_slice().copy_from_slice(values);
-            let input = DeviceBuffer::<u8>::new(values.len(), device_id)?;
-            // SAFETY: as for `iteration_staging` above.
-            unsafe { input.copy_from_pinned_async(&staging, &stream) }?;
-            (Some((input, staging)), None)
+            let (d, h) = stage_input(values, device_id)?;
+            MicroInput::Bytes(d, h)
         }
-        HorizontalProductCircuit::Bipedal3Halving
-        | HorizontalProductCircuit::Bipedal3ZeroMaskSignPopcount
-        | HorizontalProductCircuit::F5ThreePlane
-        | HorizontalProductCircuit::F7ThreePlane => {
+        _ => {
             let planes = encode_horizontal_product_planes(circuit, values, n);
-            let mut staging = PinnedHostBuffer::<u64>::new(planes.len(), device_id)?;
-            staging.as_mut_slice().copy_from_slice(&planes);
-            let input = DeviceBuffer::<u64>::new(planes.len(), device_id)?;
-            // SAFETY: as for `iteration_staging` above.
-            unsafe { input.copy_from_pinned_async(&staging, &stream) }?;
-            (None, Some((input, staging)))
+            let (d, h) = stage_input(&planes, device_id)?;
+            MicroInput::Planes(d, h)
         }
     };
-
-    let product = HipEventSpan::new_on_device(device_id)?;
-    product.record_start(&stream)?;
-    // SAFETY: exactly one input allocation has the representation and length
-    // selected by `circuit`; all canonical values, dimensions, and sample count
-    // were validated above. The live stream and input/output allocations outlast
-    // both enqueued kernels through the synchronization below.
-    let code = unsafe {
-        launch_horizontal_product_micro(
-            byte_input
-                .as_ref()
-                .map_or(std::ptr::null(), |(input, _)| input.as_ptr() as *const u8),
-            plane_input
-                .as_ref()
-                .map_or(std::ptr::null(), |(input, _)| input.as_ptr() as *const u64),
-            circuit.raw(),
-            branch.raw(),
-            n as c_int,
-            sample_count as c_int,
-            output.as_mut_ptr() as *mut u64,
-            stream.as_raw(),
-        )
-    };
-    if code != 0 {
-        return Err(HipError::Hip {
-            code,
-            context: "launch_horizontal_product_micro",
-        });
-    }
-    product.record_stop(&stream)?;
-
-    let compiler_barrier_baseline = HipEventSpan::new_on_device(device_id)?;
-    compiler_barrier_baseline.record_start(&stream)?;
-    // SAFETY: the circuit, branch, dimensions, and sample count were checked
-    // above. `iteration_input` supplies one live device byte per sample and
-    // `baseline_output` supplies one live output word per sample; both and the
-    // stream remain live through synchronization below.
-    let code = unsafe {
-        launch_horizontal_product_compiler_barrier_baseline(
-            circuit.raw(),
-            branch.raw(),
-            n as c_int,
-            sample_count as c_int,
-            iteration_input.as_ptr() as *const u8,
-            baseline_output.as_mut_ptr() as *mut u64,
-            stream.as_raw(),
-        )
-    };
-    if code != 0 {
-        return Err(HipError::Hip {
-            code,
-            context: "launch_horizontal_product_compiler_barrier_baseline",
-        });
-    }
-    compiler_barrier_baseline.record_stop(&stream)?;
     let mut output_staging = PinnedHostBuffer::<u64>::new(sample_count, device_id)?;
-    // SAFETY: `output_staging` is first read after the synchronize below. It
-    // and `output` are locals dropped on this thread, whose current device is
-    // the one `stream` was created on, so their frees complete a pending copy.
-    unsafe { output.copy_to_pinned_async(&mut output_staging, &stream) }?;
-    stream.synchronize()?;
+    let product = HipEventSpan::new_on_device(device_id)?;
+    let compiler_barrier_baseline = HipEventSpan::new_on_device(device_id)?;
+    let pending = StreamCompletion::new(
+        &stream,
+        input.allocations().into_iter().chain([
+            output.allocation(),
+            baseline_output.allocation(),
+            iteration_input.allocation(),
+            iteration_staging.allocation(),
+            output_staging.allocation(),
+        ]),
+    );
+    let enqueued = (|| {
+        // SAFETY: both inputs stay immutable and pending covers all four allocations.
+        unsafe {
+            iteration_input.copy_from_pinned_async(&iteration_staging, &stream)?;
+            input.upload(&stream)?;
+        }
+        let (bytes, planes) = input.pointers();
+        product.record_start(&stream)?;
+        // SAFETY: exactly one input allocation has the representation and length
+        // selected by `circuit`; all canonical values, dimensions, and sample count
+        // were validated above. The live stream and input/output allocations outlast
+        // both enqueued kernels through the synchronization below.
+        let code = unsafe {
+            launch_horizontal_product_micro(
+                bytes,
+                planes,
+                circuit.raw(),
+                branch.raw(),
+                n as c_int,
+                sample_count as c_int,
+                output.as_mut_ptr() as *mut u64,
+                stream.as_raw(),
+            )
+        };
+        if code != 0 {
+            return Err(HipError::Hip {
+                code,
+                context: "launch_horizontal_product_micro",
+            });
+        }
+        product.record_stop(&stream)?;
+        compiler_barrier_baseline.record_start(&stream)?;
+        // SAFETY: the circuit, branch, dimensions, and sample count were checked
+        // above. `iteration_input` supplies one live device byte per sample and
+        // `baseline_output` supplies one live output word per sample; both and the
+        // stream remain live through synchronization below.
+        let code = unsafe {
+            launch_horizontal_product_compiler_barrier_baseline(
+                circuit.raw(),
+                branch.raw(),
+                n as c_int,
+                sample_count as c_int,
+                iteration_input.as_ptr() as *const u8,
+                baseline_output.as_mut_ptr() as *mut u64,
+                stream.as_raw(),
+            )
+        };
+        if code != 0 {
+            return Err(HipError::Hip {
+                code,
+                context: "launch_horizontal_product_compiler_barrier_baseline",
+            });
+        }
+        compiler_barrier_baseline.record_stop(&stream)?;
+        // SAFETY: pending covers both buffers, and the host reads only after its wait.
+        unsafe { output.copy_to_pinned_async(&mut output_staging, &stream) }
+    })();
+    pending.finish(enqueued)?;
     Ok(HorizontalProductTimings {
         product: product.elapsed()?,
         compiler_barrier_baseline: compiler_barrier_baseline.elapsed()?,
@@ -1529,11 +1560,11 @@ pub unsafe fn launch_permanent_batch_instrumented_on_stream(
 /// stream, not the device, and returns the results with complete event spans.
 /// Dropping an unfinished handle waits for the stream before its buffers are
 /// freed. A failed wait in either keeps the buffers allocated for the life of
-/// the process.
+/// the process. Call `finish` to receive a wait error explicitly.
 pub struct InstrumentedPermanentDispatch<'a> {
     /// Declared first so it drops, and waits, before the buffers; `None` once
     /// [`finish`](Self::finish) has discharged it.
-    pending: Option<StreamCompletion<'a>>,
+    pending: Option<StreamCompletion<'a, [Option<Allocation>; 4]>>,
     _matrices: DeviceBuffer<u8>,
     _output: DeviceBuffer<u64>,
     _input_staging: PinnedHostBuffer<u8>,
@@ -1573,7 +1604,7 @@ impl InstrumentedPermanentDispatch<'_> {
     /// # Errors
     ///
     /// Returns the stream wait failure, after which the dispatch's buffers stay
-    /// allocated, or an event timing failure.
+    /// permanently allocated and inaccessible, or an event timing failure.
     pub fn finish(mut self) -> Result<(Vec<u64>, PermanentPhaseTimings), HipError> {
         if let Some(pending) = self.pending.take() {
             pending.complete()?;
@@ -1596,7 +1627,8 @@ impl InstrumentedPermanentDispatch<'_> {
 ///
 /// Returns the HIP error from allocation, an enqueue, or event creation; after
 /// an enqueue it waits for `stream` first, and a failed wait is returned in
-/// place of a recoverable error and keeps the buffers allocated.
+/// place of a recoverable error. A failed wait permanently leaks the private
+/// allocations and prevents further access to them. Later calls use fresh storage.
 ///
 /// # Panics
 ///
@@ -1863,10 +1895,97 @@ mod dispatch_completion_tests {
     }
 
     #[test]
+    fn measured_gray_update_waits_before_return() {
+        let result = super::measure_gray_update_kernel(
+            PermanentField::F5,
+            super::GrayUpdateOperand::Bytes(&[1]),
+            1,
+        )
+        .unwrap();
+        assert!(matches!(
+            result.update_checksum,
+            super::GrayUpdateChecksum::Bytes(_)
+        ));
+        seam::assert_completed_copies();
+    }
+
+    #[test]
+    fn measured_horizontal_product_waits_before_return() {
+        let result = super::measure_horizontal_product_kernel(
+            super::HorizontalProductCircuit::Bipedal3ZeroMaskSignPopcount,
+            &[0],
+            1,
+            super::HorizontalProductBranch::ZeroFast,
+        )
+        .unwrap();
+        assert_eq!(result.values, [0]);
+        seam::assert_completed_copies();
+    }
+
+    #[test]
+    fn measured_gray_update_retains_copies_on_failed_wait() {
+        for (field, operand) in [
+            (
+                PermanentField::F3,
+                super::GrayUpdateOperand::Bipedal3 {
+                    mag: 1,
+                    sgn: 0,
+                    n: 1,
+                },
+            ),
+            (PermanentField::F5, super::GrayUpdateOperand::Bytes(&[1])),
+        ] {
+            seam::start_recording();
+            seam::fail_next_wait(seam::injected_failure());
+            assert_eq!(
+                super::measure_gray_update_kernel(field, operand, 1),
+                Err(seam::injected_failure())
+            );
+            seam::assert_copies_retained();
+        }
+    }
+
+    #[test]
+    fn measured_horizontal_product_retains_copies_on_failed_wait() {
+        for circuit in [
+            super::HorizontalProductCircuit::Bipedal3ZeroMaskSignPopcount,
+            super::HorizontalProductCircuit::F5Byte,
+        ] {
+            seam::start_recording();
+            seam::fail_next_wait(seam::injected_failure());
+            assert_eq!(
+                super::measure_horizontal_product_kernel(
+                    circuit,
+                    &[0],
+                    1,
+                    super::HorizontalProductBranch::ZeroFast
+                ),
+                Err(seam::injected_failure())
+            );
+            seam::assert_copies_retained();
+        }
+    }
+
+    #[test]
+    fn dispatch_reports_failed_wait_after_partial_enqueue() {
+        let stream = HipStream::new().unwrap();
+        seam::fail_after_copy(crate::HipError::OutOfMemory {
+            device_id: stream.device_id(),
+            bytes_requested: 1,
+        });
+        seam::fail_next_wait(seam::injected_failure());
+        let result = dispatch_permanent_batch_instrumented(PermanentField::F3, &[1], 1, 1, &stream);
+        assert_eq!(result.err(), Some(seam::injected_failure()));
+        seam::assert_waited_on(&stream);
+        seam::assert_copies_retained();
+    }
+
+    #[test]
     fn test_dispatch_finish_returns_with_stream_idle() {
         let stream = HipStream::new().expect("create stream");
         let (output, _timings) = dispatch(&stream).finish().expect("finish dispatch");
         assert_eq!(output.len(), 4);
+        crate::host::completion::seam::assert_waited_on(&stream);
         assert!(stream.is_idle().expect("query stream"));
     }
 
@@ -1877,8 +1996,12 @@ mod dispatch_completion_tests {
         let allocations = allocations(&pending);
         seam::fail_next_wait(seam::injected_failure());
         assert_eq!(pending.finish(), Err(seam::injected_failure()));
+        seam::assert_copies_retained();
         for allocation in allocations {
-            assert!(!seam::freed(allocation), "{allocation:?} must stay allocated");
+            assert!(
+                !seam::freed(allocation),
+                "{allocation:?} must stay allocated"
+            );
         }
     }
 
@@ -1888,6 +2011,7 @@ mod dispatch_completion_tests {
         let abandoned = dispatch(&stream);
         let allocations = allocations(&abandoned);
         drop(abandoned);
+        crate::host::completion::seam::assert_waited_on(&stream);
         assert!(stream.is_idle().expect("query stream"));
         for allocation in allocations {
             assert!(seam::freed(allocation), "{allocation:?} must be freed");
@@ -1902,7 +2026,10 @@ mod dispatch_completion_tests {
         seam::fail_next_wait(seam::injected_failure());
         drop(abandoned);
         for allocation in allocations {
-            assert!(!seam::freed(allocation), "{allocation:?} must stay allocated");
+            assert!(
+                !seam::freed(allocation),
+                "{allocation:?} must stay allocated"
+            );
         }
     }
 }

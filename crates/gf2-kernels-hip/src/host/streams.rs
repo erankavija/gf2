@@ -20,6 +20,14 @@ pub struct HipStream {
 }
 
 impl HipStream {
+    #[cfg(all(test, feature = "hip"))]
+    pub(super) fn default_stream_for_test() -> Self {
+        Self {
+            raw: ptr::null_mut(),
+            device_id: 0,
+        }
+    }
+
     /// Creates a new HIP stream on the currently selected device.
     ///
     /// # Errors
@@ -65,6 +73,10 @@ impl HipStream {
     ///
     /// Returns [`HipError::Hip`] if `hipStreamSynchronize` fails.
     pub fn synchronize(&self) -> Result<(), HipError> {
+        #[cfg(all(test, feature = "hip"))]
+        if let Some(result) = super::completion::seam::on_wait(self) {
+            return result;
+        }
         // SAFETY: `self.raw` is a valid stream handle for our lifetime.
         check_hip(
             unsafe { ffi::hip_stream_synchronize(self.raw) },

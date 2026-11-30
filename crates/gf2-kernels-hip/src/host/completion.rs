@@ -14,11 +14,12 @@ use std::sync::{Mutex, MutexGuard};
 use crate::host::streams::HipStream;
 use crate::HipError;
 
-/// One HIP allocation, identified by its kind and base address.
+/// Device addresses are scoped to their allocating device. Pinned addresses
+/// belong to the process address space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Allocation {
     /// A `hipMalloc` allocation.
-    Device(usize),
+    Device { device_id: i32, address: usize },
     /// A `hipHostMalloc` allocation.
     PinnedHost(usize),
 }
@@ -33,164 +34,222 @@ static RETAINED: Mutex<Vec<(Allocation, HipError)>> = Mutex::new(Vec::new());
 
 fn registry() -> MutexGuard<'static, Vec<(Allocation, HipError)>> {
     // The registry holds plain data, so a poisoned lock is still consistent.
-    RETAINED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    RETAINED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn retain(allocations: &[Allocation], cause: &HipError) {
+fn retain(allocations: impl IntoIterator<Item = Option<Allocation>>, cause: &HipError) {
     let mut retained = registry();
-    for &allocation in allocations {
+    for allocation in allocations.into_iter().flatten() {
         if !retained.iter().any(|(a, _)| *a == allocation) {
             retained.push((allocation, cause.clone()));
         }
     }
-    ANY_RETAINED.store(true, Ordering::Release);
+    ANY_RETAINED.store(!retained.is_empty(), Ordering::Release);
 }
 
-/// The failure that retained `allocation`, or `None` if it is not retained.
-pub(crate) fn retained(allocation: Allocation) -> Option<HipError> {
-    if !ANY_RETAINED.load(Ordering::Acquire) {
-        return None;
-    }
-    registry()
-        .iter()
-        .find(|(a, _)| *a == allocation)
-        .map(|(_, cause)| cause.clone())
-}
-
-/// Returns the failure that retained the first retained allocation among
-/// `allocations`, so a safe path refuses staging an in-flight copy may still
-/// touch.
 pub(crate) fn ensure_unretained(
     allocations: impl IntoIterator<Item = Option<Allocation>>,
 ) -> Result<(), HipError> {
     if !ANY_RETAINED.load(Ordering::Acquire) {
         return Ok(());
     }
-    match allocations.into_iter().flatten().find_map(retained) {
-        Some(cause) => Err(cause),
-        None => Ok(()),
+    let retained = registry();
+    for allocation in allocations.into_iter().flatten() {
+        if let Some((_, cause)) = retained.iter().find(|(a, _)| *a == allocation) {
+            return Err(cause.clone());
+        }
     }
+    Ok(())
 }
 
-/// Reports whether the owner of `allocation` may free it; `false` for a
-/// retained allocation.
-pub(crate) fn may_free(allocation: Allocation) -> bool {
-    let free = retained(allocation).is_none();
-    #[cfg(all(test, feature = "hip"))]
-    if free {
-        seam::FREED.with(|freed| freed.borrow_mut().push(allocation));
-    }
-    free
+/// Only an armed guard waits in Drop. A per-iteration wait may fail before
+/// the enclosing operation finishes, so preserve its error for that caller.
+enum State<'a> {
+    Pending(&'a HipStream),
+    Failed(HipError),
+    Complete,
 }
 
-/// The completion obligation of the asynchronous copies a safe function
-/// enqueues on one stream.
-///
-/// While armed, a failed wait, or a drop whose wait fails, retains every
-/// listed allocation. Declared after the buffers it lists, it drops before
-/// them on an unwind, so they are released only after the stream drains.
-pub(crate) struct StreamCompletion<'a> {
-    stream: &'a HipStream,
-    allocations: Vec<Allocation>,
-    armed: bool,
+/// Declared after the allocation owners (or first in an owning handle) so
+/// that even an unwind drains the stream or retains its storage before drop.
+pub(crate) struct StreamCompletion<'a, I: IntoIterator<Item = Option<Allocation>> + Clone> {
+    state: State<'a>,
+    allocations: I,
 }
 
-impl<'a> StreamCompletion<'a> {
-    /// Arms the obligation for copies on `stream` that touch `allocations`;
-    /// `None` entries (empty buffers) are skipped.
-    pub(crate) fn new(
-        stream: &'a HipStream,
-        allocations: impl IntoIterator<Item = Option<Allocation>>,
-    ) -> Self {
+impl<'a, I: IntoIterator<Item = Option<Allocation>> + Clone> StreamCompletion<'a, I> {
+    pub(crate) fn new(stream: &'a HipStream, allocations: I) -> Self {
         Self {
-            stream,
-            allocations: allocations.into_iter().flatten().collect(),
-            armed: true,
+            state: State::Pending(stream),
+            allocations,
         }
     }
 
-    /// Waits for the stream. On success the obligation stays armed for copies
-    /// enqueued later; on failure the allocations are retained and the
-    /// obligation is discharged.
+    /// A successful intermediate wait leaves the guard armed for more work.
     pub(crate) fn wait(&mut self) -> Result<(), HipError> {
-        if !self.armed {
-            return Ok(());
+        match &self.state {
+            State::Failed(cause) => Err(cause.clone()),
+            State::Complete => Ok(()),
+            State::Pending(stream) => stream.synchronize().inspect_err(|cause| {
+                retain(self.allocations.clone(), cause);
+                self.state = State::Failed(cause.clone());
+            }),
         }
-        let waited = self.synchronize();
-        if let Err(cause) = &waited {
-            retain(&self.allocations, cause);
-            self.armed = false;
-        }
-        waited
     }
 
-    /// Waits for the stream and discharges the obligation.
     pub(crate) fn complete(mut self) -> Result<(), HipError> {
         let waited = self.wait();
-        self.armed = false;
+        self.state = State::Complete;
         waited
     }
 
-    /// Discharges the obligation after `failure` ended the enqueue sequence:
-    /// waits for the stream, retaining the allocations if the wait fails, and
-    /// returns the error to report. A failed wait is fatal and takes
-    /// precedence over a recoverable `failure`.
-    pub(crate) fn fail(mut self, failure: HipError) -> HipError {
-        let reported = match self.wait() {
+    pub(crate) fn fail(self, failure: HipError) -> HipError {
+        match self.complete() {
             Err(cause) if failure.is_recoverable() => cause,
             _ => failure,
-        };
-        self.armed = false;
-        reported
+        }
     }
 
-    /// [`complete`](Self::complete) after a successful `outcome`,
-    /// [`fail`](Self::fail) after a failed one.
     pub(crate) fn finish<T>(self, outcome: Result<T, HipError>) -> Result<T, HipError> {
         match outcome {
             Ok(value) => self.complete().map(|()| value),
             Err(failure) => Err(self.fail(failure)),
         }
     }
-
-    fn synchronize(&self) -> Result<(), HipError> {
-        #[cfg(all(test, feature = "hip"))]
-        if let Some(cause) = seam::FAIL_NEXT_WAIT.with(std::cell::Cell::take) {
-            return Err(cause);
-        }
-        self.stream.synchronize()
-    }
 }
 
-impl Drop for StreamCompletion<'_> {
+impl<I: IntoIterator<Item = Option<Allocation>> + Clone> Drop for StreamCompletion<'_, I> {
     fn drop(&mut self) {
-        // Reached armed only by an unwind; the panic is the reported failure.
-        let _ = self.wait();
+        if matches!(self.state, State::Pending(_)) {
+            // An unwind or an abandoned owning handle has no Result channel.
+            // wait registers the allocations before their owners can drop.
+            let _ = self.wait();
+        }
     }
 }
 
-/// Test seams: an injected wait failure and a per-thread log of freed
-/// allocations.
+/// Thread-local fault injection and observation of transfer, wait and free order.
 #[cfg(all(test, feature = "hip"))]
 pub(crate) mod seam {
     use super::Allocation;
     use crate::HipError;
     use std::cell::{Cell, RefCell};
 
+    #[derive(Clone, Copy)]
+    enum Operation {
+        Copy {
+            stream: usize,
+            endpoints: [Option<Allocation>; 2],
+        },
+        Wait(usize),
+        Free(Allocation),
+    }
+
     thread_local! {
-        pub(super) static FAIL_NEXT_WAIT: Cell<Option<HipError>> = const { Cell::new(None) };
-        pub(super) static FREED: RefCell<Vec<Allocation>> = const { RefCell::new(Vec::new()) };
+        static OPERATIONS: RefCell<Vec<Operation>> = const { RefCell::new(Vec::new()) };
+        static AFTER_COPY: Cell<Option<HipError>> = const { Cell::new(None) };
+        static NEXT_WAIT: Cell<Option<Result<(), HipError>>> = const { Cell::new(None) };
     }
 
-    /// Makes the next [`StreamCompletion`](super::StreamCompletion) wait on
-    /// this thread fail with `cause` without waiting.
     pub(crate) fn fail_next_wait(cause: HipError) {
-        FAIL_NEXT_WAIT.with(|next| next.set(Some(cause)));
+        NEXT_WAIT.with(|next| next.set(Some(Err(cause))));
     }
 
-    /// Whether this thread freed `allocation`.
+    pub(crate) fn on_wait(stream: &super::HipStream) -> Option<Result<(), HipError>> {
+        OPERATIONS.with_borrow_mut(|ops| ops.push(Operation::Wait(stream.as_raw() as usize)));
+        NEXT_WAIT.with(Cell::take)
+    }
+
+    pub(super) fn succeed_next_wait() {
+        NEXT_WAIT.with(|next| next.set(Some(Ok(()))));
+    }
+
+    pub(crate) fn assert_waited_on(stream: &super::HipStream) {
+        assert_wait_order(stream.as_raw() as usize);
+    }
+
+    pub(crate) fn assert_completed_copies() {
+        let stream = OPERATIONS
+            .with_borrow(|ops| {
+                ops.iter().find_map(|op| match op {
+                    Operation::Copy { stream, .. } => Some(*stream),
+                    _ => None,
+                })
+            })
+            .expect("expected an asynchronous copy");
+        assert_wait_order(stream);
+    }
+
+    fn assert_wait_order(expected: usize) {
+        OPERATIONS.with_borrow(|ops| {
+            let last_wait = ops
+                .iter()
+                .rposition(|op| matches!(op, Operation::Wait(_)))
+                .expect("missing stream wait");
+            for (i, op) in ops.iter().enumerate() {
+                match op {
+                    Operation::Copy { stream, .. } => {
+                        assert_eq!(*stream, expected);
+                        assert!(i < last_wait, "copy followed the last wait");
+                    }
+                    Operation::Wait(stream) => assert_eq!(*stream, expected),
+                    Operation::Free(_) => assert!(i > last_wait, "storage freed before final wait"),
+                }
+            }
+        });
+    }
+
+    pub(crate) fn fail_after_copy(cause: HipError) {
+        AFTER_COPY.with(|next| next.set(Some(cause)));
+    }
+
+    pub(crate) fn copied(
+        stream: &super::HipStream,
+        endpoints: [Option<Allocation>; 2],
+    ) -> Result<(), HipError> {
+        OPERATIONS.with_borrow_mut(|ops| {
+            ops.push(Operation::Copy {
+                stream: stream.as_raw() as usize,
+                endpoints,
+            })
+        });
+        AFTER_COPY.with(Cell::take).map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn start_recording() {
+        OPERATIONS.with_borrow_mut(Vec::clear);
+    }
+
+    pub(crate) fn assert_copies_retained() {
+        assert_completed_copies();
+        OPERATIONS.with_borrow(|history| {
+            for op in history {
+                if let Operation::Copy { endpoints, .. } = op {
+                    for &endpoint in endpoints.iter().flatten() {
+                        assert!(!history
+                            .iter()
+                            .any(|op| matches!(op, Operation::Free(a) if *a == endpoint)));
+                        assert_eq!(
+                            super::ensure_unretained([Some(endpoint)]),
+                            Err(injected_failure())
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    pub(crate) fn record_free(allocation: Allocation) {
+        OPERATIONS.with_borrow_mut(|ops| ops.push(Operation::Free(allocation)));
+    }
+
     pub(crate) fn freed(allocation: Allocation) -> bool {
-        FREED.with(|freed| freed.borrow().contains(&allocation))
+        OPERATIONS.with_borrow(|ops| {
+            ops.iter()
+                .any(|op| matches!(op, Operation::Free(a) if *a == allocation))
+        })
     }
 
     /// A fatal failure distinct from any the runtime reports.
@@ -215,6 +274,93 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_wait_leaves_registry_empty() {
+        let stream = HipStream::default_stream_for_test();
+        seam::succeed_next_wait();
+        StreamCompletion::new(
+            &stream,
+            [Some(Allocation::Device {
+                device_id: 0,
+                address: 1,
+            })],
+        )
+        .complete()
+        .unwrap();
+        seam::assert_waited_on(&stream);
+        assert!(registry().is_empty());
+        assert!(!ANY_RETAINED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn unwind_waits_before_releasing_storage() {
+        struct Owner(Allocation);
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                seam::record_free(self.0);
+            }
+        }
+        let stream = HipStream::default_stream_for_test();
+        seam::succeed_next_wait();
+        let unwind = std::panic::catch_unwind(|| {
+            let owner = Owner(Allocation::PinnedHost(1));
+            let _pending = StreamCompletion::new(&stream, [Some(owner.0)]);
+            panic!("unwind with pending copies");
+        });
+        assert!(unwind.is_err());
+        seam::assert_waited_on(&stream);
+        assert!(seam::freed(Allocation::PinnedHost(1)));
+    }
+
+    #[test]
+    fn failed_iteration_cannot_report_completion_on_retry() {
+        let stream = HipStream::default_stream_for_test();
+        let allocation = Some(Allocation::Device {
+            device_id: 0,
+            address: 1,
+        });
+        let mut pending = StreamCompletion::new(&stream, [allocation]);
+        seam::fail_next_wait(seam::injected_failure());
+        assert_eq!(pending.wait(), Err(seam::injected_failure()));
+        assert_eq!(pending.complete(), Err(seam::injected_failure()));
+        std::thread::spawn(move || {
+            assert_eq!(
+                ensure_unretained([allocation]),
+                Err(seam::injected_failure())
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn failed_wait_survives_registry_poison_and_distinguishes_devices() {
+        let _ = std::panic::catch_unwind(|| {
+            let _lock = registry();
+            panic!("poison registry");
+        });
+        let stream = HipStream::default_stream_for_test();
+        let device = |device_id| {
+            Some(Allocation::Device {
+                device_id,
+                address: 7,
+            })
+        };
+        seam::fail_next_wait(seam::injected_failure());
+        assert_eq!(
+            StreamCompletion::new(&stream, [device(0)]).complete(),
+            Err(seam::injected_failure())
+        );
+        assert_eq!(
+            ensure_unretained([device(0)]),
+            Err(seam::injected_failure())
+        );
+        assert_eq!(
+            ensure_unretained([device(1), Some(Allocation::PinnedHost(7))]),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn test_confirmed_completion_frees_allocations() {
         let stream = HipStream::new().expect("create stream");
         let device = DeviceBuffer::<u32>::new(4, 0).expect("device buffer");
@@ -225,7 +371,7 @@ mod tests {
             .expect("wait succeeds");
         drop((device, pinned));
         for allocation in allocations.into_iter().flatten() {
-            assert!(retained(allocation).is_none());
+            assert_eq!(ensure_unretained([Some(allocation)]), Ok(()));
             assert!(seam::freed(allocation), "{allocation:?} must be freed");
         }
     }
@@ -243,23 +389,30 @@ mod tests {
             ensure_unretained(allocations),
             Err(seam::injected_failure())
         );
-        drop((device, pinned));
-        for allocation in allocations.into_iter().flatten() {
-            assert!(!seam::freed(allocation), "{allocation:?} must not be freed");
-        }
+        assert_eq!(device.copy_from_host(&[2]), Err(seam::injected_failure()));
+        assert_eq!(device.copy_to_host(&mut [0]), Err(seam::injected_failure()));
+        std::thread::spawn(move || {
+            drop((device, pinned));
+            for allocation in allocations.into_iter().flatten() {
+                assert!(!seam::freed(allocation), "{allocation:?} must not be freed");
+            }
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
     fn test_failed_wait_takes_precedence_over_recoverable_failure() {
-        let stream = HipStream::new().expect("create stream");
+        let stream = HipStream::default_stream_for_test();
         seam::fail_next_wait(seam::injected_failure());
         let reported = StreamCompletion::new(&stream, []).fail(recoverable());
         assert_eq!(reported, seam::injected_failure());
+        assert!(!reported.is_recoverable());
     }
 
     #[test]
     fn test_fatal_failure_is_reported_over_failed_wait() {
-        let stream = HipStream::new().expect("create stream");
+        let stream = HipStream::default_stream_for_test();
         let launch = HipError::Hip {
             code: 98,
             context: "launch",
@@ -276,10 +429,13 @@ mod tests {
         let allocation = pinned.allocation();
         seam::fail_next_wait(seam::injected_failure());
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _completion = StreamCompletion::new(&stream, [allocation]);
+            let pinned = pinned;
+            let _completion = StreamCompletion::new(&stream, [pinned.allocation()]);
             panic!("unwind with an armed completion");
         }));
         assert!(unwound.is_err());
+        seam::assert_waited_on(&stream);
+        assert!(!seam::freed(allocation.unwrap()));
         assert_eq!(
             ensure_unretained([allocation]),
             Err(seam::injected_failure())

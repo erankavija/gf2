@@ -580,6 +580,8 @@ impl GpuGrayQamDemapper {
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or
     /// synchronization failures.
+    /// A failed stream wait permanently leaks the demapper buffers. Later
+    /// calls using those buffers return the recorded failure.
     ///
     /// # Panics
     ///
@@ -635,8 +637,8 @@ impl GpuGrayQamDemapper {
     /// # Errors
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or stream
-    /// synchronization failure, and the retaining failure for a scratch a
-    /// failed wait retained (see [`DemapStreamScratch`]).
+    /// synchronization failure. A failed wait permanently leaks the demapper
+    /// and scratch allocations. Later calls using either return the recorded failure.
     ///
     /// # Panics
     ///
@@ -653,17 +655,6 @@ impl GpuGrayQamDemapper {
         stream: &host::HipStream,
         scratch: &mut DemapStreamScratch,
     ) -> Result<Vec<f32>, HipError> {
-        assert_eq!(
-            scratch.max_batch, self.max_batch,
-            "DemapStreamScratch max_batch {} does not match demapper max_batch {}",
-            scratch.max_batch, self.max_batch
-        );
-        assert_eq!(
-            scratch.m, self.m,
-            "DemapStreamScratch m {} does not match demapper m {}",
-            scratch.m, self.m
-        );
-        host::completion::ensure_unretained(scratch.allocations())?;
         self.demap_inner(
             rx_i,
             rx_q,
@@ -693,6 +684,35 @@ impl GpuGrayQamDemapper {
                 Some((s, sc)) => (Some(s), Some(sc)),
                 None => (None, None),
             };
+        let allocations = [
+            self.d_rx_i.allocation(),
+            self.d_rx_q.allocation(),
+            self.d_gain_i.allocation(),
+            self.d_gain_q.allocation(),
+            self.d_noise_var.allocation(),
+            self.d_out_llrs.allocation(),
+            self.d_pam_levels.allocation(),
+        ]
+        .into_iter()
+        .chain(
+            staging
+                .as_deref()
+                .map(DemapStreamScratch::allocations)
+                .unwrap_or([None; 6]),
+        );
+        host::completion::ensure_unretained(allocations.clone())?;
+        if let Some(scratch) = staging.as_deref() {
+            assert_eq!(
+                scratch.max_batch, self.max_batch,
+                "DemapStreamScratch max_batch {} does not match demapper max_batch {}",
+                scratch.max_batch, self.max_batch
+            );
+            assert_eq!(
+                scratch.m, self.m,
+                "DemapStreamScratch m {} does not match demapper m {}",
+                scratch.m, self.m
+            );
+        }
         let stream_raw: *mut c_void = stream.map_or(ptr::null_mut(), host::HipStream::as_raw);
 
         let num_symbols = rx_i.len();
@@ -749,22 +769,8 @@ impl GpuGrayQamDemapper {
         // On the stream path `pending` lists every buffer an async copy below
         // touches; it confirms their completion before the pinned output is
         // read, or retains them.
-        let pending = match (stream, staging.as_deref()) {
-            (Some(stream), Some(scratch)) => Some(host::completion::StreamCompletion::new(
-                stream,
-                [
-                    self.d_rx_i.allocation(),
-                    self.d_rx_q.allocation(),
-                    self.d_gain_i.allocation(),
-                    self.d_gain_q.allocation(),
-                    self.d_noise_var.allocation(),
-                    self.d_out_llrs.allocation(),
-                ]
-                .into_iter()
-                .chain(scratch.allocations()),
-            )),
-            _ => None,
-        };
+        let pending =
+            stream.map(|stream| host::completion::StreamCompletion::new(stream, allocations));
         // The stream path's async-copy contract, cited by each enqueue below:
         // the device buffers and the pinned `scratch` buffers are borrowed for
         // this call; each input staging buffer is written only before its
@@ -1038,6 +1044,7 @@ mod tests {
         demapper
             .demap_batch_on_stream(&rx, &rx, Some(&rx), Some(&rx), &nv, &stream, &mut scratch)
             .expect("stream-ordered demap");
+        crate::host::completion::seam::assert_waited_on(&stream);
         assert!(stream.is_idle().expect("query stream"));
     }
 
@@ -1075,12 +1082,32 @@ mod tests {
             &mut scratch,
         );
         assert_eq!(first, Err(seam::injected_failure()));
-        let reuse = demapper.demap_batch_on_stream(&rx, &rx, None, None, &nv, &stream, &mut scratch);
+        let reuse =
+            demapper.demap_batch_on_stream(&rx, &rx, None, None, &nv, &stream, &mut scratch);
         assert_eq!(reuse, Err(seam::injected_failure()));
 
+        let other = GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1).unwrap();
+        assert_eq!(
+            other.demap_batch_on_stream(&rx, &rx, None, None, &nv, &stream, &mut scratch),
+            Err(seam::injected_failure())
+        );
+
+        let mut fresh = demapper.new_stream_scratch().unwrap();
+        assert_eq!(
+            demapper.demap_batch_on_stream(&rx, &rx, None, None, &nv, &stream, &mut fresh),
+            Err(seam::injected_failure())
+        );
+        assert_eq!(
+            demapper.demap_batch(&rx, &rx, None, None, &nv),
+            Err(seam::injected_failure())
+        );
         drop((demapper, scratch));
+        seam::assert_copies_retained();
         for allocation in allocations {
-            assert!(!seam::freed(allocation), "{allocation:?} must stay allocated");
+            assert!(
+                !seam::freed(allocation),
+                "{allocation:?} must stay allocated"
+            );
         }
     }
 }

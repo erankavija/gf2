@@ -308,6 +308,8 @@ impl GpuLdpcBp {
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or synchronization
     /// failure.
+    /// A failed stream wait permanently leaks the decoder buffers. Later
+    /// calls using those buffers return the recorded failure.
     ///
     /// # Panics
     ///
@@ -341,6 +343,8 @@ impl GpuLdpcBp {
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or synchronization
     /// failure.
+    /// A failed stream wait permanently leaks the decoder buffers. Later
+    /// calls using those buffers return the recorded failure.
     ///
     /// # Panics
     ///
@@ -370,8 +374,8 @@ impl GpuLdpcBp {
     /// # Errors
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or stream
-    /// synchronization failure, and the retaining failure for a scratch a
-    /// failed wait retained (see [`LdpcStreamScratch`]).
+    /// synchronization failure. A failed wait permanently leaks the decoder
+    /// and scratch allocations. Later calls using either return the recorded failure.
     ///
     /// # Panics
     ///
@@ -402,9 +406,8 @@ impl GpuLdpcBp {
     /// [`decode_batch_with_iters`](Self::decode_batch_with_iters); see
     /// [`decode_batch_on_stream`](Self::decode_batch_on_stream) for the stream
     /// arguments, errors and panics.
-    /// `test_decode_on_stream_matches_default_stream` checks on a two-frame
-    /// batch that it returns the hard decisions and counts of the
-    /// default-stream variant.
+    /// A failed wait permanently leaks the decoder and scratch allocations.
+    /// Later calls using either return the recorded failure.
     pub fn decode_batch_with_iters_on_stream(
         &self,
         llr_blocks: &[Vec<f32>],
@@ -414,17 +417,6 @@ impl GpuLdpcBp {
         stream: &HipStream,
         scratch: &mut LdpcStreamScratch,
     ) -> Result<(Vec<Vec<bool>>, Vec<u32>), HipError> {
-        assert_eq!(
-            scratch.max_batch, self.max_batch,
-            "LdpcStreamScratch max_batch {} does not match decoder max_batch {}",
-            scratch.max_batch, self.max_batch
-        );
-        assert_eq!(
-            scratch.n, self.n,
-            "LdpcStreamScratch n {} does not match decoder n {}",
-            scratch.n, self.n
-        );
-        completion::ensure_unretained(scratch.allocations())?;
         self.decode_inner(
             llr_blocks,
             algorithm,
@@ -451,6 +443,39 @@ impl GpuLdpcBp {
             Some((s, sc)) => (Some(s), Some(sc)),
             None => (None, None),
         };
+        let allocations = [
+            self.d_channel.allocation(),
+            self.d_hard.allocation(),
+            self.d_unsatisfied.allocation(),
+            self.d_frame_done.allocation(),
+            self.d_v2c.allocation(),
+            self.d_c2v.allocation(),
+            self.d_check_row_ptr.allocation(),
+            self.d_check_edge_var.allocation(),
+            self.d_check_edge_to_var_edge.allocation(),
+            self.d_var_col_ptr.allocation(),
+            self.d_var_edge_to_check_edge.allocation(),
+        ]
+        .into_iter()
+        .chain(
+            staging
+                .as_deref()
+                .map(LdpcStreamScratch::allocations)
+                .unwrap_or([None; 4]),
+        );
+        completion::ensure_unretained(allocations.clone())?;
+        if let Some(scratch) = staging.as_deref() {
+            assert_eq!(
+                scratch.max_batch, self.max_batch,
+                "LdpcStreamScratch max_batch {} does not match decoder max_batch {}",
+                scratch.max_batch, self.max_batch
+            );
+            assert_eq!(
+                scratch.n, self.n,
+                "LdpcStreamScratch n {} does not match decoder n {}",
+                scratch.n, self.n
+            );
+        }
         let stream_raw: *mut c_void = stream.map_or(ptr::null_mut(), HipStream::as_raw);
 
         let batch = llr_blocks.len();
@@ -484,20 +509,7 @@ impl GpuLdpcBp {
         // before its first enqueue or after `pending` confirms completion; and
         // a wait that fails, or an exit that leaves completion unconfirmed,
         // retains every listed buffer.
-        let mut pending = match (stream, staging.as_deref()) {
-            (Some(stream), Some(scratch)) => Some(StreamCompletion::new(
-                stream,
-                [
-                    self.d_channel.allocation(),
-                    self.d_hard.allocation(),
-                    self.d_unsatisfied.allocation(),
-                    self.d_frame_done.allocation(),
-                ]
-                .into_iter()
-                .chain(scratch.allocations()),
-            )),
-            _ => None,
-        };
+        let mut pending = stream.map(|stream| StreamCompletion::new(stream, allocations));
         let mut hard = vec![0u8; batch * self.n];
         let mut iters = vec![max_iterations as u32; batch];
         let enqueued = (|| -> Result<(), HipError> {
@@ -696,8 +708,7 @@ impl GpuLdpcBp {
                     // race-free.
                     match (stream, staging.as_deref_mut()) {
                         (Some(stream), Some(scratch)) => {
-                            scratch.done.as_mut_slice()[..batch]
-                                .copy_from_slice(&frame_done_host);
+                            scratch.done.as_mut_slice()[..batch].copy_from_slice(&frame_done_host);
                             // SAFETY: the stream path's async-copy contract
                             // above; `scratch.done` is next written after the
                             // following iteration's wait.
@@ -862,6 +873,7 @@ mod tests {
                 &mut scratch,
             )
             .expect("stream-ordered decode");
+            crate::host::completion::seam::assert_waited_on(&stream);
             assert!(stream.is_idle().expect("query stream"));
         }
     }
@@ -901,9 +913,42 @@ mod tests {
         assert_eq!(decode(), Err(seam::injected_failure()));
         assert_eq!(decode(), Err(seam::injected_failure()));
 
+        let other = GpuLdpcBp::new(&single_check_layout(), 1, 0).unwrap();
+        assert_eq!(
+            other.decode_batch_with_iters_on_stream(
+                &llrs,
+                GpuBpAlgorithm::MinSum,
+                5,
+                false,
+                &stream,
+                &mut scratch
+            ),
+            Err(seam::injected_failure())
+        );
+
+        let mut fresh = dec.new_stream_scratch().unwrap();
+        assert_eq!(
+            dec.decode_batch_with_iters_on_stream(
+                &llrs,
+                GpuBpAlgorithm::MinSum,
+                5,
+                false,
+                &stream,
+                &mut fresh
+            ),
+            Err(seam::injected_failure())
+        );
+        assert_eq!(
+            dec.decode_batch(&llrs, GpuBpAlgorithm::MinSum, 5, false),
+            Err(seam::injected_failure())
+        );
         drop((dec, scratch));
+        seam::assert_copies_retained();
         for allocation in allocations {
-            assert!(!seam::freed(allocation), "{allocation:?} must stay allocated");
+            assert!(
+                !seam::freed(allocation),
+                "{allocation:?} must stay allocated"
+            );
         }
     }
 

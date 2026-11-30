@@ -120,11 +120,14 @@ impl GpuChaChaAwgn {
     /// # Errors
     ///
     /// Returns [`HipError`] on kernel launch, synchronization, or D2H failure.
+    /// A failed stream wait permanently leaks the generator's in-flight buffers.
+    /// Later launches using this generator return the recorded failure.
     ///
     /// # Panics
     ///
     /// Panics if `n_words > capacity` or `base_word_pos` exceeds `u64`.
     pub fn raw_words(&self, base_word_pos: u128, n_words: usize) -> Result<Vec<u32>, HipError> {
+        completion::ensure_unretained([self.d_out.allocation()])?;
         assert!(
             n_words <= self.capacity,
             "GpuChaChaAwgn::raw_words: n_words {n_words} > capacity {}",
@@ -167,6 +170,8 @@ impl GpuChaChaAwgn {
     /// # Errors
     ///
     /// Returns [`HipError`] on kernel launch, synchronization, or D2H failure.
+    /// A failed stream wait permanently leaks the generator's in-flight buffers.
+    /// Later launches using this generator return the recorded failure.
     ///
     /// # Panics
     ///
@@ -176,8 +181,9 @@ impl GpuChaChaAwgn {
         base_word_pos: u128,
         n_samples: usize,
     ) -> Result<Vec<f32>, HipError> {
+        completion::ensure_unretained([self.d_out.allocation()])?;
         let mut out = vec![0.0f32; n_samples];
-        self.noise_samples_into(base_word_pos, &mut out)?;
+        self.fill_noise_samples(base_word_pos, &mut out)?;
         Ok(out)
     }
 
@@ -187,37 +193,22 @@ impl GpuChaChaAwgn {
     /// # Errors
     ///
     /// Returns [`HipError`] on kernel launch, synchronization, or D2H failure.
+    /// A failed stream wait permanently leaks the generator's in-flight buffers.
+    /// Later launches using this generator return the recorded failure.
     ///
     /// # Panics
     ///
     /// Panics if `out.len() > capacity` or `base_word_pos` exceeds `u64`.
     pub fn noise_samples_into(&self, base_word_pos: u128, out: &mut [f32]) -> Result<(), HipError> {
-        let n_samples = out.len();
-        assert!(
-            n_samples <= self.capacity,
-            "GpuChaChaAwgn::noise_samples_into: n_samples {n_samples} > capacity {}",
-            self.capacity
-        );
-        if n_samples == 0 {
+        completion::ensure_unretained([self.d_out.allocation()])?;
+        self.fill_noise_samples(base_word_pos, out)
+    }
+
+    fn fill_noise_samples(&self, base_word_pos: u128, out: &mut [f32]) -> Result<(), HipError> {
+        if out.is_empty() {
             return Ok(());
         }
-        let base = u64::try_from(base_word_pos)
-            .expect("base_word_pos exceeds u64 (frame index far beyond any practical run)");
-        // SAFETY: `d_key` holds the uploaded 8-word key; `d_out` is sized for
-        // `capacity >= n_samples` 4-byte lanes (asserted), reinterpreted as
-        // f32. The kernel reads the key and writes exactly `n_samples` f32s.
-        check_hip(
-            unsafe {
-                ffi::launch_chacha20_awgn(
-                    self.d_key.as_ptr() as *const u32,
-                    base,
-                    self.d_out.as_mut_ptr() as *mut f32,
-                    n_samples as i32,
-                    std::ptr::null_mut(),
-                )
-            },
-            "launch_chacha20_awgn",
-        )?;
+        self.launch_noise_samples(base_word_pos, out.len(), None)?;
         // SAFETY: hipDeviceSynchronize blocks until the launch completes.
         check_hip(
             unsafe { ffi::hip_device_synchronize() },
@@ -278,8 +269,8 @@ impl GpuChaChaAwgn {
     /// # Errors
     ///
     /// Returns [`HipError`] on kernel launch, stream synchronization, or D2H
-    /// failure, and the retaining failure for a scratch a failed wait
-    /// retained (see [`AwgnStreamScratch`]).
+    /// failure. A failed wait permanently leaks the generator and scratch
+    /// allocations. Later calls using either return the recorded failure.
     ///
     /// # Panics
     ///
@@ -292,20 +283,24 @@ impl GpuChaChaAwgn {
         stream: &HipStream,
         scratch: &mut AwgnStreamScratch,
     ) -> Result<(), HipError> {
+        let allocations = [
+            self.d_out.allocation(),
+            self.d_key.allocation(),
+            scratch.out.allocation(),
+        ];
+        completion::ensure_unretained(allocations)?;
         assert_eq!(
             scratch.capacity, self.capacity,
             "AwgnStreamScratch capacity {} does not match generator capacity {}",
             scratch.capacity, self.capacity
         );
-        completion::ensure_unretained([scratch.out.allocation()])?;
         let n_samples = out.len();
         if n_samples == 0 {
             return Ok(());
         }
-        let pending =
-            StreamCompletion::new(stream, [self.d_out.allocation(), scratch.out.allocation()]);
+        let pending = StreamCompletion::new(stream, allocations);
         let enqueued = self
-            .enqueue_noise_samples(base_word_pos, n_samples, stream)
+            .launch_noise_samples(base_word_pos, n_samples, Some(stream))
             .and_then(|()| {
                 // SAFETY: `scratch.out` and `self.d_out` are borrowed for this
                 // call and `scratch.out` is first read after `pending` confirms
@@ -328,6 +323,8 @@ impl GpuChaChaAwgn {
     /// # Errors
     ///
     /// Returns [`HipError`] if the kernel fails to launch.
+    /// A failed stream wait permanently leaks the generator's in-flight buffers.
+    /// Later launches using this generator return the recorded failure.
     ///
     /// # Panics
     ///
@@ -338,9 +335,19 @@ impl GpuChaChaAwgn {
         n_samples: usize,
         stream: &HipStream,
     ) -> Result<(), HipError> {
+        completion::ensure_unretained([self.d_out.allocation()])?;
+        self.launch_noise_samples(base_word_pos, n_samples, Some(stream))
+    }
+
+    fn launch_noise_samples(
+        &self,
+        base_word_pos: u128,
+        n_samples: usize,
+        stream: Option<&HipStream>,
+    ) -> Result<(), HipError> {
         assert!(
             n_samples <= self.capacity,
-            "GpuChaChaAwgn::enqueue_noise_samples: n_samples {n_samples} > capacity {}",
+            "GpuChaChaAwgn: n_samples {n_samples} > capacity {}",
             self.capacity
         );
         if n_samples == 0 {
@@ -348,8 +355,8 @@ impl GpuChaChaAwgn {
         }
         let base = u64::try_from(base_word_pos)
             .expect("base_word_pos exceeds u64 (frame index far beyond any practical run)");
-        // SAFETY: as in `noise_samples`, but ordered on `stream` (a live HIP
-        // stream); the launch returns hipGetLastError and does not synchronize.
+        // SAFETY: d_key holds eight key words and d_out has capacity for the
+        // requested f32 lanes. A live stream or the null default stream orders the launch.
         check_hip(
             unsafe {
                 ffi::launch_chacha20_awgn(
@@ -357,7 +364,7 @@ impl GpuChaChaAwgn {
                     base,
                     self.d_out.as_mut_ptr() as *mut f32,
                     n_samples as i32,
-                    stream.as_raw(),
+                    stream.map_or(std::ptr::null_mut(), HipStream::as_raw),
                 )
             },
             "launch_chacha20_awgn",
@@ -419,6 +426,7 @@ mod tests {
         let mut out = vec![0.0f32; 1 << 16];
         gen.noise_samples_into_on_stream(0, &mut out, &stream, &mut scratch)
             .expect("stream-ordered noise");
+        crate::host::completion::seam::assert_waited_on(&stream);
         assert!(stream.is_idle().expect("query stream"));
     }
 
@@ -439,9 +447,33 @@ mod tests {
         let reuse = gen.noise_samples_into_on_stream(0, &mut out, &stream, &mut scratch);
         assert_eq!(reuse, Err(seam::injected_failure()));
 
+        let other = GpuChaChaAwgn::new(42, 0, 1).unwrap();
+        assert_eq!(
+            other.noise_samples_into_on_stream(0, &mut out, &stream, &mut scratch),
+            Err(seam::injected_failure())
+        );
+
+        let mut fresh = gen.new_stream_scratch().unwrap();
+        assert_eq!(
+            gen.noise_samples_into_on_stream(0, &mut out, &stream, &mut fresh),
+            Err(seam::injected_failure())
+        );
+        assert_eq!(gen.raw_words(0, 1), Err(seam::injected_failure()));
+        assert_eq!(
+            gen.noise_samples(0, usize::MAX),
+            Err(seam::injected_failure())
+        );
+        assert_eq!(
+            gen.enqueue_noise_samples(0, 1, &stream),
+            Err(seam::injected_failure())
+        );
         drop((gen, scratch));
+        seam::assert_copies_retained();
         for allocation in allocations.into_iter().flatten() {
-            assert!(!seam::freed(allocation), "{allocation:?} must stay allocated");
+            assert!(
+                !seam::freed(allocation),
+                "{allocation:?} must stay allocated"
+            );
         }
     }
 

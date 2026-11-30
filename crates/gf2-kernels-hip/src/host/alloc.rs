@@ -233,10 +233,13 @@ impl<T> DeviceBuffer<T> {
         self.ptr
     }
 
-    /// The allocation a [`completion::StreamCompletion`] tracks; `None` when
+    /// The allocation tracked during stream work; `None` when
     /// empty.
     pub(crate) fn allocation(&self) -> Option<Allocation> {
-        (!self.ptr.is_null()).then_some(Allocation::Device(self.ptr as usize))
+        (!self.ptr.is_null()).then_some(Allocation::Device {
+            device_id: self.device_id,
+            address: self.ptr as usize,
+        })
     }
 
     /// Copies `src` (host) into this device buffer (synchronous H2D).
@@ -247,11 +250,13 @@ impl<T> DeviceBuffer<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`HipError::Hip`] on memcpy failure.
+    /// Returns [`HipError::Hip`] on memcpy failure. If a stream wait
+    /// permanently retained this allocation, returns that wait error.
     pub fn copy_from_host(&self, src: &[T]) -> Result<(), HipError>
     where
         T: Copy,
     {
+        completion::ensure_unretained([self.allocation()])?;
         assert!(
             src.len() <= self.len,
             "DeviceBuffer::copy_from_host: src.len() {} > buffer len {}",
@@ -277,11 +282,13 @@ impl<T> DeviceBuffer<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`HipError::Hip`] on memcpy failure.
+    /// Returns [`HipError::Hip`] on memcpy failure. If a stream wait
+    /// permanently retained this allocation, returns that wait error.
     pub fn copy_to_host(&self, dst: &mut [T]) -> Result<(), HipError>
     where
         T: Copy,
     {
+        completion::ensure_unretained([self.allocation()])?;
         assert!(
             dst.len() <= self.len,
             "DeviceBuffer::copy_to_host: dst.len() {} > buffer len {}",
@@ -309,10 +316,9 @@ impl<T> DeviceBuffer<T> {
     /// establishes. Until then:
     ///
     /// - the host does not write `src`;
-    /// - `src` and `self` are dropped only on a thread whose current HIP
-    ///   device is `stream.device_id()`. `hipHostFree` and `hipFree` are
-    ///   documented to perform an implicit `hipDeviceSynchronize`, which then
-    ///   completes the copy before the memory is released.
+    /// - keep both allocations live until successful synchronization on this
+    ///   stream. If completion cannot be confirmed, retain both allocations
+    ///   and continue to exclude conflicting accesses.
     ///
     /// # Panics
     ///
@@ -345,6 +351,10 @@ impl<T> DeviceBuffer<T> {
         // `src` unwritten until the copy completes.
         let code =
             unsafe { ffi::hip_memcpy_h2d_async(self.ptr, src.as_ptr(), bytes, stream.as_raw()) };
+        #[cfg(all(test, feature = "hip"))]
+        if code == 0 {
+            completion::seam::copied(stream, [self.allocation(), src.allocation()])?;
+        }
         crate::check_hip(code, "hipMemcpyAsync H2D")
     }
 
@@ -358,10 +368,9 @@ impl<T> DeviceBuffer<T> {
     /// establishes. Until then:
     ///
     /// - the host neither reads nor writes `dst`;
-    /// - `dst` and `self` are dropped only on a thread whose current HIP
-    ///   device is `stream.device_id()`. `hipHostFree` and `hipFree` are
-    ///   documented to perform an implicit `hipDeviceSynchronize`, which then
-    ///   completes the copy before the memory is released.
+    /// - keep both allocations live until successful synchronization on this
+    ///   stream. If completion cannot be confirmed, retain both allocations
+    ///   and continue to exclude conflicting accesses.
     ///
     /// # Panics
     ///
@@ -400,13 +409,22 @@ impl<T> DeviceBuffer<T> {
                 stream.as_raw(),
             )
         };
+        #[cfg(all(test, feature = "hip"))]
+        if code == 0 {
+            completion::seam::copied(stream, [self.allocation(), dst.allocation()])?;
+        }
         crate::check_hip(code, "hipMemcpyAsync D2H")
     }
 }
 
 impl<T> Drop for DeviceBuffer<T> {
     fn drop(&mut self) {
-        if self.allocation().is_some_and(completion::may_free) {
+        if let Some(allocation) = self.allocation() {
+            if completion::ensure_unretained([Some(allocation)]).is_err() {
+                return;
+            }
+            #[cfg(all(test, feature = "hip"))]
+            completion::seam::record_free(allocation);
             // SAFETY: `self.ptr` was allocated by `hip_malloc` in `new` and is
             // freed exactly once here (Drop runs once). Return code ignored —
             // no recovery during teardown.
@@ -522,7 +540,7 @@ impl<T: Copy + Default> PinnedHostBuffer<T> {
 }
 
 impl<T> PinnedHostBuffer<T> {
-    /// The allocation a [`completion::StreamCompletion`] tracks; `None` when
+    /// The allocation tracked during stream work; `None` when
     /// empty.
     pub(crate) fn allocation(&self) -> Option<Allocation> {
         (!self.ptr.is_null()).then_some(Allocation::PinnedHost(self.ptr as usize))
@@ -531,7 +549,12 @@ impl<T> PinnedHostBuffer<T> {
 
 impl<T> Drop for PinnedHostBuffer<T> {
     fn drop(&mut self) {
-        if self.allocation().is_some_and(completion::may_free) {
+        if let Some(allocation) = self.allocation() {
+            if completion::ensure_unretained([Some(allocation)]).is_err() {
+                return;
+            }
+            #[cfg(all(test, feature = "hip"))]
+            completion::seam::record_free(allocation);
             // SAFETY: `self.ptr` was allocated by `hipHostMalloc` in `new` and
             // is freed exactly once here. The elements are `Copy`, so no
             // per-element drop is required.
@@ -610,16 +633,19 @@ mod tests {
         }
         let dev = DeviceBuffer::<f32>::new(n, 0).expect("device buffer");
         let mut d2h = PinnedHostBuffer::<f32>::new(n, 0).expect("pinned out");
-        // SAFETY: neither staging buffer is touched before the synchronize
-        // below, and every buffer is dropped on this thread, whose current
-        // device is the one `stream` was created on.
+        let pending = completion::StreamCompletion::new(
+            &stream,
+            [dev.allocation(), h2d.allocation(), d2h.allocation()],
+        );
+        // SAFETY: pending waits or retains both endpoints even on unwind;
+        // the host accesses staging only after successful completion.
         unsafe {
             dev.copy_from_pinned_async(&h2d, &stream)
                 .expect("async H2D");
             dev.copy_to_pinned_async(&mut d2h, &stream)
                 .expect("async D2H");
         }
-        stream.synchronize().expect("drain stream");
+        pending.complete().expect("drain stream");
         assert_eq!(
             h2d.as_slice(),
             d2h.as_slice(),
