@@ -106,6 +106,16 @@ pub type M4rmTile8xNFn = fn(&mut [u64], usize, &[u64], &[usize; 8]);
 /// `valid_rows * stride_words`.
 pub type M4rmGrayBuildFn = fn(&mut [u64], &[u64], usize, usize, usize);
 
+/// Packs four dot-product parities per group into consecutive low bits of a word.
+/// Each group contains one `[u64; 4]` per word of the left row, with the four
+/// transposed columns interleaved in increasing column order.
+/// Runs in time proportional to the number of interleaved words.
+///
+/// # Panics
+///
+/// Panics for an empty left row, an incomplete group, or more than 64 columns.
+pub type BatchedParityFn = fn(&[u64], &[[u64; 4]]) -> u64;
+
 /// Set of accelerated logical operations. Each function must have identical
 /// semantics to the scalar implementation (in-place dst modification, slice length min).
 #[derive(Copy, Clone)]
@@ -129,6 +139,8 @@ pub struct LogicalFns {
     /// `gf2-core`'s `tests/popcount_routes.rs` holds it to the low bit of
     /// every fused count.
     pub and_parity_fn: fn(&[u64], &[u64]) -> bool,
+    /// Batched dot products for one output word of a packed matrix product.
+    pub batched_parity_fn: BatchedParityFn,
     /// Counts set bits one word at a time with the scalar `POPCNT`
     /// instruction when the host reports it, and with the portable
     /// `u64::count_ones` lowering otherwise.
