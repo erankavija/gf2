@@ -726,13 +726,7 @@ mod tests {
     #[test]
     #[ignore = "external: requires two HIP devices"]
     fn test_free_on_thread_bound_to_other_device_synchronizes_stream() {
-        let mut device_count = 0;
-        // SAFETY: `device_count` is a valid writable out-pointer.
-        crate::check_hip(
-            unsafe { ffi::hip_device_get_count(&mut device_count) },
-            "hipGetDeviceCount",
-        )
-        .expect("query HIP device count");
+        let device_count = crate::host::test_device_count();
         if device_count < 2 {
             eprintln!("skipped: {device_count} HIP device(s), this test needs two");
             return;

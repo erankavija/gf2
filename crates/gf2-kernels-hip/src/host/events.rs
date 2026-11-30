@@ -207,14 +207,7 @@ mod tests {
     #[test]
     #[ignore = "external: requires two HIP devices"]
     fn scoped_events_record_on_stream_after_restoring_another_device() {
-        let mut device_count = 0;
-        // SAFETY: `device_count` is a valid writable out-pointer for the HIP
-        // runtime's device-count query.
-        check_hip(
-            unsafe { ffi::hip_device_get_count(&mut device_count) },
-            "hipGetDeviceCount",
-        )
-        .expect("query HIP device count");
+        let device_count = crate::host::test_device_count();
         if device_count < 2 {
             eprintln!("skipped: {device_count} HIP device(s), this test needs two");
             return;
