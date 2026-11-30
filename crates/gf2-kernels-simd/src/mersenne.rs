@@ -30,6 +30,30 @@ pub type M31BatchMulAddFn = fn(&[u32], &[u32], &mut [u32]);
 /// Panics if `a.len() != b.len()`.
 pub type M31BatchDotFn = fn(&[u32], &[u32]) -> u32;
 
+/// Packed columns per AVX2 vector in the Mersenne31 product.
+pub const M31_GEMM_STRIP: usize = (256 / u32::BITS) as usize;
+/// Left rows sharing each vector load in the Mersenne31 product.
+pub const M31_GEMM_ROWS: usize = 2;
+/// Products accumulated in an unsigned lane before each Mersenne fold.
+pub const M31_GEMM_FOLD_GROUP: usize = 4;
+/// Maximum slab depth, including a possible final partial group.
+pub const M31_GEMM_MAX_DEPTH: usize = ((1 << 30) - 1) * M31_GEMM_FOLD_GROUP + 3;
+
+/// Adds a Mersenne31 slab product to a packed output strip.
+///
+/// The right slice holds one full strip per inner index. The accumulator
+/// holds one full strip per left row. The left slice starts at the slab's
+/// first coefficient and successive rows begin at multiples of the stride.
+/// All residues must already be canonical. Invalid residues yield unspecified
+/// mathematical results. Work is linear in the slab depth times the number
+/// of left rows.
+///
+/// # Panics
+///
+/// Panics for incomplete strips, an excessive depth, or a left stride or
+/// extent too small for a nonempty product.
+pub type M31GemmSlabFn = fn(&[u32], usize, &[u32], &mut [u32]);
+
 /// Bundle of Mersenne-prime SIMD batch operations.
 ///
 /// Populated at runtime by [`detect`] when AVX2 is available.
@@ -41,6 +65,8 @@ pub struct MersenneFns {
     pub m31_batch_mul_add_fn: M31BatchMulAddFn,
     /// Batch dot product reduced to scalar for `M31`.
     pub m31_batch_dot_fn: M31BatchDotFn,
+    /// Packed strip update with unchecked residue values.
+    pub m31_gemm_slab_unchecked_fn: M31GemmSlabFn,
 }
 
 /// Detect and return the best available Mersenne SIMD function bundle.
@@ -63,10 +89,17 @@ fn detect_x86() -> Option<MersenneFns> {
             m31_batch_mul_fn: m31_batch_mul_safe,
             m31_batch_mul_add_fn: m31_batch_mul_add_safe,
             m31_batch_dot_fn: m31_batch_dot_safe,
+            m31_gemm_slab_unchecked_fn: m31_gemm_slab_unchecked,
         })
     } else {
         None
     }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn m31_gemm_slab_unchecked(a: &[u32], stride: usize, b: &[u32], acc: &mut [u32]) {
+    // SAFETY: the detected bundle requires AVX2. The leaf checks all extents.
+    unsafe { crate::x86::mersenne::m31_gemm_slab(a, stride, b, acc) }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

@@ -7,7 +7,13 @@
 //! All public functions are `unsafe`: callers must ensure AVX2 is available at
 //! runtime; `crate::mersenne::detect` returns the safe dispatched table.
 
+use crate::mersenne::{M31_GEMM_FOLD_GROUP, M31_GEMM_MAX_DEPTH, M31_GEMM_ROWS, M31_GEMM_STRIP};
+#[cfg(target_arch = "x86")]
+use core::arch::x86::*;
+#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
+
+const M31: u64 = (1 << 31) - 1;
 
 /// Reduces four packed 64-bit products modulo `M31 = 2^31 - 1`, returning
 /// four canonical `u32` values in the low 32 bits of each 64-bit lane.
@@ -45,6 +51,156 @@ unsafe fn reduce_m31_64(p: __m256i) -> __m256i {
     let ge_mask = _mm256_xor_si256(lt, ones);
     let to_sub = _mm256_and_si256(ge_mask, p31_vec);
     _mm256_sub_epi64(r, to_sub)
+}
+
+/// Adds a slab of one packed right strip to the matching output strip.
+///
+/// # Safety
+///
+/// The host supports AVX2. Shape checks bound every slice used below.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn m31_gemm_slab(a: &[u32], stride: usize, b: &[u32], acc: &mut [u32]) {
+    let (b, b_tail) = b.as_chunks::<M31_GEMM_STRIP>();
+    assert!(b_tail.is_empty(), "m31_gemm_slab: incomplete right strip");
+    assert!(
+        acc.len().is_multiple_of(M31_GEMM_STRIP),
+        "m31_gemm_slab: incomplete output strip"
+    );
+    let rows = acc.len() / M31_GEMM_STRIP;
+    let depth = b.len();
+    assert!(
+        depth <= M31_GEMM_MAX_DEPTH,
+        "m31_gemm_slab: excessive depth"
+    );
+    if rows == 0 || depth == 0 {
+        return;
+    }
+    assert!(stride >= depth, "m31_gemm_slab: left stride is too small");
+    let extent = (rows - 1)
+        .checked_mul(stride)
+        .and_then(|last_row| last_row.checked_add(depth))
+        .expect("m31_gemm_slab: left extent overflows");
+    assert!(a.len() >= extent, "m31_gemm_slab: left extent is too small");
+
+    let (pairs, tail) = acc.as_chunks_mut::<{ M31_GEMM_ROWS * M31_GEMM_STRIP }>();
+    for (pair, output) in pairs.iter_mut().enumerate() {
+        let start = pair * M31_GEMM_ROWS * stride;
+        let left0 = &a[start..start + depth];
+        let left1 = &a[start + stride..start + stride + depth];
+        m31_gemm_pair(left0, left1, b, output);
+    }
+    if !tail.is_empty() {
+        m31_gemm_last_row(&a[extent - depth..extent], b, tail);
+    }
+}
+
+fn m31_gemm_last_row(left: &[u32], right: &[[u32; M31_GEMM_STRIP]], output: &mut [u32]) {
+    for (col, dst) in output.iter_mut().enumerate() {
+        let mut sum = 0u64;
+        for (a, b) in left
+            .chunks(M31_GEMM_FOLD_GROUP)
+            .zip(right.chunks(M31_GEMM_FOLD_GROUP))
+        {
+            let group: u64 = a
+                .iter()
+                .zip(b)
+                .map(|(&a, b)| u64::from(a) * u64::from(b[col]))
+                .sum();
+            sum += (group & M31) + (group >> 31);
+        }
+        for _ in 0..3 {
+            sum = (sum & M31) + (sum >> 31);
+        }
+        sum += u64::from(*dst);
+        *dst = if sum >= M31 { sum - M31 } else { sum } as u32;
+    }
+}
+
+/// # Safety
+///
+/// The host supports AVX2. The array types provide one complete vector per
+/// right row and two complete vectors in the output.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn m31_gemm_pair(
+    left0: &[u32],
+    left1: &[u32],
+    right: &[[u32; M31_GEMM_STRIP]],
+    output: &mut [u32; M31_GEMM_ROWS * M31_GEMM_STRIP],
+) {
+    let (left0, tail0) = left0.as_chunks::<M31_GEMM_FOLD_GROUP>();
+    let (left1, tail1) = left1.as_chunks::<M31_GEMM_FOLD_GROUP>();
+    let (right, tail_right) = right.as_chunks::<M31_GEMM_FOLD_GROUP>();
+    let mask = _mm256_set1_epi64x(M31 as i64);
+    let zero = _mm256_setzero_si256();
+    let mut sums = [zero; 4];
+
+    // Four raw products fit in a u64. Each folded group is below 2^34,
+    // so at most 2^30 - 1 groups and one partial group fit in a slab sum.
+    let full_groups = right.len().min(left0.len()).min(left1.len());
+    for group_index in 0..full_groups {
+        let a0 = &left0[group_index];
+        let a1 = &left1[group_index];
+        let b = &right[group_index];
+        let mut group = [zero; 4];
+        for i in 0..M31_GEMM_FOLD_GROUP {
+            m31_gemm_term(a0[i], a1[i], &b[i], &mut group);
+        }
+        for (sum, group) in sums.iter_mut().zip(group) {
+            *sum = _mm256_add_epi64(*sum, fold_m31(group, mask));
+        }
+    }
+    if !tail_right.is_empty() {
+        let mut group = [zero; 4];
+        for ((&a0, &a1), b) in tail0.iter().zip(tail1).zip(tail_right) {
+            m31_gemm_term(a0, a1, b, &mut group);
+        }
+        for (sum, group) in sums.iter_mut().zip(group) {
+            *sum = _mm256_add_epi64(*sum, fold_m31(group, mask));
+        }
+    }
+
+    for sum in &mut sums {
+        *sum = fold_m31(fold_m31(fold_m31(*sum, mask), mask), mask);
+    }
+    let modulus = _mm256_set1_epi32(M31 as i32);
+    let (rows, _) = output.as_chunks_mut::<M31_GEMM_STRIP>();
+    for (row, lanes) in rows.iter_mut().zip(sums.as_chunks::<2>().0) {
+        let packed = _mm256_or_si256(lanes[0], _mm256_slli_epi64(lanes[1], 32));
+        let dst = row.as_mut_ptr().cast::<__m256i>();
+        // SAFETY: each output chunk is one full vector.
+        unsafe {
+            let updated = _mm256_add_epi32(_mm256_loadu_si256(dst), packed);
+            let reduced = _mm256_min_epu32(updated, _mm256_sub_epi32(updated, modulus));
+            _mm256_storeu_si256(dst, reduced);
+        }
+    }
+}
+
+/// # Safety
+///
+/// The host supports AVX2.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fold_m31(value: __m256i, mask: __m256i) -> __m256i {
+    _mm256_add_epi64(_mm256_and_si256(value, mask), _mm256_srli_epi64(value, 31))
+}
+
+/// # Safety
+///
+/// The host supports AVX2. The right row holds exactly one vector.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn m31_gemm_term(a0: u32, a1: u32, b: &[u32; M31_GEMM_STRIP], sums: &mut [__m256i; 4]) {
+    // SAFETY: the right row holds exactly one vector.
+    let even = unsafe { _mm256_loadu_si256(b.as_ptr().cast::<__m256i>()) };
+    let odd = _mm256_srli_epi64(even, 32);
+    let a0 = _mm256_set1_epi32(a0 as i32);
+    let a1 = _mm256_set1_epi32(a1 as i32);
+    sums[0] = _mm256_add_epi64(sums[0], _mm256_mul_epu32(a0, even));
+    sums[1] = _mm256_add_epi64(sums[1], _mm256_mul_epu32(a0, odd));
+    sums[2] = _mm256_add_epi64(sums[2], _mm256_mul_epu32(a1, even));
+    sums[3] = _mm256_add_epi64(sums[3], _mm256_mul_epu32(a1, odd));
 }
 
 /// Multiplies two 256-bit vectors of eight packed `u32` M31 canonical

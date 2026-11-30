@@ -1210,6 +1210,9 @@ pub struct SkinnyOutputGemm {
     pub max_cols: Option<NonZeroUsize>,
     /// Byte budget for the route's packed working set under automatic admission.
     pub max_bytes: Option<NonZeroUsize>,
+    /// Byte budget for one resident slab, defaulting to half of private L1 data cache.
+    /// Routes without an L1 slab ignore this override.
+    pub slab_bytes: Option<NonZeroUsize>,
 }
 
 impl SkinnyOutputGemm {
@@ -1220,6 +1223,7 @@ impl SkinnyOutputGemm {
         min_cols: None,
         max_cols: None,
         max_bytes: None,
+        slab_bytes: None,
     };
 
     #[cfg(feature = "tuning-profile")]
@@ -1230,6 +1234,7 @@ impl SkinnyOutputGemm {
             && self.min_cols.is_none()
             && self.max_cols.is_none()
             && self.max_bytes.is_none()
+            && self.slab_bytes.is_none()
     }
 }
 
@@ -1418,14 +1423,14 @@ impl GemmSelectors {
         self.montgomery
     }
 
-    /// Sets the route and admission overrides for skinny-output products.
+    /// Sets the route, admission, and slab overrides for skinny-output products.
     #[must_use]
     pub fn with_skinny_output(mut self, options: SkinnyOutputGemm) -> Self {
         self.skinny_output = options;
         self
     }
 
-    /// Returns the route and admission overrides for skinny-output products.
+    /// Returns the route, admission, and slab overrides for skinny-output products.
     pub fn skinny_output(&self) -> SkinnyOutputGemm {
         self.skinny_output
     }
@@ -2510,6 +2515,8 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             min_cols: section_optional(gemm.skinny_output_min_cols)?.and_then(NonZeroUsize::new),
             max_cols: section_optional(gemm.skinny_output_max_cols)?.and_then(NonZeroUsize::new),
             max_bytes: section_optional(gemm.skinny_output_max_bytes)?.and_then(NonZeroUsize::new),
+            slab_bytes: section_optional(gemm.skinny_output_slab_bytes)?
+                .and_then(NonZeroUsize::new),
         })
         .with_panel_parallel_batch_cap(batch_cap)
         .with_panel_parallel_min_vector_chunks(section_optional(
@@ -2839,6 +2846,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             skinny_output_min_cols => CorePresence::SKINNY_OUTPUT,
             skinny_output_max_cols => CorePresence::SKINNY_OUTPUT,
             skinny_output_max_bytes => CorePresence::SKINNY_OUTPUT,
+            skinny_output_slab_bytes => CorePresence::SKINNY_OUTPUT,
         ]
     );
     family!(field_vec, 1 << 8, [dot_chunk_len => 1 << 27]);
@@ -3000,6 +3008,7 @@ fn encode_core_body(
             "skinny_output_min_cols" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_cols.map_or(0, NonZeroUsize::get),
             "skinny_output_max_cols" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.max_cols.map_or(0, NonZeroUsize::get),
             "skinny_output_max_bytes" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.max_bytes.map_or(0, NonZeroUsize::get),
+            "skinny_output_slab_bytes" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.slab_bytes.map_or(0, NonZeroUsize::get),
         ]
     );
     family!(
@@ -3296,6 +3305,7 @@ struct JsonGemm {
     skinny_output_min_cols: Present<usize>,
     skinny_output_max_cols: Present<usize>,
     skinny_output_max_bytes: Present<usize>,
+    skinny_output_slab_bytes: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
