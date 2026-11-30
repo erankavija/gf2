@@ -665,7 +665,8 @@ fn route_c_gf251_enabled<const P: u64>() -> bool {
 ///
 /// The tabled arms pack and unpack into thread-local scratch.
 /// `ByteLaneBaseline` casts directly when the Montgomery radix is one
-/// modulo `P`. `F32CascadeDirect` converts each element and allocates per call.
+/// modulo `P` and uses the bounded [byte-lane row-panel kernel](gf2_kernels_simd::fp_small::SmallPrimeGemmRowPanelFn).
+/// `F32CascadeDirect` converts each element and allocates per call.
 ///
 /// Returns `true` when one of the fast paths executed; `false` to
 /// defer to the caller's scalar `dot_product_slices` loop.

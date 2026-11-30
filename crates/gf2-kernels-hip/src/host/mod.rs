@@ -27,7 +27,7 @@ pub mod streams;
 
 /// Number of HIP devices visible to the runtime for tests that need several;
 /// `hipErrorNoDevice` from the count query means zero devices.
-#[cfg(test)]
+#[cfg(all(test, feature = "hip"))]
 pub(crate) fn test_device_count() -> i32 {
     let mut count = 0;
     // SAFETY: `count` is a valid writable out-pointer for the runtime's query.
