@@ -16,6 +16,28 @@ pub use split::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, ClmulSplit,
 };
 
+fn gf256_skinny_output_params(
+    strip: usize,
+    inner: usize,
+    left_len: usize,
+) -> crate::tuning::SkinnyOutputParams {
+    crate::tuning::SkinnyOutputParams {
+        // The padding comparison in @/issue/e5797469 is the example.
+        auto_enabled: true,
+        min_rows: 1,
+        min_inner: 1,
+        // One padded vector pass costs the same for every live column count,
+        // while the scalar tail pays per live column over the inner dimension.
+        min_cols: 1,
+        max_cols: strip - 1,
+        cols_per_group: strip,
+        bytes_per_group: strip,
+        resident_depth: inner,
+        padded_output: true,
+        max_bytes: left_len,
+    }
+}
+
 /// A fixed-width element of `GF(2^M)` stored as `N` little-endian `u64` words.
 ///
 /// Bit `i` of the element lives at `words[i >> 6] >> (i & 63) & 1`. `Cfg`
@@ -705,13 +727,12 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         Some(Self::from_u64(value))
     }
 
-    /// The owned product offers this hook after panels and before transposing
-    /// the right operand for the classical path. For one-word degrees 2
-    /// through 7 it resolves skinny-output admission once, then packs rows
-    /// and reuses Newton–John product tables across output rows. Each right
-    /// row costs one table entry per field element and packed output word.
-    /// The word kernel runs on all hosts. A decline leaves the destination
-    /// untouched.
+    /// Offers packed Newton–John tables for one-word degrees 2 through 7 and
+    /// the padded byte product for degree 8. The owned product calls this
+    /// after panels and before transposing the right operand. Each eligible
+    /// arm resolves skinny admission once before packing either operand.
+    /// Newton–John builds one entry per field element and packed output word
+    /// for each right row. A decline leaves the destination untouched.
     fn try_simd_gemm_row_major(
         a: &[Self],
         b: &[Self],
@@ -720,11 +741,47 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         n: usize,
         out: &mut [Self],
     ) -> bool {
-        let accepted =
-            super::newton_john::try_gemm(a, b, super::byte_table::GemmShape { m, k, n }, out);
-        #[cfg(any(test, feature = "test-support"))]
-        super::newton_john::record_route(accepted);
-        accepted
+        use crate::gf2m::byte_table::{gemm_region_padded, gf256_table_dispatch, GemmShape};
+        use crate::tuning;
+
+        if N != 1 {
+            return false;
+        }
+        match Cfg::M {
+            2..=7 => {
+                let accepted = super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
+                #[cfg(any(test, feature = "test-support"))]
+                super::newton_john::record_route(accepted);
+                return accepted;
+            }
+            8 => {}
+            _ => return false,
+        }
+        let strip = crate::gf256_region().gemm_strip;
+        if m == 0 || k == 0 || n == 0 || n >= strip {
+            return false;
+        }
+        let Some(tables) = gf256_table_dispatch(Cfg::M, N == 1, Cfg::MODULUS[0] as u8, || true)
+        else {
+            return false;
+        };
+        if !tuning::admit_skinny_output(
+            (m, k, n),
+            tuning::active().gemm().skinny_output(),
+            gf256_skinny_output_params(strip, k, a.len()),
+        ) {
+            return false;
+        }
+        gemm_region_padded(
+            a,
+            b,
+            &GemmShape { m, k, n },
+            out,
+            tables,
+            strip,
+            |source| source.words[0] as u8,
+            |destination, product| destination.words[0] = u64::from(product),
+        )
     }
 
     /// Computes the dense product through the blocked GF(2^8) byte product
@@ -1214,6 +1271,62 @@ pub fn clmul_wide_slice_portable<const N: usize>(a: &[u64; N], b: &[u64; N], out
 #[allow(clippy::op_ref)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gf256_skinny_output_auto_admission_inventory() {
+        use crate::tuning::{admit_skinny_output, SkinnyOutputGemm};
+
+        // One AVX2 vector of bytes, even on hosts without AVX2.
+        let strip = (256 / u8::BITS) as usize;
+        // Distinct GF(2^8) shapes in field_matrix_gemm, fieldmatrix_gemm,
+        // fieldmatrix_gf2m_batch_gemm and strassen_threshold.
+        for ((m, k, n), expected) in [
+            ((64, 64, 64), false),
+            ((256, 256, 256), false),
+            ((512, 512, 512), false),
+            ((1024, 1024, 1024), false),
+            ((2048, 2048, 2048), false),
+            ((4096, 4096, 4096), false),
+            ((128, 8, 128), false),
+            ((128, 32, 128), false),
+            ((1024, 1024, 32), false),
+            // Admitted benchmark cell guarded by @/issue/e5797469.
+            ((1024, 1024, 8), true),
+        ] {
+            assert_eq!(
+                admit_skinny_output(
+                    (m, k, n),
+                    SkinnyOutputGemm::default(),
+                    gf256_skinny_output_params(strip, k, m * k)
+                ),
+                expected,
+                "shape ({m}, {k}, {n})"
+            );
+        }
+    }
+
+    #[test]
+    fn newton_john_auto_admission_inventory() {
+        use crate::gf2m::newton_john::skinny_output_params;
+        use crate::tuning::{self, admit_skinny_output, SkinnyOutputGemm};
+
+        let caches = tuning::host_caches();
+        // @/issue/a6610fce uses these quartic rectangles from the reference
+        // window's fieldmatrix_gemm harness. The in-tree benchmarks have no
+        // additional GEMM cells over one-word degrees 2 through 7.
+        for degree in 2..=7 {
+            for shape in [(1024, 1024, 32), (1024, 1024, 8)] {
+                assert!(
+                    admit_skinny_output(
+                        shape,
+                        SkinnyOutputGemm::default(),
+                        skinny_output_params(degree, caches),
+                    ),
+                    "degree {degree}, shape {shape:?}"
+                );
+            }
+        }
+    }
 
     /// One marker type implementing `Gf2mWideConfig<N>` for two `N`: each
     /// instantiation must reduce by its own modulus.

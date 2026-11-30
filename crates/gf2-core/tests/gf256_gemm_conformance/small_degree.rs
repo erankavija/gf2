@@ -41,16 +41,11 @@ fn one_word_small_degree_field_laws() {
     for_each_config!(check);
 }
 
-#[test]
-fn one_word_small_degree_products_match_schoolbook() {
-    check_products(|_| {});
-}
-
-pub(super) fn check_products(observe: impl Fn(Shape) + Copy) {
+pub(super) fn check_products(observe: impl Fn(usize, Shape) + Copy) {
     for_each_config!(check_field_products, observe);
 }
 
-fn check_field_products<Cfg: Gf2mWideConfig<1>>(observe: impl Fn(Shape)) {
+fn check_field_products<Cfg: Gf2mWideConfig<1>>(observe: impl Fn(usize, Shape)) {
     let order = 1 << Cfg::M;
     let mask = (order - 1) as u8;
     let min_rows = order + Cfg::M;
@@ -58,7 +53,7 @@ fn check_field_products<Cfg: Gf2mWideConfig<1>>(observe: impl Fn(Shape)) {
     let seed = u64::from(full_modulus);
     let check = |shape, a: &[u8], b: &[u8]| {
         check_product::<Cfg>(shape, a, b);
-        observe(shape);
+        observe(Cfg::M, shape);
     };
 
     let mut shapes = conformance_shapes();

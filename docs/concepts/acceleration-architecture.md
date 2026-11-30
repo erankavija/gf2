@@ -61,14 +61,26 @@ detected bundle is used:
   first access; a section read before installation resolves to its owner's
   conservative defaults for the rest of the process.
 
-For owned products over one-word binary extension fields of degrees 2 through
-7, `gf2-core` considers a scalar packed Newton–John kernel after the panel
-hook and before transposing the right operand. Automatic admission checks
-whether a word-rounded output row fits in one cache line, one row table fits
-in half of L1 data cache, and enough left rows reuse each table to cover its
-construction. The product resolves admission once and builds cache-sized
-groups of tables. `GemmSelectors::with_skinny_output` overrides the shape and
-budget limits or selects the baseline or packed route (@/issue/a6610fce).
+Owned products over one-word binary extension fields of degrees 2 through 8
+offer a skinny-output route after panel selection and before transposing the
+right operand. The row-major hook resolves admission once before packing.
+Use `GemmSelectors::with_skinny_output` in Rust or the integer
+`gemm.skinny_output_*` selectors in a tuning profile to override the
+automatic shape and budget limits or select a route explicitly.
+
+- **Degrees 2 through 7.** The scalar packed Newton–John kernel reuses
+  right-row tables across output rows and builds them in cache-sized groups.
+  By default, `Auto` checks that a word-rounded output row fits in one
+  cache line, one row table fits in half of L1 data cache, and enough left
+  rows reuse each table to amortize construction. `ForceSkinny` also handles
+  wider outputs by tiling them (@/issue/a6610fce).
+- **Degree 8.** `ForceSkinny` pads eligible short right rows to one AVX2 byte
+  strip and widens only the logical output columns. A padded vector pass
+  costs the same for every live column count, while the scalar tail pays per
+  live column. By default, `Auto` pads every nonempty output narrower than
+  one strip whose padded scratch fits in the packed left operand's size.
+  `Baseline` uses the regular byte product, which uses the scalar byte kernel
+  when AVX2 is unavailable. The padding comparison is in `@/issue/e5797469`.
 
 The `CodingTuning` section carries an `encode` family for BCH batch encoding
 and a `decode` family for LDPC batch decoding, whose canonical selectors
@@ -147,9 +159,27 @@ the fan-out threshold or chunk size read from a tuning selector where one
 exists. Examples are extension-field batch arithmetic in `gf2-core` above
 `soa_batch.parallel_min_len`, and `permanent_bipedal3_parallel` in
 `gf2-algebra`, which splits the Gray-code subset walk into chunks of
-`permanent.gray_chunk_subsets` subsets. Library calls run on rayon's global
-pool, which `RAYON_NUM_THREADS` sizes; `gf2-sim` builds its own pool from
-`parallelism`.
+`permanent.gray_chunk_subsets` subsets. Library calls use the current rayon
+pool. `RAYON_NUM_THREADS` sizes the global pool, and `gf2-sim` builds its
+own pool from `parallelism`.
+
+`CpuBackend::matmul` shares each M4RM Gray table across disjoint strips of
+output rows. To amortize the fan-out, it requires at least one whole output
+tile per worker and estimates work from an even share of the rows rounded down
+to whole tiles. It selects rayon when the estimated per-worker output reads
+and writes across all panels cover the bytes written by the serial Gray-table
+builds. The selected panel width comes from the M4RM schedule and its
+cache-oriented table budgets. The direct row-XOR schedule estimates work from
+the bytes of output it initializes and uses the Gray-table budget for that
+stride as the minimum. The `m4rm.parallel_min_worker_bytes` tuning selector
+can replace the minimum work in bytes. A single worker always runs serially.
+
+The benchmark window in @/issue/c11640f2 illustrates the rule. At twelve
+workers, the square product at dimension 2048 estimates 84 KiB of output
+work per worker per panel against 128 KiB written for a full Gray table.
+At 4096, the corresponding volumes are 336 KiB and 256 KiB. The rule selects
+serial at the smaller measured dimensions and rayon at 4096, matching the
+faster route in the window.
 
 Results do not depend on worker count or scheduling
 (`@/inv/deterministic-seeded-execution`):

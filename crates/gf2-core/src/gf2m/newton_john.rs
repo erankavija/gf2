@@ -4,9 +4,31 @@ use std::alloc::Layout;
 
 use super::byte_table::GemmShape;
 use super::{Gf2mWide, Gf2mWideConfig};
+use crate::compute::HostCaches;
 use crate::tuning::{self, SkinnyOutputParams, SkinnyOutputRoute};
 
 const WORD_BYTES: usize = size_of::<u64>();
+
+fn slots_per_word(degree: usize) -> usize {
+    u64::BITS as usize / degree.next_power_of_two()
+}
+
+pub(super) fn skinny_output_params(degree: usize, caches: HostCaches) -> SkinnyOutputParams {
+    let order = 1 << degree;
+    let slots = slots_per_word(degree);
+    SkinnyOutputParams {
+        auto_enabled: true,
+        min_rows: order + degree,
+        min_inner: 1,
+        min_cols: 1,
+        max_cols: slots.saturating_mul(caches.line / WORD_BYTES),
+        cols_per_group: slots,
+        bytes_per_group: WORD_BYTES * order,
+        resident_depth: 1,
+        padded_output: false,
+        max_bytes: caches.l1d / 2,
+    }
+}
 
 struct Packing {
     degree: usize,
@@ -21,7 +43,7 @@ struct Packing {
 impl Packing {
     fn new(degree: usize, modulus_low: u64) -> Self {
         let slot_bits = degree.next_power_of_two();
-        let slots = u64::BITS as usize / slot_bits;
+        let slots = slots_per_word(degree);
         let lanes = u64::MAX / ((1 << slot_bits) - 1);
         let high = 1 << (degree - 1);
         Self {
@@ -112,35 +134,28 @@ impl Workspace {
         }
 
         let options = tuning::active().gemm().skinny_output();
-        let caches = tuning::host_caches();
-        let max_bytes = caches.l1d / 2;
-        let line_words = caches.line / WORD_BYTES;
-        let group_bytes = WORD_BYTES * packing.order;
-        let limits = SkinnyOutputParams {
-            auto_enabled: true,
-            min_rows: packing.order + packing.degree,
-            min_inner: 1,
-            min_cols: 1,
-            max_cols: packing.slots.saturating_mul(line_words),
-            cols_per_group: packing.slots,
-            bytes_per_group: group_bytes,
-            resident_depth: 1,
-            padded_output: false,
-            max_bytes,
-        };
+        let limits = skinny_output_params(packing.degree, tuning::host_caches());
+        let group_bytes = limits.bytes_per_group;
+        let line_words = limits.max_cols / packing.slots;
+        let max_bytes = limits.max_bytes;
         if !tuning::admit_skinny_output((m, k, n), options, limits) {
             return None;
         }
 
-        let budget = options.max_bytes.map_or(max_bytes, |bytes| bytes.get());
-        let tile_words = if options.route == SkinnyOutputRoute::ForceSkinny {
-            // Forced products can span tiles. Every non-final tile ends at a
-            // word boundary and fits one table in the workspace budget.
-            n.div_ceil(packing.slots)
-                .min(line_words)
-                .min(budget / group_bytes)
+        let row_words = n.div_ceil(packing.slots);
+        let (tile_words, budget) = if options.route == SkinnyOutputRoute::ForceSkinny {
+            // Forced products tile at word boundaries and always allow one
+            // word's table, even if the cache budget cannot hold it.
+            let budget = max_bytes.max(group_bytes);
+            (
+                row_words.min(line_words.max(1)).min(budget / group_bytes),
+                budget,
+            )
         } else {
-            n.div_ceil(packing.slots)
+            (
+                row_words,
+                options.max_bytes.map_or(max_bytes, |bytes| bytes.get()),
+            )
         };
         let tile_cols = n.min(tile_words.saturating_mul(packing.slots));
         let group_depth = k.min(budget.checked_div(tile_words.checked_mul(group_bytes)?)?);
@@ -201,10 +216,6 @@ pub(super) fn try_gemm<const N: usize, Cfg: Gf2mWideConfig<N>>(
     shape: GemmShape,
     out: &mut [Gf2mWide<N, Cfg>],
 ) -> bool {
-    if N != 1 || !(2..=7).contains(&Cfg::M) {
-        return false;
-    }
-
     let packing = Packing::new(Cfg::M, Cfg::MODULUS[0]);
     let Some(workspace) = Workspace::plan(&shape, &packing, [a.len(), b.len(), out.len()]) else {
         return false;

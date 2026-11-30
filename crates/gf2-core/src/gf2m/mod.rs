@@ -20,8 +20,8 @@ pub mod wide_config;
 pub use byte_table::Gf256GemmBlocking;
 #[cfg(any(test, feature = "test-support"))]
 pub use byte_table::{
-    force_scalar_gf256_table, gf256_table_builds, last_gf256_table_lane, GF256_SCALAR_LANE,
-    GF256_TABLE_LANE,
+    force_scalar_gf256_table, gf256_table_builds, last_gf256_table_lane,
+    take_last_gf256_gemm_route, Gf256GemmRoute, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
 pub use field::*;
 pub use gf256::Gf256;

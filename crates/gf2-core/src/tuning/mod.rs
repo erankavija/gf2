@@ -312,6 +312,8 @@ pub enum ProfileField {
     WideMaxK,
     /// The small-N M4RM panel-width ceiling.
     SmallNMaxK,
+    /// The per-worker output work threshold for the Rayon M4RM product.
+    ParallelMinWorkerBytes,
     /// The M4RI inversion dimension threshold.
     M4riMinDim,
     /// The blocked inversion dimension threshold.
@@ -405,6 +407,7 @@ impl ProfileField {
             Self::WideTableBytes => "wide_table_bytes",
             Self::WideMaxK => "wide_max_k",
             Self::SmallNMaxK => "small_n_max_k",
+            Self::ParallelMinWorkerBytes => "parallel_min_worker_bytes",
             Self::M4riMinDim => "m4ri_min_dim",
             Self::BlockedMinDim => "blocked_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
@@ -805,6 +808,7 @@ pub struct M4rmSelectors {
     wide_table_bytes: usize,
     wide_max_k: usize,
     small_n_max_k: usize,
+    parallel_min_worker_bytes: Option<NonZeroUsize>,
 }
 
 impl M4rmSelectors {
@@ -854,6 +858,7 @@ impl M4rmSelectors {
             wide_table_bytes,
             wide_max_k,
             small_n_max_k,
+            ..CoreSelectors::CONSERVATIVE.m4rm
         })
     }
 
@@ -890,6 +895,19 @@ impl M4rmSelectors {
     /// Returns the maximum panel width for the small-N tier.
     pub fn small_n_max_k(&self) -> usize {
         self.small_n_max_k
+    }
+
+    /// Overrides the minimum estimated output bytes per worker for Rayon
+    /// multiplication. `None` derives the minimum from the M4RM schedule.
+    #[must_use]
+    pub fn with_parallel_min_worker_bytes(mut self, minimum: Option<NonZeroUsize>) -> Self {
+        self.parallel_min_worker_bytes = minimum;
+        self
+    }
+
+    /// Returns the optional override of the estimated work threshold.
+    pub fn parallel_min_worker_bytes(&self) -> Option<NonZeroUsize> {
+        self.parallel_min_worker_bytes
     }
 }
 
@@ -1109,11 +1127,21 @@ pub use gf2_kernels_simd::fp_medium_f64::ExactTile;
 /// fields encode the route and tile by their discriminants. A zero numeric
 /// override selects its structural default. Hardware and integer-exactness
 /// bounds apply even when the three-digit route is forced.
+///
+/// `gemm.montgomery_min_operand_bytes` is the inclusive Auto cutoff when
+/// nonzero. Zero or omission selects the L2 rule of [`Self::min_operand_bytes`].
+/// `Integer` forces the integer block and `ThreeDigit` bypasses the Auto cutoff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MontgomeryGemm {
     /// Backend preference after specialised prime kernels.
     pub route: MontgomeryGemmRoute,
-    /// Automatic selection requires this many bytes in each operand (default L2).
+    /// Inclusive footprint cutoff for `Auto`, measured as `8 * min(m, n) * k`.
+    /// With `None`, Auto admits equality with private L2 except when a batch
+    /// submits more base products than its pool can run at once on multiple
+    /// workers. Above L2, the default admits the footprint in every batch.
+    /// An explicit cutoff takes precedence over the L2 rule.
+    /// Example of the equality case: seven order-256 products over a 62-bit
+    /// prime on six workers (@/issue/99956c1f).
     pub min_operand_bytes: Option<std::num::NonZeroUsize>,
     /// Register tile for signed products.
     pub tile: ExactTile,
@@ -1155,13 +1183,19 @@ pub enum SkinnyOutputRoute {
     ForceSkinny = 2,
 }
 
-/// Overrides for skinny-output GEMM. Absent limits use the field's structural bounds.
-/// A format-2 profile can supply `gemm.skinny_output` with a `route` discriminant
-/// and optional positive integer limits.
+/// Overrides for skinny-output GEMM. A format-2 profile uses the integer
+/// `gemm.skinny_output_*` selectors, declared as one group under one presence
+/// bit. The route defaults to `Auto`, and a zero or absent limit means the
+/// field's structural bound. Re-encoding a profile that declares any member
+/// writes the whole group, with zero for each omitted member.
 ///
 /// For an owned field matrix product, the row-major hook resolves admission once
 /// after the panel offer and carrier and backend checks, before packing or
-/// transposing the right operand.
+/// transposing the right operand. For one-word GF(2^8) with AVX2, `Auto` pads
+/// every nonempty output narrower than one strip whose padded scratch fits in
+/// the packed left operand's size, `Baseline` uses the regular
+/// byte product, and `ForceSkinny` pads every nonempty sub-strip output whose
+/// padded sizes are representable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SkinnyOutputGemm {
     /// Route preference for eligible products.
@@ -1174,8 +1208,7 @@ pub struct SkinnyOutputGemm {
     pub min_cols: Option<NonZeroUsize>,
     /// Maximum number of output columns for automatic admission.
     pub max_cols: Option<NonZeroUsize>,
-    /// Byte budget for the packed working set. A forced route
-    /// can also use this limit to size its workspace.
+    /// Byte budget for the route's packed working set under automatic admission.
     pub max_bytes: Option<NonZeroUsize>,
 }
 
@@ -1188,6 +1221,16 @@ impl SkinnyOutputGemm {
         max_cols: None,
         max_bytes: None,
     };
+
+    #[cfg(feature = "tuning-profile")]
+    const fn is_structural(self) -> bool {
+        matches!(self.route, SkinnyOutputRoute::Auto)
+            && self.min_rows.is_none()
+            && self.min_inner.is_none()
+            && self.min_cols.is_none()
+            && self.max_cols.is_none()
+            && self.max_bytes.is_none()
+    }
 }
 
 impl Default for SkinnyOutputGemm {
@@ -1245,6 +1288,56 @@ pub(crate) fn admit_skinny_output(
                     .max_bytes
                     .map_or(params.max_bytes, NonZeroUsize::get)
         })
+}
+
+#[cfg(test)]
+#[test]
+fn skinny_output_admission_checks_shape_budget_and_overflow() {
+    let params = || SkinnyOutputParams {
+        auto_enabled: true,
+        min_rows: 2,
+        min_inner: 3,
+        min_cols: 4,
+        max_cols: 12,
+        cols_per_group: 8,
+        bytes_per_group: 8,
+        resident_depth: 3,
+        padded_output: true,
+        max_bytes: 40,
+    };
+    let auto = SkinnyOutputGemm::STRUCTURAL;
+    for (shape, expected) in [
+        ((2, 3, 4), true),
+        ((1, 3, 4), false),
+        ((2, 2, 4), false),
+        ((2, 3, 3), false),
+        ((2, 3, 13), false),
+        ((2, 3, 8), true),
+        ((2, 3, 9), false),
+        ((3, 3, 8), false),
+        ((usize::MAX, 3, 8), false),
+    ] {
+        assert_eq!(
+            admit_skinny_output(shape, auto, params()),
+            expected,
+            "{shape:?}"
+        );
+    }
+
+    let overrides = SkinnyOutputGemm {
+        min_rows: NonZeroUsize::new(1),
+        min_inner: NonZeroUsize::new(2),
+        min_cols: NonZeroUsize::new(2),
+        max_cols: NonZeroUsize::new(16),
+        max_bytes: NonZeroUsize::new(64),
+        ..auto
+    };
+    assert!(admit_skinny_output((1, 2, 2), overrides, params()));
+    assert!(admit_skinny_output((1, 2, 16), overrides, params()));
+
+    let mut disabled = params();
+    disabled.auto_enabled = false;
+    assert!(!admit_skinny_output((2, 3, 8), auto, disabled));
 }
 
 /// Selector values for finite-field GEMM.
@@ -1325,14 +1418,14 @@ impl GemmSelectors {
         self.montgomery
     }
 
-    /// Sets the route and structural overrides for skinny-output GEMM.
+    /// Sets the route and admission overrides for skinny-output products.
     #[must_use]
     pub fn with_skinny_output(mut self, options: SkinnyOutputGemm) -> Self {
         self.skinny_output = options;
         self
     }
 
-    /// Returns the skinny-output GEMM options.
+    /// Returns the route and admission overrides for skinny-output products.
     pub fn skinny_output(&self) -> SkinnyOutputGemm {
         self.skinny_output
     }
@@ -1783,6 +1876,7 @@ impl CoreSelectors {
             wide_table_bytes: crate::alg::m4rm::M4RM_WIDE_TABLE_BYTES,
             wide_max_k: crate::alg::m4rm::M4RM_WIDE_MAX_K,
             small_n_max_k: crate::alg::m4rm::M4RM_SMALL_N_MAX_K,
+            parallel_min_worker_bytes: None,
         },
         dense_inverse: DenseInverseSelectors {
             m4ri_min_dim: crate::alg::gauss::INVERT_M4RI_THRESHOLD,
@@ -1879,12 +1973,13 @@ impl CoreTuning {
     };
 
     /// Builds a programmatic core section from validated selector families.
-    /// Structural panel defaults are encoded by omission.
+    /// Optional overrides are encoded when set; structural panel and
+    /// skinny-output defaults are encoded by omission.
     #[must_use]
     pub const fn from_selectors(selectors: CoreSelectors) -> Self {
         Self {
             #[cfg(feature = "tuning-profile")]
-            presence: CorePresence::programmatic(&selectors.gemm),
+            presence: CorePresence::programmatic(&selectors.gemm, &selectors.m4rm),
             selectors,
         }
     }
@@ -2016,6 +2111,8 @@ impl CorePresence {
     const FIXED_SPARSE_MATVEC_COORDINATES: u64 = 1 << 51;
     const FIXED_SPARSE_MATMAT_DECODE: u64 = 1 << 52;
     const SPARSE_MATMUL_ROUTE: u64 = 1 << 56;
+    const M4RM_PARALLEL_MIN_WORKER_BYTES: u64 = 1 << 58;
+    const SKINNY_OUTPUT: u64 = 1 << 59;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -2025,18 +2122,16 @@ impl CorePresence {
         fields: Self::CONSERVATIVE.fields
             | Self::FIXED_SPARSE_MATVEC_COORDINATES
             | Self::FIXED_SPARSE_MATMAT_DECODE
-            | Self::SPARSE_MATMUL_ROUTE
-            | Self::SKINNY_OUTPUT,
+            | Self::SPARSE_MATMUL_ROUTE,
         ..Self::CONSERVATIVE
     };
 
     const PANEL_PARALLEL_BATCH_CAP: u64 = 1 << 53;
     const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u64 = 1 << 54;
     const PANEL_SIGNED_OWNED_FINISH: u64 = 1 << 55;
-    const SKINNY_OUTPUT: u64 = 1 << 59;
 
-    const fn programmatic(gemm: &GemmSelectors) -> Self {
-        // Preserve canonical bytes for profiles without panel overrides.
+    const fn programmatic(gemm: &GemmSelectors, m4rm: &M4rmSelectors) -> Self {
+        // Preserve canonical bytes for profiles without optional overrides.
         let mut presence = Self::COMPLETE;
         if gemm.panel_parallel_batch_cap.is_some() {
             presence.fields |= Self::PANEL_PARALLEL_BATCH_CAP;
@@ -2046,6 +2141,12 @@ impl CorePresence {
         }
         if !gemm.panel_signed_owned_finish {
             presence.fields |= Self::PANEL_SIGNED_OWNED_FINISH;
+        }
+        if !gemm.skinny_output.is_structural() {
+            presence.fields |= Self::SKINNY_OUTPUT;
+        }
+        if m4rm.parallel_min_worker_bytes.is_some() {
+            presence.fields |= Self::M4RM_PARALLEL_MIN_WORKER_BYTES;
         }
         presence
     }
@@ -2240,6 +2341,17 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
+        let parallel_min_worker_bytes = section_optional(m4rm.parallel_min_worker_bytes)?
+            .map(|bytes| {
+                NonZeroUsize::new(bytes).ok_or_else(|| {
+                    core_section_error(out_of_range(
+                        ProfileFamily::M4rm,
+                        ProfileField::ParallelMinWorkerBytes,
+                        bytes as u64,
+                    ))
+                })
+            })
+            .transpose()?;
         let m4rm = M4rmSelectors::try_new(
             section_optional(m4rm.wide_tier_min_stride_words)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2264,7 +2376,8 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             section_optional(m4rm.small_n_max_k)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.m4rm.small_n_max_k),
         )
-        .map_err(core_section_error)?;
+        .map_err(core_section_error)?
+        .with_parallel_min_worker_bytes(parallel_min_worker_bytes);
         let dense_inverse = DenseInverseSelectors::try_new(
             section_optional(dense_inverse.m4ri_min_dim)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2379,12 +2492,25 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             digit_width: section_optional(gemm.montgomery_digit_width)?
                 .and_then(std::num::NonZeroU32::new),
         })
-        .with_skinny_output(
-            section_optional(gemm.skinny_output)?
-                .map(SkinnyOutputGemm::try_from)
-                .transpose()?
-                .unwrap_or_default(),
-        )
+        .with_skinny_output(SkinnyOutputGemm {
+            route: match section_optional(gemm.skinny_output_route)?.unwrap_or(0) {
+                0 => SkinnyOutputRoute::Auto,
+                1 => SkinnyOutputRoute::Baseline,
+                2 => SkinnyOutputRoute::ForceSkinny,
+                value => {
+                    return Err(SectionError::SelectorOutOfRange {
+                        family: "gemm",
+                        field: "skinny_output_route",
+                        value,
+                    });
+                }
+            },
+            min_rows: section_optional(gemm.skinny_output_min_rows)?.and_then(NonZeroUsize::new),
+            min_inner: section_optional(gemm.skinny_output_min_inner)?.and_then(NonZeroUsize::new),
+            min_cols: section_optional(gemm.skinny_output_min_cols)?.and_then(NonZeroUsize::new),
+            max_cols: section_optional(gemm.skinny_output_max_cols)?.and_then(NonZeroUsize::new),
+            max_bytes: section_optional(gemm.skinny_output_max_bytes)?.and_then(NonZeroUsize::new),
+        })
         .with_panel_parallel_batch_cap(batch_cap)
         .with_panel_parallel_min_vector_chunks(section_optional(
             gemm.panel_parallel_min_vector_chunks,
@@ -2662,6 +2788,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             wide_table_bytes => 1 << 10,
             wide_max_k => 1 << 11,
             small_n_max_k => 1 << 12,
+            parallel_min_worker_bytes => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES,
         ]
     );
     family!(
@@ -2706,7 +2833,12 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
             panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
-            skinny_output => CorePresence::SKINNY_OUTPUT,
+            skinny_output_route => CorePresence::SKINNY_OUTPUT,
+            skinny_output_min_rows => CorePresence::SKINNY_OUTPUT,
+            skinny_output_min_inner => CorePresence::SKINNY_OUTPUT,
+            skinny_output_min_cols => CorePresence::SKINNY_OUTPUT,
+            skinny_output_max_cols => CorePresence::SKINNY_OUTPUT,
+            skinny_output_max_bytes => CorePresence::SKINNY_OUTPUT,
         ]
     );
     family!(field_vec, 1 << 8, [dot_chunk_len => 1 << 27]);
@@ -2814,6 +2946,7 @@ fn encode_core_body(
             "wide_table_bytes" => 1 << 10 => selectors.m4rm.wide_table_bytes,
             "wide_max_k" => 1 << 11 => selectors.m4rm.wide_max_k,
             "small_n_max_k" => 1 << 12 => selectors.m4rm.small_n_max_k,
+            "parallel_min_worker_bytes" => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES => selectors.m4rm.parallel_min_worker_bytes.expect("declared M4RM threshold").get(),
         ]
     );
     family!(
@@ -2861,7 +2994,12 @@ fn encode_core_body(
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
             "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
-            "skinny_output" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.json_fields(),
+            "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
+            "skinny_output_min_rows" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_rows.map_or(0, NonZeroUsize::get),
+            "skinny_output_min_inner" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_inner.map_or(0, NonZeroUsize::get),
+            "skinny_output_min_cols" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_cols.map_or(0, NonZeroUsize::get),
+            "skinny_output_max_cols" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.max_cols.map_or(0, NonZeroUsize::get),
+            "skinny_output_max_bytes" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.max_bytes.map_or(0, NonZeroUsize::get),
         ]
     );
     family!(
@@ -3103,6 +3241,7 @@ struct JsonM4rm {
     wide_table_bytes: Present<usize>,
     wide_max_k: Present<usize>,
     small_n_max_k: Present<usize>,
+    parallel_min_worker_bytes: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
@@ -3144,77 +3283,19 @@ struct JsonGemm {
     panel_parallel_min_products: Present<usize>,
     montgomery_route: Present<usize>,
     montgomery_tile: Present<usize>,
+    /// Inclusive Auto cutoff. Zero or omission uses the structural L2 rule.
     montgomery_min_operand_bytes: Present<usize>,
     montgomery_panel_group: Present<usize>,
     montgomery_digit_width: Present<u32>,
     panel_parallel_batch_cap: Present<usize>,
     panel_parallel_min_vector_chunks: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
-    skinny_output: Present<JsonSkinnyOutput>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsonSkinnyOutput {
-    route: u64,
-    #[serde(default)]
-    min_rows: Present<NonZeroUsize>,
-    #[serde(default)]
-    min_inner: Present<NonZeroUsize>,
-    #[serde(default)]
-    min_cols: Present<NonZeroUsize>,
-    #[serde(default)]
-    max_cols: Present<NonZeroUsize>,
-    #[serde(default)]
-    max_bytes: Present<NonZeroUsize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-impl TryFrom<JsonSkinnyOutput> for SkinnyOutputGemm {
-    type Error = SectionError;
-
-    fn try_from(value: JsonSkinnyOutput) -> Result<Self, Self::Error> {
-        let route = match value.route {
-            0 => SkinnyOutputRoute::Auto,
-            1 => SkinnyOutputRoute::Baseline,
-            2 => SkinnyOutputRoute::ForceSkinny,
-            value => {
-                return Err(SectionError::SelectorOutOfRange {
-                    family: "gemm",
-                    field: "skinny_output.route",
-                    value,
-                });
-            }
-        };
-        Ok(Self {
-            route,
-            min_rows: section_optional(value.min_rows)?,
-            min_inner: section_optional(value.min_inner)?,
-            min_cols: section_optional(value.min_cols)?,
-            max_cols: section_optional(value.max_cols)?,
-            max_bytes: section_optional(value.max_bytes)?,
-        })
-    }
-}
-
-#[cfg(feature = "tuning-profile")]
-impl SkinnyOutputGemm {
-    fn json_fields(self) -> std::collections::BTreeMap<&'static str, usize> {
-        let mut fields = std::collections::BTreeMap::from([("route", self.route as usize)]);
-        fields.extend(
-            [
-                ("min_rows", self.min_rows),
-                ("min_inner", self.min_inner),
-                ("min_cols", self.min_cols),
-                ("max_cols", self.max_cols),
-                ("max_bytes", self.max_bytes),
-            ]
-            .into_iter()
-            .filter_map(|(field, value)| value.map(|value| (field, value.get()))),
-        );
-        fields
-    }
+    skinny_output_route: Present<u64>,
+    skinny_output_min_rows: Present<usize>,
+    skinny_output_min_inner: Present<usize>,
+    skinny_output_min_cols: Present<usize>,
+    skinny_output_max_cols: Present<usize>,
+    skinny_output_max_bytes: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]

@@ -1,11 +1,15 @@
 use std::num::NonZeroUsize;
 
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{take_small_degree_gemm_route, Gf2mWide, SmallDegreeGemmRoute};
-use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
+use gf2_core::gf2m::{
+    take_small_degree_gemm_route, Gf2mWide, Gf2mWideConfig, SmallDegreeGemmRoute,
+};
+use gf2_core::tuning::{self, SkinnyOutputGemm, SkinnyOutputRoute};
 
 use super::small_degree::{check_product, check_products, Config, Shape};
-use super::{reaches_the_hook, seeded_bytes, support, Gf2m16Cfg, Gf2m256Cfg};
+use super::{
+    install_skinny_output, reaches_the_hook, seeded_bytes, support, Gf2m16Cfg, Gf2m256Cfg,
+};
 
 type Quartic = Config<4, 0x13>;
 
@@ -40,18 +44,31 @@ fn automatic_route_observes_reuse_and_packed_row_width() {
     assert_route((20, 1, n), SmallDegreeGemmRoute::Baseline);
 }
 
-fn install(options: SkinnyOutputGemm) {
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_skinny_output(options);
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
+#[test]
+fn one_word_small_degree_products_match_schoolbook() {
+    let caches = tuning::host_caches();
+    check_products(|degree, shape @ (m, _, n)| {
+        let order = 1 << degree;
+        let slots = 64 / degree.next_power_of_two();
+        let row_bytes = 8 * n.div_ceil(slots);
+        let route = if m >= order + degree
+            && row_bytes <= caches.line
+            && order * row_bytes <= caches.l1d / 2
+        {
+            SmallDegreeGemmRoute::NewtonJohn
+        } else {
+            SmallDegreeGemmRoute::Baseline
+        };
+        assert_route(shape, route);
+    });
 }
 
-fn assert_decline_leaves_output<F: FiniteField + Copy>(value: F, (m, k, n): Shape) {
+fn assert_decline_leaves_output<const N: usize, Cfg: Gf2mWideConfig<N>>(
+    value: Gf2mWide<N, Cfg>,
+    (m, k, n): Shape,
+) {
     let mut out = [value];
-    assert!(!F::try_simd_gemm_row_major(
+    assert!(!Gf2mWide::try_simd_gemm_row_major(
         &[value],
         &[value],
         m,
@@ -62,27 +79,30 @@ fn assert_decline_leaves_output<F: FiniteField + Copy>(value: F, (m, k, n): Shap
     assert_eq!(out, [value]);
     assert_eq!(
         take_small_degree_gemm_route(),
-        Some(SmallDegreeGemmRoute::Baseline)
+        (N == 1 && (2..=7).contains(&Cfg::M)).then_some(SmallDegreeGemmRoute::Baseline)
     );
 }
 
 support::fresh_tuning_test!(
     baseline_matches_schoolbook,
     {
-        install(SkinnyOutputGemm {
+        install_skinny_output(SkinnyOutputGemm {
             route: SkinnyOutputRoute::Baseline,
             ..SkinnyOutputGemm::default()
         });
-        check_products(|shape| assert_route(shape, SmallDegreeGemmRoute::Baseline));
+        check_products(|_, shape| assert_route(shape, SmallDegreeGemmRoute::Baseline));
     },
     forced_newton_john_matches_schoolbook,
     {
-        install(SkinnyOutputGemm {
+        install_skinny_output(SkinnyOutputGemm {
             route: SkinnyOutputRoute::ForceSkinny,
-            max_bytes: NonZeroUsize::new(1024),
+            max_bytes: NonZeroUsize::new(1),
             ..SkinnyOutputGemm::default()
         });
-        check_products(|shape| assert_route(shape, SmallDegreeGemmRoute::NewtonJohn));
+        check_products(|_, shape| assert_route(shape, SmallDegreeGemmRoute::NewtonJohn));
+        let n = tuning::host_caches().line / 8 * 16 + 1;
+        check_product::<Quartic>((1, 1, n), &[2], &vec![3; n]);
+        assert_route((1, 1, n), SmallDegreeGemmRoute::NewtonJohn);
         assert_decline_leaves_output(Gf2mWide::<1, Gf2m16Cfg>::from_u64(7), (1, 1, 1));
         assert_decline_leaves_output(Gf2mWide::<4, Gf2m256Cfg>::from_u64(7), (1, 1, 1));
         assert_decline_leaves_output(Gf2mWide::<1, Quartic>::from_u64(7), (1, 1, 2));
@@ -91,8 +111,8 @@ support::fresh_tuning_test!(
     },
     impossible_budget_declines_before_writing,
     {
-        install(SkinnyOutputGemm {
-            route: SkinnyOutputRoute::ForceSkinny,
+        install_skinny_output(SkinnyOutputGemm {
+            min_rows: NonZeroUsize::new(1),
             max_bytes: NonZeroUsize::new(127),
             ..SkinnyOutputGemm::default()
         });
@@ -102,7 +122,7 @@ support::fresh_tuning_test!(
     },
     automatic_limits_are_overridable,
     {
-        install(SkinnyOutputGemm {
+        install_skinny_output(SkinnyOutputGemm {
             min_rows: NonZeroUsize::new(1),
             min_inner: NonZeroUsize::new(2),
             min_cols: NonZeroUsize::new(3),

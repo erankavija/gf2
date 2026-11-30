@@ -169,7 +169,12 @@ pub(super) fn three_digit_plan<const P: u64>(m: usize, k: usize, n: usize) -> Op
         return None;
     }
     let options = crate::tuning::active().gemm().montgomery();
-    select_three_digit::<P>([m, k, n], options, crate::tuning::host_caches().l2)
+    select_three_digit::<P>(
+        [m, k, n],
+        options,
+        crate::tuning::host_caches().l2,
+        crate::field::panel_gemm::in_multi_wave_base_batch(),
+    )
 }
 
 #[cfg(feature = "simd")]
@@ -177,6 +182,7 @@ fn select_three_digit<const P: u64>(
     shape: [usize; 3],
     options: crate::tuning::MontgomeryGemm,
     l2: usize,
+    multi_wave: bool,
 ) -> Option<ExactGemm> {
     use crate::tuning::MontgomeryGemmRoute;
     let [m, k, n] = shape;
@@ -193,14 +199,16 @@ fn select_three_digit<const P: u64>(
         return None;
     }
     let (mr, nr) = options.tile.shape();
-    let minimum = options
-        .min_operand_bytes
-        .map_or(l2, std::num::NonZeroUsize::get);
     let word = size_of::<f64>();
-    if options.route == MontgomeryGemmRoute::Auto
-        && (m < mr || n < nr || m.min(n).saturating_mul(k).saturating_mul(word) < minimum)
-    {
-        return None;
+    if options.route == MontgomeryGemmRoute::Auto {
+        let bytes = m.min(n).saturating_mul(k).saturating_mul(word);
+        let admissible = match options.min_operand_bytes {
+            Some(minimum) => bytes >= minimum.get(),
+            None => bytes > l2 || (bytes == l2 && !multi_wave),
+        };
+        if m < mr || n < nr || !admissible {
+            return None;
+        }
     }
     // In f64 words: one packed A tile, plus B and output per panel.
     let group = options.panel_group.map_or_else(
@@ -420,7 +428,8 @@ mod tests {
                 digit_width: ((P - 1).ilog2() + 1).div_ceil(3).try_into().ok(),
                 ..Default::default()
             };
-            if let Some(plan) = select_three_digit::<P>([a.rows(), a.cols(), b.cols()], options, 0)
+            if let Some(plan) =
+                select_three_digit::<P>([a.rows(), a.cols(), b.cols()], options, 0, false)
             {
                 let mut out = vec![Fp::one(); a.rows() * b.cols()];
                 three_digit_product(
@@ -482,6 +491,44 @@ mod tests {
 
     #[cfg(feature = "simd")]
     #[test]
+    fn three_digit_l2_equality_respects_batch_and_overrides() {
+        use crate::tuning::{MontgomeryGemm, MontgomeryGemmRoute};
+
+        let l2 = 16 * 64 * size_of::<f64>();
+        let isa = gf2_kernels_simd::fp_medium_f64::detect().is_some();
+        let structural = MontgomeryGemm::default();
+        let inclusive = MontgomeryGemm {
+            min_operand_bytes: l2.try_into().ok(),
+            ..structural
+        };
+        let integer = MontgomeryGemm {
+            route: MontgomeryGemmRoute::Integer,
+            ..inclusive
+        };
+        let forced = MontgomeryGemm {
+            route: MontgomeryGemmRoute::ThreeDigit,
+            ..inclusive
+        };
+        for multi_wave in [false, true] {
+            for (options, admitted) in [
+                (structural, [false, !multi_wave, true]),
+                (inclusive, [false, true, true]),
+                (integer, [false; 3]),
+                (forced, [true; 3]),
+            ] {
+                for (n, expected) in (15..=17).zip(admitted) {
+                    assert_eq!(
+                        select_three_digit::<P62>([17, 64, n], options, l2, multi_wave).is_some(),
+                        isa && expected,
+                        "{options:?}, {n} columns, multi-wave: {multi_wave}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "simd")]
+    #[test]
     fn balanced_radices_reconstruct_signed_words_and_products() {
         use crate::tuning::{ExactTile, MontgomeryGemm, MontgomeryGemmRoute};
         fn check<const P: u64>() {
@@ -503,7 +550,7 @@ mod tests {
                         (mr, nr),
                         (mr + 1, 2 * nr + 1),
                     ] {
-                        let plan = select_three_digit::<P>([m, 1, n], options, 0);
+                        let plan = select_three_digit::<P>([m, 1, n], options, 0, false);
                         let bits = (P - 1).ilog2() + 1;
                         assert_eq!(
                             plan.is_some(),

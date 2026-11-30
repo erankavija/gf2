@@ -1539,6 +1539,58 @@ fn base_product<B: FiniteField>(
     multiply_base(x, y, record_observations)
 }
 
+#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+thread_local! {
+    static MULTI_WAVE_BASE_BATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the current prime GEMM is part of a batch with `1 < workers < pairs`.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(crate) fn in_multi_wave_base_batch() -> bool {
+    #[cfg(feature = "parallel")]
+    {
+        MULTI_WAVE_BASE_BATCH.get()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        false
+    }
+}
+
+#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+fn with_multi_wave_base_batch<T>(multi_wave: bool, multiply: impl FnOnce() -> T) -> T {
+    struct Restore<'a>(&'a std::cell::Cell<bool>, bool);
+
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.1);
+        }
+    }
+
+    MULTI_WAVE_BASE_BATCH.with(|flag| {
+        let _restore = Restore(flag, flag.replace(multi_wave));
+        multiply()
+    })
+}
+
+#[cfg(all(test, feature = "simd", feature = "parallel", not(verify_lean)))]
+#[test]
+fn multi_wave_base_batch_restores_context_on_unwind() {
+    assert!(!in_multi_wave_base_batch());
+    with_multi_wave_base_batch(true, || {
+        assert!(in_multi_wave_base_batch());
+        let panic = std::panic::catch_unwind(|| {
+            with_multi_wave_base_batch(false, || {
+                assert!(!in_multi_wave_base_batch());
+                std::panic::resume_unwind(Box::new(()));
+            });
+        });
+        assert!(panic.unwrap_err().is::<()>());
+        assert!(in_multi_wave_base_batch());
+    });
+    assert!(!in_multi_wave_base_batch());
+}
+
 /// Runs independent base GEMMs in the caller's pool and returns their results in pair order.
 ///
 /// # Panics
@@ -1550,9 +1602,22 @@ pub fn parallel_base_products<B: FiniteField + Send + Sync>(
     record_observations: bool,
 ) -> Vec<FieldMatrix<B>> {
     use rayon::prelude::*;
+    #[cfg(feature = "simd")]
+    let multi_wave = {
+        let workers = pairs.len().min(rayon::current_num_threads());
+        1 < workers && workers < pairs.len()
+    };
     pairs
         .par_iter()
-        .map(|&(a, b)| multiply_base(a, b, record_observations))
+        .map(|&(a, b)| {
+            let multiply = || multiply_base(a, b, record_observations);
+            // Fp installs this callback for its synchronous base products.
+            #[cfg(feature = "simd")]
+            if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
+                return with_multi_wave_base_batch(multi_wave, multiply);
+            }
+            multiply()
+        })
         .collect()
 }
 
