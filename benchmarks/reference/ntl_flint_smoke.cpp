@@ -271,7 +271,7 @@ int check_field(long p, const char* label) {
         nmod_mat_clear(A_f);
     }
 
-    // ----- echelon (RREF) idempotency (FLINT-only) -----
+    // ----- RREF idempotency and a known rank-deficient result (FLINT-only) -----
     {
         nmod_mat_t A_f, A_f2;
         nmod_mat_init(A_f, n, n, static_cast<ulong>(p));
@@ -281,11 +281,25 @@ int check_field(long p, const char* label) {
         nmod_mat_rref(A_f);
         nmod_mat_set(A_f2, A_f);
         nmod_mat_rref(A_f2);
-        bool ok = nmod_mat_equal(A_f, A_f2);
+        bool idempotent = nmod_mat_equal(A_f, A_f2);
+        nmod_mat_t fixture;
+        nmod_mat_init(fixture, 3, 4, static_cast<ulong>(p));
+        const ulong input[3][4] = {{0, 0, 0, 0}, {2, 4, 6, 0}, {0, 0, 1, 3}};
+        const ulong expected[3][4] = {
+            {1, 2, 0, static_cast<ulong>((p - 9 % p) % p)}, {0, 0, 1, 3}, {0, 0, 0, 0}
+        };
+        for (slong i = 0; i < 3; ++i)
+            for (slong j = 0; j < 4; ++j)
+                nmod_mat_set_entry(fixture, i, j, input[i][j]);
+        bool known = nmod_mat_rref(fixture) == 2;
+        for (slong i = 0; i < 3; ++i)
+            for (slong j = 0; j < 4; ++j)
+                known &= nmod_mat_get_entry(fixture, i, j) == expected[i][j];
+        nmod_mat_clear(fixture);
         std::fprintf(stderr,
-            "[smoke] %s echelon     : %s (idempotent=%d)\n",
-            label, ok ? "ok" : "FAIL", (int)ok);
-        if (!ok) ++fails;
+            "[smoke] %s rref        : %s (idempotent=%d known=%d)\n",
+            label, idempotent && known ? "ok" : "FAIL", (int)idempotent, (int)known);
+        if (!idempotent || !known) ++fails;
         nmod_mat_clear(A_f);
         nmod_mat_clear(A_f2);
     }
@@ -304,11 +318,22 @@ int check_field(long p, const char* label) {
         nmod_mat_charpoly(cf, A_f);
         nmod_mat_minpoly(mf, A_f);
         nmod_poly_divrem(q, r, cf, mf);
-        bool ok = nmod_poly_is_zero(r);
+        bool divides = nmod_poly_is_zero(r);
+        nmod_mat_t fixture;
+        nmod_mat_init(fixture, 4, 4, static_cast<ulong>(p));
+        for (slong i = 0; i < 4; ++i) nmod_mat_set_entry(fixture, i, i, i == 3 ? 2 : 1);
+        nmod_mat_set_entry(fixture, 0, 1, 1);
+        nmod_mat_minpoly(mf, fixture);
+        // The size-two Jordan block at 1 and the eigenvalue 2 give (x-1)^2(x-2).
+        const ulong expected[] = {static_cast<ulong>(p - 2), 5, static_cast<ulong>(p - 4), 1};
+        bool known = nmod_poly_degree(mf) == 3;
+        for (slong i = 0; i < 4; ++i)
+            known &= nmod_poly_get_coeff_ui(mf, i) == expected[i];
+        nmod_mat_clear(fixture);
         std::fprintf(stderr,
-            "[smoke] %s minpoly     : %s (minpoly | charpoly = %d)\n",
-            label, ok ? "ok" : "FAIL", (int)ok);
-        if (!ok) ++fails;
+            "[smoke] %s minpoly     : %s (divides charpoly=%d known=%d)\n",
+            label, divides && known ? "ok" : "FAIL", (int)divides, (int)known);
+        if (!divides || !known) ++fails;
         nmod_poly_clear(cf);
         nmod_poly_clear(mf);
         nmod_poly_clear(q);
