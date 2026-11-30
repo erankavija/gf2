@@ -266,8 +266,8 @@ pub(crate) mod simd {
     /// (`@/citation/GotoGeijn2008`, `@/citation/VanZee2015`) for `P ≤ 251`,
     /// if any.
     ///
-    /// Automatic dispatch never selects it; the opt-in toggle is
-    /// [`crate::gfp::simd_ops::set_route_c_gf251_enabled`].
+    /// GF(251) GEMM dispatch selects it when the installed route preference is
+    /// [`crate::tuning::Gf251GemmRoute::IntegerPanel`].
     ///
     /// Returns `None` on non-AVX2 hardware.
     #[inline]

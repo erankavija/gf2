@@ -7,13 +7,8 @@
 
 use gf2_core::bench_seed::fp_matrix_from_seed;
 use gf2_core::field::matrix::gemm;
-use gf2_core::gfp::simd_ops::set_route_a_gf251_enabled;
 use gf2_core::gfp::Fp;
 use proptest::prelude::*;
-use std::sync::Mutex;
-
-// Serialise AtomicBool toggle mutations across concurrent test threads.
-static DISPATCH_MUTEX: Mutex<()> = Mutex::new(());
 
 const M31: u64 = (1u64 << 31) - 1;
 
@@ -38,16 +33,12 @@ fn naive_gemm_gf<const Q: u64>(
     c
 }
 
-/// Compares `gemm()` with the naive oracle at n × n, with route A disabled
-/// under `DISPATCH_MUTEX`.
+/// Compares `gemm()` with the naive oracle at n × n.
 fn check_phase2_vs_scalar<const Q: u64>(n: usize, seed_a: u64, seed_b: u64) {
     let a_mat = fp_matrix_from_seed::<Q>(n, n, seed_a);
     let b_mat = fp_matrix_from_seed::<Q>(n, n, seed_b);
 
-    let _guard = DISPATCH_MUTEX.lock().unwrap();
-    set_route_a_gf251_enabled(false);
     let c_prod = gemm(&a_mat, &b_mat);
-    set_route_a_gf251_enabled(false);
 
     let c_scalar = naive_gemm_gf::<Q>(&a_mat, &b_mat, n, n, n);
 
@@ -109,7 +100,6 @@ fn check_dispatch_vs_scalar_rect<const Q: u64>(
     let a_mat = fp_matrix_from_seed::<Q>(m, k, seed_a);
     let b_mat = fp_matrix_from_seed::<Q>(k, n, seed_b);
 
-    let _guard = DISPATCH_MUTEX.lock().unwrap();
     let c_prod = gemm(&a_mat, &b_mat);
 
     let c_scalar = naive_gemm_gf::<Q>(&a_mat, &b_mat, m, k, n);

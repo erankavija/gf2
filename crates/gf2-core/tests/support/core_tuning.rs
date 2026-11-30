@@ -56,6 +56,15 @@ pub fn prepared_core(section: CoreTuning) -> PreparedEnvelope {
         .unwrap()
 }
 
+#[allow(dead_code)]
+pub fn install_gf251_route(route: gf2_core::tuning::Gf251GemmRoute) {
+    use gf2_core::tuning::{self, CoreSelectors};
+
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_gf251_route(route);
+    tuning::install(prepared_core(CoreTuning::from_selectors(selectors))).unwrap();
+}
+
 pub(crate) fn fresh_tuning_process(case: FreshProcessCase, module: &str) -> Result<(), String> {
     let executable =
         std::env::current_exe().map_err(|error| format!("test binary has no path: {error}"))?;

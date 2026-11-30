@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
 use gf2_core::tuning::{
-    CoreSelectors, CoreTuning, CoreTuningCodec, MeasurementProvenance, ProfileRegistryBuilder,
-    SectionCodec, SkinnyOutputGemm, TuningSection,
+    CoreSelectors, CoreTuning, CoreTuningCodec, Gf251GemmRoute, MeasurementProvenance,
+    ProfileRegistryBuilder, SectionCodec, SkinnyOutputGemm, TuningSection,
 };
 
 const CONSERVATIVE_OWNER: &str = include_str!("../data/tuning-profiles/conservative.json");
@@ -45,10 +45,13 @@ fn codec_selector_fields() -> BTreeSet<String> {
     selectors.m4rm = selectors
         .m4rm
         .with_parallel_min_worker_bytes(NonZeroUsize::new(1));
-    selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
-        slab_bytes: NonZeroUsize::new(512),
-        ..SkinnyOutputGemm::default()
-    });
+    selectors.gemm = selectors
+        .gemm
+        .with_gf251_route(Gf251GemmRoute::IntegerPanel)
+        .with_skinny_output(SkinnyOutputGemm {
+            slab_bytes: NonZeroUsize::new(512),
+            ..SkinnyOutputGemm::default()
+        });
     let complete = CoreTuning::from_selectors(selectors);
     let encoded = CoreTuningCodec::encode_body(&complete).unwrap();
     selector_fields(&serde_json::to_value(encoded).unwrap())
@@ -175,6 +178,7 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
         "extension_field.log_table_bytes".to_owned(),
         "extension_field.max_panel_base_products".to_owned(),
         "gemm.panel_parallel_min_products".to_owned(),
+        "gemm.gf251_route".to_owned(),
         "gemm.montgomery_route".to_owned(),
         "gemm.montgomery_tile".to_owned(),
         "gemm.montgomery_min_operand_bytes".to_owned(),
