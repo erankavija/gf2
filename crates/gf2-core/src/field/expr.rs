@@ -1,7 +1,7 @@
 //! Expression-template proxy algebra over [`FieldMatrix<F>`]: operators on
-//! matrix references build lazy proxies that [`Evaluate`] writes with one
-//! kernel call per fused pattern, as in `(&a * &b + &c).into()`. Converting
-//! a subexpression to a [`FieldMatrix<F>`] evaluates it and ends the fusion.
+//! matrix references build lazy proxies that [`Evaluate`] writes into a
+//! single destination, as in `(&a * &b + &c).into()`. Converting a
+//! subexpression to a [`FieldMatrix<F>`] evaluates it and ends the fusion.
 
 use std::cell::Cell;
 use std::ops::{Add, Mul, Neg, Sub};
@@ -9,8 +9,8 @@ use std::ops::{Add, Mul, Neg, Sub};
 #[cfg(any(test, feature = "test-support"))]
 use crate::field::matrix::GemmTilePair;
 use crate::field::matrix::{
-    FieldMatrix, GemmTileSite, ObservationPolicy, RecordObservations, Transposed, GEMM_COL_TILE,
-    GEMM_ROW_TILE,
+    try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy, RecordObservations, Transposed,
+    GEMM_COL_TILE, GEMM_ROW_TILE,
 };
 use crate::field::vec::dot_product_slices;
 use crate::field::{ConstField, FieldVec, FiniteField};
@@ -302,14 +302,6 @@ fn gemm_concrete<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>, out: &m
 }
 
 /// Kernel `out <- A · B + β · C`. Overwrites.
-///
-/// Transposes `B` once and walks output tiles of
-/// `GEMM_ROW_TILE × GEMM_COL_TILE`; each cell is one `dot_product_slices`
-/// call with the `β · C[i, j]` term folded into the same write.
-///
-/// # Complexity
-///
-/// O(m · k · n) field multiplies.
 fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
@@ -317,12 +309,12 @@ fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
     c: &LC,
     out: &mut FieldMatrix<F>,
 ) {
-    gemm_with_beta_concrete_tiled::<F, LC, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        a, b, beta, c, out,
+    gemm_with_beta_concrete_with_tiles::<F, LC, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+        a, b, beta, c, out, true,
     );
 }
 
-fn gemm_with_beta_concrete_tiled<
+fn gemm_with_beta_concrete_with_tiles<
     F: FiniteField,
     LC: MatrixLike<F>,
     const ROW_TILE: usize,
@@ -334,6 +326,7 @@ fn gemm_with_beta_concrete_tiled<
     beta: F,
     c: &LC,
     out: &mut FieldMatrix<F>,
+    try_whole_product: bool,
 ) {
     bump(&KC_GEMM_BETA);
     let (m, k) = (
@@ -375,8 +368,22 @@ fn gemm_with_beta_concrete_tiled<
         }
         return;
     }
+    let b_t = if try_whole_product {
+        match try_whole_gemm(a, b, out) {
+            Ok(()) => {
+                for (i, row) in out.as_data_mut_slice().chunks_exact_mut(n).enumerate() {
+                    for (j, cell) in row.iter_mut().enumerate() {
+                        *cell += beta.clone() * c.get(i, j);
+                    }
+                }
+                return;
+            }
+            Err(b_t) => b_t,
+        }
+    } else {
+        b.transpose()
+    };
     let zero: F = <FieldMatrix<F> as MatrixLike<F>>::get(a, 0, 0).zero_like();
-    let b_t = b.transpose();
     let out_cols = n;
     for i_blk in (0..m).step_by(ROW_TILE) {
         let i_end = (i_blk + ROW_TILE).min(m);
@@ -575,8 +582,9 @@ fn expr_gemm_beta_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TIL
     c: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) {
-    gemm_with_beta_concrete_tiled::<F, _, ROW_TILE, COL_TILE, RecordObservations>(
-        a, b, beta, c, out,
+    // Measure the tiled body even on shapes with a whole-product kernel.
+    gemm_with_beta_concrete_with_tiles::<F, _, ROW_TILE, COL_TILE, RecordObservations>(
+        a, b, beta, c, out, false,
     );
 }
 
@@ -712,31 +720,36 @@ pub struct NegProxy<M>(pub M);
 
 /// Canonical fusion: `A · B + C` (β = 1).
 ///
-/// Built by `Product<A, B> + &c` (and the commuted form). Evaluates in a
-/// single `gemm_with_beta` kernel call.
+/// Built by `Product<A, B> + &c` (and the commuted form). When the product
+/// dispatch selects a whole-matrix kernel for concrete operands, it writes
+/// into the destination and a single pass adds `C`. The per-cell path adds
+/// `C` as each cell is computed.
 ///
 /// # Panics
 ///
 /// Construction panics if the product shape differs from the addend shape.
+/// Evaluation panics if the destination shape differs from the product shape.
 ///
 /// # Complexity
 ///
-/// Construction is O(1). Evaluation is O(m·k·n).
+/// Construction is O(1). Evaluation is O(m·n·(k + 1)).
 #[must_use = "FusedProductPlus is a lazy expression; call `.into()` to materialise"]
 #[derive(Debug, Clone, Copy)]
 pub struct FusedProductPlus<P, C>(pub P, pub C);
 
 /// Canonical fusion: `A · B + β · C`.
 ///
-/// Built by `Product<A, B> + Scale<F, &c>` (and commutations).
+/// Built by `Product<A, B> + Scale<F, &c>` (and commutations). Uses the
+/// [`FusedProductPlus`] evaluation strategy with the scaled addend `β · C`.
 ///
 /// # Panics
 ///
 /// Construction panics if the product shape differs from the addend shape.
+/// Evaluation panics if the destination shape differs from the product shape.
 ///
 /// # Complexity
 ///
-/// Construction is O(1). Evaluation is O(m·k·n).
+/// Construction is O(1). Evaluation is O(m·n·(k + 1)).
 #[must_use = "FusedProductPlusScaled is a lazy expression; call `.into()` to materialise"]
 #[derive(Debug, Clone, Copy)]
 pub struct FusedProductPlusScaled<P, SS>(pub P, pub SS);
@@ -1515,7 +1528,7 @@ impl<F: ConstField> FieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// One allocation plus one kernel call per canonical fusion.
+    /// Allocates storage for the result. Evaluation cost depends on the expression.
     pub fn eval<E>(expr: E) -> FieldMatrix<F>
     where
         E: Evaluate<F> + sealed::ProxyExpr,
