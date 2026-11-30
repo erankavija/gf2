@@ -1220,6 +1220,12 @@ pub enum SkinnyOutputRoute {
 /// the packed left operand's size, `Baseline` uses the regular
 /// byte product, and `ForceSkinny` pads every nonempty sub-strip output whose
 /// padded sizes are representable.
+///
+/// For Mersenne31 on AVX2, `Auto` requires a row pair, a fold group and an
+/// output strip by default. It blocks wider outputs into L1-sized column
+/// panels and deeper packed right operands into L2-sized slabs. An explicit
+/// `max_cols` also caps the whole output in `Auto`. `ForceSkinny` bypasses
+/// the shape limits and can stream partial groups within the cache budgets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SkinnyOutputGemm {
     /// Route preference for eligible products.
@@ -1231,10 +1237,13 @@ pub struct SkinnyOutputGemm {
     /// Minimum number of output columns for automatic admission.
     pub min_cols: Option<NonZeroUsize>,
     /// Maximum number of output columns for automatic admission.
+    /// For Mersenne31 this also sets the panel width limit.
     pub max_cols: Option<NonZeroUsize>,
     /// Byte budget for the route's packed working set under automatic admission.
+    /// For Mersenne31 this bounds the resident packed right block in `Auto` and `ForceSkinny`.
     pub max_bytes: Option<NonZeroUsize>,
     /// Byte budget for one resident slab, defaulting to half of private L1 data cache.
+    /// Mersenne31 also derives its default panel width from this budget.
     /// Routes without an L1 slab ignore this override.
     pub slab_bytes: Option<NonZeroUsize>,
 }
@@ -1289,6 +1298,16 @@ pub(crate) fn admit_skinny_output(
     options: SkinnyOutputGemm,
     params: SkinnyOutputParams,
 ) -> bool {
+    admit_skinny_output_panel((m, k, n), n, options, params)
+}
+
+/// Applies the shape limits to the whole product and prices the resident panel.
+pub(crate) fn admit_skinny_output_panel(
+    (m, k, n): (usize, usize, usize),
+    resident_cols: usize,
+    options: SkinnyOutputGemm,
+    params: SkinnyOutputParams,
+) -> bool {
     match options.route {
         SkinnyOutputRoute::Baseline => return false,
         SkinnyOutputRoute::ForceSkinny => return true,
@@ -1300,14 +1319,17 @@ pub(crate) fn admit_skinny_output(
             .min_inner
             .map_or(params.min_inner, NonZeroUsize::get)
         || n < options.min_cols.map_or(params.min_cols, NonZeroUsize::get)
-        || n > options.max_cols.map_or(params.max_cols, NonZeroUsize::get)
+        || options
+            .max_cols
+            .map_or(resident_cols > params.max_cols, |cols| n > cols.get())
     {
         return false;
     }
 
     let padded_rows = if params.padded_output { m } else { 0 };
     let depth = params.resident_depth.checked_add(padded_rows);
-    n.div_ceil(params.cols_per_group)
+    resident_cols
+        .div_ceil(params.cols_per_group)
         .checked_mul(params.bytes_per_group)
         .zip(depth)
         .and_then(|(bytes, depth)| bytes.checked_mul(depth))
