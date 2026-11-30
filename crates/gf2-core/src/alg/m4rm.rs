@@ -883,7 +883,7 @@ fn extract_bits_from_row_words(row_words: &[u64], col_start: usize, k_block: usi
 ///
 /// Panics if the number of columns in A doesn't match the number of rows in B.
 pub fn multiply(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-    multiply_with_row_strips::<false>(a, b)
+    multiply_with_row_strips(a, b, RowStrips::Serial)
 }
 
 /// Runs the M4RM product with the output rows partitioned over the current
@@ -895,10 +895,75 @@ pub fn multiply(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 #[doc(hidden)]
 #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
 pub fn multiply_parallel_for_test(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-    multiply_with_row_strips::<true>(a, b)
+    multiply_with_row_strips(a, b, RowStrips::Rayon)
 }
 
-fn multiply_with_row_strips<const PARALLEL: bool>(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
+/// Multiplies using the row-strip schedule selected for the current Rayon pool.
+#[cfg(feature = "parallel")]
+pub(crate) fn multiply_automatic(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
+    multiply_with_row_strips(a, b, RowStrips::Automatic)
+}
+
+enum RowStrips {
+    Serial,
+    #[cfg(feature = "parallel")]
+    Automatic,
+    #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
+    Rayon,
+}
+
+#[cfg(all(test, feature = "parallel"))]
+thread_local! {
+    static USED_PARALLEL_ROW_STRIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "parallel")]
+fn should_use_parallel(
+    m4rm: &M4rmSelectors,
+    rows: usize,
+    inner: usize,
+    cols: usize,
+    panel_width: usize,
+    workers: usize,
+) -> bool {
+    if workers < 2 || panel_width == 0 {
+        return false;
+    }
+
+    let tile_rows = if panel_width == 1 { 1 } else { M4RM_TILE_ROWS };
+    let rows_per_worker = rows / workers / tile_rows * tile_rows;
+    if rows_per_worker == 0 {
+        return false;
+    }
+
+    let stride_words = row_stride_words(cols);
+    let row_bytes = stride_words as u128 * size_of::<u64>() as u128;
+    let worker_output_bytes = rows_per_worker as u128 * row_bytes;
+    let (worker_bytes, structural_minimum) = if panel_width == 1 {
+        (
+            worker_output_bytes,
+            production_table_budget(m4rm, stride_words) as u128,
+        )
+    } else {
+        let full_panels = inner / panel_width;
+        let tail_width = inner % panel_width;
+        let full_table_entries = (full_panels as u128) << panel_width;
+        let tail_entries = if tail_width == 0 {
+            0
+        } else {
+            1u128 << tail_width
+        };
+        let table_bytes = (full_table_entries + tail_entries) * row_bytes;
+        let update_bytes = 2 * inner.div_ceil(panel_width) as u128 * worker_output_bytes;
+        (update_bytes, table_bytes)
+    };
+    let minimum = m4rm
+        .parallel_min_worker_bytes()
+        .map_or(structural_minimum, |bytes| bytes.get() as u128);
+    worker_bytes >= minimum
+}
+
+fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips) -> BitMatrix {
     let m = a.rows();
     let k = a.cols();
     let n = b.cols();
@@ -917,13 +982,28 @@ fn multiply_with_row_strips<const PARALLEL: bool>(a: &BitMatrix, b: &BitMatrix) 
         return BitMatrix::zeros(m, n);
     }
 
-    // The one profile read of a multiplication: the resolved family feeds both
-    // the schedule route and the register-tiled C-update gate below.
+    // The same resolved family feeds the panel schedule, tiling and row strips.
     let tuning = crate::tuning::active();
     let m4rm = tuning.m4rm();
     let route = m4rm_schedule_route_resolved(m4rm, k, n);
-    let result =
-        multiply_with_k_block::<PARALLEL>(a, b, route.panel_width(), m4rm.tiled_min_stride_words());
+    let panel_width = route.panel_width();
+    let tiled_min_stride = m4rm.tiled_min_stride_words();
+    let parallel = match row_strips {
+        RowStrips::Serial => false,
+        #[cfg(feature = "parallel")]
+        RowStrips::Automatic => {
+            should_use_parallel(m4rm, m, k, n, panel_width, rayon::current_num_threads())
+        }
+        #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
+        RowStrips::Rayon => true,
+    };
+    #[cfg(all(test, feature = "parallel"))]
+    USED_PARALLEL_ROW_STRIPS.set(parallel);
+    let result = if parallel {
+        multiply_with_k_block::<true>(a, b, panel_width, tiled_min_stride)
+    } else {
+        multiply_with_k_block::<false>(a, b, panel_width, tiled_min_stride)
+    };
     #[cfg(any(test, feature = "test-support"))]
     record_m4rm_effective_schedule(route, m4rm_tiled_effective_observation());
     result
@@ -1299,6 +1379,64 @@ mod tests {
     /// profile, so every case below runs on the conservative table.
     fn conservative_m4rm() -> &'static M4rmSelectors {
         crate::tuning::CoreTuning::CONSERVATIVE.m4rm()
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn matmul_parallel_rule_matches_the_window_routes() {
+        let m4rm = conservative_m4rm();
+        for n in [64, 128, 256, 512, 1024, 2048, 4096] {
+            let panel_width = choose_k_block(m4rm, n, n);
+            assert!(!should_use_parallel(m4rm, n, n, n, panel_width, 1));
+            assert_eq!(
+                should_use_parallel(m4rm, n, n, n, panel_width, 12),
+                n == 4096,
+                "square dimension {n}"
+            );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn matmul_parallel_threshold_override_respects_worker_and_tile_minima() {
+        use std::num::NonZeroUsize;
+
+        let m4rm = conservative_m4rm();
+        let low = m4rm
+            .clone()
+            .with_parallel_min_worker_bytes(NonZeroUsize::new(1));
+        let high = m4rm
+            .clone()
+            .with_parallel_min_worker_bytes(NonZeroUsize::new(usize::MAX));
+        let panel_width = choose_k_block(m4rm, 65, 65);
+        let rows = 2 * M4RM_TILE_ROWS;
+        assert!(!should_use_parallel(m4rm, rows, 65, 65, panel_width, 2));
+        assert!(should_use_parallel(&low, rows, 65, 65, panel_width, 2));
+        assert!(!should_use_parallel(&low, rows - 1, 65, 65, panel_width, 2));
+        assert!(!should_use_parallel(&low, rows, 65, 65, panel_width, 1));
+        let n = 4096;
+        let panel_width = choose_k_block(m4rm, n, n);
+        assert!(!should_use_parallel(&high, n, n, n, panel_width, 12));
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn cpu_backend_matmul_uses_current_pool_and_structural_threshold() {
+        use crate::compute::field::run_in_dedicated_parallel_pool;
+        use crate::compute::{ComputeBackend, CpuBackend};
+
+        let rhs = BitMatrix::identity(65);
+        for (workers, rows, expected_parallel) in [(1, 65, false), (4, 8, false), (4, 65, true)] {
+            let lhs = BitMatrix::random_seeded(rows, 65, 653);
+            run_in_dedicated_parallel_pool(workers, || {
+                assert_eq!(CpuBackend::new().matmul(&lhs, &rhs), lhs);
+                assert_eq!(
+                    USED_PARALLEL_ROW_STRIPS.get(),
+                    expected_parallel,
+                    "{workers} workers, {rows} rows"
+                );
+            });
+        }
     }
 
     #[test]

@@ -312,6 +312,8 @@ pub enum ProfileField {
     WideMaxK,
     /// The small-N M4RM panel-width ceiling.
     SmallNMaxK,
+    /// The per-worker output work threshold for the Rayon M4RM product.
+    ParallelMinWorkerBytes,
     /// The M4RI inversion dimension threshold.
     M4riMinDim,
     /// The blocked inversion dimension threshold.
@@ -405,6 +407,7 @@ impl ProfileField {
             Self::WideTableBytes => "wide_table_bytes",
             Self::WideMaxK => "wide_max_k",
             Self::SmallNMaxK => "small_n_max_k",
+            Self::ParallelMinWorkerBytes => "parallel_min_worker_bytes",
             Self::M4riMinDim => "m4ri_min_dim",
             Self::BlockedMinDim => "blocked_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
@@ -805,6 +808,7 @@ pub struct M4rmSelectors {
     wide_table_bytes: usize,
     wide_max_k: usize,
     small_n_max_k: usize,
+    parallel_min_worker_bytes: Option<NonZeroUsize>,
 }
 
 impl M4rmSelectors {
@@ -854,6 +858,7 @@ impl M4rmSelectors {
             wide_table_bytes,
             wide_max_k,
             small_n_max_k,
+            ..CoreSelectors::CONSERVATIVE.m4rm
         })
     }
 
@@ -890,6 +895,19 @@ impl M4rmSelectors {
     /// Returns the maximum panel width for the small-N tier.
     pub fn small_n_max_k(&self) -> usize {
         self.small_n_max_k
+    }
+
+    /// Overrides the minimum estimated output bytes per worker for Rayon
+    /// multiplication. `None` derives the minimum from the M4RM schedule.
+    #[must_use]
+    pub fn with_parallel_min_worker_bytes(mut self, minimum: Option<NonZeroUsize>) -> Self {
+        self.parallel_min_worker_bytes = minimum;
+        self
+    }
+
+    /// Returns the optional override of the estimated work threshold.
+    pub fn parallel_min_worker_bytes(&self) -> Option<NonZeroUsize> {
+        self.parallel_min_worker_bytes
     }
 }
 
@@ -1665,6 +1683,7 @@ impl CoreSelectors {
             wide_table_bytes: crate::alg::m4rm::M4RM_WIDE_TABLE_BYTES,
             wide_max_k: crate::alg::m4rm::M4RM_WIDE_MAX_K,
             small_n_max_k: crate::alg::m4rm::M4RM_SMALL_N_MAX_K,
+            parallel_min_worker_bytes: None,
         },
         dense_inverse: DenseInverseSelectors {
             m4ri_min_dim: crate::alg::gauss::INVERT_M4RI_THRESHOLD,
@@ -1760,12 +1779,12 @@ impl CoreTuning {
     };
 
     /// Builds a programmatic core section from validated selector families.
-    /// Structural panel defaults are encoded by omission.
+    /// Optional overrides are encoded when set.
     #[must_use]
     pub const fn from_selectors(selectors: CoreSelectors) -> Self {
         Self {
             #[cfg(feature = "tuning-profile")]
-            presence: CorePresence::programmatic(&selectors.gemm),
+            presence: CorePresence::programmatic(&selectors.gemm, &selectors.m4rm),
             selectors,
         }
     }
@@ -1897,6 +1916,7 @@ impl CorePresence {
     const FIXED_SPARSE_MATVEC_COORDINATES: u64 = 1 << 51;
     const FIXED_SPARSE_MATMAT_DECODE: u64 = 1 << 52;
     const SPARSE_MATMUL_ROUTE: u64 = 1 << 56;
+    const M4RM_PARALLEL_MIN_WORKER_BYTES: u64 = 1 << 58;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -1914,8 +1934,8 @@ impl CorePresence {
     const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u64 = 1 << 54;
     const PANEL_SIGNED_OWNED_FINISH: u64 = 1 << 55;
 
-    const fn programmatic(gemm: &GemmSelectors) -> Self {
-        // Preserve canonical bytes for profiles without panel overrides.
+    const fn programmatic(gemm: &GemmSelectors, m4rm: &M4rmSelectors) -> Self {
+        // Preserve canonical bytes for profiles without optional overrides.
         let mut presence = Self::COMPLETE;
         if gemm.panel_parallel_batch_cap.is_some() {
             presence.fields |= Self::PANEL_PARALLEL_BATCH_CAP;
@@ -1925,6 +1945,9 @@ impl CorePresence {
         }
         if !gemm.panel_signed_owned_finish {
             presence.fields |= Self::PANEL_SIGNED_OWNED_FINISH;
+        }
+        if m4rm.parallel_min_worker_bytes.is_some() {
+            presence.fields |= Self::M4RM_PARALLEL_MIN_WORKER_BYTES;
         }
         presence
     }
@@ -2119,6 +2142,17 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
+        let parallel_min_worker_bytes = section_optional(m4rm.parallel_min_worker_bytes)?
+            .map(|bytes| {
+                NonZeroUsize::new(bytes).ok_or_else(|| {
+                    core_section_error(out_of_range(
+                        ProfileFamily::M4rm,
+                        ProfileField::ParallelMinWorkerBytes,
+                        bytes as u64,
+                    ))
+                })
+            })
+            .transpose()?;
         let m4rm = M4rmSelectors::try_new(
             section_optional(m4rm.wide_tier_min_stride_words)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2143,7 +2177,8 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             section_optional(m4rm.small_n_max_k)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.m4rm.small_n_max_k),
         )
-        .map_err(core_section_error)?;
+        .map_err(core_section_error)?
+        .with_parallel_min_worker_bytes(parallel_min_worker_bytes);
         let dense_inverse = DenseInverseSelectors::try_new(
             section_optional(dense_inverse.m4ri_min_dim)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2535,6 +2570,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             wide_table_bytes => 1 << 10,
             wide_max_k => 1 << 11,
             small_n_max_k => 1 << 12,
+            parallel_min_worker_bytes => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES,
         ]
     );
     family!(
@@ -2686,6 +2722,7 @@ fn encode_core_body(
             "wide_table_bytes" => 1 << 10 => selectors.m4rm.wide_table_bytes,
             "wide_max_k" => 1 << 11 => selectors.m4rm.wide_max_k,
             "small_n_max_k" => 1 << 12 => selectors.m4rm.small_n_max_k,
+            "parallel_min_worker_bytes" => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES => selectors.m4rm.parallel_min_worker_bytes.expect("declared M4RM threshold").get(),
         ]
     );
     family!(
@@ -2974,6 +3011,7 @@ struct JsonM4rm {
     wide_table_bytes: Present<usize>,
     wide_max_k: Present<usize>,
     small_n_max_k: Present<usize>,
+    parallel_min_worker_bytes: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
