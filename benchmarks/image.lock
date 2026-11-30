@@ -118,3 +118,26 @@ sha256  = "3982f385f00610a944e0152eb0a29893b2366fa640e8f5f3076c47564cf7e2a6"
 version = "4.2.0-1"
 source  = "debian-bookworm-apt"
 # === flint end ===
+
+# === candidate builds begin ===
+# Pins for the candidate build configurations of @/issue/3d593744, selected
+# with Containerfile build arguments; the pinned build uses none of them.
+#
+# FLINT 3.6.0 (FLINT_VERSION/FLINT_SHA256): sha256 as published in the
+# upstream v3.6.0 release notes, https://github.com/flintlib/flint/releases/tag/v3.6.0;
+# the flintlib.org file is byte-identical.
+[libs.flint-candidate]
+version = "3.6.0"
+source  = "https://www.flintlib.org/download/flint-3.6.0.tar.gz"
+sha256  = "b95e2c7792f5eea4a1c8d2d42c4098434756832e57a094b295eb5dfdc9b4c36b"
+
+# Alternative BLAS packages (REFERENCE_BLAS_PACKAGES), Debian bookworm
+# versions as resolved in the pinned base image.
+[libs.openblas-serial]
+version = "0.3.21+ds-4"
+source  = "debian-bookworm-apt:libopenblas-serial-dev"
+
+[libs.blis-serial]
+version = "0.9.0-1"
+source  = "debian-bookworm-apt:libblis-serial-dev"
+# === candidate builds end ===
