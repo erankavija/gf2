@@ -368,6 +368,8 @@ pub enum ProfileField {
     FixedSparseMatvecCoordinates,
     /// The fixed packed-output decoder switch for sparse matmat.
     FixedSparseMatmatDecode,
+    /// The product route of sparse-times-sparse matmul.
+    SparseMatmulRoute,
     /// The row count per block of the default block-CSR layout.
     BlockCsrDefaultRows,
     /// The sparse RREF pivot-column lookahead.
@@ -429,6 +431,7 @@ impl ProfileField {
             Self::F64KChunkCap => "f64_k_chunk_cap",
             Self::FixedSparseMatvecCoordinates => "fixed_sparse_matvec_coordinates",
             Self::FixedSparseMatmatDecode => "fixed_sparse_matmat_decode",
+            Self::SparseMatmulRoute => "sparse_matmul_route",
             Self::BlockCsrDefaultRows => "block_csr_default_rows",
             Self::RrefDirectMaxDegree => "rref_direct_max_degree",
             Self::RrefPivotLookahead => "rref_pivot_lookahead",
@@ -1432,6 +1435,21 @@ impl PrimeRouteSelectors {
     }
 }
 
+/// Product route of [`SparseFieldMatrix::matmul`](crate::field::sparse_matrix::SparseFieldMatrix::matmul).
+/// Profiles encode it by its discriminant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SparseMatmulRoute {
+    /// Use the decoded power table when the pair count is at least the
+    /// number of operand logs to encode plus the multiplicative period.
+    #[default]
+    Auto = 0,
+    /// Multiply every pair in the field's own arithmetic.
+    Generic = 1,
+    /// Use the decoded power table whenever the field and the table budget
+    /// admit it, regardless of the pair count.
+    Table = 2,
+}
+
 /// Selector values for extension-field arithmetic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionFieldSelectors {
@@ -1439,6 +1457,7 @@ pub struct ExtensionFieldSelectors {
     max_panel_base_products: usize,
     fixed_sparse_matvec_coordinates: bool,
     fixed_sparse_matmat_decode: bool,
+    sparse_matmul_route: SparseMatmulRoute,
 }
 
 impl ExtensionFieldSelectors {
@@ -1470,6 +1489,20 @@ impl ExtensionFieldSelectors {
     /// the field and table are eligible.
     pub fn fixed_sparse_matmat_decode(&self) -> bool {
         self.fixed_sparse_matmat_decode
+    }
+
+    /// Sets the sparse-times-sparse product route. Every table route also
+    /// requires an eligible field and a decoded power table within
+    /// [`Self::log_table_bytes`]; otherwise the generic route runs.
+    #[must_use]
+    pub fn with_sparse_matmul_route(mut self, route: SparseMatmulRoute) -> Self {
+        self.sparse_matmul_route = route;
+        self
+    }
+
+    /// Returns the sparse-times-sparse product route.
+    pub fn sparse_matmul_route(&self) -> SparseMatmulRoute {
+        self.sparse_matmul_route
     }
 
     /// Sets the packed log-table budget in bytes. Zero selects the private L2
@@ -1686,6 +1719,7 @@ impl CoreSelectors {
             max_panel_base_products: 3,
             fixed_sparse_matvec_coordinates: true,
             fixed_sparse_matmat_decode: true,
+            sparse_matmul_route: SparseMatmulRoute::Auto,
         },
         sparse: SparseSelectors {
             block_csr_default_rows: crate::sparse::DEFAULT_BLOCK_ROWS,
@@ -1862,6 +1896,7 @@ struct CorePresence {
 impl CorePresence {
     const FIXED_SPARSE_MATVEC_COORDINATES: u64 = 1 << 51;
     const FIXED_SPARSE_MATMAT_DECODE: u64 = 1 << 52;
+    const SPARSE_MATMUL_ROUTE: u64 = 1 << 56;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -1870,7 +1905,8 @@ impl CorePresence {
     const COMPLETE: Self = Self {
         fields: Self::CONSERVATIVE.fields
             | Self::FIXED_SPARSE_MATVEC_COORDINATES
-            | Self::FIXED_SPARSE_MATMAT_DECODE,
+            | Self::FIXED_SPARSE_MATMAT_DECODE
+            | Self::SPARSE_MATMUL_ROUTE,
         ..Self::CONSERVATIVE
     };
 
@@ -2349,6 +2385,23 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     )));
                 }
             },
+            sparse_matmul_route: match section_optional(extension_field.sparse_matmul_route)? {
+                None => {
+                    CoreSelectors::CONSERVATIVE
+                        .extension_field
+                        .sparse_matmul_route
+                }
+                Some(0) => SparseMatmulRoute::Auto,
+                Some(1) => SparseMatmulRoute::Generic,
+                Some(2) => SparseMatmulRoute::Table,
+                Some(value) => {
+                    return Err(core_section_error(out_of_range(
+                        ProfileFamily::ExtensionField,
+                        ProfileField::SparseMatmulRoute,
+                        value,
+                    )));
+                }
+            },
         };
         let sparse = SparseSelectors::try_new(
             section_optional(sparse.block_csr_default_rows)?.unwrap_or(
@@ -2564,6 +2617,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             max_panel_base_products => 1 << 45,
             fixed_sparse_matvec_coordinates => CorePresence::FIXED_SPARSE_MATVEC_COORDINATES,
             fixed_sparse_matmat_decode => CorePresence::FIXED_SPARSE_MATMAT_DECODE,
+            sparse_matmul_route => CorePresence::SPARSE_MATMUL_ROUTE,
         ]
     );
     family!(
@@ -2726,6 +2780,8 @@ fn encode_core_body(
                 => usize::from(selectors.extension_field.fixed_sparse_matvec_coordinates),
             "fixed_sparse_matmat_decode" => CorePresence::FIXED_SPARSE_MATMAT_DECODE
                 => usize::from(selectors.extension_field.fixed_sparse_matmat_decode),
+            "sparse_matmul_route" => CorePresence::SPARSE_MATMUL_ROUTE
+                => selectors.extension_field.sparse_matmul_route as usize,
         ]
     );
     family!(
@@ -3012,6 +3068,7 @@ struct JsonExtensionField {
     max_panel_base_products: Present<usize>,
     fixed_sparse_matvec_coordinates: Present<u64>,
     fixed_sparse_matmat_decode: Present<u64>,
+    sparse_matmul_route: Present<u64>,
 }
 
 #[cfg(feature = "tuning-profile")]
