@@ -1034,11 +1034,44 @@ fn panel_gemm_selectors_round_trip_independently() {
 }
 
 #[test]
+fn tuning_m4rm_parallel_threshold_round_trips_independently() {
+    use std::num::NonZeroUsize;
+
+    let body: CanonicalValue =
+        serde_json::from_str(r#"{"m4rm":{"parallel_min_worker_bytes":4096}}"#).unwrap();
+    let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+    assert_eq!(
+        section.m4rm().parallel_min_worker_bytes(),
+        NonZeroUsize::new(4096)
+    );
+    assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.m4rm = selectors
+        .m4rm
+        .with_parallel_min_worker_bytes(NonZeroUsize::new(1));
+    let section = CoreTuning::from_selectors(selectors);
+    let encoded = CoreTuningCodec::encode_body(&section).unwrap();
+    assert_eq!(CoreTuningCodec::decode_body(encoded).unwrap(), section);
+
+    let zero = serde_json::from_str(r#"{"m4rm":{"parallel_min_worker_bytes":0}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(zero),
+        Err(SectionError::SelectorOutOfRange {
+            family: "m4rm",
+            field: "parallel_min_worker_bytes",
+            value: 0
+        })
+    ));
+}
+
+#[test]
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"extension_field":{"fixed_sparse_matvec_coordinates":null}}"#,
         r#"{"extension_field":{"fixed_sparse_matmat_decode":null}}"#,
         r#"{"extension_field":{"sparse_matmul_route":null}}"#,
+        r#"{"m4rm":{"parallel_min_worker_bytes":null}}"#,
         r#"{"bit_backend":null}"#,
         r#"{"bit_backend":{"simd_min_words":null}}"#,
     ] {

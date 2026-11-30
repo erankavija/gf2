@@ -1,6 +1,7 @@
 #![cfg(feature = "tuning-profile")]
 
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 
 use gf2_core::tuning::{
     CoreSelectors, CoreTuning, CoreTuningCodec, MeasurementProvenance, ProfileRegistryBuilder,
@@ -40,7 +41,11 @@ fn stated_selector_fields(text: &str) -> BTreeSet<String> {
 }
 
 fn codec_selector_fields() -> BTreeSet<String> {
-    let complete = CoreTuning::from_selectors(CoreSelectors::CONSERVATIVE);
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.m4rm = selectors
+        .m4rm
+        .with_parallel_min_worker_bytes(NonZeroUsize::new(1));
+    let complete = CoreTuning::from_selectors(selectors);
     let encoded = CoreTuningCodec::encode_body(&complete).unwrap();
     selector_fields(&serde_json::to_value(encoded).unwrap())
 }
@@ -63,6 +68,7 @@ fn committed_core_owner_envelope_is_strict_canonical_and_complete() {
     assert_eq!(section.gemm().panel_parallel_min_vector_chunks(), None);
     assert!(section.gemm().panel_signed_owned_finish());
     assert_eq!(section.gemm().skinny_output(), SkinnyOutputGemm::default());
+    assert_eq!(section.m4rm().parallel_min_worker_bytes(), None);
 
     let assembly = prepared.verified_assembly().unwrap().provenance.clone();
     assert_eq!(
@@ -137,6 +143,7 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
     assert_eq!(m4rm.wide_table_bytes(), 262144);
     assert_eq!(m4rm.wide_max_k(), 9);
     assert_eq!(m4rm.small_n_max_k(), 8);
+    assert_eq!(m4rm.parallel_min_worker_bytes(), None);
     assert_eq!(section.dense_inverse().m4ri_min_dim(), 7);
     assert_eq!(section.dense_inverse().blocked_min_dim(), 2);
     assert_eq!(section.triangular().trsm_blocked_min_dim(), 64);
@@ -169,6 +176,7 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
         "gemm.montgomery_min_operand_bytes".to_owned(),
         "gemm.montgomery_panel_group".to_owned(),
         "gemm.montgomery_digit_width".to_owned(),
+        "m4rm.parallel_min_worker_bytes".to_owned(),
         "ple.panel_byte_lane_max_cols".to_owned(),
         "ple.panel_u16_lane_max_cols".to_owned(),
         "prime_route.f32_k_chunk_cap".to_owned(),

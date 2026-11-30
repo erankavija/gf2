@@ -11,7 +11,7 @@
 use std::ffi::c_void;
 use std::ptr;
 
-use crate::host::streams::StreamDrainOnError;
+use crate::host::completion::{self, Allocation, StreamCompletion};
 use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
 use crate::{check_hip, ffi, HipError};
 
@@ -99,6 +99,9 @@ impl LdpcGraphLayout {
 /// Pinned host staging for [`GpuLdpcBp::decode_batch_on_stream`] and
 /// [`GpuLdpcBp::decode_batch_with_iters_on_stream`], sized for one decoder's
 /// `max_batch` / `n` and `Send`-only: one per worker thread.
+///
+/// A call whose stream wait fails keeps the staging allocated for the life of
+/// the process; every later call with this scratch returns that failure.
 pub struct LdpcStreamScratch {
     channel: PinnedHostBuffer<f32>,
     hard: PinnedHostBuffer<u8>,
@@ -122,6 +125,15 @@ impl LdpcStreamScratch {
     #[must_use]
     pub fn n(&self) -> usize {
         self.n
+    }
+
+    fn allocations(&self) -> [Option<Allocation>; 4] {
+        [
+            self.channel.allocation(),
+            self.hard.allocation(),
+            self.unsat.allocation(),
+            self.done.allocation(),
+        ]
     }
 }
 
@@ -296,6 +308,8 @@ impl GpuLdpcBp {
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or synchronization
     /// failure.
+    /// A failed stream wait permanently leaks the decoder buffers. Later
+    /// calls using those buffers return the recorded failure.
     ///
     /// # Panics
     ///
@@ -329,6 +343,8 @@ impl GpuLdpcBp {
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or synchronization
     /// failure.
+    /// A failed stream wait permanently leaks the decoder buffers. Later
+    /// calls using those buffers return the recorded failure.
     ///
     /// # Panics
     ///
@@ -352,13 +368,14 @@ impl GpuLdpcBp {
 
     /// Like [`decode_batch`](Self::decode_batch), with every kernel launch and
     /// transfer enqueued on the caller-owned `stream` and completion awaited
-    /// with [`HipStream::synchronize`]. `scratch` comes from
+    /// with [`HipStream::synchronize`] before it returns. `scratch` comes from
     /// [`new_stream_scratch`](Self::new_stream_scratch).
     ///
     /// # Errors
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or stream
-    /// synchronization failure.
+    /// synchronization failure. A failed wait permanently leaks the decoder
+    /// and scratch allocations. Later calls using either return the recorded failure.
     ///
     /// # Panics
     ///
@@ -389,9 +406,8 @@ impl GpuLdpcBp {
     /// [`decode_batch_with_iters`](Self::decode_batch_with_iters); see
     /// [`decode_batch_on_stream`](Self::decode_batch_on_stream) for the stream
     /// arguments, errors and panics.
-    /// `test_decode_on_stream_matches_default_stream` checks on a two-frame
-    /// batch that it returns the hard decisions and counts of the
-    /// default-stream variant.
+    /// A failed wait permanently leaks the decoder and scratch allocations.
+    /// Later calls using either return the recorded failure.
     pub fn decode_batch_with_iters_on_stream(
         &self,
         llr_blocks: &[Vec<f32>],
@@ -401,16 +417,6 @@ impl GpuLdpcBp {
         stream: &HipStream,
         scratch: &mut LdpcStreamScratch,
     ) -> Result<(Vec<Vec<bool>>, Vec<u32>), HipError> {
-        assert_eq!(
-            scratch.max_batch, self.max_batch,
-            "LdpcStreamScratch max_batch {} does not match decoder max_batch {}",
-            scratch.max_batch, self.max_batch
-        );
-        assert_eq!(
-            scratch.n, self.n,
-            "LdpcStreamScratch n {} does not match decoder n {}",
-            scratch.n, self.n
-        );
         self.decode_inner(
             llr_blocks,
             algorithm,
@@ -437,6 +443,39 @@ impl GpuLdpcBp {
             Some((s, sc)) => (Some(s), Some(sc)),
             None => (None, None),
         };
+        let allocations = [
+            self.d_channel.allocation(),
+            self.d_hard.allocation(),
+            self.d_unsatisfied.allocation(),
+            self.d_frame_done.allocation(),
+            self.d_v2c.allocation(),
+            self.d_c2v.allocation(),
+            self.d_check_row_ptr.allocation(),
+            self.d_check_edge_var.allocation(),
+            self.d_check_edge_to_var_edge.allocation(),
+            self.d_var_col_ptr.allocation(),
+            self.d_var_edge_to_check_edge.allocation(),
+        ]
+        .into_iter()
+        .chain(
+            staging
+                .as_deref()
+                .map(LdpcStreamScratch::allocations)
+                .unwrap_or([None; 4]),
+        );
+        completion::ensure_unretained(allocations.clone())?;
+        if let Some(scratch) = staging.as_deref() {
+            assert_eq!(
+                scratch.max_batch, self.max_batch,
+                "LdpcStreamScratch max_batch {} does not match decoder max_batch {}",
+                scratch.max_batch, self.max_batch
+            );
+            assert_eq!(
+                scratch.n, self.n,
+                "LdpcStreamScratch n {} does not match decoder n {}",
+                scratch.n, self.n
+            );
+        }
         let stream_raw: *mut c_void = stream.map_or(ptr::null_mut(), HipStream::as_raw);
 
         let batch = llr_blocks.len();
@@ -463,208 +502,45 @@ impl GpuLdpcBp {
         for blk in llr_blocks {
             flat.extend_from_slice(blk);
         }
-        // The stream path's async-copy contract, cited by each enqueue below:
-        // the device buffers and the pinned `scratch` buffers are borrowed for
-        // this call; the host touches a pinned buffer only before its first
-        // enqueue or after a later `stream.synchronize()`; and `drain`
-        // synchronizes `stream` on an error return, before the borrows end.
-        let mut drain = stream.map(StreamDrainOnError::armed);
-        match (stream, staging.as_deref_mut()) {
-            (Some(stream), Some(scratch)) => {
-                scratch.channel.as_mut_slice()[..flat.len()].copy_from_slice(&flat);
-                // SAFETY: the stream path's async-copy contract above;
-                // `scratch.channel` is not written again in this call.
-                unsafe {
-                    self.d_channel
-                        .copy_from_pinned_async(&scratch.channel, stream)
-                }?;
-            }
-            _ => self.d_channel.copy_from_host(&flat)?,
-        }
-
-        let n = self.n as i32;
-        let m = self.m as i32;
-        let edges = self.edges as i32;
-        let b = batch as i32;
-
-        // `frame_done_ptr` is null when early termination is off, so no frame is
-        // skipped.
-        let mut frame_done_host = vec![0u8; batch];
-        let frame_done_ptr: *const u8 = if early_termination {
+        // On the stream path `pending` lists every buffer an async copy below
+        // touches. The stream path's async-copy contract, cited by each
+        // enqueue below: the device buffers and the pinned `scratch` buffers
+        // are borrowed for this call; the host touches a pinned buffer only
+        // before its first enqueue or after `pending` confirms completion; and
+        // a wait that fails, or an exit that leaves completion unconfirmed,
+        // retains every listed buffer.
+        let mut pending = stream.map(|stream| StreamCompletion::new(stream, allocations));
+        let mut hard = vec![0u8; batch * self.n];
+        let mut iters = vec![max_iterations as u32; batch];
+        let enqueued = (|| -> Result<(), HipError> {
             match (stream, staging.as_deref_mut()) {
                 (Some(stream), Some(scratch)) => {
-                    scratch.done.as_mut_slice()[..batch].copy_from_slice(&frame_done_host);
+                    scratch.channel.as_mut_slice()[..flat.len()].copy_from_slice(&flat);
                     // SAFETY: the stream path's async-copy contract above;
-                    // `scratch.done` is next written after a per-iteration
-                    // synchronize.
+                    // `scratch.channel` is not written again in this call.
                     unsafe {
-                        self.d_frame_done
-                            .copy_from_pinned_async(&scratch.done, stream)
+                        self.d_channel
+                            .copy_from_pinned_async(&scratch.channel, stream)
                     }?;
                 }
-                _ => self.d_frame_done.copy_from_host(&frame_done_host)?,
+                _ => self.d_channel.copy_from_host(&flat)?,
             }
-            self.d_frame_done.as_ptr() as *const u8
-        } else {
-            ptr::null()
-        };
 
-        // SAFETY: all device pointers were allocated in `new` sized for
-        // `max_batch` frames; `batch <= max_batch` and every block has length
-        // `n` (asserted). The kernel writes only the leading `batch * edges`
-        // v2c lanes. `stream_raw` is either null (default stream) or the
-        // caller's live stream handle.
-        check_hip(
-            unsafe {
-                ffi::launch_ldpc_init(
-                    self.d_channel.as_ptr() as *const f32,
-                    self.d_v2c.as_mut_ptr() as *mut f32,
-                    self.d_var_col_ptr.as_ptr() as *const i32,
-                    n,
-                    edges,
-                    b,
-                    stream_raw,
-                )
-            },
-            "launch_ldpc_init",
-        )?;
+            let n = self.n as i32;
+            let m = self.m as i32;
+            let edges = self.edges as i32;
+            let b = batch as i32;
 
-        let alg = algorithm.code();
-        let alpha = algorithm.alpha();
-        let beta = algorithm.beta();
-
-        let mut iters = vec![max_iterations as u32; batch];
-
-        for _iter in 0..max_iterations {
-            // SAFETY: device pointers from `new`; kernel reads `v2c`, writes
-            // `c2v`, both sized `>= batch * edges`. `frame_done_ptr` is either
-            // null (early-term off) or the live `[batch]` flag buffer.
-            // `stream_raw` is null (default stream) or the caller's stream.
-            check_hip(
-                unsafe {
-                    ffi::launch_ldpc_check_update(
-                        self.d_v2c.as_ptr() as *const f32,
-                        self.d_c2v.as_mut_ptr() as *mut f32,
-                        self.d_check_row_ptr.as_ptr() as *const i32,
-                        self.d_check_edge_to_var_edge.as_ptr() as *const i32,
-                        frame_done_ptr,
-                        m,
-                        edges,
-                        b,
-                        alg,
-                        alpha,
-                        beta,
-                        stream_raw,
-                    )
-                },
-                "launch_ldpc_check_update",
-            )?;
-
-            // SAFETY: device pointers from `new`; kernel reads `channel`/`c2v`,
-            // writes `v2c` and `hard_bits` (sized `>= batch * n`). `stream_raw`
-            // is null (default stream) or the caller's stream.
-            check_hip(
-                unsafe {
-                    ffi::launch_ldpc_var_update(
-                        self.d_channel.as_ptr() as *const f32,
-                        self.d_v2c.as_mut_ptr() as *mut f32,
-                        self.d_c2v.as_ptr() as *const f32,
-                        self.d_var_col_ptr.as_ptr() as *const i32,
-                        self.d_var_edge_to_check_edge.as_ptr() as *const i32,
-                        self.d_hard.as_mut_ptr() as *mut u8,
-                        frame_done_ptr,
-                        n,
-                        edges,
-                        b,
-                        stream_raw,
-                    )
-                },
-                "launch_ldpc_var_update",
-            )?;
-
-            if early_termination {
-                // A frame whose syndrome passes this iteration is frozen from
-                // the next one, so its hard decision is the first-convergence
-                // codeword. The previous pass's stream synchronize drained any
-                // in-flight D2H into `unsat`, so the host-side refill is
-                // race-free.
-                match (stream, staging.as_deref_mut()) {
-                    (Some(stream), Some(scratch)) => {
-                        scratch.unsat.as_mut_slice()[..batch].fill(0);
-                        // SAFETY: the stream path's async-copy contract above;
-                        // the host next touches `scratch.unsat` after the
-                        // synchronize that follows the D2H below.
-                        unsafe {
-                            self.d_unsatisfied
-                                .copy_from_pinned_async(&scratch.unsat, stream)
-                        }?;
-                    }
-                    _ => self.clear_unsatisfied(batch)?,
-                }
-                // SAFETY: device pointers from `new`; kernel reads `hard_bits`,
-                // writes the leading `batch` `frame_unsatisfied` bytes; skips
-                // frames flagged in `frame_done_ptr`. `stream_raw` is null
-                // (default stream) or the caller's stream.
-                check_hip(
-                    unsafe {
-                        ffi::launch_ldpc_syndrome(
-                            self.d_hard.as_ptr() as *const u8,
-                            self.d_check_row_ptr.as_ptr() as *const i32,
-                            self.d_check_edge_var.as_ptr() as *const i32,
-                            self.d_unsatisfied.as_mut_ptr() as *mut u8,
-                            frame_done_ptr,
-                            m,
-                            n,
-                            b,
-                            stream_raw,
-                        )
-                    },
-                    "launch_ldpc_syndrome",
-                )?;
-                let mut flags = vec![0u8; batch];
-                match (stream, staging.as_deref_mut()) {
-                    (Some(stream), Some(scratch)) => {
-                        // SAFETY: the stream path's async-copy contract above;
-                        // `scratch.unsat` is read after the synchronize below.
-                        unsafe {
-                            self.d_unsatisfied
-                                .copy_to_pinned_async(&mut scratch.unsat, stream)
-                        }?;
-                        stream.synchronize()?;
-                        flags.copy_from_slice(&scratch.unsat.as_slice()[..batch]);
-                    }
-                    _ => {
-                        // SAFETY: hipDeviceSynchronize blocks until the launches
-                        // above complete; no preconditions.
-                        check_hip(
-                            unsafe { ffi::hip_device_synchronize() },
-                            "hipDeviceSynchronize",
-                        )?;
-                        self.d_unsatisfied.copy_to_host(&mut flags)?;
-                    }
-                }
-
-                // `frame_done` only transitions 0 -> 1.
-                let mut all_done = true;
-                for f in 0..batch {
-                    if frame_done_host[f] == 0 && flags[f] == 0 {
-                        frame_done_host[f] = 1;
-                        iters[f] = _iter as u32 + 1;
-                    }
-                    if frame_done_host[f] == 0 {
-                        all_done = false;
-                    }
-                }
-                if all_done {
-                    break;
-                }
-                // The stream was synchronized above, so the refill is race-free.
+            // `frame_done_ptr` is null when early termination is off, so no
+            // frame is skipped.
+            let mut frame_done_host = vec![0u8; batch];
+            let frame_done_ptr: *const u8 = if early_termination {
                 match (stream, staging.as_deref_mut()) {
                     (Some(stream), Some(scratch)) => {
                         scratch.done.as_mut_slice()[..batch].copy_from_slice(&frame_done_host);
                         // SAFETY: the stream path's async-copy contract above;
-                        // `scratch.done` is next written after the following
-                        // iteration's synchronize.
+                        // `scratch.done` is next written after a per-iteration
+                        // wait.
                         unsafe {
                             self.d_frame_done
                                 .copy_from_pinned_async(&scratch.done, stream)
@@ -672,30 +548,204 @@ impl GpuLdpcBp {
                     }
                     _ => self.d_frame_done.copy_from_host(&frame_done_host)?,
                 }
-            }
-        }
+                self.d_frame_done.as_ptr() as *const u8
+            } else {
+                ptr::null()
+            };
 
-        // A run that never early-terminates has not synchronized yet.
-        let mut hard = vec![0u8; batch * self.n];
-        match (stream, staging) {
-            (Some(stream), Some(scratch)) => {
-                // SAFETY: the stream path's async-copy contract above;
-                // `scratch.hard` is read after the synchronize below.
-                unsafe { self.d_hard.copy_to_pinned_async(&mut scratch.hard, stream) }?;
-                stream.synchronize()?;
-                hard.copy_from_slice(&scratch.hard.as_slice()[..batch * self.n]);
-                if let Some(drain) = drain.as_mut() {
-                    drain.disarm();
+            // SAFETY: all device pointers were allocated in `new` sized for
+            // `max_batch` frames; `batch <= max_batch` and every block has
+            // length `n` (asserted). The kernel writes only the leading
+            // `batch * edges` v2c lanes. `stream_raw` is either null (default
+            // stream) or the caller's live stream handle.
+            check_hip(
+                unsafe {
+                    ffi::launch_ldpc_init(
+                        self.d_channel.as_ptr() as *const f32,
+                        self.d_v2c.as_mut_ptr() as *mut f32,
+                        self.d_var_col_ptr.as_ptr() as *const i32,
+                        n,
+                        edges,
+                        b,
+                        stream_raw,
+                    )
+                },
+                "launch_ldpc_init",
+            )?;
+
+            let alg = algorithm.code();
+            let alpha = algorithm.alpha();
+            let beta = algorithm.beta();
+
+            for iter in 0..max_iterations {
+                // SAFETY: device pointers from `new`; kernel reads `v2c`, writes
+                // `c2v`, both sized `>= batch * edges`. `frame_done_ptr` is
+                // either null (early-term off) or the live `[batch]` flag
+                // buffer. `stream_raw` is null (default stream) or the caller's
+                // stream.
+                check_hip(
+                    unsafe {
+                        ffi::launch_ldpc_check_update(
+                            self.d_v2c.as_ptr() as *const f32,
+                            self.d_c2v.as_mut_ptr() as *mut f32,
+                            self.d_check_row_ptr.as_ptr() as *const i32,
+                            self.d_check_edge_to_var_edge.as_ptr() as *const i32,
+                            frame_done_ptr,
+                            m,
+                            edges,
+                            b,
+                            alg,
+                            alpha,
+                            beta,
+                            stream_raw,
+                        )
+                    },
+                    "launch_ldpc_check_update",
+                )?;
+
+                // SAFETY: device pointers from `new`; kernel reads
+                // `channel`/`c2v`, writes `v2c` and `hard_bits` (sized
+                // `>= batch * n`). `stream_raw` is null (default stream) or the
+                // caller's stream.
+                check_hip(
+                    unsafe {
+                        ffi::launch_ldpc_var_update(
+                            self.d_channel.as_ptr() as *const f32,
+                            self.d_v2c.as_mut_ptr() as *mut f32,
+                            self.d_c2v.as_ptr() as *const f32,
+                            self.d_var_col_ptr.as_ptr() as *const i32,
+                            self.d_var_edge_to_check_edge.as_ptr() as *const i32,
+                            self.d_hard.as_mut_ptr() as *mut u8,
+                            frame_done_ptr,
+                            n,
+                            edges,
+                            b,
+                            stream_raw,
+                        )
+                    },
+                    "launch_ldpc_var_update",
+                )?;
+
+                if early_termination {
+                    // A frame whose syndrome passes this iteration is frozen
+                    // from the next one, so its hard decision is the
+                    // first-convergence codeword. The previous pass's wait
+                    // drained any in-flight D2H into `unsat`, so the host-side
+                    // refill is race-free.
+                    match (stream, staging.as_deref_mut()) {
+                        (Some(stream), Some(scratch)) => {
+                            scratch.unsat.as_mut_slice()[..batch].fill(0);
+                            // SAFETY: the stream path's async-copy contract
+                            // above; the host next touches `scratch.unsat`
+                            // after the wait that follows the D2H below.
+                            unsafe {
+                                self.d_unsatisfied
+                                    .copy_from_pinned_async(&scratch.unsat, stream)
+                            }?;
+                        }
+                        _ => self.clear_unsatisfied(batch)?,
+                    }
+                    // SAFETY: device pointers from `new`; kernel reads
+                    // `hard_bits`, writes the leading `batch`
+                    // `frame_unsatisfied` bytes; skips frames flagged in
+                    // `frame_done_ptr`. `stream_raw` is null (default stream)
+                    // or the caller's stream.
+                    check_hip(
+                        unsafe {
+                            ffi::launch_ldpc_syndrome(
+                                self.d_hard.as_ptr() as *const u8,
+                                self.d_check_row_ptr.as_ptr() as *const i32,
+                                self.d_check_edge_var.as_ptr() as *const i32,
+                                self.d_unsatisfied.as_mut_ptr() as *mut u8,
+                                frame_done_ptr,
+                                m,
+                                n,
+                                b,
+                                stream_raw,
+                            )
+                        },
+                        "launch_ldpc_syndrome",
+                    )?;
+                    let mut flags = vec![0u8; batch];
+                    match (stream, staging.as_deref_mut(), pending.as_mut()) {
+                        (Some(stream), Some(scratch), Some(pending)) => {
+                            // SAFETY: the stream path's async-copy contract
+                            // above; `scratch.unsat` is read after the wait
+                            // below.
+                            unsafe {
+                                self.d_unsatisfied
+                                    .copy_to_pinned_async(&mut scratch.unsat, stream)
+                            }?;
+                            pending.wait()?;
+                            flags.copy_from_slice(&scratch.unsat.as_slice()[..batch]);
+                        }
+                        _ => {
+                            // SAFETY: hipDeviceSynchronize blocks until the
+                            // launches above complete; no preconditions.
+                            check_hip(
+                                unsafe { ffi::hip_device_synchronize() },
+                                "hipDeviceSynchronize",
+                            )?;
+                            self.d_unsatisfied.copy_to_host(&mut flags)?;
+                        }
+                    }
+
+                    // `frame_done` only transitions 0 -> 1.
+                    let mut all_done = true;
+                    for f in 0..batch {
+                        if frame_done_host[f] == 0 && flags[f] == 0 {
+                            frame_done_host[f] = 1;
+                            iters[f] = iter as u32 + 1;
+                        }
+                        if frame_done_host[f] == 0 {
+                            all_done = false;
+                        }
+                    }
+                    if all_done {
+                        break;
+                    }
+                    // The stream was waited for above, so the refill is
+                    // race-free.
+                    match (stream, staging.as_deref_mut()) {
+                        (Some(stream), Some(scratch)) => {
+                            scratch.done.as_mut_slice()[..batch].copy_from_slice(&frame_done_host);
+                            // SAFETY: the stream path's async-copy contract
+                            // above; `scratch.done` is next written after the
+                            // following iteration's wait.
+                            unsafe {
+                                self.d_frame_done
+                                    .copy_from_pinned_async(&scratch.done, stream)
+                            }?;
+                        }
+                        _ => self.d_frame_done.copy_from_host(&frame_done_host)?,
+                    }
                 }
             }
-            _ => {
-                // SAFETY: blocks until all preceding default-stream work completes.
-                check_hip(
-                    unsafe { ffi::hip_device_synchronize() },
-                    "hipDeviceSynchronize",
-                )?;
-                self.d_hard.copy_to_host(&mut hard)?;
+
+            match (stream, staging.as_deref_mut()) {
+                (Some(stream), Some(scratch)) => {
+                    // SAFETY: the stream path's async-copy contract above;
+                    // `scratch.hard` is read after `pending` confirms
+                    // completion.
+                    unsafe { self.d_hard.copy_to_pinned_async(&mut scratch.hard, stream) }
+                }
+                _ => {
+                    // SAFETY: blocks until all preceding default-stream work
+                    // completes.
+                    check_hip(
+                        unsafe { ffi::hip_device_synchronize() },
+                        "hipDeviceSynchronize",
+                    )?;
+                    self.d_hard.copy_to_host(&mut hard)
+                }
             }
+        })();
+        match (pending, staging) {
+            (Some(pending), Some(scratch)) => {
+                pending.finish(enqueued)?;
+                hard.copy_from_slice(&scratch.hard.as_slice()[..batch * self.n]);
+            }
+            _ => enqueued?,
         }
 
         let mut out = Vec::with_capacity(batch);
@@ -791,5 +841,126 @@ mod tests {
 
         assert_eq!(hard_default, hard_stream, "hard decisions must match");
         assert_eq!(iters_default, iters_stream, "iteration counts must match");
+    }
+
+    #[cfg(feature = "hip")]
+    fn single_check_layout() -> LdpcGraphLayout {
+        LdpcGraphLayout {
+            n: 3,
+            m: 1,
+            check_row_ptr: vec![0, 3],
+            check_edge_var: vec![0, 1, 2],
+            check_edge_to_var_edge: vec![0, 1, 2],
+            var_col_ptr: vec![0, 1, 2, 3],
+            var_edge_to_check_edge: vec![0, 1, 2],
+        }
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn test_decode_on_stream_returns_with_stream_idle() {
+        let dec = GpuLdpcBp::new(&single_check_layout(), 4, 0).expect("build decoder");
+        let stream = HipStream::new().expect("create stream");
+        let mut scratch = dec.new_stream_scratch().expect("pinned staging");
+        let llrs = vec![vec![2.0f32, -2.0, 2.0]; 4];
+        for early_termination in [false, true] {
+            dec.decode_batch_on_stream(
+                &llrs,
+                GpuBpAlgorithm::MinSum,
+                5,
+                early_termination,
+                &stream,
+                &mut scratch,
+            )
+            .expect("stream-ordered decode");
+            crate::host::completion::seam::assert_waited_on(&stream);
+            assert!(stream.is_idle().expect("query stream"));
+        }
+    }
+
+    /// Early termination makes the first wait the per-iteration one; without
+    /// it the first wait is the final one.
+    #[cfg(feature = "hip")]
+    fn assert_failed_wait_retains_buffers(early_termination: bool) {
+        use crate::host::completion::seam;
+
+        let dec = GpuLdpcBp::new(&single_check_layout(), 4, 0).expect("build decoder");
+        let stream = HipStream::new().expect("create stream");
+        let mut scratch = dec.new_stream_scratch().expect("pinned staging");
+        let allocations: Vec<_> = [
+            dec.d_channel.allocation(),
+            dec.d_hard.allocation(),
+            dec.d_unsatisfied.allocation(),
+            dec.d_frame_done.allocation(),
+        ]
+        .into_iter()
+        .chain(scratch.allocations())
+        .flatten()
+        .collect();
+        let llrs = vec![vec![2.0f32, -2.0, 2.0]; 4];
+        let mut decode = || {
+            dec.decode_batch_on_stream(
+                &llrs,
+                GpuBpAlgorithm::MinSum,
+                5,
+                early_termination,
+                &stream,
+                &mut scratch,
+            )
+        };
+
+        seam::fail_next_wait(seam::injected_failure());
+        assert_eq!(decode(), Err(seam::injected_failure()));
+        assert_eq!(decode(), Err(seam::injected_failure()));
+
+        let other = GpuLdpcBp::new(&single_check_layout(), 1, 0).unwrap();
+        assert_eq!(
+            other.decode_batch_with_iters_on_stream(
+                &llrs,
+                GpuBpAlgorithm::MinSum,
+                5,
+                false,
+                &stream,
+                &mut scratch
+            ),
+            Err(seam::injected_failure())
+        );
+
+        let mut fresh = dec.new_stream_scratch().unwrap();
+        assert_eq!(
+            dec.decode_batch_with_iters_on_stream(
+                &llrs,
+                GpuBpAlgorithm::MinSum,
+                5,
+                false,
+                &stream,
+                &mut fresh
+            ),
+            Err(seam::injected_failure())
+        );
+        assert_eq!(
+            dec.decode_batch(&llrs, GpuBpAlgorithm::MinSum, 5, false),
+            Err(seam::injected_failure())
+        );
+        drop((dec, scratch));
+        seam::assert_copies_retained();
+        for allocation in allocations {
+            assert!(
+                !seam::freed(allocation),
+                "{allocation:?} must stay allocated"
+            );
+        }
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn test_decode_on_stream_failed_final_wait_retains_buffers() {
+        assert_failed_wait_retains_buffers(false);
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn test_decode_on_stream_failed_iteration_wait_retains_buffers() {
+        assert_failed_wait_retains_buffers(true);
     }
 }
