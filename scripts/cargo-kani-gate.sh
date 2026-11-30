@@ -5,6 +5,8 @@ set -euo pipefail
 # a compressed, machine-local audit artifact under the checkout's target/.
 
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+kani_args_line=$(python3 "$repo_root/scripts/kani-args.py" local)
+IFS=' ' read -r -a kani_args <<<"$kani_args_line"
 artifact_dir="$repo_root/target/gate-artifacts/cargo-kani"
 mkdir -p "$artifact_dir"
 
@@ -17,7 +19,7 @@ excerpt=$(mktemp)
 trap 'rm -f "$raw_log" "$excerpt"' EXIT
 
 set +e
-cargo kani >"$raw_log" 2>&1
+cargo kani "${kani_args[@]}" >"$raw_log" 2>&1
 status=$?
 set -e
 

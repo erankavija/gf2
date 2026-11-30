@@ -1,0 +1,91 @@
+#!/bin/bash -p
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cpufreq=/sys/devices/system/cpu/cpufreq
+state=/run/gf2-core-clock.state
+umask 077
+
+if [[ $# != 1 || ( $1 != hold && $1 != release ) ]]; then
+  printf 'usage: %s {hold|release}\n' "$0" >&2
+  exit 2
+fi
+
+fail() { printf 'gf2-core-clock: %s\n' "$*" >&2; exit 5; }
+
+# An interrupted write must not leave a partially applied transaction.
+trap '' HUP INT TERM
+exec 9>"$state.lock" || fail "cannot open $state.lock"
+flock -x 9 || fail "cannot lock $state.lock"
+
+tmp=''
+trap '[[ -z $tmp ]] || rm -f -- "$tmp"' EXIT
+
+save() {
+  tmp=$(mktemp -- "$state.XXXXXX") || fail "cannot stage $state"
+  printf '%s\n' "$1" "${policies[@]}" >"$tmp" || fail "cannot write $tmp"
+  mv -f -- "$tmp" "$state" || fail "cannot replace $state"
+  tmp=''
+}
+
+write_policy() {
+  if ! printf '%s\n' "$2" >"$1"; then
+    printf 'gf2-core-clock: cannot write %s to %s\n' "$2" "$1" >&2
+    return 1
+  fi
+}
+
+restore() {
+  local row name governor epp file current rc=0
+  for row in "${policies[@]}"; do
+    IFS=$'\t' read -r name governor epp <<<"$row"
+    file="$cpufreq/$name/scaling_governor"
+    if ! read -r current <"$file" || [[ $current != "$governor" ]]; then
+      write_policy "$file" "$governor" || rc=1
+    fi
+  done
+  for row in "${policies[@]}"; do
+    IFS=$'\t' read -r name governor epp <<<"$row"
+    [[ -n $epp ]] || continue
+    file="$cpufreq/$name/energy_performance_preference"
+    if ! read -r current <"$file" || [[ $current != "$epp" ]]; then
+      write_policy "$file" "$epp" || rc=1
+    fi
+  done
+  ((rc == 0)) && rm -- "$state"
+}
+
+if [[ -e $state ]]; then
+  {
+    read -r count
+    mapfile -t policies
+  } <"$state"
+  if [[ $1 == hold ]]; then
+    save "$((count + 1))"
+  elif ((count > 1)); then
+    save "$((count - 1))"
+  else
+    restore || fail "cannot restore the saved policy in $state"
+  fi
+  exit 0
+fi
+
+[[ $1 == hold ]] || exit 0
+shopt -s nullglob
+directories=("$cpufreq"/policy[0-9]*)
+((${#directories[@]})) || fail "no cpufreq policies under $cpufreq"
+policies=()
+for dir in "${directories[@]}"; do
+  read -r governor <"$dir/scaling_governor" || fail "cannot read $dir/scaling_governor"
+  epp=''
+  if [[ -e $dir/energy_performance_preference ]]; then
+    read -r epp <"$dir/energy_performance_preference" || fail "cannot read $dir/energy_performance_preference"
+  fi
+  policies+=("${dir##*/}"$'\t'"$governor"$'\t'"$epp")
+done
+save 1
+for dir in "${directories[@]}"; do
+  if ! write_policy "$dir/scaling_governor" performance; then
+    restore || fail "cannot restore the saved policy in $state"
+    exit 5
+  fi
+done
