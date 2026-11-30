@@ -131,7 +131,8 @@ RUN curl -fsSL -o /tmp/givaro.tar.gz \
 
 # ---------------------------------------------------------------------------
 # fflas-ffpack 2.5.0 — dense linear algebra over finite fields.
-# FFLAS_AUTOTUNE=1 runs `make autotune` before install: it measures the
+# FFLAS_AUTOTUNE=1 runs `make autotune` before install (after ldconfig, so its
+# programs find Givaro): it measures the
 # Winograd, PLUQ, charpoly, ftrtri, fsytrf and fsyrk thresholds on the build
 # host and writes the installed fflas-ffpack-thresholds.h, which takes
 # precedence over fflas-ffpack-default-thresholds.h. Empty keeps the defaults.
@@ -150,7 +151,7 @@ RUN curl -fsSL -o /tmp/fflas.tar.gz \
         --with-blas-libs="${FFLAS_BLAS_LIBS}" \
         --disable-static \
  && make -j"$(nproc)" \
- && if [ -n "${FFLAS_AUTOTUNE}" ]; then make autotune; fi \
+ && if [ -n "${FFLAS_AUTOTUNE}" ]; then ldconfig && make autotune; fi \
  && make install \
  && rm -rf /tmp/fflas-ffpack-${FFLAS_VERSION} /tmp/fflas.tar.gz
 
