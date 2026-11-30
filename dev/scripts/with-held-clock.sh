@@ -77,20 +77,41 @@ clock_policies() {
   done
 }
 
+# Prints the live processes of the terminal job.
+clock_marked() {
+  local environ pid
+  for environ in /proc/[0-9]*/environ; do
+    pid=${environ#/proc/}
+    pid=${pid%/environ}
+    if ((pid != $$ && pid != BASHPID)) && grep -zqxF -- "$clock_marker" "$environ" 2>/dev/null; then
+      printf '%s\n' "$pid"
+    fi
+  done
+}
+
 clock_signal() {
   clock_signal_status=$2
   clock_signal_name=$1
   if ((clock_transition == 0)); then
     trap '' HUP INT TERM
     if [[ -n $clock_pid ]]; then
-      kill -s "$clock_signal_name" -- "$clock_target" 2>/dev/null || true
+      if [[ $clock_target == -* ]]; then
+        kill -s "$clock_signal_name" -- "$clock_target" 2>/dev/null || true
+      else
+        clock_marked | xargs -r kill -s "$clock_signal_name" -- 2>/dev/null || true
+      fi
       wait "$clock_pid" || true
-      # A job shell can exit before a nested wrapper finishes releasing.
+      # The policy stays held until every measured descendant has exited; a
+      # job shell can exit before a nested wrapper finishes releasing.
       if [[ $clock_target == -* ]]; then
         while ps -eo pgid=,stat= | awk -v group="$clock_pid" '
           $1 == group && $2 !~ /^Z/ { live = 1 }
           END { exit !live }
         '; do
+          sleep 0.02
+        done
+      else
+        while [[ -n $(clock_marked) ]]; do
           sleep 0.02
         done
       fi
@@ -175,7 +196,9 @@ clock_run() {
   if [[ -t 0 ]]; then
     # Terminal reads require the foreground process group.
     set +m
-    (trap - INT QUIT; "$@") <&0 &
+    # It shares the wrapper's group, so an environment marker finds the job.
+    clock_marker="GF2_CLOCK_RUN=$$-$RANDOM-$SECONDS"
+    (trap - INT QUIT; export "${clock_marker?}"; "$@") <&0 &
     clock_pid=$!
     clock_target=$clock_pid
   else
@@ -198,6 +221,7 @@ clock_exit() {
   trap '' HUP INT TERM
   if ((${clock_acquired:-0})) && ! "${clock_helper[@]}" release; then
     clock_report 'clock: helper failed to restore the saved policy' >&2
+    ((rc)) || rc=5
   fi
   if (($#)); then
     "$@"

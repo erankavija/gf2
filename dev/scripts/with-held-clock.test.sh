@@ -142,4 +142,43 @@ test ! -e "$TMP/ran-inner"
 test "$(cat "$governor")" = powersave
 test ! -e "$TMP/clock.state"
 
+# A failed restore fails a run whose command succeeded.
+cat >"$TMP/stuck-helper" <<'EOF_HELPER'
+#!/usr/bin/env bash
+[[ $1 == hold ]] && exec "$(dirname "$0")/helper" hold
+exit 5
+EOF_HELPER
+chmod +x "$TMP/stuck-helper"
+rc=0
+output=$(GF2_CLOCK_HELPER="$TMP/stuck-helper" "$clock" --cpus 0 true 2>&1) || rc=$?
+test "$rc" = 5
+grep -Fq 'helper failed to restore the saved policy' <<<"$output"
+"$TMP/helper" release
+test ! -e "$TMP/clock.state"
+
+# On a terminal the job shares the wrapper's process group; a signal to the
+# wrapper still reaches a descendant, and the policy stays held until it exits.
+cat >"$TMP/descendant" <<'EOF_JOB'
+#!/usr/bin/env bash
+governor=$1 dir=$2
+trap 'while [[ ! -e $dir/let-go ]]; do sleep 0.02; done; cat "$governor" >"$dir/seen"; exit 0' TERM
+touch "$dir/descendant-ready"
+while :; do sleep 0.02; done
+EOF_JOB
+chmod +x "$TMP/descendant"
+# shellcheck disable=SC2016 # the inner shells expand their own arguments
+script -qfec "bash -c 'echo \$\$ >\"$TMP/wrapper.pid\"; exec \"$clock\" --cpus 0 bash -c \"\\\"$TMP/descendant\\\" \\\"$governor\\\" \\\"$TMP\\\" & wait\"'" \
+  /dev/null >"$TMP/tty.out" 2>&1 </dev/null &
+session=$!
+wait_for_file "$TMP/descendant-ready"
+kill -TERM "$(cat "$TMP/wrapper.pid")"
+# The wrapper cannot release while the descendant waits here.
+test "$(cat "$governor")" = performance
+test -e "$TMP/clock.state"
+touch "$TMP/let-go"
+wait "$session" || true
+test "$(cat "$TMP/seen")" = performance
+test "$(cat "$governor")" = powersave
+test ! -e "$TMP/clock.state"
+
 echo "with-held-clock.test: ok"
