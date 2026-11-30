@@ -225,6 +225,14 @@ environment, affinity and monotonic wall clock as the native drivers.
 It prepares the seeded inputs before starting the timer and includes
 the cost of the outputs returned by each gf2 API, including the
 transforms returned by `FieldMatrix::row_echelon` and `FieldMatrix::rref`.
+For the dense PLUQ cells over GF(7), GF(31), GF(251), GF(65521),
+GF(2^31-1), GF(2^4), GF(2^8) and GF(2^16), gf2 times
+`FieldMatrix::ple` on the PLUQ cell's seeded input. These rows report that
+the measured form is PLE without the column permutation applied; forming Q
+would cost no field arithmetic. Reduced qualification compares PLE's rank
+with the reference RREF rank, while the gf2 smoke path checks
+`P · L · E = A`. GF(2) PLUQ remains unsupported because gf2 has no bit-packed
+PLE; @/issue/ca69bb6f tracks that implementation.
 The GF(2) arm uses packed inversion and RREF and solves with
 `FieldMatrix<Fp<2>>`.
 
@@ -246,7 +254,8 @@ polynomials, M4RI and M4RIE qualify their binary fields, and NTL
 qualifies GF(2³²). These drivers must be available to qualify the
 corresponding gf2 cells, even when a filter omits their timings.
 The plan and CSV report missing gf2 operations as `unsupported` with a
-reason. The gf2 ratio uses the fastest selected reference when every
+reason. Dense PLE rows retain a note describing their column-permutation
+difference in the result table. The gf2 ratio uses the fastest selected reference when every
 selected reference for that pair reports a time. LinBox dense rows
 call its interface to FFPACK.
 
