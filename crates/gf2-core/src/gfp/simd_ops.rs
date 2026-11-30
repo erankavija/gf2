@@ -5,9 +5,11 @@
 //! feature is disabled or AVX2 is unavailable at runtime, every `try_*` hook
 //! declines and callers fall back to their scalar path.
 
-use super::Fp;
+#[cfg(any(feature = "simd", feature = "test-support"))]
+use super::montgomery::MontConsts;
 #[cfg(feature = "simd")]
-use super::{montgomery::MontConsts, use_specialized_storage};
+use super::use_specialized_storage;
+use super::Fp;
 #[cfg(feature = "simd")]
 use crate::field::FiniteField;
 use crate::field::PlePanelLane;
@@ -280,7 +282,7 @@ pub(crate) fn fp_gemm_lane_width<const P: u64>(_m: usize, _k: usize, _n: usize) 
 
 /// Whether the small-prime byte-lane dispatch handles `P`. `P = 2` is
 /// excluded because the byte-lane Barrett constant assumes `p ≥ 3`.
-#[cfg(feature = "simd")]
+#[cfg(any(feature = "simd", feature = "test-support"))]
 #[inline]
 fn fp_small_enabled<const P: u64>() -> bool {
     P >= 3 && P <= 251
@@ -499,8 +501,8 @@ fn route_c_gf251_enabled<const P: u64>() -> bool {
 /// [`prime_gemm_select`] names, and unpacks into `out` (`m × n` row-major).
 ///
 /// The tabled arms pack and unpack into thread-local scratch.
-/// `ByteLaneBaseline` casts directly when the Montgomery radix is one
-/// modulo `P`. `F32CascadeDirect` converts each element and allocates per call.
+/// `ByteLaneBaseline` converts `b_t` when the Montgomery radix differs from
+/// one modulo `P`. `F32CascadeDirect` converts each element and allocates per call.
 ///
 /// Returns `true` when one of the fast paths executed; `false` to
 /// defer to the caller's scalar `dot_product_slices` loop.
@@ -580,8 +582,6 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
                 return false;
             };
             let tables = build_small_prime_tables::<P>();
-            let from_mont = tables.from_mont.as_slice();
-            let to_mont = tables.to_mont.as_slice();
             GEMM_SMALL_A_SCRATCH.with_borrow_mut(|a_u8| {
                 GEMM_SMALL_BT_SCRATCH.with_borrow_mut(|bt_u8| {
                     GEMM_SMALL_OUT_SCRATCH.with_borrow_mut(|out_u8| {
@@ -589,24 +589,12 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
                         bt_u8.resize(n * k, 0u8);
                         out_u8.resize(m * n, 0u8);
 
-                        for (dst, src) in a_u8.iter_mut().zip(a.iter()) {
-                            let raw = src.raw_storage() as usize;
-                            debug_assert!(raw < from_mont.len());
-                            *dst = from_mont[raw];
-                        }
-                        for (dst, src) in bt_u8.iter_mut().zip(b_t.iter()) {
-                            let raw = src.raw_storage() as usize;
-                            debug_assert!(raw < from_mont.len());
-                            *dst = from_mont[raw];
-                        }
+                        pack_small_prime_storage(a_u8, a);
+                        pack_small_prime_canonical(bt_u8, b_t, &tables.from_mont);
 
                         (fns_panel.batch_gemm_fn)(a_u8, bt_u8, m, k, n, p_u8, out_u8);
 
-                        for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
-                            let canon = byte as usize;
-                            debug_assert!(canon < to_mont.len());
-                            *slot = Fp::<P>::from_raw_storage(to_mont[canon]);
-                        }
+                        unpack_small_prime_storage(out, out_u8);
                         true
                     })
                 })
@@ -633,68 +621,7 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
         PrimeGemmRoute::ByteLaneBaseline => {
             #[cfg(any(test, feature = "test-support"))]
             record_executed_prime_gemm_route(PrimeGemmRoute::ByteLaneBaseline);
-            let Some(fns) = crate::simd::maybe_fp_small() else {
-                return false;
-            };
-            let tables = if const { MontConsts::<P>::R_MOD_P == 1 } {
-                None
-            } else {
-                Some(build_small_prime_tables::<P>())
-            };
-
-            GEMM_SMALL_A_SCRATCH.with_borrow_mut(|a_u8| {
-                GEMM_SMALL_BT_SCRATCH.with_borrow_mut(|bt_u8| {
-                    GEMM_SMALL_OUT_SCRATCH.with_borrow_mut(|out_u8| {
-                        let a_len = m * k;
-                        let bt_len = n * k;
-                        let out_len = m * n;
-                        a_u8.resize(a_len, 0u8);
-                        bt_u8.resize(bt_len, 0u8);
-                        out_u8.resize(out_len, 0u8);
-
-                        if let Some(tables) = tables {
-                            let from_mont = tables.from_mont.as_slice();
-                            for (dst, src) in a_u8.iter_mut().zip(a.iter()) {
-                                let raw = src.raw_storage() as usize;
-                                debug_assert!(raw < from_mont.len());
-                                *dst = from_mont[raw];
-                            }
-                            for (dst, src) in bt_u8.iter_mut().zip(b_t.iter()) {
-                                let raw = src.raw_storage() as usize;
-                                debug_assert!(raw < from_mont.len());
-                                *dst = from_mont[raw];
-                            }
-                        } else {
-                            for (dst, src) in a_u8.iter_mut().zip(a.iter()) {
-                                *dst = src.raw_storage() as u8;
-                            }
-                            for (dst, src) in bt_u8.iter_mut().zip(b_t.iter()) {
-                                *dst = src.raw_storage() as u8;
-                            }
-                        }
-
-                        for i in 0..m {
-                            let a_row = &a_u8[i * k..(i + 1) * k];
-                            let out_row = &mut out_u8[i * n..(i + 1) * n];
-                            (fns.gemm_row_panel_fn)(a_row, bt_u8, k, n, p_u8, out_row);
-                        }
-
-                        if let Some(tables) = tables {
-                            let to_mont = tables.to_mont.as_slice();
-                            for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
-                                let canon = byte as usize;
-                                debug_assert!(canon < to_mont.len());
-                                *slot = Fp::<P>::from_raw_storage(to_mont[canon]);
-                            }
-                        } else {
-                            for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
-                                *slot = Fp::<P>::from_raw_storage(u64::from(byte));
-                            }
-                        }
-                    });
-                });
-            });
-            true
+            fp_small_try_gemm_row_panel::<P, false>(a, b_t, m, k, n, out)
         }
 
         PrimeGemmRoute::F64Cascade
@@ -702,6 +629,90 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
         | PrimeGemmRoute::ThreeDigit
         | PrimeGemmRoute::Deferred => false,
     }
+}
+
+#[cfg(any(feature = "simd", feature = "test-support"))]
+#[inline]
+fn fp_small_try_gemm_row_panel<const P: u64, const CANONICAL: bool>(
+    a: &[Fp<P>],
+    b_t: &[Fp<P>],
+    m: usize,
+    k: usize,
+    n: usize,
+    out: &mut [Fp<P>],
+) -> bool {
+    #[cfg(feature = "simd")]
+    let fns = crate::simd::maybe_fp_small();
+    #[cfg(not(feature = "simd"))]
+    let fns = gf2_kernels_simd::fp_small::detect();
+    let Some(fns) = fns else {
+        return false;
+    };
+
+    GEMM_SMALL_A_SCRATCH.with_borrow_mut(|a_u8| {
+        GEMM_SMALL_BT_SCRATCH.with_borrow_mut(|bt_u8| {
+            GEMM_SMALL_OUT_SCRATCH.with_borrow_mut(|out_u8| {
+                a_u8.resize(m * k, 0);
+                bt_u8.resize(n * k, 0);
+                out_u8.resize(m * n, 0);
+                let tables = small_prime_byte_conversion::<P>();
+                let canonical = tables.filter(|_| CANONICAL);
+
+                // For a'_i = a_i R mod P and canonical b_i, Σ a'_i b_i ≡
+                // R Σ a_i b_i (mod P), the output's Montgomery storage.
+                // Both operands stay below P, preserving the reduction bounds.
+                if let Some(tables) = canonical {
+                    pack_small_prime_canonical(a_u8, a, &tables.from_mont);
+                } else {
+                    pack_small_prime_storage(a_u8, a);
+                }
+                if let Some(tables) = tables {
+                    pack_small_prime_canonical(bt_u8, b_t, &tables.from_mont);
+                } else {
+                    pack_small_prime_storage(bt_u8, b_t);
+                }
+
+                for i in 0..m {
+                    let a_row = &a_u8[i * k..(i + 1) * k];
+                    let out_row = &mut out_u8[i * n..(i + 1) * n];
+                    (fns.gemm_row_panel_fn)(a_row, bt_u8, k, n, P as u8, out_row);
+                }
+
+                if let Some(tables) = canonical {
+                    for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
+                        *slot = Fp::<P>::from_raw_storage(tables.to_mont[byte as usize]);
+                    }
+                } else {
+                    unpack_small_prime_storage(out, out_u8);
+                }
+            });
+        });
+    });
+    true
+}
+
+/// Runs byte-lane GEMM with both operands in canonical bytes. Returns `false`
+/// when the byte-lane kernel is unavailable or the prime is outside `3..=251`.
+/// Detects the kernel even when production SIMD dispatch is disabled.
+///
+/// # Panics
+///
+/// Panics if the row-major `a`, `b_t` or `out` slices do not match the supplied
+/// `m × k`, `n × k` and `m × n` shapes, respectively.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn try_canonical_byte_lane_gemm<const P: u64>(
+    a: &[Fp<P>],
+    b_t: &[Fp<P>],
+    m: usize,
+    k: usize,
+    n: usize,
+    out: &mut [Fp<P>],
+) -> bool {
+    assert_eq!(m.checked_mul(k), Some(a.len()));
+    assert_eq!(n.checked_mul(k), Some(b_t.len()));
+    assert_eq!(m.checked_mul(n), Some(out.len()));
+    fp_small_enabled::<P>() && fp_small_try_gemm_row_panel::<P, true>(a, b_t, m, k, n, out)
 }
 
 #[cfg(not(feature = "simd"))]
@@ -1586,17 +1597,21 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
 
 // Thread-local scratch buffers for the matvec and GEMM pack and output
 // stages. They grow as needed and are never shrunk.
-#[cfg(feature = "simd")]
+#[cfg(any(feature = "simd", feature = "test-support"))]
 thread_local! {
-    static SMALL_X_SCRATCH: std::cell::RefCell<Vec<u8>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-    static SMALL_OUT_SCRATCH: std::cell::RefCell<Vec<u8>> =
-        const { std::cell::RefCell::new(Vec::new()) };
     static GEMM_SMALL_A_SCRATCH: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static GEMM_SMALL_BT_SCRATCH: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static GEMM_SMALL_OUT_SCRATCH: std::cell::RefCell<Vec<u8>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(feature = "simd")]
+thread_local! {
+    static SMALL_X_SCRATCH: std::cell::RefCell<Vec<u8>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static SMALL_OUT_SCRATCH: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static GEMM_SMALL_F32_A_SCRATCH: std::cell::RefCell<Vec<f32>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -1621,7 +1636,8 @@ thread_local! {
 
 /// Per-prime lookup tables converting Montgomery-stored `Fp<P>` values
 /// (`P ≤ 251`) to and from canonical bytes without a REDC per element.
-#[cfg(feature = "simd")]
+#[cfg(any(feature = "simd", feature = "test-support"))]
+#[cfg_attr(not(feature = "simd"), allow(dead_code))] // The oracle uses only the byte conversions.
 pub(crate) struct SmallPrimeTables {
     from_mont: Vec<u8>, // index = raw storage word (in [0, P)); value = canonical
     to_mont: Vec<u64>,  // index = canonical value (in [0, P)); value = raw storage
@@ -1639,7 +1655,7 @@ pub(crate) struct SmallPrimeTables {
 
 // One `OnceLock` slot per prime value: a static inside the generic
 // `build_small_prime_tables` would be shared across all its instantiations.
-#[cfg(feature = "simd")]
+#[cfg(any(feature = "simd", feature = "test-support"))]
 static SMALL_PRIME_TABLE_SLOTS: [std::sync::OnceLock<SmallPrimeTables>; 256] = {
     // All 256 slots start uninitialised.
     [const { std::sync::OnceLock::new() }; 256]
@@ -1647,7 +1663,7 @@ static SMALL_PRIME_TABLE_SLOTS: [std::sync::OnceLock<SmallPrimeTables>; 256] = {
 
 /// Returns the per-prime lookup tables for `Fp<P>` with `3 ≤ P ≤ 251`,
 /// built at most once per prime per process.
-#[cfg(feature = "simd")]
+#[cfg(any(feature = "simd", feature = "test-support"))]
 fn build_small_prime_tables<const P: u64>() -> &'static SmallPrimeTables {
     debug_assert!(
         P <= 251 && P >= 3,
@@ -1694,18 +1710,53 @@ fn build_small_prime_tables<const P: u64>() -> &'static SmallPrimeTables {
     })
 }
 
+#[cfg(any(feature = "simd", feature = "test-support"))]
+#[inline]
+fn small_prime_byte_conversion<const P: u64>() -> Option<&'static SmallPrimeTables> {
+    if const { MontConsts::<P>::R_MOD_P == 1 } {
+        None
+    } else {
+        Some(build_small_prime_tables::<P>())
+    }
+}
+
+#[cfg(any(feature = "simd", feature = "test-support"))]
+#[inline]
+fn pack_small_prime_storage<const P: u64>(bytes: &mut [u8], values: &[Fp<P>]) {
+    let bytes = &mut bytes[..values.len()];
+    for i in 0..values.len() {
+        bytes[i] = values[i].raw_storage() as u8;
+    }
+}
+
+#[cfg(any(feature = "simd", feature = "test-support"))]
+#[inline]
+fn pack_small_prime_canonical<const P: u64>(bytes: &mut [u8], values: &[Fp<P>], from_mont: &[u8]) {
+    for (dst, src) in bytes.iter_mut().zip(values) {
+        *dst = from_mont[src.raw_storage() as usize];
+    }
+}
+
+#[cfg(any(feature = "simd", feature = "test-support"))]
+#[inline]
+fn unpack_small_prime_storage<const P: u64>(values: &mut [Fp<P>], bytes: &[u8]) {
+    for (dst, &src) in values.iter_mut().zip(bytes) {
+        *dst = Fp::<P>::from_raw_storage(u64::from(src));
+    }
+}
+
 /// Internal cache that holds a pre-packed copy of an `m × k` `Fp<P>`
-/// matrix in the canonical-byte (`P ≤ 251`) or storage-domain-`u16`
+/// matrix in the storage-domain byte (`P ≤ 251`) or `u16`
 /// (`252 ≤ P < 65536`) layout used by the AVX2 kernels.
 #[cfg(feature = "simd")]
 pub(crate) enum PackedFpMatrix<const P: u64> {
-    /// Small-prime layout — canonical bytes, length `m · k`.
+    /// Small-prime layout — storage-domain bytes, length `m · k`.
     Small {
         data: Vec<u8>,
         m: usize,
         k: usize,
         fns: gf2_kernels_simd::fp_small::SmallPrimeFns,
-        tables: &'static SmallPrimeTables,
+        tables: Option<&'static SmallPrimeTables>,
     },
     /// Medium-prime layout — storage-domain `u16`s, length `m · k`.
     /// The dot kernel returns a canonical `u32` and we apply one Montgomery
@@ -1743,11 +1794,8 @@ impl<const P: u64> PackedFpMatrix<P> {
         debug_assert_eq!(rows.len(), m * k);
         if fp_small_enabled::<P>() {
             let fns = *crate::simd::maybe_fp_small()?;
-            let tables = build_small_prime_tables::<P>();
-            let data: Vec<u8> = rows
-                .iter()
-                .map(|x| tables.from_mont[x.raw_storage() as usize])
-                .collect();
+            let tables = small_prime_byte_conversion::<P>();
+            let data = rows.iter().map(|x| x.raw_storage() as u8).collect();
             return Some(PackedFpMatrix::Small {
                 data,
                 m,
@@ -1784,17 +1832,17 @@ impl<const P: u64> PackedFpMatrix<P> {
 
                 SMALL_X_SCRATCH.with_borrow_mut(|x_u8| {
                     x_u8.resize(*k, 0u8);
-                    for (dst, v) in x_u8.iter_mut().zip(x.iter()) {
-                        *dst = tables.from_mont[v.raw_storage() as usize];
+                    if let Some(tables) = tables {
+                        pack_small_prime_canonical(x_u8, x, &tables.from_mont);
+                    } else {
+                        pack_small_prime_storage(x_u8, x);
                     }
                     SMALL_OUT_SCRATCH.with_borrow_mut(|out_u8| {
                         out_u8.resize(*m, 0u8);
-                        // Row-panel GEMM with `x` as the single left row:
-                        // y[j] = sum_t x[t] * A[j*k+t].
-                        (fns.gemm_row_panel_fn)(&x_u8[..*k], data, *k, *m, p_u8, &mut out_u8[..*m]);
-                        for (slot, &b) in out.iter_mut().zip(out_u8[..*m].iter()) {
-                            *slot = Fp::<P>::from_raw_storage(tables.to_mont[b as usize]);
-                        }
+                        // Canonical x is the kernel's left row. Packed A supplies
+                        // the Montgomery factor, so the output is in storage form.
+                        (fns.gemm_row_panel_fn)(x_u8, data, *k, *m, p_u8, out_u8);
+                        unpack_small_prime_storage(out, out_u8);
                     });
                 });
             }
