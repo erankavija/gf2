@@ -691,17 +691,17 @@ def resolve_build(image, budget):
 def configure_stage(recipe, key, build):
     """The configure arguments of the stage built from ``${KEY_VERSION}``, with build
     arguments substituted, and whether the stage runs before the image sets CFLAGS."""
-    blocks = [
-        block for block in re.findall(rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&&(.*?)&& make ", recipe)
-        if "./configure " in block
+    stages = [
+        stage for stage in re.finditer(rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&&(.*?)&& make ", recipe)
+        if "./configure " in stage.group(1)
     ]
     if key == "NTL":
         # the second NTL build serves the GF2X benchmark, not the matrix drivers
-        blocks = [block for block in blocks if " PREFIX=/usr/local " in block]
-    block, = blocks
+        stages = [stage for stage in stages if " PREFIX=/usr/local " in stage.group(1)]
+    stage, = stages
     options = re.sub(r"\$\{(\w+)\}", lambda match: build.get(match.group(1), ""),
-                     block.split("./configure ", 1)[1].strip().rstrip('"'))
-    before_flags = recipe.index(block) < recipe.index('ENV CFLAGS="')
+                     stage.group(1).split("./configure ", 1)[1].strip().rstrip('"'))
+    before_flags = stage.start() < recipe.index('ENV CFLAGS="')
     return shlex.split(options), before_flags
 
 
