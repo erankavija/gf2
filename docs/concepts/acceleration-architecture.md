@@ -61,6 +61,15 @@ detected bundle is used:
   first access; a section read before installation resolves to its owner's
   conservative defaults for the rest of the process.
 
+Owned one-word $\mathrm{GF}(2^8)$ products offer the skinny-output route
+after panel selection and before transposing the right operand. With
+`SkinnyOutputRoute::ForceSkinny`, the row-major hook packs eligible short
+right rows into one AVX2 byte strip, then widens only the logical output
+columns. `Auto` and `Baseline` use the regular byte product. On a host
+without the AVX2 byte kernel, the regular product uses the scalar byte
+kernel. Use `GemmSelectors::with_skinny_output` in Rust or the integer
+`gemm.skinny_output_*` selectors in a tuning profile (`@/issue/e5797469`).
+
 The `CodingTuning` section carries an `encode` family for BCH batch encoding
 and a `decode` family for LDPC batch decoding, whose canonical selectors
 are defined by [`DecodeSelectors`](../../crates/gf2-coding/src/tuning.rs). `LdpcBatchDecoder` gives each wave of a batch a route through

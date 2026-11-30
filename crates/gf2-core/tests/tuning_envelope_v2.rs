@@ -887,6 +887,89 @@ fn montgomery_overrides_round_trip_and_older_profiles_use_structural_defaults() 
 }
 
 #[test]
+fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
+    use gf2_core::tuning::{SkinnyOutputGemm, SkinnyOutputRoute};
+    use std::num::NonZeroUsize;
+
+    let all_limits = SkinnyOutputGemm {
+        route: SkinnyOutputRoute::ForceSkinny,
+        min_rows: NonZeroUsize::new(64),
+        min_inner: NonZeroUsize::new(128),
+        min_cols: NonZeroUsize::new(4),
+        max_cols: NonZeroUsize::new(16),
+        max_bytes: NonZeroUsize::new(4096),
+    };
+    const ALL_LIMITS: &str = r#"{"gemm":{"skinny_output_route":2,"skinny_output_min_rows":64,"skinny_output_min_inner":128,"skinny_output_min_cols":4,"skinny_output_max_cols":16,"skinny_output_max_bytes":4096}}"#;
+    const ALL_ZERO: &str = r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0}}"#;
+    for (json, expected, canonical) in [
+        (
+            r#"{"gemm":{"row_tile":32}}"#,
+            SkinnyOutputGemm::default(),
+            r#"{"gemm":{"row_tile":32}}"#,
+        ),
+        (ALL_ZERO, SkinnyOutputGemm::default(), ALL_ZERO),
+        (
+            r#"{"gemm":{"skinny_output_max_cols":0}}"#,
+            SkinnyOutputGemm::default(),
+            ALL_ZERO,
+        ),
+        (
+            r#"{"gemm":{"skinny_output_min_inner":128}}"#,
+            SkinnyOutputGemm {
+                min_inner: all_limits.min_inner,
+                ..SkinnyOutputGemm::default()
+            },
+            r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":128,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0}}"#,
+        ),
+        (
+            r#"{"gemm":{"skinny_output_route":1,"skinny_output_min_rows":64}}"#,
+            SkinnyOutputGemm {
+                route: SkinnyOutputRoute::Baseline,
+                min_rows: all_limits.min_rows,
+                ..SkinnyOutputGemm::default()
+            },
+            r#"{"gemm":{"skinny_output_route":1,"skinny_output_min_rows":64,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0}}"#,
+        ),
+        (ALL_LIMITS, all_limits, ALL_LIMITS),
+    ] {
+        let canonical: CanonicalValue = serde_json::from_str(canonical).unwrap();
+        let section = CoreTuningCodec::decode_body(serde_json::from_str(json).unwrap()).unwrap();
+        assert_eq!(section.gemm().skinny_output(), expected);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), canonical);
+        assert_eq!(CoreTuningCodec::decode_body(canonical).unwrap(), section);
+    }
+
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_skinny_output(all_limits);
+    let section = CoreTuning::from_selectors(selectors);
+    let body = CoreTuningCodec::encode_body(&section).unwrap();
+    assert_eq!(CoreTuningCodec::decode_body(body).unwrap(), section);
+
+    let invalid = serde_json::from_str(r#"{"gemm":{"skinny_output_route":3}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(invalid),
+        Err(SectionError::SelectorOutOfRange {
+            family: "gemm",
+            field: "skinny_output_route",
+            value: 3,
+        })
+    ));
+    for json in [
+        r#"{"gemm":{"skinny_output_route":null}}"#,
+        r#"{"gemm":{"skinny_output_max_bytes":null}}"#,
+        r#"{"gemm":{"skinny_output_min_cols":-1}}"#,
+        r#"{"gemm":{"skinny_output_min_rows":"64"}}"#,
+        r#"{"gemm":{"skinny_output_max_rows":8}}"#,
+        r#"{"gemm":{"skinny_output":{"route":0}}}"#,
+    ] {
+        assert!(matches!(
+            CoreTuningCodec::decode_body(serde_json::from_str(json).unwrap()),
+            Err(SectionError::InvalidBody(_))
+        ));
+    }
+}
+
+#[test]
 fn panel_gemm_selectors_round_trip_independently() {
     use std::num::NonZeroUsize;
 

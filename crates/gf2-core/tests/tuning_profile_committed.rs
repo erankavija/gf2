@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use gf2_core::tuning::{
     CoreSelectors, CoreTuning, CoreTuningCodec, MeasurementProvenance, ProfileRegistryBuilder,
-    SectionCodec, TuningSection,
+    SectionCodec, SkinnyOutputGemm, TuningSection,
 };
 
 const CONSERVATIVE_OWNER: &str = include_str!("../data/tuning-profiles/conservative.json");
@@ -62,6 +62,7 @@ fn committed_core_owner_envelope_is_strict_canonical_and_complete() {
     assert_eq!(section.gemm().panel_parallel_batch_cap(), None);
     assert_eq!(section.gemm().panel_parallel_min_vector_chunks(), None);
     assert!(section.gemm().panel_signed_owned_finish());
+    assert_eq!(section.gemm().skinny_output(), SkinnyOutputGemm::default());
 
     let assembly = prepared.verified_assembly().unwrap().provenance.clone();
     assert_eq!(
