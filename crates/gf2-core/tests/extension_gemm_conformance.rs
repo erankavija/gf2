@@ -55,6 +55,20 @@ const SHAPES: [usize; 5] = [0, 1, 63, 64, 65];
 /// Montgomery form.
 const P62: u64 = 4_611_686_018_427_387_847;
 
+#[cfg(feature = "simd")]
+static GF251_ROUTE_SWITCH_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(feature = "simd")]
+struct RestoreGf251RouteSwitches;
+
+#[cfg(feature = "simd")]
+impl Drop for RestoreGf251RouteSwitches {
+    fn drop(&mut self) {
+        gf2_core::gfp::simd_ops::set_route_a_gf251_enabled(false);
+        gf2_core::gfp::simd_ops::set_route_c_gf251_enabled(false);
+    }
+}
+
 /// SplitMix64 step: the deterministic coordinate source of the suite.
 fn mix(state: u64) -> u64 {
     let mut z = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -127,6 +141,164 @@ fn byte_lane_conversion_matches_scalar() {
     prime_gemm_boundaries::<5>();
     prime_gemm_boundaries::<17>();
     prime_gemm_boundaries::<7>();
+}
+
+fn prime_byte_lane_products<const P: u64>() {
+    use gf2_core::gfp::simd_ops::try_canonical_byte_lane_gemm;
+    #[cfg(feature = "simd")]
+    use gf2_core::gfp::simd_ops::{
+        last_executed_prime_gemm_route, reset_last_executed_prime_gemm_route,
+        set_route_c_gf251_enabled, PrimeGemmRoute,
+    };
+
+    let byte_lane = gf2_kernels_simd::fp_small::detect().is_some();
+    #[cfg(feature = "simd")]
+    let u8_panel = P == 251 && gf2_kernels_simd::fp_small_panel::detect().is_some();
+    #[cfg(feature = "simd")]
+    let _route_switch_guard = (P == 251).then(|| {
+        GF251_ROUTE_SWITCH_MUTEX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    });
+    let zero = Fp::<P>::zero();
+    for m in [3, 5] {
+        for k in [31, 32, 33, 63, 64, 65] {
+            for n in [1, 8, 32, 63, 64, 65] {
+                let a = matrix(m, k, 11, &zero, &coordinate::<P>);
+                let b = matrix(k, n, 29, &zero, &coordinate::<P>);
+                let mut expected = FieldMatrix::new(m, n, zero);
+                for i in 0..m {
+                    for j in 0..n {
+                        let sum: u64 = (0..k)
+                            .map(|t| a.get(i, t).value() * b.get(t, j).value())
+                            .sum();
+                        expected.set(i, j, Fp::new(sum % P));
+                    }
+                }
+                #[cfg(feature = "simd")]
+                reset_last_executed_prime_gemm_route();
+                let product = gemm(&a, &b);
+                assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
+                if n == 1 {
+                    let x = FieldVec::from((0..k).map(|t| b.get(t, 0)).collect::<Vec<_>>());
+                    let y = a.matvec(&x);
+                    for i in 0..m {
+                        assert_eq!(y[i], expected.get(i, 0), "Fp<{P}>, matvec {m}×{k}");
+                    }
+                }
+                #[cfg(feature = "simd")]
+                assert_eq!(
+                    last_executed_prime_gemm_route(),
+                    byte_lane.then_some(PrimeGemmRoute::ByteLaneBaseline),
+                    "Fp<{P}>, shape {m}×{k}×{n}"
+                );
+                if byte_lane {
+                    let a_flat: Vec<_> = (0..m).flat_map(|i| a.row(i).iter().copied()).collect();
+                    let b_t = b.transpose();
+                    let b_t_flat: Vec<_> =
+                        (0..n).flat_map(|j| b_t.row(j).iter().copied()).collect();
+                    let mut canonical = vec![Fp::new(1); m * n];
+                    assert!(try_canonical_byte_lane_gemm(
+                        &a_flat,
+                        &b_t_flat,
+                        m,
+                        k,
+                        n,
+                        &mut canonical
+                    ));
+                    for (i, row) in canonical.chunks_exact(n).enumerate() {
+                        assert_eq!(product.row(i), row, "Fp<{P}>, shape {m}×{k}×{n}, row {i}");
+                    }
+                }
+                #[cfg(feature = "simd")]
+                if u8_panel {
+                    reset_last_executed_prime_gemm_route();
+                    set_route_c_gf251_enabled(true);
+                    let paneled = gemm(&a, &b);
+                    set_route_c_gf251_enabled(false);
+                    assert_eq!(
+                        last_executed_prime_gemm_route(),
+                        Some(PrimeGemmRoute::U8Panel)
+                    );
+                    assert_eq!(paneled, expected, "Fp<{P}>, u8 panel {m}×{k}×{n}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn byte_lane_montgomery_product_matches_canonical_and_schoolbook() {
+    prime_byte_lane_products::<7>();
+    prime_byte_lane_products::<31>();
+    prime_byte_lane_products::<251>();
+    prime_byte_lane_products::<3>(); // R mod 3 == 1
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn gf251_route_switches_change_executed_rectangular_route_and_match_oracle() {
+    use gf2_core::gfp::simd_ops::{
+        last_executed_prime_gemm_route, reset_last_executed_prime_gemm_route,
+        set_route_a_gf251_enabled, set_route_c_gf251_enabled, PrimeGemmRoute,
+    };
+
+    // The measured window rectangle 1024 x 1024 x 8.
+    const M: usize = 1024;
+    const K: usize = 1024;
+    const N: usize = 8;
+
+    let _switch_guard = GF251_ROUTE_SWITCH_MUTEX
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    set_route_a_gf251_enabled(false);
+    set_route_c_gf251_enabled(false);
+    let _restore_switches = RestoreGf251RouteSwitches;
+
+    if gf2_kernels_simd::fp_small::detect().is_none() {
+        return;
+    }
+
+    let zero = Fp::<251>::zero();
+    let a = matrix(M, K, 0x251a, &zero, &coordinate::<251>);
+    let b = matrix(K, N, 0x251b, &zero, &coordinate::<251>);
+    let mut expected = FieldMatrix::new(M, N, zero);
+    for i in 0..M {
+        for j in 0..N {
+            let sum: u64 = (0..K)
+                .map(|t| a.get(i, t).value() * b.get(t, j).value())
+                .sum();
+            expected.set(i, j, Fp::new(sum % 251));
+        }
+    }
+
+    let run_and_observe = || {
+        reset_last_executed_prime_gemm_route();
+        let product = gemm(&a, &b);
+        let route = last_executed_prime_gemm_route()
+            .expect("gemm did not report its executed prime-field route");
+        (product, route)
+    };
+
+    let (baseline, baseline_route) = run_and_observe();
+    assert_eq!(baseline_route, PrimeGemmRoute::ByteLaneBaseline);
+    assert_eq!(baseline, expected);
+
+    if gf2_kernels_simd::fp_small_f32::detect().is_some() {
+        set_route_a_gf251_enabled(true);
+        let (product, route) = run_and_observe();
+        set_route_a_gf251_enabled(false);
+        assert_eq!(route, PrimeGemmRoute::F32CascadeTabled);
+        assert_eq!(product, expected, "route A");
+    }
+
+    if gf2_kernels_simd::fp_small_panel::detect().is_some() {
+        set_route_c_gf251_enabled(true);
+        let (product, route) = run_and_observe();
+        set_route_c_gf251_enabled(false);
+        assert_eq!(route, PrimeGemmRoute::U8Panel);
+        assert_eq!(product, expected, "route C");
+    }
 }
 
 fn prime_product_plus_boundaries<const P: u64>() {
@@ -235,6 +407,13 @@ fn byte_lane_prime_gemm_reduced_chunk_boundaries() {
 
 #[test]
 fn byte_lane_prime_gemm_long_inner_dimensions() {
+    #[cfg(feature = "simd")]
+    let _switch_guard = GF251_ROUTE_SWITCH_MUTEX
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    #[cfg(feature = "simd")]
+    let _restore_switches = RestoreGf251RouteSwitches;
+
     prime_gemm_long_boundaries::<251>();
     prime_gemm_long_boundaries::<241>();
 
@@ -249,6 +428,104 @@ fn byte_lane_prime_gemm_long_inner_dimensions() {
         prime_gemm_long_boundaries::<251>();
         set_route_a_gf251_enabled(false);
     }
+}
+
+#[cfg(feature = "simd")]
+fn prime_gemm_storage_long_boundaries<const P: u64>() {
+    let Some(fns) = gf2_kernels_simd::fp_small::detect() else {
+        return;
+    };
+    let depths = byte_lane_inner_dimensions::<P>();
+    // The packed left storage residue and canonical right residue coincide.
+    // Share their buffer to keep the longest GF(7) case in the fast tier.
+    let operands = vec![(P - 1) as u8; 4 * depths[2]];
+    for k in depths {
+        let expected = (k as u64 * (P - 1).pow(2) % P) as u8;
+        for n in [1, 4] {
+            let mut out = [P as u8; 4];
+            (fns.gemm_row_panel_fn)(
+                &operands[..k],
+                &operands[..n * k],
+                k,
+                n,
+                P as u8,
+                &mut out[..n],
+            );
+            assert_eq!(out[..n], [expected; 4][..n], "Fp<{P}>, shape 1×{k}×{n}");
+        }
+    }
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn byte_lane_montgomery_gemm_long_inner_dimensions() {
+    prime_gemm_storage_long_boundaries::<7>();
+    prime_gemm_storage_long_boundaries::<17>(); // 2^64 mod 17 == 1
+    prime_gemm_storage_long_boundaries::<31>();
+    prime_gemm_storage_long_boundaries::<251>();
+}
+
+#[cfg(feature = "simd")]
+fn prime_gemm_storage_reduced_chunk<const P: u64>() {
+    use gf2_core::gfp::simd_ops::montgomery_byte_lane_gemm_with;
+
+    let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() else {
+        return;
+    };
+    let cap = REDUCED_BYTE_LANE_CHUNK;
+    let k = chunk_boundary_depths(cap)[2];
+    let radix = ((1u128 << 64) % u128::from(P)) as u64;
+    let left = (1..P).find(|a| a * radix % P == P - 1).unwrap();
+    let expected = Fp::<P>::new(k as u64 * left * (P - 1) % P);
+    let a = vec![Fp::new(left); k];
+    let b_t = vec![Fp::new(P - 1); 4 * k];
+    let mut out = [Fp::zero(); 4];
+    montgomery_byte_lane_gemm_with(&a, &b_t, 1, k, 4, &mut out, |a, b_t, k, n, p, out| {
+        assert!(a.iter().all(|&byte| byte == p - 1), "Fp<{P}> left storage");
+        assert!(
+            b_t.iter().all(|&byte| byte == p - 1),
+            "Fp<{P}> right residue"
+        );
+        row_panel(a, b_t, k, n, p, cap, out);
+    });
+    assert_eq!(out, [expected; 4], "Fp<{P}>, shape 1×{k}×4");
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn byte_lane_montgomery_gemm_reduced_chunk_boundaries() {
+    prime_gemm_storage_reduced_chunk::<7>();
+    prime_gemm_storage_reduced_chunk::<17>();
+    prime_gemm_storage_reduced_chunk::<31>();
+    prime_gemm_storage_reduced_chunk::<251>();
+}
+
+#[test]
+fn byte_lane_gf251_gemm_ones_by_minus_ones() {
+    #[cfg(feature = "simd")]
+    use gf2_core::gfp::simd_ops::{
+        last_executed_prime_gemm_route, reset_last_executed_prime_gemm_route, PrimeGemmRoute,
+    };
+
+    #[cfg(feature = "simd")]
+    let _switch_guard = GF251_ROUTE_SWITCH_MUTEX
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+
+    let k = 262_144;
+    let a = FieldMatrix::new(1, k, Fp::<251>::new(1));
+    let b = FieldMatrix::new(k, 1, Fp::new(250));
+    let expected = FieldMatrix::new(1, 1, Fp::new(151));
+    #[cfg(feature = "simd")]
+    reset_last_executed_prime_gemm_route();
+    assert_eq!(gemm(&a, &b), expected);
+    #[cfg(feature = "simd")]
+    assert_eq!(
+        last_executed_prime_gemm_route(),
+        gf2_kernels_simd::fp_small::detect()
+            .is_some()
+            .then_some(PrimeGemmRoute::ByteLaneBaseline)
+    );
 }
 
 fn small_prime_matvec_boundaries<const P: u64>(depths: [usize; 3]) {
