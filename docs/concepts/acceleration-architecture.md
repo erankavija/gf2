@@ -65,9 +65,11 @@ Owned one-word $\mathrm{GF}(2^8)$ products offer the skinny-output route
 after panel selection and before transposing the right operand. With
 `SkinnyOutputRoute::ForceSkinny`, the row-major hook packs eligible short
 right rows into one AVX2 byte strip, then widens only the logical output
-columns. `Auto` takes this route for outputs of at least five and fewer than
-one strip of columns, while the padded scratch fits in the packed left
-operand's size; `Baseline` keeps the regular byte product. On a host
+columns. One padded vector pass costs the same for any number of live
+columns, while the scalar column tail pays per live column, so `Auto` takes
+this route for every nonempty output narrower than one strip whose padded
+scratch fits in the packed left operand's size; the padding comparison in
+`@/issue/e5797469` is the example. `Baseline` keeps the regular byte product. On a host
 without the AVX2 byte kernel, the regular product uses the scalar byte
 kernel. Use `GemmSelectors::with_skinny_output` in Rust or the integer
 `gemm.skinny_output_*` selectors in a tuning profile (`@/issue/e5797469`).

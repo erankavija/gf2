@@ -253,7 +253,7 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
 
     for (m, k) in row_depth_pairs {
         let left = seeded_bytes(0x9eed_0011, m * k);
-        for n in [1, 7, 8, 9, 31, 32, 33, 63, 64, 65] {
+        for n in [1, 4, 7, 8, 9, 31, 32, 33, 63, 64, 65] {
             let right = seeded_bytes(0x9eed_0012, k * n);
             let shape = (m, k, n);
             let unpadded = if strip > 1 && n >= strip {
@@ -261,11 +261,11 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
             } else {
                 Gf256GemmRoute::Scalar
             };
-            // Auto pads from five columns while one padded strip per row of
-            // both operands fits in the packed left operand.
+            // Auto pads every sub-strip width while one padded strip per row
+            // of both operands fits in the packed left operand.
             let auto_pads = options.route == SkinnyOutputRoute::Auto
                 && options == SkinnyOutputGemm::default()
-                && (5..strip).contains(&n)
+                && (1..strip).contains(&n)
                 && strip * (m + k) <= m * k;
             let wide_route =
                 if (options.route == SkinnyOutputRoute::ForceSkinny && n < strip) || auto_pads {

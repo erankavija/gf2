@@ -1184,15 +1184,16 @@ pub enum SkinnyOutputRoute {
 }
 
 /// Overrides for skinny-output GEMM. A format-2 profile uses the integer
-/// `gemm.skinny_output_*` selectors. The route defaults to `Auto`, and a zero
-/// or absent limit uses the field's structural bound. If a profile declares
-/// any selector in the group, re-encoding writes the entire group.
+/// `gemm.skinny_output_*` selectors, declared as one group under one presence
+/// bit. The route defaults to `Auto`, and a zero or absent limit means the
+/// field's structural bound. Re-encoding a profile that declares any member
+/// writes the whole group, with zero for each omitted member.
 ///
 /// For an owned field matrix product, the row-major hook resolves admission once
 /// after the panel offer and carrier and backend checks, before packing or
 /// transposing the right operand. For one-word GF(2^8) with AVX2, `Auto` pads
-/// outputs of at least five and fewer than one strip of columns whose padded
-/// scratch fits in the packed left operand's size, `Baseline` uses the regular
+/// every nonempty output narrower than one strip whose padded scratch fits in
+/// the packed left operand's size, `Baseline` uses the regular
 /// byte product, and `ForceSkinny` pads every nonempty sub-strip output whose
 /// padded sizes are representable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

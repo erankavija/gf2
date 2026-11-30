@@ -26,9 +26,9 @@ fn gf256_skinny_output_params(
         auto_enabled: true,
         min_rows: 1,
         min_inner: 1,
-        // Four scalar operations per live column, against twice an
-        // estimated ten vector operations per padded strip.
-        min_cols: 20usize.div_ceil(4),
+        // One padded vector pass costs the same for every live column count,
+        // while the scalar tail pays per live column over the inner dimension.
+        min_cols: 1,
         max_cols: strip - 1,
         cols_per_group: strip,
         bytes_per_group: strip,
