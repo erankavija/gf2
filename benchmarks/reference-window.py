@@ -3,8 +3,9 @@
 
 import argparse
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import csv
+from enum import Enum
 from functools import cache
 from hashlib import file_digest
 from itertools import groupby, product
@@ -29,44 +30,164 @@ from runpy import run_path
 check = run_path(str(Path(__file__).with_name("check-rect-gemm.py")))
 integers = check["integers"]
 
+
+class Status(Enum):
+    OK = "ok"
+    TIMEOUT_PENDING = "timeout_pending"
+    SINGULAR = "singular"
+    QUALIFICATION_FAILED = "qualification_failed"
+    FAILED = "failed"
+
+
+class Library(Enum):
+    GF2 = "gf2"
+    FFLAS = "fflas"
+    FLINT = "flint"
+    LINBOX = "linbox"
+    M4RI = "m4ri"
+    M4RIE = "m4rie"
+    NTL = "ntl"
+
+    @property
+    def native_name(self):
+        return "fflas-ffpack" if self is Library.FFLAS else self.value
+
+
+class Operation(Enum):
+    PLUQ = "pluq"
+    REF = "ref"
+    RREF = "rref"
+    INVERT = "invert"
+    SOLVE = "solve"
+    CHARPOLY = "charpoly"
+    MINPOLY = "minpoly"
+    FGEMM = "fgemm"
+
+
+class Mode(Enum):
+    LIST = "--list"
+    CHECK = "--check"
+    WINDOW = "--window"
+    DENSE_LIST = "--dense-list"
+    DENSE_WINDOW = "--dense-window"
+    ALL_WINDOW = "--all-window"
+
+
+FieldFamily = check["FieldFamily"]
+
+
+class Wildcard(Enum):
+    ANY = "*"
+
+
+@dataclass(frozen=True)
+class Field:
+    label: str
+    id: int
+    family: FieldFamily
+
+
+@dataclass(frozen=True)
+class FieldSelector:
+    value: str
+    field_id: int | None = None
+    family: FieldFamily | None = None
+
+    @classmethod
+    def parse(cls, value):
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", value):
+            return cls(value, int(value, 16), FieldFamily.BINARY)
+        if re.fullmatch(r"[0-9]+", value):
+            field_id = int(value)
+            return cls(value, field_id, None if field_id == 2 else FieldFamily.PRIME)
+        field = FIELDS_BY_LABEL.get(value)
+        return cls(value, field.id, field.family) if field else cls(value)
+
+    def matches(self, field):
+        return self.field_id == field.id and (self.family is None or self.family is field.family)
+
+
+@dataclass(frozen=True)
+class Selection:
+    library: Library | Wildcard
+    op: Operation | Wildcard
+    field: FieldSelector | Wildcard
+
+    @property
+    def value(self):
+        return f"{self.library.value}:{self.op.value}:{self.field.value}"
+
+
+@dataclass(frozen=True)
+class Route:
+    value: str
+    winograd_depth: int | None = field(init=False, default=None)
+    strassen_cutoff: int | None = field(init=False, default=None)
+
+    def __post_init__(self):
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", self.value):
+            raise ValueError(f"invalid entry-point name {self.value!r}")
+        if match := re.search(r"-winograd-([1-5])$", self.value):
+            object.__setattr__(self, "winograd_depth", int(match[1]))
+        if match := re.search(r"strassen-(17|9|5)$", self.value):
+            object.__setattr__(self, "strassen_cutoff", int(match[1]))
+
+
+AUTO_ROUTE = Route("auto")
+NATIVE_ROUTE = Route("native")
+OWNED_ROUTE = Route("owned")
+FFLAS_ALL_FIELDS = {AUTO_ROUTE, Route("classical"), Route("parallel")}
+M4RIE_EIGHT_TABLE = {
+    AUTO_ROUTE, Route("add-auto"), Route("newton-john"), Route("add-newton-john"),
+    Route("strassen-base"), Route("add-strassen-base"),
+}
+
 PRIME = {
-    7: ("Fp_7", "GF(7)", ("fflas", "flint", "ntl")),
-    31: ("Fp_31", "GF(31)", ("fflas",)),
-    251: ("Fp_251", "GF(251)", ("fflas", "flint", "ntl")),
-    65521: ("Fp_65521", "GF(65521)", ("fflas", "flint", "ntl")),
-    2147483647: ("Fp_M31", "GF(2^31-1)", ("fflas", "flint", "ntl")),
+    7: ("Fp_7", "GF(7)", (Library.FFLAS, Library.FLINT, Library.NTL)),
+    31: ("Fp_31", "GF(31)", (Library.FFLAS,)),
+    251: ("Fp_251", "GF(251)", (Library.FFLAS, Library.FLINT, Library.NTL)),
+    65521: ("Fp_65521", "GF(65521)", (Library.FFLAS, Library.FLINT, Library.NTL)),
+    2147483647: ("Fp_M31", "GF(2^31-1)", (Library.FFLAS, Library.FLINT, Library.NTL)),
 }
 
 BINARY = {
-    2: ("Gf2", "GF(2)", ("m4ri",)),
-    0x100008299: ("Gf2m32_0x100008299", "GF(2^32)", ("ntl",)),
+    2: ("Gf2", "GF(2)", (Library.M4RI,)),
+    0x100008299: ("Gf2m32_0x100008299", "GF(2^32)", (Library.NTL,)),
 }
 for modulus in check["M4RIE_FIELDS"]:
     degree = modulus.bit_length() - 1
     rust_label = "Gf2m16" if degree == 16 else f"Gf2m{degree}_{modulus:#x}"
-    BINARY[modulus] = (rust_label, f"GF(2^{degree})", ("m4rie",))
-RECT_FIELDS = {"--rect": PRIME, "--rect-binary": BINARY}
+    BINARY[modulus] = (rust_label, f"GF(2^{degree})", (Library.M4RIE,))
+RECT_FIELDS = {FieldFamily.PRIME: PRIME, FieldFamily.BINARY: BINARY}
+FIELDS_BY_LABEL = {
+    label: Field(label, field_id, family)
+    for family, fields in RECT_FIELDS.items()
+    for field_id, (_, label, _) in fields.items()
+}
 
 # Operation tokens mirror each native manifest. Legacy CSV aliases are
 # validated below before the more precise planned name is printed.
-FFPACK_DENSE_OPS = ("pluq", "ref", "rref", "invert", "solve", "charpoly")
+FFPACK_DENSE_OPS = (Operation.PLUQ, Operation.REF, Operation.RREF,
+                    Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY)
 DENSE = {
-    "fflas": dict.fromkeys(PRIME, FFPACK_DENSE_OPS),
-    "flint": {p: ("rref", "invert", "solve", "charpoly", "minpoly") for p in check["SHARED_PRIMES"]},
-    "linbox": dict.fromkeys(check["SHARED_PRIMES"], FFPACK_DENSE_OPS),
-    "m4ri": {2: ("rref", "pluq", "invert", "solve")},
-    "m4rie": {p: ("pluq", "rref", "invert") for p in (0x13, 0x11D, 0x1002D)},
-    "ntl": {
-        **{p: ("ref", "invert", "solve", "charpoly") for p in check["SHARED_PRIMES"]},
-        0x100008299: ("ref", "invert", "solve"),
+    Library.FFLAS: dict.fromkeys(PRIME, FFPACK_DENSE_OPS),
+    Library.FLINT: dict.fromkeys(check["SHARED_PRIMES"], (
+        Operation.RREF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY, Operation.MINPOLY,
+    )),
+    Library.LINBOX: dict.fromkeys(check["SHARED_PRIMES"], FFPACK_DENSE_OPS),
+    Library.M4RI: {2: (Operation.RREF, Operation.PLUQ, Operation.INVERT, Operation.SOLVE)},
+    Library.M4RIE: dict.fromkeys((0x13, 0x11D, 0x1002D), (Operation.PLUQ, Operation.RREF, Operation.INVERT)),
+    Library.NTL: {
+        **dict.fromkeys(check["SHARED_PRIMES"], (Operation.REF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY)),
+        0x100008299: (Operation.REF, Operation.INVERT, Operation.SOLVE),
     },
 }
 
 DENSE_DEFAULT_SEED = 0xC0FFEE
 
 DENSE_CSV_OP = {
-    ("flint", "rref"): "echelon",
-    ("m4ri", "rref"): "echelon",
+    (Library.FLINT, Operation.RREF): "echelon",
+    (Library.M4RI, Operation.RREF): "echelon",
 }
 
 # Key each library's exclusions by (operation, field ID, order).
@@ -80,33 +201,33 @@ class Exclusion:
     algorithm_order: str
 
 
-DENSE_EXCLUSIONS = {library: {} for library in DENSE}
-FULL_RANK_OPS = {"invert", "solve"}
-STATUSES = ("ok", "timeout_pending", "singular", "qualification_failed", "failed")
+DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, int, int], Exclusion]] = {
+    library: {} for library in DENSE
+}
+FULL_RANK_OPS = {Operation.INVERT, Operation.SOLVE}
 RECT_SAMPLES = 3
 
 
 @dataclass(frozen=True)
 class Cell:
-    library: str
-    op: str
-    field_id: int
-    field: str
+    library: Library
+    op: Operation
+    field: Field
     shape: tuple
     seed: int
     command: tuple
-    config: str
+    config: Route
     seed_b: int | None = None
     benchmark_id: str | None = None
-    mode: str | None = None
 
     @property
     def fixture_key(self):
-        return (self.mode, self.field_id, *self.shape, self.seed, self.seed_b)
+        return (self.field.family, self.field.id, *self.shape, self.seed, self.seed_b)
 
     @property
     def identity(self):
-        return f"{self.library}/{self.op} {self.field} {self.shape} {self.config}"
+        return (f"{self.library.value}/{self.op.value} {self.field.label} "
+                f"{self.shape} {self.config.value}")
 
 
 # The external deadline covers native initialization, inputs and cleanup.
@@ -208,7 +329,7 @@ def capture_container(image, binary, args, budget, deadline):
         clean_container(identifier, interrupted)
 
 
-def checked_run(command, budget, env=ENV, *, image=None, singular=False):
+def checked_run(command, budget, env=ENV, *, image=None, singular=False) -> tuple[Status, str | None]:
     deadline = time.monotonic() + budget
     try:
         result = (
@@ -219,20 +340,20 @@ def checked_run(command, budget, env=ENV, *, image=None, singular=False):
         result = 125, "", str(error)
     code, stdout, stderr = result
     if code == 0:
-        return "ok", stdout
+        return Status.OK, stdout
     if stderr:
         print(stderr.rstrip(), file=sys.stderr)
     if code is None or code == 124:
-        return "timeout_pending", None
+        return Status.TIMEOUT_PENDING, None
     if code == 3 and singular:
-        return "singular", None
-    return "failed", None
+        return Status.SINGULAR, None
+    return Status.FAILED, None
 
 
 def bounded_read(command, budget, image=None):
     status, output = checked_run(command, budget, image=image)
-    if status != "ok":
-        raise ValueError(f"{shlex.join(command)}: {status}")
+    if status is not Status.OK:
+        raise ValueError(f"{shlex.join(command)}: {status.value}")
     return output.splitlines()
 
 
@@ -250,47 +371,57 @@ def image_id(value):
 def parse_selection(value):
     parts = value.split(":")
     if len(parts) != 3 or any(not token for part in parts for token in part.split(",")):
-        raise argparse.ArgumentTypeError("expected LIB:OP:FIELD with comma-separated alternatives")
-    return set(product(*(part.split(",") for part in parts)))
+        raise argparse.ArgumentTypeError("argument --cell: expected LIB:OP:FIELD with comma-separated alternatives")
+    selection = set()
+    wildcard = Wildcard.ANY
+    for lib, op, field in sorted(product(*(part.split(",") for part in parts))):
+        try:
+            library = wildcard if lib == wildcard.value else Library(lib)
+            operation = wildcard if op == wildcard.value else Operation(op)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"no requested cell matches {lib}:{op}:{field}") from None
+        field_selector = wildcard if field == wildcard.value else FieldSelector.parse(field)
+        selection.add(Selection(library, operation, field_selector))
+    return selection
 
 
-def field_matches(value, key):
-    label, field_id, binary = key
-    if value == "*" or value == label:
-        return True
-    if binary and re.fullmatch(r"0[xX][0-9a-fA-F]+", value):
-        return int(value, 16) == field_id
-    return re.fullmatch(r"[0-9]+", value) and (not binary or field_id == 2) and int(value) == field_id
+class SelectCells(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        try:
+            selection = parse_selection(values)
+        except argparse.ArgumentTypeError as error:
+            parser.error(str(error))
+        setattr(namespace, self.dest, [*getattr(namespace, self.dest), selection])
 
 
-def selection_matches(selection, lib, op, field):
-    return any((l in ("*", lib) and o in ("*", op) and field_matches(f, field))
-               for l, o, f in selection)
+def selection_matches(selection, library, op, field):
+    return any(
+        item.library in (Wildcard.ANY, library)
+        and item.op in (Wildcard.ANY, op)
+        and (item.field is Wildcard.ANY or item.field.matches(field))
+        for item in selection
+    )
 
 
-def field_key(field_id, binary):
-    return (BINARY if binary else PRIME)[field_id][1], field_id, binary
+def field_key(field_id, family):
+    return FIELDS_BY_LABEL[RECT_FIELDS[family][field_id][1]]
 
 
 def dense_field(field_id):
-    return field_key(field_id, field_id not in PRIME)
+    return field_key(field_id, FieldFamily.PRIME if field_id in PRIME else FieldFamily.BINARY)
 
 
 def rect_config_applies(lib, config, field_id, width):
-    if lib == "fflas":
-        if field_id != 251 and config not in ("auto", "classical", "parallel"):
+    if lib is Library.FFLAS:
+        if field_id != 251 and config not in FFLAS_ALL_FIELDS:
             return False
-        match = re.search(r"-winograd-([1-5])$", config)
-        return not match or 2 ** int(match[1]) <= width
-    if lib == "m4rie":
-        match = re.search(r"strassen-(17|9|5)$", config)
-        if match:
-            # Packed Strassen aligns split points to one native word.
-            degree = field_id.bit_length() - 1
-            slots = 64 // (1 << (degree - 1).bit_length())
-            cutoff = int(match[1])
-            splits = {8: {5: 2}, 32: {17: 2, 9: 4, 5: 8}}[width].get(cutoff)
-            return splits is not None and width // splits >= slots
+        return config.winograd_depth is None or 2 ** config.winograd_depth <= width
+    if lib is Library.M4RIE and config.strassen_cutoff is not None:
+        # Packed Strassen aligns split points to one native word.
+        degree = field_id.bit_length() - 1
+        slots = 64 // (1 << (degree - 1).bit_length())
+        splits = {8: {5: 2}, 32: {17: 2, 9: 4, 5: 8}}[width].get(config.strassen_cutoff)
+        return splits is not None and width // splits >= slots
     return True
 
 
@@ -298,34 +429,36 @@ def plan_rectangles(rust, references, budget, image, selected):
     @cache
     def configs(library):
         names = bounded_read([references[library], "--rect-config-list"], budget, image)
-        if ("auto" not in names or len(set(names)) != len(names)
-                or any(not re.fullmatch(r"[a-z][a-z0-9-]*", name) for name in names)):
-            raise ValueError(f"invalid entry-point manifest for {library}")
-        return names
+        try:
+            routes = [Route(name) for name in names]
+        except ValueError:
+            raise ValueError(f"invalid entry-point manifest for {library.value}") from None
+        if AUTO_ROUTE not in routes or len(set(routes)) != len(routes):
+            raise ValueError(f"invalid entry-point manifest for {library.value}")
+        return routes
 
     plan = []
     grids = {}
-    for mode, fields in RECT_FIELDS.items():
-        binary = mode == "--rect-binary"
-        descriptors = check["grid"](rust, mode, lambda exe, arg: bounded_read([exe, arg], budget))
-        grids[mode] = descriptors
+    for family, fields in RECT_FIELDS.items():
+        descriptors = check["grid"](rust, family, lambda exe, arg: bounded_read([exe, arg], budget))
+        grids[family] = descriptors
         for field_id, m, k, n, seed_a, seed_b in descriptors:
-            rust_label, label, libraries = fields[field_id]
-            field = field_key(field_id, binary)
-            if selected("gf2", "fgemm", field):
+            rust_label, _, libraries = fields[field_id]
+            field = field_key(field_id, family)
+            if selected(Library.GF2, Operation.FGEMM, field):
                 benchmark_id = f"gemm_rect/{rust_label}/{rust_label}/{m}x{k}x{n}"
                 command = (rust, f"^{re.escape(benchmark_id)}$", "--bench", "--noplot")
-                plan.append(Cell("gf2", "fgemm", field_id, label, (m, k, n), seed_a,
-                                 command, "owned", seed_b, benchmark_id, mode))
+                plan.append(Cell(Library.GF2, Operation.FGEMM, field, (m, k, n), seed_a,
+                                 command, OWNED_ROUTE, seed_b, benchmark_id))
             for library in libraries:
-                if not selected(library, "fgemm", field):
+                if not selected(library, Operation.FGEMM, field):
                     continue
                 for config in configs(library):
                     if rect_config_applies(library, config, field_id, n):
-                        native = (references[library], mode, *map(str, (field_id, m, k, n, seed_a, seed_b)),
-                                  "--rect-config", config, "--warmup", "1", "--iters", "1")
-                        plan.append(Cell(library, "fgemm", field_id, label, (m, k, n), seed_a,
-                                         native, config, seed_b, mode=mode))
+                        native = (references[library], family.value, *map(str, (field_id, m, k, n, seed_a, seed_b)),
+                                  "--rect-config", config.value, "--warmup", "1", "--iters", "1")
+                        plan.append(Cell(library, Operation.FGEMM, field, (m, k, n), seed_a,
+                                         native, config, seed_b))
     return plan, grids
 
 
@@ -348,14 +481,19 @@ def criterion_ns(output_dir, benchmark_id):
     return estimate["mean"]["point_estimate"]
 
 
-def native_sample(output, lib, op, field, m, k, n, regime, seed):
+def native_sample(output, cell):
     row, = csv.reader(output.splitlines())
-    native_op = DENSE_CSV_OP.get((lib, op), op)
-    native_lib = "fflas-ffpack" if lib == "fflas" else lib
-    if len(row) != 10 or row[:7] != [native_lib, native_op, field, str(m), str(k), str(n), regime]:
+    native_lib = cell.library.native_name
+    native_op = DENSE_CSV_OP.get((cell.library, cell.op), cell.op.value)
+    regime = "uniform"
+    if cell.op is Operation.FGEMM:
+        regime = "uniform_rect_owned"
+        if cell.field.family is FieldFamily.BINARY:
+            native_op = "matmul"
+    if len(row) != 10 or row[:7] != [native_lib, native_op, cell.field.label, *map(str, cell.shape), regime]:
         raise ValueError(f"unexpected native row {row!r}")
     observed_seed = int(row[7])
-    if not 0 <= observed_seed < 2**64 or (seed is not None and observed_seed != seed):
+    if not 0 <= observed_seed < 2**64 or observed_seed != cell.seed:
         raise ValueError(f"unexpected native seed {observed_seed!r}")
     return int(row[8]), observed_seed
 
@@ -380,15 +518,16 @@ def plan_dense(references, seed, budget, image, selected):
                                  for field, operations in fields.items() for op in operations):
             continue
         descriptors = [line.split(",") for line in bounded_read([binary, "--dense-list"], budget, image)]
-        expected = {(op, str(p), "4096") for p, operations in fields.items() for op in operations}
+        expected = {(op.value, str(p), "4096") for p, operations in fields.items() for op in operations}
         if len(descriptors) != len(expected) or set(map(tuple, descriptors)) != expected:
-            raise ValueError(f"unexpected {driver} dense cell list")
-        for op, p, order in descriptors:
+            raise ValueError(f"unexpected {driver.value} dense cell list")
+        for token, p, order in descriptors:
+            op = Operation(token)
             field_id, n = int(p), int(order)
             field = dense_field(field_id)
             if selected(driver, op, field):
-                command = (binary, "--dense-cell", op, p, order, "--seed", str(seed))
-                plan.append(Cell(driver, op, field_id, field[0], (n, n, n), seed, command, "native"))
+                command = (binary, "--dense-cell", op.value, p, order, "--seed", str(seed))
+                plan.append(Cell(driver, op, field, (n, n, n), seed, command, NATIVE_ROUTE))
     return plan
 
 
@@ -404,7 +543,7 @@ def advance_dense_seeds(plan, probe, budget, image):
     return [
         replace(cell, seed=seed, command=(*cell.command[:-1], str(seed)))
         if cell.op in FULL_RANK_OPS and
-        (seed := seed_for(cell.field_id, cell.shape, cell.seed)) != cell.seed else cell
+        (seed := seed_for(cell.field.id, cell.shape, cell.seed)) != cell.seed else cell
         for cell in plan
     ]
 
@@ -414,8 +553,8 @@ def print_pinned_build(image):
     flags = dict(re.findall(r'^ENV (CFLAGS|CXXFLAGS)="([^"]+)"$', recipe, re.MULTILINE))
     openblas, = re.findall(r"\blibopenblas-dev=(\S+)", recipe)
     lines = [f"# comparison against the pinned build (image {image}, Containerfile)"]
-    for name in ("givaro", "fflas-ffpack", "flint", "linbox", "m4ri", "m4rie", "ntl"):
-        key = "FFLAS" if name == "fflas-ffpack" else name.upper()
+    libraries = [("givaro", "GIVARO"), *((lib.native_name, lib.value.upper()) for lib in DENSE)]
+    for name, key in libraries:
         version, = re.findall(rf"^ARG {key}_VERSION=(\S+)$", recipe, re.MULTILINE)
         options, = re.findall(
             rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&& \./configure (.*?)\s+&& make ", recipe,
@@ -430,7 +569,7 @@ def print_pinned_build(image):
 def print_plan(rectangles, dense, budget, image):
     print_pinned_build(image)
     for cell in (*rectangles, *dense):
-        if cell.mode is None:
+        if cell.op is not Operation.FGEMM:
             excluded = exclusion(cell)
             if excluded:
                 print(f"# excluded {cell.identity}: {exclusion_reason(excluded)}")
@@ -440,7 +579,7 @@ def print_plan(rectangles, dense, budget, image):
 
 
 def exclusion(cell):
-    return DENSE_EXCLUSIONS[cell.library].get((cell.op, cell.field_id, cell.shape[0]))
+    return DENSE_EXCLUSIONS[cell.library].get((cell.op, cell.field.id, cell.shape[0]))
 
 
 def exclusion_reason(entry):
@@ -453,13 +592,13 @@ def qualify(rust, plan, grids, budget, image):
         return bounded_read([binary, mode], budget)
 
     fixtures = {}
-    for mode, grid in grids.items():
-        for full, fixture in check["fixtures"](rust, mode, grid, rust_invoke):
-            fixtures[(mode, *full)] = fixture
+    for family, grid in grids.items():
+        for full, fixture in check["fixtures"](rust, family, grid, rust_invoke):
+            fixtures[(family, *full)] = fixture
 
     @cache
-    def extra_fixture(case, binary):
-        return check["seeded_fixture"](case, binary)
+    def extra_fixture(case, family):
+        return check["seeded_fixture"](case, family is FieldFamily.BINARY)
 
     failed = set()
     for cell in plan:
@@ -471,21 +610,19 @@ def qualify(rust, plan, grids, budget, image):
         # enters their full-depth branch. The regular fixture covers tails.
         field, rows, inner, cols, seed_a, seed_b = case
         width = cell.shape[2]
-        if re.search(r"-winograd-[1-5]$|strassen-(17|9|5)$", cell.config):
+        if cell.config.winograd_depth is not None or cell.config.strassen_cutoff is not None:
             alternate = (field, width, inner, width, seed_a, seed_b)
-            checks.append((alternate, extra_fixture(alternate, cell.mode == "--rect-binary")))
-        elif cell.library == "m4rie" and cell.config in (
-            "auto", "add-auto", "newton-john", "add-newton-john", "strassen-base", "add-strassen-base",
-        ):
+            checks.append((alternate, extra_fixture(alternate, cell.field.family)))
+        elif cell.library is Library.M4RIE and cell.config in M4RIE_EIGHT_TABLE:
             # The native eight-table entry falls back to naive when m < degree.
             degree = field.bit_length() - 1
             if rows < degree:
                 alternate = (field, degree, inner, cols, seed_a, seed_b)
-                checks.append((alternate, extra_fixture(alternate, True)))
+                checks.append((alternate, extra_fixture(alternate, cell.field.family)))
 
         for parameters, matrices in checks:
-            command = (cell.command[0], cell.mode + "-smoke", *map(str, parameters),
-                       "--rect-config", cell.config)
+            command = (cell.command[0], cell.field.family.value + "-smoke", *map(str, parameters),
+                       "--rect-config", cell.config.value)
             try:
                 actual = tuple(integers(row) for row in bounded_read(command, budget, image))
                 if actual != matrices:
@@ -498,7 +635,7 @@ def qualify(rust, plan, grids, budget, image):
 
 
 def print_summary(counts):
-    print("summary " + " ".join(f"{status}={counts[status]}" for status in STATUSES),
+    print("summary " + " ".join(f"{status.value}={counts[status]}" for status in Status),
           file=sys.stderr, flush=True)
 
 
@@ -520,43 +657,41 @@ def executable_digest(binary):
 
 def write_result(writer, cell, budget, image, status, samples=(), library_winner=False, winner=False,
                  ratio=None):
-    writer.writerow((socket.gethostname(), cell.library, cell.op, cell.field, *cell.shape, cell.seed,
-                     cell.seed_b, cell.config, None if cell.benchmark_id else image,
+    writer.writerow((socket.gethostname(), cell.library.value, cell.op.value, cell.field.label, *cell.shape, cell.seed,
+                     cell.seed_b, cell.config.value, None if cell.benchmark_id else image,
                      executable_digest(cell.command[0]),
-                     budget, status, mean(samples) if samples else None,
+                     budget, status.value, mean(samples) if samples else None,
                      min(samples) if len(samples) > 1 else None, max(samples) if len(samples) > 1 else None,
                      "yes" if library_winner else "", "yes" if winner else "", ratio))
     sys.stdout.flush()
 
 
-def time_cell(cell, budget, image):
+def time_cell(cell, budget, image) -> tuple[Status, int | float | None]:
     if budget <= 0:
-        return "timeout_pending", None
+        return Status.TIMEOUT_PENDING, None
     with tempfile.TemporaryDirectory(prefix="gf2-criterion-") as output_dir:
         status, output = checked_run(
             cell.command, budget, dict(ENV, CRITERION_HOME=output_dir),
             image=None if cell.benchmark_id else image,
-            singular=cell.mode is None and cell.op in FULL_RANK_OPS,
+            singular=cell.op in FULL_RANK_OPS,
         )
-        if status != "ok":
+        if status is not Status.OK:
             return status, None
         try:
             if cell.benchmark_id:
                 ns = criterion_ns(output_dir, cell.benchmark_id)
             else:
-                regime = "uniform_rect_owned" if cell.mode else "uniform"
-                op = "matmul" if cell.mode == "--rect-binary" else cell.op
-                ns, _ = native_sample(output, cell.library, op, cell.field, *cell.shape, regime, cell.seed)
+                ns, _ = native_sample(output, cell)
             if not math.isfinite(ns) or ns <= 0:
                 raise ValueError(f"invalid measured time {ns!r}")
-            return "ok", ns
+            return Status.OK, ns
         except (ValueError, OSError, KeyError, IndexError, TypeError) as error:
             print(f"{cell.identity}: {error}", file=sys.stderr)
-            return "failed", None
+            return Status.FAILED, None
 
 
 def fastest(indices, results):
-    if indices and all(results[i][0] == "ok" for i in indices):
+    if indices and all(results[i][0] is Status.OK for i in indices):
         return min(indices, key=lambda i: mean(results[i][1]))
     return None
 
@@ -564,26 +699,26 @@ def fastest(indices, results):
 def execute_rectangles(plan, budget, image, failed, writer, counts):
     for _, group in groupby(plan, key=lambda cell: cell.fixture_key):
         cells = list(group)
-        results = [("ok", []) for _ in cells]
+        results = [(Status.OK, []) for _ in cells]
         remaining = [float(budget) for _ in cells]
         reference = defaultdict(list)
         for i, cell in enumerate(cells):
             if cell.benchmark_id:
                 status, ns = time_cell(cell, budget, image)
-                results[i] = (status, [ns] if status == "ok" else [])
+                results[i] = (status, [ns] if status is Status.OK else [])
             else:
                 reference[cell.library].append(i)
                 if cell.fixture_key + (cell.library, cell.config) in failed:
-                    results[i] = ("qualification_failed", [])
+                    results[i] = (Status.QUALIFICATION_FAILED, [])
 
         for _ in range(RECT_SAMPLES):
             for i, cell in enumerate(cells):
-                if cell.benchmark_id or results[i][0] != "ok":
+                if cell.benchmark_id or results[i][0] is not Status.OK:
                     continue
                 start = time.monotonic()
                 status, ns = time_cell(cell, remaining[i], image)
                 remaining[i] -= time.monotonic() - start
-                if status == "ok":
+                if status is Status.OK:
                     results[i][1].append(ns)
                 else:
                     results[i] = (status, [])
@@ -593,7 +728,7 @@ def execute_rectangles(plan, budget, image, failed, writer, counts):
         for i, (cell, (status, samples)) in enumerate(zip(cells, results, strict=True)):
             counts[status] += 1
             ratio = mean(samples) / mean(results[winner][1]) if (
-                cell.benchmark_id and winner is not None and status == "ok"
+                cell.benchmark_id and winner is not None and status is Status.OK
             ) else None
             write_result(writer, cell, budget, image, status, samples, i in library_winners, i == winner, ratio)
 
@@ -602,7 +737,7 @@ def execute_dense(plan, budget, image, writer, counts):
     for cell in plan:
         status, ns = time_cell(cell, budget, image)
         counts[status] += 1
-        write_result(writer, cell, budget, image, status, [ns] if status == "ok" else [])
+        write_result(writer, cell, budget, image, status, [ns] if status is Status.OK else [])
 
 
 def resolve_image(image, budget):
@@ -611,10 +746,10 @@ def resolve_image(image, budget):
         status, output = checked_run(
             ["podman", "image", "inspect", "--format", "{{.Id}}", tag], budget,
         )
-        if status != "ok":
+        if status is not Status.OK:
             raise ValueError(f"cannot resolve the existing pinned image {tag}")
         return image_id(output.strip())
-    if checked_run(["podman", "image", "exists", image], budget)[0] != "ok":
+    if checked_run(["podman", "image", "exists", image], budget)[0] is not Status.OK:
         raise ValueError("the pinned image must exist locally")
     return image
 
@@ -632,58 +767,65 @@ def describe_worker():
           f"governor={','.join(sorted(policies))}", file=sys.stderr)
 
 
-def main():
+def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust", nargs="?", help="compiled fieldmatrix_gemm benchmark")
     for driver in DENSE:
-        parser.add_argument(f"--{driver}", help="compiled native driver path")
+        parser.add_argument(f"--{driver.value}", help="compiled native driver path")
     parser.add_argument("--staged", type=Path, help="directory of standard-named prebuilt executables")
     parser.add_argument("--seed-probe", help="compiled independent dense_seed executable")
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--list", action="store_true", help="validate and print rectangle commands without timing")
-    mode.add_argument("--check", action="store_true", help="check every selected reduced exact rectangle fixture")
-    mode.add_argument("--window", action="store_true", help="qualify and time selected rectangle configurations")
-    mode.add_argument("--dense-list", action="store_true", help="validate and print selected 4096 commands")
-    mode.add_argument("--dense-window", action="store_true", help="time the selected 4096 cells")
-    mode.add_argument("--all-window", action="store_true", help="time both selected grids under one lock")
-    parser.add_argument("--cell", type=parse_selection, action="append", default=[],
+    modes = parser.add_mutually_exclusive_group(required=True)
+    for mode, help_text in (
+        (Mode.LIST, "validate and print rectangle commands without timing"),
+        (Mode.CHECK, "check every selected reduced exact rectangle fixture"),
+        (Mode.WINDOW, "qualify and time selected rectangle configurations"),
+        (Mode.DENSE_LIST, "validate and print selected 4096 commands"),
+        (Mode.DENSE_WINDOW, "time the selected 4096 cells"),
+        (Mode.ALL_WINDOW, "time both selected grids under one lock"),
+    ):
+        modes.add_argument(mode.value, action="store_const", const=mode, dest="mode", help=help_text)
+    parser.add_argument("--cell", action=SelectCells, default=[],
                         help="select LIB:OP:FIELD, with comma-separated alternatives or *")
     parser.add_argument("--budget", type=int, default=30, help="outer deadline in seconds per cell")
     parser.add_argument("--seed", type=effective_seed, help="initial dense seed (default 0xC0FFEE)")
     parser.add_argument("--image", type=image_id, help="full local ID of the pinned image")
+    return parser
+
+
+def main():
+    parser = argument_parser()
     args = parser.parse_args()
+    selectors = set().union(*args.cell)
     if args.budget < 1:
         parser.error("--budget must be positive")
 
+    refs = {library: getattr(args, library.value) for library in DENSE}
     if args.staged:
         for library in DENSE:
-            candidate = args.staged / f"{library}_bench"
-            if not getattr(args, library) and candidate.is_file():
-                setattr(args, library, str(candidate))
+            candidate = args.staged / f"{library.value}_bench"
+            if not refs[library] and candidate.is_file():
+                refs[library] = str(candidate)
         args.rust = args.rust or str(args.staged / "fieldmatrix_gemm")
         args.seed_probe = args.seed_probe or str(args.staged / "dense_seed")
-    dense = args.dense_list or args.dense_window or args.all_window
-    rectangles = args.list or args.check or args.window or args.all_window
+    dense = args.mode in (Mode.DENSE_LIST, Mode.DENSE_WINDOW, Mode.ALL_WINDOW)
+    rectangles = args.mode in (Mode.LIST, Mode.CHECK, Mode.WINDOW, Mode.ALL_WINDOW)
     if not dense and (args.seed is not None or args.seed_probe and not args.staged):
         parser.error("--seed and --seed-probe apply to dense cells")
-
-    selectors = set().union(*args.cell)
 
     def selected(lib, op, field):
         return not selectors or selection_matches(selectors, lib, op, field)
 
-    refs = vars(args)
     candidates = set()
     if dense:
         if not any(refs[driver] for driver in DENSE):
-            parser.error("provide at least one dense driver: " + ", ".join(DENSE))
-        if args.all_window and not selectors and not all(refs[lib] for lib in DENSE):
+            parser.error("provide at least one dense driver: " + ", ".join(lib.value for lib in DENSE))
+        if args.mode is Mode.ALL_WINDOW and not selectors and not all(refs[lib] for lib in DENSE):
             parser.error("provide all six reference drivers for the combined window")
         candidates.update((lib, op, dense_field(field_id))
                           for lib, fields in DENSE.items() if refs[lib]
                           for field_id, operations in fields.items() for op in operations)
 
-    if args.window or args.dense_window or args.all_window:
+    if args.mode in (Mode.WINDOW, Mode.DENSE_WINDOW, Mode.ALL_WINDOW):
         if os.environ.get("GF2_BENCH_WINDOW") != "1":
             parser.error("measurements require the benchmark window")
     for signum in (signal.SIGTERM, signal.SIGHUP):
@@ -692,18 +834,20 @@ def main():
     if rectangles:
         if not args.rust:
             parser.error("provide the Rust benchmark executable")
-        for mode, fields in RECT_FIELDS.items():
+        for family, fields in RECT_FIELDS.items():
             for field_id, (_, _, libraries) in fields.items():
-                key = field_key(field_id, mode == "--rect-binary")
-                candidates.add(("gf2", "fgemm", key))
+                key = field_key(field_id, family)
+                candidates.add((Library.GF2, Operation.FGEMM, key))
                 for lib in libraries:
-                    if selected(lib, "fgemm", key) and not refs[lib]:
-                        parser.error(f"provide a {lib} rectangle driver")
+                    if selected(lib, Operation.FGEMM, key) and not refs[lib]:
+                        parser.error(f"provide a {lib.value} rectangle driver")
                     if refs[lib]:
-                        candidates.add((lib, "fgemm", key))
-    for item in sorted(selectors):
+                        candidates.add((lib, Operation.FGEMM, key))
+    for item in sorted(selectors, key=lambda selection: (
+        selection.library.value, selection.op.value, selection.field.value,
+    )):
         if not any(selection_matches((item,), *entry) for entry in candidates):
-            parser.error(f"no requested cell matches {':'.join(item)}")
+            parser.error(f"no requested cell matches {item.value}")
 
     image = resolve_image(args.image, args.budget)
     dense_plan = []
@@ -721,14 +865,14 @@ def main():
         rect_plan, grids = plan_rectangles(args.rust, refs, args.budget, image, selected)
         verify_criterion(args.rust, rect_plan, args.budget)
 
-    if args.list or args.dense_list:
+    if args.mode in (Mode.LIST, Mode.DENSE_LIST):
         print_plan(rect_plan, dense_plan, args.budget, image)
         return 0
 
     if rectangles:
         failed = qualify(args.rust, rect_plan, grids, args.budget, image)
-        if args.check:
-            print_summary(Counter(ok=len(rect_plan) - len(failed), qualification_failed=len(failed)))
+        if args.mode is Mode.CHECK:
+            print_summary(Counter({Status.OK: len(rect_plan) - len(failed), Status.QUALIFICATION_FAILED: len(failed)}))
             return int(bool(failed))
 
     describe_worker()
@@ -742,7 +886,7 @@ def main():
         execute_dense([cell for cell in dense_plan if not exclusion(cell)], args.budget, image, writer, counts)
     finally:
         print_summary(counts)
-    return int(any(counts[status] for status in STATUSES if status != "ok"))
+    return int(any(counts[status] for status in Status if status is not Status.OK))
 
 
 if __name__ == "__main__":

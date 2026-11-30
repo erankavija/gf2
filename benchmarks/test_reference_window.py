@@ -15,6 +15,11 @@ spec = importlib.util.spec_from_file_location(
 window = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = window
 spec.loader.exec_module(window)
+FieldFamily = window.FieldFamily
+Library = window.Library
+Operation = window.Operation
+Route = window.Route
+Status = window.Status
 
 
 class ReferencePlan(unittest.TestCase):
@@ -39,17 +44,65 @@ class ReferencePlan(unittest.TestCase):
                 self.assertIn("BLAS='none'", configuration["flint"])
 
     def test_filter_distinguishes_prime_and_binary_modulus(self):
-        prime = window.field_key(7, False)
-        binary = window.field_key(7, True)
-        self.assertTrue(window.selection_matches(window.parse_selection("*:fgemm:7"), "fflas", "fgemm", prime))
-        self.assertFalse(window.selection_matches(window.parse_selection("*:fgemm:7"), "m4rie", "fgemm", binary))
-        self.assertTrue(window.selection_matches(window.parse_selection("*:fgemm:0x7"), "m4rie", "fgemm", binary))
-        self.assertFalse(window.selection_matches(window.parse_selection("*:fgemm:0x7"), "fflas", "fgemm", prime))
+        prime = window.field_key(7, FieldFamily.PRIME)
+        binary = window.field_key(7, FieldFamily.BINARY)
+        cases = [
+            ("*:fgemm:7", Library.FFLAS, prime, True),
+            ("*:fgemm:7", Library.M4RIE, binary, False),
+            ("*:fgemm:0x7", Library.M4RIE, binary, True),
+            ("*:fgemm:0x7", Library.FFLAS, prime, False),
+            ("*:fgemm:GF(7)", Library.FFLAS, prime, True),
+            ("*:fgemm:GF(7)", Library.M4RIE, binary, False),
+            ("*:fgemm:02", Library.M4RI, window.field_key(2, FieldFamily.BINARY), True),
+        ]
+        for token, library, field, expected in cases:
+            with self.subTest(token=token, library=library):
+                selection = window.parse_selection(token)
+                self.assertEqual(window.selection_matches(selection, library, Operation.FGEMM, field), expected)
+
+    def test_cli_tokens_round_trip(self):
+        libraries = "gf2 fflas flint linbox m4ri m4rie ntl *".split()
+        operations = "pluq ref rref invert solve charpoly minpoly fgemm *".split()
+        fields = [
+            "*", "02", "0X11D", *window.FIELDS_BY_LABEL,
+            *map(str, window.PRIME), *map(hex, window.BINARY),
+        ]
+        parser = window.argument_parser()
+        token = ":".join(",".join(tokens) for tokens in (libraries, operations, fields))
+        selection, = parser.parse_args(["--list", "--cell", token]).cell
+        self.assertEqual(
+            {item.value for item in selection},
+            {f"{lib}:{op}:{field}" for lib in libraries for op in operations for field in fields},
+        )
+        for item in selection:
+            self.assertIsInstance(item.library, (Library, window.Wildcard))
+            self.assertIsInstance(item.op, (Operation, window.Wildcard))
+            self.assertIsInstance(item.field, (window.FieldSelector, window.Wildcard))
+
+        for flag in ("--list", "--check", "--window", "--dense-list", "--dense-window", "--all-window"):
+            with self.subTest(flag=flag):
+                mode = parser.parse_args([flag]).mode
+                self.assertIsInstance(mode, window.Mode)
+                self.assertEqual(mode.value, flag)
+        for token in ("ok", "timeout_pending", "singular", "qualification_failed", "failed"):
+            self.assertEqual(Status(token).value, token)
+
+    def test_unknown_tokens_are_rejected(self):
+        parser = window.argument_parser()
+        for token in ("unknown:invert:7", "fflas:unknown:7"):
+            with self.subTest(token=token), patch("sys.stderr", new_callable=StringIO) as output:
+                with self.assertRaises(SystemExit) as error:
+                    parser.parse_args(["--list", "--cell", token])
+                self.assertEqual(error.exception.code, 2)
+                self.assertTrue(output.getvalue().endswith(f": error: no requested cell matches {token}\n"))
+        with self.assertRaises(ValueError):
+            Status("unknown")
 
     def test_selected_dense_operations_share_a_probe(self):
         selection = window.parse_selection("fflas,flint:invert,solve:7")
         manifests = {
-            lib: [f"{op},{field},4096" for field, operations in window.DENSE[lib].items() for op in operations]
+            lib.value: [f"{op.value},{field},4096" for field, operations in window.DENSE[lib].items()
+                        for op in operations]
             for lib in window.DENSE
         }
 
@@ -57,10 +110,14 @@ class ReferencePlan(unittest.TestCase):
             self.assertEqual(command[1:], ["--dense-list"])
             return manifests[command[0]]
 
+        references = dict.fromkeys(window.DENSE, None) | {Library.FFLAS: "fflas", Library.FLINT: "flint"}
         with patch.object(window, "bounded_read", side_effect=list_cells) as read:
-            plan = window.plan_dense(dict.fromkeys(window.DENSE, None) | {"fflas": "fflas", "flint": "flint"},
-                                     80, 30, "image", lambda *key: window.selection_matches(selection, *key))
+            plan = window.plan_dense(
+                references, 80, 30, "image", lambda *key: window.selection_matches(selection, *key),
+            )
         self.assertEqual(len(plan), 4)
+        self.assertEqual({cell.library for cell in plan}, {Library.FFLAS, Library.FLINT})
+        self.assertEqual({cell.op for cell in plan}, {Operation.INVERT, Operation.SOLVE})
         self.assertEqual(read.call_count, 2)
 
         with patch.object(window, "bounded_read", return_value=["81"]) as read:
@@ -71,17 +128,17 @@ class ReferencePlan(unittest.TestCase):
 
     def test_recursion_respects_packed_word_alignment(self):
         applies = window.rect_config_applies
-        self.assertFalse(applies("m4rie", "strassen-17", 0x7, 32))
-        self.assertTrue(applies("m4rie", "strassen-17", 0x13, 32))
-        self.assertFalse(applies("m4rie", "strassen-9", 0x13, 32))
-        self.assertTrue(applies("m4rie", "strassen-9", 0x11D, 32))
-        self.assertFalse(applies("m4rie", "strassen-5", 0x11D, 8))
-        self.assertTrue(applies("m4rie", "strassen-5", 0x1002D, 8))
-        self.assertFalse(applies("fflas", "f32-winograd-4", 251, 8))
-        self.assertTrue(applies("fflas", "f32-winograd-4", 251, 32))
+        self.assertFalse(applies(Library.M4RIE, Route("strassen-17"), 0x7, 32))
+        self.assertTrue(applies(Library.M4RIE, Route("strassen-17"), 0x13, 32))
+        self.assertFalse(applies(Library.M4RIE, Route("strassen-9"), 0x13, 32))
+        self.assertTrue(applies(Library.M4RIE, Route("strassen-9"), 0x11D, 32))
+        self.assertFalse(applies(Library.M4RIE, Route("strassen-5"), 0x11D, 8))
+        self.assertTrue(applies(Library.M4RIE, Route("strassen-5"), 0x1002D, 8))
+        self.assertFalse(applies(Library.FFLAS, Route("f32-winograd-4"), 251, 8))
+        self.assertTrue(applies(Library.FFLAS, Route("f32-winograd-4"), 251, 32))
 
     def test_fastest_requires_a_complete_width_sweep(self):
-        rows = [("ok", [13, 11, 12]), ("ok", [9, 9, 12]), ("qualification_failed", [])]
+        rows = [(Status.OK, [13, 11, 12]), (Status.OK, [9, 9, 12]), (Status.QUALIFICATION_FAILED, [])]
         self.assertEqual(window.fastest([0, 1], rows), 1)
         self.assertIsNone(window.fastest([0, 1, 2], rows))
 
@@ -124,7 +181,7 @@ class NativeSeed(unittest.TestCase):
                 self.assertEqual(window.bounded_read([probe, str(field), str(order), "0"], 30, image),
                                  [str(seed)])
         status, _ = window.checked_run([probe, "2", "0", "0"], 30, image=image)
-        self.assertEqual(status, "failed")
+        self.assertIs(status, Status.FAILED)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 """Check paired Rust and reference rectangular GEMM cells without timing them."""
 
 import argparse
+from enum import Enum
 import os
 import subprocess
 
@@ -20,6 +21,11 @@ def integers(text, separator=None):
 SHARED_PRIMES = (7, 251, 65521, 2147483647)
 M4RIE_FIELDS = (0x7, 0xB, 0x13, 0x25, 0x43, 0x83, 0x11D, 0x1002D)
 BINARY_FIELDS = (2, *M4RIE_FIELDS, 0x100008299)
+
+
+class FieldFamily(Enum):
+    PRIME = "--rect"
+    BINARY = "--rect-binary"
 
 
 def binary_product(a, b, polynomial):
@@ -50,18 +56,18 @@ def scalar_product(a, b, field, m, k, n, binary):
     return tuple(product)
 
 
-def grid(rust, mode, invoke=run):
-    listed = [integers(line, ",") for line in invoke(rust, mode + "-list")]
-    fields = BINARY_FIELDS if mode == "--rect-binary" else (*SHARED_PRIMES, 31)
+def grid(rust, family, invoke=run):
+    listed = [integers(line, ",") for line in invoke(rust, family.value + "-list")]
+    fields = BINARY_FIELDS if family is FieldFamily.BINARY else (*SHARED_PRIMES, 31)
     expected = {(field, 1024, 1024, n) for field in fields for n in (8, 32)}
     if len(listed) != len(expected) or {cell[:4] for cell in listed} != expected:
         raise ValueError(f"unexpected paired grid: {listed}")
     return listed
 
 
-def fixtures(rust, mode, listed, invoke=run):
-    binary = mode == "--rect-binary"
-    for full, fixture in zip(listed, invoke(rust, mode + "-smoke"), strict=True):
+def fixtures(rust, family, listed, invoke=run):
+    binary = family is FieldFamily.BINARY
+    for full, fixture in zip(listed, invoke(rust, family.value + "-smoke"), strict=True):
         descriptor = fixture.split(",")
         case = tuple(map(int, descriptor[:6]))
         field, m, k, n, _, _ = case
@@ -97,13 +103,13 @@ def seeded_fixture(case, binary):
     return a, b, scalar_product(a, b, field, m, k, n, binary)
 
 
-def check(rust, references_by_field, binary, invoke=run):
-    mode = "--rect-binary" if binary else "--rect"
-    for _, (case, expected) in fixtures(rust, mode, grid(rust, mode, invoke), invoke):
+def check(rust, references_by_field, family, invoke=run):
+    binary = family is FieldFamily.BINARY
+    for _, (case, expected) in fixtures(rust, family, grid(rust, family, invoke), invoke):
         field, m, k, n, _, _ = case
         references = references_by_field.get(field, ())
         for reference in references:
-            matrices = tuple(integers(row) for row in invoke(reference, mode + "-smoke", *case))
+            matrices = tuple(integers(row) for row in invoke(reference, family.value + "-smoke", *case))
             if matrices != expected:
                 raise ValueError(f"{reference} and gf2 entries differ: {case}")
         label = f"binary modulus {field:#x}" if binary else f"GF({field})"
@@ -125,10 +131,10 @@ if __name__ == "__main__":
     prime_references = dict.fromkeys(SHARED_PRIMES, primes)
     if args.fflas:
         prime_references[31] = (args.fflas,)
-    check(args.rust, prime_references, False)
+    check(args.rust, prime_references, FieldFamily.PRIME)
     binary = {
         2: list(filter(None, (args.m4ri,))),
         **dict.fromkeys(M4RIE_FIELDS, list(filter(None, (args.m4rie,)))),
         0x100008299: list(filter(None, (args.ntl,))),
     }
-    check(args.rust, binary, True)
+    check(args.rust, binary, FieldFamily.BINARY)
