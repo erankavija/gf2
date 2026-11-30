@@ -392,13 +392,13 @@ mod tests {
         // callback, which returns once `release` sends or drops.
         let status = unsafe { hipLaunchHostFunc(busy.as_raw(), hold, held.cast()) };
         assert_eq!(status, 0, "hipLaunchHostFunc");
-        let picked_drained = (0..4).any(|_| {
-            std::ptr::eq(
-                pool.acquire_idle()
-                    .expect("idle acquisition must not error"),
-                drained,
-            )
-        });
+        // The first acquisition of a fresh pool starts its probe at stream 0,
+        // the held one, so round-robin alone would return the busy stream.
+        let picked_drained = std::ptr::eq(
+            pool.acquire_idle()
+                .expect("idle acquisition must not error"),
+            drained,
+        );
         let still_busy = !busy.is_idle().expect("query held stream");
         // While `busy` is held, null-stream work queued by another thread
         // cannot complete, so a dependency it added to `drained` persists;
