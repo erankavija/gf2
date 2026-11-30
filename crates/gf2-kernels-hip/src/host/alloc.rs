@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ptr;
 
+use crate::host::completion::{self, Allocation};
 use crate::host::streams::HipStream;
 use crate::{ffi, HipError, HIP_ERROR_OUT_OF_MEMORY};
 
@@ -102,7 +103,8 @@ pub(crate) fn restore_device(prev: i32) -> i32 {
 
 /// An RAII device allocation of `len` values of type `T`.
 ///
-/// The allocation is made by `hipMalloc` and freed by `hipFree` on drop. `T`
+/// The allocation is made by `hipMalloc` and freed by `hipFree` on drop, unless
+/// a safe stream path of this crate retained it after a failed stream wait. `T`
 /// must be `Copy` and plain-old-data (no destructor is run on device elements;
 /// the host never constructs a `T` in the device buffer).
 pub struct DeviceBuffer<T> {
@@ -231,6 +233,15 @@ impl<T> DeviceBuffer<T> {
         self.ptr
     }
 
+    /// The allocation tracked during stream work; `None` when
+    /// empty.
+    pub(crate) fn allocation(&self) -> Option<Allocation> {
+        (!self.ptr.is_null()).then_some(Allocation::Device {
+            device_id: self.device_id,
+            address: self.ptr as usize,
+        })
+    }
+
     /// Copies `src` (host) into this device buffer (synchronous H2D).
     ///
     /// # Panics
@@ -239,11 +250,13 @@ impl<T> DeviceBuffer<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`HipError::Hip`] on memcpy failure.
+    /// Returns [`HipError::Hip`] on memcpy failure. If a stream wait
+    /// permanently retained this allocation, returns that wait error.
     pub fn copy_from_host(&self, src: &[T]) -> Result<(), HipError>
     where
         T: Copy,
     {
+        completion::ensure_unretained([self.allocation()])?;
         assert!(
             src.len() <= self.len,
             "DeviceBuffer::copy_from_host: src.len() {} > buffer len {}",
@@ -269,11 +282,13 @@ impl<T> DeviceBuffer<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`HipError::Hip`] on memcpy failure.
+    /// Returns [`HipError::Hip`] on memcpy failure. If a stream wait
+    /// permanently retained this allocation, returns that wait error.
     pub fn copy_to_host(&self, dst: &mut [T]) -> Result<(), HipError>
     where
         T: Copy,
     {
+        completion::ensure_unretained([self.allocation()])?;
         assert!(
             dst.len() <= self.len,
             "DeviceBuffer::copy_to_host: dst.len() {} > buffer len {}",
@@ -296,15 +311,11 @@ impl<T> DeviceBuffer<T> {
     ///
     /// # Safety
     ///
-    /// The HIP runtime reads `src` and writes this buffer until the copy
-    /// completes, which a later [`HipStream::synchronize`] on `stream`
-    /// establishes. Until then:
-    ///
-    /// - the host does not write `src`;
-    /// - `src` and `self` are dropped only on a thread whose current HIP
-    ///   device is `stream.device_id()`. `hipHostFree` and `hipFree` are
-    ///   documented to perform an implicit `hipDeviceSynchronize`, which then
-    ///   completes the copy before the memory is released.
+    /// Keep both owners alive until [`HipStream::synchronize`] succeeds on
+    /// `stream`. Until then, exclude writes to `src` and unordered reads or
+    /// writes to this device buffer. If completion cannot be confirmed, leak
+    /// both owning buffers (for example with [`std::mem::forget`]) and never
+    /// access their storage again, including through outstanding pointers.
     ///
     /// # Panics
     ///
@@ -337,6 +348,10 @@ impl<T> DeviceBuffer<T> {
         // `src` unwritten until the copy completes.
         let code =
             unsafe { ffi::hip_memcpy_h2d_async(self.ptr, src.as_ptr(), bytes, stream.as_raw()) };
+        #[cfg(all(test, feature = "hip"))]
+        if code == 0 {
+            completion::seam::copied(stream, [self.allocation(), src.allocation()])?;
+        }
         crate::check_hip(code, "hipMemcpyAsync H2D")
     }
 
@@ -345,15 +360,11 @@ impl<T> DeviceBuffer<T> {
     ///
     /// # Safety
     ///
-    /// The HIP runtime reads this buffer and writes `dst` until the copy
-    /// completes, which a later [`HipStream::synchronize`] on `stream`
-    /// establishes. Until then:
-    ///
-    /// - the host neither reads nor writes `dst`;
-    /// - `dst` and `self` are dropped only on a thread whose current HIP
-    ///   device is `stream.device_id()`. `hipHostFree` and `hipFree` are
-    ///   documented to perform an implicit `hipDeviceSynchronize`, which then
-    ///   completes the copy before the memory is released.
+    /// Keep both owners alive until [`HipStream::synchronize`] succeeds on
+    /// `stream`. Until then, exclude host reads and writes to `dst` and
+    /// unordered writes to this device buffer. If completion cannot be
+    /// confirmed, leak both owning buffers (for example with [`std::mem::forget`])
+    /// and never access their storage again, including through outstanding pointers.
     ///
     /// # Panics
     ///
@@ -392,13 +403,22 @@ impl<T> DeviceBuffer<T> {
                 stream.as_raw(),
             )
         };
+        #[cfg(all(test, feature = "hip"))]
+        if code == 0 {
+            completion::seam::copied(stream, [self.allocation(), dst.allocation()])?;
+        }
         crate::check_hip(code, "hipMemcpyAsync D2H")
     }
 }
 
 impl<T> Drop for DeviceBuffer<T> {
     fn drop(&mut self) {
-        if !self.ptr.is_null() {
+        if let Some(allocation) = self.allocation() {
+            if completion::ensure_unretained([Some(allocation)]).is_err() {
+                return;
+            }
+            #[cfg(all(test, feature = "hip"))]
+            completion::seam::record_free(allocation);
             // SAFETY: `self.ptr` was allocated by `hip_malloc` in `new` and is
             // freed exactly once here (Drop runs once). Return code ignored —
             // no recovery during teardown.
@@ -421,7 +441,9 @@ unsafe impl<T: Send> Send for DeviceBuffer<T> {}
 /// An RAII page-locked (pinned) host allocation of `len` values of `T`.
 ///
 /// Pinned host memory enables asynchronous, overlap-capable `hipMemcpyAsync`
-/// transfers. Allocated by `hipHostMalloc`, freed by `hipHostFree` on drop.
+/// transfers. Allocated by `hipHostMalloc`, freed by `hipHostFree` on drop
+/// unless a safe stream path of this crate retained it after a failed stream
+/// wait.
 pub struct PinnedHostBuffer<T> {
     ptr: *mut T,
     len: usize,
@@ -511,9 +533,22 @@ impl<T: Copy + Default> PinnedHostBuffer<T> {
     }
 }
 
+impl<T> PinnedHostBuffer<T> {
+    /// The allocation tracked during stream work; `None` when
+    /// empty.
+    pub(crate) fn allocation(&self) -> Option<Allocation> {
+        (!self.ptr.is_null()).then_some(Allocation::PinnedHost(self.ptr as usize))
+    }
+}
+
 impl<T> Drop for PinnedHostBuffer<T> {
     fn drop(&mut self) {
-        if !self.ptr.is_null() {
+        if let Some(allocation) = self.allocation() {
+            if completion::ensure_unretained([Some(allocation)]).is_err() {
+                return;
+            }
+            #[cfg(all(test, feature = "hip"))]
+            completion::seam::record_free(allocation);
             // SAFETY: `self.ptr` was allocated by `hipHostMalloc` in `new` and
             // is freed exactly once here. The elements are `Copy`, so no
             // per-element drop is required.
@@ -592,21 +627,74 @@ mod tests {
         }
         let dev = DeviceBuffer::<f32>::new(n, 0).expect("device buffer");
         let mut d2h = PinnedHostBuffer::<f32>::new(n, 0).expect("pinned out");
-        // SAFETY: neither staging buffer is touched before the synchronize
-        // below, and every buffer is dropped on this thread, whose current
-        // device is the one `stream` was created on.
+        let pending = completion::StreamCompletion::new(
+            &stream,
+            [dev.allocation(), h2d.allocation(), d2h.allocation()],
+        );
+        // SAFETY: pending waits or retains both endpoints even on unwind;
+        // the host accesses staging only after successful completion.
         unsafe {
             dev.copy_from_pinned_async(&h2d, &stream)
                 .expect("async H2D");
             dev.copy_to_pinned_async(&mut d2h, &stream)
                 .expect("async D2H");
         }
-        stream.synchronize().expect("drain stream");
+        pending.complete().expect("drain stream");
         assert_eq!(
             h2d.as_slice(),
             d2h.as_slice(),
             "staged async round-trip must preserve the payload"
         );
+    }
+
+    /// Queues AWGN kernels on a stream of the calling thread's device, frees a
+    /// device and a pinned buffer of that device on a thread bound to
+    /// `free_device`, and returns whether the stream was busy before the frees
+    /// and idle after them. The queued work does not touch the freed buffers.
+    fn free_on_bound_thread_during_pending_work(free_device: i32) -> (bool, bool) {
+        let stream = HipStream::new().expect("create stream");
+        let device_id = stream.device_id();
+        let device = DeviceBuffer::<u32>::new(1 << 10, device_id).expect("device buffer");
+        let pinned = PinnedHostBuffer::<u32>::new(1 << 10, device_id).expect("pinned buffer");
+        let samples = 1 << 24;
+        let gen = crate::GpuChaChaAwgn::new(7, device_id, samples).expect("build generator");
+        for launch in 0..8u128 {
+            gen.enqueue_noise_samples(launch * samples as u128 * 4, samples, &stream)
+                .expect("enqueue noise kernel");
+        }
+        let busy_before = !stream.is_idle().expect("query stream");
+        std::thread::spawn(move || {
+            select_device(free_device).expect("bind the freeing thread");
+            drop((device, pinned));
+        })
+        .join()
+        .expect("free on the bound thread");
+        let idle_after = stream.is_idle().expect("query stream");
+        stream.synchronize().expect("drain stream");
+        eprintln!(
+            "free on device {free_device} against a stream on device {device_id}: \
+             busy before = {busy_before}, idle after = {idle_after}"
+        );
+        (busy_before, idle_after)
+    }
+
+    /// Whether a free on a thread bound to another device synchronizes the
+    /// stream; meaningful only when the stream was still busy at the free.
+    #[test]
+    #[ignore = "external: requires two HIP devices"]
+    fn test_free_on_thread_bound_to_other_device_synchronizes_stream() {
+        let mut device_count = 0;
+        // SAFETY: `device_count` is a valid writable out-pointer.
+        crate::check_hip(
+            unsafe { ffi::hip_device_get_count(&mut device_count) },
+            "hipGetDeviceCount",
+        )
+        .expect("query HIP device count");
+        assert!(device_count >= 2, "requires HIP devices 0 and 1");
+        let (busy_before, idle_after) = free_on_bound_thread_during_pending_work(1);
+        if busy_before {
+            assert!(idle_after, "a cross-device free left the stream busy");
+        }
     }
 
     #[test]

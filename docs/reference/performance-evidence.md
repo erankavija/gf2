@@ -10,7 +10,7 @@ A comparison uses the reference's fastest configuration at matched output
 
 A result is a run inside the benchmark window, which exports
 `GF2_BENCH_WINDOW=1`. Each entry's **Output** line states what its harness
-prints, where it writes below `target/`, and its behavior outside a window.
+prints, where it writes, and its behavior outside a window.
 Each harness's README states its timing method and statistic.
 Each command is a queue line's command, run from the root of a worktree at the
 revision under test. Comparator trees and input bundles are staged outside the
@@ -21,11 +21,11 @@ harness end to end.
 
 ## Reference builds
 
-Each reference is built from its release source under the staging directory,
-either once into a prefix or by the comparison binary's build as the table
-states, and used by every entry that names it. The options below make each
-the reference's fastest build on the host; a host with another instruction set
-rebuilds with the same options.
+The table identifies the builds each comparison uses, including installed
+packages and clients compiled by the harness. The options make each the
+reference's fastest build on the host; a host with another instruction set
+rebuilds with the same options. Where a harness compares several
+configurations of one reference, it selects the fastest checked one per cell.
 
 | Reference | Build options | Backend selection |
 |---|---|---|
@@ -36,8 +36,19 @@ rebuilds with the same options.
 | ISA-L | `./configure --disable-static CFLAGS="-O3 -march=native -fPIC"`, assembled with NASM 2.16.03 | The multibinary entry point `gf_vect_mad` selects among its SSE, AVX, AVX2 and AVX-512 variants, GFNI ones included, by CPUID at load |
 | M4RI | `./configure --disable-static CFLAGS="-O3 -march=native -fPIC"`; SSE2 enabled, OpenMP off | The library's SSE2 kernels |
 | M4RIE | `./configure --disable-static --with-m4ri=<the M4RI prefix> CFLAGS="-O3 -march=native -fPIC"` | The three multiplication routines named by the entry that uses it |
+| FLINT 3.6.0 | Installed system library or native `--enable-shared --disable-static --enable-pthread --enable-assembly --enable-avx2` with `-O3 -march=native`, OpenBLAS and required `fft_small` detection. Both C11 clients use `-O3 -march=native` | Eligible `fq_nmod`, `fq_zech` and `fq` configurations with automatic selection or forced KS or classical GEMM. The system `fq_nmod` dense conversion serves as the sparse RREF fallback |
+| NTL 11.6.0 | Installed system library or native `SHARED=on NATIVE=on NTL_GMP_LIP=on NTL_GF2X_LIB=on NTL_THREADS=on NTL_THREAD_BOOST=on CXXFLAGS=-O3` with system GMP and gf2x prefixes. Both C++17 clients use `-O3 -march=native` | Eligible `zz_pE` and `ZZ_pE` configurations |
+| LinBox 1.7.1 with Givaro 4.2.2 | System libraries. C++17 clients use `-O3 -march=native` and OpenBLAS. Dense clients use `pkg-config` flags, with sequential and `-fopenmp` builds. The sparse client uses `-fopenmp -DDISABLE_COMMENTATOR` | Eligible `MatrixDomain`, Toom–Cook and sparse configurations |
+| fflas-ffpack 2.5.0 with Givaro 4.2.2 | System libraries and the same dense and sparse client options as LinBox | Eligible Classic `fgemm` and CSR sparse configurations |
 
 ISA-L, M4RI and M4RIE install into one prefix, `$GF2_EXT_ROOT/6c6b09b1/prefix`.
+
+For $\mathrm{GF}(p^n)$, the driver selects the fastest checked reference
+configuration as the denominator for each workload and worker budget.
+The core-set budget includes each reference at one worker and at the size
+of the CPU set. The client and native library options are defined by the
+[client build script](../../experiments/gfpn-compare/ext/build.sh) and
+[reference staging script](../../experiments/gfpn-compare/ext/stage-references.sh).
 
 ## Comparisons
 
@@ -224,6 +235,33 @@ ISA-L, M4RI and M4RIE install into one prefix, `$GF2_EXT_ROOT/6c6b09b1/prefix`.
   ```sh
   GF256_BASELINE_PREFIX="$GF2_EXT_ROOT/6c6b09b1/prefix" GF256_BASELINE_CORE=8 \
       bash experiments/gf256-baselines/run.sh
+  ```
+
+<a id="gfpn-matrix-operations"></a>
+
+### $\mathrm{GF}(p^n)$ matrix operations against FLINT, NTL, LinBox and fflas-ffpack
+
+- **Issue:** @/issue/47c1538f records the measured values.
+- **Reference:** FLINT and NTL, plus LinBox and fflas-ffpack with Givaro,
+  built as in [Reference builds](#reference-builds). The driver checks
+  reference outputs against the gf2 arm before admitting configurations
+  to paired rounds. PLE checks rank and reconstruction with valid factors.
+  Sparse RREF uses the labelled FLINT fallback when eligible. The candidate
+  configurations are in [`arms.json`](../../experiments/gfpn-compare/arms.json).
+- **gf2 path:** `gfpn-gf2-arm` certifies each `ConstQuotient` presentation and
+  calls the shipped dense and sparse matrix APIs with default settings on
+  pre-imported operands. The `parallel` and `test-support` features are enabled.
+- **Harness:** [`experiments/gfpn-compare/`](../../experiments/gfpn-compare/README.md)
+  defines the workload grid, worker budgets and reference selection. Set
+  `GF2_EXT_ROOT` to the reference staging root.
+- **Output:** Each snapshot appends to `<snapshot>/execution.jsonl` under
+  `GF2_GFPN_COMPARE_OUT`. The runner refuses `window` without
+  `GF2_BENCH_WINDOW=1`. Outside a window, `indicate` runs one cell with
+  prebuilt release binaries.
+- **Command:**
+
+  ```sh
+  bash experiments/gfpn-compare/run.sh window <snapshot> --deadline-s <N>
   ```
 
 <a id="f3-permanent-batched-avx2"></a>
