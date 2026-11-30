@@ -400,8 +400,9 @@ def clean_container(identifier, interrupted):
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
-def capture_container(image, binary, args, budget, deadline):
-    executable = Path(binary).resolve(strict=True)
+def capture_container(image, binary, args, budget, deadline, *, in_image=False):
+    """Run a host executable mounted read-only, or with ``in_image`` a program of the image."""
+    executable = None if in_image else Path(binary).resolve(strict=True)
     name = "gf2-ref-window-" + uuid.uuid4().hex
     identifier = name
     interrupted = True
@@ -412,11 +413,11 @@ def capture_container(image, binary, args, budget, deadline):
     create = [
         "podman", "create", "--pull=never", "--network=none", "--read-only",
         "--name", name, "--timeout", str(max(1, math.ceil(budget))),
-        "--mount", f"type=bind,src={executable.parent},target=/qualified,ro",
+        *(() if in_image else ("--mount", f"type=bind,src={executable.parent},target=/qualified,ro")),
         "--env", "OPENBLAS_NUM_THREADS=1", "--env", "OMP_NUM_THREADS=1",
         "--env", "RAYON_NUM_THREADS=1", "--env", f"GF2_REFERENCE_BUDGET_S={budget:g}",
         "--entrypoint", "/usr/bin/timeout", image, "--kill-after=0.1s", f"{inside:g}s",
-        "/usr/bin/taskset", "-c", cpus, f"/qualified/{executable.name}", *args,
+        "/usr/bin/taskset", "-c", cpus, binary if in_image else f"/qualified/{executable.name}", *args,
     ]
     try:
         status, cid, error = capture(create, deadline)
@@ -660,6 +661,7 @@ def advance_dense_seeds(plan, probe, budget, image):
 
 
 BUILD_RECORD = "/usr/local/share/gf2-reference-build.txt"
+RECORD_ABSENT = 3
 
 
 def containerfile():
@@ -672,15 +674,17 @@ def default_build():
 
 
 def resolve_build(image, budget):
-    """The image's recorded build arguments over the defaults; images built
-    before the record existed are pinned builds."""
+    """The image's recorded build arguments over the defaults. An image without
+    the record predates it and is a pinned build; any other read error fails."""
     build = default_build()
-    status, output = checked_run(
-        ["podman", "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "/bin/cat",
-         image, BUILD_RECORD], budget,
+    code, output, error = capture_container(
+        image, "/bin/sh", ["-c", f"test -f {BUILD_RECORD} || exit {RECORD_ABSENT}; cat {BUILD_RECORD}"],
+        budget, time.monotonic() + budget, in_image=True,
     )
-    if status is Status.OK and output:
+    if code == 0:
         build.update(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    elif code != RECORD_ABSENT:
+        raise ValueError(f"cannot read the build record of image {image}: {error.strip() or code}")
     return build
 
 
@@ -690,45 +694,58 @@ def print_build(image, build=None):
     build = defaults if build is None else build
     pinned = all(build.get(key, "") == value for key, value in defaults.items())
     flags = dict(re.findall(r'^ENV (CFLAGS|CXXFLAGS)="([^"]+)"$', recipe, re.MULTILINE))
+    image_flags = f"CFLAGS={flags['CFLAGS']!r} CXXFLAGS={flags['CXXFLAGS']!r}"
     openblas, = re.findall(r"\blibopenblas-dev=(\S+)", recipe)
-    if pinned:
-        lines = [f"# comparison against the pinned build (image {image}, Containerfile), a weaker configuration "
-                 "for NTL (its own -O2), FLINT (the image's CFLAGS replace its own -march and nmod unrolling) "
-                 "and GMP (Debian's generic build)"]
-    else:
-        changed = " ".join(f"{key}={build[key]!r}" for key in sorted(build) if build[key] != defaults.get(key, ""))
-        lines = [f"# comparison against a candidate build (image {image}, Containerfile, {changed})"]
-    libraries = [("givaro", "GIVARO"), *((lib.native_name, lib.value.upper()) for lib in DENSE)]
-    for name, key in libraries:
-        version = build[f"{key}_VERSION"]
+    debian_gmp, = re.findall(r"\blibgmp-dev=(\S+)", recipe)
+    rows, weaker = [], []
+    for name, key, lib in [("givaro", "GIVARO", None), *((lib.native_name, lib.value.upper(), lib) for lib in DENSE)]:
         blocks = [
             block for block in re.findall(rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&&(.*?)&& make ", recipe)
             if "./configure " in block
         ]
-        if key == Library.NTL.name:
+        if lib is Library.NTL:
             # the second NTL build serves the GF2X benchmark, not the matrix drivers
             blocks = [block for block in blocks if " PREFIX=/usr/local " in block]
         block, = blocks
-        options = re.sub(r"\$\{(\w+)\}", lambda m: build.get(m.group(1), ""),
+        options = re.sub(r"\$\{(\w+)\}", lambda match: build.get(match.group(1), ""),
                          block.split("./configure ", 1)[1].strip().rstrip('"'))
-        configure = shlex.join(shlex.split(options))
+        arguments = shlex.split(options)
         blas = "none"
-        if "--with-blas-libs=" in configure:
-            packages = build.get("REFERENCE_BLAS_PACKAGES", "")
-            blas = f"OpenBLAS {openblas}" if not packages else packages
-            blas += f" via {build['FFLAS_BLAS_LIBS']}" if build["FFLAS_BLAS_LIBS"] != "-lopenblas" else ""
-        if key == "FLINT" and "--with-blas" in shlex.split(configure):
-            blas = f"OpenBLAS {openblas}"
-        if key == "NTL":
-            compiler = next((arg.split("=", 1)[1] for arg in shlex.split(options) if arg.startswith("CXXFLAGS=")),
-                            "NTL defaults")
-            compile_flags = f"CXXFLAGS={compiler!r}"
-        elif key == "FLINT" and build.get("FLINT_OWN_FLAGS"):
-            compile_flags = "CFLAGS='chosen by FLINT configure'"
-        else:
-            compile_flags = f"CFLAGS={flags['CFLAGS']!r} CXXFLAGS={flags['CXXFLAGS']!r}"
-        lines.append(f"# {name} {version} {compile_flags} BLAS={blas!r} configure={configure!r}")
-    print("\n".join(lines), flush=True)
+        if any(arg.startswith("--with-blas-libs=") for arg in arguments) or (
+            lib is Library.FLINT and "--with-blas" in arguments
+        ):
+            packages = build.get("REFERENCE_BLAS_PACKAGES") or build.get("OPENBLAS_SOURCE_VERSION")
+            blas = packages or f"OpenBLAS {openblas}"
+            if lib is not Library.FLINT and build["FFLAS_BLAS_LIBS"] != defaults["FFLAS_BLAS_LIBS"]:
+                blas += f" via {build['FFLAS_BLAS_LIBS']}"
+        compile_flags = image_flags
+        if lib is Library.NTL:
+            ntl = next((arg.split("=", 1)[1] for arg in arguments if arg.startswith("CXXFLAGS=")), None)
+            compile_flags = f"CXXFLAGS={ntl!r}" if ntl else "CXXFLAGS='NTL defaults' NATIVE=on (-march=native)"
+            if ntl is None:
+                weaker.append("NTL (its configure receives no CXXFLAGS argument)")
+        elif lib is Library.FLINT:
+            if build.get("FLINT_OWN_FLAGS"):
+                compile_flags = "CFLAGS='chosen by FLINT configure'"
+            else:
+                weaker.append("FLINT (the image's CFLAGS replace the flags its configure chooses)")
+        rows.append(f"# {name} {build[f'{key}_VERSION']} {compile_flags} BLAS={blas!r} "
+                    f"configure={shlex.join(arguments)!r}")
+    if build.get("GMP_SOURCE_VERSION"):
+        rows.append(f"# gmp {build['GMP_SOURCE_VERSION']} {image_flags} built for the host "
+                    "configure='--prefix=/usr/local --enable-cxx --disable-static'")
+    else:
+        rows.append(f"# gmp {debian_gmp} Debian package libgmp-dev")
+        weaker.append(f"GMP (the Debian package libgmp-dev={debian_gmp})")
+    if pinned:
+        label = f"# comparison against the pinned build (image {image}, Containerfile)"
+    else:
+        changed = " ".join(f"{key}={build[key]!r}" for key in sorted(build) if build[key] != defaults.get(key, ""))
+        label = f"# comparison against a candidate build (image {image}, Containerfile, {changed})"
+    if weaker:
+        label += ", a weaker configuration for " + (
+            weaker[0] if len(weaker) == 1 else ", ".join(weaker[:-1]) + " and " + weaker[-1])
+    print("\n".join([label, *rows]), flush=True)
 
 
 def print_plan(rectangles, dense, budget, image, build=None):

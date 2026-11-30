@@ -307,6 +307,10 @@ RUN curl -fsSL -o /tmp/flint.tar.gz \
  && rm -rf /tmp/flint-${FLINT_VERSION} /tmp/flint.tar.gz
 # === flint end ===
 
+# The drivers built in this image link the same BLAS as FFLAS-FFPACK and LinBox
+# (benchmarks/reference/Makefile reads BLAS_LIBS from the environment).
+ENV BLAS_LIBS="${FFLAS_BLAS_LIBS}"
+
 # Refresh the loader cache so the freshly installed shared libs are picked up,
 # and record the build configuration.
 RUN ldconfig \
