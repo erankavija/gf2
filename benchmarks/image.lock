@@ -141,3 +141,21 @@ source  = "debian-bookworm-apt:libopenblas-serial-dev"
 version = "0.9.0-1"
 source  = "debian-bookworm-apt:libblis-serial-dev"
 # === candidate builds end ===
+
+# === candidate sources begin ===
+# GMP 6.3.0 (GMP_SOURCE_VERSION/GMP_SOURCE_SHA256): gmplib.org publishes no
+# checksum; the tarball's detached signature (.sig) verifies against the
+# release key whose fingerprint https://gmplib.org/ lists,
+# 343C 2FF0 FBEE 5EC2 EDBE  F399 F359 9FF8 28C6 7298.
+[libs.gmp-candidate]
+version = "6.3.0"
+source  = "https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz"
+sha256  = "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898"
+
+# OpenBLAS 0.3.34 (OPENBLAS_SOURCE_VERSION/OPENBLAS_SOURCE_SHA256): sha256 as
+# the GitHub release asset's published digest.
+[libs.openblas-candidate]
+version = "0.3.34"
+source  = "https://github.com/OpenMathLib/OpenBLAS/releases/download/v0.3.34/OpenBLAS-0.3.34.tar.gz"
+sha256  = "cd7e129868320cc2d033afa920e31202dfe0b8066a5b66661900ccc0f197dfed"
+# === candidate sources end ===

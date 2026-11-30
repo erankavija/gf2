@@ -78,6 +78,38 @@ RUN if [ -n "${REFERENCE_BLAS_PACKAGES}" ]; then \
      && rm -rf /var/lib/apt/lists/*; \
     fi
 
+# Host-native GMP from source into /usr/local, ahead of Debian's generic
+# libgmp-dev for every library built after it; empty keeps Debian's GMP.
+ARG GMP_SOURCE_VERSION=
+ARG GMP_SOURCE_SHA256=
+RUN if [ -n "${GMP_SOURCE_VERSION}" ]; then \
+        curl -fsSL -o /tmp/gmp.tar.xz https://gmplib.org/download/gmp/gmp-${GMP_SOURCE_VERSION}.tar.xz \
+     && echo "${GMP_SOURCE_SHA256}  /tmp/gmp.tar.xz" | sha256sum -c - \
+     && tar -C /tmp -xf /tmp/gmp.tar.xz \
+     && cd /tmp/gmp-${GMP_SOURCE_VERSION} \
+     && ./configure --prefix=/usr/local --enable-cxx --disable-static \
+     && make -j"$(nproc)" \
+     && make check \
+     && make install \
+     && ldconfig \
+     && rm -rf /tmp/gmp-${GMP_SOURCE_VERSION} /tmp/gmp.tar.xz; \
+    fi
+
+# Single-threaded OpenBLAS from source for this host into /opt/openblas;
+# FFLAS_BLAS_LIBS then links it. Empty keeps the pinned Debian OpenBLAS.
+ARG OPENBLAS_SOURCE_VERSION=
+ARG OPENBLAS_SOURCE_SHA256=
+RUN if [ -n "${OPENBLAS_SOURCE_VERSION}" ]; then \
+        curl -fsSL -o /tmp/openblas.tar.gz \
+            https://github.com/OpenMathLib/OpenBLAS/releases/download/v${OPENBLAS_SOURCE_VERSION}/OpenBLAS-${OPENBLAS_SOURCE_VERSION}.tar.gz \
+     && echo "${OPENBLAS_SOURCE_SHA256}  /tmp/openblas.tar.gz" | sha256sum -c - \
+     && tar -C /tmp -xf /tmp/openblas.tar.gz \
+     && cd /tmp/OpenBLAS-${OPENBLAS_SOURCE_VERSION} \
+     && make -j"$(nproc)" USE_THREAD=0 USE_OPENMP=0 NO_FORTRAN=1 \
+     && make PREFIX=/opt/openblas NO_FORTRAN=1 install \
+     && rm -rf /tmp/OpenBLAS-${OPENBLAS_SOURCE_VERSION} /tmp/openblas.tar.gz; \
+    fi
+
 ENV CFLAGS="-O3 -march=native -fPIC"
 ENV CXXFLAGS="-O3 -march=native -fPIC -std=c++17"
 ENV LDFLAGS=""
@@ -279,6 +311,8 @@ RUN curl -fsSL -o /tmp/flint.tar.gz \
 # and record the build configuration.
 RUN ldconfig \
  && printf '%s\n' \
+        "GMP_SOURCE_VERSION=${GMP_SOURCE_VERSION}" \
+        "OPENBLAS_SOURCE_VERSION=${OPENBLAS_SOURCE_VERSION}" \
         "REFERENCE_BLAS_PACKAGES=${REFERENCE_BLAS_PACKAGES}" \
         "FFLAS_BLAS_LIBS=${FFLAS_BLAS_LIBS}" \
         "M4RI_CONFIGURE_OPTIONS=${M4RI_CONFIGURE_OPTIONS}" \
