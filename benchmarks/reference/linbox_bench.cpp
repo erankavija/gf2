@@ -1,33 +1,13 @@
 // benchmarks/reference/linbox_bench.cpp
 //
-// Reference reproducibility harness for LinBox 1.7.1 over GF(p), targeting
-// the cells where fflas-ffpack does not expose a directly comparable
-// solution-level API: `charpoly`, `minpoly`, and `solve`. Emits a CSV
-// stream on stdout with the schema documented in benchmarks/README.md:
+// Reference reproducibility harness for LinBox 1.7.1 over GF(p). Timing
+// rows use the CSV schema documented in benchmarks/README.md:
 //
 //   lib,operation,field,m,k,n,rank_regime,seed,wall_ns,throughput_ops
 //
-// Operations covered (dense exact linear algebra; sparse / spmv are out of scope for this story):
-//
-//   * charpoly  — uniform regime, n in {64, 256}.
-//   * minpoly   — uniform regime, n in {64, 256}.
-//   * solve     — uniform + deficient regimes, n in {64, 256, 1024}.
-//
-// LinBox's strength is the high-level `solutions/` API (`charpoly`,
-// `minpoly`, `solve`), where it dispatches to algorithm variants —
-// dense Krylov, Wiedemann, Berlekamp-Massey, blackbox — chosen by
-// `Method::Auto`. Because the matrices we feed are dense, `Method::Auto`
-// dispatches to the dense path; we record the algorithm class via the
-// CSV `lib` column ("linbox") rather than per-cell because the dispatch
-// is determined by `(field, n)` and is implicit in the reproducibility
-// contract.
-//
-// Determinism: every (op, size, regime) cell is seeded via the shared
-// gf2_bench_splitmix64 / gf2_bench_derive_seed helpers in
-// reference/seed_helpers.h, identical to the fflas harness. For
-// algorithms that internally use a Las-Vegas RNG (Wiedemann/probabilistic
-// minpoly), we pass a Givaro::ModularRandIter seeded with the same
-// per-cell value so the wall-clock measurement is reproducible.
+// The legacy sweep measures charpoly and minpoly at n = 64, 256, and solve
+// at n = 64, 256, 1024 in uniform and deficient regimes. SplitMix64 fixes
+// the inputs; LinBox constructs its own RNG for the dense polynomial methods.
 //
 // Field choice — only GF(p) under the Givaro::Modular<int64_t> path is
 // covered; Modular<float> for the 8-bit prime mirrors the fflas harness's
@@ -36,19 +16,25 @@
 //
 // CLI:
 //   linbox_bench [--seed N] [--warmup K] [--iters K] [--smoke]
+//   linbox_bench --dense-list
+//   linbox_bench --dense-cell OP PRIME N [--seed N]
 //
+// Dense-cell mode times one invocation without warmup. Singular inputs to
+// invert or solve return 3 without a row. The launcher enforces the deadline.
 // All measurement output goes to stdout; status messages and smoke
 // equality reports go to stderr. `--smoke` skips the timing path and
 // instead asserts the per-operation correctness contract at n=16 for
 // every (op, field, regime) tuple the harness claims to cover; on any
 // failure it exits non-zero with a stderr trace identifying the cell.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -60,6 +46,7 @@
 #include <linbox/solutions/charpoly.h>
 #include <linbox/solutions/minpoly.h>
 #include <linbox/solutions/solve.h>
+#include <linbox/solutions/echelon.h>
 #include <linbox/solutions/methods.h>
 
 // Pull in fflas-ffpack directly for the harness-internal correctness
@@ -69,6 +56,8 @@
 #include <givaro/modular.h>
 #include <fflas-ffpack/fflas/fflas.h>
 
+#include "dense_cell_args.h"
+#include "rect_gemm.h"
 #include "seed_helpers.h"
 
 namespace {
@@ -310,13 +299,8 @@ static void bench_solve(const Field& F,
     // column space of A even at small primes (e.g. GF(7), where a
     // uniform-random A has non-trivial probability of singularity).
     //
-    // LinBox raises `LinboxMathInconsistentSystem` from `solve()` if
-    // the system has no solution, while fflas-ffpack's `FFPACK::Solve`
-    // silently returns the trivial particular solution from PLUQ
-    // pivots. Forcing consistency makes the wall-clock measurement
-    // path-equivalent (both libraries exercise the same elimination
-    // cost) and side-steps the algorithm-defined particular-solution
-    // ambiguity called out in the comparable-semantics requirement (issue 1d6043e8).
+    // The legacy sweep measures a particular solution even when A is
+    // singular. Dense-cell solve requires a unique solution and checks rank.
     {
         typename Field::Element_ptr X0 = FFLAS::fflas_new(F, n);
         fill_uniform_buf(F, X0, n, seed ^ 0xC0DEBABEDEADBEEFULL);
@@ -693,6 +677,119 @@ static int smoke_field(const Field& F,
     return rc;
 }
 
+// Pinned LinBox 1.7.1 implements dense PLUQ and solve through PLUQMatrix
+// (FFPACK::PLUQ and triangular solve), and inversion through FFPACK::Invert2.
+// Its row-echelon wrappers extract the normalized form from the factorization.
+// Dense charpoly delegates to FFPACK::CharPoly: block Krylov recovers factors,
+// tests rank and zero-block conditions, and handles the complementary subspace;
+// on failed preconditioning it retries or falls back to quotient-space LUKrylov.
+// The random choice of basis leaves the product of those factors invariant.
+// Dense minpoly instead returns FFPACK::MinPoly on a random vector. That
+// polynomial may be a proper divisor of the matrix minimal polynomial.
+enum class DenseOp { Pluq, Ref, Rref, Invert, Solve, Charpoly };
+
+struct DenseCell {
+    DenseOp op;
+    const char* name;
+};
+
+static constexpr DenseCell dense_cells[] = {
+    {DenseOp::Pluq, "pluq"},
+    {DenseOp::Ref, "ref"},
+    {DenseOp::Rref, "rref"},
+    {DenseOp::Invert, "invert"},
+    {DenseOp::Solve, "solve"},
+    {DenseOp::Charpoly, "charpoly"}
+};
+
+static int run_dense_cell(const DenseCell& cell, uint64_t p, size_t n, uint64_t seed) {
+    using Field = Givaro::Modular<int64_t>;
+    const Field F(p);
+    LinBox::DenseMatrix<Field> A(F, n, n);
+    fill_uniform_buf(F, A.getPointer(), n * n, seed);
+    uint64_t start = monotonic_ns();
+    uint64_t ns;
+    switch (cell.op) {
+        case DenseOp::Pluq: {
+            LinBox::PLUQMatrix<Field> factors(A);
+            ns = monotonic_ns() - start;
+            break;
+        }
+        case DenseOp::Ref:
+            LinBox::rowEchelonize(A, LinBox::Method::DenseElimination());
+            ns = monotonic_ns() - start;
+            break;
+        case DenseOp::Rref:
+            LinBox::reducedRowEchelonize(A, LinBox::Method::DenseElimination());
+            ns = monotonic_ns() - start;
+            break;
+        case DenseOp::Invert: {
+            LinBox::DenseMatrix<Field> inverse(F, n, n);
+            LinBox::BlasMatrixDomain<Field> domain(F);
+            int nullity;
+            start = monotonic_ns();
+            domain.invin(inverse, A, nullity);
+            if (nullity != 0) return 3;
+            ns = monotonic_ns() - start;
+            break;
+        }
+        case DenseOp::Solve: {
+            LinBox::DenseVector<Field> x(F, n), b(F, n);
+            fill_uniform_buf(F, b.getPointer(), n, seed ^ 0xDEADBEEFCAFEBABEULL);
+            start = monotonic_ns();
+            LinBox::PLUQMatrix<Field> factors(A);
+            if (factors.getRank() != n) return 3;
+            factors.left_solve(x, b);
+            ns = monotonic_ns() - start;
+            break;
+        }
+        case DenseOp::Charpoly: {
+            std::vector<Field::Element> polynomial;
+            LinBox::charpoly(polynomial, A, LinBox::Method::DenseElimination());
+            ns = monotonic_ns() - start;
+            break;
+        }
+    }
+    const double ops = static_cast<double>(n) * n * n;
+    emit_csv("linbox", cell.name, rect_gemm_prime_label(p), n, n, n, "uniform",
+             seed, ns, ops / (static_cast<double>(ns) * 1e-9));
+    return 0;
+}
+
+static int dense_cli(int argc, char** argv) {
+    static constexpr uint64_t primes[] = {7, 251, 65521, 2147483647};
+    if (argc == 2 && std::strcmp(argv[1], "--dense-list") == 0) {
+        for (const auto p : primes)
+            for (const auto& cell : dense_cells)
+                std::printf("%s,%llu,%d\n", cell.name, static_cast<unsigned long long>(p),
+                            DENSE_CELL_MAX_ORDER);
+        return 0;
+    }
+
+    const char* name = nullptr;
+    size_t n = 0;
+    uint64_t p = 0, seed = DENSE_CELL_DEFAULT_SEED;
+    bool seeded = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--dense-cell") == 0 && !name && argc - i >= 4) {
+            name = argv[i + 1];
+            if (!dense_cell_parse(argv[i + 2], argv[i + 3], &p, &n)) return 2;
+            i += 3;
+        } else if (std::strcmp(argv[i], "--seed") == 0 && !seeded && i + 1 < argc) {
+            if (!dense_cell_seed_parse(argv[++i], &seed)) return 2;
+            seeded = true;
+        } else {
+            return 2;
+        }
+    }
+    if (name && std::find(std::begin(primes), std::end(primes), p) != std::end(primes)) {
+        for (const auto& cell : dense_cells)
+            if (std::strcmp(name, cell.name) == 0)
+                return run_dense_cell(cell, p, n, seed);
+    }
+    return 2;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -700,6 +797,15 @@ int main(int argc, char** argv) {
     int warmup = 3;
     int iters  = 5;
     bool smoke = false;
+
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--dense-cell") || !std::strcmp(argv[i], "--dense-list")) {
+            int rc = dense_cli(argc, argv);
+            if (rc == 2) std::fprintf(stderr, "unsupported or malformed LinBox dense cell\n");
+            if (rc == 3) std::fprintf(stderr, "seeded uniform input is singular\n");
+            return rc;
+        }
+    }
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
@@ -761,8 +867,7 @@ int main(int argc, char** argv) {
     //   * solve   : n in {64, 256, 1024} both regimes (matches fflas
     //                                     dense_sizes minus 4096)
     //
-    // n=4096 deferred for solve / charpoly / minpoly per benchmarks/
-    // README.md § Deferred to T2 / T3 — same posture as fflas.
+    // The separate --dense-cell mode runs the advertised 4096 cases.
     const std::vector<size_t> charpoly_sizes = {64, 256};
     const std::vector<size_t> minpoly_sizes  = {64, 256};
     const std::vector<size_t> solve_sizes    = {64, 256, 1024};
