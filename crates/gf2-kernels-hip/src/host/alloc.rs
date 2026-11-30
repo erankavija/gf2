@@ -733,7 +733,10 @@ mod tests {
             "hipGetDeviceCount",
         )
         .expect("query HIP device count");
-        assert!(device_count >= 2, "requires HIP devices 0 and 1");
+        if device_count < 2 {
+            eprintln!("skipped: {device_count} HIP device(s), this test needs two");
+            return;
+        }
         let (busy_before, idle_after) = free_on_bound_thread_during_pending_work(1);
         if busy_before {
             assert!(idle_after, "a cross-device free left the stream busy");
