@@ -818,7 +818,21 @@ fn fp_small_try_gemm_row_panel<const P: u64, const CANONICAL: bool>(
     let Some(fns) = fns else {
         return false;
     };
+    fp_small_gemm_row_panel::<P, CANONICAL>(a, b_t, m, k, n, out, fns.gemm_row_panel_fn);
+    true
+}
 
+#[cfg(any(feature = "simd", feature = "test-support"))]
+#[inline]
+fn fp_small_gemm_row_panel<const P: u64, const CANONICAL: bool>(
+    a: &[Fp<P>],
+    b_t: &[Fp<P>],
+    m: usize,
+    k: usize,
+    n: usize,
+    out: &mut [Fp<P>],
+    row_panel: impl Fn(&[u8], &[u8], usize, usize, u8, &mut [u8]),
+) {
     GEMM_SMALL_A_SCRATCH.with_borrow_mut(|a_u8| {
         GEMM_SMALL_BT_SCRATCH.with_borrow_mut(|bt_u8| {
             GEMM_SMALL_OUT_SCRATCH.with_borrow_mut(|out_u8| {
@@ -845,7 +859,7 @@ fn fp_small_try_gemm_row_panel<const P: u64, const CANONICAL: bool>(
                 for i in 0..m {
                     let a_row = &a_u8[i * k..(i + 1) * k];
                     let out_row = &mut out_u8[i * n..(i + 1) * n];
-                    (fns.gemm_row_panel_fn)(a_row, bt_u8, k, n, P as u8, out_row);
+                    row_panel(a_row, bt_u8, k, n, P as u8, out_row);
                 }
 
                 if let Some(tables) = canonical {
@@ -858,7 +872,31 @@ fn fp_small_try_gemm_row_panel<const P: u64, const CANONICAL: bool>(
             });
         });
     });
-    true
+}
+
+/// Runs the production Montgomery byte packing and unpacking with a supplied
+/// row-panel kernel, so conformance tests can reduce the kernel's chunk cap.
+///
+/// # Panics
+///
+/// Panics if `P` is outside `3..=251` or the slices do not match the row-major
+/// `m × k`, transposed `n × k` and output `m × n` shapes.
+#[cfg(all(feature = "simd", feature = "test-support"))]
+#[doc(hidden)]
+pub fn montgomery_byte_lane_gemm_with<const P: u64>(
+    a: &[Fp<P>],
+    b_t: &[Fp<P>],
+    m: usize,
+    k: usize,
+    n: usize,
+    out: &mut [Fp<P>],
+    row_panel: impl Fn(&[u8], &[u8], usize, usize, u8, &mut [u8]),
+) {
+    assert!(fp_small_enabled::<P>());
+    assert_eq!(m.checked_mul(k), Some(a.len()));
+    assert_eq!(n.checked_mul(k), Some(b_t.len()));
+    assert_eq!(m.checked_mul(n), Some(out.len()));
+    fp_small_gemm_row_panel::<P, false>(a, b_t, m, k, n, out, row_panel);
 }
 
 /// Runs byte-lane GEMM with both operands in canonical bytes. Returns `false`
