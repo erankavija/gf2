@@ -818,7 +818,11 @@ fn fp_small_try_gemm_row_panel<const P: u64, const CANONICAL: bool>(
     let Some(fns) = fns else {
         return false;
     };
-    fp_small_gemm_row_panel::<P, CANONICAL>(a, b_t, m, k, n, out, fns.gemm_row_panel_fn);
+    // Read the kernel through the dispatch table on each call, as the
+    // per-row loop on main does, so production keeps that loop's code.
+    fp_small_gemm_row_panel::<P, CANONICAL>(a, b_t, m, k, n, out, |a, b_t, k, n, p, out| {
+        (fns.gemm_row_panel_fn)(a, b_t, k, n, p, out)
+    });
     true
 }
 
@@ -1956,9 +1960,8 @@ fn small_prime_byte_conversion<const P: u64>() -> Option<&'static SmallPrimeTabl
 #[cfg(any(feature = "simd", feature = "test-support"))]
 #[inline]
 fn pack_small_prime_storage<const P: u64>(bytes: &mut [u8], values: &[Fp<P>]) {
-    let bytes = &mut bytes[..values.len()];
-    for i in 0..values.len() {
-        bytes[i] = values[i].raw_storage() as u8;
+    for (dst, src) in bytes.iter_mut().zip(values) {
+        *dst = src.raw_storage() as u8;
     }
 }
 
