@@ -583,6 +583,82 @@ fn small_prime_matvec_reduced_chunk_boundaries() {
     small_prime_matvec_boundaries::<251>(depths);
 }
 
+#[cfg(feature = "simd")]
+#[test]
+fn u16_panel_gemm_matches_schoolbook_across_u64_chunks() {
+    let Some(panel) = gf2_kernels_simd::fp_medium::detect_gemm_panel_with_chunk() else {
+        return;
+    };
+    let cap = 32;
+    let m = 3;
+    for p in [257u16, 65_521] {
+        for k in [0, 1, cap, cap + 1, 63, 64, 65, 3 * cap] {
+            for n in SHAPES {
+                let a = vec![p - 1; m * k];
+                let mut bt = vec![p - 1; n * k];
+                for j in (1..n).step_by(2) {
+                    for t in (0..k).step_by(5) {
+                        bt[j * k + t] = j as u16;
+                    }
+                }
+                let mut out = vec![p; m * n];
+                panel(&a, &bt, m, k, n, p, cap, &mut out);
+                for (i, row) in out.chunks(n.max(1)).enumerate() {
+                    for (j, &got) in row.iter().enumerate() {
+                        let total: u128 = (0..k)
+                            .map(|t| u128::from(a[i * k + t]) * u128::from(bt[j * k + t]))
+                            .sum();
+                        assert_eq!(
+                            got,
+                            (total % u128::from(p)) as u16,
+                            "p={p}, k={k}, n={n}, i={i}, j={j}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "simd")]
+fn medium_prime_dot_and_matvec_chunk_boundaries<const P: u64>() {
+    let Some(dot) = gf2_kernels_simd::fp_medium::detect_batch_dot_with_chunk() else {
+        return;
+    };
+    let cap = 32;
+    let radix = Fp::<P>::new(((1u128 << 64) % u128::from(P)) as u64);
+    let inverse_radix = radix.inv().unwrap();
+    // Choose a field element with the largest possible packed residue.
+    let value = Fp::<P>::new(P - 1) * inverse_radix;
+    for k in [0, 1, cap, cap + 1, 63, 64, 65, 3 * cap] {
+        let packed_row = vec![(P - 1) as u16; k];
+        let raw_total: u128 = packed_row.iter().map(|&x| u128::from(x).pow(2)).sum();
+        let raw_dot = dot(&packed_row, &packed_row, P as u16, cap);
+        assert_eq!(
+            u128::from(raw_dot),
+            raw_total % u128::from(P),
+            "P={P}, k={k}"
+        );
+
+        let m = 3;
+        let rows = vec![value; m * k];
+        let x = vec![value; k];
+        let packed = Fp::<P>::try_prepack_matvec(&rows, m, k).unwrap();
+        let mut out = [Fp::zero(); 3];
+        packed.matvec(&x, &mut out);
+        let total: u128 = x.iter().map(|x| u128::from(x.value()).pow(2)).sum();
+        let expected = Fp::new((total % u128::from(P)) as u64);
+        assert_eq!(out, [expected; 3], "P={P}, k={k}");
+    }
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn medium_prime_dot_and_prepacked_matvec_match_schoolbook_across_u64_chunks() {
+    medium_prime_dot_and_matvec_chunk_boundaries::<257>();
+    medium_prime_dot_and_matvec_chunk_boundaries::<65_521>();
+}
+
 struct Fp251NegOne;
 impl ExtConfig for Fp251NegOne {
     type BaseField = Fp<251>;
