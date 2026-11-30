@@ -131,7 +131,12 @@ RUN curl -fsSL -o /tmp/givaro.tar.gz \
 
 # ---------------------------------------------------------------------------
 # fflas-ffpack 2.5.0 — dense linear algebra over finite fields.
+# FFLAS_AUTOTUNE=1 runs `make autotune` before install: it measures the
+# Winograd, PLUQ, charpoly, ftrtri, fsytrf and fsyrk thresholds on the build
+# host and writes the installed fflas-ffpack-thresholds.h, which takes
+# precedence over fflas-ffpack-default-thresholds.h. Empty keeps the defaults.
 # ---------------------------------------------------------------------------
+ARG FFLAS_AUTOTUNE=
 ARG FFLAS_BLAS_LIBS=-lopenblas
 ARG FFLAS_VERSION=2.5.0
 ARG FFLAS_SHA256=dafb4c0835824d28e4f823748579be6e4c8889c9570c6ce9cce1e186c3ebbb23
@@ -145,6 +150,7 @@ RUN curl -fsSL -o /tmp/fflas.tar.gz \
         --with-blas-libs="${FFLAS_BLAS_LIBS}" \
         --disable-static \
  && make -j"$(nproc)" \
+ && if [ -n "${FFLAS_AUTOTUNE}" ]; then make autotune; fi \
  && make install \
  && rm -rf /tmp/fflas-ffpack-${FFLAS_VERSION} /tmp/fflas.tar.gz
 
@@ -319,6 +325,7 @@ RUN ldconfig \
         "OPENBLAS_SOURCE_VERSION=${OPENBLAS_SOURCE_VERSION}" \
         "REFERENCE_BLAS_PACKAGES=${REFERENCE_BLAS_PACKAGES}" \
         "FFLAS_BLAS_LIBS=${FFLAS_BLAS_LIBS}" \
+        "FFLAS_AUTOTUNE=${FFLAS_AUTOTUNE}" \
         "M4RI_CONFIGURE_OPTIONS=${M4RI_CONFIGURE_OPTIONS}" \
         "NTL_CONFIGURE_OPTIONS=${NTL_CONFIGURE_OPTIONS}" \
         "FLINT_VERSION=${FLINT_VERSION}" \
