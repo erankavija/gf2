@@ -22,13 +22,13 @@ fn gf256_skinny_output_params(
     left_len: usize,
 ) -> crate::tuning::SkinnyOutputParams {
     crate::tuning::SkinnyOutputParams {
-        // Enable after recording the padding comparison in @/issue/e5797469.
-        auto_enabled: false,
+        // The padding comparison in @/issue/e5797469 is the example.
+        auto_enabled: true,
         min_rows: 1,
         min_inner: 1,
-        // Four scalar operations per live column, against twice an
-        // estimated ten vector operations per padded strip.
-        min_cols: 20usize.div_ceil(4),
+        // One padded vector pass costs the same for every live column count,
+        // while the scalar tail pays per live column over the inner dimension.
+        min_cols: 1,
         max_cols: strip - 1,
         cols_per_group: strip,
         bytes_per_group: strip,
@@ -1280,10 +1280,12 @@ mod tests {
             // Admitted benchmark cell guarded by @/issue/e5797469.
             ((1024, 1024, 8), true),
         ] {
-            let mut params = gf256_skinny_output_params(strip, k, m * k);
-            params.auto_enabled = true;
             assert_eq!(
-                admit_skinny_output((m, k, n), SkinnyOutputGemm::default(), params),
+                admit_skinny_output(
+                    (m, k, n),
+                    SkinnyOutputGemm::default(),
+                    gf256_skinny_output_params(strip, k, m * k)
+                ),
                 expected,
                 "shape ({m}, {k}, {n})"
             );

@@ -253,7 +253,7 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
 
     for (m, k) in row_depth_pairs {
         let left = seeded_bytes(0x9eed_0011, m * k);
-        for n in [1, 7, 8, 9, 31, 32, 33, 63, 64, 65] {
+        for n in [1, 4, 7, 8, 9, 31, 32, 33, 63, 64, 65] {
             let right = seeded_bytes(0x9eed_0012, k * n);
             let shape = (m, k, n);
             let unpadded = if strip > 1 && n >= strip {
@@ -261,11 +261,18 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
             } else {
                 Gf256GemmRoute::Scalar
             };
-            let wide_route = if options.route == SkinnyOutputRoute::ForceSkinny && n < strip {
-                Gf256GemmRoute::PaddedVector
-            } else {
-                unpadded
-            };
+            // Auto pads every sub-strip width while one padded strip per row
+            // of both operands fits in the packed left operand.
+            let auto_pads = options.route == SkinnyOutputRoute::Auto
+                && options == SkinnyOutputGemm::default()
+                && (1..strip).contains(&n)
+                && strip * (m + k) <= m * k;
+            let wide_route =
+                if (options.route == SkinnyOutputRoute::ForceSkinny && n < strip) || auto_pads {
+                    Gf256GemmRoute::PaddedVector
+                } else {
+                    unpadded
+                };
 
             for reduction_low in SWEEP_POLYNOMIALS {
                 let expected = schoolbook_gemm(&left, &right, shape, reduction_low);
@@ -426,6 +433,10 @@ support::fresh_tuning_test!(
             route: SkinnyOutputRoute::Baseline,
             ..SkinnyOutputGemm::default()
         });
+    },
+    skinny_gemm_auto_matches_the_schoolbook_product,
+    {
+        rectangular_route_conformance(SkinnyOutputGemm::default());
     }
 );
 
