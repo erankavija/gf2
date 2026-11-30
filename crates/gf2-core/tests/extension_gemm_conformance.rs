@@ -1242,7 +1242,99 @@ fn wide_base_dispatch(three_digit: bool) {
     }
 }
 
+#[cfg(all(feature = "simd", feature = "parallel"))]
+fn wide_batch_dispatch(explicit_cutoff: bool) {
+    use gf2_core::field::panel_gemm::parallel_base_products;
+    use gf2_core::gfp::simd_ops::{
+        last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
+        PrimeGemmRoute,
+    };
+    use gf2_core::tuning::{self, CoreSelectors, CoreTuning, MontgomeryGemm};
+
+    type F = Fp<P62>;
+    let l2 = tuning::host_caches().l2;
+    let tile_width = MontgomeryGemm::default().tile.shape().1;
+    // Use the largest legal inner dimension that puts a full tile at L2 equality.
+    let words = l2 / size_of::<F>();
+    let digit_width = ((P62 - 1).ilog2() + 1).div_ceil(3);
+    let max_k = 1 << (f64::MANTISSA_DIGITS - 2 * digit_width);
+    let Some(k) = (1..=max_k)
+        .rev()
+        .find(|&k| l2.is_multiple_of(size_of::<F>() * k) && words / k > tile_width)
+    else {
+        return;
+    };
+    let side = words / k;
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_montgomery(MontgomeryGemm {
+        min_operand_bytes: explicit_cutoff.then(|| l2.try_into().unwrap()),
+        ..Default::default()
+    });
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    let isa = gf2_kernels_simd::fp_medium_f64::detect().is_some();
+    let minus_one = F::new(P62 - 1);
+    for (workers, pairs) in [(1, 3), (2, 3), (3, 3), (3, 2)] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap();
+        for n in [side - 1, side, side + 1] {
+            let a = FieldMatrix::new(side + 1, k, minus_one);
+            let b = FieldMatrix::new(k, n, minus_one);
+            let expected_product = FieldMatrix::new(a.rows(), n, F::new(k as u64));
+            let standalone_exact = isa && n >= side;
+            reset_last_executed_prime_gemm_route();
+            assert_eq!(gemm(&a, &b), expected_product);
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                standalone_exact.then_some(PrimeGemmRoute::ThreeDigit)
+            );
+            assert_eq!(
+                prime_gemm_route::<P62>(a.rows(), k, n) == PrimeGemmRoute::ThreeDigit,
+                standalone_exact
+            );
+            assert_eq!(
+                F::gemm_capability(a.rows(), k, n).classical,
+                standalone_exact
+            );
+
+            let submitted = vec![(&a, &b); pairs];
+            let batch_exact = standalone_exact
+                && (explicit_cutoff || workers == 1 || workers >= pairs || n > side);
+            reset_last_executed_prime_gemm_route();
+            assert_eq!(
+                pool.install(|| parallel_base_products(&submitted, true)),
+                vec![expected_product; pairs]
+            );
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                batch_exact.then_some(PrimeGemmRoute::ThreeDigit),
+                "{workers} workers, {pairs} pairs, {n} columns with equality at {side}"
+            );
+            pool.broadcast(|_| {
+                assert_eq!(
+                    prime_gemm_route::<P62>(a.rows(), k, n) == PrimeGemmRoute::ThreeDigit,
+                    standalone_exact
+                );
+            });
+        }
+    }
+}
+
 support::fresh_tuning_test!(
+    structural_wide_batch_dispatch,
+    {
+        #[cfg(all(feature = "simd", feature = "parallel"))]
+        wide_batch_dispatch(false);
+    },
+    explicit_wide_batch_dispatch,
+    {
+        #[cfg(all(feature = "simd", feature = "parallel"))]
+        wide_batch_dispatch(true);
+    },
     forced_three_digit_quadratic_boundaries,
     {
         panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
