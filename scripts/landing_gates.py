@@ -377,16 +377,36 @@ def issue_commit_verdict(short_id, recorded, commit):
     touched = set()
     for sha in present:
         touched.update(_git_lines("diff-tree", "--no-commit-id", "--name-only", "-r", sha))
-    for merge, *_ in merges:
-        resolved = touched.intersection(
-            _git_lines("diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", merge)
-        )
+    for merge, *parents in merges:
+        resolved = hand_resolved(merge, parents, touched)
         if resolved:
             return False, (
-                f"merge {merge} resolves {', '.join(sorted(resolved))} by hand,"
+                f"merge {merge} resolves {', '.join(resolved)} by hand,"
                 " a file of the issue's commits"
             )
     return True, f"issue patches identical ({len(reviewed)})"
+
+
+def hand_resolved(merge, parents, files):
+    """Lists the `files` that `merge` does not take from the mechanical merge
+    of its parents: those the mechanical merge leaves in conflict and those
+    whose content in `merge` differs from its result. A merge of more than two
+    parents has no mechanical replay, so every one of `files` it changes
+    against its first parent counts."""
+    if not files:
+        return []
+    specs = [f":(top,literal){path}" for path in sorted(files)]
+    if len(parents) != 2:
+        return sorted(_git_lines("diff-tree", "-r", "--name-only", "--no-renames",
+                                 parents[0], merge, "--", *specs))
+    status, out, err = git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+                           *parents)
+    if status not in (0, 1):
+        raise GitError(f"cannot replay merge {merge}: {err.strip()}")
+    tree, *conflicted = [line for line in out.splitlines() if line]
+    differing = _git_lines("diff-tree", "-r", "--name-only", "--no-renames", tree, merge,
+                           "--", *specs)
+    return sorted(files.intersection(conflicted).union(differing))
 
 
 def pin_verdict_commit(issue_id, commit):

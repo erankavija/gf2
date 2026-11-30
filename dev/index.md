@@ -68,8 +68,9 @@ commit is identical or has the same full message and the tree produced by
 replaying the reviewed commit onto the candidate commit's parent without a
 conflict. Git 2.40 or later provides the replay through
 `git merge-tree --write-tree --merge-base`. A merge on the candidate's
-first-parent path outside `main` ends the review if it resolves a file
-touched by the issue's commits by hand. A manual gate counts by its
+first-parent path outside `main` ends the review when, in a file touched by
+the issue's commits, its tree differs from `git merge-tree --write-tree` of
+its parents or that mechanical merge conflicts. A manual gate counts by its
 attestation and a built-in checker by its pass.
 
 `scripts/tracker-env` pins a gate evaluation's recorded commit under

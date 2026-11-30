@@ -295,10 +295,27 @@ def review_cases(h):
     integration = h.merge(main, clean, merge_message)
     expect_status("review: batch integration", check(reviewed, integration), 0, SUCCESS,
                   "issue patches identical (2)")
+    appended = h.commit({"src/b": "head\ntail\nend\n"}, parent=main)
+    two_sided = h.merge(integration, appended, merge_message)
+    expect("clean two-sided merge of an issue file",
+           h.git("show", f"{two_sided}:src/b") == "head\nissue\ntail\nend", two_sided)
+    expect_status("review: clean batch merge editing an issue file on both sides",
+                  check(reviewed, two_sided), 0, SUCCESS, "issue patches identical (2)")
+    other = h.commit({"src/z": "other\n"}, parent=main)
+    h.git("checkout", "-q", "--detach", integration)
+    h.git("merge", "-q", "--no-ff", "--no-commit", other)
+    with open(os.path.join(h.repo, "src/b"), "w") as f:
+        f.write("head\nissue\nedited\ntail\n")
+    h.git("add", "-A")
+    h.git("commit", "-q", "-m", merge_message)
+    hand_edit = h.git("rev-parse", "HEAD")
+    expect_status("review: batch merge with a hand edit and no conflict",
+                  check(reviewed, hand_edit), 1, "rev: refused",
+                  f"merge {hand_edit} resolves src/b by hand", absent=(SUCCESS,))
     side = h.commit({"src/b": "head\nside\ntail\n"}, parent=main)
     resolved_batch = h.merge(integration, side, merge_message,
                              {"src/b": "head\nside\nissue\ntail\n"})
-    expect_status("review: batch manual resolution", check(reviewed, resolved_batch), 1,
+    expect_status("review: batch conflict resolved by hand", check(reviewed, resolved_batch), 1,
                   "rev: refused", f"merge {resolved_batch} resolves src/b by hand",
                   absent=(SUCCESS,))
 
