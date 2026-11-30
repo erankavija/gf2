@@ -90,6 +90,52 @@ let registry = ProfileRegistryBuilder::new()
 tuning::install(registry.from_json(&std::fs::read_to_string(profile_path)?)?)?;
 ```
 
+### Tune extension-field matrix routes
+
+For an individual dense product over `QuadraticExt`, `CubicExt`, an element
+of `QuotientField`, or `ConstQuotient`, pass `PanelThreshold::MinVolume(v)`
+to `gf2_core::field::matrix::gemm_with_panel_threshold` to set the inclusive
+threshold on $mkn$. Use `MinVolume(0)` to admit panels at every non-empty
+shape, or `Generic` to force per-cell arithmetic. `Karatsuba` and
+`EvaluationInterpolation` force their named panel algorithms. Evaluation
+requires at least $2d-2$ distinct points in the prime subfield, with $d$
+the degree over the immediate base. The view-writing and fused
+`*_with_panel_threshold` functions take the same overrides.
+[`PanelThreshold`](../../crates/gf2-core/src/field/panel_gemm.rs),
+[`field::matrix`](../../crates/gf2-core/src/field/matrix.rs)
+
+```rust
+use gf2_core::field::matrix::gemm_with_panel_threshold;
+use gf2_core::field::panel_gemm::PanelThreshold;
+
+let product = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+```
+
+For process-wide settings, start with `gf2_core::tuning::CoreSelectors::CONSERVATIVE`
+and set the relevant families before building a section with
+`CoreTuning::from_selectors`. Insert it into the envelope before calling
+`tuning::install`. In a JSON profile for `CoreTuning`, use the corresponding
+field names.
+
+| Setting | Selector | Profile field |
+|---|---|---|
+| Minimum independent products for a parallel panel batch | `GemmSelectors::with_panel_parallel_min_products` | `gemm.panel_parallel_min_products` |
+| Product cap and minimum vector chunks for recursive Karatsuba batches | `GemmSelectors::with_panel_parallel_batch_cap`, `with_panel_parallel_min_vector_chunks` | `gemm.panel_parallel_batch_cap`, `gemm.panel_parallel_min_vector_chunks` |
+| Direct owned Karatsuba finish for signed moduli | `GemmSelectors::with_panel_signed_owned_finish` | `gemm.panel_signed_owned_finish` |
+| Base-field Montgomery kernel and packing | `GemmSelectors::with_montgomery` with `MontgomeryGemm` | `gemm.montgomery_route`, `gemm.montgomery_min_operand_bytes`, `gemm.montgomery_tile`, `gemm.montgomery_panel_group`, `gemm.montgomery_digit_width` |
+| Packed log-table capacity and the panel product limit for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes`, `with_max_panel_base_products` | `extension_field.log_table_bytes`, `extension_field.max_panel_base_products` |
+| Fixed-coordinate encoding for sparse matvec and fixed decoding for sparse matmat | `ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates`, `with_fixed_sparse_matmat_decode` | `extension_field.fixed_sparse_matvec_coordinates`, `extension_field.fixed_sparse_matmat_decode` |
+| Sparse-times-sparse product route | `ExtensionFieldSelectors::with_sparse_matmul_route` | `extension_field.sparse_matmul_route` |
+| Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
+
+Set `log_table_bytes` to one byte to disable log-table admission, or to
+zero to use private L2. Set `max_panel_base_products` to zero to prefer a
+table dot whenever one is admitted. For sparse-times-sparse products,
+`SparseMatmulRoute::Generic` (profile value `1`) forces arithmetic on
+carrier elements. `SparseMatmulRoute::Table` (profile value `2`) bypasses
+the pair-count threshold for eligible fields within the table budget.
+[`gf2_core::tuning`](../../crates/gf2-core/src/tuning/mod.rs)
+
 ### Admit the BCH encode families
 
 The `gf2-coding` section, `CodingTuning`, holds two selector families:

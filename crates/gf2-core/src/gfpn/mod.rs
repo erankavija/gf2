@@ -3,6 +3,39 @@
 //! irreducible polynomial specified via [`ExtConfig`], and polynomial
 //! quotient fields of arbitrary degree in [`quotient`], whose modulus is
 //! certificate-validated at runtime or fixed by the type.
+//!
+//! [`gemm`](crate::field::matrix::gemm) uses per-cell dot products below the
+//! [structural volume threshold](crate::field::panel_gemm::structural_min_volume).
+//! [`ConstQuotient`] can delay coefficient reduction and the modulus fold
+//! across several terms of a dot product. At the threshold and above, the
+//! carriers split the operands into coefficient panels over their immediate
+//! base field, multiply via Karatsuba or evaluation and interpolation, and
+//! fold by their defining modulus. Base-field products dispatch again, so
+//! towers recurse.
+//!
+//! Multiply matrices over $\mathrm{GF}(7^2)$ with $t^2 + 6t + 3$ as modulus.
+//!
+//! ```
+//! use gf2_core::field::matrix::{gemm, FieldMatrix};
+//! use gf2_core::field::FieldPoly;
+//! use gf2_core::gfp::Fp;
+//! use gf2_core::gfpn::QuotientField;
+//!
+//! type F7 = Fp<7>;
+//! let modulus = FieldPoly::new(vec![F7::new(3), F7::new(6), F7::new(1)]);
+//! let field = QuotientField::new(F7::new(0), modulus).unwrap();
+//! let element = |a, b| field.element(vec![F7::new(a), F7::new(b)]).unwrap();
+//! let a = FieldMatrix::from_rows(vec![
+//!     vec![element(0, 1), element(1, 0)].into(),
+//!     vec![element(0, 0), element(1, 0)].into(),
+//! ]);
+//! let b = FieldMatrix::from_rows(vec![
+//!     vec![element(0, 1), element(0, 0)].into(),
+//!     vec![element(1, 0), element(0, 1)].into(),
+//! ]);
+//! let product = gemm(&a, &b);
+//! assert_eq!(product.get(0, 0), element(5, 1)); // t² + 1 = 5 + t
+//! ```
 
 pub mod batch;
 mod cubic;
