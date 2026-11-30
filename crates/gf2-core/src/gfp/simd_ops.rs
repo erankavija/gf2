@@ -11,6 +11,12 @@ use super::{montgomery::MontConsts, use_specialized_storage};
 #[cfg(feature = "simd")]
 use crate::field::FiniteField;
 use crate::field::PlePanelLane;
+#[cfg(all(feature = "simd", not(verify_lean)))]
+use crate::tuning::{self, SkinnyOutputParams};
+#[cfg(feature = "simd")]
+use gf2_kernels_simd::mersenne::M31_GEMM_STRIP;
+#[cfg(all(feature = "simd", not(verify_lean)))]
+use gf2_kernels_simd::mersenne::{M31_GEMM_FOLD_GROUP, M31_GEMM_MAX_DEPTH, M31_GEMM_ROWS};
 
 /// Element-wise SIMD-dispatch hook for batched base-field arithmetic.
 ///
@@ -171,6 +177,156 @@ fn fpm31_try_mul_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<
     None
 }
 
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn m31_skinny_output_params(inner: usize, l2: usize) -> SkinnyOutputParams {
+    SkinnyOutputParams {
+        auto_enabled: true,
+        min_rows: M31_GEMM_ROWS,
+        min_inner: M31_GEMM_FOLD_GROUP,
+        min_cols: M31_GEMM_STRIP,
+        max_cols: usize::MAX,
+        cols_per_group: M31_GEMM_STRIP,
+        bytes_per_group: size_of::<u32>() * M31_GEMM_STRIP,
+        resident_depth: inner,
+        padded_output: false,
+        max_bytes: l2 / 2,
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+struct M31GemmPlan {
+    slab_depth: usize,
+    packed_depth: usize,
+    output_words: usize,
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn m31_gemm_plan(shape: (usize, usize, usize)) -> Option<M31GemmPlan> {
+    let (m, k, n) = shape;
+    if m == 0 || k == 0 || n == 0 {
+        return None;
+    }
+    m.checked_mul(k)?;
+    k.checked_mul(n)?;
+    m.checked_mul(n)?;
+    let output_words = m.checked_mul(M31_GEMM_STRIP)?;
+    let caches = tuning::host_caches();
+    let params = m31_skinny_output_params(k, caches.l2);
+    let options = tuning::active().gemm().skinny_output();
+    let depth_budget = options
+        .max_bytes
+        .map_or(params.max_bytes, |bytes| bytes.get())
+        / params.bytes_per_group;
+    if !tuning::admit_skinny_output(shape, options, params) {
+        return None;
+    }
+
+    // Reserve room for two output rows and their slab contributions in L1.
+    let output_bytes = 2 * size_of::<u32>() * M31_GEMM_ROWS * M31_GEMM_STRIP;
+    let depth_bytes = size_of::<u32>() * (M31_GEMM_STRIP + M31_GEMM_ROWS);
+    let depth_cap = (caches.l1d / 2).checked_sub(output_bytes)? / depth_bytes;
+    let depth_cap = depth_cap.min(M31_GEMM_MAX_DEPTH);
+    let slab_depth = if k < M31_GEMM_FOLD_GROUP {
+        (k <= depth_cap).then_some(k)?
+    } else {
+        k.min(depth_cap / M31_GEMM_FOLD_GROUP * M31_GEMM_FOLD_GROUP)
+    };
+    if slab_depth == 0 {
+        return None;
+    }
+
+    // Pack one strip at a time. If a full strip exceeds the L2 budget, pack
+    // each L1 slab separately.
+    let packed_depth = if k <= depth_budget { k } else { slab_depth };
+    packed_depth.checked_mul(M31_GEMM_STRIP)?;
+    Some(M31GemmPlan {
+        slab_depth,
+        packed_depth,
+        output_words,
+    })
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(super) fn fp_m31_try_gemm_row_major<const P: u64>(
+    a: &[Fp<P>],
+    b: &[Fp<P>],
+    shape: (usize, usize, usize),
+    out: &mut [Fp<P>],
+) -> bool {
+    let (m, k, n) = shape;
+    if P != M31
+        || m.checked_mul(k) != Some(a.len())
+        || k.checked_mul(n) != Some(b.len())
+        || m.checked_mul(n) != Some(out.len())
+    {
+        return false;
+    }
+    let Some(fns) = crate::simd::maybe_mersenne() else {
+        return false;
+    };
+    let Some(plan) = m31_gemm_plan(shape) else {
+        return false;
+    };
+    let packed_words = plan.packed_depth * M31_GEMM_STRIP;
+
+    GEMM_M31_A_SCRATCH.with_borrow_mut(|left| {
+        GEMM_M31_B_SCRATCH.with_borrow_mut(|right| {
+            GEMM_M31_OUT_SCRATCH.with_borrow_mut(|acc| {
+                if left
+                    .try_reserve(a.len().saturating_sub(left.len()))
+                    .is_err()
+                    || right
+                        .try_reserve(packed_words.saturating_sub(right.len()))
+                        .is_err()
+                    || acc
+                        .try_reserve(plan.output_words.saturating_sub(acc.len()))
+                        .is_err()
+                {
+                    return false;
+                }
+                left.resize(a.len(), 0);
+                right.resize(packed_words, 0);
+                acc.resize(plan.output_words, 0);
+                for (dst, src) in left.iter_mut().zip(a) {
+                    *dst = src.raw_storage() as u32;
+                }
+                for col in (0..n).step_by(M31_GEMM_STRIP) {
+                    let live = (n - col).min(M31_GEMM_STRIP);
+                    acc.fill(0);
+                    for inner in (0..k).step_by(plan.packed_depth) {
+                        let depth = (k - inner).min(plan.packed_depth);
+                        let packed = &mut right[..depth * M31_GEMM_STRIP];
+                        let source = &b[inner * n..(inner + depth) * n];
+                        let (strips, _) = packed.as_chunks_mut::<M31_GEMM_STRIP>();
+                        for (strip, row) in strips.iter_mut().zip(source.chunks_exact(n)) {
+                            let (head, tail) = strip.split_at_mut(live);
+                            for (dst, src) in head.iter_mut().zip(&row[col..col + live]) {
+                                *dst = src.raw_storage() as u32;
+                            }
+                            tail.fill(0);
+                        }
+                        for (slab, strip) in
+                            packed.chunks(plan.slab_depth * M31_GEMM_STRIP).enumerate()
+                        {
+                            let start = inner + slab * plan.slab_depth;
+                            (fns.m31_gemm_slab_unchecked_fn)(&left[start..], k, strip, acc);
+                        }
+                    }
+                    let (strips, _) = acc.as_chunks::<M31_GEMM_STRIP>();
+                    for (row, strip) in out.chunks_exact_mut(n).zip(strips) {
+                        for (dst, &value) in row[col..col + live].iter_mut().zip(strip) {
+                            *dst = Fp::from_raw_storage(u64::from(value));
+                        }
+                    }
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                record_executed_prime_gemm_route(PrimeGemmRoute::Mersenne31RowMajor);
+                true
+            })
+        })
+    })
+}
+
 /// Whole-GEMM fast path for `Fp<2^31 - 1>` (Mersenne31) using the
 /// AVX2 `m31_batch_dot_fn` kernel.
 ///
@@ -206,7 +362,7 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
     };
 
     GEMM_M31_A_SCRATCH.with_borrow_mut(|a_u32| {
-        GEMM_M31_BT_SCRATCH.with_borrow_mut(|bt_u32| {
+        GEMM_M31_B_SCRATCH.with_borrow_mut(|bt_u32| {
             a_u32.resize(m * k, 0u32);
             bt_u32.resize(n * k, 0u32);
             for (dst, src) in a_u32.iter_mut().zip(a.iter()) {
@@ -226,6 +382,8 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
             }
         })
     });
+    #[cfg(any(test, feature = "test-support"))]
+    record_executed_prime_gemm_route(PrimeGemmRoute::Mersenne31Dot);
     true
 }
 
@@ -263,7 +421,7 @@ pub(crate) fn fp_m31_gemm_classical_available<const P: u64>() -> bool {
 #[inline]
 pub(crate) fn fp_gemm_lane_width<const P: u64>(m: usize, k: usize, n: usize) -> usize {
     if m > 0 && k > 0 && n > 0 && fp_m31_gemm_classical_available::<P>() {
-        return 32 / 4;
+        return M31_GEMM_STRIP;
     }
     prime_gemm_select::<P>(m, k, n).lane_width()
 }
@@ -700,6 +858,8 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
         PrimeGemmRoute::F64Cascade
         | PrimeGemmRoute::U16Panel
         | PrimeGemmRoute::ThreeDigit
+        | PrimeGemmRoute::Mersenne31RowMajor
+        | PrimeGemmRoute::Mersenne31Dot
         | PrimeGemmRoute::Deferred => false,
     }
 }
@@ -1247,6 +1407,10 @@ pub enum PrimeGemmRoute {
     U16Panel,
     /// Six exact binary64 products on balanced Montgomery digits.
     ThreeDigit,
+    /// AVX2 Mersenne31 product using row-major packed strips.
+    Mersenne31RowMajor,
+    /// AVX2 Mersenne31 per-cell dot products against the transposed right operand.
+    Mersenne31Dot,
     /// The observed dispatchers defer to the caller's fallback.
     Deferred,
 }
@@ -1255,7 +1419,7 @@ pub enum PrimeGemmRoute {
 impl PrimeGemmRoute {
     /// Elements per 32-byte AVX2 vector in the arm's inner kernel: `f32`
     /// for the f32 cascades, `f64` for the f64 cascade, bytes for the
-    /// byte-lane arms, `u16` for the u16 panel, and 1 for
+    /// byte-lane arms, `u16` for the u16 panel, `u32` for Mersenne31, and 1 for
     /// [`PrimeGemmRoute::Deferred`], whose fallback is scalar.
     #[must_use]
     pub fn lane_width(self) -> usize {
@@ -1264,6 +1428,7 @@ impl PrimeGemmRoute {
             Self::F64Cascade | Self::ThreeDigit => 32 / 8,
             Self::U8Panel | Self::ByteLaneBaseline => 32,
             Self::U16Panel => 32 / 2,
+            Self::Mersenne31RowMajor | Self::Mersenne31Dot => M31_GEMM_STRIP,
             Self::Deferred => 1,
         }
     }
@@ -1344,12 +1509,21 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 /// Reports the prime-field GEMM arm for the field `Fp<P>` at output shape
 /// `m × n` with inner dimension `k`.
 ///
-/// Uses the execution selectors for the small-, medium- and Montgomery-prime
-/// kernels. The small and medium windows are baked at compile time. Wide
-/// Montgomery products use the installed GEMM tuning and detected ISA.
+/// Uses the execution selectors for the small-, medium-, Mersenne31 and
+/// Montgomery-prime kernels. The small and medium windows are baked at
+/// compile time. Mersenne31 and wide Montgomery products use the installed
+/// GEMM tuning and detected ISA.
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
+    #[cfg(not(verify_lean))]
+    if m > 0 && k > 0 && n > 0 && fp_m31_gemm_classical_available::<P>() {
+        return if m31_gemm_plan((m, k, n)).is_some() {
+            PrimeGemmRoute::Mersenne31RowMajor
+        } else {
+            PrimeGemmRoute::Mersenne31Dot
+        };
+    }
     let route = prime_gemm_select::<P>(m, k, n);
     #[cfg(not(verify_lean))]
     if route == PrimeGemmRoute::Deferred
@@ -1389,6 +1563,8 @@ pub fn prime_gemm_k_chunk_cap(route: PrimeGemmRoute) -> Option<usize> {
         | PrimeGemmRoute::ByteLaneBaseline
         | PrimeGemmRoute::U16Panel
         | PrimeGemmRoute::ThreeDigit
+        | PrimeGemmRoute::Mersenne31RowMajor
+        | PrimeGemmRoute::Mersenne31Dot
         | PrimeGemmRoute::Deferred => None,
     }
 }
@@ -1414,6 +1590,8 @@ pub(super) fn record_executed_prime_gemm_route(route: PrimeGemmRoute) {
         PrimeGemmRoute::U16Panel => 5,
         PrimeGemmRoute::Deferred => 6,
         PrimeGemmRoute::ThreeDigit => 7,
+        PrimeGemmRoute::Mersenne31RowMajor => 8,
+        PrimeGemmRoute::Mersenne31Dot => 9,
     };
     LAST_EXECUTED_PRIME_GEMM_ROUTE.store(encoded, Ordering::Relaxed);
 }
@@ -1442,6 +1620,8 @@ pub fn last_executed_prime_gemm_route() -> Option<PrimeGemmRoute> {
         5 => Some(PrimeGemmRoute::U16Panel),
         6 => Some(PrimeGemmRoute::Deferred),
         7 => Some(PrimeGemmRoute::ThreeDigit),
+        8 => Some(PrimeGemmRoute::Mersenne31RowMajor),
+        9 => Some(PrimeGemmRoute::Mersenne31Dot),
         _ => None,
     }
 }
@@ -1518,6 +1698,8 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
         | PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
         | PrimeGemmRoute::ThreeDigit
+        | PrimeGemmRoute::Mersenne31RowMajor
+        | PrimeGemmRoute::Mersenne31Dot
         | PrimeGemmRoute::Deferred => false,
     }
 }
@@ -1615,7 +1797,10 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     static GEMM_M31_A_SCRATCH: std::cell::RefCell<Vec<u32>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    static GEMM_M31_BT_SCRATCH: std::cell::RefCell<Vec<u32>> =
+    static GEMM_M31_B_SCRATCH: std::cell::RefCell<Vec<u32>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(not(verify_lean))]
+    static GEMM_M31_OUT_SCRATCH: std::cell::RefCell<Vec<u32>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -2740,6 +2925,46 @@ mod tests {
     use crate::kernels::backend::contract::{assert_each, Implementation};
 
     const WORD_BOUNDARY_LENS: &[usize] = &[0, 1, 63, 64, 65, 127, 128, 129, 255, 256, 257];
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn mersenne31_skinny_output_auto_admission_inventory() {
+        use crate::tuning::SkinnyOutputGemm;
+
+        // Direct cells from field_matrix_gemm, fieldmatrix_gemm,
+        // field_matrix_fusion, mersenne_gemm_regression and strassen_threshold.
+        // Include the latter's classical leaf sizes from the threshold sweep.
+        // All squares are conditional guards under @/issue/0d6bb452. The
+        // second entry is the minimum private L2 that admits the cell.
+        let squares = [
+            (16, 2 << 10),
+            (32, 8 << 10),
+            (64, 32 << 10),
+            (128, 128 << 10),
+            (256, 512 << 10),
+            (512, 2 << 20),
+            (1024, 8 << 20),
+            (2048, 32 << 20),
+            (4096, 128 << 20),
+        ];
+        let cells = squares
+            .into_iter()
+            .map(|(side, l2)| ((side, side, side), l2))
+            .chain([((1024, 1024, 8), 64 << 10), ((1024, 1024, 32), 256 << 10)]);
+        for (shape, min_l2) in cells {
+            for l2 in [min_l2 - 1, min_l2, 256 << 10, tuning::host_caches().l2] {
+                assert_eq!(
+                    tuning::admit_skinny_output(
+                        shape,
+                        SkinnyOutputGemm::default(),
+                        m31_skinny_output_params(shape.1, l2),
+                    ),
+                    l2 >= min_l2,
+                    "shape {shape:?}, private L2 {l2}"
+                );
+            }
+        }
+    }
 
     /// The `Fp<P>` operations the tests of this module take as their
     /// reference, required to agree with integer arithmetic modulo `P`.

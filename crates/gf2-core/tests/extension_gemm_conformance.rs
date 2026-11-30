@@ -31,6 +31,7 @@ use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
     QuotientField,
 };
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 #[allow(unused_imports)]
 use gf2_core::{gfp, gfpn};
 
@@ -70,6 +71,20 @@ fn coordinate<const P: u64>(seed: u64) -> Fp<P> {
     }
 }
 
+fn prime_schoolbook<const P: u64>(
+    a: &FieldMatrix<Fp<P>>,
+    b: &FieldMatrix<Fp<P>>,
+) -> FieldMatrix<Fp<P>> {
+    let mut expected = FieldMatrix::new(a.rows(), b.cols(), Fp::zero());
+    for i in 0..a.rows() {
+        for j in 0..b.cols() {
+            let value = (0..a.cols()).fold(Fp::zero(), |acc, t| acc + a.get(i, t) * b.get(t, j));
+            expected.set(i, j, value);
+        }
+    }
+    expected
+}
+
 fn prime_gemm_boundaries<const P: u64>() {
     #[cfg(feature = "simd")]
     use gf2_core::gfp::simd_ops::{
@@ -87,13 +102,7 @@ fn prime_gemm_boundaries<const P: u64>() {
                     b.set(i, j, coordinate((i * n + j) as u64));
                 }
             }
-            let mut expected = FieldMatrix::new(m, n, Fp::zero());
-            for i in 0..m {
-                for j in 0..n {
-                    let value = (0..k).fold(Fp::zero(), |acc, t| acc + a.get(i, t) * b.get(t, j));
-                    expected.set(i, j, value);
-                }
-            }
+            let expected = prime_schoolbook(&a, &b);
             #[cfg(feature = "simd")]
             reset_last_executed_prime_gemm_route();
             let product = gemm(&a, &b);
@@ -116,6 +125,179 @@ fn byte_lane_conversion_matches_scalar() {
     prime_gemm_boundaries::<5>();
     prime_gemm_boundaries::<17>();
     prime_gemm_boundaries::<7>();
+}
+
+#[cfg(feature = "tuning-profile")]
+#[test]
+fn mersenne31_legacy_profile_uses_auto() {
+    let profile = support::prepared_core_json(r#"{"gemm":{"winograd_min_dim":128}}"#).unwrap();
+    assert_eq!(
+        profile
+            .section::<CoreTuning>()
+            .unwrap()
+            .unwrap()
+            .section
+            .gemm()
+            .skinny_output(),
+        SkinnyOutputGemm::default()
+    );
+}
+
+fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    use gf2_core::gfp::simd_ops::{
+        last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
+        PrimeGemmRoute,
+    };
+
+    type F = Fp<M31>;
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_skinny_output(options);
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+
+    let caches = tuning::host_caches();
+    let slab = (caches.l1d / 2).saturating_sub(128) / (40 * 4) * 4;
+    let avx2 = cfg!(all(feature = "simd", not(verify_lean)))
+        && gf2_kernels_simd::mersenne::detect().is_some();
+    let blocked = |m: usize, k: usize, n: usize| {
+        avx2 && m > 0
+            && k > 0
+            && n > 0
+            && (slab > 0 || (k < 4 && caches.l1d / 2 >= 128 + 40 * k))
+            && match options.route {
+                SkinnyOutputRoute::Auto => {
+                    let budget = options.max_bytes.map_or(caches.l2 / 2, |bytes| bytes.get());
+                    m >= 2 && k >= 4 && n >= 8 && 32 * k * n.div_ceil(8) <= budget
+                }
+                SkinnyOutputRoute::Baseline => false,
+                SkinnyOutputRoute::ForceSkinny => true,
+            }
+    };
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    let expected_route = |m, k, n| {
+        if blocked(m, k, n) {
+            PrimeGemmRoute::Mersenne31RowMajor
+        } else if avx2 && m > 0 && k > 0 && n > 0 {
+            PrimeGemmRoute::Mersenne31Dot
+        } else {
+            PrimeGemmRoute::Deferred
+        }
+    };
+
+    let mixed = |seed: u64| match seed % 5 {
+        0 => F::zero(),
+        1 => F::one(),
+        2 => F::new(M31 - 1),
+        3 => F::new(M31 - 2),
+        _ => coordinate(seed),
+    };
+    let check = |a: FieldMatrix<F>, b: FieldMatrix<F>| {
+        let (m, k) = a.shape();
+        let n = b.cols();
+        let expected = prime_schoolbook(&a, &b);
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        reset_last_executed_prime_gemm_route();
+        let product = gemm(&a, &b);
+        assert_eq!(product.shape(), (m, n));
+        assert_eq!(product, expected, "shape {m}×{k}×{n}, {options:?}");
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        {
+            let route = expected_route(m, k, n);
+            assert_eq!(prime_gemm_route::<M31>(m, k, n), route);
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                (route != PrimeGemmRoute::Deferred).then_some(route),
+                "shape {m}×{k}×{n}, {options:?}"
+            );
+        }
+        for i in 0..m {
+            for j in 0..n {
+                assert!(product.get(i, j).value() < M31);
+            }
+        }
+    };
+    for n in [0usize, 1, 8, 32, 63, 64, 65] {
+        for k in [
+            0,
+            1,
+            3,
+            4,
+            5,
+            63,
+            64,
+            65,
+            slab.saturating_sub(1),
+            slab,
+            slab + 1,
+        ] {
+            let minus_one = F::new(M31 - 1);
+            check(
+                FieldMatrix::new(3, k, minus_one),
+                FieldMatrix::new(k, n, minus_one),
+            );
+            check(
+                matrix(3, k, 5, &F::zero(), &mixed),
+                matrix(k, n, 6, &F::zero(), &mixed),
+            );
+        }
+        check(
+            FieldMatrix::identity(9),
+            matrix(9, n, 7, &F::zero(), &mixed),
+        );
+        check(
+            FieldMatrix::zeros(3, 5),
+            matrix(5, n, 12, &F::zero(), &mixed),
+        );
+        check(
+            matrix(0, 4, 8, &F::zero(), &mixed),
+            matrix(4, n, 9, &F::zero(), &mixed),
+        );
+        check(
+            matrix(1, 5, 10, &F::zero(), &mixed),
+            matrix(5, n, 11, &F::zero(), &mixed),
+        );
+    }
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    for n in [8, 32, 1024] {
+        assert_eq!(
+            prime_gemm_route::<M31>(1024, 1024, n),
+            expected_route(1024, 1024, n)
+        );
+    }
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    if options == SkinnyOutputGemm::default() && avx2 {
+        let left = FieldMatrix::new(1024, 1024, F::one());
+        for n in [8, 32] {
+            let right = FieldMatrix::new(1024, n, F::one());
+            reset_last_executed_prime_gemm_route();
+            assert_eq!(gemm(&left, &right), FieldMatrix::new(1024, n, F::new(1024)));
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                Some(expected_route(1024, 1024, n))
+            );
+        }
+    }
+
+    let blocked = blocked(3, 4, 8);
+    let mut out = [F::new(9); 3 * 8];
+    assert!(!F::try_simd_gemm_row_major(
+        &[F::one(); 3 * 4 - 1],
+        &[F::one(); 4 * 8],
+        3,
+        4,
+        8,
+        &mut out
+    ));
+    assert_eq!(out, [F::new(9); 3 * 8]);
+    assert_eq!(
+        F::try_simd_gemm_row_major(&[F::one(); 3 * 4], &[F::one(); 4 * 8], 3, 4, 8, &mut out),
+        blocked
+    );
+    assert_eq!(out, [F::new(if blocked { 4 } else { 9 }); 3 * 8]);
 }
 
 /// Seeds at or above this give elements whose coordinates are all `p - 1`.
@@ -1325,6 +1507,39 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
 }
 
 support::fresh_tuning_test!(
+    mersenne31_auto_matches_schoolbook,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm::default());
+    },
+    mersenne31_forced_matches_schoolbook,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_streamed_matches_schoolbook,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            max_bytes: std::num::NonZeroUsize::new(32),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_baseline_matches_schoolbook,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::Baseline,
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_auto_respects_budget,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            max_bytes: std::num::NonZeroUsize::new(127),
+            ..SkinnyOutputGemm::default()
+        });
+    },
     structural_wide_batch_dispatch,
     {
         #[cfg(all(feature = "simd", feature = "parallel"))]

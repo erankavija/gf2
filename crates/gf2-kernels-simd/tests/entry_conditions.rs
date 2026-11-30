@@ -9,7 +9,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gf2_kernels_simd::bipedal::{self, packed5, packed7};
 use gf2_kernels_simd::{fp_medium, fp_medium_f64, fp_medium_ple, fp_small, fp_small_f32};
-use gf2_kernels_simd::{fp_small_panel, fp_small_ple, gf2m, modem};
+use gf2_kernels_simd::{fp_small_panel, fp_small_ple, gf2m, mersenne, modem};
 
 /// Dimensions whose three shape products overflow `usize`.
 const OVERFLOWING: (usize, usize, usize) = (1 << 63, 2, 2);
@@ -47,6 +47,55 @@ macro_rules! detected {
             }
         }
     };
+}
+
+#[test]
+fn mersenne31_gemm_slab_checks_strides_and_merges_canonical_residues() {
+    let fns = detected!(mersenne::detect());
+    let run = fns.m31_gemm_slab_unchecked_fn;
+    let strip = mersenne::M31_GEMM_STRIP;
+    let p = (1u32 << 31) - 1;
+    for depth in [1, 3, 4, 5, 63, 64, 65] {
+        let rows = 3;
+        let stride = depth + 2;
+        let mut left = vec![p - 1; (rows - 1) * stride + depth];
+        left[stride..stride + depth].fill(p - 2);
+        let right: Vec<_> = (0..depth * strip)
+            .map(|i| p - 1 - (i % strip) as u32)
+            .collect();
+        let mut acc = vec![p - 1; rows * strip];
+        let mut expected = acc.clone();
+        for (i, value) in expected.iter_mut().enumerate() {
+            let row = i / strip;
+            let col = i % strip;
+            let sum: u128 = (0..depth)
+                .map(|d| u128::from(left[row * stride + d]) * u128::from(right[d * strip + col]))
+                .sum();
+            *value = ((sum + u128::from(*value)) % u128::from(p)) as u32;
+        }
+        run(&left, stride, &right, &mut acc);
+        assert_eq!(acc, expected, "depth {depth}");
+    }
+
+    let kernel = "m31_gemm_slab";
+    rejects(kernel, "left stride", || {
+        run(&[0; 8], 1, &[0; 16], &mut [0; 8])
+    });
+    rejects(kernel, "left extent overflows", || {
+        run(&[0; 8], usize::MAX, &[0; 8], &mut [0; 16])
+    });
+    rejects(kernel, "left extent", || {
+        run(&[0; 2], 2, &[0; 8], &mut [0; 16])
+    });
+    rejects(kernel, "right strip", || {
+        run(&[0; 2], 2, &[0; 9], &mut [0; 8])
+    });
+    rejects(kernel, "output strip", || {
+        run(&[0; 2], 2, &[0; 8], &mut [0; 9])
+    });
+    let mut acc = [7; 8];
+    run(&[], 0, &[], &mut acc);
+    assert_eq!(acc, [7; 8]);
 }
 
 /// One contract for both sparse product lanes: two rows over a two-row `b`,
