@@ -1,9 +1,9 @@
 # Acceleration architecture
 
-A gf2 computation takes one of three accelerated forms: a SIMD kernel bound at
-run time, a HIP kernel the caller or the simulation executor selects, or a
-rayon fan-out over independent work. Each has a scalar or CPU equivalent with
-the same observable result within its declared numerical contract
+gf2 binds SIMD kernels at run time, uses HIP kernels selected by the caller
+or simulation executor, and uses Rayon for independent work. These paths
+have scalar or CPU equivalents with the same observable result within their
+declared numerical contract
 (`@/inv/backend-behavioral-equivalence`).
 Hardware requirements and the Cargo features that enable each path are listed
 in [Supported configurations](../reference/supported-configurations.md).
@@ -60,6 +60,15 @@ detected bundle is used:
   crate-owned sections (`CoreTuning`, `CodingTuning`, `AlgebraTuning`) before
   first access; a section read before installation resolves to its owner's
   conservative defaults for the rest of the process.
+
+For owned products over one-word binary extension fields of degrees 2 through
+7, `gf2-core` considers a scalar packed Newton–John kernel after the panel
+hook and before transposing the right operand. Automatic admission checks
+whether a word-rounded output row fits in one cache line, one row table fits
+in half of L1 data cache, and enough left rows reuse each table to cover its
+construction. The product resolves admission once and builds cache-sized
+groups of tables. `GemmSelectors::with_skinny_output` overrides the shape and
+budget limits or selects the baseline or packed route (@/issue/a6610fce).
 
 The `CodingTuning` section carries an `encode` family for BCH batch encoding
 and a `decode` family for LDPC batch decoding, whose canonical selectors

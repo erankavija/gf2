@@ -1,10 +1,18 @@
-//! Shared conformance suite for the GF(2^8) split-table dense product: the
+//! Shared binary-extension dense product conformance. The GF(2^8)
 //! split-table lane for `Gf2mElement` and single-word `Gf2mWide<1, Cfg>`
 //! must agree with the route taken when [`force_scalar_gf256_table`] declines
 //! the dispatch, and with a schoolbook product that names no gf2-core
-//! arithmetic, under the 0x11B and 0x11D reduction polynomials.
+//! arithmetic, under the 0x11B and 0x11D reduction polynomials. The same
+//! oracle covers one-word fields of degrees 2 through 7.
 
 #![cfg(feature = "test-support")]
+
+#[path = "gf256_gemm_conformance/skinny_route.rs"]
+mod skinny_route;
+#[path = "gf256_gemm_conformance/small_degree.rs"]
+mod small_degree;
+#[path = "support/core_tuning.rs"]
+mod support;
 
 use std::sync::Mutex;
 
@@ -63,37 +71,45 @@ impl Gf2mWideConfig<4> for Gf2m256Cfg {
     const MODULUS: [u64; 4] = [0x425, 0, 0, 0];
 }
 
-/// Independent schoolbook oracle: the carry-less product of two bytes, reduced
-/// by the degree-8 modulus bit by bit.
-fn schoolbook_product(c: u8, v: u8, reduction_low: u8) -> u8 {
+/// Independent bit-serial polynomial product and long division.
+fn schoolbook_product(c: u8, v: u8, degree: usize, modulus: u16) -> u8 {
     let mut product: u16 = 0;
-    for bit in 0..8 {
+    for bit in 0..degree {
         if (v >> bit) & 1 == 1 {
             product ^= u16::from(c) << bit;
         }
     }
-    let modulus: u16 = 0x100 | u16::from(reduction_low);
-    for degree in (8..16).rev() {
-        if product & (1u16 << degree) != 0 {
-            product ^= modulus << (degree - 8);
+    for bit in (degree..2 * degree - 1).rev() {
+        if product & (1u16 << bit) != 0 {
+            product ^= modulus << (bit - degree);
         }
     }
     product as u8
 }
 
-fn schoolbook_gemm(a: &[u8], b: &[u8], shape: (usize, usize, usize), reduction_low: u8) -> Vec<u8> {
+fn binary_schoolbook_gemm(
+    a: &[u8],
+    b: &[u8],
+    shape: (usize, usize, usize),
+    degree: usize,
+    modulus: u16,
+) -> Vec<u8> {
     let (m, k, n) = shape;
     let mut out = vec![0u8; m * n];
     for i in 0..m {
         for j in 0..n {
             let mut cell = 0u8;
             for p in 0..k {
-                cell ^= schoolbook_product(a[i * k + p], b[p * n + j], reduction_low);
+                cell ^= schoolbook_product(a[i * k + p], b[p * n + j], degree, modulus);
             }
             out[i * n + j] = cell;
         }
     }
     out
+}
+
+fn schoolbook_gemm(a: &[u8], b: &[u8], shape: (usize, usize, usize), reduction_low: u8) -> Vec<u8> {
+    binary_schoolbook_gemm(a, b, shape, 8, 0x100 | u16::from(reduction_low))
 }
 
 fn splitmix64(state: &mut u64) -> u64 {

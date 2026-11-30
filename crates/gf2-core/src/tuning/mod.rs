@@ -1142,6 +1142,111 @@ impl Default for MontgomeryGemm {
     }
 }
 
+/// Route preference for an owned product with a skinny output.
+/// Profiles encode it by its discriminant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SkinnyOutputRoute {
+    /// Apply the field's automatic admission rule where enabled.
+    #[default]
+    Auto = 0,
+    /// Use the field's baseline product.
+    Baseline = 1,
+    /// Select the skinny route whenever the carrier, backend, layout and sizes permit it.
+    ForceSkinny = 2,
+}
+
+/// Overrides for skinny-output GEMM. Absent limits use the field's structural bounds.
+/// A format-2 profile can supply `gemm.skinny_output` with a `route` discriminant
+/// and optional positive integer limits.
+///
+/// For an owned field matrix product, the row-major hook resolves admission once
+/// after the panel offer and carrier and backend checks, before packing or
+/// transposing the right operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SkinnyOutputGemm {
+    /// Route preference for eligible products.
+    pub route: SkinnyOutputRoute,
+    /// Minimum number of output rows for automatic admission.
+    pub min_rows: Option<NonZeroUsize>,
+    /// Minimum inner dimension for automatic admission.
+    pub min_inner: Option<NonZeroUsize>,
+    /// Minimum number of output columns for automatic admission.
+    pub min_cols: Option<NonZeroUsize>,
+    /// Maximum number of output columns for automatic admission.
+    pub max_cols: Option<NonZeroUsize>,
+    /// Byte budget for the packed working set. A forced route
+    /// can also use this limit to size its workspace.
+    pub max_bytes: Option<NonZeroUsize>,
+}
+
+impl SkinnyOutputGemm {
+    const STRUCTURAL: Self = Self {
+        route: SkinnyOutputRoute::Auto,
+        min_rows: None,
+        min_inner: None,
+        min_cols: None,
+        max_cols: None,
+        max_bytes: None,
+    };
+}
+
+impl Default for SkinnyOutputGemm {
+    fn default() -> Self {
+        Self::STRUCTURAL
+    }
+}
+
+/// Structural bounds and packed footprint of a field's skinny route.
+pub(crate) struct SkinnyOutputParams {
+    pub(crate) auto_enabled: bool,
+    pub(crate) min_rows: usize,
+    pub(crate) min_inner: usize,
+    pub(crate) min_cols: usize,
+    pub(crate) max_cols: usize,
+    pub(crate) cols_per_group: usize,
+    pub(crate) bytes_per_group: usize,
+    pub(crate) resident_depth: usize,
+    pub(crate) padded_output: bool,
+    pub(crate) max_bytes: usize,
+}
+
+/// Applies the shared admission rule for an eligible product. Its caller
+/// checks carrier, backend and layout feasibility and passes a positive group size.
+pub(crate) fn admit_skinny_output(
+    (m, k, n): (usize, usize, usize),
+    options: SkinnyOutputGemm,
+    params: SkinnyOutputParams,
+) -> bool {
+    match options.route {
+        SkinnyOutputRoute::Baseline => return false,
+        SkinnyOutputRoute::ForceSkinny => return true,
+        SkinnyOutputRoute::Auto => {}
+    }
+    if !params.auto_enabled
+        || m < options.min_rows.map_or(params.min_rows, NonZeroUsize::get)
+        || k < options
+            .min_inner
+            .map_or(params.min_inner, NonZeroUsize::get)
+        || n < options.min_cols.map_or(params.min_cols, NonZeroUsize::get)
+        || n > options.max_cols.map_or(params.max_cols, NonZeroUsize::get)
+    {
+        return false;
+    }
+
+    let padded_rows = if params.padded_output { m } else { 0 };
+    let depth = params.resident_depth.checked_add(padded_rows);
+    n.div_ceil(params.cols_per_group)
+        .checked_mul(params.bytes_per_group)
+        .zip(depth)
+        .and_then(|(bytes, depth)| bytes.checked_mul(depth))
+        .is_some_and(|bytes| {
+            bytes
+                <= options
+                    .max_bytes
+                    .map_or(params.max_bytes, NonZeroUsize::get)
+        })
+}
+
 /// Selector values for finite-field GEMM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GemmSelectors {
@@ -1151,6 +1256,7 @@ pub struct GemmSelectors {
     winograd_min_dim: usize,
     panel_parallel_min_products: usize,
     montgomery: MontgomeryGemm,
+    skinny_output: SkinnyOutputGemm,
     panel_parallel_batch_cap: Option<NonZeroUsize>,
     panel_parallel_min_vector_chunks: Option<usize>,
     panel_signed_owned_finish: bool,
@@ -1217,6 +1323,18 @@ impl GemmSelectors {
     /// Returns the wide Montgomery product's backend and packing parameters.
     pub fn montgomery(&self) -> MontgomeryGemm {
         self.montgomery
+    }
+
+    /// Sets the route and structural overrides for skinny-output GEMM.
+    #[must_use]
+    pub fn with_skinny_output(mut self, options: SkinnyOutputGemm) -> Self {
+        self.skinny_output = options;
+        self
+    }
+
+    /// Returns the skinny-output GEMM options.
+    pub fn skinny_output(&self) -> SkinnyOutputGemm {
+        self.skinny_output
     }
 
     /// Caps each recursive Karatsuba batch at this many pairs and at the
@@ -1689,6 +1807,7 @@ impl CoreSelectors {
             winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
             panel_parallel_min_products: 2,
             montgomery: MontgomeryGemm::STRUCTURAL,
+            skinny_output: SkinnyOutputGemm::STRUCTURAL,
             panel_parallel_batch_cap: None,
             panel_parallel_min_vector_chunks: None,
             panel_signed_owned_finish: true,
@@ -1906,13 +2025,15 @@ impl CorePresence {
         fields: Self::CONSERVATIVE.fields
             | Self::FIXED_SPARSE_MATVEC_COORDINATES
             | Self::FIXED_SPARSE_MATMAT_DECODE
-            | Self::SPARSE_MATMUL_ROUTE,
+            | Self::SPARSE_MATMUL_ROUTE
+            | Self::SKINNY_OUTPUT,
         ..Self::CONSERVATIVE
     };
 
     const PANEL_PARALLEL_BATCH_CAP: u64 = 1 << 53;
     const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u64 = 1 << 54;
     const PANEL_SIGNED_OWNED_FINISH: u64 = 1 << 55;
+    const SKINNY_OUTPUT: u64 = 1 << 59;
 
     const fn programmatic(gemm: &GemmSelectors) -> Self {
         // Preserve canonical bytes for profiles without panel overrides.
@@ -2258,6 +2379,12 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             digit_width: section_optional(gemm.montgomery_digit_width)?
                 .and_then(std::num::NonZeroU32::new),
         })
+        .with_skinny_output(
+            section_optional(gemm.skinny_output)?
+                .map(SkinnyOutputGemm::try_from)
+                .transpose()?
+                .unwrap_or_default(),
+        )
         .with_panel_parallel_batch_cap(batch_cap)
         .with_panel_parallel_min_vector_chunks(section_optional(
             gemm.panel_parallel_min_vector_chunks,
@@ -2579,6 +2706,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
             panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
+            skinny_output => CorePresence::SKINNY_OUTPUT,
         ]
     );
     family!(field_vec, 1 << 8, [dot_chunk_len => 1 << 27]);
@@ -2733,6 +2861,7 @@ fn encode_core_body(
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
             "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
+            "skinny_output" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.json_fields(),
         ]
     );
     family!(
@@ -3021,6 +3150,71 @@ struct JsonGemm {
     panel_parallel_batch_cap: Present<usize>,
     panel_parallel_min_vector_chunks: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
+    skinny_output: Present<JsonSkinnyOutput>,
+}
+
+#[cfg(feature = "tuning-profile")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonSkinnyOutput {
+    route: u64,
+    #[serde(default)]
+    min_rows: Present<NonZeroUsize>,
+    #[serde(default)]
+    min_inner: Present<NonZeroUsize>,
+    #[serde(default)]
+    min_cols: Present<NonZeroUsize>,
+    #[serde(default)]
+    max_cols: Present<NonZeroUsize>,
+    #[serde(default)]
+    max_bytes: Present<NonZeroUsize>,
+}
+
+#[cfg(feature = "tuning-profile")]
+impl TryFrom<JsonSkinnyOutput> for SkinnyOutputGemm {
+    type Error = SectionError;
+
+    fn try_from(value: JsonSkinnyOutput) -> Result<Self, Self::Error> {
+        let route = match value.route {
+            0 => SkinnyOutputRoute::Auto,
+            1 => SkinnyOutputRoute::Baseline,
+            2 => SkinnyOutputRoute::ForceSkinny,
+            value => {
+                return Err(SectionError::SelectorOutOfRange {
+                    family: "gemm",
+                    field: "skinny_output.route",
+                    value,
+                });
+            }
+        };
+        Ok(Self {
+            route,
+            min_rows: section_optional(value.min_rows)?,
+            min_inner: section_optional(value.min_inner)?,
+            min_cols: section_optional(value.min_cols)?,
+            max_cols: section_optional(value.max_cols)?,
+            max_bytes: section_optional(value.max_bytes)?,
+        })
+    }
+}
+
+#[cfg(feature = "tuning-profile")]
+impl SkinnyOutputGemm {
+    fn json_fields(self) -> std::collections::BTreeMap<&'static str, usize> {
+        let mut fields = std::collections::BTreeMap::from([("route", self.route as usize)]);
+        fields.extend(
+            [
+                ("min_rows", self.min_rows),
+                ("min_inner", self.min_inner),
+                ("min_cols", self.min_cols),
+                ("max_cols", self.max_cols),
+                ("max_bytes", self.max_bytes),
+            ]
+            .into_iter()
+            .filter_map(|(field, value)| value.map(|value| (field, value.get()))),
+        );
+        fields
+    }
 }
 
 #[cfg(feature = "tuning-profile")]

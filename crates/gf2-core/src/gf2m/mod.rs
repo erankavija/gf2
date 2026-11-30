@@ -10,6 +10,7 @@ mod gf256_bytes;
 /// Monomorphized u64 GF(2^m) multiplication for formal verification via
 /// Charon/Aeneas (`@/citation/AeneasVerif2026`).
 pub mod mul_raw;
+mod newton_john;
 pub mod poly_helpers;
 mod thread_safety_tests;
 pub mod uint_ext;
@@ -24,6 +25,8 @@ pub use byte_table::{
 };
 pub use field::*;
 pub use gf256::Gf256;
+#[cfg(any(test, feature = "test-support"))]
+pub use newton_john::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
 pub use uint_ext::UintExt;
 pub use wide::Gf2mWide;
 pub use wide_config::Gf2mWideConfig;

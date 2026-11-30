@@ -705,6 +705,28 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         Some(Self::from_u64(value))
     }
 
+    /// The owned product offers this hook after panels and before transposing
+    /// the right operand for the classical path. For one-word degrees 2
+    /// through 7 it resolves skinny-output admission once, then packs rows
+    /// and reuses Newton–John product tables across output rows. Each right
+    /// row costs one table entry per field element and packed output word.
+    /// The word kernel runs on all hosts. A decline leaves the destination
+    /// untouched.
+    fn try_simd_gemm_row_major(
+        a: &[Self],
+        b: &[Self],
+        m: usize,
+        k: usize,
+        n: usize,
+        out: &mut [Self],
+    ) -> bool {
+        let accepted =
+            super::newton_john::try_gemm(a, b, super::byte_table::GemmShape { m, k, n }, out);
+        #[cfg(any(test, feature = "test-support"))]
+        super::newton_john::record_route(accepted);
+        accepted
+    }
+
     /// Computes the dense product through the blocked GF(2^8) byte product
     /// when `crate::gf2m::byte_table::gf256_table_dispatch` accepts.
     ///

@@ -728,6 +728,14 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         .unwrap()
         .remove("sparse_matmul_route");
     assert_eq!(
+        selectors["gemm"]["skinny_output"],
+        serde_json::json!({"route": 0})
+    );
+    canonical["gemm"]
+        .as_object_mut()
+        .unwrap()
+        .remove("skinny_output");
+    assert_eq!(
         &canonical,
         owner["sections"]["gf2-core/selectors"]["selectors"]
             .as_object()
@@ -987,4 +995,57 @@ fn core_range_errors_retain_the_exact_owner_family_field_and_value() {
             },
         }) if id == CoreTuning::ID.as_str()
     ));
+}
+
+#[test]
+fn skinny_output_is_an_optional_gemm_object() {
+    use gf2_core::tuning::{SkinnyOutputGemm, SkinnyOutputRoute};
+    use std::num::NonZeroUsize;
+
+    for (json, options) in [
+        (r#"{"gemm":{}}"#, SkinnyOutputGemm::default()),
+        (
+            r#"{"gemm":{"skinny_output":{"route":0}}}"#,
+            SkinnyOutputGemm::default(),
+        ),
+        (
+            r#"{"gemm":{"skinny_output":{"route":1}}}"#,
+            SkinnyOutputGemm {
+                route: SkinnyOutputRoute::Baseline,
+                ..SkinnyOutputGemm::default()
+            },
+        ),
+        (
+            r#"{"gemm":{"skinny_output":{"route":2,"min_rows":8,"min_inner":2,"min_cols":1,"max_cols":64,"max_bytes":128}}}"#,
+            SkinnyOutputGemm {
+                route: SkinnyOutputRoute::ForceSkinny,
+                min_rows: NonZeroUsize::new(8),
+                min_inner: NonZeroUsize::new(2),
+                min_cols: NonZeroUsize::new(1),
+                max_cols: NonZeroUsize::new(64),
+                max_bytes: NonZeroUsize::new(128),
+            },
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(section.gemm().skinny_output(), options);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_skinny_output(options);
+        let programmatic = CoreTuning::from_selectors(selectors);
+        let encoded = CoreTuningCodec::encode_body(&programmatic).unwrap();
+        assert_eq!(CoreTuningCodec::decode_body(encoded).unwrap(), programmatic);
+    }
+
+    for json in [
+        r#"{"gemm":{"skinny_output":{"route":3}}}"#,
+        r#"{"gemm":{"skinny_output":{"route":0,"min_inner":0}}}"#,
+        r#"{"gemm":{"skinny_output":{"route":0,"min_cols":null}}}"#,
+        r#"{"gemm":{"skinny_output":null}}"#,
+    ] {
+        let body = serde_json::from_str(json).unwrap();
+        assert!(CoreTuningCodec::decode_body(body).is_err(), "{json}");
+    }
 }
