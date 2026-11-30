@@ -91,6 +91,8 @@ def executed(key, commit, n, status=RunStatus.PASSED):
         record["exit_code"] = 0 if status is RunStatus.PASSED else 1
     if commit is not None:
         record.update(branch="main", commit=commit)
+        if "inputs" in DEFINITIONS[key]:
+            record["inputs_digest"] = "0" * 64
     return record
 
 
@@ -186,7 +188,7 @@ def reply(data, rc=0):
     return {"out": json.dumps(data, indent=2) + "\n", "rc": rc}
 
 
-def fixture(runs, history=None, ref=ISSUE[:8]):
+def fixture(runs, history=None, ref=ISSUE[:8], state="ready"):
     """Calls for an issue, shown as `ref`, requiring the gates in `runs`.
 
     `runs` maps a gate key to its latest run, or to None for a reply that
@@ -195,7 +197,7 @@ def fixture(runs, history=None, ref=ISSUE[:8]):
     newest first.
     """
     issue = {
-        "assignee": None, "id": ISSUE, "short_id": ISSUE[:8], "state": "ready",
+        "assignee": None, "id": ISSUE, "short_id": ISSUE[:8], "state": state,
         "title": "t", "description": "d", "labels": [], "dependencies": [],
         "gates": [
             {"exit_code": r.get("exit_code"), "key": k,
@@ -266,6 +268,17 @@ class Harness:
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
+
+    def merge(self, ours, theirs, message, resolution=None):
+        self.git("checkout", "-q", "--detach", ours)
+        if resolution is None:
+            self.git("merge", "-q", "--no-ff", "-m", message, theirs)
+            return self.git("rev-parse", "HEAD")
+        try:
+            self.git("merge", "-q", "--no-ff", "--no-commit", theirs)
+        except subprocess.CalledProcessError:
+            return self.commit(resolution, message=message)
+        raise AssertionError("expected a merge conflict")
 
     def check(self, calls, *args, jit_on_path=True, env=None, script=None):
         with open(os.path.join(self.bin, "fixture.json"), "w") as f:
