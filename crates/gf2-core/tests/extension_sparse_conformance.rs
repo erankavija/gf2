@@ -4,7 +4,7 @@ use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::FieldVec;
-use gf2_core::field::{ConstField, FieldPoly, FiniteField};
+use gf2_core::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
@@ -565,15 +565,30 @@ fn binary_order_limit() {
     F::extension().unwrap();
     let zero = F::zero();
     coordinate_conformance(&zero, true);
-    let largest = element(&zero, u64::from(u16::MAX));
-    let matrix = SparseFieldMatrix::from_triplets(3, 2, [(0, 0, largest), (1, 1, F::one())]);
-    let rhs = FieldVec::from(vec![F::one(), largest]);
-    assert_forward(&matrix, &rhs, &[largest, largest, zero], &zero);
+    let largest_coordinate = element(&zero, u64::from(u16::MAX));
+    let matrix =
+        SparseFieldMatrix::from_triplets(3, 2, [(0, 0, largest_coordinate), (1, 1, F::one())]);
+    let rhs = FieldVec::from(vec![F::one(), largest_coordinate]);
+    assert_forward(
+        &matrix,
+        &rhs,
+        &[largest_coordinate, largest_coordinate, zero],
+        &zero,
+    );
     let rhs = FieldVec::from(vec![zero, F::one()]);
     assert_forward(&matrix, &rhs, &[zero, F::one(), zero], &zero);
-    // Two largest logs give the largest exponent sum, 2(q − 2).
-    let square = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, largest), (1, 0, largest)]);
+    // The log tables take the first generator in encoding order, and x is
+    // primitive, so x^(q − 2) has log q − 2. Squaring it gives the log sum
+    // 2(q − 2) ≥ q − 1, which the table matmul reduces by one period.
+    let period = u64::try_from(zero.field_id().order().unwrap()).unwrap() - 1;
+    for prime in [3, 5, 17, 257] {
+        assert_ne!(F::indeterminate().pow(period / prime), F::one());
+    }
+    let largest_log = F::indeterminate().pow(period - 1);
+    let square = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, largest_log)]);
+    let product = square.matmul(&square);
     assert_matmul(&square, &square);
+    assert_eq!(product.as_raw_parts().2, &[largest_log * largest_log]);
 }
 
 #[test]

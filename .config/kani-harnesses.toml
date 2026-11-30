@@ -1,0 +1,8 @@
+# Blocking CI covers BitVec, GF(16), and kernels::ops. Nightly CI covers the
+# GF(256) tables. These two jobs partition all gf2-core harnesses. The local
+# gate repeats the BitVec and GF(16) subset.
+local = ["bitvec", "gf16"]
+
+[hosted]
+blocking = ["kernels::ops"]
+nightly = ["gf256"]
