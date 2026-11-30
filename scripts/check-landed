@@ -25,7 +25,7 @@ Exit statuses:
     0   every judged commit is on main, or no commit was judged
     1   not landed: a judged gate has no run, its run records no commit, or
         main reaches no commit for which its verdict counts
-    2   jit or the store is unavailable or failed, or the issue does not exist
+    2   git, jit or the store is unavailable or failed, or the issue does not exist
     64  usage error: arguments given or JIT_ISSUE_ID unset
 """
 
@@ -35,6 +35,7 @@ import sys
 from sys import stderr
 
 from landing_gates import (
+    MAIN,
     GateKeyKind,
     GateKind,
     GateLabel,
@@ -49,10 +50,10 @@ from landing_gates import (
     jit,
     parse_gate_key,
     parse_gate_run,
+    require_git_version,
 )
 
 EXIT_OK, EXIT_NOT_LANDED, EXIT_JIT, EXIT_USAGE = 0, 1, 2, 64
-MAIN = "refs/heads/main"
 
 
 def judge_executed(issue_id, key, definition):
@@ -121,8 +122,9 @@ def main(argv):
         print("usage: JIT_ISSUE_ID=<issue> check-landed", file=stderr)
         return EXIT_USAGE
     try:
+        require_git_version()
         return check(issue_id)
-    except JitUnavailable as err:
+    except (GitError, JitUnavailable) as err:
         print(f"check-landed: {err}", file=stderr)
     except JitError as err:
         if err.code == "ISSUE_NOT_FOUND":

@@ -9,12 +9,20 @@
 # reason, when jit is not on PATH; 1 on failure.
 set -eu
 
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+PYTHONPATH="$ROOT/scripts" python3 -B -c '
+from landing_gates import GitError, require_git_version
+try:
+    require_git_version()
+except GitError as err:
+    raise SystemExit(f"check-landed integration test: {err}")
+'
+
 if ! command -v jit >/dev/null 2>&1; then
   echo 'check-landed integration test skipped: jit is not on PATH'
   exit 0
 fi
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/check-landed-test.XXXXXX")
 trap 'rm -rf "$TMP"' 0
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -34,7 +42,7 @@ CODE="$BASE/code"
 ONE="$BASE/lead-one"
 git init -q --initial-branch=main "$CODE"
 mkdir "$CODE/scripts"
-for name in check-landed landing_gates.py tracker-env; do
+for name in check-landing check-landed landing_gates.py pin-verdict-run.py sweep-verdict-pins tracker-env; do
   cp "$ROOT/scripts/$name" "$CODE/scripts/"
 done
 printf '/.jit/\n__pycache__/\n' >"$CODE/.gitignore"
@@ -112,6 +120,28 @@ env = {}
 
 [gates.reserved]
 
+[gates.inputs]
+roots = ["code"]
+
+[[gates]]
+version = 1
+key = "rev"
+title = "review"
+description = "stand-in for code review"
+stage = "postcheck"
+mode = "auto"
+priority = 100
+
+[gates.checker]
+type = "exec"
+command = "true"
+timeout_seconds = 300
+pass_context = false
+env = {}
+
+[gates.reserved]
+counts_by = "issue-commits"
+
 [[gates]]
 version = 1
 key = "landed"
@@ -154,8 +184,10 @@ land() {
   dependent=$(new_issue "dependent $1")
   two dep add "$dependent" "$issue" -q >/dev/null
   one issue claim "$issue" agent:lead-one -q
+  short=$(printf '%.8s' "$issue")
+  git -C "$ONE" rebase -q main
   printf '%s\n' "$1" >>"$ONE/code"
-  git -C "$ONE" commit -qam "change $1"
+  git -C "$ONE" commit -qam "fix(jit:$short): change $1"
   tip=$(git -C "$ONE" rev-parse HEAD)
 
   expect "$1: ci reply before a run" "$(contract "$issue" ci pending)" ok
@@ -175,10 +207,23 @@ land() {
   expect "$1: state after a refused landing" "$(state "$issue")" gated
   ! is_available "$dependent" || fail "$1: dependent available after a refused landing"
 
-  git -C "$CODE" merge -q --no-ff -m "merge $1" topic
+  printf '%s\n' "$1" >>"$CODE/unrelated"
+  git -C "$CODE" add unrelated
+  git -C "$CODE" commit -qm "fix(jit:none): advance main"
+  git -C "$ONE" rebase -q main
+  rebased=$(git -C "$ONE" rev-parse HEAD)
+  [ "$rebased" != "$tip" ] || fail "$1: rebase did not rewrite the tip"
+  pin="refs/jit/pinned/$short/$tip"
+  expect "$1: recorded tip pinned" "$(git -C "$CODE" rev-parse "$pin")" "$tip"
+  (cd "$ONE" && scripts/tracker-env scripts/check-landing "$issue" HEAD)
+  git -C "$CODE" merge -q --no-ff -m "chore(jit:$short): merge $1" topic
+  git -C "$CODE" diff --exit-code "$rebased" HEAD
+  expect "$1: merge second parent" "$(git -C "$CODE" rev-parse HEAD^2)" "$rebased"
   ! is_available "$dependent" || fail "$1: dependent available before the landed pass"
   one gate evaluate "$issue" landed -q || fail "$1: landed failed after the merge"
   expect "$1: state after landing" "$(state "$issue")" done
+  (cd "$ONE" && scripts/tracker-env scripts/sweep-verdict-pins)
+  expect "$1: terminal pins swept" "$(git -C "$CODE" for-each-ref "refs/jit/pinned/$short")" ''
   is_available "$dependent" || fail "$1: dependent unavailable after landing"
 }
 
@@ -189,6 +234,6 @@ missing=$(two gate status 00000000-0000-4000-8000-000000000000 ci --json || :)
 expect 'missing issue reply' \
   "$(printf '%s' "$missing" | python3 -c 'import json, sys; print(json.load(sys.stdin)["error"]["code"])')" \
   ISSUE_NOT_FOUND
-land built-in val
+land review-and-built-in 'rev val'
 
 echo 'check-landed integration test passed'

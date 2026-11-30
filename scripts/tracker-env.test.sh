@@ -1,7 +1,7 @@
 #!/bin/sh
 # Behavioral test for scripts/tracker-env. Scratch repositories live under
 # $TMPDIR; a fake store index stands in for a tracker store and a fake jit
-# answers lease lookups, so the real jit never runs.
+# answers lease and gate lookups, so the real jit never runs.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -40,6 +40,7 @@ mkdir -p "$P/.jit"
 mkdir -p "$BASE/a" "$BASE/b"
 gitq -C "$P" worktree add -q "$BASE/a/wt" -b wt-a
 gitq -C "$P" worktree add -q "$BASE/b/wt" -b wt-b
+gitq -C "$BASE/a/wt" commit -q --allow-empty -m 'advance linked tip'
 STALE="$BASE/stale"
 gitq -C "$P" worktree add -q "$STALE" -b stale
 mkdir -p "$STALE/.jit"
@@ -56,8 +57,9 @@ probe='printf "%s\n" "$JIT_DATA_DIR" "$JIT_WORKTREE_ROOT" "${JIT_AGENT_ID-<unset
 empty_probe='printf "%s\n%s\n%s|%s\n" "$JIT_DATA_DIR" "$JIT_WORKTREE_ROOT" "${JIT_AGENT_ID+set}" "${JIT_AGENT_ID-<unset>}"'
 
 # A fake jit: `claim status --issue leased --json` reports a lease held by
-# agent:holder, `--issue broken` fails, any other issue has none; every other
-# command prints the identity it runs as.
+# agent:holder, `--issue broken` fails, any other issue has none.
+PINNED_COMMIT=$(gitq -C "$P" rev-parse HEAD)
+export PINNED_COMMIT
 mkdir -p "$TMP/bin"
 FAKE_JIT="$TMP/bin/jit"
 cat >"$FAKE_JIT" <<'FAKE'
@@ -70,6 +72,20 @@ if [ "$1 $2 $3" = "claim status --issue" ]; then
   esac
   exit 0
 fi
+case "$*" in
+"gate evaluate 051c cargo-ci") exit 4 ;;
+"gate evaluate --gate=cargo-ci 051c") exit 0 ;;
+"gate status 051c cargo-ci --json")
+  printf '{"count":1,"results":[{"status":"passed","origin":{"derivation":"executed"},"commit":"%s"}]}\n' \
+    "$PINNED_COMMIT"
+  exit 0 ;;
+"issue show 051c --json")
+  printf '{"id":"051c2ade-1d12-4fb7-bcd7-69a02900c6e4"}\n'
+  exit 0 ;;
+"gate status "*" --json")
+  printf '{"count":1,"results":[{"status":"pending"}]}\n'
+  exit 0 ;;
+esac
 printf '%s\n' "${JIT_AGENT_ID-<unset>}"
 FAKE
 chmod +x "$FAKE_JIT"
@@ -162,6 +178,23 @@ for shell in sh bash zsh; do
   expect "$shell caller id over lease" "$out" agent:caller
   out=$(run_jit "$P" gate evaluate leased 2>/dev/null)
   expect "$shell primary leased" "$out" '<unset>'
+
+  # A run can record a verdict and still exit 4 when issue completion is blocked.
+  pin="refs/jit/pinned/051c2ade/$PINNED_COMMIT"
+  rc=0
+  run_jit "$BASE/a/wt/sub" gate evaluate 051c cargo-ci || rc=$?
+  expect "$shell gate exit status" "$rc" 4
+  expect "$shell linked evaluation pins the recorded commit" "$(gitq -C "$P" rev-parse "$pin")" "$PINNED_COMMIT"
+  gitq -C "$P" update-ref -d "$pin"
+  run_jit "$P" gate evaluate --gate=cargo-ci 051c
+  expect "$shell primary evaluation pins the recorded commit" "$(gitq -C "$P" rev-parse "$pin")" "$PINNED_COMMIT"
+  gitq -C "$P" update-ref -d "$pin"
+  # A ref at the issue's pin directory makes the pin fail; the command fails.
+  gitq -C "$P" update-ref refs/jit/pinned/051c2ade "$PINNED_COMMIT"
+  rc=0
+  run_jit "$P" gate evaluate --gate=cargo-ci 051c 2>/dev/null || rc=$?
+  expect "$shell failed pin fails a passed evaluation" "$rc" 1
+  gitq -C "$P" update-ref -d refs/jit/pinned/051c2ade
 
   # --- REQ-05: the command's exit status passes through ---------------------
   rc=0

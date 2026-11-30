@@ -12,19 +12,27 @@ import sys
 import tempfile
 
 from landing_gates_fixture import (
-    DEFINITIONS, ISSUE, Harness, attested, builtin, errored, executed, expect_status, fixture,
+    DEFINITIONS, ISSUE, SOURCE_ISSUE, Harness, attested, builtin, errored, executed, expect,
+    expect_status, fixture,
     gates_toml, latest, not_run, report, reply, reused, run_id)
-from landing_gates import RunStatus
+from landing_gates import GitError, RunStatus, require_git_version
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landing")
+SWEEP = os.path.join(os.path.dirname(SCRIPT), "sweep-verdict-pins")
 SUCCESS = "every required verdict counts"
 
 
 def main():
+    try:
+        require_git_version()
+    except GitError as err:
+        sys.exit(f"check-landing self-test: {err}")
     tmp = tempfile.mkdtemp(prefix="check-landing-test.", dir=os.environ.get("TMPDIR"))
     try:
         run_cases(Harness(tmp, SCRIPT))
         review_cases(Harness(os.path.join(tmp, "review"), SCRIPT))
+        pin_cases(Harness(os.path.join(tmp, "pins"), SCRIPT))
+        quoted_path_cases(Harness(os.path.join(tmp, "quoted"), SCRIPT))
     finally:
         shutil.rmtree(tmp)
     return report("check-landing")
@@ -32,7 +40,7 @@ def main():
 
 def run_cases(h):
     os.makedirs(h.repo)
-    h.git("init", "-q")
+    h.git("init", "-q", "--initial-branch=main")
     base = h.commit({"src/a": "a\n", "src/d/skip1.md": "s\n", "other/x": "x\n"})
     # Changes inside declared exclusions only: a glob and a directory match.
     excluded = h.commit({"src/d/skip1.md": "t\n", "src/d/target/out": "o\n"})
@@ -240,70 +248,185 @@ def run_cases(h):
 
 
 def review_cases(h):
-    """A verdict declared to follow the issue's commits (`reserved.counts_by`)."""
     os.makedirs(h.repo)
-    h.git("init", "-q")
+    h.git("init", "-q", "--initial-branch=main")
     short = ISSUE[:8]
     tag = f"fix(jit:{short}): "
-    base = h.commit({"src/a": "a\n", "other/x": "x\n", "other/y": "y\n"})
-    reviewed = h.commit({"src/a": "issue\n"}, message=tag + "one")
-    main1 = h.commit({"other/x": "main\n"}, parent=base)
-    main2 = h.commit({"src/a": "main\n"}, parent=main1)
-
-    def merged(ours, theirs, resolution=None):
-        h.git("checkout", "-q", "--detach", ours)
-        try:
-            h.git("merge", "-q", "--no-ff", "-m", f"chore(jit:{short}): merge main", theirs)
-        except subprocess.CalledProcessError:
-            if resolution is None:
-                raise
-            for path, text in resolution.items():
-                with open(os.path.join(h.repo, path), "w") as f:
-                    f.write(text)
-            h.git("add", "-A")
-            h.git("commit", "-q", "-m", f"chore(jit:{short}): merge main")
-        return h.git("rev-parse", "HEAD")
+    merge_message = f"chore(jit:{short}): merge issue"
+    base = h.commit({"src/a": "old\nkeep\nnear\n", "src/b": "head\ntail\n"})
+    first = h.commit({"src/a": "issue\nkeep\nnear\n"}, parent=base,
+                     message=tag + "one\n\nReview message body.")
+    reviewed = h.commit({"src/b": "head\nissue\ntail\n"}, message=tag + "two")
+    main = h.commit({"src/a": "old\nkeep\nmain\n"}, parent=base)
+    h.git("branch", "-f", "main", main)
 
     def check(recorded, revision):
         return h.check(fixture({"rev": executed("rev", recorded, 1)}), short, revision)
 
-    # Merging other work in keeps the review.
-    clean = merged(reviewed, main1)
-    expect_status("review: merge of main", check(reviewed, clean), 0, SUCCESS,
-                  f"ran at {reviewed}", "issue commits identical (1)")
+    h.git("checkout", "-q", "--detach", reviewed)
+    h.git("rebase", "main")
+    clean = h.git("rev-parse", "HEAD")
+    expect("clean rebase rewrites commits", clean != reviewed)
+    expect_status("review: clean rebase", check(reviewed, clean), 0, SUCCESS,
+                  f"ran at {reviewed}", "issue patches identical (2)")
 
-    # A merge recreated with the same tree on a reworded parent keeps it.
-    reworded = h.commit({"other/x": "main\n"}, parent=base, message="reworded")
-    recreated = merged(reviewed, reworded)
-    expect_status("review: recreated merge", check(clean, recreated), 0, SUCCESS,
-                  f"ran at {clean}", "issue commits identical (1)")
+    changed = h.commit({"src/b": "head\naltered\ntail\n"}, parent=f"{clean}^",
+                       message=tag + "two")
+    expect_status("review: altered rebased patch", check(reviewed, changed), 1,
+                  "rev: refused", changed, absent=(SUCCESS,))
+    added = h.commit({"src/c": "more\n"}, parent=clean, message=tag + "three")
+    expect_status("review: new issue commit", check(reviewed, added), 1,
+                  "rev: refused", absent=(SUCCESS,))
+    expect_status("review: dropped issue commit", check(reviewed, f"{clean}^"), 1,
+                  "rev: refused", absent=(SUCCESS,))
+    reworded = h.commit({"src/b": "head\nissue\ntail\n"}, parent=f"{clean}^",
+                        message=tag + "two\n\nExtra message body.")
+    expect_status("review: amended message body", check(reviewed, reworded), 1,
+                  "rev: refused", reworded, absent=(SUCCESS,))
 
-    # A new commit of the issue ends it and is named.
-    added = h.commit({"src/b": "more\n"}, parent=clean, message=tag + "two")
-    expect_status("review: new issue commit", check(reviewed, added), 1, "rev: refused",
-                  f"issue commits differ: added {added}", absent=(SUCCESS,))
+    h.git("checkout", "-q", "--detach", main)
+    h.git("cherry-pick", reviewed, first)
+    reordered = h.git("rev-parse", "HEAD")
+    expect_status("review: reordered issue commits", check(reviewed, reordered), 1,
+                  "rev: refused", absent=(SUCCESS,))
 
-    # An amended commit of the issue is another commit.
-    amended = h.commit({"src/a": "issue\n"}, parent=base, message=tag + "one, reworded")
-    expect_status("review: amended issue commit", check(reviewed, amended), 1,
-                  "rev: refused", f"added {amended}", f"absent {reviewed}",
+    catch_up = h.merge(reviewed, main, f"chore(jit:{short}): merge main")
+    expect_status("review: refuse catch-up merge", check(reviewed, catch_up), 1,
+                  catch_up, "merge of main", absent=(SUCCESS,))
+    integration = h.merge(main, clean, merge_message)
+    carried = h.merge(main, catch_up, merge_message)
+    expect_status("review: refuse a merge of main carried by an integrated branch",
+                  check(reviewed, carried), 1, catch_up, "merge of main", absent=(SUCCESS,))
+    expect_status("review: batch integration", check(reviewed, integration), 0, SUCCESS,
+                  "issue patches identical (2)")
+    appended = h.commit({"src/b": "head\ntail\nend\n"}, parent=main)
+    two_sided = h.merge(integration, appended, merge_message)
+    expect("clean two-sided merge of an issue file",
+           h.git("show", f"{two_sided}:src/b") == "head\nissue\ntail\nend", two_sided)
+    expect_status("review: clean batch merge editing an issue file on both sides",
+                  check(reviewed, two_sided), 0, SUCCESS, "issue patches identical (2)")
+    other = h.commit({"src/z": "other\n"}, parent=main)
+    h.git("checkout", "-q", "--detach", integration)
+    h.git("merge", "-q", "--no-ff", "--no-commit", other)
+    with open(os.path.join(h.repo, "src/b"), "w") as f:
+        f.write("head\nissue\nedited\ntail\n")
+    h.git("add", "-A")
+    h.git("commit", "-q", "-m", merge_message)
+    hand_edit = h.git("rev-parse", "HEAD")
+    expect_status("review: batch merge with a hand edit and no conflict",
+                  check(reviewed, hand_edit), 1, "rev: refused",
+                  f"merge {hand_edit} resolves src/b by hand", absent=(SUCCESS,))
+    side = h.commit({"src/b": "head\nside\ntail\n"}, parent=main)
+    resolved_batch = h.merge(integration, side, merge_message,
+                             {"src/b": "head\nside\nissue\ntail\n"})
+    expect_status("review: batch conflict resolved by hand", check(reviewed, resolved_batch), 1,
+                  "rev: refused", f"merge {resolved_batch} resolves src/b by hand",
                   absent=(SUCCESS,))
 
-    # A merge that resolves a file of the issue by hand ends it and is named.
-    by_hand = merged(reviewed, main2, {"src/a": "resolved\n"})
-    expect_status("review: manual resolution", check(reviewed, by_hand), 1,
-                  "rev: refused", f"merge {by_hand} resolves src/a by hand",
+    h.git("branch", "-f", "main", side)
+    h.git("checkout", "-q", "--detach", reviewed)
+    try:
+        h.git("rebase", "main")
+    except subprocess.CalledProcessError:
+        preserved_lines = "head\nside\nissue\ntail\n"
+        with open(os.path.join(h.repo, "src/b"), "w") as f:
+            f.write(preserved_lines)
+        h.git("add", "src/b")
+        h.git("-c", "core.editor=/bin/true", "rebase", "--continue")
+    else:
+        raise AssertionError("expected a rebase conflict")
+    resolved = h.git("rev-parse", "HEAD")
+    for sha in reviewed, resolved:
+        diff = h.git("diff", "--unified=0", f"{sha}^", sha, "--", "src/b")
+        expect("resolution preserves changed lines",
+               [line for line in diff.splitlines()[4:] if line[:1] in "+-"] == ["+issue"],
+               diff)
+    expect_status("review: hand-resolved rebase with identical changed lines",
+                  check(reviewed, resolved), 1, "rev: refused", "conflict", absent=(SUCCESS,))
+
+    expect_status("review: a reviewed commit without issue commits counts only for itself",
+                  check(base, main), 1, "rev: refused", "counts only for that commit",
                   absent=(SUCCESS,))
-
-    # A commit of other work between review and revision changes nothing.
-    other = h.commit({"other/y": "z\n"}, parent=clean, message="fix(jit:none): other")
-    expect_status("review: unrelated commit", check(reviewed, other), 0, SUCCESS,
-                  "issue commits identical (1)")
-
-    # A review at a commit without work of the issue counts for that commit only.
-    expect_status("review: no issue commit", check(base, main1), 1, "rev: refused",
-                  "holds no commit of", absent=(SUCCESS,))
     expect_status("review: exact commit", check(base, base), 0, SUCCESS)
+
+
+def pin_cases(h):
+    os.makedirs(h.repo)
+    h.git("init", "-q", "--initial-branch=main")
+    short = ISSUE[:8]
+    base = h.commit({"src/a": "base\n", "other/x": "base\n"})
+    old = h.commit({"src/a": "issue\n"}, parent=base)
+    unpinned = h.commit({"other/x": "prior input-counted tip\n"}, parent=old)
+    calls = fixture({"ci": executed("ci", old, 1)})
+    expect_status("pin a run made outside tracker-env", h.check(calls, short, old), 0, SUCCESS)
+    pin = f"refs/jit/pinned/{short}/{old}"
+    expect("recorded commit pinned", h.git("for-each-ref", "--format=%(objectname)", pin) == old)
+
+    main = h.commit({"other/x": "main\n"}, parent=base)
+    h.git("branch", "-f", "main", main)
+    h.git("checkout", "-q", "--detach", old)
+    h.git("rebase", "main")
+    rebased = h.git("rev-parse", "HEAD")
+    h.git("reflog", "expire", "--expire=now", "--all")
+    h.git("gc", "--prune=now")
+    expect_status("pinned input verdict after rebase and gc", h.check(calls, short, rebased),
+                  0, SUCCESS, "declared inputs identical")
+    missing = fixture({"ci": executed("ci", unpinned, 2)})
+    expect_status("unresolvable input verdict after rewrite and gc",
+                  h.check(missing, short, rebased), 1, f"recorded commit {unpinned}",
+                  "recorded commit is not in this repository", absent=(SUCCESS,))
+
+    merged = h.merge(main, rebased, f"chore(jit:{short}): merge issue")
+    h.git("branch", "-f", "main", merged)
+    open_calls = fixture({"landed": builtin(3), "evidence": not_run("evidence")},
+                         state="gated")
+    rejected = f"refs/jit/pinned/{SOURCE_ISSUE[:8]}/{base}"
+    missing_id = "00000000"
+    unknown = f"refs/jit/pinned/{missing_id}/{base}"
+    for ref in rejected, unknown:
+        h.git("update-ref", ref, base)
+    open_calls[f"issue show {SOURCE_ISSUE[:8]} --json"] = reply(
+        {"id": SOURCE_ISSUE, "state": "rejected"})
+    open_calls[f"issue show {missing_id} --json"] = reply(
+        {"error": {"code": "ISSUE_NOT_FOUND", "message": f"Issue not found: {missing_id}"}},
+        rc=3)
+    expect_status("sweep after landing with pending evidence", h.check(open_calls, script=SWEEP),
+                  0, missing_id)
+    refs = h.git("for-each-ref", "--format=%(refname)", "refs/jit/pinned").splitlines()
+    expect("sweep preserves open and unknown issue pins", set(refs) == {pin, unknown}, refs)
+
+    done_calls = fixture({"ci": executed("ci", old, 1)}, state="done")
+    done_calls[f"issue show {missing_id} --json"] = open_calls[f"issue show {missing_id} --json"]
+    expect_status("check-landing also sweeps", h.check(done_calls, short, rebased), 0, SUCCESS)
+    refs = h.git("for-each-ref", "--format=%(refname)", "refs/jit/pinned").splitlines()
+    expect("sweep removes done issue pins", refs == [unknown], refs)
+
+
+
+def quoted_path_cases(h):
+    """An issue file whose name git quotes (non-ASCII) is still judged."""
+    os.makedirs(h.repo)
+    h.git("init", "-q", "--initial-branch=main")
+    short = ISSUE[:8]
+    merge_message = f"chore(jit:{short}): merge issue"
+    base = h.commit({"src/\u00e4": "head\ntail\n"})
+    reviewed = h.commit({"src/\u00e4": "head\nissue\ntail\n"}, parent=base,
+                        message=f"fix(jit:{short}): quoted name")
+    main = h.commit({"src/z": "main\n"}, parent=base)
+    h.git("branch", "-f", "main", main)
+    integration = h.merge(main, reviewed, merge_message)
+    other = h.commit({"src/y": "other\n"}, parent=main)
+    h.git("checkout", "-q", "--detach", integration)
+    h.git("merge", "-q", "--no-ff", "--no-commit", other)
+    with open(os.path.join(h.repo, "src/\u00e4"), "w") as f:
+        f.write("head\nissue\nedited\ntail\n")
+    h.git("add", "-A")
+    h.git("commit", "-q", "-m", merge_message)
+    hand_edit = h.git("rev-parse", "HEAD")
+    calls = fixture({"rev": executed("rev", reviewed, 1)})
+    expect_status("review: hand edit in an issue file with a quoted name",
+                  h.check(calls, short, hand_edit), 1, "rev: refused",
+                  f"merge {hand_edit} resolves src/\u00e4 by hand", absent=(SUCCESS,))
 
 
 if __name__ == "__main__":

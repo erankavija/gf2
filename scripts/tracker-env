@@ -18,8 +18,11 @@
 # subcommand, and runs the command's own jit. A failed lookup or no lease
 # keeps the worktree's name.
 #
-#   tracker-env <command> [args...]   exec the command in that environment
+#   tracker-env <command> [args...]   run the command in that environment
 #   tracker-env                       print export lines for `eval`
+#
+# After a gate evaluation it pins the recorded commit and exits with jit's
+# status; when jit succeeded and the pin fails, it exits 1.
 #
 # It refuses, running nothing, when the primary checkout holds no store
 # (no index.json under its .jit) and when a linked worktree holds a .jit of
@@ -52,32 +55,37 @@ JIT_DATA_DIR=$store
 JIT_WORKTREE_ROOT=$top
 export JIT_DATA_DIR JIT_WORKTREE_ROOT
 
-# Prints the issue a `jit [options] gate [options] <subcommand> ...` command
-# names: the first operand of the subcommands that take one.
-gate_issue() {
+# Finds the issue and, for evaluate, the gate key.
+gate_command() {
   [ "$#" -ge 1 ] && [ "$(basename "$1")" = jit ] || return 1
   shift
   stage=gate skip=''
   for arg do
-    if [ -n "$skip" ]; then
-      skip=
-      continue
-    fi
+    case $skip in
+    key) gate_key=$arg; skip=''; continue ;;
+    value) skip=''; continue ;;
+    esac
     case $stage:$arg in
     gate:gate) stage=sub ;;
     gate:-* | sub:-*) ;;
     gate:*) return 1 ;;
-    sub:evaluate | sub:fail | sub:add | sub:status) stage=args ;;
+    sub:evaluate | sub:fail | sub:add | sub:status) gate_subcommand=$arg; stage=args ;;
     sub:*) return 1 ;;
-    args:--gate | args:-b | args:--by | args:--limit | args:--status | args:--tail) skip=1 ;;
+    args:--gate) skip=key ;;
+    args:--gate=*) gate_key=${arg#--gate=} ;;
+    args:-b | args:--by | args:--limit | args:--status | args:--tail) skip=value ;;
     args:-*) ;;
     args:*)
-      printf '%s\n' "$arg"
-      return 0
+      if [ -z "$gate_issue" ]; then
+        gate_issue=$arg
+        [ "$gate_subcommand" = evaluate ] || return 0
+      else
+        gate_key=$arg
+      fi
       ;;
     esac
   done
-  return 1
+  [ -n "$gate_issue" ]
 }
 
 # Prints the agent holding the active lease on issue $2, using jit $1.
@@ -86,13 +94,16 @@ lease_holder() {
     sed -n 's/^ *"agent_id": *"\([^"]*\)".*/\1/p' | sed -n 1p
 }
 
+gate_issue='' gate_subcommand='' gate_key=''
+gate_command "$@" || :
+
 if [ "$gitdir" != "$common" ] && [ "${JIT_AGENT_ID+set}" != set ]; then
   holder=''
-  if issue=$(gate_issue "$@"); then
-    holder=$(lease_holder "$1" "$issue") || holder=''
+  if [ -n "$gate_issue" ]; then
+    holder=$(lease_holder "$1" "$gate_issue") || holder=''
   fi
   if [ -n "$holder" ]; then
-    printf 'tracker-env: running as %s, the lease holder of %s\n' "$holder" "$issue" >&2
+    printf 'tracker-env: running as %s, the lease holder of %s\n' "$holder" "$gate_issue" >&2
     JIT_AGENT_ID=$holder
   else
     JIT_AGENT_ID="agent:$(basename "$gitdir")"
@@ -101,6 +112,19 @@ if [ "$gitdir" != "$common" ] && [ "${JIT_AGENT_ID+set}" != set ]; then
 fi
 
 if [ "$#" -gt 0 ]; then
+  if [ "$gate_subcommand" = evaluate ] && [ -n "$gate_issue" ] && [ -n "$gate_key" ]; then
+    result=0
+    "$@" || result=$?
+    case $result in
+    0|4|10)
+      if ! python3 -B "$(dirname "$0")/pin-verdict-run.py" "$1" "$gate_issue" "$gate_key"; then
+        printf 'tracker-env: the recorded commit of %s %s is not pinned\n' "$gate_issue" "$gate_key" >&2
+        [ "$result" -ne 0 ] || result=1
+      fi
+      ;;
+    esac
+    exit "$result"
+  fi
   exec "$@"
 fi
 
