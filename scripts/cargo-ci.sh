@@ -272,6 +272,9 @@ FEAT_FLAGS=$("$CARGO_FEATURES")
 run_step fmt    cargo fmt --all -- --check
 run_step gfpn-compare-render python3 -B -m unittest discover -s experiments/gfpn-compare/tests -p 'test_render.py'
 run_step aff3ct-ldpc-gaps-python python3 -m pytest -q experiments/aff3ct-ldpc-gaps
+# The optional native witness requires a staged executable and is skipped by
+# its unittest class when that executable is not supplied.
+run_step reference-benchmarks-self-tests env -u GF2_DENSE_SEED_PROBE python3 -B -m unittest discover -s benchmarks -p 'test_*.py'
 run_step repository-files-self-test python3 dev/scripts/repository_files_test.py
 run_step commit-subject-self-test python3 -B scripts/check-commit-subject.py --self-test
 run_step landing-check-self-test python3 -B scripts/check-landing.test.py
