@@ -646,10 +646,21 @@ carrier_boundaries!(constant, |s| ConstQuotient::<2, Modulus>::new([
     Fp::new(s),
     Fp::new(s + 1)
 ]));
-carrier_boundaries!(runtime, {
-    let field = runtime_field();
-    move |s| field.element(vec![Fp::new(s), Fp::new(s + 1)]).unwrap()
-});
+// Run the large inner dimensions separately so each case covers one of them.
+carrier_boundaries!(
+    runtime,
+    {
+        let field = runtime_field();
+        move |s| field.element(vec![Fp::new(s), Fp::new(s + 1)]).unwrap()
+    },
+    m63 = (63, &BOUNDARIES[..3]),
+    m63_k64 = (63, &BOUNDARIES[3..4]),
+    m63_k65 = (63, &BOUNDARIES[4..]),
+    m64 = (64, &BOUNDARIES[..3]),
+    m64_k64 = (64, &BOUNDARIES[3..4]),
+    m64_k65 = (64, &BOUNDARIES[4..]),
+    m65 = (65, &BOUNDARIES),
+);
 carrier_boundaries!(
     degree_five,
     |s| ConstQuotient::<5, Gf243>::new(std::array::from_fn(|i| Fp::new(s + i as u64))),
