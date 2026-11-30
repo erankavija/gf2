@@ -47,9 +47,12 @@
 #include <time.h>
 
 #include <flint/flint.h>
+#include <flint/fmpz.h>
 #include <flint/fmpz_mod.h>
 #include <flint/fmpz_mod_mat.h>
+#include <flint/fq_nmod.h>
 #include <flint/fq_nmod_mat.h>
+#include <flint/gr.h>
 #include <flint/gr_mat.h>
 #include <flint/nmod.h>
 #include <flint/nmod_mat.h>
@@ -582,12 +585,22 @@ static void bench_charpoly(const char* field_label, slong n, ulong p,
 }
 
 static void bench_minpoly(const char* field_label, slong n, ulong p,
-                          uint64_t seed, int warmup, int iters) {
+                          uint64_t seed, int warmup, int iters, int dump) {
     nmod_mat_t A;
     nmod_mat_init(A, n, n, p);
     fill_uniform(A, seed);
     nmod_poly_t f;
     nmod_poly_init(f, p);
+    if (dump) {
+        nmod_mat_minpoly(f, A);
+        dump_matrix(A);
+        for (slong i = 0; i < nmod_poly_length(f); ++i)
+            rect_gemm_print_residue(nmod_poly_get_coeff_ui(f, i), i == 0);
+        puts("");
+        nmod_poly_clear(f);
+        nmod_mat_clear(A);
+        return;
+    }
 
     for (int i = 0; i < warmup; ++i) nmod_mat_minpoly(f, A);
 
@@ -649,7 +662,7 @@ static void run_field(ulong p, const char* field_label,
                        warmup, iters);
         bench_minpoly(field_label, poly_sizes[ci], p,
                       derive_seed(master_seed, "minpoly", 6, ci, 0),
-                      warmup, iters);
+                      warmup, iters, 0);
     }
 }
 
@@ -657,7 +670,7 @@ static const char* DENSE_OPS[] = {"rref", "invert", "solve", "charpoly", "minpol
 static const ulong DENSE_PRIMES[] = {7, 251, 65521, 2147483647};
 
 static int run_dense_cell(const char* op, const char* prime, const char* order,
-                          uint64_t seed) {
+                          uint64_t seed, int dump) {
     uint64_t field_id;
     size_t order_value;
     if (!dense_cell_parse(prime, order, &field_id, &order_value)) return 2;
@@ -670,13 +683,14 @@ static int run_dense_cell(const char* op, const char* prime, const char* order,
     while (index < sizeof(DENSE_OPS) / sizeof(*DENSE_OPS) && strcmp(op, DENSE_OPS[index]))
         ++index;
     if (index == sizeof(DENSE_OPS) / sizeof(*DENSE_OPS)) return 2;
+    if (dump && strcmp(op, "minpoly")) return 2;
 
     switch (index) {
         case 0: bench_rref(label, n, p, seed, 0, 1); break;
         case 1: return bench_inv(label, n, p, seed, 0, 1, 1);
         case 2: return bench_solve(label, n, p, seed, 0, 1, 1);
         case 3: bench_charpoly(label, n, p, seed, 0, 1); break;
-        case 4: bench_minpoly(label, n, p, seed, 0, 1); break;
+        case 4: bench_minpoly(label, n, p, seed, 0, 1, dump); break;
     }
     return 0;
 }
@@ -699,6 +713,7 @@ int main(int argc, char** argv) {
     const char* dense_order = NULL;
     const char* seed_arg = NULL;
     int dense_list = 0;
+    int dense_dump = 0;
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
     int iters  = 5;
@@ -715,7 +730,9 @@ int main(int argc, char** argv) {
             iters  = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--dense-list") == 0) {
             dense_list = 1;
-        } else if (strcmp(argv[i], "--dense-cell") == 0 && argc - i > 3 && !dense_op) {
+        } else if ((strcmp(argv[i], "--dense-cell") == 0 || strcmp(argv[i], "--dense-smoke") == 0)
+                   && argc - i > 3 && !dense_op) {
+            dense_dump = strcmp(argv[i], "--dense-smoke") == 0;
             dense_op = argv[++i];
             dense_prime = argv[++i];
             dense_order = argv[++i];
@@ -730,7 +747,7 @@ int main(int argc, char** argv) {
             fprintf(stderr,
                     "usage: flint_bench [--seed N] [--warmup K] [--iters K] "
                     "[--smoke] [--large] " GF2_RECT_GEMM_USAGE
-                    " [--dense-list | --dense-cell OP P N]\n");
+                    " [--dense-list | --dense-cell|--dense-smoke OP P N]\n");
             return 2;
         }
     }
@@ -753,7 +770,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "invalid dense cell seed\n");
             return 2;
         }
-        int status = run_dense_cell(dense_op, dense_prime, dense_order, seed);
+        int status = run_dense_cell(dense_op, dense_prime, dense_order, seed, dense_dump);
         if (status == 2) fprintf(stderr, "unsupported FLINT dense cell\n");
         if (status == 3) fprintf(stderr, "seeded uniform input is singular\n");
         flint_cleanup();
