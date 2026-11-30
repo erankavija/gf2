@@ -1,0 +1,261 @@
+//! Single-call dense driver for the paired reference window.
+
+use std::hint::black_box;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use gf2_core::alg::{gauss::invert, rref::rref};
+use gf2_core::bench_seed::{
+    fp_matrix_from_seed, fp_vec_from_seed, gf2m_wide_1_matrix_from_seed, gf2m_wide_1_vec_from_seed,
+    splitmix64,
+};
+use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::{FieldVec, FiniteField};
+use gf2_core::gf2m::Gf2mWideConfig;
+use gf2_core::gfp::Fp;
+use gf2_core::matrix::BitMatrix;
+
+const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Ref,
+    Rref,
+    Invert,
+    Solve,
+    Charpoly,
+    Minpoly,
+}
+
+impl Operation {
+    fn parse(token: &str) -> Option<Self> {
+        match token {
+            "ref" => Some(Self::Ref),
+            "rref" => Some(Self::Rref),
+            "invert" => Some(Self::Invert),
+            "solve" => Some(Self::Solve),
+            "charpoly" => Some(Self::Charpoly),
+            "minpoly" => Some(Self::Minpoly),
+            _ => None,
+        }
+    }
+}
+
+struct Cell<'a> {
+    operation: Operation,
+    token: &'a str,
+    order: usize,
+    seed: u64,
+    smoke: bool,
+}
+
+fn dump(values: impl IntoIterator<Item = u64>) {
+    for (i, value) in values.into_iter().enumerate() {
+        if i > 0 {
+            print!(" ");
+        }
+        print!("{value}");
+    }
+    println!();
+}
+
+fn dump_matrix<F: FiniteField>(matrix: &FieldMatrix<F>, residue: impl Fn(F) -> u64) {
+    dump((0..matrix.rows()).flat_map(|row| {
+        let residue = &residue;
+        (0..matrix.cols()).map(move |col| residue(matrix.get(row, col)))
+    }));
+}
+
+impl Cell<'_> {
+    fn measure<T>(
+        &self,
+        label: &str,
+        operation: impl FnOnce() -> Option<T>,
+        emit: impl FnOnce(&T),
+    ) -> ExitCode {
+        let start = Instant::now();
+        let result = black_box(operation());
+        let ns = start.elapsed().as_nanos();
+        let Some(result) = result else {
+            eprintln!("seeded uniform input is singular");
+            return ExitCode::from(3);
+        };
+        if self.smoke {
+            emit(&result);
+        } else {
+            let Self {
+                token, order, seed, ..
+            } = self;
+            let exponent = if matches!(self.operation, Operation::Minpoly) {
+                4
+            } else {
+                3
+            };
+            let throughput = (*order as f64).powi(exponent) * 1e9 / ns as f64;
+            println!(
+                "gf2,{token},{label},{order},{order},{order},uniform,{seed},{ns},{throughput}"
+            );
+        }
+        ExitCode::SUCCESS
+    }
+
+    fn field<F: FiniteField>(
+        &self,
+        label: &str,
+        matrix: FieldMatrix<F>,
+        fill_vector: impl Fn(usize, u64) -> FieldVec<F>,
+        residue: impl Fn(F) -> u64 + Copy,
+    ) -> ExitCode {
+        if self.smoke {
+            dump_matrix(&matrix, residue);
+        }
+        match self.operation {
+            Operation::Ref | Operation::Rref => self.measure(
+                label,
+                || {
+                    Some(match self.operation {
+                        Operation::Ref => matrix.row_echelon(),
+                        _ => matrix.rref(),
+                    })
+                },
+                |(transform, echelon)| {
+                    assert!(
+                        gemm(transform, &matrix) == *echelon,
+                        "wrong echelon transform"
+                    );
+                    dump_matrix(echelon, residue);
+                },
+            ),
+            Operation::Invert => {
+                self.measure(label, || matrix.inv(), |inv| dump_matrix(inv, residue))
+            }
+            Operation::Solve => {
+                let rhs = fill_vector(self.order, self.seed ^ RHS_SALT);
+                if self.smoke {
+                    dump(rhs.as_slice().iter().cloned().map(residue));
+                }
+                self.measure(
+                    label,
+                    || matrix.solve(&rhs),
+                    |x| {
+                        dump(x.as_slice().iter().cloned().map(residue));
+                    },
+                )
+            }
+            Operation::Charpoly | Operation::Minpoly => self.measure(
+                label,
+                || {
+                    Some(match self.operation {
+                        Operation::Charpoly => matrix.charpoly(),
+                        _ => matrix.minpoly(),
+                    })
+                },
+                |poly| dump(poly.iter().cloned().map(residue)),
+            ),
+        }
+    }
+
+    fn prime<const P: u64>(&self, label: &str) -> ExitCode {
+        self.field(
+            label,
+            fp_matrix_from_seed::<P>(self.order, self.order, self.seed),
+            fp_vec_from_seed::<P>,
+            Fp::value,
+        )
+    }
+
+    fn extension<C: Gf2mWideConfig<1>>(&self, label: &str) -> ExitCode {
+        self.field(
+            label,
+            gf2m_wide_1_matrix_from_seed::<C>(self.order, self.order, self.seed),
+            gf2m_wide_1_vec_from_seed::<C>,
+            |value| value.words()[0],
+        )
+    }
+
+    fn binary(&self) -> ExitCode {
+        if matches!(self.operation, Operation::Solve) {
+            return self.prime::<2>("GF(2)");
+        }
+        let mut matrix = BitMatrix::zeros(self.order, self.order);
+        let mut state = self.seed;
+        for row in 0..self.order {
+            for col in 0..self.order {
+                matrix.set(row, col, splitmix64(&mut state) & 1 != 0);
+            }
+        }
+        let dump_bits = |a: &BitMatrix| {
+            dump(
+                (0..self.order)
+                    .flat_map(|row| (0..self.order).map(move |col| u64::from(a.get(row, col)))),
+            );
+        };
+        if self.smoke {
+            dump_bits(&matrix);
+        }
+        match self.operation {
+            Operation::Rref => self.measure(
+                "GF(2)",
+                || Some(rref(&matrix, false)),
+                |out| {
+                    dump_bits(&out.reduced);
+                },
+            ),
+            Operation::Invert => self.measure("GF(2)", || invert(&matrix), dump_bits),
+            _ => usage(),
+        }
+    }
+}
+
+struct BinaryModulus<const DEGREE: usize, const LOW: u64>;
+impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for BinaryModulus<DEGREE, LOW> {
+    const M: usize = DEGREE;
+    const MODULUS: [u64; 1] = [LOW];
+    const NAME: &'static str = "BinaryModulus";
+}
+
+fn usage() -> ExitCode {
+    eprintln!("usage: fieldmatrix_dense --dense-cell|--dense-smoke OP FIELD_ID N --seed UINT64");
+    ExitCode::from(2)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.is_empty() || args == ["--test"] || args == ["--bench"] {
+        return ExitCode::SUCCESS;
+    }
+    let [mode, token, field, order, flag, seed] = args.as_slice() else {
+        return usage();
+    };
+    if !matches!(mode.as_str(), "--dense-cell" | "--dense-smoke") || flag != "--seed" {
+        return usage();
+    }
+    let (Some(operation), Ok(field), Ok(order @ 1..=4096), Ok(seed)) = (
+        Operation::parse(token),
+        field.parse::<u64>(),
+        order.parse(),
+        seed.parse(),
+    ) else {
+        return usage();
+    };
+    let cell = Cell {
+        operation,
+        token,
+        order,
+        seed,
+        smoke: mode == "--dense-smoke",
+    };
+    match field {
+        2 => cell.binary(),
+        7 => cell.prime::<7>("GF(7)"),
+        31 => cell.prime::<31>("GF(31)"),
+        251 => cell.prime::<251>("GF(251)"),
+        65521 => cell.prime::<65521>("GF(65521)"),
+        2147483647 => cell.prime::<2147483647>("GF(2^31-1)"),
+        0x13 => cell.extension::<BinaryModulus<4, 0x3>>("GF(2^4)"),
+        0x11d => cell.extension::<BinaryModulus<8, 0x1d>>("GF(2^8)"),
+        0x1002d => cell.extension::<BinaryModulus<16, 0x2d>>("GF(2^16)"),
+        0x100008299 => cell.extension::<BinaryModulus<32, 0x8299>>("GF(2^32)"),
+        _ => usage(),
+    }
+}

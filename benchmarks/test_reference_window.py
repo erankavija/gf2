@@ -1,6 +1,8 @@
 """Unit tests for the reference plan, plus optional pinned native seed witnesses."""
 
 import importlib.util
+from collections import Counter
+import csv
 from io import StringIO
 import os
 from pathlib import Path
@@ -85,7 +87,7 @@ class ReferencePlan(unittest.TestCase):
                 mode = parser.parse_args([flag]).mode
                 self.assertIsInstance(mode, window.Mode)
                 self.assertEqual(mode.value, flag)
-        for token in ("ok", "timeout_pending", "singular", "qualification_failed", "failed"):
+        for token in ("ok", "timeout_pending", "singular", "qualification_failed", "unsupported", "failed"):
             self.assertEqual(Status(token).value, token)
 
     def test_queued_window_invocations_parse(self):
@@ -115,7 +117,7 @@ class ReferencePlan(unittest.TestCase):
             Status("unknown")
 
     def test_selected_dense_operations_share_a_probe(self):
-        selection = window.parse_selection("fflas,flint:invert,solve:7")
+        selection = window.parse_selection("gf2,fflas,flint:invert,solve:7")
         manifests = {
             lib.value: [f"{op.value},{field},4096" for field, operations in window.DENSE[lib].items()
                         for op in operations]
@@ -130,9 +132,10 @@ class ReferencePlan(unittest.TestCase):
         with patch.object(window, "bounded_read", side_effect=list_cells) as read:
             plan = window.plan_dense(
                 references, 80, 30, "image", lambda *key: window.selection_matches(selection, *key),
+                gf2="fieldmatrix_dense",
             )
-        self.assertEqual(len(plan), 4)
-        self.assertEqual({cell.library for cell in plan}, {Library.FFLAS, Library.FLINT})
+        self.assertEqual(len(plan), 6)
+        self.assertEqual({cell.library for cell in plan}, {Library.GF2, Library.FFLAS, Library.FLINT})
         self.assertEqual({cell.op for cell in plan}, {Operation.INVERT, Operation.SOLVE})
         self.assertEqual(read.call_count, 2)
 
@@ -152,6 +155,113 @@ class ReferencePlan(unittest.TestCase):
         self.assertTrue(applies(Library.M4RIE, Route("strassen-5"), 0x1002D, 8))
         self.assertFalse(applies(Library.FFLAS, Route("f32-winograd-4"), 251, 8))
         self.assertTrue(applies(Library.FFLAS, Route("f32-winograd-4"), 251, 32))
+
+    def test_gf2_dense_plan_covers_the_reference_union(self):
+        selection = window.parse_selection("gf2:*:*")
+        refs = dict.fromkeys(window.DENSE, None)
+        plan = window.plan_dense(
+            refs, 80, 30, "image", lambda *key: window.selection_matches(selection, *key),
+            gf2="fieldmatrix_dense",
+        )
+        self.assertEqual(
+            {(cell.field.id, cell.op) for cell in plan},
+            {(field, op) for fields in window.DENSE.values()
+             for field, ops in fields.items() for op in ops},
+        )
+        self.assertEqual(len(plan), len({(cell.field, cell.op) for cell in plan}))
+        for cell in plan:
+            self.assertIs(cell.library, Library.GF2)
+            self.assertEqual(cell.shape, (4096, 4096, 4096))
+            if cell.op is Operation.PLUQ:
+                self.assertIs(window.exclusion(cell).status, Status.UNSUPPORTED)
+                self.assertFalse(cell.command)
+            else:
+                self.assertEqual(cell.command, ("fieldmatrix_dense", "--dense-cell", cell.op.value,
+                                                 str(cell.field.id), "4096", "--seed", "80"))
+
+    def test_dense_pair_keeps_gf2_time_when_a_reference_times_out(self):
+        refs = dict.fromkeys(window.DENSE, None) | {Library.FFLAS: "fflas", Library.FLINT: "flint"}
+        selection = window.parse_selection("gf2,fflas,flint:invert:7")
+        with patch.object(window, "bounded_read", side_effect=lambda command, *_: [
+            f"{op.value},{field},4096"
+            for field, ops in window.DENSE[Library(command[0])].items() for op in ops
+        ]):
+            plan = window.plan_dense(
+                refs, 80, 30, "image", lambda *key: window.selection_matches(selection, *key),
+                gf2="fieldmatrix_dense",
+            )
+
+        for flint_status, expected_ratio in ((Status.OK, 2.0), (Status.TIMEOUT_PENDING, None)):
+            results = {
+                Library.GF2: (Status.OK, 20),
+                Library.FFLAS: (Status.OK, 10),
+                Library.FLINT: (flint_status, 15 if flint_status is Status.OK else None),
+            }
+            with (patch.object(window, "time_cell", side_effect=lambda cell, *_: results[cell.library]),
+                  patch.object(window, "write_result") as write):
+                window.execute_dense(plan, 30, "image", None, Counter(), set())
+            gf2 = next(call.args for call in write.call_args_list if call.args[1].library is Library.GF2)
+            self.assertEqual((gf2[4], gf2[5], gf2[-1]), (Status.OK, [20], expected_ratio))
+
+    def test_unsupported_dense_cell_records_status_and_reason(self):
+        selection = window.parse_selection("gf2:pluq:2")
+        cell, = window.plan_dense(
+            dict.fromkeys(window.DENSE, None), 80, 30, "image",
+            lambda *key: window.selection_matches(selection, *key),
+        )
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_plan([], [cell], 30, "image")
+            self.assertIn(Status.UNSUPPORTED.value, output.getvalue())
+            self.assertIn(window.exclusion(cell).reason, output.getvalue())
+        counts = Counter()
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.execute_dense([cell], 30, "image", window.result_writer("image"), counts, set())
+        row, = csv.DictReader(line for line in output.getvalue().splitlines() if not line.startswith("#"))
+        self.assertEqual(counts, {Status.UNSUPPORTED: 1})
+        self.assertEqual(row["status"], Status.UNSUPPORTED.value)
+        self.assertEqual(row["reason"], window.exclusion(cell).reason)
+        self.assertEqual(row["wall_ns"], "")
+
+    def test_gf2_dense_qualification_checks_input_and_output_and_blocks_timing(self):
+        selection = window.parse_selection("gf2:solve:7")
+        refs = dict.fromkeys(window.DENSE, None) | {Library.FFLAS: "fflas"}
+        cell, = window.plan_dense(
+            refs, 80, 30, "image", lambda *key: window.selection_matches(selection, *key),
+            gf2="fieldmatrix_dense",
+        )
+        n = window.DENSE_QUALIFICATION_ORDER
+        expected = [" ".join(["1"] * length) for length in (n * n, n, n)]
+        for index in (None, 0, 1, 2):
+            actual = expected.copy()
+            if index is not None:
+                actual[index] = actual[index].replace("1", "0", 1)
+            with (patch.object(window, "bounded_read", side_effect=[["81"], expected, actual]) as read,
+                  patch("sys.stderr", new_callable=StringIO)):
+                passed = window.qualify_dense(cell, refs, "dense_seed", 30, "image")
+            self.assertEqual(passed, index is None)
+            args = ["--dense-smoke", "solve", "7", str(n), "--seed", "81"]
+            self.assertEqual([call.args for call in read.call_args_list], [
+                (["dense_seed", "7", str(n), "80"], 30, "image"),
+                (["fflas", *args], 30, "image"),
+                (["fieldmatrix_dense", *args], 30),
+            ])
+        counts = Counter()
+        with patch.object(window, "time_cell") as time, patch.object(window, "write_result"):
+            window.execute_dense([cell], 30, "image", None, counts, {cell})
+        time.assert_not_called()
+        self.assertEqual(counts, {Status.QUALIFICATION_FAILED: 1})
+
+    def test_dense_gf2_times_out_with_the_host_runner(self):
+        selection = window.parse_selection("gf2:invert:0x11d")
+        cell, = window.plan_dense(
+            dict.fromkeys(window.DENSE, None), 80, 30, "image",
+            lambda *key: window.selection_matches(selection, *key), gf2="fieldmatrix_dense",
+        )
+        with patch.object(window, "capture", return_value=(None, "", "")) as capture:
+            self.assertEqual(window.time_cell(cell, 30, "image"), (Status.TIMEOUT_PENDING, None))
+        command, _, env = capture.call_args.args
+        self.assertEqual(command, cell.command)
+        self.assertEqual(env["RAYON_NUM_THREADS"], "1")
 
     def test_fastest_requires_a_complete_width_sweep(self):
         rows = [(Status.OK, [13, 11, 12]), (Status.OK, [9, 9, 12]), (Status.QUALIFICATION_FAILED, [])]
