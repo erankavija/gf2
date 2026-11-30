@@ -316,6 +316,14 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         }
     }
 
+    // Full-size squares that `Auto` admits on a 32 KiB L1d / 512 KiB L2 host.
+    for side in [128, 256] {
+        check(
+            matrix(side, side, 13, &F::zero(), &mixed),
+            matrix(side, side, 14, &F::zero(), &mixed),
+        );
+    }
+
     let blocked = blocked(3, 4, 8);
     let mut out = [F::new(9); 3 * 8];
     assert!(!F::try_simd_gemm_row_major(
