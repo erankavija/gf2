@@ -818,8 +818,8 @@ fn fp_small_try_gemm_row_panel<const P: u64, const CANONICAL: bool>(
     let Some(fns) = fns else {
         return false;
     };
-    // Read the kernel through the dispatch table on each call, as the
-    // per-row loop on main does, so production keeps that loop's code.
+    // Reading the kernel through the static dispatch table on each call keeps
+    // the pointer out of the per-row loop's registers and stack frame.
     fp_small_gemm_row_panel::<P, CANONICAL>(a, b_t, m, k, n, out, |a, b_t, k, n, p, out| {
         (fns.gemm_row_panel_fn)(a, b_t, k, n, p, out)
     });
