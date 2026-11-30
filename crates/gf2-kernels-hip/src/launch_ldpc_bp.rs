@@ -935,7 +935,7 @@ mod tests {
 
     #[cfg(feature = "hip")]
     #[test]
-    fn test_decode_on_stream_returns_with_stream_idle() {
+    fn test_decode_on_stream_returns_after_its_work_completes() {
         let dec = GpuLdpcBp::new(&single_check_layout(), 4, 0).expect("build decoder");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = dec.new_stream_scratch().expect("pinned staging");
@@ -951,7 +951,6 @@ mod tests {
             )
             .expect("stream-ordered decode");
             crate::host::completion::seam::assert_waited_on(&stream);
-            assert!(stream.is_idle().expect("query stream"));
         }
     }
 

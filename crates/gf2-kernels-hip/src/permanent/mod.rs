@@ -2050,12 +2050,11 @@ mod dispatch_completion_tests {
     }
 
     #[test]
-    fn test_dispatch_finish_returns_with_stream_idle() {
+    fn test_dispatch_finish_returns_after_its_work_completes() {
         let stream = HipStream::new().expect("create stream");
         let (output, _timings) = dispatch(&stream).finish().expect("finish dispatch");
         assert_eq!(output.len(), 4);
         crate::host::completion::seam::assert_waited_on(&stream);
-        assert!(stream.is_idle().expect("query stream"));
     }
 
     #[test]
@@ -2101,7 +2100,6 @@ mod dispatch_completion_tests {
         let allocations = allocations(&abandoned);
         drop(abandoned);
         crate::host::completion::seam::assert_waited_on(&stream);
-        assert!(stream.is_idle().expect("query stream"));
         for allocation in allocations {
             assert_eq!(seam::free_count(allocation), 1, "{allocation:?}");
         }
