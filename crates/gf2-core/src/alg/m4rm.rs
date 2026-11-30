@@ -1,8 +1,6 @@
-//! M4RM (Method of the Four Russians) matrix multiplication over GF(2): the
-//! product is formed in panels, each through a Gray-code table of row
-//! combinations of `B`. [`multiply`] resolves the `m4rm` selector family of
-//! the active [`crate::tuning::CoreTuning`] once per multiplication, and
-//! [`m4rm_schedule_route`] reports the schedule it selects.
+//! GF(2) matrix multiplication with transposed-right batched parity for skinny
+//! outputs and M4RM (Method of the Four Russians) Gray tables for row updates.
+//! [`m4rm_schedule_route`] reports the panel schedule when skinny admission declines.
 
 use crate::kernels::ops::{resolve_xor_inplace, XorInplaceFn};
 use crate::matrix::BitMatrix;
@@ -217,6 +215,8 @@ pub enum M4rmEffectiveScheduleObservation {
     None,
     /// One multiplication completed with the enclosed effective schedule.
     Completed(M4rmScheduleExecution),
+    /// A serial transposed-right parity product completed.
+    Parity,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -284,8 +284,10 @@ pub fn reset_m4rm_effective_schedule_observation() {
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn m4rm_effective_schedule_observation() -> M4rmEffectiveScheduleObservation {
-    if M4RM_EFFECTIVE_SCHEDULE_STATE.load(Ordering::Acquire) == 0 {
-        return M4rmEffectiveScheduleObservation::None;
+    match M4RM_EFFECTIVE_SCHEDULE_STATE.load(Ordering::Acquire) {
+        0 => return M4rmEffectiveScheduleObservation::None,
+        2 => return M4rmEffectiveScheduleObservation::Parity,
+        _ => {}
     }
     let table_band = match M4RM_EFFECTIVE_SCHEDULE_BAND.load(Ordering::Relaxed) {
         1 => M4rmTableBand::SmallN,
@@ -375,8 +377,8 @@ impl M4rmScheduleRoute {
     }
 }
 
-/// Reports the M4RM schedule [`multiply`] selects for an inner dimension and an
-/// output width.
+/// Reports the M4RM schedule for an inner dimension and an output width
+/// when skinny-output admission declines.
 ///
 /// The tier comparison reads `m4rm.wide_tier_min_stride_words()`, the panel
 /// width reads the three table byte budgets and both panel-width ceilings, and
@@ -875,7 +877,10 @@ fn extract_bits_from_row_words(row_words: &[u64], col_start: usize, k_block: usi
     (bits & mask) as usize
 }
 
-/// Multiplies two matrices over GF(2) using the M4RM algorithm.
+/// Multiplies two matrices over GF(2) on the calling thread. Skinny-output
+/// admission runs first. An admitted product uses serial batched parity.
+/// Other products use the serial M4RM schedule. The automatic CPU entry
+/// considers Rayon row strips only after skinny admission declines.
 ///
 /// Computes C = A × B where A is m×k and B is k×n, producing C which is m×n.
 ///
@@ -886,8 +891,8 @@ pub fn multiply(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     multiply_with_row_strips(a, b, RowStrips::Serial)
 }
 
-/// Runs the M4RM product with the output rows partitioned over the current
-/// Rayon pool, including when the pool has a single worker.
+/// Forces the baseline M4RM product and partitions its output rows over the
+/// current Rayon pool, including a single-worker pool.
 ///
 /// # Panics
 ///
@@ -898,7 +903,8 @@ pub fn multiply_parallel_for_test(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     multiply_with_row_strips(a, b, RowStrips::Rayon)
 }
 
-/// Multiplies using the row-strip schedule selected for the current Rayon pool.
+/// Admitted skinny products run serially. Other products select the M4RM
+/// schedule and then select row strips for the current Rayon pool.
 #[cfg(feature = "parallel")]
 pub(crate) fn multiply_automatic(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     multiply_with_row_strips(a, b, RowStrips::Automatic)
@@ -963,6 +969,21 @@ fn should_use_parallel(
     worker_bytes >= minimum
 }
 
+fn parity_params(inner: usize, group: usize, l1d: usize) -> crate::tuning::SkinnyOutputParams {
+    crate::tuning::SkinnyOutputParams {
+        auto_enabled: true,
+        min_rows: 64,
+        min_inner: 64,
+        min_cols: 1,
+        max_cols: 64,
+        cols_per_group: group,
+        bytes_per_group: group * size_of::<u64>(),
+        resident_depth: inner.div_ceil(64),
+        padded_output: false,
+        max_bytes: l1d / 2,
+    }
+}
+
 fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips) -> BitMatrix {
     let m = a.rows();
     let k = a.cols();
@@ -982,8 +1003,37 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
         return BitMatrix::zeros(m, n);
     }
 
-    // The same resolved family feeds the panel schedule, tiling and row strips.
     let tuning = crate::tuning::active();
+    #[cfg(feature = "simd")]
+    let kernel = crate::simd::maybe_simd().map(|bundle| bundle.batched_parity_fn);
+    #[cfg(not(feature = "simd"))]
+    let kernel = None;
+    let group = if kernel.is_some() { 4 } else { 1 };
+    let params = parity_params(k, group, crate::tuning::host_caches().l1d);
+    let options = tuning.gemm().skinny_output();
+    #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
+    let options = if matches!(row_strips, RowStrips::Rayon) {
+        crate::tuning::SkinnyOutputGemm {
+            route: crate::tuning::SkinnyOutputRoute::Baseline,
+            ..options
+        }
+    } else {
+        options
+    };
+    // The transpose is also the upper bound on interleaved storage. Forced
+    // parity skips the cache budget but still needs a representable allocation.
+    let transpose_fits = n
+        .checked_mul(params.resident_depth)
+        .is_some_and(|words| words <= isize::MAX as usize / size_of::<u64>());
+    if transpose_fits && crate::tuning::admit_skinny_output((m, k, n), options, params) {
+        let result = a.mul_batched_parity(b, kernel, tuning.bit_matrix());
+        #[cfg(all(test, feature = "parallel"))]
+        USED_PARALLEL_ROW_STRIPS.set(false);
+        #[cfg(any(test, feature = "test-support"))]
+        M4RM_EFFECTIVE_SCHEDULE_STATE.store(2, Ordering::Release);
+        return result;
+    }
+
     let m4rm = tuning.m4rm();
     let route = m4rm_schedule_route_resolved(m4rm, k, n);
     let panel_width = route.panel_width();
@@ -1381,6 +1431,40 @@ mod tests {
         crate::tuning::CoreTuning::CONSERVATIVE.m4rm()
     }
 
+    #[test]
+    fn binary_skinny_output_auto_admission_inventory() {
+        use crate::tuning::{admit_skinny_output, SkinnyOutputGemm};
+
+        // Distinct dense GF(2) products in the matmul and M4RM benches,
+        // plus the two reference-window rectangles.
+        for (shape, admitted) in [
+            ((1024, 1024, 8), true),
+            ((1024, 1024, 32), true),
+            // Additional benchmark-window guard for @/issue/0598cfec.
+            ((64, 64, 64), true),
+            ((128, 128, 128), false),
+            ((256, 256, 256), false),
+            ((512, 512, 512), false),
+            ((1024, 1024, 1024), false),
+            ((2048, 2048, 2048), false),
+            ((4096, 4096, 4096), false),
+            ((8192, 8192, 8192), false),
+            ((100, 200, 100), false),
+            ((256, 128, 256), false),
+            ((512, 256, 512), false),
+            ((512, 1, 8192), false),
+        ] {
+            for group in [1, 4] {
+                let params = parity_params(shape.1, group, 32 << 10);
+                assert_eq!(
+                    admit_skinny_output(shape, SkinnyOutputGemm::default(), params),
+                    admitted,
+                    "{shape:?}, group {group}"
+                );
+            }
+        }
+    }
+
     #[cfg(feature = "parallel")]
     #[test]
     fn matmul_parallel_rule_matches_the_window_routes() {
@@ -1437,6 +1521,32 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn skinny_parity_precedes_automatic_row_strips() {
+        use crate::compute::{ComputeBackend, CpuBackend};
+
+        let (m, k, n) = (129, 64, 64);
+        let m4rm = conservative_m4rm();
+        assert!(should_use_parallel(
+            m4rm,
+            m,
+            k,
+            n,
+            choose_k_block(m4rm, k, n),
+            4
+        ));
+        let a = BitMatrix::random_seeded(m, k, 653);
+        let b = BitMatrix::identity(n);
+        crate::compute::field::run_in_dedicated_parallel_pool(4, || {
+            USED_PARALLEL_ROW_STRIPS.set(true);
+            assert_eq!(CpuBackend::new().matmul(&a, &b), a);
+            assert!(!USED_PARALLEL_ROW_STRIPS.get());
+            assert_eq!(multiply_parallel_for_test(&a, &b), a);
+            assert!(USED_PARALLEL_ROW_STRIPS.get());
+        });
     }
 
     #[test]
