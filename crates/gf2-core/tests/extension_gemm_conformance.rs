@@ -166,7 +166,10 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     let packed_strip_bytes = size_of::<u32>() * strip;
     let output_bytes = 2 * rows * packed_strip_bytes;
     let depth_bytes = size_of::<u32>() * (strip + rows);
-    let depth_cap = (caches.l1d / 2).saturating_sub(output_bytes) / depth_bytes;
+    let slab_bytes = options
+        .slab_bytes
+        .map_or(caches.l1d / 2, |bytes| bytes.get());
+    let depth_cap = slab_bytes.saturating_sub(output_bytes) / depth_bytes;
     let slab = depth_cap / fold * fold;
     let max_cols = (caches.l1d / 2) / (fold * strip * size_of::<F>()) * strip;
     let packed_right_bytes = |k: usize, n: usize| packed_strip_bytes * k * n.div_ceil(strip);
@@ -176,7 +179,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         avx2 && m > 0
             && k > 0
             && n > 0
-            && (slab > 0 || (k < fold && k <= depth_cap))
+            && if k < fold { k <= depth_cap } else { slab > 0 }
             && match options.route {
                 SkinnyOutputRoute::Auto => {
                     let budget = options.max_bytes.map_or(caches.l2 / 2, |bytes| bytes.get());
@@ -1554,6 +1557,25 @@ support::fresh_tuning_test!(
         mersenne31_gemm_boundaries(SkinnyOutputGemm {
             route: SkinnyOutputRoute::ForceSkinny,
             max_bytes: std::num::NonZeroUsize::new(32),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_streamed_small_slabs_match_schoolbook,
+    {
+        // An eight-deep slab fits both budgets, so k = 65 streams several slabs.
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            max_bytes: std::num::NonZeroUsize::new(256),
+            slab_bytes: std::num::NonZeroUsize::new(512),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_slab_budget_limits_forced_route,
+    {
+        // A short depth fits, while a full fold group exceeds the slab budget.
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            slab_bytes: std::num::NonZeroUsize::new(256),
             ..SkinnyOutputGemm::default()
         });
     },

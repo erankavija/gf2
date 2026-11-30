@@ -77,7 +77,8 @@ kernel. Use `GemmSelectors::with_skinny_output` in Rust or the integer
 Owned Mersenne31 products, square or rectangular, offer an AVX2 row-major
 kernel after panel selection. It shares each packed right strip across two
 left rows and folds groups of four products inside slabs sized for half of
-private L1 data cache. By default, `Auto` requires at least two rows, four
+private L1 data cache. `SkinnyOutputGemm::slab_bytes` overrides the byte budget
+for one resident slab. By default, `Auto` requires at least two rows, four
 inner coefficients and one full vector of output columns. To keep one fold
 group of right source rows within half of L1 for reuse across strips at short
 depths, it caps the column count at $N = g\lfloor (C_1/2)/(f g s)\rfloor$.

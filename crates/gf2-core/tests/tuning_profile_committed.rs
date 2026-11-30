@@ -45,6 +45,10 @@ fn codec_selector_fields() -> BTreeSet<String> {
     selectors.m4rm = selectors
         .m4rm
         .with_parallel_min_worker_bytes(NonZeroUsize::new(1));
+    selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
+        slab_bytes: NonZeroUsize::new(512),
+        ..SkinnyOutputGemm::default()
+    });
     let complete = CoreTuning::from_selectors(selectors);
     let encoded = CoreTuningCodec::encode_body(&complete).unwrap();
     selector_fields(&serde_json::to_value(encoded).unwrap())
@@ -176,6 +180,13 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
         "gemm.montgomery_min_operand_bytes".to_owned(),
         "gemm.montgomery_panel_group".to_owned(),
         "gemm.montgomery_digit_width".to_owned(),
+        "gemm.skinny_output_route".to_owned(),
+        "gemm.skinny_output_min_rows".to_owned(),
+        "gemm.skinny_output_min_inner".to_owned(),
+        "gemm.skinny_output_min_cols".to_owned(),
+        "gemm.skinny_output_max_cols".to_owned(),
+        "gemm.skinny_output_max_bytes".to_owned(),
+        "gemm.skinny_output_slab_bytes".to_owned(),
         "m4rm.parallel_min_worker_bytes".to_owned(),
         "ple.panel_byte_lane_max_cols".to_owned(),
         "ple.panel_u16_lane_max_cols".to_owned(),

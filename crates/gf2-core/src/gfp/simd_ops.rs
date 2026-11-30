@@ -228,7 +228,10 @@ fn m31_gemm_plan(shape: (usize, usize, usize)) -> Option<M31GemmPlan> {
     // Reserve room for two output rows and their slab contributions in L1.
     let output_bytes = 2 * size_of::<u32>() * M31_GEMM_ROWS * M31_GEMM_STRIP;
     let depth_bytes = size_of::<u32>() * (M31_GEMM_STRIP + M31_GEMM_ROWS);
-    let depth_cap = (caches.l1d / 2).checked_sub(output_bytes)? / depth_bytes;
+    let slab_bytes = options
+        .slab_bytes
+        .map_or(caches.l1d / 2, |bytes| bytes.get());
+    let depth_cap = slab_bytes.checked_sub(output_bytes)? / depth_bytes;
     let depth_cap = depth_cap.min(M31_GEMM_MAX_DEPTH);
     let slab_depth = if k < M31_GEMM_FOLD_GROUP {
         (k <= depth_cap).then_some(k)?
