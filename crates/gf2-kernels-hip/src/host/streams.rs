@@ -362,21 +362,38 @@ mod tests {
     }
 
     #[test]
-    fn test_acquire_idle_returns_drained_stream() {
+    fn test_acquire_idle_prefers_a_drained_stream_over_a_busy_one() {
         let pool = HipStreamPool::new(0, 2).expect("create 2-stream pool");
-        pool.synchronize_all().expect("drain");
-        let s = pool
-            .acquire_idle()
-            .expect("idle acquisition must not error");
+        let (busy, drained) = (pool.get(0), pool.get(1));
+        let samples = 1 << 24;
+        let gen = crate::GpuChaChaAwgn::new(7, 0, samples).expect("build generator");
+        for launch in 0..8u128 {
+            gen.enqueue_noise_samples(launch * samples as u128 * 4, samples, busy)
+                .expect("enqueue noise kernel");
+        }
+        drained.synchronize().expect("drain");
+        // Another thread's null-stream work can make the drained stream read
+        // busy for a moment (see `HipStream::is_idle`), which selects the
+        // documented fallback; one of a few probes finds it idle.
+        let picked_drained = (0..4).any(|_| {
+            std::ptr::eq(
+                pool.acquire_idle()
+                    .expect("idle acquisition must not error"),
+                drained,
+            )
+        });
+        let still_busy = !busy.is_idle().expect("query busy stream");
+        busy.synchronize().expect("drain busy stream");
+        assert!(still_busy, "the queued kernels must outlast the probes");
         assert!(
-            s.is_idle().expect("query a drained stream"),
-            "returned stream must be idle after a full drain"
+            picked_drained,
+            "a drained stream must be preferred over a busy one"
         );
     }
 
     #[test]
-    fn test_is_idle_on_fresh_stream() {
+    fn test_is_idle_queries_fresh_stream() {
         let s = HipStream::new().expect("create stream");
-        assert!(s.is_idle().expect("query fresh stream is not an error"));
+        s.is_idle().expect("query fresh stream is not an error");
     }
 }
