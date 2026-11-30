@@ -5,10 +5,9 @@
 //! Every `unsafe` FFI call sits behind a wrapper with a `// SAFETY:` comment;
 //! the wrappers are safe except the asynchronous pinned copies, whose
 //! `# Safety` sections state what the caller owes until the stream drains.
-//! The crate's safe stream paths discharge that obligation themselves: they
-//! wait on the copy stream before returning reusable buffers to a caller.
-//! An in-flight permanent dispatch owns the buffers until finish or drop. A
-//! failed wait permanently retains its allocations and prevents their reuse.
+//! Explicit streams and per-device default-stream state own the allocations
+//! their queued work can touch. A failed stream wait or device wait retains the
+//! allocations pending in the corresponding state and prevents their reuse.
 //!
 //! [`HipStream`]: streams::HipStream
 //! [`HipStreamPool`]: streams::HipStreamPool
@@ -21,6 +20,8 @@
 pub mod alloc;
 pub mod arch;
 pub(crate) mod completion;
+mod device;
+pub(crate) use device::DefaultStream;
 pub mod events;
 pub mod streams;
 
@@ -33,11 +34,11 @@ pub use streams::{HipStream, HipStreamPool};
 ///
 /// # Errors
 ///
-/// Returns [`crate::HipError::Hip`] if `hipDeviceSynchronize` fails.
+/// Returns [`crate::HipError::Hip`] if the current device query or device wait fails.
+/// A failed wait retains all pending default-stream allocations on that device
+/// for the life of the process. Later device waits and default-stream submissions
+/// return the saved cause. A failure can retain work covered by an overlapping
+/// successful wait. Explicit streams release their owners on their own waits.
 pub fn synchronize_device() -> Result<(), crate::HipError> {
-    // SAFETY: hipDeviceSynchronize takes no pointers or caller-owned state.
-    crate::check_hip(
-        unsafe { crate::ffi::hip_device_synchronize() },
-        "hipDeviceSynchronize",
-    )
+    device::synchronize_current()
 }
