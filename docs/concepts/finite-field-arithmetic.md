@@ -171,6 +171,87 @@ For the batched case, `gfpn::BatchExtField` stores many extension elements
 in a structure-of-arrays layout, so each extension product reduces to
 base-field vector operations.
 
+### Matrix products
+
+`FieldMatrix` products over `QuadraticExt`, `CubicExt`, `QuotientElement`
+(from `QuotientField`) and `ConstQuotient` share the coefficient-panel route.
+For a non-empty $m \times k$ by $k \times n$ product, let $d$ be the degree
+over the immediate base field $B$, $L$ the width of its GEMM kernel at that
+shape, and $E$ the private L1 data cache capacity in elements of $B$, with a
+minimum of one. Once $mkn$ reaches $\lceil LE/d^2\rceil$, the owning
+product gathers each operand into one base-field matrix per coefficient.
+The kernel width is the vector lane count, the number of
+output cells in a scalar register block, or one for per-cell scalar work.
+View products and fused updates also require a whole-product kernel or a
+panel route in $B$ under the default policy.
+[`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
+
+The panels use evaluation and interpolation when $d \ge 3$, the prime
+subfield supplies the $2d-2$ finite evaluation points ($p \ge 2d-2$),
+and $L$ is at most four. The leading coefficient supplies the point at
+infinity. Other shapes and fields admitted to the panel route use
+Karatsuba. Both algorithms reconstruct the result modulo the carrier's
+monic polynomial. Every base-field product dispatches again, so towers
+recurse one level at a time. The owning Karatsuba product can fold moduli
+with coefficients in $\{0, 1, -1\}$ using sums and differences and write
+the reconstructed elements directly.
+[`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
+
+For a prime base, the characteristic, product shape and detected kernels
+determine $L$. For Montgomery primes outside the packed prime kernels,
+the exact three-digit AVX2/FMA product requires the prime and inner
+dimension to meet its exactness bounds. By default it also requires a full
+register tile and the smaller operand to fill at least private L2, with
+equality excluded when concurrent work spans multiple waves. The portable
+integer register block serves the remaining shapes. With `parallel` and a
+base kernel that supports concurrent panel products, independent products
+can use the calling Rayon pool. Recursive Karatsuba batches also require
+at least one vector chunk of work per base element that fits in private L2,
+counting $m n \lceil k/L\rceil$ chunks per base product.
+[`gfp::block_gemm`](../../crates/gf2-core/src/gfp/block_gemm.rs),
+[`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
+
+Below the owning product's threshold, per-cell dot products use the
+carrier's arithmetic. `ConstQuotient` accumulates unreduced polynomial
+coefficients, then reduces the coefficients and folds by the modulus once
+per chunk. The chunk holds the base field's unreduced product budget
+divided by $d$, rounded down. If that budget cannot hold one extension
+product, each product is fully reduced.
+[`gfpn::quotient`](../../crates/gf2-core/src/gfpn/quotient.rs)
+
+### Elimination, polynomials and sparse products
+
+Blocked dense elimination uses a packed log-table dot product for eligible
+small extensions. It prefers a fused panel update when the shape admits
+panels and the number of base products is within the configured limit.
+Without an admitted table, the fused update selects panels or per-cell
+arithmetic. Table admission requires the field order to fit the coordinate
+encoding and the tables to fit the byte budget, which defaults to private L2.
+[`field::matrix`](../../crates/gf2-core/src/field/matrix.rs),
+[`field::packed_powers`](../../crates/gf2-core/src/field/packed_powers.rs)
+
+Krylov products for matrix polynomials reuse a stack of base-field
+coefficient panels across matrix-vector calls. Cyclic decomposition uses
+packed-power tables for basis reduction and chain-polynomial arithmetic
+when admitted, and base-field coefficients otherwise.
+[`field::charpoly`](../../crates/gf2-core/src/field/charpoly.rs),
+[`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
+
+Sparse matrix-vector and sparse-times-dense products use admitted log tables
+with packed prime-coordinate sums. Sparse-times-dense column blocks are
+sized from the remaining table budget and private L1 data cache.
+Sparse-times-sparse products can look up decoded generator powers for
+drop-free elements when the enlarged table fits the budget. The default
+uses that route once the number of visited pairs covers the uncached input
+logs and the $q-1$ decoded powers for field order $q$. Otherwise the products
+use the carrier's arithmetic. Sparse RREF uses direct field products up to a
+configured absolute extension degree and offers the batch scaling hook
+above it.
+[`field::sparse_matrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
+
+[Tune extension-field matrix routes](../how-to/select-acceleration.md#tune-extension-field-matrix-routes)
+describes the caller overrides.
+
 ## Defining polynomials
 
 Arithmetic in $\mathrm{GF}(2^m)$ is correct for any irreducible defining
