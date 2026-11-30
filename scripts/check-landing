@@ -21,9 +21,9 @@ merge.
 
 Exit statuses:
     0   every required verdict counts for the revision
-    1   refused: the latest run or a reused verdict's origin is failed, error
-        or pending, records no commit, or does not count
-    2   jit or the store is unavailable or failed, or the issue does not exist
+    1   refused: the revision carries a merge of main, or a required verdict
+        is missing or does not count
+    2   git, jit or the store is unavailable or failed, or the issue does not exist
     64  usage error or a revision git cannot resolve
 """
 
@@ -35,6 +35,7 @@ from landing_gates import (
     GateKeyKind,
     GateKind,
     GateLabel,
+    GitError,
     JitError,
     JitUnavailable,
     RunStatus,
@@ -44,9 +45,13 @@ from landing_gates import (
     git,
     is_reused,
     jit,
+    merge_of_main,
     parse_gate_key,
     parse_gate_run,
     parse_run_status,
+    pin_verdict_commit,
+    require_git_version,
+    sweep_verdict_pins,
     verdict_counts,
 )
 
@@ -83,10 +88,10 @@ def judge_executed(issue_id, key, definition, run, status, commit, revision):
         )
     elif not same:
         reason = None
-    elif recorded == commit:
-        return True, f"ran at {commit}{via}"
     else:
-        return True, f"ran at {recorded}{via}; {paths}"
+        pin_verdict_commit(issue_id, recorded)
+        detail = f"ran at {recorded}{via}"
+        return True, detail if recorded == commit else f"{detail}; {paths}"
     force = (
         f"needs a forced evaluation at {revision}"
         f" (jit gate evaluate {issue_id} {key.value} --force)"
@@ -133,25 +138,19 @@ def check(issue_ref, revision):
     if commit is None:
         print(f"check-landing: git cannot resolve revision {revision!r}", file=stderr)
         return EXIT_USAGE
-    try:
-        issue = jit("issue", "show", issue_ref)
-        issue_id = issue.get("id") or issue_ref
-        print(f"check-landing: issue {issue_id} at {revision} ({commit})")
-        refused = 0
-        for gate in issue.get("gates") or []:
-            key = parse_gate_key(gate["key"])
-            counts, label, detail = judge_gate(issue_id, key, commit, revision)
-            refused += not counts
-            print(f"  {key.value}: {label.value}" + (f": {detail}" if detail else ""))
-    except JitUnavailable as err:
-        print(f"check-landing: {err}", file=stderr)
-        return EXIT_JIT
-    except JitError as err:
-        if err.code == "ISSUE_NOT_FOUND":
-            print(f"check-landing: issue not found: {issue_ref}", file=stderr)
-        else:
-            print(f"check-landing: {err}", file=stderr)
-        return EXIT_JIT
+    issue = jit("issue", "show", issue_ref)
+    issue_id = issue.get("id") or issue_ref
+    print(f"check-landing: issue {issue_id} at {revision} ({commit})")
+    catch_up = merge_of_main(commit)
+    if catch_up:
+        print(f"check-landing: refused: {catch_up} is a merge of main")
+        return EXIT_REFUSED
+    refused = 0
+    for gate in issue.get("gates") or []:
+        key = parse_gate_key(gate["key"])
+        counts, label, detail = judge_gate(issue_id, key, commit, revision)
+        refused += not counts
+        print(f"  {key.value}: {label.value}" + (f": {detail}" if detail else ""))
     if refused:
         print(
             f"check-landing: {GateLabel.REFUSED.value}: {refused} gate verdict(s) "
@@ -166,7 +165,20 @@ def main(argv):
     if len(argv) != 2 or argv[0].startswith("-"):
         print("usage: check-landing <issue> <revision>", file=stderr)
         return EXIT_USAGE
-    return check(argv[0], argv[1])
+    try:
+        require_git_version()
+        result = check(argv[0], argv[1])
+        if result != EXIT_USAGE:
+            sweep_verdict_pins(lambda message: print(f"check-landing: {message}", file=stderr))
+        return result
+    except (GitError, JitUnavailable) as err:
+        print(f"check-landing: {err}", file=stderr)
+    except JitError as err:
+        if err.code == "ISSUE_NOT_FOUND":
+            print(f"check-landing: issue not found: {argv[0]}", file=stderr)
+        else:
+            print(f"check-landing: {err}", file=stderr)
+    return EXIT_JIT
 
 
 if __name__ == "__main__":

@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Removes the verdict pins of done and rejected issues.
+
+Run through scripts/tracker-env from a linked worktree.
+"""
+
+import sys
+# Bare stream name until @/issue/d1eba151 classifies extensionless scripts.
+from sys import stderr
+
+from landing_gates import GitError, JitError, JitUnavailable, sweep_verdict_pins
+
+
+def report(message):
+    print(f"sweep-verdict-pins: {message}", file=stderr)
+
+
+def main(argv):
+    if argv:
+        report("usage: sweep-verdict-pins")
+        return 64
+    try:
+        sweep_verdict_pins(report)
+    except (GitError, JitError, JitUnavailable) as err:
+        report(err)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

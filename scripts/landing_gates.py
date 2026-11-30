@@ -10,6 +10,7 @@ when set, otherwise `.jit` under the checkout's top level.
 
 import json
 import os
+import re
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -28,6 +29,10 @@ class JitError(Exception):
 
 class GitError(Exception):
     pass
+
+
+MAIN = "refs/heads/main"
+PIN_ROOT = "refs/jit/pinned"
 
 
 class GateKind(Enum):
@@ -161,22 +166,22 @@ def parse_gate_run(reply, run_id=None):
     return None if entry is None else GateEntry(entry, "origin" in entry)
 
 
-def run(argv, stdin=None):
-    """Returns (exit status, standard output, standard error) as text."""
+def run(argv, stdin=None, *, as_text=True):
+    """Returns (exit status, standard output, standard error)."""
     with subprocess.Popen(
         argv,
         stdin=None if stdin is None else subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=as_text,
     ) as proc:
         out, err = proc.communicate(stdin)
     return proc.returncode, out, err
 
 
-def jit(*args):
+def jit(*args, executable="jit"):
     try:
-        status, out, err = run(["jit", *args, "--json"])
+        status, out, err = run([executable, *args, "--json"])
     except OSError as error:
         raise JitUnavailable(f"cannot run jit: {error}") from error
     try:
@@ -194,8 +199,16 @@ def jit(*args):
     return data
 
 
-def git(*args, stdin=None):
-    return run(["git", *args], stdin)
+def git(*args, stdin=None, as_text=True):
+    return run(["git", *args], stdin, as_text=as_text)
+
+
+def require_git_version():
+    """Checks for git merge-tree with an explicit merge base."""
+    status, out, _ = git("--version")
+    match = re.match(r"git version (\d+)\.(\d+)", out)
+    if status != 0 or not match or tuple(map(int, match.groups())) < (2, 40):
+        raise GitError("requires git 2.40 or later for git merge-tree --write-tree --merge-base")
 
 
 def data_root():
@@ -243,7 +256,7 @@ def is_reused(run):
     return derivation is RunDerivation.REUSED
 
 
-def executing_run(key, run):
+def executing_run(key, run, *, executable="jit"):
     """Follows a run record's reused verdicts to the run that executed the
     checker, or None when a record on the way is absent."""
     seen = set()
@@ -254,7 +267,8 @@ def executing_run(key, run):
             return None
         seen.add(source)
         try:
-            history = jit("gate", "status", source[0], "--all", "--gate", key.value)
+            history = jit("gate", "status", source[0], "--all", "--gate", key.value,
+                          executable=executable)
         except JitError as err:
             if err.code == "ISSUE_NOT_FOUND":
                 return None
@@ -282,27 +296,58 @@ def _git_lines(*args):
     return [line for line in out.splitlines() if line]
 
 
+def is_ancestor(commit, ref):
+    status, _, err = git("merge-base", "--is-ancestor", commit, ref)
+    if status not in (0, 1):
+        raise GitError(err.strip())
+    return status == 0
+
+
+def unlanded_merges(commit):
+    """Lists merges and their parents on the first-parent path outside main."""
+    return [
+        line.split() for line in _git_lines(
+            "rev-list", "--first-parent", "--merges", "--parents", commit, f"^{MAIN}"
+        )
+    ]
+
+
+def merge_of_main(commit):
+    """Finds a merge with a non-first parent reachable from main, if any."""
+    for merge, _, *other_parents in unlanded_merges(commit):
+        if any(is_ancestor(parent, MAIN) for parent in other_parents):
+            return merge
+    return None
+
+
 def issue_commits(short_id, commit):
-    """The non-merge commits reachable from `commit` whose subject scope is
-    `jit:<short_id>`."""
+    """Lists non-merge commits of scope `jit:<short_id>` in reverse topological order."""
     tag = f"(jit:{short_id})"
-    found = set()
+    found = []
     for line in _git_lines(
-        "log", "--no-merges", "--fixed-strings", f"--grep={tag}", "--format=%H %s", commit
+        "log", "--reverse", "--topo-order", "--no-merges", "--fixed-strings",
+        f"--grep={tag}", "--format=%H %s", commit
     ):
         sha, _, subject = line.partition(" ")
-        if subject.split(": ", 1)[0].endswith(tag):
-            found.add(sha)
-    return frozenset(found)
+        scope, delimiter, _ = subject.partition(": ")
+        if delimiter and scope.endswith(tag):
+            found.append(sha)
+    return found
+
+
+def _commit_message(commit):
+    status, out, err = git("log", "-1", "--format=%B", commit, as_text=False)
+    if status != 0:
+        raise GitError(os.fsdecode(err).strip())
+    return out
 
 
 def issue_commit_verdict(short_id, recorded, commit):
     """Returns (counts, detail) for a verdict that follows the issue's commits.
 
-    The verdict recorded at `recorded` counts for `commit` when both hold the
-    same commits of the issue and no merge on the first-parent path between
-    them resolves, by hand, a file those commits touch. Merging other work in
-    keeps it; a new, amended or dropped issue commit ends it.
+    Corresponding issue commits must be the same commit or a conflict-free
+    replay with the same message. Unlanded first-parent merges must preserve
+    the issue's files without hand resolution.
     """
     reviewed = issue_commits(short_id, recorded)
     if not reviewed:
@@ -311,14 +356,28 @@ def issue_commit_verdict(short_id, recorded, commit):
             " verdict counts only for that commit"
         )
     present = issue_commits(short_id, commit)
-    if reviewed != present:
-        changes = [f"added {sha}" for sha in sorted(present - reviewed)]
-        changes += [f"absent {sha}" for sha in sorted(reviewed - present)]
-        return False, "issue commits differ: " + ", ".join(changes)
+    if len(reviewed) != len(present):
+        return False, f"issue commits differ in count: reviewed {len(reviewed)}, found {len(present)}"
+    for old, new in zip(reviewed, present):
+        if old == new:
+            continue
+        status, tree, err = git("merge-tree", "--write-tree", f"--merge-base={old}^",
+                                f"{new}^", old)
+        if status == 1:
+            return False, f"issue commits differ: replay of {old} onto {new}^ conflicts"
+        if status != 0:
+            raise GitError(f"cannot replay {old} onto {new}^: {err.strip()}")
+        if tree.strip() != _git_lines("rev-parse", f"{new}^{{tree}}")[0]:
+            return False, f"issue commits differ: {new} has a different tree from the replay of {old}"
+        if _commit_message(old) != _commit_message(new):
+            return False, f"issue commits differ: {new} has a different message from {old}"
+    merges = unlanded_merges(commit)
+    if not merges:
+        return True, f"issue patches identical ({len(reviewed)})"
     touched = set()
-    for sha in reviewed:
+    for sha in present:
         touched.update(_git_lines("diff-tree", "--no-commit-id", "--name-only", "-r", sha))
-    for merge in _git_lines("rev-list", "--merges", "--first-parent", f"{recorded}..{commit}"):
+    for merge, *_ in merges:
         resolved = touched.intersection(
             _git_lines("diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", merge)
         )
@@ -327,7 +386,35 @@ def issue_commit_verdict(short_id, recorded, commit):
                 f"merge {merge} resolves {', '.join(sorted(resolved))} by hand,"
                 " a file of the issue's commits"
             )
-    return True, f"issue commits identical ({len(reviewed)})"
+    return True, f"issue patches identical ({len(reviewed)})"
+
+
+def pin_verdict_commit(issue_id, commit):
+    """Keeps a recorded verdict's commit and ancestors reachable."""
+    status, _, err = git("update-ref", f"{PIN_ROOT}/{issue_id[:8]}/{commit}", commit)
+    if status != 0:
+        raise GitError(f"cannot pin recorded commit {commit}: {err.strip()}")
+
+
+def sweep_verdict_pins(report):
+    """Removes terminal issues' pins and reports issues missing from the store."""
+    by_issue = {}
+    for ref in _git_lines("for-each-ref", "--format=%(refname)", PIN_ROOT):
+        short_id, _, _ = ref.removeprefix(f"{PIN_ROOT}/").partition("/")
+        by_issue.setdefault(short_id, []).append(ref)
+    for short_id, refs in by_issue.items():
+        try:
+            issue = jit("issue", "show", short_id)
+        except JitError as err:
+            if err.code != "ISSUE_NOT_FOUND":
+                raise
+            report(f"keeping pins for issue {short_id}: issue not found")
+            continue
+        if issue.get("state") in ("done", "rejected"):
+            status, _, err = git("update-ref", "--stdin",
+                                 stdin="".join(f"delete {ref}\n" for ref in refs))
+            if status != 0:
+                raise GitError(f"cannot remove pins for issue {short_id}: {err.strip()}")
 
 
 PATH_LIMIT = 20
@@ -436,10 +523,10 @@ def counting_commit(definition, short_id, recorded, ref):
     Raises GitError when a git query fails. Compares every commit of `ref` by
     declared inputs, in one git process per SCAN_CHUNK commits, newest first.
     """
-    if git("merge-base", "--is-ancestor", recorded, ref)[0] == 0:
-        return recorded, None
     if not commit_exists(recorded):
         return None, None
+    if is_ancestor(recorded, ref):
+        return recorded, None
     if input_pathspecs(definition.get("inputs")) is not None:
         reachable = _git_lines("rev-list", ref)
         for start in range(0, len(reachable), SCAN_CHUNK):
@@ -450,9 +537,8 @@ def counting_commit(definition, short_id, recorded, ref):
                 if same:
                     return candidate, detail
     if counts_by_issue_commits(definition):
-        # A commit that both reach holds no more of the issue's commits than a
-        # merge base, and no merge separates it from `recorded`, so a merge
-        # base counts whenever such a commit does.
+        # A common ancestor holds no more issue commits than a merge base.
+        # Merges reachable from main are outside the hand-resolution check.
         status, out, err = git("merge-base", "--all", recorded, ref)
         if status not in (0, 1):
             raise GitError(err.strip())
