@@ -512,3 +512,19 @@ fn pam_distance_kernels_reject_output_shape() {
     pam_cases!(f32, modem::scalar_fns_f32(), modem::detect_f32());
     pam_cases!(f64, modem::scalar_fns_f64(), modem::detect_f64());
 }
+
+#[test]
+fn batched_parity_checks_the_output_word_and_group_depth() {
+    let kernel = detected!(gf2_kernels_simd::detect()).batched_parity_fn;
+    assert_eq!(kernel(&[1], &[]), 0);
+    assert_eq!(kernel(&[1], &[[1; 4]; 16]), u64::MAX);
+    rejects("batched_parity", "depth", || {
+        kernel(&[], &[[0; 4]]);
+    });
+    rejects("batched_parity", "depth", || {
+        kernel(&[0; 2], &[[0; 4]; 3]);
+    });
+    rejects("batched_parity", "64", || {
+        kernel(&[0], &[[0; 4]; 17]);
+    });
+}
