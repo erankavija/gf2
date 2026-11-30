@@ -253,6 +253,9 @@ pub unsafe fn fp_medium_batch_sub(a: &[u16], b: &[u16], p: u16, out: &mut [u16])
 /// * `p > 32767`: `_mm256_mullo_epi16` + `_mm256_mulhi_epu16` reconstruct
 ///   the full u32 product, widened to u64 every iteration.
 ///
+/// Both paths reduce their u64 horizontal sum after at most
+/// `floor(u64::MAX / (p-1)²)` products.
+///
 /// # Safety
 ///
 /// Caller must ensure AVX2 is available and all input values are `< p`.
@@ -265,13 +268,52 @@ pub unsafe fn fp_medium_batch_sub(a: &[u16], b: &[u16], p: u16, out: &mut [u16])
 /// Panics if `a.len() != b.len()`.
 #[target_feature(enable = "avx2")]
 pub unsafe fn fp_medium_batch_dot(a: &[u16], b: &[u16], p: u16) -> u32 {
+    fp_medium_batch_dot_chunked(a, b, p, product_chunk_len(p))
+}
+
+/// Maximum number of full products in a u64 sum, limited to a slice length.
+fn product_chunk_len(p: u16) -> usize {
+    let largest_product = u64::from(p - 1).pow(2);
+    let cap = u64::MAX.checked_div(largest_product).unwrap_or(u64::MAX);
+    usize::try_from(cap).unwrap_or(usize::MAX)
+}
+
+/// # Safety
+///
+/// As for [`fp_medium_batch_dot`], with `cap` in `1..=product_chunk_len(p)`.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn fp_medium_batch_dot_chunked(a: &[u16], b: &[u16], p: u16, cap: usize) -> u32 {
     assert_eq!(a.len(), b.len(), "fp_medium_batch_dot: length mismatch");
 
     if p <= 32_767 {
-        fp_medium_batch_dot_madd(a, b, p, madd_drain_len(p))
+        batch_dot_chunks::<true>(a, b, p, cap)
     } else {
-        fp_medium_batch_dot_mulhi(a, b, p)
+        batch_dot_chunks::<false>(a, b, p, cap)
     }
+}
+
+/// # Safety
+///
+/// The host supports AVX2, the operands have equal lengths and canonical
+/// residues, `cap` is in `1..=product_chunk_len(p)`, and `MADD` iff `p <= 32767`.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn batch_dot_chunks<const MADD: bool>(a: &[u16], b: &[u16], p: u16, cap: usize) -> u32 {
+    let drain = if MADD { madd_drain_len(p) } else { 0 };
+    let modulus = u32::from(p);
+    let mut total = 0;
+    for (a, b) in a.chunks(cap).zip(b.chunks(cap)) {
+        let residue = if MADD {
+            fp_medium_batch_dot_madd(a, b, p, drain)
+        } else {
+            fp_medium_batch_dot_mulhi(a, b, p)
+        };
+        total += residue;
+        if total >= modulus {
+            total -= modulus;
+        }
+    }
+    total
 }
 
 /// Number of vector steps before draining a u32 lane holding two products per step.
@@ -289,15 +331,11 @@ fn madd_drain_len(p: u16) -> usize {
 /// # Safety
 ///
 /// The host supports AVX2, `b` is at least as long as `a`, the values are
-/// canonical, and `panel_chunks` is in `1..=madd_drain_len(p)`.
+/// canonical, `a.len() <= product_chunk_len(p)`, and `panel_chunks` is in
+/// `1..=madd_drain_len(p)`.
 #[inline]
 #[target_feature(enable = "avx2")]
-pub(crate) unsafe fn fp_medium_batch_dot_madd(
-    a: &[u16],
-    b: &[u16],
-    p: u16,
-    panel_chunks: usize,
-) -> u32 {
+unsafe fn fp_medium_batch_dot_madd(a: &[u16], b: &[u16], p: u16, panel_chunks: usize) -> u32 {
     debug_assert!(p > 0 && p <= 32_767);
 
     let n = a.len();
@@ -332,27 +370,23 @@ pub(crate) unsafe fn fp_medium_batch_dot_madd(
 
     let mut tmp = [0u64; 4];
     _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc_u64);
-    let mut total: u64 = tmp[0]
-        .wrapping_add(tmp[1])
-        .wrapping_add(tmp[2])
-        .wrapping_add(tmp[3]);
+    let mut total: u64 = tmp.iter().sum();
 
     let tail_start = nvec * 16;
     for i in tail_start..n {
-        total = total.wrapping_add((*a.get_unchecked(i) as u64) * (*b.get_unchecked(i) as u64));
+        total += (*a.get_unchecked(i) as u64) * (*b.get_unchecked(i) as u64);
     }
 
     (total % p as u64) as u32
 }
 
 /// Fallback path for `p > 32767`: full u32 products via mullo + mulhi,
-/// widened to u64 per chunk. No panel batching possible (a single u32
-/// product can approach 2^32).
+/// widened to u64 every vector step.
 ///
 /// # Safety
 ///
-/// The host supports AVX2 and `b` is at least as long as `a`. Both slices are
-/// only read, through references that carry pointer validity.
+/// The host supports AVX2, `b` is at least as long as `a`, the residues are
+/// canonical, and `a.len() <= product_chunk_len(p)`.
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fp_medium_batch_dot_mulhi(a: &[u16], b: &[u16], p: u16) -> u32 {
@@ -366,9 +400,12 @@ unsafe fn fp_medium_batch_dot_mulhi(a: &[u16], b: &[u16], p: u16) -> u32 {
     let mut acc_hi = _mm256_setzero_si256();
     let zero = _mm256_setzero_si256();
 
-    for i in 0..nvec {
-        let av = _mm256_loadu_si256(a_ptr.add(i));
-        let bv = _mm256_loadu_si256(b_ptr.add(i));
+    let vector_bytes = core::mem::size_of::<__m256i>();
+    let end = nvec * vector_bytes;
+    let mut offset = 0;
+    while offset < end {
+        let av = _mm256_loadu_si256(a_ptr.byte_add(offset));
+        let bv = _mm256_loadu_si256(b_ptr.byte_add(offset));
 
         // `mullo_epi16` is signed, but the low 16 bits of a signed product
         // equal those of the unsigned product; `mulhi_epu16` returns the
@@ -386,25 +423,21 @@ unsafe fn fp_medium_batch_dot_mulhi(a: &[u16], b: &[u16], p: u16) -> u32 {
 
         acc_lo = _mm256_add_epi64(acc_lo, _mm256_add_epi64(p_lo_l, p_hi_l));
         acc_hi = _mm256_add_epi64(acc_hi, _mm256_add_epi64(p_lo_h, p_hi_h));
+        offset += vector_bytes;
     }
 
-    // Horizontal sum of `acc_lo + acc_hi`. Each holds four u64 lanes; max
-    // per lane is `(n/16) * (P-1)² ≈ n/16 * 2^32 ≈ 2^60` for `n = 2^32`.
+    // Both the horizontal sum and its scalar tail fit by the chunk bound.
     let acc = _mm256_add_epi64(acc_lo, acc_hi);
 
     let mut tmp = [0u64; 4];
     _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc);
-    let mut total: u64 = tmp[0]
-        .wrapping_add(tmp[1])
-        .wrapping_add(tmp[2])
-        .wrapping_add(tmp[3]);
+    let mut total: u64 = tmp.iter().sum();
 
     let tail_start = nvec * 16;
     for i in tail_start..n {
-        total = total.wrapping_add((*a.get_unchecked(i) as u64) * (*b.get_unchecked(i) as u64));
+        total += (*a.get_unchecked(i) as u64) * (*b.get_unchecked(i) as u64);
     }
 
-    // `total` stays within u64 for n < 2^64 / (P-1)² ≈ 4.3e9.
     (total % p as u64) as u32
 }
 
@@ -416,11 +449,8 @@ unsafe fn fp_medium_batch_dot_mulhi(a: &[u16], b: &[u16], p: u16) -> u32 {
 /// with canonical u16 lanes; `b` is a row-major dense u16 matrix with
 /// row stride `b_stride`. `out` is the dense output row of length `n`.
 ///
-/// Per block of 16 output lanes the kernel sweeps every non-zero of the
-/// sparse row, forms full u32 products via `mullo_epi16 + mulhi_epu16`, and
-/// accumulates them in u64 lanes that are reduced modulo `p` after the
-/// sweep. The u64 lanes hold `2^64 / (p-1)² ≈ 4.3 × 10^9` products at
-/// `p = 65521` and are not reduced mid-sweep.
+/// The vector blocks and scalar tail reduce their u64 sums after at most
+/// `floor(u64::MAX / (p-1)²)` nonzeros of the sparse row.
 ///
 /// # Safety
 ///
@@ -445,6 +475,24 @@ pub unsafe fn fp_medium_spmm_row(
     p: u16,
     out: &mut [u16],
 ) {
+    fp_medium_spmm_row_chunked(a_vals, a_cols, b, b_stride, n, p, product_chunk_len(p), out);
+}
+
+/// # Safety
+///
+/// As for [`fp_medium_spmm_row`], with `cap` in `1..=product_chunk_len(p)`.
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn fp_medium_spmm_row_chunked(
+    a_vals: &[u16],
+    a_cols: &[usize],
+    b: &[u16],
+    b_stride: usize,
+    n: usize,
+    p: u16,
+    cap: usize,
+    out: &mut [u16],
+) {
     assert_eq!(
         a_vals.len(),
         a_cols.len(),
@@ -453,78 +501,100 @@ pub unsafe fn fp_medium_spmm_row(
     assert_eq!(out.len(), n, "fp_medium_spmm_row: out.len() != n");
 
     let nnz = a_vals.len();
+    if nnz == 0 {
+        out.fill(0);
+        return;
+    }
     let p_u64 = p as u64;
     let zero = _mm256_setzero_si256();
 
     let mut j = 0;
     while j + 16 <= n {
-        // 16 u32 products → widened to 16 u64 lanes split into 4 ymm.
-        let mut acc0 = _mm256_setzero_si256(); // u64 lanes 0..3 (B-cols j..j+3)
-        let mut acc1 = _mm256_setzero_si256(); // u64 lanes 4..7 (B-cols j+4..j+7)
-        let mut acc2 = _mm256_setzero_si256(); // u64 lanes 8..11
-        let mut acc3 = _mm256_setzero_si256(); // u64 lanes 12..15
-        for h in 0..nnz {
-            let a_h = *a_vals.get_unchecked(h);
-            let col = *a_cols.get_unchecked(h);
-            let b_row_ptr = b.as_ptr().add(col * b_stride + j) as *const __m256i;
-            let bv = _mm256_loadu_si256(b_row_ptr);
-            let av = _mm256_set1_epi16(a_h as i16);
-            let prod_lo16 = _mm256_mullo_epi16(av, bv);
-            let prod_hi16 = _mm256_mulhi_epu16(av, bv);
-            let prod_full_lo = _mm256_unpacklo_epi16(prod_lo16, prod_hi16);
-            let prod_full_hi = _mm256_unpackhi_epi16(prod_lo16, prod_hi16);
-            // unpack{lo,hi}_epi32 zero-extend per 128-bit half:
-            //   p_lo_l = B-cols {j+0, j+1 | j+8,  j+9}
-            //   p_lo_h = B-cols {j+2, j+3 | j+10, j+11}
-            //   p_hi_l = B-cols {j+4, j+5 | j+12, j+13}
-            //   p_hi_h = B-cols {j+6, j+7 | j+14, j+15}
-            let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
-            let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
-            let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
-            let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
-            // The halves are regrouped so that accumulator `acc<i>` covers
-            // the 4 contiguous output cells `j+4i .. j+4i+3`.
-            let lo01 = _mm256_castsi256_si128(p_lo_l);
-            let lo23 = _mm256_castsi256_si128(p_lo_h);
-            let lo45 = _mm256_castsi256_si128(p_hi_l);
-            let lo67 = _mm256_castsi256_si128(p_hi_h);
-            let hi89 = _mm256_extracti128_si256::<1>(p_lo_l);
-            let hi1011 = _mm256_extracti128_si256::<1>(p_lo_h);
-            let hi1213 = _mm256_extracti128_si256::<1>(p_hi_l);
-            let hi1415 = _mm256_extracti128_si256::<1>(p_hi_h);
-            let v0 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo01), lo23);
-            let v1 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo45), lo67);
-            let v2 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(hi89), hi1011);
-            let v3 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(hi1213), hi1415);
-            acc0 = _mm256_add_epi64(acc0, v0);
-            acc1 = _mm256_add_epi64(acc1, v1);
-            acc2 = _mm256_add_epi64(acc2, v2);
-            acc3 = _mm256_add_epi64(acc3, v3);
-        }
-        let mut tmp = [0u64; 4];
-        for (acc, base) in [acc0, acc1, acc2, acc3]
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (v, j + 4 * i))
-        {
-            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, *acc);
-            for (k, &t) in tmp.iter().enumerate() {
-                *out.get_unchecked_mut(base + k) = (t % p_u64) as u16;
+        for start in (0..nnz).step_by(cap) {
+            let end = start + cap.min(nnz - start);
+            // 16 u32 products → widened to 16 u64 lanes split into 4 ymm.
+            let mut acc0 = _mm256_setzero_si256(); // u64 lanes 0..3 (B-cols j..j+3)
+            let mut acc1 = _mm256_setzero_si256(); // u64 lanes 4..7 (B-cols j+4..j+7)
+            let mut acc2 = _mm256_setzero_si256(); // u64 lanes 8..11
+            let mut acc3 = _mm256_setzero_si256(); // u64 lanes 12..15
+            for h in start..end {
+                let a_h = *a_vals.get_unchecked(h);
+                let col = *a_cols.get_unchecked(h);
+                let b_row_ptr = b.as_ptr().add(col * b_stride + j) as *const __m256i;
+                let bv = _mm256_loadu_si256(b_row_ptr);
+                let av = _mm256_set1_epi16(a_h as i16);
+                let prod_lo16 = _mm256_mullo_epi16(av, bv);
+                let prod_hi16 = _mm256_mulhi_epu16(av, bv);
+                let prod_full_lo = _mm256_unpacklo_epi16(prod_lo16, prod_hi16);
+                let prod_full_hi = _mm256_unpackhi_epi16(prod_lo16, prod_hi16);
+                // unpack{lo,hi}_epi32 zero-extend per 128-bit half:
+                //   p_lo_l = B-cols {j+0, j+1 | j+8,  j+9}
+                //   p_lo_h = B-cols {j+2, j+3 | j+10, j+11}
+                //   p_hi_l = B-cols {j+4, j+5 | j+12, j+13}
+                //   p_hi_h = B-cols {j+6, j+7 | j+14, j+15}
+                let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
+                let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
+                let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
+                let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
+                // The halves are regrouped so that accumulator `acc<i>` covers
+                // the 4 contiguous output cells `j+4i .. j+4i+3`.
+                let lo01 = _mm256_castsi256_si128(p_lo_l);
+                let lo23 = _mm256_castsi256_si128(p_lo_h);
+                let lo45 = _mm256_castsi256_si128(p_hi_l);
+                let lo67 = _mm256_castsi256_si128(p_hi_h);
+                let hi89 = _mm256_extracti128_si256::<1>(p_lo_l);
+                let hi1011 = _mm256_extracti128_si256::<1>(p_lo_h);
+                let hi1213 = _mm256_extracti128_si256::<1>(p_hi_l);
+                let hi1415 = _mm256_extracti128_si256::<1>(p_hi_h);
+                let v0 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo01), lo23);
+                let v1 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo45), lo67);
+                let v2 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(hi89), hi1011);
+                let v3 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(hi1213), hi1415);
+                acc0 = _mm256_add_epi64(acc0, v0);
+                acc1 = _mm256_add_epi64(acc1, v1);
+                acc2 = _mm256_add_epi64(acc2, v2);
+                acc3 = _mm256_add_epi64(acc3, v3);
+            }
+            let mut tmp = [0u64; 4];
+            for (acc, base) in [acc0, acc1, acc2, acc3]
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v, j + 4 * i))
+            {
+                _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, *acc);
+                for (k, &t) in tmp.iter().enumerate() {
+                    store_chunk_residue(out.get_unchecked_mut(base + k), t, p_u64, start != 0);
+                }
             }
         }
         j += 16;
     }
     while j < n {
-        let mut total: u64 = 0;
-        for h in 0..nnz {
-            let a_h = *a_vals.get_unchecked(h) as u64;
-            let col = *a_cols.get_unchecked(h);
-            let b_kj = *b.get_unchecked(col * b_stride + j) as u64;
-            total = total.wrapping_add(a_h * b_kj);
+        for start in (0..nnz).step_by(cap) {
+            let end = start + cap.min(nnz - start);
+            let mut total: u64 = 0;
+            for h in start..end {
+                let a_h = *a_vals.get_unchecked(h) as u64;
+                let col = *a_cols.get_unchecked(h);
+                let b_kj = *b.get_unchecked(col * b_stride + j) as u64;
+                total += a_h * b_kj;
+            }
+            store_chunk_residue(out.get_unchecked_mut(j), total, p_u64, start != 0);
         }
-        *out.get_unchecked_mut(j) = (total % p_u64) as u16;
         j += 1;
     }
+}
+
+#[inline]
+fn store_chunk_residue(out: &mut u16, sum: u64, p: u64, merge: bool) {
+    let mut residue = sum % p;
+    if merge {
+        residue += u64::from(*out);
+        if residue >= p {
+            residue -= p;
+        }
+    }
+    *out = residue as u16;
 }
 
 /// MR register tile rows for the medium-prime panel kernel. The
@@ -566,11 +636,11 @@ fn fp_medium_nc_panels_outer(n_panels: usize, k: usize) -> usize {
 ///    u16 lanes), each `k x NR` row-major. For each panel and each
 ///    k-step the kernel issues one ymm load of B.
 /// 2. Process A in MR-row blocks. For each block, sweep every panel,
-///    holding MR × 4 u64-lane accumulator vectors live across the full k
-///    axis; each step widens the `mullo_epi16` / `mulhi_epu16` products
-///    straight into them.
-/// 3. After the k sweep, reduce each u64 acc lane mod p and pack the
-///    16-cell row back to canonical u16.
+///    widening the `mullo_epi16` / `mulhi_epu16` products into MR × 4
+///    u64-lane accumulator vectors for at most `floor(u64::MAX / (p-1)²)`
+///    inner steps at a time.
+/// 3. After each chunk, reduce each u64 lane mod p and merge it into the
+///    canonical u16 output.
 ///
 /// # Safety
 ///
@@ -593,9 +663,27 @@ pub unsafe fn fp_medium_gemm_panel(
     p: u16,
     c: &mut [u16],
 ) {
-    assert_eq!(a.len(), m * k, "fp_medium_gemm_panel: a shape");
-    assert_eq!(bt.len(), n * k, "fp_medium_gemm_panel: bt shape");
-    assert_eq!(c.len(), m * n, "fp_medium_gemm_panel: c shape");
+    fp_medium_gemm_panel_chunked(a, bt, m, k, n, p, product_chunk_len(p), c);
+}
+
+/// # Safety
+///
+/// As for [`fp_medium_gemm_panel`], with `cap` in `1..=product_chunk_len(p)`.
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn fp_medium_gemm_panel_chunked(
+    a: &[u16],
+    bt: &[u16],
+    m: usize,
+    k: usize,
+    n: usize,
+    p: u16,
+    cap: usize,
+    c: &mut [u16],
+) {
+    crate::entry_check::assert_shape("fp_medium_gemm_panel", "a", a.len(), m, k);
+    crate::entry_check::assert_shape("fp_medium_gemm_panel", "bt", bt.len(), n, k);
+    crate::entry_check::assert_shape("fp_medium_gemm_panel", "c", c.len(), m, n);
 
     if m == 0 || k == 0 || n == 0 {
         // The empty sum over `k` is zero.
@@ -649,7 +737,7 @@ pub unsafe fn fp_medium_gemm_panel(
                 let n_eff = j_end - j_blk;
                 let panel_off = panel_idx * panel_stride;
                 fp_medium_panel_run::<{ FP_MEDIUM_PANEL_MR }>(
-                    &a_pack, &b_packed, i_blk, k, n, panel_off, j_blk, n_eff, p, c,
+                    &a_pack, &b_packed, i_blk, k, n, panel_off, j_blk, n_eff, p, cap, c,
                 );
             }
             i_blk += FP_MEDIUM_PANEL_MR;
@@ -668,7 +756,7 @@ pub unsafe fn fp_medium_gemm_panel(
                         let n_eff = j_end - j_blk;
                         let panel_off = panel_idx * panel_stride;
                         fp_medium_panel_run::<$me>(
-                            &a_pack, &b_packed, i_blk, k, n, panel_off, j_blk, n_eff, p, c,
+                            &a_pack, &b_packed, i_blk, k, n, panel_off, j_blk, n_eff, p, cap, c,
                         );
                     }
                 }};
@@ -749,8 +837,8 @@ unsafe fn fp_medium_pack_a_block<const M_EFF: usize>(
 /// least `FP_MEDIUM_PANEL_MR * k` lanes, `b_packed` holds `k *
 /// FP_MEDIUM_PANEL_NR` lanes from `panel_off`, `n_eff <= FP_MEDIUM_PANEL_NR`,
 /// and `c` holds the cells `(i_blk + r) * n + j_blk + j_off` for `r < M_EFF`
-/// and `j_off < n_eff`. The references carry pointer validity and exclusive
-/// access to `c`.
+/// and `j_off < n_eff`. Residues are canonical and `cap` is in
+/// `1..=product_chunk_len(p)`.
 #[inline]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
@@ -764,217 +852,243 @@ unsafe fn fp_medium_panel_run<const M_EFF: usize>(
     j_blk: usize,
     n_eff: usize,
     p: u16,
+    cap: usize,
     c: &mut [u16],
 ) {
-    // Accumulators: each row needs 4 ymm of u64 lanes (4 u64 lanes
-    // per ymm) to cover 16 output cells.
-    let mut acc0_0 = _mm256_setzero_si256();
-    let mut acc0_1 = _mm256_setzero_si256();
-    let mut acc0_2 = _mm256_setzero_si256();
-    let mut acc0_3 = _mm256_setzero_si256();
-    let mut acc1_0 = _mm256_setzero_si256();
-    let mut acc1_1 = _mm256_setzero_si256();
-    let mut acc1_2 = _mm256_setzero_si256();
-    let mut acc1_3 = _mm256_setzero_si256();
-    let mut acc2_0 = _mm256_setzero_si256();
-    let mut acc2_1 = _mm256_setzero_si256();
-    let mut acc2_2 = _mm256_setzero_si256();
-    let mut acc2_3 = _mm256_setzero_si256();
-    let mut acc3_0 = _mm256_setzero_si256();
-    let mut acc3_1 = _mm256_setzero_si256();
-    let mut acc3_2 = _mm256_setzero_si256();
-    let mut acc3_3 = _mm256_setzero_si256();
-    let zero = _mm256_setzero_si256();
+    for start in (0..k).step_by(cap) {
+        let depth = cap.min(k - start);
+        // Accumulators: each row needs 4 ymm of u64 lanes (4 u64 lanes
+        // per ymm) to cover 16 output cells.
+        let mut acc0_0 = _mm256_setzero_si256();
+        let mut acc0_1 = _mm256_setzero_si256();
+        let mut acc0_2 = _mm256_setzero_si256();
+        let mut acc0_3 = _mm256_setzero_si256();
+        let mut acc1_0 = _mm256_setzero_si256();
+        let mut acc1_1 = _mm256_setzero_si256();
+        let mut acc1_2 = _mm256_setzero_si256();
+        let mut acc1_3 = _mm256_setzero_si256();
+        let mut acc2_0 = _mm256_setzero_si256();
+        let mut acc2_1 = _mm256_setzero_si256();
+        let mut acc2_2 = _mm256_setzero_si256();
+        let mut acc2_3 = _mm256_setzero_si256();
+        let mut acc3_0 = _mm256_setzero_si256();
+        let mut acc3_1 = _mm256_setzero_si256();
+        let mut acc3_2 = _mm256_setzero_si256();
+        let mut acc3_3 = _mm256_setzero_si256();
+        let zero = _mm256_setzero_si256();
 
-    let a_pack_ptr = a_pack.as_ptr();
-    let b_panel_ptr = b_packed.as_ptr().add(panel_off);
+        let a_pack_ptr = a_pack.as_ptr().add(start * FP_MEDIUM_PANEL_MR);
+        let b_panel_ptr = b_packed
+            .as_ptr()
+            .add(panel_off + start * FP_MEDIUM_PANEL_NR);
 
-    for t in 0..k {
-        let bv = _mm256_loadu_si256(b_panel_ptr.add(t * FP_MEDIUM_PANEL_NR) as *const __m256i);
+        for t in 0..depth {
+            let bv = _mm256_loadu_si256(b_panel_ptr.add(t * FP_MEDIUM_PANEL_NR) as *const __m256i);
 
-        let a_pack_t_base = a_pack_ptr.add(t * FP_MEDIUM_PANEL_MR);
+            let a_pack_t_base = a_pack_ptr.add(t * FP_MEDIUM_PANEL_MR);
 
+            if M_EFF >= 1 {
+                let a0_val = *a_pack_t_base;
+                let av0 = _mm256_set1_epi16(a0_val as i16);
+                let prod_lo = _mm256_mullo_epi16(av0, bv);
+                let prod_hi = _mm256_mulhi_epu16(av0, bv);
+                let prod_full_lo = _mm256_unpacklo_epi16(prod_lo, prod_hi);
+                let prod_full_hi = _mm256_unpackhi_epi16(prod_lo, prod_hi);
+                let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
+                let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
+                let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
+                let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
+                acc0_0 = _mm256_add_epi64(acc0_0, p_lo_l);
+                acc0_1 = _mm256_add_epi64(acc0_1, p_lo_h);
+                acc0_2 = _mm256_add_epi64(acc0_2, p_hi_l);
+                acc0_3 = _mm256_add_epi64(acc0_3, p_hi_h);
+            }
+            if M_EFF >= 2 {
+                let a1_val = *a_pack_t_base.add(1);
+                let av1 = _mm256_set1_epi16(a1_val as i16);
+                let prod_lo = _mm256_mullo_epi16(av1, bv);
+                let prod_hi = _mm256_mulhi_epu16(av1, bv);
+                let prod_full_lo = _mm256_unpacklo_epi16(prod_lo, prod_hi);
+                let prod_full_hi = _mm256_unpackhi_epi16(prod_lo, prod_hi);
+                let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
+                let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
+                let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
+                let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
+                acc1_0 = _mm256_add_epi64(acc1_0, p_lo_l);
+                acc1_1 = _mm256_add_epi64(acc1_1, p_lo_h);
+                acc1_2 = _mm256_add_epi64(acc1_2, p_hi_l);
+                acc1_3 = _mm256_add_epi64(acc1_3, p_hi_h);
+            }
+            if M_EFF >= 3 {
+                let a2_val = *a_pack_t_base.add(2);
+                let av2 = _mm256_set1_epi16(a2_val as i16);
+                let prod_lo = _mm256_mullo_epi16(av2, bv);
+                let prod_hi = _mm256_mulhi_epu16(av2, bv);
+                let prod_full_lo = _mm256_unpacklo_epi16(prod_lo, prod_hi);
+                let prod_full_hi = _mm256_unpackhi_epi16(prod_lo, prod_hi);
+                let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
+                let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
+                let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
+                let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
+                acc2_0 = _mm256_add_epi64(acc2_0, p_lo_l);
+                acc2_1 = _mm256_add_epi64(acc2_1, p_lo_h);
+                acc2_2 = _mm256_add_epi64(acc2_2, p_hi_l);
+                acc2_3 = _mm256_add_epi64(acc2_3, p_hi_h);
+            }
+            if M_EFF >= 4 {
+                let a3_val = *a_pack_t_base.add(3);
+                let av3 = _mm256_set1_epi16(a3_val as i16);
+                let prod_lo = _mm256_mullo_epi16(av3, bv);
+                let prod_hi = _mm256_mulhi_epu16(av3, bv);
+                let prod_full_lo = _mm256_unpacklo_epi16(prod_lo, prod_hi);
+                let prod_full_hi = _mm256_unpackhi_epi16(prod_lo, prod_hi);
+                let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
+                let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
+                let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
+                let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
+                acc3_0 = _mm256_add_epi64(acc3_0, p_lo_l);
+                acc3_1 = _mm256_add_epi64(acc3_1, p_lo_h);
+                acc3_2 = _mm256_add_epi64(acc3_2, p_hi_l);
+                acc3_3 = _mm256_add_epi64(acc3_3, p_hi_h);
+            }
+        }
+
+        // Reduce per-lane mod p and write the M_EFF rows of the tile to `c`.
+        // The unpack_epi16 / unpack_epi32 chain works per 128-bit half, so the
+        // u64 lanes hold output cells
+        //   acc*_0 (p_lo_l) {0, 1, 8, 9}
+        //   acc*_1 (p_lo_h) {2, 3, 10, 11}
+        //   acc*_2 (p_hi_l) {4, 5, 12, 13}
+        //   acc*_3 (p_hi_h) {6, 7, 14, 15}
+        let p_u64 = p as u64;
+        let mut row_buf = [0u64; 16];
         if M_EFF >= 1 {
-            let a0_val = *a_pack_t_base;
-            let av0 = _mm256_set1_epi16(a0_val as i16);
-            let prod_lo = _mm256_mullo_epi16(av0, bv);
-            let prod_hi = _mm256_mulhi_epu16(av0, bv);
-            let prod_full_lo = _mm256_unpacklo_epi16(prod_lo, prod_hi);
-            let prod_full_hi = _mm256_unpackhi_epi16(prod_lo, prod_hi);
-            let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
-            let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
-            let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
-            let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
-            acc0_0 = _mm256_add_epi64(acc0_0, p_lo_l);
-            acc0_1 = _mm256_add_epi64(acc0_1, p_lo_h);
-            acc0_2 = _mm256_add_epi64(acc0_2, p_hi_l);
-            acc0_3 = _mm256_add_epi64(acc0_3, p_hi_h);
+            let mut tmp = [0u64; 4];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc0_0);
+            row_buf[0] = tmp[0];
+            row_buf[1] = tmp[1];
+            row_buf[8] = tmp[2];
+            row_buf[9] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc0_1);
+            row_buf[2] = tmp[0];
+            row_buf[3] = tmp[1];
+            row_buf[10] = tmp[2];
+            row_buf[11] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc0_2);
+            row_buf[4] = tmp[0];
+            row_buf[5] = tmp[1];
+            row_buf[12] = tmp[2];
+            row_buf[13] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc0_3);
+            row_buf[6] = tmp[0];
+            row_buf[7] = tmp[1];
+            row_buf[14] = tmp[2];
+            row_buf[15] = tmp[3];
+            let c_row0_base = i_blk * n + j_blk;
+            for (j_off, slot) in row_buf.iter().take(n_eff).enumerate() {
+                store_chunk_residue(
+                    c.get_unchecked_mut(c_row0_base + j_off),
+                    *slot,
+                    p_u64,
+                    start != 0,
+                );
+            }
         }
         if M_EFF >= 2 {
-            let a1_val = *a_pack_t_base.add(1);
-            let av1 = _mm256_set1_epi16(a1_val as i16);
-            let prod_lo = _mm256_mullo_epi16(av1, bv);
-            let prod_hi = _mm256_mulhi_epu16(av1, bv);
-            let prod_full_lo = _mm256_unpacklo_epi16(prod_lo, prod_hi);
-            let prod_full_hi = _mm256_unpackhi_epi16(prod_lo, prod_hi);
-            let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
-            let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
-            let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
-            let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
-            acc1_0 = _mm256_add_epi64(acc1_0, p_lo_l);
-            acc1_1 = _mm256_add_epi64(acc1_1, p_lo_h);
-            acc1_2 = _mm256_add_epi64(acc1_2, p_hi_l);
-            acc1_3 = _mm256_add_epi64(acc1_3, p_hi_h);
+            let mut tmp = [0u64; 4];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc1_0);
+            row_buf[0] = tmp[0];
+            row_buf[1] = tmp[1];
+            row_buf[8] = tmp[2];
+            row_buf[9] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc1_1);
+            row_buf[2] = tmp[0];
+            row_buf[3] = tmp[1];
+            row_buf[10] = tmp[2];
+            row_buf[11] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc1_2);
+            row_buf[4] = tmp[0];
+            row_buf[5] = tmp[1];
+            row_buf[12] = tmp[2];
+            row_buf[13] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc1_3);
+            row_buf[6] = tmp[0];
+            row_buf[7] = tmp[1];
+            row_buf[14] = tmp[2];
+            row_buf[15] = tmp[3];
+            let c_row1_base = (i_blk + 1) * n + j_blk;
+            for (j_off, slot) in row_buf.iter().take(n_eff).enumerate() {
+                store_chunk_residue(
+                    c.get_unchecked_mut(c_row1_base + j_off),
+                    *slot,
+                    p_u64,
+                    start != 0,
+                );
+            }
         }
         if M_EFF >= 3 {
-            let a2_val = *a_pack_t_base.add(2);
-            let av2 = _mm256_set1_epi16(a2_val as i16);
-            let prod_lo = _mm256_mullo_epi16(av2, bv);
-            let prod_hi = _mm256_mulhi_epu16(av2, bv);
-            let prod_full_lo = _mm256_unpacklo_epi16(prod_lo, prod_hi);
-            let prod_full_hi = _mm256_unpackhi_epi16(prod_lo, prod_hi);
-            let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
-            let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
-            let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
-            let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
-            acc2_0 = _mm256_add_epi64(acc2_0, p_lo_l);
-            acc2_1 = _mm256_add_epi64(acc2_1, p_lo_h);
-            acc2_2 = _mm256_add_epi64(acc2_2, p_hi_l);
-            acc2_3 = _mm256_add_epi64(acc2_3, p_hi_h);
+            let mut tmp = [0u64; 4];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc2_0);
+            row_buf[0] = tmp[0];
+            row_buf[1] = tmp[1];
+            row_buf[8] = tmp[2];
+            row_buf[9] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc2_1);
+            row_buf[2] = tmp[0];
+            row_buf[3] = tmp[1];
+            row_buf[10] = tmp[2];
+            row_buf[11] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc2_2);
+            row_buf[4] = tmp[0];
+            row_buf[5] = tmp[1];
+            row_buf[12] = tmp[2];
+            row_buf[13] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc2_3);
+            row_buf[6] = tmp[0];
+            row_buf[7] = tmp[1];
+            row_buf[14] = tmp[2];
+            row_buf[15] = tmp[3];
+            let c_row2_base = (i_blk + 2) * n + j_blk;
+            for (j_off, slot) in row_buf.iter().take(n_eff).enumerate() {
+                store_chunk_residue(
+                    c.get_unchecked_mut(c_row2_base + j_off),
+                    *slot,
+                    p_u64,
+                    start != 0,
+                );
+            }
         }
         if M_EFF >= 4 {
-            let a3_val = *a_pack_t_base.add(3);
-            let av3 = _mm256_set1_epi16(a3_val as i16);
-            let prod_lo = _mm256_mullo_epi16(av3, bv);
-            let prod_hi = _mm256_mulhi_epu16(av3, bv);
-            let prod_full_lo = _mm256_unpacklo_epi16(prod_lo, prod_hi);
-            let prod_full_hi = _mm256_unpackhi_epi16(prod_lo, prod_hi);
-            let p_lo_l = _mm256_unpacklo_epi32(prod_full_lo, zero);
-            let p_lo_h = _mm256_unpackhi_epi32(prod_full_lo, zero);
-            let p_hi_l = _mm256_unpacklo_epi32(prod_full_hi, zero);
-            let p_hi_h = _mm256_unpackhi_epi32(prod_full_hi, zero);
-            acc3_0 = _mm256_add_epi64(acc3_0, p_lo_l);
-            acc3_1 = _mm256_add_epi64(acc3_1, p_lo_h);
-            acc3_2 = _mm256_add_epi64(acc3_2, p_hi_l);
-            acc3_3 = _mm256_add_epi64(acc3_3, p_hi_h);
-        }
-    }
-
-    // Reduce per-lane mod p and write the M_EFF rows of the tile to `c`.
-    // The unpack_epi16 / unpack_epi32 chain works per 128-bit half, so the
-    // u64 lanes hold output cells
-    //   acc*_0 (p_lo_l) {0, 1, 8, 9}
-    //   acc*_1 (p_lo_h) {2, 3, 10, 11}
-    //   acc*_2 (p_hi_l) {4, 5, 12, 13}
-    //   acc*_3 (p_hi_h) {6, 7, 14, 15}
-    let p_u64 = p as u64;
-    let mut row_buf = [0u64; 16];
-    if M_EFF >= 1 {
-        let mut tmp = [0u64; 4];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc0_0);
-        row_buf[0] = tmp[0];
-        row_buf[1] = tmp[1];
-        row_buf[8] = tmp[2];
-        row_buf[9] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc0_1);
-        row_buf[2] = tmp[0];
-        row_buf[3] = tmp[1];
-        row_buf[10] = tmp[2];
-        row_buf[11] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc0_2);
-        row_buf[4] = tmp[0];
-        row_buf[5] = tmp[1];
-        row_buf[12] = tmp[2];
-        row_buf[13] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc0_3);
-        row_buf[6] = tmp[0];
-        row_buf[7] = tmp[1];
-        row_buf[14] = tmp[2];
-        row_buf[15] = tmp[3];
-        let c_row0_base = i_blk * n + j_blk;
-        for (j_off, slot) in row_buf.iter().take(n_eff).enumerate() {
-            *c.get_unchecked_mut(c_row0_base + j_off) = (*slot % p_u64) as u16;
-        }
-    }
-    if M_EFF >= 2 {
-        let mut tmp = [0u64; 4];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc1_0);
-        row_buf[0] = tmp[0];
-        row_buf[1] = tmp[1];
-        row_buf[8] = tmp[2];
-        row_buf[9] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc1_1);
-        row_buf[2] = tmp[0];
-        row_buf[3] = tmp[1];
-        row_buf[10] = tmp[2];
-        row_buf[11] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc1_2);
-        row_buf[4] = tmp[0];
-        row_buf[5] = tmp[1];
-        row_buf[12] = tmp[2];
-        row_buf[13] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc1_3);
-        row_buf[6] = tmp[0];
-        row_buf[7] = tmp[1];
-        row_buf[14] = tmp[2];
-        row_buf[15] = tmp[3];
-        let c_row1_base = (i_blk + 1) * n + j_blk;
-        for (j_off, slot) in row_buf.iter().take(n_eff).enumerate() {
-            *c.get_unchecked_mut(c_row1_base + j_off) = (*slot % p_u64) as u16;
-        }
-    }
-    if M_EFF >= 3 {
-        let mut tmp = [0u64; 4];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc2_0);
-        row_buf[0] = tmp[0];
-        row_buf[1] = tmp[1];
-        row_buf[8] = tmp[2];
-        row_buf[9] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc2_1);
-        row_buf[2] = tmp[0];
-        row_buf[3] = tmp[1];
-        row_buf[10] = tmp[2];
-        row_buf[11] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc2_2);
-        row_buf[4] = tmp[0];
-        row_buf[5] = tmp[1];
-        row_buf[12] = tmp[2];
-        row_buf[13] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc2_3);
-        row_buf[6] = tmp[0];
-        row_buf[7] = tmp[1];
-        row_buf[14] = tmp[2];
-        row_buf[15] = tmp[3];
-        let c_row2_base = (i_blk + 2) * n + j_blk;
-        for (j_off, slot) in row_buf.iter().take(n_eff).enumerate() {
-            *c.get_unchecked_mut(c_row2_base + j_off) = (*slot % p_u64) as u16;
-        }
-    }
-    if M_EFF >= 4 {
-        let mut tmp = [0u64; 4];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc3_0);
-        row_buf[0] = tmp[0];
-        row_buf[1] = tmp[1];
-        row_buf[8] = tmp[2];
-        row_buf[9] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc3_1);
-        row_buf[2] = tmp[0];
-        row_buf[3] = tmp[1];
-        row_buf[10] = tmp[2];
-        row_buf[11] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc3_2);
-        row_buf[4] = tmp[0];
-        row_buf[5] = tmp[1];
-        row_buf[12] = tmp[2];
-        row_buf[13] = tmp[3];
-        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc3_3);
-        row_buf[6] = tmp[0];
-        row_buf[7] = tmp[1];
-        row_buf[14] = tmp[2];
-        row_buf[15] = tmp[3];
-        let c_row3_base = (i_blk + 3) * n + j_blk;
-        for (j_off, slot) in row_buf.iter().take(n_eff).enumerate() {
-            *c.get_unchecked_mut(c_row3_base + j_off) = (*slot % p_u64) as u16;
+            let mut tmp = [0u64; 4];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc3_0);
+            row_buf[0] = tmp[0];
+            row_buf[1] = tmp[1];
+            row_buf[8] = tmp[2];
+            row_buf[9] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc3_1);
+            row_buf[2] = tmp[0];
+            row_buf[3] = tmp[1];
+            row_buf[10] = tmp[2];
+            row_buf[11] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc3_2);
+            row_buf[4] = tmp[0];
+            row_buf[5] = tmp[1];
+            row_buf[12] = tmp[2];
+            row_buf[13] = tmp[3];
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc3_3);
+            row_buf[6] = tmp[0];
+            row_buf[7] = tmp[1];
+            row_buf[14] = tmp[2];
+            row_buf[15] = tmp[3];
+            let c_row3_base = (i_blk + 3) * n + j_blk;
+            for (j_off, slot) in row_buf.iter().take(n_eff).enumerate() {
+                store_chunk_residue(
+                    c.get_unchecked_mut(c_row3_base + j_off),
+                    *slot,
+                    p_u64,
+                    start != 0,
+                );
+            }
         }
     }
 }
@@ -987,6 +1101,50 @@ mod tests {
 
     const P_65521: u16 = 65521;
     const M_65521: u32 = barrett_m32(P_65521);
+
+    #[test]
+    fn medium_prime_product_chunk_cap_is_structural() {
+        // The panel, both dot routes and both SpMM routes share this bound.
+        for p in [257, 32_749, 65_521] {
+            let bound = u128::from(u64::MAX) / u128::from(p - 1u16).pow(2);
+            assert_eq!(product_chunk_len(p) as u128, bound.min(usize::MAX as u128));
+        }
+    }
+
+    #[test]
+    fn spmm_row_matches_schoolbook_across_u64_chunks() {
+        crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
+        let cap = 32;
+        for p in [257, 65_521] {
+            for nnz in [0, 1, 63, 64, 65, 3 * cap] {
+                let a = vec![p - 1; nnz];
+                let cols: Vec<_> = (0..nnz).rev().collect();
+                for n in [0, 1, 63, 64, 65] {
+                    let mut b = vec![p - 1; nnz * n];
+                    for j in (1..n).step_by(2) {
+                        for i in (0..nnz).step_by(5) {
+                            b[i * n + j] = j as u16;
+                        }
+                    }
+                    let expected: Vec<u16> = (0..n)
+                        .map(|j| {
+                            let total: u128 = a
+                                .iter()
+                                .zip(&cols)
+                                .map(|(&a_h, &col)| u128::from(a_h) * u128::from(b[col * n + j]))
+                                .sum();
+                            (total % u128::from(p)) as u16
+                        })
+                        .collect();
+                    let mut out = vec![p; n];
+                    // SAFETY: AVX2 is available, all columns and residues are
+                    // in range, and cap is below the structural limit.
+                    unsafe { fp_medium_spmm_row_chunked(&a, &cols, &b, n, n, p, cap, &mut out) };
+                    assert_eq!(out, expected, "p={p}, nnz={nnz}, n={n}");
+                }
+            }
+        }
+    }
 
     fn scalar_mul(a: u16, b: u16, p: u16) -> u16 {
         ((a as u32 * b as u32) % p as u32) as u16

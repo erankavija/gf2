@@ -149,6 +149,33 @@ fn batch_dot_safe(a: &[u16], b: &[u16], p: u16) -> u32 {
     unsafe { crate::x86::fp_medium::fp_medium_batch_dot(a, b, p) }
 }
 
+/// Detects the batch-dot kernel with a chunk cap for conformance tests.
+///
+/// Returns `None` without AVX2.
+#[cfg(feature = "test-support")]
+pub fn detect_batch_dot_with_chunk() -> Option<MediumPrimeBatchDotWithChunkFn> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if detect_x86().is_some() {
+        return Some(batch_dot_chunked);
+    }
+    None
+}
+
+/// As [`MediumPrimeBatchDotFn`], with a cap in `1..=floor(u64::MAX / (p-1)²)`.
+///
+/// Panics if the lengths differ or the cap is zero.
+#[cfg(feature = "test-support")]
+pub type MediumPrimeBatchDotWithChunkFn = fn(&[u16], &[u16], u16, usize) -> u32;
+
+#[cfg(all(
+    feature = "test-support",
+    any(target_arch = "x86", target_arch = "x86_64")
+))]
+fn batch_dot_chunked(a: &[u16], b: &[u16], p: u16, cap: usize) -> u32 {
+    // SAFETY: detection requires AVX2, and the caller supplies the cap and residues.
+    unsafe { crate::x86::fp_medium::fp_medium_batch_dot_chunked(a, b, p, cap) }
+}
+
 /// # Safety
 ///
 /// As [`MediumPrimeSpmmRowUncheckedFn`]; `detect_x86` publishes this pointer only when AVX2 is
@@ -199,13 +226,48 @@ fn spmm_safe(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn gemm_panel_safe(a: &[u16], bt: &[u16], m: usize, k: usize, n: usize, p: u16, c: &mut [u16]) {
-    crate::entry_check::assert_shape("fp_medium_gemm_panel", "a", a.len(), m, k);
-    crate::entry_check::assert_shape("fp_medium_gemm_panel", "bt", bt.len(), n, k);
-    crate::entry_check::assert_shape("fp_medium_gemm_panel", "c", c.len(), m, n);
-    // SAFETY: `detect_x86` only returns this pointer when AVX2 is available
-    // at runtime. The assertions above keep the shape products from wrapping
-    // in the kernel's own length assertions.
+    // SAFETY: detection requires AVX2, and the leaf checks the shapes.
     unsafe { crate::x86::fp_medium::fp_medium_gemm_panel(a, bt, m, k, n, p, c) }
+}
+
+/// Detects the panel GEMM kernel with a chunk cap for conformance tests.
+///
+/// Returns `None` without AVX2.
+#[cfg(feature = "test-support")]
+pub fn detect_gemm_panel_with_chunk() -> Option<MediumPrimeGemmPanelWithChunkFn> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if detect_x86().is_some() {
+        return Some(gemm_panel_chunked);
+    }
+    None
+}
+
+/// As [`MediumPrimeGemmPanelFn`], with a cap before the output slice.
+///
+/// The cap is in `1..=floor(u64::MAX / (p-1)²)`. A zero cap panics for a
+/// nonempty product.
+#[cfg(feature = "test-support")]
+pub type MediumPrimeGemmPanelWithChunkFn =
+    fn(&[u16], &[u16], usize, usize, usize, u16, usize, &mut [u16]);
+
+#[cfg(all(
+    feature = "test-support",
+    any(target_arch = "x86", target_arch = "x86_64")
+))]
+#[allow(clippy::too_many_arguments)]
+fn gemm_panel_chunked(
+    a: &[u16],
+    bt: &[u16],
+    m: usize,
+    k: usize,
+    n: usize,
+    p: u16,
+    cap: usize,
+    c: &mut [u16],
+) {
+    // SAFETY: detection requires AVX2, the leaf checks the shapes, and the
+    // caller supplies the cap and residues.
+    unsafe { crate::x86::fp_medium::fp_medium_gemm_panel_chunked(a, bt, m, k, n, p, cap, c) }
 }
 
 #[cfg(test)]
