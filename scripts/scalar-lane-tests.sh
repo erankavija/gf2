@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs the `gf2-algebra` and `gf2-coding` test suites on the scalar lane: each
-# package's default features without `simd`, selected in one build so both
-# packages link one `gf2-core`.
+# Runs the `gf2-core`, `gf2-algebra` and `gf2-coding` test suites on the scalar
+# lane: each package's default features without `simd`, selected in one build
+# so the packages link one `gf2-core`.
 #
 # Usage:
 #   scripts/scalar-lane-tests.sh [nextest args...]
@@ -13,7 +13,7 @@ set -euo pipefail
 # and exits 1 when a list names `simd`: a dev-dependency that enables the
 # feature would otherwise turn the run into a second SIMD-lane run unnoticed.
 
-packages=(gf2-algebra gf2-coding)
+packages=(gf2-core gf2-algebra gf2-coding)
 
 features=$(cargo metadata --no-deps --format-version 1 | python3 -B -c '
 import json, sys

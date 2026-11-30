@@ -57,6 +57,23 @@ pub unsafe fn fp_small_panel_gemm(
     p: u8,
     c: &mut [u8],
 ) {
+    fp_small_panel_gemm_chunked(a, bt, m, k, n, p, REDUCE_PAIRS, c);
+}
+
+/// # Safety
+///
+/// As [`fp_small_panel_gemm`], with `reduce_pairs` in `KC / 2..=REDUCE_PAIRS`.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn fp_small_panel_gemm_chunked(
+    a: &[u8],
+    bt: &[u8],
+    m: usize,
+    k: usize,
+    n: usize,
+    p: u8,
+    reduce_pairs: usize,
+    c: &mut [u8],
+) {
     assert_eq!(a.len(), m * k, "fp_small_panel_gemm: a shape");
     assert_eq!(bt.len(), n * k, "fp_small_panel_gemm: bt shape");
     assert_eq!(c.len(), m * n, "fp_small_panel_gemm: c shape");
@@ -124,7 +141,7 @@ pub unsafe fn fp_small_panel_gemm(
             panel_bytes,
             n_panels,
             k_padded,
-            p,
+            reduce_pairs,
             mu_vec,
             p_vec32,
             c,
@@ -143,7 +160,7 @@ pub unsafe fn fp_small_panel_gemm(
                 panel_bytes,
                 n_panels,
                 k_padded,
-                p,
+                reduce_pairs,
                 mu_vec,
                 p_vec32,
                 c,
@@ -157,7 +174,7 @@ pub unsafe fn fp_small_panel_gemm(
                 panel_bytes,
                 n_panels,
                 k_padded,
-                p,
+                reduce_pairs,
                 mu_vec,
                 p_vec32,
                 c,
@@ -171,7 +188,7 @@ pub unsafe fn fp_small_panel_gemm(
                 panel_bytes,
                 n_panels,
                 k_padded,
-                p,
+                reduce_pairs,
                 mu_vec,
                 p_vec32,
                 c,
@@ -268,7 +285,7 @@ unsafe fn run_one_m_block<const M_EFF: usize>(
     panel_bytes: usize,
     n_panels: usize,
     k_padded: usize,
-    p: u8,
+    reduce_pairs: usize,
     mu_vec: __m256i,
     p_vec32: __m256i,
     c: &mut [u8],
@@ -283,8 +300,18 @@ unsafe fn run_one_m_block<const M_EFF: usize>(
         let n_eff = j_end - j_blk;
         let panel_off = panel_idx * panel_bytes;
         run_one_panel::<M_EFF>(
-            &a_pack32, b_packed, panel_off, i_blk, k, n, j_blk, n_eff, k_padded, p, mu_vec,
-            p_vec32, c,
+            &a_pack32,
+            b_packed,
+            panel_off,
+            i_blk,
+            n,
+            j_blk,
+            n_eff,
+            k_padded,
+            reduce_pairs,
+            mu_vec,
+            p_vec32,
+            c,
         );
     }
 }
@@ -294,7 +321,7 @@ unsafe fn run_one_m_block<const M_EFF: usize>(
 /// Steps through the k-axis in pair-of-rows increments, blocked by
 /// `KC / 2` pair-steps per cache chunk. The 12 u32 SIMD accumulators are
 /// reduced mod p before a chunk that would take them past
-/// [`REDUCE_PAIRS`] pair-steps, and after the last chunk they are reduced
+/// `reduce_pairs` pair-steps, and after the last chunk they are reduced
 /// and packed to u8 output bytes.
 ///
 /// # Safety
@@ -311,12 +338,11 @@ unsafe fn run_one_panel<const M_EFF: usize>(
     b_packed: &[u8],
     panel_off: usize,
     i_blk: usize,
-    _k: usize,
     n: usize,
     j_blk: usize,
     n_eff: usize,
     k_padded: usize,
-    _p: u8,
+    reduce_pairs: usize,
     mu_vec: __m256i,
     p_vec32: __m256i,
     c: &mut [u8],
@@ -349,7 +375,7 @@ unsafe fn run_one_panel<const M_EFF: usize>(
     let mut pairs_since_reduce = 0usize;
     while t_pair < total_pairs {
         let chunk_end = (t_pair + kc_pairs).min(total_pairs);
-        if pairs_since_reduce + (chunk_end - t_pair) > REDUCE_PAIRS {
+        if pairs_since_reduce + (chunk_end - t_pair) > reduce_pairs {
             for acc in [
                 &mut acc00, &mut acc01, &mut acc02, &mut acc10, &mut acc11, &mut acc12, &mut acc20,
                 &mut acc21, &mut acc22, &mut acc30, &mut acc31, &mut acc32,
@@ -469,6 +495,38 @@ mod tests {
         crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
         for &p in &[3u8, 5, 7, 11, 13, 17, 31, 127, 251] {
             test(p);
+        }
+    }
+
+    #[test]
+    fn panel_reduction_cap_matches_the_worst_prime_bound() {
+        let residue = 251u64 - 1;
+        assert_eq!(
+            REDUCE_PAIRS as u64,
+            (u64::from(u32::MAX) - residue) / (2 * residue * residue)
+        );
+    }
+
+    #[test]
+    fn panel_gemm_matches_scalar_with_reduced_pair_cap() {
+        crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
+        let cap = KC / 2;
+        let m = 5;
+        for p in crate::prime_batch_tests::BYTE_LANE_BOUNDARY_PRIMES {
+            for k in [2 * cap, 2 * cap + 1, 6 * cap] {
+                let a = vec![p - 1; m * k];
+                for n in [1, 4] {
+                    let bt = vec![p - 1; n * k];
+                    let mut out = vec![0; m * n];
+                    // SAFETY: AVX2 is available and the pair cap lies in KC / 2..=REDUCE_PAIRS.
+                    unsafe { fp_small_panel_gemm_chunked(&a, &bt, m, k, n, p, cap, &mut out) };
+                    assert_eq!(
+                        out,
+                        vec![(k % usize::from(p)) as u8; m * n],
+                        "p={p}, k={k}, n={n}"
+                    );
+                }
+            }
         }
     }
 
