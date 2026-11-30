@@ -9,6 +9,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::time::Duration;
 
+#[cfg(feature = "hip")]
 use crate::host::alloc::{restore_device, select_device};
 use crate::host::streams::HipStream;
 use crate::{check_hip, ffi, HipError, HIP_ERROR_NOT_READY};
@@ -39,6 +40,7 @@ impl HipEvent {
 
     /// Creates a timing event in `device_id`'s HIP context, selecting the
     /// device for the call and then restoring the device that was current.
+    #[cfg(feature = "hip")]
     pub(crate) fn new_on_device(device_id: i32) -> Result<Self, HipError> {
         let previous = select_device(device_id)?;
         let event = Self::new();
@@ -143,6 +145,7 @@ impl HipEventSpan {
     }
 
     /// Creates an unrecorded event pair in `device_id`'s HIP context.
+    #[cfg(feature = "hip")]
     pub(crate) fn new_on_device(device_id: i32) -> Result<Self, HipError> {
         let start = HipEvent::new_on_device(device_id)?;
         let stop = HipEvent::new_on_device(device_id)?;
@@ -160,6 +163,7 @@ impl HipEventSpan {
     }
 
     /// Raw handle of the start event, valid while the span is alive.
+    #[cfg(feature = "hip")]
     pub(crate) fn start_raw(&self) -> *mut c_void {
         self.start.raw
     }
@@ -186,6 +190,7 @@ impl HipEventSpan {
     }
 
     /// Returns elapsed device time from `marker` to this span's start marker.
+    #[cfg(feature = "hip")]
     pub(crate) fn elapsed_before_start(&self, marker: &HipEvent) -> Result<Duration, HipError> {
         if !self.start.is_complete()? {
             return Err(HipError::Hip {
@@ -197,7 +202,7 @@ impl HipEventSpan {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hip"))]
 mod tests {
     use super::*;
 
