@@ -5,10 +5,9 @@
 #   ./dev/scripts/ccx1-bench-flock.sh <args>
 #   ./dev/scripts/ccx1-bench-flock.sh --full-host <args>
 #
-# Holds the /tmp/gf2-ccx1.lock mutex for the duration of the child
-# command, then pins to the GF2_CCX1_CPUS list with nice -n -5 (best-effort;
-# may be denied for non-root). Used by the 74ba1cdc R1 dispatch to
-# serialize benches across sibling workers.
+# Takes the /tmp/gf2-ccx1.lock mutex, holds the performance policy, and
+# reports it before running the command pinned to GF2_CCX1_CPUS with
+# best-effort nice -n -5. It releases the policy before unlocking.
 #
 # GF2_CCX1_CPUS is a `taskset -c` CPU list and the only pinning configuration
 # point. Its default, 6-11, is the CCX1 cores of the reference host; a host
@@ -35,9 +34,9 @@
 # closes that path by unlocking the mutex once the command exits, which
 # releases it whatever copies remain.
 #
-# HUP, INT and TERM are caught so that the wrapper outlives the command and
-# the unlock runs; the command still receives any signal sent to it or to its
-# process group. SIGKILL cannot be caught: if the wrapper is killed with it,
+# HUP, INT and TERM are forwarded to the command. The wrapper waits
+# for the command before restoring the policy and unlocking. SIGKILL cannot
+# be caught: if the wrapper is killed with it,
 # the unlock cannot run and the mutex stays held until the command and every
 # process holding a copy of its descriptor, a daemon included, have exited.
 set -euo pipefail
@@ -53,7 +52,8 @@ fi
 LOCK_FILE="${GF2_CCX1_LOCK:-/tmp/gf2-ccx1.lock}"
 test -f "$LOCK_FILE" || touch "$LOCK_FILE"
 
-PIN=(taskset -c "${GF2_CCX1_CPUS:-6-11}")
+cpus=${GF2_CCX1_CPUS:-6-11}
+PIN=(taskset -c "$cpus")
 if [[ "${1:-}" == "--full-host" ]]; then
   shift
   test "$#" -gt 0 || {
@@ -61,13 +61,16 @@ if [[ "${1:-}" == "--full-host" ]]; then
     exit 2
   }
   PIN=()
+  cpus=''
 fi
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=dev/scripts/with-held-clock.sh
+source "$here/with-held-clock.sh"
 
 exec {LOCK_FD}<"$LOCK_FILE"
 flock -x "$LOCK_FD"
 
-trap : HUP INT TERM
-rc=0
-"${PIN[@]}" nice -n -5 "$@" || rc=$?
-flock -u "$LOCK_FD"
-exit "$rc"
+trap 'clock_exit "$?" flock -u "$LOCK_FD"' EXIT
+clock_hold "$cpus" || exit $?
+clock_run "${PIN[@]}" nice -n -5 "$@"
