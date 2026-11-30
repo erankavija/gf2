@@ -299,6 +299,7 @@ run_step cargo-features-self-test sh scripts/cargo-features.test.sh
 run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
+run_step hip-crate-default-features-clippy cargo clippy --manifest-path crates/gf2-kernels-hip/Cargo.toml --all-targets -- -D warnings
 # These fixtures exercise benchmark wrappers and the window runner without
 # touching the host clock, host lock, or benchmark state.
 run_step bench-ccx1-flock-self-test bash dev/scripts/ccx1-bench-flock.test.sh
