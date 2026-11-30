@@ -114,7 +114,8 @@ ENV = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", RAYON_NUM_
 ENV.pop("CARGO_CRITERION_PORT", None)
 
 
-CLEANUP_SECONDS = 3
+# A podman control call on a host under build load can take several seconds.
+CLEANUP_SECONDS = 30
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 
 
