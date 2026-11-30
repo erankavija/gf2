@@ -331,45 +331,37 @@ pub unsafe fn fp_small_batch_dot(a: &[u8], b: &[u8], p: u8) -> u8 {
     total as u8
 }
 
-/// Whole-row gemm panel. Computes `out[j] = (∑_t a[t] * bt[j*k + t]) mod p`
-/// for `j ∈ [0, n)`, where `a` is one length-`k` row of the left
-/// matrix and `bt` is the row-major B-transpose (`n` rows × `k`
-/// columns). Output is `n` canonical bytes written to `out`.
+/// Maximum number of canonical byte products whose sum fits in the available
+/// accumulator range.
+pub(crate) fn dot_chunk_len(p: u8, accumulator_max: u32) -> usize {
+    let max_product = (u32::from(p) - 1).pow(2);
+    (accumulator_max / max_product) as usize
+}
+
+/// One inner chunk of a row GEMM. Computes `sum_t a[t] * bt[j * stride + t]`
+/// modulo `p` for every output column. `MERGE` adds it to the previous residue.
 ///
 /// The kernel loads each 16-byte block of `a` once and reuses it
 /// against four B^T rows simultaneously, amortising the AVX2 lane
 /// broadcasts and constant-table loads across four output cells per
-/// pass. Fixed prime-`p` constants are loaded once at the head of
-/// the function.
+/// pass. The vector lanes and their horizontal sum fit in `u32`.
 ///
 /// # Safety
 ///
 /// Caller must ensure AVX2 is available, `p` is an odd prime in
-/// `[3, 251]`, and all input bytes are canonical (`< p`).
-///
-/// The length assertions bound every load and store, and the slice references
-/// carry pointer validity and exclusive access to `out`.
-///
-/// # Panics
-///
-/// Panics if `bt.len() != n * k` or `out.len() != n`.
+/// `[3, 251]`, and the inputs are canonical. The left chunk has at most
+/// `dot_chunk_len(p, u32::MAX)` entries. Each of the `out.len()` right chunks
+/// starts at `j * stride` and contains at least `a.len()` entries in `bt`.
 #[target_feature(enable = "avx2")]
-pub unsafe fn fp_small_gemm_row_panel(
+pub(crate) unsafe fn fp_small_gemm_row_panel_chunk<const MERGE: bool>(
     a: &[u8],
     bt: &[u8],
-    k: usize,
-    n: usize,
+    stride: usize,
     p: u8,
     out: &mut [u8],
 ) {
-    assert_eq!(a.len(), k, "fp_small_gemm_row_panel: a.len() != k");
-    assert_eq!(
-        bt.len(),
-        n * k,
-        "fp_small_gemm_row_panel: bt.len() != n * k"
-    );
-    assert_eq!(out.len(), n, "fp_small_gemm_row_panel: out.len() != n");
-
+    let k = a.len();
+    let n = out.len();
     let nvec = k / 16;
     let p_u32 = p as u32;
 
@@ -377,10 +369,10 @@ pub unsafe fn fp_small_gemm_row_panel(
     // chunks across four parallel accumulators.
     let mut j = 0;
     while j + 4 <= n {
-        let bt0 = bt.as_ptr().add(j * k);
-        let bt1 = bt.as_ptr().add((j + 1) * k);
-        let bt2 = bt.as_ptr().add((j + 2) * k);
-        let bt3 = bt.as_ptr().add((j + 3) * k);
+        let bt0 = bt.as_ptr().add(j * stride);
+        let bt1 = bt.as_ptr().add((j + 1) * stride);
+        let bt2 = bt.as_ptr().add((j + 2) * stride);
+        let bt3 = bt.as_ptr().add((j + 3) * stride);
         let mut acc0 = _mm256_setzero_si256();
         let mut acc1 = _mm256_setzero_si256();
         let mut acc2 = _mm256_setzero_si256();
@@ -406,16 +398,20 @@ pub unsafe fn fp_small_gemm_row_panel(
         let tail_start = nvec * 16;
         for (jj, &sum) in sums.iter().enumerate() {
             let mut total = sum as u64;
-            let bt_row = bt.as_ptr().add((j + jj) * k);
+            let bt_row = bt.as_ptr().add((j + jj) * stride);
             for t in tail_start..k {
                 total += (*a.get_unchecked(t) as u64) * (*bt_row.add(t) as u64);
             }
-            *out.get_unchecked_mut(j + jj) = (total % p_u32 as u64) as u8;
+            let slot = out.get_unchecked_mut(j + jj);
+            if MERGE {
+                total += u64::from(*slot);
+            }
+            *slot = (total % p_u32 as u64) as u8;
         }
         j += 4;
     }
     while j < n {
-        let bt_row = bt.as_ptr().add(j * k);
+        let bt_row = bt.as_ptr().add(j * stride);
         let mut acc = _mm256_setzero_si256();
         for v in 0..nvec {
             let av =
@@ -428,7 +424,11 @@ pub unsafe fn fp_small_gemm_row_panel(
         for t in tail_start..k {
             total += (*a.get_unchecked(t) as u64) * (*bt_row.add(t) as u64);
         }
-        *out.get_unchecked_mut(j) = (total % p_u32 as u64) as u8;
+        let slot = out.get_unchecked_mut(j);
+        if MERGE {
+            total += u64::from(*slot);
+        }
+        *slot = (total % p_u32 as u64) as u8;
         j += 1;
     }
 }
@@ -570,9 +570,9 @@ pub unsafe fn fp_small_sub_scaled(buf: &mut [u8], chain_j: &[u8], alpha: u8, p: 
 /// The kernel iterates output blocks of 16 lanes; for each block it
 /// sweeps every non-zero of the sparse row, broadcasts `a_vals[h]` to
 /// 16 u16 lanes, multiplies element-wise with the loaded B-row block,
-/// and accumulates into two 32-bit lane vectors. After the sparse-row
-/// sweep, the 32-bit lanes are reduced modulo `p` and packed back to
-/// bytes. The 32-bit accumulators require `nnz_r · (p-1)² < 2³²`.
+/// and accumulates into two 32-bit lane vectors. The lanes are reduced
+/// every `floor((u32::MAX - (p-1)) / (p-1)²)` nonzeros or at the row end,
+/// then packed back to bytes.
 ///
 /// # Safety
 ///
@@ -605,8 +605,8 @@ pub unsafe fn fp_small_spmm_row(
     );
     assert_eq!(out.len(), n, "fp_small_spmm_row: out.len() != n");
 
-    let nnz = a_vals.len();
     let p_u32 = p as u32;
+    let cap = dot_chunk_len(p, u32::MAX - (p_u32 - 1));
     let p_vec = _mm256_set1_epi32(p_u32 as i32);
     // `barrett_reduce_lane32` reads only the low 32 bits of each 64-bit
     // lane of `mu_vec`, where the `epi64x` broadcast places `μ = ⌊2³² / p⌋`.
@@ -618,23 +618,22 @@ pub unsafe fn fp_small_spmm_row(
         // 16 u32 accumulators split across two ymm registers (8 lo + 8 hi).
         let mut acc_lo = _mm256_setzero_si256();
         let mut acc_hi = _mm256_setzero_si256();
-        for h in 0..nnz {
-            let a_h = *a_vals.get_unchecked(h);
-            let col = *a_cols.get_unchecked(h);
-            let b_row_ptr = b.as_ptr().add(col * b_stride + j);
-            let bv8 = _mm_loadu_si128(b_row_ptr as *const __m128i);
-            let bv16 = _mm256_cvtepu8_epi16(bv8);
-            let av16 = _mm256_set1_epi16(a_h as i16);
-            // Element-wise u16 product (≤ 250² = 62500 fits in u16).
-            let prod = _mm256_mullo_epi16(av16, bv16);
-            let zero = _mm256_setzero_si256();
-            let plo = _mm256_unpacklo_epi16(prod, zero);
-            let phi = _mm256_unpackhi_epi16(prod, zero);
-            acc_lo = _mm256_add_epi32(acc_lo, plo);
-            acc_hi = _mm256_add_epi32(acc_hi, phi);
+        for (vals, cols) in a_vals.chunks(cap).zip(a_cols.chunks(cap)) {
+            for (&a_h, &col) in vals.iter().zip(cols) {
+                let b_row_ptr = b.as_ptr().add(col * b_stride + j);
+                let bv8 = _mm_loadu_si128(b_row_ptr as *const __m128i);
+                let bv16 = _mm256_cvtepu8_epi16(bv8);
+                let av16 = _mm256_set1_epi16(a_h as i16);
+                let prod = _mm256_mullo_epi16(av16, bv16);
+                let zero = _mm256_setzero_si256();
+                let plo = _mm256_unpacklo_epi16(prod, zero);
+                let phi = _mm256_unpackhi_epi16(prod, zero);
+                acc_lo = _mm256_add_epi32(acc_lo, plo);
+                acc_hi = _mm256_add_epi32(acc_hi, phi);
+            }
+            acc_lo = barrett_reduce_lane32(acc_lo, mu_vec, p_vec);
+            acc_hi = barrett_reduce_lane32(acc_hi, mu_vec, p_vec);
         }
-        let lo_red = barrett_reduce_lane32(acc_lo, mu_vec, p_vec);
-        let hi_red = barrett_reduce_lane32(acc_hi, mu_vec, p_vec);
         // Per-lane mapping back to output positions:
         //   prod[0..16]  =  a_h * B[col, j..j+16]  (16 u16 lanes)
         //   AVX2 unpacklo/unpackhi_epi16 are in-lane (per 128-bit half):
@@ -649,7 +648,7 @@ pub unsafe fn fp_small_spmm_row(
         //                        = u16 lanes [prod[8..12], prod[12..16]]
         //   So packed16 already holds prod[0..16] in order across u16
         //   lanes 0..15 — no cross-lane permute is needed.
-        let packed16 = _mm256_packus_epi32(lo_red, hi_red);
+        let packed16 = _mm256_packus_epi32(acc_lo, acc_hi);
         // `packus_epi16` is in-lane too: each 128-bit half holds its 8
         // bytes twice, so the 64-bit lanes 0 and 2 are `prod[0..8]` and
         // `prod[8..16]`; the permute moves them into the low 128 bits.
@@ -661,13 +660,14 @@ pub unsafe fn fp_small_spmm_row(
     }
     while j < n {
         let mut total: u64 = 0;
-        for h in 0..nnz {
-            let a_h = *a_vals.get_unchecked(h) as u64;
-            let col = *a_cols.get_unchecked(h);
-            let b_kj = *b.get_unchecked(col * b_stride + j) as u64;
-            total += a_h * b_kj;
+        for (vals, cols) in a_vals.chunks(cap).zip(a_cols.chunks(cap)) {
+            for (&a_h, &col) in vals.iter().zip(cols) {
+                let b_kj = *b.get_unchecked(col * b_stride + j) as u64;
+                total += u64::from(a_h) * b_kj;
+            }
+            total %= u64::from(p_u32);
         }
-        *out.get_unchecked_mut(j) = (total % p_u32 as u64) as u8;
+        *out.get_unchecked_mut(j) = total as u8;
         j += 1;
     }
 }
@@ -901,7 +901,7 @@ mod tests {
                 let mut out = vec![0u8; n];
                 // SAFETY: `run_for_primes` runs this closure only after
                 // detecting AVX2.
-                unsafe { fp_small_gemm_row_panel(&a, &bt, k, n, p, &mut out) };
+                unsafe { fp_small_gemm_row_panel_chunk::<false>(&a, &bt, k, p, &mut out) };
                 for j in 0..n {
                     let mut expected: u64 = 0;
                     for t in 0..k {
@@ -955,6 +955,24 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn spmm_row_long_inner_dimension() {
+        crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
+        let p = 251u8;
+        let max_product = u32::from(p - 1).pow(2);
+        let cap = (u32::MAX / max_product) as usize;
+        let n = 17;
+        for len in [cap, cap + 1, 3 * cap] {
+            let a = vec![p - 1; len];
+            let cols = vec![0; len];
+            let b = [p - 1; 17];
+            let mut out = [0; 17];
+            // SAFETY: AVX2 is available and every column index names the only B row.
+            unsafe { fp_small_spmm_row(&a, &cols, &b, n, n, p, &mut out) };
+            assert_eq!(out, [(len % usize::from(p)) as u8; 17], "len={len}");
+        }
     }
 
     #[test]

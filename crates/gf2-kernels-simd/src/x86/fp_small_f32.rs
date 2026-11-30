@@ -37,11 +37,9 @@ fn n_c_panels_outer(n_panels: usize, k: usize) -> usize {
 /// every `(i, j) ∈ [0, m) × [0, n)`. Inputs `a` and `bt` carry
 /// canonical residues (value `< p`) one per `f32` lane; `bt` is the
 /// row-major transpose of the right operand (length `n * k`, so row
-/// `j` holds column `j` of B). The accumulators are reduced after every
-/// `min(k_max(p), k_chunk_cap)` steps of the k axis, where
-/// `k_max(p) = floor(2^24 / (p-1)²)` keeps a chunk's sum an exact f32
-/// integer; `k_chunk_cap` bounds the B-panel slice one chunk reads at
-/// `k_chunk_cap · N_R · 4` bytes.
+/// `j` holds column `j` of B). Each f32 chunk has at most
+/// `min(floor(2^24 / (p-1)²), k_chunk_cap)` terms. The resulting integer
+/// sums are reduced before a chunk could exceed the signed lane range.
 ///
 /// # Safety
 ///
@@ -108,6 +106,7 @@ pub unsafe fn fp_small_f32_gemm(
     // `[0, 2^24]`; 268 for `p = 251`.
     let k_max = compute_k_max(p);
     let k_chunk = k_max.min(k_chunk_cap);
+    let reduce_every = integer_reduction_interval(p, k_chunk, i32::MAX as u32);
 
     // A-pack (per row-tile): `a_pack_f32[t*M_R + i] = a[(i_blk + i) * k + t]`,
     // so the inner kernel reads the M_EFF a-rows as `_mm256_broadcast_ss`
@@ -149,6 +148,7 @@ pub unsafe fn fp_small_f32_gemm(
                     j_blk,
                     n_eff,
                     k_chunk,
+                    reduce_every,
                     p_i32,
                     c,
                 );
@@ -175,6 +175,7 @@ pub unsafe fn fp_small_f32_gemm(
                             j_blk,
                             n_eff,
                             k_chunk,
+                            reduce_every,
                             p_i32,
                             c,
                         );
@@ -252,6 +253,7 @@ pub unsafe fn fp_small_f32_gemm_route_a(
     let p_i32 = p as i32;
     let k_max = compute_k_max(p);
     let k_chunk = k_max.min(k_chunk_cap);
+    let reduce_every = integer_reduction_interval(p, k_chunk, u32::MAX);
     let mut a_pack_f32: Vec<f32> = vec![0.0; M_R * k];
 
     let n_c_panels = n_c_panels_outer(n_panels, k);
@@ -278,6 +280,7 @@ pub unsafe fn fp_small_f32_gemm_route_a(
                     j_blk,
                     n_eff,
                     k_chunk,
+                    reduce_every,
                     p_i32,
                     c,
                 );
@@ -304,6 +307,7 @@ pub unsafe fn fp_small_f32_gemm_route_a(
                             j_blk,
                             n_eff,
                             k_chunk,
+                            reduce_every,
                             p_i32,
                             c,
                         );
@@ -346,6 +350,7 @@ unsafe fn run_one_panel_route_a<const M_EFF: usize>(
     j_blk: usize,
     n_eff: usize,
     k_chunk: usize,
+    reduce_every: usize,
     p_i32: i32,
     c: &mut [u8],
 ) {
@@ -363,8 +368,19 @@ unsafe fn run_one_panel_route_a<const M_EFF: usize>(
         let mut sum31 = _mm256_setzero_si256();
         let mut sum32 = _mm256_setzero_si256();
 
+        let mut reduce_at = reduce_every;
         let mut t_blk = 0usize;
         while t_blk < k {
+            if t_blk == reduce_at {
+                reduce_tile_accumulators::<M_EFF>(
+                    [
+                        &mut sum00, &mut sum01, &mut sum02, &mut sum10, &mut sum11, &mut sum12,
+                        &mut sum20, &mut sum21, &mut sum22, &mut sum30, &mut sum31, &mut sum32,
+                    ],
+                    p_i32,
+                );
+                reduce_at += reduce_every;
+            }
             let t_end = (t_blk + k_chunk).min(k);
 
             let mut acc00 = _mm256_setzero_ps();
@@ -520,15 +536,11 @@ unsafe fn run_one_panel<const M_EFF: usize>(
     j_blk: usize,
     n_eff: usize,
     k_chunk: usize,
+    reduce_every: usize,
     p_i32: i32,
     c: &mut [u8],
 ) {
     {
-        // i32 SIMD accumulators (12 vectors covering the 4 × 24 tile).
-        // Each lane sums the rounded f32 chunk contributions across
-        // all `k / k_chunk` chunks; the i32 range absorbs
-        // `k · (p-1)² ≤ 4096 · 250² = 256M < 2^31` for p=251 and
-        // even more headroom for smaller primes.
         let mut sum00 = _mm256_setzero_si256();
         let mut sum01 = _mm256_setzero_si256();
         let mut sum02 = _mm256_setzero_si256();
@@ -542,11 +554,19 @@ unsafe fn run_one_panel<const M_EFF: usize>(
         let mut sum31 = _mm256_setzero_si256();
         let mut sum32 = _mm256_setzero_si256();
 
-        // k-chunked FMA loop: at each chunk end the 12 f32 accumulators
-        // are rounded into the i32 sums above, so the per-lane `% p` runs
-        // once at the end of the k axis.
+        let mut reduce_at = reduce_every;
         let mut t_blk = 0usize;
         while t_blk < k {
+            if t_blk == reduce_at {
+                reduce_tile_accumulators::<M_EFF>(
+                    [
+                        &mut sum00, &mut sum01, &mut sum02, &mut sum10, &mut sum11, &mut sum12,
+                        &mut sum20, &mut sum21, &mut sum22, &mut sum30, &mut sum31, &mut sum32,
+                    ],
+                    p_i32,
+                );
+                reduce_at += reduce_every;
+            }
             let t_end = (t_blk + k_chunk).min(k);
 
             let mut acc00 = _mm256_setzero_ps();
@@ -642,6 +662,25 @@ unsafe fn run_one_panel<const M_EFF: usize>(
     }
 }
 
+/// Largest whole number of f32 chunks that fits in an integer lane
+/// alongside a reduced residue.
+fn integer_reduction_interval(p: u8, k_chunk: usize, accumulator_max: u32) -> usize {
+    let cap = super::fp_small::dot_chunk_len(p, accumulator_max - u32::from(p - 1));
+    cap / k_chunk * k_chunk
+}
+
+/// # Safety
+///
+/// The host supports AVX2 and `p` is an odd byte-lane prime.
+#[target_feature(enable = "avx2")]
+unsafe fn reduce_tile_accumulators<const ROWS: usize>(lanes: [&mut __m256i; M_R * 3], p: i32) {
+    let mu = _mm256_set1_epi64x(((1u64 << 32) / p as u64) as i64);
+    let modulus = _mm256_set1_epi32(p);
+    for lane in lanes.into_iter().take(ROWS * 3) {
+        *lane = super::fp_small::barrett_reduce_lane32(*lane, mu, modulus);
+    }
+}
+
 /// Computes the per-prime k_max — the largest number of `(p-1)²`
 /// products an f32 accumulator can absorb without leaving the
 /// exact-integer range `[0, 2^24]`.
@@ -713,11 +752,8 @@ pub(crate) unsafe fn pack_i32x8_to_u8(reduced: __m256i) -> [u8; 8] {
 /// accumulator vectors before storing them, in place of the scalar `% p`
 /// of [`store_and_reduce_tile`].
 ///
-/// Lane bounds: each `sum_ij` lane holds `Σ_chunks round_ps_to_epi32(acc)`
-/// where each chunk contribution is in `[0, 2²⁴]` and chunks ≤
-/// `⌈k / k_max(p)⌉`. For `p = 251` and `k ≤ 1024`, the chunk count is
-/// ≤ 4, so each lane is in `[0, 4 · 2²⁴] = [0, 2²⁶]`, well within the
-/// 32-bit-lane Barrett's safe range `[0, 2³²)`.
+/// The integer lanes are reduced at intervals whose sum, including the
+/// carried residue, fits in `u32`.
 ///
 /// # Safety
 ///
@@ -991,6 +1027,36 @@ mod tests {
     }
 
     #[test]
+    fn both_kernels_match_scalar_at_long_inner_dimensions() {
+        let fns = crate::contract::require_detected(
+            "fp_small_f32::detect()",
+            crate::fp_small_f32::detect(),
+        );
+        let p = 251u8;
+        let max_product = u32::from(p - 1).pow(2);
+        let signed_cap = (i32::MAX as u32 / max_product) as usize;
+        let unsigned_cap = (u32::MAX / max_product) as usize;
+        for (kernel, cap) in [
+            (fns.batch_gemm_fn, signed_cap),
+            (fns.batch_gemm_route_a_fn, unsigned_cap),
+        ] {
+            for k in [cap, cap + 1, 3 * cap] {
+                let a = vec![f32::from(p - 1); k];
+                for n in [1, 4] {
+                    let bt = vec![f32::from(p - 1); n * k];
+                    let mut got = [0; 4];
+                    kernel(&a, &bt, 1, k, n, p, K_CHUNK_CAP, &mut got[..n]);
+                    assert_eq!(
+                        got[..n],
+                        [(k % usize::from(p)) as u8; 4][..n],
+                        "cap={cap}, k={k}, n={n}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn gemm_matches_scalar_k_chunk_boundary() {
         // k around `K_CHUNK_CAP` and `k_max(p=251)=268` boundaries.
         run_for_primes(|p| {
@@ -1210,7 +1276,7 @@ mod tests {
     #[test]
     fn route_a_gemm_matches_existing_candidate_f() {
         // Bit-exact parity between `fp_small_f32_gemm_route_a` and
-        // `fp_small_f32_gemm`: they differ only in the output-reduction
+        // `fp_small_f32_gemm` despite their different output-reduction
         // algorithm (SIMD Barrett vs scalar `% p`) and the destination-write
         // path (direct write vs scratch buffer).
         run_for_primes(|p| {

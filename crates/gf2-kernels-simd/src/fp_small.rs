@@ -47,7 +47,8 @@ pub type SmallPrimeBatchDotFn = fn(&[u8], &[u8], u8) -> u8;
 ///
 /// Computes `out[j] = (∑_t a[t] * bt[j*k + t]) mod p` for `j ∈ [0, n)`,
 /// where `a` is one length-`k` row and `bt` is the `n × k` row-major
-/// transpose of the right operand.
+/// transpose of the right operand. Each chunk reduces after at most
+/// `floor(u32::MAX / (p - 1)²)` products per output.
 ///
 /// # Panics
 ///
@@ -186,10 +187,24 @@ fn batch_dot_safe(a: &[u8], b: &[u8], p: u8) -> u8 {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn gemm_row_panel_safe(a: &[u8], bt: &[u8], k: usize, n: usize, p: u8, out: &mut [u8]) {
     crate::entry_check::assert_shape("fp_small_gemm_row_panel", "bt", bt.len(), n, k);
-    // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
-    // The assertion above keeps `n * k` from wrapping in the kernel's own
-    // length assertions.
-    unsafe { crate::x86::fp_small::fp_small_gemm_row_panel(a, bt, k, n, p, out) }
+    assert_eq!(a.len(), k, "fp_small_gemm_row_panel: a.len() != k");
+    assert_eq!(out.len(), n, "fp_small_gemm_row_panel: out.len() != n");
+    if n == 0 || k == 0 {
+        out.fill(0);
+        return;
+    }
+
+    use crate::x86::fp_small::{dot_chunk_len, fp_small_gemm_row_panel_chunk};
+    let cap = dot_chunk_len(p, u32::MAX);
+    let (first, rest) = a.split_at(k.min(cap));
+    // SAFETY: dispatch requires AVX2. The shape checks cover every right row
+    // at stride k and the left chunk is at most k elements long.
+    unsafe { fp_small_gemm_row_panel_chunk::<false>(first, bt, k, p, out) };
+    for (i, chunk) in rest.chunks(cap).enumerate() {
+        let start = first.len() + i * cap;
+        // SAFETY: each right row has the same in-bounds chunk range as a.
+        unsafe { fp_small_gemm_row_panel_chunk::<true>(chunk, &bt[start..], k, p, out) };
+    }
 }
 
 /// # Safety

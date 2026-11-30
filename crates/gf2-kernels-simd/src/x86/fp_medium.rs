@@ -293,10 +293,10 @@ unsafe fn fp_medium_batch_dot_madd(a: &[u16], b: &[u16], p: u16) -> u32 {
     let b_ptr = b.as_ptr() as *const __m256i;
 
     // Each madd_epi16 lane holds `a[2i]*b[2i] + a[2i+1]*b[2i+1] ≤
-    // 2 * (p-1)²`, so a u32 lane absorbs `floor(2^32 / (2 * (p-1)²))`
+    // 2 * (p-1)²`, so a u32 lane absorbs `floor(u32::MAX / (2 * (p-1)²))`
     // chunks before the panel drains into the u64 accumulator.
     let pair_bound = 2u64 * (p as u64 - 1) * (p as u64 - 1);
-    let panel_chunks: usize = match (1u64 << 32).checked_div(pair_bound) {
+    let panel_chunks: usize = match u64::from(u32::MAX).checked_div(pair_bound) {
         Some(raw) => raw.max(1) as usize,
         None => usize::MAX,
     };
@@ -1103,6 +1103,18 @@ mod tests {
             }
             assert_eq!(got as u64, expected % P_65521 as u64, "len={len}");
         }
+    }
+
+    #[test]
+    fn batch_dot_madd_flushes_before_a_full_u32_lane() {
+        crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
+        let p = 257u16;
+        let pair_bound = 2 * u64::from(p - 1).pow(2);
+        let cap = (u64::from(u32::MAX) / pair_bound) as usize * 16;
+        let a = vec![p - 1; cap + 16];
+        // SAFETY: AVX2 is available and the inputs are canonical.
+        let got = unsafe { fp_medium_batch_dot(&a, &a, p) };
+        assert_eq!(got, (a.len() % usize::from(p)) as u32);
     }
 
     #[test]
