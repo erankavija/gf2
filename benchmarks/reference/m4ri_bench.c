@@ -577,8 +577,35 @@ static const char* const dense_ops[] = {
     [RREF] = "rref", [PLUQ] = "pluq", [INVERT] = "invert", [SOLVE] = "solve",
 };
 
+static int dump_dense(int op, rci_t n, uint64_t seed) {
+    if (op == PLUQ) return 2;
+    mzd_t* A = mzd_init(n, n);
+    fill_uniform_gf2(A, seed);
+    dump_matrix(A);
+    int status = 0;
+    if (op == RREF) {
+        mzd_echelonize_m4ri(A, 1, 0);
+        dump_matrix(A);
+    } else if (op == INVERT) {
+        mzd_t* inverse = mzd_inv_m4ri(NULL, A, 0);
+        if (inverse) {
+            dump_matrix(inverse);
+            mzd_free(inverse);
+        } else status = 3;
+    } else {
+        mzd_t* rhs = mzd_init(n, 1);
+        fill_uniform_gf2(rhs, seed ^ 0xDEADBEEFCAFEBABEULL);
+        dump_matrix(rhs);
+        if (mzd_solve_left(A, rhs, 0, 1) == 0) dump_matrix(rhs);
+        else status = 3;
+        mzd_free(rhs);
+    }
+    mzd_free(A);
+    return status;
+}
+
 static int dense_usage(void) {
-    fprintf(stderr, "usage: m4ri_bench --dense-list | --dense-cell OP FIELD_ID N [--seed N]\n");
+    fprintf(stderr, "usage: m4ri_bench --dense-list | --dense-cell|--dense-smoke OP FIELD_ID N [--seed N]\n");
     return 2;
 }
 
@@ -608,6 +635,7 @@ static int dense_main(int argc, char** argv, int option) {
     for (size_t i = RREF; i < sizeof(dense_ops) / sizeof(dense_ops[0]); ++i) {
         if (strcmp(argv[option + 1], dense_ops[i]) != 0) continue;
         rci_t n = (rci_t)order;
+        if (strcmp(argv[option], "--dense-smoke") == 0) return dump_dense((int)i, n, seed);
         switch (i) {
             case RREF: bench_echelonize(n, "uniform", seed, 0, 1); return 0;
             case PLUQ: bench_pluq(n, "uniform", seed, 0, 1); return 0;
@@ -632,7 +660,8 @@ int main(int argc, char** argv) {
     int smoke  = 0;
 
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--dense-list") == 0 || strcmp(argv[i], "--dense-cell") == 0)
+        if (strcmp(argv[i], "--dense-list") == 0 || strcmp(argv[i], "--dense-cell") == 0 ||
+            strcmp(argv[i], "--dense-smoke") == 0)
             return dense_main(argc, argv, i);
     }
 

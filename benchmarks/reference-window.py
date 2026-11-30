@@ -36,6 +36,7 @@ class Status(Enum):
     TIMEOUT_PENDING = "timeout_pending"
     SINGULAR = "singular"
     QUALIFICATION_FAILED = "qualification_failed"
+    UNSUPPORTED = "unsupported"
     FAILED = "failed"
 
 
@@ -184,6 +185,12 @@ DENSE = {
 }
 
 DENSE_DEFAULT_SEED = 0xC0FFEE
+DENSE_ORDER = 4096
+DENSE_QUALIFICATION_ORDER = 17
+GF2_DENSE = defaultdict(set)
+for fields in DENSE.values():
+    for field_id, operations in fields.items():
+        GF2_DENSE[field_id].update(operations)
 
 DENSE_CSV_OP = {
     (Library.FLINT, Operation.RREF): "echelon",
@@ -191,18 +198,22 @@ DENSE_CSV_OP = {
 }
 
 # Key each library's exclusions by (operation, field ID, order).
-# An entry cites the host, budget and complexity of the selected algorithm
-# after a window expiry: "cannot run the cell within the printed cell budget
-# on the measured host". Keep the underlying native manifest intact.
+# An expiry exclusion cites the measured host, budget and algorithmic order.
+# Exclusions preserve the underlying grid.
 @dataclass(frozen=True)
 class Exclusion:
-    host: str
-    budget: int
-    algorithm_order: str
+    status: Status
+    reason: str
 
 
 DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, int, int], Exclusion]] = {
     library: {} for library in DENSE
+}
+DENSE_EXCLUSIONS[Library.GF2] = {
+    (Operation.PLUQ, field_id, DENSE_ORDER): Exclusion(
+        Status.UNSUPPORTED, "gf2 has no dense PLUQ API",
+    )
+    for field_id, operations in GF2_DENSE.items() if Operation.PLUQ in operations
 }
 FULL_RANK_OPS = {Operation.INVERT, Operation.SOLVE}
 RECT_SAMPLES = 3
@@ -481,7 +492,7 @@ def criterion_ns(output_dir, benchmark_id):
     return estimate["mean"]["point_estimate"]
 
 
-def native_sample(output, cell):
+def csv_sample(output, cell):
     row, = csv.reader(output.splitlines())
     native_lib = cell.library.native_name
     native_op = DENSE_CSV_OP.get((cell.library, cell.op), cell.op.value)
@@ -491,10 +502,10 @@ def native_sample(output, cell):
         if cell.field.family is FieldFamily.BINARY:
             native_op = "matmul"
     if len(row) != 10 or row[:7] != [native_lib, native_op, cell.field.label, *map(str, cell.shape), regime]:
-        raise ValueError(f"unexpected native row {row!r}")
+        raise ValueError(f"unexpected timing row {row!r}")
     observed_seed = int(row[7])
     if not 0 <= observed_seed < 2**64 or observed_seed != cell.seed:
-        raise ValueError(f"unexpected native seed {observed_seed!r}")
+        raise ValueError(f"unexpected timing seed {observed_seed!r}")
     return int(row[8]), observed_seed
 
 
@@ -510,15 +521,28 @@ def effective_seed(value):
     return seed
 
 
-def plan_dense(references, seed, budget, image, selected):
+def plan_dense(references, seed, budget, image, selected, *, gf2=None):
     plan = []
+    for field_id, operations in GF2_DENSE.items():
+        field = dense_field(field_id)
+        for op in Operation:
+            if op not in operations or not selected(Library.GF2, op, field):
+                continue
+            shape = (DENSE_ORDER,) * 3
+            cell = Cell(Library.GF2, op, field, shape, seed, (), OWNED_ROUTE)
+            if not exclusion(cell):
+                if not gf2:
+                    raise ValueError("provide the Rust fieldmatrix_dense executable with --gf2-dense")
+                cell = replace(cell, command=(gf2, "--dense-cell", op.value, str(field_id),
+                                              str(DENSE_ORDER), "--seed", str(seed)))
+            plan.append(cell)
     for driver, fields in DENSE.items():
         binary = references[driver]
         if not binary or not any(selected(driver, op, dense_field(field))
                                  for field, operations in fields.items() for op in operations):
             continue
         descriptors = [line.split(",") for line in bounded_read([binary, "--dense-list"], budget, image)]
-        expected = {(op.value, str(p), "4096") for p, operations in fields.items() for op in operations}
+        expected = {(op.value, str(p), str(DENSE_ORDER)) for p, operations in fields.items() for op in operations}
         if len(descriptors) != len(expected) or set(map(tuple, descriptors)) != expected:
             raise ValueError(f"unexpected {driver.value} dense cell list")
         for token, p, order in descriptors:
@@ -572,7 +596,7 @@ def print_plan(rectangles, dense, budget, image):
         if cell.op is not Operation.FGEMM:
             excluded = exclusion(cell)
             if excluded:
-                print(f"# excluded {cell.identity}: {exclusion_reason(excluded)}")
+                print(f"# {cell.identity} budget_s={budget} {excluded.status.value}: {excluded.reason}")
                 continue
         print(f"# {cell.identity} budget_s={budget}")
         print(shlex.join(cell.command))
@@ -580,11 +604,6 @@ def print_plan(rectangles, dense, budget, image):
 
 def exclusion(cell):
     return DENSE_EXCLUSIONS[cell.library].get((cell.op, cell.field.id, cell.shape[0]))
-
-
-def exclusion_reason(entry):
-    return ("cannot run the cell within the printed cell budget on the measured host "
-            f"{entry.host}, budget {entry.budget} s, algorithm order {entry.algorithm_order}")
 
 
 def qualify(rust, plan, grids, budget, image):
@@ -634,6 +653,96 @@ def qualify(rust, plan, grids, budget, image):
     return failed
 
 
+def dense_oracle(cell):
+    if cell.field.family is FieldFamily.PRIME:
+        return Library.FLINT if cell.op is Operation.MINPOLY else Library.FFLAS
+    if cell.field.id == 2:
+        return Library.M4RI
+    return Library.NTL if cell.field.id in DENSE[Library.NTL] else Library.M4RIE
+
+
+def canonical_echelon(values, n, field):
+    rows = [list(values[start:start + n]) for start in range(0, n * n, n)]
+    pivots = [next((j for j, value in enumerate(row) if value), n) for row in rows]
+    rank = pivots.index(n) if n in pivots else n
+    if pivots != sorted(pivots) or len(set(pivots[:rank])) != rank:
+        raise ValueError("result is not in row echelon form")
+    binary = field.family is FieldFamily.BINARY
+    modulus = field.id
+    if binary:
+        def multiply(a, b):
+            return check["binary_product"](a, b, modulus)
+
+        def inverse(value):
+            exponent = (1 << (modulus.bit_length() - 1)) - 2
+            result = 1
+            while exponent:
+                if exponent & 1:
+                    result = multiply(result, value)
+                value = multiply(value, value)
+                exponent >>= 1
+            return result
+
+        def subtract(a, b):
+            return a ^ b
+    else:
+        def multiply(a, b):
+            return a * b % modulus
+
+        def inverse(value):
+            return pow(value, -1, modulus)
+
+        def subtract(a, b):
+            return (a - b) % modulus
+
+    for i in reversed(range(rank)):
+        pivot = pivots[i]
+        scale = inverse(rows[i][pivot])
+        rows[i][pivot:] = [multiply(value, scale) for value in rows[i][pivot:]]
+        for row in rows[:i]:
+            if factor := row[pivot]:
+                row[pivot:] = [subtract(a, multiply(factor, b))
+                               for a, b in zip(row[pivot:], rows[i][pivot:], strict=True)]
+    return rows
+
+
+def qualify_dense(cell, references, probe, budget, image):
+    n = 65 if cell.field.id == 2 else DENSE_QUALIFICATION_ORDER
+    oracle = dense_oracle(cell)
+    try:
+        if not references[oracle]:
+            raise ValueError(f"provide the {oracle.value} driver for reduced qualification")
+        seed = cell.seed
+        if cell.op in FULL_RANK_OPS:
+            seed_line, = bounded_read([probe, str(cell.field.id), str(n), str(seed)], budget, image)
+            seed = effective_seed(seed_line)
+        args = ["--dense-smoke", cell.op.value, str(cell.field.id), str(n), "--seed", str(seed)]
+        expected = tuple(map(integers, bounded_read([references[oracle], *args], budget, image)))
+        actual = tuple(map(integers, bounded_read([cell.command[0], *args], budget)))
+        input_lengths = (n * n, n) if cell.op is Operation.SOLVE else (n * n,)
+        if tuple(map(len, expected[:-1])) != input_lengths or actual[:-1] != expected[:-1]:
+            raise ValueError("seeded matrix or right-hand side differs")
+        reference, observed = expected[-1], actual[-1]
+        if cell.op is Operation.REF:
+            if len(reference) != n * n or len(observed) != n * n:
+                raise ValueError("wrong REF dimensions")
+            reference = canonical_echelon(reference, n, cell.field)
+            observed = canonical_echelon(observed, n, cell.field)
+        elif cell.op is Operation.MINPOLY:
+            if not 2 <= len(reference) <= n + 1 or reference[-1] != 1:
+                raise ValueError("invalid reference minimal polynomial")
+        else:
+            size = {Operation.SOLVE: n, Operation.CHARPOLY: n + 1}.get(cell.op, n * n)
+            if len(reference) != size:
+                raise ValueError("wrong reference output dimensions")
+        if observed != reference:
+            raise ValueError("result differs")
+        return True
+    except (ValueError, IndexError, OSError, argparse.ArgumentTypeError) as error:
+        print(f"qualification failed for {cell.identity} against {oracle.value}: {error}", file=sys.stderr)
+        return False
+
+
 def print_summary(counts):
     print("summary " + " ".join(f"{status.value}={counts[status]}" for status in Status),
           file=sys.stderr, flush=True)
@@ -645,7 +754,7 @@ def result_writer(image):
     writer.writerow(("host", "lib", "operation", "field", "m", "k", "n", "seed", "seed_b",
                      "config", "image", "executable_sha256", "budget_s", "status",
                      "wall_ns", "min_ns", "max_ns", "fastest_library", "fastest_reference",
-                     "gf2_over_fastest_reference_against_pinned_build"))
+                     "gf2_over_fastest_reference_against_pinned_build", "reason"))
     return writer
 
 
@@ -656,13 +765,13 @@ def executable_digest(binary):
 
 
 def write_result(writer, cell, budget, image, status, samples=(), library_winner=False, winner=False,
-                 ratio=None):
+                 ratio=None, *, reason=None):
     writer.writerow((socket.gethostname(), cell.library.value, cell.op.value, cell.field.label, *cell.shape, cell.seed,
-                     cell.seed_b, cell.config.value, None if cell.benchmark_id else image,
-                     executable_digest(cell.command[0]),
+                     cell.seed_b, cell.config.value, None if cell.library is Library.GF2 else image,
+                     executable_digest(cell.command[0]) if cell.command else None,
                      budget, status.value, mean(samples) if samples else None,
                      min(samples) if len(samples) > 1 else None, max(samples) if len(samples) > 1 else None,
-                     "yes" if library_winner else "", "yes" if winner else "", ratio))
+                     "yes" if library_winner else "", "yes" if winner else "", ratio, reason))
     sys.stdout.flush()
 
 
@@ -672,7 +781,7 @@ def time_cell(cell, budget, image) -> tuple[Status, int | float | None]:
     with tempfile.TemporaryDirectory(prefix="gf2-criterion-") as output_dir:
         status, output = checked_run(
             cell.command, budget, dict(ENV, CRITERION_HOME=output_dir),
-            image=None if cell.benchmark_id else image,
+            image=None if cell.library is Library.GF2 else image,
             singular=cell.op in FULL_RANK_OPS,
         )
         if status is not Status.OK:
@@ -681,7 +790,7 @@ def time_cell(cell, budget, image) -> tuple[Status, int | float | None]:
             if cell.benchmark_id:
                 ns = criterion_ns(output_dir, cell.benchmark_id)
             else:
-                ns, _ = native_sample(output, cell)
+                ns, _ = csv_sample(output, cell)
             if not math.isfinite(ns) or ns <= 0:
                 raise ValueError(f"invalid measured time {ns!r}")
             return Status.OK, ns
@@ -733,11 +842,31 @@ def execute_rectangles(plan, budget, image, failed, writer, counts):
             write_result(writer, cell, budget, image, status, samples, i in library_winners, i == winner, ratio)
 
 
-def execute_dense(plan, budget, image, writer, counts):
+def execute_dense(plan, budget, image, writer, counts, failed):
+    groups = defaultdict(list)
     for cell in plan:
-        status, ns = time_cell(cell, budget, image)
-        counts[status] += 1
-        write_result(writer, cell, budget, image, status, [ns] if status is Status.OK else [])
+        groups[(cell.op, cell.fixture_key)].append(cell)
+    for cells in groups.values():
+        results = []
+        for cell in cells:
+            if excluded := exclusion(cell):
+                results.append((excluded.status, []))
+            elif cell in failed:
+                results.append((Status.QUALIFICATION_FAILED, []))
+            else:
+                status, ns = time_cell(cell, budget, image)
+                results.append((status, [ns] if status is Status.OK else []))
+
+        winner = fastest([i for i, cell in enumerate(cells) if cell.library is not Library.GF2], results)
+        for i, (cell, (status, samples)) in enumerate(zip(cells, results, strict=True)):
+            counts[status] += 1
+            ratio = samples[0] / results[winner][1][0] if (
+                cell.library is Library.GF2 and winner is not None and status is Status.OK
+            ) else None
+            excluded = exclusion(cell)
+            write_result(writer, cell, budget, image, status, samples,
+                         cell.library is not Library.GF2 and status is Status.OK,
+                         i == winner, ratio, reason=excluded.reason if excluded else None)
 
 
 def resolve_image(image, budget):
@@ -770,6 +899,7 @@ def describe_worker():
 def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust", nargs="?", help="compiled fieldmatrix_gemm benchmark")
+    parser.add_argument("--gf2-dense", help="compiled fieldmatrix_dense benchmark")
     for driver in DENSE:
         parser.add_argument(f"--{driver.value}", help="compiled native driver path")
     parser.add_argument("--staged", type=Path, help="directory of standard-named prebuilt executables")
@@ -818,6 +948,9 @@ def main():
             if not refs[library] and candidate.is_file():
                 refs[library] = str(candidate)
         args.rust = args.rust or str(args.staged / "fieldmatrix_gemm")
+        candidate = args.staged / "fieldmatrix_dense"
+        if not args.gf2_dense and candidate.is_file():
+            args.gf2_dense = str(candidate)
         args.seed_probe = args.seed_probe or str(args.staged / "dense_seed")
     dense = args.mode in (Mode.DENSE_LIST, Mode.DENSE_WINDOW, Mode.ALL_WINDOW)
     rectangles = args.mode in (Mode.LIST, Mode.CHECK, Mode.WINDOW, Mode.ALL_WINDOW)
@@ -829,13 +962,15 @@ def main():
 
     candidates = set()
     if dense:
-        if not any(refs[driver] for driver in DENSE):
-            parser.error("provide at least one dense driver: " + ", ".join(lib.value for lib in DENSE))
+        if not args.gf2_dense and not any(refs.values()):
+            parser.error("provide --gf2-dense or a native dense driver")
         if args.mode is Mode.ALL_WINDOW and not selectors and not all(refs[lib] for lib in DENSE):
             parser.error("provide all six reference drivers for the combined window")
         candidates.update((lib, op, dense_field(field_id))
                           for lib, fields in DENSE.items() if refs[lib]
                           for field_id, operations in fields.items() for op in operations)
+        candidates.update((Library.GF2, op, dense_field(field_id))
+                          for field_id, operations in GF2_DENSE.items() for op in operations)
 
     if args.mode in (Mode.WINDOW, Mode.DENSE_WINDOW, Mode.ALL_WINDOW):
         if os.environ.get("GF2_BENCH_WINDOW") != "1":
@@ -864,12 +999,15 @@ def main():
     image = resolve_image(args.image, args.budget)
     dense_plan = []
     if dense:
+        if args.gf2_dense and not os.access(args.gf2_dense, os.X_OK):
+            parser.error(f"gf2 dense driver is not executable: {args.gf2_dense}")
         seed = DENSE_DEFAULT_SEED if args.seed is None else args.seed
-        dense_plan = plan_dense(refs, seed, args.budget, image, selected)
+        dense_plan = plan_dense(refs, seed, args.budget, image, selected, gf2=args.gf2_dense)
         active = [cell for cell in dense_plan if not exclusion(cell)]
         if any(cell.op in FULL_RANK_OPS for cell in active):
-            probe = args.seed_probe or str(Path(active[0].command[0]).resolve().with_name("dense_seed"))
-            effective = iter(advance_dense_seeds(active, probe, max(600, args.budget), image))
+            driver = next((ref for ref in refs.values() if ref), active[0].command[0])
+            args.seed_probe = args.seed_probe or str(Path(driver).resolve().with_name("dense_seed"))
+            effective = iter(advance_dense_seeds(active, args.seed_probe, max(600, args.budget), image))
             dense_plan = [cell if exclusion(cell) else next(effective) for cell in dense_plan]
 
     rect_plan = []
@@ -889,16 +1027,20 @@ def main():
 
     describe_worker()
     print(f"Native rectangles use {RECT_SAMPLES} interleaved samples with one warmup per sample. "
-          "Criterion supplies its sample mean. Dense native rows time one call.", file=sys.stderr)
+          "Criterion supplies its sample mean. Dense rows time one call.", file=sys.stderr)
     writer = result_writer(image)
     counts = Counter()
     try:
         if rectangles:
             execute_rectangles(rect_plan, args.budget, image, failed, writer, counts)
-        execute_dense([cell for cell in dense_plan if not exclusion(cell)], args.budget, image, writer, counts)
+        dense_failed = {
+            cell for cell in dense_plan if cell.library is Library.GF2 and not exclusion(cell)
+            and not qualify_dense(cell, refs, args.seed_probe, args.budget, image)
+        }
+        execute_dense(dense_plan, args.budget, image, writer, counts, dense_failed)
     finally:
         print_summary(counts)
-    return int(any(counts[status] for status in Status if status is not Status.OK))
+    return int(any(counts[status] for status in Status if status not in (Status.OK, Status.UNSUPPORTED)))
 
 
 if __name__ == "__main__":
