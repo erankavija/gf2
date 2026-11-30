@@ -481,7 +481,6 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for RectBinaryCfg<DE
     const NAME: &'static str = "RectBinaryCfg";
 }
 
-type Conway4 = RectBinaryCfg<4, 0x3>;
 type Conway8 = RectBinaryCfg<8, 0x1d>;
 type Conway32 = RectBinaryCfg<32, 0x8299>;
 
@@ -495,6 +494,34 @@ fn splitmix_bits(rows: usize, cols: usize, mut seed: u64) -> BitMatrix {
     matrix
 }
 
+fn small_binary_rectangles(mut visit: impl FnMut(&str, fn(&mut Criterion, &str), fn(bool))) {
+    macro_rules! field {
+        ($degree:literal, $low:literal, $label:literal) => {
+            visit(
+                $label,
+                bench_reference_extension::<RectBinaryCfg<$degree, $low>>,
+                emit_extension::<RectBinaryCfg<$degree, $low>>,
+            )
+        };
+    }
+    field!(2, 0x3, "Gf2m2_0x7");
+    field!(3, 0x3, "Gf2m3_0xb");
+    field!(4, 0x3, "Gf2m4_0x13");
+    field!(5, 0x5, "Gf2m5_0x25");
+    field!(6, 0x3, "Gf2m6_0x43");
+    field!(7, 0x3, "Gf2m7_0x83");
+}
+
+fn bench_reference_extension<C: Gf2mWideConfig<1>>(c: &mut Criterion, label: &str) {
+    bench_rect(
+        c,
+        &format!("gemm_rect/{label}"),
+        label,
+        RECT_SHAPES,
+        gf2m_wide_1_matrix_from_seed::<C>,
+    );
+}
+
 fn bench_gemm_reference_binary(c: &mut Criterion) {
     bench_rect_product(
         c,
@@ -504,27 +531,9 @@ fn bench_gemm_reference_binary(c: &mut Criterion) {
         splitmix_bits,
         multiply,
     );
-    bench_rect(
-        c,
-        "gemm_rect/Gf2m4_0x13",
-        "Gf2m4_0x13",
-        RECT_SHAPES,
-        gf2m_wide_1_matrix_from_seed::<Conway4>,
-    );
-    bench_rect(
-        c,
-        "gemm_rect/Gf2m8_0x11d",
-        "Gf2m8_0x11d",
-        RECT_SHAPES,
-        gf2m_wide_1_matrix_from_seed::<Conway8>,
-    );
-    bench_rect(
-        c,
-        "gemm_rect/Gf2m32_0x100008299",
-        "Gf2m32_0x100008299",
-        RECT_SHAPES,
-        gf2m_wide_1_matrix_from_seed::<Conway32>,
-    );
+    small_binary_rectangles(|label, bench, _| bench(c, label));
+    bench_reference_extension::<Conway8>(c, "Gf2m8_0x11d");
+    bench_reference_extension::<Conway32>(c, "Gf2m32_0x100008299");
 }
 
 criterion_group! {
@@ -623,7 +632,7 @@ fn main() {
             emit_rectangles(2, smoke, splitmix_bits, multiply, |mat, i, j| {
                 u64::from(mat.get(i, j))
             });
-            emit_extension::<Conway4>(smoke);
+            small_binary_rectangles(|_, _, emit| emit(smoke));
             emit_extension::<Conway8>(smoke);
             emit_extension::<GemmGf2m16Cfg>(smoke);
             emit_extension::<Conway32>(smoke);

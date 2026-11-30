@@ -1,5 +1,6 @@
 // Seeded FFLAS reference harness; smoke mode checks polynomial identities.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -8,10 +9,12 @@
 #include <iostream>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <givaro/modular.h>
+#include <givaro/modular-balanced.h>
 #include <givaro/givpoly1.h>
 #include <fflas-ffpack/fflas/fflas.h>
 #include <fflas-ffpack/ffpack/ffpack.h>
@@ -46,7 +49,7 @@ static inline uint64_t derive_seed(uint64_t master,
 // stalling the harness for minutes. Wall-clock budget is conservative —
 // at -O3 -march=native a modern host should clear n=4096 fgemm in well
 // under 30 s for every reference field we ship.
-static constexpr uint64_t kCellBudgetNs = 30ULL * 1000ULL * 1000ULL * 1000ULL;
+static const uint64_t kCellBudgetNs = reference_cell_budget_ns();
 
 // CSV row emitter. Throughput is in "useful operations per second"; for
 // dense linear algebra we report 2*m*k*n / wall_ns scaled to 1e9, which
@@ -139,10 +142,56 @@ static void fill_rank_deficient(const Field& F,
 
 // ----- per-operation timers ----------------------------------------------
 
+enum class RectProduct { Auto, AutoUninitialized, Classical, Parallel, Winograd, IntegerGemm };
+
+template <typename Field>
+static void rect_multiply(const Field& F, GemmCell cell, typename Field::ConstElement_ptr A,
+                         typename Field::ConstElement_ptr B, typename Field::Element_ptr C,
+                         RectProduct product, int depth) {
+    const size_t m = cell.m, k = cell.k, n = cell.n;
+    auto gemm = [&](auto&& helper) {
+        FFLAS::fgemm(F, FFLAS::FflasNoTrans, FFLAS::FflasNoTrans,
+                     m, n, k, F.one, A, k, B, n, F.zero, C, n, helper);
+    };
+    using Mode = typename FFLAS::ModeTraits<Field>::value;
+    if (product == RectProduct::Classical) {
+        if constexpr (std::is_same_v<Mode, FFLAS::ModeCategories::DelayedTag>) {
+            FFLAS::MMHelper<Field, FFLAS::MMHelperAlgo::Classic, FFLAS::ModeCategories::LazyTag> helper(F, 0);
+            gemm(helper);
+            FFLAS::freduce(F, m * n, C, 1);
+        } else {
+            FFLAS::MMHelper<Field, FFLAS::MMHelperAlgo::Classic, FFLAS::ModeCategories::DefaultTag> helper(F, 0);
+            gemm(helper);
+        }
+    } else if (product == RectProduct::Parallel) {
+        gemm(FFLAS::ParSeqHelper::Parallel<>(1));
+    } else if (product == RectProduct::Winograd) {
+        if constexpr (std::is_floating_point_v<typename Field::Element>) {
+            // The regular reduced qualification shape may take fewer levels.
+            const size_t smallest = std::min({m, k, n});
+            while ((size_t(1) << depth) > smallest) --depth;
+            FFLAS::MMHelper<Field, FFLAS::MMHelperAlgo::Winograd> helper(F, depth);
+            gemm(helper);
+        }
+    } else if (product == RectProduct::IntegerGemm) {
+        if constexpr (std::is_same_v<typename Field::Element, int64_t>) {
+            const Givaro::ZRing<int64_t> integers;
+            FFLAS::MMHelper<Givaro::ZRing<int64_t>, FFLAS::MMHelperAlgo::Classic> helper(integers, 0);
+            FFLAS::fgemm(integers, FFLAS::FflasNoTrans, FFLAS::FflasNoTrans,
+                         m, n, k, 1, A, k, B, n, 0, C, n, helper);
+            FFLAS::freduce(F, m * n, C, 1);
+        }
+    } else {
+        FFLAS::fgemm(F, FFLAS::FflasNoTrans, FFLAS::FflasNoTrans,
+                     m, n, k, F.one, A, k, B, n, F.zero, C, n);
+    }
+}
+
 template <typename Field>
 static void bench_fgemm(const Field& F, const char* field_label,
                         GemmCell cell, int warmup, int iters,
-                        bool paired = false, bool dump = false) {
+                        bool paired = false, bool dump = false,
+                        RectProduct product = RectProduct::Auto, int depth = 0) {
     const size_t m = cell.m, k = cell.k, n = cell.n;
     auto A = FFLAS::fflas_new(F, m * k);
     auto B = FFLAS::fflas_new(F, k * n);
@@ -151,13 +200,10 @@ static void bench_fgemm(const Field& F, const char* field_label,
 
     auto allocate_output = [&]() {
         auto C = FFLAS::fflas_new(F, m * n);
-        FFLAS::fzero(F, m * n, C, 1);
+        if (product != RectProduct::AutoUninitialized) FFLAS::fzero(F, m * n, C, 1);
         return C;
     };
-    auto multiply = [&](auto C) {
-        FFLAS::fgemm(F, FFLAS::FflasNoTrans, FFLAS::FflasNoTrans,
-                     m, n, k, F.one, A, k, B, n, F.zero, C, n);
-    };
+    auto multiply = [&](auto C) { rect_multiply(F, cell, A, B, C, product, depth); };
     if (dump) {
         auto C = allocate_output();
         multiply(C);
@@ -165,7 +211,9 @@ static void bench_fgemm(const Field& F, const char* field_label,
                                    std::make_pair(B, k * n),
                                    std::make_pair(C, m * n)}) {
             for (size_t i = 0; i < matrix.second; ++i) {
-                rect_gemm_print_residue(static_cast<uint64_t>(matrix.first[i]), i == 0);
+                const auto p = static_cast<int64_t>(F.cardinality());
+                const auto value = static_cast<int64_t>(matrix.first[i]);
+                rect_gemm_print_residue(value < 0 ? value + p : value, i == 0);
             }
             std::puts("");
         }
@@ -533,6 +581,68 @@ static void bench_charpoly(const Field& F,
     FFLAS::fflas_delete(A);
 }
 
+// Alternative carriers use the same canonical inputs and report signed
+// representatives as residues. Forced recursion is limited by all dimensions.
+static const char* const rect_configs[] = {
+    "auto", "classical", "parallel",
+    "f32-uninitialized", "f32-winograd-1", "f32-winograd-2", "f32-winograd-3",
+    "f32-winograd-4", "f32-winograd-5",
+    "balanced-f32-auto", "balanced-f32-uninitialized", "balanced-f32-classical",
+    "balanced-f32-parallel", "balanced-f32-winograd-1", "balanced-f32-winograd-2",
+    "balanced-f32-winograd-3", "balanced-f32-winograd-4", "balanced-f32-winograd-5",
+    "f64-auto", "f64-uninitialized", "f64-classical", "f64-parallel",
+    "f64-winograd-1", "f64-winograd-2", "f64-winograd-3", "f64-winograd-4", "f64-winograd-5",
+    "balanced-f64-auto", "balanced-f64-uninitialized", "balanced-f64-classical",
+    "balanced-f64-parallel", "balanced-f64-winograd-1", "balanced-f64-winograd-2",
+    "balanced-f64-winograd-3", "balanced-f64-winograd-4", "balanced-f64-winograd-5",
+    "int64-auto", "int64-classical", "int64-parallel", "int64-igemm", "int32-classical",
+};
+
+template <typename Field>
+static int run_rectangle(const Field& F, const char* label, RectGemm rect, int warmup, int iters) {
+    auto run = [&](const auto& native, RectProduct product, int depth = 0) {
+        bench_fgemm(native, label, rect.cell, warmup, iters, true, rect.dump, product, depth);
+    };
+    const int index = rect_gemm_config(&rect, rect_configs, sizeof(rect_configs) / sizeof(*rect_configs));
+    if (index < 0 || (index >= 3 && rect.field != 251)) return 2;
+    if (index < 3) {
+        constexpr RectProduct products[] = {RectProduct::Auto, RectProduct::Classical, RectProduct::Parallel};
+        run(F, products[index]);
+        return 0;
+    }
+
+    const std::string name(rect_configs[index]);
+    const auto depth_pos = name.find("-winograd-");
+    int depth = 0;
+    auto product = RectProduct::Auto;
+    if (depth_pos != std::string::npos) {
+        product = RectProduct::Winograd;
+        depth = name.back() - '0';
+    } else if (name.find("-uninitialized") != std::string::npos) {
+        product = RectProduct::AutoUninitialized;
+    } else if (name.find("-classical") != std::string::npos) {
+        product = RectProduct::Classical;
+    } else if (name.find("-parallel") != std::string::npos) {
+        product = RectProduct::Parallel;
+    } else if (name == "int64-igemm") {
+        if (rect.cell.k > INT64_MAX / (250 * 250)) return 2;
+        product = RectProduct::IntegerGemm;
+    }
+    if (name.rfind("balanced-f32-", 0) == 0)
+        run(Givaro::ModularBalanced<float>(251), product, depth);
+    else if (name.rfind("balanced-f64-", 0) == 0)
+        run(Givaro::ModularBalanced<double>(251), product, depth);
+    else if (name.rfind("f32-", 0) == 0)
+        run(Givaro::Modular<float>(251), product, depth);
+    else if (name.rfind("f64-", 0) == 0)
+        run(Givaro::Modular<double>(251), product, depth);
+    else if (name == "int32-classical")
+        run(Givaro::Modular<int32_t>(251), product, depth);
+    else
+        run(Givaro::Modular<int64_t>(251), product, depth);
+    return 0;
+}
+
 // ----- minpoly (issue 5dea7457) ------------------------------------------
 //
 // Times fflas-ffpack's MinPoly via the `MatVecMinPoly`-backed Krylov
@@ -853,6 +963,11 @@ static void run_field(const Field& F,
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--rect-config-list") == 0) {
+        for (auto config : rect_configs) std::puts(config);
+        return 0;
+    }
+
     RectGemm rect{};
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
@@ -906,6 +1021,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (rect.config && !rect.field) return 2;
     if (dense_op && (!valid_seed || legacy_counts || smoke || rect.field != 0)) return dense_usage();
     if (rect.binary || warmup < 0 || iters < 1 || (smoke && rect.field != 0)) {
         std::fprintf(stderr, "invalid warmup, iterations, or conflicting smoke modes\n");
@@ -976,6 +1092,7 @@ int main(int argc, char** argv) {
     const std::vector<size_t> minpoly_sizes  = {64, 256, 1024};
 
     bool matched_rect = false;
+    int rect_rc = 0;
     auto run = [&](const auto& F, const char* label, uint64_t salt) {
         if (dense_list) {
             for (auto op : dense_ops)
@@ -989,7 +1106,7 @@ int main(int argc, char** argv) {
                       /*fgemm_only_at_max=*/true);
         } else if (rect.field == static_cast<uint64_t>(F.cardinality())) {
             matched_rect = true;
-            bench_fgemm(F, label, rect.cell, warmup, iters, /*paired=*/true, rect.dump);
+            rect_rc = run_rectangle(F, label, rect, warmup, iters);
         }
     };
 
@@ -1038,5 +1155,5 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "prime unsupported by this FFLAS harness\n");
         return 2;
     }
-    return 0;
+    return rect_rc;
 }

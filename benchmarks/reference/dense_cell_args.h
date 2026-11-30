@@ -1,10 +1,24 @@
 #ifndef GF2_BENCH_DENSE_CELL_ARGS_H
 #define GF2_BENCH_DENSE_CELL_ARGS_H
 
+#include <stdlib.h>
+
 #include "cell_args.h"
 
 enum { DENSE_CELL_MAX_ORDER = 4096 };
 #define DENSE_CELL_DEFAULT_SEED UINT64_C(0xC0FFEE)
+
+/* Native loops report the launcher deadline while legacy runs use 30 s. */
+static inline uint64_t reference_cell_budget_ns(void) {
+    const char* input = getenv("GF2_REFERENCE_BUDGET_S");
+    if (input) {
+        char* end;
+        const double seconds = strtod(input, &end);
+        if (!*end && seconds >= 0.000000001 && seconds < (double)UINT64_MAX / 1e9)
+            return (uint64_t)(seconds * 1e9);
+    }
+    return UINT64_C(30000000000);
+}
 
 /* Dense cells take an effective seed directly, as decimal or 0x hex. */
 static inline int dense_cell_seed_parse(const char* input, uint64_t* output) {

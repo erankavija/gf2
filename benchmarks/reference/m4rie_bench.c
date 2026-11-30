@@ -101,7 +101,12 @@ static uint64_t monotonic_ns(void) {
 
 static const char* field_tag_for_m(int m) {
     switch (m) {
+        case 2:  return "GF(2^2)";
+        case 3:  return "GF(2^3)";
         case 4:  return "GF(2^4)";
+        case 5:  return "GF(2^5)";
+        case 6:  return "GF(2^6)";
+        case 7:  return "GF(2^7)";
         case 8:  return "GF(2^8)";
         case 16: return "GF(2^16)";
         default: return "GF(2^?)";
@@ -137,13 +142,96 @@ static void dump_matrix(const mzed_t* A) {
     puts("");
 }
 
-static void mul_sample(mzed_t* C, const mzed_t* A, const mzed_t* B) {
-    mzed_t* result = mzed_mul(C, A, B);
-    if (!C) mzed_free(result);
+enum rect_product {
+    AUTO, ADD_AUTO, NJ, NJ_SINGLE, ADD_NJ, NAIVE, ADD_NAIVE, KARATSUBA,
+    ADD_KARATSUBA, PACKED_BLM, ADD_PACKED_BLM,
+    STRASSEN_BASE, STRASSEN_17, STRASSEN_9, STRASSEN_5,
+    ADD_STRASSEN_BASE, ADD_STRASSEN_17, ADD_STRASSEN_9, ADD_STRASSEN_5,
+    SLICED_KARATSUBA, SLICED_ADD_KARATSUBA, SLICED_NAIVE,
+    SLICED_BLM_DJB, SLICED_BLM_DIRECT, SLICED_ADD_BLM_DJB, SLICED_ADD_BLM_DIRECT,
+};
+static const char* const rect_configs[] = {
+    "auto", "add-auto", "newton-john", "newton-john-single", "add-newton-john",
+    "naive", "add-naive", "packed-karatsuba", "add-packed-karatsuba",
+    "packed-blm", "add-packed-blm",
+    "strassen-base", "strassen-17", "strassen-9", "strassen-5",
+    "add-strassen-base", "add-strassen-17", "add-strassen-9", "add-strassen-5",
+    "sliced-karatsuba", "sliced-add-karatsuba", "sliced-naive",
+    "sliced-blm-djb", "sliced-blm-direct", "sliced-add-blm-djb", "sliced-add-blm-direct",
+};
+
+static int strassen_cutoff(enum rect_product config, const mzed_t* A, const mzed_t* B) {
+    switch (config) {
+        case STRASSEN_BASE: case ADD_STRASSEN_BASE: return _mzed_strassen_cutoff(NULL, A, B);
+        case STRASSEN_17: case ADD_STRASSEN_17: return 17;
+        case STRASSEN_9: case ADD_STRASSEN_9: return 9;
+        case STRASSEN_5: case ADD_STRASSEN_5: return 5;
+        default: return 0;
+    }
 }
 
-static void bench_product(const gf2e* ff, int m_field, GemmCell cell, const char* regime,
-                          int warmup, int iters, int paired, int dump) {
+/* Each recursive split rounds half the dimension down to a packed word. */
+static int legal_strassen(int cutoff, rci_t minimum, size_t slots) {
+    while (cutoff && 4 * (int64_t)cutoff <= 3 * (int64_t)minimum) {
+        if ((size_t)(minimum / 2) < slots) return 0;
+        minimum = (rci_t)((minimum / 2) / slots * slots);
+    }
+    return 1;
+}
+
+static mzed_t* packed_product(enum rect_product config, const mzed_t* A, const mzed_t* B, int cutoff) {
+    switch (config) {
+        case AUTO: return mzed_mul(NULL, A, B);
+        case NJ: return mzed_mul_newton_john(NULL, A, B);
+        case NAIVE: return mzed_mul_naive(NULL, A, B);
+        case KARATSUBA: return mzed_mul_karatsuba(NULL, A, B);
+        case PACKED_BLM: return mzed_mul_blm(NULL, A, B);
+        case STRASSEN_BASE: case STRASSEN_17: case STRASSEN_9: case STRASSEN_5:
+            return mzed_mul_strassen(NULL, A, B, cutoff);
+        default: break;
+    }
+    mzed_t* C = mzed_init(A->finite_field, A->nrows, B->ncols);
+    switch (config) {
+        case NJ_SINGLE: _mzed_mul_newton_john0(C, A, B); break;
+        case ADD_AUTO: mzed_addmul(C, A, B); break;
+        case ADD_NJ: mzed_addmul_newton_john(C, A, B); break;
+        case ADD_NAIVE: mzed_addmul_naive(C, A, B); break;
+        case ADD_KARATSUBA: mzed_addmul_karatsuba(C, A, B); break;
+        case ADD_PACKED_BLM: mzed_addmul_blm(C, A, B); break;
+        case ADD_STRASSEN_BASE: case ADD_STRASSEN_17: case ADD_STRASSEN_9: case ADD_STRASSEN_5:
+            mzed_addmul_strassen(C, A, B, cutoff);
+            break;
+        default: abort();
+    }
+    return C;
+}
+
+static mzd_slice_t* sliced_product(enum rect_product config, const mzd_slice_t* A,
+                                   const mzd_slice_t* B, blm_t* map) {
+    switch (config) {
+        case SLICED_KARATSUBA: return mzd_slice_mul_karatsuba(NULL, A, B);
+        case SLICED_BLM_DJB: case SLICED_BLM_DIRECT: return mzd_slice_mul_blm(NULL, A, B, map);
+        default: break;
+    }
+    mzd_slice_t* C = mzd_slice_init(A->finite_field, A->nrows, B->ncols);
+    switch (config) {
+        case SLICED_ADD_KARATSUBA: mzd_slice_addmul_karatsuba(C, A, B); break;
+        case SLICED_NAIVE: _mzd_slice_addmul_naive(C, A, B); break;
+        case SLICED_ADD_BLM_DJB: case SLICED_ADD_BLM_DIRECT: mzd_slice_addmul_blm(C, A, B, map); break;
+        default: abort();
+    }
+    return C;
+}
+
+static void mul_sample(mzed_t* C, enum rect_product config, const mzed_t* A, const mzed_t* B,
+                       const mzd_slice_t* As, const mzd_slice_t* Bs, blm_t* map, int cutoff) {
+    if (C) mzed_mul(C, A, B);
+    else if (As) mzd_slice_free(sliced_product(config, As, Bs, map));
+    else mzed_free(packed_product(config, A, B, cutoff));
+}
+
+static int bench_product(const gf2e* ff, int m_field, GemmCell cell, const char* regime,
+                          int warmup, int iters, int paired, int dump, enum rect_product config) {
     const rci_t m = (rci_t)cell.m, k = (rci_t)cell.k, n = (rci_t)cell.n;
     mzed_t* A;
     if (strcmp(regime, "deficient") == 0) {
@@ -156,17 +244,51 @@ static void bench_product(const gf2e* ff, int m_field, GemmCell cell, const char
     mzed_t* C = paired ? NULL : mzed_init(ff, m, n);
     fill_uniform_gf2m(B, m_field, cell.seed_b);
 
+    const int cutoff = strassen_cutoff(config, A, B);
+    const rci_t minimum = m < k ? (m < n ? m : n) : (k < n ? k : n);
+    if (!legal_strassen(cutoff, minimum, m4ri_radix / A->w)) {
+        mzed_free(A);
+        mzed_free(B);
+        return 2;
+    }
+    mzd_slice_t* As = NULL;
+    mzd_slice_t* Bs = NULL;
+    blm_t* map = NULL;
+    if (config >= SLICED_KARATSUBA) {
+        As = mzed_slice(NULL, A);
+        Bs = mzed_slice(NULL, B);
+    }
+    if (config >= SLICED_BLM_DJB) {
+        int polynomial_degrees[M4RIE_MAX_DEGREE + 1] = {0};
+        polynomial_degrees[m_field] = 1;
+        const int djb = config == SLICED_BLM_DJB || config == SLICED_ADD_BLM_DJB;
+        map = blm_init_crt(ff, m_field, m_field, polynomial_degrees, djb);
+    }
+
     if (dump) {
-        C = mzed_mul(NULL, A, B);
-        dump_matrix(A);
-        dump_matrix(B);
-        dump_matrix(C);
+        if (As) {
+            mzd_slice_t* Cs = sliced_product(config, As, Bs, map);
+            const mzd_slice_t* matrices[] = {As, Bs, Cs};
+            for (size_t i = 0; i < sizeof(matrices) / sizeof(*matrices); ++i) {
+                const mzd_slice_t* mat = matrices[i];
+                for (rci_t row = 0; row < mat->nrows; ++row)
+                    for (rci_t col = 0; col < mat->ncols; ++col)
+                        rect_gemm_print_residue(mzd_slice_read_elem(mat, row, col), !row && !col);
+                puts("");
+            }
+            mzd_slice_free(Cs);
+        } else {
+            C = packed_product(config, A, B, cutoff);
+            dump_matrix(A);
+            dump_matrix(B);
+            dump_matrix(C);
+        }
     } else {
-        for (int i = 0; i < warmup; ++i) mul_sample(C, A, B);
+        for (int i = 0; i < warmup; ++i) mul_sample(C, config, A, B, As, Bs, map, cutoff);
         uint64_t total_ns = 0;
         for (int i = 0; i < iters; ++i) {
             uint64_t start = monotonic_ns();
-            mul_sample(C, A, B);
+            mul_sample(C, config, A, B, As, Bs, map, cutoff);
             total_ns += monotonic_ns() - start;
         }
         uint64_t mean_ns = total_ns / (uint64_t)iters;
@@ -175,15 +297,27 @@ static void bench_product(const gf2e* ff, int m_field, GemmCell cell, const char
         emit_csv("matmul", m_field, m, k, n, regime, cell.seed_a, mean_ns, tput);
     }
 
+    if (map && map->f) {
+        blm_free(map);
+    } else if (map) {
+        /* The pinned destructor dereferences absent DJB maps. */
+        mzd_free(map->F);
+        mzd_free(map->G);
+        mzd_free(map->H);
+        m4ri_mm_free(map);
+    }
+    if (As) mzd_slice_free(As);
+    if (Bs) mzd_slice_free(Bs);
     mzed_free(A);
     mzed_free(B);
     if (C) mzed_free(C);
+    return 0;
 }
 
 static void bench_matmul(const gf2e* ff, int m_field, rci_t n, const char* regime, uint64_t seed,
                          int warmup, int iters) {
     const GemmCell cell = {n, n, n, seed, seed ^ 0x1111111111111111ULL};
-    bench_product(ff, m_field, cell, regime, warmup, iters, 0, 0);
+    bench_product(ff, m_field, cell, regime, warmup, iters, 0, 0, AUTO);
 }
 
 /* M4RIE has triangular solves but no complete dense-system solve entry
@@ -458,6 +592,12 @@ static int dense_main(int argc, char** argv, int option) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && strcmp(argv[1], "--rect-config-list") == 0) {
+        for (size_t i = 0; i < sizeof(rect_configs) / sizeof(*rect_configs); ++i)
+            puts(rect_configs[i]);
+        return 0;
+    }
+
     RectGemm rect = {0};
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
@@ -492,19 +632,32 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (rect.config && !rect.field) return 2;
     if (rect.field != 0) {
-        int degree = rect.field == kGf2corePoly_m04 ? 4 :
-                     rect.field == kGf2corePoly_m08 ? 8 :
-                     rect.field == kGf2corePoly_m16 ? 16 : 0;
+        const int config = rect_gemm_config(&rect, rect_configs, sizeof(rect_configs) / sizeof(*rect_configs));
+        if (config < 0) return 2;
+        int degree;
+        switch (rect.field) {
+            case 0x7: degree = 2; break;
+            case 0xb: degree = 3; break;
+            case kGf2corePoly_m04: degree = 4; break;
+            case 0x25: degree = 5; break;
+            case 0x43: degree = 6; break;
+            case 0x83: degree = 7; break;
+            case kGf2corePoly_m08: degree = 8; break;
+            case kGf2corePoly_m16: degree = 16; break;
+            default: degree = 0; break;
+        }
         if (!rect.binary || !degree || smoke_only || warmup < 0 || iters < 1 ||
             rect.cell.m > INT_MAX || rect.cell.k > INT_MAX || rect.cell.n > INT_MAX) {
             fprintf(stderr, "unsupported M4RIE rectangle modulus or options\n");
             return 2;
         }
         gf2e* ff = gf2e_init((word)rect.field);
-        bench_product(ff, degree, rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump);
+        int status = bench_product(ff, degree, rect.cell, "uniform_rect_owned", warmup, iters,
+                                   1, rect.dump, (enum rect_product)config);
         gf2e_free(ff);
-        return 0;
+        return status;
     }
 
     if (smoke_only) {

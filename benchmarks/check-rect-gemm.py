@@ -18,7 +18,8 @@ def integers(text, separator=None):
 
 
 SHARED_PRIMES = (7, 251, 65521, 2147483647)
-BINARY_FIELDS = (2, 0x13, 0x11D, 0x1002D, 0x100008299)
+M4RIE_FIELDS = (0x7, 0xB, 0x13, 0x25, 0x43, 0x83, 0x11D, 0x1002D)
+BINARY_FIELDS = (2, *M4RIE_FIELDS, 0x100008299)
 
 
 def binary_product(a, b, polynomial):
@@ -49,16 +50,18 @@ def scalar_product(a, b, field, m, k, n, binary):
     return tuple(product)
 
 
-def check(rust, references_by_field, binary, invoke=run):
-    mode = "--rect-binary" if binary else "--rect"
+def grid(rust, mode, invoke=run):
     listed = [integers(line, ",") for line in invoke(rust, mode + "-list")]
-    fields = BINARY_FIELDS if binary else (*SHARED_PRIMES, 31)
+    fields = BINARY_FIELDS if mode == "--rect-binary" else (*SHARED_PRIMES, 31)
     expected = {(field, 1024, 1024, n) for field in fields for n in (8, 32)}
     if len(listed) != len(expected) or {cell[:4] for cell in listed} != expected:
         raise ValueError(f"unexpected paired grid: {listed}")
+    return listed
 
-    fixtures = invoke(rust, mode + "-smoke")
-    for full, fixture in zip(listed, fixtures, strict=True):
+
+def fixtures(rust, mode, listed, invoke=run):
+    binary = mode == "--rect-binary"
+    for full, fixture in zip(listed, invoke(rust, mode + "-smoke"), strict=True):
         descriptor = fixture.split(",")
         case = tuple(map(int, descriptor[:6]))
         field, m, k, n, _, _ = case
@@ -70,10 +73,38 @@ def check(rust, references_by_field, binary, invoke=run):
             raise ValueError(f"wrong fixture lengths: {case}")
         if c != scalar_product(a, b, field, m, k, n, binary):
             raise ValueError(f"product differs from independent scalar multiplication: {case}")
+        yield full, (case, (a, b, c))
+
+
+def splitmix(seed):
+    mask = (1 << 64) - 1
+    while True:
+        seed = (seed + 0x9E3779B97F4A7C15) & mask
+        z = ((seed ^ (seed >> 30)) * 0xBF58476D1CE4E5B9) & mask
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & mask
+        yield z ^ (z >> 31)
+
+
+def seeded_fixture(case, binary):
+    field, m, k, n, seed_a, seed_b = case
+    order = 1 << (field.bit_length() - 1) if binary else field
+
+    def draw(seed, length):
+        generator = splitmix(seed)
+        return tuple(next(generator) % order for _ in range(length))
+
+    a, b = draw(seed_a, m * k), draw(seed_b, k * n)
+    return a, b, scalar_product(a, b, field, m, k, n, binary)
+
+
+def check(rust, references_by_field, binary, invoke=run):
+    mode = "--rect-binary" if binary else "--rect"
+    for _, (case, expected) in fixtures(rust, mode, grid(rust, mode, invoke), invoke):
+        field, m, k, n, _, _ = case
         references = references_by_field.get(field, ())
         for reference in references:
             matrices = tuple(integers(row) for row in invoke(reference, mode + "-smoke", *case))
-            if matrices != (a, b, c):
+            if matrices != expected:
                 raise ValueError(f"{reference} and gf2 entries differ: {case}")
         label = f"binary modulus {field:#x}" if binary else f"GF({field})"
         print(f"{label} {m}x{k}x{n}: exact inputs and product across {len(references)} references")
@@ -96,10 +127,8 @@ if __name__ == "__main__":
         prime_references[31] = (args.fflas,)
     check(args.rust, prime_references, False)
     binary = {
-        field: [reference]
-        for field, reference in zip(
-            BINARY_FIELDS, (args.m4ri, args.m4rie, args.m4rie, args.m4rie, args.ntl), strict=True
-        )
-        if reference
+        2: list(filter(None, (args.m4ri,))),
+        **dict.fromkeys(M4RIE_FIELDS, list(filter(None, (args.m4rie,)))),
+        0x100008299: list(filter(None, (args.ntl,))),
     }
     check(args.rust, binary, True)

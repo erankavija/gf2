@@ -13,6 +13,8 @@
 #include <time.h>
 
 #include <m4ri/m4ri.h>
+#include <m4ri/djb.h>
+#include <m4ri/mp.h>
 
 #include "dense_cell_args.h"
 #include "rect_gemm.h"
@@ -85,13 +87,70 @@ static void dump_matrix(const mzd_t* A) {
     puts("");
 }
 
-static void mul_sample(mzd_t* C, const mzd_t* A, const mzd_t* B) {
-    mzd_t* result = mzd_mul(C, A, B, 0);
-    if (!C) mzd_free(result);
+enum rect_product {
+    AUTO, M4RM, NAIVE, M4RM_CLEAR, M4RM_ACCUMULATE, ADD_AUTO, ADD_M4RM,
+    ADD_NAIVE, PRETRANSPOSED, PRETRANSPOSED_ADD, VECTOR_ROWS,
+    VECTOR_ROWS_ADD, DJB, DJB_TRANSPOSED, AUTO_TRANSPOSED, M4RM_TRANSPOSED, NAIVE_TRANSPOSED,
+};
+
+static const char* const rect_configs[] = {
+    "auto", "m4rm", "naive", "m4rm-clear", "m4rm-accumulate", "add-auto", "add-m4rm",
+    "add-naive", "pretransposed", "pretransposed-add", "vector-rows",
+    "vector-rows-add", "djb", "djb-transposed", "auto-transposed", "m4rm-transposed", "naive-transposed",
+};
+
+static mzd_t* rect_product(enum rect_product config, const mzd_t* A, const mzd_t* B,
+                           const mzd_t* At, const mzd_t* Bt, djb_t* map) {
+    switch (config) {
+        case AUTO: return mzd_mul(NULL, A, B, 0);
+        case M4RM: return mzd_mul_m4rm(NULL, A, B, 0);
+        case NAIVE: return mzd_mul_naive(NULL, A, B);
+        case AUTO_TRANSPOSED:
+        case M4RM_TRANSPOSED:
+        case NAIVE_TRANSPOSED:
+        case DJB_TRANSPOSED: {
+            mzd_t* transposed;
+            if (config == DJB_TRANSPOSED) {
+                transposed = mzd_init(Bt->nrows, At->ncols);
+                djb_apply_mzd(map, transposed, At);
+            } else if (config == M4RM_TRANSPOSED) {
+                transposed = mzd_mul_m4rm(NULL, Bt, At, 0);
+            } else if (config == NAIVE_TRANSPOSED) {
+                transposed = mzd_mul_naive(NULL, Bt, At);
+            } else {
+                transposed = mzd_mul(NULL, Bt, At, 0);
+            }
+            mzd_t* result = mzd_transpose(NULL, transposed);
+            mzd_free(transposed);
+            return result;
+        }
+        default: break;
+    }
+    mzd_t* C = mzd_init(A->nrows, B->ncols);
+    switch (config) {
+        case M4RM_CLEAR: _mzd_mul_m4rm(C, A, B, 0, 1); break;
+        case M4RM_ACCUMULATE: _mzd_mul_m4rm(C, A, B, 0, 0); break;
+        case ADD_AUTO: mzd_addmul(C, A, B, 0); break;
+        case ADD_M4RM: mzd_addmul_m4rm(C, A, B, 0); break;
+        case ADD_NAIVE: mzd_addmul_naive(C, A, B); break;
+        case PRETRANSPOSED: _mzd_mul_naive(C, A, Bt, 1); break;
+        case PRETRANSPOSED_ADD: _mzd_mul_naive(C, A, Bt, 0); break;
+        case VECTOR_ROWS: _mzd_mul_va(C, A, B, 1); break;
+        case VECTOR_ROWS_ADD: _mzd_mul_va(C, A, B, 0); break;
+        case DJB: djb_apply_mzd(map, C, B); break;
+        default: abort();
+    }
+    return C;
+}
+
+static void mul_sample(mzd_t* C, enum rect_product config, const mzd_t* A, const mzd_t* B,
+                       const mzd_t* At, const mzd_t* Bt, djb_t* map) {
+    if (C) mzd_mul(C, A, B, 0);
+    else mzd_free(rect_product(config, A, B, At, Bt, map));
 }
 
 static void bench_product(GemmCell cell, const char* regime,
-                          int warmup, int iters, int paired, int dump) {
+                          int warmup, int iters, int paired, int dump, enum rect_product config) {
     const rci_t m = (rci_t)cell.m, k = (rci_t)cell.k, n = (rci_t)cell.n;
     mzd_t* A;
     if (strcmp(regime, "deficient") == 0 && n > 1) {
@@ -104,17 +163,28 @@ static void bench_product(GemmCell cell, const char* regime,
     mzd_t* C = paired ? NULL : mzd_init(m, n);
     fill_uniform_gf2(B, cell.seed_b);
 
+    const int transposed = config >= DJB_TRANSPOSED && config <= NAIVE_TRANSPOSED;
+    mzd_t* At = transposed ? mzd_transpose(NULL, A) : NULL;
+    mzd_t* Bt = (transposed || config == PRETRANSPOSED || config == PRETRANSPOSED_ADD)
+        ? mzd_transpose(NULL, B) : NULL;
+    djb_t* map = NULL;
+    if (config == DJB || config == DJB_TRANSPOSED) {
+        mzd_t* copy = mzd_copy(NULL, transposed ? Bt : A);
+        map = djb_compile(copy);
+        mzd_free(copy);
+    }
+
     if (dump) {
-        C = mzd_mul(NULL, A, B, 0);
+        C = rect_product(config, A, B, At, Bt, map);
         dump_matrix(A);
         dump_matrix(B);
         dump_matrix(C);
     } else {
-        for (int i = 0; i < warmup; ++i) mul_sample(C, A, B);
+        for (int i = 0; i < warmup; ++i) mul_sample(C, config, A, B, At, Bt, map);
         uint64_t total_ns = 0;
         for (int i = 0; i < iters; ++i) {
             uint64_t start = monotonic_ns();
-            mul_sample(C, A, B);
+            mul_sample(C, config, A, B, At, Bt, map);
             total_ns += monotonic_ns() - start;
         }
         uint64_t mean_ns = total_ns / (uint64_t)iters;
@@ -123,6 +193,9 @@ static void bench_product(GemmCell cell, const char* regime,
         emit_csv("matmul", m, k, n, regime, cell.seed_a, mean_ns, tput);
     }
 
+    if (map) djb_free(map);
+    if (At) mzd_free(At);
+    if (Bt) mzd_free(Bt);
     mzd_free(A);
     mzd_free(B);
     if (C) mzd_free(C);
@@ -131,7 +204,7 @@ static void bench_product(GemmCell cell, const char* regime,
 static void bench_matmul(rci_t n, const char* regime, uint64_t seed,
                          int warmup, int iters) {
     const GemmCell cell = {n, n, n, seed, seed ^ 0x1111111111111111ULL};
-    bench_product(cell, regime, warmup, iters, 0, 0);
+    bench_product(cell, regime, warmup, iters, 0, 0, AUTO);
 }
 
 /* PLUQ benchmark (issue 5dea7457).
@@ -546,6 +619,12 @@ static int dense_main(int argc, char** argv, int option) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && strcmp(argv[1], "--rect-config-list") == 0) {
+        for (size_t i = 0; i < sizeof(rect_configs) / sizeof(*rect_configs); ++i)
+            puts(rect_configs[i]);
+        return 0;
+    }
+
     RectGemm rect = {0};
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
@@ -577,13 +656,16 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (rect.config && !rect.field) return 2;
     if (rect.field != 0) {
+        const int config = rect_gemm_config(&rect, rect_configs, sizeof(rect_configs) / sizeof(*rect_configs));
+        if (config < 0) return 2;
         if (!rect.binary || rect.field != 2 || smoke || warmup < 0 || iters < 1 ||
             rect.cell.m > INT_MAX || rect.cell.k > INT_MAX || rect.cell.n > INT_MAX) {
             fprintf(stderr, "unsupported GF(2) rectangle descriptor or options\n");
             return 2;
         }
-        bench_product(rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump);
+        bench_product(rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump, (enum rect_product)config);
         return 0;
     }
 

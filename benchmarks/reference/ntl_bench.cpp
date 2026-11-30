@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include <NTL/BasicThreadPool.h>
 #include <NTL/lzz_p.h>
 #include <NTL/lzz_pX.h>
 #include <NTL/mat_lzz_p.h>
@@ -50,7 +51,7 @@ static inline uint64_t derive_seed(uint64_t master, const char* tag,
 // magnitude slower than fflas-ffpack's BLAS-backed fgemm on small
 // primes, so we keep the budget tight. CharPoly is materially slower —
 // ~ n^3 with a large constant — so even n=256 can take seconds.
-static constexpr uint64_t kCellBudgetNs = 30ULL * 1000ULL * 1000ULL * 1000ULL;
+static const uint64_t kCellBudgetNs = reference_cell_budget_ns();
 
 static uint64_t monotonic_ns() {
     auto t = std::chrono::steady_clock::now().time_since_epoch();
@@ -280,16 +281,47 @@ static int bench_ref(const char* field, long n, uint64_t seed) {
                         [&] { gauss(a); }, [] { return true; });
 }
 
+enum class RectProduct { Auto, Transposed, Rows, Columns };
+static const char* const rect_configs[] = {"auto", "transposed", "rows", "columns"};
+
 template <typename Matrix>
 static void bench_mul(const char* op, const char* field_label, GemmCell cell, int warmup, int iters,
-                      bool paired = false, bool dump = false) {
+                      bool paired = false, bool dump = false,
+                      RectProduct config = RectProduct::Auto) {
     const size_t m = cell.m, k = cell.k, n = cell.n;
     Matrix A, B, C;
     fill_uniform(A, static_cast<long>(m), static_cast<long>(k), cell.seed_a);
     fill_uniform(B, static_cast<long>(k), static_cast<long>(n), cell.seed_b);
 
+    Matrix At, Bt;
+    if (config == RectProduct::Transposed) transpose(At, A);
+    if (config == RectProduct::Transposed || config == RectProduct::Columns) transpose(Bt, B);
+    auto product = [&](Matrix& result) {
+        switch (config) {
+            case RectProduct::Auto: mul(result, A, B); break;
+            case RectProduct::Transposed: {
+                Matrix transposed;
+                mul(transposed, Bt, At);
+                transpose(result, transposed);
+                break;
+            }
+            case RectProduct::Rows:
+                result.SetDims(m, n);
+                for (size_t i = 0; i < m; ++i) mul(result[i], A[i], B);
+                break;
+            case RectProduct::Columns: {
+                result.SetDims(m, n);
+                NTL::Vec<typename Matrix::value_type> column;
+                for (size_t j = 0; j < n; ++j) {
+                    mul(column, A, Bt[j]);
+                    for (size_t i = 0; i < m; ++i) result[i][j] = column[i];
+                }
+                break;
+            }
+        }
+    };
     if (dump) {
-        mul(C, A, B);
+        product(C);
         dump_matrix(A);
         dump_matrix(B);
         dump_matrix(C);
@@ -298,9 +330,9 @@ static void bench_mul(const char* op, const char* field_label, GemmCell cell, in
     auto run_once = [&]() {
         if (paired) {
             Matrix result;
-            mul(result, A, B);
+            product(result);
         } else {
-            mul(C, A, B);
+            product(C);
         }
     };
     for (int i = 0; i < warmup; ++i) run_once();
@@ -425,6 +457,12 @@ static int run_dense_cell(const char* name, uint64_t field, size_t n, uint64_t s
 }  // namespace
 
 int main(int argc, char** argv) {
+    NTL::SetNumThreads(1);
+    if (argc == 2 && std::strcmp(argv[1], "--rect-config-list") == 0) {
+        for (auto config : rect_configs) std::puts(config);
+        return 0;
+    }
+
     RectGemm rect{};
     bool dense_list = false, legacy_counts = false, seed_seen = false, valid_dense_seed = true;
     const char* dense_op = nullptr;
@@ -485,7 +523,7 @@ int main(int argc, char** argv) {
 
     if (dense_list || dense_op) {
         if (dense_list && argc != 2) return 2;
-        if (!valid_dense_seed || legacy_counts || smoke || large || gf2pow32_only || rect.field) return 2;
+        if (!valid_dense_seed || legacy_counts || smoke || large || gf2pow32_only || rect.field || rect.config) return 2;
         if (dense_list) {
             for (auto field : dense_fields)
                 for (const auto& entry : dense_operations)
@@ -500,7 +538,10 @@ int main(int argc, char** argv) {
         return status;
     }
 
+    if (rect.config && !rect.field) return 2;
     if (rect.field != 0) {
+        const int config = rect_gemm_config(&rect, rect_configs, sizeof(rect_configs) / sizeof(*rect_configs));
+        if (config < 0) return 2;
         const char* label = rect.binary
             ? (rect.field == kGf2coreConwayM32 ? "GF(2^32)" : nullptr)
             : rect_gemm_prime_label(rect.field);
@@ -510,10 +551,10 @@ int main(int argc, char** argv) {
         }
         if (rect.binary) {
             init_gf2pow32();
-            bench_mul<NTL::mat_GF2E>("matmul", label, rect.cell, warmup, iters, true, rect.dump);
+            bench_mul<NTL::mat_GF2E>("matmul", label, rect.cell, warmup, iters, true, rect.dump, static_cast<RectProduct>(config));
         } else {
             zz_p::init(static_cast<long>(rect.field));
-            bench_mul<mat_zz_p>("fgemm", label, rect.cell, warmup, iters, true, rect.dump);
+            bench_mul<mat_zz_p>("fgemm", label, rect.cell, warmup, iters, true, rect.dump, static_cast<RectProduct>(config));
         }
         return 0;
     }

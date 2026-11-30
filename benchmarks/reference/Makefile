@@ -52,7 +52,7 @@ FLINT_CFLAGS := -I/usr/local/include
 FLINT_LIBS   := -L/usr/local/lib -lflint -lmpfr -lgmp -lm
 
 .PHONY: all clean
-all: fflas_bench m4ri_bench linbox_bench m4rie_bench ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+all: dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
 
 fflas_bench: fflas_bench.cpp rect_gemm.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(FFLAS_CFLAGS) $< $(FFLAS_LIBS) -lopenblas -o $@
@@ -135,4 +135,7 @@ charpoly_minpoly_smoke: charpoly_minpoly_smoke.cpp
 	  $(LINBOX_LIBS) $(FFLAS_LIBS) $(FLINT_LIBS) -lopenblas -o $@
 
 clean:
-	rm -f fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+	rm -f dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+
+dense_seed: dense_seed.cpp dense_cell_args.h cell_args.h seed_helpers.h
+	@$(CXX) $(CXXSTD) $(OPT) $< -o $@

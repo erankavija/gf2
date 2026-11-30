@@ -22,6 +22,7 @@ typedef struct {
     int binary;
     GemmCell cell;
     int dump;
+    const char* config;
 } RectGemm;
 
 /* Field descriptor emitted by the Rust benchmark. Binary identifiers carry
@@ -29,6 +30,11 @@ typedef struct {
  * Return 0 for another option, 1 on success, or -1 for malformed arguments. */
 static inline int rect_gemm_parse(RectGemm* rect, int argc, char** argv, int* i) {
     const char* option = argv[*i];
+    if (strcmp(option, "--rect-config") == 0) {
+        if (rect->config || argc - *i < 2) return -1;
+        rect->config = argv[++(*i)];
+        return 1;
+    }
     const int binary_dump = strcmp(option, "--rect-binary-smoke") == 0;
     const int binary = binary_dump || strcmp(option, "--rect-binary") == 0;
     const int dump = binary_dump || strcmp(option, "--rect-smoke") == 0;
@@ -73,6 +79,14 @@ static inline const char* rect_gemm_prime_label(uint64_t prime) {
         case 2147483647: return "GF(2^31-1)";
         default: return NULL;
     }
+}
+
+/* Match a name advertised by --rect-config-list. */
+static inline int rect_gemm_config(const RectGemm* rect, const char* const* names, size_t count) {
+    if (!rect->config) return 0;
+    for (size_t i = 0; i < count; ++i)
+        if (strcmp(rect->config, names[i]) == 0) return (int)i;
+    return -1;
 }
 
 /* Smoke mode prints one line per row-major matrix, in A, B, C order. */

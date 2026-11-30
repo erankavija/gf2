@@ -3,9 +3,8 @@
 This directory holds the pinned-container reference harness for the
 `FieldMatrix` linear-algebra benchmarks. Matrices, build flags, library
 versions and OS userspace are all pinned, so any host with a container
-runtime reruns the same reference configuration. The gf2-side criterion benches
-(under `crates/gf2-core/benches/`) consume the same master seed so each
-matrix is identical on both sides.
+runtime can reproduce the reference configuration. Paired rectangular
+cells use identical seeded matrices in gf2 and the reference drivers.
 
 ## Container runtime
 
@@ -132,117 +131,136 @@ emit an `early_exit` warning on stderr and a CSV row with the
 measurements taken so far; downstream consumers can filter on the
 warning when comparing.
 
-**M4RI scope exclusions.** The M4RI library does not expose a
-`charpoly` or `minpoly` interface, so those operations have no M4RI
-lane. `m4ri_bench` covers neither `mzd_addmul` (rectangular fgemm) nor
-sparse paths.
+**M4RI scope.** `m4ri_bench` covers dense operations, including rectangular
+`mzd_addmul`. The M4RI library has no `charpoly` or `minpoly` interface.
 
 ## Paired rectangular GEMM
 
-The Rust `fieldmatrix_gemm` executable prints the paired prime grid with
-`--rect-list` and the binary grid with `--rect-binary-list`. A descriptor
-contains six decimal integers, `field,m,k,n,seed_a,seed_b`. Prime descriptors give the
-characteristic. Binary descriptors give the full polynomial bitmask,
-including its leading bit. GF(2) uses the mask for $x$ and the packed
-`BitMatrix` product. For each operand, start SplitMix64 at its seed and
-consume one output per entry in row-major order. Prime fields reduce
-the draw modulo their characteristic. Binary fields retain its low
-degree bits in the polynomial basis.
+The Rust `fieldmatrix_gemm` executable prints the prime grid with
+`--rect-list` and the binary grid with `--rect-binary-list`. Each descriptor
+contains `field,m,k,n,seed_a,seed_b`. The field ID is the prime or the full
+binary modulus, including its leading bit. The GF(2) arm uses the mask
+for $x$ and the packed `BitMatrix` product. The M4RIE arms include the standard
+moduli for degrees 2 through 8 and 16. In particular, GF(2⁸) uses `0x11d`.
+The separate AES benchmark uses `0x11b`.
 
-FFLAS, FLINT, and NTL accept `--rect P M K N SEED_A SEED_B` for the
-prime fields they already cover. M4RI, M4RIE, and NTL accept
-`--rect-binary POLY M K N SEED_A SEED_B` for their supported binary
-bases. M4RIE's GF(2⁸) uses `0x11d`. The AES basis at `0x11b` remains
-a separate, Rust-only benchmark. The LinBox dense driver covers
-polynomials and solving. It contributes no existing product lane.
+Each operand takes one SplitMix64 draw per row-major entry, starting at
+its own seed. Prime fields reduce the draw modulo their characteristic.
+Binary fields take the low degree bits as polynomial coefficients.
+`--rect-smoke` and `--rect-binary-smoke` dump A, B and C for comparison
+with the Rust fixtures and an independent scalar product. The window
+launcher repeats this check for every selected entry point in the pinned
+image. It also checks reduced shapes that exercise forced recursion and
+the multi-table Newton–John entry.
 
-Each paired timing includes native output allocation and release,
-matching the owning Rust product. Rectangular reference rows carry
-the `uniform_rect_owned` regime. Square reference sweeps reuse their
-output buffers across samples.
+Native drivers advertise their entry points with `--rect-config-list`.
+`--rect-config NAME` selects one entry point for either a dump or a
+timed call. M4RI covers prepared transposes, DJB maps, M4RM, naive
+products and vector entries. M4RIE includes packed and pre-sliced
+inputs, Newton–John, naive, Karatsuba, legal Strassen cutoffs and
+prepared bilinear maps. FLINT covers specialized word products,
+generic word and 32-bit modular contexts, integer modular representations
+and a degree-one field.
+FFLAS includes classical and one-worker parallel entries, with
+balanced and canonical floating carriers, integer products and forced
+Winograd depths over GF(251). NTL covers matrix and vector entries.
 
-Build the Rust benchmark with
-`cargo bench --locked -p gf2-core --bench fieldmatrix_gemm --no-run`.
-Pass its executable path to `python3 benchmarks/check-rect-gemm.py`,
-followed by the FLINT executable and optional named paths
-`--fflas`, `--m4ri`, `--m4rie`, and `--ntl`. The checker validates
-both full-size cell lists and runs reduced fixtures. The reference
-modes `--rect-smoke` and `--rect-binary-smoke` print one row-major
-line each for A, B, and the product. The checker compares every
-entry with the Rust fixtures and independently multiplies the matrices
-in the specified prime field or polynomial basis.
+Native inputs are prepared before timing. This includes transposes,
+compiled maps and sliced operands where the selected entry consumes
+them. The measured call includes output allocation, computation,
+any required output conversion and release. gf2 runs on its owned
+matrix type and accounts for its private packing inside that call.
+Native rectangle rows use the `uniform_rect_owned` regime. Square
+reference sweeps reuse their output buffers.
 
-## Bounded benchmark-window runs
+## Benchmark window
 
-`bash benchmarks/reference-window.sh RUST --image IMAGE --fflas FFLAS
---flint FLINT --ntl NTL --m4ri M4RI --m4rie M4RIE` runs the paired rectangle sweep
-under the benchmark-window lock. The arguments are executable paths
-built from the current checkout ahead of the window. `IMAGE` is the
-full local ID of the image built from the locked references. When
-`--image` is omitted, the launcher resolves `GF2_BENCH_TAG` (default
-`gf2-bench:ref`) once and uses the observed immutable ID throughout.
-Native commands run in that image
-with the driver's directory mounted read-only and networking disabled.
-The launcher propagates the lock wrapper's effective CPU affinity and
-sets one thread for the reference drivers and Rust.
-`python3 benchmarks/reference-window.py --list` accepts the
-same paths and prints the untimed command plan after checking the
-Criterion filter against its actual benchmark IDs.
+`bash benchmarks/reference-window.sh --staged STAGE` qualifies and times
+rectangles under the benchmark-window lock. `--dense` runs dense cells
+and `--all` runs both grids. Individual driver paths can also be supplied
+with `--fflas`, `--flint`, `--linbox`, `--m4ri`, `--m4rie` and `--ntl`.
+The launcher accepts `--list` and `--dense-list` for the command plan
+and `--check` for rectangle qualification without timing.
 
-The launcher repeats the reduced exact checks before measuring
-rectangles. Use `--check` to run only those checks. It reads the
-Criterion sample mean in nanoseconds per call from a fresh directory.
-Each native row is a single measured call.
-Each row gives the host, operation, field, dimensions, outer budget,
-status, and measured time. The default outer budget is 30 seconds per
-cell and `--budget` sets it in seconds. It covers process startup,
-seed and input setup, the measured call, and driver cleanup. The
-timing column covers the benchmarked operation. An expired deadline
-prints `timeout_pending` with an empty timing column. Native commands
-also have an in-container deadline. The launcher verifies removal
-of each container with separately bounded lifecycle commands.
+Repeat `--cell LIB:OP:FIELD` to select cells. Each component supports
+comma-separated alternatives and `*`. Use a decimal characteristic,
+a hexadecimal binary modulus, or the field label from the table.
+For example, `--cell fflas,flint:invert,solve:7` selects those dense
+operations over GF(7), and `--cell 'm4rie:fgemm:0x7'` selects GF(2²)
+at both widths. Rectangular products use the operation name `fgemm`
+in the plan and result table.
 
-`bash benchmarks/reference-window.sh --dense --image IMAGE --flint FLINT` runs
-the selected order-4096 cells. Supply any combination of established
-dense driver paths. Inspect their operation and field selections
-with `python3 benchmarks/reference-window.py --dense-list --flint FLINT`
-and the same driver options. The FLINT slice includes RREF, inversion,
-one-column solve, characteristic polynomial, and matrix minimal
-polynomial over its existing prime fields. The table distinguishes
-REF from RREF. Each timing covers one native operation. Inversion
-or solve on a singular seeded input reports `singular` with an empty
-timing column. The launcher explicitly passes the effective seed to
-each selected input generator and checks it against completed rows.
-`--seed` overrides the dense default of `0xC0FFEE`. A common seed
-starts the same stream. Matching matrix entries also require matching
-draw order, residue encoding, and any driver-specific preconditioning.
-M4RIE prepares the bit-sliced input before the PLUQ timer and checks
-rank before the inversion timer. Both steps count toward the outer
-deadline. LinBox's dense operations delegate to FFPACK, so its rows
-identify the LinBox interface to that backend.
+The launcher uses one pinned native image. It takes the full local ID
+from `--image` or resolves `GF2_BENCH_TAG` (default `gf2-bench:ref`).
+Plans and timing tables begin with the image ID and the pinned library
+versions, compiler flags, BLAS and configure options from the Containerfile.
+Lines beginning with `#` precede the timing CSV header.
+Native commands run with networking disabled and a read-only driver
+mount. The launcher inherits the lock wrapper's CPU affinity, sets
+one worker, and logs the affinity and observed frequency governor.
 
-Use `--all` as the first launcher argument and add `--linbox LINBOX`
-to run both grids under one lock. Completed, singular, and expired
-cells retain their rows. An incomplete rectangle measurement still
-allows the dense measurements to run. Failed qualification or
-unconfirmed container cleanup ends the run.
+Each native rectangle configuration has three interleaved samples
+with one warm-up in each sample process. The table reports their mean
+and range. The gf2 time is Criterion's sample mean in nanoseconds per
+call from a fresh directory. The smallest mean in each complete
+library sweep is marked for each field and width, as is the smallest
+mean across a complete sweep of the selected references. The gf2 row
+gives its time divided by that winning reference time, labelled
+`against the pinned build`. The table includes the host, operation,
+field, shape, seeds, image, executable digest, entry point, budget,
+status and time.
 
-The paired grid has 56 cells including Rust. The dense grid has 106.
-At the default 30-second cap, their measurement allowances alone
-total 28 and 53 minutes respectively. Qualification and bounded
-container recovery are additional. Queue the combined run for a
-window sized for both grids.
+`--budget` sets the outer deadline per cell in seconds and defaults to
+30. It covers startup, input preparation, the operation and driver
+cleanup. Rectangle samples share the allowance for their configuration.
+An expired deadline reports `timeout_pending`. Qualification failures
+retain rows with status `qualification_failed` and skip measurement.
+The launcher confirms removal of every container with separate bounded
+control calls. The summary gives counts by status and measurement exits
+1 whenever a selected timing row has a status other than `ok`.
 
-To build the local pinned image without timing any cells, run
-`bash benchmarks/run.sh --skip-fflas --skip-m4ri --skip-ntl`.
-Build the current checkout's native drivers with the existing
-`benchmarks/reference/Makefile` in that image. Copy the reference
-sources to a writable staging directory outside the tracked tree,
-mount it in the container, and run
-`make fflas_bench flint_bench linbox_bench m4ri_bench m4rie_bench ntl_bench`
-there. Build `fieldmatrix_gemm` on the host with the `cargo bench
---no-run` command above. The launcher needs those executable paths,
-a local rootless Podman installation, and the pinned image.
+Order-4096 dense cells time one native call and distinguish REF from
+RREF. An independent `dense_seed` executable selects the seed before
+inversion and solve, once per field and shape. It uses the common
+row-major stream and residue basis, checks rank, and increments the
+seed modulo $2^{64}$ until the matrix has full rank. Those operations
+receive the same effective seed across libraries. Other operations
+use the initial seed. `--seed` overrides the initial `0xC0FFEE`.
+The seed probe has its own setup deadline of at least 600 seconds
+and runs outside the measurement allowance. Drivers receive the
+effective seed explicitly. A driver disagreement reports `singular`.
+The dense list includes any source exclusions with their host,
+budget and algorithmic order. LinBox dense rows call its interface to
+FFPACK.
+
+### Staging and verification
+
+Run these commands from the repository root. `GF2_RECT_STAGE` names a
+writable staging directory outside the tracked tree. The staging
+script uses the existing pinned image. To prepare the image when needed,
+use `bash benchmarks/run.sh --skip-fflas --skip-m4ri --skip-ntl`.
+
+```sh
+./scripts/cargo-ci.sh
+rust_exe=$(cargo bench --locked -p gf2-core --bench fieldmatrix_gemm --no-run --message-format=json |
+    python3 -c 'import json,sys; print([item["executable"] for item in map(json.loads, sys.stdin) if item.get("executable") and item["target"]["name"] == "fieldmatrix_gemm"][-1])')
+bash benchmarks/stage-reference-window.sh "$GF2_RECT_STAGE" "$rust_exe"
+image=$(podman image inspect --format '{{.Id}}' "${GF2_BENCH_TAG:-gf2-bench:ref}")
+GF2_DENSE_SEED_PROBE="$GF2_RECT_STAGE/dense_seed" GF2_REFERENCE_IMAGE="$image" \
+    python3 -B -m unittest discover -s benchmarks -p 'test_reference_window.py'
+bash benchmarks/reference-window.sh --list --staged "$GF2_RECT_STAGE" --image "$image"
+bash benchmarks/reference-window.sh --check --staged "$GF2_RECT_STAGE" --image "$image"
+bash benchmarks/reference-window.sh --dense-list --budget 600 --staged "$GF2_RECT_STAGE" --image "$image" \
+    --cell fflas,flint,linbox,ntl:invert,solve:7
+```
+
+The CI gate checks formatting, lint, the workspace test build and the
+fast tier. Staging compiles the six native drivers and the seed probe.
+The unit suite checks filtering, output metadata and the native seed
+probe. The rectangle list shows both widths for each field and prints a
+budget per entry point. Rectangle qualification reports zero failed
+rows when the seeded inputs and every product entry agree. The dense
+list gives eight commands with one common advanced GF(7) seed.
 
 ## Gate coverage
 
@@ -256,15 +274,10 @@ the harnesses with `--warmup 0 --iters 1`, without a full timing run.
 
 - Re-running with the same `--seed` produces *identical* matrices on
   every (field, op, size, regime) cell. Timing of course varies.
-- Re-building the image from the pinned Containerfile + `image.lock`
-  on the **same host** produces an identical local image-id (recorded
-  in `image-id.txt`); cross-host the digest will differ because
-  every C/C++ object is built with `-O3 -march=native` and is therefore
-  microarchitecture-specific. The library-source pins (base-image
-  digest, tarball sha256s, Debian apt versions) are reproducible across
-  hosts; only the final compiled binaries' content-id is host-specific.
-  Debian's stable-release semantics guarantee no apt-side drift within
-  bookworm's lifetime.
+- The Containerfile and `image.lock` pin the base image digest,
+  source tarballs and listed Debian package versions. The native
+  compilation targets the build host's microarchitecture, and
+  `image-id.txt` records the resulting local image ID.
 - The harnesses use `clock_gettime(CLOCK_MONOTONIC)` /
   `std::chrono::steady_clock` so wall-time timings are immune to wall-
   clock adjustments mid-run.
