@@ -6,6 +6,10 @@
 
 #![cfg(feature = "test-support")]
 
+#[path = "support/core_tuning.rs"]
+mod support;
+
+use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
 use gf2_core::field::matrix::{
@@ -17,9 +21,11 @@ use gf2_core::field::triangular::{
 };
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    force_scalar_gf256_table, last_gf256_table_lane, Gf2mElement, Gf2mElement_, Gf2mField,
-    Gf2mField_, Gf2mWide, Gf2mWideConfig, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route, Gf256GemmRoute,
+    Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, GF256_SCALAR_LANE,
+    GF256_TABLE_LANE,
 };
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 
 /// Serialises `force_scalar_gf256_table` toggle-and-observe sections: the
 /// override is process-wide, so a test asserting which lane
@@ -183,7 +189,7 @@ fn wide_bytes<Cfg: Gf2mWideConfig<1>>(matrix: &FieldMatrix<Gf2mWide<1, Cfg>>) ->
     let mut bytes = Vec::with_capacity(matrix.rows() * matrix.cols());
     for i in 0..matrix.rows() {
         for j in 0..matrix.cols() {
-            bytes.push(matrix.get(i, j).words()[0] as u8);
+            bytes.push(u8::try_from(matrix.get(i, j).words()[0]).expect("canonical GF(2^8) word"));
         }
     }
     bytes
@@ -200,7 +206,9 @@ fn element_gemm(
     let (m, k, n) = shape;
     let a = element_matrix(field, m, k, left);
     let b = element_matrix(field, k, n, right);
-    element_bytes(&gemm(&a, &b))
+    let product = gemm(&a, &b);
+    assert_eq!((product.rows(), product.cols()), (m, n));
+    element_bytes(&product)
 }
 
 fn wide_gemm<Cfg: Gf2mWideConfig<1>>(
@@ -211,7 +219,155 @@ fn wide_gemm<Cfg: Gf2mWideConfig<1>>(
     let (m, k, n) = shape;
     let a = wide_matrix::<Cfg>(m, k, left);
     let b = wide_matrix::<Cfg>(k, n, right);
-    wide_bytes(&gemm(&a, &b))
+    let product = gemm(&a, &b);
+    assert_eq!((product.rows(), product.cols()), (m, n));
+    wide_bytes(&product)
+}
+
+fn install_skinny_output(options: SkinnyOutputGemm) {
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_skinny_output(options);
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+}
+
+fn byte_gemm_strip() -> usize {
+    if cfg!(feature = "simd") {
+        gf2_kernels_simd::gf256_region::detect().map_or(1, |backend| backend.gemm_strip)
+    } else {
+        1
+    }
+}
+
+fn rectangular_route_conformance(options: SkinnyOutputGemm) {
+    install_skinny_output(options);
+
+    let strip = byte_gemm_strip();
+    let boundary = [1, 31, 32, 33];
+    let row_depth_pairs = boundary
+        .into_iter()
+        .flat_map(|m| boundary.into_iter().map(move |k| (m, k)))
+        .chain([(33, 257), (257, 33), (257, 257)]);
+
+    for (m, k) in row_depth_pairs {
+        let left = seeded_bytes(0x9eed_0011, m * k);
+        for n in [1, 4, 7, 8, 9, 31, 32, 33, 63, 64, 65] {
+            let right = seeded_bytes(0x9eed_0012, k * n);
+            let shape = (m, k, n);
+            let unpadded = if strip > 1 && n >= strip {
+                Gf256GemmRoute::Vector
+            } else {
+                Gf256GemmRoute::Scalar
+            };
+            // Auto pads every sub-strip width while one padded strip per row
+            // of both operands fits in the packed left operand.
+            let auto_pads = options.route == SkinnyOutputRoute::Auto
+                && options == SkinnyOutputGemm::default()
+                && (1..strip).contains(&n)
+                && strip * (m + k) <= m * k;
+            let wide_route =
+                if (options.route == SkinnyOutputRoute::ForceSkinny && n < strip) || auto_pads {
+                    Gf256GemmRoute::PaddedVector
+                } else {
+                    unpadded
+                };
+
+            for reduction_low in SWEEP_POLYNOMIALS {
+                let expected = schoolbook_gemm(&left, &right, shape, reduction_low);
+                let element = element_gemm(&element_field(reduction_low), shape, &left, &right);
+                assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+                assert_eq!(
+                    take_last_gf256_gemm_route(),
+                    Some(unpadded),
+                    "element {shape:?}"
+                );
+                assert_eq!(element, expected, "element {reduction_low:#04x} {shape:?}");
+
+                let wide = match reduction_low {
+                    POLY_11B => wide_gemm::<Gf256Poly11bCfg>(shape, &left, &right),
+                    POLY_11D => wide_gemm::<Gf256Poly11dCfg>(shape, &left, &right),
+                    _ => unreachable!(),
+                };
+                assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
+                assert_eq!(
+                    take_last_gf256_gemm_route(),
+                    Some(wide_route),
+                    "wide {shape:?}"
+                );
+                assert_eq!(wide, expected, "wide {reduction_low:#04x} {shape:?}");
+            }
+        }
+    }
+}
+
+support::fresh_tuning_test!(
+    skinny_gemm_force_matches_the_schoolbook_product,
+    {
+        rectangular_route_conformance(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            max_bytes: NonZeroUsize::new(1),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    skinny_gemm_baseline_matches_the_schoolbook_product,
+    {
+        rectangular_route_conformance(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::Baseline,
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    skinny_gemm_auto_matches_the_schoolbook_product,
+    {
+        rectangular_route_conformance(SkinnyOutputGemm::default());
+    }
+);
+
+#[test]
+#[ignore = "slow: opt-in release indication for the padded byte strip"]
+fn gf256_padding_indication() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let Ok(mode) = std::env::var("GF2_GF256_PADDING_ROUTE") else {
+        return;
+    };
+    let (route, expected) = match mode.as_str() {
+        "baseline" => (SkinnyOutputRoute::Baseline, Gf256GemmRoute::Scalar),
+        "force" => (SkinnyOutputRoute::ForceSkinny, Gf256GemmRoute::PaddedVector),
+        _ => panic!("GF2_GF256_PADDING_ROUTE must be baseline or force"),
+    };
+    let strip = byte_gemm_strip();
+    assert!(strip > 1, "the indication requires the AVX2 byte backend");
+    install_skinny_output(SkinnyOutputGemm {
+        route,
+        ..SkinnyOutputGemm::default()
+    });
+
+    let host = std::env::var("HOSTNAME").expect("set HOSTNAME for the indication");
+    let (m, k) = (1024, 1024);
+    let (seed_a, seed_b) = (0x9eed_0013, 0x9eed_0014);
+    let a = wide_matrix::<Gf256Poly11dCfg>(m, k, &seeded_bytes(seed_a, m * k));
+    println!(
+        "indication host={host} modulus=0x11d route={mode} m={m} k={k} seeds={seed_a:#x},{seed_b:#x}"
+    );
+    for n in 1..strip {
+        let b = wide_matrix::<Gf256Poly11dCfg>(k, n, &seeded_bytes(seed_b, k * n));
+        let product = || drop(black_box(gemm(black_box(&a), black_box(&b))));
+        for _ in 0..3 {
+            product();
+        }
+        assert_eq!(take_last_gf256_gemm_route(), Some(expected), "width {n}");
+        let mut samples = [0; 9];
+        for sample in &mut samples {
+            let start = Instant::now();
+            product();
+            *sample = start.elapsed().as_nanos();
+        }
+        samples.sort_unstable();
+        println!("n={n} median_ns={}", samples[samples.len() / 2]);
+    }
 }
 
 /// Whether a shape reaches the whole-product hook at all: `gemm` answers the
