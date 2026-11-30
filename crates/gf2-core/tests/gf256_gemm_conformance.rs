@@ -295,7 +295,123 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
     }
 }
 
+fn packed_bits(rows: usize, cols: usize, bytes: &[u8]) -> gf2_core::BitMatrix {
+    let mut bits = gf2_core::BitMatrix::zeros(rows, cols);
+    for (index, &bit) in bytes.iter().enumerate() {
+        bits.set(index / cols, index % cols, bit != 0);
+    }
+    bits
+}
+
+fn binary_route_conformance(route: SkinnyOutputRoute) {
+    use gf2_core::alg::m4rm::{
+        m4rm_effective_schedule_observation, multiply, reset_m4rm_effective_schedule_observation,
+        M4rmEffectiveScheduleObservation,
+    };
+    use gf2_core::compute::{ComputeBackend, CpuBackend};
+
+    let options = SkinnyOutputGemm {
+        route,
+        ..SkinnyOutputGemm::default()
+    };
+    #[cfg(feature = "tuning-profile")]
+    if route == SkinnyOutputRoute::Auto {
+        // Earlier format-2 sections omit the whole skinny-output family.
+        tuning::install(support::prepared_core_json(r#"{"m4rm":{"small_n_max_k":8}}"#).unwrap())
+            .unwrap();
+    } else {
+        install_skinny_output(options);
+    }
+    #[cfg(not(feature = "tuning-profile"))]
+    install_skinny_output(options);
+    let check = |shape: (usize, usize, usize), left: &[u8], right: &[u8]| {
+        let (m, k, n) = shape;
+        let lhs = packed_bits(m, k, left);
+        let rhs = packed_bits(k, n, right);
+        let expected = packed_bits(m, n, &schoolbook_gemm(left, right, shape, POLY_11B));
+        let parity = m != 0
+            && k != 0
+            && n != 0
+            && match route {
+                SkinnyOutputRoute::Auto => m >= 64 && k >= 64 && n <= 64,
+                SkinnyOutputRoute::Baseline => false,
+                SkinnyOutputRoute::ForceSkinny => true,
+            };
+        let verify = |actual| {
+            // BitMatrix equality includes the final word's high padding bits.
+            assert_eq!(expected, actual, "{shape:?}, {route:?}");
+            let observed = m4rm_effective_schedule_observation();
+            if m == 0 || k == 0 || n == 0 {
+                assert_eq!(observed, M4rmEffectiveScheduleObservation::None);
+            } else if parity {
+                assert_eq!(
+                    observed,
+                    M4rmEffectiveScheduleObservation::Parity,
+                    "{shape:?}, {route:?}"
+                );
+            } else {
+                assert!(
+                    matches!(observed, M4rmEffectiveScheduleObservation::Completed(_)),
+                    "{shape:?}, {route:?}"
+                );
+            }
+        };
+        reset_m4rm_effective_schedule_observation();
+        verify(multiply(&lhs, &rhs));
+        reset_m4rm_effective_schedule_observation();
+        verify(CpuBackend::new().matmul(&lhs, &rhs));
+    };
+
+    let check_cases = || {
+        let shapes = conformance_shapes()
+            .into_iter()
+            .chain([0, 1, 8, 32, 63, 64, 65].into_iter().flat_map(|n| {
+                [63, 64, 65, 255, 256, 257]
+                    .into_iter()
+                    .map(move |k| (3, k, n))
+            }))
+            .chain([(65, 65, 32), (65, 257, 8), (129, 129, 129)]);
+        for (m, k, n) in shapes {
+            let residues = |seed, len| {
+                seeded_bytes(seed, len)
+                    .into_iter()
+                    .map(|byte| byte & 1)
+                    .collect::<Vec<_>>()
+            };
+            check(
+                (m, k, n),
+                &residues(0x9eed_0003, m * k),
+                &residues(0x9eed_0004, k * n),
+            );
+        }
+        let mut identity = vec![0; 65 * 65];
+        for i in 0..65 {
+            identity[i * 65 + i] = 1;
+        }
+        let mut basis = vec![0; 3 * 65];
+        check((3, 65, 65), &basis, &identity);
+        basis[65 + 64] = 1;
+        check((3, 65, 65), &basis, &identity);
+        // A second equal contribution cancels the bit in output column 64.
+        identity[64] = 1;
+        basis[65] = 1;
+        check((3, 65, 65), &basis, &identity);
+    };
+    #[cfg(feature = "parallel")]
+    for workers in [1, 4] {
+        gf2_core::compute::field::run_in_dedicated_parallel_pool(workers, check_cases);
+    }
+    #[cfg(not(feature = "parallel"))]
+    check_cases();
+}
+
 support::fresh_tuning_test!(
+    binary_parity_auto_matches_schoolbook,
+    { binary_route_conformance(SkinnyOutputRoute::Auto) },
+    binary_parity_baseline_matches_schoolbook,
+    { binary_route_conformance(SkinnyOutputRoute::Baseline) },
+    binary_parity_forced_matches_schoolbook,
+    { binary_route_conformance(SkinnyOutputRoute::ForceSkinny) },
     skinny_gemm_force_matches_the_schoolbook_product,
     {
         rectangular_route_conformance(SkinnyOutputGemm {
@@ -329,10 +445,20 @@ fn gf256_padding_indication() {
     };
     let strip = byte_gemm_strip();
     assert!(strip > 1, "the indication requires the AVX2 byte backend");
-    install_skinny_output(SkinnyOutputGemm {
+    let options = SkinnyOutputGemm {
         route,
         ..SkinnyOutputGemm::default()
-    });
+    };
+    #[cfg(feature = "tuning-profile")]
+    if route == SkinnyOutputRoute::Auto {
+        // Earlier format-2 sections omit the whole skinny-output family.
+        tuning::install(support::prepared_core_json(r#"{"m4rm":{"small_n_max_k":8}}"#).unwrap())
+            .unwrap();
+    } else {
+        install_skinny_output(options);
+    }
+    #[cfg(not(feature = "tuning-profile"))]
+    install_skinny_output(options);
 
     let host = std::env::var("HOSTNAME").expect("set HOSTNAME for the indication");
     let (m, k) = (1024, 1024);

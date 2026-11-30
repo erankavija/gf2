@@ -143,18 +143,11 @@ impl TransposeRoute {
 /// The two selector values are read once from the active
 /// `bit_matrix.transpose_simple_max_blocks` and
 /// `bit_matrix.transpose_macro_tile_blocks` profile fields. The transpose
-/// dispatcher calls this reporter and consumes the returned macro-tile
-/// extent.
+/// dispatcher uses the same resolved selectors and macro-tile extent.
 #[must_use]
 pub fn transpose_route(n_row_blocks: usize, n_col_blocks: usize) -> TransposeRoute {
     let tuning = tuning::active();
-    let selectors = tuning.bit_matrix();
-    transpose_route_resolved(
-        selectors.transpose_simple_max_blocks(),
-        selectors.transpose_macro_tile_blocks(),
-        n_row_blocks,
-        n_col_blocks,
-    )
+    transpose_route_resolved(tuning.bit_matrix(), n_row_blocks, n_col_blocks)
 }
 
 /// The 64×64 block kernel and lane [`BitMatrix::transpose`] resolves: under
@@ -182,16 +175,15 @@ pub fn transpose_block_lane() -> gf2_kernels_simd::transpose::TransposeLane {
 
 /// Reports the transpose arm against already-resolved selector values.
 fn transpose_route_resolved(
-    transpose_simple_max_blocks: usize,
-    transpose_macro_tile_blocks: usize,
+    selectors: &tuning::BitMatrixSelectors,
     n_row_blocks: usize,
     n_col_blocks: usize,
 ) -> TransposeRoute {
-    if n_row_blocks <= transpose_simple_max_blocks && n_col_blocks <= transpose_simple_max_blocks {
+    if n_row_blocks.max(n_col_blocks) <= selectors.transpose_simple_max_blocks() {
         TransposeRoute::Simple
     } else {
         TransposeRoute::MacroTiled {
-            macro_tile_blocks: transpose_macro_tile_blocks,
+            macro_tile_blocks: selectors.transpose_macro_tile_blocks(),
         }
     }
 }
@@ -904,13 +896,17 @@ impl BitMatrix {
         if self.rows == 0 || self.cols == 0 {
             return Self::zeros(self.cols, self.rows);
         }
-        self.transpose_blocked(transpose_64x64)
+        self.transpose_blocked(transpose_64x64, tuning::active().bit_matrix())
     }
 
     /// Tiled transpose driver: walks 64×64 bit-blocks and dispatches each
     /// to `transpose_64x64`, through the outer loop [`transpose_route`]
     /// selects.
-    fn transpose_blocked(&self, transpose_64x64: fn(&[u64; 64], &mut [u64; 64])) -> Self {
+    fn transpose_blocked(
+        &self,
+        transpose_64x64: fn(&[u64; 64], &mut [u64; 64]),
+        selectors: &tuning::BitMatrixSelectors,
+    ) -> Self {
         let mut out = Self::zeros(self.cols, self.rows);
         let in_stride = self.stride_words;
         let out_stride = out.stride_words;
@@ -918,7 +914,7 @@ impl BitMatrix {
         let n_row_blocks = self.rows.div_ceil(64);
         let n_col_blocks = self.cols.div_ceil(64);
 
-        let route = transpose_route(n_row_blocks, n_col_blocks);
+        let route = transpose_route_resolved(selectors, n_row_blocks, n_col_blocks);
         match route {
             TransposeRoute::Simple => {
                 Self::transpose_inner_loop(
@@ -1143,6 +1139,45 @@ impl BitMatrix {
         }
 
         y
+    }
+
+    /// Nonempty conformable operands. Each output word collects up to 64
+    /// columns of the transpose. Complete SIMD groups share a left-word
+    /// broadcast. The scalar fold reads the remaining columns in row order.
+    pub(crate) fn mul_batched_parity(
+        &self,
+        rhs: &Self,
+        kernel: Option<gf2_kernels_simd::BatchedParityFn>,
+        selectors: &tuning::BitMatrixSelectors,
+    ) -> Self {
+        let columns = rhs.transpose_blocked(Self::resolved_block_kernel(), selectors);
+        let mut out = Self::zeros(self.rows, rhs.cols);
+        let depth = self.stride_words;
+        let mut groups = Vec::new();
+        for word in 0..out.stride_words {
+            let start = 64 * word;
+            let width = (rhs.cols - start).min(64);
+            let full_cols = if kernel.is_some() { width / 4 * 4 } else { 0 };
+            groups.clear();
+            groups.reserve(full_cols / 4 * depth);
+            for col in (start..start + full_cols).step_by(4) {
+                let rows: [&[u64]; 4] = std::array::from_fn(|i| columns.row_words(col + i));
+                groups.extend((0..depth).map(|p| [rows[0][p], rows[1][p], rows[2][p], rows[3][p]]));
+            }
+            let tail = &columns.data[(start + full_cols) * depth..(start + width) * depth];
+            for (left, output) in self
+                .data
+                .chunks_exact(depth)
+                .zip(out.data.chunks_exact_mut(out.stride_words))
+            {
+                let mut bits = kernel.map_or(0, |batched| batched(left, &groups));
+                for (i, col) in tail.chunks_exact(depth).enumerate() {
+                    bits |= u64::from(Self::row_dot_parity_scalar(left, col)) << (full_cols + i);
+                }
+                output[word] = bits;
+            }
+        }
+        out
     }
 
     #[inline]
