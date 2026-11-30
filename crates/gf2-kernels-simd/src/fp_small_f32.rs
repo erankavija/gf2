@@ -1,8 +1,8 @@
 //! AVX2 + FMA3 (`_mm256_fmadd_ps`) f32-cascade GEMM kernel for small `Fp<P>`
 //! with `P <= 251`. [`detect`] returns safe function-pointer wrappers in
 //! [`SmallPrimeF32Fns`], or `None` without AVX2 and FMA3. The two kernels
-//! differ only in output reduction: `batch_gemm_fn` reduces each cell with a
-//! scalar `% p`, `batch_gemm_route_a_fn` with a 32-bit-lane AVX2 Barrett
+//! differ in integer lane bounds and output reduction. `batch_gemm_fn` uses a
+//! scalar `% p` per cell. `batch_gemm_route_a_fn` uses 32-bit AVX2 Barrett
 //! reduction.
 
 /// Whole-gemm fast path for canonical-residue `Fp<P>` operands with
@@ -13,8 +13,9 @@
 /// transpose of the right operand (length `n * k`). Inputs are `f32`
 /// lanes carrying canonical residues in `[0, p)`; outputs are
 /// canonical bytes in `[0, p)`; `p` is an odd prime in `[3, 251]`. The
-/// argument after `p` is the k-axis chunk cap: the kernel reduces its
-/// accumulators after every `min(floor(2^24 / (p-1)²), cap)` steps.
+/// argument after `p` caps the f32 chunk at `min(floor(2^24 / (p-1)²), cap)`
+/// steps. The integer sum is reduced before it could exceed the lane range,
+/// signed for the scalar output reduction and unsigned for AVX2 Barrett.
 ///
 /// # Panics
 ///

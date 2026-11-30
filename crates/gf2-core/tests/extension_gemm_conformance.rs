@@ -25,6 +25,7 @@ use gf2_core::field::panel_gemm::{
     structural_min_volume, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
     PanelWorkspace,
 };
+use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
@@ -125,6 +126,202 @@ fn byte_lane_conversion_matches_scalar() {
     prime_gemm_boundaries::<5>();
     prime_gemm_boundaries::<17>();
     prime_gemm_boundaries::<7>();
+}
+
+const fn chunk_boundary_depths(cap: usize) -> [usize; 3] {
+    [cap, cap + 1, 3 * cap]
+}
+
+const REDUCED_BYTE_LANE_CHUNK: usize = 32;
+
+fn byte_lane_inner_dimensions<const P: u64>() -> [usize; 3] {
+    let cap = (u32::MAX as u64 / ((P - 1) * (P - 1))) as usize;
+    chunk_boundary_depths(cap)
+}
+
+fn prime_gemm_long_boundaries<const P: u64>() {
+    #[cfg(feature = "simd")]
+    use gf2_core::gfp::simd_ops::{
+        last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
+        PrimeGemmRoute,
+    };
+
+    let minus_one = Fp::<P>::new(P - 1);
+    let m = 4;
+    for k in byte_lane_inner_dimensions::<P>() {
+        let a = FieldMatrix::new(m, k, minus_one);
+        for n in [1, 4] {
+            let b = FieldMatrix::new(k, n, minus_one);
+            let expected = FieldMatrix::new(m, n, Fp::new(k as u64 % P));
+            #[cfg(feature = "simd")]
+            reset_last_executed_prime_gemm_route();
+            assert_eq!(gemm(&a, &b), expected, "Fp<{P}>, shape {m}×{k}×{n}");
+            #[cfg(feature = "simd")]
+            {
+                let route = prime_gemm_route::<P>(m, k, n);
+                assert_eq!(
+                    last_executed_prime_gemm_route(),
+                    (route != PrimeGemmRoute::Deferred).then_some(route)
+                );
+            }
+        }
+    }
+}
+
+fn prime_gemm_reduced_chunk_boundaries<const P: u64>() {
+    let chunk = REDUCED_BYTE_LANE_CHUNK;
+    let minus_one = Fp::<P>::new(P - 1);
+    for k in chunk_boundary_depths(chunk) {
+        let a = FieldMatrix::new(4, k, minus_one);
+        for n in [1, 4] {
+            let b = FieldMatrix::new(k, n, minus_one);
+            let expected = prime_schoolbook(&a, &b);
+            assert_eq!(gemm(&a, &b), expected, "Fp<{P}>, shape 4×{k}×{n}");
+
+            #[cfg(feature = "simd")]
+            if let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() {
+                let row = vec![(P - 1) as u8; k];
+                let bt = vec![(P - 1) as u8; k * n];
+                for i in 0..4 {
+                    let mut out = [P as u8; 4];
+                    row_panel(&row, &bt, k, n, P as u8, chunk, &mut out[..n]);
+                    for (j, &value) in out[..n].iter().enumerate() {
+                        assert_eq!(
+                            u64::from(value),
+                            expected.get(i, j).value(),
+                            "Fp<{P}>, k={k}, n={n}, i={i}, j={j}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn byte_lane_prime_gemm_reduced_chunk_boundaries() {
+    prime_gemm_reduced_chunk_boundaries::<3>();
+    prime_gemm_reduced_chunk_boundaries::<5>();
+    prime_gemm_reduced_chunk_boundaries::<7>();
+    prime_gemm_reduced_chunk_boundaries::<17>();
+    prime_gemm_reduced_chunk_boundaries::<241>();
+    prime_gemm_reduced_chunk_boundaries::<251>();
+}
+
+#[test]
+fn byte_lane_prime_gemm_long_inner_dimensions() {
+    prime_gemm_long_boundaries::<251>();
+    prime_gemm_long_boundaries::<241>();
+
+    #[cfg(feature = "simd")]
+    {
+        use gf2_core::gfp::simd_ops::{set_route_a_gf251_enabled, set_route_c_gf251_enabled};
+
+        set_route_c_gf251_enabled(true);
+        prime_gemm_long_boundaries::<251>();
+        set_route_c_gf251_enabled(false);
+        set_route_a_gf251_enabled(true);
+        prime_gemm_long_boundaries::<251>();
+        set_route_a_gf251_enabled(false);
+    }
+}
+
+fn small_prime_matvec_boundaries<const P: u64>(depths: [usize; 3]) {
+    let minus_one = Fp::<P>::new(P - 1);
+    for k in depths {
+        let x = FieldVec::from(vec![minus_one; k]);
+        for m in [1, 4] {
+            let a = FieldMatrix::new(m, k, minus_one);
+            let expected = [Fp::new(k as u64 % P); 4];
+            assert_eq!(a.matvec(&x).as_slice(), &expected[..m], "shape {m}×{k}");
+            let rows = vec![minus_one; m * k];
+            if let Some(packed) = Fp::<P>::try_prepack_matvec(&rows, m, k) {
+                let mut out = [Fp::zero(); 4];
+                packed.matvec(x.as_slice(), &mut out[..m]);
+                assert_eq!(out[..m], expected[..m], "packed shape {m}×{k}");
+            }
+            #[cfg(feature = "simd")]
+            if let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() {
+                let x_bytes = vec![(P - 1) as u8; k];
+                let packed_rows = vec![(P - 1) as u8; m * k];
+                let mut out = [0; 4];
+                row_panel(
+                    &x_bytes,
+                    &packed_rows,
+                    k,
+                    m,
+                    P as u8,
+                    depths[0],
+                    &mut out[..m],
+                );
+                assert_eq!(
+                    out[..m],
+                    [(k as u64 % P) as u8; 4][..m],
+                    "Fp<{P}>, shape {m}×{k}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn small_prime_matvec_long_inner_dimensions() {
+    small_prime_matvec_boundaries::<241>(byte_lane_inner_dimensions::<241>());
+    small_prime_matvec_boundaries::<251>(byte_lane_inner_dimensions::<251>());
+}
+
+#[test]
+fn small_prime_matvec_reduced_chunk_boundaries() {
+    let depths = chunk_boundary_depths(REDUCED_BYTE_LANE_CHUNK);
+    small_prime_matvec_boundaries::<3>(depths);
+    small_prime_matvec_boundaries::<5>(depths);
+    small_prime_matvec_boundaries::<7>(depths);
+    small_prime_matvec_boundaries::<17>(depths);
+    small_prime_matvec_boundaries::<241>(depths);
+    small_prime_matvec_boundaries::<251>(depths);
+}
+
+struct Fp251NegOne;
+impl ExtConfig for Fp251NegOne {
+    type BaseField = Fp<251>;
+    const NON_RESIDUE: Fp<251> = Fp::new(250);
+}
+
+#[test]
+fn extension_panels_cross_the_byte_lane_bound() {
+    type F = QuadraticExt<Fp251NegOne>;
+    let k = byte_lane_inner_dimensions::<251>()[2];
+    let value = F::new(Fp::new(250), Fp::new(250));
+    // (−1 − t)² = 2t for t² = −1.
+    let a = FieldMatrix::new(1, k, value);
+    for n in [1, 4] {
+        let b = FieldMatrix::new(k, n, value);
+        let expected = FieldMatrix::new(1, n, F::new(Fp::zero(), Fp::new(2 * k as u64 % 251)));
+        for threshold in [
+            PanelThreshold::Karatsuba,
+            PanelThreshold::EvaluationInterpolation,
+        ] {
+            assert_eq!(
+                gemm_with_panel_threshold(&a, &b, threshold),
+                expected,
+                "{threshold:?}, n={n}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn f64_cascade_crosses_maximum_chunk_cap() {
+    use gf2_kernels_simd::fp_medium_f64::{detect, K_CHUNK_CAP_MAX};
+
+    let Some(fns) = detect() else { return };
+    let p = 65_521;
+    let k = K_CHUNK_CAP_MAX + 1;
+    let input = vec![f64::from(p - 1); k];
+    let mut out = [0];
+    (fns.batch_gemm_fn)(&input, &input, 1, k, 1, p, K_CHUNK_CAP_MAX, &mut out);
+    assert_eq!(usize::from(out[0]), k % usize::from(p));
 }
 
 #[cfg(feature = "tuning-profile")]
@@ -508,6 +705,23 @@ struct P62Sq;
 impl ConstQuotientConfig<2> for P62Sq {
     type BaseField = Fp<P62>;
     const MODULUS: [Fp<P62>; 2] = [Fp::new(2), Fp::new(1)];
+}
+
+#[test]
+fn wide_scalar_products_cross_the_accumulator_bound() {
+    type Base = Fp<P62>;
+    let minus_one = -Base::one();
+    let k = Base::max_unreduced_additions() + 1;
+    let a = FieldMatrix::new(2, k, minus_one).to_sparse();
+    let b = FieldMatrix::new(k, 4, minus_one);
+    assert_eq!(a.matmat(&b), FieldMatrix::new(2, 4, Base::new(k as u64)));
+
+    type F = ConstQuotient<2, P62Sq>;
+    let k = F::max_unreduced_additions() + 1;
+    let values = FieldVec::from(vec![F::new([minus_one; 2]); k]);
+    let terms = Base::new(k as u64);
+    // (−1 − t)² = −1 + t for t² = −t − 2.
+    assert_eq!(values.dot_product(&values), F::new([-terms, terms]));
 }
 
 /// $x + 4$ over $\mathbb{F}_7$: relative degree 1.
