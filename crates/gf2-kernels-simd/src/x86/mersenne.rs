@@ -344,8 +344,9 @@ pub unsafe fn mersenne31_batch_mul_add(a: &[u32], b: &[u32], acc: &mut [u32]) {
 /// Batch dot product for `Fp<2^31 - 1>`.
 ///
 /// Computes `sum(a[i] * b[i]) mod (2^31 - 1)`, returning the canonical
-/// sum as a single `u32`. Uses 64-bit lane accumulators and reduces once
-/// at the end, amortising the fold across the entire vector.
+/// sum as a single `u32`. The u64 horizontal sum is reduced after at most
+/// `floor(u64::MAX / (M31 - 1))` reduced products, rounded down to whole
+/// AVX2 vectors. The scalar tail reduces per product.
 ///
 /// # Safety
 ///
@@ -360,15 +361,61 @@ pub unsafe fn mersenne31_batch_mul_add(a: &[u32], b: &[u32], acc: &mut [u32]) {
 /// Panics if `a.len() != b.len()`.
 #[target_feature(enable = "avx2")]
 pub unsafe fn mersenne31_batch_dot(a: &[u32], b: &[u32]) -> u32 {
+    mersenne31_batch_dot_chunked(a, b, m31_batch_dot_chunk_len())
+}
+
+const M31_DOT_STEP: usize = (256 / u32::BITS) as usize;
+
+fn m31_batch_dot_chunk_len() -> usize {
+    let cap = u64::MAX / (M31 - 1);
+    let cap = usize::try_from(cap).unwrap_or(usize::MAX);
+    cap / M31_DOT_STEP * M31_DOT_STEP
+}
+
+/// # Safety
+///
+/// As for [`mersenne31_batch_dot`], with `cap` a positive multiple of
+/// `M31_DOT_STEP` no greater than `m31_batch_dot_chunk_len()`.
+#[target_feature(enable = "avx2")]
+unsafe fn mersenne31_batch_dot_chunked(a: &[u32], b: &[u32], cap: usize) -> u32 {
+    if a.len() <= cap {
+        mersenne31_batch_dot_bounded(a, b)
+    } else {
+        mersenne31_batch_dot_chunks(a, b, cap)
+    }
+}
+
+/// # Safety
+///
+/// As for [`mersenne31_batch_dot_chunked`].
+#[cold]
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+unsafe fn mersenne31_batch_dot_chunks(a: &[u32], b: &[u32], cap: usize) -> u32 {
+    assert_eq!(a.len(), b.len(), "mersenne31_batch_dot: length mismatch");
+    let mut total = 0u32;
+    for (a, b) in a.chunks(cap).zip(b.chunks(cap)) {
+        total += mersenne31_batch_dot_bounded(a, b);
+        if total >= M31 as u32 {
+            total -= M31 as u32;
+        }
+    }
+    total
+}
+
+/// # Safety
+///
+/// As for [`mersenne31_batch_dot`], with `a.len() <= m31_batch_dot_chunk_len()`.
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+unsafe fn mersenne31_batch_dot_bounded(a: &[u32], b: &[u32]) -> u32 {
     assert_eq!(a.len(), b.len(), "mersenne31_batch_dot: length mismatch");
     let n = a.len();
-    let nvec = n / 8;
+    let nvec = n / M31_DOT_STEP;
 
     let a_ptr = a.as_ptr() as *const __m256i;
     let b_ptr = b.as_ptr() as *const __m256i;
 
-    // Each reduced value is < 2^31, so a 64-bit lane accumulates 2^33 of
-    // them without overflow.
     let mut acc_lo = _mm256_setzero_si256();
     let mut acc_hi = _mm256_setzero_si256();
 
@@ -384,7 +431,7 @@ pub unsafe fn mersenne31_batch_dot(a: &[u32], b: &[u32]) -> u32 {
     }
 
     let combined = _mm256_add_epi64(acc_lo, acc_hi);
-    // The total is below 2^31 · n, within u64 for n < 2^33.
+    // The chunk bound covers the full horizontal sum.
     let lo128 = _mm256_castsi256_si128(combined);
     let hi128 = _mm256_extracti128_si256(combined, 1);
     let sum128 = _mm_add_epi64(lo128, hi128);
@@ -403,7 +450,7 @@ pub unsafe fn mersenne31_batch_dot(a: &[u32], b: &[u32]) -> u32 {
         total -= p31;
     }
 
-    let tail_start = nvec * 8;
+    let tail_start = nvec * M31_DOT_STEP;
     for i in tail_start..n {
         let prod = (*a.get_unchecked(i) as u64) * (*b.get_unchecked(i) as u64);
         let lo = prod & p31;
@@ -425,6 +472,38 @@ mod tests {
     use super::*;
 
     const P31: u32 = (1u32 << 31) - 1;
+
+    #[test]
+    fn batch_dot_chunk_cap_is_structural() {
+        let bound = (u128::from(u64::MAX) / u128::from(P31 - 1)).min(usize::MAX as u128);
+        assert_eq!(m31_batch_dot_chunk_len() as u128, bound / 8 * 8);
+    }
+
+    #[test]
+    fn batch_dot_matches_schoolbook_across_u64_chunks() {
+        crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
+        let cap = 32;
+        for len in [0, 1, cap, cap + 1, 63, 64, 65, 3 * cap] {
+            let a = vec![P31 - 1; len];
+            // Multiplying by one gives the largest reduced SIMD addend.
+            for value in [P31 - 1, 1] {
+                let b = vec![value; len];
+                let total: u128 = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(&x, &y)| u128::from(x) * u128::from(y))
+                    .sum();
+                // SAFETY: AVX2 is available, residues are canonical and cap is
+                // a multiple of eight below the structural limit.
+                let got = unsafe { mersenne31_batch_dot_chunked(&a, &b, cap) };
+                assert_eq!(
+                    got,
+                    (total % u128::from(P31)) as u32,
+                    "len={len}, value={value}"
+                );
+            }
+        }
+    }
 
     fn scalar_m31_mul(a: u32, b: u32) -> u32 {
         ((a as u64 * b as u64) % P31 as u64) as u32
