@@ -272,6 +272,9 @@ FEAT_FLAGS=$("$CARGO_FEATURES")
 run_step fmt    cargo fmt --all -- --check
 run_step gfpn-compare-render python3 -B -m unittest discover -s experiments/gfpn-compare/tests -p 'test_render.py'
 run_step aff3ct-ldpc-gaps-python python3 -m pytest -q experiments/aff3ct-ldpc-gaps
+# The optional native witness requires a staged executable and is skipped by
+# its unittest class when that executable is not supplied.
+run_step reference-benchmarks-self-tests env -u GF2_DENSE_SEED_PROBE python3 -B -m unittest discover -s benchmarks -p 'test_*.py'
 run_step repository-files-self-test python3 dev/scripts/repository_files_test.py
 run_step commit-subject-self-test python3 -B scripts/check-commit-subject.py --self-test
 run_step landing-check-self-test python3 -B scripts/check-landing.test.py
@@ -299,6 +302,18 @@ run_step cargo-features-self-test sh scripts/cargo-features.test.sh
 run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
+# These fixtures exercise benchmark wrappers and the window runner without
+# touching the host clock, host lock, or benchmark state.
+run_step bench-ccx1-flock-self-test bash dev/scripts/ccx1-bench-flock.test.sh
+run_step bench-window-runner-self-test bash dev/scripts/bench-window/run-window.test.sh
+run_step bench-criterion-wrapper-self-test bash dev/scripts/criterion-1.5x.test.sh
+run_step bench-ppc-compare-self-test bash dev/scripts/ppc-compare.test.sh
+run_step bench-smoke-campaign-self-test bash dev/scripts/smoke-campaign-arms.test.sh
+run_step bench-with-held-clock-self-test bash dev/scripts/with-held-clock.test.sh
+run_step bench-core-clock-self-test bash dev/scripts/gf2-core-clock.test.sh
+# Both build their fixture repositories under a temporary directory.
+run_step cargo-ci-pair-self-test python3 -B dev/scripts/cargo-ci-pair.test.py
+run_step content-anchor-self-test python3 -B dev/scripts/content_anchor_test.py
 
 if [ "$failed" -ne 0 ]; then
   echo "$summary"

@@ -521,11 +521,21 @@ static void bench_solve(const Field& F,
 }
 
 template <typename Field>
+static void dump_dense(const Field& F, const typename Field::Element* entries, size_t count) {
+    const auto p = static_cast<int64_t>(F.cardinality());
+    for (size_t i = 0; i < count; ++i) {
+        const auto value = static_cast<int64_t>(entries[i]);
+        rect_gemm_print_residue(value < 0 ? value + p : value, i == 0);
+    }
+    std::puts("");
+}
+
+template <typename Field>
 static void bench_charpoly(const Field& F,
                            const char* field_label,
                            size_t n,
                            uint64_t seed,
-                           int warmup, int iters, bool dense_cell_mode = false) {
+                           int warmup, int iters, bool dense_cell_mode = false, bool dump = false) {
     typename Field::Element_ptr A0 = FFLAS::fflas_new(F, n * n);
     typename Field::Element_ptr A  = FFLAS::fflas_new(F, n * n);
     fill_uniform(F, A0, n * n, seed);
@@ -549,8 +559,16 @@ static void bench_charpoly(const Field& F,
         // considers best for the (field, n) pair — matches the
         // canonical test-charpoly.C usage.
         FFPACK::CharPoly(R, charp, n, A, n, G, FFPACK::FfpackAuto);
+        if (dump) dump_dense(F, charp.data(), charp.size());
     };
 
+    if (dump) {
+        dump_dense(F, A0, n * n);
+        run_once();
+        FFLAS::fflas_delete(A0);
+        FFLAS::fflas_delete(A);
+        return;
+    }
     for (int i = 0; i < warmup; ++i) run_once();
 
     uint64_t total_ns = 0;
@@ -802,18 +820,20 @@ static const char* const dense_ops[] = {"pluq", "ref", "rref", "invert", "solve"
 
 template <typename Field>
 static int dense_cell(const Field& F, const char* label, const char* op,
-                      size_t n, uint64_t seed) {
+                      size_t n, uint64_t seed, bool dump) {
     if (std::strcmp(op, "pluq") == 0) {
+        if (dump) return 2;
         bench_pluq(F, label, n, "uniform", seed, 0, 1);
         return 0;
     }
     if (std::strcmp(op, "charpoly") == 0) {
-        bench_charpoly(F, label, n, seed, 0, 1, true);
+        bench_charpoly(F, label, n, seed, 0, 1, true, dump);
         return 0;
     }
     using Element = typename Field::Element;
     std::vector<Element> a(n * n);
     fill_uniform(F, a.data(), a.size(), seed);
+    if (dump) dump_dense(F, a.data(), a.size());
     uint64_t ns;
     if (std::strcmp(op, "invert") == 0) {
         std::vector<Element> inverse(n * n);
@@ -827,9 +847,11 @@ static int dense_cell(const Field& F, const char* label, const char* op,
             std::fprintf(stderr, "singular matrix for dense inversion\n");
             return 3;
         }
+        if (dump) dump_dense(F, inverse.data(), inverse.size());
     } else if (std::strcmp(op, "solve") == 0) {
         std::vector<Element> rhs(n);
         fill_uniform(F, rhs.data(), n, seed ^ 0xDEADBEEFCAFEBABEULL);
+        if (dump) dump_dense(F, rhs.data(), n);
         // Square fgesv solves A*x=b in place and reports rank. Solve's
         // return pointer is the same even when its singular branch exits.
         int info = 0;
@@ -841,6 +863,7 @@ static int dense_cell(const Field& F, const char* label, const char* op,
             std::fprintf(stderr, "singular matrix for dense solve\n");
             return 3;
         }
+        if (dump) dump_dense(F, rhs.data(), n);
     } else {
         std::vector<size_t> p(n), q(n);
         const uint64_t start = monotonic_ns();
@@ -853,9 +876,10 @@ static int dense_cell(const Field& F, const char* label, const char* op,
             FFPACK::getReducedEchelonForm(F, FFLAS::FflasUpper, n, n, rank, q.data(), a.data(), n);
         }
         ns = monotonic_ns() - start;
+        if (dump) dump_dense(F, a.data(), a.size());
     }
-    emit_csv("fflas-ffpack", op, label, n, n, n, "uniform", seed, ns,
-             static_cast<double>(n) * n * n * 1e9 / ns);
+    if (!dump) emit_csv("fflas-ffpack", op, label, n, n, n, "uniform", seed, ns,
+                        static_cast<double>(n) * n * n * 1e9 / ns);
     return 0;
 }
 
@@ -974,7 +998,7 @@ int main(int argc, char** argv) {
     int iters  = 5;
     bool smoke = false;
 
-    bool dense_list = false;
+    bool dense_list = false, dense_dump = false;
     const char* dense_op = nullptr;
     uint64_t dense_field = 0;
     size_t order = 0;
@@ -982,14 +1006,15 @@ int main(int argc, char** argv) {
     int dense_rc = 2;
     bool legacy_counts = false, seed_seen = false, valid_seed = true;
     auto dense_usage = [] {
-        std::fprintf(stderr, "expected --dense-list or --dense-cell OP FIELD_ID N [--seed UINT64]\n");
+        std::fprintf(stderr, "expected --dense-list or --dense-cell|--dense-smoke OP FIELD_ID N [--seed UINT64]\n");
         return 2;
     };
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--dense-list") == 0) {
             if (argc != 2) return dense_usage();
             dense_list = true;
-        } else if (std::strcmp(argv[i], "--dense-cell") == 0) {
+        } else if (std::strcmp(argv[i], "--dense-cell") == 0 || std::strcmp(argv[i], "--dense-smoke") == 0) {
+            dense_dump = std::strcmp(argv[i], "--dense-smoke") == 0;
             if (dense_op || argc - i < 4 ||
                 !dense_cell_parse(argv[i + 2], argv[i + 3], &dense_field, &order)) return dense_usage();
             for (auto op : dense_ops) {
@@ -1099,7 +1124,7 @@ int main(int argc, char** argv) {
                 std::printf("%s,%llu,%d\n", op, static_cast<unsigned long long>(F.cardinality()), DENSE_CELL_MAX_ORDER);
         } else if (dense_op) {
             if (dense_field == static_cast<uint64_t>(F.cardinality()))
-                dense_rc = dense_cell(F, label, dense_op, order, dense_seed);
+                dense_rc = dense_cell(F, label, dense_op, order, dense_seed, dense_dump);
         } else if (rect.field == 0) {
             run_field(F, label, master_seed ^ salt, warmup, iters,
                       dense_sizes, charpoly_sizes, minpoly_sizes,

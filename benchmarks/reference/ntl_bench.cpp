@@ -439,13 +439,41 @@ static int run_linear_cell(DenseOp op, const char* field, long n, uint64_t seed)
     }
 }
 
-static int run_dense_cell(const char* name, uint64_t field, size_t n, uint64_t seed) {
+static int dump_dense(DenseOp op, long n, uint64_t seed) {
+    NTL::mat_GF2E a, result;
+    fill_uniform(a, n, n, seed);
+    dump_matrix(a);
+    if (op == DenseOp::Ref) {
+        gauss(a);
+        dump_matrix(a);
+        return 0;
+    }
+    NTL::GF2E det;
+    if (op == DenseOp::Invert) {
+        inv(det, result, a);
+    } else {
+        NTL::vec_GF2E b, x;
+        fill_uniform_vec(b, n, seed ^ 0xDEADBEEFCAFEBABEULL);
+        result.SetDims(1, n);
+        result[0] = b;
+        dump_matrix(result);
+        solve(det, a, x, b);
+        if (!IsZero(det)) result[0] = x;
+    }
+    if (IsZero(det)) return 3;
+    dump_matrix(result);
+    return 0;
+}
+
+static int run_dense_cell(const char* name, uint64_t field, size_t n, uint64_t seed, bool dump) {
     for (const auto& entry : dense_operations) {
         if (std::strcmp(name, entry.name) || !dense_supported(entry.op, field)) continue;
         if (field == kGf2coreConwayM32) {
             init_gf2pow32();
+            if (dump) return dump_dense(entry.op, n, seed);
             return run_linear_cell<NTL::mat_GF2E>(entry.op, "GF(2^32)", n, seed);
         }
+        if (dump) return 2;
         zz_p::init(static_cast<long>(field));
         const char* label = rect_gemm_prime_label(field);
         if (entry.op == DenseOp::Charpoly) return bench_charpoly(label, n, seed, 0, 1);
@@ -464,7 +492,7 @@ int main(int argc, char** argv) {
     }
 
     RectGemm rect{};
-    bool dense_list = false, legacy_counts = false, seed_seen = false, valid_dense_seed = true;
+    bool dense_list = false, dense_dump = false, legacy_counts = false, seed_seen = false, valid_dense_seed = true;
     const char* dense_op = nullptr;
     uint64_t dense_field = 0;
     size_t dense_order = 0;
@@ -486,7 +514,8 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--dense-list") == 0) {
             if (dense_list) return 2;
             dense_list = true;
-        } else if (std::strcmp(argv[i], "--dense-cell") == 0) {
+        } else if (std::strcmp(argv[i], "--dense-cell") == 0 || std::strcmp(argv[i], "--dense-smoke") == 0) {
+            dense_dump = std::strcmp(argv[i], "--dense-smoke") == 0;
             if (dense_op || argc - i < 4 ||
                 !dense_cell_parse(argv[i + 2], argv[i + 3], &dense_field, &dense_order)) return 2;
             dense_op = argv[i + 1];
@@ -516,7 +545,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr,
                          "usage: ntl_bench [--seed N] [--warmup K] [--iters K] "
                          "[--smoke] [--large] [--gf2pow32-only] " GF2_RECT_GEMM_USAGE " "
-                         GF2_RECT_BINARY_GEMM_USAGE " [--dense-list | --dense-cell OP FIELD_ID N]\n");
+                         GF2_RECT_BINARY_GEMM_USAGE " [--dense-list | --dense-cell|--dense-smoke OP FIELD_ID N]\n");
             return 2;
         }
     }
@@ -532,7 +561,8 @@ int main(int argc, char** argv) {
                                     static_cast<unsigned long long>(field), DENSE_CELL_MAX_ORDER);
             return 0;
         }
-        const int status = run_dense_cell(dense_op, dense_field, dense_order, seed_seen ? master_seed : 0xC0FFEE);
+        const int status = run_dense_cell(
+            dense_op, dense_field, dense_order, seed_seen ? master_seed : DENSE_CELL_DEFAULT_SEED, dense_dump);
         if (status == 2) std::fprintf(stderr, "unsupported NTL dense cell\n");
         if (status == 3) std::fprintf(stderr, "seeded uniform input is singular\n");
         return status;

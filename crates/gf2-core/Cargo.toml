@@ -270,6 +270,11 @@ name = "fieldmatrix_gemm"
 harness = false
 required-features = ["rand", "simd"]
 
+[[bench]]
+name = "fieldmatrix_dense"
+harness = false
+required-features = ["simd"]
+
 # Issue `3d06224c` (story `cc5de315`) — Mersenne31 GEMM regression guard.
 # Single 256³ cell carved out from `fieldmatrix_gemm` so future bench-day
 # comparisons can isolate the Mersenne fast-path number without sweeping

@@ -217,10 +217,18 @@ An expired deadline reports `timeout_pending`. Qualification failures
 retain rows with status `qualification_failed` and skip measurement.
 The launcher confirms removal of every container with separate bounded
 control calls. The summary gives counts by status and measurement exits
-1 whenever a selected timing row has a status other than `ok`.
+1 on a timeout, singular input, qualification failure or driver failure.
 
-Order-4096 dense cells time one native call and distinguish REF from
-RREF. An independent `dense_seed` executable selects the seed before
+Order-4096 dense cells time one call and distinguish REF from RREF.
+The host-side `fieldmatrix_dense` benchmark uses the same one-worker
+environment, affinity and monotonic wall clock as the native drivers.
+It prepares the seeded inputs before starting the timer and includes
+the cost of the outputs returned by each gf2 API, including the
+transforms returned by `FieldMatrix::row_echelon` and `FieldMatrix::rref`.
+The GF(2) arm uses packed inversion and RREF and solves with
+`FieldMatrix<Fp<2>>`.
+
+An independent `dense_seed` executable selects the timing seed for
 inversion and solve, once per field and shape. It uses the common
 row-major stream and residue basis, checks rank, and increments the
 seed modulo $2^{64}$ until the matrix has full rank. Those operations
@@ -229,9 +237,18 @@ use the initial seed. `--seed` overrides the initial `0xC0FFEE`.
 The seed probe has its own setup deadline of at least 600 seconds
 and runs outside the measurement allowance. Drivers receive the
 effective seed explicitly. A driver disagreement reports `singular`.
-The dense list includes any source exclusions with their host,
-budget and algorithmic order. LinBox dense rows call its interface to
-FFPACK.
+
+Before timing, gf2 and a native reference dump their seeded inputs and
+results at reduced order. The launcher compares the residues exactly
+and compares REF results by their canonical row space after checking
+echelon form. FFLAS qualifies prime fields, FLINT qualifies minimal
+polynomials, M4RI and M4RIE qualify their binary fields, and NTL
+qualifies GF(2³²). These drivers must be available to qualify the
+corresponding gf2 cells, even when a filter omits their timings.
+The plan and CSV report missing gf2 operations as `unsupported` with a
+reason. The gf2 ratio uses the fastest selected reference when every
+selected reference for that pair reports a time. LinBox dense rows
+call its interface to FFPACK.
 
 ### Staging and verification
 
@@ -244,14 +261,16 @@ use `bash benchmarks/run.sh --skip-fflas --skip-m4ri --skip-ntl`.
 ./scripts/cargo-ci.sh
 rust_exe=$(cargo bench --locked -p gf2-core --bench fieldmatrix_gemm --no-run --message-format=json |
     python3 -c 'import json,sys; print([item["executable"] for item in map(json.loads, sys.stdin) if item.get("executable") and item["target"]["name"] == "fieldmatrix_gemm"][-1])')
-bash benchmarks/stage-reference-window.sh "$GF2_RECT_STAGE" "$rust_exe"
-image=$(podman image inspect --format '{{.Id}}' "${GF2_BENCH_TAG:-gf2-bench:ref}")
+dense_exe=$(cargo bench --locked -p gf2-core --bench fieldmatrix_dense --no-run --message-format=json |
+    python3 -c 'import json,sys; print([item["executable"] for item in map(json.loads, sys.stdin) if item.get("executable") and item["target"]["name"] == "fieldmatrix_dense"][-1])')
+bash benchmarks/stage-reference-window.sh "$GF2_RECT_STAGE" "$rust_exe" "$dense_exe"
+image=$(cat "$GF2_RECT_STAGE/image-id.txt")
 GF2_DENSE_SEED_PROBE="$GF2_RECT_STAGE/dense_seed" GF2_REFERENCE_IMAGE="$image" \
     python3 -B -m unittest discover -s benchmarks -p 'test_reference_window.py'
 bash benchmarks/reference-window.sh --list --staged "$GF2_RECT_STAGE" --image "$image"
 bash benchmarks/reference-window.sh --check --staged "$GF2_RECT_STAGE" --image "$image"
 bash benchmarks/reference-window.sh --dense-list --budget 600 --staged "$GF2_RECT_STAGE" --image "$image" \
-    --cell fflas,flint,linbox,ntl:invert,solve:7
+    --cell '*:invert,solve:7'
 ```
 
 The CI gate checks formatting, lint, the workspace test build and the
@@ -260,7 +279,9 @@ The unit suite checks filtering, output metadata and the native seed
 probe. The rectangle list shows both widths for each field and prints a
 budget per entry point. Rectangle qualification reports zero failed
 rows when the seeded inputs and every product entry agree. The dense
-list gives eight commands with one common advanced GF(7) seed.
+list gives one common advanced GF(7) seed for both operations across the
+selected drivers. Use `--gf2-dense` to supply the Rust dense driver
+outside the staging directory.
 
 ## Gate coverage
 
