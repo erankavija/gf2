@@ -170,6 +170,17 @@ mod tests {
     #[test]
     #[ignore = "external: requires two HIP devices"]
     fn cleanup_uses_the_launch_device_and_restores_the_callers_device() {
+        let mut device_count = 0;
+        // SAFETY: `device_count` is a valid writable out-pointer.
+        crate::check_hip(
+            unsafe { crate::ffi::hip_device_get_count(&mut device_count) },
+            "hipGetDeviceCount",
+        )
+        .expect("query HIP device count");
+        if device_count < 2 {
+            eprintln!("skipped: {device_count} HIP device(s), this test needs two");
+            return;
+        }
         let _guard = seam::lock_retention_tests();
         with_test_devices(Default::default(), || {
             let _ambient = DefaultStream::select(1).unwrap();
