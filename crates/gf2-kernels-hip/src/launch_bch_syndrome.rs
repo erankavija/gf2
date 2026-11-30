@@ -206,6 +206,9 @@ impl GpuBchSyndrome {
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or synchronization
     /// failure.
+    /// A failed device wait retains pending default-stream storage for the life of the
+    /// process. Later default-stream submissions and device waits on that device return
+    /// the saved cause.
     ///
     /// # Panics
     ///
@@ -236,39 +239,42 @@ impl GpuBchSyndrome {
             batch * self.words_per_frame
         );
 
-        self.d_coeffs.copy_from_host(coeff_streams)?;
+        let device = crate::host::DefaultStream::select(self.device_id)?;
+        let operands = [
+            self.d_coeffs.owner(),
+            self.d_points.owner(),
+            self.d_log.owner(),
+            self.d_exp.owner(),
+            self.d_syndromes.owner(),
+        ];
+        device.run(operands, || {
+            self.d_coeffs.copy_from_host(coeff_streams)?;
 
-        // SAFETY: all device pointers were allocated in `new` sized for
-        // `max_batch` frames; `batch <= max_batch` and
-        // `coeff_streams.len() == batch * words_per_frame` (both asserted). The
-        // kernel reads the leading `batch * words_per_frame` coeff words, the
-        // `2t` points, and the field tables, and writes the leading
-        // `batch * 2t` syndrome elements. The null stream is the default stream.
-        check_hip(
-            unsafe {
-                ffi::launch_bch_syndrome(
-                    self.d_coeffs.as_ptr() as *const u64,
-                    self.d_points.as_ptr() as *const u16,
-                    self.d_log.as_ptr() as *const u16,
-                    self.d_exp.as_ptr() as *const u16,
-                    self.d_syndromes.as_mut_ptr() as *mut u16,
-                    self.n as i32,
-                    self.two_t as i32,
-                    self.words_per_frame as i32,
-                    self.order,
-                    batch as i32,
-                    ptr::null_mut(),
-                )
-            },
-            "launch_bch_syndrome",
-        )?;
-
-        // SAFETY: hipDeviceSynchronize blocks until the default-stream launch
-        // above completes; no preconditions.
-        check_hip(
-            unsafe { ffi::hip_device_synchronize() },
-            "hipDeviceSynchronize",
-        )?;
+            // SAFETY: all device pointers were allocated in `new` sized for
+            // `max_batch` frames; `batch <= max_batch` and
+            // `coeff_streams.len() == batch * words_per_frame` (both asserted). The
+            // kernel reads the leading `batch * words_per_frame` coeff words, the
+            // `2t` points, and the field tables, and writes the leading
+            // `batch * 2t` syndrome elements. The null stream is the default stream.
+            check_hip(
+                unsafe {
+                    ffi::launch_bch_syndrome(
+                        self.d_coeffs.as_ptr() as *const u64,
+                        self.d_points.as_ptr() as *const u16,
+                        self.d_log.as_ptr() as *const u16,
+                        self.d_exp.as_ptr() as *const u16,
+                        self.d_syndromes.as_mut_ptr() as *mut u16,
+                        self.n as i32,
+                        self.two_t as i32,
+                        self.words_per_frame as i32,
+                        self.order,
+                        batch as i32,
+                        ptr::null_mut(),
+                    )
+                },
+                "launch_bch_syndrome",
+            )
+        })?;
 
         let mut out = vec![0u16; batch * self.two_t];
         self.d_syndromes.copy_to_host(&mut out)?;
@@ -282,6 +288,9 @@ impl GpuBchSyndrome {
 /// # Errors
 ///
 /// Returns [`HipError`] on device allocation, memcpy, launch, or sync failure.
+/// A failed device wait retains pending default-stream storage for the life of the
+/// process. Later default-stream submissions and device waits on that device return
+/// the saved cause.
 ///
 /// # Panics
 ///
@@ -304,40 +313,47 @@ pub fn gf_mul_device_batch(
         return Ok(Vec::new());
     }
 
+    let device = crate::host::DefaultStream::select(device_id)?;
+    drop(device.target().state().admit()?);
     let d_log = DeviceBuffer::<u16>::new(tables.log.len(), device_id)?;
-    d_log.copy_from_host(&tables.log)?;
     let d_exp = DeviceBuffer::<u16>::new(tables.exp.len(), device_id)?;
-    d_exp.copy_from_host(&tables.exp)?;
     let d_a = DeviceBuffer::<u16>::new(count, device_id)?;
-    d_a.copy_from_host(a)?;
     let d_b = DeviceBuffer::<u16>::new(count, device_id)?;
-    d_b.copy_from_host(b)?;
     let d_out = DeviceBuffer::<u16>::new(count, device_id)?;
 
-    // SAFETY: all five device buffers were just allocated (`d_a`/`d_b`/`d_out`
-    // sized `count`, the tables sized to their slices). The kernel reads the
-    // `count` operands and tables and writes `count` products. Null = default
-    // stream.
-    check_hip(
-        unsafe {
-            ffi::launch_gf_mul_test(
-                d_a.as_ptr() as *const u16,
-                d_b.as_ptr() as *const u16,
-                d_log.as_ptr() as *const u16,
-                d_exp.as_ptr() as *const u16,
-                d_out.as_mut_ptr() as *mut u16,
-                tables.order,
-                count as i32,
-                ptr::null_mut(),
-            )
-        },
-        "launch_gf_mul_test",
-    )?;
-    // SAFETY: blocks until the default-stream launch completes; no preconditions.
-    check_hip(
-        unsafe { ffi::hip_device_synchronize() },
-        "hipDeviceSynchronize",
-    )?;
+    let operands = [
+        d_a.owner(),
+        d_b.owner(),
+        d_log.owner(),
+        d_exp.owner(),
+        d_out.owner(),
+    ];
+    device.run(operands, || {
+        d_log.copy_from_host(&tables.log)?;
+        d_exp.copy_from_host(&tables.exp)?;
+        d_a.copy_from_host(a)?;
+        d_b.copy_from_host(b)?;
+
+        // SAFETY: all five device buffers were just allocated (`d_a`/`d_b`/`d_out`
+        // sized `count`, the tables sized to their slices). The kernel reads the
+        // `count` operands and tables and writes `count` products. Null = default
+        // stream.
+        check_hip(
+            unsafe {
+                ffi::launch_gf_mul_test(
+                    d_a.as_ptr() as *const u16,
+                    d_b.as_ptr() as *const u16,
+                    d_log.as_ptr() as *const u16,
+                    d_exp.as_ptr() as *const u16,
+                    d_out.as_mut_ptr() as *mut u16,
+                    tables.order,
+                    count as i32,
+                    ptr::null_mut(),
+                )
+            },
+            "launch_gf_mul_test",
+        )
+    })?;
 
     let mut out = vec![0u16; count];
     d_out.copy_to_host(&mut out)?;
@@ -353,6 +369,22 @@ const _: fn() = || {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn syndromes_wait_on_every_exit() {
+        crate::host::completion::seam::check_device_launch("launch_bch_syndrome", 5, 0, || {
+            let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
+            GpuBchSyndrome::new(&tables, &[1, 1], 1, 1, 1, 0)?.evaluate_batch(&[1], 1)
+        });
+    }
+
+    #[test]
+    fn products_wait_on_every_exit() {
+        crate::host::completion::seam::check_device_launch("launch_gf_mul_test", 5, 0, || {
+            let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
+            gf_mul_device_batch(&tables, &[1], &[1], 0)
+        });
+    }
 
     #[test]
     fn test_field_tables_accessors() {

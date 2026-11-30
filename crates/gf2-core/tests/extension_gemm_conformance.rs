@@ -25,12 +25,14 @@ use gf2_core::field::panel_gemm::{
     structural_min_volume, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
     PanelWorkspace,
 };
+use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
     QuotientField,
 };
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 #[allow(unused_imports)]
 use gf2_core::{gfp, gfpn};
 
@@ -84,6 +86,20 @@ fn coordinate<const P: u64>(seed: u64) -> Fp<P> {
     }
 }
 
+fn prime_schoolbook<const P: u64>(
+    a: &FieldMatrix<Fp<P>>,
+    b: &FieldMatrix<Fp<P>>,
+) -> FieldMatrix<Fp<P>> {
+    let mut expected = FieldMatrix::new(a.rows(), b.cols(), Fp::zero());
+    for i in 0..a.rows() {
+        for j in 0..b.cols() {
+            let value = (0..a.cols()).fold(Fp::zero(), |acc, t| acc + a.get(i, t) * b.get(t, j));
+            expected.set(i, j, value);
+        }
+    }
+    expected
+}
+
 fn prime_gemm_boundaries<const P: u64>() {
     #[cfg(feature = "simd")]
     use gf2_core::gfp::simd_ops::{
@@ -101,13 +117,7 @@ fn prime_gemm_boundaries<const P: u64>() {
                     b.set(i, j, coordinate((i * n + j) as u64));
                 }
             }
-            let mut expected = FieldMatrix::new(m, n, Fp::zero());
-            for i in 0..m {
-                for j in 0..n {
-                    let value = (0..k).fold(Fp::zero(), |acc, t| acc + a.get(i, t) * b.get(t, j));
-                    expected.set(i, j, value);
-                }
-            }
+            let expected = prime_schoolbook(&a, &b);
             #[cfg(feature = "simd")]
             reset_last_executed_prime_gemm_route();
             let product = gemm(&a, &b);
@@ -132,85 +142,70 @@ fn byte_lane_conversion_matches_scalar() {
     prime_gemm_boundaries::<7>();
 }
 
-fn prime_byte_lane_products<const P: u64>() {
-    use gf2_core::field::FieldVec;
-    use gf2_core::gfp::simd_ops::try_canonical_byte_lane_gemm;
+const fn chunk_boundary_depths(cap: usize) -> [usize; 3] {
+    [cap, cap + 1, 3 * cap]
+}
+
+const REDUCED_BYTE_LANE_CHUNK: usize = 32;
+
+fn byte_lane_inner_dimensions<const P: u64>() -> [usize; 3] {
+    let cap = (u32::MAX as u64 / ((P - 1) * (P - 1))) as usize;
+    chunk_boundary_depths(cap)
+}
+
+fn prime_gemm_long_boundaries<const P: u64>() {
     #[cfg(feature = "simd")]
     use gf2_core::gfp::simd_ops::{
-        last_executed_prime_gemm_route, reset_last_executed_prime_gemm_route,
-        set_route_c_gf251_enabled, PrimeGemmRoute,
+        last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
+        PrimeGemmRoute,
     };
 
-    let byte_lane = gf2_kernels_simd::fp_small::detect().is_some();
-    #[cfg(feature = "simd")]
-    let u8_panel = P == 251 && gf2_kernels_simd::fp_small_panel::detect().is_some();
-    #[cfg(feature = "simd")]
-    let _route_switch_guard = (P == 251).then(|| {
-        GF251_ROUTE_SWITCH_MUTEX
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-    });
-    let zero = Fp::<P>::zero();
-    for m in [3, 5] {
-        for k in [31, 32, 33, 63, 64, 65] {
-            for n in [1, 8, 32, 63, 64, 65] {
-                let a = matrix(m, k, 11, &zero, &coordinate::<P>);
-                let b = matrix(k, n, 29, &zero, &coordinate::<P>);
-                let mut expected = FieldMatrix::new(m, n, zero);
-                for i in 0..m {
-                    for j in 0..n {
-                        let sum: u64 = (0..k)
-                            .map(|t| a.get(i, t).value() * b.get(t, j).value())
-                            .sum();
-                        expected.set(i, j, Fp::new(sum % P));
-                    }
-                }
-                #[cfg(feature = "simd")]
-                reset_last_executed_prime_gemm_route();
-                let product = gemm(&a, &b);
-                assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
-                if n == 1 {
-                    let x = FieldVec::from((0..k).map(|t| b.get(t, 0)).collect::<Vec<_>>());
-                    let y = a.matvec(&x);
-                    for i in 0..m {
-                        assert_eq!(y[i], expected.get(i, 0), "Fp<{P}>, matvec {m}×{k}");
-                    }
-                }
-                #[cfg(feature = "simd")]
+    let minus_one = Fp::<P>::new(P - 1);
+    let m = 4;
+    for k in byte_lane_inner_dimensions::<P>() {
+        let a = FieldMatrix::new(m, k, minus_one);
+        for n in [1, 4] {
+            let b = FieldMatrix::new(k, n, minus_one);
+            let expected = FieldMatrix::new(m, n, Fp::new(k as u64 % P));
+            #[cfg(feature = "simd")]
+            reset_last_executed_prime_gemm_route();
+            assert_eq!(gemm(&a, &b), expected, "Fp<{P}>, shape {m}×{k}×{n}");
+            #[cfg(feature = "simd")]
+            {
+                let route = prime_gemm_route::<P>(m, k, n);
                 assert_eq!(
                     last_executed_prime_gemm_route(),
-                    byte_lane.then_some(PrimeGemmRoute::ByteLaneBaseline),
-                    "Fp<{P}>, shape {m}×{k}×{n}"
+                    (route != PrimeGemmRoute::Deferred).then_some(route)
                 );
-                if byte_lane {
-                    let a_flat: Vec<_> = (0..m).flat_map(|i| a.row(i).iter().copied()).collect();
-                    let b_t = b.transpose();
-                    let b_t_flat: Vec<_> =
-                        (0..n).flat_map(|j| b_t.row(j).iter().copied()).collect();
-                    let mut canonical = vec![Fp::new(1); m * n];
-                    assert!(try_canonical_byte_lane_gemm(
-                        &a_flat,
-                        &b_t_flat,
-                        m,
-                        k,
-                        n,
-                        &mut canonical
-                    ));
-                    for (i, row) in canonical.chunks_exact(n).enumerate() {
-                        assert_eq!(product.row(i), row, "Fp<{P}>, shape {m}×{k}×{n}, row {i}");
+            }
+        }
+    }
+}
+
+fn prime_gemm_reduced_chunk_boundaries<const P: u64>() {
+    let chunk = REDUCED_BYTE_LANE_CHUNK;
+    let minus_one = Fp::<P>::new(P - 1);
+    for k in chunk_boundary_depths(chunk) {
+        let a = FieldMatrix::new(4, k, minus_one);
+        for n in [1, 4] {
+            let b = FieldMatrix::new(k, n, minus_one);
+            let expected = prime_schoolbook(&a, &b);
+            assert_eq!(gemm(&a, &b), expected, "Fp<{P}>, shape 4×{k}×{n}");
+
+            #[cfg(feature = "simd")]
+            if let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() {
+                let row = vec![(P - 1) as u8; k];
+                let bt = vec![(P - 1) as u8; k * n];
+                for i in 0..4 {
+                    let mut out = [P as u8; 4];
+                    row_panel(&row, &bt, k, n, P as u8, chunk, &mut out[..n]);
+                    for (j, &value) in out[..n].iter().enumerate() {
+                        assert_eq!(
+                            u64::from(value),
+                            expected.get(i, j).value(),
+                            "Fp<{P}>, k={k}, n={n}, i={i}, j={j}"
+                        );
                     }
-                }
-                #[cfg(feature = "simd")]
-                if u8_panel {
-                    reset_last_executed_prime_gemm_route();
-                    set_route_c_gf251_enabled(true);
-                    let paneled = gemm(&a, &b);
-                    set_route_c_gf251_enabled(false);
-                    assert_eq!(
-                        last_executed_prime_gemm_route(),
-                        Some(PrimeGemmRoute::U8Panel)
-                    );
-                    assert_eq!(paneled, expected, "Fp<{P}>, u8 panel {m}×{k}×{n}");
                 }
             }
         }
@@ -218,77 +213,344 @@ fn prime_byte_lane_products<const P: u64>() {
 }
 
 #[test]
-fn byte_lane_montgomery_product_matches_canonical_and_schoolbook() {
-    prime_byte_lane_products::<7>();
-    prime_byte_lane_products::<31>();
-    prime_byte_lane_products::<251>();
-    prime_byte_lane_products::<3>(); // R mod 3 == 1
+fn byte_lane_prime_gemm_reduced_chunk_boundaries() {
+    prime_gemm_reduced_chunk_boundaries::<3>();
+    prime_gemm_reduced_chunk_boundaries::<5>();
+    prime_gemm_reduced_chunk_boundaries::<7>();
+    prime_gemm_reduced_chunk_boundaries::<17>();
+    prime_gemm_reduced_chunk_boundaries::<241>();
+    prime_gemm_reduced_chunk_boundaries::<251>();
+}
+
+#[test]
+fn byte_lane_prime_gemm_long_inner_dimensions() {
+    prime_gemm_long_boundaries::<251>();
+    prime_gemm_long_boundaries::<241>();
+
+    #[cfg(feature = "simd")]
+    {
+        use gf2_core::gfp::simd_ops::{set_route_a_gf251_enabled, set_route_c_gf251_enabled};
+
+        set_route_c_gf251_enabled(true);
+        prime_gemm_long_boundaries::<251>();
+        set_route_c_gf251_enabled(false);
+        set_route_a_gf251_enabled(true);
+        prime_gemm_long_boundaries::<251>();
+        set_route_a_gf251_enabled(false);
+    }
+}
+
+fn small_prime_matvec_boundaries<const P: u64>(depths: [usize; 3]) {
+    let minus_one = Fp::<P>::new(P - 1);
+    for k in depths {
+        let x = FieldVec::from(vec![minus_one; k]);
+        for m in [1, 4] {
+            let a = FieldMatrix::new(m, k, minus_one);
+            let expected = [Fp::new(k as u64 % P); 4];
+            assert_eq!(a.matvec(&x).as_slice(), &expected[..m], "shape {m}×{k}");
+            let rows = vec![minus_one; m * k];
+            if let Some(packed) = Fp::<P>::try_prepack_matvec(&rows, m, k) {
+                let mut out = [Fp::zero(); 4];
+                packed.matvec(x.as_slice(), &mut out[..m]);
+                assert_eq!(out[..m], expected[..m], "packed shape {m}×{k}");
+            }
+            #[cfg(feature = "simd")]
+            if let Some(row_panel) = gf2_kernels_simd::fp_small::detect_row_panel_with_chunk() {
+                let x_bytes = vec![(P - 1) as u8; k];
+                let packed_rows = vec![(P - 1) as u8; m * k];
+                let mut out = [0; 4];
+                row_panel(
+                    &x_bytes,
+                    &packed_rows,
+                    k,
+                    m,
+                    P as u8,
+                    depths[0],
+                    &mut out[..m],
+                );
+                assert_eq!(
+                    out[..m],
+                    [(k as u64 % P) as u8; 4][..m],
+                    "Fp<{P}>, shape {m}×{k}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn small_prime_matvec_long_inner_dimensions() {
+    small_prime_matvec_boundaries::<241>(byte_lane_inner_dimensions::<241>());
+    small_prime_matvec_boundaries::<251>(byte_lane_inner_dimensions::<251>());
+}
+
+#[test]
+fn small_prime_matvec_reduced_chunk_boundaries() {
+    let depths = chunk_boundary_depths(REDUCED_BYTE_LANE_CHUNK);
+    small_prime_matvec_boundaries::<3>(depths);
+    small_prime_matvec_boundaries::<5>(depths);
+    small_prime_matvec_boundaries::<7>(depths);
+    small_prime_matvec_boundaries::<17>(depths);
+    small_prime_matvec_boundaries::<241>(depths);
+    small_prime_matvec_boundaries::<251>(depths);
+}
+
+struct Fp251NegOne;
+impl ExtConfig for Fp251NegOne {
+    type BaseField = Fp<251>;
+    const NON_RESIDUE: Fp<251> = Fp::new(250);
+}
+
+#[test]
+fn extension_panels_cross_the_byte_lane_bound() {
+    type F = QuadraticExt<Fp251NegOne>;
+    let k = byte_lane_inner_dimensions::<251>()[2];
+    let value = F::new(Fp::new(250), Fp::new(250));
+    // (−1 − t)² = 2t for t² = −1.
+    let a = FieldMatrix::new(1, k, value);
+    for n in [1, 4] {
+        let b = FieldMatrix::new(k, n, value);
+        let expected = FieldMatrix::new(1, n, F::new(Fp::zero(), Fp::new(2 * k as u64 % 251)));
+        for threshold in [
+            PanelThreshold::Karatsuba,
+            PanelThreshold::EvaluationInterpolation,
+        ] {
+            assert_eq!(
+                gemm_with_panel_threshold(&a, &b, threshold),
+                expected,
+                "{threshold:?}, n={n}"
+            );
+        }
+    }
 }
 
 #[cfg(feature = "simd")]
 #[test]
-fn gf251_route_switches_change_executed_rectangular_route_and_match_oracle() {
+fn f64_cascade_crosses_maximum_chunk_cap() {
+    use gf2_kernels_simd::fp_medium_f64::{detect, K_CHUNK_CAP_MAX};
+
+    let Some(fns) = detect() else { return };
+    let p = 65_521;
+    let k = K_CHUNK_CAP_MAX + 1;
+    let input = vec![f64::from(p - 1); k];
+    let mut out = [0];
+    (fns.batch_gemm_fn)(&input, &input, 1, k, 1, p, K_CHUNK_CAP_MAX, &mut out);
+    assert_eq!(usize::from(out[0]), k % usize::from(p));
+}
+
+#[cfg(feature = "tuning-profile")]
+#[test]
+fn mersenne31_legacy_profile_uses_auto() {
+    let profile = support::prepared_core_json(r#"{"gemm":{"winograd_min_dim":128}}"#).unwrap();
+    assert_eq!(
+        profile
+            .section::<CoreTuning>()
+            .unwrap()
+            .unwrap()
+            .section
+            .gemm()
+            .skinny_output(),
+        SkinnyOutputGemm::default()
+    );
+}
+
+fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
+    #[cfg(all(feature = "simd", not(verify_lean)))]
     use gf2_core::gfp::simd_ops::{
-        last_executed_prime_gemm_route, reset_last_executed_prime_gemm_route,
-        set_route_a_gf251_enabled, set_route_c_gf251_enabled, PrimeGemmRoute,
+        last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
+        PrimeGemmRoute,
+    };
+    use gf2_kernels_simd::mersenne::{M31_GEMM_FOLD_GROUP, M31_GEMM_ROWS, M31_GEMM_STRIP};
+
+    type F = Fp<M31>;
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_skinny_output(options);
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+
+    let caches = tuning::host_caches();
+    let strip = M31_GEMM_STRIP;
+    let fold = M31_GEMM_FOLD_GROUP;
+    let rows = M31_GEMM_ROWS;
+    let packed_strip_bytes = size_of::<u32>() * strip;
+    let output_bytes = 2 * rows * packed_strip_bytes;
+    let depth_bytes = size_of::<u32>() * (strip + rows);
+    let slab_bytes = options
+        .slab_bytes
+        .map_or(caches.l1d / 2, |bytes| bytes.get());
+    let depth_cap = slab_bytes.saturating_sub(output_bytes) / depth_bytes;
+    let slab = depth_cap / fold * fold;
+    let max_cols = (caches.l1d / 2) / (fold * strip * size_of::<F>()) * strip;
+    let packed_right_bytes = |k: usize, n: usize| packed_strip_bytes * k * n.div_ceil(strip);
+    let avx2 = cfg!(all(feature = "simd", not(verify_lean)))
+        && gf2_kernels_simd::mersenne::detect().is_some();
+    let blocked = |m: usize, k: usize, n: usize| {
+        avx2 && m > 0
+            && k > 0
+            && n > 0
+            && if k < fold { k <= depth_cap } else { slab > 0 }
+            && match options.route {
+                SkinnyOutputRoute::Auto => {
+                    let budget = options.max_bytes.map_or(caches.l2 / 2, |bytes| bytes.get());
+                    let width = options.max_cols.map_or(max_cols, |cols| cols.get());
+                    m >= rows
+                        && k >= fold
+                        && n >= strip
+                        && n <= width
+                        && packed_right_bytes(k, n) <= budget
+                }
+                SkinnyOutputRoute::Baseline => false,
+                SkinnyOutputRoute::ForceSkinny => true,
+            }
+    };
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    let expected_route = |m, k, n| {
+        if blocked(m, k, n) {
+            PrimeGemmRoute::Mersenne31RowMajor
+        } else if avx2 && m > 0 && k > 0 && n > 0 {
+            PrimeGemmRoute::Mersenne31Dot
+        } else {
+            PrimeGemmRoute::Deferred
+        }
     };
 
-    // The measured window rectangle 1024 x 1024 x 8.
-    const M: usize = 1024;
-    const K: usize = 1024;
-    const N: usize = 8;
-
-    let _switch_guard = GF251_ROUTE_SWITCH_MUTEX
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    set_route_a_gf251_enabled(false);
-    set_route_c_gf251_enabled(false);
-    let _restore_switches = RestoreGf251RouteSwitches;
-
-    if gf2_kernels_simd::fp_small::detect().is_none() {
-        return;
+    let mixed = |seed: u64| match seed % 5 {
+        0 => F::zero(),
+        1 => F::one(),
+        2 => F::new(M31 - 1),
+        3 => F::new(M31 - 2),
+        _ => coordinate(seed),
+    };
+    let check = |a: FieldMatrix<F>, b: FieldMatrix<F>| {
+        let (m, k) = a.shape();
+        let n = b.cols();
+        let expected = prime_schoolbook(&a, &b);
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        reset_last_executed_prime_gemm_route();
+        let product = gemm(&a, &b);
+        assert_eq!(product.shape(), (m, n));
+        assert_eq!(product, expected, "shape {m}×{k}×{n}, {options:?}");
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        {
+            let route = expected_route(m, k, n);
+            assert_eq!(prime_gemm_route::<M31>(m, k, n), route);
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                (route != PrimeGemmRoute::Deferred).then_some(route),
+                "shape {m}×{k}×{n}, {options:?}"
+            );
+        }
+        for i in 0..m {
+            for j in 0..n {
+                assert!(product.get(i, j).value() < M31);
+            }
+        }
+    };
+    for n in [0usize, 1, 8, 32, 63, 64, 65] {
+        for k in [
+            0,
+            1,
+            3,
+            4,
+            5,
+            63,
+            64,
+            65,
+            slab.saturating_sub(1),
+            slab,
+            slab + 1,
+        ] {
+            let minus_one = F::new(M31 - 1);
+            check(
+                FieldMatrix::new(3, k, minus_one),
+                FieldMatrix::new(k, n, minus_one),
+            );
+            check(
+                matrix(3, k, 5, &F::zero(), &mixed),
+                matrix(k, n, 6, &F::zero(), &mixed),
+            );
+        }
+        check(
+            FieldMatrix::identity(9),
+            matrix(9, n, 7, &F::zero(), &mixed),
+        );
+        check(
+            FieldMatrix::zeros(3, 5),
+            matrix(5, n, 12, &F::zero(), &mixed),
+        );
+        check(
+            matrix(0, 4, 8, &F::zero(), &mixed),
+            matrix(4, n, 9, &F::zero(), &mixed),
+        );
+        check(
+            matrix(1, 5, 10, &F::zero(), &mixed),
+            matrix(5, n, 11, &F::zero(), &mixed),
+        );
     }
 
-    let zero = Fp::<251>::zero();
-    let a = matrix(M, K, 0x251a, &zero, &coordinate::<251>);
-    let b = matrix(K, N, 0x251b, &zero, &coordinate::<251>);
-    let mut expected = FieldMatrix::new(M, N, zero);
-    for i in 0..M {
-        for j in 0..N {
-            let sum: u64 = (0..K)
-                .map(|t| a.get(i, t).value() * b.get(t, j).value())
-                .sum();
-            expected.set(i, j, Fp::new(sum % 251));
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    for n in [8, 32, 1024] {
+        assert_eq!(
+            prime_gemm_route::<M31>(1024, 1024, n),
+            expected_route(1024, 1024, n)
+        );
+    }
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    if options == SkinnyOutputGemm::default() && avx2 {
+        // Keep the minimum shape and the L2 footprint from deciding the edge cases.
+        if max_cols > strip
+            && slab >= fold
+            && packed_right_bytes(fold, max_cols + 1) <= caches.l2 / 2
+        {
+            let a = matrix(rows, fold, 5, &F::zero(), &mixed);
+            for (n, route) in [
+                (max_cols - 1, PrimeGemmRoute::Mersenne31RowMajor),
+                (max_cols, PrimeGemmRoute::Mersenne31RowMajor),
+                (max_cols + 1, PrimeGemmRoute::Mersenne31Dot),
+            ] {
+                check(a.clone(), matrix(fold, n, 6, &F::zero(), &mixed));
+                assert_eq!(last_executed_prime_gemm_route(), Some(route), "{n} columns");
+            }
+        }
+
+        let left = FieldMatrix::new(1024, 1024, F::one());
+        for n in [8, 32] {
+            let right = FieldMatrix::new(1024, n, F::one());
+            reset_last_executed_prime_gemm_route();
+            assert_eq!(gemm(&left, &right), FieldMatrix::new(1024, n, F::new(1024)));
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                Some(expected_route(1024, 1024, n))
+            );
         }
     }
 
-    let run_and_observe = || {
-        reset_last_executed_prime_gemm_route();
-        let product = gemm(&a, &b);
-        let route = last_executed_prime_gemm_route()
-            .expect("gemm did not report its executed prime-field route");
-        (product, route)
-    };
-
-    let (baseline, baseline_route) = run_and_observe();
-    assert_eq!(baseline_route, PrimeGemmRoute::ByteLaneBaseline);
-    assert_eq!(baseline, expected);
-
-    if gf2_kernels_simd::fp_small_f32::detect().is_some() {
-        set_route_a_gf251_enabled(true);
-        let (product, route) = run_and_observe();
-        set_route_a_gf251_enabled(false);
-        assert_eq!(route, PrimeGemmRoute::F32CascadeTabled);
-        assert_eq!(product, expected, "route A");
+    // Full-size squares that `Auto` admits on a 32 KiB L1d / 512 KiB L2 host.
+    for side in [128, 256] {
+        check(
+            matrix(side, side, 13, &F::zero(), &mixed),
+            matrix(side, side, 14, &F::zero(), &mixed),
+        );
     }
 
-    if gf2_kernels_simd::fp_small_panel::detect().is_some() {
-        set_route_c_gf251_enabled(true);
-        let (product, route) = run_and_observe();
-        set_route_c_gf251_enabled(false);
-        assert_eq!(route, PrimeGemmRoute::U8Panel);
-        assert_eq!(product, expected, "route C");
-    }
+    let blocked = blocked(3, 4, 8);
+    let mut out = [F::new(9); 3 * 8];
+    assert!(!F::try_simd_gemm_row_major(
+        &[F::one(); 3 * 4 - 1],
+        &[F::one(); 4 * 8],
+        3,
+        4,
+        8,
+        &mut out
+    ));
+    assert_eq!(out, [F::new(9); 3 * 8]);
+    assert_eq!(
+        F::try_simd_gemm_row_major(&[F::one(); 3 * 4], &[F::one(); 4 * 8], 3, 4, 8, &mut out),
+        blocked
+    );
+    assert_eq!(out, [F::new(if blocked { 4 } else { 9 }); 3 * 8]);
 }
 
 /// Seeds at or above this give elements whose coordinates are all `p - 1`.
@@ -457,6 +719,23 @@ struct P62Sq;
 impl ConstQuotientConfig<2> for P62Sq {
     type BaseField = Fp<P62>;
     const MODULUS: [Fp<P62>; 2] = [Fp::new(2), Fp::new(1)];
+}
+
+#[test]
+fn wide_scalar_products_cross_the_accumulator_bound() {
+    type Base = Fp<P62>;
+    let minus_one = -Base::one();
+    let k = Base::max_unreduced_additions() + 1;
+    let a = FieldMatrix::new(2, k, minus_one).to_sparse();
+    let b = FieldMatrix::new(k, 4, minus_one);
+    assert_eq!(a.matmat(&b), FieldMatrix::new(2, 4, Base::new(k as u64)));
+
+    type F = ConstQuotient<2, P62Sq>;
+    let k = F::max_unreduced_additions() + 1;
+    let values = FieldVec::from(vec![F::new([minus_one; 2]); k]);
+    let terms = Base::new(k as u64);
+    // (−1 − t)² = −1 + t for t² = −t − 2.
+    assert_eq!(values.dot_product(&values), F::new([-terms, terms]));
 }
 
 /// $x + 4$ over $\mathbb{F}_7$: relative degree 1.
@@ -1498,6 +1777,58 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
 }
 
 support::fresh_tuning_test!(
+    mersenne31_auto_matches_schoolbook,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm::default());
+    },
+    mersenne31_forced_matches_schoolbook,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_streamed_matches_schoolbook,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            max_bytes: std::num::NonZeroUsize::new(32),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_streamed_small_slabs_match_schoolbook,
+    {
+        // An eight-deep slab fits both budgets, so k = 65 streams several slabs.
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            max_bytes: std::num::NonZeroUsize::new(256),
+            slab_bytes: std::num::NonZeroUsize::new(512),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_slab_budget_limits_forced_route,
+    {
+        // A short depth fits, while a full fold group exceeds the slab budget.
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            slab_bytes: std::num::NonZeroUsize::new(256),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_baseline_matches_schoolbook,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::Baseline,
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_auto_respects_budget,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            max_bytes: std::num::NonZeroUsize::new(127),
+            ..SkinnyOutputGemm::default()
+        });
+    },
     structural_wide_batch_dispatch,
     {
         #[cfg(all(feature = "simd", feature = "parallel"))]

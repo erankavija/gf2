@@ -591,6 +591,19 @@ impl<const P: u64> FiniteField for Fp<P> {
         <Self as simd_ops::SimdVecOps>::try_simd_dot_vec(a, b)
     }
 
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[inline]
+    fn try_simd_gemm_row_major(
+        a: &[Self],
+        b: &[Self],
+        m: usize,
+        k: usize,
+        n: usize,
+        out: &mut [Self],
+    ) -> bool {
+        simd_ops::fp_m31_try_gemm_row_major(a, b, (m, k, n), out)
+    }
+
     /// Dispatches to the Mersenne31, byte-lane or medium-prime kernels first.
     /// Other Montgomery products use six exact binary64 digit products on
     /// eligible AVX2/FMA shapes, or the portable blocked integer product.

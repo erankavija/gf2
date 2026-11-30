@@ -366,7 +366,9 @@ static int check_pluq(const mzed_t* A, const mzd_slice_t* packed, const mzp_t* P
     return ok;
 }
 
-static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, int smoke) {
+enum dense_output { TIME, CHECK_FIXTURE, DUMP };
+
+static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, enum dense_output output) {
     const rci_t n = A->nrows;
     uint64_t start;
     int ok = 1;
@@ -376,7 +378,7 @@ static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, int sm
         start = monotonic_ns();
         rci_t rank = mzd_slice_pluq(sliced, P, Q);
         *ns = monotonic_ns() - start;
-        if (smoke) ok = check_pluq(A, sliced, P, Q, rank);
+        if (output == CHECK_FIXTURE) ok = check_pluq(A, sliced, P, Q, rank);
         mzp_free(P);
         mzp_free(Q);
         mzd_slice_free(sliced);
@@ -385,7 +387,8 @@ static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, int sm
         rci_t rank = mzed_echelonize(A, 1);
         *ns = monotonic_ns() - start;
         static const word expected[] = {1,2,0, 0,0,1, 0,0,0};
-        if (smoke) ok = rank == 2 && matrix_matches(A, expected);
+        if (output == CHECK_FIXTURE) ok = rank == 2 && matrix_matches(A, expected);
+        if (output == DUMP) dump_matrix(A);
     } else {
         /* Newton-John inversion aborts on singular input. Keep the native
          * rank preflight outside the inverse timer and preserve the input. */
@@ -397,7 +400,8 @@ static int dense_sample(enum dense_operation op, mzed_t* A, uint64_t* ns, int sm
         mzed_t* inverse = mzed_invert_newton_john(NULL, A);
         *ns = monotonic_ns() - start;
         static const word expected[] = {5,2, 2,1};
-        if (smoke) ok = matrix_matches(inverse, expected);
+        if (output == CHECK_FIXTURE) ok = matrix_matches(inverse, expected);
+        if (output == DUMP) dump_matrix(inverse);
         mzed_free(inverse);
     }
     return ok ? 0 : 1;
@@ -409,13 +413,13 @@ static int smoke_dense(const gf2e* ff) {
     uint64_t ns;
     mzed_t* A = mzed_init(ff, 3, 3);
     for (int i = 0; i < 9; ++i) mzed_write_elem(A, i / 3, i % 3, singular[i]);
-    int failed = dense_sample(PLUQ, A, &ns, 1) ||
-                 dense_sample(INVERT, A, &ns, 1) != 3 ||
-                 dense_sample(RREF, A, &ns, 1);
+    int failed = dense_sample(PLUQ, A, &ns, CHECK_FIXTURE) ||
+                 dense_sample(INVERT, A, &ns, CHECK_FIXTURE) != 3 ||
+                 dense_sample(RREF, A, &ns, CHECK_FIXTURE);
     mzed_free(A);
     A = mzed_init(ff, 2, 2);
     for (int i = 0; i < 4; ++i) mzed_write_elem(A, i / 2, i % 2, invertible[i]);
-    failed |= dense_sample(INVERT, A, &ns, 1);
+    failed |= dense_sample(INVERT, A, &ns, CHECK_FIXTURE);
     mzed_free(A);
     return failed;
 }
@@ -569,16 +573,19 @@ static int dense_main(int argc, char** argv, int option) {
     uint64_t field;
     size_t n;
     if (!dense_cell_parse(argv[option + 2], argv[option + 3], &field, &n)) return 2;
+    const int dump = strcmp(argv[option], "--dense-smoke") == 0;
     for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); ++i) {
         if (field != fields[i].minpoly) continue;
         for (size_t j = 0; j < sizeof(dense_ops) / sizeof(*dense_ops); ++j) {
             if (strcmp(argv[option + 1], dense_ops[j])) continue;
+            if (dump && j == PLUQ) return 2;
             gf2e* ff = gf2e_init(fields[i].minpoly);
             mzed_t* A = mzed_init(ff, (rci_t)n, (rci_t)n);
             fill_uniform_gf2m(A, ff->degree, seed);
             uint64_t ns;
-            int status = dense_sample((enum dense_operation)j, A, &ns, 0);
-            if (status == 0)
+            if (dump) dump_matrix(A);
+            int status = dense_sample((enum dense_operation)j, A, &ns, dump ? DUMP : TIME);
+            if (status == 0 && !dump)
                 emit_csv(dense_ops[j], ff->degree, n, n, n, "uniform", seed, ns,
                          (double)n * n * n / ((double)ns * 1.0e-9));
             else if (status == 3)
@@ -605,9 +612,10 @@ int main(int argc, char** argv) {
     int smoke_only = 0;
 
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--dense-cell") == 0 || strcmp(argv[i], "--dense-list") == 0) {
+        if (strcmp(argv[i], "--dense-cell") == 0 || strcmp(argv[i], "--dense-list") == 0 ||
+            strcmp(argv[i], "--dense-smoke") == 0) {
             int rc = dense_main(argc, argv, i);
-            if (rc == 2) fprintf(stderr, "usage: m4rie_bench --dense-list | --dense-cell OP FIELD_ID N [--seed N]\n");
+            if (rc == 2) fprintf(stderr, "usage: m4rie_bench --dense-list | --dense-cell|--dense-smoke OP FIELD_ID N [--seed N]\n");
             return rc;
         }
     }
