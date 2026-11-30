@@ -22,9 +22,34 @@ The configuration checks cover the size set, batch width, and fixture-seed
 derivation. Before timing a size, the harness verifies that all three backends
 return equal permanents on the same fixture.
 
+## Prepare the host
+
+Measurements hold the core clock with the cpufreq `performance` policy. The
+runner records the governor, energy-performance preference, and configured
+frequency range for the measured CPUs before executing the command. The final
+holder restores the original policy.
+
+The host owner installs the reviewed helper as `root:root` with mode `0755`.
+
+```sh
+install -o root -g root -m 0755 dev/scripts/gf2-core-clock /usr/local/sbin/gf2-core-clock
+```
+
+The owner uses `visudo -f /etc/sudoers.d/gf2-core-clock` to add the following
+rule, replacing `USER` with the benchmark account, then checks the configuration
+with `visudo -c`.
+
+```sudoers
+USER ALL=(root) NOPASSWD: /usr/local/sbin/gf2-core-clock hold, /usr/local/sbin/gf2-core-clock release
+```
+
+The wrappers refuse to measure if the helper or permission is missing or a
+measured CPU fails the policy read-back. Set `GF2_CLOCK_UNHELD=1` to run with
+the policy as found. The record explicitly identifies such a run as unheld.
+
 ## Schedule a measurement
 
-Timed runs use the benchmark window and `dev/scripts/ccx1-bench-flock.sh`.
+Runs for stated results use the benchmark window and `dev/scripts/ccx1-bench-flock.sh`.
 The window runner exports `GF2_BENCH_WINDOW=1`; the wrapper requires it.
 A queue line contains a job label, worktree path relative to the clone root,
 estimated minutes, and command, separated by tabs.
@@ -46,3 +71,13 @@ The output records the execution identity, fixture seeds, backends, matrix
 counts, and elapsed times. The source revision is a pointer for rebuilding.
 Compare pooled rates for each size by dividing each backend's total matrix
 count by its total elapsed time. Ratios depend on the measured host and build.
+
+For a short indication outside a window, set `cpus` to the chosen CPU list and
+`harness` to the release executable. Append any harness arguments to the command.
+
+```sh
+dev/scripts/with-held-clock.sh --cpus "$cpus" taskset -c "$cpus" "$harness"
+```
+
+Keep standard output with the run so it includes the same policy lines as the
+window record, and label the measurement an indication.
