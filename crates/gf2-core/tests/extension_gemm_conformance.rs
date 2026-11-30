@@ -149,6 +149,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
         PrimeGemmRoute,
     };
+    use gf2_kernels_simd::mersenne::{M31_GEMM_FOLD_GROUP, M31_GEMM_ROWS, M31_GEMM_STRIP};
 
     type F = Fp<M31>;
     let mut selectors = CoreSelectors::CONSERVATIVE;
@@ -159,18 +160,32 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     .unwrap();
 
     let caches = tuning::host_caches();
-    let slab = (caches.l1d / 2).saturating_sub(128) / (40 * 4) * 4;
+    let strip = M31_GEMM_STRIP;
+    let fold = M31_GEMM_FOLD_GROUP;
+    let rows = M31_GEMM_ROWS;
+    let packed_strip_bytes = size_of::<u32>() * strip;
+    let output_bytes = 2 * rows * packed_strip_bytes;
+    let depth_bytes = size_of::<u32>() * (strip + rows);
+    let depth_cap = (caches.l1d / 2).saturating_sub(output_bytes) / depth_bytes;
+    let slab = depth_cap / fold * fold;
+    let max_cols = (caches.l1d / 2) / (fold * strip * size_of::<F>()) * strip;
+    let packed_right_bytes = |k: usize, n: usize| packed_strip_bytes * k * n.div_ceil(strip);
     let avx2 = cfg!(all(feature = "simd", not(verify_lean)))
         && gf2_kernels_simd::mersenne::detect().is_some();
     let blocked = |m: usize, k: usize, n: usize| {
         avx2 && m > 0
             && k > 0
             && n > 0
-            && (slab > 0 || (k < 4 && caches.l1d / 2 >= 128 + 40 * k))
+            && (slab > 0 || (k < fold && k <= depth_cap))
             && match options.route {
                 SkinnyOutputRoute::Auto => {
                     let budget = options.max_bytes.map_or(caches.l2 / 2, |bytes| bytes.get());
-                    m >= 2 && k >= 4 && n >= 8 && 32 * k * n.div_ceil(8) <= budget
+                    let width = options.max_cols.map_or(max_cols, |cols| cols.get());
+                    m >= rows
+                        && k >= fold
+                        && n >= strip
+                        && n <= width
+                        && packed_right_bytes(k, n) <= budget
                 }
                 SkinnyOutputRoute::Baseline => false,
                 SkinnyOutputRoute::ForceSkinny => true,
@@ -270,6 +285,22 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     }
     #[cfg(all(feature = "simd", not(verify_lean)))]
     if options == SkinnyOutputGemm::default() && avx2 {
+        // Keep the minimum shape and the L2 footprint from deciding the edge cases.
+        if max_cols > strip
+            && slab >= fold
+            && packed_right_bytes(fold, max_cols + 1) <= caches.l2 / 2
+        {
+            let a = matrix(rows, fold, 5, &F::zero(), &mixed);
+            for (n, route) in [
+                (max_cols - 1, PrimeGemmRoute::Mersenne31RowMajor),
+                (max_cols, PrimeGemmRoute::Mersenne31RowMajor),
+                (max_cols + 1, PrimeGemmRoute::Mersenne31Dot),
+            ] {
+                check(a.clone(), matrix(fold, n, 6, &F::zero(), &mixed));
+                assert_eq!(last_executed_prime_gemm_route(), Some(route), "{n} columns");
+            }
+        }
+
         let left = FieldMatrix::new(1024, 1024, F::one());
         for n in [8, 32] {
             let right = FieldMatrix::new(1024, n, F::one());

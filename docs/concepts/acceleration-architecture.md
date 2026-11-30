@@ -74,13 +74,18 @@ without the AVX2 byte kernel, the regular product uses the scalar byte
 kernel. Use `GemmSelectors::with_skinny_output` in Rust or the integer
 `gemm.skinny_output_*` selectors in a tuning profile (`@/issue/e5797469`).
 
-Owned Mersenne31 products, square or rectangular, use an AVX2 row-major
-kernel whenever the packed right operand stays cache-resident. It shares
-each packed right strip across two left rows and folds groups of four
-products inside slabs sized for half of private L1 data cache. By default,
-`Auto` requires at least two rows, four inner coefficients and one full vector
-of output columns. It admits the product when the padded packed right
-operand fits in half of private L2, or the `max_bytes` override.
+Owned Mersenne31 products, square or rectangular, offer an AVX2 row-major
+kernel after panel selection. It shares each packed right strip across two
+left rows and folds groups of four products inside slabs sized for half of
+private L1 data cache. By default, `Auto` requires at least two rows, four
+inner coefficients and one full vector of output columns. To keep one fold
+group of right source rows within half of L1 for reuse across strips at short
+depths, it caps the column count at $N = g\lfloor (C_1/2)/(f g s)\rfloor$.
+Here $C_1$ is the private L1 data capacity in bytes, $g$ is the strip width,
+$f$ is the fold group size and $s$ is the size of a source residue in bytes.
+The padded packed right operand must also fit in half of private L2.
+`SkinnyOutputGemm::max_cols` and `SkinnyOutputGemm::max_bytes` override the two
+bounds.
 `ForceSkinny` bypasses the automatic shape and footprint requirements
 and streams slabs when one full strip exceeds that budget. `Baseline`
 selects the transposed AVX2 dot product. Hosts without AVX2 use the scalar product

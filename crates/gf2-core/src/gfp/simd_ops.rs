@@ -177,14 +177,18 @@ fn fpm31_try_mul_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<
     None
 }
 
+/// Keep one fold group of right source rows in half of L1 for reuse across strips at short depths.
+/// The ceiling is `N = g * floor((L1d / 2) / (f * g * size_of::<Fp<M31>>()))`,
+/// with strip width `g` and fold group size `f`.
 #[cfg(all(feature = "simd", not(verify_lean)))]
-fn m31_skinny_output_params(inner: usize, l2: usize) -> SkinnyOutputParams {
+fn m31_skinny_output_params(inner: usize, l1d: usize, l2: usize) -> SkinnyOutputParams {
+    let source_group_bytes = M31_GEMM_FOLD_GROUP * M31_GEMM_STRIP * size_of::<Fp<M31>>();
     SkinnyOutputParams {
         auto_enabled: true,
         min_rows: M31_GEMM_ROWS,
         min_inner: M31_GEMM_FOLD_GROUP,
         min_cols: M31_GEMM_STRIP,
-        max_cols: usize::MAX,
+        max_cols: (l1d / 2) / source_group_bytes * M31_GEMM_STRIP,
         cols_per_group: M31_GEMM_STRIP,
         bytes_per_group: size_of::<u32>() * M31_GEMM_STRIP,
         resident_depth: inner,
@@ -211,7 +215,7 @@ fn m31_gemm_plan(shape: (usize, usize, usize)) -> Option<M31GemmPlan> {
     m.checked_mul(n)?;
     let output_words = m.checked_mul(M31_GEMM_STRIP)?;
     let caches = tuning::host_caches();
-    let params = m31_skinny_output_params(k, caches.l2);
+    let params = m31_skinny_output_params(k, caches.l1d, caches.l2);
     let options = tuning::active().gemm().skinny_output();
     let depth_budget = options
         .max_bytes
@@ -2935,7 +2939,7 @@ mod tests {
         // field_matrix_fusion, mersenne_gemm_regression and strassen_threshold.
         // Include the latter's classical leaf sizes from the threshold sweep.
         // All squares are conditional guards under @/issue/0d6bb452. The
-        // second entry is the minimum private L2 that admits the cell.
+        // second entry is the minimum private L2 when the width permits the cell.
         let squares = [
             (16, 2 << 10),
             (32, 8 << 10),
@@ -2951,15 +2955,14 @@ mod tests {
             .into_iter()
             .map(|(side, l2)| ((side, side, side), l2))
             .chain([((1024, 1024, 8), 64 << 10), ((1024, 1024, 32), 256 << 10)]);
+        let caches = tuning::host_caches();
         for (shape, min_l2) in cells {
-            for l2 in [min_l2 - 1, min_l2, 256 << 10, tuning::host_caches().l2] {
+            for l2 in [min_l2 - 1, min_l2, 256 << 10, caches.l2] {
+                let params = m31_skinny_output_params(shape.1, caches.l1d, l2);
+                let expected = l2 >= min_l2 && shape.2 <= params.max_cols;
                 assert_eq!(
-                    tuning::admit_skinny_output(
-                        shape,
-                        SkinnyOutputGemm::default(),
-                        m31_skinny_output_params(shape.1, l2),
-                    ),
-                    l2 >= min_l2,
+                    tuning::admit_skinny_output(shape, SkinnyOutputGemm::default(), params),
+                    expected,
                     "shape {shape:?}, private L2 {l2}"
                 );
             }
