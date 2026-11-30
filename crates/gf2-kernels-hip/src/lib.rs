@@ -1081,7 +1081,7 @@ mod tests {
 
     #[cfg(feature = "hip")]
     #[test]
-    fn test_demap_on_stream_returns_with_stream_idle() {
+    fn test_demap_on_stream_returns_after_its_work_completes() {
         let demapper = qam16_demapper();
         let stream = host::HipStream::new().expect("create stream");
         let mut scratch = demapper.new_stream_scratch().expect("pinned staging");
@@ -1091,7 +1091,6 @@ mod tests {
             .demap_batch_on_stream(&rx, &rx, Some(&rx), Some(&rx), &nv, &stream, &mut scratch)
             .expect("stream-ordered demap");
         crate::host::completion::seam::assert_waited_on(&stream);
-        assert!(stream.is_idle().expect("query stream"));
     }
 
     #[cfg(feature = "hip")]

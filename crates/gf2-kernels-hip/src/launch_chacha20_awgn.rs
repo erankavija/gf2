@@ -467,7 +467,7 @@ mod tests {
 
     #[cfg(feature = "hip")]
     #[test]
-    fn test_noise_on_stream_returns_with_stream_idle() {
+    fn test_noise_on_stream_returns_after_its_work_completes() {
         let gen = GpuChaChaAwgn::new(42, 0, 1 << 16).expect("build generator");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = gen.new_stream_scratch().expect("pinned staging");
@@ -475,7 +475,6 @@ mod tests {
         gen.noise_samples_into_on_stream(0, &mut out, &stream, &mut scratch)
             .expect("stream-ordered noise");
         crate::host::completion::seam::assert_waited_on(&stream);
-        assert!(stream.is_idle().expect("query stream"));
     }
 
     #[cfg(feature = "hip")]

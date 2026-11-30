@@ -116,6 +116,11 @@ impl HipStream {
     /// reports `hipSuccess`), `false` if work is still in flight
     /// (`hipErrorNotReady`).
     ///
+    /// This reports the whole stream's state. The stream is a blocking stream,
+    /// so it implicitly synchronizes with the null stream. While another host
+    /// thread has default-stream work pending, the stream can read busy even
+    /// after every call that enqueued work on it has completed and returned.
+    ///
     /// # Errors
     ///
     /// Returns [`HipError::Hip`] for a query failure other than
