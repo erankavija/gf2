@@ -1109,11 +1109,21 @@ pub use gf2_kernels_simd::fp_medium_f64::ExactTile;
 /// fields encode the route and tile by their discriminants. A zero numeric
 /// override selects its structural default. Hardware and integer-exactness
 /// bounds apply even when the three-digit route is forced.
+///
+/// `gemm.montgomery_min_operand_bytes` is the inclusive Auto cutoff when
+/// nonzero. Zero or omission selects the L2 rule of [`Self::min_operand_bytes`].
+/// `Integer` forces the integer block and `ThreeDigit` bypasses the Auto cutoff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MontgomeryGemm {
     /// Backend preference after specialised prime kernels.
     pub route: MontgomeryGemmRoute,
-    /// Automatic selection requires this many bytes in each operand (default L2).
+    /// Inclusive footprint cutoff for `Auto`, measured as `8 * min(m, n) * k`.
+    /// With `None`, Auto admits equality with private L2 except when a batch
+    /// submits more base products than its pool can run at once on multiple
+    /// workers. Above L2, the default admits the footprint in every batch.
+    /// An explicit cutoff takes precedence over the L2 rule.
+    /// Example of the equality case: seven order-256 products over a 62-bit
+    /// prime on six workers (@/issue/99956c1f).
     pub min_operand_bytes: Option<std::num::NonZeroUsize>,
     /// Register tile for signed products.
     pub tile: ExactTile,
@@ -3015,6 +3025,7 @@ struct JsonGemm {
     panel_parallel_min_products: Present<usize>,
     montgomery_route: Present<usize>,
     montgomery_tile: Present<usize>,
+    /// Inclusive Auto cutoff. Zero or omission uses the structural L2 rule.
     montgomery_min_operand_bytes: Present<usize>,
     montgomery_panel_group: Present<usize>,
     montgomery_digit_width: Present<u32>,
