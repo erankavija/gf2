@@ -1895,35 +1895,9 @@ pub(crate) fn gemm_tiled_with<
         return out;
     }
 
-    if F::try_simd_gemm_row_major(
-        a.data.as_slice(),
-        b.data.as_slice(),
-        a.rows,
-        a.cols,
-        b.cols,
-        out.data.as_mut_slice(),
-    ) {
+    let Err(b_t) = try_whole_gemm(a, b, &mut out) else {
         return out;
-    }
-
-    // Transpose B once so the inner dot product walks contiguous memory in
-    // both operands. `b_t` is `b.cols × b.rows` row-major, so `b_t` row `j`
-    // is exactly column `j` of `b`.
-    let b_t = b.transpose();
-
-    // Whole-product fast path: a field that packs both operands once and
-    // runs its own inner kernel bypasses the per-cell loop below, its packing
-    // amortising across the `O(m·k·n)` inner work. The default declines.
-    if F::try_simd_gemm_classical(
-        a.data.as_slice(),
-        b_t.data.as_slice(),
-        a.rows,
-        a.cols,
-        b.cols,
-        out.data.as_mut_slice(),
-    ) {
-        return out;
-    }
+    };
 
     let mut scratch_a = Vec::<u64>::new();
     let mut scratch_b = Vec::<u64>::new();
@@ -1974,6 +1948,28 @@ pub(crate) fn gemm_tiled_with<
     }
     O::gemm_tiles(GemmTileSite::MatrixGemm, ROW_TILE, COL_TILE);
     out
+}
+
+/// Tries the whole-product hooks on validated, nonempty shapes. On decline,
+/// returns the transpose of `b` for the per-cell dot products.
+pub(super) fn try_whole_gemm<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    out: &mut FieldMatrix<F>,
+) -> Result<(), FieldMatrix<F>> {
+    let (m, k, n) = (a.rows, a.cols, b.cols);
+    let left = a.data.as_slice();
+    let dest = out.data.as_mut_slice();
+    if F::try_simd_gemm_row_major(left, b.data.as_slice(), m, k, n, dest) {
+        return Ok(());
+    }
+
+    let b_t = b.transpose();
+    if F::try_simd_gemm_classical(left, b_t.data.as_slice(), m, k, n, dest) {
+        Ok(())
+    } else {
+        Err(b_t)
+    }
 }
 
 /// Function-pointer type for a monomorphized GEMM tile candidate.

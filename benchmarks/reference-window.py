@@ -40,6 +40,13 @@ class Status(Enum):
     FAILED = "failed"
 
 
+class DenseNote(Enum):
+    PLE_WITHOUT_COLUMN_PERMUTATION = (
+        "PLE without the column permutation applied; Q would cost no field arithmetic"
+    )
+    GF2_PLUQ_UNSUPPORTED = "gf2 has no bit-packed PLE; see @/issue/ca69bb6f"
+
+
 class Library(Enum):
     GF2 = "gf2"
     FFLAS = "fflas"
@@ -203,7 +210,7 @@ DENSE_CSV_OP = {
 @dataclass(frozen=True)
 class Exclusion:
     status: Status
-    reason: str
+    reason: DenseNote
 
 
 DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, int, int], Exclusion]] = {
@@ -211,9 +218,10 @@ DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, int, int], Exclusion]] = {
 }
 DENSE_EXCLUSIONS[Library.GF2] = {
     (Operation.PLUQ, field_id, DENSE_ORDER): Exclusion(
-        Status.UNSUPPORTED, "gf2 has no dense PLUQ API",
+        Status.UNSUPPORTED, DenseNote.GF2_PLUQ_UNSUPPORTED,
     )
-    for field_id, operations in GF2_DENSE.items() if Operation.PLUQ in operations
+    for field_id, operations in GF2_DENSE.items()
+    if field_id == 2 and Operation.PLUQ in operations
 }
 FULL_RANK_OPS = {Operation.INVERT, Operation.SOLVE}
 RECT_SAMPLES = 3
@@ -230,6 +238,7 @@ class Cell:
     config: Route
     seed_b: int | None = None
     benchmark_id: str | None = None
+    note: DenseNote | None = None
 
     @property
     def fixture_key(self):
@@ -530,6 +539,8 @@ def plan_dense(references, seed, budget, image, selected, *, gf2=None):
                 continue
             shape = (DENSE_ORDER,) * 3
             cell = Cell(Library.GF2, op, field, shape, seed, (), OWNED_ROUTE)
+            if op is Operation.PLUQ and field_id != 2:
+                cell = replace(cell, note=DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION)
             if not exclusion(cell):
                 if not gf2:
                     raise ValueError("provide the Rust fieldmatrix_dense executable with --gf2-dense")
@@ -596,9 +607,11 @@ def print_plan(rectangles, dense, budget, image):
         if cell.op is not Operation.FGEMM:
             excluded = exclusion(cell)
             if excluded:
-                print(f"# {cell.identity} budget_s={budget} {excluded.status.value}: {excluded.reason}")
+                print(f"# {cell.identity} budget_s={budget} {excluded.status.value}: "
+                      f"{excluded.reason.value}")
                 continue
-        print(f"# {cell.identity} budget_s={budget}")
+        note = f" note: {cell.note.value}" if cell.note else ""
+        print(f"# {cell.identity} budget_s={budget}{note}")
         print(shlex.join(cell.command))
 
 
@@ -716,9 +729,21 @@ def qualify_dense(cell, references, probe, budget, image):
         if cell.op in FULL_RANK_OPS:
             seed_line, = bounded_read([probe, str(cell.field.id), str(n), str(seed)], budget, image)
             seed = effective_seed(seed_line)
-        args = ["--dense-smoke", cell.op.value, str(cell.field.id), str(n), "--seed", str(seed)]
-        expected = tuple(map(integers, bounded_read([references[oracle], *args], budget, image)))
-        actual = tuple(map(integers, bounded_read([cell.command[0], *args], budget)))
+        reference_op = Operation.RREF if cell.op is Operation.PLUQ else cell.op
+        reference_args = ["--dense-smoke", reference_op.value, str(cell.field.id), str(n), "--seed", str(seed)]
+        actual_args = ["--dense-smoke", cell.op.value, str(cell.field.id), str(n), "--seed", str(seed)]
+        expected = tuple(map(integers, bounded_read([references[oracle], *reference_args], budget, image)))
+        actual = tuple(map(integers, bounded_read([cell.command[0], *actual_args], budget)))
+        if cell.op is Operation.PLUQ:
+            if len(expected) != 2 or len(actual) != 2:
+                raise ValueError("PLUQ qualification must return the input and PLE rank")
+            if len(expected[0]) != n * n or len(expected[1]) != n * n or expected[0] != actual[0]:
+                raise ValueError("seeded matrix differs or reference RREF has wrong dimensions")
+            reference = canonical_echelon(expected[1], n, cell.field)
+            reference_rank = sum(any(row) for row in reference)
+            if len(actual[1]) != 1 or actual[1][0] != reference_rank:
+                raise ValueError("PLE rank differs from the reference RREF rank")
+            return True
         input_lengths = (n * n, n) if cell.op is Operation.SOLVE else (n * n,)
         if tuple(map(len, expected[:-1])) != input_lengths or actual[:-1] != expected[:-1]:
             raise ValueError("seeded matrix or right-hand side differs")
@@ -765,13 +790,15 @@ def executable_digest(binary):
 
 
 def write_result(writer, cell, budget, image, status, samples=(), library_winner=False, winner=False,
-                 ratio=None, *, reason=None):
+                 ratio=None, *, reason: DenseNote | None = None):
+    reason = reason or cell.note
     writer.writerow((socket.gethostname(), cell.library.value, cell.op.value, cell.field.label, *cell.shape, cell.seed,
                      cell.seed_b, cell.config.value, None if cell.library is Library.GF2 else image,
                      executable_digest(cell.command[0]) if cell.command else None,
                      budget, status.value, mean(samples) if samples else None,
                      min(samples) if len(samples) > 1 else None, max(samples) if len(samples) > 1 else None,
-                     "yes" if library_winner else "", "yes" if winner else "", ratio, reason))
+                     "yes" if library_winner else "", "yes" if winner else "", ratio,
+                     reason.value if reason else None))
     sys.stdout.flush()
 
 

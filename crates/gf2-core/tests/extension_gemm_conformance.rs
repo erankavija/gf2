@@ -18,6 +18,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 #[path = "support/panel_products.rs"]
 mod panel_products;
 
+use gf2_core::field::expr::Evaluate;
 use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix, GemmTilePair};
 use gf2_core::field::panel_gemm::{
@@ -126,6 +127,30 @@ fn byte_lane_conversion_matches_scalar() {
     prime_gemm_boundaries::<5>();
     prime_gemm_boundaries::<17>();
     prime_gemm_boundaries::<7>();
+}
+
+fn prime_product_plus_boundaries<const P: u64>() {
+    let zero = Fp::<P>::zero();
+    let beta = Fp::<P>::new(P - 1);
+    let m = 5;
+    for k in SHAPES {
+        for n in SHAPES {
+            let a = matrix(m, k, 1, &zero, &coordinate::<P>);
+            let b = matrix(k, n, 2, &zero, &coordinate::<P>);
+            let c = matrix(m, n, 3, &zero, &coordinate::<P>);
+            let product = gemm(&a, &b);
+
+            let fused = FieldMatrix::from(&a * &b + &c);
+            let expected = FieldMatrix::from(&product + &c);
+            assert_eq!(fused, expected, "Fp<{P}>, shape {m}×{k}×{n}");
+
+            let mut scaled_fused = FieldMatrix::new(m, n, beta);
+            (&a * &b + &c * beta).evaluate_into(&mut scaled_fused);
+            let scaled_c = FieldMatrix::from(&c * beta);
+            let expected_scaled = FieldMatrix::from(&product + &scaled_c);
+            assert_eq!(scaled_fused, expected_scaled, "Fp<{P}>, shape {m}×{k}×{n}");
+        }
+    }
 }
 
 const fn chunk_boundary_depths(cap: usize) -> [usize; 3] {
@@ -498,10 +523,27 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         {
             let route = expected_route(m, k, n);
             assert_eq!(prime_gemm_route::<M31>(m, k, n), route);
+            let executed = (route != PrimeGemmRoute::Deferred).then_some(route);
             assert_eq!(
                 last_executed_prime_gemm_route(),
-                (route != PrimeGemmRoute::Deferred).then_some(route),
+                executed,
                 "shape {m}×{k}×{n}, {options:?}"
+            );
+
+            let c = matrix(m, n, 3, &F::zero(), &mixed);
+            reset_last_executed_prime_gemm_route();
+            let _plain_addend = FieldMatrix::from(&a * &b + &c);
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                executed,
+                "A·B + C, shape {m}×{k}×{n}, {options:?}"
+            );
+            reset_last_executed_prime_gemm_route();
+            let _scaled_addend = FieldMatrix::from(&a * &b + &c * F::new(M31 - 1));
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                executed,
+                "A·B + β·C, shape {m}×{k}×{n}, {options:?}"
             );
         }
         for i in 0..m {
@@ -1839,6 +1881,23 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
 }
 
 support::fresh_tuning_test!(
+    prime_product_plus_matches_two_step,
+    {
+        prime_product_plus_boundaries::<3>();
+        prime_product_plus_boundaries::<5>();
+        prime_product_plus_boundaries::<7>();
+        prime_product_plus_boundaries::<17>();
+        prime_product_plus_boundaries::<31>();
+        prime_product_plus_boundaries::<127>();
+        prime_product_plus_boundaries::<241>();
+        prime_product_plus_boundaries::<251>();
+        prime_product_plus_boundaries::<257>();
+        prime_product_plus_boundaries::<32749>();
+        prime_product_plus_boundaries::<65521>();
+        prime_product_plus_boundaries::<65537>();
+        prime_product_plus_boundaries::<M31>();
+        prime_product_plus_boundaries::<P62>();
+    },
     mersenne31_auto_matches_schoolbook,
     {
         mersenne31_gemm_boundaries(SkinnyOutputGemm::default());
