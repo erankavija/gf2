@@ -36,6 +36,13 @@ pub fn device_mem_info() -> Result<(usize, usize), HipError> {
 
 /// Returns the free / total device memory (bytes) for `device_id`.
 ///
+pub(super) fn current_device() -> Result<i32, HipError> {
+    let mut current = 0;
+    // SAFETY: HIP writes the current device index to a valid out-pointer.
+    crate::check_hip(unsafe { ffi::hip_get_device(&mut current) }, "hipGetDevice")?;
+    Ok(current)
+}
+
 /// Selects `device_id` around the query and restores the device that was
 /// current even when the query fails; if the initial `hipGetDevice` fails, no
 /// device switch is performed.
@@ -75,15 +82,7 @@ pub fn device_mem_info_for(device_id: i32) -> Result<(usize, usize), HipError> {
 /// If `hipGetDevice` fails no switch is performed; if `hipSetDevice` fails the
 /// current device is unchanged.
 pub(crate) fn select_device(device_id: i32) -> Result<i32, HipError> {
-    let mut prev: i32 = 0;
-    // SAFETY: `&mut prev` is a valid out-pointer the runtime writes on success.
-    let code = unsafe { ffi::hip_get_device(&mut prev) };
-    if code != 0 {
-        return Err(HipError::Hip {
-            code,
-            context: "hipGetDevice",
-        });
-    }
+    let prev = current_device()?;
     // SAFETY: `hip_set_device` takes a device index; the runtime validates it.
     let code = unsafe { ffi::hip_set_device(device_id) };
     if code != 0 {
@@ -244,6 +243,8 @@ impl<T> DeviceBuffer<T> {
                 context: "hipSetDevice(restore)",
             });
         }
+        #[cfg(all(test, feature = "hip"))]
+        completion::seam::allocated(buf.allocation().expect("nonempty device allocation"));
         Ok(buf)
     }
 

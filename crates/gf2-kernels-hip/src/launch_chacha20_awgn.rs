@@ -120,8 +120,9 @@ impl GpuChaChaAwgn {
     /// # Errors
     ///
     /// Returns [`HipError`] on kernel launch, synchronization, or D2H failure.
-    /// A failed stream wait permanently leaks the generator's in-flight buffers.
-    /// Later launches using this generator return the recorded failure.
+    /// A failed device wait retains pending default-stream storage for the life of the
+    /// process. Later default-stream submissions and device waits on that device return
+    /// the saved cause.
     ///
     /// # Panics
     ///
@@ -138,27 +139,24 @@ impl GpuChaChaAwgn {
         }
         let base = u64::try_from(base_word_pos)
             .expect("base_word_pos exceeds u64 (frame index far beyond any practical run)");
-        // SAFETY: `d_key` holds the uploaded 8-word key; `d_out` is sized for
-        // `capacity >= n_words` u32 lanes (asserted). The kernel reads the key
-        // and writes exactly `n_words` words; the FFI returns hipGetLastError.
-        check_hip(
-            unsafe {
-                ffi::launch_chacha20_words(
-                    self.d_key.as_ptr() as *const u32,
-                    base,
-                    self.d_out.as_mut_ptr() as *mut u32,
-                    n_words as i32,
-                    std::ptr::null_mut(),
-                )
-            },
-            "launch_chacha20_words",
-        )?;
-        // SAFETY: hipDeviceSynchronize blocks until the default-stream launch
-        // above completes; no preconditions.
-        check_hip(
-            unsafe { ffi::hip_device_synchronize() },
-            "hipDeviceSynchronize",
-        )?;
+        let device = crate::host::DefaultStream::select(self.device_id)?;
+        device.run([self.d_key.owner(), self.d_out.owner()], || {
+            // SAFETY: `d_key` holds the uploaded 8-word key; `d_out` is sized for
+            // `capacity >= n_words` u32 lanes (asserted). The kernel reads the key
+            // and writes exactly `n_words` words; the FFI returns hipGetLastError.
+            check_hip(
+                unsafe {
+                    ffi::launch_chacha20_words(
+                        self.d_key.as_ptr() as *const u32,
+                        base,
+                        self.d_out.as_mut_ptr() as *mut u32,
+                        n_words as i32,
+                        std::ptr::null_mut(),
+                    )
+                },
+                "launch_chacha20_words",
+            )
+        })?;
         let mut out = vec![0u32; n_words];
         self.d_out_to_host_u32(&mut out)?;
         Ok(out)
@@ -170,8 +168,9 @@ impl GpuChaChaAwgn {
     /// # Errors
     ///
     /// Returns [`HipError`] on kernel launch, synchronization, or D2H failure.
-    /// A failed stream wait permanently leaks the generator's in-flight buffers.
-    /// Later launches using this generator return the recorded failure.
+    /// A failed device wait retains pending default-stream storage for the life of the
+    /// process. Later default-stream submissions and device waits on that device return
+    /// the saved cause.
     ///
     /// # Panics
     ///
@@ -193,8 +192,9 @@ impl GpuChaChaAwgn {
     /// # Errors
     ///
     /// Returns [`HipError`] on kernel launch, synchronization, or D2H failure.
-    /// A failed stream wait permanently leaks the generator's in-flight buffers.
-    /// Later launches using this generator return the recorded failure.
+    /// A failed device wait retains pending default-stream storage for the life of the
+    /// process. Later default-stream submissions and device waits on that device return
+    /// the saved cause.
     ///
     /// # Panics
     ///
@@ -209,12 +209,10 @@ impl GpuChaChaAwgn {
             return Ok(());
         }
         let base = self.noise_position(base_word_pos, out.len());
-        self.launch_noise_samples(base, out.len(), None)?;
-        // SAFETY: hipDeviceSynchronize blocks until the launch completes.
-        check_hip(
-            unsafe { ffi::hip_device_synchronize() },
-            "hipDeviceSynchronize",
-        )?;
+        let device = crate::host::DefaultStream::select(self.device_id)?;
+        device.run([self.d_key.owner(), self.d_out.owner()], || {
+            self.launch_noise_samples(base, out.len(), None)
+        })?;
         self.d_out_to_host_f32(out)?;
         Ok(())
     }
@@ -232,6 +230,7 @@ impl GpuChaChaAwgn {
     /// D2H of `len` 4-byte lanes from `d_out` into `dst_ptr`; `T` is `u32` or
     /// `f32`.
     fn copy_out<T>(&self, dst_ptr: *mut c_void, len: usize) -> Result<(), HipError> {
+        completion::ensure_unretained([self.d_out.allocation()])?;
         debug_assert!(len <= self.d_out.len());
         let bytes = len * std::mem::size_of::<T>();
         // SAFETY: `d_out` holds at least `len` 4-byte lanes (debug-asserted);
@@ -406,6 +405,33 @@ mod tests {
     use rand::RngCore as _;
     use rand::SeedableRng as _;
     use rand_chacha::ChaCha20Rng;
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn default_words_waits_on_every_exit() {
+        crate::host::completion::seam::check_device_launch("launch_chacha20_words", 2, 0, || {
+            let gen = GpuChaChaAwgn::new(42, 0, 1)?;
+            gen.raw_words(0, 1)
+        });
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn default_noise_waits_on_every_exit() {
+        crate::host::completion::seam::check_device_launch("launch_chacha20_awgn", 2, 0, || {
+            let gen = GpuChaChaAwgn::new(42, 0, 1)?;
+            gen.noise_samples(0, 1)
+        });
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn default_noise_into_waits_on_every_exit() {
+        crate::host::completion::seam::check_device_launch("launch_chacha20_awgn", 2, 0, || {
+            let gen = GpuChaChaAwgn::new(42, 0, 1)?;
+            gen.noise_samples_into(0, &mut [0.0])
+        });
+    }
 
     #[test]
     fn test_key_derivation_is_deterministic_and_seed_sensitive() {

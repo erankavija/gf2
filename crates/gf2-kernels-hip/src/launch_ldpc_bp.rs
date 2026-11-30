@@ -11,7 +11,7 @@
 use std::ffi::c_void;
 use std::ptr;
 
-use crate::host::completion::{self, StreamCompletion};
+use crate::host::completion;
 use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
 use crate::{check_hip, ffi, HipError};
 
@@ -308,8 +308,9 @@ impl GpuLdpcBp {
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or synchronization
     /// failure.
-    /// A failed stream wait permanently leaks the decoder buffers. Later
-    /// calls using those buffers return the recorded failure.
+    /// A failed device wait retains pending default-stream storage for the life of the
+    /// process. Later default-stream submissions and device waits on that device return
+    /// the saved cause.
     ///
     /// # Panics
     ///
@@ -343,8 +344,9 @@ impl GpuLdpcBp {
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or synchronization
     /// failure.
-    /// A failed stream wait permanently leaks the decoder buffers. Later
-    /// calls using those buffers return the recorded failure.
+    /// A failed device wait retains pending default-stream storage for the life of the
+    /// process. Later default-stream submissions and device waits on that device return
+    /// the saved cause.
     ///
     /// # Panics
     ///
@@ -464,8 +466,16 @@ impl GpuLdpcBp {
             Some((s, sc)) => (Some(s), Some(sc)),
             None => (None, None),
         };
+        let default;
+        let target = match stream {
+            Some(stream) => completion::CompletionTarget::Explicit(stream),
+            None => {
+                default = crate::host::DefaultStream::select(self.device_id)?;
+                default.target()
+            }
+        };
         let pending;
-        let mut submission = stream.map(HipStream::admit).transpose()?;
+        let mut admitted = target.state().admit()?;
         let operands = self.operands(staging.as_deref());
         completion::check_owners(operands)?;
         if let Some(scratch) = staging.as_deref() {
@@ -508,10 +518,9 @@ impl GpuLdpcBp {
         }
         // The stream owns every kernel operand and copy endpoint. Input staging
         // is filled before enqueue, and host readback follows the guard's wait.
-        if let Some(state) = &mut submission {
-            state.register(self.operands(staging.as_deref()));
-        }
-        pending = stream.map(StreamCompletion::new);
+        admitted.register(self.operands(staging.as_deref()));
+        let mut submission = Some(admitted);
+        pending = target.completion();
         let mut hard = vec![0u8; batch * self.n];
         let mut iters = vec![max_iterations as u32; batch];
         let enqueued = (|| -> Result<(), HipError> {
@@ -724,29 +733,20 @@ impl GpuLdpcBp {
                         "launch_ldpc_syndrome",
                     )?;
                     let mut flags = vec![0u8; batch];
-                    match (stream, staging.as_deref_mut(), pending.as_ref()) {
-                        (Some(stream), Some(scratch), Some(pending)) => {
-                            // SAFETY: the stream path's async-copy contract
-                            // above; `scratch.unsat` is read after the wait
-                            // below.
-                            unsafe {
-                                self.d_unsatisfied
-                                    .copy_to_pinned_async(&mut scratch.unsat, stream)
-                            }?;
-                            drop(submission.take());
-                            pending.wait()?;
-                            submission = Some(stream.submit(self.operands(Some(scratch)))?);
-                            flags.copy_from_slice(&scratch.unsat.as_slice()[..batch]);
-                        }
-                        _ => {
-                            // SAFETY: hipDeviceSynchronize blocks until the
-                            // launches above complete; no preconditions.
-                            check_hip(
-                                unsafe { ffi::hip_device_synchronize() },
-                                "hipDeviceSynchronize",
-                            )?;
-                            self.d_unsatisfied.copy_to_host(&mut flags)?;
-                        }
+                    if let (Some(stream), Some(scratch)) = (stream, staging.as_deref_mut()) {
+                        // SAFETY: the stream owns both endpoints through the wait below.
+                        unsafe {
+                            self.d_unsatisfied
+                                .copy_to_pinned_async(&mut scratch.unsat, stream)
+                        }?;
+                    }
+                    drop(submission.take());
+                    pending.wait()?;
+                    submission = Some(target.state().submit(self.operands(staging.as_deref()))?);
+                    if let Some(scratch) = staging.as_deref() {
+                        flags.copy_from_slice(&scratch.unsat.as_slice()[..batch]);
+                    } else {
+                        self.d_unsatisfied.copy_to_host(&mut flags)?;
                     }
 
                     // `frame_done` only transitions 0 -> 1.
@@ -788,24 +788,15 @@ impl GpuLdpcBp {
                     // completion.
                     unsafe { self.d_hard.copy_to_pinned_async(&mut scratch.hard, stream) }
                 }
-                _ => {
-                    // SAFETY: blocks until all preceding default-stream work
-                    // completes.
-                    check_hip(
-                        unsafe { ffi::hip_device_synchronize() },
-                        "hipDeviceSynchronize",
-                    )?;
-                    self.d_hard.copy_to_host(&mut hard)
-                }
+                _ => Ok(()),
             }
         })();
         drop(submission);
-        match (pending, staging) {
-            (Some(pending), Some(scratch)) => {
-                pending.finish(enqueued)?;
-                hard.copy_from_slice(&scratch.hard.as_slice()[..batch * self.n]);
-            }
-            _ => enqueued?,
+        pending.finish(enqueued)?;
+        if let Some(scratch) = staging {
+            hard.copy_from_slice(&scratch.hard.as_slice()[..batch * self.n]);
+        } else {
+            self.d_hard.copy_to_host(&mut hard)?;
         }
 
         let mut out = Vec::with_capacity(batch);
@@ -829,7 +820,7 @@ const _: fn() = || {
     assert_send::<GpuLdpcBp>();
 };
 
-#[cfg(feature = "test-support")]
+#[cfg(any(feature = "test-support", all(test, feature = "hip")))]
 #[doc(hidden)]
 pub mod test_support;
 
@@ -901,6 +892,32 @@ mod tests {
 
         assert_eq!(hard_default, hard_stream, "hard decisions must match");
         assert_eq!(iters_default, iters_stream, "iteration counts must match");
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn default_decode_waits_on_every_exit() {
+        crate::host::completion::seam::check_device_launch("launch_ldpc_var_update", 11, 0, || {
+            GpuLdpcBp::new(&single_check_layout(), 1, 0)?.decode_batch(
+                &[vec![2.0; 3]],
+                GpuBpAlgorithm::MinSum,
+                1,
+                false,
+            )
+        });
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn default_decode_registers_after_iteration_wait() {
+        crate::host::completion::seam::check_device_launch("launch_ldpc_syndrome", 11, 1, || {
+            GpuLdpcBp::new(&single_check_layout(), 1, 0)?.decode_batch_with_iters(
+                &[vec![2.0; 3]],
+                GpuBpAlgorithm::MinSum,
+                1,
+                true,
+            )
+        });
     }
 
     #[cfg(feature = "hip")]

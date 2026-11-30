@@ -126,6 +126,8 @@ pub(crate) const HIP_ERROR_NOT_READY: i32 = 600;
 
 pub(crate) fn check_hip(code: i32, context: &'static str) -> Result<(), HipError> {
     if code == 0 {
+        #[cfg(all(test, feature = "hip"))]
+        host::completion::seam::after_hip_call(context)?;
         Ok(())
     } else {
         Err(HipError::Hip { code, context })
@@ -296,6 +298,9 @@ impl GpuBcjrBatch {
     /// # Errors
     ///
     /// Returns `HipError` on device communication failure.
+    /// A failed device wait retains pending default-stream storage for the life of the
+    /// process. Later default-stream submissions and device waits on that device return
+    /// the saved cause.
     ///
     /// # Panics
     ///
@@ -337,33 +342,35 @@ impl GpuBcjrBatch {
         for inp in inputs {
             flat_llrs.extend_from_slice(inp);
         }
-        self.d_llrs.copy_from_host(f32_slice_as_bytes(&flat_llrs))?;
+        let device = crate::host::DefaultStream::select(0)?;
+        let operands = [
+            self.d_llrs.owner(),
+            self.d_h_cols.owner(),
+            self.d_app.owner(),
+            self.d_alpha_ws.owner(),
+        ];
+        device.run(operands, || {
+            self.d_llrs.copy_from_host(f32_slice_as_bytes(&flat_llrs))?;
 
-        // SAFETY: All device pointers were allocated in `new()` with sufficient
-        // size for `max_batch` decodes. `batch_size <= max_batch` is asserted above.
-        // The kernel reads from d_llrs/d_h_cols and writes to d_app/d_alpha_ws.
-        check_hip(
-            unsafe {
-                ffi::launch_bcjr_batch(
-                    self.d_llrs.as_ptr() as *const f32,
-                    self.d_h_cols.as_ptr() as *const u32,
-                    self.d_app.as_mut_ptr() as *mut f32,
-                    self.d_alpha_ws.as_mut_ptr() as *mut f32,
-                    batch_size as i32,
-                    n as i32,
-                    self.num_states as i32,
-                    ptr::null_mut(), // default stream
-                )
-            },
-            "launch_bcjr_batch",
-        )?;
-
-        // SAFETY: hipDeviceSynchronize has no preconditions; it blocks until
-        // all preceding HIP operations on the default stream complete.
-        check_hip(
-            unsafe { ffi::hip_device_synchronize() },
-            "hipDeviceSynchronize",
-        )?;
+            // SAFETY: All device pointers were allocated in `new()` with sufficient
+            // size for `max_batch` decodes. `batch_size <= max_batch` is asserted above.
+            // The kernel reads from d_llrs/d_h_cols and writes to d_app/d_alpha_ws.
+            check_hip(
+                unsafe {
+                    ffi::launch_bcjr_batch(
+                        self.d_llrs.as_ptr() as *const f32,
+                        self.d_h_cols.as_ptr() as *const u32,
+                        self.d_app.as_mut_ptr() as *mut f32,
+                        self.d_alpha_ws.as_mut_ptr() as *mut f32,
+                        batch_size as i32,
+                        n as i32,
+                        self.num_states as i32,
+                        ptr::null_mut(), // default stream
+                    )
+                },
+                "launch_bcjr_batch",
+            )
+        })?;
 
         let mut flat_app = vec![0.0f32; batch_size * n];
         self.d_app
@@ -589,8 +596,9 @@ impl GpuGrayQamDemapper {
     ///
     /// Returns [`HipError`] on device memcpy, kernel launch, or
     /// synchronization failures.
-    /// A failed stream wait permanently leaks the demapper buffers. Later
-    /// calls using those buffers return the recorded failure.
+    /// A failed device wait retains pending default-stream storage for the life of the
+    /// process. Later default-stream submissions and device waits on that device return
+    /// the saved cause.
     ///
     /// # Panics
     ///
@@ -710,8 +718,16 @@ impl GpuGrayQamDemapper {
                 Some((s, sc)) => (Some(s), Some(sc)),
                 None => (None, None),
             };
+        let default;
+        let target = match stream {
+            Some(stream) => host::completion::CompletionTarget::Explicit(stream),
+            None => {
+                default = crate::host::DefaultStream::select(0)?;
+                default.target()
+            }
+        };
         let pending;
-        let mut submission = stream.map(host::HipStream::admit).transpose()?;
+        let mut submission = target.state().admit()?;
         let operands = self.operands(staging.as_deref());
         host::completion::check_owners(operands)?;
         if let Some(scratch) = staging.as_deref() {
@@ -781,10 +797,8 @@ impl GpuGrayQamDemapper {
         let mut out = vec![0.0f32; out_len];
         // The stream owns every kernel operand and copy endpoint. Input staging
         // is filled before enqueue, and host readback follows the guard's wait.
-        if let Some(state) = &mut submission {
-            state.register(self.operands(staging.as_deref()));
-        }
-        pending = stream.map(host::completion::StreamCompletion::new);
+        submission.register(self.operands(staging.as_deref()));
+        pending = target.completion();
         let enqueued = (|| -> Result<(), HipError> {
             match (stream, staging.as_deref_mut()) {
                 (Some(stream), Some(scratch)) => {
@@ -898,27 +912,18 @@ impl GpuGrayQamDemapper {
                             .copy_to_pinned_async(&mut scratch.out_llrs, stream)
                     }
                 }
-                _ => {
-                    // SAFETY: hipDeviceSynchronize blocks until all preceding
-                    // default-stream work completes; no preconditions.
-                    check_hip(
-                        unsafe { ffi::hip_device_synchronize() },
-                        "hipDeviceSynchronize",
-                    )?;
-                    self.d_out_llrs
-                        .copy_to_host(f32_slice_as_bytes_mut(&mut out))
-                }
+                _ => Ok(()),
             }
         })();
         drop(submission);
-        match (pending, staging) {
-            (Some(pending), Some(scratch)) => {
-                pending.finish(enqueued)?;
-                let out_bytes = out_len * std::mem::size_of::<f32>();
-                f32_slice_as_bytes_mut(&mut out)
-                    .copy_from_slice(&scratch.out_llrs.as_slice()[..out_bytes]);
-            }
-            _ => enqueued?,
+        pending.finish(enqueued)?;
+        if let Some(scratch) = staging {
+            let out_bytes = out_len * std::mem::size_of::<f32>();
+            f32_slice_as_bytes_mut(&mut out)
+                .copy_from_slice(&scratch.out_llrs.as_slice()[..out_bytes]);
+        } else {
+            self.d_out_llrs
+                .copy_to_host(f32_slice_as_bytes_mut(&mut out))?;
         }
         Ok(out)
     }
@@ -933,6 +938,22 @@ const _: fn() = || {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn default_bcjr_waits_on_every_exit() {
+        crate::host::completion::seam::check_device_launch("launch_bcjr_batch", 4, 0, || {
+            GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, 1)?.decode_batch(&[vec![2.0; 7]])
+        });
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn default_demapper_waits_on_every_exit() {
+        crate::host::completion::seam::check_device_launch("launch_gray_qam_demap", 7, 0, || {
+            qam16_demapper().demap_batch(&[0.5], &[0.5], Some(&[1.0]), Some(&[0.0]), &[0.25])
+        });
+    }
 
     fn hamming74_h_cols() -> Vec<u32> {
         // H = [1 1 0 1 1 0 0]

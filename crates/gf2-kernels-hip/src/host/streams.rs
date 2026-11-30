@@ -7,8 +7,10 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::alloc::current_device;
+#[cfg(feature = "hip")]
 use super::alloc::Owner;
-use super::completion::{Pending, StreamState};
+use super::completion::{cleanup_diagnostic, CompletionTarget, Pending, StreamState};
 use std::sync::MutexGuard;
 
 use crate::{check_hip, ffi, HipError, HIP_ERROR_NOT_READY};
@@ -25,7 +27,7 @@ use crate::{check_hip, ffi, HipError, HIP_ERROR_NOT_READY};
 /// succeeds while another fails, the failing waiter may retain a batch the
 /// successful wait covered; that over-retention is the safe direction.
 pub struct HipStream {
-    pending: StreamState,
+    pub(super) pending: StreamState,
     raw: *mut c_void,
     device_id: i32,
 }
@@ -46,14 +48,7 @@ impl HipStream {
     ///
     /// Returns [`HipError::Hip`] if `hipGetDevice` or `hipStreamCreate` fails.
     pub fn new() -> Result<Self, HipError> {
-        let mut device_id = 0;
-        // SAFETY: `device_id` is a valid writable out-pointer. The HIP runtime
-        // writes the currently selected device index on success; recording it
-        // binds this stream's host-side metadata to the device it is created on.
-        check_hip(
-            unsafe { ffi::hip_get_device(&mut device_id) },
-            "hipGetDevice",
-        )?;
+        let device_id = current_device()?;
         let mut raw: *mut c_void = ptr::null_mut();
         // SAFETY: `hip_stream_create` writes a valid hipStream_t handle to
         // `raw` on success and leaves it untouched on failure. We pass a valid
@@ -90,35 +85,22 @@ impl HipStream {
     /// Returns [`HipError::Hip`] if `hipStreamSynchronize` fails. After a wait
     /// fails, later calls return the saved cause without calling HIP.
     pub fn synchronize(&self) -> Result<(), HipError> {
-        self.pending.wait(|| self.raw_wait(), |_| {})
+        CompletionTarget::Explicit(self).wait(|_| {})
     }
 
-    pub(crate) fn wait_on_drop(&self) {
-        use std::io::Write;
-        let _ = self.pending.wait(
-            || self.raw_wait(),
-            |cause| {
-                let _ = writeln!(std::io::stderr().lock(), "HIP stream cleanup: {cause}");
-            },
-        );
-    }
-
+    #[cfg(feature = "hip")]
     pub(crate) fn submit<'a>(
         &self,
         operands: impl IntoIterator<Item = Option<&'a Owner>, IntoIter: Clone>,
     ) -> Result<MutexGuard<'_, Pending>, HipError> {
-        let mut state = self.admit()?;
-        let operands = operands.into_iter();
-        super::completion::check_owners(operands.clone())?;
-        state.register(operands);
-        Ok(state)
+        self.pending.submit(operands)
     }
 
     pub(crate) fn admit(&self) -> Result<MutexGuard<'_, Pending>, HipError> {
         self.pending.admit()
     }
 
-    fn raw_wait(&self) -> Result<(), HipError> {
+    pub(super) fn raw_wait(&self) -> Result<(), HipError> {
         #[cfg(all(test, feature = "hip"))]
         if let Some(result) = super::completion::seam::on_wait(self) {
             return result;
@@ -155,7 +137,7 @@ impl HipStream {
 impl Drop for HipStream {
     fn drop(&mut self) {
         if self.pending.needs_teardown_wait() {
-            self.wait_on_drop();
+            let _ = CompletionTarget::Explicit(self).wait(cleanup_diagnostic);
         }
         if !self.raw.is_null() {
             // SAFETY: `self.raw` was created by `hipStreamCreate` in `new` and

@@ -1774,25 +1774,28 @@ fn permanent_batch_dispatch(
         "{name}: matrix batch size mismatch"
     );
 
+    let device = crate::host::DefaultStream::select(0)?;
+    drop(device.target().state().admit()?);
     let d_mat = crate::host::DeviceBuffer::<u8>::new(bytes, 0)?;
     let d_out = crate::host::DeviceBuffer::<u64>::new(m, 0)?;
-    d_mat.copy_from_host(host_matrices)?;
+    device.run([d_mat.owner(), d_out.owner()], || {
+        d_mat.copy_from_host(host_matrices)?;
 
-    // SAFETY: d_mat and d_out are live device allocations of `m * n * n`
-    // bytes and `m` words, and `n` and `m` are validated above. The pointers
-    // are device-only and not dereferenced on the host.
-    crate::check_hip(
-        unsafe {
-            launch(
-                d_mat.as_ptr().cast(),
-                n as c_int,
-                batch_size,
-                d_out.as_mut_ptr().cast(),
-            )
-        },
-        launch_context,
-    )?;
-    crate::host::synchronize_device()?;
+        // SAFETY: d_mat and d_out are live device allocations of `m * n * n`
+        // bytes and `m` words, and `n` and `m` are validated above. The pointers
+        // are device-only and not dereferenced on the host.
+        crate::check_hip(
+            unsafe {
+                launch(
+                    d_mat.as_ptr().cast(),
+                    n as c_int,
+                    batch_size,
+                    d_out.as_mut_ptr().cast(),
+                )
+            },
+            launch_context,
+        )
+    })?;
 
     let mut out = vec![0u64; m];
     d_out.copy_to_host(&mut out)?;
@@ -1804,8 +1807,11 @@ fn permanent_batch_dispatch(
 ///
 /// # Errors
 ///
-/// Returns the [`HipError`] of the first failing HIP call; an exhausted
-/// device is [`HipError::OutOfMemory`].
+/// Returns the allocation, transfer or launch error. Device memory exhaustion
+/// returns [`HipError::OutOfMemory`].
+/// A failed device wait retains pending default-stream storage for the life of the
+/// process. Later default-stream submissions and device waits on that device return
+/// the saved cause.
 ///
 /// # Panics
 ///
@@ -1894,6 +1900,38 @@ mod dispatch_completion_tests {
     use super::{dispatch_permanent_batch_instrumented, InstrumentedPermanentDispatch};
     use super::{HipStream, PermanentField};
     use crate::host::completion::{seam, Allocation};
+
+    #[test]
+    fn default_gf3_waits_on_every_exit() {
+        crate::host::completion::seam::check_device_launch(
+            "compute_permanent_gf3_batch",
+            2,
+            0,
+            || super::permanent_gf3_batch_dispatch(&[0], 1, 1),
+        );
+    }
+
+    #[test]
+    fn default_gf5_waits_on_every_exit() {
+        crate::host::completion::seam::check_device_launch(
+            "compute_permanent_gf5_batch",
+            2,
+            0,
+            || super::permanent_gf5_batch_dispatch(&[0], 1, 1),
+        );
+    }
+
+    #[test]
+    fn default_gf7_waits_on_every_exit() {
+        use gf2_kernels_simd::bipedal::packed7::{ADD7_LUT, MUL7_LUT, SUB7_LUT};
+        assert_eq!(
+            super::init_permanent_gf7_from_slices(&ADD7_LUT, &SUB7_LUT, &MUL7_LUT),
+            0
+        );
+        seam::check_device_launch("compute_permanent_gf7_batch", 2, 0, || {
+            super::permanent_gf7_batch_dispatch(&[0], 1, 1)
+        });
+    }
 
     fn dispatch(stream: &HipStream) -> InstrumentedPermanentDispatch<'_> {
         let (n, m) = (3usize, 4usize);

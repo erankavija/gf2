@@ -1,4 +1,4 @@
-//! Stream-owned storage and completion of safe explicit-stream submissions.
+//! Stream-owned storage and completion of safe HIP submissions.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -138,11 +138,22 @@ impl StreamState {
         self.0.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
-    pub(super) fn admit(&self) -> Result<MutexGuard<'_, Pending>, HipError> {
+    pub(crate) fn admit(&self) -> Result<MutexGuard<'_, Pending>, HipError> {
         let state = self.lock();
         if let Some(cause) = &state.failure {
             return Err(cause.clone());
         }
+        Ok(state)
+    }
+
+    pub(crate) fn submit<'a>(
+        &self,
+        operands: impl IntoIterator<Item = Option<&'a Owner>, IntoIter: Clone>,
+    ) -> Result<MutexGuard<'_, Pending>, HipError> {
+        let mut state = self.admit()?;
+        let operands = operands.into_iter();
+        check_owners(operands.clone())?;
+        state.register(operands);
         Ok(state)
     }
 
@@ -214,18 +225,45 @@ impl StreamState {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CompletionTarget<'a> {
+    Explicit(&'a HipStream),
+    Device(&'a StreamState),
+}
+
+impl<'a> CompletionTarget<'a> {
+    pub(crate) fn state(self) -> &'a StreamState {
+        match self {
+            Self::Explicit(stream) => &stream.pending,
+            Self::Device(state) => state,
+        }
+    }
+
+    pub(super) fn wait(self, on_first_failure: impl FnOnce(&HipError)) -> Result<(), HipError> {
+        self.state().wait(
+            || match self {
+                Self::Explicit(stream) => stream.raw_wait(),
+                Self::Device(_) => super::device::raw_wait(),
+            },
+            on_first_failure,
+        )
+    }
+
+    pub(crate) fn completion(self) -> StreamCompletion<'a> {
+        StreamCompletion { stream: Some(self) }
+    }
+}
+
 /// An armed guard confirms completion on finish, abandonment or unwind.
 /// Declare the guard before the submission lock and arm it after admission,
 /// so unwinding releases the lock before cleanup waits.
 pub(crate) struct StreamCompletion<'a> {
-    stream: Option<&'a HipStream>,
+    stream: Option<CompletionTarget<'a>>,
 }
 
 impl<'a> StreamCompletion<'a> {
     pub(crate) fn new(stream: &'a HipStream) -> Self {
-        Self {
-            stream: Some(stream),
-        }
+        CompletionTarget::Explicit(stream).completion()
     }
 
     pub(crate) fn disarm(mut self) {
@@ -233,11 +271,11 @@ impl<'a> StreamCompletion<'a> {
     }
 
     pub(crate) fn wait(&self) -> Result<(), HipError> {
-        self.stream.expect("armed completion").synchronize()
+        self.stream.expect("armed completion").wait(|_| {})
     }
 
     pub(crate) fn complete(mut self) -> Result<(), HipError> {
-        self.stream.take().expect("armed completion").synchronize()
+        self.stream.take().expect("armed completion").wait(|_| {})
     }
 
     pub(crate) fn fail(self, failure: HipError) -> HipError {
@@ -258,9 +296,14 @@ impl<'a> StreamCompletion<'a> {
 impl Drop for StreamCompletion<'_> {
     fn drop(&mut self) {
         if let Some(stream) = self.stream {
-            stream.wait_on_drop();
+            let _ = stream.wait(cleanup_diagnostic);
         }
     }
+}
+
+pub(super) fn cleanup_diagnostic(cause: &HipError) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "HIP stream cleanup: {cause}");
 }
 
 /// Thread-local fault injection and observation of transfer, wait and free order.
@@ -282,6 +325,7 @@ pub(crate) mod seam {
         },
         Wait(usize),
         Free(Allocation),
+        Allocated(Allocation),
     }
 
     enum AfterCopy {
@@ -301,6 +345,7 @@ pub(crate) mod seam {
         static SKIP_WAITS: Cell<usize> = const { Cell::new(0) };
         static OPERATIONS: RefCell<Vec<Operation>> = const { RefCell::new(Vec::new()) };
         static AFTER_COPY: Cell<Option<AfterCopy>> = const { Cell::new(None) };
+        static LAUNCH_ERROR: Cell<Option<&'static str>> = const { Cell::new(None) };
         static NEXT_WAIT: Cell<Option<Result<(), HipError>>> = const { Cell::new(None) };
     }
 
@@ -338,19 +383,119 @@ pub(crate) mod seam {
         LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
+    pub(crate) fn allocated(id: Allocation) {
+        OPERATIONS.with_borrow_mut(|ops| ops.push(Operation::Allocated(id)));
+    }
+
+    pub(crate) fn after_hip_call(context: &'static str) -> Result<(), HipError> {
+        LAUNCH_ERROR.with(|next| {
+            if next.get() == Some(context) {
+                next.set(None);
+                return Err(HipError::Hip { code: 98, context });
+            }
+            Ok(())
+        })
+    }
+
+    /// Run the real launch, including its normal and ambiguous error exits.
+    /// Each injected device failure needs a fresh map because the error is sticky.
+    pub(crate) fn check_device_launch<T>(
+        context: &'static str,
+        expected_allocations: usize,
+        intermediate_waits: usize,
+        launch: impl Fn() -> Result<T, HipError>,
+    ) {
+        let _guard = lock_retention_tests();
+        for launch_error in [false, true] {
+            let intermediate = if launch_error { 0 } else { intermediate_waits };
+            for fail_at in std::iter::once(None).chain((0..=intermediate).map(Some)) {
+                let wait_error = fail_at.is_some();
+                super::super::device::with_test_devices(Default::default(), || {
+                    start_recording();
+                    LAUNCH_ERROR.with(|next| next.set(launch_error.then_some(context)));
+                    let expected_waits = fail_at.unwrap_or(intermediate) + 1;
+                    if let Some(index) = fail_at {
+                        allow_real_waits_before_injection(index);
+                        fail_next_wait(injected_failure());
+                    }
+                    let outcome = launch().err();
+                    let expected = if launch_error {
+                        Some(HipError::Hip { code: 98, context })
+                    } else {
+                        wait_error.then(injected_failure)
+                    };
+                    assert_eq!(outcome, expected, "{context}");
+                    assert_eq!(wait_count(), expected_waits, "{context}");
+                    if wait_error {
+                        assert_eq!(crate::host::synchronize_device(), Err(injected_failure()));
+                        assert_eq!(wait_count(), expected_waits);
+                    }
+                    assert_wait_order(0);
+                    assert_device_frees(context, expected_allocations, wait_error);
+                    if wait_error {
+                        LAUNCH_ERROR.with(|next| next.set(Some(context)));
+                        assert_eq!(launch().err(), Some(injected_failure()));
+                        assert_eq!(LAUNCH_ERROR.with(Cell::take), Some(context));
+                        assert_eq!(wait_count(), expected_waits);
+                    }
+                });
+            }
+        }
+    }
+
+    fn assert_device_frees(context: &str, expected_operands: usize, wait_failed: bool) {
+        let allocations: Vec<_> = OPERATIONS.with_borrow(|ops| {
+            ops.iter()
+                .filter_map(|op| match op {
+                    Operation::Allocated(id) => Some(*id),
+                    _ => None,
+                })
+                .collect()
+        });
+        // The check-row helper borrows four buffers from a full decoder.
+        // The other blocking fixtures allocate only the expected operand set.
+        let operands = kernel_operands();
+        let is_operand = |id: &Allocation| operands.is_empty() || operands.contains(id);
+        assert_eq!(
+            allocations.iter().filter(|id| is_operand(id)).count(),
+            expected_operands
+        );
+        for id in allocations {
+            let retained = wait_failed && is_operand(&id);
+            let expected = if retained {
+                Err(injected_failure())
+            } else {
+                Ok(())
+            };
+            assert_eq!(
+                super::ensure_unretained([Some(id)]),
+                expected,
+                "{context}: {id:?}"
+            );
+            assert_eq!(free_count(id), usize::from(!retained), "{context}: {id:?}");
+        }
+    }
+
     pub(crate) fn fail_next_wait(cause: HipError) {
         NEXT_WAIT.with(|next| next.set(Some(Err(cause))));
     }
 
     pub(crate) fn on_wait(stream: &super::HipStream) -> Option<Result<(), HipError>> {
-        OPERATIONS.with_borrow_mut(|ops| ops.push(Operation::Wait(stream.as_raw() as usize)));
+        on_raw_wait(stream.as_raw() as usize)
+            .or_else(|| stream.as_raw().is_null().then_some(Ok(())))
+    }
+
+    pub(in crate::host) fn on_device_wait() -> Option<Result<(), HipError>> {
+        on_raw_wait(0)
+    }
+
+    fn on_raw_wait(handle: usize) -> Option<Result<(), HipError>> {
+        OPERATIONS.with_borrow_mut(|ops| ops.push(Operation::Wait(handle)));
         pause(Point::Parked);
         if SKIP_WAITS.with(|skip| skip.replace(skip.get().saturating_sub(1))) > 0 {
             return None;
         }
-        NEXT_WAIT
-            .with(Cell::take)
-            .or_else(|| stream.as_raw().is_null().then_some(Ok(())))
+        NEXT_WAIT.with(Cell::take)
     }
 
     pub(super) fn succeed_next_wait() {
@@ -390,6 +535,7 @@ pub(crate) mod seam {
                         assert!(i < last_wait, "kernel followed the last wait");
                     }
                     Operation::Wait(stream) => assert_eq!(*stream, expected),
+                    Operation::Allocated(_) => {}
                     Operation::Free(_) => assert!(i > last_wait, "storage freed before final wait"),
                 }
             }
@@ -429,15 +575,16 @@ pub(crate) mod seam {
         stream: &super::HipStream,
         operands: impl IntoIterator<Item = Option<Allocation>>,
     ) {
+        kernel_on(stream.as_raw() as usize, operands);
+    }
+
+    pub(crate) fn kernel_on(stream: usize, operands: impl IntoIterator<Item = Option<Allocation>>) {
         OPERATIONS.with_borrow_mut(|ops| {
             ops.extend(
                 operands
                     .into_iter()
                     .flatten()
-                    .map(|operand| Operation::Kernel {
-                        stream: stream.as_raw() as usize,
-                        operand,
-                    }),
+                    .map(|operand| Operation::Kernel { stream, operand }),
             );
         });
     }
