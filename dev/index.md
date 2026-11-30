@@ -61,21 +61,33 @@ origin of a reused verdict), counts for the commit that run records and, when
 the gate declares inputs, for every commit at which `git diff` reports
 nothing over the input roots less the exclusions. A gate whose registry entry
 declares `reserved.counts_by = "issue-commits"`, such as `code-review` or
-`doc-review`, judges the issue's work: its verdict also counts for every
-commit that holds the same non-merge commits of scope `jit:<short-id>` as the
-reviewed one, with no merge on the first-parent path between them that
-resolves a file of those commits by hand. Merging `main` into the branch, or
-recreating such a merge on a reworded parent, keeps a verdict; a new or
-amended commit of the issue ends a review. A manual gate counts by its
+`doc-review`, also counts by patch identity. The reviewed and candidate tips
+must have equally long sequences of non-merge commits with scope
+`jit:<short-id>`, in oldest-first topological order. At each position, the
+commit is identical or has the same full message and the tree produced by
+replaying the reviewed commit onto the candidate commit's parent without a
+conflict. Git 2.40 or later provides the replay through
+`git merge-tree --write-tree --merge-base`. A merge on the candidate's
+first-parent path outside `main` ends the review if it resolves a file
+touched by the issue's commits by hand. A manual gate counts by its
 attestation and a built-in checker by its pass.
 
-A branch lands on `main` alone, in these steps, or with others as a batch:
+`scripts/tracker-env` pins a gate evaluation's recorded commit under
+`refs/jit/pinned/<short-id>/<sha>`. `scripts/check-landing` also pins each
+counting executed-command verdict's recorded commit and refuses a verdict
+whose commit is missing. The refs are shared by all worktrees and keep the
+commits and their ancestors available after a branch is rebased. Each landing
+check sweeps the pins of issues in state `done` or `rejected`.
+
+A branch catches up with `main` by rebasing. It follows these steps to land
+alone or joins a batch.
 
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
    through `scripts/tracker-env` in the branch's worktree.
-2. `scripts/check-landing <issue> <tip>` passes: every verdict counts for the
-   tip. The reviewer judges the issue's commits and disregards the state of
-   `main`, and reviews run concurrently.
+2. `scripts/check-landing <issue> <tip>` verifies that every verdict counts
+   for the tip and refuses any first-parent merge outside `main` with a
+   non-first parent reachable from `main`. Reviews run concurrently and
+   judge the issue's commits.
 3. The tip merges into `main` with `git merge --no-ff`, under a
    `chore(jit:<id>): merge ...` subject.
 4. The merged-tree step: the required executed-command gates hold for the tree
@@ -88,10 +100,11 @@ A branch lands on `main` alone, in these steps, or with others as a batch:
    the merge commit is not this step: it refuses the gates that declare no
    inputs.
 5. `scripts/tracker-snapshot` records the merge-time store.
-6. The `landed` gate passes: for each executed-command gate, `main` reaches a
-   commit for which its verdict counts, so a tip that passed step 2 passes
-   once it is on `main`.
-7. `scripts/tracker-snapshot` records the `landed` verdict.
+6. The `landed` gate verifies that for each executed-command gate, `main`
+   reaches a commit for which its verdict counts.
+7. `scripts/tracker-env scripts/sweep-verdict-pins` removes the pins of
+   terminal issues. An issue that stays open for evidence retains its pins.
+8. `scripts/tracker-snapshot` records the `landed` verdict.
 
 A batch lands several branches behind one build, and its lead chooses its
 size. An integration branch starts at `main` and merges each branch with
@@ -102,7 +115,7 @@ other issues through its declared inputs, and a review counts by the issue's
 commits. When `scripts/check-landing <issue> <integration-tip>` passes for
 every issue and `main` has not moved, `main` fast-forwards to the
 integration tip in one update, so its tip always holds a gated tree; the
-merge commits below the tip are gated through it. Steps 5 to 7 follow for
+merge commits below the tip are gated through it. Steps 5 to 8 follow for
 each issue. A batch whose build fails lands its failing issue alone and
 batches the rest.
 
