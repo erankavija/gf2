@@ -151,8 +151,9 @@ impl<W: AddAssign> AddAssign for CubicExtWide<W> {
 /// and non-residue. Two extensions with different configs are distinct types.
 ///
 /// [`gemm`](crate::field::matrix::gemm) over this carrier runs as
-/// $K(3)$ base-field `gemm` calls on coefficient panels
-/// ([`crate::field::panel_gemm`]) once `m · k · n` reaches
+/// base-field `gemm` calls on coefficient panels, $K(3)$ under Karatsuba and
+/// five under evaluation and interpolation ([`crate::field::panel_gemm`]
+/// selects the algorithm), once `m · k · n` reaches
 /// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
 /// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
 /// overrides that threshold or forces the per-cell route.
