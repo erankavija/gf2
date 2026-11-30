@@ -96,9 +96,15 @@ mkdir -p "$LOGDIR" "$SCRATCH"
 export TMPDIR="$SCRATCH"
 if [ -z "${CARGO_CI_NO_SCCACHE:-}" ] && [ -z "${RUSTC_WRAPPER:-}" ] &&
    command -v sccache >/dev/null 2>&1; then
-  export CARGO_CI_SYSTEM_TMPDIR="$SYSTEM_TMPDIR"
-  RUSTC_WRAPPER="$(cd "$(dirname "$0")" && pwd)/sccache-system-tmp.sh"
-  export RUSTC_WRAPPER
+  if probe_error=$(TMPDIR="$SYSTEM_TMPDIR" sccache --show-stats 2>&1); then
+    export CARGO_CI_SYSTEM_TMPDIR="$SYSTEM_TMPDIR"
+    RUSTC_WRAPPER="$(cd "$(dirname "$0")" && pwd)/sccache-system-tmp.sh"
+    export RUSTC_WRAPPER
+  else
+    probe_error=$(printf '%s' "$probe_error" | tr '\r\n' '  ')
+    printf 'cargo-ci: sccache server could not start; continuing without cache. Set CARGO_CI_NO_SCCACHE=1 to skip it. Probe error: %s\n' \
+      "${probe_error:-unknown error}" >&2
+  fi
 fi
 
 # Directory-name prefixes the suites give their scratch trees. A run that ends

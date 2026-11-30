@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Behavioral test for scripts/cargo-ci-failure.sh on fixture logs; runs no cargo.
+# Behavioral test for cargo-ci failure reporting and sccache fallback.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -112,7 +112,6 @@ done
   RUN_ROOT="$TMP/run"
   LOGDIR="$RUN_ROOT/logs"
   mkdir -p "$LOGDIR"
-  # shellcheck disable=SC2034 # read by the loaded run_step function
   CARGO_CI_STEPS='' CARGO_CI_ALL=1 LIGHT_STEPS='' failed=0 skipped=0 all_only=0 summary=''
   # shellcheck disable=SC2329 # invoked by the loaded run_step function
   nextest_failure() { cat "$TMP/chain.out"; return 100; }
@@ -141,6 +140,7 @@ done
   [ -e "$TMP/tier/fmt-ran" ] || fail "light tier skipped its own step"
   [ "$all_only" = 1 ] || fail "light tier miscounted: $all_only"
   has "$summary" '^  - doc: runs under --all$'
+  # shellcheck disable=SC2034 # read by the loaded run_step function
   CARGO_CI_ALL=1
   run_step doc touch "$TMP/tier/doc-ran"
   [ -e "$TMP/tier/doc-ran" ] || fail "--all skipped a step"
@@ -150,4 +150,57 @@ done
 touch "$TMP/file"
 out=$(CARGO_CI_LOG_DIR="$TMP/file/sub" keep_failed_log x "$TMP/plain.out")
 has "$out" '^full log not kept: cannot write '
+
+# A fake cargo and sccache exercise cargo-ci's server probe without a real
+# server. The failed probe must leave the selected cargo step unwrapped.
+SCCACHE_TMP="$TMP/sccache-fallback"
+mkdir -p "$SCCACHE_TMP/bin" "$SCCACHE_TMP/system-tmp" "$SCCACHE_TMP/logs"
+cat >"$SCCACHE_TMP/bin/cargo" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = --version ]; then
+  echo 'cargo 1.95.0 (fake self-test)'
+  exit 0
+fi
+printf '%s\n' "${RUSTC_WRAPPER-<unset>}" >"$CARGO_CAPTURE_WRAPPER"
+printf '%s\n' "$*" >"$CARGO_CAPTURE_ARGS"
+SH
+cat >"$SCCACHE_TMP/bin/sccache" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$SCCACHE_CALLS"
+if [ "${1:-}" = --show-stats ]; then
+  echo 'sccache: error: Operation not permitted (os error 1)' >&2
+  exit 1
+fi
+echo "unexpected sccache invocation: $*" >&2
+exit 99
+SH
+chmod +x "$SCCACHE_TMP/bin/cargo" "$SCCACHE_TMP/bin/sccache"
+
+if ! out=$(env -u CARGO_CI_NO_SCCACHE -u RUSTC_WRAPPER \
+  PATH="$SCCACHE_TMP/bin:$PATH" TMPDIR="$SCCACHE_TMP/system-tmp" \
+  CARGO_CI_STEPS='^fmt$' CARGO_CI_STEP_LOG_DIR="$SCCACHE_TMP/logs" \
+  CARGO_CAPTURE_WRAPPER="$SCCACHE_TMP/wrapper" \
+  CARGO_CAPTURE_ARGS="$SCCACHE_TMP/args" \
+  SCCACHE_CALLS="$SCCACHE_TMP/sccache.calls" \
+  "$ROOT/scripts/cargo-ci.sh" 2>&1); then
+  printf '%s\n' "$out" >&2
+  fail 'filtered cargo-ci run failed after the probe error'
+fi
+grep -Fqx -- '--show-stats' "$SCCACHE_TMP/sccache.calls" ||
+  fail 'sccache server probe was not run'
+[ "$(wc -l <"$SCCACHE_TMP/sccache.calls")" -eq 1 ] ||
+  fail 'sccache was invoked again after the failed probe'
+fallback_count=$(grep -cF 'CARGO_CI_NO_SCCACHE=1' <<<"$out" || true)
+[ "$fallback_count" -eq 1 ] ||
+  fail 'fallback message did not name CARGO_CI_NO_SCCACHE'
+fallback_line=$(grep -F 'CARGO_CI_NO_SCCACHE=1' <<<"$out")
+[[ "$fallback_line" == *'Probe error: sccache: error: Operation not permitted (os error 1)'* ]] ||
+  fail 'fallback message did not include the probe error on its single line'
+grep -Fq '✓ fmt: ok' <<<"$out" ||
+  fail 'cargo-ci did not continue to its selected step'
+[ "$(cat "$SCCACHE_TMP/wrapper")" = '<unset>' ] ||
+  fail 'cargo step still received RUSTC_WRAPPER after probe failure'
+[ "$(cat "$SCCACHE_TMP/args")" = 'fmt --all -- --check' ] ||
+  fail 'cargo-ci did not invoke the selected fmt step'
+
 echo "cargo-ci-failure: ok"
