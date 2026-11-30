@@ -97,14 +97,15 @@ class ReferencePlan(unittest.TestCase):
                     set(configuration), {"givaro", "fflas-ffpack", "flint", "linbox", "m4ri", "m4rie", "ntl", "gmp"},
                 )
                 self.assertIn("Debian package libgmp-dev", configuration.pop("gmp"))
+                ntl = configuration.pop("ntl")
+                self.assertIn("CXXFLAGS='NTL defaults'", ntl)
+                self.assertIn("configure='PREFIX=/usr/local SHARED=on NTL_GMP_LIP=on'", ntl)
                 for row in configuration.values():
                     self.assertIn("-march=native", row)
                     self.assertIn("configure=", row)
                     self.assertIn("BLAS=", row)
                 self.assertIn("BLAS='OpenBLAS ", configuration["fflas-ffpack"])
                 self.assertIn("BLAS='none'", configuration["flint"])
-                self.assertIn("CXXFLAGS='NTL defaults'", configuration["ntl"])
-                self.assertIn("configure='PREFIX=/usr/local SHARED=on NTL_GMP_LIP=on'", configuration["ntl"])
 
     def test_candidate_build_states_its_arguments_and_effective_flags(self):
         build = window.default_build() | {
@@ -138,7 +139,10 @@ class ReferencePlan(unittest.TestCase):
             window.print_build("image", build)
         first, *rows = output.getvalue().splitlines()
         self.assertNotIn("weaker", first)
-        self.assertIn("# gmp 6.3.0 ", "\n".join(rows))
+        gmp = next(row for row in rows if row.split()[1] == "gmp")
+        # The GMP stage runs before the image sets CFLAGS, so its configure chooses them.
+        self.assertIn("# gmp 6.3.0 CFLAGS='chosen by GMP configure' source configure=", gmp)
+        self.assertIn("--enable-cxx", gmp)
 
     def test_resolve_build_merges_the_record_over_the_defaults(self):
         record = "FLINT_VERSION=3.6.0\nFLINT_OWN_FLAGS=1\n"

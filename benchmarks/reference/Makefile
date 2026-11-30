@@ -22,7 +22,7 @@ OPT      ?= -O3 -march=native
 # pkg-config drives include + link flags for fflas/givaro.
 FFLAS_CFLAGS := $(shell pkg-config --cflags fflas-ffpack givaro)
 FFLAS_LIBS   := $(shell pkg-config --libs   fflas-ffpack givaro)
-# The BLAS the drivers link; candidate images set it to their FFLAS_BLAS_LIBS.
+# The BLAS the drivers link; the image sets it to its FFLAS_BLAS_LIBS.
 BLAS_LIBS ?= -lopenblas
 
 # M4RI is a plain Autoconf install: header at /usr/local/include/m4ri,

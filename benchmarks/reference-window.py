@@ -688,6 +688,23 @@ def resolve_build(image, budget):
     return build
 
 
+def configure_stage(recipe, key, build):
+    """The configure arguments of the stage built from ``${KEY_VERSION}``, with build
+    arguments substituted, and whether the stage runs before the image sets CFLAGS."""
+    blocks = [
+        block for block in re.findall(rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&&(.*?)&& make ", recipe)
+        if "./configure " in block
+    ]
+    if key == "NTL":
+        # the second NTL build serves the GF2X benchmark, not the matrix drivers
+        blocks = [block for block in blocks if " PREFIX=/usr/local " in block]
+    block, = blocks
+    options = re.sub(r"\$\{(\w+)\}", lambda match: build.get(match.group(1), ""),
+                     block.split("./configure ", 1)[1].strip().rstrip('"'))
+    before_flags = recipe.index(block) < recipe.index('ENV CFLAGS="')
+    return shlex.split(options), before_flags
+
+
 def print_build(image, build=None):
     recipe = containerfile()
     defaults = default_build()
@@ -696,32 +713,22 @@ def print_build(image, build=None):
     flags = dict(re.findall(r'^ENV (CFLAGS|CXXFLAGS)="([^"]+)"$', recipe, re.MULTILINE))
     image_flags = f"CFLAGS={flags['CFLAGS']!r} CXXFLAGS={flags['CXXFLAGS']!r}"
     openblas, = re.findall(r"\blibopenblas-dev=(\S+)", recipe)
-    debian_gmp, = re.findall(r"\blibgmp-dev=(\S+)", recipe)
     rows, weaker = [], []
     for name, key, lib in [("givaro", "GIVARO", None), *((lib.native_name, lib.value.upper(), lib) for lib in DENSE)]:
-        blocks = [
-            block for block in re.findall(rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&&(.*?)&& make ", recipe)
-            if "./configure " in block
-        ]
-        if lib is Library.NTL:
-            # the second NTL build serves the GF2X benchmark, not the matrix drivers
-            blocks = [block for block in blocks if " PREFIX=/usr/local " in block]
-        block, = blocks
-        options = re.sub(r"\$\{(\w+)\}", lambda match: build.get(match.group(1), ""),
-                         block.split("./configure ", 1)[1].strip().rstrip('"'))
-        arguments = shlex.split(options)
+        arguments, _ = configure_stage(recipe, key, build)
         blas = "none"
         if any(arg.startswith("--with-blas-libs=") for arg in arguments) or (
             lib is Library.FLINT and "--with-blas" in arguments
         ):
-            packages = build.get("REFERENCE_BLAS_PACKAGES") or build.get("OPENBLAS_SOURCE_VERSION")
-            blas = packages or f"OpenBLAS {openblas}"
+            source = build.get("OPENBLAS_SOURCE_VERSION")
+            blas = build.get("REFERENCE_BLAS_PACKAGES") or (
+                f"OpenBLAS {source} (source)" if source else f"OpenBLAS {openblas}")
             if lib is not Library.FLINT and build["FFLAS_BLAS_LIBS"] != defaults["FFLAS_BLAS_LIBS"]:
                 blas += f" via {build['FFLAS_BLAS_LIBS']}"
         compile_flags = image_flags
         if lib is Library.NTL:
             ntl = next((arg.split("=", 1)[1] for arg in arguments if arg.startswith("CXXFLAGS=")), None)
-            compile_flags = f"CXXFLAGS={ntl!r}" if ntl else "CXXFLAGS='NTL defaults' NATIVE=on (-march=native)"
+            compile_flags = f"CXXFLAGS={ntl!r}" if ntl else "CXXFLAGS='NTL defaults'"
             if ntl is None:
                 weaker.append("NTL (its configure receives no CXXFLAGS argument)")
         elif lib is Library.FLINT:
@@ -732,11 +739,15 @@ def print_build(image, build=None):
         rows.append(f"# {name} {build[f'{key}_VERSION']} {compile_flags} BLAS={blas!r} "
                     f"configure={shlex.join(arguments)!r}")
     if build.get("GMP_SOURCE_VERSION"):
-        rows.append(f"# gmp {build['GMP_SOURCE_VERSION']} {image_flags} built for the host "
-                    "configure='--prefix=/usr/local --enable-cxx --disable-static'")
+        arguments, before_flags = configure_stage(recipe, "GMP_SOURCE", build)
+        compile_flags = "CFLAGS='chosen by GMP configure'" if before_flags else image_flags
+        rows.append(f"# gmp {build['GMP_SOURCE_VERSION']} {compile_flags} source configure={shlex.join(arguments)!r}")
     else:
-        rows.append(f"# gmp {debian_gmp} Debian package libgmp-dev")
-        weaker.append(f"GMP (the Debian package libgmp-dev={debian_gmp})")
+        pins = re.findall(r"\blibgmp-dev=(\S+)", recipe)
+        if len(pins) != 1:
+            raise ValueError("the Containerfile pins no single libgmp-dev version")
+        rows.append(f"# gmp {pins[0]} Debian package libgmp-dev")
+        weaker.append(f"GMP (the Debian package libgmp-dev={pins[0]})")
     if pinned:
         label = f"# comparison against the pinned build (image {image}, Containerfile)"
     else:
