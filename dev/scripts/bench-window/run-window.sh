@@ -3,12 +3,13 @@
 #
 # Invoker policy (2026-09-13): the host is never locked during a working
 # session; every stated result runs in a benchmark window outside the session,
-# and indications run unlocked at any time.
+# and indications run without the host mutex at any time.
 # This script is that window. It exports GF2_BENCH_WINDOW=1, which is what
 # lets dev/scripts/ccx1-bench-flock.sh take the host mutex. Outside the window,
 # ccx1-bench-flock.sh refuses execution (exit 3). It runs the
 # jobs listed in queue.tsv beside it, one after another, each from its worker
-# worktree root.
+# worktree root. It holds the performance policy for the window and logs the
+# policy before the first job. The policy is restored when the window exits.
 #
 # queue.tsv: one job per line, tab-separated:
 #   issue  worktree (repo-relative)  estimated minutes  command
@@ -110,6 +111,12 @@ export GF2_BENCH_WINDOW=1
 
 say "window start host=$(hostname) load=$(load) queue_sha256=$(sha256sum "$queue" | cut -d' ' -f1)"
 
+# shellcheck source=dev/scripts/with-held-clock.sh
+source "$here/../with-held-clock.sh"
+clock_report() { say "$@"; }
+trap 'clock_exit "$?" say "window end"' EXIT
+clock_hold || exit $?
+
 # The lock wrappers on main release the CCX1 locks when the wrapped command
 # exits (jit:a387825e), so a compiler-cache server they spawned no longer keeps
 # the locks held. A worktree that has not merged that fix still runs the old
@@ -135,6 +142,9 @@ if command -v sccache > /dev/null; then
     SCCACHE_IDLE_TIMEOUT=0 sccache --start-server > /dev/null 2>&1 || true
     say "sccache servers: $(pgrep -x sccache | tr '\n' ' ')"
 fi
+
+run_job() { cd "$1" && exec bash -c "$2"; }
+
 while IFS=$'\t' read -r issue worktree minutes command; do
     [[ -z "${issue// /}" || "$issue" == \#* ]] && continue
     key="$(printf '%s\t%s\t%s' "$issue" "$worktree" "$command" | sha256sum | cut -c1-16)"
@@ -154,11 +164,10 @@ while IFS=$'\t' read -r issue worktree minutes command; do
     marker=""
     [[ $bound_passed -eq 1 ]] && marker="load_bound_passed=1 "
     say "job start issue=$issue key=$key est_min=$minutes worktree=$worktree load=$(load) ${marker}command=$command"
-    (cd "$repo/$worktree" && bash -c "$command") >> "$state/$key.out" 2>&1 < /dev/null
+    clock_run run_job "$repo/$worktree" "$command" >> "$state/$key.out" 2>&1 < /dev/null
     rc=$?
     say "job exit issue=$issue key=$key rc=$rc"
     if [[ $rc -eq 0 ]]; then
         : > "$state/$key.done"
     fi
 done < "$queue"
-say "window end"
