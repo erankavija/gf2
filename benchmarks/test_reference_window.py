@@ -106,6 +106,29 @@ class ReferencePlan(unittest.TestCase):
                 self.assertIn("CXXFLAGS='NTL defaults'", configuration["ntl"])
                 self.assertIn("configure='PREFIX=/usr/local SHARED=on NTL_GMP_LIP=on'", configuration["ntl"])
 
+    def test_candidate_build_states_its_arguments_and_effective_flags(self):
+        build = window.default_build() | {
+            "FLINT_CONFIGURE_OPTIONS": "--with-blas", "FLINT_OWN_FLAGS": "1",
+            "NTL_CONFIGURE_OPTIONS": 'CXXFLAGS="-O3 -march=native"',
+        }
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_build("image", build)
+        first, *rows = output.getvalue().splitlines()
+        self.assertIn("against a candidate build (image image, Containerfile,", first)
+        self.assertIn("FLINT_OWN_FLAGS='1'", first)
+        configuration = {row.split()[1]: row for row in rows}
+        self.assertIn("BLAS='OpenBLAS ", configuration["flint"])
+        self.assertIn("CFLAGS='chosen by FLINT configure'", configuration["flint"])
+        self.assertIn("CXXFLAGS='-O3 -march=native'", configuration["ntl"])
+
+    def test_pinned_build_is_labelled_weaker_for_ntl_flint_and_gmp(self):
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_build("image")
+        first, *rows = output.getvalue().splitlines()
+        self.assertIn("a weaker configuration for NTL", first)
+        ntl = next(row for row in rows if row.split()[1] == "ntl")
+        self.assertIn("-O2", ntl)
+
     def test_filter_distinguishes_prime_and_binary_modulus(self):
         prime = window.field_key(7, FieldFamily.PRIME)
         binary = window.field_key(7, FieldFamily.BINARY)

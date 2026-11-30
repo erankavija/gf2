@@ -659,31 +659,80 @@ def advance_dense_seeds(plan, probe, budget, image):
     ]
 
 
-def print_pinned_build(image):
-    recipe = Path(__file__).with_name("Containerfile").read_text().replace("\\\n", " ")
+BUILD_RECORD = "/usr/local/share/gf2-reference-build.txt"
+
+
+def containerfile():
+    return Path(__file__).with_name("Containerfile").read_text().replace("\\\n", " ")
+
+
+def default_build():
+    """Build arguments of the pinned build: the Containerfile's ARG defaults."""
+    return dict(re.findall(r"^ARG (\w+)=(.*)$", containerfile(), re.MULTILINE))
+
+
+def resolve_build(image, budget):
+    """The image's recorded build arguments over the defaults; images built
+    before the record existed are pinned builds."""
+    build = default_build()
+    status, output = checked_run(
+        ["podman", "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "/bin/cat",
+         image, BUILD_RECORD], budget,
+    )
+    if status is Status.OK and output:
+        build.update(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    return build
+
+
+def print_build(image, build=None):
+    recipe = containerfile()
+    defaults = default_build()
+    build = defaults if build is None else build
+    pinned = all(build.get(key, "") == value for key, value in defaults.items())
     flags = dict(re.findall(r'^ENV (CFLAGS|CXXFLAGS)="([^"]+)"$', recipe, re.MULTILINE))
-    env_flags = f"CFLAGS={flags['CFLAGS']!r} CXXFLAGS={flags['CXXFLAGS']!r}"
     openblas, = re.findall(r"\blibopenblas-dev=(\S+)", recipe)
-    lines = [f"# comparison against the pinned build (image {image}, Containerfile)"]
+    if pinned:
+        lines = [f"# comparison against the pinned build (image {image}, Containerfile), a weaker configuration "
+                 "for NTL (its own -O2), FLINT (the image's CFLAGS replace its own -march and nmod unrolling) "
+                 "and GMP (Debian's generic build)"]
+    else:
+        changed = " ".join(f"{key}={build[key]!r}" for key in sorted(build) if build[key] != defaults.get(key, ""))
+        lines = [f"# comparison against a candidate build (image {image}, Containerfile, {changed})"]
     libraries = [("givaro", "GIVARO"), *((lib.native_name, lib.value.upper()) for lib in DENSE)]
     for name, key in libraries:
-        version, = re.findall(rf"^ARG {key}_VERSION=(\S+)$", recipe, re.MULTILINE)
-        configurations = re.findall(
-            rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&& \./configure (.*?)\s+&& make ", recipe,
-        )
-        compiler_flags = env_flags
+        version = build[f"{key}_VERSION"]
+        blocks = [
+            block for block in re.findall(rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&&(.*?)&& make ", recipe)
+            if "./configure " in block
+        ]
         if key == Library.NTL.name:
-            configurations = [options for options in configurations if "PREFIX=/usr/local" in shlex.split(options)]
-            compiler_flags = "CXXFLAGS='NTL defaults'"
-        options, = configurations
+            # the second NTL build serves the GF2X benchmark, not the matrix drivers
+            blocks = [block for block in blocks if " PREFIX=/usr/local " in block]
+        block, = blocks
+        options = re.sub(r"\$\{(\w+)\}", lambda m: build.get(m.group(1), ""),
+                         block.split("./configure ", 1)[1].strip().rstrip('"'))
         configure = shlex.join(shlex.split(options))
-        blas = f"OpenBLAS {openblas}" if "--with-blas-libs=-lopenblas" in configure else "none"
-        lines.append(f"# {name} {version} {compiler_flags} BLAS={blas!r} configure={configure!r}")
+        blas = "none"
+        if "--with-blas-libs=" in configure:
+            packages = build.get("REFERENCE_BLAS_PACKAGES", "")
+            blas = f"OpenBLAS {openblas}" if not packages else packages
+            blas += f" via {build['FFLAS_BLAS_LIBS']}" if build["FFLAS_BLAS_LIBS"] != "-lopenblas" else ""
+        if key == "FLINT" and "--with-blas" in shlex.split(configure):
+            blas = f"OpenBLAS {openblas}"
+        if key == "NTL":
+            compiler = next((arg.split("=", 1)[1] for arg in shlex.split(options) if arg.startswith("CXXFLAGS=")),
+                            "NTL defaults")
+            compile_flags = f"CXXFLAGS={compiler!r}"
+        elif key == "FLINT" and build.get("FLINT_OWN_FLAGS"):
+            compile_flags = "CFLAGS='chosen by FLINT configure'"
+        else:
+            compile_flags = f"CFLAGS={flags['CFLAGS']!r} CXXFLAGS={flags['CXXFLAGS']!r}"
+        lines.append(f"# {name} {version} {compile_flags} BLAS={blas!r} configure={configure!r}")
     print("\n".join(lines), flush=True)
 
 
-def print_plan(rectangles, dense, budget, image):
-    print_pinned_build(image)
+def print_plan(rectangles, dense, budget, image, build=None):
+    print_build(image, build)
     for cell in (*rectangles, *dense):
         if cell.op is not Operation.FGEMM:
             excluded = exclusion(cell)
@@ -854,8 +903,8 @@ def print_summary(counts):
           file=sys.stderr, flush=True)
 
 
-def result_writer(image):
-    print_pinned_build(image)
+def result_writer(image, build=None):
+    print_build(image, build)
     writer = csv.writer(sys.stdout)
     writer.writerow(("host", "lib", "operation", "field", "m", "k", "n", "seed", "seed_b",
                      "config", "image", "executable_sha256", "budget_s", "status",
@@ -1119,6 +1168,7 @@ def main():
             parser.error(f"no requested cell matches {item.value}")
 
     image = resolve_image(args.image, args.budget)
+    build = resolve_build(image, args.budget)
     dense_plan = []
     if dense:
         if args.gf2_dense and not os.access(args.gf2_dense, os.X_OK):
@@ -1138,7 +1188,7 @@ def main():
         verify_criterion(args.rust, rect_plan, args.budget)
 
     if args.mode in (Mode.LIST, Mode.DENSE_LIST):
-        print_plan(rect_plan, dense_plan, args.budget, image)
+        print_plan(rect_plan, dense_plan, args.budget, image, build)
         return 0
 
     if rectangles:
@@ -1150,7 +1200,7 @@ def main():
     describe_worker()
     print(f"Native rectangles use {RECT_SAMPLES} interleaved samples with one warmup per sample. "
           "Criterion supplies its sample mean. Dense rows time one call.", file=sys.stderr)
-    writer = result_writer(image)
+    writer = result_writer(image, build)
     counts = Counter()
     try:
         if rectangles:
