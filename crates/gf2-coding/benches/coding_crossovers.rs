@@ -22,10 +22,26 @@ use gf2_coding::tuning::DecodeSelectors;
 use gf2_coding::{CodeRate, Llr};
 use gf2_core::BitVec;
 
-fn median_ns_per_round(rounds: u64, mut measure: impl FnMut() -> Duration) -> f64 {
-    let mut samples: [Duration; 3] = std::array::from_fn(|_| measure());
-    samples.sort_unstable();
-    samples[1].as_secs_f64() * 1e9 / rounds as f64
+const SAMPLE_COUNT: usize = 9;
+
+fn report_samples(
+    cell: std::fmt::Arguments<'_>,
+    rounds: u64,
+    mut measure: impl FnMut() -> Duration,
+) {
+    let samples: [Duration; SAMPLE_COUNT] = std::array::from_fn(|_| measure());
+    let mut sorted = samples;
+    sorted.sort_unstable();
+    let ns_per_round = |duration: Duration| duration.as_secs_f64() * 1e9 / rounds as f64;
+    let lower = ns_per_round(sorted[0]);
+    let median = ns_per_round(sorted[SAMPLE_COUNT / 2]);
+    let upper = ns_per_round(sorted[SAMPLE_COUNT - 1]);
+    print!("{cell}\t{rounds}\t{median:.2}\t{lower:.2}\t{upper:.2}");
+    for (index, sample) in samples.into_iter().enumerate() {
+        let delimiter = if index == 0 { '\t' } else { ',' };
+        print!("{delimiter}{}", sample.as_nanos());
+    }
+    println!();
 }
 
 fn bch(family: EncodeFamily, check: bool) {
@@ -68,19 +84,22 @@ fn bch(family: EncodeFamily, check: bool) {
             assert_eq!(words, expected[..batch]);
             if !check {
                 let rounds = 65536_u64.div_ceil(batch as u64);
-                let ns = median_ns_per_round(rounds, || {
-                    let start = Instant::now();
-                    for _ in 0..rounds {
-                        encode(black_box(&mut words));
-                    }
-                    start.elapsed()
-                });
-                println!(
-                    "BCH\t{}\t{}\t{}\t1\t{}\t{ns:.2}",
-                    row.name,
-                    code.n() - code.k(),
-                    batch,
-                    family.name()
+                report_samples(
+                    format_args!(
+                        "BCH\t{}\t{}\t{}\t1\t{}",
+                        row.name,
+                        code.n() - code.k(),
+                        batch,
+                        family.name()
+                    ),
+                    rounds,
+                    || {
+                        let start = Instant::now();
+                        for _ in 0..rounds {
+                            encode(black_box(&mut words));
+                        }
+                        start.elapsed()
+                    },
                 );
             }
         }
@@ -163,13 +182,16 @@ fn ldpc(check: bool) {
                     }
                     if !check {
                         let rounds = 8;
-                        let ns = median_ns_per_round(rounds, || {
-                            ldpc_workers::run_rounds(&mut states, rounds, |state| {
-                                state.decode(&views, width)
-                            })
-                        });
-                        println!(
-                            "LDPC\t{name}\t{edges}\t{batch}\t{width}\t{arm}/{route:?}\t{ns:.2}"
+                        report_samples(
+                            format_args!(
+                                "LDPC\t{name}\t{edges}\t{batch}\t{width}\t{arm}/{route:?}"
+                            ),
+                            rounds,
+                            || {
+                                ldpc_workers::run_rounds(&mut states, rounds, |state| {
+                                    state.decode(&views, width)
+                                })
+                            },
                         );
                     }
                 }
@@ -196,7 +218,7 @@ fn main() {
     }
     if !check {
         println!(
-            "workload\tcode\tredundancy_or_edges\tframes_per_worker\tworkers\tarm\tmedian_ns_per_round"
+            "workload\tcode\tredundancy_or_edges\tframes_per_worker\tworkers\tarm\trounds_per_sample\tmedian_ns_per_round\tmin_ns_per_round\tmax_ns_per_round\tsample_total_ns"
         );
     }
     for family in EncodeFamily::REGISTERED {
