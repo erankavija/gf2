@@ -94,9 +94,8 @@ template<class F, class Run> static int sparse_table(const arm_args &a, Run run)
     if (!q)
         return ineligible(&a, "GFqDom order exceeds representation maxCardinality");
     constexpr size_t table_bytes_per_residue = 3 * sizeof(typename F::Element);
-    uint64_t bytes = field_table_bytes(q, a.p, table_bytes_per_residue, table_bytes_per_residue);
-    if (bytes > FIELD_TABLE_BUDGET)
-        return table_budget_ineligible(&a, "GFqDom", bytes);
+    if (field_table_bytes(q, a.p, table_bytes_per_residue, table_bytes_per_residue) > FIELD_TABLE_BUDGET)
+        return table_budget_ineligible(&a, "GFqDom", q, a.p, table_bytes_per_residue, table_bytes_per_residue);
     std::unique_ptr<F> field;
     try {
         std::vector<typename F::Element> modulus(a.modulus, a.modulus + a.degree + 1);
