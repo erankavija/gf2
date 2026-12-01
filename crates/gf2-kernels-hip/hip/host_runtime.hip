@@ -22,7 +22,13 @@ int hip_stream_create(void** stream) {
     return static_cast<int>(hipStreamCreate(reinterpret_cast<hipStream_t*>(stream)));
 }
 
-// Destroys a stream previously created by hip_stream_create.
+// Creates a stream without implicit ordering with the null stream.
+int hip_stream_create_non_blocking(void** stream) {
+    return static_cast<int>(hipStreamCreateWithFlags(
+        reinterpret_cast<hipStream_t*>(stream), hipStreamNonBlocking));
+}
+
+// Destroys a stream created by either constructor.
 int hip_stream_destroy(void* stream) {
     return static_cast<int>(hipStreamDestroy(reinterpret_cast<hipStream_t>(stream)));
 }

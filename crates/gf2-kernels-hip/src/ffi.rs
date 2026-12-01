@@ -246,6 +246,7 @@ extern "C" {
     pub fn hip_device_synchronize() -> c_int;
 
     pub fn hip_stream_create(stream: *mut *mut c_void) -> c_int;
+    pub fn hip_stream_create_non_blocking(stream: *mut *mut c_void) -> c_int;
     pub fn hip_stream_destroy(stream: *mut c_void) -> c_int;
     pub fn hip_stream_synchronize(stream: *mut c_void) -> c_int;
     pub fn hip_stream_query(stream: *mut c_void) -> c_int;

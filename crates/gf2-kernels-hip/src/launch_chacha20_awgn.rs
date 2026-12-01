@@ -467,6 +467,50 @@ mod tests {
 
     #[cfg(feature = "hip")]
     #[test]
+    fn noise_buffers_complete_on_blocking_and_non_blocking_streams() {
+        use crate::host::completion::seam;
+
+        const SAMPLES: usize = 64;
+        let blocking = HipStream::new().unwrap();
+        let device = blocking.device_id();
+        let non_blocking = HipStream::new_non_blocking().unwrap();
+        let blocking_gen = GpuChaChaAwgn::new(42, device, SAMPLES).unwrap();
+        let non_blocking_gen = GpuChaChaAwgn::new(43, device, SAMPLES).unwrap();
+        let cases = [
+            (&blocking, blocking_gen, 42, 16),
+            (&non_blocking, non_blocking_gen, 43, 32),
+        ];
+        let expected = cases.each_ref().map(|(_, _, seed, base)| {
+            GpuChaChaAwgn::new(*seed, device, SAMPLES)
+                .unwrap()
+                .noise_samples(*base, SAMPLES)
+                .unwrap()
+        });
+        seam::start_recording();
+        for (stream, generator, _, base) in &cases {
+            generator
+                .enqueue_noise_samples(*base, SAMPLES, stream)
+                .unwrap();
+        }
+        for ((stream, generator, _, _), expected) in cases.into_iter().zip(expected) {
+            // Complete the producer before a streamless copy consumes its output.
+            stream.synchronize().unwrap();
+            assert!(stream.is_idle().unwrap());
+            let mut actual = [0; SAMPLES];
+            generator.d_out.copy_to_host(&mut actual).unwrap();
+            assert!(actual
+                .into_iter()
+                .eq(expected.into_iter().map(f32::to_bits)));
+            let allocations = [generator.d_key.allocation(), generator.d_out.allocation()];
+            drop(generator);
+            for allocation in allocations.into_iter().flatten() {
+                assert_eq!(seam::free_count(allocation), 1);
+            }
+        }
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
     fn test_noise_on_stream_returns_after_its_work_completes() {
         let gen = GpuChaChaAwgn::new(42, 0, 1 << 16).expect("build generator");
         let stream = HipStream::new().expect("create stream");
