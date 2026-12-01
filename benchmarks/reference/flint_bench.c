@@ -10,9 +10,7 @@
  * Scope of this harness — keeps `nmod_mat` (single-word modular
  * matrices) ops aligned with gf2-core's in-scope cells:
  *
- *   * Fields: GF(7), GF(251), GF(65521), GF(2^31-1) — same set as
- *     fflas_bench. nmod_mat supports moduli up to 2^63-1 so all four
- *     are well within range.
+ *   * Fields: the shared configured comparison primes.
  *   * Operations:
  *       - nmod_mat_mul         → CSV `fgemm`
  *       - nmod_mat_lu          → CSV `pluq`  (LU with row pivoting)
@@ -667,7 +665,6 @@ static void run_field(ulong p, const char* field_label,
 }
 
 static const char* DENSE_OPS[] = {"rref", "invert", "solve", "charpoly", "minpoly"};
-static const ulong DENSE_PRIMES[] = {7, 251, 65521, 2147483647};
 
 static int run_dense_cell(const char* op, const char* prime, const char* order,
                           uint64_t seed, int dump) {
@@ -760,9 +757,12 @@ int main(int argc, char** argv) {
             return 2;
         }
         if (dense_list) {
-            for (size_t p = 0; p < sizeof(DENSE_PRIMES) / sizeof(*DENSE_PRIMES); ++p)
+            for (size_t i = 0; i < COMPARISON_PRIME_COUNT; ++i) {
+                const ComparisonPrime* field = &comparison_primes[i];
+                if (!field->shared) continue;
                 for (size_t op = 0; op < sizeof(DENSE_OPS) / sizeof(*DENSE_OPS); ++op)
-                    printf("%s,%lu,%d\n", DENSE_OPS[op], DENSE_PRIMES[p], DENSE_CELL_MAX_ORDER);
+                    printf("%s,%lu,%d\n", DENSE_OPS[op], (ulong)field->modulus, DENSE_CELL_MAX_ORDER);
+            }
             return 0;
         }
         uint64_t seed = DENSE_CELL_DEFAULT_SEED;
@@ -832,15 +832,12 @@ int main(int argc, char** argv) {
         poly_sizes  = poly_default;  n_poly  = 1;
     }
 
-    /* Same four GF(p) reference fields as the fflas/NTL harnesses. */
-    run_field(7,            "GF(7)",      master_seed ^ 0x33ULL,
-              warmup, iters, dense_sizes, n_dense, poly_sizes, n_poly);
-    run_field(251,          "GF(251)",    master_seed ^ 0x22ULL,
-              warmup, iters, dense_sizes, n_dense, poly_sizes, n_poly);
-    run_field(65521,        "GF(65521)",  master_seed ^ 0x11ULL,
-              warmup, iters, dense_sizes, n_dense, poly_sizes, n_poly);
-    run_field((1UL << 31) - 1, "GF(2^31-1)", master_seed,
-              warmup, iters, dense_sizes, n_dense, poly_sizes, n_poly);
+    for (size_t i = 0; i < COMPARISON_PRIME_COUNT; ++i) {
+        const ComparisonPrime* field = &comparison_primes[i];
+        if (field->shared)
+            run_field((ulong)field->modulus, field->label, master_seed ^ field->seed_salt,
+                      warmup, iters, dense_sizes, n_dense, poly_sizes, n_poly);
+    }
 
     flint_cleanup();
     return 0;

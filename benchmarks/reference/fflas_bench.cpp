@@ -20,7 +20,7 @@
 #include <fflas-ffpack/ffpack/ffpack.h>
 
 #include "dense_cell_args.h"
-#include "rect_gemm.h"
+#include "comparison_givaro.h"
 #include "seed_helpers.h"
 
 namespace {
@@ -1066,31 +1066,19 @@ int main(int argc, char** argv) {
     // Per the comparable-semantics requirement the per-operation correctness contract is enforced
     // at n=16 against a fixed seeded input. For minpoly: monic + divides
     // charpoly. We exit non-zero on any failure so smoke.sh fails fast.
+    auto with_field = [](const ComparisonPrime& prime, auto callback) {
+        if (prime.modulus == 251)
+            callback(Givaro::Modular<float>(251));
+        else
+            with_integer_prime(prime, callback);
+    };
     if (smoke) {
         int rc = 0;
-        {
-            using Field = Givaro::Modular<int64_t>;
-            Field F((1LL << 31) - 1);
-            rc |= smoke_minpoly_equality(F, "GF(2^31-1)",
-                                         derive_seed(master_seed, "minpoly_smoke", 6, 0, 0));
-        }
-        {
-            using Field = Givaro::Modular<int64_t>;
-            Field F(65521);
-            rc |= smoke_minpoly_equality(F, "GF(65521)",
-                                         derive_seed(master_seed ^ 0x11ULL, "minpoly_smoke", 6, 0, 0));
-        }
-        {
-            using Field = Givaro::Modular<float>;
-            Field F(251.0f);
-            rc |= smoke_minpoly_equality(F, "GF(251)",
-                                         derive_seed(master_seed ^ 0x22ULL, "minpoly_smoke", 6, 0, 0));
-        }
-        {
-            using Field = Givaro::Modular<int64_t>;
-            Field F(7);
-            rc |= smoke_minpoly_equality(F, "GF(7)",
-                                         derive_seed(master_seed ^ 0x33ULL, "minpoly_smoke", 6, 0, 0));
+        for (const auto& prime : primes_in_legacy_order()) {
+            if (prime.shared) with_field(prime, [&](const auto& F) {
+                rc |= smoke_minpoly_equality(F, prime.label,
+                    derive_seed(master_seed ^ prime.seed_salt, "minpoly_smoke", 6, 0, 0));
+            });
         }
         if (rc != 0) {
             std::fprintf(stderr, "[fflas_bench] smoke failed (rc=%d)\n", rc);
@@ -1104,7 +1092,7 @@ int main(int argc, char** argv) {
     //   n in {64, 256, 1024, 4096} for fgemm/pluq/echelon/invert/solve,
     //   n in {64, 256}             for charpoly,
     //   n in {64, 256, 1024}       for minpoly (issue 5dea7457; 4096 deferred),
-    // across all four GF(p) reference fields.
+    // across the configured GF(p) reference fields.
     //
     // We honour 4096 for fgemm (the cheapest at that size) on every
     // field; for the heavier non-fgemm ops, the per-cell time-cap
@@ -1135,42 +1123,8 @@ int main(int argc, char** argv) {
         }
     };
 
-    // ---- GF(2^31 - 1): the canonical Mersenne field for fflas-ffpack ----
-    {
-        using Field = Givaro::Modular<int64_t>;
-        Field F((1LL << 31) - 1);
-        run(F, "GF(2^31-1)", 0);
-    }
-
-    // ---- GF(65521): largest prime <2^16, well-suited to delayed reduction ----
-    {
-        using Field = Givaro::Modular<int64_t>;
-        Field F(65521);
-        run(F, "GF(65521)", 0x11ULL);
-    }
-
-    // ---- GF(251): 8-bit prime, Modular<float> path ----
-    {
-        using Field = Givaro::Modular<float>;
-        Field F(251.0f);
-        run(F, "GF(251)", 0x22ULL);
-    }
-
-    // ---- GF(7): tiny prime — exercises bitslicing-friendly small p ----
-    {
-        using Field = Givaro::Modular<int64_t>;
-        Field F(7);
-        run(F, "GF(7)", 0x33ULL);
-    }
-
-    // ---- GF(31): 5-bit prime — bridge between GF(7) tiny-prime and
-    //              GF(251) byte families. Added 2026-05-04 per issue
-    //              609855d9 to close the prime-family classification. ----
-    {
-        using Field = Givaro::Modular<int64_t>;
-        Field F(31);
-        run(F, "GF(31)", 0x44ULL);
-    }
+    for (const auto& prime : primes_in_legacy_order())
+        with_field(prime, [&](const auto& F) { run(F, prime.label, prime.seed_salt); });
 
     if (dense_op) {
         if (dense_rc == 2) std::fprintf(stderr, "unsupported FFLAS dense field\n");

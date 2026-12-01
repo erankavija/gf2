@@ -9,11 +9,6 @@
 // at n = 64, 256, 1024 in uniform and deficient regimes. SplitMix64 fixes
 // the inputs; LinBox constructs its own RNG for the dense polynomial methods.
 //
-// Field choice — only GF(p) under the Givaro::Modular<int64_t> path is
-// covered; Modular<float> for the 8-bit prime mirrors the fflas harness's
-// path but LinBox's solution dispatch is more uniform across the integer
-// path, so we use Modular<int64_t> for all four primes for consistency.
-//
 // CLI:
 //   linbox_bench [--seed N] [--warmup K] [--iters K] [--smoke]
 //   linbox_bench --dense-list
@@ -57,7 +52,7 @@
 #include <fflas-ffpack/fflas/fflas.h>
 
 #include "dense_cell_args.h"
-#include "rect_gemm.h"
+#include "comparison_givaro.h"
 #include "seed_helpers.h"
 
 namespace {
@@ -702,9 +697,8 @@ static constexpr DenseCell dense_cells[] = {
     {DenseOp::Charpoly, "charpoly"}
 };
 
-static int run_dense_cell(const DenseCell& cell, uint64_t p, size_t n, uint64_t seed) {
-    using Field = Givaro::Modular<int64_t>;
-    const Field F(p);
+template<class Field>
+static int run_dense_cell(const Field& F, const DenseCell& cell, const char* label, size_t n, uint64_t seed) {
     LinBox::DenseMatrix<Field> A(F, n, n);
     fill_uniform_buf(F, A.getPointer(), n * n, seed);
     uint64_t start = monotonic_ns();
@@ -744,24 +738,23 @@ static int run_dense_cell(const DenseCell& cell, uint64_t p, size_t n, uint64_t 
             break;
         }
         case DenseOp::Charpoly: {
-            std::vector<Field::Element> polynomial;
+            std::vector<typename Field::Element> polynomial;
             LinBox::charpoly(polynomial, A, LinBox::Method::DenseElimination());
             ns = monotonic_ns() - start;
             break;
         }
     }
     const double ops = static_cast<double>(n) * n * n;
-    emit_csv("linbox", cell.name, rect_gemm_prime_label(p), n, n, n, "uniform",
+    emit_csv("linbox", cell.name, label, n, n, n, "uniform",
              seed, ns, ops / (static_cast<double>(ns) * 1e-9));
     return 0;
 }
 
 static int dense_cli(int argc, char** argv) {
-    static constexpr uint64_t primes[] = {7, 251, 65521, 2147483647};
     if (argc == 2 && std::strcmp(argv[1], "--dense-list") == 0) {
-        for (const auto p : primes)
+        for (const auto& prime : comparison_primes) if (prime.shared)
             for (const auto& cell : dense_cells)
-                std::printf("%s,%llu,%d\n", cell.name, static_cast<unsigned long long>(p),
+                std::printf("%s,%llu,%d\n", cell.name, static_cast<unsigned long long>(prime.modulus),
                             DENSE_CELL_MAX_ORDER);
         return 0;
     }
@@ -782,10 +775,13 @@ static int dense_cli(int argc, char** argv) {
             return 2;
         }
     }
-    if (name && std::find(std::begin(primes), std::end(primes), p) != std::end(primes)) {
+    for (const auto& prime : comparison_primes) {
+        if (!name || !prime.shared || prime.modulus != p) continue;
         for (const auto& cell : dense_cells)
             if (std::strcmp(name, cell.name) == 0)
-                return run_dense_cell(cell, p, n, seed);
+                return with_integer_prime(prime, [&](const auto& F) {
+                    return run_dense_cell(F, cell, prime.label, n, seed);
+                });
     }
     return 2;
 }
@@ -834,26 +830,10 @@ int main(int argc, char** argv) {
         // Smoke mode: assert correctness contract at n=16 across every
         // (op, field) cell the harness covers.
         int rc = 0;
-        {
-            using Field = Givaro::Modular<int64_t>;
-            Field F((1LL << 31) - 1);
-            rc |= smoke_field(F, "GF(2^31-1)", master_seed);
-        }
-        {
-            using Field = Givaro::Modular<int64_t>;
-            Field F(65521);
-            rc |= smoke_field(F, "GF(65521)", master_seed ^ 0x11ULL);
-        }
-        {
-            using Field = Givaro::Modular<int64_t>;
-            Field F(251);
-            rc |= smoke_field(F, "GF(251)", master_seed ^ 0x22ULL);
-        }
-        {
-            using Field = Givaro::Modular<int64_t>;
-            Field F(7);
-            rc |= smoke_field(F, "GF(7)", master_seed ^ 0x33ULL);
-        }
+        for (const auto& prime : primes_in_legacy_order()) if (prime.shared)
+            with_integer_prime(prime, [&](const auto& F) {
+                rc |= smoke_field(F, prime.label, master_seed ^ prime.seed_salt);
+            });
         if (rc == 0) std::fprintf(stderr, "[linbox_bench] smoke PASS\n");
         else        std::fprintf(stderr, "[linbox_bench] smoke FAIL\n");
         return rc;
@@ -872,30 +852,11 @@ int main(int argc, char** argv) {
     const std::vector<size_t> minpoly_sizes  = {64, 256};
     const std::vector<size_t> solve_sizes    = {64, 256, 1024};
 
-    {
-        using Field = Givaro::Modular<int64_t>;
-        Field F((1LL << 31) - 1);
-        run_field(F, "GF(2^31-1)", master_seed, warmup, iters,
-                  charpoly_sizes, minpoly_sizes, solve_sizes);
-    }
-    {
-        using Field = Givaro::Modular<int64_t>;
-        Field F(65521);
-        run_field(F, "GF(65521)", master_seed ^ 0x11ULL, warmup, iters,
-                  charpoly_sizes, minpoly_sizes, solve_sizes);
-    }
-    {
-        using Field = Givaro::Modular<int64_t>;
-        Field F(251);
-        run_field(F, "GF(251)", master_seed ^ 0x22ULL, warmup, iters,
-                  charpoly_sizes, minpoly_sizes, solve_sizes);
-    }
-    {
-        using Field = Givaro::Modular<int64_t>;
-        Field F(7);
-        run_field(F, "GF(7)", master_seed ^ 0x33ULL, warmup, iters,
-                  charpoly_sizes, minpoly_sizes, solve_sizes);
-    }
+    for (const auto& prime : primes_in_legacy_order()) if (prime.shared)
+        with_integer_prime(prime, [&](const auto& F) {
+            run_field(F, prime.label, master_seed ^ prime.seed_salt, warmup, iters,
+                      charpoly_sizes, minpoly_sizes, solve_sizes);
+        });
 
     return 0;
 }

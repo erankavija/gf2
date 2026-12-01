@@ -17,39 +17,9 @@ mod seed;
 
 use seed::{derive_seed, fp_matrix_from_seed, gf2m_wide_1_matrix_from_seed, MASTER_SEED};
 
-const PRIME_7: u64 = 7;
-const PRIME_11: u64 = 11;
-const PRIME_13: u64 = 13;
-const PRIME_17: u64 = 17;
-const PRIME_19: u64 = 19;
-const PRIME_23: u64 = 23;
-const PRIME_29: u64 = 29;
-const PRIME_31: u64 = 31;
-const PRIME_127: u64 = 127;
-const PRIME_241: u64 = 241;
-const PRIME_251: u64 = 251;
-const PRIME_65521: u64 = 65521;
-const PRIME_65537: u64 = 65537;
-const MERSENNE_31: u64 = 2_147_483_647;
-/// $2^{62} - 57$, the largest prime below $2^{62}$, Montgomery-stored.
 const PRIME_P62: u64 = 4_611_686_018_427_387_847;
-const PRIME_P32: u64 = 4_294_967_291;
 const PRIME_P48: u64 = 281_474_976_710_597;
 const PRIME_P63: u64 = 9_223_372_036_854_775_783;
-
-const SQUARE_SIZES_SMALL_PRIME: &[usize] = &[256, 1024];
-
-const SQUARE_SIZES_SMALL_PRIME_N64_TO_4096: &[usize] = &[64, 256, 1024, 4096];
-
-const SQUARE_SIZES_GF31_SMALL_N: &[usize] = &[64, 256, 1024, 4096];
-
-// 257 is the smallest prime above 251, 8191 = 2^13 - 1, and 32749 is the
-// largest prime below 2^15.
-const PRIME_257: u64 = 257;
-const PRIME_8191: u64 = 8191;
-const PRIME_32749: u64 = 32749;
-const SQUARE_SIZES_MEDIUM: &[usize] = &[64, 256, 1024];
-const SQUARE_SIZES_P62: &[usize] = &[64, 256, 1024];
 
 /// GF(2^8) with the AES polynomial `x^8 + x^4 + x^3 + x + 1` (`@/citation/Nist2001`).
 struct GemmGf2m8Cfg;
@@ -152,120 +122,6 @@ fn bench_rect_product<M>(
     group.finish();
 }
 
-fn bench_gemm_fp_7(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_7>, _>(
-        c,
-        "gemm/Fp_7",
-        "Fp_7",
-        SQUARE_SIZES,
-        fp_matrix_from_seed::<PRIME_7>,
-    );
-    bench_rect::<gf2_core::gfp::Fp<PRIME_7>, _>(
-        c,
-        "gemm_rect/Fp_7",
-        "Fp_7",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<PRIME_7>,
-    );
-}
-
-fn bench_gemm_fp_11(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_11>, _>(
-        c,
-        "gemm/Fp_11",
-        "Fp_11",
-        SQUARE_SIZES_SMALL_PRIME,
-        fp_matrix_from_seed::<PRIME_11>,
-    );
-}
-
-fn bench_gemm_fp_13(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_13>, _>(
-        c,
-        "gemm/Fp_13",
-        "Fp_13",
-        SQUARE_SIZES_SMALL_PRIME,
-        fp_matrix_from_seed::<PRIME_13>,
-    );
-}
-
-fn bench_gemm_fp_17(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_17>, _>(
-        c,
-        "gemm/Fp_17",
-        "Fp_17",
-        SQUARE_SIZES_SMALL_PRIME,
-        fp_matrix_from_seed::<PRIME_17>,
-    );
-}
-
-fn bench_gemm_fp_19(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_19>, _>(
-        c,
-        "gemm/Fp_19",
-        "Fp_19",
-        SQUARE_SIZES_SMALL_PRIME,
-        fp_matrix_from_seed::<PRIME_19>,
-    );
-}
-
-fn bench_gemm_fp_23(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_23>, _>(
-        c,
-        "gemm/Fp_23",
-        "Fp_23",
-        SQUARE_SIZES_SMALL_PRIME,
-        fp_matrix_from_seed::<PRIME_23>,
-    );
-}
-
-fn bench_gemm_fp_29(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_29>, _>(
-        c,
-        "gemm/Fp_29",
-        "Fp_29",
-        SQUARE_SIZES_SMALL_PRIME,
-        fp_matrix_from_seed::<PRIME_29>,
-    );
-}
-
-fn bench_gemm_fp_31(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_31>, _>(
-        c,
-        "gemm/Fp_31",
-        "Fp_31",
-        SQUARE_SIZES_GF31_SMALL_N,
-        fp_matrix_from_seed::<PRIME_31>,
-    );
-    bench_rect(
-        c,
-        "gemm_rect/Fp_31",
-        "Fp_31",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<PRIME_31>,
-    );
-}
-
-fn bench_gemm_fp_127(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_127>, _>(
-        c,
-        "gemm/Fp_127",
-        "Fp_127",
-        SQUARE_SIZES_SMALL_PRIME_N64_TO_4096,
-        fp_matrix_from_seed::<PRIME_127>,
-    );
-}
-
-fn bench_gemm_fp_241(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_241>, _>(
-        c,
-        "gemm/Fp_241",
-        "Fp_241",
-        SQUARE_SIZES_SMALL_PRIME_N64_TO_4096,
-        fp_matrix_from_seed::<PRIME_241>,
-    );
-}
-
 fn install_gf251_benchmark_route() {
     let route = if std::env::var("GF2_GF251_ROUTE_A").as_deref() == Ok("1") {
         Gf251GemmRoute::F32Cascade
@@ -286,173 +142,62 @@ fn install_gf251_benchmark_route() {
     tuning::install(prepared).unwrap();
 }
 
-fn bench_gemm_fp_251(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_251>, _>(
+fn bench_prime<const P: u64>(c: &mut Criterion, label: &str, rectangular: bool) {
+    // A square's position is its seed index, including the appended M31 sizes.
+    let sizes: &[usize] = match P {
+        11 | 13 | 17 | 19 | 23 | 29 => &[256, 1024],
+        257 | 8191 | 32749 | 4_294_967_291 | PRIME_P48 | PRIME_P62 | PRIME_P63 => &[64, 256, 1024],
+        2_147_483_647 => &[64, 256, 1024, 4096, 16, 32, 128],
+        _ => SQUARE_SIZES,
+    };
+    bench_square(
         c,
-        "gemm/Fp_251",
-        "Fp_251",
-        SQUARE_SIZES,
-        fp_matrix_from_seed::<PRIME_251>,
+        &format!("gemm/{label}"),
+        label,
+        sizes,
+        fp_matrix_from_seed::<P>,
     );
-    bench_rect::<gf2_core::gfp::Fp<PRIME_251>, _>(
-        c,
-        "gemm_rect/Fp_251",
-        "Fp_251",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<PRIME_251>,
-    );
+    if rectangular {
+        bench_rect(
+            c,
+            &format!("gemm_rect/{label}"),
+            label,
+            RECT_SHAPES,
+            fp_matrix_from_seed::<P>,
+        );
+    }
 }
 
-fn bench_gemm_fp_65521(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_65521>, _>(
-        c,
-        "gemm/Fp_65521",
-        "Fp_65521",
-        SQUARE_SIZES,
-        fp_matrix_from_seed::<PRIME_65521>,
-    );
-    bench_rect::<gf2_core::gfp::Fp<PRIME_65521>, _>(
-        c,
-        "gemm_rect/Fp_65521",
-        "Fp_65521",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<PRIME_65521>,
-    );
-}
-
-fn bench_gemm_fp_65537(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_65537>, _>(
-        c,
-        "gemm/Fp_65537",
-        "Fp_65537",
-        SQUARE_SIZES,
-        fp_matrix_from_seed::<PRIME_65537>,
-    );
-    bench_rect::<gf2_core::gfp::Fp<PRIME_65537>, _>(
-        c,
-        "gemm_rect/Fp_65537",
-        "Fp_65537",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<PRIME_65537>,
-    );
-}
-
-// Seeds follow list position, so the small squares the Mersenne31 route
-// admits follow the shared sizes and leave their inputs unchanged.
-const SQUARE_SIZES_M31: &[usize] = &[64, 256, 1024, 4096, 16, 32, 128];
-
-fn bench_gemm_fp_m31(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<MERSENNE_31>, _>(
-        c,
-        "gemm/Fp_M31",
-        "Fp_M31",
-        SQUARE_SIZES_M31,
-        fp_matrix_from_seed::<MERSENNE_31>,
-    );
-    bench_rect::<gf2_core::gfp::Fp<MERSENNE_31>, _>(
-        c,
-        "gemm_rect/Fp_M31",
-        "Fp_M31",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<MERSENNE_31>,
-    );
-}
-
-fn bench_gemm_fp_p62(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_P62>, _>(
-        c,
-        "gemm/Fp_p62",
-        "Fp_p62",
-        SQUARE_SIZES_P62,
-        fp_matrix_from_seed::<PRIME_P62>,
-    );
-    bench_rect::<gf2_core::gfp::Fp<PRIME_P62>, _>(
-        c,
-        "gemm_rect/Fp_p62",
-        "Fp_p62",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<PRIME_P62>,
-    );
-}
-
-fn bench_gemm_fp_p32(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_P32>, _>(
-        c,
-        "gemm/Fp_p32",
-        "Fp_p32",
-        SQUARE_SIZES_P62,
-        fp_matrix_from_seed::<PRIME_P32>,
-    );
-    bench_rect::<gf2_core::gfp::Fp<PRIME_P32>, _>(
-        c,
-        "gemm_rect/Fp_p32",
-        "Fp_p32",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<PRIME_P32>,
-    );
-}
-
-fn bench_gemm_fp_p48(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_P48>, _>(
-        c,
-        "gemm/Fp_p48",
-        "Fp_p48",
-        SQUARE_SIZES_P62,
-        fp_matrix_from_seed::<PRIME_P48>,
-    );
-    bench_rect::<gf2_core::gfp::Fp<PRIME_P48>, _>(
-        c,
-        "gemm_rect/Fp_p48",
-        "Fp_p48",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<PRIME_P48>,
-    );
-}
-
-fn bench_gemm_fp_p63(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_P63>, _>(
-        c,
-        "gemm/Fp_p63",
-        "Fp_p63",
-        SQUARE_SIZES_P62,
-        fp_matrix_from_seed::<PRIME_P63>,
-    );
-    bench_rect::<gf2_core::gfp::Fp<PRIME_P63>, _>(
-        c,
-        "gemm_rect/Fp_p63",
-        "Fp_p63",
-        RECT_SHAPES,
-        fp_matrix_from_seed::<PRIME_P63>,
-    );
-}
-
-fn bench_gemm_fp_257(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_257>, _>(
-        c,
-        "gemm/Fp_257",
-        "Fp_257",
-        SQUARE_SIZES_MEDIUM,
-        fp_matrix_from_seed::<PRIME_257>,
-    );
-}
-
-fn bench_gemm_fp_8191(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_8191>, _>(
-        c,
-        "gemm/Fp_8191",
-        "Fp_8191",
-        SQUARE_SIZES_MEDIUM,
-        fp_matrix_from_seed::<PRIME_8191>,
-    );
-}
-
-fn bench_gemm_fp_32749(c: &mut Criterion) {
-    bench_square::<gf2_core::gfp::Fp<PRIME_32749>, _>(
-        c,
-        "gemm/Fp_32749",
-        "Fp_32749",
-        SQUARE_SIZES_MEDIUM,
-        fp_matrix_from_seed::<PRIME_32749>,
+fn bench_prime_grid(c: &mut Criterion) {
+    macro_rules! comparison_primes {
+        ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
+            $(bench_prime::<$p>(c, $rust, true);)*
+            [$($p),*]
+        }};
+    }
+    let compared = include!("../../../benchmarks/reference/comparison-primes.inc");
+    // Preserve the Rust-only grid when a field joins the comparison.
+    macro_rules! extra {
+        ($(($p:expr, $label:literal, $rect:literal)),* $(,)?) => {
+            $(if !compared.contains(&$p) { bench_prime::<{ $p }>(c, $label, $rect); })*
+        };
+    }
+    extra!(
+        (11, "Fp_11", false),
+        (13, "Fp_13", false),
+        (17, "Fp_17", false),
+        (19, "Fp_19", false),
+        (23, "Fp_23", false),
+        (29, "Fp_29", false),
+        (127, "Fp_127", false),
+        (241, "Fp_241", false),
+        (257, "Fp_257", false),
+        (8191, "Fp_8191", false),
+        (32749, "Fp_32749", false),
+        (65537, "Fp_65537", true),
+        (PRIME_P48, "Fp_p48", true),
+        (PRIME_P62, "Fp_p62", true),
+        (PRIME_P63, "Fp_p63", true),
     );
 }
 
@@ -559,27 +304,7 @@ criterion_group! {
         .sample_size(10)
         .measurement_time(std::time::Duration::from_secs(5));
     targets =
-        bench_gemm_fp_7,
-        bench_gemm_fp_11,
-        bench_gemm_fp_13,
-        bench_gemm_fp_17,
-        bench_gemm_fp_19,
-        bench_gemm_fp_23,
-        bench_gemm_fp_29,
-        bench_gemm_fp_31,
-        bench_gemm_fp_127,
-        bench_gemm_fp_241,
-        bench_gemm_fp_251,
-        bench_gemm_fp_257,
-        bench_gemm_fp_8191,
-        bench_gemm_fp_32749,
-        bench_gemm_fp_65521,
-        bench_gemm_fp_65537,
-        bench_gemm_fp_m31,
-        bench_gemm_fp_p62,
-    bench_gemm_fp_p32,
-    bench_gemm_fp_p48,
-    bench_gemm_fp_p63,
+        bench_prime_grid,
         bench_gemm_gf2m8,
         bench_gemm_gf2m16,
         bench_gemm_reference_binary
@@ -638,11 +363,12 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some(mode @ ("--rect-list" | "--rect-smoke")) => {
             let smoke = mode == "--rect-smoke";
-            emit_prime::<PRIME_7>(smoke);
-            emit_prime::<PRIME_31>(smoke);
-            emit_prime::<PRIME_251>(smoke);
-            emit_prime::<PRIME_65521>(smoke);
-            emit_prime::<MERSENNE_31>(smoke);
+            macro_rules! comparison_primes {
+                ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
+                    $(emit_prime::<$p>(smoke);)*
+                }};
+            }
+            include!("../../../benchmarks/reference/comparison-primes.inc");
         }
         Some(mode @ ("--rect-binary-list" | "--rect-binary-smoke")) => {
             let smoke = mode == "--rect-binary-smoke";

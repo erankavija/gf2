@@ -16,7 +16,7 @@ cp "$rust" "$stage/fieldmatrix_gemm"
 if [[ $# == 3 ]]; then
     cp "$3" "$stage/fieldmatrix_dense"
 fi
-cp "$here"/reference/{Makefile,*.h,*.c,*.cpp} "$stage/"
+cp "$here"/reference/{Makefile,*.h,*.c,*.cpp,comparison-primes.inc,comparison_primes.py} "$stage/"
 
 podman run --rm --pull=never --network=none --userns=keep-id \
     --volume "$(realpath "$stage"):/work:Z" --workdir /work \

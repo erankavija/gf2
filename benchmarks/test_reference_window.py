@@ -27,6 +27,62 @@ DenseNote = window.DenseNote
 
 
 class ReferencePlan(unittest.TestCase):
+    def test_reference_primes_cover_generic_bands_and_preserve_gf31_scope(self):
+        primes = window.PRIME
+        self.assertTrue(any(2**16 < p < 2**24 for p in primes))
+        self.assertTrue(any(2**24 < p < 2**32 and p != 2**31 - 1 for p in primes))
+        self.assertEqual(primes[31][2], (Library.FFLAS,))
+        for library, operations in window.DENSE.items():
+            if library in (Library.FLINT, Library.LINBOX, Library.NTL):
+                self.assertNotIn(31, operations)
+
+    def test_legacy_comparison_names_and_native_seed_salts(self):
+        actual = {row.modulus: (row.criterion, row.label, row.seed_salt) for row in window.check["PRIMES"]}
+        for modulus, criterion, label, salt in (
+            (7, "Fp_7", "GF(7)", 0x33), (31, "Fp_31", "GF(31)", 0x44),
+            (251, "Fp_251", "GF(251)", 0x22), (65521, "Fp_65521", "GF(65521)", 0x11),
+            (2147483647, "Fp_M31", "GF(2^31-1)", 0),
+        ):
+            self.assertEqual(actual[modulus], (criterion, label, salt))
+
+    def test_prime_eligibility_lists_every_native_reference(self):
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_prime_eligibility()
+        rows = list(csv.DictReader(output.getvalue().splitlines()))
+        by_key = {(int(row["prime"]), Library(row["library"])): row["operations"] for row in rows}
+        self.assertEqual(len(rows), len(window.PRIME) * len(window.DENSE))
+        for prime, (_, _, rectangles) in window.PRIME.items():
+            for library, dense in window.DENSE.items():
+                expected = [Operation.FGEMM] if library in rectangles else []
+                if library not in (Library.M4RI, Library.M4RIE):
+                    expected.extend(dense.get(prime, ()))
+                self.assertEqual(by_key[prime, library], " ".join(op.value for op in expected) or "unsupported")
+
+    def test_prime_and_binary_dense_ids_remain_distinct(self):
+        field_id = 0x13
+        prime = window.Field("GF(19)", field_id, FieldFamily.PRIME)
+        binary = window.field_key(field_id, FieldFamily.BINARY)
+        with patch.dict(window.PRIME, {field_id: ("Fp_19", prime.label, (Library.FFLAS,))}), patch.dict(
+            window.FIELDS_BY_LABEL, {prime.label: prime}
+        ):
+            self.assertEqual(window.dense_field(Library.FFLAS, field_id), prime)
+            self.assertEqual(window.dense_field(Library.M4RIE, field_id), binary)
+            self.assertEqual(window.dense_argument(prime), "19")
+            self.assertEqual(window.dense_argument(binary), "0x13")
+
+    def test_dense_oracle_uses_the_planned_field_family(self):
+        prime = window.Field("GF(19)", 19, FieldFamily.PRIME)
+        binary = window.field_key(0x13, FieldFamily.BINARY)
+        binary32 = window.field_key(0x100008299, FieldFamily.BINARY)
+        expected = {prime: Library.FFLAS, binary: Library.M4RIE, binary32: Library.NTL}
+        with patch.dict(window.DENSE[Library.NTL], {19: (Operation.INVERT,)}), patch.dict(
+            window.GF2_DENSE, {prime: (Operation.INVERT,)}
+        ), patch.dict(window.PRIME, {19: ("Fp_19", prime.label, (Library.FFLAS, Library.NTL))}):
+            plan = window.plan_dense(dict.fromkeys(window.DENSE), 80, 60, "image",
+                                     lambda lib, op, field: field in expected and op is Operation.INVERT,
+                                     gf2="fieldmatrix_dense")
+            self.assertEqual({cell.field: window.dense_oracle(cell) for cell in plan}, expected)
+
     def test_tables_start_with_pinned_build_configuration(self):
         for write in (
             lambda: window.print_plan([], [], 30, "image"),
@@ -180,20 +236,20 @@ class ReferencePlan(unittest.TestCase):
                 else:
                     self.assertIs(cell.note, DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION)
                     self.assertEqual(cell.command, ("fieldmatrix_dense", "--dense-cell", "pluq",
-                                                     str(cell.field.id), "4096", "--seed", "80"))
+                                                     window.dense_argument(cell.field), "4096", "--seed", "80"))
             else:
                 self.assertEqual(cell.command, ("fieldmatrix_dense", "--dense-cell", cell.op.value,
-                                                 str(cell.field.id), "4096", "--seed", "80"))
+                                                 window.dense_argument(cell.field), "4096", "--seed", "80"))
 
-    def test_gf2_pluq_plans_and_serializes_eight_ple_cells(self):
+    def test_gf2_pluq_plans_and_serializes_supported_ple_cells(self):
         selection = window.parse_selection("gf2:pluq:*")
         plan = window.plan_dense(
             dict.fromkeys(window.DENSE, None), 80, 600, "image",
             lambda *key: window.selection_matches(selection, *key), gf2="fieldmatrix_dense",
         )
         supported = [cell for cell in plan if not window.exclusion(cell)]
-        self.assertEqual(len(plan), 9)
-        self.assertEqual(len(supported), 8)
+        self.assertEqual(len(plan), len(window.PRIME) + 4)
+        self.assertEqual(len(supported), len(window.PRIME) + 3)
         self.assertEqual(
             {cell.field.id for cell in supported},
             set(window.PRIME) | {0x13, 0x11D, 0x1002D},
@@ -208,7 +264,7 @@ class ReferencePlan(unittest.TestCase):
 
         with patch("sys.stdout", new_callable=StringIO) as output:
             window.print_plan([], supported, 600, "image")
-        self.assertEqual(output.getvalue().count(DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION.value), 8)
+        self.assertEqual(output.getvalue().count(DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION.value), len(supported))
         with (patch("sys.stdout", new_callable=StringIO) as output,
               patch.object(window, "executable_digest", return_value="digest")):
             writer = window.result_writer("image")
@@ -260,7 +316,7 @@ class ReferencePlan(unittest.TestCase):
         self.assertEqual(row["wall_ns"], "")
 
     def test_expired_dense_reference_cell_records_exclusion_and_times_gf2(self):
-        field = window.dense_field(7)
+        field = window.dense_field(Library.FLINT, 7)
         shape = (window.DENSE_ORDER,) * 3
         reference = window.Cell(Library.FLINT, Operation.MINPOLY, field, shape, 80, (), window.NATIVE_ROUTE)
         gf2 = window.Cell(Library.GF2, Operation.MINPOLY, field, shape, 80, (), window.OWNED_ROUTE)
@@ -373,21 +429,67 @@ def full_rank(field, order, seed, binary):
     return True
 
 
+@unittest.skipUnless(os.environ.get("GF2_REFERENCE_GEMM"), "provide the built fieldmatrix_gemm executable")
+class RustPrimeComparison(unittest.TestCase):
+    def test_legacy_descriptors_and_measured_smoke_outputs(self):
+        import hashlib
+        check = window.check
+        rust = os.environ["GF2_REFERENCE_GEMM"]
+        historical = (7, 31, 251, 65521, 2147483647)
+        cells = check["grid"](rust, FieldFamily.PRIME)
+        for flag, digest in (
+            ("--rect-list", "d868716e0d1573337a948f26c9126ba0818bcc391d7047a3aadd7a8668c5ce22"),
+            ("--rect-smoke", "5c862ded01c894f5b6705e9ae1e3c6f6fc079ec87b8db98c60b9a44a2ffb927e"),
+        ):
+            lines = [line for line in check["run"](rust, flag)
+                     if int(line.partition(",")[0]) in historical]
+            self.assertEqual(hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest(), digest)
+        for _, (case, actual) in check["fixtures"](rust, FieldFamily.PRIME, cells):
+            self.assertEqual(actual, check["seeded_fixture"](case, False))
+
+
+@unittest.skipUnless(os.environ.get("GF2_REFERENCE_COLLISION_STAGE"), "requires a stage built with GF(19)")
+class NativeFamilyCollision(unittest.TestCase):
+    def test_planner_qualifies_colliding_fields_and_binary32(self):
+        self.assertIn(19, window.PRIME, "run in the comparison checkout configured with GF(19)")
+        stage = Path(os.environ["GF2_REFERENCE_COLLISION_STAGE"])
+        refs = {lib: str(stage / f"{lib.value}_bench") for lib in window.DENSE}
+        image = (stage / "image-id.txt").read_text().strip()
+        choice = window.parse_selection("gf2,fflas,m4rie,ntl:pluq,invert:19,0x13,0x100008299")
+        plan = window.plan_dense(refs, 80, 60, image,
+                                 lambda *key: window.selection_matches(choice, *key),
+                                 gf2=str(stage / "fieldmatrix_dense"))
+        observed = {}
+        for cell in plan:
+            if cell.library is Library.GF2:
+                passed = window.qualify_dense(cell, refs, str(stage / "dense_seed"), 60, image)
+                observed[(cell.field.family, cell.field.id, cell.op)] = (window.dense_oracle(cell), passed)
+        expected = {
+            (family, field_id, operation): (library, True)
+            for family, field_id, library, operations in (
+                (FieldFamily.PRIME, 19, Library.FFLAS, (Operation.PLUQ, Operation.INVERT)),
+                (FieldFamily.BINARY, 0x13, Library.M4RIE, (Operation.PLUQ, Operation.INVERT)),
+                (FieldFamily.BINARY, 0x100008299, Library.NTL, (Operation.INVERT,)),
+            )
+            for operation in operations
+        }
+        self.assertEqual(observed, expected)
+
+
 @unittest.skipUnless(os.environ.get("GF2_DENSE_SEED_PROBE"), "provide the staged dense_seed executable")
 class NativeSeed(unittest.TestCase):
     def test_probe_matches_independent_elimination(self):
         probe = os.environ["GF2_DENSE_SEED_PROBE"]
         image = window.resolve_image(os.environ.get("GF2_REFERENCE_IMAGE"), 30)
-        for field, order in [(2, n) for n in (1, 63, 64, 65)] + [
-            (7, 5), (251, 5), (2147483647, 5), (0x13, 5), (0x11D, 5),
-            (0x1002D, 5), (0x100008299, 5),
-        ]:
-            with self.subTest(field=field, order=order):
+        cases = [(window.field_key(2, FieldFamily.BINARY), n) for n in (1, 63, 64, 65)]
+        cases.extend((field, 5) for field in window.GF2_DENSE if field.id != 2)
+        for field, order in cases:
+            with self.subTest(field=field.label, order=order):
                 seed = 0
-                while not full_rank(field, order, seed, field not in window.PRIME):
+                while not full_rank(field.id, order, seed, field.family is FieldFamily.BINARY):
                     seed += 1
-                self.assertEqual(window.bounded_read([probe, str(field), str(order), "0"], 30, image),
-                                 [str(seed)])
+                command = [probe, window.dense_argument(field), str(order), "0"]
+                self.assertEqual(window.bounded_read(command, 30, image), [str(seed)])
         status, _ = window.checked_run([probe, "2", "0", "0"], 30, image=image)
         self.assertIs(status, Status.FAILED)
 

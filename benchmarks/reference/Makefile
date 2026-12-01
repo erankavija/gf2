@@ -28,10 +28,7 @@ FFLAS_LIBS   := $(shell pkg-config --libs   fflas-ffpack givaro)
 M4RI_CFLAGS := -I/usr/local/include
 M4RI_LIBS   := -L/usr/local/lib -lm4ri -lm
 
-# LinBox 1.7.1 ships a pkg-config file (linbox.pc); these flags pull in
-# fflas-ffpack + givaro + openblas transitively. The harness only uses
-# Modular<int64_t> from Givaro, so the optional NTL/FLINT/IML linkage
-# advertised by linbox-config is sidestepped via direct pkg-config.
+# LinBox pkg-config supplies its transitive FFLAS, Givaro and OpenBLAS dependencies.
 LINBOX_CFLAGS := $(shell pkg-config --cflags linbox 2>/dev/null || echo "-I/usr/local/include")
 LINBOX_LIBS   := $(shell pkg-config --libs   linbox 2>/dev/null || echo "-L/usr/local/lib -llinbox")
 
@@ -54,7 +51,11 @@ FLINT_LIBS   := -L/usr/local/lib -lflint -lmpfr -lgmp -lm
 .PHONY: all clean
 all: dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
 
-fflas_bench: fflas_bench.cpp rect_gemm.h dense_cell_args.h cell_args.h
+comparison-primes.generated.h: comparison-primes.inc
+	@tmp=$$(mktemp "$@.XXXXXX") && \
+	  sed -n -e '/^[[:space:]]*(/ { s/^[[:space:]]*(/PRIME(/; s/),[[:space:]]*$$/)/; s/"shared")$$/1)/; s/"fflas")$$/0)/; p; }' $< > "$$tmp" && mv "$$tmp" "$@"
+
+fflas_bench: fflas_bench.cpp comparison_givaro.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(FFLAS_CFLAGS) $< $(FFLAS_LIBS) -lopenblas -o $@
 
 # fflas-ffpack sparse SpMV / SpMM harness (jit:47698404). Same link line
@@ -89,13 +90,13 @@ linbox_sparse_bench: linbox_sparse_bench.cpp
 sparse_smoke: sparse_smoke.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
 
-m4ri_bench: m4ri_bench.c rect_gemm.h dense_cell_args.h cell_args.h
+m4ri_bench: m4ri_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(M4RI_CFLAGS) $< $(M4RI_LIBS) -o $@
 
-ntl_bench: ntl_bench.cpp gf2pow32_constants.h rect_gemm.h dense_cell_args.h cell_args.h
+ntl_bench: ntl_bench.cpp gf2pow32_constants.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $< $(NTL_LIBS) -o $@
 
-flint_bench: flint_bench.c rect_gemm.h dense_cell_args.h cell_args.h
+flint_bench: flint_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(FLINT_CFLAGS) $< $(FLINT_LIBS) -o $@
 
 # Cross-equality oracle exercising the comparable-semantics requirement contracts at n=16
@@ -114,10 +115,10 @@ ntl_flint_smoke: ntl_flint_smoke.cpp
 ntl_gf2pow32_smoke: ntl_gf2pow32_smoke.cpp gf2pow32_constants.h
 	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $< $(NTL_LIBS) -o $@
 
-linbox_bench: linbox_bench.cpp rect_gemm.h dense_cell_args.h cell_args.h
+linbox_bench: linbox_bench.cpp comparison_givaro.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
 
-m4rie_bench: m4rie_bench.c rect_gemm.h dense_cell_args.h cell_args.h
+m4rie_bench: m4rie_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(M4RIE_CFLAGS) $< $(M4RIE_LIBS) -o $@
 
 # Single-cell driver used to capture perf-stat for the m4rie promotion
@@ -135,7 +136,7 @@ charpoly_minpoly_smoke: charpoly_minpoly_smoke.cpp
 	  $(LINBOX_LIBS) $(FFLAS_LIBS) $(FLINT_LIBS) -lopenblas -o $@
 
 clean:
-	rm -f dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+	rm -f comparison-primes.generated.h dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
 
-dense_seed: dense_seed.cpp dense_cell_args.h cell_args.h seed_helpers.h
+dense_seed: dense_seed.cpp comparison-primes.generated.h dense_cell_args.h cell_args.h seed_helpers.h
 	@$(CXX) $(CXXSTD) $(OPT) $< -o $@

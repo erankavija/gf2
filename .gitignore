@@ -45,6 +45,7 @@ crates/gf2-core/lib
 # Reference benchmark run outputs (jit:a03b2556)
 # compiled reference binaries are produced inside the container and
 # bind-mounted out into reference/.
+benchmarks/reference/comparison-primes.generated.h
 benchmarks/reference/fflas_bench
 benchmarks/reference/m4ri_bench
 benchmarks/reference/linbox_bench

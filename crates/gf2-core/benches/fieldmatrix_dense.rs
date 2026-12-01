@@ -251,9 +251,10 @@ fn main() -> ExitCode {
     if !matches!(mode.as_str(), "--dense-cell" | "--dense-smoke") || flag != "--seed" {
         return usage();
     }
+    let binary = field.strip_prefix("0x");
     let (Some(operation), Ok(field), Ok(order @ 1..=4096), Ok(seed)) = (
         Operation::parse(token),
-        field.parse::<u64>(),
+        binary.map_or_else(|| field.parse::<u64>(), |hex| u64::from_str_radix(hex, 16)),
         order.parse(),
         seed.parse(),
     ) else {
@@ -266,13 +267,16 @@ fn main() -> ExitCode {
         seed,
         smoke: mode == "--dense-smoke",
     };
+    macro_rules! comparison_primes {
+        ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
+            $(if field == $p { return cell.prime::<$p>($label); })*
+        }};
+    }
+    if binary.is_none() {
+        include!("../../../benchmarks/reference/comparison-primes.inc");
+    }
     match field {
         2 => cell.binary(),
-        7 => cell.prime::<7>("GF(7)"),
-        31 => cell.prime::<31>("GF(31)"),
-        251 => cell.prime::<251>("GF(251)"),
-        65521 => cell.prime::<65521>("GF(65521)"),
-        2147483647 => cell.prime::<2147483647>("GF(2^31-1)"),
         0x13 => cell.extension::<BinaryModulus<4, 0x3>>("GF(2^4)"),
         0x11d => cell.extension::<BinaryModulus<8, 0x1d>>("GF(2^8)"),
         0x1002d => cell.extension::<BinaryModulus<16, 0x2d>>("GF(2^16)"),
