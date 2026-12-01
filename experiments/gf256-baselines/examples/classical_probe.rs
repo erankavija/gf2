@@ -120,12 +120,13 @@ fn write_probe_samples(
     settings: [bool; 2],
     samples: &[Vec<f64>; 2],
 ) -> std::io::Result<()> {
-    for pair in 0..samples[0].len() {
+    for (pair, (&first, &second)) in samples[0].iter().zip(&samples[1]).enumerate() {
+        let values = [first, second];
         for (position, arm) in [pair % 2, 1 - pair % 2].into_iter().enumerate() {
             writeln!(
                 output,
                 "sample=raw {cell} pair={pair} position={position} arm={arm} classical={} route={} ns_per_output_cell={}",
-                settings[arm], routes[arm], samples[arm][pair]
+                settings[arm], routes[arm], values[arm]
             )?;
         }
     }
