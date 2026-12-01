@@ -80,7 +80,7 @@ impl Harness {
         let path = self.root.path().join(format!("{name}.py"));
         let source = format!(
             r#"#!/usr/bin/env python3
-import json, pathlib, shutil, sys
+import json, os, pathlib, signal, shutil, sys, time
 source = pathlib.Path({template})
 behavior = {behavior:?}
 times = {times:?}
@@ -93,6 +93,8 @@ if behavior == 'ineligible':
     print(json.dumps(dict(cell=cell, ineligible='unsupported field')))
     sys.exit(0)
 if behavior == 'fail': sys.exit(1)
+if behavior == 'exit-137': sys.exit(137)
+if behavior == 'signal-kill': os.kill(os.getpid(), signal.SIGKILL)
 if behavior == 'garbage':
     print('not json'); sys.exit(0)
 # Use the timeout exit status to report a deadline at a fixed invocation.
@@ -100,6 +102,9 @@ if behavior == 'deadline': sys.exit(124)
 if behavior == 'one-round' and k >= 2: sys.exit(124)
 if behavior == 'no-round' and k >= 1: sys.exit(124)
 if behavior == 'fail-timing' and k > 0: sys.exit(1)
+if behavior.startswith('sleep-'):
+    delays = behavior.removeprefix('sleep-').split(',')
+    if k < len(delays): time.sleep(float(delays[k]))
 out = pathlib.Path(args['--out'])
 shutil.copytree(source, out)
 if behavior in ('corrupt', 'broken-L', 'broken-E', 'bad-P', 'shape', 'reconstruct', 'rank'):
@@ -175,13 +180,23 @@ print(json.dumps(reply))
         result
     }
     fn measure(&mut self, variants: Vec<Variant>) -> Unit {
+        self.measure_with_deadline(variants, ChildDeadline::FromStub)
+    }
+
+    fn measure_with_deadline(&mut self, variants: Vec<Variant>, deadline: ChildDeadline) -> Unit {
+        // Let concurrent wall-deadline stubs use the runner's available CPUs.
+        let affinity_budget = if matches!(deadline, ChildDeadline::Wall(_)) {
+            Budget::CoreSet
+        } else {
+            Budget::OneCore
+        };
         Engine {
             log: &mut self.log,
             identity: &self.identity,
             variants,
-            affinity: self.cpus.affinity(Budget::OneCore),
+            affinity: self.cpus.affinity(affinity_budget),
             mode: Mode::Window,
-            deadline: ChildDeadline::FromStub,
+            deadline,
             minimum_ms: 0,
         }
         .measure(self.cell, Budget::OneCore, &self.fixture, self.root.path())
@@ -209,8 +224,12 @@ fn pair_filter_checks_selected_cells_and_skips_other_pairs() {
     let unit = charpoly.measure(variants);
     assert!(matches!(
         &unit.checks[1].outcome,
-        Check::Ineligible { reason } if reason == "not-selected"
+        Check::Ineligible { reason, .. } if reason == "not-selected"
     ));
+    assert_eq!(
+        serde_json::to_string(&unit.checks[1]).unwrap(),
+        r#"{"arm":"excluded/workers-1/variant-0","outcome":{"status":"ineligible","reason":"not-selected"}}"#
+    );
     assert!(!count.exists(), "unselected arm command was executed");
 }
 
@@ -310,6 +329,222 @@ fn off_grid_tower_shares_reference_selection_and_denominator() {
     assert_eq!(unit.ratio_for(&ArmName("gf2-tower".into())), Some(0.25));
 }
 
+fn check_elapsed(record: &serde_json::Value) -> Duration {
+    serde_json::from_value(record["check_elapsed"].clone()).unwrap()
+}
+
+#[test]
+fn off_grid_defers_slow_first_reference_then_rechecks_it_under_d12() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut tower = h.stub("gf2-tower", "sleep-0.75", &[1]);
+    tower.reference = None;
+    let arms = vec![
+        h.stub("gf2", "sleep-1.6", &[1]),
+        tower,
+        h.stub("slow-first", "sleep-30,30", &[1]),
+        h.stub("fast", "good", &[2]),
+    ];
+    let unit = h.measure_with_deadline(
+        arms,
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(12)),
+    );
+    assert!(unit.complete, "{unit:?}");
+    assert_eq!(unit.denominator_arm, Some(ArmName("fast".into())));
+    assert_eq!(unit.ratio, Some(0.5));
+    let deferred = h.events().into_iter().find_map(|event| match event {
+        Event::Check { check, .. } if check.arm.0 == "slow-first" => {
+            Some(serde_json::to_value(check).unwrap())
+        }
+        _ => None,
+    });
+    let deferred = deferred.unwrap();
+    assert_eq!(deferred["outcome"]["status"], "deferred");
+    assert_eq!(deferred["outcome"]["pass_count"], 1);
+    assert!(check_elapsed(&deferred) >= 5 * Duration::from_millis(750));
+    let final_check = serde_json::to_value(&unit.checks[2]).unwrap();
+    assert_eq!(final_check["outcome"]["reason"], "dominated");
+    assert_eq!(
+        final_check["outcome"]["dominance"]["output_verified"],
+        false
+    );
+}
+
+#[test]
+fn off_grid_doubles_the_provisional_bound_until_a_reference_passes() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("slow", "sleep-3.3,3.3", &[2]),
+        h.stub("faster-on-retry", "sleep-3.3,1.1", &[4]),
+    ];
+    let unit = h.measure_with_deadline(
+        arms,
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(14)),
+    );
+    assert!(unit.complete, "{unit:?}");
+    assert_eq!(
+        unit.denominator_arm,
+        Some(ArmName("faster-on-retry".into()))
+    );
+    assert_eq!(unit.ratio, Some(0.25));
+    assert!(unit.checks[1].check_elapsed.unwrap() > Duration::from_secs(3));
+    let deferred: Vec<_> = h
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Check { check, .. } if matches!(check.outcome, Check::Deferred { .. }) => {
+                assert!(check.check_elapsed.unwrap() >= Duration::from_secs(3));
+                assert_eq!(check.outcome, Check::Deferred { pass_count: 1 });
+                Some(check.arm.0)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deferred, ["slow", "faster-on-retry"]);
+    assert_eq!(unit.checks[1].outcome, Check::ineligible("pruned"));
+    assert_eq!(unit.checks[2].outcome, Check::Eligible);
+}
+
+#[test]
+fn off_grid_deadline_preserves_deferral_without_a_completed_reference() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("deferred", "sleep-30", &[1]),
+        h.stub("interrupted", "sleep-30", &[1]),
+        h.stub("unstarted", "fail", &[1]),
+    ];
+    let unit = h.measure_with_deadline(
+        arms,
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(4)),
+    );
+    assert!(!unit.complete);
+    assert_eq!(unit.denominator_arm, None);
+    assert_eq!(unit.ratio, None);
+    assert!(unit
+        .failure
+        .as_deref()
+        .is_some_and(|reason| reason.contains("before any reference check completed")));
+    let checks = serde_json::to_value(&unit.checks).unwrap();
+    assert_eq!(checks[1]["outcome"]["status"], "deferred");
+    assert_eq!(checks[1]["outcome"]["pass_count"], 1);
+    assert!(check_elapsed(&checks[1]) >= Duration::from_secs(3));
+    assert_eq!(checks[2]["outcome"]["status"], "failed");
+    assert_eq!(checks[2]["outcome"]["reason"], "deadline exceeded");
+    assert_eq!(checks[3]["outcome"]["status"], "not-reached");
+    assert!(checks[3].get("check_elapsed").is_none());
+    assert!(!h.root.path().join("unstarted.py.count").exists());
+}
+
+#[test]
+fn off_grid_stops_dominated_checks_and_preserves_failures() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("first-failure", "fail", &[1]),
+        h.stub("fast", "good", &[1]),
+        h.stub("exit-124", "deadline", &[1]),
+        h.stub("exit-137", "exit-137", &[1]),
+        h.stub("signaled", "signal-kill", &[1]),
+        h.stub("slow", "sleep-30", &[1]),
+    ];
+    let unit = h.measure_with_deadline(
+        arms,
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(15)),
+    );
+    assert!(unit.complete, "{unit:?}");
+    let checks = serde_json::to_value(&unit.checks).unwrap();
+    assert!(checks[0].get("check_elapsed").is_none());
+    for index in [1, 3, 4, 5] {
+        assert_eq!(checks[index]["outcome"]["status"], "failed");
+        assert_ne!(checks[index]["outcome"]["reason"], "deadline exceeded");
+        assert!(check_elapsed(&checks[index]) > Duration::ZERO);
+    }
+    let dominated = &checks[6];
+    let outcome = &dominated["outcome"];
+    assert_eq!(outcome["status"], "ineligible");
+    assert_eq!(outcome["reason"], "dominated");
+    assert_eq!(outcome["dominance"]["output_verified"], false);
+    let fastest = check_elapsed(&checks[2]);
+    let bound = Duration::from_secs(3).max(5 * fastest);
+    assert_eq!(
+        outcome["dominance"]["fastest_check"],
+        serde_json::json!(fastest)
+    );
+    assert_eq!(outcome["dominance"]["bound"], serde_json::json!(bound));
+    assert!(check_elapsed(dominated) >= bound);
+    assert!(unit.samples.iter().all(|sample| sample.arm.0 != "slow"));
+}
+
+#[test]
+fn off_grid_unit_deadline_distinguishes_interrupted_and_unstarted_checks() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("fast", "good", &[1]),
+        h.stub("interrupted", "sleep-30", &[1]),
+        h.stub("unstarted", "fail", &[1]),
+    ];
+    let unit = h.measure_with_deadline(
+        arms,
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(1)),
+    );
+    assert!(!unit.complete);
+    let checks = serde_json::to_value(&unit.checks).unwrap();
+    assert_eq!(checks[2]["outcome"]["status"], "failed");
+    assert_eq!(checks[2]["outcome"]["reason"], "deadline exceeded");
+    assert!(check_elapsed(&checks[2]) > Duration::ZERO);
+    assert_eq!(checks[3]["outcome"]["status"], "not-reached");
+    assert!(checks[3].get("check_elapsed").is_none());
+    assert!(!h.root.path().join("unstarted.py.count").exists());
+}
+
+#[test]
+fn off_grid_timing_uses_both_check_time_selection_limits() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let mut arms = vec![h.stub("gf2", "good", &[1])];
+    for index in 0..4 {
+        arms.push(h.stub(&format!("near-{index}"), "sleep-0.35", &[1]));
+    }
+    let unit = h.measure_with_deadline(
+        arms,
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(15)),
+    );
+    let checks = serde_json::to_value(&unit.checks).unwrap();
+    let mut ranked: Vec<_> = (1..=4).collect();
+    ranked.sort_by_key(|&index| check_elapsed(&checks[index]));
+    assert!(check_elapsed(&checks[ranked[3]]) <= 2 * check_elapsed(&checks[ranked[0]]));
+    let excluded = ranked[3];
+    assert_eq!(checks[excluded]["outcome"]["status"], "ineligible");
+    assert_eq!(checks[excluded]["outcome"]["reason"], "pruned");
+    assert_eq!(completed_rounds(&unit), 5);
+    assert_eq!(unit.samples.len(), 20);
+    assert!(unit
+        .samples
+        .iter()
+        .all(|sample| sample.arm != unit.checks[excluded].arm));
+    assert!(h.events().iter().any(|event| matches!(event,
+        Event::Check { check, .. } if serde_json::to_value(check).unwrap() == checks[excluded]
+    )));
+
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("too-far", "sleep-2", &[1]),
+        h.stub("best", "good", &[1]),
+    ];
+    let unit = h.measure_with_deadline(
+        arms,
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(15)),
+    );
+    let checks = serde_json::to_value(&unit.checks).unwrap();
+    assert!(check_elapsed(&checks[1]) > 2 * check_elapsed(&checks[2]));
+    assert_eq!(checks[1]["outcome"]["status"], "ineligible");
+    assert_eq!(checks[1]["outcome"]["reason"], "pruned");
+    assert_eq!(completed_rounds(&unit), 5);
+    assert_eq!(unit.samples.len(), 10);
+    assert!(unit.samples.iter().all(|sample| sample.arm.0 != "too-far"));
+}
+
 #[test]
 fn stubs_exclude_bad_arms_and_select_fastest_median_in_rotating_rounds() {
     let mut h = Harness::new(Operation::Gemm);
@@ -331,7 +566,7 @@ fn stubs_exclude_bad_arms_and_select_fastest_median_in_rotating_rounds() {
         matches!(&unit.checks[3].outcome, Check::Mismatch {location} if location.contains("element 0, coefficient 0"))
     );
     assert!(
-        matches!(&unit.checks[4].outcome, Check::Ineligible {reason} if reason == "unsupported field")
+        matches!(&unit.checks[4].outcome, Check::Ineligible {reason, ..} if reason == "unsupported field")
     );
     assert!(matches!(unit.checks[5].outcome, Check::Failed { .. }));
     assert!(matches!(unit.checks[6].outcome, Check::Failed { .. }));
