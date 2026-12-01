@@ -194,3 +194,8 @@ required-features = ["parallel"]
 name = "gpu_vs_cpu_gray_qam"
 harness = false
 required-features = ["hip"]
+
+[[bench]]
+name = "coding_crossovers"
+harness = false
+required-features = ["tuning-profile"]

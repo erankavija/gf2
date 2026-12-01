@@ -14,38 +14,16 @@ use gf2_coding::llr::Llr;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
-use rand::{rngs::StdRng, Rng, SeedableRng};
+#[path = "support/ldpc_workers.rs"]
+mod ldpc_workers;
+use ldpc_workers::{frames, run_rounds};
 use std::num::NonZeroUsize;
-use std::sync::Barrier;
-use std::time::{Duration, Instant};
 
 /// The NMS factor, cap and stopping rule of the `experiments/aff3ct-ldpc-gaps`
 /// comparisons.
 const FACTOR: f32 = 0.75;
 const CAP: usize = 50;
-/// BPSK over AWGN at this Eb/N0, near the R1/2 waterfall.
-const EB_N0_DB: f64 = 1.2;
 const CELLS: [(usize, usize); 2] = [(1, 1), (12, 8)];
-
-fn frames(code: &LdpcCode, count: usize) -> Vec<Vec<Llr>> {
-    let rate = code.k() as f64 / code.n() as f64;
-    let sigma2 = 1.0 / (2.0 * rate * 10f64.powf(EB_N0_DB / 10.0));
-    let mut rng = StdRng::seed_from_u64(0x0d31_1215);
-    (0..count)
-        .map(|_| {
-            (0..code.n())
-                .map(|_| {
-                    // Box-Muller.
-                    let u: f64 = 1.0 - rng.gen_range(0.0..1.0);
-                    let v: f64 = rng.gen_range(0.0..1.0);
-                    let noise = (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos();
-                    let y = 1.0 + sigma2.sqrt() * noise;
-                    Llr::new((2.0 * y / sigma2) as f32)
-                })
-                .collect()
-        })
-        .collect()
-}
 
 /// One worker's decoder on one arm.
 enum Worker {
@@ -99,30 +77,6 @@ impl State {
     }
 }
 
-/// Runs `rounds` lockstep rounds on `workers` threads and returns the time
-/// from the first round's release to the last round's completion.
-fn run_rounds(states: &mut [State], frames: &[&[Llr]], rounds: u64) -> Duration {
-    let workers = NonZeroUsize::new(states.len()).unwrap();
-    let start_line = Barrier::new(states.len() + 1);
-    let end_line = Barrier::new(states.len() + 1);
-    std::thread::scope(|scope| {
-        for state in states.iter_mut() {
-            let (start_line, end_line) = (&start_line, &end_line);
-            scope.spawn(move || {
-                start_line.wait();
-                for _ in 0..rounds {
-                    state.decode(frames, workers);
-                }
-                end_line.wait();
-            });
-        }
-        start_line.wait();
-        let start = Instant::now();
-        end_line.wait();
-        start.elapsed()
-    })
-}
-
 fn bench_dvb_t2_qc(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
     let mut group = c.benchmark_group("ldpc_dvb_t2_qc");
@@ -148,7 +102,9 @@ fn bench_dvb_t2_qc(c: &mut Criterion) {
                 .map(|_| State::new(arm, &code, batch))
                 .collect();
             group.bench_function(BenchmarkId::new(arm, format!("w{workers}-b{batch}")), |b| {
-                b.iter_custom(|rounds| run_rounds(&mut states, &views, rounds))
+                b.iter_custom(|rounds| {
+                    run_rounds(&mut states, rounds, |state| state.decode(&views, width))
+                })
             });
         }
     }
