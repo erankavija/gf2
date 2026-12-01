@@ -178,26 +178,38 @@ FIELDS_BY_LABEL = {
 # validated below before the more precise planned name is printed.
 FFPACK_DENSE_OPS = (Operation.PLUQ, Operation.REF, Operation.RREF,
                     Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY)
+DENSE_BINARY = {
+    Library.M4RI: {2: (Operation.RREF, Operation.PLUQ, Operation.INVERT, Operation.SOLVE)},
+    Library.M4RIE: dict.fromkeys((0x13, 0x11D, 0x1002D), (Operation.PLUQ, Operation.RREF, Operation.INVERT)),
+    Library.NTL: {0x100008299: (Operation.REF, Operation.INVERT, Operation.SOLVE)},
+}
 DENSE = {
     Library.FFLAS: dict.fromkeys(PRIME, FFPACK_DENSE_OPS),
     Library.FLINT: dict.fromkeys(check["SHARED_PRIMES"], (
         Operation.RREF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY, Operation.MINPOLY,
     )),
     Library.LINBOX: dict.fromkeys(check["SHARED_PRIMES"], FFPACK_DENSE_OPS),
-    Library.M4RI: {2: (Operation.RREF, Operation.PLUQ, Operation.INVERT, Operation.SOLVE)},
-    Library.M4RIE: dict.fromkeys((0x13, 0x11D, 0x1002D), (Operation.PLUQ, Operation.RREF, Operation.INVERT)),
+    Library.M4RI: DENSE_BINARY[Library.M4RI],
+    Library.M4RIE: DENSE_BINARY[Library.M4RIE],
     Library.NTL: {
         **dict.fromkeys(check["SHARED_PRIMES"], (Operation.REF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY)),
-        0x100008299: (Operation.REF, Operation.INVERT, Operation.SOLVE),
+        **DENSE_BINARY[Library.NTL],
     },
 }
 
 
+def field_key(field_id, family):
+    return Field(RECT_FIELDS[family][field_id][1], field_id, family)
+
+
 def dense_field(library, field_id):
-    binary = (library in (Library.M4RI, Library.M4RIE) or
-              (library is Library.NTL and field_id in BINARY and field_id not in PRIME))
-    family = FieldFamily.BINARY if binary else FieldFamily.PRIME
-    return FIELDS_BY_LABEL[RECT_FIELDS[family][field_id][1]]
+    binary = field_id in DENSE_BINARY.get(library, ())
+    return field_key(field_id, FieldFamily.BINARY if binary else FieldFamily.PRIME)
+
+
+def dense_operations(library, field):
+    operations = DENSE[library].get(field.id, ())
+    return operations if operations and dense_field(library, field.id) == field else ()
 
 
 def dense_argument(field):
@@ -205,6 +217,7 @@ def dense_argument(field):
     return hex(field.id) if field.family is FieldFamily.BINARY and field.id in PRIME else str(field.id)
 
 
+PACKED_GF2 = field_key(2, FieldFamily.BINARY)
 DENSE_DEFAULT_SEED = 0xC0FFEE
 DENSE_ORDER = 4096
 DENSE_QUALIFICATION_ORDER = 17
@@ -218,7 +231,7 @@ DENSE_CSV_OP = {
     (Library.M4RI, Operation.RREF): "echelon",
 }
 
-# Key each library's exclusions by (operation, field ID, order).
+# Key each library's exclusions by (operation, field, order).
 # An expiry exclusion cites the measured host, budget and algorithmic order.
 # Exclusions preserve the underlying grid.
 class DenseAlgorithm(Enum):
@@ -269,15 +282,13 @@ class Exclusion:
         return f"{self.reason.value}. {self.algorithm.value}"
 
 
-DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, int, int], Exclusion]] = {
+DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, Field, int], Exclusion]] = {
     library: {} for library in DENSE
 }
 DENSE_EXCLUSIONS[Library.GF2] = {
-    (Operation.PLUQ, field.id, DENSE_ORDER): Exclusion(
+    (Operation.PLUQ, PACKED_GF2, DENSE_ORDER): Exclusion(
         Status.UNSUPPORTED, DenseNote.GF2_PLUQ_UNSUPPORTED,
-    )
-    for field, operations in GF2_DENSE.items()
-    if field.family is FieldFamily.BINARY and field.id == 2 and Operation.PLUQ in operations
+    ),
 }
 # Only the November 30 expiries without a December 1 measurement remain excluded.
 # LinBox 1.7.1 blas-matrix-domain.inl delegates charpoly to FFPACK::CharPoly.
@@ -497,10 +508,6 @@ def selection_matches(selection, library, op, field):
     )
 
 
-def field_key(field_id, family):
-    return FIELDS_BY_LABEL[RECT_FIELDS[family][field_id][1]]
-
-
 def rect_config_applies(lib, config, field_id, width):
     if lib is Library.FFLAS:
         if field_id != 251 and config not in FFLAS_ALL_FIELDS:
@@ -608,7 +615,7 @@ def plan_dense(references, seed, budget, image, selected, *, gf2=None):
                 continue
             shape = (DENSE_ORDER,) * 3
             cell = Cell(Library.GF2, op, field, shape, seed, (), OWNED_ROUTE)
-            if op is Operation.PLUQ and field.id != 2:
+            if op is Operation.PLUQ and field != PACKED_GF2:
                 cell = replace(cell, note=DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION)
             if not exclusion(cell):
                 if not gf2:
@@ -685,7 +692,7 @@ def print_plan(rectangles, dense, budget, image):
 
 
 def exclusion(cell):
-    return DENSE_EXCLUSIONS[cell.library].get((cell.op, cell.field.id, cell.shape[0]))
+    return DENSE_EXCLUSIONS[cell.library].get((cell.op, cell.field, cell.shape[0]))
 
 
 def qualify(rust, plan, grids, budget, image):
@@ -738,9 +745,9 @@ def qualify(rust, plan, grids, budget, image):
 def dense_oracle(cell):
     if cell.field.family is FieldFamily.PRIME:
         return Library.FLINT if cell.op is Operation.MINPOLY else Library.FFLAS
-    if cell.field.id == 2:
-        return Library.M4RI
-    return Library.NTL if cell.field.id in DENSE[Library.NTL] else Library.M4RIE
+    operation = Operation.RREF if cell.op is Operation.PLUQ else cell.op
+    return next(library for library in (Library.M4RI, Library.M4RIE, Library.NTL)
+                if operation in dense_operations(library, cell.field))
 
 
 def canonical_echelon(values, n, field):
@@ -789,7 +796,7 @@ def canonical_echelon(values, n, field):
 
 
 def qualify_dense(cell, references, probe, budget, image):
-    n = 65 if cell.field.id == 2 else DENSE_QUALIFICATION_ORDER
+    n = 65 if cell.field == PACKED_GF2 else DENSE_QUALIFICATION_ORDER
     oracle = dense_oracle(cell)
     try:
         if not references[oracle]:
@@ -995,10 +1002,10 @@ def describe_worker():
 def print_prime_eligibility():
     print("prime,library,operations")
     for p, (_, _, rectangles) in PRIME.items():
-        for library, dense in DENSE.items():
+        field = field_key(p, FieldFamily.PRIME)
+        for library in DENSE:
             operations = [Operation.FGEMM] if library in rectangles else []
-            if p in dense and dense_field(library, p).family is FieldFamily.PRIME:
-                operations.extend(dense[p])
+            operations.extend(dense_operations(library, field))
             print(f"{p},{library.value},{' '.join(op.value for op in operations) or 'unsupported'}")
 
 

@@ -70,6 +70,19 @@ class ReferencePlan(unittest.TestCase):
             self.assertEqual(window.dense_argument(prime), "19")
             self.assertEqual(window.dense_argument(binary), "0x13")
 
+    def test_dense_oracle_uses_the_planned_field_family(self):
+        prime = window.Field("GF(19)", 19, FieldFamily.PRIME)
+        binary = window.field_key(0x13, FieldFamily.BINARY)
+        binary32 = window.field_key(0x100008299, FieldFamily.BINARY)
+        expected = {prime: Library.FFLAS, binary: Library.M4RIE, binary32: Library.NTL}
+        with patch.dict(window.DENSE[Library.NTL], {19: (Operation.INVERT,)}), patch.dict(
+            window.GF2_DENSE, {prime: (Operation.INVERT,)}
+        ), patch.dict(window.PRIME, {19: ("Fp_19", prime.label, (Library.FFLAS, Library.NTL))}):
+            plan = window.plan_dense(dict.fromkeys(window.DENSE), 80, 60, "image",
+                                     lambda lib, op, field: field in expected and op is Operation.INVERT,
+                                     gf2="fieldmatrix_dense")
+            self.assertEqual({cell.field: window.dense_oracle(cell) for cell in plan}, expected)
+
     def test_tables_start_with_pinned_build_configuration(self):
         for write in (
             lambda: window.print_plan([], [], 30, "image"),
@@ -433,6 +446,34 @@ class RustPrimeComparison(unittest.TestCase):
             self.assertEqual(hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest(), digest)
         for _, (case, actual) in check["fixtures"](rust, FieldFamily.PRIME, cells):
             self.assertEqual(actual, check["seeded_fixture"](case, False))
+
+
+@unittest.skipUnless(os.environ.get("GF2_REFERENCE_COLLISION_STAGE"), "requires a stage built with GF(19)")
+class NativeFamilyCollision(unittest.TestCase):
+    def test_planner_qualifies_colliding_fields_and_binary32(self):
+        self.assertIn(19, window.PRIME, "run in the comparison checkout configured with GF(19)")
+        stage = Path(os.environ["GF2_REFERENCE_COLLISION_STAGE"])
+        refs = {lib: str(stage / f"{lib.value}_bench") for lib in window.DENSE}
+        image = (stage / "image-id.txt").read_text().strip()
+        choice = window.parse_selection("gf2,fflas,m4rie,ntl:pluq,invert:19,0x13,0x100008299")
+        plan = window.plan_dense(refs, 80, 60, image,
+                                 lambda *key: window.selection_matches(choice, *key),
+                                 gf2=str(stage / "fieldmatrix_dense"))
+        observed = {}
+        for cell in plan:
+            if cell.library is Library.GF2:
+                passed = window.qualify_dense(cell, refs, str(stage / "dense_seed"), 60, image)
+                observed[(cell.field.family, cell.field.id, cell.op)] = (window.dense_oracle(cell), passed)
+        expected = {
+            (family, field_id, operation): (library, True)
+            for family, field_id, library, operations in (
+                (FieldFamily.PRIME, 19, Library.FFLAS, (Operation.PLUQ, Operation.INVERT)),
+                (FieldFamily.BINARY, 0x13, Library.M4RIE, (Operation.PLUQ, Operation.INVERT)),
+                (FieldFamily.BINARY, 0x100008299, Library.NTL, (Operation.INVERT,)),
+            )
+            for operation in operations
+        }
+        self.assertEqual(observed, expected)
 
 
 @unittest.skipUnless(os.environ.get("GF2_DENSE_SEED_PROBE"), "provide the staged dense_seed executable")
