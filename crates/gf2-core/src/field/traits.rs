@@ -401,6 +401,27 @@ pub trait FiniteField:
         crate::field::panel_gemm::GemmCapability::PER_CELL
     }
 
+    /// Resolves the capability for operands in this element's field context.
+    /// Statically configured carriers use their type-level capability.
+    #[doc(hidden)]
+    #[inline]
+    fn gemm_capability_for(
+        &self,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> crate::field::panel_gemm::GemmCapability {
+        Self::gemm_capability(m, k, n)
+    }
+
+    /// Minimum right-hand-side width for automatic blocked triangular solves.
+    /// A zero blocked-dimension threshold explicitly selects blocking at any width.
+    #[doc(hidden)]
+    #[inline]
+    fn trsm_blocked_min_rhs(&self) -> usize {
+        1
+    }
+
     /// Hook returning a reducer that holds packed basis columns and computes
     /// `(residual, coeffs)` with `residual = v − Σ coeffs[j]·basis[j]` for
     /// cyclic decomposition; `None` (the default) sends the caller to the

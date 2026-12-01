@@ -27,9 +27,9 @@ use gf2_core::field::triangular::{
 };
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route, with_gf256_classical_for_test, Gf256GemmRoute,
-    Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, GF256_SCALAR_LANE,
-    GF256_TABLE_LANE,
+    force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route,
+    with_gf256_classical_for_test, Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField,
+    Gf2mField_, Gf2mWide, Gf2mWideConfig, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 
@@ -893,10 +893,37 @@ fn the_output_keeps_its_shape_layout_and_field_handles() {
 }
 
 #[test]
-fn the_availability_probe_declines_for_both_representations() {
+fn gf256_classical_availability_uses_the_field_degree() {
+    let _guard = DISPATCH_LANE_MUTEX.lock().unwrap();
+    let vector_backend = byte_gemm_strip() > 1;
+    for poly in SWEEP_POLYNOMIALS {
+        assert_eq!(
+            element_field(poly)
+                .element(1)
+                .gemm_capability_for(32, 32, 16)
+                .classical,
+            vector_backend
+        );
+    }
+    let smaller_field = Gf2mField::new(4, 0x13);
+    with_gf256_classical_for_test(true, || {
+        assert!(
+            !smaller_field
+                .element(1)
+                .gemm_capability_for(32, 32, 16)
+                .classical
+        );
+    });
+    // The dynamic type alone cannot distinguish degree eight from other fields.
     assert!(!<Gf2mElement as FiniteField>::gemm_capability(0, 0, 0).classical);
-    assert!(!<Gf2mWide<1, Gf256Poly11bCfg> as FiniteField>::gemm_capability(0, 0, 0).classical);
-    assert!(!<Gf2mWide<1, Gf256Poly11dCfg> as FiniteField>::gemm_capability(0, 0, 0).classical);
+    assert_eq!(
+        <Gf2mWide<1, Gf256Poly11bCfg> as FiniteField>::gemm_capability(0, 0, 0).classical,
+        vector_backend
+    );
+    assert_eq!(
+        <Gf2mWide<1, Gf256Poly11dCfg> as FiniteField>::gemm_capability(0, 0, 0).classical,
+        vector_backend
+    );
 }
 
 /// Seven adjacent pairs on identical operands. Alternating the first arm
@@ -905,32 +932,28 @@ fn time_probe_pair<T>(
     cell: &str,
     output_cells: usize,
     routes: &[&str; 2],
+    settings: [bool; 2],
     prepare: impl Fn() -> T,
-    mut run: impl FnMut(&mut T),
+    mut run: impl FnMut(usize, &mut T),
 ) {
     let mut samples = [Vec::new(), Vec::new()];
     for pair in 0..7 {
-        for enabled in [pair % 2 != 0, pair % 2 == 0] {
-            with_gf256_classical_for_test(enabled, || {
+        for arm in [pair % 2, 1 - pair % 2] {
+            with_gf256_classical_for_test(settings[arm], || {
                 let mut inputs: [T; 3] = std::array::from_fn(|_| prepare());
                 let start = std::time::Instant::now();
                 for input in &mut inputs {
-                    run(input);
+                    run(arm, input);
                 }
-                samples[usize::from(enabled)]
-                    .push(start.elapsed().as_secs_f64() * 1e9 / (3 * output_cells) as f64);
+                samples[arm].push(start.elapsed().as_secs_f64() * 1e9 / (3 * output_cells) as f64);
             });
         }
     }
     for (i, samples) in samples.iter().enumerate() {
         let summary = tuning_campaign_support::statistics::empirical_summary(samples).unwrap();
         println!(
-            "{cell} classical={} route={} ns_per_output_cell={:.3} iqr=[{:.3},{:.3}]",
-            i == 1,
-            routes[i],
-            summary.median,
-            summary.iqr_low,
-            summary.iqr_high
+            "{cell} arm={i} classical={} route={} ns_per_output_cell={:.3} iqr=[{:.3},{:.3}]",
+            settings[i], routes[i], summary.median, summary.iqr_low, summary.iqr_high
         );
     }
 }
@@ -963,11 +986,20 @@ fn check_probe_consumers<F: FiniteField>(
     let (p, l, e, rank) = with_gf256_classical_for_test(false, || a.ple());
     assert_eq!(rank, n);
     let permuted_rhs = p.inverse().apply(&b);
+    let active = tuning::active();
+    let triangular = active.triangular();
+    let force_blocked = gf2_core::tuning::TriangularSelectors::try_new(
+        0,
+        triangular.trsm_panel_rows(),
+        triangular.base_case_max_dim(),
+    )
+    .unwrap();
+    let mut ple_routes = ["no-byte-product"; 2];
     let mut fused_routes = ["per-cell"; 2];
     let mut solve_routes = ["recursive"; 2];
     for enabled in [false, true] {
         with_gf256_classical_for_test(enabled, || {
-            let cap = F::gemm_capability(n, n, cols);
+            let cap = a.get(0, 0).gemm_capability_for(n, n, cols);
             assert!(!cap.panels);
             assert_eq!(cap.lane_width, 1);
             assert_eq!(cap.classical, enabled);
@@ -985,15 +1017,32 @@ fn check_probe_consumers<F: FiniteField>(
                 assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
                 fused_routes[usize::from(enabled)] = "classical-byte-product";
             }
+            take_last_gf256_gemm_route();
+            let (arm_p, arm_l, arm_e, arm_rank) = a.ple();
+            assert_eq!((&arm_p, &arm_l, &arm_e, arm_rank), (&p, &l, &e, rank));
+            ple_routes[usize::from(enabled)] = match take_last_gf256_gemm_route() {
+                Some(Gf256GemmRoute::Vector) => "vector-byte-product",
+                Some(Gf256GemmRoute::Scalar) => "scalar-byte-product",
+                Some(Gf256GemmRoute::PaddedVector) => "padded-byte-product",
+                None => "no-byte-product",
+            };
+            if n == 96 {
+                assert_eq!(
+                    ple_routes[usize::from(enabled)] != "no-byte-product",
+                    enabled
+                );
+            }
             reset_last_effective_trsm_panel_rows();
             assert_eq!(a.solve_batch(&b).as_ref(), Some(&x));
-            let blocked = enabled && trsm_route(n) == TrsmRoute::Blocked;
+            let blocked = enabled
+                && trsm_route(n) == TrsmRoute::Blocked
+                && (representation != "Gf2mElement" || cols > 1);
             let panel = last_effective_trsm_panel_rows();
             assert_eq!(panel.is_some(), blocked);
             for observe in [true, false] {
                 let mut rhs = permuted_rhs.clone();
                 reset_last_effective_trsm_panel_rows();
-                solve_prefactored_for_test(&l, &e, &mut rhs, observe);
+                solve_prefactored_for_test(&l, &e, &mut rhs, triangular, observe);
                 assert_eq!(rhs, x);
                 assert_eq!(
                     last_effective_trsm_panel_rows(),
@@ -1013,6 +1062,16 @@ fn check_probe_consumers<F: FiniteField>(
             assert_eq!(a.solve_batch_quiet_for_test(&b).as_ref(), Some(&x));
         });
     }
+    let single_rhs = cols == 1 && trsm_route(n) == TrsmRoute::Blocked;
+    if single_rhs {
+        let mut rhs = permuted_rhs.clone();
+        reset_last_effective_trsm_panel_rows();
+        with_gf256_classical_for_test(true, || {
+            solve_prefactored_for_test(&l, &e, &mut rhs, &force_blocked, true)
+        });
+        assert!(last_effective_trsm_panel_rows().is_some());
+        assert_eq!(rhs, x);
+    }
     if let Some(host) = host {
         let cell = format!(
             "host={host} field={representation} poly={:#05x} n={n} rhs={cols}",
@@ -1022,18 +1081,30 @@ fn check_probe_consumers<F: FiniteField>(
             &format!("{cell} consumer=fused"),
             n * cols,
             &fused_routes,
+            [false, true],
             || x.clone(),
-            |out| {
+            |_, out| {
                 run_gemm_axpy_quiet_for_test(&a, &x, out);
                 std::hint::black_box(out);
+            },
+        );
+        time_probe_pair(
+            &format!("{cell} consumer=ple route_scope=byte_product"),
+            n * n,
+            &ple_routes,
+            [false, true],
+            || (),
+            |_, _| {
+                std::hint::black_box(a.ple_quiet_for_test());
             },
         );
         time_probe_pair(
             &format!("{cell} consumer=solve_batch_including_ple route_scope=trsm"),
             n * cols,
             &solve_routes,
+            [false, true],
             || (),
-            |_| {
+            |_, _| {
                 std::hint::black_box(a.solve_batch_quiet_for_test(&b).unwrap());
             },
         );
@@ -1041,12 +1112,27 @@ fn check_probe_consumers<F: FiniteField>(
             &format!("{cell} consumer=prefactored_trsm"),
             n * cols,
             &solve_routes,
+            [false, true],
             || permuted_rhs.clone(),
-            |rhs| {
-                solve_prefactored_for_test(&l, &e, rhs, false);
+            |_, rhs| {
+                solve_prefactored_for_test(&l, &e, rhs, triangular, false);
                 std::hint::black_box(rhs);
             },
         );
+        if single_rhs {
+            time_probe_pair(
+                &format!("{cell} consumer=prefactored_single_rhs_policy"),
+                n,
+                &[solve_routes[1], "forced-multi-panel"],
+                [true, true],
+                || permuted_rhs.clone(),
+                |arm, rhs| {
+                    let selectors = if arm == 0 { triangular } else { &force_blocked };
+                    solve_prefactored_for_test(&l, &e, rhs, selectors, false);
+                    std::hint::black_box(rhs);
+                },
+            );
+        }
     }
 }
 
@@ -1074,7 +1160,8 @@ fn both_classical_probe_settings_match_the_schoolbook_product_and_known_solution
             "indication"
         };
         println!(
-            "mode={mode} panel_rows={panel} trsm_min_dim={} fused_min_volume={} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
+            "mode={mode} byte_product_strip={} panel_rows={panel} trsm_min_dim={} fused_min_volume={} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
+            byte_gemm_strip(),
             active.triangular().trsm_blocked_min_dim(),
             active.gemm().axpy_fast_path_min_volume()
         );

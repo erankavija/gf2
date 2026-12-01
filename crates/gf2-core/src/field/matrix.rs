@@ -2456,8 +2456,10 @@ pub(crate) fn gemm_axpy_into_view_threshold_tiled<
         O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
     }
-    let zero: F = a.get(0, 0).zero_like();
-    if F::gemm_capability(m, k, n).panels
+    let sample = &a.row_slice(0)[0];
+    let zero = sample.zero_like();
+    let capability = sample.gemm_capability_for(m, k, n);
+    if capability.panels
         && F::try_panel_gemm(
             &alpha,
             a,
@@ -2476,7 +2478,7 @@ pub(crate) fn gemm_axpy_into_view_threshold_tiled<
 
     // `gemm_capability` is a non-allocating probe, so `a_flat` and
     // `scratch` are allocated only when the kernel can run.
-    if F::gemm_capability(m, k, n).classical && route == GemmAxpyRoute::WholeGemm {
+    if capability.classical && route == GemmAxpyRoute::WholeGemm {
         // `A` may be a strided sub-view; the kernel takes it contiguous.
         let mut a_flat: Vec<F> = Vec::with_capacity(m * k);
         for i in 0..m {

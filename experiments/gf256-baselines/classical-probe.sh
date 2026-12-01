@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# @/issue/252814d8. Compare the fused product, end-to-end solve (including
-# PLE), and both triangular solves on matched precomputed factors. The
+# @/issue/252814d8. Compare fused products, PLE, complete solves and
+# prefactored solves. The one-RHS pair also isolates forced blocking. The
 # compiler runs outside the host lock.
 set -euo pipefail
 if [[ ${GF2_BENCH_WINDOW:-} != 1 ]]; then

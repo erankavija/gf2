@@ -1283,13 +1283,18 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         true
     }
 
-    #[cfg(feature = "test-support")]
-    fn gemm_capability(
+    fn gemm_capability_for(
+        &self,
         _m: usize,
         _k: usize,
         _n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
-        super::byte_table::classical_capability(V::IS_U64)
+        super::byte_table::classical_capability(V::IS_U64 && self.params.m == 8)
+    }
+
+    fn trsm_blocked_min_rhs(&self) -> usize {
+        // With one column the trailing update is a matrix-vector product.
+        2
     }
 
     /// Routes a dense GF(2^8) product through the blocked byte product;
@@ -1302,9 +1307,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// path and its field-context assertion. A left operand with no elements
     /// carries no field context to check against and also declines.
     ///
-    /// The companion probe
-    /// [`gemm_capability`](crate::field::FiniteField::gemm_capability)
-    /// keeps its declining default for this field.
+    /// The operand supplies the extension degree to the capability query.
     fn try_simd_gemm_classical(
         a: &[Self],
         b_t: &[Self],

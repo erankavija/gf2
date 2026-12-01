@@ -784,7 +784,6 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         )
     }
 
-    #[cfg(feature = "test-support")]
     fn gemm_capability(
         _m: usize,
         _k: usize,

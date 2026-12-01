@@ -55,18 +55,24 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     l: &FieldMatrix<F>,
     e: &FieldMatrix<F>,
     y: &mut FieldMatrix<F>,
+    triangular: &tuning::TriangularSelectors,
 ) {
     let n = l.rows();
-    let tuning = tuning::active();
-    let triangular = tuning.triangular();
     let trsm_blocked_min_dim = triangular.trsm_blocked_min_dim();
     let trsm_panel_rows = triangular.trsm_panel_rows();
 
+    let blocked = n > 0
+        && y.cols() > 0
+        && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
+        && {
+            let sample = l.get(0, 0);
+            sample.gemm_capability_for(n, n, y.cols()).classical
+                && (trsm_blocked_min_dim == 0 || y.cols() >= sample.trsm_blocked_min_rhs())
+        };
+
     // Solve L · Y' = Y in place. L is n×n unit lower-triangular at
     // full rank.
-    if F::gemm_capability(0, 0, 0).classical
-        && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
-    {
+    if blocked {
         trsm_lower_blocked_with_policy::<F, O>(
             l.submat(.., ..),
             y.submat_mut(.., ..),
@@ -78,9 +84,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
 
     // Solve E · X = Y' in place. E is n×n upper-triangular at full
     // rank (pivots on the leading diagonal because rank == n).
-    if F::gemm_capability(0, 0, 0).classical
-        && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
-    {
+    if blocked {
         trsm_upper_blocked_with_policy::<F, O>(
             e.submat(.., ..),
             y.submat_mut(.., ..),
@@ -104,12 +108,13 @@ pub fn solve_prefactored_for_test<F: FiniteField>(
     l: &FieldMatrix<F>,
     e: &FieldMatrix<F>,
     permuted_rhs: &mut FieldMatrix<F>,
+    triangular: &tuning::TriangularSelectors,
     record_observations: bool,
 ) {
     if record_observations {
-        solve_ple_factors::<F, RecordObservations>(l, e, permuted_rhs);
+        solve_ple_factors::<F, RecordObservations>(l, e, permuted_rhs, triangular);
     } else {
-        solve_ple_factors::<F, QuietObservations>(l, e, permuted_rhs);
+        solve_ple_factors::<F, QuietObservations>(l, e, permuted_rhs, triangular);
     }
 }
 
@@ -275,7 +280,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         // Y = Pᵀ · B. `Permutation::apply` computes
         // (P · B)[i] = B[perm[i]], so Pᵀ takes the inverse permutation.
         let mut y = perm.inverse().apply(b);
-        solve_ple_factors::<F, O>(&l, &e, &mut y);
+        solve_ple_factors::<F, O>(&l, &e, &mut y, tuning::active().triangular());
         Some(y)
     }
 
