@@ -316,7 +316,7 @@ class ReferencePlan(unittest.TestCase):
         self.assertEqual(row["wall_ns"], "")
 
     def test_expired_dense_reference_cell_records_exclusion_and_times_gf2(self):
-        field = window.dense_field(7)
+        field = window.dense_field(Library.FLINT, 7)
         shape = (window.DENSE_ORDER,) * 3
         reference = window.Cell(Library.FLINT, Operation.MINPOLY, field, shape, 80, (), window.NATIVE_ROUTE)
         gf2 = window.Cell(Library.GF2, Operation.MINPOLY, field, shape, 80, (), window.OWNED_ROUTE)
