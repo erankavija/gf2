@@ -1,9 +1,7 @@
 //! F_7 SIMD batch kernels (3-bit + 2^16 LUT encoding). Each `u64` packs 16
 //! elements; slot `i` occupies bits `[4i .. 4i+4)` and holds a canonical value
 //! `0..=6`. Binary ops look up a 64 KiB table keyed by the byte pair
-//! `a_byte | (b_byte << 8)`. The AVX2 entry points in
-//! `crate::x86::bipedal_avx2_packed7` apply the same scalar lookups to the four
-//! words of a register. The encoding uses one stream per operand, so it does
+//! `a_byte | (b_byte << 8)`. The AVX2 entry points apply nibble shuffles to four words per register. The encoding uses one stream per operand, so it does
 //! not go through [`super::framework::BipedalLikeConfig`].
 
 #[derive(Clone, Copy)]
@@ -229,12 +227,6 @@ fn neg7_safe(a: &[u64], out: &mut [u64]) {
     // The assertion above gives the slice shape.
     unsafe { crate::x86::bipedal_avx2_packed7::run_neg7_batch(a, out) }
 }
-
-#[cfg(all(
-    any(test, feature = "test-support"),
-    any(target_arch = "x86", target_arch = "x86_64")
-))]
-pub use crate::x86::packed7_candidates::{detect_avx2_f7_gather, detect_avx2_f7_nibble};
 
 #[cfg(test)]
 mod tests {

@@ -51,16 +51,8 @@ mod comparison {
         let routes = [
             ("scalar-lut", operations(scalar)),
             (
-                "avx2-default",
-                operations(require_detected("avx2-default", detect_avx2_f7())),
-            ),
-            (
                 "avx2-nibble",
-                operations(require_detected("avx2-nibble", detect_avx2_f7_nibble())),
-            ),
-            (
-                "avx2-gather",
-                operations(require_detected("avx2-gather", detect_avx2_f7_gather())),
+                operations(require_detected("avx2-nibble", detect_avx2_f7())),
             ),
         ];
         let ops = ["add", "sub", "mul", "neg"];
@@ -77,7 +69,10 @@ mod comparison {
                 }
             }
         }
-        eprintln!("Qualified scalar LUT, AVX2 default, nibble and gather for add/sub/mul/neg on {} slice lengths", fixtures.len());
+        eprintln!(
+            "Qualified scalar LUT and AVX2 nibble for add/sub/mul/neg on {} slice lengths",
+            fixtures.len()
+        );
         if check_only {
             return;
         }
