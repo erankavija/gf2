@@ -1,4 +1,4 @@
-//! Benchmarks the PLE decomposition and the row-echelon, RREF and LU
+//! Benchmarks the PLE decomposition and the row-echelon, both RREF forms and LU
 //! operations derived from it over `Fp<MERSENNE_31>` and a GF(2^8)
 //! `Gf2mWide<1>` configuration.
 
@@ -83,6 +83,20 @@ fn bench_rref(c: &mut Criterion) {
                 black_box(r);
             });
         });
+        group.bench_with_input(
+            BenchmarkId::new("rref_with_transform/Fp_M31", n),
+            &n,
+            |b, _| {
+                b.iter(|| black_box(black_box(&a_fp).rref_with_transform()));
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("rref_with_transform/Gf2m8", n),
+            &n,
+            |b, _| {
+                b.iter(|| black_box(black_box(&a_gf).rref_with_transform()));
+            },
+        );
     }
     group.finish();
 }

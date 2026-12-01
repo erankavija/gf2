@@ -36,8 +36,8 @@ Each field uses these workload suffixes:
 | `ple/n64-full-rank` | A: 64×64 | rank and P,L,E: A = P L E; P destination-to-source; L unit lower-trapezoidal; E echelon with increasing pivots |
 | `ple/n256-full-rank` | A: 256×256 | rank and P,L,E: A = P L E; P destination-to-source; L unit lower-trapezoidal; E echelon with increasing pivots |
 | `ple/n256-r128` | A: 256×256 | rank and P,L,E: A = P L E; P destination-to-source; L unit lower-trapezoidal; E echelon with increasing pivots |
-| `rref/m256-n512-full-rank` | A: 256×512 | canonical R from (X,R) = A.rref(), X A = R |
-| `rref/n256-r128` | A: 256×256 | canonical R from (X,R) = A.rref(), X A = R |
+| `rref/m256-n512-full-rank` | A: 256×512 | rank and canonical R |
+| `rref/n256-r128` | A: 256×256 | rank and canonical R |
 | `inv/n256-full-rank` | A: 256×256 | A inverse, dense row-major |
 | `solve/n256-full-rank` | A: 256×256; b: 256×1 | x solving A x = b |
 | `charpoly/n64` | A: 64×64 | monic polynomial coefficients, constant first |
@@ -119,8 +119,10 @@ gf2-core with the `parallel` and `test-support` features, so the core-set budget
 runs gf2's parallel paths on the set's workers. The timed
 region is the shipped public operation on pre-imported native operands, with
 default settings. Import, conversions, result projection, output writing,
-worker-pool setup and result destruction are excluded. Dense `rref` times the
-whole `A.rref()` call, which returns (X,R) satisfying XA = R, and writes R.
+worker-pool setup and result destruction are excluded. Dense `rref` times
+`A.rref()`, which returns canonical R and rank. The gf2 arm writes both
+outputs. Reference checks compare the canonical R payload, which determines
+the rank.
 The arm calls `gemm`, `ple`, `rref`, `inv`, `solve`, `charpoly`, `minpoly`, or
 the sparse `matvec`, `matmat`, `matmul`, `rref` directly.
 
@@ -133,7 +135,7 @@ columns, d is its field degree, and r is the factorisation rank.
 | Operation | Payload files | Shape and meaning |
 |---|---|---|
 | `gemm` | `C.bin` | Dense m×n product. |
-| `rref` | `R.bin` | Dense m×n canonical reduced form. |
+| `rref` | `R.bin`, `rank.txt` (gf2 reduced arm) | Dense m×n canonical reduced form and rank. |
 | `inv` | `inverse.bin` | Dense m×n inverse. |
 | `solve` | `x.bin` | Dense n×1 solution. |
 | `charpoly` | `coefficients.bin` | m+1 monic coefficients, constant first, d coordinates each. |
@@ -208,6 +210,13 @@ children so gf2's default pool follows affinity. Both reference variants run
 even when the set contains only one CPU. A variant's logged name is
 `<name>/workers-<N>/variant-<index>`, with the zero-based index distinguishing
 those variants; gf2's name is `gf2`.
+
+The frozen dense RREF workloads also time `A.rref_with_transform()` as the
+informative arm `gf2-rref-with-transform`. The call returns (X,R) with XA = R
+and the arm writes R for validation. Its median is recorded under that arm name
+and printed with the reduced-to-transform time ratio. It is comparable to the
+`gf2` median from a baseline that timed the transform form. Both gf2 arms
+use the same fixtures, rotation and worker budget.
 
 ### Off-grid fields
 

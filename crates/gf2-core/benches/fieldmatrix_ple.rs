@@ -136,6 +136,13 @@ fn run_field<F, FillUniform, FillDeficient>(
                     black_box(r);
                 });
             });
+            group.bench_with_input(
+                BenchmarkId::new("rref_with_transform", n),
+                &n,
+                |bench, _| {
+                    bench.iter(|| black_box(black_box(&a).rref_with_transform()));
+                },
+            );
         }
         group.finish();
     }

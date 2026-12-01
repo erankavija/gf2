@@ -2836,7 +2836,7 @@ fn execute_follow_on(
                 BackSubRoute::Blocked => "blocked",
             }
             .to_owned();
-            let (x, r) = banks[bank].rref();
+            let (x, r) = banks[bank].rref_with_transform();
             if scalar_field_matmul(&x, &banks[bank]) != r {
                 return Err("RREF failed X*A=R".to_owned());
             }
@@ -3145,7 +3145,7 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
             black_box(banks[bank].ple());
         }
         (CalibratedField::PleBlockedBackSubMinDim, FollowOnFixture::PleBackSub(banks)) => {
-            black_box(banks[bank].rref());
+            black_box(banks[bank].rref_with_transform());
         }
         (CalibratedField::InterpolateFastMinPoints, FollowOnFixture::Interpolation(banks)) => {
             let result = match spec.variant {

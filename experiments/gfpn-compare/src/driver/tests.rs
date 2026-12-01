@@ -272,6 +272,38 @@ fn window_configuration_encoding_is_pinned() {
 }
 
 #[test]
+fn transform_arm_is_informative_on_frozen_rref_cells() {
+    let harness = Harness::new(Operation::Gemm);
+    for cell in cells().into_iter().chain(crate::grid::off_grid_cells()) {
+        for &budget in Budget::ALL {
+            let arms = variants(
+                Path::new("gfpn-gf2-arm"),
+                &[],
+                &harness.identity,
+                budget,
+                &harness.cpus,
+                cell,
+            );
+            let transform = arms
+                .iter()
+                .find(|arm| arm.name.0 == RrefMode::TRANSFORM_ARM);
+            if Grid::for_field(cell.field) == Grid::Frozen && cell.operation == Operation::Rref {
+                let transform = transform.unwrap();
+                assert_eq!(
+                    transform.command,
+                    ["gfpn-gf2-arm", RrefMode::TRANSFORM_FLAG]
+                );
+                assert_eq!(transform.workers, arms[0].workers);
+                assert_eq!(transform.denominator, DenominatorKind::None);
+                assert!(transform.reference.is_none());
+            } else {
+                assert!(transform.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn off_grid_covers_frozen_workloads_and_square_full_rank_rref_in_both_budgets() {
     let request =
         Request::parse(&["window", "baseline", "--grid", "offgrid"].map(String::from)).unwrap();

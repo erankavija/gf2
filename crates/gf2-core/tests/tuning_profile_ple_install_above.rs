@@ -73,7 +73,7 @@ support::fresh_tuning_test!(
             back_sub_route(conservative_dim, conservative_dim),
             BackSubRoute::Scalar
         );
-        let (x, r) = large.rref();
+        let (x, r) = large.rref_with_transform();
         assert_eq!(r, direct_rref_oracle_fp(&large));
         assert_eq!(gemm(&x, &large), r, "X · A != R");
     }

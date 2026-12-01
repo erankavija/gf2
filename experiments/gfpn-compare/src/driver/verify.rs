@@ -1,5 +1,5 @@
 use super::*;
-use crate::runner::run_cell_with_carrier;
+use crate::runner::{run_cell_variant, RrefMode};
 use crate::{write_fixture, Regime};
 
 fn small_cells(order: usize, grid: Grid) -> Result<Vec<(Cell, Cell)>> {
@@ -114,20 +114,27 @@ fn check_gf2(
     out: &Path,
     expected: Option<&Path>,
 ) -> CheckedArm {
-    let (outcome, workers, routes) =
-        match run_cell_with_carrier(cell, fixture, out, Some(1), Duration::ZERO, carrier) {
-            Ok(time) => {
-                let outcome = Check::from_validation(check::validate(cell, fixture, out, expected));
-                (outcome, Some(time.workers), time.routes)
-            }
-            Err(error) => (
-                Check::Failed {
-                    reason: error.to_string(),
-                },
-                None,
-                None,
-            ),
-        };
+    let (outcome, workers, routes) = match run_cell_variant(
+        cell,
+        fixture,
+        out,
+        Some(1),
+        Duration::ZERO,
+        carrier,
+        RrefMode::Reduced,
+    ) {
+        Ok(time) => {
+            let outcome = Check::from_validation(check::validate(cell, fixture, out, expected));
+            (outcome, Some(time.workers), time.routes)
+        }
+        Err(error) => (
+            Check::Failed {
+                reason: error.to_string(),
+            },
+            None,
+            None,
+        ),
+    };
     CheckedArm {
         arm: ArmName(carrier.arm_name().into()),
         outcome,

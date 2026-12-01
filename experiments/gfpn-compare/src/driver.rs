@@ -10,7 +10,7 @@ use experiments_common::{
 use serde::{Deserialize, Serialize};
 
 use crate::grid::Grid;
-use crate::runner::{Carrier, Routes};
+use crate::runner::{Carrier, Routes, RrefMode};
 use crate::{cells, find_cell, Budget, Cell, Operation, Result};
 
 mod check;
@@ -388,6 +388,7 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
     let mut names = BTreeSet::new();
     for arm in &mut arms {
         if arm.name.0.is_empty()
+            || arm.name.0 == RrefMode::TRANSFORM_ARM
             || [Carrier::Quotient, Carrier::Tower]
                 .iter()
                 .any(|carrier| arm.name.0 == carrier.arm_name())
@@ -449,6 +450,12 @@ fn variants(
             }
         })
         .collect();
+    if frozen && cell.operation == Operation::Rref {
+        let mut transform = result[0].clone();
+        transform.name = ArmName(RrefMode::TRANSFORM_ARM.into());
+        transform.command.push(RrefMode::TRANSFORM_FLAG.into());
+        result.push(transform);
+    }
     for arm in arms {
         let workers = match budget {
             Budget::OneCore => vec![1],
@@ -1467,6 +1474,17 @@ pub fn compare_main() -> Result<()> {
                         .unwrap_or_else(|| "none".into()),
                     unit.denominator_kind,
                 );
+                let transform_arm = ArmName(RrefMode::TRANSFORM_ARM.into());
+                if let Some(transform_ns) = unit.medians_ns.get(&transform_arm) {
+                    let reduced_ns = unit.medians_ns[&ArmName(Carrier::Quotient.arm_name().into())];
+                    println!(
+                        "{label} {} {} arm={} median_ns={transform_ns:.6} reduced_over_transform={:.6}{round_label}",
+                        cell.id(),
+                        serde_json::to_string(&budget)?,
+                        transform_arm.0,
+                        reduced_ns / transform_ns,
+                    );
+                }
             }
             if unit.failure.is_some() {
                 failures += 1;
