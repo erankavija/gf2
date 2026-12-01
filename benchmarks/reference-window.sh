@@ -4,7 +4,7 @@ set -euo pipefail
 
 repo="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 case "${1:-}" in
-    --list|--dense-list|--check)
+    --prime-eligibility|--list|--dense-list|--check)
         exec python3 "$repo/benchmarks/reference-window.py" "$@"
         ;;
 esac

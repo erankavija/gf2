@@ -4,6 +4,8 @@
 import argparse
 from enum import Enum
 import os
+from pathlib import Path
+from runpy import run_path
 import subprocess
 
 
@@ -18,7 +20,8 @@ def integers(text, separator=None):
     return tuple(map(int, text.split(separator)))
 
 
-SHARED_PRIMES = (7, 251, 65521, 2147483647)
+PRIMES = run_path(str(Path(__file__).with_name("reference") / "comparison_primes.py"))["load"]()
+SHARED_PRIMES = tuple(field.modulus for field in PRIMES if field.scope == "shared")
 M4RIE_FIELDS = (0x7, 0xB, 0x13, 0x25, 0x43, 0x83, 0x11D, 0x1002D)
 BINARY_FIELDS = (2, *M4RIE_FIELDS, 0x100008299)
 
@@ -58,7 +61,7 @@ def scalar_product(a, b, field, m, k, n, binary):
 
 def grid(rust, family, invoke=run):
     listed = [integers(line, ",") for line in invoke(rust, family.value + "-list")]
-    fields = BINARY_FIELDS if family is FieldFamily.BINARY else (*SHARED_PRIMES, 31)
+    fields = BINARY_FIELDS if family is FieldFamily.BINARY else (p.modulus for p in PRIMES)
     expected = {(field, 1024, 1024, n) for field in fields for n in (8, 32)}
     if len(listed) != len(expected) or {cell[:4] for cell in listed} != expected:
         raise ValueError(f"unexpected paired grid: {listed}")
@@ -130,7 +133,7 @@ if __name__ == "__main__":
     ))
     prime_references = dict.fromkeys(SHARED_PRIMES, primes)
     if args.fflas:
-        prime_references[31] = (args.fflas,)
+        prime_references.update({p.modulus: (args.fflas,) for p in PRIMES if p.scope == "fflas"})
     check(args.rust, prime_references, FieldFamily.PRIME)
     binary = {
         2: list(filter(None, (args.m4ri,))),

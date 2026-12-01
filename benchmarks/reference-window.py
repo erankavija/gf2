@@ -75,6 +75,7 @@ class Operation(Enum):
 
 
 class Mode(Enum):
+    PRIME_ELIGIBILITY = "--prime-eligibility"
     LIST = "--list"
     CHECK = "--check"
     WINDOW = "--window"
@@ -153,11 +154,9 @@ M4RIE_EIGHT_TABLE = {
 }
 
 PRIME = {
-    7: ("Fp_7", "GF(7)", (Library.FFLAS, Library.FLINT, Library.NTL)),
-    31: ("Fp_31", "GF(31)", (Library.FFLAS,)),
-    251: ("Fp_251", "GF(251)", (Library.FFLAS, Library.FLINT, Library.NTL)),
-    65521: ("Fp_65521", "GF(65521)", (Library.FFLAS, Library.FLINT, Library.NTL)),
-    2147483647: ("Fp_M31", "GF(2^31-1)", (Library.FFLAS, Library.FLINT, Library.NTL)),
+    p.modulus: (p.criterion, p.label, (Library.FFLAS, Library.FLINT, Library.NTL)
+                if p.scope == "shared" else (Library.FFLAS,))
+    for p in check["PRIMES"]
 }
 
 BINARY = {
@@ -193,13 +192,26 @@ DENSE = {
     },
 }
 
+
+def dense_field(library, field_id):
+    binary = (library in (Library.M4RI, Library.M4RIE) or
+              (library is Library.NTL and field_id in BINARY and field_id not in PRIME))
+    family = FieldFamily.BINARY if binary else FieldFamily.PRIME
+    return FIELDS_BY_LABEL[RECT_FIELDS[family][field_id][1]]
+
+
+def dense_argument(field):
+    # A binary modulus can also be a configured prime (e.g. 0x13 and 19).
+    return hex(field.id) if field.family is FieldFamily.BINARY and field.id in PRIME else str(field.id)
+
+
 DENSE_DEFAULT_SEED = 0xC0FFEE
 DENSE_ORDER = 4096
 DENSE_QUALIFICATION_ORDER = 17
 GF2_DENSE = defaultdict(set)
-for fields in DENSE.values():
+for library, fields in DENSE.items():
     for field_id, operations in fields.items():
-        GF2_DENSE[field_id].update(operations)
+        GF2_DENSE[dense_field(library, field_id)].update(operations)
 
 DENSE_CSV_OP = {
     (Library.FLINT, Operation.RREF): "echelon",
@@ -261,11 +273,11 @@ DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, int, int], Exclusion]] = {
     library: {} for library in DENSE
 }
 DENSE_EXCLUSIONS[Library.GF2] = {
-    (Operation.PLUQ, field_id, DENSE_ORDER): Exclusion(
+    (Operation.PLUQ, field.id, DENSE_ORDER): Exclusion(
         Status.UNSUPPORTED, DenseNote.GF2_PLUQ_UNSUPPORTED,
     )
-    for field_id, operations in GF2_DENSE.items()
-    if field_id == 2 and Operation.PLUQ in operations
+    for field, operations in GF2_DENSE.items()
+    if field.family is FieldFamily.BINARY and field.id == 2 and Operation.PLUQ in operations
 }
 # Only the November 30 expiries without a December 1 measurement remain excluded.
 # LinBox 1.7.1 blas-matrix-domain.inl delegates charpoly to FFPACK::CharPoly.
@@ -489,10 +501,6 @@ def field_key(field_id, family):
     return FIELDS_BY_LABEL[RECT_FIELDS[family][field_id][1]]
 
 
-def dense_field(field_id):
-    return field_key(field_id, FieldFamily.PRIME if field_id in PRIME else FieldFamily.BINARY)
-
-
 def rect_config_applies(lib, config, field_id, width):
     if lib is Library.FFLAS:
         if field_id != 251 and config not in FFLAS_ALL_FIELDS:
@@ -594,24 +602,23 @@ def effective_seed(value):
 
 def plan_dense(references, seed, budget, image, selected, *, gf2=None):
     plan = []
-    for field_id, operations in GF2_DENSE.items():
-        field = dense_field(field_id)
+    for field, operations in GF2_DENSE.items():
         for op in Operation:
             if op not in operations or not selected(Library.GF2, op, field):
                 continue
             shape = (DENSE_ORDER,) * 3
             cell = Cell(Library.GF2, op, field, shape, seed, (), OWNED_ROUTE)
-            if op is Operation.PLUQ and field_id != 2:
+            if op is Operation.PLUQ and field.id != 2:
                 cell = replace(cell, note=DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION)
             if not exclusion(cell):
                 if not gf2:
                     raise ValueError("provide the Rust fieldmatrix_dense executable with --gf2-dense")
-                cell = replace(cell, command=(gf2, "--dense-cell", op.value, str(field_id),
+                cell = replace(cell, command=(gf2, "--dense-cell", op.value, dense_argument(field),
                                               str(DENSE_ORDER), "--seed", str(seed)))
             plan.append(cell)
     for driver, fields in DENSE.items():
         binary = references[driver]
-        if not binary or not any(selected(driver, op, dense_field(field))
+        if not binary or not any(selected(driver, op, dense_field(driver, field))
                                  for field, operations in fields.items() for op in operations):
             continue
         descriptors = [line.split(",") for line in bounded_read([binary, "--dense-list"], budget, image)]
@@ -621,7 +628,7 @@ def plan_dense(references, seed, budget, image, selected, *, gf2=None):
         for token, p, order in descriptors:
             op = Operation(token)
             field_id, n = int(p), int(order)
-            field = dense_field(field_id)
+            field = dense_field(driver, field_id)
             if selected(driver, op, field):
                 command = (binary, "--dense-cell", op.value, p, order, "--seed", str(seed))
                 plan.append(Cell(driver, op, field, (n, n, n), seed, command, NATIVE_ROUTE))
@@ -640,7 +647,7 @@ def advance_dense_seeds(plan, probe, budget, image):
     return [
         replace(cell, seed=seed, command=(*cell.command[:-1], str(seed)))
         if cell.op in FULL_RANK_OPS and
-        (seed := seed_for(cell.field.id, cell.shape, cell.seed)) != cell.seed else cell
+        (seed := seed_for(dense_argument(cell.field), cell.shape, cell.seed)) != cell.seed else cell
         for cell in plan
     ]
 
@@ -789,11 +796,11 @@ def qualify_dense(cell, references, probe, budget, image):
             raise ValueError(f"provide the {oracle.value} driver for reduced qualification")
         seed = cell.seed
         if cell.op in FULL_RANK_OPS:
-            seed_line, = bounded_read([probe, str(cell.field.id), str(n), str(seed)], budget, image)
+            seed_line, = bounded_read([probe, dense_argument(cell.field), str(n), str(seed)], budget, image)
             seed = effective_seed(seed_line)
         reference_op = Operation.RREF if cell.op is Operation.PLUQ else cell.op
         reference_args = ["--dense-smoke", reference_op.value, str(cell.field.id), str(n), "--seed", str(seed)]
-        actual_args = ["--dense-smoke", cell.op.value, str(cell.field.id), str(n), "--seed", str(seed)]
+        actual_args = ["--dense-smoke", cell.op.value, dense_argument(cell.field), str(n), "--seed", str(seed)]
         expected = tuple(map(integers, bounded_read([references[oracle], *reference_args], budget, image)))
         actual = tuple(map(integers, bounded_read([cell.command[0], *actual_args], budget)))
         if cell.op is Operation.PLUQ:
@@ -985,6 +992,16 @@ def describe_worker():
           f"governor={','.join(sorted(policies))}", file=sys.stderr)
 
 
+def print_prime_eligibility():
+    print("prime,library,operations")
+    for p, (_, _, rectangles) in PRIME.items():
+        for library, dense in DENSE.items():
+            operations = [Operation.FGEMM] if library in rectangles else []
+            if p in dense and dense_field(library, p).family is FieldFamily.PRIME:
+                operations.extend(dense[p])
+            print(f"{p},{library.value},{' '.join(op.value for op in operations) or 'unsupported'}")
+
+
 def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust", nargs="?", help="compiled fieldmatrix_gemm benchmark")
@@ -995,6 +1012,7 @@ def argument_parser():
     parser.add_argument("--seed-probe", help="compiled independent dense_seed executable")
     modes = parser.add_mutually_exclusive_group(required=True)
     for mode, help_text in (
+        (Mode.PRIME_ELIGIBILITY, "list prime-field operations supported by every reference"),
         (Mode.LIST, "validate and print rectangle commands without timing"),
         (Mode.CHECK, "check every selected reduced exact rectangle fixture"),
         (Mode.WINDOW, "qualify and time selected rectangle configurations"),
@@ -1026,6 +1044,9 @@ def window_arguments(argv):
 def main():
     parser = argument_parser()
     args = parser.parse_args(window_arguments(sys.argv[1:]))
+    if args.mode is Mode.PRIME_ELIGIBILITY:
+        print_prime_eligibility()
+        return
     selectors = set().union(*args.cell)
     if args.budget < 1:
         parser.error("--budget must be positive")
@@ -1055,11 +1076,11 @@ def main():
             parser.error("provide --gf2-dense or a native dense driver")
         if args.mode is Mode.ALL_WINDOW and not selectors and not all(refs[lib] for lib in DENSE):
             parser.error("provide all six reference drivers for the combined window")
-        candidates.update((lib, op, dense_field(field_id))
+        candidates.update((lib, op, dense_field(lib, field_id))
                           for lib, fields in DENSE.items() if refs[lib]
                           for field_id, operations in fields.items() for op in operations)
-        candidates.update((Library.GF2, op, dense_field(field_id))
-                          for field_id, operations in GF2_DENSE.items() for op in operations)
+        candidates.update((Library.GF2, op, field)
+                          for field, operations in GF2_DENSE.items() for op in operations)
 
     if args.mode in (Mode.WINDOW, Mode.DENSE_WINDOW, Mode.ALL_WINDOW):
         if os.environ.get("GF2_BENCH_WINDOW") != "1":

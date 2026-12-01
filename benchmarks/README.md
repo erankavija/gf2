@@ -104,13 +104,13 @@ Consequently a shared cell seed produces different GF(2) matrix entries.
 
 | Operation              | Sizes (square)       | Fields                                       | Rank regimes        |
 |------------------------|----------------------|----------------------------------------------|---------------------|
-| fgemm                  | 64, 256, 1024, 4096  | GF(2^31-1), GF(65521), GF(251), GF(7)         | uniform             |
-| PLUQ (≡ PLE)           | 64, 256, 1024        | GF(2^31-1), GF(65521), GF(251), GF(7)         | uniform + deficient |
-| RowEchelonForm         | 64, 256, 1024        | GF(2^31-1), GF(65521), GF(251), GF(7)         | uniform + deficient |
-| Invert                 | 64, 256, 1024        | GF(2^31-1), GF(65521), GF(251), GF(7)         | uniform + deficient |
-| Solve (Ax=b)           | 64, 256, 1024        | GF(2^31-1), GF(65521), GF(251), GF(7)         | uniform + deficient |
-| CharPoly               | 64, 256              | GF(2^31-1), GF(65521), GF(251), GF(7)         | uniform             |
-| MinPoly                | 64, 256, 1024        | GF(2^31-1), GF(65521), GF(251), GF(7)         | uniform             |
+| fgemm                  | 64, 256, 1024, 4096  | Configured comparison primes                  | uniform             |
+| PLUQ (≡ PLE)           | 64, 256, 1024        | Configured comparison primes                  | uniform + deficient |
+| RowEchelonForm         | 64, 256, 1024        | Configured comparison primes                  | uniform + deficient |
+| Invert                 | 64, 256, 1024        | Configured comparison primes                  | uniform + deficient |
+| Solve (Ax=b)           | 64, 256, 1024        | Configured comparison primes                  | uniform + deficient |
+| CharPoly               | 64, 256              | Configured comparison primes                  | uniform             |
+| MinPoly                | 64, 256, 1024        | Configured comparison primes                  | uniform             |
 | M4RI mzd_mul (matmul)  | 64, 256, 1024, 4096  | GF(2)                                         | uniform + deficient |
 | M4RI echelonize        | 64, 256, 1024        | GF(2)                                         | uniform + deficient |
 | M4RI pluq              | 64, 256, 1024        | GF(2)                                         | uniform + deficient |
@@ -182,6 +182,13 @@ with `--fflas`, `--flint`, `--linbox`, `--m4ri`, `--m4rie` and `--ntl`.
 The launcher accepts `--list` and `--dense-list` for the command plan
 and `--check` for rectangle qualification without timing.
 
+Run `bash benchmarks/reference-window.sh --prime-eligibility` to list each
+configured prime, native library and supported operation. The rows in
+`benchmarks/reference/comparison-primes.inc` give the modulus, Criterion
+name, CSV field label, legacy seed salt and native reference scope. A
+`shared` row participates in each prime-capable reference; an `fflas`
+row selects FFLAS alone. Both scopes instantiate the Rust field.
+
 Repeat `--cell LIB:OP:FIELD` to select cells. Each component supports
 comma-separated alternatives and `*`. Use a decimal characteristic,
 a hexadecimal binary modulus, or the field label from the table.
@@ -227,8 +234,8 @@ It prepares the seeded inputs before starting the timer. The REF cell times
 The RREF cell times `FieldMatrix::rref`, which returns `(R, rank)`.
 The dense driver also accepts `rref-with-transform` to time
 `FieldMatrix::rref_with_transform`, which returns `(X, R)` with $XA = R$.
-For the dense PLUQ cells over GF(7), GF(31), GF(251), GF(65521),
-GF(2^31-1), GF(2^4), GF(2^8) and GF(2^16), gf2 times
+For the dense PLUQ cells over the comparison primes and the supported
+binary extension fields, gf2 times
 `FieldMatrix::ple` on the PLUQ cell's seeded input. These rows report that
 the measured form is PLE without the column permutation applied; forming Q
 would cost no field arithmetic. Reduced qualification compares PLE's rank
@@ -276,6 +283,7 @@ dense_exe=$(cargo bench --locked -p gf2-core --bench fieldmatrix_dense --no-run 
     python3 -c 'import json,sys; print([item["executable"] for item in map(json.loads, sys.stdin) if item.get("executable") and item["target"]["name"] == "fieldmatrix_dense"][-1])')
 bash benchmarks/stage-reference-window.sh "$GF2_RECT_STAGE" "$rust_exe" "$dense_exe"
 image=$(cat "$GF2_RECT_STAGE/image-id.txt")
+GF2_REFERENCE_GEMM="$GF2_RECT_STAGE/fieldmatrix_gemm" \
 GF2_DENSE_SEED_PROBE="$GF2_RECT_STAGE/dense_seed" GF2_REFERENCE_IMAGE="$image" \
     python3 -B -m unittest discover -s benchmarks -p 'test_reference_window.py'
 bash benchmarks/reference-window.sh --list --staged "$GF2_RECT_STAGE" --image "$image"

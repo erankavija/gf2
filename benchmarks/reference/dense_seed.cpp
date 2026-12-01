@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #if defined(__PCLMUL__) && defined(__x86_64__)
@@ -117,20 +118,22 @@ static bool full_rank_gf2(size_t n, uint64_t state) {
 int main(int argc, char** argv) {
     uint64_t field, seed;
     size_t order;
-    if (argc != 4 || !dense_cell_parse(argv[1], argv[2], &field, &order) ||
+    const bool binary = argc == 4 && std::strncmp(argv[1], "0x", 2) == 0;
+    if (argc != 4 || !dense_cell_seed_parse(argv[1], &field) ||
+        !dense_cell_order_parse(argv[2], &order) ||
         !dense_cell_seed_parse(argv[3], &seed)) {
         fprintf(stderr, "usage: dense_seed FIELD_ID N SEED\n");
         return 2;
     }
 
-    bool (*check)(size_t, uint64_t);
-    switch (field) {
+    bool (*check)(size_t, uint64_t) = nullptr;
+    if (!binary) {
+#define PRIME(p, criterion, label, salt, shared) if (field == p) check = full_rank<PrimeField<p>>;
+#include "comparison-primes.generated.h"
+#undef PRIME
+    }
+    if (!check) switch (field) {
         case 2: check = full_rank_gf2; break;
-        case 7: check = full_rank<PrimeField<7>>; break;
-        case 31: check = full_rank<PrimeField<31>>; break;
-        case 251: check = full_rank<PrimeField<251>>; break;
-        case 65521: check = full_rank<PrimeField<65521>>; break;
-        case 2147483647: check = full_rank<PrimeField<2147483647>>; break;
         case 0x13: check = full_rank<BinaryField<4, 0x13>>; break;
         case 0x11d: check = full_rank<BinaryField<8, 0x11d>>; break;
         case 0x1002d: check = full_rank<BinaryField<16, 0x1002d>>; break;

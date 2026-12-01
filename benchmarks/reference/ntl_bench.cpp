@@ -422,7 +422,6 @@ static constexpr DenseOperation dense_operations[] = {
     {DenseOp::Solve, "solve"},
     {DenseOp::Charpoly, "charpoly"},
 };
-static constexpr uint64_t dense_fields[] = {7, 251, 65521, 2147483647, kGf2coreConwayM32};
 
 static bool dense_supported(DenseOp op, uint64_t field) {
     return rect_gemm_prime_label(field) ||
@@ -554,11 +553,15 @@ int main(int argc, char** argv) {
         if (dense_list && argc != 2) return 2;
         if (!valid_dense_seed || legacy_counts || smoke || large || gf2pow32_only || rect.field || rect.config) return 2;
         if (dense_list) {
-            for (auto field : dense_fields)
+            auto list_field = [](uint64_t field) {
                 for (const auto& entry : dense_operations)
                     if (dense_supported(entry.op, field))
                         std::printf("%s,%llu,%d\n", entry.name,
                                     static_cast<unsigned long long>(field), DENSE_CELL_MAX_ORDER);
+            };
+            for (const auto& field : comparison_primes)
+                if (field.shared) list_field(field.modulus);
+            list_field(kGf2coreConwayM32);
             return 0;
         }
         const int status = run_dense_cell(
@@ -613,16 +616,11 @@ int main(int argc, char** argv) {
         charpoly_sizes = {64};
     }
 
-    // Four GF(p) reference fields aligned with the fflas-ffpack harness.
     if (!gf2pow32_only) {
-        run_field(7,            "GF(7)",        master_seed ^ 0x33ULL,
-                  warmup, iters, dense_sizes, charpoly_sizes);
-        run_field(251,          "GF(251)",      master_seed ^ 0x22ULL,
-                  warmup, iters, dense_sizes, charpoly_sizes);
-        run_field(65521,        "GF(65521)",    master_seed ^ 0x11ULL,
-                  warmup, iters, dense_sizes, charpoly_sizes);
-        run_field((1L << 31)-1, "GF(2^31-1)",   master_seed,
-                  warmup, iters, dense_sizes, charpoly_sizes);
+        for (const auto& field : comparison_primes)
+            if (field.shared)
+                run_field(static_cast<long>(field.modulus), field.label, master_seed ^ field.seed_salt,
+                          warmup, iters, dense_sizes, charpoly_sizes);
     }
 
     // GF(2^32) extension lane (jit:b13799ac) — matmul only. Salt the

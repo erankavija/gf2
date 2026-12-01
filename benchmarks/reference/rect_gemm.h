@@ -71,14 +71,27 @@ static inline int rect_gemm_parse(RectGemm* rect, int argc, char** argv, int* i)
     return 1;
 }
 
-static inline const char* rect_gemm_prime_label(uint64_t prime) {
-    switch (prime) {
-        case 7: return "GF(7)";
-        case 251: return "GF(251)";
-        case 65521: return "GF(65521)";
-        case 2147483647: return "GF(2^31-1)";
-        default: return NULL;
+typedef struct {
+    uint64_t modulus;
+    const char* label;
+    uint64_t seed_salt;
+    int shared;
+} ComparisonPrime;
+
+static const ComparisonPrime comparison_primes[] = {
+#define PRIME(p, criterion, label, salt, shared) {p, label, salt, shared},
+#include "comparison-primes.generated.h"
+#undef PRIME
+};
+#define COMPARISON_PRIME_COUNT (sizeof(comparison_primes) / sizeof(*comparison_primes))
+
+/* FFLAS also admits its explicitly selected, unshared fields. */
+static inline const char* rect_gemm_prime_label(uint64_t modulus) {
+    for (size_t i = 0; i < COMPARISON_PRIME_COUNT; ++i) {
+        const ComparisonPrime* field = &comparison_primes[i];
+        if (field->modulus == modulus && field->shared) return field->label;
     }
+    return NULL;
 }
 
 /* Match a name advertised by --rect-config-list. */
