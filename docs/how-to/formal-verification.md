@@ -49,7 +49,7 @@ so a proof module is checked only when `proofs/Gf2Core.lean` or
 Run the pipeline after changing Rust code that extraction reaches:
 
 ```bash
-./scripts/verify-lean.sh
+./scripts/verify-lean.sh --regenerate
 git add proofs/Gf2Core/ proofs/Gf2Algebra/
 ```
 
@@ -68,8 +68,9 @@ scripts' docstrings state why each pass exists. Charon compiles with `--cfg veri
 | `proofs/Gf2Core/FunsExternal.lean` | Hand-maintained; preserved during regeneration |
 | `Proofs/*.lean` | Hand-written |
 
-CI reruns the pipeline and fails when either hand-written `Proofs/` directory
-or `proofs/Gf2Core/FunsExternal.lean` differs from the committed files afterwards.
+Run `./scripts/verify-lean.sh` after committing the updated files. The check
+compares every generated Lean file with the commit and runs the strict Lake
+build. Hosted CI uses the same command.
 
 ## Add a proof for an extracted function
 

@@ -4,6 +4,12 @@
 # Extraction limits and post-processing are documented in proofs/WORKAROUNDS.md.
 set -euo pipefail
 
+case "$#:${1:-}" in
+  0:) regenerate=0 ;;
+  1:--regenerate) regenerate=1 ;;
+  *) echo "Usage: ./scripts/verify-lean.sh [--regenerate]" >&2; exit 2 ;;
+esac
+
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROOFS_DIR="$REPO_ROOT/proofs"
 TOOLS_DIR="${LEAN_TOOLS_DIR:-$REPO_ROOT/target/lean-tools}"
@@ -241,13 +247,36 @@ cp "$LEAN_DIR_ALGEBRA/FunsExternal_Template.lean" "$LEAN_DIR_ALGEBRA/FunsExterna
 echo "Post-processing (gf2-algebra) done"
 
 echo ""
-echo "=== Step 4: Lake build ==="
-cd "$PROOFS_DIR"
+if [ "$regenerate" -eq 1 ]; then
+  # Publish only after both translations and post-processing have succeeded.
+  cp "$LEAN_DIR/"*.lean "$PROOFS_DIR/Gf2Core/"
+  cp "$LEAN_DIR_ALGEBRA/"*.lean "$PROOFS_DIR/Gf2Algebra/"
+else
+  stale=()
+  modified=()
+  for generated in "$LEAN_DIR/"*.lean "$LEAN_DIR_ALGEBRA/"*.lean; do
+    path="proofs/${generated#"$GENERATED_DIR/"}"
+    if ! git -C "$REPO_ROOT" show "HEAD:$path" > "$GENERATED_DIR/committed" 2>/dev/null \
+       || ! cmp -s "$generated" "$GENERATED_DIR/committed"; then
+      stale+=("$path")
+    elif ! cmp -s "$generated" "$REPO_ROOT/$path"; then
+      modified+=("$path")
+    fi
+  done
+  if [ "${#stale[@]}" -gt 0 ]; then
+    printf '%s\n' 'ERROR: Committed Lean extraction differs from regeneration:' "${stale[@]}" \
+      'Run ./scripts/verify-lean.sh --regenerate and commit the updated files.' >&2
+  fi
+  if [ "${#modified[@]}" -gt 0 ]; then
+    printf '%s\n' 'ERROR: Working-tree Lean extraction differs from the committed files:' "${modified[@]}" >&2
+  fi
+  if [ "${#stale[@]}" -gt 0 ] || [ "${#modified[@]}" -gt 0 ]; then
+    exit 1
+  fi
+fi
 
+echo "=== Step 4: Lake build ==="
 # The pinned Lake dependency is the same revision used by install-lean-tools.sh.
-# Publish only after both translations and post-processing have succeeded.
-cp "$LEAN_DIR/"*.lean "$PROOFS_DIR/Gf2Core/"
-cp "$LEAN_DIR_ALGEBRA/"*.lean "$PROOFS_DIR/Gf2Algebra/"
 "$REPO_ROOT/scripts/lake-build-strict.sh"
 
 echo ""

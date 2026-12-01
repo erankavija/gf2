@@ -36,8 +36,9 @@ results. Optimization never relaxes mathematical or standards conformance.
   `cargo clippy --workspace --all-targets $(./scripts/cargo-features.sh) --features tuning-profile -- -D warnings`.
 - Build API documentation with `cargo doc --workspace $(./scripts/cargo-features.sh doc) --no-deps`;
   `doc` selects the one host-independent set both CI entry points document.
-- Run Lean regeneration with `./scripts/verify-lean.sh`; build committed proof
-  sources with `(cd proofs && lake build)`.
+- Check Lean extraction freshness with `./scripts/verify-lean.sh` and regenerate
+  with `./scripts/verify-lean.sh --regenerate`. Build committed proof sources
+  with `(cd proofs && lake build)`.
 - Build the ROCm-only crate explicitly with
   `cargo build --manifest-path crates/gf2-kernels-hip/Cargo.toml` on a suitable
   host. It is intentionally outside the default Cargo workspace.

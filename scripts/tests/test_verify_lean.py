@@ -56,6 +56,77 @@ class FreshExtractionTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), contents)
             return result.stdout + result.stderr
 
+    def test_check_compares_all_generated_files_with_committed_extraction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(SCRIPT, scripts / SCRIPT.name)
+            for name in ("fix-aeneas-dupes.py", "fix-aeneas-gf2algebra.py"):
+                (scripts / name).write_text("")
+            lake = scripts / "lake-build-strict.sh"
+            lake.write_text("#!/bin/sh\necho 'Lake ran'\n")
+            lake.chmod(0o755)
+            tools = root / "tools/bin"
+            tools.mkdir(parents=True)
+            charon = tools / "charon"
+            charon.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\nfrom pathlib import Path\n"
+                "Path(sys.argv[sys.argv.index('--dest-file') + 1]).write_text('fresh')\n"
+            )
+            charon.chmod(0o755)
+            shutil.copy2(charon, tools / "charon-driver")
+            aeneas = tools / "aeneas"
+            aeneas.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\nfrom pathlib import Path\n"
+                "out = Path(sys.argv[sys.argv.index('-dest') + 1])\n"
+                "for name in ('Types', 'Funs', 'FunsExternal_Template', 'TypesExternal_Template'):\n"
+                "    (out / (name + '.lean')).write_text('fresh')\n"
+                "if out.name == 'Gf2Algebra' and os.environ.get('EXTRA_GENERATED_FILE'):\n"
+                "    (out / 'New.lean').write_text('fresh')\n"
+            )
+            aeneas.chmod(0o755)
+            for crate in ("Gf2Core", "Gf2Algebra"):
+                (root / "proofs" / crate).mkdir(parents=True)
+            (root / "proofs/Gf2Core/FunsExternal.lean").write_text("handwritten")
+            stale = root / "proofs/Gf2Algebra/Funs.lean"
+            stale.write_text("stale")
+
+            def git(*args):
+                subprocess.run(["git", "-C", root, *args], check=True, capture_output=True)
+
+            def commit():
+                git("add", "proofs")
+                git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "extraction")
+
+            def verify(*args, **env):
+                return subprocess.run(
+                    ["bash", scripts / SCRIPT.name, *args], cwd=root,
+                    env=dict(os.environ, LEAN_TOOLS_DIR=str(tools.parent), **env),
+                    capture_output=True, text=True, check=False,
+                )
+
+            git("init", "-q")
+            commit()
+            result = verify(EXTRA_GENERATED_FILE="1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("proofs/Gf2Algebra/Funs.lean", result.stderr)
+            self.assertIn("proofs/Gf2Algebra/New.lean", result.stderr)
+            self.assertIn("./scripts/verify-lean.sh --regenerate", result.stderr)
+            self.assertEqual(stale.read_text(), "stale")
+            self.assertNotIn("Lake ran", result.stdout)
+
+            result = verify("--regenerate")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(stale.read_text(), "fresh")
+            self.assertNotEqual(verify().returncode, 0)
+            commit()
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Lake ran", result.stdout)
+
     def test_missing_charon_output_cannot_reuse_previous_llbc(self):
         output = self.run_failed_extraction(charon_writes=False)
         self.assertIn("Charon did not produce", output)
