@@ -1,5 +1,5 @@
 //! Benchmarks the Mersenne, Proth and Goldilocks prime-field reductions
-//! against Montgomery baselines of matching magnitude.
+//! against Montgomery baselines of matching magnitude, and packed medium-prime matvec kernels.
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use gf2_core::field::two_adic::BABYBEAR_P;
@@ -368,6 +368,53 @@ fn bench_fp_m31_batch_dot_simd(c: &mut Criterion) {
     });
 }
 
+fn bench_medium_prime_matvec(c: &mut Criterion) {
+    let Some(fns) = gf2_kernels_simd::fp_medium::detect() else {
+        return;
+    };
+    let panel = fns.row_panel_fn;
+    let mut group = c.benchmark_group("medium_prime_matvec");
+    for p in [257u16, 1009, 32749, 65521] {
+        for (m, k) in [
+            (1, 17),
+            (15, 16),
+            (16, 17),
+            (17, 15),
+            (64, 64),
+            (32, 256),
+            (256, 32),
+            (256, 256),
+        ] {
+            let residue = |v: usize| (v % usize::from(p)) as u16;
+            let rows: Vec<_> = (0..m * k).map(|i| residue(i * 389 + 17)).collect();
+            let x: Vec<_> = (0..k).map(|i| residue(i * 109 + 37)).collect();
+            let mut out = vec![0; m];
+            let dots = |out: &mut [u16]| {
+                for (slot, row) in out.iter_mut().zip(rows.chunks_exact(k)) {
+                    *slot = (fns.batch_dot_fn)(row, &x, p) as u16;
+                }
+            };
+            dots(&mut out);
+            let mut actual = vec![0; m];
+            panel(&x, &rows, p, &mut actual);
+            assert_eq!(actual, out);
+            group.bench_function(format!("p{p}/{m}x{k}/per_row"), |bench| {
+                bench.iter(|| {
+                    dots(&mut out);
+                    black_box(&out);
+                });
+            });
+            group.bench_function(format!("p{p}/{m}x{k}/row_panel"), |bench| {
+                bench.iter(|| {
+                    panel(&x, &rows, p, &mut out);
+                    black_box(&out);
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     specialized,
     bench_fp_mersenne31_mul,
@@ -397,5 +444,6 @@ criterion_group!(
     bench_fp_generic_near_m61_fieldvec_mul_scalar_loop,
     bench_fp_general_64bit_batch_mul_simd,
     bench_fp_m31_batch_dot_simd,
+    bench_medium_prime_matvec,
 );
 criterion_main!(specialized);

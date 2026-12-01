@@ -27,6 +27,23 @@ pub type MediumPrimeBatchSubFn = fn(&[u16], &[u16], u16, &mut [u16]);
 /// reduced sum.
 pub type MediumPrimeBatchDotFn = fn(&[u16], &[u16], u16) -> u32;
 
+/// Computes the dot of `x` with each contiguous row in `rows`, reduced modulo
+/// the odd prime `p` in `(251, 65535]`. All input residues must be below `p`.
+///
+/// # Panics
+///
+/// Panics unless `rows.len() == out.len() * x.len()` without overflow.
+pub type MediumPrimeRowPanelFn = fn(x: &[u16], rows: &[u16], p: u16, out: &mut [u16]);
+
+/// Number of matrix rows that share each input vector in a full panel.
+pub const MEDIUM_ROW_PANEL_ROWS: usize = 4;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn row_panel_safe(x: &[u16], rows: &[u16], p: u16, out: &mut [u16]) {
+    // SAFETY: detect_x86 publishes the wrapper only on AVX2 hosts.
+    unsafe { crate::x86::fp_medium::fp_medium_row_panel(x, rows, p, out) }
+}
+
 /// Sparse-times-dense row kernel without the column check, the kernel
 /// [`MediumPrimeSpmmFn`] sweeps.
 ///
@@ -86,6 +103,8 @@ pub struct MediumPrimeFns {
     pub batch_sub_fn: MediumPrimeBatchSubFn,
     /// Batch dot product reduced to a canonical scalar.
     pub batch_dot_fn: MediumPrimeBatchDotFn,
+    /// Packed matrix-vector product across contiguous rows.
+    pub row_panel_fn: MediumPrimeRowPanelFn,
     /// Sparse-times-dense product, column indices checked once per call.
     pub spmm_fn: MediumPrimeSpmmFn,
     /// The row kernel of `spmm_fn`, column indices unchecked.
@@ -116,6 +135,7 @@ fn detect_x86() -> Option<MediumPrimeFns> {
             batch_add_fn: batch_add_safe,
             batch_sub_fn: batch_sub_safe,
             batch_dot_fn: batch_dot_safe,
+            row_panel_fn: row_panel_safe,
             spmm_fn: spmm_safe,
             spmm_row_unchecked_fn: spmm_row_unchecked,
             gemm_panel_fn: gemm_panel_safe,
@@ -303,6 +323,19 @@ mod tests {
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
             let _ = fns;
+        }
+    }
+
+    #[test]
+    fn row_panel_drains_before_a_u32_lane_overflows() {
+        let panel = crate::contract::require_detected("fp_medium::detect()", detect()).row_panel_fn;
+        let data = vec![256; 5 * 524_289];
+        for len in [524_287, 524_288, 524_289] {
+            let row = &data[..len];
+            let expected = (len % 257) as u16;
+            let mut out = [0; 5];
+            panel(row, &data[..5 * len], 257, &mut out);
+            assert_eq!(out, [expected; 5]);
         }
     }
 
