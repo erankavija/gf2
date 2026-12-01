@@ -991,7 +991,8 @@ impl TriangularSelectors {
         })
     }
 
-    /// Returns the minimum dimension for blocked triangular solves.
+    /// Minimum dimension for blocked triangular solves. Zero also overrides
+    /// the field’s automatic right-hand-side width threshold.
     pub fn trsm_blocked_min_dim(&self) -> usize {
         self.trsm_blocked_min_dim
     }

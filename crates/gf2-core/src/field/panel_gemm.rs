@@ -54,6 +54,14 @@ pub struct GemmCapability {
     pub lane_width: usize,
 }
 
+impl GemmCapability {
+    pub(crate) const PER_CELL: Self = Self {
+        classical: false,
+        panels: false,
+        lane_width: 1,
+    };
+}
+
 /// An extension carrier whose elements are $d$ coefficients over an
 /// immediate base field modulo a monic modulus, the shape [`panel_gemm`]
 /// splits into base-field panels.

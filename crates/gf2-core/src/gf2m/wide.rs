@@ -784,6 +784,14 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         )
     }
 
+    fn gemm_capability(
+        _m: usize,
+        _k: usize,
+        _n: usize,
+    ) -> crate::field::panel_gemm::GemmCapability {
+        super::byte_table::classical_capability(N == 1 && Cfg::M == 8)
+    }
+
     /// Computes the dense product through the blocked GF(2^8) byte product
     /// when `crate::gf2m::byte_table::gf256_table_dispatch` accepts.
     ///

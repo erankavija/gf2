@@ -17,18 +17,12 @@ mod support;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
-use gf2_core::field::matrix::{
-    gemm, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
-    run_gemm_axpy_dispatch_for_test, FieldMatrix, GemmAxpyRoute,
-};
-use gf2_core::field::triangular::{
-    last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows, trsm_route, TrsmRoute,
-};
+use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route, Gf256GemmRoute,
-    Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, GF256_SCALAR_LANE,
-    GF256_TABLE_LANE,
+    force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route,
+    with_gf256_classical_for_test, Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField,
+    Gf2mField_, Gf2mWide, Gf2mWideConfig, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 
@@ -115,17 +109,11 @@ fn schoolbook_gemm(a: &[u8], b: &[u8], shape: (usize, usize, usize), reduction_l
     binary_schoolbook_gemm(a, b, shape, 8, 0x100 | u16::from(reduction_low))
 }
 
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
 fn seeded_bytes(seed: u64, count: usize) -> Vec<u8> {
     let mut state = seed;
-    (0..count).map(|_| splitmix64(&mut state) as u8).collect()
+    (0..count)
+        .map(|_| gf2_core::rng::splitmix64(&mut state) as u8)
+        .collect()
 }
 
 /// Shapes the sweep covers: every `m`, `k`, `n` in 0 through 3, then shapes at
@@ -892,55 +880,97 @@ fn the_output_keeps_its_shape_layout_and_field_handles() {
 }
 
 #[test]
-fn the_availability_probe_declines_for_both_representations() {
-    assert!(!<Gf2mElement as FiniteField>::gemm_capability(0, 0, 0).classical);
-    assert!(!<Gf2mWide<1, Gf256Poly11bCfg> as FiniteField>::gemm_capability(0, 0, 0).classical);
-    assert!(!<Gf2mWide<1, Gf256Poly11dCfg> as FiniteField>::gemm_capability(0, 0, 0).classical);
-}
-
-#[test]
-fn the_gemm_axpy_fold_keeps_its_per_cell_route() {
-    let field = element_field(POLY_11D);
-    let n = 16;
-    let bytes = seeded_bytes(0x9eed_0011, n * n);
-    let a = element_matrix(&field, n, n, &bytes);
-    let b = element_matrix(&field, n, n, &bytes);
-    let mut out = element_matrix(&field, n, n, &vec![0u8; n * n]);
-
-    reset_last_gemm_axpy_dispatch_route();
-    run_gemm_axpy_dispatch_for_test(&a, &b, &mut out);
-
-    assert_eq!(
-        last_gemm_axpy_dispatch_route(),
-        Some(GemmAxpyRoute::PerCell),
-        "the probe gates this fold and keeps declining for GF(2^8)"
-    );
-    assert_eq!(element_bytes(&out), element_bytes(&gemm(&a, &b)));
-}
-
-#[test]
-fn the_blocked_triangular_solve_stays_unselected() {
-    let field = element_field(POLY_11D);
-    let n = 64;
-    assert_eq!(
-        trsm_route(n),
-        TrsmRoute::Blocked,
-        "the dimension must be one the probe would route to the blocked solve"
-    );
-
-    let mut a = FieldMatrix::new(n, n, field.element(0));
-    for i in 0..n {
-        a.set(i, i, field.element(1));
+fn gf256_classical_availability_uses_the_field_degree() {
+    let _guard = DISPATCH_LANE_MUTEX.lock().unwrap();
+    let vector_backend = byte_gemm_strip() > 1;
+    for poly in SWEEP_POLYNOMIALS {
+        assert_eq!(
+            element_field(poly)
+                .element(1)
+                .gemm_capability_for(32, 32, 16)
+                .classical,
+            vector_backend
+        );
     }
-    let b = element_matrix(&field, n, 2, &seeded_bytes(0x9eed_0012, n * 2));
-
-    reset_last_effective_trsm_panel_rows();
-    let solution = a.solve_batch(&b).expect("the identity is non-singular");
-
+    let smaller_field = Gf2mField::new(4, 0x13);
+    with_gf256_classical_for_test(true, || {
+        assert!(
+            !smaller_field
+                .element(1)
+                .gemm_capability_for(32, 32, 16)
+                .classical
+        );
+    });
+    // The dynamic type alone cannot distinguish degree eight from other fields.
+    assert!(!<Gf2mElement as FiniteField>::gemm_capability(0, 0, 0).classical);
     assert_eq!(
-        last_effective_trsm_panel_rows(),
-        None,
-        "the probe gates the blocked solve and keeps declining for GF(2^8)"
+        <Gf2mWide<1, Gf256Poly11bCfg> as FiniteField>::gemm_capability(0, 0, 0).classical,
+        vector_backend
     );
-    assert_eq!(element_bytes(&solution), element_bytes(&b));
+    assert_eq!(
+        <Gf2mWide<1, Gf256Poly11dCfg> as FiniteField>::gemm_capability(0, 0, 0).classical,
+        vector_backend
+    );
+}
+
+fn check_fused_and_solve<F: FiniteField>(
+    poly: u8,
+    minimum_rhs: usize,
+    matrix: impl Fn(usize, usize, &[u8]) -> FieldMatrix<F>,
+) {
+    use gf2_core::field::matrix::run_gemm_axpy_dispatch_for_test;
+    use gf2_core::field::triangular::{
+        last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
+    };
+
+    let n = 96;
+    // A unit upper bidiagonal matrix, multiplied on the left by a unit
+    // lower triangular matrix through invertible row additions.
+    let mut left = vec![0; n * n];
+    for row in 0..n {
+        left[row * n + row] = 1;
+        if row + 1 < n {
+            left[row * n + row + 1] = 7;
+        }
+        if row > 0 {
+            for col in 0..n {
+                left[row * n + col] ^= left[(row - 1) * n + col];
+            }
+        }
+    }
+    let a = matrix(n, n, &left);
+    let (_, l, e, rank) = a.ple();
+    assert_eq!(rank, n);
+    assert!(!l.get(1, 0).is_zero());
+    assert!(!e.get(0, 1).is_zero());
+    assert_eq!(a.get(0, 0).trsm_blocked_min_rhs(), minimum_rhs);
+    for cols in [1, 16] {
+        let bytes = seeded_bytes(0x9eed_0012, n * cols);
+        let x = matrix(n, cols, &bytes);
+        let b = matrix(n, cols, &schoolbook_gemm(&left, &bytes, (n, n, cols), poly));
+        for classical in [false, true] {
+            with_gf256_classical_for_test(classical, || {
+                let mut out = x.clone();
+                run_gemm_axpy_dispatch_for_test(&a, &x, &mut out);
+                assert_eq!(out, b);
+                reset_last_effective_trsm_panel_rows();
+                assert_eq!(a.solve_batch(&b).as_ref(), Some(&x));
+                assert_eq!(
+                    last_effective_trsm_panel_rows().is_some(),
+                    classical && cols >= minimum_rhs
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn fused_product_and_batch_solve_preserve_both_byte_field_representations() {
+    let _guard = DISPATCH_LANE_MUTEX.lock().unwrap();
+    for poly in SWEEP_POLYNOMIALS {
+        let field = element_field(poly);
+        check_fused_and_solve(poly, 2, |r, c, bytes| element_matrix(&field, r, c, bytes));
+    }
+    check_fused_and_solve(POLY_11B, 1, wide_matrix::<Gf256Poly11bCfg>);
+    check_fused_and_solve(POLY_11D, 1, wide_matrix::<Gf256Poly11dCfg>);
 }

@@ -14,6 +14,36 @@ use std::sync::OnceLock;
 /// The split table of every constant under one reduction polynomial.
 pub(crate) type Gf256SplitTables = [SplitTable; 256];
 
+#[cfg(feature = "test-support")]
+std::thread_local! {
+    static CLASSICAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs a GF(2^8) comparison on the current thread with classical GEMM
+/// eligibility set to `enabled` for eligible operands.
+#[cfg(feature = "test-support")]
+pub fn with_gf256_classical_for_test<R>(enabled: bool, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CLASSICAL.set(self.0);
+        }
+    }
+    let _restore = Restore(CLASSICAL.replace(Some(enabled)));
+    run()
+}
+
+pub(super) fn classical_capability(eligible: bool) -> crate::field::panel_gemm::GemmCapability {
+    use crate::field::panel_gemm::GemmCapability;
+    let enabled = crate::gf256_region().gemm_strip > 1;
+    #[cfg(feature = "test-support")]
+    let enabled = CLASSICAL.get().unwrap_or(enabled);
+    GemmCapability {
+        classical: eligible && enabled && gf256_table_lane_enabled(),
+        ..GemmCapability::PER_CELL
+    }
+}
+
 /// Registry slots: one per degree-8 reduction polynomial.
 const REGISTRY_SLOTS: usize = 256;
 

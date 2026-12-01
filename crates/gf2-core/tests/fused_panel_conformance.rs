@@ -909,7 +909,7 @@ fn legacy_routes<F: FiniteField>(zero: F) {
                 out.submat_mut(.., ..),
                 threshold,
             );
-            let expected = if F::gemm_capability(size, size, size).classical {
+            let expected = if zero.gemm_capability_for(size, size, size).classical {
                 gemm_axpy_route(size, size, size)
             } else {
                 GemmAxpyRoute::PerCell
@@ -950,7 +950,7 @@ fn prime_field_routes_are_unchanged() {
 }
 
 #[test]
-fn binary_field_routes_are_unchanged() {
+fn binary_field_routes_follow_operand_capability() {
     use gf2_core::gf2m::Gf2mField;
     legacy_routes(Gf2mField::new(8, 0x11d).zero());
 }
@@ -1028,6 +1028,26 @@ fn wide_fused_products(route: gf2_core::tuning::MontgomeryGemmRoute) {
 }
 
 support::fresh_tuning_test!(
+    shape_specific_gemm_does_not_opt_into_blocked_trsm,
+    {
+        use gf2_core::field::inverse::solve_prefactored_for_test;
+        use gf2_core::field::triangular::{
+            last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
+        };
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        let factors = FieldMatrix::<Fp<P62>>::identity(96);
+        let mut rhs = factors.clone();
+        reset_last_effective_trsm_panel_rows();
+        solve_prefactored_for_test(
+            &factors,
+            &factors,
+            &mut rhs,
+            gf2_core::tuning::active().triangular(),
+            true,
+        );
+        assert_eq!(last_effective_trsm_panel_rows(), None);
+        assert_eq!(rhs, factors);
+    },
     fused_three_digit_montgomery,
     {
         wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
