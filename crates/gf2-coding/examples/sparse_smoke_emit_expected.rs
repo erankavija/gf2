@@ -118,6 +118,7 @@ impl Args {
                     eprintln!(
                         "Usage: sparse_smoke_emit_expected \
                          [--output PATH] [--master-seed N]\n\
+                         sparse_smoke_emit_expected --compare-sparse-rref DEGREE SAMPLES < fixture\n\
                          \n\
                          Defaults: master_seed=0x{DEFAULT_MASTER_SEED:016x}, \
                          output=target/reference-benchmarks/sparse_smoke_n16.bin (repository root)"
@@ -933,7 +934,77 @@ fn collect_cells(master_seed: u64) -> Vec<Cell> {
     ]
 }
 
+/// Compare one supplied sparse fixture. Both drivers time canonical nonzero
+/// coordinates, leaving stream parsing and printing outside the interval.
+fn compare_sparse_rref<C: Gf2mWideConfig<1>>(samples: usize) -> io::Result<()> {
+    use std::io::Read;
+    use std::time::Instant;
+
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input)?;
+    let mut words = input
+        .split_whitespace()
+        .map(|word| word.parse::<u64>().expect("integer fixture"));
+    let rows = words.next().expect("rows") as usize;
+    let cols = words.next().expect("columns") as usize;
+    let nnz = words.next().expect("nonzero count") as usize;
+    let triples: Vec<_> = (0..nnz)
+        .map(|_| Triple {
+            row: words.next().expect("row index"),
+            col: words.next().expect("column index"),
+            val: words.next().expect("element"),
+        })
+        .collect();
+    assert!(words.next().is_none());
+    let matrix = gf2m_csr_from_triples::<C>(rows, cols, &triples);
+    let mut baseline = None;
+    for iteration in 0..=samples {
+        let start = Instant::now();
+        let reduced = std::hint::black_box(&matrix).rref();
+        let mut coordinates = Vec::new();
+        let mut rank = 0;
+        for row in 0..rows {
+            let before = coordinates.len();
+            coordinates.extend(
+                reduced
+                    .row_iter(row)
+                    .map(|(col, value)| (row, col, value.words()[0])),
+            );
+            rank += usize::from(coordinates.len() > before);
+        }
+        let elapsed = start.elapsed().as_nanos();
+        if let Some(first) = &baseline {
+            assert_eq!(first, &(rank, coordinates));
+        } else {
+            println!("{rows} {cols} {rank} {}", coordinates.len());
+            for (row, col, value) in &coordinates {
+                println!("{row} {col} {value}");
+            }
+            baseline = Some((rank, coordinates));
+        }
+        if iteration > 0 {
+            eprintln!("{elapsed}");
+        }
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--compare-sparse-rref") {
+        let degree = args.next().expect("binary extension degree");
+        let samples = args
+            .next()
+            .expect("sample count")
+            .parse()
+            .expect("integer sample count");
+        assert!(args.next().is_none());
+        return match degree.as_str() {
+            "8" => compare_sparse_rref::<EmitterGf2m8Cfg>(samples),
+            "16" => compare_sparse_rref::<EmitterGf2m16Cfg>(samples),
+            _ => panic!("expected binary extension degree 8 or 16"),
+        };
+    }
     let args = Args::parse()?;
     eprintln!(
         "[sparse_smoke_emit_expected] master_seed=0x{:016x} output={}",

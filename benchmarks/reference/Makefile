@@ -54,7 +54,7 @@ FLINT_CFLAGS := -I/usr/local/include
 FLINT_LIBS   := -L/usr/local/lib -lflint -lmpfr -lgmp -lm
 
 .PHONY: all clean
-all: dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+all: dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench linbox_sparse_rref sparse_smoke
 
 comparison-primes.generated.h: comparison-primes.inc
 	@tmp=$$(mktemp "$@.XXXXXX") && \
@@ -71,6 +71,9 @@ fflas_sparse_bench: fflas_sparse_bench.cpp
 # LinBox sparse harness (jit:47698404) — sparse-elim canonical, SpMV
 # cross-check. Uses the same link line as `linbox_bench`.
 linbox_sparse_bench: linbox_sparse_bench.cpp
+	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
+
+linbox_sparse_rref: linbox_sparse_rref.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
 # Cross-equality oracle for sparse cells at n=16 (jit:47698404; the comparable-semantics requirement of issue 1d6043e8).
@@ -141,7 +144,7 @@ charpoly_minpoly_smoke: charpoly_minpoly_smoke.cpp
 	  $(LINBOX_LIBS) $(FFLAS_LIBS) $(FLINT_LIBS) $(BLAS_LIBS) -o $@
 
 clean:
-	rm -f comparison-primes.generated.h dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench ntl_bitpoly_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+	rm -f comparison-primes.generated.h dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench ntl_bitpoly_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench linbox_sparse_rref sparse_smoke
 
 dense_seed: dense_seed.cpp comparison-primes.generated.h dense_cell_args.h cell_args.h seed_helpers.h
 	@$(CXX) $(CXXSTD) $(OPT) $< -o $@
