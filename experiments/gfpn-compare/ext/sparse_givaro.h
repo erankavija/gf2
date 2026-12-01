@@ -90,12 +90,12 @@ template<class F> static std::vector<typename F::Element> sparse_dense_input(
 }
 
 template<class F, class Run> static int sparse_table(const arm_args &a, Run run) {
-    uint64_t q = 1;
-    for (size_t k = 0; k < a.degree; ++k) {
-        if (a.p > F::maxCardinality() / q)
-            return ineligible(&a, "GFqDom order exceeds representation maxCardinality");
-        q *= a.p;
-    }
+    uint64_t q = field_order_at_most(&a, F::maxCardinality());
+    if (!q)
+        return ineligible(&a, "GFqDom order exceeds representation maxCardinality");
+    constexpr size_t table_bytes_per_residue = 3 * sizeof(typename F::Element);
+    if (!field_tables_fit(q, a.p, table_bytes_per_residue, table_bytes_per_residue))
+        return ineligible(&a, "GFqDom setup tables exceed the reference allocation budget");
     std::unique_ptr<F> field;
     try {
         std::vector<typename F::Element> modulus(a.modulus, a.modulus + a.degree + 1);

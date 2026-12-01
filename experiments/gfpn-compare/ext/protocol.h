@@ -152,6 +152,23 @@ typedef struct {
     int workers;
     arm_operation operation;
 } arm_args;
+
+static inline uint64_t field_order_at_most(const arm_args *a, uint64_t bound) {
+    uint64_t order = 1;
+    for (size_t i = 0; i < a->degree; ++i) {
+        if (a->p > bound / order)
+            return 0;
+        order *= a->p;
+    }
+    return order;
+}
+
+static inline int field_tables_fit(uint64_t order, uint64_t prime, size_t order_bytes,
+                                   size_t prime_bytes) {
+    const uint64_t budget = UINT64_C(1) << 30;
+    return prime <= budget / prime_bytes &&
+           order <= (budget - prime * prime_bytes) / order_bytes;
+}
 static arm_args parse_args(int argc, char **argv) {
     arm_args a;
     memset(&a, 0, sizeof(a));

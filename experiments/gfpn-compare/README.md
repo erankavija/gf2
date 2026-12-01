@@ -113,7 +113,7 @@ The repeated identical cyclic blocks make the matrix minimal polynomial f;
 conjugation preserves it. Fixture generation, including these products and
 inverse, is outside the measurement.
 
-The gf2 arm first certifies its exact `ConstQuotient<d,C>` presentation
+The quotient arm first certifies its exact `ConstQuotient<d,C>` presentation
 with `ConstQuotient::extension()` and fails on a rejected modulus. It builds
 gf2-core with the `parallel` and `test-support` features, so the core-set budget
 runs gf2's parallel paths on the set's workers. The timed
@@ -193,8 +193,9 @@ re-executes under `dev/scripts/ccx1-bench-flock.sh`, located through
 The wrapper holds the benchmark lock and sets affinity. The driver reads its
 own `Cpus_allowed_list` from `/proc/self/status`, inheriting the wrapper's
 actual CPU set (including a `GF2_CCX1_CPUS` override supplied to the wrapper).
-Every workload runs in both budgets. The default overall measurement deadline is eight hours, beginning after the build and
-lock acquisition. At the deadline, the active fixture, arm or validation child
+The frozen window runs every workload in both budgets. The default overall
+measurement deadline is eight hours, beginning after the build and lock
+acquisition. At the deadline, the active fixture, arm or validation child
 is terminated, the log remains resumable, and the command exits nonzero.
 The internal `__check` worker performs validation under the same affinity and
 deadline. Linux `taskset`, GNU `timeout`, Git and Python 3 are required.
@@ -208,6 +209,46 @@ even when the set contains only one CPU. A variant's logged name is
 `<name>/workers-<N>/variant-<index>`, with the zero-based index distinguishing
 those variants; gf2's name is `gf2`.
 
+### Off-grid fields
+
+The off-grid selection implements @/issue/1ad745b2. The field table in
+[`src/grid.rs`](src/grid.rs) records the low-first moduli, including the monic
+coefficient in the exported descriptors. Use `gfpn-fixture --list-json --grid offgrid`
+to inspect the presentations, workloads and budget.
+
+| Field | gf2 carrier |
+|---|---|
+| 65521^2 | `ConstQuotient` over `Fp<65521>` |
+| 4294967291^2 | `ConstQuotient` over `Fp<4294967291>` |
+| 251^3 | `ConstQuotient` over `Fp<251>` |
+| 7^8 | `ConstQuotient` over `Fp<7>` |
+| 31^6 | `ConstQuotient` over `Fp<31>` (`gf2`) and `QuadraticExt` over `CubicExt` (`gf2-tower`) |
+
+The first four moduli follow gf2-core's `select_modulus` (Conway first, then
+the first irreducible in its deterministic candidate order). The degree-six
+presentation departs from Conway-first and uses the irreducible binomial
+$z^6 - 3$. The tower has $x^2 = y$ and $y^3 = 3$.
+In both arms the fixture and result use the degree-six power basis, with the
+tower coordinate of $x^i y^j$ in the slot for $z^{2j+i}$. The arm applies
+that permutation during import and export.
+
+Each field uses the one-core budget for `gemm/n64`, `gemm/n256`, `gemm/n1024`,
+`rref/n256-full-rank`, and `sparse-matvec/n65536-w8`.
+
+```sh
+experiments/gfpn-compare/run.sh indicate '31^6/gemm/n64'
+experiments/gfpn-compare/run.sh window generality --grid offgrid --deadline-s 28800
+target/release/gfpn-compare verify --grid offgrid --order 16
+```
+
+Off-grid logs and scratch space use `<root>/offgrid/snapshots/<snapshot>/`.
+The driver offers each fixture to all installed reference configurations.
+Their `pairs` lists apply to the frozen grid. The off-grid run uses five paired
+rounds and prints each gf2 arm's ratio over the fastest verified reference
+median, the reference's name and the completed round count. The check record
+and summary include packed-power table admission and, for GEMM, the algorithm
+and base-product count from `panel_route`.
+
 ## Reference arm protocol
 
 [`arms.json`](arms.json) is the authoritative JSON array of reference configurations.
@@ -215,10 +256,10 @@ Each object has exactly these members:
 
 | Member | Meaning |
 |---|---|
-| `name` | Unique configuration name using letters, digits, `-`, `_` or `.`; `gf2` is reserved. |
+| `name` | Unique configuration name using letters, digits, `-`, `_` or `.`. The names `gf2` and `gf2-tower` are reserved. |
 | `command` | Nonempty argv array, with the executable first; no shell interpretation. |
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
-| `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on; absent selects every pair, empty selects none. |
+| `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on in the frozen grid. Omission selects every pair and an empty array selects none. |
 
 `${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
 resolve from the repository root when using `run.sh`;
@@ -302,7 +343,7 @@ Records are JSON objects with the `event` discriminant, without a schema version
 | `event` | Members and meaning |
 |---|---|
 | `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`. |
-| `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, or `mismatch` + `location`). |
+| `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers` and off-grid gf2 `routes`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, or `mismatch` + `location`). |
 | `sample` | `cell`, `budget`, `sample`: zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, optional applied `workers`. |
 | `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`. |
 | `reuse` | `cell`, `budget`, `identity`: a completed unit is reused without executing arms. |
@@ -348,9 +389,11 @@ Both libraries receive the fixture's exact modulus and the requested worker
 count; the FLINT arm also sets OpenBLAS's pool, which FLINT's dense products
 call, to that count and fails if the two differ. Replies report
 `flint_get_num_threads()` or `NTL::AvailableThreads()`.
-Zech eligibility checks the limb and table-allocation bounds, then uses
+Zech eligibility checks the limb bound and the reference table allocation budget, then uses
 `fq_zech_ctx_init_modulus_check`; a nonprimitive modulus is ineligible.
 NTL word arithmetic requires the characteristic to be below `NTL_SP_BOUND`.
+The table-based reference arms admit up to 1 GiB of field tables during setup,
+including FLINT's reverse Zech table and Givaro's prime-subfield tables.
 
 Build optimized clients against an installation prefix:
 
@@ -421,11 +464,12 @@ target/release/gfpn-compare verify --order 16
 target/release/gfpn-compare verify --order 16 --arm flint-fq_nmod-auto-system
 ```
 
-`verify` creates the order-N analogue of every frozen dense workload, including
+`verify` defaults to the frozen grid. It creates the order-N analogue of every frozen dense workload, including
 both full-rank and half-rank regimes and the repeated degree-eight companion
 construction. Wide matrices have 2N columns. N must be a positive multiple of
-eight. Workloads that scale to the same cell remain separate checks: each JSON
-line identifies the frozen `source`, scaled `cell`, and `check` (arm, outcome
+eight. `--grid offgrid` scales the off-grid cells and checks both degree-six
+carriers against the same fixture. Workloads that scale to the same cell
+remain separate checks: each JSON line identifies the `source`, scaled `cell`, and `check` (arm, outcome
 and applied workers). gf2 runs once with one worker; each selected reference
 runs once with `--min-sample-ms 0 --workers 1`, pinned to the first allowed CPU,
 with a 60-second child deadline. The same pre-timing payload checks validate

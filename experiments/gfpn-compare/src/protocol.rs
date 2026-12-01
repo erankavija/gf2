@@ -153,9 +153,15 @@ impl Payload {
         vector: bool,
     ) -> Result<Data<F>> {
         let files = self.files();
-        read_data_with(self.rows, self.cols, self.storage, None, vector, |i| {
-            read_payload_words(dir, &files[i])
-        })
+        read_data_with(
+            self.rows,
+            self.cols,
+            self.storage,
+            None,
+            vector,
+            CoordinateOrder::Power,
+            |i| read_payload_words(dir, &files[i]),
+        )
     }
 }
 
@@ -195,12 +201,46 @@ fn write_words(dir: &Path, name: &str, words: impl IntoIterator<Item = u64>) -> 
     Ok(())
 }
 
-fn coordinates<F: FieldIdentity>(values: impl IntoIterator<Item = F>) -> Vec<u64> {
+#[derive(Clone, Copy)]
+pub(crate) enum CoordinateOrder {
+    Power,
+    Tower,
+}
+
+impl CoordinateOrder {
+    // The tower groups even and odd powers since y = z² and x = z.
+    const TOWER_TO_POWER: [usize; 6] = [0, 2, 4, 1, 3, 5];
+
+    fn import<F: FieldIdentity>(self, witness: &F, words: &[u64]) -> Result<F> {
+        Ok(match self {
+            Self::Power => witness.from_prime_coords(words)?,
+            Self::Tower => witness.from_prime_coords(&Self::TOWER_TO_POWER.map(|i| words[i]))?,
+        })
+    }
+
+    fn export(self, native: &[u64], words: &mut Vec<u64>) {
+        match self {
+            Self::Power => words.extend_from_slice(native),
+            Self::Tower => {
+                let mut power = [0; 6];
+                for (i, &coord) in Self::TOWER_TO_POWER.iter().zip(native) {
+                    power[*i] = coord;
+                }
+                words.extend(power);
+            }
+        }
+    }
+}
+
+fn coordinates<F: FieldIdentity>(
+    values: impl IntoIterator<Item = F>,
+    order: CoordinateOrder,
+) -> Vec<u64> {
     let mut words = Vec::new();
     let mut buffer = Vec::new();
     for value in values {
         value.write_prime_coords(&mut buffer);
-        words.extend_from_slice(&buffer);
+        order.export(&buffer, &mut words);
     }
     words
 }
@@ -213,14 +253,23 @@ pub(crate) fn write_payload<F: ConstField + FieldIdentity>(
     dir: &Path,
     name: &str,
     data: &Data<F>,
+    order: CoordinateOrder,
 ) -> Result<Payload> {
     let (rows, cols, storage) = match data {
         Data::Dense(a) => {
-            write_words(dir, &format!("{name}.bin"), coordinates(matrix_values(a)))?;
+            write_words(
+                dir,
+                &format!("{name}.bin"),
+                coordinates(matrix_values(a), order),
+            )?;
             (a.rows(), a.cols(), Storage::Dense)
         }
         Data::Vector(a) => {
-            write_words(dir, &format!("{name}.bin"), coordinates(a.iter().copied()))?;
+            write_words(
+                dir,
+                &format!("{name}.bin"),
+                coordinates(a.iter().copied(), order),
+            )?;
             (a.len(), 1, Storage::Dense)
         }
         Data::Sparse(a) => {
@@ -238,7 +287,7 @@ pub(crate) fn write_payload<F: ConstField + FieldIdentity>(
             write_words(
                 dir,
                 &format!("{name}.vals.bin"),
-                coordinates(vals.iter().copied()),
+                coordinates(vals.iter().copied(), order),
             )?;
             (a.rows(), a.cols(), Storage::Csr)
         }
@@ -257,7 +306,7 @@ pub(crate) fn write_data<F: ConstField + FieldIdentity>(
     data: &Data<F>,
     seed: Option<u64>,
 ) -> Result<OperandRecord> {
-    let payload = write_payload(dir, name, data)?;
+    let payload = write_payload(dir, name, data, CoordinateOrder::Power)?;
     let files = payload
         .files()
         .into_iter()
@@ -308,7 +357,10 @@ fn read_words(dir: &Path, record: &FileRecord) -> Result<Vec<u64>> {
     decode_words(&bytes)
 }
 
-fn elements<F: ConstField + FieldIdentity>(words: &[u64]) -> Result<Vec<F>> {
+fn elements<F: ConstField + FieldIdentity>(
+    words: &[u64],
+    order: CoordinateOrder,
+) -> Result<Vec<F>> {
     let witness = F::zero();
     let degree = witness.field_id().degree();
     if !words.len().is_multiple_of(degree) {
@@ -316,7 +368,7 @@ fn elements<F: ConstField + FieldIdentity>(words: &[u64]) -> Result<Vec<F>> {
     }
     words
         .chunks_exact(degree)
-        .map(|coords| Ok(witness.from_prime_coords(coords)?))
+        .map(|coords| order.import(&witness, coords))
         .collect()
 }
 
@@ -324,6 +376,7 @@ pub(crate) fn read_data<F: ConstField + FieldIdentity>(
     dir: &Path,
     record: &OperandRecord,
     vector: bool,
+    order: CoordinateOrder,
 ) -> Result<Data<F>> {
     let count = match record.storage {
         Storage::Dense => 1,
@@ -339,6 +392,7 @@ pub(crate) fn read_data<F: ConstField + FieldIdentity>(
         record.storage,
         record.nnz,
         vector,
+        order,
         |i| read_words(dir, &record.files[i]),
     )
 }
@@ -349,10 +403,11 @@ fn read_data_with<F: ConstField + FieldIdentity>(
     storage: Storage,
     nnz: Option<usize>,
     vector: bool,
+    order: CoordinateOrder,
     mut read: impl FnMut(usize) -> Result<Vec<u64>>,
 ) -> Result<Data<F>> {
     if storage == Storage::Dense {
-        let vals = elements::<F>(&read(0)?)?;
+        let vals = elements::<F>(&read(0)?, order)?;
         if vals.len() != rows * columns {
             return Err("dense shape mismatch".into());
         }
@@ -370,7 +425,7 @@ fn read_data_with<F: ConstField + FieldIdentity>(
     }
     let offsets = read(0)?;
     let cols = read(1)?;
-    let vals = elements::<F>(&read(2)?)?;
+    let vals = elements::<F>(&read(2)?, order)?;
     if offsets.len() != rows + 1
         || offsets.first() != Some(&0)
         || offsets.last() != Some(&(vals.len() as u64))

@@ -1,49 +1,52 @@
 //! Authoritative fields, shapes, regimes, outputs and resource budgets.
 
-use gf2_core::field::{ConstField, FieldIdentity};
+use gf2_core::field::panel_gemm::PanelCarrier;
+use gf2_core::field::{prove_irreducible, ConstExt, ConstField, FieldIdentity, FieldPoly};
 use gf2_core::gfp::Fp;
-use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
+use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
 
 pub(crate) trait FieldTask {
     type Output;
-    fn run<F: ConstField + FieldIdentity>(self) -> Result<Self::Output>;
+    fn run<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Self::Output>;
 }
 
 macro_rules! fields {
-    ($( $variant:ident, $config:ident, $name:literal, $p:literal, $d:literal, [$($c:literal),+]; )+) => {
-        /// Field presentations in the frozen comparison.
+    ($($group:ident { $( $variant:ident, $config:ident, $name:literal, $p:literal, $d:literal, [$($c:expr),+]; )+ })+) => {
+        /// Field presentations in the comparison.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum Field {
-            $(#[doc = $name] #[serde(rename = $name)] $variant,)+
+            $($(#[doc = $name] #[serde(rename = $name)] $variant,)+)+
         }
-        $(struct $config;
+        $($(struct $config;
         impl ConstQuotientConfig<$d> for $config {
             type BaseField = Fp<$p>;
             const MODULUS: [Fp<$p>; $d] = [$(Fp::new($c)),+];
-        })+
+        })+)+
         impl Field {
-            /// All field presentations, independent of workload selection.
-            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+            $(
+                /// Field presentations belonging to this workload set.
+                pub const $group: &'static [Self] = &[$(Self::$variant),+];
+            )+
 
             /// Returns the presentation, including its monic modulus low-first.
             pub fn spec(self) -> FieldSpec {
                 match self {
-                    $(Self::$variant => FieldSpec {
+                    $($(Self::$variant => FieldSpec {
                         field: self, name: $name.into(), p: $p, degree: $d,
                         modulus: vec![$($c),+, 1],
-                    }),+
+                    },)+)+
                 }
             }
         }
         pub(crate) fn dispatch<T: FieldTask>(field: Field, task: T) -> Result<T::Output> {
             match field {
-                $(Field::$variant => {
+                $($(Field::$variant => {
                     certify::<$d, $config>()?;
                     task.run::<ConstQuotient<$d, $config>>()
-                }),+
+                },)+)+
             }
         }
     }
@@ -51,13 +54,101 @@ macro_rules! fields {
 
 // Each row supplies both the runtime descriptor and the compile-time carrier.
 fields! {
-    F7D2, C7D2, "7^2", 7, 2, [3, 6];
-    F7D3, C7D3, "7^3", 7, 3, [4, 0, 6];
-    F31D2, C31D2, "31^2", 31, 2, [3, 29];
-    F3D5, C3D5, "3^5", 3, 5, [1, 2, 0, 0, 0];
-    M31D2, CM31D2, "(2^31-1)^2", 2147483647, 2, [1, 0];
-    P62D2, CP62D2, "p62^2", 4611686018427387847, 2, [2, 1];
-    P62D4, CP62D4, "p62^4", 4611686018427387847, 4, [2, 1, 0, 0];
+    ALL {
+        F7D2, C7D2, "7^2", 7, 2, [3, 6];
+        F7D3, C7D3, "7^3", 7, 3, [4, 0, 6];
+        F31D2, C31D2, "31^2", 31, 2, [3, 29];
+        F3D5, C3D5, "3^5", 3, 5, [1, 2, 0, 0, 0];
+        M31D2, CM31D2, "(2^31-1)^2", 2147483647, 2, [1, 0];
+        P62D2, CP62D2, "p62^2", 4611686018427387847, 2, [2, 1];
+        P62D4, CP62D4, "p62^4", 4611686018427387847, 4, [2, 1, 0, 0];
+    }
+    OFF_GRID {
+        F65521D2, C65521D2, "65521^2", 65521, 2, [17, 0];
+        F4294967291D2, C4294967291D2, "4294967291^2", 4294967291, 2, [1, 0];
+        F251D3, C251D3, "251^3", 251, 3, [4, 1, 0];
+        F7D8, C7D8, "7^8", 7, 8, [3, 1, 0, 0, 0, 0, 0, 0];
+        F31D6, C31D6, "31^6", 31, 6, [31 - TOWER_ALPHA, 0, 0, 0, 0, 0];
+    }
+}
+
+const TOWER_ALPHA: u64 = 3;
+
+pub(crate) struct TowerCubic;
+impl ExtConfig for TowerCubic {
+    type BaseField = Fp<31>;
+    const NON_RESIDUE: Fp<31> = Fp::new(TOWER_ALPHA);
+}
+
+type TowerBase = CubicExt<TowerCubic>;
+
+pub(crate) struct TowerQuadratic;
+impl ExtConfig for TowerQuadratic {
+    type BaseField = TowerBase;
+    const NON_RESIDUE: TowerBase = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+}
+
+pub(crate) type Tower = QuadraticExt<TowerQuadratic>;
+
+fn binomial<F: ConstField>(degree: usize, non_residue: F) -> FieldPoly<F> {
+    FieldPoly::monomial(F::one(), degree) - FieldPoly::constant(non_residue)
+}
+
+pub(crate) fn certify_tower() -> Result<()> {
+    let cubic = prove_irreducible(&binomial(3, TowerCubic::NON_RESIDUE), &Fp::<31>::zero())?;
+    ConstExt::<TowerBase>::from_certificate_unchecked(cubic.extension_certificate())?;
+    let quadratic = prove_irreducible(
+        &binomial(2, TowerQuadratic::NON_RESIDUE),
+        &TowerBase::zero(),
+    )?;
+    ConstExt::<Tower>::from_certificate_unchecked(quadratic.extension_certificate())?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Grid {
+    #[default]
+    Frozen,
+    OffGrid,
+}
+
+impl Grid {
+    pub(crate) fn parse(value: &str) -> Result<Self> {
+        match value {
+            "frozen" => Ok(Self::Frozen),
+            "offgrid" => Ok(Self::OffGrid),
+            _ => Err("expected --grid frozen|offgrid".into()),
+        }
+    }
+
+    pub(crate) fn for_field(field: Field) -> Self {
+        if Field::OFF_GRID.contains(&field) {
+            Self::OffGrid
+        } else {
+            Self::Frozen
+        }
+    }
+
+    pub(crate) fn fields(self) -> &'static [Field] {
+        match self {
+            Self::Frozen => Field::ALL,
+            Self::OffGrid => Field::OFF_GRID,
+        }
+    }
+
+    pub(crate) fn budgets(self) -> &'static [Budget] {
+        match self {
+            Self::Frozen => Budget::ALL,
+            Self::OffGrid => &[Budget::OneCore],
+        }
+    }
+
+    pub(crate) fn cells(self) -> Vec<Cell> {
+        match self {
+            Self::Frozen => cells(),
+            Self::OffGrid => off_grid_cells(),
+        }
+    }
 }
 
 pub(crate) fn certify<const D: usize, C: ConstQuotientConfig<D>>() -> Result<()> {
@@ -239,23 +330,48 @@ pub fn cells() -> Vec<Cell> {
         (SparseRref, 256, 512, RowWeight(4)),
         (SparseRref, 256, 512, RowWeight(16)),
     ];
-    Field::ALL
+    workloads_for(Field::ALL, &workloads)
+}
+
+/// Enumerates the off-grid workloads in their one-core budget.
+pub fn off_grid_cells() -> Vec<Cell> {
+    use Operation::*;
+    use Regime::*;
+    workloads_for(
+        Field::OFF_GRID,
+        &[
+            (Gemm, 64, 64, DenseRandom),
+            (Gemm, 256, 256, DenseRandom),
+            (Gemm, 1024, 1024, DenseRandom),
+            (Rref, 256, 256, FullRank),
+            (SparseMatvec, 65536, 65536, RowWeight(8)),
+        ],
+    )
+}
+
+fn workloads_for(fields: &[Field], workloads: &[(Operation, usize, usize, Regime)]) -> Vec<Cell> {
+    fields
         .iter()
         .flat_map(|&field| {
-            workloads.map(|(operation, rows, cols, regime)| Cell {
-                field,
-                operation,
-                rows,
-                cols,
-                regime,
-            })
+            workloads
+                .iter()
+                .map(move |&(operation, rows, cols, regime)| Cell {
+                    field,
+                    operation,
+                    rows,
+                    cols,
+                    regime,
+                })
         })
         .collect()
 }
 
 /// Resolves a workload identifier; unknown identifiers return `None`.
 pub fn find_cell(id: &str) -> Option<Cell> {
-    cells().into_iter().find(|cell| cell.id() == id)
+    cells()
+        .into_iter()
+        .chain(off_grid_cells())
+        .find(|cell| cell.id() == id)
 }
 
 /// Dense columns in the sparse-times-dense workload.
@@ -397,6 +513,48 @@ pub(crate) fn markdown() -> String {
 
 #[cfg(test)]
 mod tests {
+    use gf2_core::field::modulus_select::select_modulus;
+    use gf2_core::gfp::Fp;
+
+    fn selected<const P: u64>(degree: usize) -> Vec<u64> {
+        let modulus = select_modulus(&Fp::<P>::new(0), degree).unwrap();
+        (0..=degree).map(|i| modulus.coeff(i).value()).collect()
+    }
+
+    #[test]
+    fn off_grid_moduli_follow_library_selection() {
+        let actual = [
+            selected::<65521>(2),
+            selected::<4294967291>(2),
+            selected::<251>(3),
+            selected::<7>(8),
+        ];
+        assert_eq!(
+            actual,
+            [
+                super::Field::F65521D2,
+                super::Field::F4294967291D2,
+                super::Field::F251D3,
+                super::Field::F7D8,
+            ]
+            .map(|field| field.spec().modulus)
+        );
+    }
+
+    #[test]
+    fn tower_uses_the_first_irreducible_binomial() {
+        use super::{binomial, certify_tower, prove_irreducible, Field, TOWER_ALPHA};
+        let alpha = (1..31)
+            .find(|&alpha| {
+                let modulus = binomial(6, Fp::<31>::new(alpha));
+                prove_irreducible(&modulus, &Fp::<31>::new(0)).is_ok()
+            })
+            .unwrap();
+        assert_eq!(alpha, TOWER_ALPHA);
+        assert_eq!(Field::F31D6.spec().modulus, [31 - alpha, 0, 0, 0, 0, 0, 1]);
+        certify_tower().unwrap();
+    }
+
     #[test]
     fn readme_grid_is_a_projection_of_the_source() {
         let readme = include_str!("../README.md");

@@ -1,11 +1,12 @@
 use super::*;
-use crate::{run_cell, write_fixture, Regime};
+use crate::runner::run_cell_with_carrier;
+use crate::{write_fixture, Regime};
 
-fn small_cells(order: usize) -> Result<Vec<(Cell, Cell)>> {
+fn small_cells(order: usize, grid: Grid) -> Result<Vec<(Cell, Cell)>> {
     if order == 0 || !order.is_multiple_of(8) {
         return Err("verify order must be a positive multiple of 8 (degree-8 regime)".into());
     }
-    cells()
+    grid.cells()
         .into_iter()
         .map(|source| {
             let mut cell = source;
@@ -107,6 +108,40 @@ fn reference_check(
         arm: variant.name.clone(),
         outcome,
         workers,
+        routes: None,
+    }
+}
+
+fn check_gf2(
+    carrier: Carrier,
+    cell: Cell,
+    fixture: &Path,
+    out: &Path,
+    expected: Option<&Path>,
+) -> CheckedArm {
+    let (outcome, workers, routes) =
+        match run_cell_with_carrier(cell, fixture, out, Some(1), Duration::ZERO, carrier) {
+            Ok(time) => {
+                let outcome = match check::validate(cell, fixture, out, expected) {
+                    Ok(()) => Check::Eligible,
+                    Err(check::Problem::Mismatch(location)) => Check::Mismatch { location },
+                    Err(check::Problem::Invalid(reason)) => Check::Failed { reason },
+                };
+                (outcome, Some(time.workers), time.routes)
+            }
+            Err(error) => (
+                Check::Failed {
+                    reason: error.to_string(),
+                },
+                None,
+                None,
+            ),
+        };
+    CheckedArm {
+        arm: ArmName(carrier.arm_name().into()),
+        outcome,
+        workers,
+        routes,
     }
 }
 
@@ -120,22 +155,26 @@ impl Drop for Scratch {
 pub(super) fn main(args: &[String]) -> Result<()> {
     let mut order = None;
     let mut selected = None;
+    let mut grid = None;
+    const USAGE: &str = "verify expects --order N [--arm NAME] [--grid frozen|offgrid]";
     for pair in args.chunks(2) {
         let [key, value] = pair else {
-            return Err("verify expects --order N [--arm NAME]".into());
+            return Err(USAGE.into());
         };
         match key.as_str() {
             "--order" if order.is_none() => order = Some(value.parse::<usize>()?),
             "--arm" if selected.is_none() => selected = Some(value),
-            _ => return Err("verify expects --order N [--arm NAME]".into()),
+            "--grid" if grid.is_none() => grid = Some(Grid::parse(value)?),
+            _ => return Err(USAGE.into()),
         }
     }
-    let cells = small_cells(order.ok_or("verify requires --order N")?)?;
+    let grid = grid.unwrap_or_default();
+    let cells = small_cells(order.ok_or("verify requires --order N")?, grid)?;
     let mut cases: Vec<_> = cells
         .into_iter()
         .map(|(source, cell)| (source.id(), cell, false))
         .collect();
-    for &field in crate::Field::ALL {
+    for &field in crate::Field::ALL.iter().filter(|_| grid == Grid::Frozen) {
         for operation in [Operation::SparseMatmul, Operation::SparseMatmat] {
             let cell = Cell {
                 field,
@@ -191,24 +230,19 @@ pub(super) fn main(args: &[String]) -> Result<()> {
                 },
             )?;
         }
-        let gf2 = run_cell(cell, &fixture, &expected, Some(1), Duration::ZERO)
-            .map_err(|error| error.to_string())
-            .and_then(|_| {
-                check::validate(cell, &fixture, &expected, None).map_err(|error| match error {
-                    check::Problem::Mismatch(reason) | check::Problem::Invalid(reason) => reason,
-                })
-            });
-        let gf2_check = CheckedArm {
-            arm: ArmName("gf2".into()),
-            workers: Some(1),
-            outcome: match &gf2 {
-                Ok(()) => Check::Eligible,
-                Err(reason) => Check::Failed {
-                    reason: reason.clone(),
-                },
-            },
-        };
-        let mut checks = vec![gf2_check];
+        let mut checks: Vec<_> = Carrier::for_cell(cell)
+            .iter()
+            .map(|&carrier| {
+                let (out, compare) = match carrier {
+                    Carrier::Quotient => (expected.clone(), None),
+                    Carrier::Tower => {
+                        (workspace.join(carrier.arm_name()), Some(expected.as_path()))
+                    }
+                };
+                check_gf2(carrier, cell, &fixture, &out, compare)
+            })
+            .collect();
+        let gf2_ok = matches!(checks[0].outcome, Check::Eligible);
         for (index, arm) in arms.iter().enumerate() {
             let variant = Variant {
                 name: arm.name.clone(),
@@ -222,7 +256,7 @@ pub(super) fn main(args: &[String]) -> Result<()> {
                     None
                 },
             };
-            checks.push(if gf2.is_ok() {
+            checks.push(if gf2_ok {
                 reference_check(
                     &variant,
                     cell,
@@ -235,6 +269,7 @@ pub(super) fn main(args: &[String]) -> Result<()> {
                 CheckedArm {
                     arm: arm.name.clone(),
                     workers: None,
+                    routes: None,
                     outcome: Check::Failed {
                         reason: "gf2 failed its check; comparison unavailable".into(),
                     },
@@ -260,11 +295,12 @@ pub(super) fn main(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_cell;
     #[test]
     fn scaled_workloads_preserve_every_dense_source_and_regime() {
-        assert!(small_cells(0).is_err());
-        assert!(small_cells(15).is_err());
-        let scaled: Vec<_> = small_cells(16)
+        assert!(small_cells(0, Grid::Frozen).is_err());
+        assert!(small_cells(15, Grid::Frozen).is_err());
+        let scaled: Vec<_> = small_cells(16, Grid::Frozen)
             .unwrap()
             .into_iter()
             .filter(|(_, cell)| !matches!(cell.regime, Regime::RowWeight(_)))
@@ -287,7 +323,7 @@ mod tests {
     }
     #[test]
     fn scaled_sparse_workloads_cover_every_field_and_operation() {
-        let scaled = small_cells(8).unwrap();
+        let scaled = small_cells(8, Grid::Frozen).unwrap();
         let sparse: Vec<_> = scaled
             .iter()
             .filter(|(_, cell)| matches!(cell.regime, Regime::RowWeight(_)))
