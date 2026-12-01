@@ -216,16 +216,13 @@ fn select_digits<const P: u64>(
 ) -> Option<DigitPlan> {
     use crate::tuning::MontgomeryGemmRoute;
     let [m, k, n] = shape;
-    let max_width = gf2_kernels_simd::fp_medium_f64::max_exact_digit_width(k)?;
-    let s = options
-        .digit_width
-        .map_or(max_width, std::num::NonZeroU32::get);
-    let bits = (P - 1).ilog2() + 1;
-    if options.route == MontgomeryGemmRoute::Integer || s > max_width {
+    if options.route == MontgomeryGemmRoute::Integer {
         return None;
     }
     let (mr, nr) = options.tile.shape();
     let word = size_of::<f64>();
+    // The structural admission runs first, so a shape Auto never admits
+    // leaves before the digit-width arithmetic.
     if options.route == MontgomeryGemmRoute::Auto {
         let bytes = m.min(n).saturating_mul(k).saturating_mul(word);
         let admissible = match options.min_operand_bytes {
@@ -236,6 +233,14 @@ fn select_digits<const P: u64>(
             return None;
         }
     }
+    let max_width = gf2_kernels_simd::fp_medium_f64::max_exact_digit_width(k)?;
+    let s = options
+        .digit_width
+        .map_or(max_width, std::num::NonZeroU32::get);
+    if s > max_width {
+        return None;
+    }
+    let bits = (P - 1).ilog2() + 1;
     // In f64 words: one packed A tile, plus B and output per panel.
     let group = options.panel_group.map_or_else(
         || {
