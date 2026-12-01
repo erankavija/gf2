@@ -70,3 +70,9 @@ b4b4b9ee	.	25	JIT_AGENT_ID=agent:debt-lead-n29b jit gate evaluate b4b4b9ee test-
 3d593744	.agents/worktrees/gfpn-n29-3d593744	90	GF2_TRIPLES_ROW_MAX_MIN=115 bash "$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file build-triples-row.sh)" b1
 # 2caf738d full CI tier on main at window time, the check before the owner pushes main (owner decision 2026-12-01): every cargo-ci-all step at main e901d15d9 or later, last in the window so its build load follows the measured rows; GF2_BENCH_WINDOW is unset for the run so the steps see an ordinary shell. est_minutes is an estimate.
 2caf738d	.	60	env -u GF2_BENCH_WINDOW ./scripts/cargo-ci.sh --all
+# 3d593744 indication row b2: --check and seed probes, then triples of gmp-native on FFLAS-FFPACK and LinBox at GF(2^31-1); branch tip bd7fb1e9c; per-attempt quiet-host wait bounded at 10 min; est_minutes is an estimate
+3d593744	.agents/worktrees/gfpn-n29-3d593744	55	GF2_TRIPLES_ROW_MAX_MIN=75 bash "$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file build-triples-row.sh)" b2
+# 3d593744 indication row c1: --check and seed probes, then triples of openblas-serial, blis-serial, openblas-0334 and fflas-autotune on FFLAS-FFPACK and LinBox at GF(251); branch tip bd7fb1e9c; est_minutes is an estimate
+3d593744	.agents/worktrees/gfpn-n29-3d593744	35	GF2_TRIPLES_ROW_MAX_MIN=50 bash "$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file build-triples-row.sh)" c1
+# 3d593744 indication row c2: --check and seed probes, then triples of ntl-o3 and ntl-tune-auto on NTL at GF(65521), flint-own on FLINT at GF(7), flint-blas on FLINT at GF(65521), and the three M4RI builds on M4RI at GF(2) and M4RIE at GF(2^4) and GF(2^8); branch tip bd7fb1e9c; est_minutes is an estimate
+3d593744	.agents/worktrees/gfpn-n29-3d593744	35	GF2_TRIPLES_ROW_MAX_MIN=50 bash "$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file build-triples-row.sh)" c2
