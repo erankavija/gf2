@@ -393,7 +393,8 @@ Zech eligibility checks the limb bound and the reference table allocation budget
 `fq_zech_ctx_init_modulus_check`; a nonprimitive modulus is ineligible.
 NTL word arithmetic requires the characteristic to be below `NTL_SP_BOUND`.
 The table-based reference arms admit up to 1 GiB of field tables during setup,
-including FLINT's reverse Zech table and Givaro's prime-subfield tables.
+including FLINT's reverse Zech table and Givaro's prime-subfield tables. An arm
+above that budget reports `ineligible` with the table size it would need.
 
 Build optimized clients against an installation prefix:
 

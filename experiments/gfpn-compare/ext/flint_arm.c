@@ -221,8 +221,9 @@ int main(int argc, char **argv) {
             uint64_t q = field_order_at_most(&a, UWORD_MAX);
             if (!q)
                 return ineligible(&a, "Zech order exceeds FLINT limb bound");
-            if (!field_tables_fit(q, a.p, 3 * sizeof(ulong), sizeof(ulong)))
-                return ineligible(&a, "Zech setup tables exceed the reference allocation budget");
+            uint64_t bytes = field_table_bytes(q, a.p, 3 * sizeof(ulong), sizeof(ulong));
+            if (bytes > FIELD_TABLE_BUDGET)
+                return table_budget_ineligible(&a, "Zech", bytes);
             fq_zech_ctx_t ctx;
             if (!fq_zech_ctx_init_modulus_check(ctx, mod, "t"))
                 return ineligible(&a, "Zech context rejected nonprimitive modulus");
