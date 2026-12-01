@@ -155,7 +155,7 @@ M4RIE_EIGHT_TABLE = {
 
 PRIME = {
     p.modulus: (p.criterion, p.label, (Library.FFLAS, Library.FLINT, Library.NTL)
-                if p.scope == "shared" else (Library.FFLAS,))
+                if p.scope is check["ComparisonScope"].SHARED else (Library.FFLAS,))
     for p in check["PRIMES"]
 }
 

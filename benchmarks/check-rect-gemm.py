@@ -20,8 +20,10 @@ def integers(text, separator=None):
     return tuple(map(int, text.split(separator)))
 
 
-PRIMES = run_path(str(Path(__file__).with_name("reference") / "comparison_primes.py"))["load"]()
-SHARED_PRIMES = tuple(field.modulus for field in PRIMES if field.scope == "shared")
+_prime_config = run_path(str(Path(__file__).with_name("reference") / "comparison_primes.py"))
+ComparisonScope = _prime_config["ComparisonScope"]
+PRIMES = _prime_config["load"]()
+SHARED_PRIMES = tuple(field.modulus for field in PRIMES if field.scope is ComparisonScope.SHARED)
 M4RIE_FIELDS = (0x7, 0xB, 0x13, 0x25, 0x43, 0x83, 0x11D, 0x1002D)
 BINARY_FIELDS = (2, *M4RIE_FIELDS, 0x100008299)
 
@@ -133,7 +135,7 @@ if __name__ == "__main__":
     ))
     prime_references = dict.fromkeys(SHARED_PRIMES, primes)
     if args.fflas:
-        prime_references.update({p.modulus: (args.fflas,) for p in PRIMES if p.scope == "fflas"})
+        prime_references.update({p.modulus: (args.fflas,) for p in PRIMES if p.scope is ComparisonScope.FFLAS})
     check(args.rust, prime_references, FieldFamily.PRIME)
     binary = {
         2: list(filter(None, (args.m4ri,))),
