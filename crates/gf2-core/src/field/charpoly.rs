@@ -751,7 +751,7 @@ fn charpoly_dispatch<F: FiniteField>(a: &FieldMatrix<F>) -> FieldPoly<F> {
             return a.charpoly_cubic();
         }
     }
-    if let Some(p) = keller_gehrig_charpoly(a, KG_DEFAULT_SEED, || SchurProduct::Fused) {
+    if let Some(p) = a.charpoly_keller_gehrig(KG_DEFAULT_SEED) {
         return p;
     }
     a.charpoly_cubic()
@@ -2850,21 +2850,21 @@ mod tests {
     }
 
     #[test]
-    fn test_kg_matches_cubic_fp_m31() {
-        for &n in &[2usize, 3, 4, 8, 16, 32] {
-            for seed in 0..3u64 {
-                let a = random_fp::<MERSENNE_31>(n, n, seed.wrapping_mul(0xABCD));
-                let cubic = a.charpoly_cubic();
-                let kg = a
-                    .charpoly_keller_gehrig(0x100 + seed)
-                    .expect("KG should converge on Fp<MERSENNE_31>");
-                assert_eq!(
-                    cubic, kg,
-                    "KG ≢ cubic on Fp<MERSENNE_31> n={} seed={}",
-                    n, seed
-                );
+    fn test_kg_products_match_cubic_on_panel_and_generic_fields() {
+        fn compare<const P: u64>() {
+            for n in [2, 3, 4, 8, 16, 32] {
+                for seed in 0..3u64 {
+                    let a = random_fp::<P>(n, n, seed.wrapping_mul(0xABCD));
+                    let cubic = a.charpoly_cubic();
+                    for product in [SchurProduct::Fused, SchurProduct::Winograd { min_dim: 4 }] {
+                        let kg = keller_gehrig_charpoly(&a, 0x100 + seed, || product);
+                        assert_eq!(kg.as_ref(), Some(&cubic), "p={P} n={n} seed={seed}");
+                    }
+                }
             }
         }
+        compare::<MERSENNE_31>();
+        compare::<65521>();
     }
 
     #[test]

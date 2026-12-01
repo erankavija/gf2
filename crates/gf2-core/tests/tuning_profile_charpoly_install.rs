@@ -14,7 +14,7 @@ support::fresh_tuning_test!(
     {
         let profile = support::prepared_core_json(
             r#"
-        {"charpoly": {"keller_gehrig_min_dim": 2}}"#,
+        {"charpoly": {"keller_gehrig_min_dim": 2}, "gemm": {"winograd_min_dim": 4}, "ple": {"panel_base_max_cols": 4}}"#,
         )
         .expect("test profile is valid");
         // Only a nontrivial KG attempt consumes the solve's tuning profile.
@@ -40,6 +40,7 @@ support::fresh_tuning_test!(
         let b = random_fp::<MERSENNE_31>(6, 6, 0x9ABC_DEF0);
         assert_eq!(b.charpoly(), b.charpoly_cubic());
 
-        let _: Fp<MERSENNE_31> = Fp::new(0);
+        let panel = random_fp::<65521>(19, 19, 0x5731);
+        assert_eq!(panel.charpoly(), panel.charpoly_cubic());
     }
 );
