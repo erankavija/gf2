@@ -1,6 +1,8 @@
 //! Benchmarks `FieldMatrix` `inv`, `solve` and `det` on uniform and
 //! rank-`n / 2` matrices derived from the shared bench seed.
 
+use std::cell::LazyCell;
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::vec::FieldVec;
@@ -93,18 +95,21 @@ fn run_field<F, FillUniform, FillDeficient, FillVec>(
         group.sample_size(10);
         group.measurement_time(std::time::Duration::from_secs(5));
         for (si, &n) in sizes.iter().enumerate() {
-            let a = build_matrix::<F, _, _>(
-                n,
-                si,
-                regime_idx,
-                "invert",
-                3,
-                fill_uniform,
-                fill_deficient,
-            );
+            let a = LazyCell::new(|| {
+                build_matrix::<F, _, _>(
+                    n,
+                    si,
+                    regime_idx,
+                    "invert",
+                    3,
+                    fill_uniform,
+                    fill_deficient,
+                )
+            });
             group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
+                let a = LazyCell::force(&a);
                 bench.iter(|| {
-                    let r = black_box(&a).inv();
+                    let r = black_box(a).inv();
                     black_box(r);
                 });
             });
@@ -118,20 +123,18 @@ fn run_field<F, FillUniform, FillDeficient, FillVec>(
         group.sample_size(10);
         group.measurement_time(std::time::Duration::from_secs(5));
         for (si, &n) in sizes.iter().enumerate() {
-            let a = build_matrix::<F, _, _>(
-                n,
-                si,
-                regime_idx,
-                "solve",
-                4,
-                fill_uniform,
-                fill_deficient,
-            );
-            let b_seed = derive_seed(MASTER_SEED, "solve_rhs", 4, si as u64, regime_idx);
-            let bvec = fill_vec(n, b_seed);
+            let a = LazyCell::new(|| {
+                build_matrix::<F, _, _>(n, si, regime_idx, "solve", 4, fill_uniform, fill_deficient)
+            });
+            let bvec = LazyCell::new(|| {
+                let b_seed = derive_seed(MASTER_SEED, "solve_rhs", 4, si as u64, regime_idx);
+                fill_vec(n, b_seed)
+            });
             group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
+                let a = LazyCell::force(&a);
+                let bvec = LazyCell::force(&bvec);
                 bench.iter(|| {
-                    let r = black_box(&a).solve(black_box(&bvec));
+                    let r = black_box(a).solve(black_box(bvec));
                     black_box(r);
                 });
             });
@@ -145,11 +148,13 @@ fn run_field<F, FillUniform, FillDeficient, FillVec>(
         group.sample_size(10);
         group.measurement_time(std::time::Duration::from_secs(5));
         for (si, &n) in sizes.iter().enumerate() {
-            let a =
-                build_matrix::<F, _, _>(n, si, regime_idx, "det", 9, fill_uniform, fill_deficient);
+            let a = LazyCell::new(|| {
+                build_matrix::<F, _, _>(n, si, regime_idx, "det", 9, fill_uniform, fill_deficient)
+            });
             group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
+                let a = LazyCell::force(&a);
                 bench.iter(|| {
-                    let r = black_box(&a).det();
+                    let r = black_box(a).det();
                     black_box(r);
                 });
             });

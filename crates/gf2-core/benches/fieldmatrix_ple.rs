@@ -2,6 +2,8 @@
 //! `nullspace` on uniform and rank-`n / 2` matrices derived from the shared
 //! bench seed.
 
+use std::cell::LazyCell;
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::FiniteField;
@@ -87,10 +89,13 @@ fn run_field<F, FillUniform, FillDeficient>(
         group.sample_size(10);
         group.measurement_time(std::time::Duration::from_secs(5));
         for (si, &n) in sizes.iter().enumerate() {
-            let a = build::<F, _, _>(n, si, regime_idx, "pluq", 1, fill_uniform, fill_deficient);
+            let a = LazyCell::new(|| {
+                build::<F, _, _>(n, si, regime_idx, "pluq", 1, fill_uniform, fill_deficient)
+            });
             group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
+                let a = LazyCell::force(&a);
                 bench.iter(|| {
-                    let r = black_box(&a).ple();
+                    let r = black_box(a).ple();
                     black_box(r);
                 });
             });
@@ -104,18 +109,21 @@ fn run_field<F, FillUniform, FillDeficient>(
         group.sample_size(10);
         group.measurement_time(std::time::Duration::from_secs(5));
         for (si, &n) in sizes.iter().enumerate() {
-            let a = build::<F, _, _>(
-                n,
-                si,
-                regime_idx,
-                "echelon",
-                2,
-                fill_uniform,
-                fill_deficient,
-            );
+            let a = LazyCell::new(|| {
+                build::<F, _, _>(
+                    n,
+                    si,
+                    regime_idx,
+                    "echelon",
+                    2,
+                    fill_uniform,
+                    fill_deficient,
+                )
+            });
             group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
+                let a = LazyCell::force(&a);
                 bench.iter(|| {
-                    let r = black_box(&a).row_echelon();
+                    let r = black_box(a).row_echelon();
                     black_box(r);
                 });
             });
@@ -129,10 +137,13 @@ fn run_field<F, FillUniform, FillDeficient>(
         group.sample_size(10);
         group.measurement_time(std::time::Duration::from_secs(5));
         for (si, &n) in sizes.iter().enumerate() {
-            let a = build::<F, _, _>(n, si, regime_idx, "rref", 6, fill_uniform, fill_deficient);
+            let a = LazyCell::new(|| {
+                build::<F, _, _>(n, si, regime_idx, "rref", 6, fill_uniform, fill_deficient)
+            });
             group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
+                let a = LazyCell::force(&a);
                 bench.iter(|| {
-                    let r = black_box(&a).rref();
+                    let r = black_box(a).rref();
                     black_box(r);
                 });
             });
@@ -153,10 +164,13 @@ fn run_field<F, FillUniform, FillDeficient>(
         group.sample_size(10);
         group.measurement_time(std::time::Duration::from_secs(5));
         for (si, &n) in sizes.iter().enumerate() {
-            let a = build::<F, _, _>(n, si, regime_idx, "rank", 7, fill_uniform, fill_deficient);
+            let a = LazyCell::new(|| {
+                build::<F, _, _>(n, si, regime_idx, "rank", 7, fill_uniform, fill_deficient)
+            });
             group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
+                let a = LazyCell::force(&a);
                 bench.iter(|| {
-                    let r = black_box(&a).rank();
+                    let r = black_box(a).rank();
                     black_box(r);
                 });
             });
@@ -170,18 +184,21 @@ fn run_field<F, FillUniform, FillDeficient>(
         group.sample_size(10);
         group.measurement_time(std::time::Duration::from_secs(5));
         for (si, &n) in sizes.iter().enumerate() {
-            let a = build::<F, _, _>(
-                n,
-                si,
-                regime_idx,
-                "nullspace",
-                8,
-                fill_uniform,
-                fill_deficient,
-            );
+            let a = LazyCell::new(|| {
+                build::<F, _, _>(
+                    n,
+                    si,
+                    regime_idx,
+                    "nullspace",
+                    8,
+                    fill_uniform,
+                    fill_deficient,
+                )
+            });
             group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
+                let a = LazyCell::force(&a);
                 bench.iter(|| {
-                    let r = black_box(&a).nullspace();
+                    let r = black_box(a).nullspace();
                     black_box(r);
                 });
             });
