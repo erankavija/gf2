@@ -305,7 +305,7 @@ for _library, _op, _fields, _algorithm in (
     (Library.NTL, Operation.CHARPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.NTL_HESSENBERG),
 ):
     DENSE_EXCLUSIONS[_library].update({
-        (_op, field, DENSE_ORDER): Exclusion(Status.EXCLUDED, DenseNote.REFERENCE_DENSE_EXPIRY, _algorithm)
+        (_op, dense_field(_library, field), DENSE_ORDER): Exclusion(Status.EXCLUDED, DenseNote.REFERENCE_DENSE_EXPIRY, _algorithm)
         for field in _fields
     })
 FULL_RANK_OPS = {Operation.INVERT, Operation.SOLVE}
