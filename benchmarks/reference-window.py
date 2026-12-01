@@ -37,6 +37,7 @@ class Status(Enum):
     SINGULAR = "singular"
     QUALIFICATION_FAILED = "qualification_failed"
     UNSUPPORTED = "unsupported"
+    EXCLUDED = "excluded"
     FAILED = "failed"
 
 
@@ -45,6 +46,7 @@ class DenseNote(Enum):
         "PLE without the column permutation applied; Q would cost no field arithmetic"
     )
     GF2_PLUQ_UNSUPPORTED = "gf2 has no bit-packed PLE; see @/issue/ca69bb6f"
+    DENSE_ORDER_4096_EXPIRY = "reached the 30 s outer budget on fraktaali; see @/issue/720f5f74"
 
 
 class Library(Enum):
@@ -223,6 +225,26 @@ DENSE_EXCLUSIONS[Library.GF2] = {
     for field_id, operations in GF2_DENSE.items()
     if field_id == 2 and Operation.PLUQ in operations
 }
+# Only the November 30 expiries without a December 1 measurement remain excluded.
+for _library, _operations in {
+    Library.FFLAS: {Operation.CHARPOLY: (7, 31, 2147483647)},
+    Library.FLINT: {
+        Operation.CHARPOLY: (7, 251, 65521, 2147483647),
+        Operation.MINPOLY: (7, 251, 65521, 2147483647),
+    },
+    Library.LINBOX: {Operation.CHARPOLY: (7, 251, 2147483647)},
+    Library.M4RIE: {
+        Operation.PLUQ: (0x1002D,),
+        Operation.RREF: (0x1002D,),
+        Operation.INVERT: (0x1002D,),
+    },
+    Library.NTL: {Operation.CHARPOLY: (7, 251, 65521, 2147483647)},
+}.items():
+    DENSE_EXCLUSIONS[_library].update({
+        (_op, _field, 4096): Exclusion(Status.EXCLUDED, DenseNote.DENSE_ORDER_4096_EXPIRY)
+        for _op, _fields in _operations.items()
+        for _field in _fields
+    })
 FULL_RANK_OPS = {Operation.INVERT, Operation.SOLVE}
 RECT_SAMPLES = 3
 
@@ -1067,7 +1089,8 @@ def main():
         execute_dense(dense_plan, args.budget, image, writer, counts, dense_failed)
     finally:
         print_summary(counts)
-    return int(any(counts[status] for status in Status if status not in (Status.OK, Status.UNSUPPORTED)))
+    return int(any(counts[status] for status in Status
+                   if status not in (Status.OK, Status.UNSUPPORTED, Status.EXCLUDED)))
 
 
 if __name__ == "__main__":
