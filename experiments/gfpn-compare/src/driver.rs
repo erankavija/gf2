@@ -661,7 +661,8 @@ struct ReferencePruning {
 }
 
 /// D-12 of @/issue/47c1538f, applied to each off-grid unit at its single shape.
-/// The steward ruling of 2026-12-01 adds provisional scheduling before the first verified reference.
+/// Until a reference check completes, reference checks run under a provisional bound,
+/// max(3 s, 5 × gf2's check), doubled per pass.
 const D12: ReferencePruning = ReferencePruning {
     check_floor: Duration::from_secs(3),
     dominance_factor: 5,
