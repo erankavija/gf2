@@ -114,14 +114,16 @@ run-wrapper = 'gpu-lock'
 # Those two remain in force; re-measure before narrowing either.
 [[profile.ci.overrides]]
 filter = '''
-    package(gf2-sim) and (
+    (package(gf2-sim) and (
         binary(pipeline_run_cpu) or binary(preset_vs_graph)
         or binary(preset_vs_graph_byte_identity) or binary(determinism)
         or binary(parallel_determinism) or binary(channels_determinism)
         or binary(dvb_t2_regression) or binary(stage_driven_byte_identity)
         or binary(hybrid_scheduler) or binary(executor_oom_fallback_run)
         or binary(batch_decode_worker_determinism) or binary(nr_5g_sweep)
-    )
+    )) or (package(gf2-algebra) and (
+        binary(cas_cross_validation) or test(gray_blocks_agree_across_worker_counts)
+    ))
 '''
 threads-required = 4
 

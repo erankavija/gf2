@@ -1,5 +1,8 @@
 //! Permanent algorithms over small prime fields.
 
+use crate::packed::{PackedField, PackedFieldVec};
+use gf2_core::gfp::Fp;
+
 pub mod bipedal3;
 pub mod bipedal3_multiword;
 pub mod compressed_rank;
@@ -32,6 +35,22 @@ pub use rank::{
 pub use reference::permanent_mod3_reference;
 pub use ryser::permanent_ryser;
 
+/// Lane `i` of word `j` holds row `i` of column `j`; unused lanes stay zero.
+pub(crate) fn pack_singleword_columns<'a, const P: u64, V>(
+    n: usize,
+    column: impl Fn(usize) -> &'a V,
+) -> Vec<V::Element>
+where
+    V: PackedFieldVec<Fp<P>> + 'a,
+{
+    (0..n)
+        .map(|j| {
+            let col = column(j);
+            (0..n).fold(V::Element::zero(), |word, i| word.with_lane(i, col.get(i)))
+        })
+        .collect()
+}
+
 /// Conservative number of Gray-code subsets assigned to one parallel worker
 /// chunk. This permanent-owned declaration is available in every feature
 /// layout; [`crate::tuning::CHUNK_SUBSETS`] re-exports it for tuning clients.
@@ -52,9 +71,13 @@ pub mod bipedal5;
 
 #[cfg(feature = "f5")]
 pub use bipedal5::permanent_bipedal5;
+#[cfg(all(feature = "parallel", feature = "f5"))]
+pub use bipedal5::{permanent_bipedal5_parallel, permanent_bipedal5_parallel_with_chunk};
 
 #[cfg(feature = "f7")]
 pub mod bipedal7;
 
 #[cfg(feature = "f7")]
 pub use bipedal7::permanent_bipedal7;
+#[cfg(all(feature = "parallel", feature = "f7"))]
+pub use bipedal7::{permanent_bipedal7_parallel, permanent_bipedal7_parallel_with_chunk};

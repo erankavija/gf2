@@ -19,9 +19,15 @@ criterion = { workspace = true }
 permanent-benchmarks = { path = ".", features = ["test-support"] }
 
 [features]
+f5 = ["gf2-algebra/f5"]
+f7 = ["gf2-algebra/f7"]
 parallel = ["gf2-algebra/parallel", "dep:rayon"]
 simd = ["gf2-algebra/simd", "dep:gf2-kernels-simd"]
 test-support = ["gf2-algebra/test-support"]
+
+[[example]]
+name = "parallel_permanent_comparison"
+required-features = ["parallel", "test-support", "f5", "f7"]
 
 [[example]]
 name = "parallel_scaling_sweep"

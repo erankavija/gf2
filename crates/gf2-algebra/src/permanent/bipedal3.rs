@@ -5,11 +5,10 @@
 
 use gf2_core::gfp::Fp;
 
+use super::{bipedal3_multiword, pack_singleword_columns};
 use crate::gray::gray_code_iter;
 use crate::packed::bipedal3::{Bipedal3, Bipedal3Matrix};
 use crate::packed::PackedField;
-use crate::packed::PackedFieldVec;
-use crate::permanent::bipedal3_multiword;
 
 /// Cached AVX2 function bundle for F_3 bipedal operations, or `None` if AVX2
 /// is absent at runtime; [`gf2_kernels_simd::bipedal::detect_avx2`] queries
@@ -188,7 +187,7 @@ fn permanent_bipedal3_batch_with_kernel(
 
     let packed: Vec<_> = active
         .iter()
-        .map(|(_, matrix)| pack_singleword_columns(matrix))
+        .map(|(_, matrix)| pack_singleword_columns(n, |j| matrix.column(j)))
         .collect();
     let mut columns_mag = vec![[0u64; 4]; n];
     let mut columns_sgn = vec![[0u64; 4]; n];
@@ -208,20 +207,6 @@ fn permanent_bipedal3_batch_with_kernel(
 #[inline]
 fn has_zero_row(mat: &Bipedal3Matrix) -> bool {
     (0..mat.rows()).any(|row| (0..mat.cols()).all(|column| mat.get(row, column).value() == 0))
-}
-
-fn pack_singleword_columns(mat: &Bipedal3Matrix) -> Vec<Bipedal3> {
-    let n = mat.cols();
-    let mut columns = Vec::with_capacity(n);
-    for j in 0..n {
-        let col_vec = mat.column(j);
-        let mut col = Bipedal3::zero();
-        for i in 0..n {
-            col = col.with_lane(i, col_vec.get(i));
-        }
-        columns.push(col);
-    }
-    columns
 }
 
 /// Compute the permanent of an `n × n` matrix over `F_3` using the
@@ -276,8 +261,7 @@ pub fn permanent_bipedal3_singleword(mat: &Bipedal3Matrix) -> Fp<3> {
         return Fp::<3>::new(0);
     }
 
-    // Lane i of columns[j] holds A[i,j] for i in 0..n; lanes n..63 are 0.
-    let columns = pack_singleword_columns(mat);
+    let columns = pack_singleword_columns(n, |j| mat.column(j));
 
     // Lane i of col_sum holds sum_{j ∈ S} A[i,j] mod 3; lanes n..63 stay 0.
     let mut col_sum = Bipedal3::zero();
@@ -380,7 +364,7 @@ pub fn permanent_bipedal3_singleword_simd(
         return Fp::<3>::new(0);
     }
 
-    let columns = pack_singleword_columns(mat);
+    let columns = pack_singleword_columns(n, |j| mat.column(j));
 
     let mut col_sum = Bipedal3::zero();
 
@@ -472,6 +456,15 @@ mod tests {
         let result = f();
         let observed = AVX2_DETECTION_PROBES.with(|probes| probes.replace(previous));
         (result, observed)
+    }
+
+    #[test]
+    fn packed_columns_keep_row_order_and_zero_padding() {
+        // A permanent is invariant under transpose, so it cannot check layout.
+        let mat = Bipedal3Matrix::from_row_major(&[0, 1, 2, 0].map(Fp::new), 2, 2);
+        let columns = pack_singleword_columns(2, |j| mat.column(j));
+        let words: Vec<_> = columns.iter().map(|col| (col.mag(), col.sgn())).collect();
+        assert_eq!(words, [(0b10, 0b10), (0b01, 0)]);
     }
 
     /// Calling the public dispatcher for one matrix must neither probe for
