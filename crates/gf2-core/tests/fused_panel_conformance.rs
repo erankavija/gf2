@@ -1034,7 +1034,7 @@ support::fresh_tuning_test!(
         use gf2_core::field::triangular::{
             last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
         };
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
         let factors = FieldMatrix::<Fp<P62>>::identity(96);
         let mut rhs = factors.clone();
         reset_last_effective_trsm_panel_rows();
@@ -1048,9 +1048,9 @@ support::fresh_tuning_test!(
         assert_eq!(last_effective_trsm_panel_rows(), None);
         assert_eq!(rhs, factors);
     },
-    fused_three_digit_montgomery,
+    fused_digit_montgomery,
     {
-        wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        wide_fused_products(gf2_core::tuning::MontgomeryGemmRoute::Digits);
     },
     fused_integer_montgomery,
     {

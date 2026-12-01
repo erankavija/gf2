@@ -1119,19 +1119,19 @@ pub enum MontgomeryGemmRoute {
     /// Use the portable integer block.
     Integer = 1,
     /// Admit ragged and small products inside the exact region on AVX2/FMA.
-    ThreeDigit = 2,
+    Digits = 2,
 }
 
 pub use gf2_kernels_simd::fp_medium_f64::ExactTile;
 
-/// Three-digit GEMM overrides. In a tuning profile, the `gemm.montgomery_*`
+/// Balanced-digit GEMM overrides. In a tuning profile, the `gemm.montgomery_*`
 /// fields encode the route and tile by their discriminants. A zero numeric
 /// override selects its structural default. Hardware and integer-exactness
-/// bounds apply even when the three-digit route is forced.
+/// bounds apply even when the digit route is forced.
 ///
 /// `gemm.montgomery_min_operand_bytes` is the inclusive Auto cutoff when
 /// nonzero. Zero or omission selects the L2 rule of [`Self::min_operand_bytes`].
-/// `Integer` forces the integer block and `ThreeDigit` bypasses the Auto cutoff.
+/// `Integer` forces the integer block and `Digits` bypasses the Auto cutoff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MontgomeryGemm {
     /// Backend preference after specialised prime kernels.
@@ -1151,7 +1151,7 @@ pub struct MontgomeryGemm {
     /// words in L2, streaming one panel if even a single group exceeds L2.
     pub panel_group: Option<std::num::NonZeroUsize>,
     /// Signed radix exponent. The default is the largest `s` with
-    /// `k * 2^(2s) ≤ 2^53`. Three digits require `2s < bit_length(P−1) ≤ 3s`.
+    /// `k * 2^(2s) ≤ 2^53`. The product uses `ceil(bit_length(P−1)/s)` digits.
     pub digit_width: Option<std::num::NonZeroU32>,
 }
 
@@ -2541,7 +2541,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             route: match section_optional(gemm.montgomery_route)?.unwrap_or(0) {
                 0 => MontgomeryGemmRoute::Auto,
                 1 => MontgomeryGemmRoute::Integer,
-                2 => MontgomeryGemmRoute::ThreeDigit,
+                2 => MontgomeryGemmRoute::Digits,
                 _ => return Err(SectionError::InvalidBody("unknown montgomery_route".into())),
             },
             tile: match section_optional(gemm.montgomery_tile)?.unwrap_or(0) {

@@ -871,7 +871,7 @@ fn montgomery_overrides_round_trip_and_older_profiles_use_structural_defaults() 
         (
             r#"{"gemm":{"montgomery_route":2,"montgomery_tile":1,"montgomery_min_operand_bytes":4096,"montgomery_digit_width":21,"montgomery_panel_group":3}}"#,
             MontgomeryGemm {
-                route: MontgomeryGemmRoute::ThreeDigit,
+                route: MontgomeryGemmRoute::Digits,
                 tile: ExactTile::OneByFour,
                 min_operand_bytes: 4096.try_into().ok(),
                 digit_width: 21.try_into().ok(),

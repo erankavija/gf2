@@ -2,7 +2,7 @@
 //! with `P ∈ (251, 65536)`. Inputs are canonical residues, one per `f64` lane;
 //! a `4 × 12` register-blocked micro-kernel accumulates exact integer dot
 //! products and a vectorised f64 Barrett reduction writes canonical `u16`
-//! cells. The signed three-digit GEMM reuses the tile and stores its exact
+//! cells. The signed digit GEMM reuses the tile and stores its exact
 //! sums directly for Montgomery recombination.
 //!
 //! # Safety

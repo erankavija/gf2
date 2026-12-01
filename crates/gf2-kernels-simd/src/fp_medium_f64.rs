@@ -232,6 +232,18 @@ mod tests {
     }
 
     #[test]
+    fn exact_width_at_every_representable_inner_boundary() {
+        for s in 1..=f64::MANTISSA_DIGITS / 2 {
+            let Some(k) = 1usize.checked_shl(f64::MANTISSA_DIGITS - 2 * s) else {
+                continue;
+            };
+            assert_eq!(max_exact_digit_width(k - 1), Some(s));
+            assert_eq!(max_exact_digit_width(k), Some(s));
+            assert_eq!(max_exact_digit_width(k + 1), (s > 1).then_some(s - 1));
+        }
+    }
+
+    #[test]
     fn signed_tile_is_exact_at_the_inclusive_bound() {
         for tile in [ExactTile::FourByTwelve, ExactTile::OneByFour] {
             let (mr, nr) = tile.shape();
