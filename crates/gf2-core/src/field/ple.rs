@@ -2409,7 +2409,7 @@ mod tests {
 
     /// `rref_with_transform` with scalar back-substitution only: the reference the blocked
     /// path is timed against.
-    fn rref_scalar_state_a<const P: u64>(
+    fn rref_with_transform_scalar_state_a<const P: u64>(
         a: &FieldMatrix<Fp<P>>,
     ) -> (FieldMatrix<Fp<P>>, FieldMatrix<Fp<P>>) {
         let (m, n) = a.shape();
@@ -2492,7 +2492,7 @@ mod tests {
             random_fp::<P>(n, n, seed)
         };
         for _ in 0..3 {
-            let _ = rref_scalar_state_a::<P>(&a);
+            let _ = rref_with_transform_scalar_state_a::<P>(&a);
             let _ = a.rref_with_transform();
         }
         let mut samples_a: Vec<u128> = Vec::new();
@@ -2500,7 +2500,7 @@ mod tests {
         // Interleave A/B trials to share the same thermal/frequency state.
         for trial in 1..=10 {
             let t0 = std::time::Instant::now();
-            let _ = rref_scalar_state_a::<P>(&a);
+            let _ = rref_with_transform_scalar_state_a::<P>(&a);
             let ns_a = t0.elapsed().as_nanos();
             samples_a.push(ns_a);
             eprintln!("rref_with_transform_A,{field},{n},{regime},{trial},{ns_a},");
@@ -3538,7 +3538,9 @@ mod tests {
 
     /// `rref_with_transform` through the scalar back-substitution loop, bypassing
     /// `try_blocked_back_sub`.
-    fn rref_scalar_oracle<F: FiniteField>(a: &FieldMatrix<F>) -> (FieldMatrix<F>, FieldMatrix<F>) {
+    fn rref_with_transform_scalar_oracle<F: FiniteField>(
+        a: &FieldMatrix<F>,
+    ) -> (FieldMatrix<F>, FieldMatrix<F>) {
         scalar_back_sub_oracle(row_echelon_oracle(a, ple_scalar_oracle(a)))
     }
 
@@ -3615,7 +3617,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<7>(m, n, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3633,7 +3635,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<31>(m, n, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3651,7 +3653,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<127>(m, n, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3669,7 +3671,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<241>(m, n, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3687,7 +3689,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<251>(m, n, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3705,7 +3707,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<65521>(m, n, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3723,7 +3725,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<MERSENNE_31>(m, n, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3749,7 +3751,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<7>(m, n, rank, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3771,7 +3773,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<31>(m, n, rank, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3793,7 +3795,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<127>(m, n, rank, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3815,7 +3817,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<241>(m, n, rank, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3837,7 +3839,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<251>(m, n, rank, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3859,7 +3861,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<65521>(m, n, rank, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3881,7 +3883,7 @@ mod tests {
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<MERSENNE_31>(m, n, rank, mseed);
                     let (x_blocked, r_blocked) = a.rref_with_transform();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3895,7 +3897,7 @@ mod tests {
     fn test_rref_128x128_fp7_blocked_back_sub() {
         let a = random_fp::<7>(128, 128, 0xBB01);
         let (x_blocked, r_blocked) = a.rref_with_transform();
-        let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+        let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
         assert_eq!(r_blocked, r_scalar, "RREF mismatch 128×128 Fp<7>");
         assert_eq!(x_blocked, x_scalar, "transform mismatch 128×128 Fp<7>");
     }
@@ -3905,7 +3907,7 @@ mod tests {
         // max(m, n) = 128 >= threshold; n = 64 < threshold.
         let a = random_fp::<7>(128, 64, 0xBB02);
         let (x_blocked, r_blocked) = a.rref_with_transform();
-        let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+        let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
         assert_eq!(r_blocked, r_scalar);
         assert_eq!(x_blocked, x_scalar);
     }
@@ -3915,7 +3917,7 @@ mod tests {
         // max(m, n) = 128 >= threshold; m = 64 < threshold.
         let a = random_fp::<7>(64, 128, 0xBB03);
         let (x_blocked, r_blocked) = a.rref_with_transform();
-        let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+        let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
         assert_eq!(r_blocked, r_scalar);
         assert_eq!(x_blocked, x_scalar);
     }
@@ -3925,7 +3927,7 @@ mod tests {
         // Rank 64, so some pivot columns are absent.
         let a = random_fp_rank_deficient::<7>(128, 128, 64, 0xBB04);
         let (x_blocked, r_blocked) = a.rref_with_transform();
-        let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+        let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
         assert_eq!(r_blocked, r_scalar);
         assert_eq!(x_blocked, x_scalar);
     }
