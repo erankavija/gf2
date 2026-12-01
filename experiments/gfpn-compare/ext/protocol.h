@@ -152,6 +152,28 @@ typedef struct {
     int workers;
     arm_operation operation;
 } arm_args;
+
+static inline uint64_t field_order_at_most(const arm_args *a, uint64_t bound) {
+    uint64_t order = 1;
+    for (size_t i = 0; i < a->degree; ++i) {
+        if (a->p > bound / order)
+            return 0;
+        order *= a->p;
+    }
+    return order;
+}
+
+#define FIELD_TABLE_BUDGET (UINT64_C(1) << 30)
+
+/* Bytes of setup tables with order_bytes per field element and prime_bytes per
+   prime-field residue, saturating at UINT64_MAX. */
+static inline uint64_t field_table_bytes(uint64_t order, uint64_t prime, size_t order_bytes,
+                                         size_t prime_bytes) {
+    if (order > UINT64_MAX / order_bytes || prime > UINT64_MAX / prime_bytes ||
+        order * order_bytes > UINT64_MAX - prime * prime_bytes)
+        return UINT64_MAX;
+    return order * order_bytes + prime * prime_bytes;
+}
 static arm_args parse_args(int argc, char **argv) {
     arm_args a;
     memset(&a, 0, sizeof(a));
@@ -245,6 +267,17 @@ static int ineligible(const arm_args *a, const char *reason) {
     json_string(reason);
     puts("}");
     return 0;
+}
+/* Reports an arm whose setup tables exceed FIELD_TABLE_BUDGET, with the size it needs. */
+static inline int table_budget_ineligible(const arm_args *a, const char *tables, uint64_t order,
+                                          uint64_t prime, size_t order_bytes, size_t prime_bytes) {
+    char reason[192];
+    long double bytes = (long double)order * order_bytes + (long double)prime * prime_bytes;
+    snprintf(reason, sizeof reason,
+             "%s setup tables need %.0Lf bytes, above the %" PRIu64
+             "-byte reference allocation budget",
+             tables, bytes, FIELD_TABLE_BUDGET);
+    return ineligible(a, reason);
 }
 static uint64_t now_ns(void) {
     struct timespec t;

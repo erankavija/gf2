@@ -9,6 +9,8 @@ use experiments_common::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::grid::Grid;
+use crate::runner::{Carrier, Routes};
 use crate::{cells, find_cell, Budget, Cell, Operation, Result};
 
 mod check;
@@ -35,6 +37,13 @@ impl Snapshot {
             return Err("invalid snapshot label".into());
         }
         Ok(Self(label))
+    }
+
+    fn directory(&self, root: &Path, grid: Grid) -> PathBuf {
+        match grid {
+            Grid::Frozen => root.join(&self.0),
+            Grid::OffGrid => root.join("offgrid/snapshots").join(&self.0),
+        }
     }
 }
 
@@ -102,6 +111,8 @@ struct CheckedArm {
     outcome: Check,
     #[serde(skip_serializing_if = "Option::is_none")]
     workers: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routes: Option<Routes>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -129,6 +140,13 @@ struct Unit {
     ratio: Option<f64>,
     failure: Option<String>,
     complete: bool,
+}
+
+impl Unit {
+    fn ratio_for(&self, arm: &ArmName) -> Option<f64> {
+        let denominator = self.denominator_arm.as_ref()?;
+        Some(self.medians_ns.get(arm)? / self.medians_ns.get(denominator)?)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -246,10 +264,14 @@ fn completed_rounds(unit: &Unit) -> usize {
     unit.samples.len().checked_div(eligible).unwrap_or_default()
 }
 fn configuration(arms: &[ArmConfig], cpus: &CpuSet) -> serde_json::Value {
+    grid_configuration(arms, cpus, Grid::Frozen)
+}
+
+fn grid_configuration(arms: &[ArmConfig], cpus: &CpuSet, grid: Grid) -> serde_json::Value {
     serde_json::json!({
         "arms": arms,
-        "grid": cells(),
-        "fields": crate::Field::ALL.iter().map(|field| field.spec()).collect::<Vec<_>>(),
+        "grid": grid.cells(),
+        "fields": grid.fields().iter().map(|field| field.spec()).collect::<Vec<_>>(),
         "cpus": cpus.0,
     })
 }
@@ -328,7 +350,9 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
     let mut names = BTreeSet::new();
     for arm in &mut arms {
         if arm.name.0.is_empty()
-            || arm.name.0 == "gf2"
+            || [Carrier::Quotient, Carrier::Tower]
+                .iter()
+                .any(|carrier| arm.name.0 == carrier.arm_name())
             || !arm
                 .name
                 .0
@@ -364,18 +388,29 @@ fn variants(
     cpus: &CpuSet,
     cell: Cell,
 ) -> Vec<Variant> {
-    let mut result = vec![Variant {
-        name: ArmName("gf2".into()),
-        reference: None,
-        command: vec![gf2.to_string_lossy().into_owned()],
-        workers: if budget == Budget::OneCore {
-            Some(1)
-        } else {
-            None
-        },
-        denominator: DenominatorKind::None,
-        unavailable: None,
-    }];
+    let frozen = Grid::for_field(cell.field) == Grid::Frozen;
+    let cell_id = cell.id();
+    let mut parts = cell_id.split('/');
+    let field = parts.next().expect("cell id has a field");
+    let operation = parts.next().expect("cell id has an operation");
+    let pair = format!("{operation}/{field}");
+    let mut result: Vec<_> = Carrier::for_cell(cell)
+        .iter()
+        .map(|&carrier| {
+            let mut command = vec![gf2.to_string_lossy().into_owned()];
+            if carrier == Carrier::Tower {
+                command.extend(["--carrier".into(), Carrier::TOWER_NAME.into()]);
+            }
+            Variant {
+                name: ArmName(carrier.arm_name().into()),
+                reference: None,
+                command,
+                workers: (budget == Budget::OneCore).then_some(1),
+                denominator: DenominatorKind::None,
+                unavailable: None,
+            }
+        })
+        .collect();
     for arm in arms {
         let workers = match budget {
             Budget::OneCore => vec![1],
@@ -383,22 +418,19 @@ fn variants(
         };
         for (index, worker) in workers.into_iter().enumerate() {
             let id = &identity.references[&arm.name];
-            let cell_id = cell.id();
-            let mut parts = cell_id.split('/');
-            let field = parts.next().expect("cell id has a field");
-            let operation = parts.next().expect("cell id has an operation");
-            let pair = format!("{operation}/{field}");
-            let unavailable = if arm
-                .pairs
-                .as_ref()
-                .is_some_and(|pairs| !pairs.contains(&pair))
+            let unavailable = if frozen
+                && arm
+                    .pairs
+                    .as_ref()
+                    .is_some_and(|pairs| !pairs.contains(&pair))
             {
                 Some("not-selected".into())
             } else if id.executable.sha256.is_none() {
                 Some("absent".into())
             } else if id.libraries.iter().any(|lib| lib.sha256.is_none()) {
                 Some("absent library".into())
-            } else if arm.denominator == DenominatorKind::Fallback
+            } else if frozen
+                && arm.denominator == DenominatorKind::Fallback
                 && cell.operation != Operation::SparseRref
             {
                 Some("fallback is only eligible for sparse rref".into())
@@ -467,6 +499,7 @@ enum Reply {
         total_ns: u64,
         ns_per_call: f64,
         workers: Option<usize>,
+        routes: Option<Routes>,
     },
 }
 #[derive(Clone)]
@@ -475,6 +508,7 @@ struct Measurement {
     total_ns: u64,
     ns_per_call: f64,
     workers: Option<usize>,
+    routes: Option<Routes>,
 }
 fn invoke(
     variant: &Variant,
@@ -522,6 +556,7 @@ fn invoke(
             total_ns,
             ns_per_call,
             workers,
+            routes,
         } if id == cell.id()
             && calls > 0
             && ns_per_call.is_finite()
@@ -537,6 +572,7 @@ fn invoke(
                 total_ns,
                 ns_per_call,
                 workers,
+                routes,
             }))
         }
         _ => Err("invalid cell or timing in arm reply".into()),
@@ -580,6 +616,7 @@ impl Engine<'_> {
         for (index, variant) in self.variants.iter().enumerate() {
             let out = workspace.join(format!("arm-{index}"));
             let mut workers = None;
+            let mut routes = None;
             let outcome = if variant.unavailable.as_deref() == Some("not-selected") {
                 Check::Ineligible {
                     reason: "not-selected".into(),
@@ -608,6 +645,9 @@ impl Engine<'_> {
                     },
                     Ok(Ok(time)) => {
                         workers = time.workers;
+                        if variant.reference.is_none() {
+                            routes = time.routes;
+                        }
                         longest = longest.max(time.ns_per_call);
                         match self.validate(
                             cell,
@@ -632,10 +672,15 @@ impl Engine<'_> {
                     }
                 }
             };
+            if variant.reference.is_none() && !matches!(outcome, Check::Eligible) {
+                unit.failure
+                    .get_or_insert_with(|| format!("{} failed its check", variant.name.0));
+            }
             let checked = CheckedArm {
                 arm: variant.name.clone(),
                 outcome,
                 workers,
+                routes,
             };
             self.log.append(&Event::Check {
                 cell,
@@ -643,11 +688,14 @@ impl Engine<'_> {
                 check: checked.clone(),
             })?;
             unit.checks.push(checked);
-            if index == 0 && eligible.is_empty() {
-                unit.failure = Some("gf2 failed its check".into());
-            }
         }
-        if unit.failure.is_none() && eligible.len() == 1 {
+        let eligible_references = || {
+            eligible
+                .iter()
+                .copied()
+                .filter(|&i| self.variants[i].reference.is_some())
+        };
+        if unit.failure.is_none() && eligible_references().next().is_none() {
             for (i, (name, out)) in mismatches.iter().enumerate() {
                 if mismatches[..i].iter().any(|(other, path)| {
                     name != other && self.validate(cell, fixture, out, Some(path)).is_ok()
@@ -656,8 +704,12 @@ impl Engine<'_> {
                 }
             }
         }
+        let round_count = match Grid::for_field(cell.field) {
+            Grid::Frozen => rounds(longest),
+            Grid::OffGrid => 5,
+        };
         if unit.failure.is_none() {
-            'timing: for round in 0..rounds(longest) {
+            'timing: for round in 0..round_count {
                 for (position, slot) in rotation(eligible.len(), round).into_iter().enumerate() {
                     let variant = &self.variants[eligible[slot]];
                     let result = invoke(
@@ -720,18 +772,16 @@ impl Engine<'_> {
                     .collect();
                 unit.medians_ns.insert(arm.name.clone(), median(&samples));
             }
-            if let Some(&index) = eligible.iter().filter(|&&i| i != 0).min_by(|&&a, &&b| {
+            if let Some(index) = eligible_references().min_by(|&a, &b| {
                 unit.medians_ns[&self.variants[a].name]
                     .total_cmp(&unit.medians_ns[&self.variants[b].name])
             }) {
                 let denominator = &self.variants[index];
                 unit.denominator_arm = Some(denominator.name.clone());
                 unit.denominator_kind = denominator.denominator;
-                unit.ratio = Some(
-                    unit.medians_ns[&self.variants[0].name] / unit.medians_ns[&denominator.name],
-                );
+                unit.ratio = unit.ratio_for(&self.variants[0].name);
             }
-            unit.complete = completed == rounds(longest);
+            unit.complete = completed == round_count;
         }
         self.log.append(&Event::Unit {
             unit: Box::new(unit.clone()),
@@ -845,6 +895,7 @@ impl Engine<'_> {
 
 struct Request {
     mode: Mode,
+    grid: Grid,
     snapshot: Snapshot,
     selected: Vec<Cell>,
     budgets: Vec<Budget>,
@@ -853,10 +904,12 @@ struct Request {
 impl Request {
     fn parse(args: &[String]) -> Result<Self> {
         let [command, label, tail @ ..] = args else {
-            return Err("usage: gfpn-compare indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--deadline-s N]".into());
+            return Err("usage: gfpn-compare indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid] [--deadline-s N]".into());
         };
         match command.as_str() {
             "indicate" => {
+                let cell = find_cell(label).ok_or("unknown cell")?;
+                let grid = Grid::for_field(cell.field);
                 let (mut budget, mut deadline_s) = (Budget::OneCore, 60);
                 for pair in tail.chunks(2) {
                     match pair {
@@ -877,30 +930,43 @@ impl Request {
                         }
                     }
                 }
+                if !grid.budgets().contains(&budget) {
+                    return Err("off-grid workloads use the one-core budget".into());
+                }
                 Ok(Self {
                     mode: Mode::Indication,
+                    grid,
                     snapshot: Snapshot::parse("indication".into())?,
-                    selected: vec![find_cell(label).ok_or("unknown cell")?],
+                    selected: vec![cell],
                     budgets: vec![budget],
                     deadline_s,
                 })
             }
             "window" => {
-                let deadline_s = match tail {
-                    [] => 8 * 60 * 60,
-                    [flag, seconds] if flag == "--deadline-s" => seconds.parse()?,
-                    _ => return Err("expected --deadline-s N".into()),
-                };
+                let (mut grid, mut deadline_s) = (None, None);
+                for pair in tail.chunks(2) {
+                    match pair {
+                        [flag, value] if flag == "--grid" && grid.is_none() => {
+                            grid = Some(Grid::parse(value)?);
+                        }
+                        [flag, value] if flag == "--deadline-s" && deadline_s.is_none() => {
+                            deadline_s = Some(value.parse()?);
+                        }
+                        _ => return Err("expected --grid frozen|offgrid or --deadline-s N".into()),
+                    }
+                }
+                let grid = grid.unwrap_or_default();
                 Ok(Self {
                     mode: Mode::Window,
+                    grid,
                     snapshot: if label == "indication" {
                         return Err("snapshot label indication is reserved for indications".into());
                     } else {
                         Snapshot::parse(label.clone())?
                     },
-                    selected: cells(),
-                    budgets: Budget::ALL.to_vec(),
-                    deadline_s,
+                    selected: grid.cells(),
+                    budgets: grid.budgets().to_vec(),
+                    deadline_s: deadline_s.unwrap_or(8 * 60 * 60),
                 })
             }
             _ => Err("expected indicate or window".into()),
@@ -909,7 +975,7 @@ impl Request {
 }
 
 /// Runs the paired comparison CLI with deadline-bounded child processes.
-/// `verify --order N [--arm NAME]` checks scaled workloads without samples
+/// `verify --order N [--arm NAME] [--grid frozen|offgrid]` checks scaled workloads without samples
 /// or log records. Indications use prebuilt sibling binaries; window mode requires
 /// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
 ///
@@ -926,6 +992,7 @@ pub fn compare_main() -> Result<()> {
     }
     let Request {
         mode,
+        grid,
         snapshot,
         selected,
         budgets,
@@ -953,7 +1020,10 @@ pub fn compare_main() -> Result<()> {
         },
         Mode::Window => CpuSet::current()?,
     };
-    let configuration = configuration(&arms, &cpus);
+    let configuration = match grid {
+        Grid::Frozen => configuration(&arms, &cpus),
+        Grid::OffGrid => grid_configuration(&arms, &cpus, grid),
+    };
     let run = RunRecord::observe(
         &root,
         Sha256Digest::of(&serde_json::to_vec(&configuration)?),
@@ -1011,7 +1081,7 @@ pub fn compare_main() -> Result<()> {
                 .join(".agents/campaign-evidence/47c1538f")
         }
     };
-    let campaign = campaign.join(&snapshot.0);
+    let campaign = snapshot.directory(&campaign, grid);
     let log_path = campaign.join("execution.jsonl");
     let mut log = ExecutionLog::open(&log_path)?;
     let events = ExecutionLog::read::<Event>(&log_path)?;
@@ -1101,24 +1171,53 @@ pub fn compare_main() -> Result<()> {
                 Mode::Indication => "indication",
                 Mode::Window => "window",
             };
-            let round_label = if matches!(mode, Mode::Indication) {
-                format!(" rounds={}", completed_rounds(&unit))
+            let failure = unit
+                .failure
+                .as_ref()
+                .map(|f| format!(" failed: {f}"))
+                .unwrap_or_default();
+            if grid == Grid::OffGrid {
+                let denominator = unit.denominator_arm.as_ref().map_or("none", |arm| &arm.0);
+                for &carrier in Carrier::for_cell(cell) {
+                    let arm = ArmName(carrier.arm_name().into());
+                    let ratio = unit
+                        .ratio_for(&arm)
+                        .map(|ratio| format!("{ratio:.6}"))
+                        .unwrap_or_else(|| "none".into());
+                    let routes = unit
+                        .checks
+                        .iter()
+                        .find(|check| check.arm == arm)
+                        .and_then(|check| check.routes.as_ref())
+                        .map(serde_json::to_string)
+                        .transpose()?
+                        .map(|json| format!(" routes={json}"))
+                        .unwrap_or_default();
+                    println!(
+                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{failure}",
+                        cell.id(),
+                        serde_json::to_string(&budget)?,
+                        arm.0,
+                        completed_rounds(&unit),
+                        routes,
+                    );
+                }
             } else {
-                String::new()
-            };
-            println!(
-                "{label} {} {} ratio={} denominator={:?}{}{round_label}",
-                cell.id(),
-                serde_json::to_string(&budget)?,
-                unit.ratio
-                    .map(|r| format!("{r:.6}"))
-                    .unwrap_or_else(|| "none".into()),
-                unit.denominator_kind,
-                unit.failure
-                    .as_ref()
-                    .map(|f| format!(" failed: {f}"))
-                    .unwrap_or_default()
-            );
+                let round_label = if matches!(mode, Mode::Indication) {
+                    format!(" rounds={}", completed_rounds(&unit))
+                } else {
+                    String::new()
+                };
+                println!(
+                    "{label} {} {} ratio={} denominator={:?}{failure}{round_label}",
+                    cell.id(),
+                    serde_json::to_string(&budget)?,
+                    unit.ratio
+                        .map(|r| format!("{r:.6}"))
+                        .unwrap_or_else(|| "none".into()),
+                    unit.denominator_kind,
+                );
+            }
             if unit.failure.is_some() {
                 failures += 1;
             }

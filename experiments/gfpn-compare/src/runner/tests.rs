@@ -6,6 +6,40 @@ use gf2_core::field::FieldPoly;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::ConstQuotientConfig;
 
+#[test]
+fn tower_and_quotient_match_on_shared_fixtures() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    for mut cell in crate::grid::off_grid_cells()
+        .into_iter()
+        .filter(|cell| cell.field == Field::F31D6)
+    {
+        cell.rows = 8;
+        cell.cols = 8;
+        let fixture = scratch.path().join("fixture");
+        let quotient = scratch.path().join("quotient");
+        let tower = scratch.path().join("tower");
+        crate::write_fixture(cell, &fixture)?;
+        run_cell(cell, &fixture, &quotient, Some(1), Duration::ZERO)?;
+        run_cell_with_carrier(
+            cell,
+            &fixture,
+            &tower,
+            Some(1),
+            Duration::ZERO,
+            Carrier::Tower,
+        )?;
+        for file in Payload::for_cell(cell, &quotient)?.files() {
+            assert_eq!(
+                fs::read(quotient.join(&file))?,
+                fs::read(tower.join(file))?,
+                "{}",
+                cell.id()
+            );
+        }
+    }
+    Ok(())
+}
+
 struct Certification;
 impl FieldTask for Certification {
     type Output = (u64, Vec<u64>);
@@ -39,7 +73,8 @@ fn reducible_modulus_is_rejected_by_dispatch_certification() {
 }
 
 fn small_cells(field: Field) -> Vec<Cell> {
-    crate::cells()
+    Grid::for_field(field)
+        .cells()
         .into_iter()
         .filter(|c| c.field == field)
         .map(|mut c| {
@@ -158,12 +193,17 @@ impl FieldTask for OutputChecks {
             let fixture = root.path().join("fixture");
             let out = root.path().join("out");
             crate::write_fixture(cell, &fixture)?;
-            let inputs = load::<F>(cell, &fixture)?;
+            let inputs = load::<F>(cell, &fixture, CoordinateOrder::Power)?;
             let timing = run_cell(cell, &fixture, &out, Some(1), Duration::ZERO)?;
             assert_eq!(timing.cell, cell.id());
             assert_eq!(timing.calls, 1);
             assert_eq!(timing.ns_per_call, timing.total_ns as f64);
             assert_eq!(timing.workers, 1);
+            if Grid::for_field(cell.field) == Grid::OffGrid {
+                let routes = timing.routes.unwrap();
+                assert_eq!(routes.packed_power_table, Some(false));
+                assert_eq!(routes.panel.is_some(), cell.operation == Operation::Gemm);
+            }
             assert!(!out.join("output.json").exists());
             let op = cell.operation;
             if op == Operation::Ple {
@@ -298,6 +338,13 @@ fn degree5_all_output_contracts_round_trip() {
 }
 
 #[test]
+fn off_grid_output_contracts_round_trip() {
+    for &field in Field::OFF_GRID {
+        dispatch(field, OutputChecks(field)).unwrap();
+    }
+}
+
+#[test]
 fn fixture_reproducibility_digests_and_repetition() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cell = Cell {
@@ -366,7 +413,7 @@ impl FieldTask for EncodingCheck {
         let record = write_data(root.path(), "A", &Data::Dense(matrix.clone()), None)?;
         assert_eq!(fs::read(root.path().join("A.bin"))?, expected);
         assert_eq!(
-            *read_data::<F>(root.path(), &record, false)?.dense(),
+            *read_data::<F>(root.path(), &record, false, CoordinateOrder::Power)?.dense(),
             matrix
         );
         Ok(())
@@ -395,7 +442,7 @@ impl FieldTask for PermutationCheck {
             cols: 3,
             regime: Regime::FullRank,
         };
-        write_output(root.path(), result)?;
+        write_output(root.path(), result, CoordinateOrder::Power)?;
         let bytes = fs::read(root.path().join("P.bin"))?;
         let indices: Vec<_> = bytes
             .as_chunks::<8>()

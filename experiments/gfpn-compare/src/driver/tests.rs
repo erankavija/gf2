@@ -25,9 +25,13 @@ pub(super) struct Harness {
 }
 impl Harness {
     pub(super) fn new(operation: Operation) -> Self {
+        Self::for_field(operation, Field::F7D2)
+    }
+
+    fn for_field(operation: Operation, field: Field) -> Self {
         let root = tempfile::tempdir().unwrap();
         let cell = Cell {
-            field: Field::F7D2,
+            field,
             operation,
             rows: 4,
             cols: 4,
@@ -246,6 +250,64 @@ fn window_configuration_encoding_is_pinned() {
         digest,
         "\"31f213779e0aace9b039fb0910d9fd93e46ceb29ec0a9e68a5d9ae9caea0e1f5\""
     );
+}
+
+#[test]
+fn off_grid_selection_has_its_own_snapshot_and_configuration() {
+    let parse = |args: &[&str]| {
+        Request::parse(&args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>()).unwrap()
+    };
+    let frozen = parse(&["window", "baseline"]);
+    let off_grid = parse(&["window", "baseline", "--grid", "offgrid"]);
+    assert_eq!(frozen.selected, cells());
+    assert_eq!(off_grid.selected, crate::grid::off_grid_cells());
+    assert_eq!(off_grid.budgets, [Budget::OneCore]);
+    let root = Path::new("evidence");
+    assert_ne!(
+        frozen.snapshot.directory(root, frozen.grid),
+        off_grid.snapshot.directory(root, off_grid.grid)
+    );
+    let indication = parse(&["indicate", "31^6/gemm/n64"]);
+    assert_eq!(indication.grid, Grid::OffGrid);
+    assert_eq!(indication.selected, [find_cell("31^6/gemm/n64").unwrap()]);
+    assert!(Request::parse(
+        &["indicate", "31^6/gemm/n64", "--budget", "core-set"].map(String::from)
+    )
+    .is_err());
+
+    let cpus = CpuSet::parse("2,4-5").unwrap();
+    let frozen_config = configuration(&[], &cpus);
+    let off_grid_config = grid_configuration(&[], &cpus, Grid::OffGrid);
+    assert_eq!(
+        frozen_config["grid"],
+        serde_json::to_value(frozen.selected).unwrap()
+    );
+    assert_eq!(
+        off_grid_config["grid"],
+        serde_json::to_value(off_grid.selected).unwrap()
+    );
+}
+
+#[test]
+fn off_grid_tower_shares_reference_selection_and_denominator() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let quotient = h.stub("gf2", "good", &[1, 10]);
+    let mut tower = h.stub("gf2-tower", "good", &[1, 5]);
+    tower.reference = None;
+    let reference = h.stub("reference", "good", &[11_000_000_000, 20]);
+    let mut variants = h.configured_variants(quotient, reference, Some(vec![]));
+    assert_eq!(variants[1].command[1..], ["--carrier", "tower"]);
+    assert_eq!(variants[2].unavailable, None);
+    variants[1] = tower;
+    let unit = h.measure(variants);
+    assert!(unit.complete, "{unit:?}");
+    assert_eq!(completed_rounds(&unit), 5);
+    assert_eq!(
+        unit.denominator_arm,
+        Some(ArmName("reference/workers-1/variant-0".into()))
+    );
+    assert_eq!(unit.ratio, Some(0.5));
+    assert_eq!(unit.ratio_for(&ArmName("gf2-tower".into())), Some(0.25));
 }
 
 #[test]

@@ -218,14 +218,13 @@ int main(int argc, char **argv) {
         if (!strcmp(a.repr, "zech")) {
             /* The checking initializer tests primitivity, but throws on order
                overflow and cannot check the table allocation's size overflow. */
-            ulong q = 1;
-            for (size_t k = 0; k < a.degree; ++k) {
-                if (q > UWORD_MAX / a.p)
-                    return ineligible(&a, "Zech order exceeds FLINT limb bound");
-                q *= a.p;
-            }
+            uint64_t q = field_order_at_most(&a, UWORD_MAX);
+            if (!q)
+                return ineligible(&a, "Zech order exceeds FLINT limb bound");
             if (a.p > SIZE_MAX / sizeof(ulong) || q > (SIZE_MAX / sizeof(ulong) - a.p) / 2)
                 return ineligible(&a, "Zech tables exceed allocation size bound");
+            if (field_table_bytes(q, a.p, 3 * sizeof(ulong), sizeof(ulong)) > FIELD_TABLE_BUDGET)
+                return table_budget_ineligible(&a, "Zech", q, a.p, 3 * sizeof(ulong), sizeof(ulong));
             fq_zech_ctx_t ctx;
             if (!fq_zech_ctx_init_modulus_check(ctx, mod, "t"))
                 return ineligible(&a, "Zech context rejected nonprimitive modulus");

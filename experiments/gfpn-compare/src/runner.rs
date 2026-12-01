@@ -4,13 +4,16 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::panel_gemm::{
+    panel_route, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
+};
 use gf2_core::field::{ConstField, FieldIdentity, Permutation};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::fixture::load;
-use crate::grid::{dispatch, FieldTask};
-use crate::protocol::{write_payload, write_permutation, Data};
-use crate::{Cell, Operation, Result};
+use crate::grid::{certify_tower, dispatch, FieldTask, Grid, Tower};
+use crate::protocol::{write_payload, write_permutation, CoordinateOrder, Data};
+use crate::{Cell, Field, Operation, Result};
 
 /// Accumulated public-call time, excluding import, projection and output IO.
 #[derive(Clone, Debug, Serialize)]
@@ -25,6 +28,82 @@ pub struct Timing {
     pub ns_per_call: f64,
     /// Worker count applied by the Rayon pool executing the call.
     pub workers: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) routes: Option<Routes>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Routes {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    panel: Option<Panel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packed_power_table: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "algorithm", rename_all = "kebab-case")]
+enum Panel {
+    Generic,
+    Karatsuba { base_products: usize },
+    EvaluationInterpolation { base_products: usize },
+}
+
+impl Routes {
+    fn for_cell<F: ConstField + PanelCarrier>(cell: Cell) -> Self {
+        let witness = F::zero();
+        let panel = (cell.operation == Operation::Gemm).then(|| {
+            match panel_route(
+                &witness,
+                cell.rows,
+                cell.cols,
+                cell.cols,
+                PanelThreshold::Structural,
+            ) {
+                PanelRoute::Generic => Panel::Generic,
+                PanelRoute::Panels {
+                    algorithm: PanelAlgorithm::Karatsuba,
+                    base_products,
+                    ..
+                } => Panel::Karatsuba { base_products },
+                PanelRoute::Panels {
+                    algorithm: PanelAlgorithm::EvaluationInterpolation,
+                    base_products,
+                    ..
+                } => Panel::EvaluationInterpolation { base_products },
+            }
+        });
+        // These fields exceed the packed codec's order limit.
+        let packed_power_table = witness.small_field_coordinates().is_none().then_some(false);
+        Self {
+            panel,
+            packed_power_table,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Carrier {
+    Quotient,
+    Tower,
+}
+
+impl Carrier {
+    pub(crate) const TOWER_NAME: &'static str = "tower";
+
+    pub(crate) fn for_cell(cell: Cell) -> &'static [Self] {
+        if cell.field == Field::F31D6 {
+            &[Self::Quotient, Self::Tower]
+        } else {
+            &[Self::Quotient]
+        }
+    }
+
+    pub(crate) fn arm_name(self) -> &'static str {
+        match self {
+            Self::Quotient => "gf2",
+            Self::Tower => "gf2-tower",
+        }
+    }
 }
 
 enum Output<F: ConstField + FieldIdentity> {
@@ -116,17 +195,21 @@ fn call<F: ConstField + FieldIdentity>(
     Ok(result)
 }
 
-fn write_output<F: ConstField + FieldIdentity>(dir: &Path, output: Output<F>) -> Result<()> {
+fn write_output<F: ConstField + FieldIdentity>(
+    dir: &Path,
+    output: Output<F>,
+    order: CoordinateOrder,
+) -> Result<()> {
     fs::create_dir_all(dir)?;
     match output {
         Output::Data(name, data) => {
-            write_payload(dir, name, &data)?;
+            write_payload(dir, name, &data, order)?;
         }
         Output::Ple(p, l, e, rank) => {
             fs::write(dir.join("rank.txt"), format!("{rank}\n"))?;
             write_permutation(dir, p.indices())?;
-            write_payload(dir, "L", &Data::Dense(l))?;
-            write_payload(dir, "E", &Data::Dense(e))?;
+            write_payload(dir, "L", &Data::Dense(l), order)?;
+            write_payload(dir, "E", &Data::Dense(e), order)?;
         }
     }
     Ok(())
@@ -137,13 +220,14 @@ struct Run<'a> {
     fixture: &'a Path,
     out: &'a Path,
     minimum: Duration,
+    order: CoordinateOrder,
 }
 impl FieldTask for Run<'_> {
     type Output = Timing;
-    fn run<F: ConstField + FieldIdentity>(self) -> Result<Timing> {
-        let inputs = load::<F>(self.cell, self.fixture)?;
+    fn run<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Timing> {
+        let inputs = load::<F>(self.cell, self.fixture, self.order)?;
         let (output, mut total) = call(self.cell.operation, &inputs)?;
-        write_output(self.out, output)?;
+        write_output(self.out, output, self.order)?;
         let mut calls = 1;
         while total < self.minimum {
             let (output, elapsed) = call(self.cell.operation, &inputs)?;
@@ -151,12 +235,15 @@ impl FieldTask for Run<'_> {
             calls += 1;
             drop(output);
         }
+        let routes = (Grid::for_field(self.cell.field) == Grid::OffGrid)
+            .then(|| Routes::for_cell::<F>(self.cell));
         Ok(Timing {
             cell: self.cell.id(),
             workers: rayon::current_num_threads(),
             calls,
             total_ns: total.as_nanos(),
             ns_per_call: total.as_nanos() as f64 / calls as f64,
+            routes,
         })
     }
 }
@@ -179,16 +266,38 @@ pub fn run_cell(
     workers: Option<usize>,
     minimum: Duration,
 ) -> Result<Timing> {
+    run_cell_with_carrier(cell, fixture, out, workers, minimum, Carrier::Quotient)
+}
+
+pub(crate) fn run_cell_with_carrier(
+    cell: Cell,
+    fixture: &Path,
+    out: &Path,
+    workers: Option<usize>,
+    minimum: Duration,
+    carrier: Carrier,
+) -> Result<Timing> {
+    if !Carrier::for_cell(cell).contains(&carrier) {
+        return Err("tower carrier is available for 31^6".into());
+    }
     let run = || {
-        dispatch(
-            cell.field,
-            Run {
-                cell,
-                fixture,
-                out,
-                minimum,
+        let task = Run {
+            cell,
+            fixture,
+            out,
+            minimum,
+            order: match carrier {
+                Carrier::Quotient => CoordinateOrder::Power,
+                Carrier::Tower => CoordinateOrder::Tower,
             },
-        )
+        };
+        match carrier {
+            Carrier::Quotient => dispatch(cell.field, task),
+            Carrier::Tower => {
+                certify_tower()?;
+                task.run::<Tower>()
+            }
+        }
     };
     match workers {
         Some(0) => Err("workers must be positive".into()),

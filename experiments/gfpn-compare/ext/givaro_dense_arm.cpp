@@ -117,8 +117,11 @@ template <class F> int run(const arm_args &a, const F &field, bool classic, int 
 }
 
 template <class T> int table_run(const arm_args &a, bool classic, int workers) {
-    if (!dense_table_bound<T>(a))
+    uint64_t q = field_order_at_most(&a, Givaro::GFqDom<T>::maxCardinality());
+    if (!q)
         return ineligible(&a, "field order exceeds GFqDom::maxCardinality table bound");
+    if (field_table_bytes(q, a.p, 3 * sizeof(T), 3 * sizeof(T)) > FIELD_TABLE_BUDGET)
+        return table_budget_ineligible(&a, "GFqDom", q, a.p, 3 * sizeof(T), 3 * sizeof(T));
     std::unique_ptr<Givaro::GFqDom<T>> field;
     try {
         field = dense_table<T>(a);

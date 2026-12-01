@@ -5,7 +5,7 @@ use gf2_core::field::matrix::gemm;
 use gf2_core::field::{ConstField, FieldIdentity, Permutation};
 
 use crate::grid::{dispatch, FieldTask};
-use crate::protocol::{read_payload_words, Payload, Storage};
+use crate::protocol::{read_payload_words, CoordinateOrder, Payload, Storage};
 use crate::{Cell, Operation, Result};
 
 pub(super) enum Problem {
@@ -113,7 +113,7 @@ impl FieldTask for Validate<'_> {
             }
             previous = Some(pivot);
         }
-        let inputs = crate::fixture::load::<F>(self.cell, self.fixture)?;
+        let inputs = crate::fixture::load::<F>(self.cell, self.fixture, CoordinateOrder::Power)?;
         let p = Permutation::from_indices(indices.into_iter().map(|i| i as usize).collect());
         let reconstructed = p.apply(&gemm(l, e));
         if reconstructed != *inputs[0].dense() {

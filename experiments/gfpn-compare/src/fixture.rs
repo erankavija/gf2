@@ -9,7 +9,9 @@ use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::{ConstField, FieldIdentity};
 
 use crate::grid::{dispatch, FieldTask, InputKind};
-use crate::protocol::{matrix_values, read_data, write_data, Data, Manifest, Storage};
+use crate::protocol::{
+    matrix_values, read_data, write_data, CoordinateOrder, Data, Manifest, Storage,
+};
 use crate::{Cell, Regime, Result};
 
 pub(crate) fn operand_seed(cell: Cell, index: usize) -> u64 {
@@ -118,7 +120,11 @@ pub fn write_fixture(cell: Cell, dir: &Path) -> Result<Manifest> {
     dispatch(cell.field, WriteFixture { cell, dir })
 }
 
-pub(crate) fn load<F: ConstField + FieldIdentity>(cell: Cell, dir: &Path) -> Result<Vec<Data<F>>> {
+pub(crate) fn load<F: ConstField + FieldIdentity>(
+    cell: Cell,
+    dir: &Path,
+    order: CoordinateOrder,
+) -> Result<Vec<Data<F>>> {
     cell.validate()?;
     let manifest = Manifest::read(&dir.join("fixture.json"))?;
     let specs = cell.inputs();
@@ -161,7 +167,7 @@ pub(crate) fn load<F: ConstField + FieldIdentity>(cell: Cell, dir: &Path) -> Res
             {
                 return Err(format!("operand metadata mismatch: {}", spec.name).into());
             }
-            read_data(dir, record, spec.kind == InputKind::Vector)
+            read_data(dir, record, spec.kind == InputKind::Vector, order)
         })
         .collect()
 }

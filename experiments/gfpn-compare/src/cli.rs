@@ -4,7 +4,9 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::{cells, find_cell, run_cell, write_fixture, Budget, Cell, Field, Result};
+use crate::grid::Grid;
+use crate::runner::{run_cell_with_carrier, Carrier};
+use crate::{find_cell, write_fixture, Cell, Result};
 
 type Arguments = HashMap<String, OsString>;
 
@@ -55,6 +57,7 @@ pub fn fixture_main() -> Result<()> {
         "--list",
         "--list-json",
         "--list-markdown",
+        "--grid",
         "--cell",
         "--out",
     ])?;
@@ -64,28 +67,39 @@ pub fn fixture_main() -> Result<()> {
         || args.contains_key("--list-json")
         || args.contains_key("--list-markdown")
     {
-        if args.len() != 1 {
-            return Err("list mode takes no other options".into());
+        if args.len() != 1 + usize::from(args.contains_key("--grid")) {
+            return Err("list mode only accepts --grid frozen|offgrid".into());
         }
+        let grid = args
+            .get("--grid")
+            .map(|value| Grid::parse(value.to_str().ok_or("grid must be UTF-8")?))
+            .transpose()?
+            .unwrap_or_default();
         if args.contains_key("--list") {
-            for cell in cells() {
+            for cell in grid.cells() {
                 writeln!(out, "{}", cell.id())?;
             }
         } else if args.contains_key("--list-markdown") {
+            if grid == Grid::OffGrid {
+                return Err("the Markdown projection describes the frozen grid".into());
+            }
             write!(out, "{}", crate::grid::markdown())?;
         } else {
-            let grid = serde_json::json!({
-                "fields": Field::ALL.iter().map(|f| f.spec()).collect::<Vec<_>>(),
-                "budgets": Budget::ALL.iter().map(|b| serde_json::json!({"budget": b, "policy": b.description()})).collect::<Vec<_>>(),
-                "cells": cells().iter().map(|c| serde_json::json!({
+            let projection = serde_json::json!({
+                "fields": grid.fields().iter().map(|f| f.spec()).collect::<Vec<_>>(),
+                "budgets": grid.budgets().iter().map(|b| serde_json::json!({"budget": b, "policy": b.description()})).collect::<Vec<_>>(),
+                "cells": grid.cells().iter().map(|c| serde_json::json!({
                     "id": c.id(), "workload": c, "inputs": c.inputs(),
                     "output_contract": c.operation.output_contract(),
                 })).collect::<Vec<_>>(),
             });
-            serde_json::to_writer_pretty(&mut out, &grid)?;
+            serde_json::to_writer_pretty(&mut out, &projection)?;
             writeln!(out)?;
         }
     } else {
+        if args.contains_key("--grid") {
+            return Err("select a fixture by --cell ID".into());
+        }
         let manifest = write_fixture(selected(&args)?, Path::new(required(&args, "--out")?))?;
         serde_json::to_writer(&mut out, &manifest)?;
         writeln!(out)?;
@@ -96,6 +110,7 @@ pub fn fixture_main() -> Result<()> {
 /// Runs the gf2 arm CLI, returning argument, fixture or execution errors.
 /// Requires `--cell ID --fixture DIR --out DIR`; accepts positive `--workers N`
 /// and `--min-sample-ms MS` (default zero). Prints exactly one timing JSON line.
+/// `--carrier tower` selects the alternative carrier for the degree-six cell.
 pub fn gf2_arm_main() -> Result<()> {
     let args = arguments(&[
         "--cell",
@@ -103,17 +118,24 @@ pub fn gf2_arm_main() -> Result<()> {
         "--out",
         "--workers",
         "--min-sample-ms",
+        "--carrier",
     ])?;
     let workers = number(&args, "--workers")?
         .map(usize::try_from)
         .transpose()?;
     let minimum = Duration::from_millis(number(&args, "--min-sample-ms")?.unwrap_or(0));
-    let timing = run_cell(
+    let carrier = match args.get("--carrier") {
+        None => Carrier::Quotient,
+        Some(value) if value == Carrier::TOWER_NAME => Carrier::Tower,
+        _ => return Err("expected --carrier tower".into()),
+    };
+    let timing = run_cell_with_carrier(
         selected(&args)?,
         Path::new(required(&args, "--fixture")?),
         Path::new(required(&args, "--out")?),
         workers,
         minimum,
+        carrier,
     )?;
     let stdout = io::stdout();
     let mut out = stdout.lock();

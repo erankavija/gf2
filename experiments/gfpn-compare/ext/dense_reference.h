@@ -104,16 +104,6 @@ void dense_write(const LinBox::DenseMatrix<F> &m, const char *name, const arm_ar
     close_file(f);
 }
 
-template <class T> bool dense_table_bound(const arm_args &a) {
-    uint64_t q = 1, bound = Givaro::GFqDom<T>::maxCardinality();
-    for (size_t j = 0; j < a.degree; ++j) {
-        if (a.p > bound / q)
-            return false;
-        q *= a.p;
-    }
-    return q <= bound;
-}
-
 template <class T> std::unique_ptr<Givaro::GFqDom<T>> dense_table(const arm_args &a) {
     using F = Givaro::GFqDom<T>;
     std::vector<int64_t> modulus(a.modulus, a.modulus + a.degree + 1);
