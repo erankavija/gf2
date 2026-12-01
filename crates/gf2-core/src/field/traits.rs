@@ -354,11 +354,11 @@ pub trait FiniteField:
     /// all moduli. A nested or concurrent call that finds the slot borrowed
     /// uses a call-local workspace.
     ///
-    /// The idle limit defaults to the per-core share of the last-level cache.
-    /// [`crate::tuning::GemmSelectors::with_panel_workspace_retention_bytes`]
-    /// overrides it. Above the limit a product allocates per call. Zero
-    /// disables cross-call reuse. Total retained workspace storage is at most
-    /// the limit times the number of threads that have run panel products.
+    /// A retained workspace lets repeated products on a thread reuse their panel temporaries
+    /// without allocating. The idle limit defaults to the per-core share of the last-level
+    /// cache; [`crate::tuning::GemmSelectors::with_panel_workspace_retention_bytes`] overrides
+    /// it. Above the limit a product allocates per call, and zero disables cross-call reuse.
+    /// Retained storage is at most the limit times the threads that have run panel products.
     #[cfg(not(verify_lean))]
     fn with_panel_workspace<R>(
         product: impl FnOnce(&mut crate::field::panel_gemm::PanelWorkspace<Self>) -> R,
