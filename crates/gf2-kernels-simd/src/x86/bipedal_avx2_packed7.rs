@@ -1,62 +1,61 @@
-//! AVX2 batch entry points for the F_7 4-bit-packed encoding. One `u64` holds
-//! 16 F_7 elements in 4-bit slots, mapped through the scalar LUTs of
-//! [`crate::bipedal::packed7`]. All slices of one call share a length `n` with
-//! `n % 4 == 0`; `n = 0` is a no-op. The private helpers carry no
-//! `#[target_feature]` and are called only from the AVX2 entry points.
-
-use crate::bipedal::packed7::{binary7_op_word, neg7_word, ADD7_LUT, MUL7_LUT, SUB7_LUT};
+//! AVX2 nibble-shuffle operations on four packed F_7 words at a time.
 
 #[cfg(target_arch = "x86")]
 use core::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
-/// Apply a binary F_7 LUT op to 4 u64 words packed in one AVX2 register.
+const ADD: u8 = 0;
+const SUB: u8 = 1;
+const MUL: u8 = 2;
+
+/// Maps both nibbles of every byte and clears bytes containing invalid digits.
 ///
 /// # Safety
 ///
-/// AVX2 must be available at runtime (caller's precondition via inlining into
-/// a `#[target_feature(enable = "avx2")]` function).
-///
-/// `a` and `b` are values and `lut` a fixed-size array reference, so no
-/// pointer, length or aliasing condition applies.
-#[inline(always)]
-unsafe fn binary7_avx2_lane(a: __m256i, b: __m256i, lut: &[u8; 65536]) -> __m256i {
-    let a0 = _mm256_extract_epi64(a, 0) as u64;
-    let a1 = _mm256_extract_epi64(a, 1) as u64;
-    let a2 = _mm256_extract_epi64(a, 2) as u64;
-    let a3 = _mm256_extract_epi64(a, 3) as u64;
-    let b0 = _mm256_extract_epi64(b, 0) as u64;
-    let b1 = _mm256_extract_epi64(b, 1) as u64;
-    let b2 = _mm256_extract_epi64(b, 2) as u64;
-    let b3 = _mm256_extract_epi64(b, 3) as u64;
-    let r0 = binary7_op_word(a0, b0, lut) as i64;
-    let r1 = binary7_op_word(a1, b1, lut) as i64;
-    let r2 = binary7_op_word(a2, b2, lut) as i64;
-    let r3 = binary7_op_word(a3, b3, lut) as i64;
-    _mm256_set_epi64x(r3, r2, r1, r0)
+/// The host must support AVX2.
+#[target_feature(enable = "avx2")]
+fn nibble_bytes<const OP: u8>(a: __m256i, b: __m256i) -> __m256i {
+    let mask = _mm256_set1_epi8(15);
+    let al = _mm256_and_si256(a, mask);
+    let ah = _mm256_and_si256(_mm256_srli_epi16::<4>(a), mask);
+    let bl = _mm256_and_si256(b, mask);
+    let bh = _mm256_and_si256(_mm256_srli_epi16::<4>(b), mask);
+    let largest = _mm256_max_epu8(_mm256_max_epu8(al, ah), _mm256_max_epu8(bl, bh));
+    let valid = _mm256_cmpgt_epi8(_mm256_set1_epi8(7), largest);
+    let lo = nibble_op::<OP>(al, bl);
+    let hi = nibble_op::<OP>(ah, bh);
+    _mm256_and_si256(valid, _mm256_or_si256(lo, _mm256_slli_epi16::<4>(hi)))
 }
 
-/// Apply the F_7 neg op to 4 u64 words packed in one AVX2 register.
+/// Computes one field operation per byte lane.
 ///
 /// # Safety
 ///
-/// AVX2 must be available at runtime (caller's precondition via inlining into
-/// a `#[target_feature(enable = "avx2")]` function).
-///
-/// Every argument is a value, so no pointer, length or aliasing condition
-/// applies.
-#[inline(always)]
-unsafe fn neg7_avx2_lane(a: __m256i) -> __m256i {
-    let a0 = _mm256_extract_epi64(a, 0) as u64;
-    let a1 = _mm256_extract_epi64(a, 1) as u64;
-    let a2 = _mm256_extract_epi64(a, 2) as u64;
-    let a3 = _mm256_extract_epi64(a, 3) as u64;
-    let r0 = neg7_word(a0) as i64;
-    let r1 = neg7_word(a1) as i64;
-    let r2 = neg7_word(a2) as i64;
-    let r3 = neg7_word(a3) as i64;
-    _mm256_set_epi64x(r3, r2, r1, r0)
+/// The host must support AVX2.
+#[target_feature(enable = "avx2")]
+fn nibble_op<const OP: u8>(a: __m256i, b: __m256i) -> __m256i {
+    if OP == MUL {
+        // Base 3 generates the six nonzero residues. The sum of two logs is 0..=10.
+        let log = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+            0, 0, 2, 1, 4, 5, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ));
+        let exp = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+            1, 3, 2, 6, 4, 5, 1, 3, 2, 6, 4, 0, 0, 0, 0, 0,
+        ));
+        let sum = _mm256_add_epi8(_mm256_shuffle_epi8(log, a), _mm256_shuffle_epi8(log, b));
+        let nonzero = _mm256_cmpgt_epi8(_mm256_min_epu8(a, b), _mm256_setzero_si256());
+        return _mm256_and_si256(nonzero, _mm256_shuffle_epi8(exp, sum));
+    }
+    let reduce = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+        0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 5, 6, 0, 1,
+    ));
+    let sum = if OP == ADD {
+        _mm256_add_epi8(a, b)
+    } else {
+        _mm256_add_epi8(_mm256_sub_epi8(a, b), _mm256_set1_epi8(7))
+    };
+    _mm256_shuffle_epi8(reduce, sum)
 }
 
 /// # Safety
@@ -99,7 +98,7 @@ pub unsafe fn run_add7_batch(a: &[u64], b: &[u64], out: &mut [u64]) {
     while i < n {
         let va = load256(a, i);
         let vb = load256(b, i);
-        let vr = binary7_avx2_lane(va, vb, &ADD7_LUT);
+        let vr = nibble_bytes::<ADD>(va, vb);
         store256(out, i, vr);
         i += 4;
     }
@@ -125,7 +124,7 @@ pub unsafe fn run_sub7_batch(a: &[u64], b: &[u64], out: &mut [u64]) {
     while i < n {
         let va = load256(a, i);
         let vb = load256(b, i);
-        let vr = binary7_avx2_lane(va, vb, &SUB7_LUT);
+        let vr = nibble_bytes::<SUB>(va, vb);
         store256(out, i, vr);
         i += 4;
     }
@@ -151,7 +150,7 @@ pub unsafe fn run_mul7_batch(a: &[u64], b: &[u64], out: &mut [u64]) {
     while i < n {
         let va = load256(a, i);
         let vb = load256(b, i);
-        let vr = binary7_avx2_lane(va, vb, &MUL7_LUT);
+        let vr = nibble_bytes::<MUL>(va, vb);
         store256(out, i, vr);
         i += 4;
     }
@@ -173,7 +172,7 @@ pub unsafe fn run_neg7_batch(a: &[u64], out: &mut [u64]) {
     let mut i = 0usize;
     while i < n {
         let va = load256(a, i);
-        let vr = neg7_avx2_lane(va);
+        let vr = nibble_bytes::<SUB>(_mm256_setzero_si256(), va);
         store256(out, i, vr);
         i += 4;
     }
