@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::grid::Grid;
 use crate::runner::{run_cell_with_carrier, Carrier};
-use crate::{find_cell, write_fixture, Cell, Result};
+use crate::{find_cell, write_fixture, Budget, Cell, Result};
 
 type Arguments = HashMap<String, OsString>;
 
@@ -87,7 +87,7 @@ pub fn fixture_main() -> Result<()> {
         } else {
             let projection = serde_json::json!({
                 "fields": grid.fields().iter().map(|f| f.spec()).collect::<Vec<_>>(),
-                "budgets": grid.budgets().iter().map(|b| serde_json::json!({"budget": b, "policy": b.description()})).collect::<Vec<_>>(),
+                "budgets": Budget::ALL.iter().map(|b| serde_json::json!({"budget": b, "policy": b.description()})).collect::<Vec<_>>(),
                 "cells": grid.cells().iter().map(|c| serde_json::json!({
                     "id": c.id(), "workload": c, "inputs": c.inputs(),
                     "output_contract": c.operation.output_contract(),

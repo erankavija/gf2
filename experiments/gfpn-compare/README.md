@@ -211,10 +211,11 @@ those variants; gf2's name is `gf2`.
 
 ### Off-grid fields
 
-The off-grid selection implements @/issue/1ad745b2. The field table in
+The off-grid presentations come from @/issue/1ad745b2. The workload set
+implements @/issue/c86144aa. The field table in
 [`src/grid.rs`](src/grid.rs) records the low-first moduli, including the monic
 coefficient in the exported descriptors. Use `gfpn-fixture --list-json --grid offgrid`
-to inspect the presentations, workloads and budget.
+to inspect the presentations, workloads and budgets.
 
 | Field | gf2 carrier |
 |---|---|
@@ -232,8 +233,9 @@ In both arms the fixture and result use the degree-six power basis, with the
 tower coordinate of $x^i y^j$ in the slot for $z^{2j+i}$. The arm applies
 that permutation during import and export.
 
-Each field uses the one-core budget for `gemm/n64`, `gemm/n256`, `gemm/n1024`,
-`rref/n256-full-rank`, and `sparse-matvec/n65536-w8`.
+Each field uses the workload shapes in the frozen grid above plus
+`rref/n256-full-rank`, in both the one-core and core-set budgets. Both degree-six
+carriers run on every shape and budget with the same fixtures and references.
 
 ```sh
 experiments/gfpn-compare/run.sh indicate '31^6/gemm/n64'
@@ -244,6 +246,23 @@ target/release/gfpn-compare verify --grid offgrid --order 16
 Off-grid logs and scratch space use `<root>/offgrid/snapshots/<snapshot>/`.
 The driver offers each fixture to all installed reference configurations.
 Their `pairs` lists apply to the frozen grid.
+
+| Reference family | Operations offered off-grid, subject to the client checks |
+|---|---|
+| FLINT dense | Automatic selection serves every dense operation. Forced KS and classical serve `gemm`. |
+| NTL | `gemm`, `rref`, `inv`, `solve`. |
+| Givaro dense with FFLAS or LinBox | `gemm`. The GFqDom MatrixDomain configurations also serve `solve`. |
+| LinBox Toom-Cook | `gemm`, subject to the modular base, presentation and evaluation-point limits. |
+| LinBox sparse | `sparse-matvec`, `sparse-matmat`, `sparse-matmul` over GFqDom or Extension. |
+| FFLAS sparse | `sparse-matvec`, `sparse-matmat` over GFqDom. |
+| FLINT sparse fallback | `sparse-rref` through dense FLINT. |
+
+The clients report `ineligible` with a reason when the operation or field
+presentation is outside their support. See [dense reference builds](#dense-reference-builds-and-verification),
+[LinBox, Givaro and FFLAS dense arms](#linbox-givaro-and-fflas-dense-arms),
+and [sparse reference arms](#sparse-reference-arms) for the representation and
+table limits. A gf2 carrier failure appears in the unit's check record and
+causes `verify` to exit nonzero.
 
 The driver applies D-12 of @/issue/47c1538f per off-grid unit, which has one
 shape. The frozen grid's `pairs` apply the rule across shapes and keep a

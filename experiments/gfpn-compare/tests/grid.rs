@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use gfpn_compare::grid::off_grid_cells;
-use gfpn_compare::{cells, find_cell, Budget, Field, Operation, Regime};
+use gfpn_compare::{cells, find_cell, Budget, Field, Operation};
 
 #[test]
 fn frozen_cell_count_and_filter_independent_ids() {
@@ -54,30 +54,13 @@ fn frozen_moduli_and_right_operand_shapes() {
 }
 
 #[test]
-fn off_grid_fields_all_use_the_same_five_distinct_workloads() {
+fn off_grid_ids_are_unique_and_resolvable() {
     let frozen_ids: HashSet<_> = cells().into_iter().map(|cell| cell.id()).collect();
     let off_grid = off_grid_cells();
     let ids: HashSet<_> = off_grid.iter().map(|cell| cell.id()).collect();
     assert!(ids.is_disjoint(&frozen_ids));
     assert_eq!(ids.len(), off_grid.len());
-    assert_eq!(off_grid.len(), Field::OFF_GRID.len() * 5);
-    for &field in Field::OFF_GRID {
-        let workloads: Vec<_> = off_grid.iter().filter(|cell| cell.field == field).collect();
-        assert_eq!(
-            workloads
-                .iter()
-                .map(|cell| (cell.operation, cell.rows, cell.cols, cell.regime))
-                .collect::<Vec<_>>(),
-            [
-                (Operation::Gemm, 64, 64, Regime::DenseRandom),
-                (Operation::Gemm, 256, 256, Regime::DenseRandom),
-                (Operation::Gemm, 1024, 1024, Regime::DenseRandom),
-                (Operation::Rref, 256, 256, Regime::FullRank),
-                (Operation::SparseMatvec, 65536, 65536, Regime::RowWeight(8)),
-            ]
-        );
-        for cell in workloads {
-            assert_eq!(find_cell(&cell.id()), Some(*cell));
-        }
+    for cell in off_grid {
+        assert_eq!(find_cell(&cell.id()), Some(cell));
     }
 }

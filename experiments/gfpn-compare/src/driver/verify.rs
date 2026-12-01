@@ -289,6 +289,34 @@ pub(super) fn main(args: &[String]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::run_cell;
+
+    #[test]
+    fn tower_matches_quotient_contract_on_every_scaled_workload() -> Result<()> {
+        for (source, cell) in small_cells(16, Grid::OffGrid)?
+            .into_iter()
+            .filter(|(_, cell)| cell.field == crate::Field::F31D6)
+        {
+            let scratch = tempfile::tempdir()?;
+            let fixture = scratch.path().join("fixture");
+            let quotient = scratch.path().join("quotient");
+            let tower = scratch.path().join("tower");
+            write_fixture(cell, &fixture)?;
+            for check in [
+                check_gf2(Carrier::Quotient, cell, &fixture, &quotient, None),
+                check_gf2(Carrier::Tower, cell, &fixture, &tower, Some(&quotient)),
+            ] {
+                assert_eq!(
+                    check.outcome,
+                    Check::Eligible,
+                    "{} on {}",
+                    check.arm.0,
+                    source.id()
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn scaled_workloads_preserve_every_dense_source_and_regime() {
         assert!(small_cells(0, Grid::Frozen).is_err());

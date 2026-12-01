@@ -6,40 +6,6 @@ use gf2_core::field::FieldPoly;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::ConstQuotientConfig;
 
-#[test]
-fn tower_and_quotient_match_on_shared_fixtures() -> Result<()> {
-    let scratch = tempfile::tempdir()?;
-    for mut cell in crate::grid::off_grid_cells()
-        .into_iter()
-        .filter(|cell| cell.field == Field::F31D6)
-    {
-        cell.rows = 8;
-        cell.cols = 8;
-        let fixture = scratch.path().join("fixture");
-        let quotient = scratch.path().join("quotient");
-        let tower = scratch.path().join("tower");
-        crate::write_fixture(cell, &fixture)?;
-        run_cell(cell, &fixture, &quotient, Some(1), Duration::ZERO)?;
-        run_cell_with_carrier(
-            cell,
-            &fixture,
-            &tower,
-            Some(1),
-            Duration::ZERO,
-            Carrier::Tower,
-        )?;
-        for file in Payload::for_cell(cell, &quotient)?.files() {
-            assert_eq!(
-                fs::read(quotient.join(&file))?,
-                fs::read(tower.join(file))?,
-                "{}",
-                cell.id()
-            );
-        }
-    }
-    Ok(())
-}
-
 struct Certification;
 impl FieldTask for Certification {
     type Output = (u64, Vec<u64>);
