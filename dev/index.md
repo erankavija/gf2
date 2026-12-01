@@ -84,7 +84,10 @@ A branch catches up with `main` by rebasing. It follows these steps to land
 alone or joins a batch.
 
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
-   through `scripts/tracker-env` in the branch's worktree.
+   through `scripts/tracker-env` in the branch's worktree. For changes to the
+   Lean extraction inputs or outputs, run `./scripts/verify-lean.sh` on the
+   committed candidate tree before merging. The check compares a fresh
+   extraction with the commit and builds the proofs.
 2. `scripts/check-landing <issue> <tip>` verifies that every verdict counts
    for the tip and refuses a merge of `main`: any merge the tip reaches and
    `main` does not, through any parent, with a non-first parent reachable
