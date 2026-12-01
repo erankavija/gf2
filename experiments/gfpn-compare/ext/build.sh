@@ -2,7 +2,15 @@
 set -euo pipefail
 # GF2_REFERENCE_PREFIX names the FLINT/NTL installation to build against.
 : "${GF2_REFERENCE_PREFIX:?name the reference installation prefix}"
-if [[ $# != 1 ]]; then echo "usage: GF2_REFERENCE_PREFIX=<install-prefix> $0 <out-dir>" >&2; exit 1; fi
+flint_only=false
+if [[ ${1:-} == --flint-only ]]; then
+    flint_only=true
+    shift
+fi
+if [[ $# != 1 ]]; then
+    echo "usage: GF2_REFERENCE_PREFIX=<install-prefix> $0 [--flint-only] <out-dir>" >&2
+    exit 1
+fi
 prefix=$(realpath "$GF2_REFERENCE_PREFIX")
 system_prefix=$(realpath "$(pkg-config --variable=prefix flint)")
 mkdir -p "$1"
@@ -13,6 +21,7 @@ flags=(-O3 -march=native -Wall -Wextra -L"$prefix/lib" -Wl,-rpath,"$prefix/lib")
 # directory with -isystem changes include_next ordering in C++ headers.
 if [[ "$prefix" != "$system_prefix" ]]; then flags+=(-isystem "$prefix/include"); fi
 "${CC:-cc}" -std=c11 "${flags[@]}" "$source_dir/flint_arm.c" -lflint -lmpfr -lgmp -lpthread -o "$out/flint_arm"
+if [[ $flint_only == true ]]; then exit 0; fi
 "${CXX:-c++}" -std=c++17 "${flags[@]}" "$source_dir/ntl_arm.cpp" -lntl -lgmp -lpthread -o "$out/ntl_arm"
 
 # Dense LinBox/Givaro/FFLAS arms (system packages only).
