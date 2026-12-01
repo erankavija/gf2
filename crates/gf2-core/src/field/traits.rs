@@ -462,14 +462,15 @@ pub trait FiniteField:
         false
     }
 
-    /// Hook that packs the row-major `m × k` matrix `a` once and returns a
+    /// Packs the row-major `m × k` matrix `a` once and returns a
     /// handle for repeated matrix-vector products; `None` (the default)
     /// means the field has no packed path. The handle owns its packed copy
-    /// and lives as long as `Self` does.
+    /// and lives as long as `Self` does. The caller supplies exactly `m * k`
+    /// entries. Use [`crate::field::matrix::PackedMatvec::matvec_with_route`]
+    /// to select an alternate packed route when the handle supports it.
     /// The handle stays on the calling thread: it is not `Send`, because a
     /// carrier's handle holds field elements, and `FiniteField` carriers do
     /// not require `Send`.
-    #[doc(hidden)]
     #[inline]
     fn try_prepack_matvec<'a>(
         a: &[Self],

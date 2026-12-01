@@ -6,6 +6,9 @@
 //! declines and callers fall back to their scalar path.
 
 #[cfg(any(feature = "simd", feature = "test-support"))]
+#[cfg(feature = "simd")]
+use crate::field::matrix::PackedMatvecRoute;
+
 use super::montgomery::MontConsts;
 #[cfg(feature = "simd")]
 use super::use_specialized_storage;
@@ -1993,10 +1996,15 @@ impl<const P: u64> PackedFpMatrix<P> {
     /// Computes `y = A · x` using the pre-packed matrix. Writes into
     /// `out` (length `m`).
     pub(crate) fn matvec_packed(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
-        self.matvec_impl::<true>(x, out);
+        self.matvec_impl::<true>(x, out, PackedMatvecRoute::Auto);
     }
 
-    fn matvec_impl<const ROW_PANELS: bool>(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
+    fn matvec_impl<const REUSABLE: bool>(
+        &self,
+        x: &[Fp<P>],
+        out: &mut [Fp<P>],
+        route: PackedMatvecRoute,
+    ) {
         match self {
             PackedFpMatrix::Small {
                 data,
@@ -2028,7 +2036,7 @@ impl<const P: u64> PackedFpMatrix<P> {
             PackedFpMatrix::Medium { data, m, k, fns } => {
                 debug_assert_eq!(x.len(), *k);
                 debug_assert_eq!(out.len(), *m);
-                if !ROW_PANELS {
+                if !REUSABLE {
                     let packed: Vec<_> = x.iter().map(|v| v.raw_storage() as u16).collect();
                     medium_matvec_dots(data, &packed, out, fns.batch_dot_fn);
                     return;
@@ -2036,7 +2044,14 @@ impl<const P: u64> PackedFpMatrix<P> {
                 MEDIUM_A_SCRATCH.with_borrow_mut(|packed| {
                     packed.clear();
                     packed.extend(x.iter().map(|v| v.raw_storage() as u16));
-                    if *m < gf2_kernels_simd::fp_medium::MEDIUM_ROW_PANEL_ROWS {
+                    let row_panel = match route {
+                        PackedMatvecRoute::Auto => {
+                            *m >= gf2_kernels_simd::fp_medium::MEDIUM_ROW_PANEL_ROWS
+                        }
+                        PackedMatvecRoute::PerRow => false,
+                        PackedMatvecRoute::RowPanel => true,
+                    };
+                    if !row_panel {
                         medium_matvec_dots(data, packed, out, fns.batch_dot_fn);
                         return;
                     }
@@ -2076,6 +2091,14 @@ fn medium_matvec_redc<const P: u64>(sum: u32) -> Fp<P> {
 impl<const P: u64> crate::field::matrix::PackedMatvec<Fp<P>> for PackedFpMatrix<P> {
     fn matvec(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
         self.matvec_packed(x, out);
+    }
+
+    fn matvec_with_route(&self, x: &[Fp<P>], out: &mut [Fp<P>], route: PackedMatvecRoute) -> bool {
+        if route == PackedMatvecRoute::PerRow && matches!(self, Self::Small { .. }) {
+            return false;
+        }
+        self.matvec_impl::<true>(x, out, route);
+        true
     }
 }
 
@@ -2118,7 +2141,7 @@ pub(crate) fn fp_try_matvec<const P: u64>(
         return false;
     };
     // The packing-inclusive one-shot path uses individual medium-prime dots.
-    packed.matvec_impl::<false>(x, out);
+    packed.matvec_impl::<false>(x, out, PackedMatvecRoute::PerRow);
     true
 }
 
@@ -3090,7 +3113,11 @@ mod tests {
     }
 
     fn check_prepack_matvec<const P: u64>(lens: &[usize]) {
-        use crate::field::{matrix::FieldMatrix, vec::FieldVec, FiniteField};
+        use crate::field::{
+            matrix::{FieldMatrix, PackedMatvecRoute},
+            vec::FieldVec,
+            FiniteField,
+        };
 
         for &k in lens {
             for &m in lens {
@@ -3116,6 +3143,25 @@ mod tests {
                         let mut actual = vec![Fp::new(P - 1); m];
                         packed.matvec(x.as_slice(), &mut actual);
                         assert_eq!(actual, expected, "prepacked P={P} m={m} k={k}");
+                        for route in [
+                            PackedMatvecRoute::Auto,
+                            PackedMatvecRoute::PerRow,
+                            PackedMatvecRoute::RowPanel,
+                        ] {
+                            actual.fill(Fp::new(P - 1));
+                            let supported =
+                                packed.matvec_with_route(x.as_slice(), &mut actual, route);
+                            if P <= 251 && route == PackedMatvecRoute::PerRow {
+                                assert!(!supported);
+                                assert_eq!(actual, vec![Fp::new(P - 1); m]);
+                            } else {
+                                assert!(supported);
+                                assert_eq!(
+                                    actual, expected,
+                                    "prepacked {route:?} P={P} m={m} k={k}"
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -3136,6 +3182,7 @@ mod tests {
     #[cfg(feature = "simd")]
     #[test]
     fn medium_matvec_uses_panels_only_for_reusable_full_row_groups() {
+        use crate::field::matrix::{PackedMatvec, PackedMatvecRoute};
         use gf2_kernels_simd::fp_medium::{MediumPrimeFns, MEDIUM_ROW_PANEL_ROWS};
         use std::sync::OnceLock;
 
@@ -3164,15 +3211,22 @@ mod tests {
             };
             let dot = medium_matvec_redc(1);
             let mut out = vec![Fp::new(0); m];
-            packed.matvec_impl::<false>(&x, &mut out);
+            packed.matvec_impl::<false>(&x, &mut out, PackedMatvecRoute::PerRow);
             assert_eq!(out, vec![dot; m], "one-shot m={m}");
-            packed.matvec_packed(&x, &mut out);
+            let handle: &dyn PackedMatvec<Fp<257>> = &packed;
+            handle.matvec(&x, &mut out);
             let value = if m < MEDIUM_ROW_PANEL_ROWS {
                 dot
             } else {
                 Fp::new(0)
             };
             assert_eq!(out, vec![value; m], "reusable m={m}");
+            assert!(handle.matvec_with_route(&x, &mut out, PackedMatvecRoute::Auto));
+            assert_eq!(out, vec![value; m], "explicit auto m={m}");
+            assert!(handle.matvec_with_route(&x, &mut out, PackedMatvecRoute::PerRow));
+            assert_eq!(out, vec![dot; m], "forced per-row m={m}");
+            assert!(handle.matvec_with_route(&x, &mut out, PackedMatvecRoute::RowPanel));
+            assert_eq!(out, vec![Fp::new(0); m], "forced row-panel m={m}");
         }
     }
 

@@ -47,14 +47,40 @@ pub trait BasisReducer<F: FiniteField> {
     }
 }
 
+/// Route for a reusable packed matrix-vector product.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackedMatvecRoute {
+    /// Choose the packed implementation's default route.
+    Auto,
+    /// Compute one packed dot product per row.
+    PerRow,
+    /// Use the row-panel kernel. Partial panels or rows beyond the kernel's
+    /// accumulation bound may still use individual dots.
+    RowPanel,
+}
+
 /// A matrix packed once for the repeated matvec products of
-/// `cyclic_decomposition` and `wiedemann_minpoly_attempt`. A field without
-/// one returns `None` from `try_prepack_matvec`.
+/// `cyclic_decomposition` and `wiedemann_minpoly_attempt`. Obtain a handle
+/// from [`FiniteField::try_prepack_matvec`].
 pub trait PackedMatvec<F: FiniteField> {
     /// Computes `out = A · x` using the pre-packed matrix. The caller
     /// guarantees `x.len() == k` and `out.len() == m` where `m, k` were
     /// the shape passed to `try_prepack_matvec`.
     fn matvec(&self, x: &[F], out: &mut [F]);
+
+    /// Computes [`Self::matvec`] with a caller-selected packed route.
+    /// Returns `false` and leaves `out` untouched if the handle cannot use
+    /// the requested route. [`PackedMatvecRoute::Auto`] is always available.
+    /// The caller supplies the same slice lengths as for [`Self::matvec`].
+    #[must_use]
+    fn matvec_with_route(&self, x: &[F], out: &mut [F], route: PackedMatvecRoute) -> bool {
+        if route == PackedMatvecRoute::Auto {
+            self.matvec(x, out);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// Packed arithmetic for the chain polynomials of `cyclic_decomposition`,
