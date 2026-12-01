@@ -254,6 +254,27 @@ impl FieldTask for OutputChecks {
                     }
                     assert_eq!(a.rank(), r.rank());
                     assert_eq!(stacked.rank(), a.rank());
+                    if op == Rref {
+                        let rank = fs::read_to_string(out.join("rank.txt"))?
+                            .trim()
+                            .parse::<usize>()?;
+                        assert_eq!(rank, r.rank());
+                        let transform_out = root.path().join("transform");
+                        let timing = run_cell_variant(
+                            cell,
+                            &fixture,
+                            &transform_out,
+                            Some(1),
+                            Duration::ZERO,
+                            Carrier::Quotient,
+                            RrefMode::WithTransform,
+                        )?;
+                        assert_eq!(timing.calls, 1);
+                        assert_eq!(
+                            fs::read(out.join("R.bin"))?,
+                            fs::read(transform_out.join("R.bin"))?
+                        );
+                    }
                 }
                 Charpoly | Minpoly => {
                     let coefficients = result.vector();
@@ -400,7 +421,7 @@ impl FieldTask for PermutationCheck {
         let root = tempfile::tempdir()?;
         let a = Permutation::from_indices(vec![1, 2, 0]).apply(&FieldMatrix::<F>::identity(3));
         let inputs = vec![Data::Dense(a.clone())];
-        let (result, _) = call(Operation::Ple, &inputs)?;
+        let (result, _) = call(Operation::Ple, &inputs, RrefMode::Reduced)?;
         let cell = Cell {
             field: Field::F7D2,
             operation: Operation::Ple,

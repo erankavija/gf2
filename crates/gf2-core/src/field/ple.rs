@@ -853,17 +853,25 @@ impl<F: FiniteField> FieldMatrix<F> {
             let e = zero_matrix_like(0, n, self);
             return (Permutation::identity(m), l, e, 0);
         }
-        let mut working = self.clone();
-        let mut perm: Vec<usize> = (0..m).collect();
-        let max_rank = m.min(n);
-        let mut pivot_cols: Vec<usize> = Vec::with_capacity(max_rank);
-        let rank = ple_in_place::<F, O>(working.submat_mut(.., ..), &mut perm, &mut pivot_cols);
+        let (working, perm, pivot_cols) = self.ple_compact::<O>();
+        let rank = pivot_cols.len();
         let (l, e) = split_compact(&working, rank, &pivot_cols);
         // The recursion's `perm` is the destination → source map: applying
         // it to `self` row-wise gives the matrix that decomposes as L · E.
         // The contract `P · L · E = self` requires the inverse permutation.
         let inverse_perm = invert_perm(&perm);
         (Permutation::from_indices(inverse_perm), l, e, rank)
+    }
+
+    #[inline]
+    fn ple_compact<O: ObservationPolicy>(&self) -> (Self, Vec<usize>, Vec<usize>) {
+        let (m, n) = self.shape();
+        let mut working = self.clone();
+        let mut perm: Vec<usize> = (0..m).collect();
+        let mut pivot_cols = Vec::with_capacity(m.min(n));
+        let rank = ple_in_place::<F, O>(working.submat_mut(.., ..), &mut perm, &mut pivot_cols);
+        debug_assert_eq!(pivot_cols.len(), rank);
+        (working, perm, pivot_cols)
     }
 
     /// Row-echelon form with its transform: returns `(X, E)` with
@@ -952,9 +960,74 @@ impl<F: FiniteField> FieldMatrix<F> {
         (p, x, e_full)
     }
 
-    /// Reduced row-echelon form with its transform: returns `(X, R)` with
+    /// Returns the canonical reduced row-echelon form and rank as `(R, rank)`.
+    ///
+    /// Uses the blocked PLE route and thresholds of [`ple`](Self::ple), then
+    /// solves the upper-triangular pivot block over the free columns and
+    /// sets the pivot columns to identity columns. Empty inputs retain their
+    /// shape and have rank zero.
+    ///
+    /// # Complexity
+    ///
+    /// `O(m · n · r)` field operations for PLE and `O(r² · (n − r))` for the
+    /// triangular solve, where `r = rank(self)`.
+    pub fn rref(&self) -> (FieldMatrix<F>, usize) {
+        let (m, n) = self.shape();
+        if m == 0 || n == 0 {
+            return (self.clone(), 0);
+        }
+
+        let (mut working, _, pivot_cols) = self.ple_compact::<RecordObservations>();
+        let rank = pivot_cols.len();
+        if rank == 0 {
+            return (working, 0);
+        }
+
+        let zero = self.get(0, 0).zero_like();
+        if rank < n {
+            let mut upper = Self::new(rank, rank, zero.clone());
+            for i in 0..rank {
+                for (value, &j) in upper.row_mut(i)[i..].iter_mut().zip(&pivot_cols[i..]) {
+                    *value = working.row(i)[j].clone();
+                }
+            }
+            if pivot_cols[rank - 1] == rank - 1 {
+                trsm_upper(upper.submat(.., ..), working.submat_mut(..rank, rank..));
+            } else {
+                let mut pivots = pivot_cols.iter().copied().peekable();
+                let free_cols: Vec<_> = (0..n).filter(|j| pivots.next_if_eq(j).is_none()).collect();
+                let mut free =
+                    materialise_block_at_cols(&working.submat(.., ..), 0, &free_cols, rank);
+                trsm_upper(upper.submat(.., ..), free.submat_mut(.., ..));
+                for i in 0..rank {
+                    let row = working.row_mut(i);
+                    for (&j, value) in free_cols.iter().zip(free.row(i)) {
+                        row[j] = value.clone();
+                    }
+                }
+            }
+        }
+
+        let one = zero.one_like();
+        let (top, bottom) = working.as_data_mut_slice().split_at_mut(rank * n);
+        bottom.fill(zero.clone());
+        for (row, &pivot) in top.chunks_exact_mut(n).zip(&pivot_cols) {
+            for &j in &pivot_cols {
+                row[j] = zero.clone();
+            }
+            row[pivot] = one.clone();
+        }
+        (working, rank)
+    }
+
+    /// Reduced row-echelon form with its transform. Returns `(X, R)` with
     /// `X · self = R` and `R` in RREF (`@/citation/DumasPernet2012` §2.2,
-    /// alg. 2.7).
+    /// alg. 2.7). The transform `X` is nonsingular and `m × m`.
+    ///
+    /// A lower-triangular solve builds the echelon transform. Below the
+    /// [`back_sub_route`] threshold, scalar row operations reduce both
+    /// matrices. From the threshold on `max(m, n)`, a blocked upper-triangular
+    /// solve reduces the free columns and active transform columns.
     ///
     /// # Panics
     ///
@@ -964,7 +1037,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// `O(m · n · min(m, n) + m² · (r + 1))` field operations, where
     /// `r = rank(self)`.
-    pub fn rref(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
+    pub fn rref_with_transform(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
         let (m, n) = self.shape();
         if m == 0 || n == 0 {
             return self.row_echelon();
@@ -999,9 +1072,9 @@ impl<F: FiniteField> FieldMatrix<F> {
         for &(pi, pc) in &pivots {
             let pivot_val = e.get(pi, pc);
             if pivot_val != one {
-                let inv = pivot_val
-                    .inv()
-                    .unwrap_or_else(|| panic!("rref: pivot at ({}, {}) failed to invert", pi, pc));
+                let inv = pivot_val.inv().unwrap_or_else(|| {
+                    panic!("rref_with_transform: pivot at ({pi}, {pc}) failed to invert")
+                });
                 for j in 0..n {
                     let v = e.get(pi, j) * inv.clone();
                     e.set(pi, j, v);
@@ -1079,30 +1152,21 @@ impl<F: FiniteField> FieldMatrix<F> {
             }
             return basis;
         }
-        let (_x, r) = self.rref();
+        let (r, rank) = self.rref();
         let zero = self.get(0, 0).zero_like();
         let one = zero.one_like();
 
-        let mut pivot_cols: Vec<usize> = Vec::new();
-        let mut last: isize = -1;
-        for i in 0..m {
-            let start = (last + 1).max(0) as usize;
-            let mut found: Option<usize> = None;
-            for j in start..n {
-                if r.get(i, j) != zero {
-                    found = Some(j);
-                    break;
-                }
-            }
-            if let Some(p) = found {
-                pivot_cols.push(p);
-                last = p as isize;
-            } else {
-                break;
-            }
+        let mut pivot_cols = Vec::with_capacity(rank);
+        let mut start = 0;
+        for i in 0..rank {
+            let pivot = (start..n)
+                .find(|&j| r.get(i, j) != zero)
+                .expect("RREF pivot row must have a leading entry");
+            pivot_cols.push(pivot);
+            start = pivot + 1;
         }
         let pivot_set: std::collections::HashSet<usize> = pivot_cols.iter().copied().collect();
-        let mut basis = Vec::with_capacity(n - pivot_cols.len());
+        let mut basis = Vec::with_capacity(n - rank);
         for f in 0..n {
             if pivot_set.contains(&f) {
                 continue;
@@ -1151,11 +1215,11 @@ fn invert_perm(perm: &[usize]) -> Vec<usize> {
 }
 
 /// Conservative default for `ple.blocked_back_sub_min_dim()`: the `max(m, n)`
-/// below which `try_blocked_back_sub` returns `false` and `rref` runs its
-/// scalar loop.
+/// below which `try_blocked_back_sub` returns `false` and
+/// `rref_with_transform` runs its scalar loop.
 pub(crate) const BLOCKED_BACK_SUB_MIN_DIM: usize = 128;
 
-/// The selected arm of [`FieldMatrix::rref`]'s back-substitution.
+/// The selected arm of [`FieldMatrix::rref_with_transform`]'s back-substitution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackSubRoute {
     /// Eliminate the pivot columns with the row-by-row scalar loop.
@@ -1164,7 +1228,7 @@ pub enum BackSubRoute {
     Blocked,
 }
 
-/// Reports the [`FieldMatrix::rref`] back-substitution arm for a matrix
+/// Reports the [`FieldMatrix::rref_with_transform`] back-substitution arm for a matrix
 /// shape.
 ///
 /// The comparison uses the active `ple.blocked_back_sub_min_dim()` profile
@@ -1184,7 +1248,7 @@ fn back_sub_route_resolved(blocked_back_sub_min_dim: usize, m: usize, n: usize) 
     }
 }
 
-/// Blocked back-substitution for [`FieldMatrix::rref`] on the echelon pair
+/// Blocked back-substitution for [`FieldMatrix::rref_with_transform`] on the echelon pair
 /// `(x, e)` with the `(pivot_row, pivot_col)` list `pivots`. Its pivot rows
 /// are the leading rows of `e`; `x` holds the active transform columns.
 ///
@@ -1231,7 +1295,10 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
         let pivot_val = e.get(pi, pc);
         if pivot_val != one {
             let inv = pivot_val.inv().unwrap_or_else(|| {
-                panic!("rref blocked: pivot at ({}, {}) not invertible", pi, pc)
+                panic!(
+                    "rref_with_transform blocked: pivot at ({}, {}) not invertible",
+                    pi, pc
+                )
             });
             for j in 0..n {
                 let v = e.get(pi, j) * inv.clone();
@@ -1540,7 +1607,7 @@ mod tests {
     }
 
     fn check_rref<F: FiniteField>(a: &FieldMatrix<F>) {
-        let (x, r) = a.rref();
+        let (x, r) = a.rref_with_transform();
         let xa = gemm(&x, a);
         assert_eq!(xa, r, "X · A != R");
         let zero = a.get(0, 0).zero_like();
@@ -1651,7 +1718,7 @@ mod tests {
     /// equal to the textbook Gauss-Jordan oracle.
     #[cfg(test)]
     fn check_canonical_rref_fp<const P: u64>(a: &FieldMatrix<Fp<P>>) {
-        let (_x, got) = a.rref();
+        let (got, _) = a.rref();
         let expected = direct_rref_oracle_fp(a);
         assert_eq!(
             got,
@@ -1668,7 +1735,7 @@ mod tests {
     fn test_rref_canonical_15x17_gf7_seed1_structural_correctness() {
         let a = dense_random_fp_seeded::<7>(15, 17, 0.05, 1);
         check_canonical_rref_fp(&a);
-        let (_x, got) = a.rref();
+        let (got, _) = a.rref();
         assert_eq!(
             a.rank(),
             pivot_cols_of_rref(&got).len(),
@@ -1689,7 +1756,7 @@ mod tests {
         for &(seed, rows, cols, density, expected_pivots) in cells {
             let a = dense_random_fp_seeded::<7>(rows, cols, density, seed ^ 0xF1AB_CAFE);
             check_canonical_rref_fp(&a);
-            let (_x, got) = a.rref();
+            let (got, _) = a.rref();
             let got_pivots = pivot_cols_of_rref(&got);
             assert_eq!(
                 got_pivots, expected_pivots,
@@ -1708,7 +1775,7 @@ mod tests {
             for &(rows, cols) in SHAPES {
                 for &density in DENSITIES {
                     let a = dense_random_fp_seeded::<7>(rows, cols, density, seed ^ 0xF1AB_CAFE);
-                    let (_x, got) = a.rref();
+                    let (got, _) = a.rref();
                     let expected = direct_rref_oracle_fp(&a);
                     if got != expected {
                         divergent += 1;
@@ -1748,7 +1815,7 @@ mod tests {
                 a7.rank() < rows.min(cols),
                 "product matrix should have rank < min(rows,cols)"
             );
-            let (_x, got) = a7.rref();
+            let (got, _) = a7.rref();
             let expected = direct_rref_oracle_fp(&a7);
             proptest::prop_assert_eq!(
                 got, expected,
@@ -1758,7 +1825,7 @@ mod tests {
             let f251 = random_fp::<251>(rows, rank, seed.wrapping_add(2));
             let g251 = random_fp::<251>(rank, cols, seed.wrapping_add(3));
             let a251 = gemm(&f251, &g251);
-            let (_x2, got2) = a251.rref();
+            let (got2, _) = a251.rref();
             let expected2 = direct_rref_oracle_fp(&a251);
             proptest::prop_assert_eq!(
                 got2, expected2,
@@ -2009,7 +2076,8 @@ mod tests {
                 );
             }
         }
-        let (_x2, e2) = a.rref();
+        let (e2, rank) = a.rref();
+        assert_eq!(rank, 0);
         assert_eq!(e2.shape(), (4, 0));
         // rank == 0 == min(4, 0).
         let lu = a.lu();
@@ -2110,14 +2178,14 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_rref_allocation_budget_n64_fp_m31() {
+    fn test_rref_with_transform_allocation_budget_n64_fp_m31() {
         let a = random_fp::<MERSENNE_31>(64, 64, 0xC3FC);
         reset_fieldmatrix_new_count();
-        let _ = a.rref();
+        let _ = a.rref_with_transform();
         let allocs = fieldmatrix_new_count();
         assert_eq!(
-            allocs, EXPECTED_RREF_N64,
-            "rref(64×64) allocs should be exactly {EXPECTED_RREF_N64}; got {allocs}"
+            allocs, EXPECTED_RREF_WITH_TRANSFORM_N64,
+            "rref_with_transform(64×64) allocs should be exactly {EXPECTED_RREF_WITH_TRANSFORM_N64}; got {allocs}"
         );
     }
 
@@ -2140,9 +2208,9 @@ mod tests {
     const EXPECTED_PLE_N64: u64 = 264;
     const EXPECTED_PLE_N1024: u64 = 4736;
     const EXPECTED_ROW_ECHELON_N64: u64 = 280;
-    // Below `BLOCKED_BACK_SUB_MIN_DIM`, `rref` runs the scalar loop and
+    // Below `BLOCKED_BACK_SUB_MIN_DIM`, `rref_with_transform` runs the scalar loop and
     // allocates what `row_echelon` does.
-    const EXPECTED_RREF_N64: u64 = 280;
+    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = 280;
     const EXPECTED_LU_N64: u64 = 264;
 
     // Word boundaries (0, 1, 63, 64, 65) and the 16-byte AVX2 boundary
@@ -2339,9 +2407,9 @@ mod tests {
         eprintln!("--- echelon-sweep END ---");
     }
 
-    /// `rref` with scalar back-substitution only: the reference the blocked
+    /// `rref_with_transform` with scalar back-substitution only: the reference the blocked
     /// path is timed against.
-    fn rref_scalar_state_a<const P: u64>(
+    fn rref_with_transform_scalar_state_a<const P: u64>(
         a: &FieldMatrix<Fp<P>>,
     ) -> (FieldMatrix<Fp<P>>, FieldMatrix<Fp<P>>) {
         let (m, n) = a.shape();
@@ -2374,9 +2442,9 @@ mod tests {
         for &(pi, pc) in &pivots {
             let pivot_val = e.get(pi, pc);
             if pivot_val != one {
-                let inv = pivot_val
-                    .inv()
-                    .unwrap_or_else(|| panic!("rref: pivot at ({pi}, {pc}) failed to invert"));
+                let inv = pivot_val.inv().unwrap_or_else(|| {
+                    panic!("rref_with_transform: pivot at ({pi}, {pc}) failed to invert")
+                });
                 for j in 0..n {
                     let v = e.get(pi, j) * inv;
                     e.set(pi, j, v);
@@ -2407,7 +2475,7 @@ mod tests {
         (x, e)
     }
 
-    /// Times scalar (`rref_A`) and blocked (`rref_B`) back-substitution on
+    /// Times scalar (`rref_with_transform_A`) and blocked (`rref_with_transform_B`) back-substitution on
     /// one matrix; returns `(median_a_ns, median_b_ns)` and emits one CSV
     /// line per trial to stderr.
     fn measure_rref_paired_cell<const P: u64>(n: usize, regime: &str, field: &str) -> (u128, u128) {
@@ -2424,24 +2492,24 @@ mod tests {
             random_fp::<P>(n, n, seed)
         };
         for _ in 0..3 {
-            let _ = rref_scalar_state_a::<P>(&a);
-            let _ = a.rref();
+            let _ = rref_with_transform_scalar_state_a::<P>(&a);
+            let _ = a.rref_with_transform();
         }
         let mut samples_a: Vec<u128> = Vec::new();
         let mut samples_b: Vec<u128> = Vec::new();
         // Interleave A/B trials to share the same thermal/frequency state.
         for trial in 1..=10 {
             let t0 = std::time::Instant::now();
-            let _ = rref_scalar_state_a::<P>(&a);
+            let _ = rref_with_transform_scalar_state_a::<P>(&a);
             let ns_a = t0.elapsed().as_nanos();
             samples_a.push(ns_a);
-            eprintln!("rref_A,{field},{n},{regime},{trial},{ns_a},");
+            eprintln!("rref_with_transform_A,{field},{n},{regime},{trial},{ns_a},");
 
             let t1 = std::time::Instant::now();
-            let _ = a.rref();
+            let _ = a.rref_with_transform();
             let ns_b = t1.elapsed().as_nanos();
             samples_b.push(ns_b);
-            eprintln!("rref_B,{field},{n},{regime},{trial},{ns_b},");
+            eprintln!("rref_with_transform_B,{field},{n},{regime},{trial},{ns_b},");
         }
         samples_a.sort();
         samples_b.sort();
@@ -2451,14 +2519,14 @@ mod tests {
         )
     }
 
-    /// Paired `rref` timing, scalar against blocked back-substitution, as CSV
+    /// Paired `rref_with_transform` timing, scalar against blocked back-substitution, as CSV
     /// on stderr. Runs only under `GF2_BENCH=1`.
     #[test]
-    #[ignore = "bench: rref SC#5 non-regression paired 10-trial sweep; run on a quiesced host"]
-    fn test_rref_non_regression_wall_time() {
+    #[ignore = "bench: rref_with_transform SC#5 non-regression paired 10-trial sweep; run on a quiesced host"]
+    fn test_rref_with_transform_non_regression_wall_time() {
         if !matches!(std::env::var("GF2_BENCH"), Ok(ref v) if v != "0") {
             eprintln!(
-                "SKIP test_rref_non_regression_wall_time: wall-clock sweep — \
+                "SKIP test_rref_with_transform_non_regression_wall_time: wall-clock sweep — \
                  set GF2_BENCH=1 on a quiesced host to run it"
             );
             return;
@@ -2486,7 +2554,7 @@ mod tests {
             (2_147_483_647, "GF(M31)", 256, "deficient"),
             (2_147_483_647, "GF(M31)", 1024, "uniform"),
         ];
-        eprintln!("--- rref-nonreg BEGIN ---");
+        eprintln!("--- rref-with-transform-nonreg BEGIN ---");
         eprintln!("op,field,n,regime,trial,wall_ns,wall_median_ns");
         for &(p, field, n, regime) in CELLS {
             let (med_a, med_b) = match p {
@@ -2496,12 +2564,12 @@ mod tests {
                 2_147_483_647 => measure_rref_paired_cell::<2_147_483_647>(n, regime, field),
                 _ => unreachable!(),
             };
-            eprintln!("rref_A,{field},{n},{regime},median,,{med_a}");
-            eprintln!("rref_B,{field},{n},{regime},median,,{med_b}");
+            eprintln!("rref_with_transform_A,{field},{n},{regime},median,,{med_a}");
+            eprintln!("rref_with_transform_B,{field},{n},{regime},median,,{med_b}");
             let delta_pct = (med_b as f64 - med_a as f64) / med_a as f64 * 100.0;
-            eprintln!("rref_delta,{field},{n},{regime},,{delta_pct:.2}%,");
+            eprintln!("rref_with_transform_delta,{field},{n},{regime},,{delta_pct:.2}%,");
         }
-        eprintln!("--- rref-nonreg END ---");
+        eprintln!("--- rref-with-transform-nonreg END ---");
     }
 
     #[test]
@@ -3211,17 +3279,25 @@ mod tests {
                             || a.row_echelon()
                         ))
                         .is_err());
-                        assert!(std::panic::catch_unwind(
-                            std::panic::AssertUnwindSafe(|| a.rref())
-                        )
+                        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                            || a.rref_with_transform()
+                        ))
                         .is_err());
+                        assert_eq!(a.rref(), (a.clone(), 0), "empty RREF: {context}");
                         assert!(a.nullspace().is_empty());
                         continue;
                     }
                     let echelon = row_echelon_oracle(&a, factors);
                     assert_eq!(a.row_echelon(), echelon, "echelon: {context}");
-                    let expected = scalar_back_sub_oracle(echelon);
-                    assert_eq!(a.rref(), expected, "RREF: {context}");
+                    let transform = a.rref_with_transform();
+                    assert_eq!(
+                        transform,
+                        scalar_back_sub_oracle(echelon),
+                        "transform: {context}"
+                    );
+                    let (r, actual_rank) = a.rref();
+                    assert_eq!(r, transform.1, "RREF: {context}");
+                    assert_eq!(actual_rank, rank, "RREF rank: {context}");
                     if m == 0 && n > 0 && F::zero_hint().is_none() {
                         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                             || a.nullspace()
@@ -3230,7 +3306,7 @@ mod tests {
                     } else {
                         assert_eq!(
                             a.nullspace(),
-                            nullspace_oracle(&expected.1, &zero),
+                            nullspace_oracle(&transform.1, &zero),
                             "nullspace: {context}"
                         );
                     }
@@ -3244,9 +3320,22 @@ mod tests {
             let n = BLOCKED_BACK_SUB_MIN_DIM;
             let mut a = FieldMatrix::new(6, n, zero.clone());
             let one = zero.one_like();
-            for (row, col) in [(1, 1), (1, 3), (2, 3), (2, 5), (3, 5), (4, 1), (5, 3)] {
+            for (row, col) in [
+                (1, 1),
+                (1, 2),
+                (1, 3),
+                (2, 3),
+                (2, 4),
+                (2, 5),
+                (3, 5),
+                (4, 1),
+                (4, 2),
+                (5, 3),
+                (5, 4),
+            ] {
                 a.set(row, col, one.clone());
             }
+            a.set(4, 4, -one.clone());
             a.set(2, n - 1, -one);
             // Keep the trailing entries of the dependent rows consistent
             // with their linear combinations of pivot rows.
@@ -3259,7 +3348,8 @@ mod tests {
             let echelon = row_echelon_oracle(&a, expected);
             assert_eq!(a.row_echelon(), echelon);
             let reduced = scalar_back_sub_oracle(echelon);
-            assert_eq!(a.rref(), reduced);
+            assert_eq!(a.rref_with_transform(), reduced);
+            assert_eq!(a.rref(), (reduced.1.clone(), 3));
             assert_eq!(a.rank(), 3);
             assert_eq!(a.nullspace(), nullspace_oracle(&reduced.1, &zero));
         }
@@ -3410,6 +3500,32 @@ mod tests {
         carrier_boundaries!(constant, ConstQuotient::<2, Modulus>::zero());
         carrier_boundaries!(runtime, runtime_zero());
 
+        struct TowerCubic;
+        impl ExtConfig for TowerCubic {
+            type BaseField = QuadraticExt<Beta3>;
+            const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(0), Fp::new(1));
+        }
+
+        #[test]
+        fn nested_tower() {
+            conformance(CubicExt::<TowerCubic>::zero(), 7, &[5, 7, 9]);
+        }
+
+        #[cfg(feature = "parallel")]
+        #[test]
+        fn worker_counts_produce_the_same_rref_and_rank() {
+            let zero = ConstQuotient::<2, Modulus>::zero();
+            let a = field_matrix_with_rank_from_seed(&zero, 128, 256, 96, 0xCB2F_9C0E);
+            let run = |workers| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .unwrap()
+                    .install(|| a.rref())
+            };
+            assert_eq!(run(1), run(4));
+        }
+
         fn runtime_zero() -> crate::gfpn::QuotientElement<Fp<7>> {
             let field = QuotientField::new(
                 Fp::<7>::zero(),
@@ -3420,9 +3536,11 @@ mod tests {
         }
     }
 
-    /// `rref` through the scalar back-substitution loop, bypassing
+    /// `rref_with_transform` through the scalar back-substitution loop, bypassing
     /// `try_blocked_back_sub`.
-    fn rref_scalar_oracle<F: FiniteField>(a: &FieldMatrix<F>) -> (FieldMatrix<F>, FieldMatrix<F>) {
+    fn rref_with_transform_scalar_oracle<F: FiniteField>(
+        a: &FieldMatrix<F>,
+    ) -> (FieldMatrix<F>, FieldMatrix<F>) {
         scalar_back_sub_oracle(row_echelon_oracle(a, ple_scalar_oracle(a)))
     }
 
@@ -3498,8 +3616,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<7>(m, n, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3516,8 +3634,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<31>(m, n, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3534,8 +3652,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<127>(m, n, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3552,8 +3670,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<241>(m, n, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3570,8 +3688,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<251>(m, n, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3588,8 +3706,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<65521>(m, n, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3606,8 +3724,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<MERSENNE_31>(m, n, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} seed={}", m, n, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3632,8 +3750,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<7>(m, n, rank, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3654,8 +3772,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<31>(m, n, rank, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3676,8 +3794,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<127>(m, n, rank, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3698,8 +3816,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<241>(m, n, rank, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3720,8 +3838,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<251>(m, n, rank, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3742,8 +3860,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<65521>(m, n, rank, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3764,8 +3882,8 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp_rank_deficient::<MERSENNE_31>(m, n, rank, mseed);
-                    let (x_blocked, r_blocked) = a.rref();
-                    let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+                    let (x_blocked, r_blocked) = a.rref_with_transform();
+                    let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
                     proptest::prop_assert_eq!(&r_blocked, &r_scalar,
                         "R mismatch m={} n={} rank={} seed={}", m, n, rank, mseed);
                     proptest::prop_assert_eq!(&x_blocked, &x_scalar,
@@ -3778,8 +3896,8 @@ mod tests {
     #[test]
     fn test_rref_128x128_fp7_blocked_back_sub() {
         let a = random_fp::<7>(128, 128, 0xBB01);
-        let (x_blocked, r_blocked) = a.rref();
-        let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+        let (x_blocked, r_blocked) = a.rref_with_transform();
+        let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
         assert_eq!(r_blocked, r_scalar, "RREF mismatch 128×128 Fp<7>");
         assert_eq!(x_blocked, x_scalar, "transform mismatch 128×128 Fp<7>");
     }
@@ -3788,8 +3906,8 @@ mod tests {
     fn test_rref_128x64_fp7_blocked_back_sub() {
         // max(m, n) = 128 >= threshold; n = 64 < threshold.
         let a = random_fp::<7>(128, 64, 0xBB02);
-        let (x_blocked, r_blocked) = a.rref();
-        let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+        let (x_blocked, r_blocked) = a.rref_with_transform();
+        let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
         assert_eq!(r_blocked, r_scalar);
         assert_eq!(x_blocked, x_scalar);
     }
@@ -3798,8 +3916,8 @@ mod tests {
     fn test_rref_64x128_fp7_blocked_back_sub() {
         // max(m, n) = 128 >= threshold; m = 64 < threshold.
         let a = random_fp::<7>(64, 128, 0xBB03);
-        let (x_blocked, r_blocked) = a.rref();
-        let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+        let (x_blocked, r_blocked) = a.rref_with_transform();
+        let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
         assert_eq!(r_blocked, r_scalar);
         assert_eq!(x_blocked, x_scalar);
     }
@@ -3808,8 +3926,8 @@ mod tests {
     fn test_rref_128x128_rank_deficient_fp7_blocked_back_sub() {
         // Rank 64, so some pivot columns are absent.
         let a = random_fp_rank_deficient::<7>(128, 128, 64, 0xBB04);
-        let (x_blocked, r_blocked) = a.rref();
-        let (x_scalar, r_scalar) = rref_scalar_oracle(&a);
+        let (x_blocked, r_blocked) = a.rref_with_transform();
+        let (x_scalar, r_scalar) = rref_with_transform_scalar_oracle(&a);
         assert_eq!(r_blocked, r_scalar);
         assert_eq!(x_blocked, x_scalar);
     }

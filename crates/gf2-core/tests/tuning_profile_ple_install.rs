@@ -73,7 +73,7 @@ support::fresh_tuning_test!(installed_ple_profile_lowers_both_route_boundaries, 
     // back-substitution arm and agrees with the canonical RREF oracle.
     let small = random_fp::<7>(40, 40, 0x9E02);
     assert_eq!(back_sub_route(40, 40), BackSubRoute::Blocked);
-    let (x, r) = small.rref();
+    let (x, r) = small.rref_with_transform();
     assert_eq!(r, direct_rref_oracle_fp(&small));
     assert_eq!(gemm(&x, &small), r, "X · A != R");
 });

@@ -1850,21 +1850,18 @@ where
         };
     }
 
-    let (_transform, rref) = candidate.rref();
+    let (rref, rank) = candidate.rref();
     let rref_zero = rref.get(0, 0).zero_like();
-    let mut pivot_columns = Vec::new();
-    let mut previous_pivot = None;
-    for row in 0..rref.rows() {
-        let start = previous_pivot.map_or(0, |pivot| pivot + 1);
-        let pivot = (start..rref.cols()).find(|&column| rref.get(row, column) != rref_zero);
-        let Some(pivot) = pivot else {
-            break;
-        };
+    let mut pivot_columns = Vec::with_capacity(rank);
+    let mut start = 0;
+    for row in 0..rank {
+        let pivot = (start..rref.cols())
+            .find(|&column| rref.get(row, column) != rref_zero)
+            .expect("RREF pivot row must have a leading entry");
         pivot_columns.push(pivot);
-        previous_pivot = Some(pivot);
+        start = pivot + 1;
     }
 
-    let rank = pivot_columns.len();
     let mut generator = FieldMatrix::new(rank, rref.cols(), zero.clone());
     for row in 0..rank {
         for column in 0..rref.cols() {

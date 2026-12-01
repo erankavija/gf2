@@ -2536,7 +2536,7 @@ mod tests {
         let a_dense = dense_random_g8(5, 7, 0.4, 0x2001);
         let a = sparse_from_dense_g8(&a_dense);
         let got = a.rref();
-        let (_x, expected) = a_dense.rref();
+        let (expected, _) = a_dense.rref();
         assert_eq!(got.to_dense(), expected);
     }
 
@@ -2545,7 +2545,7 @@ mod tests {
         let a_dense = dense_random_g8(6, 6, 0.35, 0x2002);
         let a = sparse_from_dense_g8(&a_dense);
         let got = a.rref();
-        let (_x, expected) = a_dense.rref();
+        let (expected, _) = a_dense.rref();
         assert_eq!(got.to_dense(), expected);
     }
 
@@ -2554,7 +2554,7 @@ mod tests {
         let a_dense = dense_random_g8(8, 4, 0.3, 0x2003);
         let a = sparse_from_dense_g8(&a_dense);
         let got = a.rref();
-        let (_x, expected) = a_dense.rref();
+        let (expected, _) = a_dense.rref();
         assert_eq!(got.to_dense(), expected);
     }
 
@@ -2563,7 +2563,7 @@ mod tests {
         let a_dense = dense_random_fp::<7>(5, 7, 0.4, 0x2010);
         let a = SparseFieldMatrix::from_dense(&a_dense);
         let got = a.rref();
-        let (_x, expected) = a_dense.rref();
+        let (expected, _) = a_dense.rref();
         assert_eq!(got.to_dense(), expected);
     }
 
@@ -2572,7 +2572,7 @@ mod tests {
         let a_dense = dense_random_fp::<65521>(4, 6, 0.35, 0x2011);
         let a = SparseFieldMatrix::from_dense(&a_dense);
         let got = a.rref();
-        let (_x, expected) = a_dense.rref();
+        let (expected, _) = a_dense.rref();
         assert_eq!(got.to_dense(), expected);
     }
 
@@ -2604,7 +2604,7 @@ mod tests {
         let a_dense = dense_random_g16(4, 6, 0.35, 0x2020);
         let a = SparseFieldMatrix::from_dense(&a_dense);
         let got = a.rref();
-        let (_x, expected) = a_dense.rref();
+        let (expected, _) = a_dense.rref();
         assert_eq!(got.to_dense(), expected);
     }
 

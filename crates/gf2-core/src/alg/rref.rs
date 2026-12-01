@@ -16,7 +16,7 @@ pub struct RrefResult {
     /// Pivot column indices in ascending order; `pivot_cols[i]` pivots row `i`
     pub pivot_cols: Vec<usize>,
 
-    /// Row permutation applied: reduced_row\[i\] = input_row\[row_perm\[i\]\]
+    /// Input row indices tracked through row swaps and final row ordering.
     pub row_perm: Vec<usize>,
 
     /// Rank of the matrix

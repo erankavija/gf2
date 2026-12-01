@@ -106,8 +106,20 @@ impl Carrier {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RrefMode {
+    Reduced,
+    WithTransform,
+}
+
+impl RrefMode {
+    pub(crate) const TRANSFORM_ARM: &'static str = "gf2-rref-with-transform";
+    pub(crate) const TRANSFORM_FLAG: &'static str = "--rref-with-transform";
+}
+
 enum Output<F: ConstField + FieldIdentity> {
     Data(&'static str, Data<F>),
+    Rref(FieldMatrix<F>, usize),
     Ple(Permutation, FieldMatrix<F>, FieldMatrix<F>, usize),
 }
 
@@ -122,6 +134,7 @@ fn measure<T>(call: impl FnOnce() -> T) -> (T, Duration) {
 fn call<F: ConstField + FieldIdentity>(
     op: Operation,
     inputs: &[Data<F>],
+    rref_mode: RrefMode,
 ) -> Result<(Output<F>, Duration)> {
     use Operation::*;
     // Operand lookup, result projection and error handling stay outside measure.
@@ -136,10 +149,15 @@ fn call<F: ConstField + FieldIdentity>(
             let ((p, l, e, rank), time) = measure(|| a.ple());
             (Output::Ple(p, l, e, rank), time)
         }
+        Rref if rref_mode == RrefMode::WithTransform => {
+            let a = inputs[0].dense();
+            let ((_, r), time) = measure(|| a.rref_with_transform());
+            (Output::Data("R", Data::Dense(r)), time)
+        }
         Rref => {
             let a = inputs[0].dense();
-            let ((_, r), time) = measure(|| a.rref());
-            (Output::Data("R", Data::Dense(r)), time)
+            let ((r, rank), time) = measure(|| a.rref());
+            (Output::Rref(r, rank), time)
         }
         Inv => {
             let a = inputs[0].dense();
@@ -205,6 +223,10 @@ fn write_output<F: ConstField + FieldIdentity>(
         Output::Data(name, data) => {
             write_payload(dir, name, &data, order)?;
         }
+        Output::Rref(r, rank) => {
+            fs::write(dir.join("rank.txt"), format!("{rank}\n"))?;
+            write_payload(dir, "R", &Data::Dense(r), order)?;
+        }
         Output::Ple(p, l, e, rank) => {
             fs::write(dir.join("rank.txt"), format!("{rank}\n"))?;
             write_permutation(dir, p.indices())?;
@@ -221,16 +243,17 @@ struct Run<'a> {
     out: &'a Path,
     minimum: Duration,
     order: CoordinateOrder,
+    rref_mode: RrefMode,
 }
 impl FieldTask for Run<'_> {
     type Output = Timing;
     fn run<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Timing> {
         let inputs = load::<F>(self.cell, self.fixture, self.order)?;
-        let (output, mut total) = call(self.cell.operation, &inputs)?;
+        let (output, mut total) = call(self.cell.operation, &inputs, self.rref_mode)?;
         write_output(self.out, output, self.order)?;
         let mut calls = 1;
         while total < self.minimum {
-            let (output, elapsed) = call(self.cell.operation, &inputs)?;
+            let (output, elapsed) = call(self.cell.operation, &inputs, self.rref_mode)?;
             total += elapsed;
             calls += 1;
             drop(output);
@@ -266,19 +289,31 @@ pub fn run_cell(
     workers: Option<usize>,
     minimum: Duration,
 ) -> Result<Timing> {
-    run_cell_with_carrier(cell, fixture, out, workers, minimum, Carrier::Quotient)
+    run_cell_variant(
+        cell,
+        fixture,
+        out,
+        workers,
+        minimum,
+        Carrier::Quotient,
+        RrefMode::Reduced,
+    )
 }
 
-pub(crate) fn run_cell_with_carrier(
+pub(crate) fn run_cell_variant(
     cell: Cell,
     fixture: &Path,
     out: &Path,
     workers: Option<usize>,
     minimum: Duration,
     carrier: Carrier,
+    rref_mode: RrefMode,
 ) -> Result<Timing> {
     if !Carrier::for_cell(cell).contains(&carrier) {
         return Err("tower carrier is available for 31^6".into());
+    }
+    if rref_mode == RrefMode::WithTransform && cell.operation != Operation::Rref {
+        return Err("the RREF transform arm requires a dense RREF cell".into());
     }
     let run = || {
         let task = Run {
@@ -286,6 +321,7 @@ pub(crate) fn run_cell_with_carrier(
             fixture,
             out,
             minimum,
+            rref_mode,
             order: match carrier {
                 Carrier::Quotient => CoordinateOrder::Power,
                 Carrier::Tower => CoordinateOrder::Tower,

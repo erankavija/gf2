@@ -187,7 +187,7 @@ pub enum Operation {
     Gemm,
     /// Rank-revealing PLE factorisation.
     Ple,
-    /// Dense reduced echelon form, charged for both returned components.
+    /// Dense reduced echelon form and rank.
     Rref,
     /// Dense inverse.
     Inv,
@@ -213,7 +213,7 @@ impl Operation {
         match self {
             Self::Gemm => "C = A B, dense row-major",
             Self::Ple => "rank and P,L,E: A = P L E; P destination-to-source; L unit lower-trapezoidal; E echelon with increasing pivots",
-            Self::Rref => "canonical R from (X,R) = A.rref(), X A = R",
+            Self::Rref => "rank and canonical R",
             Self::Inv => "A inverse, dense row-major",
             Self::Solve => "x solving A x = b",
             Self::Charpoly | Self::Minpoly => "monic polynomial coefficients, constant first",

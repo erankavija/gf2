@@ -22,6 +22,7 @@ enum Operation {
     Pluq,
     Ref,
     Rref,
+    RrefWithTransform,
     Invert,
     Solve,
     Charpoly,
@@ -34,6 +35,7 @@ impl Operation {
             "pluq" => Some(Self::Pluq),
             "ref" => Some(Self::Ref),
             "rref" => Some(Self::Rref),
+            "rref-with-transform" => Some(Self::RrefWithTransform),
             "invert" => Some(Self::Invert),
             "solve" => Some(Self::Solve),
             "charpoly" => Some(Self::Charpoly),
@@ -124,12 +126,12 @@ impl Cell<'_> {
                     dump([*rank as u64]);
                 },
             ),
-            Operation::Ref | Operation::Rref => self.measure(
+            Operation::Ref | Operation::RrefWithTransform => self.measure(
                 label,
                 || {
                     Some(match self.operation {
                         Operation::Ref => matrix.row_echelon(),
-                        _ => matrix.rref(),
+                        _ => matrix.rref_with_transform(),
                     })
                 },
                 |(transform, echelon)| {
@@ -139,6 +141,11 @@ impl Cell<'_> {
                     );
                     dump_matrix(echelon, residue);
                 },
+            ),
+            Operation::Rref => self.measure(
+                label,
+                || Some(matrix.rref()),
+                |(reduced, _)| dump_matrix(reduced, residue),
             ),
             Operation::Invert => {
                 self.measure(label, || matrix.inv(), |inv| dump_matrix(inv, residue))

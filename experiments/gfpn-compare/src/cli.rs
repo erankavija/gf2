@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::grid::Grid;
-use crate::runner::{run_cell_with_carrier, Carrier};
+use crate::runner::{run_cell_variant, Carrier, RrefMode};
 use crate::{find_cell, write_fixture, Budget, Cell, Result};
 
 type Arguments = HashMap<String, OsString>;
@@ -18,7 +18,10 @@ fn arguments(allowed: &[&str]) -> Result<Arguments> {
         if !allowed.contains(&key) {
             return Err(format!("unknown option: {key}").into());
         }
-        let value = if matches!(key, "--list" | "--list-json" | "--list-markdown") {
+        let value = if matches!(
+            key,
+            "--list" | "--list-json" | "--list-markdown" | RrefMode::TRANSFORM_FLAG
+        ) {
             OsString::new()
         } else {
             args.next()
@@ -111,6 +114,7 @@ pub fn fixture_main() -> Result<()> {
 /// Requires `--cell ID --fixture DIR --out DIR`; accepts positive `--workers N`
 /// and `--min-sample-ms MS` (default zero). Prints exactly one timing JSON line.
 /// `--carrier tower` selects the alternative carrier for the degree-six cell.
+/// `--rref-with-transform` times the transform form for a dense RREF cell.
 pub fn gf2_arm_main() -> Result<()> {
     let args = arguments(&[
         "--cell",
@@ -119,6 +123,7 @@ pub fn gf2_arm_main() -> Result<()> {
         "--workers",
         "--min-sample-ms",
         "--carrier",
+        RrefMode::TRANSFORM_FLAG,
     ])?;
     let workers = number(&args, "--workers")?
         .map(usize::try_from)
@@ -129,13 +134,19 @@ pub fn gf2_arm_main() -> Result<()> {
         Some(value) if value == Carrier::TOWER_NAME => Carrier::Tower,
         _ => return Err("expected --carrier tower".into()),
     };
-    let timing = run_cell_with_carrier(
+    let rref_mode = if args.contains_key(RrefMode::TRANSFORM_FLAG) {
+        RrefMode::WithTransform
+    } else {
+        RrefMode::Reduced
+    };
+    let timing = run_cell_variant(
         selected(&args)?,
         Path::new(required(&args, "--fixture")?),
         Path::new(required(&args, "--out")?),
         workers,
         minimum,
         carrier,
+        rref_mode,
     )?;
     let stdout = io::stdout();
     let mut out = stdout.lock();

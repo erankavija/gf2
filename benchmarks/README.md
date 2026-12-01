@@ -222,9 +222,11 @@ control calls. The summary gives counts by status and measurement exits
 Order-4096 dense cells time one call and distinguish REF from RREF.
 The host-side `fieldmatrix_dense` benchmark uses the same one-worker
 environment, affinity and monotonic wall clock as the native drivers.
-It prepares the seeded inputs before starting the timer and includes
-the cost of the outputs returned by each gf2 API, including the
-transforms returned by `FieldMatrix::row_echelon` and `FieldMatrix::rref`.
+It prepares the seeded inputs before starting the timer. The REF cell times
+`FieldMatrix::row_echelon`, which returns `(X, E)` with $XA = E$.
+The RREF cell times `FieldMatrix::rref`, which returns `(R, rank)`.
+The dense driver also accepts `rref-with-transform` to time
+`FieldMatrix::rref_with_transform`, which returns `(X, R)` with $XA = R$.
 For the dense PLUQ cells over GF(7), GF(31), GF(251), GF(65521),
 GF(2^31-1), GF(2^4), GF(2^8) and GF(2^16), gf2 times
 `FieldMatrix::ple` on the PLUQ cell's seeded input. These rows report that
