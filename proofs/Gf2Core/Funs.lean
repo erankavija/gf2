@@ -1029,7 +1029,7 @@ def gfp.montgomery.mod_pow_mont
   gfp.montgomery.mod_pow_mont_loop P base exp result
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]: loop body 0:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 393:12-401:13
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 450:12-458:13
     Visibility: public -/
 @[rust_loop_body]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop.body
@@ -1052,7 +1052,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop.body
   else ok (done result)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]: loop 0:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 393:12-401:13
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 450:12-458:13
     Visibility: public -/
 @[rust_loop]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop
@@ -1066,7 +1066,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop
     (result, base, e)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 384:4-406:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 441:4-463:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
   {P : Std.U64} (self : gfp.Fp P) : Result (Option (gfp.Fp P)) := do
@@ -1272,7 +1272,7 @@ def Shared0Fp.Insts.CoreOpsArithNegFp (P : Std.U64) : core.ops.arith.Neg
 }
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 527:4-529:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 584:4-586:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
   (P : Std.U64) : Result Std.U128 := do
@@ -1280,7 +1280,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
   ok (core.num.U128.saturating_sub i 1#u128)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::max_unreduced_additions]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 511:4-522:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 568:4-579:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
   (P : Std.U64) : Result Std.Usize := do
@@ -1299,7 +1299,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
     else ok (UScalar.cast .Usize k)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 472:4-482:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 529:4-539:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
   (P : Std.U64) (wide : Std.U128) : Result (gfp.Fp P) := do
@@ -1330,7 +1330,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
       ok i7
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 467:4-469:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 524:4-526:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
   (P : Std.U64) (wide : Std.U128) : Result (gfp.Fp P) := do
@@ -1340,7 +1340,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
   gfp.Fp.new P i2
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::mul_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 462:4-464:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 519:4-521:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_product_sum_wide
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result Std.U128 := do
@@ -1349,7 +1349,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_product_sum_wide
   i * i1
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::mul_to_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 440:4-442:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 497:4-499:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
   {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result Std.U128 := do
@@ -1360,7 +1360,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
   i1 * i3
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::to_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 435:4-437:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 492:4-494:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.to_wide
   {P : Std.U64} (self : gfp.Fp P) : Result Std.U128 := do
@@ -1368,7 +1368,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.to_wide
   ok (UScalar.cast .U128 i)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::cardinality_log2_hint]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 430:4-432:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 487:4-489:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.cardinality_log2_hint
   (P : Std.U64) : Result (Option Std.U32) := do
@@ -1378,14 +1378,14 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.cardinality_log2_hint
   ok (some i2)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::zero_hint]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 423:4-425:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 480:4-482:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_hint
   (P : Std.U64) : Result (Option (gfp.Fp P)) := do
   ok (some 0#u64)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::one_like]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 414:4-420:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 471:4-477:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.one_like
   {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
@@ -1399,14 +1399,14 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.one_like
          ok i
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::zero_like]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 409:4-411:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 466:4-468:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_like
   {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
   ok 0#u64
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_one]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 371:4-377:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 428:4-434:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_one
   {P : Std.U64} (self : gfp.Fp P) : Result Bool := do
@@ -1420,28 +1420,28 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_one
          ok (self = i)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_zero]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 366:4-368:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 423:4-425:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_zero
   {P : Std.U64} (self : gfp.Fp P) : Result Bool := do
   ok (self = 0#u64)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::extension_degree]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 361:4-363:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 418:4-420:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.extension_degree
   {P : Std.U64} (self : gfp.Fp P) : Result Std.Usize := do
   ok 1#usize
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::characteristic]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 356:4-358:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 413:4-415:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.characteristic
   {P : Std.U64} (self : gfp.Fp P) : Result Std.U64 := do
   ok P
 
 /-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 351:0-765:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 351:0-828:1 -/
 @[reducible]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
   field.traits.FiniteField (gfp.Fp P) Std.U64 Std.U128 := {
@@ -1503,14 +1503,14 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
 }
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::order]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 787:4-789:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 850:4-852:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.order
   (P : Std.U64) : Result Std.U128 := do
   ok (UScalar.cast .U128 P)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::one]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 776:4-784:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 839:4-847:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.one
   (P : Std.U64) : Result (gfp.Fp P) := do
@@ -1525,7 +1525,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.one
          ok i
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::zero]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 769:4-773:5
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 832:4-836:5
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.zero
   (P : Std.U64) : Result (gfp.Fp P) := do
@@ -1533,7 +1533,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.zero
   ok 0#u64
 
 /-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 767:0-790:1 -/
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 830:0-853:1 -/
 @[reducible]
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128 (P : Std.U64) :
   field.traits.ConstField (gfp.Fp P) Std.U64 Std.U128 := {
@@ -2689,7 +2689,7 @@ def gfpn.cubic.CubicExtWide.Insts.CoreOpsArithAddAssignCubicExtWide {W :
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::clone::Clone for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::clone]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 170:4-172:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 171:4-173:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreCloneClone.clone
   {C : Type _} {Clause0_BaseField : Type _}
@@ -2705,7 +2705,7 @@ def gfpn.cubic.CubicExt.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::clone::Clone for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 168:0-173:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 169:0-174:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreCloneClone {C : Type _} {Clause0_BaseField :
   Type _} {Clause0_Clause0_Clause0_Characteristic : Type _}
@@ -2719,7 +2719,7 @@ def gfpn.cubic.CubicExt.Insts.CoreCloneClone {C : Type _} {Clause0_BaseField :
 }
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::marker::Copy for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 175:0-175:42 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 176:0-176:42 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreMarkerCopy {C : Type _} {Clause0_BaseField :
   Type _} {Clause0_Clause0_Clause0_Characteristic : Type _}
@@ -2732,7 +2732,7 @@ def gfpn.cubic.CubicExt.Insts.CoreMarkerCopy {C : Type _} {Clause0_BaseField :
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::cmp::PartialEq<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::eq]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 179:4-181:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 180:4-182:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreCmpPartialEqCubicExt.eq
   {C : Type _} {Clause0_BaseField : Type _}
@@ -2762,7 +2762,7 @@ def gfpn.cubic.CubicExt.Insts.CoreCmpPartialEqCubicExt.eq
   else ok false
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::cmp::PartialEq<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 177:0-182:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 178:0-183:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreCmpPartialEqCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -2778,7 +2778,7 @@ def gfpn.cubic.CubicExt.Insts.CoreCmpPartialEqCubicExt {C : Type _}
 }
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::cmp::Eq for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 184:0-184:40 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 185:0-185:40 -/
 @[reducible]
 impl_def gfpn.cubic.CubicExt.Insts.CoreCmpEq {C : Type _} {Clause0_BaseField :
   Type _} {Clause0_Clause0_Clause0_Characteristic : Type _}
@@ -2794,7 +2794,7 @@ impl_def gfpn.cubic.CubicExt.Insts.CoreCmpEq {C : Type _} {Clause0_BaseField :
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::hash::Hash for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::hash]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 187:4-191:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 188:4-192:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreHashHash.hash
   {C : Type _} {H : Type _} {Clause0_BaseField : Type _}
@@ -2818,7 +2818,7 @@ def gfpn.cubic.CubicExt.Insts.CoreHashHash.hash
     corehashHasherInst self.c2 state2
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::hash::Hash for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 186:0-192:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 187:0-193:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreHashHash {C : Type _} {Clause0_BaseField :
   Type _} {Clause0_Clause0_Clause0_Characteristic : Type _}
@@ -2833,7 +2833,7 @@ def gfpn.cubic.CubicExt.Insts.CoreHashHash {C : Type _} {Clause0_BaseField :
 }
 
 /-- [gf2_core::gfpn::cubic::{gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::new]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 197:4-199:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 198:4-200:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.new
   {C : Type _} {Clause0_BaseField : Type _}
@@ -2848,7 +2848,7 @@ def gfpn.cubic.CubicExt.new
   ok { c0, c1, c2 }
 
 /-- [gf2_core::gfpn::cubic::{gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::c0]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 203:4-205:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 204:4-206:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.impl.c0
   {C : Type _} {Clause0_BaseField : Type _}
@@ -2863,7 +2863,7 @@ def gfpn.cubic.CubicExt.impl.c0
   ok self.c0
 
 /-- [gf2_core::gfpn::cubic::{gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::c1]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 209:4-211:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 210:4-212:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.impl.c1
   {C : Type _} {Clause0_BaseField : Type _}
@@ -2878,7 +2878,7 @@ def gfpn.cubic.CubicExt.impl.c1
   ok self.c1
 
 /-- [gf2_core::gfpn::cubic::{gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::c2]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 215:4-217:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 216:4-218:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.impl.c2
   {C : Type _} {Clause0_BaseField : Type _}
@@ -2893,7 +2893,7 @@ def gfpn.cubic.CubicExt.impl.c2
   ok self.c2
 
 /-- [gf2_core::gfpn::cubic::{gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::norm]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 222:4-231:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 223:4-232:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.norm
   {C : Type _} {Clause0_BaseField : Type _}
@@ -2951,7 +2951,7 @@ def gfpn.cubic.CubicExt.norm
     t8 t12
 
 /-- [gf2_core::gfpn::cubic::{gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::from_base]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 237:4-240:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 238:4-241:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.from_base
   {C : Type _} {Clause0_BaseField : Type _}
@@ -2967,7 +2967,7 @@ def gfpn.cubic.CubicExt.from_base
   gfpn.cubic.CubicExt.new ext_configExtConfigInst value z z
 
 /-- [gf2_core::gfpn::cubic::{impl core::fmt::Display for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::fmt]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 248:4-280:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 249:4-281:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreFmtDisplay.fmt
   {C : Type _} {Clause0_BaseField : Type _}
@@ -3528,7 +3528,7 @@ def gfpn.cubic.CubicExt.Insts.CoreFmtDisplay.fmt
         ok (r1, f1)
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::fmt::Display for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 243:0-281:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 244:0-282:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreFmtDisplay {C : Type _} {Clause0_BaseField :
   Type _} {Clause0_Clause0_Clause0_Characteristic : Type _}
@@ -3543,7 +3543,7 @@ def gfpn.cubic.CubicExt.Insts.CoreFmtDisplay {C : Type _} {Clause0_BaseField :
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::fmt::Debug for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::fmt]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 284:4-286:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 285:4-287:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreFmtDebug.fmt
   {C : Type _} {Clause0_BaseField : Type _}
@@ -3578,7 +3578,7 @@ def gfpn.cubic.CubicExt.Insts.CoreFmtDebug.fmt
   core.fmt.Formatter.write_fmt f a3
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::fmt::Debug for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 283:0-287:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 284:0-288:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreFmtDebug {C : Type _} {Clause0_BaseField :
   Type _} {Clause0_Clause0_Clause0_Characteristic : Type _}
@@ -3591,7 +3591,7 @@ def gfpn.cubic.CubicExt.Insts.CoreFmtDebug {C : Type _} {Clause0_BaseField :
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Add<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::add]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 294:4-296:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 295:4-297:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddCubicExtCubicExt.add
   {C : Type _} {Clause0_BaseField : Type _}
@@ -3618,7 +3618,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddCubicExtCubicExt.add
   gfpn.cubic.CubicExt.new ext_configExtConfigInst t t1 t2
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Add<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 289:0-297:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 290:0-298:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddCubicExtCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -3636,7 +3636,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddCubicExtCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Sub<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::sub]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 304:4-306:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 305:4-307:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubCubicExtCubicExt.sub
   {C : Type _} {Clause0_BaseField : Type _}
@@ -3663,7 +3663,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubCubicExtCubicExt.sub
   gfpn.cubic.CubicExt.new ext_configExtConfigInst t t1 t2
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Sub<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 299:0-307:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 300:0-308:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubCubicExtCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -3681,7 +3681,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubCubicExtCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Neg<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::neg]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 314:4-316:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 315:4-317:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithNegCubicExt.neg
   {C : Type _} {Clause0_BaseField : Type _}
@@ -3706,7 +3706,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithNegCubicExt.neg
   gfpn.cubic.CubicExt.new ext_configExtConfigInst t t1 t2
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Neg<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 309:0-317:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 310:0-318:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithNegCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -3722,7 +3722,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithNegCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Mul<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::mul]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 328:4-346:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 329:4-347:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulCubicExtCubicExt.mul
   {C : Type _} {Clause0_BaseField : Type _}
@@ -3805,7 +3805,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulCubicExtCubicExt.mul
   gfpn.cubic.CubicExt.new ext_configExtConfigInst c0 c1 z
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Mul<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 319:0-347:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 320:0-348:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulCubicExtCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -3823,7 +3823,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulCubicExtCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{impl core::ops::function::FnOnce<(Clause0_BaseField,), gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{closure}<'_0, '_1, '_2, C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::call_once]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 490:17-490:82 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 521:17-521:82 -/
 def
   gfpn.cubic.FiniteFieldCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldCubicExt.call_once
   {C : Type _} {Clause0_BaseField : Type _}
@@ -3851,7 +3851,7 @@ def
   gfpn.cubic.CubicExt.new ext_configExtConfigInst t3 t4 t5
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{impl core::ops::function::FnOnce<(Clause0_BaseField,), gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{closure}<'_0, '_1, '_2, C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 490:17-490:82 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 521:17-521:82 -/
 @[reducible]
 def
   gfpn.cubic.FiniteFieldCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldCubicExt
@@ -3872,7 +3872,7 @@ def
 }
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 479:4-491:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 510:4-522:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.inv
@@ -3938,7 +3938,7 @@ def
     ext_configExtConfigInst) o (s0, s1, s2)
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Div<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::div]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 359:4-361:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 360:4-362:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithDivCubicExtCubicExt.div
   {C : Type _} {Clause0_BaseField : Type _}
@@ -3961,7 +3961,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithDivCubicExtCubicExt.div
     ext_configExtConfigInst self ce
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Div<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 349:0-362:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 350:0-363:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithDivCubicExtCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -3979,7 +3979,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithDivCubicExtCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::AddAssign<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::add_assign]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 366:4-368:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 367:4-369:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignCubicExt.add_assign
   {C : Type _} {Clause0_BaseField : Type _}
@@ -3998,7 +3998,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignCubicExt.add_assign
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::AddAssign<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 364:0-369:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 365:0-370:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -4015,7 +4015,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::add_assign]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 373:4-375:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 374:4-376:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignShared0CubicExt.add_assign
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4034,7 +4034,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignShared0CubicExt.add_assign
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 371:0-376:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 372:0-377:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignShared0CubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -4051,7 +4051,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignShared0CubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Add<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::add]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 381:4-383:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 382:4-384:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddShared0CubicExtCubicExt.add
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4070,7 +4070,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddShared0CubicExtCubicExt.add
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Add<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 378:0-384:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 379:0-385:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddShared0CubicExtCubicExt {C :
   Type _} {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic
@@ -4088,7 +4088,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddShared0CubicExtCubicExt {C :
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Add<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::add]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 389:4-391:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 390:4-392:5
     Visibility: public -/
 def Shared0CubicExt.Insts.CoreOpsArithAddShared0CubicExtCubicExt.add
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4107,7 +4107,7 @@ def Shared0CubicExt.Insts.CoreOpsArithAddShared0CubicExtCubicExt.add
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Add<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 386:0-392:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 387:0-393:1 -/
 @[reducible]
 def Shared0CubicExt.Insts.CoreOpsArithAddShared0CubicExtCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -4125,7 +4125,7 @@ def Shared0CubicExt.Insts.CoreOpsArithAddShared0CubicExtCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Sub<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::sub]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 397:4-399:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 398:4-400:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubShared0CubicExtCubicExt.sub
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4144,7 +4144,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubShared0CubicExtCubicExt.sub
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Sub<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 394:0-400:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 395:0-401:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubShared0CubicExtCubicExt {C :
   Type _} {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic
@@ -4162,7 +4162,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubShared0CubicExtCubicExt {C :
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Sub<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::sub]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 405:4-407:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 406:4-408:5
     Visibility: public -/
 def Shared0CubicExt.Insts.CoreOpsArithSubShared0CubicExtCubicExt.sub
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4181,7 +4181,7 @@ def Shared0CubicExt.Insts.CoreOpsArithSubShared0CubicExtCubicExt.sub
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Sub<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 402:0-408:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 403:0-409:1 -/
 @[reducible]
 def Shared0CubicExt.Insts.CoreOpsArithSubShared0CubicExtCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -4199,7 +4199,7 @@ def Shared0CubicExt.Insts.CoreOpsArithSubShared0CubicExtCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Mul<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::mul]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 413:4-415:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 414:4-416:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulShared0CubicExtCubicExt.mul
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4218,7 +4218,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulShared0CubicExtCubicExt.mul
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Mul<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 410:0-416:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 411:0-417:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulShared0CubicExtCubicExt {C :
   Type _} {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic
@@ -4236,7 +4236,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulShared0CubicExtCubicExt {C :
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Mul<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::mul]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 421:4-423:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 422:4-424:5
     Visibility: public -/
 def Shared0CubicExt.Insts.CoreOpsArithMulShared0CubicExtCubicExt.mul
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4255,7 +4255,7 @@ def Shared0CubicExt.Insts.CoreOpsArithMulShared0CubicExtCubicExt.mul
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Mul<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 418:0-424:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 419:0-425:1 -/
 @[reducible]
 def Shared0CubicExt.Insts.CoreOpsArithMulShared0CubicExtCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -4273,7 +4273,7 @@ def Shared0CubicExt.Insts.CoreOpsArithMulShared0CubicExtCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Div<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::div]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 429:4-431:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 430:4-432:5
     Visibility: public -/
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithDivShared0CubicExtCubicExt.div
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4292,7 +4292,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithDivShared0CubicExtCubicExt.div
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Div<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 426:0-432:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 427:0-433:1 -/
 @[reducible]
 def gfpn.cubic.CubicExt.Insts.CoreOpsArithDivShared0CubicExtCubicExt {C :
   Type _} {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic
@@ -4310,7 +4310,7 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithDivShared0CubicExtCubicExt {C :
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Div<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::div]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 437:4-439:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 438:4-440:5
     Visibility: public -/
 def Shared0CubicExt.Insts.CoreOpsArithDivShared0CubicExtCubicExt.div
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4329,7 +4329,7 @@ def Shared0CubicExt.Insts.CoreOpsArithDivShared0CubicExtCubicExt.div
     ext_configExtConfigInst self rhs
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Div<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 434:0-440:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 435:0-441:1 -/
 @[reducible]
 def Shared0CubicExt.Insts.CoreOpsArithDivShared0CubicExtCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -4347,7 +4347,7 @@ def Shared0CubicExt.Insts.CoreOpsArithDivShared0CubicExtCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Neg<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::neg]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 445:4-447:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 446:4-448:5
     Visibility: public -/
 def Shared0CubicExt.Insts.CoreOpsArithNegCubicExt.neg
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4364,7 +4364,7 @@ def Shared0CubicExt.Insts.CoreOpsArithNegCubicExt.neg
     self
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::Neg<gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for &'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 442:0-448:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 443:0-449:1 -/
 @[reducible]
 def Shared0CubicExt.Insts.CoreOpsArithNegCubicExt {C : Type _}
   {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
@@ -4380,7 +4380,7 @@ def Shared0CubicExt.Insts.CoreOpsArithNegCubicExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::max_unreduced_additions]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 563:4-565:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 594:4-596:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.max_unreduced_additions
@@ -4394,7 +4394,7 @@ def
   ext_configExtConfigInst.fieldtraitsConstFieldInst.FiniteFieldInst.max_unreduced_additions
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::reduce_wide]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 548:4-554:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 579:4-585:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.reduce_wide
@@ -4419,7 +4419,7 @@ def
   gfpn.cubic.CubicExt.new ext_configExtConfigInst t t1 t2
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::reduce_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 557:4-559:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 588:4-590:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.reduce_product_sum_wide
@@ -4436,7 +4436,7 @@ def
     ext_configExtConfigInst wide
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::to_wide]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 522:4-524:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 553:4-555:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.to_wide
@@ -4461,7 +4461,7 @@ def
   gfpn.cubic.CubicExtWide.new t t1 t2
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::mul_to_wide]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 536:4-538:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 567:4-569:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.mul_to_wide
@@ -4483,7 +4483,7 @@ def
     ext_configExtConfigInst ce
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::mul_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 541:4-543:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 572:4-574:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.mul_product_sum_wide
@@ -4502,7 +4502,7 @@ def
     ext_configExtConfigInst self rhs
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{closure}<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::call_once]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 516:55-516:75 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 547:55-547:75 -/
 def
   gfpn.cubic.FiniteFieldCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.cardinality_log2_hint.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32.call_once
   {C : Type _} {Clause0_BaseField : Type _}
@@ -4519,7 +4519,7 @@ def
   ok (U32.checked_mul tupled_args 3#u32)
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{closure}<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 516:55-516:75 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 547:55-547:75 -/
 @[reducible]
 def
   gfpn.cubic.FiniteFieldCubicExtClause0_Clause0_Clause0_CharacteristicCubicExtWide.cardinality_log2_hint.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32
@@ -4538,7 +4538,7 @@ def
 }
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 515:4-517:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 546:4-548:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.cardinality_log2_hint
@@ -4556,7 +4556,7 @@ def
     ext_configExtConfigInst) o ()
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::zero]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 610:4-613:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 641:4-644:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.zero
@@ -4572,7 +4572,7 @@ def
   gfpn.cubic.CubicExt.new ext_configExtConfigInst z z z
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::zero_hint]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 505:4-508:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 536:4-539:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.zero_hint
@@ -4590,7 +4590,7 @@ def
   ok (some ce)
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::one_like]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 500:4-502:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 531:4-533:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.one_like
@@ -4613,7 +4613,7 @@ def
   gfpn.cubic.CubicExt.new ext_configExtConfigInst t t1 t1
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::zero_like]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 494:4-497:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 525:4-528:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.zero_like
@@ -4633,7 +4633,7 @@ def
   gfpn.cubic.CubicExt.new ext_configExtConfigInst z z z
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::is_one]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 470:4-472:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 501:4-503:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.is_one
@@ -4662,7 +4662,7 @@ def
   else ok false
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::is_zero]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 465:4-467:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 496:4-498:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.is_zero
@@ -4691,7 +4691,7 @@ def
   else ok false
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::extension_degree]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 460:4-462:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 491:4-493:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.extension_degree
@@ -4710,7 +4710,7 @@ def
   3#usize * i
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::characteristic]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 455:4-457:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 486:4-488:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.characteristic
@@ -4727,7 +4727,7 @@ def
     self.c0
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 450:0-568:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 451:0-599:1 -/
 @[reducible]
 impl_def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide
@@ -4849,7 +4849,7 @@ impl_def
 }
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::order]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 625:4-628:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 656:4-659:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.order
@@ -4865,7 +4865,7 @@ def
   i * base_order
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::one]:
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 616:4-622:5
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 647:4-653:5
     Visibility: public -/
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.one
@@ -4882,7 +4882,7 @@ def
   gfpn.cubic.CubicExt.new ext_configExtConfigInst t t1 t1
 
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 608:0-629:1 -/
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs', lines 639:0-660:1 -/
 @[reducible]
 def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide
@@ -5650,7 +5650,7 @@ def gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithMulQuadraticExtQuadraticExt
 }
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{impl core::ops::function::FnOnce<(Clause0_BaseField,), gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{closure}<'_0, C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::call_once]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 426:17-426:80 -/
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 451:17-451:80 -/
 def
   gfpn.quadratic.FiniteFieldQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldQuadraticExt.call_once
   {C : Type _} {Clause0_BaseField : Type _}
@@ -5677,7 +5677,7 @@ def
   gfpn.quadratic.QuadraticExt.new ext_configExtConfigInst t t2
 
 /-- Trait implementation: [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{impl core::ops::function::FnOnce<(Clause0_BaseField,), gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv::{closure}<'_0, C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 426:17-426:80 -/
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 451:17-451:80 -/
 @[reducible]
 def
   gfpn.quadratic.FiniteFieldQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv.closure.Insts.CoreOpsFunctionFnOnceTupleClause0_BaseFieldQuadraticExt
@@ -5698,7 +5698,7 @@ def
 }
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::inv]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 421:4-427:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 446:4-452:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.inv
@@ -6206,7 +6206,7 @@ def Shared0QuadraticExt.Insts.CoreOpsArithNegQuadraticExt {C : Type _}
 }
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::max_unreduced_additions]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 502:4-504:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 527:4-529:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.max_unreduced_additions
@@ -6220,7 +6220,7 @@ def
   ext_configExtConfigInst.fieldtraitsConstFieldInst.FiniteFieldInst.max_unreduced_additions
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::reduce_wide]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 487:4-492:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 512:4-517:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.reduce_wide
@@ -6242,7 +6242,7 @@ def
   gfpn.quadratic.QuadraticExt.new ext_configExtConfigInst t t1
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::reduce_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 495:4-497:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 520:4-522:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.reduce_product_sum_wide
@@ -6259,7 +6259,7 @@ def
     ext_configExtConfigInst wide
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::to_wide]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 458:4-460:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 483:4-485:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.to_wide
@@ -6281,7 +6281,7 @@ def
   gfpn.quadratic.QuadraticExtWide.new t t1
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::mul_to_wide]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 475:4-477:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 500:4-502:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.mul_to_wide
@@ -6303,7 +6303,7 @@ def
     ext_configExtConfigInst qe
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::mul_product_sum_wide]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 480:4-482:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 505:4-507:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.mul_product_sum_wide
@@ -6322,7 +6322,7 @@ def
     ext_configExtConfigInst self rhs
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{closure}<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::call_once]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 452:55-452:75 -/
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 477:55-477:75 -/
 def
   gfpn.quadratic.FiniteFieldQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.cardinality_log2_hint.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32.call_once
   {C : Type _} {Clause0_BaseField : Type _}
@@ -6339,7 +6339,7 @@ def
   ok (U32.checked_mul tupled_args 2#u32)
 
 /-- Trait implementation: [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint::{closure}<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 452:55-452:75 -/
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 477:55-477:75 -/
 @[reducible]
 def
   gfpn.quadratic.FiniteFieldQuadraticExtClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.cardinality_log2_hint.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32
@@ -6358,7 +6358,7 @@ def
 }
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::cardinality_log2_hint]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 451:4-453:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 476:4-478:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.cardinality_log2_hint
@@ -6376,7 +6376,7 @@ def
     ext_configExtConfigInst) o ()
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::zero]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 551:4-553:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 576:4-578:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.zero
@@ -6392,7 +6392,7 @@ def
   gfpn.quadratic.QuadraticExt.new ext_configExtConfigInst t t
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::zero_hint]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 441:4-444:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 466:4-469:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.zero_hint
@@ -6410,7 +6410,7 @@ def
   ok (some qe)
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::one_like]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 436:4-438:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 461:4-463:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.one_like
@@ -6433,7 +6433,7 @@ def
   gfpn.quadratic.QuadraticExt.new ext_configExtConfigInst t t1
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::zero_like]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 430:4-433:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 455:4-458:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.zero_like
@@ -6453,7 +6453,7 @@ def
   gfpn.quadratic.QuadraticExt.new ext_configExtConfigInst z z
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::is_one]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 412:4-414:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 437:4-439:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.is_one
@@ -6476,7 +6476,7 @@ def
   else ok false
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::is_zero]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 407:4-409:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 432:4-434:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.is_zero
@@ -6499,7 +6499,7 @@ def
   else ok false
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::extension_degree]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 402:4-404:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 427:4-429:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.extension_degree
@@ -6518,7 +6518,7 @@ def
   2#usize * i
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::characteristic]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 397:4-399:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 422:4-424:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.characteristic
@@ -6535,7 +6535,7 @@ def
     self.c0
 
 /-- Trait implementation: [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 392:0-507:1 -/
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 392:0-532:1 -/
 @[reducible]
 impl_def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide
@@ -6660,7 +6660,7 @@ impl_def
 }
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::order]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 561:4-564:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 586:4-589:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.order
@@ -6675,7 +6675,7 @@ def
   base_order * base_order
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::one]:
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 556:4-558:5
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 581:4-583:5
     Visibility: public -/
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.one
@@ -6692,7 +6692,7 @@ def
   gfpn.quadratic.QuadraticExt.new ext_configExtConfigInst t t1
 
 /-- Trait implementation: [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
-    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 549:0-565:1 -/
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs', lines 574:0-590:1 -/
 @[reducible]
 def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsConstFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide

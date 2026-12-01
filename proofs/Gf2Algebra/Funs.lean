@@ -1237,7 +1237,7 @@ def packed.bipedal3.Bipedal3Vec.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- [gf2_algebra::packed::PackedFieldVec::is_empty]:
-    Source: 'crates/gf2-algebra/src/packed/mod.rs', lines 103:4-105:5
+    Source: 'crates/gf2-algebra/src/packed/mod.rs', lines 106:4-108:5
     Visibility: public -/
 @[trait_default]
 def packed.PackedFieldVec.is_empty.default
@@ -4414,22 +4414,110 @@ def packed.packed5.Packed5Matrix.from_row_major
           ]) (Array.make 3#usize [ a, a1, a2 ])
     fail panic
 
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]: loop body 1:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 625:12-627:13
+    Visibility: public -/
+@[rust_loop_body]
+def packed.packed5.Packed5Matrix.to_row_major_loop0_loop0.body
+  (i : Std.Usize) (iter : core.slice.iter.Iter packed.packed5.Packed5Vec)
+  (data : alloc.vec.Vec (gf2_core.gfp.Fp 5#u64)) :
+  Result (ControlFlow ((core.slice.iter.Iter packed.packed5.Packed5Vec) ×
+    (alloc.vec.Vec (gf2_core.gfp.Fp 5#u64))) (alloc.vec.Vec (gf2_core.gfp.Fp
+    5#u64)))
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done data)
+  | some column =>
+    let f ←
+      packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFp5Packed5U64U128U64U128.get
+        column i
+    let data1 ← alloc.vec.Vec.push data f
+    ok (cont (iter1, data1))
+
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]: loop 1:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 625:12-627:13
+    Visibility: public -/
+@[rust_loop]
+def packed.packed5.Packed5Matrix.to_row_major_loop0_loop0
+  (iter : core.slice.iter.Iter packed.packed5.Packed5Vec)
+  (data : alloc.vec.Vec (gf2_core.gfp.Fp 5#u64)) (i : Std.Usize) :
+  Result (alloc.vec.Vec (gf2_core.gfp.Fp 5#u64))
+  := do
+  loop
+    (fun (iter1, data1) =>
+      packed.packed5.Packed5Matrix.to_row_major_loop0_loop0.body i iter1 data1)
+    (iter, data)
+
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]: loop body 0:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 624:8-628:9
+    Visibility: public -/
+@[rust_loop_body]
+def packed.packed5.Packed5Matrix.to_row_major_loop0.body
+  (v : alloc.vec.Vec packed.packed5.Packed5Vec)
+  (iter : core.ops.range.Range Std.Usize)
+  (data : alloc.vec.Vec (gf2_core.gfp.Fp 5#u64)) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
+    (gf2_core.gfp.Fp 5#u64))) (alloc.vec.Vec (gf2_core.gfp.Fp 5#u64)))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done data)
+  | some i =>
+    let iter2 ←
+      SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
+        alloc.alloc.Global v
+    let data1 ←
+      packed.packed5.Packed5Matrix.to_row_major_loop0_loop0 iter2 data i
+    ok (cont (iter1, data1))
+
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]: loop 0:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 624:8-628:9
+    Visibility: public -/
+@[rust_loop]
+def packed.packed5.Packed5Matrix.to_row_major_loop0
+  (iter : core.ops.range.Range Std.Usize)
+  (v : alloc.vec.Vec packed.packed5.Packed5Vec)
+  (data : alloc.vec.Vec (gf2_core.gfp.Fp 5#u64)) :
+  Result (alloc.vec.Vec (gf2_core.gfp.Fp 5#u64))
+  := do
+  loop
+    (fun (iter1, data1) => packed.packed5.Packed5Matrix.to_row_major_loop0.body
+      v iter1 data1)
+    (iter, data)
+
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::to_row_major]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 619:4-630:5
+    Visibility: public -/
+def packed.packed5.Packed5Matrix.to_row_major
+  (self : packed.packed5.Packed5Matrix) :
+  Result (alloc.vec.Vec (gf2_core.gfp.Fp 5#u64))
+  := do
+  if self.cols = 0#usize
+  then ok (alloc.vec.Vec.new (gf2_core.gfp.Fp 5#u64))
+  else
+    let i ← self.rows * self.cols
+    let data := alloc.vec.Vec.with_capacity (gf2_core.gfp.Fp 5#u64) i
+    packed.packed5.Packed5Matrix.to_row_major_loop0
+      { start := 0#usize, «end» := self.rows } self.columns data
+
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::rows]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 618:4-620:5
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 634:4-636:5
     Visibility: public -/
 def packed.packed5.Packed5Matrix.impl.rows
   (self : packed.packed5.Packed5Matrix) : Result Std.Usize := do
   ok self.rows
 
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::cols]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 624:4-626:5
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 640:4-642:5
     Visibility: public -/
 def packed.packed5.Packed5Matrix.impl.cols
   (self : packed.packed5.Packed5Matrix) : Result Std.Usize := do
   ok self.cols
 
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::column]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 634:4-642:5
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 650:4-658:5
     Visibility: public -/
 def packed.packed5.Packed5Matrix.column
   (self : packed.packed5.Packed5Matrix) (j : Std.Usize) :
@@ -4456,8 +4544,100 @@ def packed.packed5.Packed5Matrix.column
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
 
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{impl core::ops::function::FnMut<(&'_0 gf2_algebra::packed::packed5::Packed5Vec,), gf2_core::gfp::Fp<5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}<'_0, '_1>}::call_mut]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 673:51-673:73 -/
+def
+  packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFp5.call_mut
+  (c : packed.packed5.Packed5Matrix.row.closure)
+  (tupled_args : packed.packed5.Packed5Vec) :
+  Result ((gf2_core.gfp.Fp 5#u64) × packed.packed5.Packed5Matrix.row.closure)
+  := do
+  let f ←
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFp5Packed5U64U128U64U128.get
+      tupled_args c
+  ok (f, c)
+
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{impl core::ops::function::FnOnce<(&'_0 gf2_algebra::packed::packed5::Packed5Vec,), gf2_core::gfp::Fp<5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}<'_0, '_1>}::call_once]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 673:51-673:73 -/
+def
+  packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed5VecFp5.call_once
+  (c : packed.packed5.Packed5Matrix.row.closure)
+  (pv : packed.packed5.Packed5Vec) :
+  Result (gf2_core.gfp.Fp 5#u64)
+  := do
+  let (f, _) ←
+    packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFp5.call_mut
+      c pv
+  ok f
+
+/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{impl core::ops::function::FnOnce<(&'_0 gf2_algebra::packed::packed5::Packed5Vec,), gf2_core::gfp::Fp<5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}<'_0, '_1>}]
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 673:51-673:73 -/
+@[reducible]
+def
+  packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed5VecFp5
+  : core.ops.function.FnOnce packed.packed5.Packed5Matrix.row.closure
+  packed.packed5.Packed5Vec (gf2_core.gfp.Fp 5#u64) := {
+  call_once :=
+    packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed5VecFp5.call_once
+}
+
+/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{impl core::ops::function::FnMut<(&'_0 gf2_algebra::packed::packed5::Packed5Vec,), gf2_core::gfp::Fp<5u64>> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}<'_0, '_1>}]
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 673:51-673:73 -/
+@[reducible]
+def
+  packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFp5
+  : core.ops.function.FnMut packed.packed5.Packed5Matrix.row.closure
+  packed.packed5.Packed5Vec (gf2_core.gfp.Fp 5#u64) := {
+  FnOnceInst :=
+    packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed5VecFp5
+  call_mut :=
+    packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFp5.call_mut
+}
+
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 667:4-675:5
+    Visibility: public -/
+def packed.packed5.Packed5Matrix.row
+  (self : packed.packed5.Packed5Matrix) (i : Std.Usize) :
+  Result packed.packed5.Packed5Vec
+  := do
+  if i < self.rows
+  then
+    let s := alloc.vec.Vec.deref self.columns
+    let i1 ← core.slice.Slice.iter s
+    let m ←
+      core.iter.traits.iterator.Iterator.map.default
+        (core.iter.traits.iterator.IteratorSliceIter packed.packed5.Packed5Vec)
+        packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFp5
+        i1 i
+    let data ←
+      core.iter.traits.iterator.Iterator.collect.default
+        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+        (core.iter.traits.iterator.IteratorSliceIter packed.packed5.Packed5Vec)
+        packed.packed5.Packed5Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed5VecFp5)
+        (core.iter.traits.collect.FromIteratorVec (gf2_core.gfp.Fp 5#u64)) m
+    let s1 := alloc.vec.Vec.deref data
+    packed.packed5.Packed5Vec.Insts.Gf2_algebraPackedPackedFieldVecFp5Packed5U64U128U64U128.from_field_slice
+      s1
+  else
+    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
+    let a1 ←
+      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.rows
+    let _ ←
+      core.fmt.Arguments.new
+        (Array.make 55#usize [
+          26#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 53#u8, 77#u8,
+          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 114#u8, 111#u8,
+          119#u8, 58#u8, 32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8,
+          192#u8, 22#u8, 32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8,
+          32#u8, 114#u8, 97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 114#u8,
+          111#u8, 119#u8, 115#u8, 32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8,
+          0#u8
+          ]) (Array.make 2#usize [ a, a1 ])
+    fail panic
+
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::get]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 649:4-657:5
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 682:4-690:5
     Visibility: public -/
 def packed.packed5.Packed5Matrix.get
   (self : packed.packed5.Packed5Matrix) (i : Std.Usize) (j : Std.Usize) :
@@ -4484,6 +4664,74 @@ def packed.packed5.Packed5Matrix.get
           32#u8, 192#u8, 1#u8, 41#u8, 0#u8
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
+
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{closure}<'_0>}::call_mut]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 701:40-701:55 -/
+def
+  packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec.call_mut
+  (c : packed.packed5.Packed5Matrix.transpose.closure)
+  (tupled_args : Std.Usize) :
+  Result (packed.packed5.Packed5Vec ×
+    packed.packed5.Packed5Matrix.transpose.closure)
+  := do
+  let pv ← packed.packed5.Packed5Matrix.row c tupled_args
+  ok (pv, c)
+
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{closure}<'_0>}::call_once]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 701:40-701:55 -/
+def
+  packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec.call_once
+  (c : packed.packed5.Packed5Matrix.transpose.closure) (i : Std.Usize) :
+  Result packed.packed5.Packed5Vec
+  := do
+  let (pv, _) ←
+    packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec.call_mut
+      c i
+  ok pv
+
+/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{closure}<'_0>}]
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 701:40-701:55 -/
+@[reducible]
+def
+  packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec
+  : core.ops.function.FnOnce packed.packed5.Packed5Matrix.transpose.closure
+  Std.Usize packed.packed5.Packed5Vec := {
+  call_once :=
+    packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec.call_once
+}
+
+/-- Trait implementation: [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed5::Packed5Vec> for gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{closure}<'_0>}]
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 701:40-701:55 -/
+@[reducible]
+def
+  packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec
+  : core.ops.function.FnMut packed.packed5.Packed5Matrix.transpose.closure
+  Std.Usize packed.packed5.Packed5Vec := {
+  FnOnceInst :=
+    packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked5Vec
+  call_mut :=
+    packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec.call_mut
+}
+
+/-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose]:
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 699:4-705:5
+    Visibility: public -/
+def packed.packed5.Packed5Matrix.transpose
+  (self : packed.packed5.Packed5Matrix) :
+  Result packed.packed5.Packed5Matrix
+  := do
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec
+      { start := 0#usize, «end» := self.rows } self
+  let v ←
+    core.iter.traits.iterator.Iterator.collect.default
+      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.packed5.Packed5Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked5Vec)
+      (core.iter.traits.collect.FromIteratorVec packed.packed5.Packed5Vec) m
+  ok { columns := v, rows := self.cols, cols := self.rows }
 
 /-- [gf2_algebra::packed::packed7::binary_op_word]: loop body 0:
     Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 34:4-40:5 -/
@@ -6085,22 +6333,108 @@ def packed.packed7.Packed7Matrix.from_row_major
           ]) (Array.make 3#usize [ a, a1, a2 ])
     fail panic
 
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]: loop body 1:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 503:12-505:13
+    Visibility: public -/
+@[rust_loop_body]
+def packed.packed7.Packed7Matrix.to_row_major_loop0_loop0.body
+  (i : Std.Usize) (iter : core.slice.iter.Iter packed.packed7.Packed7Vec)
+  (data : alloc.vec.Vec (gf2_core.gfp.Fp 7#u64)) :
+  Result (ControlFlow ((core.slice.iter.Iter packed.packed7.Packed7Vec) ×
+    (alloc.vec.Vec (gf2_core.gfp.Fp 7#u64))) (alloc.vec.Vec (gf2_core.gfp.Fp
+    7#u64)))
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done data)
+  | some column =>
+    let f ← packed.packed7.Packed7Vec.get column i
+    let data1 ← alloc.vec.Vec.push data f
+    ok (cont (iter1, data1))
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]: loop 1:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 503:12-505:13
+    Visibility: public -/
+@[rust_loop]
+def packed.packed7.Packed7Matrix.to_row_major_loop0_loop0
+  (iter : core.slice.iter.Iter packed.packed7.Packed7Vec)
+  (data : alloc.vec.Vec (gf2_core.gfp.Fp 7#u64)) (i : Std.Usize) :
+  Result (alloc.vec.Vec (gf2_core.gfp.Fp 7#u64))
+  := do
+  loop
+    (fun (iter1, data1) =>
+      packed.packed7.Packed7Matrix.to_row_major_loop0_loop0.body i iter1 data1)
+    (iter, data)
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]: loop body 0:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 502:8-506:9
+    Visibility: public -/
+@[rust_loop_body]
+def packed.packed7.Packed7Matrix.to_row_major_loop0.body
+  (v : alloc.vec.Vec packed.packed7.Packed7Vec)
+  (iter : core.ops.range.Range Std.Usize)
+  (data : alloc.vec.Vec (gf2_core.gfp.Fp 7#u64)) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (alloc.vec.Vec
+    (gf2_core.gfp.Fp 7#u64))) (alloc.vec.Vec (gf2_core.gfp.Fp 7#u64)))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done data)
+  | some i =>
+    let iter2 ←
+      SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
+        alloc.alloc.Global v
+    let data1 ←
+      packed.packed7.Packed7Matrix.to_row_major_loop0_loop0 iter2 data i
+    ok (cont (iter1, data1))
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]: loop 0:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 502:8-506:9
+    Visibility: public -/
+@[rust_loop]
+def packed.packed7.Packed7Matrix.to_row_major_loop0
+  (iter : core.ops.range.Range Std.Usize)
+  (v : alloc.vec.Vec packed.packed7.Packed7Vec)
+  (data : alloc.vec.Vec (gf2_core.gfp.Fp 7#u64)) :
+  Result (alloc.vec.Vec (gf2_core.gfp.Fp 7#u64))
+  := do
+  loop
+    (fun (iter1, data1) => packed.packed7.Packed7Matrix.to_row_major_loop0.body
+      v iter1 data1)
+    (iter, data)
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::to_row_major]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 497:4-508:5
+    Visibility: public -/
+def packed.packed7.Packed7Matrix.to_row_major
+  (self : packed.packed7.Packed7Matrix) :
+  Result (alloc.vec.Vec (gf2_core.gfp.Fp 7#u64))
+  := do
+  if self.cols = 0#usize
+  then ok (alloc.vec.Vec.new (gf2_core.gfp.Fp 7#u64))
+  else
+    let i ← self.rows * self.cols
+    let data := alloc.vec.Vec.with_capacity (gf2_core.gfp.Fp 7#u64) i
+    packed.packed7.Packed7Matrix.to_row_major_loop0
+      { start := 0#usize, «end» := self.rows } self.columns data
+
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::rows]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 496:4-498:5
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 512:4-514:5
     Visibility: public -/
 def packed.packed7.Packed7Matrix.impl.rows
   (self : packed.packed7.Packed7Matrix) : Result Std.Usize := do
   ok self.rows
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::cols]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 502:4-504:5
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 518:4-520:5
     Visibility: public -/
 def packed.packed7.Packed7Matrix.impl.cols
   (self : packed.packed7.Packed7Matrix) : Result Std.Usize := do
   ok self.cols
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::get]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 512:4-519:5
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 528:4-535:5
     Visibility: public -/
 def packed.packed7.Packed7Matrix.get
   (self : packed.packed7.Packed7Matrix) (i : Std.Usize) (j : Std.Usize) :
@@ -6130,7 +6464,7 @@ def packed.packed7.Packed7Matrix.get
     fail panic
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::column]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 527:4-534:5
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 543:4-550:5
     Visibility: public -/
 def packed.packed7.Packed7Matrix.column
   (self : packed.packed7.Packed7Matrix) (j : Std.Usize) :
@@ -6156,5 +6490,163 @@ def packed.packed7.Packed7Matrix.column
           192#u8, 1#u8, 41#u8, 0#u8
           ]) (Array.make 2#usize [ a, a1 ])
     fail panic
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{impl core::ops::function::FnMut<(&'_0 gf2_algebra::packed::packed7::Packed7Vec,), gf2_core::gfp::Fp<7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}<'_0, '_1>}::call_mut]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 565:51-565:73 -/
+def
+  packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFp7.call_mut
+  (c : packed.packed7.Packed7Matrix.row.closure)
+  (tupled_args : packed.packed7.Packed7Vec) :
+  Result ((gf2_core.gfp.Fp 7#u64) × packed.packed7.Packed7Matrix.row.closure)
+  := do
+  let f ← packed.packed7.Packed7Vec.get tupled_args c
+  ok (f, c)
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{impl core::ops::function::FnOnce<(&'_0 gf2_algebra::packed::packed7::Packed7Vec,), gf2_core::gfp::Fp<7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}<'_0, '_1>}::call_once]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 565:51-565:73 -/
+def
+  packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed7VecFp7.call_once
+  (c : packed.packed7.Packed7Matrix.row.closure)
+  (pv : packed.packed7.Packed7Vec) :
+  Result (gf2_core.gfp.Fp 7#u64)
+  := do
+  let (f, _) ←
+    packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFp7.call_mut
+      c pv
+  ok f
+
+/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{impl core::ops::function::FnOnce<(&'_0 gf2_algebra::packed::packed7::Packed7Vec,), gf2_core::gfp::Fp<7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}<'_0, '_1>}]
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 565:51-565:73 -/
+@[reducible]
+def
+  packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed7VecFp7
+  : core.ops.function.FnOnce packed.packed7.Packed7Matrix.row.closure
+  packed.packed7.Packed7Vec (gf2_core.gfp.Fp 7#u64) := {
+  call_once :=
+    packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed7VecFp7.call_once
+}
+
+/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{impl core::ops::function::FnMut<(&'_0 gf2_algebra::packed::packed7::Packed7Vec,), gf2_core::gfp::Fp<7u64>> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}<'_0, '_1>}]
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 565:51-565:73 -/
+@[reducible]
+def
+  packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFp7
+  : core.ops.function.FnMut packed.packed7.Packed7Matrix.row.closure
+  packed.packed7.Packed7Vec (gf2_core.gfp.Fp 7#u64) := {
+  FnOnceInst :=
+    packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Packed7VecFp7
+  call_mut :=
+    packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFp7.call_mut
+}
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 559:4-567:5
+    Visibility: public -/
+def packed.packed7.Packed7Matrix.row
+  (self : packed.packed7.Packed7Matrix) (i : Std.Usize) :
+  Result packed.packed7.Packed7Vec
+  := do
+  if i < self.rows
+  then
+    let s := alloc.vec.Vec.deref self.columns
+    let i1 ← core.slice.Slice.iter s
+    let m ←
+      core.iter.traits.iterator.Iterator.map.default
+        (core.iter.traits.iterator.IteratorSliceIter packed.packed7.Packed7Vec)
+        packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFp7
+        i1 i
+    let data ←
+      core.iter.traits.iterator.Iterator.collect.default
+        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+        (core.iter.traits.iterator.IteratorSliceIter packed.packed7.Packed7Vec)
+        packed.packed7.Packed7Matrix.row.closure.Insts.CoreOpsFunctionFnMutTupleShared0Packed7VecFp7)
+        (core.iter.traits.collect.FromIteratorVec (gf2_core.gfp.Fp 7#u64)) m
+    let s1 := alloc.vec.Vec.deref data
+    packed.packed7.Packed7Vec.Insts.Gf2_algebraPackedPackedFieldVecFp7Packed7U64U128U64U128.from_field_slice
+      s1
+  else
+    let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
+    let a1 ←
+      core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay self.rows
+    let _ ←
+      core.fmt.Arguments.new
+        (Array.make 55#usize [
+          26#u8, 80#u8, 97#u8, 99#u8, 107#u8, 101#u8, 100#u8, 55#u8, 77#u8,
+          97#u8, 116#u8, 114#u8, 105#u8, 120#u8, 58#u8, 58#u8, 114#u8, 111#u8,
+          119#u8, 58#u8, 32#u8, 105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8,
+          192#u8, 22#u8, 32#u8, 111#u8, 117#u8, 116#u8, 32#u8, 111#u8, 102#u8,
+          32#u8, 114#u8, 97#u8, 110#u8, 103#u8, 101#u8, 32#u8, 40#u8, 114#u8,
+          111#u8, 119#u8, 115#u8, 32#u8, 61#u8, 32#u8, 192#u8, 1#u8, 41#u8,
+          0#u8
+          ]) (Array.make 2#usize [ a, a1 ])
+    fail panic
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{closure}<'_0>}::call_mut]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 578:40-578:55 -/
+def
+  packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec.call_mut
+  (c : packed.packed7.Packed7Matrix.transpose.closure)
+  (tupled_args : Std.Usize) :
+  Result (packed.packed7.Packed7Vec ×
+    packed.packed7.Packed7Matrix.transpose.closure)
+  := do
+  let pv ← packed.packed7.Packed7Matrix.row c tupled_args
+  ok (pv, c)
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{closure}<'_0>}::call_once]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 578:40-578:55 -/
+def
+  packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec.call_once
+  (c : packed.packed7.Packed7Matrix.transpose.closure) (i : Std.Usize) :
+  Result packed.packed7.Packed7Vec
+  := do
+  let (pv, _) ←
+    packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec.call_mut
+      c i
+  ok pv
+
+/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{impl core::ops::function::FnOnce<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{closure}<'_0>}]
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 578:40-578:55 -/
+@[reducible]
+def
+  packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec
+  : core.ops.function.FnOnce packed.packed7.Packed7Matrix.transpose.closure
+  Std.Usize packed.packed7.Packed7Vec := {
+  call_once :=
+    packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec.call_once
+}
+
+/-- Trait implementation: [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{impl core::ops::function::FnMut<(usize,), gf2_algebra::packed::packed7::Packed7Vec> for gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{closure}<'_0>}]
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 578:40-578:55 -/
+@[reducible]
+def
+  packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec
+  : core.ops.function.FnMut packed.packed7.Packed7Matrix.transpose.closure
+  Std.Usize packed.packed7.Packed7Vec := {
+  FnOnceInst :=
+    packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnOnceTupleUsizePacked7Vec
+  call_mut :=
+    packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec.call_mut
+}
+
+/-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose]:
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 576:4-582:5
+    Visibility: public -/
+def packed.packed7.Packed7Matrix.transpose
+  (self : packed.packed7.Packed7Matrix) :
+  Result packed.packed7.Packed7Matrix
+  := do
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec
+      { start := 0#usize, «end» := self.rows } self
+  let v ←
+    core.iter.traits.iterator.Iterator.collect.default
+      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      packed.packed7.Packed7Matrix.transpose.closure.Insts.CoreOpsFunctionFnMutTupleUsizePacked7Vec)
+      (core.iter.traits.collect.FromIteratorVec packed.packed7.Packed7Vec) m
+  ok { columns := v, rows := self.cols, cols := self.rows }
 
 end gf2_algebra

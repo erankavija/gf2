@@ -134,7 +134,7 @@ axiom field.traits.FiniteField.cardinality_log2_hint.default
   Result (Option Std.U32)
 
 /-- [gf2_core::field::traits::FiniteField::mul_product_sum_wide]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 121:4-123:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 172:4-174:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.mul_product_sum_wide.default
@@ -144,7 +144,7 @@ axiom field.traits.FiniteField.mul_product_sum_wide.default
   Self → Self → Result Clause0_Wide
 
 /-- [gf2_core::field::traits::FiniteField::reduce_product_sum_wide]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 140:4-142:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 191:4-193:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.reduce_product_sum_wide.default
@@ -154,7 +154,7 @@ axiom field.traits.FiniteField.reduce_product_sum_wide.default
   Clause0_Wide → Result Self
 
 /-- [gf2_core::field::traits::FiniteField::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 435:4-437:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 545:4-547:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.theorem_4_operand_bound.default
