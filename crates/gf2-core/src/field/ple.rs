@@ -666,8 +666,7 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
 }
 
 /// [`ple_in_place_window`] without the panel arms, for a sub-panel whose
-/// kernel dispatch declined; of `widths` it reads only
-/// `scalar_base_max_cols`.
+/// kernel dispatch declined.
 fn ple_in_place_window_no_panel<F: FiniteField, O: ObservationPolicy>(
     mut a: MatViewMut<'_, F>,
     col_lo: usize,
