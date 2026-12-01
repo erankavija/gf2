@@ -75,6 +75,10 @@ tuning-profile = ["dep:serde", "dep:serde_json", "dep:sha2"]
 # auto-enabled under `cargo test` via the self-dev-dependency above.
 test-support = ["rand", "dep:proptest", "dep:tempfile", "dep:num-bigint"]
 
+[[example]]
+name = "compare_elimination"
+required-features = ["rand"]
+
 [[bench]]
 name = "bitvec"
 harness = false

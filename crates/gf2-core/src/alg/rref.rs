@@ -30,11 +30,10 @@ pub struct RrefResult {
 ///
 /// # Algorithm
 ///
-/// Left-to-right pivoting uses an M4RI-style (`@/citation/AlbrechtBard2026`)
+/// Both pivot directions use an M4RI-style (`@/citation/AlbrechtBard2026`)
 /// blocked schedule: pivot rows are collected in small blocks, a table
 /// of row combinations is built, and each non-pivot row clears the whole
-/// block with at most one suffix XOR. Right-to-left pivoting uses an
-/// unblocked path.
+/// block with at most one table-row XOR.
 ///
 /// # Complexity
 ///
@@ -82,76 +81,81 @@ fn rref_with_block_size(
         };
     }
 
-    if pivot_from_right {
-        return rref_unblocked_right_to_left(matrix);
-    }
-
-    let block_size = block_size.clamp(1, 10);
-
     let mut work = matrix.clone();
-    let mut row_perm: Vec<usize> = (0..m).collect();
-    let mut pivot_cols = Vec::new();
-
-    let xor = crate::kernels::ops::resolve_xor_inplace(work.stride_words());
-    let mut current_row = 0;
-    let mut col = 0;
-
-    while current_row < m && col < n {
-        let block_row_start = current_row;
-        let first_block_word = col / 64;
-        let mut block_pivots = Vec::with_capacity(block_size);
-
-        while current_row < m && col < n && block_pivots.len() < block_size {
-            if let Some(pivot_row) =
-                find_block_pivot(&mut work, block_row_start, current_row, col, &block_pivots)
-            {
-                if pivot_row != current_row {
-                    work.swap_rows(current_row, pivot_row);
-                    row_perm.swap(current_row, pivot_row);
-                }
-
-                for (offset, &pivot_col) in block_pivots.iter().enumerate() {
-                    let prev_row = block_row_start + offset;
-                    debug_assert!(
-                        !work.get_unchecked(current_row, pivot_col),
-                        "block pivot reduction left an earlier pivot set"
-                    );
-                    if work.get_unchecked(prev_row, col) {
-                        work.row_xor_from(prev_row, current_row, pivot_col / 64);
-                    }
-                }
-
-                block_pivots.push(col);
-                pivot_cols.push(col);
-                current_row += 1;
-            } else if current_row <= m.saturating_mul(3) / 4
-                && !tail_has_nonzero_from(&work, current_row, col + 1)
-            {
-                col = n;
-                break;
-            }
-            col += 1;
-        }
-
-        if !block_pivots.is_empty() {
-            eliminate_block(
-                &mut work,
-                block_row_start,
-                &block_pivots,
-                first_block_word,
-                xor,
-            );
+    let mut row_perm: Vec<_> = (0..m).collect();
+    let swap = |a, b| row_perm.swap(a, b);
+    let mut pivot_cols = if pivot_from_right {
+        blocked_elimination::<false>(&mut work, n, |i| n - 1 - i, block_size, swap)
+    } else {
+        blocked_elimination::<true>(&mut work, n, |i| i, block_size, swap)
+    };
+    let rank = pivot_cols.len();
+    if pivot_from_right {
+        pivot_cols.reverse();
+        row_perm[..rank].reverse();
+        for row in 0..rank / 2 {
+            work.swap_rows(row, rank - row - 1);
         }
     }
-
-    let rank = current_row;
-
     RrefResult {
         reduced: work,
         pivot_cols,
         row_perm,
         rank,
     }
+}
+
+/// For ascending columns the pivot row is zero before its pivot, so updates
+/// may skip whole leading words. An arbitrary order updates the entire row.
+fn blocked_elimination<const ASCENDING: bool>(
+    work: &mut BitMatrix,
+    cols: usize,
+    column_at: impl Fn(usize) -> usize,
+    block_size: usize,
+    mut record_swap: impl FnMut(usize, usize),
+) -> Vec<usize> {
+    let block_size = block_size.clamp(1, 10);
+    let xor = crate::kernels::ops::resolve_xor_inplace(work.stride_words());
+    let mut pivots = Vec::new();
+    let mut next = 0;
+    while pivots.len() < work.rows() && next < cols {
+        let block_start = pivots.len();
+        while pivots.len() < work.rows() && next < cols && pivots.len() - block_start < block_size {
+            let col = column_at(next);
+            next += 1;
+            let row = pivots.len();
+            let block = &pivots[block_start..];
+            if let Some(src) = find_block_pivot::<ASCENDING>(work, block_start, row, col, block) {
+                if src != row {
+                    work.swap_rows(src, row);
+                    record_swap(src, row);
+                }
+                for (offset, &pivot) in block.iter().enumerate() {
+                    let earlier = block_start + offset;
+                    if work.get_unchecked(earlier, col) {
+                        work.row_xor_from(earlier, row, if ASCENDING { pivot / 64 } else { 0 });
+                    }
+                }
+                pivots.push(col);
+            } else if ASCENDING
+                && row <= work.rows().saturating_mul(3) / 4
+                && !tail_has_nonzero_from(work, row, next)
+            {
+                next = cols;
+            }
+        }
+        let block = &pivots[block_start..];
+        if let Some(&first) = block.first() {
+            eliminate_block(
+                work,
+                block_start,
+                block,
+                if ASCENDING { first / 64 } else { 0 },
+                xor,
+            );
+        }
+    }
+    pivots
 }
 
 fn tail_has_nonzero_from(work: &BitMatrix, start_row: usize, start_col: usize) -> bool {
@@ -174,7 +178,7 @@ fn tail_has_nonzero_from(work: &BitMatrix, start_row: usize, start_col: usize) -
 }
 
 /// Reduces candidate rows against earlier pivots before testing their column bit.
-pub(super) fn find_block_pivot(
+pub(super) fn find_block_pivot<const ASCENDING: bool>(
     work: &mut BitMatrix,
     block_row_start: usize,
     start_row: usize,
@@ -184,7 +188,11 @@ pub(super) fn find_block_pivot(
     for row in start_row..work.rows() {
         for (offset, &pivot_col) in block_pivots.iter().enumerate() {
             if work.get_unchecked(row, pivot_col) {
-                work.row_xor_from(row, block_row_start + offset, pivot_col / 64);
+                work.row_xor_from(
+                    row,
+                    block_row_start + offset,
+                    if ASCENDING { pivot_col / 64 } else { 0 },
+                );
             }
         }
         if work.get_unchecked(row, col) {
@@ -224,105 +232,24 @@ pub(super) fn eliminate_block(
         );
     }
 
+    let first = block_pivots[0];
+    let packed = first / 64 == block_pivots[block_rows - 1] / 64
+        && block_pivots.windows(2).all(|cols| cols[1] == cols[0] + 1);
     for row in 0..work.rows() {
         if (block_row_start..block_row_start + block_rows).contains(&row) {
             continue;
         }
-        let table_idx = block_table_index(work, row, block_pivots);
+        let table_idx = if packed {
+            (work.row_words(row)[first / 64] >> (first & 63)) as usize & (table_rows - 1)
+        } else {
+            block_pivots.iter().enumerate().fold(0, |bits, (i, &col)| {
+                bits | ((work.get_unchecked(row, col) as usize) << i)
+            })
+        };
         if table_idx != 0 {
             let src_start = table_idx * suffix_words;
             work.row_xor_slice_from(row, first_word, &table[src_start..src_start + suffix_words]);
         }
-    }
-}
-
-fn block_table_index(work: &BitMatrix, row: usize, block_pivots: &[usize]) -> usize {
-    if let (Some(&first), Some(&last)) = (block_pivots.first(), block_pivots.last()) {
-        let width = block_pivots.len();
-        if last + 1 == first + width && first / 64 == last / 64 {
-            let mask = (1usize << width) - 1;
-            return ((work.row_words(row)[first / 64] >> (first & 63)) as usize) & mask;
-        }
-    }
-
-    let mut table_idx = 0usize;
-    for (bit, &pivot_col) in block_pivots.iter().enumerate() {
-        if work.get_unchecked(row, pivot_col) {
-            table_idx |= 1usize << bit;
-        }
-    }
-    table_idx
-}
-
-fn rref_unblocked_right_to_left(matrix: &BitMatrix) -> RrefResult {
-    let m = matrix.rows();
-    let n = matrix.cols();
-
-    let mut work = matrix.clone();
-    let mut row_perm: Vec<usize> = (0..m).collect();
-    let mut pivot_cols = Vec::new();
-    let mut current_row = 0;
-    for col in (0..n).rev() {
-        if current_row == m {
-            break;
-        }
-        if let Some(pivot_row) = work.find_pivot_row(col, current_row) {
-            if pivot_row != current_row {
-                work.swap_rows(current_row, pivot_row);
-                row_perm.swap(current_row, pivot_row);
-            }
-
-            pivot_cols.push(col);
-
-            for r in 0..m {
-                if r != current_row && work.get_unchecked(r, col) {
-                    work.row_xor(r, current_row);
-                }
-            }
-
-            current_row += 1;
-        }
-    }
-
-    let rank = current_row;
-
-    // When pivoting right-to-left, we need to reorder rows to maintain RREF invariant:
-    // pivot_cols must be in ascending order with pivot_cols[i] being the pivot for row i
-    if rank > 0 {
-        let mut col_to_row: Vec<(usize, usize)> = pivot_cols.iter().copied().enumerate().collect();
-        col_to_row.sort_unstable_by_key(|(_, col)| *col);
-        let needs_reorder = col_to_row.iter().enumerate().any(|(i, &(row, _))| i != row);
-
-        if needs_reorder {
-            let new_row_order: Vec<usize> = col_to_row.iter().map(|(row, _)| *row).collect();
-            let sorted_pivot_cols: Vec<usize> = col_to_row.iter().map(|(_, col)| *col).collect();
-
-            let mut new_work = BitMatrix::zeros(m, n);
-            for (new_row, &old_row) in new_row_order.iter().enumerate() {
-                let old_words = work.row_words(old_row);
-                let new_words = new_work.row_words_mut(new_row);
-                new_words.copy_from_slice(old_words);
-            }
-
-            // Zero rows are already zero in new_work (no need to copy)
-
-            work = new_work;
-            let old_row_perm = row_perm.clone();
-            for (new_row, &old_row) in new_row_order.iter().enumerate() {
-                row_perm[new_row] = old_row_perm[old_row];
-            }
-
-            pivot_cols = sorted_pivot_cols;
-        } else {
-            pivot_cols.sort_unstable();
-        }
-    }
-
-    RrefResult {
-        reduced: work,
-        pivot_cols,
-        row_perm,
-        rank,
     }
 }
 
@@ -514,14 +441,15 @@ impl OrderedEliminationResult {
 ///
 /// # Algorithm
 ///
-/// Unblocked Gauss-Jordan elimination over the preference order, mirroring the
-/// row operations onto an identity matrix to accumulate the transform `U`.
+/// Blocked Gauss-Jordan elimination visits columns in preference order. An
+/// identity matrix appended to the packed rows accumulates the same operations.
 ///
 /// # Complexity
 ///
 /// O(rank × rows × (cols + rows) / 64) word operations for the elimination
 /// itself, plus O(cols) preference validation and O(rows × cols) single-word
-/// pivot probes that are paid even when the rank is zero.
+/// pivot probes that are paid even when the rank is zero. Forming and splitting
+/// the augmented matrix costs O(rows × (⌈cols/64⌉ + ⌈rows/64⌉)) word operations.
 ///
 /// # Examples
 ///
@@ -562,37 +490,28 @@ pub fn ordered_column_elimination(
     validate_preference(preference, matrix.cols())?;
 
     let rows = matrix.rows();
-    let mut reduced = matrix.clone();
-    let mut transform = BitMatrix::identity(rows);
-    let mut selected_cols = Vec::new();
-    let mut pivot_row = 0;
-
-    for &col in preference {
-        if pivot_row == rows {
-            break;
-        }
-
-        let Some(source_row) = reduced.find_pivot_row(col, pivot_row) else {
-            continue;
-        };
-
-        if source_row != pivot_row {
-            reduced.swap_rows(pivot_row, source_row);
-            transform.swap_rows(pivot_row, source_row);
-        }
-
-        for row in 0..rows {
-            if row != pivot_row && reduced.get_unchecked(row, col) {
-                reduced.row_xor(row, pivot_row);
-                transform.row_xor(row, pivot_row);
-            }
-        }
-
-        selected_cols.push(col);
-        pivot_row += 1;
+    let words = matrix.stride_words();
+    // A word boundary makes joining and splitting the transform row-wise copies.
+    let mut work = BitMatrix::zeros(rows, words * 64 + rows);
+    for r in 0..rows {
+        work.row_words_mut(r)[..words].copy_from_slice(matrix.row_words(r));
+        work.set(r, words * 64 + r, true);
     }
-
+    let selected_cols = blocked_elimination::<false>(
+        &mut work,
+        matrix.cols(),
+        |i| preference[i],
+        default_block_size(matrix.cols()),
+        |_, _| {},
+    );
     let rank = selected_cols.len();
+    let mut reduced = BitMatrix::zeros(rows, matrix.cols());
+    let mut transform = BitMatrix::zeros(rows, rows);
+    for r in 0..rows {
+        let (left, right) = work.row_words(r).split_at(words);
+        reduced.row_words_mut(r).copy_from_slice(left);
+        transform.row_words_mut(r).copy_from_slice(right);
+    }
 
     Ok(OrderedEliminationResult {
         reduced,
@@ -636,6 +555,103 @@ fn validate_preference(preference: &[usize], cols: usize) -> Result<(), OrderedE
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    // Scalar row operations retain an independent oracle for the transform,
+    // including its nonunique rows in the left null space.
+    #[test]
+    fn blocked_orders_match_scalar_row_operations() {
+        use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(0xc0bb2ab1);
+        for rows in [0, 1, 7, 63, 64, 65] {
+            for cols in [0, 1, 7, 63, 64, 65] {
+                let mut input = BitMatrix::zeros(rows, cols);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        // Leave dependent rows, skipped columns and a partial pivot block.
+                        let bit = if r % 4 == 3 {
+                            input.get(r - 1, c)
+                        } else {
+                            c % 7 != 0 && rng.gen()
+                        };
+                        input.set(r, c, bit);
+                    }
+                }
+                let natural: Vec<_> = (0..cols).collect();
+                let reversed: Vec<_> = (0..cols).rev().collect();
+                let mut shuffled = natural.clone();
+                shuffled.shuffle(&mut rng);
+                for preference in [&natural, &reversed, &shuffled] {
+                    let mut a = input.clone();
+                    let mut u = BitMatrix::identity(rows);
+                    let mut perm: Vec<_> = (0..rows).collect();
+                    let mut pivots = Vec::new();
+                    for &col in preference {
+                        let k = pivots.len();
+                        let Some(src) = (k..rows).find(|&r| a.get(r, col)) else {
+                            continue;
+                        };
+                        a.swap_rows(k, src);
+                        u.swap_rows(k, src);
+                        perm.swap(k, src);
+                        for r in 0..rows {
+                            if r != k && a.get(r, col) {
+                                a.row_xor(r, k);
+                                u.row_xor(r, k);
+                            }
+                        }
+                        pivots.push(col);
+                    }
+                    let rank = pivots.len();
+                    let ordered = ordered_column_elimination(&input, preference).unwrap();
+                    assert_eq!(
+                        ordered,
+                        OrderedEliminationResult {
+                            reduced: a.clone(),
+                            transform: u,
+                            selected_cols: pivots.clone(),
+                            rank,
+                        }
+                    );
+                    if preference == &natural || preference == &reversed {
+                        let right = preference != &natural;
+                        if right {
+                            for r in 0..rank / 2 {
+                                a.swap_rows(r, rank - r - 1);
+                            }
+                            pivots.reverse();
+                            perm[..rank].reverse();
+                        }
+                        if cols == 0 {
+                            perm.clear();
+                        }
+                        assert_eq!(
+                            rref(&input, right),
+                            RrefResult {
+                                reduced: a,
+                                row_perm: perm,
+                                pivot_cols: pivots,
+                                rank,
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shuffled_block_gathers_pivot_bits_in_preference_order() {
+        let preference = [3, 5, 4, 6, 0, 1, 2];
+        let mut input = BitMatrix::zeros(5, 7);
+        for (row, &col) in preference[..4].iter().enumerate() {
+            input.set(row, col, true);
+        }
+        input.set(4, 5, true);
+        let ordered = ordered_column_elimination(&input, &preference).unwrap();
+        assert_eq!(ordered.selected_cols, preference[..4]);
+        assert_eq!(ordered.reduced.row_words(4), &[0]);
+        assert_eq!(ordered.transform.row_words(4), &[0b1_0010]);
+    }
 
     #[test]
     fn test_rref_empty_matrix() {

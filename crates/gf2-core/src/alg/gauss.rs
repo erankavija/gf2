@@ -149,7 +149,8 @@ pub fn invert_m4ri(m: &BitMatrix) -> Option<BitMatrix> {
         let mut block_pivots = Vec::with_capacity(block_size);
         for col in block_start..n.min(block_start + block_size) {
             // An invertible matrix has a pivot in every left-half column.
-            let pivot_row = find_block_pivot(&mut aug, block_start, col, col, &block_pivots)?;
+            let pivot_row =
+                find_block_pivot::<true>(&mut aug, block_start, col, col, &block_pivots)?;
             if pivot_row != col {
                 aug.swap_rows(col, pivot_row);
             }
