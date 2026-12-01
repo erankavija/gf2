@@ -314,7 +314,11 @@ the cells `build-triples.tsv` lists for that row. It reads the staged
 driver directories, image IDs and rectangle listing from
 `$GF2_EXT_ROOT/3d593744`, checked against `SHA256SUMS` there. Each
 driver call is capped at the harness's 30 s cell budget; a cell beyond
-it is recorded as excluded.
+it is recorded as excluded. Each attempt waits at most 10 min for load1
+below 4.0 with no build process, then starts; an attempt started on a
+loaded host is recorded with its load and void. The row stops, listing
+the cells that remain, when every attempt of a cell met a loaded host
+or at `GF2_TRIPLES_ROW_MAX_MIN`.
 
 ## Gate coverage
 

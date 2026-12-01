@@ -11,7 +11,10 @@
 #   2. the dense seed probes, through --dense-list limited to the row's cells;
 #   3. the job list, then build-triples.py run on CPU 10 with this launcher on CPU 11.
 # Output goes to "$GF2_EXT_ROOT/3d593744/rows/ROW-UTC". GF2_TRIPLES_ROW_MAX_MIN (default 115)
-# stops the triples before a new cell once that many minutes have passed since the row began.
+# stops the triples before a new attempt once that many minutes have passed since the row began.
+# Each attempt waits at most 10 min for a quiet host; one started on a loaded host is void, and a
+# cell whose every attempt met a loaded host ends the row. A stopped row exits 3 and lists the
+# cells that remain.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)

@@ -12,7 +12,10 @@ SPEC is a TSV of row, candidate, library and field ID (decimal, as the harness l
 A row selects every dense cell of each library and field, and both rectangle shapes on the
 library's auto route. A candidate label names image gf2-bench:cand-LABEL and the staged
 driver directory STAGE/LABEL; the pinned build is the label 'default'.
-`run` writes one JSON line per triple attempt to OUT and exits 3 at STOP.
+`run` writes one JSON line per triple attempt to OUT. Before each attempt it waits at most
+CELL_WAIT for load1 below LOAD_MAX and no build process, then starts; an attempt started on a
+loaded host is recorded with its load and void. It exits 3, listing the cells that remain, at
+STOP or when every attempt of a cell started on a loaded host.
 """
 import json
 import os
@@ -28,6 +31,8 @@ ROUNDS = 5
 ATTEMPTS = 3
 PINNED_GAP = 0.03
 LOAD_MAX = 4.0
+# Longest wait for a quiet host before an attempt; an attempt started past it is void.
+CELL_WAIT = 600
 # The reference harness's default cell budget; a cell beyond it is timed only at a larger
 # budget in the window line of the result, and is excluded from the indication.
 CALL_BUDGET = 30
@@ -124,20 +129,32 @@ def run(stage, cpu, jobs_path, out, stop):
             log.write(json.dumps(record) + "\n")
             log.flush()
 
-        for candidate, library, cell, driver, args in rows:
+        def remaining(index, reason):
+            print(f"{utc()} STOP {reason}; {len(rows) - index} cells remain:", flush=True)
+            for candidate, _, cell, _, _ in rows[index:]:
+                print(f"{utc()} remaining {candidate} {cell}", flush=True)
+            return 3
+
+        for index, (candidate, library, cell, driver, args) in enumerate(rows):
+            loaded_attempts = 0
             for attempt in range(1, ATTEMPTS + 1):
+                if time.time() > stop:
+                    return remaining(index, "at the row deadline")
                 load0, builds0 = quiet()
-                while load0 >= LOAD_MAX or builds0:  # not started: a wait, not an attempt
-                    if time.time() > stop:
-                        break
+                waited_until = time.time() + CELL_WAIT
+                while (load0 >= LOAD_MAX or builds0) and time.time() < min(waited_until, stop):
                     print(f"{utc()} wait load1={load0:.2f} builds={builds0}", flush=True)
                     time.sleep(30)
                     load0, builds0 = quiet()
                 if time.time() > stop:
-                    print(f"{utc()} STOP before {candidate} {cell}", flush=True)
-                    return 3
+                    return remaining(index, "at the row deadline")
                 record = {"candidate": candidate, "library": library, "cell": cell, "attempt": attempt,
                           "cpu": cpu, "start": utc(), "load1_start": load0}
+                loaded_start = load0 >= LOAD_MAX or bool(builds0)
+                if loaded_start:
+                    # Past the wait bound the attempt runs and is void: its load is on record.
+                    record["builds_start"] = builds0
+                    loaded_attempts += 1
                 try:
                     p1 = calls(stage, PINNED, cpu, driver, args.split())
                     c = calls(stage, candidate, cpu, driver, args.split())
@@ -158,13 +175,17 @@ def run(stage, cpu, jobs_path, out, stop):
                 record.update(end=utc(), load1_end=load1, builds_end=builds1, p1=p1, c=c, p2=p2,
                               median_p1=m1, median_c=mc, median_p2=m2, pinned_gap=round(gap, 5),
                               ratio=round(mc / ((m1 + m2) / 2), 5))
-                if gap > PINNED_GAP or load1 >= LOAD_MAX or builds1:
+                if loaded_start:
+                    record["void"] = "load or build at start"
+                elif gap > PINNED_GAP or load1 >= LOAD_MAX or builds1:
                     record["void"] = "pinned gap" if gap > PINNED_GAP else "load or build at end"
                 write(record)
                 print(f"{record['end']} {candidate} {cell} ratio={record['ratio']} gap={record['pinned_gap']}"
                       f"{' VOID ' + record['void'] if 'void' in record else ''}", flush=True)
                 if "void" not in record:
                     break
+            if loaded_attempts == ATTEMPTS:
+                return remaining(index + 1, f"after {ATTEMPTS} attempts of {candidate} {cell} met a loaded host")
     return 0
 
 
