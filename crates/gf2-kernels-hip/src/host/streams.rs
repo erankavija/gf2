@@ -42,21 +42,45 @@ impl HipStream {
         }
     }
 
-    /// Creates a new HIP stream on the currently selected device.
+    /// Creates a HIP stream with legacy null-stream ordering on the current device.
     ///
     /// # Errors
     ///
     /// Returns [`HipError::Hip`] if `hipGetDevice` or `hipStreamCreate` fails.
     pub fn new() -> Result<Self, HipError> {
+        Self::create(ffi::hip_stream_create, "hipStreamCreate")
+    }
+
+    /// Creates a HIP stream without implicit ordering with the null stream on
+    /// the current device.
+    ///
+    /// Use independent buffers, or establish an explicit dependency before
+    /// either stream consumes data produced by the other. For instance, wait
+    /// for the producer on the host before submitting the consumer. Keep any
+    /// shared allocation alive until work using it on every stream completes.
+    /// A wait or idle query on this stream covers its work and dependencies
+    /// only. It gives no completion guarantee for independent null-stream work.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HipError::Hip`] if `hipGetDevice` or
+    /// `hipStreamCreateWithFlags` fails.
+    pub fn new_non_blocking() -> Result<Self, HipError> {
+        Self::create(
+            ffi::hip_stream_create_non_blocking,
+            "hipStreamCreateWithFlags",
+        )
+    }
+
+    fn create(
+        create: unsafe extern "C" fn(*mut *mut c_void) -> i32,
+        context: &'static str,
+    ) -> Result<Self, HipError> {
         let device_id = current_device()?;
-        let mut raw: *mut c_void = ptr::null_mut();
-        // SAFETY: `hip_stream_create` writes a valid hipStream_t handle to
-        // `raw` on success and leaves it untouched on failure. We pass a valid
-        // out-pointer. The handle is freed once in `Drop`.
-        check_hip(
-            unsafe { ffi::hip_stream_create(&mut raw) },
-            "hipStreamCreate",
-        )?;
+        let mut raw = ptr::null_mut();
+        // SAFETY: both constructors accept a writable out-pointer and return a
+        // valid stream handle on success. Drop destroys that handle once.
+        check_hip(unsafe { create(&mut raw) }, context)?;
         Ok(Self {
             raw,
             device_id,
@@ -78,7 +102,9 @@ impl HipStream {
     }
 
     /// Blocks the calling host thread until all work on this stream completes.
-    /// Other streams are not waited on.
+    /// This covers work ordered before this stream's work, including implicit
+    /// null-stream dependencies for streams created by [`Self::new`]. Use
+    /// [`super::synchronize_device`] to wait for all work on the current device.
     ///
     /// # Errors
     ///
@@ -116,10 +142,9 @@ impl HipStream {
     /// reports `hipSuccess`), `false` if work is still in flight
     /// (`hipErrorNotReady`).
     ///
-    /// This reports the whole stream's state. The stream is a blocking stream,
-    /// so it implicitly synchronizes with the null stream. While another host
-    /// thread has default-stream work pending, the stream can read busy even
-    /// after every call that enqueued work on it has completed and returned.
+    /// Streams created by [`Self::new`] can report busy because of implicit
+    /// null-stream dependencies. A stream created by [`Self::new_non_blocking`]
+    /// can report idle while independent null-stream work is still in flight.
     ///
     /// # Errors
     ///
@@ -145,8 +170,8 @@ impl Drop for HipStream {
             let _ = CompletionTarget::Explicit(self).wait(cleanup_diagnostic);
         }
         if !self.raw.is_null() {
-            // SAFETY: `self.raw` was created by `hipStreamCreate` in `new` and
-            // is destroyed exactly once here (Drop runs once). We ignore the
+            // SAFETY: either constructor returns an owned HIP stream handle.
+            // Drop destroys it exactly once. We ignore the
             // return code — there is no meaningful recovery from a failed
             // stream destroy during teardown.
             unsafe {
@@ -188,8 +213,8 @@ pub struct HipStreamPool {
 }
 
 impl HipStreamPool {
-    /// Creates a pool of `n` streams on `device_id`, which it selects with
-    /// `hipSetDevice` and leaves current.
+    /// Creates a pool of `n` streams with legacy null-stream ordering on
+    /// `device_id`, which it selects with `hipSetDevice` and leaves current.
     ///
     /// # Errors
     ///
@@ -383,8 +408,6 @@ mod tests {
 
         let pool = HipStreamPool::new(0, 2).expect("create 2-stream pool");
         let (busy, drained) = (pool.get(0), pool.get(1));
-        // Drain first: once `busy` is held, another thread's null-stream work
-        // waits on it, and a blocking stream synchronized now would wait too.
         drained.synchronize().expect("drain");
         let (release, held) = channel::<()>();
         let held = Box::into_raw(Box::new(held));
@@ -400,9 +423,7 @@ mod tests {
             drained,
         );
         let still_busy = !busy.is_idle().expect("query held stream");
-        // While `busy` is held, null-stream work queued by another thread
-        // cannot complete, so a dependency it added to `drained` persists;
-        // `drained` reading busy here is the documented all-busy fallback.
+        // If both streams report busy, acquisition falls back to stream 0.
         let drained_busy = !drained.is_idle().expect("query drained stream");
         release.send(()).expect("release the held stream");
         busy.synchronize().expect("drain held stream");
@@ -413,6 +434,26 @@ mod tests {
             picked_drained || drained_busy,
             "a drained stream must be preferred over a busy one"
         );
+    }
+
+    #[test]
+    fn test_stream_constructors_and_pool_flags() {
+        // SAFETY: this test declaration matches the HIP runtime header.
+        unsafe extern "C" {
+            fn hipStreamGetFlags(stream: *mut c_void, flags: *mut u32) -> i32;
+        }
+
+        let pool = HipStreamPool::new(0, 1).unwrap();
+        let blocking = HipStream::new().unwrap();
+        let non_blocking = HipStream::new_non_blocking().unwrap();
+        for (stream, expected) in [(pool.get(0), 0), (&blocking, 0), (&non_blocking, 1)] {
+            assert_eq!(stream.device_id(), pool.device_id());
+            let mut flags = u32::MAX;
+            // SAFETY: the stream is live and flags is a writable out-parameter.
+            let status = unsafe { hipStreamGetFlags(stream.as_raw(), &mut flags) };
+            check_hip(status, "hipStreamGetFlags").unwrap();
+            assert_eq!(flags, expected);
+        }
     }
 
     #[test]
