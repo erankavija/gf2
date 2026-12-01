@@ -20,55 +20,181 @@ impl HostCaches {
         line: 64,
     };
 
-    /// CPU 0's first-level data and second-level caches, each unreadable field
-    /// taken from the conservative fallback.
+    /// Detects CPU 0's first-level data and second-level caches and its last-level
+    /// data or unified cache.
     ///
     /// The first query reads Linux sysfs metadata in time proportional to the
-    /// cache entries; subsequent queries return the process-wide cached value
-    /// in constant time without file I/O or allocation.
-    /// Missing or unreadable metadata uses conservative cache sizes. This
-    /// query returns fallback values rather than errors and has
-    /// no input-dependent panics; allocations follow Rust allocator behavior.
+    /// cache entries and CPUs sharing the last-level cache. Later queries return
+    /// the process-wide snapshot in constant time without file I/O or allocation.
+    /// Missing or unreadable first- and second-level cache sizes use conservative
+    /// fallbacks. Missing or unreadable last-level metadata is reported as zero,
+    /// which callers treat as unknown. Detection returns fallback values rather
+    /// than errors and has no input-dependent panics; allocations follow Rust
+    /// allocator behavior.
     pub fn detect() -> Self {
-        static CACHES: OnceLock<HostCaches> = OnceLock::new();
-        *CACHES.get_or_init(Self::detect_uncached)
+        Self::detected().0
     }
 
-    fn detect_uncached() -> Self {
-        let mut caches = Self::FALLBACK;
-        let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu/cpu0/cache") else {
-            return caches;
+    /// Returns CPU 0's last-level data or unified cache size in bytes.
+    ///
+    /// Returns zero when sysfs cannot identify the size; callers treat zero as
+    /// unknown. Detection is shared with [`Self::detect`] and this lookup is
+    /// constant time without file I/O or allocation.
+    pub fn last_level_size(&self) -> usize {
+        Self::detected().1.size
+    }
+
+    /// Returns the number of physical cores sharing CPU 0's last-level cache.
+    ///
+    /// Returns zero when sysfs cannot identify the sharing topology; callers
+    /// treat zero as unknown. Detection is shared with [`Self::detect`] and this
+    /// lookup is constant time without file I/O or allocation.
+    pub fn last_level_sharing_cores(&self) -> usize {
+        Self::detected().1.sharing_cores
+    }
+
+    /// Returns the last-level cache capacity available per sharing physical core.
+    ///
+    /// Returns zero when the cache size or sharing topology is unknown. Detection
+    /// is shared with [`Self::detect`] and this lookup is constant time without
+    /// file I/O or allocation.
+    pub fn last_level_per_core(&self) -> usize {
+        Self::detected().1.per_core
+    }
+
+    fn detected() -> &'static (Self, LastLevelCache) {
+        static CACHES: OnceLock<(HostCaches, LastLevelCache)> = OnceLock::new();
+        CACHES.get_or_init(Self::detect_uncached)
+    }
+
+    fn detect_uncached() -> (Self, LastLevelCache) {
+        let entries = std::fs::read_dir("/sys/devices/system/cpu/cpu0/cache")
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        detect_from_entries(entries, |path| {
+            std::fs::read_to_string(path)
+                .map(|text| text.trim().to_owned())
+                .ok()
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LastLevelCache {
+    size: usize,
+    sharing_cores: usize,
+    per_core: usize,
+}
+
+impl LastLevelCache {
+    fn new(size: usize, sharing_cores: usize) -> Self {
+        let per_core = size.checked_div(sharing_cores).unwrap_or(0);
+        Self {
+            size,
+            sharing_cores,
+            per_core,
+        }
+    }
+}
+
+fn detect_from_entries(
+    entries: Vec<std::path::PathBuf>,
+    mut read: impl FnMut(&std::path::Path) -> Option<String>,
+) -> (HostCaches, LastLevelCache) {
+    let mut caches = HostCaches::FALLBACK;
+    let mut last_level: Option<(usize, bool, Option<usize>, Option<String>)> = None;
+    // An entry whose level or type is unreadable could be the last level, so
+    // the last level is then unknown.
+    let mut unclassified = false;
+    for entry in entries {
+        let mut field = |name: &str| read(&entry.join(name));
+        let cache_type = field("type");
+        let Some(level) = field("level").and_then(|value| value.parse::<usize>().ok()) else {
+            unclassified = true;
+            continue;
         };
-        for entry in entries.flatten() {
-            let read = |name: &str| {
-                std::fs::read_to_string(entry.path().join(name))
-                    .map(|text| text.trim().to_owned())
-                    .ok()
-            };
-            let Some(size) = read("size").as_deref().and_then(parse_cache_size) else {
-                continue;
-            };
-            match (read("level").as_deref(), read("type").as_deref()) {
-                (Some("1"), Some("Data")) => {
-                    caches.l1d = size;
-                    if let Some(line) = read("coherency_line_size").and_then(|l| l.parse().ok()) {
-                        caches.line = line;
-                    }
+        if cache_type.is_none() {
+            unclassified = true;
+        }
+        let size = field("size").as_deref().and_then(parse_cache_size);
+        match (level, cache_type.as_deref(), size) {
+            (1, Some("Data"), Some(size)) => {
+                caches.l1d = size;
+                if let Some(line) = field("coherency_line_size").and_then(|l| l.parse().ok()) {
+                    caches.line = line;
                 }
-                (Some("2"), Some("Unified" | "Data")) => caches.l2 = size,
-                _ => {}
+            }
+            (2, Some("Unified" | "Data"), Some(size)) => caches.l2 = size,
+            _ => {}
+        }
+        if matches!(cache_type.as_deref(), Some("Data" | "Unified")) {
+            let unified = cache_type.as_deref() == Some("Unified");
+            let replace = last_level
+                .as_ref()
+                .is_none_or(|(highest, was_unified, _, _)| {
+                    level > *highest || (level == *highest && unified && !was_unified)
+                });
+            if replace {
+                last_level = Some((level, unified, size, field("shared_cpu_list")));
             }
         }
-        caches
     }
+
+    let Some((_, _, size, shared_cpus)) = last_level.filter(|_| !unclassified) else {
+        return (caches, LastLevelCache::default());
+    };
+    let sharing_cores = shared_cpus
+        .as_deref()
+        .and_then(|cpus| {
+            sharing_cores(cpus, |cpu| {
+                let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/core_cpus_list");
+                read(std::path::Path::new(&path))
+            })
+        })
+        .unwrap_or(0);
+    (
+        caches,
+        LastLevelCache::new(size.unwrap_or(0), sharing_cores),
+    )
+}
+
+fn sharing_cores(cpus: &str, mut siblings: impl FnMut(usize) -> Option<String>) -> Option<usize> {
+    let mut cores = std::collections::BTreeSet::new();
+    for cpu in parse_cpu_list(cpus)? {
+        let core_cpus = parse_cpu_list(&siblings(cpu)?)?;
+        cores.insert(core_cpus);
+    }
+    (!cores.is_empty()).then_some(cores.len())
+}
+
+fn parse_cpu_list(cpus: &str) -> Option<Vec<usize>> {
+    let mut result = Vec::new();
+    for part in cpus.trim().split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        let first = first.trim().parse::<usize>().ok()?;
+        let last = last.trim().parse::<usize>().ok()?;
+        if first > last {
+            return None;
+        }
+        result.extend(first..=last);
+    }
+    (!result.is_empty()).then_some(result)
 }
 
 /// Bytes of a sysfs cache size such as `32K` or `1M`.
 fn parse_cache_size(text: &str) -> Option<usize> {
-    let (digits, scale) = match text.as_bytes().last()? {
-        b'K' => (&text[..text.len() - 1], 1 << 10),
-        b'M' => (&text[..text.len() - 1], 1 << 20),
-        _ => (text, 1),
+    let text = text.trim();
+    let (digits, scale) = if let Some(digits) = text.strip_suffix('K') {
+        (digits, 1 << 10)
+    } else if let Some(digits) = text.strip_suffix('M') {
+        (digits, 1 << 20)
+    } else {
+        (text, 1)
     };
     digits.parse::<usize>().ok()?.checked_mul(scale)
 }
@@ -76,6 +202,11 @@ fn parse_cache_size(text: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn path(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(format!("/sys/devices/system/cpu/cpu0/cache/{name}"))
+    }
+
     #[test]
     fn sysfs_cache_sizes_parse_with_their_suffix() {
         assert_eq!(parse_cache_size("32K"), Some(32 << 10));
@@ -83,5 +214,98 @@ mod tests {
         assert_eq!(parse_cache_size("512"), Some(512));
         assert_eq!(parse_cache_size("K"), None);
         assert_eq!(parse_cache_size(""), None);
+    }
+
+    #[test]
+    fn cache_sharing_counts_physical_cores_across_disjoint_ranges_and_smt_siblings() {
+        let cores = sharing_cores("0-1,4,8-9", |cpu| match cpu {
+            0 | 8 => Some("0,8".into()),
+            1 | 9 => Some("1,9".into()),
+            4 => Some("4".into()),
+            _ => None,
+        });
+        assert_eq!(cores, Some(3));
+    }
+
+    #[test]
+    fn missing_cache_metadata_uses_fallbacks_and_zero_for_unknown_values() {
+        let (caches, last) = detect_from_entries(vec![path("index0")], |_| None);
+        assert_eq!(caches.l1d, HostCaches::FALLBACK.l1d);
+        assert_eq!(caches.l2, HostCaches::FALLBACK.l2);
+        assert_eq!(last, LastLevelCache::default());
+    }
+
+    #[test]
+    fn unreadable_level_or_type_on_any_entry_reports_an_unknown_last_level() {
+        let l2 = path("index2");
+        let unknown = path("index3");
+        for missing in ["level", "type"] {
+            let (caches, last) = detect_from_entries(vec![l2.clone(), unknown.clone()], |file| {
+                if let Ok(field) = file.strip_prefix(&l2) {
+                    return match field.to_str()? {
+                        "type" => Some("Unified".into()),
+                        "level" => Some("2".into()),
+                        "size" => Some("512K".into()),
+                        "shared_cpu_list" => Some("0".into()),
+                        _ => None,
+                    };
+                }
+                let field = file.strip_prefix(&unknown).ok()?.to_str()?;
+                match field {
+                    "type" if missing != "type" => Some("Unified".into()),
+                    "level" if missing != "level" => Some("3".into()),
+                    "size" => Some("32M".into()),
+                    _ => None,
+                }
+            });
+            assert_eq!(caches.l2, 512 << 10);
+            assert_eq!(last, LastLevelCache::default(), "missing {missing}");
+        }
+    }
+
+    #[test]
+    fn missing_core_topology_keeps_size_and_reports_zero_sharing() {
+        let entry = path("index3");
+        let (caches, last) = detect_from_entries(vec![entry.clone()], |file| {
+            match file.strip_prefix(&entry).ok()?.to_str()? {
+                "type" => Some("Unified".into()),
+                "level" => Some("3".into()),
+                "size" => Some("8M".into()),
+                "shared_cpu_list" => Some("0-1".into()),
+                _ => None,
+            }
+        });
+        assert_eq!(last.size, 8 << 20);
+        assert_eq!(last.sharing_cores, 0);
+        assert_eq!(last.per_core, 0);
+        assert_eq!(caches.l1d, HostCaches::FALLBACK.l1d);
+    }
+
+    #[test]
+    fn last_level_size_and_per_core_share_come_from_injected_sysfs_metadata() {
+        let entry = path("index3");
+        let (caches, last) = detect_from_entries(vec![entry.clone()], |file| {
+            if let Ok(field) = file.strip_prefix(&entry) {
+                return match field.to_str()? {
+                    "type" => Some("Unified".into()),
+                    "level" => Some("3".into()),
+                    "size" => Some("12M".into()),
+                    "shared_cpu_list" => Some("0-1,4,8-9".into()),
+                    _ => None,
+                };
+            }
+            match file.to_str()? {
+                "/sys/devices/system/cpu/cpu0/topology/core_cpus_list" => Some("0,8".into()),
+                "/sys/devices/system/cpu/cpu1/topology/core_cpus_list" => Some("1,9".into()),
+                "/sys/devices/system/cpu/cpu4/topology/core_cpus_list" => Some("4".into()),
+                "/sys/devices/system/cpu/cpu8/topology/core_cpus_list" => Some("0,8".into()),
+                "/sys/devices/system/cpu/cpu9/topology/core_cpus_list" => Some("1,9".into()),
+                _ => None,
+            }
+        });
+        assert_eq!(caches.l2, HostCaches::FALLBACK.l2);
+        assert_eq!(last.size, 12 << 20);
+        assert_eq!(last.sharing_cores, 3);
+        assert_eq!(last.per_core, (12 << 20) / 3);
     }
 }
