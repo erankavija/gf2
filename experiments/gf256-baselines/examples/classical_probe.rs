@@ -110,13 +110,34 @@ fn time_probe_pair<T>(
             });
         }
     }
+    write_probe_samples(std::io::stdout().lock(), cell, routes, settings, &samples).unwrap();
+}
+
+fn write_probe_samples(
+    mut output: impl std::io::Write,
+    cell: &str,
+    routes: &[&str; 2],
+    settings: [bool; 2],
+    samples: &[Vec<f64>; 2],
+) -> std::io::Result<()> {
+    for pair in 0..samples[0].len() {
+        for (position, arm) in [pair % 2, 1 - pair % 2].into_iter().enumerate() {
+            writeln!(
+                output,
+                "sample=raw {cell} pair={pair} position={position} arm={arm} classical={} route={} ns_per_output_cell={}",
+                settings[arm], routes[arm], samples[arm][pair]
+            )?;
+        }
+    }
     for (i, samples) in samples.iter().enumerate() {
         let summary = tuning_campaign_support::statistics::empirical_summary(samples).unwrap();
-        println!(
+        writeln!(
+            output,
             "{cell} arm={i} classical={} route={} ns_per_output_cell={:.3} iqr=[{:.3},{:.3}]",
             settings[i], routes[i], summary.median, summary.iqr_low, summary.iqr_high
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn check_probe_consumers<F: FiniteField>(
@@ -376,5 +397,55 @@ fn main() {
             host.as_deref(),
             wide_matrix::<Gf256Poly11dCfg>,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_probe_samples;
+
+    #[test]
+    fn raw_pairs_reproduce_the_emitted_summaries() {
+        let samples = [
+            vec![8.125, 1.125, 64.125, 2.125, 32.125, 4.125, 16.125],
+            vec![17.25, 5.25, 33.25, 3.25, 65.25, 2.25, 9.25],
+        ];
+        let mut bytes = Vec::new();
+        write_probe_samples(
+            &mut bytes,
+            "synthetic",
+            &["first", "second"],
+            [false, true],
+            &samples,
+        )
+        .unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let mut lines = text.lines();
+        let mut emitted = [Vec::new(), Vec::new()];
+        for pair in 0..7 {
+            for position in 0..2 {
+                let arm = (pair + position) % 2;
+                let raw = lines.next().unwrap();
+                assert!(raw.starts_with(&format!(
+                    "sample=raw synthetic pair={pair} position={position} arm={arm} "
+                )));
+                let (_, value) = raw.rsplit_once("ns_per_output_cell=").unwrap();
+                let value: f64 = value.parse().unwrap();
+                assert_eq!(value.to_bits(), samples[arm][pair].to_bits());
+                emitted[arm].push(value);
+            }
+        }
+        for (arm, values) in emitted.iter_mut().enumerate() {
+            // With seven samples, nearest-rank quartiles and median are the
+            // second, fourth and sixth sorted observations.
+            values.sort_by(f64::total_cmp);
+            let summary = lines.next().unwrap();
+            assert!(summary.starts_with(&format!("synthetic arm={arm} ")));
+            assert!(summary.ends_with(&format!(
+                "ns_per_output_cell={:.3} iqr=[{:.3},{:.3}]",
+                values[3], values[1], values[5]
+            )));
+        }
+        assert!(lines.next().is_none());
     }
 }
