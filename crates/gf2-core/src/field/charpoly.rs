@@ -2,6 +2,7 @@
 //! form of a square [`FieldMatrix`] over an arbitrary [`FiniteField`].
 //! Singular inputs are accepted.
 
+use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{BasisReducer, ChainPolyArith, FieldMatrix, PackedMatvec};
 use crate::field::poly::FieldPoly;
 use crate::field::vec::FieldVec;
@@ -750,7 +751,7 @@ fn charpoly_dispatch<F: FiniteField>(a: &FieldMatrix<F>) -> FieldPoly<F> {
             return a.charpoly_cubic();
         }
     }
-    if let Some(p) = keller_gehrig_charpoly(a, KG_DEFAULT_SEED) {
+    if let Some(p) = keller_gehrig_charpoly(a, KG_DEFAULT_SEED, || SchurProduct::Fused) {
         return p;
     }
     a.charpoly_cubic()
@@ -766,6 +767,7 @@ const KG_DEFAULT_SEED: u64 = 0x4B65_6C6C_6572_4768; // ASCII "KellerGh"
 fn keller_gehrig_charpoly<F: FiniteField>(
     a: &FieldMatrix<F>,
     base_seed: u64,
+    resolve_product: impl FnOnce() -> SchurProduct,
 ) -> Option<FieldPoly<F>> {
     let (m, n) = a.shape();
     assert_eq!(
@@ -786,9 +788,10 @@ fn keller_gehrig_charpoly<F: FiniteField>(
         return Some(FieldPoly::from_coeffs_trimmed(vec![neg_a00, one]));
     }
 
+    let product = resolve_product();
     for retry in 0..KG_MAX_RETRIES {
         let seed = base_seed.wrapping_add(retry as u64);
-        if let Some(p) = keller_gehrig_attempt(a, seed) {
+        if let Some(p) = keller_gehrig_attempt(a, seed, product) {
             return Some(p);
         }
     }
@@ -810,7 +813,11 @@ pub(crate) fn splitmix64(state: &mut u64) -> u64 {
 ///
 /// Returns `None` when the seeded vector `v` is not cyclic for `A`, and
 /// `Some(p)` only after verifying `p.eval_at_matrix(A) == 0`.
-fn keller_gehrig_attempt<F: FiniteField>(a: &FieldMatrix<F>, seed: u64) -> Option<FieldPoly<F>> {
+fn keller_gehrig_attempt<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    seed: u64,
+    product: SchurProduct,
+) -> Option<FieldPoly<F>> {
     let n = a.rows();
     debug_assert!(n >= 2, "n ∈ {{0, 1}} should have been short-circuited");
     let zero: F = a.get(0, 0).zero_like();
@@ -885,7 +892,7 @@ fn keller_gehrig_attempt<F: FiniteField>(a: &FieldMatrix<F>, seed: u64) -> Optio
 
     // Step 4: solve K · y = w. `None` ⇒ K is rank-deficient ⇒ `v` is
     // not cyclic.
-    let y = k_mat.solve(&w)?;
+    let y = k_mat.solve_with_product(&w, product)?;
 
     // Step 5: charpoly = x^n − y_{n−1} x^{n−1} − … − y_0. The relation
     // `A · K[:, n−1] = K · y` rearranges to
@@ -1712,10 +1719,14 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// Per attempt: `⌈log₂ n⌉` `gemm` calls of dimension `n`, one `O(n³)`
-    /// [`solve`](Self::solve) and one [`FieldPoly::eval_at_matrix`].
+    /// Each attempt doubles the Krylov basis, factors it with pivoted PLE and
+    /// solves for a single right-hand side. Wide trailing updates use the
+    /// active Winograd threshold and field headroom. The exact annihilation
+    /// check applies [`FieldPoly::eval_at_matrix`] with `n` dense products.
     pub fn charpoly_keller_gehrig(&self, seed: u64) -> Option<FieldPoly<F>> {
-        keller_gehrig_charpoly(self, seed)
+        keller_gehrig_charpoly(self, seed, || SchurProduct::Winograd {
+            min_dim: tuning::active().gemm().winograd_min_dim(),
+        })
     }
 
     /// Returns the minimal polynomial of `self`: the monic generator of
@@ -2853,6 +2864,39 @@ mod tests {
                     n, seed
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_kg_solve_uses_winograd_and_matches_cubic() {
+        use crate::field::winograd::WINOGRAD_SPLITS;
+        let a = random_fp::<MERSENNE_31>(17, 17, 0x4b47);
+        let cubic = a.charpoly_cubic();
+        WINOGRAD_SPLITS.set(0);
+        assert_eq!(
+            keller_gehrig_charpoly(&a, 0x100, || SchurProduct::Fused).as_ref(),
+            Some(&cubic)
+        );
+        assert_eq!(WINOGRAD_SPLITS.get(), 0);
+        let kg = keller_gehrig_charpoly(&a, 0x100, || SchurProduct::Winograd { min_dim: 4 });
+        assert_eq!(kg, Some(cubic));
+        assert!(
+            WINOGRAD_SPLITS.get() > 0,
+            "no Winograd split in the KG solve"
+        );
+    }
+
+    #[test]
+    fn test_kg_retries_a_singular_krylov_basis() {
+        let mut a = FieldMatrix::new(2, 2, Fp::<MERSENNE_31>::new(0));
+        a.set(0, 0, Fp::new(2));
+        a.set(1, 1, Fp::new(3));
+        // Seed zero falls back to e_0; seed one supplies two nonzero coordinates.
+        for product in [SchurProduct::Fused, SchurProduct::Winograd { min_dim: 2 }] {
+            assert!(keller_gehrig_attempt(&a, 0, product).is_none());
+            let expected = Some(a.charpoly_cubic());
+            assert_eq!(keller_gehrig_attempt(&a, 1, product), expected);
+            assert_eq!(keller_gehrig_charpoly(&a, 0, || product), expected);
         }
     }
 

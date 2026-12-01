@@ -2,9 +2,9 @@
 //! arbitrary [`FiniteField`], composed from the PLE decomposition and the
 //! triangular kernels (`@/citation/DumasPernet2012` §2.3, Table 2).
 
-use crate::field::matrix::FieldMatrix;
 #[cfg(any(test, feature = "test-support"))]
 use crate::field::matrix::QuietObservations;
+use crate::field::matrix::{FieldMatrix, SchurProduct};
 use crate::field::matrix::{ObservationPolicy, RecordObservations};
 #[cfg(test)]
 use crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE;
@@ -122,6 +122,14 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// `O(n³)` field operations — dominated by the PLE.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
+        self.solve_with_product(b, SchurProduct::Fused)
+    }
+
+    pub(super) fn solve_with_product(
+        &self,
+        b: &FieldVec<F>,
+        product: SchurProduct,
+    ) -> Option<FieldVec<F>> {
         let (m, n) = self.shape();
         assert_eq!(
             m, n,
@@ -144,7 +152,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         for i in 0..n {
             b_mat.set(i, 0, b.get(i).clone());
         }
-        let x_mat = self.solve_batch(&b_mat)?;
+        let x_mat = self.solve_batch_with_policy::<RecordObservations>(&b_mat, product)?;
         let mut x = FieldVec::zeros_from(n, b.get(0));
         for i in 0..n {
             x.set(i, x_mat.get(i, 0));
@@ -169,12 +177,13 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// `O(n³ + n² · k)` field operations.
     pub fn solve_batch(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
-        self.solve_batch_with_policy::<RecordObservations>(b)
+        self.solve_batch_with_policy::<RecordObservations>(b, SchurProduct::Fused)
     }
 
     fn solve_batch_with_policy<O: ObservationPolicy>(
         &self,
         b: &FieldMatrix<F>,
+        product: SchurProduct,
     ) -> Option<FieldMatrix<F>> {
         let (m, n) = self.shape();
         assert_eq!(
@@ -196,7 +205,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         if k == 0 {
             return Some(FieldMatrix::new_empty_like(n, 0, b));
         }
-        let (perm, l, e, rank) = self.ple_with_policy::<O>();
+        let (perm, l, e, rank) = self.ple_with_policy::<O>(product);
         if rank < n {
             return None;
         }
@@ -252,7 +261,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// `O(n³ + n² · k)` field operations.
     #[cfg(any(test, feature = "test-support"))]
     pub fn solve_batch_quiet_for_test(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
-        self.solve_batch_with_policy::<QuietObservations>(b)
+        self.solve_batch_with_policy::<QuietObservations>(b, SchurProduct::Fused)
     }
 
     /// Returns the determinant `det(self)`: the field zero iff
@@ -538,6 +547,28 @@ mod tests {
         let x = a.solve(b).expect("invertible");
         let bb = a.matvec(&x);
         assert_eq!(bb, *b, "A · x != b");
+    }
+
+    #[test]
+    fn test_winograd_solve_preserves_pivot_permutation_and_rank() {
+        let n = 17;
+        let mut a = random_fp::<MERSENNE_31>(n, n, 0x5343);
+        // A reversed unit upper triangle requires pivot swaps and has full rank.
+        for i in 0..n {
+            for j in 0..n - 1 - i {
+                a.set(i, j, Fp::new(0));
+            }
+            a.set(i, n - 1 - i, Fp::new(1));
+        }
+        let expected: FieldVec<_> = (1..=n).map(|i| Fp::new(i as u64)).collect();
+        let rhs = a.matvec(&expected);
+        let product = SchurProduct::Winograd { min_dim: 4 };
+        assert_eq!(a.solve_with_product(&rhs, product), Some(expected.clone()));
+        assert_eq!(a.solve(&rhs), Some(expected));
+        for i in 0..n {
+            a.set(i, 0, Fp::new(0));
+        }
+        assert!(a.solve_with_product(&rhs, product).is_none());
     }
 
     #[test]

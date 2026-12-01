@@ -133,6 +133,24 @@ pub fn gemm_winograd_with_threshold<F: FiniteField>(
     gemm_winograd_inner(a, b, threshold, 0)
 }
 
+pub(super) fn within_winograd_headroom<F: FiniteField>(level: u32, k: usize) -> bool {
+    // Refuse to recurse when the `@/citation/DumasPernet2012` §1.4
+    // theorem 4 bound on an intermediate cell at depth `level + 1` exceeds
+    // the base-case headroom `F::max_unreduced_additions() · (p − 1)²`.
+    // Binary fields report `usize::MAX` / `u128::MAX` and skip the gate.
+    let kmax = F::max_unreduced_additions();
+    let p_minus_1 = F::theorem_4_operand_bound();
+    if kmax != usize::MAX && p_minus_1 != u128::MAX {
+        let bound = theorem_4_bound(level + 1, k, p_minus_1);
+        let headroom = (kmax as u128)
+            .saturating_mul(p_minus_1)
+            .saturating_mul(p_minus_1);
+        return bound <= headroom;
+    }
+
+    true
+}
+
 /// Recursive Winograd kernel. `level` is the recursion depth, 0 at the
 /// public entry points, and feeds the theorem-4 gate.
 fn gemm_winograd_inner<F: FiniteField>(
@@ -161,20 +179,8 @@ fn gemm_winograd_inner<F: FiniteField>(
         return gemm(a, b);
     }
 
-    // Refuse to recurse when the `@/citation/DumasPernet2012` §1.4
-    // theorem 4 bound on an intermediate cell at depth `level + 1` exceeds
-    // the base-case headroom `F::max_unreduced_additions() · (p − 1)²`.
-    // Binary fields report `usize::MAX` / `u128::MAX` and skip the gate.
-    let kmax = F::max_unreduced_additions();
-    let p_minus_1 = F::theorem_4_operand_bound();
-    if kmax != usize::MAX && p_minus_1 != u128::MAX {
-        let bound = theorem_4_bound(level + 1, k, p_minus_1);
-        let headroom = (kmax as u128)
-            .saturating_mul(p_minus_1)
-            .saturating_mul(p_minus_1);
-        if bound > headroom {
-            return gemm(a, b);
-        }
+    if !within_winograd_headroom::<F>(level, k) {
+        return gemm(a, b);
     }
 
     debug_assert!(!a.is_empty() && !b.is_empty());
@@ -197,6 +203,11 @@ fn gemm_winograd_inner<F: FiniteField>(
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static WINOGRAD_SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One Winograd level: the S/T sums, seven recursive multiplies and the
 /// U-assembly. Both inputs must have all-even dimensions.
 fn winograd_step<F: FiniteField>(
@@ -206,6 +217,8 @@ fn winograd_step<F: FiniteField>(
     threshold: usize,
     level: u32,
 ) -> FieldMatrix<F> {
+    #[cfg(test)]
+    WINOGRAD_SPLITS.set(WINOGRAD_SPLITS.get() + 1);
     let (m, k) = a.shape();
     let n = b.cols();
     debug_assert_eq!(a.cols(), b.rows());
