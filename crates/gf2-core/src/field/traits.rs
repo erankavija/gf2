@@ -380,6 +380,14 @@ pub trait FiniteField:
     const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
         None;
 
+    /// Evaluates and folds the panels of a concurrent product in the caller's
+    /// Rayon pool.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    const CONCURRENT_PANEL_EVALUATION: Option<
+        crate::field::panel_gemm::PanelEvaluationBatch<Self>,
+    > = None;
+
     /// Non-allocating whole-product capability and lane width at shape
     /// `m × k` by `k × n`. Classical eligibility preserves the opt-in for
     /// contiguous scratch and blocked solves; panel eligibility offers the

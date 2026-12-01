@@ -1032,16 +1032,25 @@ fn gf251_gemm_route_round_trips_as_an_optional_selector() {
 fn panel_gemm_selectors_round_trip_independently() {
     use std::num::NonZeroUsize;
 
-    for (json, cap, grain, signed) in [
-        (r#"{"gemm":{}}"#, None, None, true),
+    for (json, cap, grain, operand_bytes, signed) in [
+        (r#"{"gemm":{}}"#, None, None, None, true),
         (
             r#"{"gemm":{"panel_parallel_batch_cap":1}}"#,
             Some(1),
+            None,
             None,
             true,
         ),
         (
             r#"{"gemm":{"panel_parallel_min_vector_chunks":0}}"#,
+            None,
+            Some(0),
+            None,
+            true,
+        ),
+        (
+            r#"{"gemm":{"panel_evaluation_min_operand_bytes":0}}"#,
+            None,
             None,
             Some(0),
             true,
@@ -1050,10 +1059,12 @@ fn panel_gemm_selectors_round_trip_independently() {
             r#"{"gemm":{"panel_signed_owned_finish":false}}"#,
             None,
             None,
+            None,
             false,
         ),
         (
             r#"{"gemm":{"panel_signed_owned_finish":true}}"#,
+            None,
             None,
             None,
             true,
@@ -1067,6 +1078,10 @@ fn panel_gemm_selectors_round_trip_independently() {
             cap.and_then(NonZeroUsize::new)
         );
         assert_eq!(selectors.panel_parallel_min_vector_chunks(), grain);
+        assert_eq!(
+            selectors.panel_evaluation_min_operand_bytes(),
+            operand_bytes
+        );
         assert_eq!(selectors.panel_signed_owned_finish(), signed);
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
@@ -1076,6 +1091,7 @@ fn panel_gemm_selectors_round_trip_independently() {
         .gemm
         .with_panel_parallel_batch_cap(NonZeroUsize::new(4))
         .with_panel_parallel_min_vector_chunks(Some(0))
+        .with_panel_evaluation_min_operand_bytes(Some(65))
         .with_panel_signed_owned_finish(false);
     let section = CoreTuning::from_selectors(selectors);
     let body = CoreTuningCodec::encode_body(&section).unwrap();
