@@ -394,27 +394,21 @@ impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
     type Wide = QuadraticExtWide<<C::BaseField as FiniteField>::Wide>;
 
     #[cfg(not(verify_lean))]
-    fn small_field_coordinates(
+    fn presentation_coordinates(
         &self,
-    ) -> Option<(
-        crate::field::FieldId,
-        impl FnMut(&Self) -> Option<u16> + '_,
-        impl Fn(&mut Self, &[u64]) + '_,
-    )> {
-        let (base, mut encode, decode) = crate::field::extension::small_binomial_base(&self.c0, 2)?;
-        let radix = base.order()? as u32;
-        let width = base.degree();
-        let id =
-            crate::field::extension::small_binomial_id(base, &-C::NON_RESIDUE, 2, &mut encode)?;
-        Some((
-            id,
-            move |v: &Self| {
-                Some((u32::from(encode(&v.c0)?) + radix * (u32::from(encode(&v.c1)?))) as u16)
+    ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {
+        let base = self.c0.presentation_coordinates()?;
+        Some(crate::field::coordinates::extension(
+            self,
+            base,
+            |base| crate::field::extension::binomial_presentation(base, C::NON_RESIDUE, 2),
+            |v, i| match i {
+                0 => &mut v.c0,
+                1 => &mut v.c1,
+                _ => unreachable!(),
             },
-            move |v: &mut Self, coords: &[u64]| {
-                decode(&mut v.c0, &coords[..width]);
-                decode(&mut v.c1, &coords[width..2 * width]);
-            },
+            |_, _| true,
+            crate::field::CoordinateLayout::Extension,
         ))
     }
 

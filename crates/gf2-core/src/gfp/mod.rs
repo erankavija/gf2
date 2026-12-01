@@ -348,6 +348,64 @@ impl<const P: u64> Neg for &Fp<P> {
     }
 }
 
+#[cfg(not(verify_lean))]
+struct PrimeCoordinates<const P: u64>;
+
+#[cfg(not(verify_lean))]
+impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordinates<P> {
+    fn field_id(&self) -> crate::field::FieldId {
+        crate::field::FieldId::prime(P).expect("valid Fp characteristic")
+    }
+    fn degree(&self) -> usize {
+        1
+    }
+    fn characteristic(&self) -> u64 {
+        P
+    }
+    fn layout(&self) -> crate::field::CoordinateLayout {
+        crate::field::CoordinateLayout::Prime
+    }
+    fn encode(&self, value: &Fp<P>, digits: &mut [u64]) -> Option<()> {
+        digits[0] = value.value();
+        Some(())
+    }
+    #[inline]
+    fn encode_u16_unchecked(&self, value: &Fp<P>) -> Option<u16> {
+        let scale = const { Fp::<P>::new(1).raw_storage() };
+        if scale == 1 {
+            return Some(value.raw_storage() as u16);
+        }
+        if P <= 256 {
+            let inverse = const { from_mont::<P>(1) as u32 };
+            return Some(((value.raw_storage() as u32 * inverse) % P as u32) as u16);
+        }
+        Some(value.value() as u16)
+    }
+    #[inline]
+    fn decode(&self, value: &mut Fp<P>, digits: &[u64]) {
+        let [digit] = digits else {
+            panic!("a prime element takes one coordinate")
+        };
+        assert!(*digit < P, "noncanonical prime coordinate");
+        *value = if const { Fp::<P>::new(1).raw_storage() == 1 } {
+            Fp::from_raw_storage(*digit)
+        } else {
+            Fp::new(*digit)
+        };
+    }
+
+    #[inline]
+    fn decode_residues(&self, value: &mut Fp<P>, digit: impl Fn(usize) -> u64) {
+        let sum = digit(0);
+        let scale = const { Fp::<P>::new(1).raw_storage() };
+        if P <= 256 && sum <= u64::from(u32::MAX) {
+            *value = Fp::from_raw_storage(sum * scale % P);
+        } else {
+            *value = Fp::new(sum);
+        }
+    }
+}
+
 impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
@@ -362,51 +420,10 @@ impl<const P: u64> FiniteField for Fp<P> {
     type Wide = u128;
 
     #[cfg(not(verify_lean))]
-    #[inline]
-    fn small_prime_coordinates() -> Option<(u32, impl Fn(&Self) -> u32, impl Fn(u32) -> Self)> {
-        if P > 256 {
-            return None;
-        }
-        let scale = const { Self::new(1).raw_storage() };
-        let inverse = const {
-            if Self::new(1).raw_storage() == 1 {
-                1
-            } else {
-                from_mont::<P>(1) as u32
-            }
-        };
-        Some((
-            P as u32,
-            move |v: &Self| {
-                let raw = v.raw_storage() as u32;
-                if inverse == 1 {
-                    raw
-                } else {
-                    (raw * inverse) % P as u32
-                }
-            },
-            move |sum| Self::from_raw_storage((u64::from(sum) * scale) % P),
-        ))
-    }
-
-    #[cfg(not(verify_lean))]
-    fn small_field_coordinates(
+    fn presentation_coordinates(
         &self,
-    ) -> Option<(
-        crate::field::FieldId,
-        impl FnMut(&Self) -> Option<u16> + '_,
-        impl Fn(&mut Self, &[u64]) + '_,
-    )> {
-        if const { MontConsts::<P>::R_MOD_P == 1 && P <= 1 << 16 } {
-            // R ≡ 1 makes the stored residue the table's canonical digit in both directions.
-            Some((
-                crate::field::FieldIdentity::field_id(self),
-                |v: &Self| Some(v.raw_storage() as u16),
-                |v: &mut Self, digits: &[u64]| *v = Self::from_raw_storage(digits[0]),
-            ))
-        } else {
-            None
-        }
+    ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {
+        Some(PrimeCoordinates::<P>)
     }
 
     #[inline]
@@ -858,25 +875,27 @@ mod tests {
     use crate::field::{ConstField, FiniteField, FiniteFieldExt};
 
     #[test]
-    fn identity_radix_prime_coordinates() {
-        fn check<const P: u64>(identity: bool) {
-            assert_eq!(MontConsts::<P>::R_MOD_P == 1, identity);
+    fn prime_coordinates_cover_storage_forms() {
+        use crate::field::PresentationCoordinates;
+        fn check<const P: u64>() {
             let zero = Fp::<P>::zero();
-            let codec = zero.small_field_coordinates();
-            assert_eq!(codec.is_some(), identity && P <= 1 << 16, "P={P}");
-            if let Some((_, mut encode, decode)) = codec {
-                for d in 0..P {
-                    let mut x = zero;
-                    decode(&mut x, &[d]);
-                    assert_eq!(x, Fp::new(d));
-                    assert_eq!(encode(&x), Some(d as u16));
+            let codec = zero.presentation_coordinates().unwrap();
+            for d in [0, 1, P - 1] {
+                let mut x = zero;
+                codec.decode(&mut x, &[d]);
+                assert_eq!(x, Fp::new(d));
+                let mut digits = [0];
+                assert_eq!(codec.encode(&x, &mut digits), Some(()));
+                assert_eq!(digits, [d]);
+                if codec.small_order().is_some() {
+                    assert_eq!(codec.encode_u16_unchecked(&x), Some(d as u16));
                 }
             }
         }
-        check::<3>(true);
-        check::<5>(true);
-        check::<65537>(true);
-        check::<7>(false);
+        check::<3>();
+        check::<5>();
+        check::<65537>();
+        check::<7>();
     }
 
     #[test]

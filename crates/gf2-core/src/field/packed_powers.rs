@@ -1,6 +1,6 @@
 //! Logarithms and packed prime-coordinate powers shared by extension-field products.
 
-use crate::field::{FieldId, FiniteField};
+use crate::field::{FieldId, FiniteField, PresentationCoordinates};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -46,13 +46,12 @@ impl PackedPowers {
     }
 
     fn for_field<F: FiniteField>(
-        id: FieldId,
+        coordinates: &impl PresentationCoordinates<F>,
         witness: &F,
         budget: usize,
-        encode: &mut impl FnMut(&F) -> Option<u16>,
-        decode: &impl Fn(&mut F, &[u64]),
     ) -> Option<Arc<Self>> {
         static CACHE: OnceLock<Mutex<HashMap<FieldId, Arc<PackedPowers>>>> = OnceLock::new();
+        let id = coordinates.field_id();
         let degree = id.degree();
         let q = usize::try_from(id.order()?).ok()?;
         if !(2..=16).contains(&degree) || q > 1 << 16 {
@@ -83,10 +82,14 @@ impl PackedPowers {
                     q,
                     |code| {
                         let mut v = witness.zero_like();
-                        decode(&mut v, &digits(code)[..degree]);
+                        coordinates.decode(&mut v, &digits(code)[..degree]);
                         v
                     },
-                    |x| encode(x).expect("generator walk stays in one field"),
+                    |x| {
+                        coordinates
+                            .encode_u16_unchecked(x)
+                            .expect("generator walk stays in one field")
+                    },
                     |a, b| a * b,
                 )?;
                 logs[0] = u16::MAX;
@@ -206,54 +209,52 @@ impl PackedPowers {
 }
 
 pub(super) trait PowerCoordinates<F> {
-    /// The field order, when it fits `usize`.
-    fn order(&self) -> Option<usize>;
+    fn presentation(&self) -> &impl PresentationCoordinates<F>;
     fn tables(&mut self) -> Option<Arc<PackedPowers>>;
     fn log(&mut self, tables: &PackedPowers, value: &F) -> Option<u32>;
+    #[cfg(not(verify_lean))]
+    fn fixed_element(&self, sum: u64, lanes: PackedLanes) -> F;
     fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F;
 }
 
 #[cfg(not(verify_lean))]
 pub(super) fn coordinates<F: FiniteField>(witness: &F) -> Option<impl PowerCoordinates<F> + '_> {
-    // Prime fields keep their native products; their codec serves extension bases.
-    if witness.extension_degree() == 1 {
-        return None;
-    }
-    let (id, encode, decode) = witness.small_field_coordinates()?;
-    Some(Coordinates {
+    let presentation = witness.presentation_coordinates()?;
+    presentation.admits_packed_powers().then_some(Coordinates {
         witness,
-        id,
-        encode,
-        decode,
+        presentation,
     })
 }
 
-struct Coordinates<'a, F, E, D> {
+struct Coordinates<'a, F, C> {
     witness: &'a F,
-    id: FieldId,
-    encode: E,
-    decode: D,
+    presentation: C,
 }
 
-impl<F: FiniteField, E: FnMut(&F) -> Option<u16>, D: Fn(&mut F, &[u64])> PowerCoordinates<F>
-    for Coordinates<'_, F, E, D>
-{
-    fn order(&self) -> Option<usize> {
-        usize::try_from(self.id.order()?).ok()
+impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coordinates<'_, F, C> {
+    fn presentation(&self) -> &impl PresentationCoordinates<F> {
+        &self.presentation
     }
 
     fn tables(&mut self) -> Option<Arc<PackedPowers>> {
         PackedPowers::for_field(
-            self.id.clone(),
+            &self.presentation,
             self.witness,
             crate::tuning::active().extension_field().log_table_bytes(),
-            &mut self.encode,
-            &self.decode,
         )
     }
 
     fn log(&mut self, tables: &PackedPowers, value: &F) -> Option<u32> {
-        Some(tables.log((self.encode)(value)?))
+        Some(tables.log(self.presentation.encode_u16_unchecked(value)?))
+    }
+
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn fixed_element(&self, sum: u64, lanes: PackedLanes) -> F {
+        let mut result = self.witness.zero_like();
+        self.presentation
+            .decode_residues(&mut result, |i| u64::from(lanes.lane_sum(sum, i)));
+        result
     }
 
     fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F {
@@ -261,7 +262,7 @@ impl<F: FiniteField, E: FnMut(&F) -> Option<u16>, D: Fn(&mut F, &[u64])> PowerCo
         let digits = &mut digits[..lanes.degree];
         tables.unpack(sum, lanes, digits);
         let mut result = self.witness.zero_like();
-        (self.decode)(&mut result, digits);
+        self.presentation.decode(&mut result, digits);
         result
     }
 }
@@ -274,11 +275,11 @@ mod tests {
     fn cache_budget_includes_the_zero_slot_and_second_period() {
         use crate::gfpn::quotient::Gf9;
         let one = Gf9::one();
-        let (id, mut encode, decode) = one.small_field_coordinates().unwrap();
+        let coordinates = one.presentation_coordinates().unwrap();
         let bytes = 9 * size_of::<u16>() + 2 * 8 * size_of::<u64>();
         for (budget, fits) in [(bytes, true), (bytes - 1, false)] {
             assert_eq!(
-                PackedPowers::for_field(id.clone(), &one, budget, &mut encode, &decode).is_some(),
+                PackedPowers::for_field(&coordinates, &one, budget).is_some(),
                 fits
             );
         }
@@ -288,7 +289,7 @@ mod tests {
     fn prime_fields_take_no_table_coordinates() {
         use crate::gfp::Fp;
         let zero = Fp::<3>::zero();
-        assert!(zero.small_field_coordinates().is_some());
+        assert!(zero.presentation_coordinates().is_some());
         assert!(coordinates(&zero).is_none());
     }
 
@@ -297,11 +298,20 @@ mod tests {
         use crate::gfp::Fp;
 
         fn check<const P: u64>() {
-            let (prime, encode, decode) = Fp::<P>::small_prime_coordinates().unwrap();
-            assert_eq!(u64::from(prime), P);
+            let zero = Fp::<P>::zero();
+            let codec = zero.presentation_coordinates().unwrap();
+            let decode = |digit: u32| {
+                let mut value = zero;
+                codec.decode_residues(&mut value, |_| u64::from(digit));
+                value
+            };
+            assert_eq!(codec.characteristic(), P);
             for reduced in 0..P {
                 let value = Fp::<P>::new(reduced);
-                assert_eq!(u64::from(encode(&value)), value.value());
+                assert_eq!(
+                    u64::from(codec.encode_u16_unchecked(&value).unwrap()),
+                    value.value()
+                );
                 assert_eq!(decode(reduced as u32), value);
             }
             for degree in (2..=16).take_while(|&d| P.checked_pow(d).is_some_and(|q| q <= 1 << 16)) {
@@ -331,7 +341,6 @@ mod tests {
             89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179,
             181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251,
         );
-        assert!(Fp::<257>::small_prime_coordinates().is_none());
     }
 
     #[test]

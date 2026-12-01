@@ -944,79 +944,19 @@ fn gf2m_wide_field_id<const N: usize, Cfg: Gf2mWideConfig<N>>() -> FieldId {
     binary_field_id(coefficients).expect("a Gf2mWideConfig modulus is monic over GF(2)")
 }
 
-// Binomial towers accept opaque ConstField bases. A prime base has at most
-// 256 residues when its quadratic or cubic extension fits a u16 code.
 #[cfg(not(verify_lean))]
-#[allow(clippy::type_complexity)]
-pub(crate) fn small_binomial_base<B: ConstField>(
-    base: &B,
-    relative_degree: u32,
-) -> Option<(
-    FieldId,
-    impl FnMut(&B) -> Option<u16> + '_,
-    impl Fn(&mut B, &[u64]) + '_,
-)> {
-    let extension = base.small_field_coordinates();
-    let id = match &extension {
-        Some((id, _, _)) => id.clone(),
-        None if base.extension_degree() == 1 && B::order_log2() <= 16 / relative_degree => {
-            FieldId::prime(u64::try_from(B::order()).ok()?).ok()?
-        }
-        None => return None,
-    };
-    let order = u16::try_from(id.order()?).ok()?;
-    if u32::from(order).checked_pow(relative_degree)? > 1 << 16 {
-        return None;
-    }
-    let (mut enc, dec) = extension.map(|(_, enc, dec)| (enc, dec)).unzip();
-    Some((
-        id,
-        move |x: &B| {
-            if let Some(enc) = &mut enc {
-                return enc(x);
-            }
-            let mut value = B::zero();
-            (0..order).find(|_| {
-                let equal = value == *x;
-                value += B::one();
-                equal
-            })
-        },
-        move |x: &mut B, digits: &[u64]| {
-            if let Some(dec) = &dec {
-                return dec(x, digits);
-            }
-            let mut digit = digits[0];
-            let mut power = B::one();
-            *x = B::zero();
-            while digit != 0 {
-                if digit & 1 != 0 {
-                    *x += power;
-                }
-                power += power;
-                digit >>= 1;
-            }
-        },
-    ))
-}
-
-#[cfg(not(verify_lean))]
-pub(crate) fn small_binomial_id<B>(
-    base: FieldId,
-    constant: &B,
-    degree: usize,
-    encode: &mut impl FnMut(&B) -> Option<u16>,
-) -> Option<FieldId> {
-    let mut code = u64::from(encode(constant)?);
-    let digits = (0..base.degree())
-        .map(|_| {
-            let d = code % base.characteristic();
-            code /= base.characteristic();
-            d
-        })
-        .collect();
-    let modulus = binomial_modulus_from_constant(&base, digits, degree).ok()?;
-    FieldId::quotient(base, modulus, Basis::Polynomial).ok()
+pub(crate) fn binomial_presentation<B: ConstField>(
+    base: &impl super::PresentationCoordinates<B>,
+    non_residue: B,
+    relative_degree: usize,
+) -> FieldId {
+    let mut constant = vec![0; base.degree()];
+    base.encode(&-non_residue, &mut constant)
+        .expect("non-residue belongs to the base");
+    let id = base.field_id();
+    let modulus = binomial_modulus_from_constant(&id, constant, relative_degree)
+        .expect("canonical coefficients of a monic binomial");
+    FieldId::quotient(id, modulus, Basis::Polynomial).expect("binomial over its base")
 }
 
 /// Returns the identity of $B\lbrack x\rbrack/(x^{r} - \beta)$, the binomial presentation
@@ -1195,6 +1135,27 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> FieldIdentity for Gf2mWide<N, Cfg> 
             }
         }
         Ok(Self::new(words))
+    }
+}
+
+/// The byte carrier uses the polynomial basis of its single-word configuration.
+impl<Cfg: Gf2mWideConfig<1>> FieldIdentity for crate::gf2m::Gf256<Cfg> {
+    fn field_id(&self) -> FieldId {
+        gf2m_wide_field_id::<1, Cfg>()
+    }
+    fn field_id_hint() -> Option<FieldId> {
+        Some(gf2m_wide_field_id::<1, Cfg>())
+    }
+    fn has_field_id_hint() -> bool {
+        true
+    }
+    fn write_prime_coords(&self, out: &mut Vec<u64>) {
+        Gf2mWide::<1, Cfg>::from(*self).write_prime_coords(out);
+    }
+    fn from_prime_coords(&self, coords: &[u64]) -> Result<Self, FieldError> {
+        Gf2mWide::<1, Cfg>::zero()
+            .from_prime_coords(coords)
+            .map(Self::from)
     }
 }
 

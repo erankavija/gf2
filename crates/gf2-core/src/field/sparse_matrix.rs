@@ -130,6 +130,8 @@ mod log_products {
     #[cfg(not(verify_lean))]
     use crate::field::packed_powers::{coordinates, PowerCoordinates};
     use crate::field::packed_powers::{PackedLanes, PackedPowers};
+    #[cfg(not(verify_lean))]
+    use crate::field::{CoordinateLayout, PresentationCoordinates};
     use std::sync::Arc;
 
     #[cfg(test)]
@@ -261,8 +263,12 @@ mod log_products {
                 return None;
             }
             let mut codec = coordinates(witness)?;
-            let matrix = self
-                .log_values
+            let matrix = self.matrix_logs(&mut codec)?;
+            Some((matrix, codec))
+        }
+
+        fn matrix_logs(&self, codec: &mut impl PowerCoordinates<F>) -> Option<&MatrixLogs> {
+            self.log_values
                 .get_or_init(|| {
                     let tables = codec.tables()?;
                     // CSR storage contains only nonzero values, whose exponents fit u16.
@@ -273,8 +279,7 @@ mod log_products {
                         .collect::<Option<_>>()?;
                     Some(Arc::new(MatrixLogs { tables, values }))
                 })
-                .as_ref()?;
-            Some((matrix, codec))
+                .as_deref()
         }
 
         fn log_rows<'a>(
@@ -294,6 +299,10 @@ mod log_products {
         ) -> Option<FieldVec<F>> {
             let (matrix, mut codec) = self.log_product_codec()?;
             let tables = &matrix.tables;
+            let mut rhs = Vec::with_capacity(x.len());
+            for value in x.as_slice() {
+                rhs.push(codec.log(tables, value)?);
+            }
             if !transpose
                 && crate::tuning::active()
                     .extension_field()
@@ -301,12 +310,11 @@ mod log_products {
             {
                 let witness = &self.values[0];
                 let lanes = PackedLanes::new(witness.extension_degree());
-                if let Some((encode, decode)) =
-                    witness.fixed_packed_coordinates(move |sum, i| lanes.lane_sum(sum, i))
-                {
+                let presentation = codec.presentation();
+                if presentation.layout() == CoordinateLayout::FixedPrimeQuotient {
+                    let decode = |sum| codec.fixed_element(sum, lanes);
                     #[cfg(test)]
                     MATVEC_COORDINATES.set(Some(MatvecCoordinates::Fixed));
-                    let rhs: Vec<_> = x.as_slice().iter().map(|v| tables.log(encode(v))).collect();
                     return Some(
                         self.log_rows(matrix)
                             .map(|(cols, values)| decode(tables.row_sum(cols, values, &rhs)))
@@ -314,11 +322,6 @@ mod log_products {
                     );
                 }
             }
-            let rhs = x
-                .as_slice()
-                .iter()
-                .map(|v| codec.log(&matrix.tables, v))
-                .collect::<Option<Vec<_>>>()?;
             let unpack = |sum| codec.element(tables, sum, tables.lanes);
             let rows = self.log_rows(matrix);
             if !transpose {
@@ -387,10 +390,8 @@ mod log_products {
             }
             let witness = self.values.first()?;
             other.values.first()?;
-            let q = coordinates(witness)?.order()?;
-            if !(2..=1 << 16).contains(&q) {
-                return None;
-            }
+            let mut codec = coordinates(witness)?;
+            let q = codec.presentation().small_order()? as usize;
             let period = q - 1;
             let bytes = PackedPowers::bytes(q).checked_add(period.checked_mul(size_of::<F>())?)?;
             if bytes > selectors.log_table_bytes()
@@ -398,7 +399,7 @@ mod log_products {
             {
                 return None;
             }
-            let (left, codec) = self.log_product_codec()?;
+            let left = self.matrix_logs(&mut codec)?;
             let (right, _) = other.log_product_codec()?;
             if !Arc::ptr_eq(&left.tables, &right.tables) {
                 return None;
@@ -434,9 +435,9 @@ mod log_products {
                 .extension_field()
                 .fixed_sparse_matmat_decode()
             {
-                if let Some((_, decode)) =
-                    witness.fixed_packed_coordinates(move |sum, i| lanes.lane_sum(sum, i))
-                {
+                let presentation = codec.presentation();
+                if presentation.layout() == CoordinateLayout::FixedPrimeQuotient {
+                    let decode = |sum| codec.fixed_element(sum, lanes);
                     #[cfg(test)]
                     MATMAT_DECODER.set(Some(MatmatDecoder::Fixed));
                     return Some(self.table_matmat_with_decoder(matrix, &rhs, width, decode));
@@ -492,7 +493,7 @@ mod log_products {
     fn prime_fields_keep_native_products() {
         use crate::gfp::Fp;
         let matrix = SparseFieldMatrix::<Fp<3>>::identity(2);
-        assert!(Fp::<3>::zero().small_field_coordinates().is_some());
+        assert!(Fp::<3>::zero().presentation_coordinates().is_some());
         assert!(matrix.log_product_codec().is_none());
     }
 
@@ -684,6 +685,10 @@ mod log_products {
                 assert_route(ConstGf81::one(), Some(General));
                 assert_route(Gf9::one(), Some(General));
                 assert_route(Fp::<3>::one(), None);
+                let binary = crate::gf2m::Gf2mField::gf256();
+                assert_route(binary.one(), None);
+                assert_matmat_route(binary.one(), None);
+                assert_route(Fp::<7>::one(), None);
                 assert_matmat_route(ConstGf125::one(), Some(FixedMatmat));
                 assert_matmat_route(ConstGf81::one(), Some(GeneralMatmat));
 
@@ -693,9 +698,10 @@ mod log_products {
                     const MODULUS: [Fp<3>; 1] = [Fp::new(1)];
                 }
                 let one = ConstQuotient::<1, Linear>::one();
-                assert!(one
-                    .fixed_packed_coordinates(|_, _| unreachable!())
-                    .is_none());
+                assert!(!one
+                    .presentation_coordinates()
+                    .unwrap()
+                    .admits_packed_powers());
                 assert_route(one, None);
 
                 // 2 is a noncube modulo 67, so x³ − 2 is irreducible.
@@ -705,9 +711,10 @@ mod log_products {
                     const MODULUS: [Fp<67>; 3] = [Fp::new(65), Fp::new(0), Fp::new(0)];
                 }
                 let one = ConstQuotient::<3, AboveTableLimit>::one();
-                assert!(one
-                    .fixed_packed_coordinates(|_, _| unreachable!())
-                    .is_none());
+                assert!(!one
+                    .presentation_coordinates()
+                    .unwrap()
+                    .admits_packed_powers());
                 assert_route(one, None);
             },
             forward_matvec_general_coordinates,

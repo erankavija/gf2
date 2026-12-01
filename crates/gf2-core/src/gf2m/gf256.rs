@@ -195,6 +195,17 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
     /// XOR addition never overflows, so sums of products need no reduction.
     type Wide = Self;
 
+    #[cfg(not(verify_lean))]
+    fn presentation_coordinates(
+        &self,
+    ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {
+        Some(crate::field::coordinates::BinaryCoordinates {
+            witness: self,
+            compatible: |_: &Self, _: &Self| true,
+            index: |v: &Self| v.value() as u16,
+        })
+    }
+
     fn characteristic(&self) -> u64 {
         2
     }

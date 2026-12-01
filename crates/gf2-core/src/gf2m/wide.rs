@@ -608,6 +608,17 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
     /// intermediate reduction is required when accumulating sums of products.
     type Wide = Self;
 
+    #[cfg(not(verify_lean))]
+    fn presentation_coordinates(
+        &self,
+    ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {
+        Some(crate::field::coordinates::BinaryCoordinates {
+            witness: self,
+            compatible: |_: &Self, _: &Self| true,
+            index: |v: &Self| v.words()[0] as u16,
+        })
+    }
+
     fn characteristic(&self) -> u64 {
         2
     }
