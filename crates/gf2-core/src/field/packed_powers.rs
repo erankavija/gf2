@@ -10,6 +10,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 thread_local! { pub(super) static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 pub(super) struct PackedPowers {
+    /// Discrete log by radix code. Zero's entry has two forms: `zero_log()` itself
+    /// when it fits `u16` (q ≤ 32,769), so a batch encoder reads every entry as a
+    /// log without a sentinel test, and `u16::MAX` above that. Read entries through
+    /// [`Self::log`] or [`Self::direct_logs`], which hide the form.
     logs: Vec<u16>,
     powers: Vec<u64>,
     pub(super) lanes: PackedLanes,
@@ -94,7 +98,7 @@ impl PackedPowers {
                     },
                     |a, b| a * b,
                 )?;
-                // Store the zero slot directly whenever it fits beside the exponents.
+                // Zero's log is the last power slot, 2·period − 1, when it fits u16.
                 logs[0] = u16::try_from(2 * period - 1).unwrap_or(u16::MAX);
                 let mut powers = Vec::with_capacity(2 * period);
                 powers.extend(exponents.into_iter().map(|code| {
@@ -154,6 +158,13 @@ impl PackedPowers {
 
     pub(super) fn zero_log(&self) -> u32 {
         (self.powers.len() - 1) as u32
+    }
+
+    /// The log table when every entry, zero's included, is the log itself.
+    #[cfg(not(verify_lean))]
+    #[inline]
+    pub(super) fn direct_logs(&self) -> Option<&[u16]> {
+        (self.zero_log() <= u32::from(u16::MAX)).then_some(&self.logs)
     }
 
     #[inline]
@@ -232,10 +243,10 @@ pub(super) trait PowerCoordinates<F> {
             compatible.then_some(logs)
         }
         let codec = self.presentation();
-        if tables.zero_log() <= u32::from(u16::MAX) {
+        if let Some(direct) = tables.direct_logs() {
             collect(values, |v| {
                 Some(u32::from(
-                    tables.logs[usize::from(codec.encode_u16_unchecked(v)?)],
+                    direct[usize::from(codec.encode_u16_unchecked(v)?)],
                 ))
             })
         } else {
@@ -341,6 +352,47 @@ mod tests {
                 fits
             );
         }
+    }
+
+    #[test]
+    fn zero_log_form_switches_where_it_leaves_u16() {
+        use crate::gfp::Fp;
+        use crate::gfpn::{ExtConfig, QuadraticExt};
+        // q = 181² keeps 2·period − 1 = 65,519 in u16; q = 191² needs 72,959.
+        struct Below;
+        impl ExtConfig for Below {
+            type BaseField = Fp<181>;
+            const NON_RESIDUE: Fp<181> = Fp::<181>::new(2);
+        }
+        struct Above;
+        impl ExtConfig for Above {
+            type BaseField = Fp<191>;
+            const NON_RESIDUE: Fp<191> = Fp::<191>::new(190);
+        }
+        fn check<C: ExtConfig>(direct: bool)
+        where
+            QuadraticExt<C>: FiniteField + ConstField,
+        {
+            let one = QuadraticExt::<C>::one();
+            let codec = coordinates(&one).unwrap();
+            with_coordinates!(codec, |codec| {
+                let tables =
+                    PackedPowers::for_field(codec.presentation(), &one, usize::MAX).unwrap();
+                assert_eq!(tables.direct_logs().is_some(), direct);
+                let zero = one.zero_like();
+                let values = [zero.clone(), one.clone(), zero, one.clone() + one.clone()];
+                let batch = codec.logs(&tables, &values).unwrap();
+                for (value, log) in values.iter().zip(batch) {
+                    assert_eq!(codec.log(&tables, value), Some(log));
+                }
+                assert_eq!(
+                    codec.log(&tables, &one.zero_like()),
+                    Some(tables.zero_log())
+                );
+            });
+        }
+        check::<Below>(true);
+        check::<Above>(false);
     }
 
     #[test]
