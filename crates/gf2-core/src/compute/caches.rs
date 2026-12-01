@@ -108,12 +108,19 @@ fn detect_from_entries(
 ) -> (HostCaches, LastLevelCache) {
     let mut caches = HostCaches::FALLBACK;
     let mut last_level: Option<(usize, bool, Option<usize>, Option<String>)> = None;
+    // An entry whose level or type is unreadable could be the last level, so
+    // the last level is then unknown.
+    let mut unclassified = false;
     for entry in entries {
         let mut field = |name: &str| read(&entry.join(name));
         let cache_type = field("type");
         let Some(level) = field("level").and_then(|value| value.parse::<usize>().ok()) else {
+            unclassified = true;
             continue;
         };
+        if cache_type.is_none() {
+            unclassified = true;
+        }
         let size = field("size").as_deref().and_then(parse_cache_size);
         match (level, cache_type.as_deref(), size) {
             (1, Some("Data"), Some(size)) => {
@@ -138,7 +145,7 @@ fn detect_from_entries(
         }
     }
 
-    let Some((_, _, size, shared_cpus)) = last_level else {
+    let Some((_, _, size, shared_cpus)) = last_level.filter(|_| !unclassified) else {
         return (caches, LastLevelCache::default());
     };
     let sharing_cores = shared_cpus
@@ -226,6 +233,34 @@ mod tests {
         assert_eq!(caches.l1d, HostCaches::FALLBACK.l1d);
         assert_eq!(caches.l2, HostCaches::FALLBACK.l2);
         assert_eq!(last, LastLevelCache::default());
+    }
+
+    #[test]
+    fn unreadable_level_or_type_on_any_entry_reports_an_unknown_last_level() {
+        let l2 = path("index2");
+        let unknown = path("index3");
+        for missing in ["level", "type"] {
+            let (caches, last) = detect_from_entries(vec![l2.clone(), unknown.clone()], |file| {
+                if let Ok(field) = file.strip_prefix(&l2) {
+                    return match field.to_str()? {
+                        "type" => Some("Unified".into()),
+                        "level" => Some("2".into()),
+                        "size" => Some("512K".into()),
+                        "shared_cpu_list" => Some("0".into()),
+                        _ => None,
+                    };
+                }
+                let field = file.strip_prefix(&unknown).ok()?.to_str()?;
+                match field {
+                    "type" if missing != "type" => Some("Unified".into()),
+                    "level" if missing != "level" => Some("3".into()),
+                    "size" => Some("32M".into()),
+                    _ => None,
+                }
+            });
+            assert_eq!(caches.l2, 512 << 10);
+            assert_eq!(last, LastLevelCache::default(), "missing {missing}");
+        }
     }
 
     #[test]
