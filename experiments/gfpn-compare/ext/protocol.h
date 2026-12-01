@@ -269,7 +269,7 @@ static int ineligible(const arm_args *a, const char *reason) {
     return 0;
 }
 /* Reports an arm whose setup tables exceed FIELD_TABLE_BUDGET, with the size it needs. */
-static int table_budget_ineligible(const arm_args *a, const char *tables, uint64_t bytes) {
+static inline int table_budget_ineligible(const arm_args *a, const char *tables, uint64_t bytes) {
     char reason[192];
     snprintf(reason, sizeof reason,
              "%s setup tables need %" PRIu64 " bytes, above the %" PRIu64
