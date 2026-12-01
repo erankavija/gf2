@@ -232,6 +232,60 @@
     ]
   },
   {
+    "name": "flint-fq_nmod-auto-native-lto",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native-lto/bin/flint_arm",
+      "--repr",
+      "nmod",
+      "--mul",
+      "auto"
+    ],
+    "denominator": "native",
+    "pairs": [
+      "charpoly/(2^31-1)^2",
+      "charpoly/p62^2",
+      "charpoly/p62^4",
+      "gemm/(2^31-1)^2",
+      "gemm/31^2",
+      "gemm/3^5",
+      "gemm/7^2",
+      "gemm/7^3",
+      "gemm/p62^2",
+      "gemm/p62^4",
+      "inv/(2^31-1)^2",
+      "inv/31^2",
+      "inv/3^5",
+      "inv/7^2",
+      "inv/7^3",
+      "inv/p62^2",
+      "inv/p62^4",
+      "minpoly/(2^31-1)^2",
+      "minpoly/p62^2",
+      "minpoly/p62^4",
+      "ple/(2^31-1)^2",
+      "ple/31^2",
+      "ple/3^5",
+      "ple/7^2",
+      "ple/7^3",
+      "ple/p62^2",
+      "ple/p62^4",
+      "rref/(2^31-1)^2",
+      "rref/31^2",
+      "rref/3^5",
+      "rref/7^2",
+      "rref/7^3",
+      "rref/p62^2",
+      "rref/p62^4",
+      "solve/(2^31-1)^2",
+      "solve/31^2",
+      "solve/3^5",
+      "solve/7^2",
+      "solve/7^3",
+      "solve/p62^2",
+      "solve/p62^4"
+    ]
+  },
+  {
     "name": "flint-fq_nmod-ks-native",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
@@ -252,9 +306,41 @@
     ]
   },
   {
+    "name": "flint-fq_nmod-ks-native-lto",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native-lto/bin/flint_arm",
+      "--repr",
+      "nmod",
+      "--mul",
+      "ks"
+    ],
+    "denominator": "native",
+    "pairs": [
+      "gemm/(2^31-1)^2",
+      "gemm/31^2",
+      "gemm/3^5",
+      "gemm/7^2",
+      "gemm/7^3",
+      "gemm/p62^2",
+      "gemm/p62^4"
+    ]
+  },
+  {
     "name": "flint-fq_nmod-classical-native",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "nmod",
+      "--mul",
+      "classical"
+    ],
+    "denominator": "native",
+    "pairs": []
+  },
+  {
+    "name": "flint-fq_nmod-classical-native-lto",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native-lto/bin/flint_arm",
       "--repr",
       "nmod",
       "--mul",
@@ -301,9 +387,58 @@
     ]
   },
   {
+    "name": "flint-fq_zech-auto-native-lto",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native-lto/bin/flint_arm",
+      "--repr",
+      "zech",
+      "--mul",
+      "auto"
+    ],
+    "denominator": "native",
+    "pairs": [
+      "charpoly/31^2",
+      "charpoly/3^5",
+      "charpoly/7^2",
+      "charpoly/7^3",
+      "inv/31^2",
+      "inv/3^5",
+      "inv/7^2",
+      "inv/7^3",
+      "minpoly/31^2",
+      "minpoly/3^5",
+      "minpoly/7^2",
+      "minpoly/7^3",
+      "ple/31^2",
+      "ple/3^5",
+      "ple/7^2",
+      "ple/7^3",
+      "rref/31^2",
+      "rref/3^5",
+      "rref/7^2",
+      "rref/7^3",
+      "solve/31^2",
+      "solve/3^5",
+      "solve/7^2",
+      "solve/7^3"
+    ]
+  },
+  {
     "name": "flint-fq_zech-ks-native",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "zech",
+      "--mul",
+      "ks"
+    ],
+    "denominator": "native",
+    "pairs": []
+  },
+  {
+    "name": "flint-fq_zech-ks-native-lto",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native-lto/bin/flint_arm",
       "--repr",
       "zech",
       "--mul",
@@ -325,9 +460,50 @@
     "pairs": []
   },
   {
+    "name": "flint-fq_zech-classical-native-lto",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native-lto/bin/flint_arm",
+      "--repr",
+      "zech",
+      "--mul",
+      "classical"
+    ],
+    "denominator": "native",
+    "pairs": []
+  },
+  {
     "name": "flint-fq-auto-native",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "fq",
+      "--mul",
+      "auto"
+    ],
+    "denominator": "native",
+    "pairs": [
+      "gemm/p62^2",
+      "gemm/p62^4",
+      "inv/(2^31-1)^2",
+      "inv/p62^2",
+      "inv/p62^4",
+      "minpoly/(2^31-1)^2",
+      "minpoly/p62^2",
+      "ple/(2^31-1)^2",
+      "ple/p62^2",
+      "ple/p62^4",
+      "rref/(2^31-1)^2",
+      "rref/p62^2",
+      "rref/p62^4",
+      "solve/(2^31-1)^2",
+      "solve/p62^2",
+      "solve/p62^4"
+    ]
+  },
+  {
+    "name": "flint-fq-auto-native-lto",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native-lto/bin/flint_arm",
       "--repr",
       "fq",
       "--mul",
@@ -371,9 +547,38 @@
     ]
   },
   {
+    "name": "flint-fq-ks-native-lto",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native-lto/bin/flint_arm",
+      "--repr",
+      "fq",
+      "--mul",
+      "ks"
+    ],
+    "denominator": "native",
+    "pairs": [
+      "gemm/(2^31-1)^2",
+      "gemm/3^5",
+      "gemm/p62^2",
+      "gemm/p62^4"
+    ]
+  },
+  {
     "name": "flint-fq-classical-native",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/native/bin/flint_arm",
+      "--repr",
+      "fq",
+      "--mul",
+      "classical"
+    ],
+    "denominator": "native",
+    "pairs": []
+  },
+  {
+    "name": "flint-fq-classical-native-lto",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native-lto/bin/flint_arm",
       "--repr",
       "fq",
       "--mul",

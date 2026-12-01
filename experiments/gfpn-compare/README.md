@@ -338,7 +338,7 @@ events preserve progress when interruption precedes the unit record.
 
 The reference arms implement @/issue/e81e637f. Configuration names in
 [`arms.json`](arms.json) combine a representation, product selector and build:
-`flint-{fq_nmod,fq_zech,fq}-{auto,ks,classical}-{system,native}` and
+`flint-{fq_nmod,fq_zech,fq}-{auto,ks,classical}-{system,native,native-lto}` and
 `ntl-{zz_pE,ZZ_pE}-{system,native}`. These are separate denominator candidates.
 FLINT automatic selection serves every dense operation; forced KS and classical
 selection serve GEMM only. NTL serves GEMM, inverse, solve and reduced row
@@ -383,7 +383,9 @@ experiments/gfpn-compare/ext/stage-references.sh
 [`ext/stage-references.sh`](ext/stage-references.sh) copies the extracted sources
 into `native/build`, installs into `native/prefix`, and builds both system and
 native clients in their respective `bin` directories under the epic staging
-root. `GF2_SYSTEM_PREFIX` defaults to the FLINT pkg-config prefix and selects
+root. Its optional arguments `system`, `native` and `native-lto` select stages;
+without arguments it runs all three, and a selected stage leaves the other
+stages' prefixes, clients and configure records unchanged. `GF2_SYSTEM_PREFIX` defaults to the FLINT pkg-config prefix and selects
 the system GMP and gf2x prefix; `GF2_REFERENCE_PREFIX`, when set, selects the
 system clients' FLINT/NTL installation. `GF2_BLAS_INCLUDE` defaults to
 `pkg-config --variable=includedir openblas`; a caller-set value takes
@@ -396,9 +398,19 @@ resulting `FLINT_HAVE_FFT_SMALL` definition. OpenBLAS libraries use the
 pkg-config library directory. NTL uses `SHARED=on NATIVE=on NTL_GMP_LIP=on`
 with `GMP_PREFIX` and `GF2X_PREFIX` set to `GF2_SYSTEM_PREFIX`, plus
 `NTL_THREADS=on NTL_THREAD_BOOST=on CXXFLAGS=-O3`.
-NTL's native configuration chooses its architecture flags. The build parallelism
-is `CARGO_BUILD_JOBS`, default six. All build artifacts stay outside the tracked
-tree. These native clients and libraries target the staging host.
+NTL's native configuration chooses its architecture flags.
+
+The `native-lto` build uses the same FLINT 3.6.0 source and native configuration,
+adds `--enable-lto` and appends `-funroll-loops` to `CFLAGS` and `CXXFLAGS`.
+Staging builds FLINT in `native-lto/build/flint-3.6.0`, installs it into
+`native-lto/prefix`, requires `fft_small`, and records the configure command
+with the other builds. `ext/build.sh --flint-only` builds `flint_arm` into
+`native-lto/bin` for the `-native-lto` arms, which use their native counterparts'
+arguments and workload selections.
+
+The build parallelism is `CARGO_BUILD_JOBS`, default six. All build artifacts
+stay outside the tracked tree. These native clients and libraries target the
+staging host.
 
 Run the driver's check phase on small dense workloads:
 
