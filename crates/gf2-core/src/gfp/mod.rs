@@ -407,9 +407,20 @@ impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordin
 }
 
 impl<const P: u64> FiniteField for Fp<P> {
+    #[cfg(not(verify_lean))]
+    fn with_panel_workspace<R>(
+        product: impl FnOnce(&mut crate::field::panel_gemm::PanelWorkspace<Self>) -> R,
+    ) -> R {
+        let bound = crate::tuning::active()
+            .gemm()
+            .panel_workspace_retention_bytes()
+            .unwrap_or_else(|| crate::tuning::host_caches().last_level_per_core());
+        crate::field::panel_gemm::with_prime_workspace(bound, product)
+    }
+
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
-        Some(crate::field::panel_gemm::parallel_base_products);
+        Some(crate::field::panel_gemm::parallel_base_products_with_buffers);
 
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_EVALUATION: Option<

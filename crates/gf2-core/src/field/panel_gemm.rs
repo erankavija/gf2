@@ -547,6 +547,77 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
     }
 }
 
+// One slot across all prime moduli, so changing base field cannot multiply
+// the idle budget. Only Fp workspaces enter it: their elements own no heap.
+#[cfg(not(verify_lean))]
+thread_local! {
+    static PRIME_WORKSPACE: std::cell::RefCell<Option<Box<dyn std::any::Any>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(not(verify_lean))]
+pub(crate) fn with_prime_workspace<const P: u64, R>(
+    bound: usize,
+    product: impl FnOnce(&mut PanelWorkspace<crate::gfp::Fp<P>>) -> R,
+) -> R {
+    type Workspace<const P: u64> = PanelWorkspace<crate::gfp::Fp<P>>;
+    PRIME_WORKSPACE.with(|slot| {
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return product(&mut Workspace::new());
+        };
+        let previous = slot.take();
+        if bound < size_of::<Workspace<P>>() {
+            drop(previous);
+            return product(&mut Workspace::new());
+        }
+        let mut workspace = previous
+            .and_then(|w| w.downcast::<Workspace<P>>().ok())
+            .unwrap_or_default();
+        let result = product(&mut workspace);
+        if workspace.allocated_bytes() <= bound {
+            workspace.algorithm = None;
+            *slot = Some(workspace);
+        }
+        result
+    })
+}
+
+#[cfg(not(verify_lean))]
+impl<const P: u64> PanelWorkspace<crate::gfp::Fp<P>> {
+    /// Includes spare capacity and the heap-allocated workspace itself.
+    fn allocated_bytes(&mut self) -> usize {
+        fn bytes<T>(v: &Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+
+        let mut total = size_of::<Self>() + bytes(&self.cell) + bytes(&self.buffers.transposes);
+        for planes in [
+            &mut self.a_panels,
+            &mut self.b_panels,
+            &mut self.evaluated_a,
+            &mut self.evaluated_b,
+            &mut self.coefficients,
+            &mut self.buffers.free,
+        ] {
+            total += bytes(planes);
+            total += planes
+                .iter_mut()
+                .map(FieldMatrix::allocated_bytes)
+                .sum::<usize>();
+        }
+        for transpose in self.buffers.transposes.iter_mut().flatten() {
+            total += transpose.allocated_bytes();
+        }
+        if let Some(plan) = &mut self.evaluation {
+            total += bytes(&plan.modulus)
+                + bytes(&plan.evaluation)
+                + plan.evaluation.iter().map(bytes).sum::<usize>()
+                + plan.recombination.allocated_bytes();
+        }
+        total
+    }
+}
+
 /// `out ← alpha · a · b + beta · out` through coefficient panels, for any
 /// shape. The default selects evaluation/interpolation when `d >= 3`,
 /// `p >= 2d - 2` and the immediate base's whole-product capability reports at
@@ -764,8 +835,8 @@ fn scatter_owned<F: PanelCarrier>(
 }
 
 /// The [`FiniteField::try_panel_gemm`] body every carrier shares: runs
-/// [`panel_gemm`] with a fresh workspace when [`panel_route`] selects the
-/// panels, and declines otherwise.
+/// [`panel_gemm`] with the immediate base's workspace when [`panel_route`]
+/// selects panels, and declines otherwise.
 #[cfg(not(verify_lean))]
 // Keep the scalar arguments in the same scatter instantiation for owned and
 // fused calls so quotient multiplication inlines inside the cell loop.
@@ -790,17 +861,10 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
     let Some(algorithm) = panel_algorithm_with_policy(&sample, m, k, n, threshold, fused) else {
         return false;
     };
-    let mut workspace = PanelWorkspace::new();
-    workspace.set_algorithm(Some(algorithm));
-    panel_gemm_with_observations(
-        scalars,
-        a,
-        b,
-        out,
-        &mut workspace,
-        record_observations,
-        owned,
-    );
+    F::Base::with_panel_workspace(|workspace| {
+        workspace.set_algorithm(Some(algorithm));
+        panel_gemm_with_observations(scalars, a, b, out, workspace, record_observations, owned);
+    });
     true
 }
 
@@ -1723,6 +1787,18 @@ fn multi_wave_base_batch_restores_context_on_unwind() {
 /// Each pair has the same shape and field requirements as [`crate::field::matrix::gemm`].
 #[cfg(all(feature = "parallel", not(verify_lean)))]
 pub fn parallel_base_products<B: FiniteField + Send + Sync>(
+    pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
+    record_observations: bool,
+) -> Vec<FieldMatrix<B>> {
+    B::with_panel_workspace(|workspace| {
+        parallel_base_products_with_buffers(pairs, record_observations, &mut workspace.buffers)
+    })
+}
+
+// Panel dispatch lends outputs and transposes from the submitting workspace
+// so the next call can reuse them regardless of worker scheduling.
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+pub(crate) fn parallel_base_products_with_buffers<B: FiniteField + Send + Sync>(
     pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
     record_observations: bool,
     buffers: &mut PanelBuffers<B>,
@@ -2698,6 +2774,65 @@ mod tests {
             }
             coefficients
         };
+    }
+
+    #[test]
+    fn panel_workspace_retention_tracks_allocated_capacity() {
+        type F = ConstQuotient<3, Dense<11>>;
+        let value = F::new([Fp::new(1), Fp::new(2), Fp::new(3)]);
+        let product = |workspace: &mut PanelWorkspace<Fp<11>>, side| {
+            let a = FieldMatrix::new(side, side, value);
+            let mut out = FieldMatrix::new(side, side, value.zero_like());
+            workspace.set_algorithm(Some(PanelAlgorithm::EvaluationInterpolation));
+            panel_gemm(
+                &value.one_like(),
+                &a,
+                &a,
+                &value.zero_like(),
+                &mut out.submat_mut(.., ..),
+                workspace,
+            );
+            out
+        };
+        let (local, bytes) = with_prime_workspace(0, |w| (product(w, 4), w.allocated_bytes()));
+        PRIME_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+        let a = FieldMatrix::new(4, 4, value);
+        let default = crate::field::matrix::gemm_with_panel_threshold(
+            &a,
+            &a,
+            PanelThreshold::EvaluationInterpolation,
+        );
+        assert_eq!(local, default);
+        PRIME_WORKSPACE.with(|slot| {
+            assert_eq!(
+                slot.borrow().is_some(),
+                bytes <= crate::tuning::host_caches().last_level_per_core()
+            );
+        });
+        let bound = with_prime_workspace(usize::MAX, |w| {
+            assert_eq!(product(w, 4), local);
+            w.allocated_bytes()
+        });
+        with_prime_workspace::<11, _>(bound, |w| {
+            assert_eq!(w.allocated_bytes(), bound);
+            assert!(w.evaluation.is_some());
+            // A re-entrant borrower must get its own empty workspace.
+            with_prime_workspace::<11, _>(bound, |inner| {
+                assert!(inner.a_panels.is_empty());
+                assert_eq!(product(inner, 4), local);
+            });
+            product(w, 16);
+            assert!(w.allocated_bytes() > bound);
+        });
+        PRIME_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+    }
+
+    #[test]
+    fn changing_prime_replaces_the_threads_single_workspace() {
+        with_prime_workspace::<3, _>(usize::MAX, |w| w.cell.push(Fp::new(2)));
+        with_prime_workspace::<3, _>(usize::MAX, |w| assert_eq!(w.cell, [Fp::new(2)]));
+        with_prime_workspace::<7, _>(usize::MAX, |w| assert!(w.cell.is_empty()));
+        with_prime_workspace::<3, _>(usize::MAX, |w| assert!(w.cell.is_empty()));
     }
 
     fn mix(state: u64) -> u64 {

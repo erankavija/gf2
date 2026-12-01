@@ -1136,7 +1136,10 @@ fn cold_warm_karatsuba<F: PanelCarrier>(
     let cold = gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba);
     let other_a = matrix(m + 2, k - 1, 3, &zero, &element);
     let other_b = matrix(k - 1, n + 1, 4, &zero, &element);
-    let _ = gemm_with_panel_threshold(&other_a, &other_b, PanelThreshold::Karatsuba);
+    assert_eq!(
+        gemm_with_panel_threshold(&other_a, &other_b, PanelThreshold::Karatsuba),
+        gemm_with_panel_threshold(&other_a, &other_b, PanelThreshold::Generic)
+    );
     assert_eq!(
         cold,
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba)
@@ -2249,7 +2252,7 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
                 && (explicit_cutoff || workers == 1 || workers >= pairs || n > side);
             reset_last_executed_prime_gemm_route();
             assert_eq!(
-                pool.install(|| parallel_base_products(&submitted, true, &mut Default::default())),
+                pool.install(|| parallel_base_products(&submitted, true)),
                 vec![expected_product; pairs]
             );
             assert_eq!(
@@ -2268,6 +2271,16 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
 }
 
 support::fresh_tuning_test!(
+    zero_retention_matches_generic,
+    {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_panel_workspace_retention_bytes(Some(0));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        cold_warm_recursive_karatsuba();
+    },
     gf251_auto_product_conformance,
     {
         gf251_product_conformance(Gf251GemmRoute::Auto);

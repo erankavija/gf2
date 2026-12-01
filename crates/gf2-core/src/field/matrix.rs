@@ -210,6 +210,15 @@ impl<F: FiniteField> FieldMatrix<F> {
         self.data.as_mut_slice()
     }
 
+    #[cfg(not(verify_lean))]
+    pub(super) fn allocated_bytes(&mut self) -> usize {
+        // FieldVec exposes its backing Vec by ownership transfer.
+        let data: Vec<F> = std::mem::take(&mut self.data).into();
+        let bytes = data.capacity() * size_of::<F>();
+        self.data = data.into();
+        bytes
+    }
+
     /// Constructs a matrix from a `Vec` of row vectors, one [`FieldVec<F>`] per row.
     ///
     /// # Panics
@@ -1783,7 +1792,8 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// reconstructed elements directly when
 /// [`crate::tuning::GemmSelectors::panel_signed_owned_finish`] is enabled.
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
-/// per-cell route.
+/// per-cell route. Automatic panel products obtain their scratch through
+/// [`FiniteField::with_panel_workspace`], which bounds idle storage per thread.
 ///
 /// # Panics
 ///
