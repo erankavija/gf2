@@ -1471,8 +1471,8 @@ impl GemmSelectors {
         self.skinny_output
     }
 
-    /// Caps each recursive Karatsuba batch at this many pairs and at the
-    /// available worker count. One disables batching. `None` uses the worker count.
+    /// Caps the staged pairs per recursive Karatsuba batch. One disables
+    /// batching. `None` submits the whole terminal group together.
     #[must_use]
     pub fn with_panel_parallel_batch_cap(mut self, cap: Option<NonZeroUsize>) -> Self {
         self.panel_parallel_batch_cap = cap;
@@ -1513,8 +1513,9 @@ impl GemmSelectors {
     }
 
     /// Sets the idle workspace limit per panel-product thread in bytes.
-    /// `None` uses the per-core share of the last-level cache. Zero limits
-    /// reuse to a single product.
+    /// `None` divides the last-level cache by the pool width, or uses its
+    /// per-core share outside a pool. Unknown cache budgets use private L2.
+    /// Zero limits reuse to a single call.
     #[must_use]
     pub fn with_panel_workspace_retention_bytes(mut self, bytes: Option<usize>) -> Self {
         self.panel_workspace_retention_bytes = bytes;
@@ -1524,6 +1525,21 @@ impl GemmSelectors {
     /// Returns the caller's override of the per-thread panel workspace limit.
     pub fn panel_workspace_retention_bytes(&self) -> Option<usize> {
         self.panel_workspace_retention_bytes
+    }
+
+    #[cfg(not(verify_lean))]
+    pub(crate) fn panel_workspace_limit(&self) -> usize {
+        self.panel_workspace_retention_bytes.unwrap_or_else(|| {
+            let caches = host_caches();
+            #[cfg(feature = "parallel")]
+            if rayon::current_thread_index().is_some() && caches.last_level_size() != 0 {
+                return (caches.last_level_size() / rayon::current_num_threads()).max(1);
+            }
+            match caches.last_level_per_core() {
+                0 => caches.l2,
+                share => share,
+            }
+        })
     }
 
     /// Selects the direct owned Karatsuba finish for signed moduli when enabled.

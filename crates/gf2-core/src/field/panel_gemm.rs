@@ -155,7 +155,7 @@ pub enum PanelAlgorithm {
 #[doc(hidden)]
 #[cfg(not(verify_lean))]
 pub type PanelProductBatch<B> =
-    fn(&[(&FieldMatrix<B>, &FieldMatrix<B>)], bool, &mut PanelBuffers<B>) -> Vec<FieldMatrix<B>>;
+    fn(&[(&FieldMatrix<B>, &FieldMatrix<B>)], bool) -> Vec<FieldMatrix<B>>;
 
 /// Evaluates both operands, runs the base GEMM batch, and folds the products.
 /// Returns the number of base products.
@@ -226,7 +226,7 @@ fn concurrent_kernel<B: FiniteField>(
         let available = cap.min(rayon::current_num_threads());
         (available >= minimum).then_some(ConcurrentProducts {
             multiply,
-            limit: if recursive { available } else { products },
+            limit: cap,
             minimum,
         })
     }
@@ -449,12 +449,11 @@ fn select_algorithm<F: PanelCarrier>(
     }
 }
 
-/// Scratch for sums, products and transposed right operands in a panel batch.
-#[doc(hidden)]
+/// Reusable sums, products and the serial base kernel's right transpose.
 #[cfg(not(verify_lean))]
-pub struct PanelBuffers<B: FiniteField> {
+struct PanelBuffers<B: FiniteField> {
     free: Vec<FieldMatrix<B>>,
-    transposes: Vec<Option<FieldMatrix<B>>>,
+    transpose: Option<FieldMatrix<B>>,
 }
 
 #[cfg(not(verify_lean))]
@@ -462,7 +461,7 @@ impl<B: FiniteField> Default for PanelBuffers<B> {
     fn default() -> Self {
         Self {
             free: Vec::new(),
-            transposes: Vec::new(),
+            transpose: None,
         }
     }
 }
@@ -489,10 +488,7 @@ impl<B: FiniteField> PanelBuffers<B> {
 
     fn product(&mut self, x: &FieldMatrix<B>, y: &FieldMatrix<B>, observe: bool) -> FieldMatrix<B> {
         let out = self.take(x.rows(), y.cols());
-        if self.transposes.is_empty() {
-            self.transposes.push(None);
-        }
-        multiply_base(x, y, out, &mut self.transposes[0], observe)
+        multiply_base(x, y, out, &mut self.transpose, observe)
     }
 }
 
@@ -547,50 +543,88 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
     }
 }
 
-// One slot across all prime moduli, so changing base field cannot multiply
-// the idle budget. Only Fp workspaces enter it: their elements own no heap.
+// One slot across workspace types, including across prime moduli.
 #[cfg(not(verify_lean))]
 thread_local! {
-    static PRIME_WORKSPACE: std::cell::RefCell<Option<Box<dyn std::any::Any>>> =
+    static RETAINED_WORKSPACE: std::cell::RefCell<Option<Box<dyn std::any::Any>>> =
         const { std::cell::RefCell::new(None) };
 }
 
+/// Releases the calling thread's idle panel workspace. After release, the next
+/// serial panel product starts cold. A call with no idle workspace does nothing.
+///
+/// A cold call or a growing shape allocates its live scratch on demand.
+/// On return, a workspace with allocated capacity `S` is retained exactly
+/// when `0 < S <= B`. The charge includes spare capacity, matrix descriptors,
+/// and the evaluation plan. Warm compatible serial products reuse the large
+/// temporaries. Above the bound a product allocates per call.
+///
+/// With last-level cache size `C`, a thread in a Rayon pool of width `W`
+/// defaults to `B = floor(C / W)`, for at most `C` idle bytes across the
+/// pool. Outside a pool, `H` physical cores sharing the cache give a bound
+/// of `C / H` per thread and up to `T * C / H` for `T` external threads.
+/// An unknown cache budget uses the detected L2 size or its conservative
+/// 256 KiB fallback. Independent pools add their own bounds.
+/// [`gemm.panel_workspace_retention_bytes`](crate::tuning::GemmSelectors::with_panel_workspace_retention_bytes)
+/// overrides the per-thread bound. Zero disables retention.
+/// Parallel base-product tasks add zero idle scratch to their workers.
+///
+/// # Complexity
+///
+/// Drops the retained buffers in time proportional to the number of allocations.
+///
+/// # Panics
+///
+/// This function does not panic.
 #[cfg(not(verify_lean))]
-pub(crate) fn with_prime_workspace<const P: u64, R>(
+pub fn release_thread_scratch() {
+    let _ = RETAINED_WORKSPACE.try_with(|slot| {
+        if let Ok(mut idle) = slot.try_borrow_mut() {
+            idle.take();
+        }
+    });
+}
+
+#[cfg(not(verify_lean))]
+pub(crate) trait RetainedWorkspace: Default + 'static {
+    /// Capacity of the boxed workspace and all allocations it owns.
+    fn allocated_bytes(&mut self) -> usize;
+}
+
+#[cfg(not(verify_lean))]
+pub(crate) fn with_retained_workspace<W: RetainedWorkspace, R>(
     bound: usize,
-    product: impl FnOnce(&mut PanelWorkspace<crate::gfp::Fp<P>>) -> R,
+    use_workspace: impl FnOnce(&mut W) -> R,
 ) -> R {
-    type Workspace<const P: u64> = PanelWorkspace<crate::gfp::Fp<P>>;
-    PRIME_WORKSPACE.with(|slot| {
+    RETAINED_WORKSPACE.with(|slot| {
         let Ok(mut slot) = slot.try_borrow_mut() else {
-            return product(&mut Workspace::new());
+            return use_workspace(&mut W::default());
         };
         let previous = slot.take();
-        if bound < size_of::<Workspace<P>>() {
+        if bound == 0 || bound < size_of::<W>() {
             drop(previous);
-            return product(&mut Workspace::new());
+            return use_workspace(&mut W::default());
         }
         let mut workspace = previous
-            .and_then(|w| w.downcast::<Workspace<P>>().ok())
+            .and_then(|w| w.downcast::<W>().ok())
             .unwrap_or_default();
-        let result = product(&mut workspace);
-        if workspace.allocated_bytes() <= bound {
-            workspace.algorithm = None;
+        let result = use_workspace(&mut workspace);
+        if (1..=bound).contains(&workspace.allocated_bytes()) {
             *slot = Some(workspace);
         }
         result
     })
 }
 
+// Fp elements own no heap allocations beyond their matrix and vector storage.
 #[cfg(not(verify_lean))]
-impl<const P: u64> PanelWorkspace<crate::gfp::Fp<P>> {
-    /// Includes spare capacity and the heap-allocated workspace itself.
+impl<const P: u64> RetainedWorkspace for PanelWorkspace<crate::gfp::Fp<P>> {
     fn allocated_bytes(&mut self) -> usize {
         fn bytes<T>(v: &Vec<T>) -> usize {
             v.capacity() * size_of::<T>()
         }
 
-        let mut total = size_of::<Self>() + bytes(&self.cell) + bytes(&self.buffers.transposes);
+        let mut total = size_of::<Self>() + bytes(&self.cell);
         for planes in [
             &mut self.a_panels,
             &mut self.b_panels,
@@ -605,7 +639,7 @@ impl<const P: u64> PanelWorkspace<crate::gfp::Fp<P>> {
                 .map(FieldMatrix::allocated_bytes)
                 .sum::<usize>();
         }
-        for transpose in self.buffers.transposes.iter_mut().flatten() {
+        if let Some(transpose) = &mut self.buffers.transpose {
             total += transpose.allocated_bytes();
         }
         if let Some(plan) = &mut self.evaluation {
@@ -669,8 +703,10 @@ impl<const P: u64> PanelWorkspace<crate::gfp::Fp<P>> {
 /// sequential path. Both routes can additionally have up to
 /// `min(workers, r) - 1` extra base-kernel workspaces live (`r = 3` for
 /// quadratic Karatsuba), each including the `k × n` transpose and any packing
-/// required by the selected kernel. Recursive Karatsuba stages sums and
-/// workspaces for at most one batch, bounded by the worker count and cap.
+/// required by the selected kernel. Recursive Karatsuba stages
+/// operand pairs for one terminal group, subject to the batch cap. Every
+/// concurrent base product allocates its result and releases its private
+/// transpose on completion. The submitter consumes results in pair order.
 #[cfg(not(verify_lean))]
 pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     alpha: &F,
@@ -733,13 +769,6 @@ fn panel_gemm_with_observations<
     gather(a, &template, d, &mut workspace.a_panels);
     gather(b, &template, d, &mut workspace.b_panels);
     let algorithm = select_algorithm(&template, (m, k, n), workspace.algorithm);
-    if algorithm == PanelAlgorithm::Karatsuba {
-        workspace.buffers.free.append(&mut workspace.coefficients);
-    }
-    workspace
-        .buffers
-        .free
-        .retain(|p| [(m, k), (k, n), (m, n)].contains(&p.shape()));
     let tuning = crate::tuning::active();
     let gemm = tuning.gemm();
     let batch = concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n));
@@ -750,21 +779,35 @@ fn panel_gemm_with_observations<
             None
         };
     let mut base_products = 0;
-    match algorithm {
+    let mut batch_coefficients = Vec::new();
+    let coefficients = match algorithm {
         PanelAlgorithm::Karatsuba => {
-            workspace.coefficients = karatsuba(
+            // Batch results and intermediate sums die after recombination.
+            let mut local = PanelBuffers::default();
+            let (buffers, coefficients) = if batch.is_some() {
+                (&mut local, &mut batch_coefficients)
+            } else {
+                let buffers = &mut workspace.buffers;
+                buffers.free.append(&mut workspace.coefficients);
+                buffers
+                    .free
+                    .retain(|p| [(m, k), (k, n), (m, n)].contains(&p.shape()));
+                (buffers, &mut workspace.coefficients)
+            };
+            *coefficients = karatsuba(
                 &workspace.a_panels,
                 &workspace.b_panels,
                 &mut base_products,
                 record_observations,
                 batch.as_ref(),
-                &mut workspace.buffers,
+                buffers,
             );
             if let Some(signed) = &signed {
-                fold_signed(signed, d, &mut workspace.coefficients);
+                fold_signed(signed, d, coefficients);
             } else {
-                fold(&template, d, &mut workspace.coefficients, &base_zero);
+                fold(&template, d, coefficients, &base_zero);
             }
+            coefficients
         }
         PanelAlgorithm::EvaluationInterpolation => {
             evaluation_product(
@@ -776,17 +819,12 @@ fn panel_gemm_with_observations<
                 gemm,
                 || crate::tuning::host_caches().l2,
             );
+            &mut workspace.coefficients
         }
-    }
+    };
     if signed.is_some() {
-        scatter_owned(
-            &template,
-            &workspace.coefficients[..d],
-            &mut workspace.cell,
-            out,
-        );
+        scatter_owned(&template, &coefficients[..d], &mut workspace.cell, out);
     } else {
-        let coefficients = &workspace.coefficients;
         let cell = &mut workspace.cell;
         for i in 0..m {
             for j in 0..n {
@@ -1426,14 +1464,13 @@ fn evaluation_product<F: PanelCarrier>(
             &workspace.evaluated_b,
             batch,
             record_observations,
-            &mut workspace.buffers,
         );
         *products += values.len();
         for (j, product) in values.iter().enumerate() {
             fold_point(j, product, &mut scratch);
         }
-        workspace.buffers.free.extend(values);
     } else {
+        workspace.buffers.free.retain(|p| p.shape() == (m, n));
         for (j, weights) in plan.evaluation.iter().enumerate() {
             evaluate_point(
                 weights,
@@ -1460,10 +1497,9 @@ fn multiply_evaluated<B: FiniteField>(
     b: &[FieldMatrix<B>],
     batch: PanelProductBatch<B>,
     record_observations: bool,
-    buffers: &mut PanelBuffers<B>,
 ) -> Vec<FieldMatrix<B>> {
     let pairs: Vec<_> = a.iter().zip(b).collect();
-    batch(&pairs, record_observations, buffers)
+    batch(&pairs, record_observations)
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
@@ -1491,7 +1527,6 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField + Send + Sync>(
         &workspace.evaluated_b,
         batch,
         record_observations,
-        &mut workspace.buffers,
     );
     workspace
         .coefficients
@@ -1503,9 +1538,7 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField + Send + Sync>(
                 scaled_add_assign(coefficient, factor, product, &mut scratch);
             }
         });
-    let count = values.len();
-    workspace.buffers.free.extend(values);
-    count
+    values.len()
 }
 
 /// The `2d - 1` coefficient matrices of $(\sum_i a_i t^i)(\sum_j b_j t^j)$
@@ -1635,11 +1668,7 @@ fn terminal_products<B: FiniteField, const N: usize>(
                     .map_or((&a[i], &b[i]), |(left, right)| (left, right))
             })
             .collect();
-        if let [(left, right)] = operands.as_slice() {
-            values.push(buffers.product(left, right, record_observations));
-        } else {
-            values.extend((batch.multiply)(&operands, record_observations, buffers));
-        }
+        values.extend((batch.multiply)(&operands, record_observations));
         for (left, right) in sums.into_iter().flatten() {
             buffers.free.extend([left, right]);
         }
@@ -1790,50 +1819,26 @@ pub fn parallel_base_products<B: FiniteField + Send + Sync>(
     pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
     record_observations: bool,
 ) -> Vec<FieldMatrix<B>> {
-    B::with_panel_workspace(|workspace| {
-        parallel_base_products_with_buffers(pairs, record_observations, &mut workspace.buffers)
-    })
-}
-
-// Panel dispatch lends outputs and transposes from the submitting workspace
-// so the next call can reuse them regardless of worker scheduling.
-#[cfg(all(feature = "parallel", not(verify_lean)))]
-pub(crate) fn parallel_base_products_with_buffers<B: FiniteField + Send + Sync>(
-    pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
-    record_observations: bool,
-    buffers: &mut PanelBuffers<B>,
-) -> Vec<FieldMatrix<B>> {
     use rayon::prelude::*;
-    if pairs.is_empty() {
-        return Vec::new();
-    }
-    let width = pairs.len().min(rayon::current_num_threads());
+
     #[cfg(feature = "simd")]
-    let multi_wave = 1 < width && width < pairs.len();
-    if buffers.transposes.len() < width {
-        buffers.transposes.resize_with(width, || None);
-    }
-    let mut results = Vec::with_capacity(pairs.len());
-    for wave in pairs.chunks(width) {
-        let outputs: Vec<_> = wave
-            .iter()
-            .map(|(a, b)| buffers.take(a.rows(), b.cols()))
-            .collect();
-        results.par_extend(
-            wave.par_iter()
-                .zip(outputs)
-                .zip(&mut buffers.transposes)
-                .map(|((&(a, b), out), transpose)| {
-                    let multiply = || multiply_base(a, b, out, transpose, record_observations);
-                    #[cfg(feature = "simd")]
-                    if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
-                        return with_multi_wave_base_batch(multi_wave, multiply);
-                    }
-                    multiply()
-                }),
-        );
-    }
-    results
+    let multi_wave = (2..pairs.len()).contains(&rayon::current_num_threads());
+    pairs
+        .par_iter()
+        .map(|&(a, b)| {
+            let multiply = || multiply_base(a, b, None, &mut None, record_observations);
+            // Keep nested extension products call-local even when this task
+            // runs on a worker with an idle serial workspace.
+            RETAINED_WORKSPACE.with(|slot| {
+                let _task = slot.try_borrow();
+                #[cfg(feature = "simd")]
+                if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
+                    return with_multi_wave_base_batch(multi_wave, multiply);
+                }
+                multiply()
+            })
+        })
+        .collect()
 }
 
 #[cfg(not(verify_lean))]
@@ -2778,6 +2783,17 @@ mod tests {
 
     #[test]
     fn panel_workspace_retention_tracks_allocated_capacity() {
+        #[cfg(feature = "parallel")]
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(check_serial_retention);
+        #[cfg(not(feature = "parallel"))]
+        check_serial_retention();
+    }
+
+    fn check_serial_retention() {
         type F = ConstQuotient<3, Dense<11>>;
         let value = F::new([Fp::new(1), Fp::new(2), Fp::new(3)]);
         let product = |workspace: &mut PanelWorkspace<Fp<11>>, side| {
@@ -2794,8 +2810,8 @@ mod tests {
             );
             out
         };
-        let (local, bytes) = with_prime_workspace(0, |w| (product(w, 4), w.allocated_bytes()));
-        PRIME_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+        let (local, bytes) = with_retained_workspace(0, |w| (product(w, 4), w.allocated_bytes()));
+        RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
         let a = FieldMatrix::new(4, 4, value);
         let default = crate::field::matrix::gemm_with_panel_threshold(
             &a,
@@ -2803,36 +2819,122 @@ mod tests {
             PanelThreshold::EvaluationInterpolation,
         );
         assert_eq!(local, default);
-        PRIME_WORKSPACE.with(|slot| {
+        RETAINED_WORKSPACE.with(|slot| {
             assert_eq!(
                 slot.borrow().is_some(),
-                bytes <= crate::tuning::host_caches().last_level_per_core()
+                bytes <= crate::tuning::active().gemm().panel_workspace_limit()
             );
         });
-        let bound = with_prime_workspace(usize::MAX, |w| {
+        let bound = with_retained_workspace(usize::MAX, |w| {
             assert_eq!(product(w, 4), local);
             w.allocated_bytes()
         });
-        with_prime_workspace::<11, _>(bound, |w| {
+        with_retained_workspace::<PanelWorkspace<Fp<11>>, _>(bound, |w| {
             assert_eq!(w.allocated_bytes(), bound);
             assert!(w.evaluation.is_some());
+            crate::field::matrix::reset_fieldmatrix_new_count();
+            assert_eq!(product(w, 4), local);
+            // The test constructs its input and destination for every call.
+            assert_eq!(crate::field::matrix::fieldmatrix_new_count(), 2);
+        });
+        with_retained_workspace::<PanelWorkspace<Fp<11>>, _>(bound, |w| {
+            assert_eq!(w.allocated_bytes(), bound);
             // A re-entrant borrower must get its own empty workspace.
-            with_prime_workspace::<11, _>(bound, |inner| {
+            with_retained_workspace::<PanelWorkspace<Fp<11>>, _>(bound, |inner| {
                 assert!(inner.a_panels.is_empty());
                 assert_eq!(product(inner, 4), local);
             });
             product(w, 16);
             assert!(w.allocated_bytes() > bound);
         });
-        PRIME_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+        RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+    }
+
+    #[test]
+    fn release_drops_spare_capacity_on_the_calling_thread() {
+        let fill = |w: &mut PanelWorkspace<Fp<7>>| {
+            w.cell.reserve_exact(4096);
+            w.cell.push(Fp::new(1));
+            w.allocated_bytes()
+        };
+        let bytes = with_retained_workspace(usize::MAX, fill);
+        assert!(bytes >= size_of::<PanelWorkspace<Fp<7>>>() + 4096 * size_of::<Fp<7>>());
+        for bound in [0, bytes - 1, bytes] {
+            with_retained_workspace(bound, fill);
+            RETAINED_WORKSPACE.with(|slot| assert_eq!(slot.borrow().is_some(), bound == bytes));
+        }
+        std::thread::spawn(release_thread_scratch).join().unwrap();
+        RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_some()));
+        release_thread_scratch();
+        RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn ordered_base_batch_leaves_worker_slots_empty() {
+        use crate::field::matrix::{fieldmatrix_new_count, reset_fieldmatrix_new_count};
+        // The seven evaluation products of the p62 quartic control.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(6)
+            .build()
+            .unwrap();
+        let n = 256;
+        let identity = FieldMatrix::<Fp<P62>>::identity(n);
+        let inputs: Vec<_> = (0..7)
+            .map(|salt| random_matrix::<P62>(n, n, salt))
+            .collect();
+        let pairs: Vec<_> = inputs.iter().map(|a| (a, &identity)).collect();
+        for _ in 0..2 {
+            pool.broadcast(|_| reset_fieldmatrix_new_count());
+            let outputs = pool.install(|| parallel_base_products(&pairs, false));
+            assert_eq!(outputs, inputs);
+            let per_worker = pool.broadcast(|_| {
+                RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+                fieldmatrix_new_count()
+            });
+            // Every task allocates its output and its transpose on the same worker.
+            assert!(per_worker.iter().all(|count| count % 2 == 0));
+            assert_eq!(per_worker.iter().sum::<u64>(), 2 * pairs.len() as u64);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn retention_limit_follows_the_calling_pool() {
+        let caches = crate::tuning::host_caches();
+        let selectors = crate::tuning::CoreSelectors::CONSERVATIVE.gemm;
+        let external = caches.last_level_per_core();
+        assert_eq!(
+            selectors.panel_workspace_limit(),
+            if external == 0 { caches.l2 } else { external }
+        );
+        for width in [1, 2, 3, 6] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(width)
+                .build()
+                .unwrap();
+            let expected = match caches.last_level_size() {
+                0 => caches.l2,
+                c => c / width,
+            };
+            assert_eq!(pool.install(|| selectors.panel_workspace_limit()), expected);
+        }
     }
 
     #[test]
     fn changing_prime_replaces_the_threads_single_workspace() {
-        with_prime_workspace::<3, _>(usize::MAX, |w| w.cell.push(Fp::new(2)));
-        with_prime_workspace::<3, _>(usize::MAX, |w| assert_eq!(w.cell, [Fp::new(2)]));
-        with_prime_workspace::<7, _>(usize::MAX, |w| assert!(w.cell.is_empty()));
-        with_prime_workspace::<3, _>(usize::MAX, |w| assert!(w.cell.is_empty()));
+        with_retained_workspace::<PanelWorkspace<Fp<3>>, _>(usize::MAX, |w| {
+            w.cell.push(Fp::new(2))
+        });
+        with_retained_workspace::<PanelWorkspace<Fp<3>>, _>(usize::MAX, |w| {
+            assert_eq!(w.cell, [Fp::new(2)])
+        });
+        with_retained_workspace::<PanelWorkspace<Fp<7>>, _>(usize::MAX, |w| {
+            assert!(w.cell.is_empty())
+        });
+        with_retained_workspace::<PanelWorkspace<Fp<3>>, _>(usize::MAX, |w| {
+            assert!(w.cell.is_empty())
+        });
     }
 
     fn mix(state: u64) -> u64 {
@@ -2993,7 +3095,6 @@ mod tests {
         fn record(
             pairs: &[(&FieldMatrix<Base>, &FieldMatrix<Base>)],
             record_observations: bool,
-            _: &mut PanelBuffers<Base>,
         ) -> Vec<FieldMatrix<Base>> {
             assert!(!record_observations);
             WIDTHS.lock().unwrap().push(pairs.len());
@@ -3003,7 +3104,7 @@ mod tests {
         for (degree, limit, minimum, widths) in [
             (5, 6, 2, &[6, 3, 6][..]),
             (5, 4, 2, &[4, 2, 3, 4, 2]),
-            (5, 2, 2, &[2, 2, 2, 2, 2, 2, 2]),
+            (5, 2, 2, &[2, 2, 2, 2, 1, 2, 2, 2]),
             (5, 4, 4, &[4, 2, 4, 2]),
             (4, 6, 2, &[3, 3, 3]),
             (4, 4, 4, &[]),

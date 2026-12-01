@@ -1178,25 +1178,92 @@ fn cold_warm_nested_panel_products() {
 #[cfg(feature = "parallel")]
 #[test]
 fn cold_warm_parallel_panel_products() {
-    let run = |workers| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(workers)
-            .build()
-            .unwrap()
-            .install(|| {
-                let zero = Gf49Tower::zero();
-                assert!(matches!(
-                    panel_route(&zero, 17, 15, 13, PanelThreshold::Karatsuba),
-                    PanelRoute::Panels { concurrent, .. } if concurrent == (workers > 1)
-                ));
-                cold_warm_karatsuba(
-                    zero,
-                    |s| Gf49Tower::new(coordinate(s), coordinate(s + 1)),
-                    (17, 15, 13),
-                )
-            })
-    };
-    assert_eq!(run(1), run(3));
+    let serial = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let runtime = runtime_field(vec![Fp::<7>::new(3), Fp::one(), Fp::one()]);
+    let fq2 = |s| Fq2Small::new(coordinate(s), coordinate(s + 1));
+    panel_products::each_pool(|| {
+        for n in SHAPES {
+            check_reused_product(
+                &serial,
+                n,
+                PanelThreshold::Karatsuba,
+                Gf49Tower::zero(),
+                |s| Gf49Tower::new(coordinate(s), coordinate(s + 1)),
+            );
+            check_reused_product(
+                &serial,
+                n,
+                PanelThreshold::EvaluationInterpolation,
+                runtime.element(vec![]).unwrap(),
+                runtime_element(&runtime, 2),
+            );
+            check_reused_product(
+                &serial,
+                n,
+                PanelThreshold::EvaluationInterpolation,
+                Fq3Fp31Beta11::zero(),
+                |s| Fq3Fp31Beta11::new(coordinate(s), coordinate(s + 1), coordinate(s + 2)),
+            );
+            check_reused_product(
+                &serial,
+                n,
+                PanelThreshold::Karatsuba,
+                ConstQuotient::<5, Gf243>::zero(),
+                const_quotient(coordinate::<3>),
+            );
+            check_reused_product(
+                &serial,
+                n,
+                PanelThreshold::Karatsuba,
+                Fq6Small::zero(),
+                |s| Fq6Small::new(fq2(s), fq2(s + 2), fq2(s + 4)),
+            );
+        }
+    });
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn quartic_evaluation_batch_matches_serial_at_order_256() {
+    let serial = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(6)
+        .build()
+        .unwrap()
+        .install(|| {
+            check_reused_product(
+                &serial,
+                256,
+                PanelThreshold::EvaluationInterpolation,
+                ConstQuotient::<4, P62Fourth>::zero(),
+                const_quotient(coordinate::<P62>),
+            );
+        });
+}
+
+#[cfg(feature = "parallel")]
+fn check_reused_product<F: PanelCarrier + Send + Sync>(
+    serial: &rayon::ThreadPool,
+    n: usize,
+    threshold: PanelThreshold,
+    zero: F,
+    element: impl Fn(u64) -> F,
+) {
+    let a = matrix(n, n, 17, &zero, &element);
+    let b = matrix(n, n, 31, &zero, &element);
+    let product = || gemm_with_panel_threshold(&a, &b, threshold);
+    let cold = serial.install(|| {
+        gf2_core::field::panel_gemm::release_thread_scratch();
+        product()
+    });
+    assert_eq!(product(), cold, "after field or shape switch, order {n}");
+    assert_eq!(product(), cold, "warm, order {n}");
 }
 
 #[test]
