@@ -1126,6 +1126,76 @@ fn recursive_karatsuba_degree_matches_generic() {
     );
 }
 
+fn cold_warm_karatsuba<F: PanelCarrier>(
+    zero: F,
+    element: impl Fn(u64) -> F,
+    (m, k, n): (usize, usize, usize),
+) -> FieldMatrix<F> {
+    let a = matrix(m, k, 1, &zero, &element);
+    let b = matrix(k, n, 2, &zero, &element);
+    let cold = gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba);
+    let other_a = matrix(m + 2, k - 1, 3, &zero, &element);
+    let other_b = matrix(k - 1, n + 1, 4, &zero, &element);
+    let _ = gemm_with_panel_threshold(&other_a, &other_b, PanelThreshold::Karatsuba);
+    assert_eq!(
+        cold,
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba)
+    );
+    assert_eq!(
+        cold,
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+    );
+    cold
+}
+
+#[test]
+fn cold_warm_recursive_karatsuba() {
+    cold_warm_karatsuba(
+        ConstQuotient::<5, Gf243>::zero(),
+        const_quotient(coordinate::<3>),
+        (19, 17, 15),
+    );
+}
+
+#[test]
+fn cold_warm_nested_panel_products() {
+    let fq2 = |s: u64| Fq2Small::new(coordinate(s), coordinate(s + 1));
+    let mut n = 16;
+    while panel_route(&Fq2Small::zero(), n, n, n, PanelThreshold::Structural) == PanelRoute::Generic
+    {
+        n *= 2;
+    }
+    cold_warm_karatsuba(
+        Fq6Small::zero(),
+        |s| Fq6Small::new(fq2(s), fq2(s + 2), fq2(s + 4)),
+        (n, n, n),
+    );
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn cold_warm_parallel_panel_products() {
+    let run = |workers| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| {
+                let zero = Gf49Tower::zero();
+                assert!(matches!(
+                    panel_route(&zero, 17, 15, 13, PanelThreshold::Karatsuba),
+                    PanelRoute::Panels { concurrent, .. } if concurrent == (workers > 1)
+                ));
+                cold_warm_karatsuba(
+                    zero,
+                    |s| Gf49Tower::new(coordinate(s), coordinate(s + 1)),
+                    (17, 15, 13),
+                )
+            })
+    };
+    assert_eq!(run(1), run(3));
+}
+
 #[test]
 fn quotient_over_extension_base_matches_generic() {
     let gf9 = |s: u64| Gf9::new(coordinate(s), coordinate(s + 1));
@@ -2179,7 +2249,7 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
                 && (explicit_cutoff || workers == 1 || workers >= pairs || n > side);
             reset_last_executed_prime_gemm_route();
             assert_eq!(
-                pool.install(|| parallel_base_products(&submitted, true)),
+                pool.install(|| parallel_base_products(&submitted, true, &mut Default::default())),
                 vec![expected_product; pairs]
             );
             assert_eq!(

@@ -663,26 +663,25 @@ impl<F: FiniteField> FieldMatrix<F> {
 impl<F: FiniteField> FieldMatrix<F> {
     /// Returns an owned transpose.
     pub fn transpose(&self) -> Self {
+        self.transpose_reusing(None)
+    }
+
+    fn transpose_reusing(&self, previous: Option<Self>) -> Self {
         #[cfg(test)]
-        FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
-        if self.is_empty() {
-            return Self {
-                rows: self.cols,
-                cols: self.rows,
-                data: FieldVec::new(),
-            };
+        if previous.is_none() {
+            FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         }
-        let mut data = FieldVec::with_capacity(self.rows * self.cols);
-        for c in 0..self.cols {
-            for r in 0..self.rows {
-                data.push(self.data.get(r * self.cols + c).clone());
+        let mut data: Vec<F> = previous.map(|t| t.data.into()).unwrap_or_default();
+        data.clear();
+        data.reserve_exact(self.data.len());
+        if !self.is_empty() {
+            for c in 0..self.cols {
+                for r in 0..self.rows {
+                    data.push(self.data.get(r * self.cols + c).clone());
+                }
             }
         }
-        Self {
-            rows: self.cols,
-            cols: self.rows,
-            data,
-        }
+        Self::from_raw_parts(self.cols, self.rows, data.into())
     }
 
     /// Converts this dense matrix into a [`SparseFieldMatrix<F>`](crate::field::sparse_matrix::SparseFieldMatrix),
@@ -1886,6 +1885,24 @@ pub(crate) fn gemm_tiled_with<
         return out;
     }
 
+    gemm_nonempty_into::<F, ROW_TILE, COL_TILE, O>(a, b, &zero, &mut out, &mut None, threshold);
+    out
+}
+
+/// The owned GEMM dispatch for conforming nonempty operands and a zeroed destination.
+pub(super) fn gemm_nonempty_into<
+    F: FiniteField,
+    const ROW_TILE: usize,
+    const COL_TILE: usize,
+    O: ObservationPolicy,
+>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    zero: &F,
+    out: &mut FieldMatrix<F>,
+    transpose: &mut Option<FieldMatrix<F>>,
+    threshold: PanelThreshold,
+) {
     // `dot_product_slices` chunks by `kmax`, so the `Wide` accumulator does
     // not overflow for any inner dimension.
     let kmax = F::max_unreduced_additions();
@@ -1901,29 +1918,30 @@ pub(crate) fn gemm_tiled_with<
     if F::try_panel_gemm_owned(
         &a.submat(.., ..),
         &b.submat(.., ..),
-        &zero,
+        zero,
         &mut out.submat_mut(.., ..),
         threshold,
         O::ENABLED,
     ) {
-        return out;
+        return;
     }
     #[cfg(verify_lean)]
     if F::try_panel_gemm(
         &zero.one_like(),
         &a.submat(.., ..),
         &b.submat(.., ..),
-        &zero,
+        zero,
         &mut out.submat_mut(.., ..),
         threshold,
         O::ENABLED,
     ) {
-        return out;
+        return;
     }
 
-    let Err(b_t) = try_whole_gemm(a, b, &mut out) else {
-        return out;
-    };
+    if try_whole_gemm_with(a, b, out, transpose) {
+        return;
+    }
+    let b_t = transpose.as_ref().expect("declining kernel transposed b");
 
     let mut scratch_a = Vec::<u64>::new();
     let mut scratch_b = Vec::<u64>::new();
@@ -1951,7 +1969,7 @@ pub(crate) fn gemm_tiled_with<
                     if let Some(value) = F::try_gf2m_u64_batch_dot_product(
                         a_row,
                         b_col,
-                        &zero,
+                        zero,
                         &mut scratch_a,
                         &mut scratch_b,
                         &mut scratch_products,
@@ -1964,16 +1982,15 @@ pub(crate) fn gemm_tiled_with<
                             *out_cell = value;
                             continue;
                         }
-                        *out_cell = crate::field::vec::dot_product_slices(a_row, b_col, &zero);
+                        *out_cell = crate::field::vec::dot_product_slices(a_row, b_col, zero);
                     } else {
-                        *out_cell = crate::field::vec::dot_product_slices(a_row, b_col, &zero);
+                        *out_cell = crate::field::vec::dot_product_slices(a_row, b_col, zero);
                     }
                 }
             }
         }
     }
     O::gemm_tiles(GemmTileSite::MatrixGemm, ROW_TILE, COL_TILE);
-    out
 }
 
 /// Tries the whole-product hooks on validated, nonempty shapes. On decline,
@@ -1983,19 +2000,30 @@ pub(super) fn try_whole_gemm<F: FiniteField>(
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) -> Result<(), FieldMatrix<F>> {
+    let mut transpose = None;
+    if try_whole_gemm_with(a, b, out, &mut transpose) {
+        Ok(())
+    } else {
+        Err(transpose.expect("declining kernel transposed b"))
+    }
+}
+
+fn try_whole_gemm_with<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    out: &mut FieldMatrix<F>,
+    transpose: &mut Option<FieldMatrix<F>>,
+) -> bool {
     let (m, k, n) = (a.rows, a.cols, b.cols);
     let left = a.data.as_slice();
     let dest = out.data.as_mut_slice();
     if F::try_simd_gemm_row_major(left, b.data.as_slice(), m, k, n, dest) {
-        return Ok(());
+        return true;
     }
 
-    let b_t = b.transpose();
-    if F::try_simd_gemm_classical(left, b_t.data.as_slice(), m, k, n, dest) {
-        Ok(())
-    } else {
-        Err(b_t)
-    }
+    let b_t = b.transpose_reusing(transpose.take());
+    let b_t = transpose.insert(b_t);
+    F::try_simd_gemm_classical(left, b_t.data.as_slice(), m, k, n, dest)
 }
 
 /// Function-pointer type for a monomorphized GEMM tile candidate.

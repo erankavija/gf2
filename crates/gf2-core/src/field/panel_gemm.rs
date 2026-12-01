@@ -24,7 +24,8 @@
 
 #[cfg(not(verify_lean))]
 use crate::field::matrix::{
-    gemm, gemm_tiled_with, FieldMatrix, MatViewMut, QuietObservations, GEMM_COL_TILE, GEMM_ROW_TILE,
+    gemm_nonempty_into, FieldMatrix, MatViewMut, QuietObservations, RecordObservations,
+    GEMM_COL_TILE, GEMM_ROW_TILE,
 };
 #[cfg(not(verify_lean))]
 use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers, PowerCoordinates};
@@ -154,7 +155,7 @@ pub enum PanelAlgorithm {
 #[doc(hidden)]
 #[cfg(not(verify_lean))]
 pub type PanelProductBatch<B> =
-    fn(&[(&FieldMatrix<B>, &FieldMatrix<B>)], bool) -> Vec<FieldMatrix<B>>;
+    fn(&[(&FieldMatrix<B>, &FieldMatrix<B>)], bool, &mut PanelBuffers<B>) -> Vec<FieldMatrix<B>>;
 
 /// Evaluates both operands, runs the base GEMM batch, and folds the products.
 /// Returns the number of base products.
@@ -448,9 +449,57 @@ fn select_algorithm<F: PanelCarrier>(
     }
 }
 
+/// Scratch for sums, products and transposed right operands in a panel batch.
+#[doc(hidden)]
+#[cfg(not(verify_lean))]
+pub struct PanelBuffers<B: FiniteField> {
+    free: Vec<FieldMatrix<B>>,
+    transposes: Vec<Option<FieldMatrix<B>>>,
+}
+
+#[cfg(not(verify_lean))]
+impl<B: FiniteField> Default for PanelBuffers<B> {
+    fn default() -> Self {
+        Self {
+            free: Vec::new(),
+            transposes: Vec::new(),
+        }
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<B: FiniteField> PanelBuffers<B> {
+    fn take(&mut self, rows: usize, cols: usize) -> Option<FieldMatrix<B>> {
+        let i = self.free.iter().rposition(|p| p.shape() == (rows, cols))?;
+        Some(self.free.swap_remove(i))
+    }
+
+    fn sum(&mut self, x: &FieldMatrix<B>, y: Option<&FieldMatrix<B>>) -> FieldMatrix<B> {
+        let mut out = if let Some(mut out) = self.take(x.rows(), x.cols()) {
+            out.as_data_mut_slice().clone_from_slice(x.as_data_slice());
+            out
+        } else {
+            x.clone()
+        };
+        if let Some(y) = y {
+            add_assign(&mut out, y);
+        }
+        out
+    }
+
+    fn product(&mut self, x: &FieldMatrix<B>, y: &FieldMatrix<B>, observe: bool) -> FieldMatrix<B> {
+        let out = self.take(x.rows(), y.cols());
+        if self.transposes.is_empty() {
+            self.transposes.push(None);
+        }
+        multiply_base(x, y, out, &mut self.transposes[0], observe)
+    }
+}
+
 /// Reusable panel storage for [`panel_gemm`]: the `d` coefficient panels of
-/// each operand, evaluated operands, reduced result panels, and one output
-/// cell. The evaluation/interpolation map is cached for the workspace's modulus.
+/// each operand, the Karatsuba sums and product planes, transposed right operands,
+/// evaluated operands, reduced result panels, and one output cell. The
+/// evaluation/interpolation map is cached for the workspace's modulus.
 #[cfg(not(verify_lean))]
 pub struct PanelWorkspace<B: FiniteField> {
     a_panels: Vec<FieldMatrix<B>>,
@@ -460,7 +509,7 @@ pub struct PanelWorkspace<B: FiniteField> {
     evaluation: Option<EvaluationPlan<B>>,
     evaluated_a: Vec<FieldMatrix<B>>,
     evaluated_b: Vec<FieldMatrix<B>>,
-    point_product: Option<FieldMatrix<B>>,
+    buffers: PanelBuffers<B>,
     coefficients: Vec<FieldMatrix<B>>,
 }
 
@@ -477,7 +526,7 @@ impl<B: FiniteField> PanelWorkspace<B> {
             evaluation: None,
             evaluated_a: Vec::new(),
             evaluated_b: Vec::new(),
-            point_product: None,
+            buffers: PanelBuffers::default(),
             coefficients: Vec::new(),
         }
     }
@@ -613,6 +662,13 @@ fn panel_gemm_with_observations<
     gather(a, &template, d, &mut workspace.a_panels);
     gather(b, &template, d, &mut workspace.b_panels);
     let algorithm = select_algorithm(&template, (m, k, n), workspace.algorithm);
+    if algorithm == PanelAlgorithm::Karatsuba {
+        workspace.buffers.free.append(&mut workspace.coefficients);
+    }
+    workspace
+        .buffers
+        .free
+        .retain(|p| [(m, k), (k, n), (m, n)].contains(&p.shape()));
     let tuning = crate::tuning::active();
     let gemm = tuning.gemm();
     let batch = concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n));
@@ -631,6 +687,7 @@ fn panel_gemm_with_observations<
                 &mut base_products,
                 record_observations,
                 batch.as_ref(),
+                &mut workspace.buffers,
             );
             if let Some(signed) = &signed {
                 fold_signed(signed, d, &mut workspace.coefficients);
@@ -1269,7 +1326,6 @@ fn evaluation_product<F: PanelCarrier>(
                     .unwrap_or_else(private_l2)
         })
     {
-        workspace.point_product = None;
         *products += evaluate_in_pool(workspace, &zero, batch, record_observations);
         record_executed_panel_evaluation(record_observations, true);
         return;
@@ -1293,7 +1349,6 @@ fn evaluation_product<F: PanelCarrier>(
         }
     };
     if let Some(batch) = batch {
-        workspace.point_product = None;
         for (j, weights) in plan.evaluation.iter().enumerate() {
             evaluate_point(
                 weights,
@@ -1307,11 +1362,13 @@ fn evaluation_product<F: PanelCarrier>(
             &workspace.evaluated_b,
             batch,
             record_observations,
+            &mut workspace.buffers,
         );
         *products += values.len();
         for (j, product) in values.iter().enumerate() {
             fold_point(j, product, &mut scratch);
         }
+        workspace.buffers.free.extend(values);
     } else {
         for (j, weights) in plan.evaluation.iter().enumerate() {
             evaluate_point(
@@ -1320,14 +1377,14 @@ fn evaluation_product<F: PanelCarrier>(
                 &mut workspace.evaluated_b[0],
                 &mut scratch,
             );
-            workspace.point_product = Some(base_product(
+            let product = workspace.buffers.product(
                 &workspace.evaluated_a[0],
                 &workspace.evaluated_b[0],
-                products,
                 record_observations,
-            ));
-            let product = workspace.point_product.as_ref().expect("point product");
-            fold_point(j, product, &mut scratch);
+            );
+            *products += 1;
+            fold_point(j, &product, &mut scratch);
+            workspace.buffers.free.push(product);
         }
     }
     record_executed_panel_evaluation(record_observations, false);
@@ -1339,9 +1396,10 @@ fn multiply_evaluated<B: FiniteField>(
     b: &[FieldMatrix<B>],
     batch: PanelProductBatch<B>,
     record_observations: bool,
+    buffers: &mut PanelBuffers<B>,
 ) -> Vec<FieldMatrix<B>> {
     let pairs: Vec<_> = a.iter().zip(b).collect();
-    batch(&pairs, record_observations)
+    batch(&pairs, record_observations, buffers)
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
@@ -1369,6 +1427,7 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField + Send + Sync>(
         &workspace.evaluated_b,
         batch,
         record_observations,
+        &mut workspace.buffers,
     );
     workspace
         .coefficients
@@ -1380,7 +1439,9 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField + Send + Sync>(
                 scaled_add_assign(coefficient, factor, product, &mut scratch);
             }
         });
-    values.len()
+    let count = values.len();
+    workspace.buffers.free.extend(values);
+    count
 }
 
 /// The `2d - 1` coefficient matrices of $(\sum_i a_i t^i)(\sum_j b_j t^j)$
@@ -1392,78 +1453,29 @@ fn karatsuba<B: FiniteField>(
     products: &mut usize,
     record_observations: bool,
     batch: Option<&ConcurrentProducts<B>>,
+    buffers: &mut PanelBuffers<B>,
 ) -> Vec<FieldMatrix<B>> {
     let d = a.len();
     debug_assert_eq!(d, b.len());
     match d {
-        1 => vec![base_product(&a[0], &b[0], products, record_observations)],
+        1 => {
+            *products += 1;
+            vec![buffers.product(&a[0], &b[0], record_observations)]
+        }
         2 => {
             let pairs = [(0, 0), (0, 1), (1, 1)];
-            let [p0, mut p1, p2] = if let Some((kernel, width)) = batch.and_then(|batch| {
-                batch
-                    .width(pairs.len())
-                    .map(|width| (batch.multiply, width))
-            }) {
-                if width == pairs.len() {
-                    let a_sum = sum(&a[0], &a[1]);
-                    let b_sum = sum(&b[0], &b[1]);
-                    let values = kernel(
-                        &[(&a[0], &b[0]), (&a_sum, &b_sum), (&a[1], &b[1])],
-                        record_observations,
-                    );
-                    *products += values.len();
-                    values.try_into().expect("one output per base product")
-                } else {
-                    terminal_products(a, b, pairs, kernel, width, products, record_observations)
-                }
-            } else {
-                let p0 = base_product(&a[0], &b[0], products, record_observations);
-                let p2 = base_product(&a[1], &b[1], products, record_observations);
-                let p1 = base_product(
-                    &sum(&a[0], &a[1]),
-                    &sum(&b[0], &b[1]),
-                    products,
-                    record_observations,
-                );
-                [p0, p1, p2]
-            };
+            let [p0, mut p1, p2] =
+                terminal_products(a, b, pairs, batch, buffers, record_observations);
+            *products += pairs.len();
             sub_assign(&mut p1, &p0);
             sub_assign(&mut p1, &p2);
             vec![p0, p1, p2]
         }
         3 => {
             let pairs = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
-            let [p0, p1, p2, mut p01, mut p02, mut p12] = if let Some((kernel, width)) = batch
-                .and_then(|batch| {
-                    batch
-                        .width(pairs.len())
-                        .map(|width| (batch.multiply, width))
-                }) {
-                terminal_products(a, b, pairs, kernel, width, products, record_observations)
-            } else {
-                let p0 = base_product(&a[0], &b[0], products, record_observations);
-                let p1 = base_product(&a[1], &b[1], products, record_observations);
-                let p2 = base_product(&a[2], &b[2], products, record_observations);
-                let p01 = base_product(
-                    &sum(&a[0], &a[1]),
-                    &sum(&b[0], &b[1]),
-                    products,
-                    record_observations,
-                );
-                let p02 = base_product(
-                    &sum(&a[0], &a[2]),
-                    &sum(&b[0], &b[2]),
-                    products,
-                    record_observations,
-                );
-                let p12 = base_product(
-                    &sum(&a[1], &a[2]),
-                    &sum(&b[1], &b[2]),
-                    products,
-                    record_observations,
-                );
-                [p0, p1, p2, p01, p02, p12]
-            };
+            let [p0, p1, p2, mut p01, mut p02, mut p12] =
+                terminal_products(a, b, pairs, batch, buffers, record_observations);
+            *products += pairs.len();
             sub_assign(&mut p01, &p0);
             sub_assign(&mut p01, &p1);
             sub_assign(&mut p02, &p0);
@@ -1471,17 +1483,27 @@ fn karatsuba<B: FiniteField>(
             add_assign(&mut p02, &p1);
             sub_assign(&mut p12, &p1);
             sub_assign(&mut p12, &p2);
+            buffers.free.push(p1);
             vec![p0, p01, p02, p12, p2]
         }
         _ => {
             let h = d.div_ceil(2);
             let (a_lo, a_hi) = a.split_at(h);
             let (b_lo, b_hi) = b.split_at(h);
-            let low = karatsuba(a_lo, b_lo, products, record_observations, batch);
-            let high = karatsuba(a_hi, b_hi, products, record_observations, batch);
-            let a_mid: Vec<_> = (0..h).map(|i| sum_padded(&a_lo[i], a_hi.get(i))).collect();
-            let b_mid: Vec<_> = (0..h).map(|i| sum_padded(&b_lo[i], b_hi.get(i))).collect();
-            let mut mid = karatsuba(&a_mid, &b_mid, products, record_observations, batch);
+            let low = karatsuba(a_lo, b_lo, products, record_observations, batch, buffers);
+            let high = karatsuba(a_hi, b_hi, products, record_observations, batch, buffers);
+            let a_mid: Vec<_> = (0..h).map(|i| buffers.sum(&a_lo[i], a_hi.get(i))).collect();
+            let b_mid: Vec<_> = (0..h).map(|i| buffers.sum(&b_lo[i], b_hi.get(i))).collect();
+            let mut mid = karatsuba(
+                &a_mid,
+                &b_mid,
+                products,
+                record_observations,
+                batch,
+                buffers,
+            );
+            buffers.free.extend(a_mid);
+            buffers.free.extend(b_mid);
             for (i, term) in mid.iter_mut().enumerate() {
                 sub_assign(term, &low[i]);
                 if let Some(high_term) = high.get(i) {
@@ -1493,12 +1515,14 @@ fn karatsuba<B: FiniteField>(
             let mut middle = mid.into_iter();
             for (target, term) in out[h..].iter_mut().zip(middle.by_ref()) {
                 add_assign(target, &term);
+                buffers.free.push(term);
             }
             // The middle product owns slot 2h - 1, between low and high.
             out.push(middle.next().expect("middle plane between low and high"));
             out.extend(high);
             for (target, term) in out[2 * h..].iter_mut().zip(middle) {
                 add_assign(target, &term);
+                buffers.free.push(term);
             }
             out
         }
@@ -1510,16 +1534,34 @@ fn terminal_products<B: FiniteField, const N: usize>(
     a: &[FieldMatrix<B>],
     b: &[FieldMatrix<B>],
     pairs: [(usize, usize); N],
-    multiply: PanelProductBatch<B>,
-    width: usize,
-    products: &mut usize,
+    batch: Option<&ConcurrentProducts<B>>,
+    buffers: &mut PanelBuffers<B>,
     record_observations: bool,
 ) -> [FieldMatrix<B>; N] {
+    let Some((batch, width)) = batch.and_then(|batch| batch.width(N).map(|w| (batch, w))) else {
+        return pairs.map(|(i, j)| {
+            if i == j {
+                return buffers.product(&a[i], &b[i], record_observations);
+            }
+            let left = buffers.sum(&a[i], Some(&a[j]));
+            let right = buffers.sum(&b[i], Some(&b[j]));
+            let out = buffers.product(&left, &right, record_observations);
+            buffers.free.extend([left, right]);
+            out
+        });
+    };
     let mut values = Vec::with_capacity(N);
     for wave in pairs.chunks(width) {
         let sums: Vec<_> = wave
             .iter()
-            .map(|&(i, j)| (i != j).then(|| (sum(&a[i], &a[j]), sum(&b[i], &b[j]))))
+            .map(|&(i, j)| {
+                (i != j).then(|| {
+                    (
+                        buffers.sum(&a[i], Some(&a[j])),
+                        buffers.sum(&b[i], Some(&b[j])),
+                    )
+                })
+            })
             .collect();
         let operands: Vec<_> = wave
             .iter()
@@ -1530,11 +1572,12 @@ fn terminal_products<B: FiniteField, const N: usize>(
             })
             .collect();
         if let [(left, right)] = operands.as_slice() {
-            values.push(base_product(left, right, products, record_observations));
+            values.push(buffers.product(left, right, record_observations));
         } else {
-            let results = multiply(&operands, record_observations);
-            *products += results.len();
-            values.extend(results);
+            values.extend((batch.multiply)(&operands, record_observations, buffers));
+        }
+        for (left, right) in sums.into_iter().flatten() {
+            buffers.free.extend([left, right]);
         }
     }
     values.try_into().expect("one output per base product")
@@ -1621,17 +1664,6 @@ fn fold_signed<B: FiniteField>(
     }
 }
 
-#[cfg(not(verify_lean))]
-fn base_product<B: FiniteField>(
-    x: &FieldMatrix<B>,
-    y: &FieldMatrix<B>,
-    products: &mut usize,
-    record_observations: bool,
-) -> FieldMatrix<B> {
-    *products += 1;
-    multiply_base(x, y, record_observations)
-}
-
 #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
 thread_local! {
     static MULTI_WAVE_BASE_BATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1688,62 +1720,85 @@ fn multi_wave_base_batch_restores_context_on_unwind() {
 ///
 /// # Panics
 ///
-/// Each pair has the same shape and field requirements as [`gemm`].
+/// Each pair has the same shape and field requirements as [`crate::field::matrix::gemm`].
 #[cfg(all(feature = "parallel", not(verify_lean)))]
 pub fn parallel_base_products<B: FiniteField + Send + Sync>(
     pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
     record_observations: bool,
+    buffers: &mut PanelBuffers<B>,
 ) -> Vec<FieldMatrix<B>> {
     use rayon::prelude::*;
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let width = pairs.len().min(rayon::current_num_threads());
     #[cfg(feature = "simd")]
-    let multi_wave = {
-        let workers = pairs.len().min(rayon::current_num_threads());
-        1 < workers && workers < pairs.len()
-    };
-    pairs
-        .par_iter()
-        .map(|&(a, b)| {
-            let multiply = || multiply_base(a, b, record_observations);
-            // Fp installs this callback for its synchronous base products.
-            #[cfg(feature = "simd")]
-            if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
-                return with_multi_wave_base_batch(multi_wave, multiply);
-            }
-            multiply()
-        })
-        .collect()
+    let multi_wave = 1 < width && width < pairs.len();
+    if buffers.transposes.len() < width {
+        buffers.transposes.resize_with(width, || None);
+    }
+    let mut results = Vec::with_capacity(pairs.len());
+    for wave in pairs.chunks(width) {
+        let outputs: Vec<_> = wave
+            .iter()
+            .map(|(a, b)| buffers.take(a.rows(), b.cols()))
+            .collect();
+        results.par_extend(
+            wave.par_iter()
+                .zip(outputs)
+                .zip(&mut buffers.transposes)
+                .map(|((&(a, b), out), transpose)| {
+                    let multiply = || multiply_base(a, b, out, transpose, record_observations);
+                    #[cfg(feature = "simd")]
+                    if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
+                        return with_multi_wave_base_batch(multi_wave, multiply);
+                    }
+                    multiply()
+                }),
+        );
+    }
+    results
 }
 
 #[cfg(not(verify_lean))]
 fn multiply_base<B: FiniteField>(
     x: &FieldMatrix<B>,
     y: &FieldMatrix<B>,
+    out: Option<FieldMatrix<B>>,
+    transpose: &mut Option<FieldMatrix<B>>,
     record_observations: bool,
 ) -> FieldMatrix<B> {
-    if record_observations {
-        gemm(x, y)
+    assert_eq!(x.cols(), y.rows());
+    if x.is_empty() || y.is_empty() {
+        return crate::field::matrix::gemm(x, y);
+    }
+    let zero = x.as_data_slice()[0].zero_like();
+    let mut out = if let Some(mut out) = out {
+        out.as_data_mut_slice().fill(zero.clone());
+        out
     } else {
-        gemm_tiled_with::<B, GEMM_ROW_TILE, GEMM_COL_TILE, QuietObservations>(
+        FieldMatrix::new(x.rows(), y.cols(), zero.clone())
+    };
+    if record_observations {
+        gemm_nonempty_into::<B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
             x,
             y,
+            &zero,
+            &mut out,
+            transpose,
             PanelThreshold::Structural,
-        )
+        );
+    } else {
+        gemm_nonempty_into::<B, GEMM_ROW_TILE, GEMM_COL_TILE, QuietObservations>(
+            x,
+            y,
+            &zero,
+            &mut out,
+            transpose,
+            PanelThreshold::Structural,
+        );
     }
-}
-
-#[cfg(not(verify_lean))]
-fn sum<B: FiniteField>(x: &FieldMatrix<B>, y: &FieldMatrix<B>) -> FieldMatrix<B> {
-    let mut out = x.clone();
-    add_assign(&mut out, y);
     out
-}
-
-#[cfg(not(verify_lean))]
-fn sum_padded<B: FiniteField>(x: &FieldMatrix<B>, y: Option<&FieldMatrix<B>>) -> FieldMatrix<B> {
-    match y {
-        Some(y) => sum(x, y),
-        None => x.clone(),
-    }
 }
 
 #[cfg(not(verify_lean))]
@@ -2758,7 +2813,14 @@ mod tests {
             .map(|t| random_matrix::<P>(k, n, salt + 100 + t as u64))
             .collect();
         let mut products = 0;
-        let coefficients = karatsuba(&a, &b, &mut products, false, batch);
+        let coefficients = karatsuba(
+            &a,
+            &b,
+            &mut products,
+            false,
+            batch,
+            &mut PanelBuffers::default(),
+        );
         assert_eq!(products, base_product_count(d), "d = {d}");
         assert_eq!(coefficients.len(), 2 * d - 1, "d = {d}");
         for (h, coefficient) in coefficients.iter().enumerate() {
@@ -2796,6 +2858,7 @@ mod tests {
         fn record(
             pairs: &[(&FieldMatrix<Base>, &FieldMatrix<Base>)],
             record_observations: bool,
+            _: &mut PanelBuffers<Base>,
         ) -> Vec<FieldMatrix<Base>> {
             assert!(!record_observations);
             WIDTHS.lock().unwrap().push(pairs.len());
