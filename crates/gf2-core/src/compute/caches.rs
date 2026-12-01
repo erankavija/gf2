@@ -112,6 +112,15 @@ fn detect_from_entries(
     // the last level is then unknown.
     let mut unclassified = false;
     for entry in entries {
+        // sysfs also exposes device attributes, including the uevent file.
+        if !entry
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("index"))
+            .is_some_and(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
         let mut field = |name: &str| read(&entry.join(name));
         let cache_type = field("type");
         let Some(level) = field("level").and_then(|value| value.parse::<usize>().ok()) else {
@@ -196,7 +205,11 @@ fn parse_cache_size(text: &str) -> Option<usize> {
     } else {
         (text, 1)
     };
-    digits.parse::<usize>().ok()?.checked_mul(scale)
+    digits
+        .parse::<usize>()
+        .ok()?
+        .checked_mul(scale)
+        .filter(|bytes| *bytes > 0)
 }
 
 #[cfg(test)]
@@ -212,6 +225,7 @@ mod tests {
         assert_eq!(parse_cache_size("32K"), Some(32 << 10));
         assert_eq!(parse_cache_size("1M"), Some(1 << 20));
         assert_eq!(parse_cache_size("512"), Some(512));
+        assert_eq!(parse_cache_size("0K"), None);
         assert_eq!(parse_cache_size("K"), None);
         assert_eq!(parse_cache_size(""), None);
     }
@@ -282,9 +296,42 @@ mod tests {
     }
 
     #[test]
+    fn a_full_cache_directory_with_its_uevent_file_reports_every_level() {
+        // The shape of a Linux cpu0/cache directory: four indices and uevent.
+        let entries = ["index0", "index1", "index2", "index3", "uevent"]
+            .map(path)
+            .to_vec();
+        let (caches, last) = detect_from_entries(entries, |file| {
+            let index = file.parent()?.file_name()?.to_str()?;
+            let field = file.file_name()?.to_str()?;
+            let value = match (index, field) {
+                ("index0", "type") => "Data",
+                ("index0", "level") => "1",
+                ("index0", "size") => "32K",
+                ("index1", "type") => "Instruction",
+                ("index1", "level") => "1",
+                ("index1", "size") => "32K",
+                ("index2", "type") => "Unified",
+                ("index2", "level") => "2",
+                ("index2", "size") => "512K",
+                ("index3", "type") => "Unified",
+                ("index3", "level") => "3",
+                ("index3", "size") => "32768K",
+                ("index3", "shared_cpu_list") => "0-5,12-17",
+                (_, "coherency_line_size") => "64",
+                _ => return None,
+            };
+            Some(value.into())
+        });
+        assert_eq!(caches.l1d, 32 << 10);
+        assert_eq!(caches.l2, 512 << 10);
+        assert_eq!(last.size, 32 << 20);
+    }
+
+    #[test]
     fn last_level_size_and_per_core_share_come_from_injected_sysfs_metadata() {
         let entry = path("index3");
-        let (caches, last) = detect_from_entries(vec![entry.clone()], |file| {
+        let (caches, last) = detect_from_entries(vec![entry.clone(), path("uevent")], |file| {
             if let Ok(field) = file.strip_prefix(&entry) {
                 return match field.to_str()? {
                     "type" => Some("Unified".into()),
