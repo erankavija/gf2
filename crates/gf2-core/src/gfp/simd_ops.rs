@@ -6,13 +6,12 @@
 //! declines and callers fall back to their scalar path.
 
 #[cfg(any(feature = "simd", feature = "test-support"))]
-#[cfg(feature = "simd")]
-use crate::field::matrix::PackedMatvecRoute;
-
 use super::montgomery::MontConsts;
 #[cfg(feature = "simd")]
 use super::use_specialized_storage;
 use super::Fp;
+#[cfg(feature = "simd")]
+use crate::field::matrix::PackedMatvecRoute;
 #[cfg(feature = "simd")]
 use crate::field::FiniteField;
 use crate::field::PlePanelLane;
