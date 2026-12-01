@@ -1938,7 +1938,7 @@ pub(crate) enum PackedFpMatrix<const P: u64> {
         data: Vec<u16>,
         m: usize,
         k: usize,
-        row_panel: gf2_kernels_simd::fp_medium::MediumPrimeRowPanelFn,
+        fns: &'static gf2_kernels_simd::fp_medium::MediumPrimeFns,
     },
 }
 
@@ -1983,14 +1983,9 @@ impl<const P: u64> PackedFpMatrix<P> {
             });
         }
         if fp_medium_eligible::<P>() {
-            let row_panel = gf2_kernels_simd::fp_medium::detect_row_panel()?;
+            let fns = crate::simd::maybe_fp_medium()?;
             let data = rows.iter().map(|x| x.raw_storage() as u16).collect();
-            return Some(PackedFpMatrix::Medium {
-                data,
-                m,
-                k,
-                row_panel,
-            });
+            return Some(PackedFpMatrix::Medium { data, m, k, fns });
         }
         None
     }
@@ -1998,6 +1993,10 @@ impl<const P: u64> PackedFpMatrix<P> {
     /// Computes `y = A · x` using the pre-packed matrix. Writes into
     /// `out` (length `m`).
     pub(crate) fn matvec_packed(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
+        self.matvec_impl::<true>(x, out);
+    }
+
+    fn matvec_impl<const ROW_PANELS: bool>(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
         match self {
             PackedFpMatrix::Small {
                 data,
@@ -2026,34 +2025,51 @@ impl<const P: u64> PackedFpMatrix<P> {
                     });
                 });
             }
-            PackedFpMatrix::Medium {
-                data,
-                m,
-                k,
-                row_panel,
-            } => {
+            PackedFpMatrix::Medium { data, m, k, fns } => {
                 debug_assert_eq!(x.len(), *k);
                 debug_assert_eq!(out.len(), *m);
+                if !ROW_PANELS {
+                    let packed: Vec<_> = x.iter().map(|v| v.raw_storage() as u16).collect();
+                    medium_matvec_dots(data, &packed, out, fns.batch_dot_fn);
+                    return;
+                }
                 MEDIUM_A_SCRATCH.with_borrow_mut(|packed| {
                     packed.clear();
                     packed.extend(x.iter().map(|v| v.raw_storage() as u16));
-                    if let [cell] = out {
-                        *cell = fp_medium_try_dot_packed(data, packed)
-                            .expect("packed medium-prime matrix has an AVX2 dot kernel");
+                    if *m < gf2_kernels_simd::fp_medium::MEDIUM_ROW_PANEL_ROWS {
+                        medium_matvec_dots(data, packed, out, fns.batch_dot_fn);
                         return;
                     }
                     MEDIUM_OUT_SCRATCH.with_borrow_mut(|sums| {
                         sums.resize(*m, 0);
-                        row_panel(packed, data, P as u16, sums);
+                        (fns.row_panel_fn)(packed, data, P as u16, sums);
                         for (result, &sum) in out.iter_mut().zip(sums.iter()) {
-                            *result =
-                                Fp::from_raw_storage(super::montgomery::redc::<P>(u128::from(sum)));
+                            *result = medium_matvec_redc(u32::from(sum));
                         }
                     });
                 });
             }
         }
     }
+}
+
+#[cfg(feature = "simd")]
+fn medium_matvec_dots<const P: u64>(
+    rows: &[u16],
+    x: &[u16],
+    out: &mut [Fp<P>],
+    dot: gf2_kernels_simd::fp_medium::MediumPrimeBatchDotFn,
+) {
+    let k = x.len();
+    for (r, result) in out.iter_mut().enumerate() {
+        *result = medium_matvec_redc(dot(&rows[r * k..(r + 1) * k], x, P as u16));
+    }
+}
+
+#[cfg(feature = "simd")]
+#[inline]
+fn medium_matvec_redc<const P: u64>(sum: u32) -> Fp<P> {
+    Fp::from_raw_storage(super::montgomery::redc::<P>(u128::from(sum)))
 }
 
 #[cfg(feature = "simd")]
@@ -2101,7 +2117,8 @@ pub(crate) fn fp_try_matvec<const P: u64>(
     let Some(packed) = PackedFpMatrix::<P>::try_pack(a, m, k) else {
         return false;
     };
-    packed.matvec_packed(x, out);
+    // The packing-inclusive one-shot path uses individual medium-prime dots.
+    packed.matvec_impl::<false>(x, out);
     true
 }
 
@@ -3073,72 +3090,33 @@ mod tests {
     }
 
     fn check_prepack_matvec<const P: u64>(lens: &[usize]) {
+        use crate::field::{matrix::FieldMatrix, vec::FieldVec, FiniteField};
+
         for &k in lens {
             for &m in lens {
-                if k == 0 || m == 0 {
-                    // Zero-dim case: y is either empty (m=0) or all zeros
-                    // (k=0 vacuous sum). Verify the prepack matvec matches
-                    // the scalar semantics rather than skipping the
-                    // boundary.
-                    let a: Vec<Fp<P>> = vec![Fp::<P>::new(0); m * k];
-                    let x: Vec<Fp<P>> = vec![Fp::<P>::new(0); k];
-                    if let Some(packed) = fp_try_prepack_matvec::<P>(&a, m, k) {
-                        let mut y_simd = vec![Fp::<P>::new(0); m];
-                        packed.matvec(&x, &mut y_simd);
-                        for &y_i in &y_simd {
-                            assert_eq!(y_i, Fp::<P>::new(0), "P={P} m={m} k={k}");
-                        }
-                    }
-                    continue;
-                }
-                let a: Vec<Fp<P>> = (0..(m * k) as u64)
-                    .map(|i| Fp::<P>::new(i.wrapping_mul(1_000_003).wrapping_add(17)))
+                let a: FieldVec<Fp<P>> = (0..(m * k) as u64)
+                    .map(|i| Fp::new(i.wrapping_mul(1_000_003).wrapping_add(17)))
                     .collect();
-                let x: Vec<Fp<P>> = (0..k as u64)
-                    .map(|i| Fp::<P>::new(i.wrapping_mul(2_654_435_761).wrapping_add(11)))
-                    .collect();
+                let matrix = FieldMatrix::from_raw_parts(m, k, a);
+                let packed = Fp::<P>::try_prepack_matvec(matrix.as_data_slice(), m, k);
 
-                let mut y_ref = vec![Fp::<P>::new(0); m];
-                for i in 0..m {
-                    let mut acc = Fp::<P>::new(0);
-                    for j in 0..k {
-                        acc += a[i * k + j] * x[j];
+                for (scale, offset) in [(2_654_435_761, 11), (40_503, 7)] {
+                    let x: FieldVec<Fp<P>> = (0..k as u64)
+                        .map(|i| Fp::new(i.wrapping_mul(scale).wrapping_add(offset)))
+                        .collect();
+                    let expected: Vec<_> = (0..m)
+                        .map(|r| {
+                            let row = &matrix.as_data_slice()[r * k..(r + 1) * k];
+                            Fp::new(integer_dot(row, x.as_slice()) as u64)
+                        })
+                        .collect();
+                    assert_eq!(matrix.matvec(&x).as_slice(), expected, "P={P} m={m} k={k}");
+
+                    if let Some(packed) = &packed {
+                        let mut actual = vec![Fp::new(P - 1); m];
+                        packed.matvec(x.as_slice(), &mut actual);
+                        assert_eq!(actual, expected, "prepacked P={P} m={m} k={k}");
                     }
-                    y_ref[i] = acc;
-                }
-
-                let packed = fp_try_prepack_matvec::<P>(&a, m, k)
-                    .expect("fp_try_prepack_matvec returned None on AVX2 host for eligible prime");
-                let mut y_simd = vec![Fp::<P>::new(0); m];
-                packed.matvec(&x, &mut y_simd);
-
-                for i in 0..m {
-                    assert_eq!(
-                        y_simd[i], y_ref[i],
-                        "prepack matvec mismatch P={P} m={m} k={k} i={i}"
-                    );
-                }
-
-                // Call matvec a second time with the SAME packed matrix to
-                // verify that the scratch-buffer reuse path is correct.
-                let x2: Vec<Fp<P>> = (0..k as u64)
-                    .map(|i| Fp::<P>::new(i.wrapping_mul(40_503).wrapping_add(7)))
-                    .collect();
-                let mut y_ref2 = vec![Fp::<P>::new(0); m];
-                for i in 0..m {
-                    let mut acc = Fp::<P>::new(0);
-                    for j in 0..k {
-                        acc += a[i * k + j] * x2[j];
-                    }
-                    y_ref2[i] = acc;
-                }
-                let mut y_simd2 = vec![Fp::<P>::new(0); m];
-                packed.matvec(&x2, &mut y_simd2);
-                for i in 0..m {
-                    assert_eq!(
-                        y_simd2[i], y_ref2[i],
-                        "prepack matvec reuse mismatch P={P} m={m} k={k} i={i}"
-                    );
                 }
             }
         }
@@ -3146,22 +3124,56 @@ mod tests {
 
     #[test]
     fn test_prepack_matvec_boundary_lengths() {
-        const BOUNDARY_LENS: &[usize] = &[0, 1, 15, 16, 17, 63, 64, 65];
+        const BOUNDARY_LENS: &[usize] = &[0, 1, 3, 4, 5, 15, 16, 17, 63, 64, 65];
+        check_prepack_matvec::<7>(BOUNDARY_LENS);
+        check_prepack_matvec::<251>(BOUNDARY_LENS);
+        check_prepack_matvec::<257>(BOUNDARY_LENS);
+        check_prepack_matvec::<1009>(BOUNDARY_LENS);
+        check_prepack_matvec::<32749>(BOUNDARY_LENS);
+        check_prepack_matvec::<65521>(BOUNDARY_LENS);
+    }
 
-        let published = crate::simd::maybe_fp_small().is_some();
-        assert_against_reference::<251>("fp_try_prepack_matvec", published, &|| {
-            check_prepack_matvec::<251>(BOUNDARY_LENS)
+    #[cfg(feature = "simd")]
+    #[test]
+    fn medium_matvec_uses_panels_only_for_reusable_full_row_groups() {
+        use gf2_kernels_simd::fp_medium::{MediumPrimeFns, MEDIUM_ROW_PANEL_ROWS};
+        use std::sync::OnceLock;
+
+        let Some(detected) = crate::simd::maybe_fp_medium() else {
+            return;
+        };
+        static FNS: OnceLock<MediumPrimeFns> = OnceLock::new();
+        let fns = FNS.get_or_init(|| MediumPrimeFns {
+            row_panel_fn: |_, _, _, out| out.fill(0),
+            batch_dot_fn: |_, _, _| 1,
+            ..*detected
         });
-        assert_against_reference::<7>("fp_try_prepack_matvec", published, &|| {
-            check_prepack_matvec::<7>(BOUNDARY_LENS)
-        });
-        let published = crate::simd::maybe_fp_medium().is_some();
-        assert_against_reference::<1009>("fp_try_prepack_matvec", published, &|| {
-            check_prepack_matvec::<1009>(BOUNDARY_LENS)
-        });
-        assert_against_reference::<65521>("fp_try_prepack_matvec", published, &|| {
-            check_prepack_matvec::<65521>(BOUNDARY_LENS)
-        });
+        const K: usize = 17;
+        let x = [Fp::<257>::new(1); K];
+        for m in [
+            1,
+            MEDIUM_ROW_PANEL_ROWS - 1,
+            MEDIUM_ROW_PANEL_ROWS,
+            MEDIUM_ROW_PANEL_ROWS + 1,
+        ] {
+            let packed = PackedFpMatrix::Medium {
+                data: vec![1; m * K],
+                m,
+                k: K,
+                fns,
+            };
+            let dot = medium_matvec_redc(1);
+            let mut out = vec![Fp::new(0); m];
+            packed.matvec_impl::<false>(&x, &mut out);
+            assert_eq!(out, vec![dot; m], "one-shot m={m}");
+            packed.matvec_packed(&x, &mut out);
+            let value = if m < MEDIUM_ROW_PANEL_ROWS {
+                dot
+            } else {
+                Fp::new(0)
+            };
+            assert_eq!(out, vec![value; m], "reusable m={m}");
+        }
     }
 
     fn check_small_prime_gemm_dispatch<const P: u64>(lens: &[usize]) {

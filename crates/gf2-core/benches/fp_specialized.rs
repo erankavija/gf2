@@ -372,7 +372,7 @@ fn bench_medium_prime_matvec(c: &mut Criterion) {
     let Some(fns) = gf2_kernels_simd::fp_medium::detect() else {
         return;
     };
-    let panel = gf2_kernels_simd::fp_medium::detect_row_panel().expect("medium-prime AVX2 kernel");
+    let panel = fns.row_panel_fn;
     let mut group = c.benchmark_group("medium_prime_matvec");
     for p in [257u16, 1009, 32749, 65521] {
         for (m, k) in [

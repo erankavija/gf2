@@ -8,6 +8,8 @@
 //! All public functions are `unsafe`: callers must ensure AVX2 is available at
 //! runtime; `crate::fp_medium::detect` returns the safe dispatched table.
 
+use crate::fp_medium::MEDIUM_ROW_PANEL_ROWS;
+
 use core::arch::x86_64::*;
 
 /// Lane-wise modular multiplication for 16 u16 values per 256-bit vector.
@@ -462,6 +464,20 @@ unsafe fn fp_medium_batch_dot_mulhi(a: &[u16], b: &[u16], p: u16) -> u32 {
 /// Panics unless `rows` holds `out.len()` contiguous rows of length `x.len()`.
 #[target_feature(enable = "avx2")]
 pub unsafe fn fp_medium_row_panel(x: &[u16], rows: &[u16], p: u16, out: &mut [u16]) {
+    fp_medium_row_panel_with_cap(x, rows, p, out, product_chunk_len(p));
+}
+
+/// # Safety
+///
+/// As for [`fp_medium_row_panel`], with `cap <= product_chunk_len(p)`.
+#[target_feature(enable = "avx2")]
+unsafe fn fp_medium_row_panel_with_cap(
+    x: &[u16],
+    rows: &[u16],
+    p: u16,
+    out: &mut [u16],
+    cap: usize,
+) {
     crate::entry_check::assert_shape(
         "fp_medium_row_panel",
         "rows",
@@ -476,8 +492,8 @@ pub unsafe fn fp_medium_row_panel(x: &[u16], rows: &[u16], p: u16, out: &mut [u1
     let mut rows_iter = rows.chunks_exact(x.len());
     // Share a vector over the same four rows as the byte-lane kernel. The
     // per-row path also handles rows too long for one u64 sum.
-    let (full, tail) = if x.len() <= product_chunk_len(p) {
-        out.as_chunks_mut::<4>()
+    let (full, tail) = if x.len() <= cap {
+        out.as_chunks_mut::<MEDIUM_ROW_PANEL_ROWS>()
     } else {
         (&mut [][..], out)
     };
@@ -505,21 +521,21 @@ unsafe fn medium_dot_panels<const MADD: bool>(
     rows: &mut std::slice::ChunksExact<'_, u16>,
     p: u16,
     chunk_limit: usize,
-    out: &mut [[u16; 4]],
+    out: &mut [[u16; MEDIUM_ROW_PANEL_ROWS]],
 ) {
     let zero = _mm256_setzero_si256();
     let nvec = x.len() / 16;
     for panel in out {
-        let block: [_; 4] = std::array::from_fn(|_| rows.next().unwrap());
-        let mut wide = [zero; 4];
+        let block: [_; MEDIUM_ROW_PANEL_ROWS] = std::array::from_fn(|_| rows.next().unwrap());
+        let mut wide = [zero; MEDIUM_ROW_PANEL_ROWS];
         let mut chunk = 0usize;
         while chunk < nvec {
             let end = chunk + (nvec - chunk).min(chunk_limit);
-            let mut narrow = [zero; 4];
+            let mut narrow = [zero; MEDIUM_ROW_PANEL_ROWS];
             while chunk < end {
                 let offset = chunk * 16;
                 let a = _mm256_loadu_si256(x.as_ptr().add(offset).cast());
-                for r in 0..4 {
+                for r in 0..MEDIUM_ROW_PANEL_ROWS {
                     let b = _mm256_loadu_si256(block[r].as_ptr().add(offset).cast());
                     if MADD {
                         narrow[r] = _mm256_add_epi32(narrow[r], _mm256_madd_epi16(a, b));
@@ -531,14 +547,14 @@ unsafe fn medium_dot_panels<const MADD: bool>(
                 chunk += 1;
             }
             if MADD {
-                for r in 0..4 {
+                for r in 0..MEDIUM_ROW_PANEL_ROWS {
                     let lo = _mm256_unpacklo_epi32(narrow[r], zero);
                     let hi = _mm256_unpackhi_epi32(narrow[r], zero);
                     wide[r] = _mm256_add_epi64(wide[r], _mm256_add_epi64(lo, hi));
                 }
             }
         }
-        for r in 0..4 {
+        for r in 0..MEDIUM_ROW_PANEL_ROWS {
             panel[r] = finish_dot(wide[r], x, block[r], p) as u16;
         }
     }
@@ -1553,6 +1569,31 @@ mod tests {
         // SAFETY: AVX2 is available and the inputs are canonical.
         let got = unsafe { fp_medium_batch_dot(&a, &a, p) };
         assert_eq!(got, (a.len() % usize::from(p)) as u32);
+    }
+
+    #[test]
+    fn row_panel_matches_scalar_with_partial_rows_and_product_cap() {
+        crate::contract::require(&[("avx2", std::arch::is_x86_feature_detected!("avx2"))]);
+        let cols = 17;
+        let rows = MEDIUM_ROW_PANEL_ROWS + 3;
+        for p in [257, 65521] {
+            let x = vec![p - 1; cols];
+            let matrix: Vec<_> = (0..rows * cols).map(|i| p - 1 - i as u16).collect();
+            let expected: Vec<_> = matrix
+                .chunks_exact(cols)
+                .map(|row| {
+                    let sum: u128 = row.iter().map(|&a| u128::from(a) * u128::from(p - 1)).sum();
+                    (sum % u128::from(p)) as u16
+                })
+                .collect();
+            let mut out = vec![0; rows];
+            for cap in [cols - 1, cols] {
+                // SAFETY: AVX2 is detected, both caps are below the structural
+                // product bound, and the inputs have the required shape and residues.
+                unsafe { fp_medium_row_panel_with_cap(&x, &matrix, p, &mut out, cap) };
+                assert_eq!(out, expected, "p={p}, cap={cap}");
+            }
+        }
     }
 
     #[test]
