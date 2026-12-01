@@ -109,17 +109,11 @@ fn schoolbook_gemm(a: &[u8], b: &[u8], shape: (usize, usize, usize), reduction_l
     binary_schoolbook_gemm(a, b, shape, 8, 0x100 | u16::from(reduction_low))
 }
 
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
 fn seeded_bytes(seed: u64, count: usize) -> Vec<u8> {
     let mut state = seed;
-    (0..count).map(|_| splitmix64(&mut state) as u8).collect()
+    (0..count)
+        .map(|_| gf2_core::rng::splitmix64(&mut state) as u8)
+        .collect()
 }
 
 /// Shapes the sweep covers: every `m`, `k`, `n` in 0 through 3, then shapes at
@@ -930,14 +924,25 @@ fn check_fused_and_solve<F: FiniteField>(
     };
 
     let n = 96;
+    // A unit upper bidiagonal matrix, multiplied on the left by a unit
+    // lower triangular matrix through invertible row additions.
     let mut left = vec![0; n * n];
     for row in 0..n {
         left[row * n + row] = 1;
+        if row + 1 < n {
+            left[row * n + row + 1] = 7;
+        }
         if row > 0 {
-            left[row * n + row - 1] = 7;
+            for col in 0..n {
+                left[row * n + col] ^= left[(row - 1) * n + col];
+            }
         }
     }
     let a = matrix(n, n, &left);
+    let (_, l, e, rank) = a.ple();
+    assert_eq!(rank, n);
+    assert!(!l.get(1, 0).is_zero());
+    assert!(!e.get(0, 1).is_zero());
     assert_eq!(a.get(0, 0).trsm_blocked_min_rhs(), minimum_rhs);
     for cols in [1, 16] {
         let bytes = seeded_bytes(0x9eed_0012, n * cols);

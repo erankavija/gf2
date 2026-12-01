@@ -42,17 +42,11 @@ impl Gf2mWideConfig<1> for Gf256Poly11dCfg {
     const MODULUS: [u64; 1] = [POLY_11D as u64];
 }
 
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
 fn seeded_bytes(seed: u64, count: usize) -> Vec<u8> {
     let mut state = seed;
-    (0..count).map(|_| splitmix64(&mut state) as u8).collect()
+    (0..count)
+        .map(|_| gf2_core::rng::splitmix64(&mut state) as u8)
+        .collect()
 }
 
 fn element_field(reduction_low: u8) -> Gf2mField {
@@ -162,9 +156,9 @@ fn check_probe_consumers<F: FiniteField>(
         )
         .unwrap()
     });
-    let mut ple_routes = ["no-byte-product"; 2];
-    let mut fused_routes = ["per-cell"; 2];
-    let mut solve_routes = ["recursive"; 2];
+    let mut ple_routes = [None; 2];
+    let mut fused_routes = [GemmAxpyRoute::PerCell; 2];
+    let mut solve_panels = [None; 2];
     for enabled in [false, true] {
         with_gf256_classical_for_test(enabled, || {
             let cap = a.get(0, 0).gemm_capability_for(n, n, cols);
@@ -183,23 +177,16 @@ fn check_probe_consumers<F: FiniteField>(
             assert_eq!(last_gemm_axpy_dispatch_route(), Some(route));
             if route == GemmAxpyRoute::WholeGemm {
                 assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
-                fused_routes[usize::from(enabled)] = "classical-byte-product";
             }
+            fused_routes[usize::from(enabled)] = route;
             take_last_gf256_gemm_route();
             let (arm_p, arm_l, arm_e, arm_rank) = a.ple();
             assert_eq!((&arm_p, &arm_l, &arm_e, arm_rank), (&p, &l, &e, rank));
-            ple_routes[usize::from(enabled)] = match take_last_gf256_gemm_route() {
-                Some(Gf256GemmRoute::Vector) => "vector-byte-product",
-                Some(Gf256GemmRoute::Scalar) => "scalar-byte-product",
-                Some(Gf256GemmRoute::PaddedVector) => "padded-byte-product",
-                None => "no-byte-product",
-            };
+            let ple_route = take_last_gf256_gemm_route();
             if n == 96 {
-                assert_eq!(
-                    ple_routes[usize::from(enabled)] != "no-byte-product",
-                    enabled
-                );
+                assert_eq!(ple_route.is_some(), enabled);
             }
+            ple_routes[usize::from(enabled)] = ple_route;
             reset_last_effective_trsm_panel_rows();
             assert_eq!(a.solve_batch(&b).as_ref(), Some(&x));
             let blocked = enabled
@@ -217,13 +204,7 @@ fn check_probe_consumers<F: FiniteField>(
                     if observe { panel } else { None }
                 );
             }
-            if let Some(rows) = panel {
-                solve_routes[usize::from(enabled)] = if n > rows {
-                    "multi-panel"
-                } else {
-                    "single-panel-recursive"
-                };
-            }
+            solve_panels[usize::from(enabled)] = panel;
             out = x.clone();
             run_gemm_axpy_quiet_for_test(&a, &x, &mut out);
             assert_eq!(out, b);
@@ -243,6 +224,21 @@ fn check_probe_consumers<F: FiniteField>(
         }
     }
     if let Some(host) = host {
+        let fused_routes = fused_routes.map(|route| match route {
+            GemmAxpyRoute::PerCell => "per-cell",
+            GemmAxpyRoute::WholeGemm => "classical-byte-product",
+        });
+        let ple_routes = ple_routes.map(|route| match route {
+            Some(Gf256GemmRoute::Vector) => "vector-byte-product",
+            Some(Gf256GemmRoute::Scalar) => "scalar-byte-product",
+            Some(Gf256GemmRoute::PaddedVector) => "padded-byte-product",
+            None => "no-byte-product",
+        });
+        let solve_routes = solve_panels.map(|panel| match panel {
+            Some(rows) if n > rows => "multi-panel",
+            Some(_) => "single-panel-recursive",
+            None => "recursive",
+        });
         let cell = format!(
             "host={host} field={carrier:?} poly={:#05x} n={n} rhs={cols}",
             0x100 | u16::from(poly)
