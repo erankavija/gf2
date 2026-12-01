@@ -65,8 +65,10 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
         && y.cols() > 0
         && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
         && {
-            let sample = l.get(0, 0);
-            sample.gemm_capability_for(n, n, y.cols()).classical
+            let sample = &l.as_data_slice()[0];
+            // TRSM asks for shape-independent classical support. Its trailing
+            // updates have different shapes from the complete solve.
+            sample.gemm_capability_for(0, 0, 0).classical
                 && (trsm_blocked_min_dim == 0 || y.cols() >= sample.trsm_blocked_min_rhs())
         };
 

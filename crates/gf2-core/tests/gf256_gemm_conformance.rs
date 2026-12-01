@@ -17,14 +17,7 @@ mod support;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
-use gf2_core::field::inverse::solve_prefactored_for_test;
-use gf2_core::field::matrix::{
-    gemm, gemm_axpy_route, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
-    run_gemm_axpy_dispatch_for_test, run_gemm_axpy_quiet_for_test, FieldMatrix, GemmAxpyRoute,
-};
-use gf2_core::field::triangular::{
-    last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows, trsm_route, TrsmRoute,
-};
+use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
     force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route,
@@ -926,276 +919,53 @@ fn gf256_classical_availability_uses_the_field_degree() {
     );
 }
 
-/// Seven adjacent pairs on identical operands. Alternating the first arm
-/// shares cache-order effects; setup and route assertions precede timing.
-fn time_probe_pair<T>(
-    cell: &str,
-    output_cells: usize,
-    routes: &[&str; 2],
-    settings: [bool; 2],
-    prepare: impl Fn() -> T,
-    mut run: impl FnMut(usize, &mut T),
-) {
-    let mut samples = [Vec::new(), Vec::new()];
-    for pair in 0..7 {
-        for arm in [pair % 2, 1 - pair % 2] {
-            with_gf256_classical_for_test(settings[arm], || {
-                let mut inputs: [T; 3] = std::array::from_fn(|_| prepare());
-                let start = std::time::Instant::now();
-                for input in &mut inputs {
-                    run(arm, input);
-                }
-                samples[arm].push(start.elapsed().as_secs_f64() * 1e9 / (3 * output_cells) as f64);
-            });
-        }
-    }
-    for (i, samples) in samples.iter().enumerate() {
-        let summary = tuning_campaign_support::statistics::empirical_summary(samples).unwrap();
-        println!(
-            "{cell} arm={i} classical={} route={} ns_per_output_cell={:.3} iqr=[{:.3},{:.3}]",
-            settings[i], routes[i], summary.median, summary.iqr_low, summary.iqr_high
-        );
-    }
-}
-
-fn check_probe_consumers<F: FiniteField>(
-    n: usize,
-    cols: usize,
+fn check_fused_and_solve<F: FiniteField>(
     poly: u8,
-    representation: &str,
-    host: Option<&str>,
+    minimum_rhs: usize,
     matrix: impl Fn(usize, usize, &[u8]) -> FieldMatrix<F>,
 ) {
-    // Start with a unit upper triangle, then add each completed row to the
-    // next. Both triangular factors participate and the result is invertible.
-    let mut left = seeded_bytes(0x9eed_0011, n * n);
-    for i in 0..n {
-        left[i * n..i * n + i].fill(0);
-        left[i * n + i] = 1;
-        if i > 0 {
-            for j in 0..n {
-                left[i * n + j] ^= left[(i - 1) * n + j];
-            }
+    use gf2_core::field::matrix::run_gemm_axpy_dispatch_for_test;
+    use gf2_core::field::triangular::{
+        last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
+    };
+
+    let n = 96;
+    let mut left = vec![0; n * n];
+    for row in 0..n {
+        left[row * n + row] = 1;
+        if row > 0 {
+            left[row * n + row - 1] = 7;
         }
     }
-    let x = seeded_bytes(0x9eed_0012, n * cols);
-    let product = schoolbook_gemm(&left, &x, (n, n, cols), poly);
     let a = matrix(n, n, &left);
-    let x = matrix(n, cols, &x);
-    let b = matrix(n, cols, &product);
-    let (p, l, e, rank) = with_gf256_classical_for_test(false, || a.ple());
-    assert_eq!(rank, n);
-    let permuted_rhs = p.inverse().apply(&b);
-    let active = tuning::active();
-    let triangular = active.triangular();
-    let force_blocked = gf2_core::tuning::TriangularSelectors::try_new(
-        0,
-        triangular.trsm_panel_rows(),
-        triangular.base_case_max_dim(),
-    )
-    .unwrap();
-    let mut ple_routes = ["no-byte-product"; 2];
-    let mut fused_routes = ["per-cell"; 2];
-    let mut solve_routes = ["recursive"; 2];
-    for enabled in [false, true] {
-        with_gf256_classical_for_test(enabled, || {
-            let cap = a.get(0, 0).gemm_capability_for(n, n, cols);
-            assert!(!cap.panels);
-            assert_eq!(cap.lane_width, 1);
-            assert_eq!(cap.classical, enabled);
-            reset_last_gemm_axpy_dispatch_route();
-            let mut out = x.clone();
-            run_gemm_axpy_dispatch_for_test(&a, &x, &mut out);
-            assert_eq!(out, b);
-            let route = if enabled {
-                gemm_axpy_route(n, n, cols)
-            } else {
-                GemmAxpyRoute::PerCell
-            };
-            assert_eq!(last_gemm_axpy_dispatch_route(), Some(route));
-            if route == GemmAxpyRoute::WholeGemm {
-                assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
-                fused_routes[usize::from(enabled)] = "classical-byte-product";
-            }
-            take_last_gf256_gemm_route();
-            let (arm_p, arm_l, arm_e, arm_rank) = a.ple();
-            assert_eq!((&arm_p, &arm_l, &arm_e, arm_rank), (&p, &l, &e, rank));
-            ple_routes[usize::from(enabled)] = match take_last_gf256_gemm_route() {
-                Some(Gf256GemmRoute::Vector) => "vector-byte-product",
-                Some(Gf256GemmRoute::Scalar) => "scalar-byte-product",
-                Some(Gf256GemmRoute::PaddedVector) => "padded-byte-product",
-                None => "no-byte-product",
-            };
-            if n == 96 {
-                assert_eq!(
-                    ple_routes[usize::from(enabled)] != "no-byte-product",
-                    enabled
-                );
-            }
-            reset_last_effective_trsm_panel_rows();
-            assert_eq!(a.solve_batch(&b).as_ref(), Some(&x));
-            let blocked = enabled
-                && trsm_route(n) == TrsmRoute::Blocked
-                && (representation != "Gf2mElement" || cols > 1);
-            let panel = last_effective_trsm_panel_rows();
-            assert_eq!(panel.is_some(), blocked);
-            for observe in [true, false] {
-                let mut rhs = permuted_rhs.clone();
+    assert_eq!(a.get(0, 0).trsm_blocked_min_rhs(), minimum_rhs);
+    for cols in [1, 16] {
+        let bytes = seeded_bytes(0x9eed_0012, n * cols);
+        let x = matrix(n, cols, &bytes);
+        let b = matrix(n, cols, &schoolbook_gemm(&left, &bytes, (n, n, cols), poly));
+        for classical in [false, true] {
+            with_gf256_classical_for_test(classical, || {
+                let mut out = x.clone();
+                run_gemm_axpy_dispatch_for_test(&a, &x, &mut out);
+                assert_eq!(out, b);
                 reset_last_effective_trsm_panel_rows();
-                solve_prefactored_for_test(&l, &e, &mut rhs, triangular, observe);
-                assert_eq!(rhs, x);
+                assert_eq!(a.solve_batch(&b).as_ref(), Some(&x));
                 assert_eq!(
-                    last_effective_trsm_panel_rows(),
-                    if observe { panel } else { None }
+                    last_effective_trsm_panel_rows().is_some(),
+                    classical && cols >= minimum_rhs
                 );
-            }
-            if let Some(rows) = panel {
-                solve_routes[usize::from(enabled)] = if n > rows {
-                    "multi-panel"
-                } else {
-                    "single-panel-recursive"
-                };
-            }
-            out = x.clone();
-            run_gemm_axpy_quiet_for_test(&a, &x, &mut out);
-            assert_eq!(out, b);
-            assert_eq!(a.solve_batch_quiet_for_test(&b).as_ref(), Some(&x));
-        });
-    }
-    let single_rhs = cols == 1 && trsm_route(n) == TrsmRoute::Blocked;
-    if single_rhs {
-        let mut rhs = permuted_rhs.clone();
-        reset_last_effective_trsm_panel_rows();
-        with_gf256_classical_for_test(true, || {
-            solve_prefactored_for_test(&l, &e, &mut rhs, &force_blocked, true)
-        });
-        assert!(last_effective_trsm_panel_rows().is_some());
-        assert_eq!(rhs, x);
-    }
-    if let Some(host) = host {
-        let cell = format!(
-            "host={host} field={representation} poly={:#05x} n={n} rhs={cols}",
-            0x100 | u16::from(poly)
-        );
-        time_probe_pair(
-            &format!("{cell} consumer=fused"),
-            n * cols,
-            &fused_routes,
-            [false, true],
-            || x.clone(),
-            |_, out| {
-                run_gemm_axpy_quiet_for_test(&a, &x, out);
-                std::hint::black_box(out);
-            },
-        );
-        time_probe_pair(
-            &format!("{cell} consumer=ple route_scope=byte_product"),
-            n * n,
-            &ple_routes,
-            [false, true],
-            || (),
-            |_, _| {
-                std::hint::black_box(a.ple_quiet_for_test());
-            },
-        );
-        time_probe_pair(
-            &format!("{cell} consumer=solve_batch_including_ple route_scope=trsm"),
-            n * cols,
-            &solve_routes,
-            [false, true],
-            || (),
-            |_, _| {
-                std::hint::black_box(a.solve_batch_quiet_for_test(&b).unwrap());
-            },
-        );
-        time_probe_pair(
-            &format!("{cell} consumer=prefactored_trsm"),
-            n * cols,
-            &solve_routes,
-            [false, true],
-            || permuted_rhs.clone(),
-            |_, rhs| {
-                solve_prefactored_for_test(&l, &e, rhs, triangular, false);
-                std::hint::black_box(rhs);
-            },
-        );
-        if single_rhs {
-            time_probe_pair(
-                &format!("{cell} consumer=prefactored_single_rhs_policy"),
-                n,
-                &[solve_routes[1], "forced-multi-panel"],
-                [true, true],
-                || permuted_rhs.clone(),
-                |arm, rhs| {
-                    let selectors = if arm == 0 { triangular } else { &force_blocked };
-                    solve_prefactored_for_test(&l, &e, rhs, selectors, false);
-                    std::hint::black_box(rhs);
-                },
-            );
+            });
         }
     }
 }
 
 #[test]
-fn both_classical_probe_settings_match_the_schoolbook_product_and_known_solution() {
+fn fused_product_and_batch_solve_preserve_both_byte_field_representations() {
     let _guard = DISPATCH_LANE_MUTEX.lock().unwrap();
-    let host = std::env::var("GF2_CLASSICAL_PROBE_HOST").ok();
-    let active = gf2_core::tuning::active();
-    let panel = active.triangular().trsm_panel_rows();
-    assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
-    assert_eq!(trsm_route(96), TrsmRoute::Blocked);
-    assert!(panel < 96);
-    // At 96×1 the full-rank PLE's 48³ trailing product admits the
-    // classical route. Only the prefactored lower/upper solves isolate TRSM.
-    assert_eq!(gemm_axpy_route(48, 48, 48), GemmAxpyRoute::WholeGemm);
-    assert_eq!(gemm_axpy_route(48, 48, 1), GemmAxpyRoute::PerCell);
-    assert_eq!(
-        gemm_axpy_route(96 - panel, panel, 1),
-        GemmAxpyRoute::PerCell
-    );
-    if host.is_some() {
-        let mode = if std::env::var("GF2_BENCH_WINDOW").as_deref() == Ok("1") {
-            "window"
-        } else {
-            "indication"
-        };
-        println!(
-            "mode={mode} byte_product_strip={} panel_rows={panel} trsm_min_dim={} fused_min_volume={} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
-            byte_gemm_strip(),
-            active.triangular().trsm_blocked_min_dim(),
-            active.gemm().axpy_fast_path_min_volume()
-        );
+    for poly in SWEEP_POLYNOMIALS {
+        let field = element_field(poly);
+        check_fused_and_solve(poly, 2, |r, c, bytes| element_matrix(&field, r, c, bytes));
     }
-    for (n, cols) in [
-        (12, 12),
-        (16, 16),
-        (32, 16),
-        (64, 16),
-        (96, 1),
-        (96, 16),
-        (128, 32),
-    ] {
-        for poly in SWEEP_POLYNOMIALS {
-            let field = element_field(poly);
-            check_probe_consumers(n, cols, poly, "Gf2mElement", host.as_deref(), |r, c, b| {
-                element_matrix(&field, r, c, b)
-            });
-        }
-        check_probe_consumers(
-            n,
-            cols,
-            POLY_11B,
-            "Gf2mWide",
-            host.as_deref(),
-            wide_matrix::<Gf256Poly11bCfg>,
-        );
-        check_probe_consumers(
-            n,
-            cols,
-            POLY_11D,
-            "Gf2mWide",
-            host.as_deref(),
-            wide_matrix::<Gf256Poly11dCfg>,
-        );
-    }
+    check_fused_and_solve(POLY_11B, 1, wide_matrix::<Gf256Poly11bCfg>);
+    check_fused_and_solve(POLY_11D, 1, wide_matrix::<Gf256Poly11dCfg>);
 }

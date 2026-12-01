@@ -1,28 +1,25 @@
 #!/usr/bin/env bash
-# @/issue/252814d8. Compare fused products, PLE, complete solves and
-# prefactored solves. The one-RHS pair also isolates forced blocking. The
-# compiler runs outside the host lock.
+# @/issue/252814d8. Build outside the host lock. --check qualifies the same
+# operands, selectors and route witnesses without taking any timings.
 set -euo pipefail
-if [[ ${GF2_BENCH_WINDOW:-} != 1 ]]; then
-    echo 'classical-probe: the window runner supplies GF2_BENCH_WINDOW=1' >&2
-    exit 3
-fi
-
+case "${1:-}" in
+    --check) ;;
+    '') [[ ${GF2_BENCH_WINDOW:-} == 1 ]] || { echo 'benchmark window required' >&2; exit 3; } ;;
+    *) echo 'usage: classical-probe.sh [--check]' >&2; exit 2 ;;
+esac
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$root"
-flock=$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)
-suite=gf256_gemm_conformance
-test_name=both_classical_probe_settings_match_the_schoolbook_product_and_known_solution
-exe=$(cargo test --locked --release -p gf2-core --features test-support --test "$suite" \
-    --no-run --message-format=json | python3 -c '
+exe=$(cargo build --locked --release -p gf256-baselines --features classical-probe \
+    --example classical_probe --message-format=json | python3 -c '
 import json, sys
 (exe,) = (r["executable"] for line in sys.stdin if (r := json.loads(line)).get("executable")
-          and r["target"]["name"] == sys.argv[1])
-print(exe)' "$suite")
-"$exe" --list --exact "$test_name" | grep -Fx "$test_name: test" > /dev/null
+          and r["target"]["name"] == "classical_probe")
+print(exe)')
 sha256sum "$exe"
+if [[ ${1:-} == --check ]]; then
+    exec "$exe" --check
+fi
+flock=$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)
 export GF2_CCX1_CPUS=${GF2_CCX1_CPUS:-8}
-export GF2_CLASSICAL_PROBE_HOST
-GF2_CLASSICAL_PROBE_HOST=$(hostname)
-echo "cpus=$GF2_CCX1_CPUS profile=release panel_threshold=structural samples=7 calls_per_sample=3"
-exec "./$flock" "$exe" --exact "$test_name" --nocapture
+echo "cpus=$GF2_CCX1_CPUS profile=release seeds=0x9eed0011,0x9eed0012 panel_threshold=structural samples=7 calls_per_sample=3"
+exec "./$flock" "$exe" --window "$(hostname)"
