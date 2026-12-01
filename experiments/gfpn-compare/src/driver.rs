@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -110,6 +110,9 @@ enum Check {
     },
     Mismatch {
         location: String,
+    },
+    Deferred {
+        pass_count: usize,
     },
     NotReached,
 }
@@ -493,6 +496,12 @@ enum ChildDeadline {
     FromStub,
 }
 
+impl ChildDeadline {
+    fn unit_deadline_reached(self) -> bool {
+        matches!(self, Self::Wall(end) if Instant::now() >= end)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum CheckTimeout {
     BeforeLaunch,
@@ -643,46 +652,73 @@ fn invoke(
 }
 
 struct ReferencePruning {
-    dominance_floor: Duration,
+    check_floor: Duration,
     dominance_factor: u32,
+    provisional_factor: u32,
+    provisional_growth: u32,
     max_arms: usize,
     selection_factor: u32,
 }
 
 /// D-12 of @/issue/47c1538f, applied to each off-grid unit at its single shape.
+/// The steward ruling of 2026-12-01 adds provisional scheduling before the first verified reference.
 const D12: ReferencePruning = ReferencePruning {
-    dominance_floor: Duration::from_secs(3),
+    check_floor: Duration::from_secs(3),
     dominance_factor: 5,
+    provisional_factor: 5,
+    provisional_growth: 2,
     max_arms: 3,
     selection_factor: 2,
 };
 
-impl ReferencePruning {
-    fn deadline(
-        &self,
-        deadline: ChildDeadline,
-        start: Instant,
-        fastest_check: Option<Duration>,
-    ) -> (ChildDeadline, Option<Dominance>) {
+enum ReferenceLimit {
+    Provisional { bound: Duration, pass_count: usize },
+    Dominance { bound: Duration, fastest: Duration },
+}
+
+impl ReferenceLimit {
+    fn deadline(self, deadline: ChildDeadline, start: Instant) -> (ChildDeadline, Option<Self>) {
         let ChildDeadline::Wall(end) = deadline else {
             return (deadline, None);
         };
-        if let Some(fastest_check) = fastest_check {
-            let bound = self
-                .dominance_floor
-                .max(fastest_check.saturating_mul(self.dominance_factor));
-            if bound < end.saturating_duration_since(start) {
-                return (
-                    ChildDeadline::OffGridCheck(start + bound),
-                    Some(Dominance {
-                        fastest_check,
-                        bound,
-                        output_verified: false,
-                    }),
-                );
-            }
+        let bound = match self {
+            Self::Provisional { bound, .. } | Self::Dominance { bound, .. } => bound,
+        };
+        if bound < end.saturating_duration_since(start) {
+            (ChildDeadline::OffGridCheck(start + bound), Some(self))
+        } else {
+            (ChildDeadline::OffGridCheck(end), None)
         }
-        (ChildDeadline::OffGridCheck(end), None)
+    }
+
+    fn timeout_outcome(self) -> Check {
+        match self {
+            Self::Provisional { pass_count, .. } => Check::Deferred { pass_count },
+            Self::Dominance { bound, fastest } => Check::Ineligible {
+                reason: "dominated".into(),
+                dominance: Some(Dominance {
+                    fastest_check: fastest,
+                    bound,
+                    output_verified: false,
+                }),
+            },
+        }
+    }
+}
+
+impl ReferencePruning {
+    fn provisional_bound(&self, carrier_check: Duration) -> Duration {
+        self.check_floor
+            .max(carrier_check.saturating_mul(self.provisional_factor))
+    }
+
+    fn dominance_limit(&self, fastest: Duration) -> ReferenceLimit {
+        ReferenceLimit::Dominance {
+            bound: self
+                .check_floor
+                .max(fastest.saturating_mul(self.dominance_factor)),
+            fastest,
+        }
     }
 
     fn select(&self, checks: &mut [CheckedArm], completed: BTreeSet<(Duration, usize)>) {
@@ -732,7 +768,27 @@ impl Engine<'_> {
         let mut longest: f64 = 0.;
         let mut mismatches: Vec<(ArmName, PathBuf)> = Vec::new();
         let gf2_out = workspace.join("arm-0");
-        for (index, variant) in self.variants.iter().enumerate() {
+        let mut pending = VecDeque::from_iter(0..self.variants.len());
+        let mut deferred = VecDeque::new();
+        let mut provisional_bound = Duration::MAX;
+        let mut pass_count = 1;
+        loop {
+            let Some(index) = pending.pop_front() else {
+                if deferred.is_empty() || self.deadline.unit_deadline_reached() {
+                    break;
+                }
+                std::mem::swap(&mut pending, &mut deferred);
+                if completed_references.is_empty() {
+                    provisional_bound = provisional_bound.saturating_mul(D12.provisional_growth);
+                    pass_count += 1;
+                }
+                continue;
+            };
+            let retrying = index < unit.checks.len();
+            if retrying && self.deadline.unit_deadline_reached() {
+                break;
+            }
+            let variant = &self.variants[index];
             let out = workspace.join(format!("arm-{index}"));
             let mut workers = None;
             let mut routes = None;
@@ -742,7 +798,7 @@ impl Engine<'_> {
                 Check::ineligible("not-selected")
             } else if grid == Grid::OffGrid
                 && variant.unavailable.is_none()
-                && matches!(self.deadline, ChildDeadline::Wall(end) if Instant::now() >= end)
+                && self.deadline.unit_deadline_reached()
             {
                 Check::NotReached
             } else if unit.failure.is_some() {
@@ -753,15 +809,17 @@ impl Engine<'_> {
                 Check::ineligible(reason.clone())
             } else {
                 let start = Instant::now();
-                let (deadline, dominance) = if grid == Grid::OffGrid {
-                    D12.deadline(
-                        self.deadline,
-                        start,
-                        completed_references
-                            .first()
-                            .filter(|_| off_grid_reference)
-                            .map(|&(elapsed, _)| elapsed),
-                    )
+                let (deadline, limit) = if off_grid_reference {
+                    let limit = completed_references.first().map_or(
+                        ReferenceLimit::Provisional {
+                            bound: provisional_bound,
+                            pass_count,
+                        },
+                        |&(elapsed, _)| D12.dominance_limit(elapsed),
+                    );
+                    limit.deadline(self.deadline, start)
+                } else if let (Grid::OffGrid, ChildDeadline::Wall(end)) = (grid, self.deadline) {
+                    (ChildDeadline::OffGridCheck(end), None)
                 } else {
                     (self.deadline, None)
                 };
@@ -769,7 +827,7 @@ impl Engine<'_> {
                 {
                     Ok(Err(reason)) => Ok(Check::ineligible(reason)),
                     Err(error)
-                        if dominance.is_none()
+                        if limit.is_none()
                             && error.downcast_ref() == Some(&CheckTimeout::BeforeLaunch) =>
                     {
                         Ok(Check::NotReached)
@@ -792,22 +850,21 @@ impl Engine<'_> {
                 };
                 let outcome = match result {
                     Ok(outcome) => outcome,
-                    Err(error) if dominance.is_some() && error.is::<CheckTimeout>() => {
-                        Check::Ineligible {
-                            reason: "dominated".into(),
-                            dominance,
-                        }
-                    }
-                    Err(error) => Check::Failed {
-                        reason: error.to_string(),
+                    Err(error) => match limit {
+                        Some(limit) if error.is::<CheckTimeout>() => limit.timeout_outcome(),
+                        _ => Check::Failed {
+                            reason: error.to_string(),
+                        },
                     },
                 };
+                let elapsed = start.elapsed();
                 if off_grid_reference && outcome != Check::NotReached {
-                    let elapsed = start.elapsed();
                     check_elapsed = Some(elapsed);
                     if outcome == Check::Eligible {
                         completed_references.insert((elapsed, index));
                     }
+                } else if grid == Grid::OffGrid && outcome == Check::Eligible {
+                    provisional_bound = provisional_bound.min(D12.provisional_bound(elapsed));
                 }
                 if let (Check::Mismatch { .. }, Some(reference)) = (&outcome, &variant.reference) {
                     if self
@@ -830,18 +887,35 @@ impl Engine<'_> {
                 routes,
                 check_elapsed,
             };
-            if grid == Grid::Frozen {
+            let is_deferred = matches!(checked.outcome, Check::Deferred { .. });
+            if is_deferred {
+                deferred.push_back(index);
+            }
+            if grid == Grid::Frozen || is_deferred {
                 self.log.append(&Event::Check {
                     cell,
                     budget,
                     check: checked.clone(),
                 })?;
             }
-            unit.checks.push(checked);
+            if !retrying {
+                unit.checks.push(checked);
+            } else if checked.outcome != Check::NotReached {
+                unit.checks[index] = checked;
+            }
         }
         if grid == Grid::OffGrid {
+            if completed_references.is_empty() && self.deadline.unit_deadline_reached() {
+                unit.failure.get_or_insert_with(|| {
+                    "deadline exceeded before any reference check completed".into()
+                });
+            }
             D12.select(&mut unit.checks, completed_references);
-            for check in &unit.checks {
+            for check in unit
+                .checks
+                .iter()
+                .filter(|check| !matches!(check.outcome, Check::Deferred { .. }))
+            {
                 self.log.append(&Event::Check {
                     cell,
                     budget,
@@ -1054,7 +1128,9 @@ impl Engine<'_> {
             }
             match serde_json::from_slice(&output.stdout)? {
                 Check::Ineligible { reason, .. } => Ok(Check::Failed { reason }),
-                Check::NotReached => Err("unexpected validation status".into()),
+                Check::Deferred { .. } | Check::NotReached => {
+                    Err("unexpected validation status".into())
+                }
                 outcome => Ok(outcome),
             }
         }
@@ -1346,6 +1422,14 @@ pub fn compare_main() -> Result<()> {
                 .unwrap_or_default();
             if grid == Grid::OffGrid {
                 let denominator = unit.denominator_arm.as_ref().map_or("none", |arm| &arm.0);
+                let reference_status =
+                    if unit.checks.iter().any(|check| {
+                        check.check_elapsed.is_some() && check.outcome == Check::Eligible
+                    }) {
+                        ""
+                    } else {
+                        " reference-checks=none-completed"
+                    };
                 for &carrier in Carrier::for_cell(cell) {
                     let arm = ArmName(carrier.arm_name().into());
                     let ratio = unit
@@ -1362,7 +1446,7 @@ pub fn compare_main() -> Result<()> {
                         .map(|json| format!(" routes={json}"))
                         .unwrap_or_default();
                     println!(
-                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{failure}",
+                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{reference_status}{failure}",
                         cell.id(),
                         serde_json::to_string(&budget)?,
                         arm.0,

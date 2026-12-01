@@ -246,18 +246,27 @@ The driver offers each fixture to all installed reference configurations.
 Their `pairs` lists apply to the frozen grid.
 
 The driver applies D-12 of @/issue/47c1538f per off-grid unit, which has one
-shape. The frozen grid's `pairs` come from the same rule applied across shapes:
-a configuration is kept for an operation and field when it qualifies at the
-smallest or the largest shape. A unit sees only its own shape, so the off-grid
-selection ranks there alone, and it can keep a configuration for one shape
-that the cross-shape rule would keep for all of them, or the reverse. Each check starts with the unit deadline. Once a reference passes its
-check, later reference checks also have a wall-time bound of the larger of 3 s
-and five times the fastest verified reference check so far. The earlier deadline
-wins. A check stopped by the D-12 bound is `ineligible` with reason
-`dominated` and records its elapsed check time, the fastest check time, the
-bound, and `output_verified: false`. A failing check retains its failure
-status. An available arm that the unit deadline prevents from starting is
-`not-reached`. The bound applies only to references.
+shape. The frozen grid's `pairs` apply the rule across shapes and keep a
+configuration for an operation and field when it qualifies at the smallest or
+largest shape. Each off-grid unit ranks configurations at its own shape.
+
+Before a reference passes its check, each reference has a provisional wall-time
+bound of the larger of 3 s and five times the completed gf2 check time, using
+the faster check when two gf2 carriers run. A provisional stop is logged as
+`deferred` with its pass count and elapsed time. If no reference passes in a
+pass, the driver doubles the bound and retries the deferred arms. Once a
+reference passes, remaining and deferred arms run under the D-12 bound of the
+larger of 3 s and five times the fastest verified reference check so far.
+The provisional bound is a scheduling device that leaves the selection rule
+unchanged. The unit deadline takes precedence whenever it comes first. The unit
+record keeps `deferred` for an arm if the deadline prevents its recheck.
+
+A check stopped by the D-12 bound is `ineligible` with reason `dominated`
+and records its elapsed check time, the fastest check time, the bound, and
+`output_verified: false`. A failing check retains its `failed` status. An
+available arm that the unit deadline prevents from starting is `not-reached`.
+When no reference passes its check, the driver prints
+`reference-checks=none-completed` and `ratio=none`.
 
 The driver records the elapsed wall time of each started reference check,
 including the arm invocation and coefficient validation. A reference enters the
