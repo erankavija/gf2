@@ -46,7 +46,7 @@ class DenseNote(Enum):
         "PLE without the column permutation applied; Q would cost no field arithmetic"
     )
     GF2_PLUQ_UNSUPPORTED = "gf2 has no bit-packed PLE; see @/issue/ca69bb6f"
-    DENSE_ORDER_4096_EXPIRY = "reached the 30 s outer budget on fraktaali; see @/issue/720f5f74"
+    REFERENCE_DENSE_EXPIRY = "reached the 30 s outer budget on fraktaali; see @/issue/720f5f74"
 
 
 class Library(Enum):
@@ -209,10 +209,52 @@ DENSE_CSV_OP = {
 # Key each library's exclusions by (operation, field ID, order).
 # An expiry exclusion cites the measured host, budget and algorithmic order.
 # Exclusions preserve the underlying grid.
+class DenseAlgorithm(Enum):
+    FFPACK_LU_KRYLOV = (
+        "LU-Krylov, O(n^3) field operations (FFLAS-FFPACK 2.5.0 ffpack_charpoly.inl, LUKrylov)"
+    )
+    FFPACK_BLOCK_KRYLOV = (
+        "block-Krylov arithmetic progression, expected O(n^omega) field operations over sufficiently "
+        "large fields (Pernet and Storjohann, ISSAC 2007), with an O(n^3) LU-Krylov fallback "
+        "(FFLAS-FFPACK 2.5.0 ffpack_charpoly.inl, FfpackArithProgKrylovPrecond)"
+    )
+    FLINT_DANILEVSKY = (
+        "Danilevsky reduction, O(n^3) field operations "
+        "(FLINT 3.5.0 nmod_mat/charpoly.c, nmod_mat_charpoly_danilevsky)"
+    )
+    FLINT_KRYLOV = (
+        "Krylov chains with row reduction, O(n^4) worst-case field operations "
+        "(FLINT 3.5.0 nmod_mat/minpoly.c, nmod_mat_minpoly_with_gens)"
+    )
+    M4RIE_PLUQ = (
+        "recursive sliced PLE and column permutation, O(n^3) upper bound at fixed field "
+        "(M4RIE 20250128 ple.c, _mzd_slice_pluq)"
+    )
+    M4RIE_RREF = (
+        "sliced PLUQ with triangular solve, O(n^3) upper bound at fixed field "
+        "(M4RIE 20250128 echelonform.c, mzd_slice_echelonize_ple)"
+    )
+    M4RIE_INVERT = (
+        "PLE rank preflight and augmented Newton-John elimination, O(n^3) upper bound at fixed field "
+        "(M4RIE 20250128 echelonform.c and newton_john.c, mzed_invert_newton_john)"
+    )
+    NTL_HESSENBERG = (
+        "Hessenberg reduction and polynomial recurrence, O(n^3) field operations "
+        "(NTL 11.6.0 mat_poly_lzz_p.cpp, CharPoly)"
+    )
+
+
 @dataclass(frozen=True)
 class Exclusion:
     status: Status
     reason: DenseNote
+    algorithm: DenseAlgorithm | None = None
+
+    @property
+    def description(self):
+        if self.algorithm is None:
+            return self.reason.value
+        return f"{self.reason.value}. {self.algorithm.value}"
 
 
 DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, int, int], Exclusion]] = {
@@ -226,24 +268,22 @@ DENSE_EXCLUSIONS[Library.GF2] = {
     if field_id == 2 and Operation.PLUQ in operations
 }
 # Only the November 30 expiries without a December 1 measurement remain excluded.
-for _library, _operations in {
-    Library.FFLAS: {Operation.CHARPOLY: (7, 31, 2147483647)},
-    Library.FLINT: {
-        Operation.CHARPOLY: (7, 251, 65521, 2147483647),
-        Operation.MINPOLY: (7, 251, 65521, 2147483647),
-    },
-    Library.LINBOX: {Operation.CHARPOLY: (7, 251, 2147483647)},
-    Library.M4RIE: {
-        Operation.PLUQ: (0x1002D,),
-        Operation.RREF: (0x1002D,),
-        Operation.INVERT: (0x1002D,),
-    },
-    Library.NTL: {Operation.CHARPOLY: (7, 251, 65521, 2147483647)},
-}.items():
+# LinBox 1.7.1 blas-matrix-domain.inl delegates charpoly to FFPACK::CharPoly.
+for _library, _op, _fields, _algorithm in (
+    (Library.FFLAS, Operation.CHARPOLY, (7, 31), DenseAlgorithm.FFPACK_LU_KRYLOV),
+    (Library.FFLAS, Operation.CHARPOLY, (2147483647,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV),
+    (Library.FLINT, Operation.CHARPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.FLINT_DANILEVSKY),
+    (Library.FLINT, Operation.MINPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.FLINT_KRYLOV),
+    (Library.LINBOX, Operation.CHARPOLY, (7, 251), DenseAlgorithm.FFPACK_LU_KRYLOV),
+    (Library.LINBOX, Operation.CHARPOLY, (2147483647,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV),
+    (Library.M4RIE, Operation.PLUQ, (0x1002D,), DenseAlgorithm.M4RIE_PLUQ),
+    (Library.M4RIE, Operation.RREF, (0x1002D,), DenseAlgorithm.M4RIE_RREF),
+    (Library.M4RIE, Operation.INVERT, (0x1002D,), DenseAlgorithm.M4RIE_INVERT),
+    (Library.NTL, Operation.CHARPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.NTL_HESSENBERG),
+):
     DENSE_EXCLUSIONS[_library].update({
-        (_op, _field, 4096): Exclusion(Status.EXCLUDED, DenseNote.DENSE_ORDER_4096_EXPIRY)
-        for _op, _fields in _operations.items()
-        for _field in _fields
+        (_op, field, DENSE_ORDER): Exclusion(Status.EXCLUDED, DenseNote.REFERENCE_DENSE_EXPIRY, _algorithm)
+        for field in _fields
     })
 FULL_RANK_OPS = {Operation.INVERT, Operation.SOLVE}
 RECT_SAMPLES = 3
@@ -630,7 +670,7 @@ def print_plan(rectangles, dense, budget, image):
             excluded = exclusion(cell)
             if excluded:
                 print(f"# {cell.identity} budget_s={budget} {excluded.status.value}: "
-                      f"{excluded.reason.value}")
+                      f"{excluded.description}")
                 continue
         note = f" note: {cell.note.value}" if cell.note else ""
         print(f"# {cell.identity} budget_s={budget}{note}")
@@ -812,15 +852,15 @@ def executable_digest(binary):
 
 
 def write_result(writer, cell, budget, image, status, samples=(), library_winner=False, winner=False,
-                 ratio=None, *, reason: DenseNote | None = None):
-    reason = reason or cell.note
+                 ratio=None, *, excluded: Exclusion | None = None):
+    reason = excluded.description if excluded else cell.note.value if cell.note else None
     writer.writerow((socket.gethostname(), cell.library.value, cell.op.value, cell.field.label, *cell.shape, cell.seed,
                      cell.seed_b, cell.config.value, None if cell.library is Library.GF2 else image,
                      executable_digest(cell.command[0]) if cell.command else None,
                      budget, status.value, mean(samples) if samples else None,
                      min(samples) if len(samples) > 1 else None, max(samples) if len(samples) > 1 else None,
                      "yes" if library_winner else "", "yes" if winner else "", ratio,
-                     reason.value if reason else None))
+                     reason))
     sys.stdout.flush()
 
 
@@ -915,7 +955,7 @@ def execute_dense(plan, budget, image, writer, counts, failed):
             excluded = exclusion(cell)
             write_result(writer, cell, budget, image, status, samples,
                          cell.library is not Library.GF2 and status is Status.OK,
-                         i == winner, ratio, reason=excluded.reason if excluded else None)
+                         i == winner, ratio, excluded=excluded)
 
 
 def resolve_image(image, budget):
