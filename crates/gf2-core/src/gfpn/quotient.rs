@@ -949,7 +949,7 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         Some(crate::field::coordinates::extension(
             self,
             base,
-            |_| self.field_id(),
+            FieldIdentity::field_id,
             |v, i| &mut v.coefficients[i],
             |a, b| Arc::ptr_eq(&a.params, &b.params) || a.params.field_id == b.params.field_id,
             crate::field::CoordinateLayout::Extension,
@@ -1780,7 +1780,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
         Some(crate::field::coordinates::extension(
             self,
             base,
-            |_| self.field_id(),
+            FieldIdentity::field_id,
             |v, i| &mut v.coefficients[i],
             |_, _| true,
             layout,

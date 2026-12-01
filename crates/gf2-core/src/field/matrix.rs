@@ -2222,10 +2222,22 @@ fn packed_sub_product<F: FiniteField>(
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
 ) -> Option<()> {
-    use super::packed_powers::{coordinates, PowerCoordinates};
+    use super::packed_powers::{coordinates, with_coordinates};
 
     let sample = &a.row_slice(0)[0];
-    let mut codec = coordinates(sample)?;
+    with_coordinates!(coordinates(sample)?, |codec| packed_sub_product_with(
+        a, b, out, codec
+    ))
+}
+
+#[cfg(not(verify_lean))]
+fn packed_sub_product_with<F: FiniteField>(
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    out: &mut MatViewMut<'_, F>,
+    codec: impl super::packed_powers::PowerCoordinates<F>,
+) -> Option<()> {
+    let sample = &a.row_slice(0)[0];
     let tables = codec.tables()?;
     let k = a.cols();
     if matches!(

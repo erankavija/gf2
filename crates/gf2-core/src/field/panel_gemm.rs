@@ -27,7 +27,7 @@ use crate::field::matrix::{
     gemm, gemm_tiled_with, FieldMatrix, MatViewMut, QuietObservations, GEMM_COL_TILE, GEMM_ROW_TILE,
 };
 #[cfg(not(verify_lean))]
-use crate::field::packed_powers::{coordinates, PackedPowers, PowerCoordinates};
+use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers, PowerCoordinates};
 #[cfg(not(verify_lean))]
 use crate::field::vec::FieldVec;
 #[cfg(not(verify_lean))]
@@ -1881,11 +1881,14 @@ const FIELD_MISMATCH: &str = "extension arithmetic requires one algebraic field"
 impl<F: PanelCarrier> TableBasis<F> {
     fn push(&mut self, col: &[F], pivot: usize) {
         let t = &self.tables;
-        let mut codec = coordinates(&self.zero).expect("table has coordinates");
-        let logs: Vec<_> = col
-            .iter()
-            .map(|v| codec.log(t, v).expect(FIELD_MISMATCH))
-            .collect();
+        let logs: Vec<_> = with_coordinates!(
+            coordinates(&self.zero).expect("table has coordinates"),
+            |codec| {
+                col.iter()
+                    .map(|v| codec.log(t, v).expect(FIELD_MISMATCH))
+                    .collect()
+            }
+        );
         assert_ne!(logs[pivot], t.zero_log(), "basis pivot must be nonzero");
         self.columns.push(LogColumn {
             first_nonzero: logs
@@ -1898,8 +1901,19 @@ impl<F: PanelCarrier> TableBasis<F> {
     }
 
     fn reduce(&self, v: &[F], pivots: &[usize]) -> (Vec<F>, Vec<F>) {
+        with_coordinates!(
+            coordinates(&self.zero).expect("table has coordinates"),
+            |codec| self.reduce_with(v, pivots, codec)
+        )
+    }
+
+    fn reduce_with(
+        &self,
+        v: &[F],
+        pivots: &[usize],
+        codec: impl PowerCoordinates<F>,
+    ) -> (Vec<F>, Vec<F>) {
         let t = &self.tables;
-        let mut codec = coordinates(&self.zero).expect("table has coordinates");
         let mut sums: Vec<_> = v
             .iter()
             .map(|v| t.power(codec.log(t, v).expect(FIELD_MISMATCH)))
@@ -2012,7 +2026,9 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
         debug_assert_eq!(col.len(), n);
         let state = self.state.get_or_insert_with(|| {
             let sample = &col[pivot_row];
-            if let Some(tables) = coordinates(sample).and_then(|mut c| c.tables()) {
+            if let Some(tables) =
+                coordinates(sample).and_then(|choice| with_coordinates!(choice, |c| c.tables()))
+            {
                 return BasisState::Powers(TableBasis {
                     zero: sample.zero_like(),
                     tables,
@@ -2265,12 +2281,13 @@ impl TableChain {
         if buf.alphas.iter().all(F::is_zero) {
             return result;
         }
-        let mut codec = coordinates(zero).expect("table has coordinates");
-        let negative: Vec<_> = buf
-            .alphas
-            .iter()
-            .map(|a| t.negate_log(codec.log(t, a).expect(FIELD_MISMATCH)))
-            .collect();
+        let negative: Vec<_> =
+            with_coordinates!(coordinates(zero).expect("table has coordinates"), |codec| {
+                buf.alphas
+                    .iter()
+                    .map(|a| t.negate_log(codec.log(t, a).expect(FIELD_MISMATCH)))
+                    .collect()
+            });
         for (k, log) in result[..negative.len()].iter_mut().enumerate() {
             let alphas = &negative[k..];
             let sum = t.dot(t.power(*log), alphas, &self.by_degree[k][..alphas.len()]);
@@ -2362,7 +2379,9 @@ impl<F: PanelCarrier> PanelChainPolys<F> {
             return;
         }
         let zero = sample.zero_like();
-        if let Some(tables) = coordinates(&zero).and_then(|mut c| c.tables()) {
+        if let Some(tables) =
+            coordinates(&zero).and_then(|choice| with_coordinates!(choice, |c| c.tables()))
+        {
             let by_degree = (0..self.len)
                 .map(|k| {
                     self.monomials[k..]
@@ -2564,12 +2583,12 @@ impl<F: PanelCarrier> crate::field::matrix::ChainPolyArith<F> for PanelChainPoly
                 columns: ChainColumns::Powers(chain),
             }) => {
                 let t = &chain.tables;
-                let codec = coordinates(zero).expect("table has coordinates");
-                chain
+                let choice = coordinates(zero).expect("table has coordinates");
+                with_coordinates!(choice, |codec| chain
                     .polynomial(buf, zero)
                     .into_iter()
                     .map(|log| codec.element(t, t.power(log), t.lanes))
-                    .collect()
+                    .collect())
             }
             Some(ChainPanels {
                 zero,

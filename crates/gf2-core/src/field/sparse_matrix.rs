@@ -128,7 +128,7 @@ impl<'a, F: FiniteField> PairProducts<F> for NativePairs<'a, F> {
 mod log_products {
     use super::*;
     #[cfg(not(verify_lean))]
-    use crate::field::packed_powers::{coordinates, PowerCoordinates};
+    use crate::field::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
     use crate::field::packed_powers::{PackedLanes, PackedPowers};
     #[cfg(not(verify_lean))]
     use crate::field::{CoordinateLayout, PresentationCoordinates};
@@ -257,17 +257,14 @@ mod log_products {
 
     #[cfg(not(verify_lean))]
     impl<F: FiniteField> SparseFieldMatrix<F> {
-        fn log_product_codec(&self) -> Option<(&MatrixLogs, impl PowerCoordinates<F> + '_)> {
-            let witness = self.values.first()?;
+        fn log_witness(&self) -> Option<&F> {
             if matches!(self.log_values.get(), Some(None)) {
                 return None;
             }
-            let mut codec = coordinates(witness)?;
-            let matrix = self.matrix_logs(&mut codec)?;
-            Some((matrix, codec))
+            self.values.first()
         }
 
-        fn matrix_logs(&self, codec: &mut impl PowerCoordinates<F>) -> Option<&MatrixLogs> {
+        fn matrix_logs(&self, codec: &impl PowerCoordinates<F>) -> Option<&MatrixLogs> {
             self.log_values
                 .get_or_init(|| {
                     let tables = codec.tables()?;
@@ -297,12 +294,20 @@ mod log_products {
             x: &FieldVec<F>,
             transpose: bool,
         ) -> Option<FieldVec<F>> {
-            let (matrix, mut codec) = self.log_product_codec()?;
+            let witness = self.log_witness()?;
+            with_coordinates!(coordinates(witness)?, |codec| self
+                .table_product_with(x, transpose, codec))
+        }
+
+        fn table_product_with(
+            &self,
+            x: &FieldVec<F>,
+            transpose: bool,
+            codec: impl PowerCoordinates<F>,
+        ) -> Option<FieldVec<F>> {
+            let matrix = self.matrix_logs(&codec)?;
             let tables = &matrix.tables;
-            let mut rhs = Vec::with_capacity(x.len());
-            for value in x.as_slice() {
-                rhs.push(codec.log(tables, value)?);
-            }
+            let rhs = codec.logs(tables, x.as_slice())?;
             if !transpose
                 && crate::tuning::active()
                     .extension_field()
@@ -388,26 +393,55 @@ mod log_products {
             if route == SparseMatmulRoute::Generic || std::mem::needs_drop::<F>() {
                 return None;
             }
-            let witness = self.values.first()?;
+            let witness = self.log_witness()?;
             other.values.first()?;
-            let mut codec = coordinates(witness)?;
+            with_coordinates!(coordinates(witness)?, |codec| self.table_matmul_with(
+                other,
+                codec,
+                route,
+                selectors.log_table_bytes()
+            ))
+        }
+
+        fn table_matmul_with(
+            &self,
+            other: &Self,
+            codec: impl PowerCoordinates<F>,
+            route: crate::tuning::SparseMatmulRoute,
+            table_budget: usize,
+        ) -> Option<Self> {
+            use crate::tuning::SparseMatmulRoute;
             let q = codec.presentation().small_order()? as usize;
             let period = q - 1;
             let bytes = PackedPowers::bytes(q).checked_add(period.checked_mul(size_of::<F>())?)?;
-            if bytes > selectors.log_table_bytes()
+            if bytes > table_budget
                 || (route == SparseMatmulRoute::Auto && !self.matmul_pairs_amortise(other, period))
             {
                 return None;
             }
-            let left = self.matrix_logs(&mut codec)?;
-            let (right, _) = other.log_product_codec()?;
+            let left = self.matrix_logs(&codec)?;
+            let right = match other.log_values.get() {
+                Some(cached) => cached.as_deref()?,
+                None => {
+                    with_coordinates!(coordinates(other.values.first()?)?, |right_codec| other
+                        .matrix_logs(&right_codec))?
+                }
+            };
             if !Arc::ptr_eq(&left.tables, &right.tables) {
                 return None;
             }
             let tables = &left.tables;
-            let powers: Vec<F> = (0..tables.period())
-                .map(|log| codec.element(tables, tables.power(log), tables.lanes))
-                .collect();
+            let powers: Vec<F> =
+                if codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient {
+                    let lanes = PackedLanes::new(self.values[0].extension_degree());
+                    (0..tables.period())
+                        .map(|log| codec.fixed_element(tables.power(log), lanes))
+                        .collect()
+                } else {
+                    (0..tables.period())
+                        .map(|log| codec.element(tables, tables.power(log), tables.lanes))
+                        .collect()
+                };
             #[cfg(test)]
             MATMUL_TABLE.set(true);
             Some(self.matmul_with(
@@ -421,12 +455,18 @@ mod log_products {
         }
 
         pub(super) fn table_matmat(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
-            let (matrix, mut codec) = self.log_product_codec()?;
-            let mut rhs = Vec::with_capacity(b.as_data_slice().len());
-            for v in b.as_data_slice() {
-                rhs.push(codec.log(&matrix.tables, v)?);
-            }
+            with_coordinates!(coordinates(self.log_witness()?)?, |codec| self
+                .table_matmat_with(b, codec))
+        }
+
+        fn table_matmat_with(
+            &self,
+            b: &FieldMatrix<F>,
+            codec: impl PowerCoordinates<F>,
+        ) -> Option<FieldMatrix<F>> {
+            let matrix = self.matrix_logs(&codec)?;
             let tables = &matrix.tables;
+            let rhs = codec.logs(tables, b.as_data_slice())?;
             let width = b.cols();
             let witness = &self.values[0];
             // A static carrier degree makes packed-lane extraction constant shifts.
@@ -494,7 +534,9 @@ mod log_products {
         use crate::gfp::Fp;
         let matrix = SparseFieldMatrix::<Fp<3>>::identity(2);
         assert!(Fp::<3>::zero().presentation_coordinates().is_some());
-        assert!(matrix.log_product_codec().is_none());
+        assert!(matrix
+            .table_product(&FieldVec::from(vec![Fp::<3>::one(); 2]), false)
+            .is_none());
     }
 
     #[cfg(test)]
@@ -1370,9 +1412,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                         *w += a_rk.mul_product_sum_wide(bkj);
                     }
                 }
-                for w in wide_row.iter() {
-                    out_data.push(F::reduce_product_sum_wide(w));
-                }
+                out_data.extend(wide_row.iter().map(F::reduce_product_sum_wide));
             } else {
                 let mut row_out: Vec<F> = vec![zero.clone(); out_cols];
                 let mut offset = start;

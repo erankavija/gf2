@@ -1,5 +1,7 @@
 //! Logarithms and packed prime-coordinate powers shared by extension-field products.
 
+#[cfg(not(verify_lean))]
+use crate::field::ResolvedCoordinates;
 use crate::field::{FieldId, FiniteField, PresentationCoordinates};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -92,7 +94,8 @@ impl PackedPowers {
                     },
                     |a, b| a * b,
                 )?;
-                logs[0] = u16::MAX;
+                // Store the zero slot directly whenever it fits beside the exponents.
+                logs[0] = u16::try_from(2 * period - 1).unwrap_or(u16::MAX);
                 let mut powers = Vec::with_capacity(2 * period);
                 powers.extend(exponents.into_iter().map(|code| {
                     digits(code)[..degree]
@@ -210,21 +213,76 @@ impl PackedPowers {
 
 pub(super) trait PowerCoordinates<F> {
     fn presentation(&self) -> &impl PresentationCoordinates<F>;
-    fn tables(&mut self) -> Option<Arc<PackedPowers>>;
-    fn log(&mut self, tables: &PackedPowers, value: &F) -> Option<u32>;
+    fn tables(&self) -> Option<Arc<PackedPowers>>;
+    fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32>;
+    #[cfg(not(verify_lean))]
+    fn logs(&self, tables: &PackedPowers, values: &[F]) -> Option<Vec<u32>> {
+        fn collect<F>(values: &[F], log: impl Fn(&F) -> Option<u32>) -> Option<Vec<u32>> {
+            // Mapping the exact-length slice fills the allocation in a single pass.
+            let mut compatible = true;
+            let logs = values
+                .iter()
+                .map(|v| {
+                    log(v).unwrap_or_else(|| {
+                        compatible = false;
+                        0
+                    })
+                })
+                .collect();
+            compatible.then_some(logs)
+        }
+        let codec = self.presentation();
+        if tables.zero_log() <= u32::from(u16::MAX) {
+            collect(values, |v| {
+                Some(u32::from(
+                    tables.logs[usize::from(codec.encode_u16_unchecked(v)?)],
+                ))
+            })
+        } else {
+            collect(values, |v| self.log(tables, v))
+        }
+    }
+
     #[cfg(not(verify_lean))]
     fn fixed_element(&self, sum: u64, lanes: PackedLanes) -> F;
     fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F;
 }
 
 #[cfg(not(verify_lean))]
-pub(super) fn coordinates<F: FiniteField>(witness: &F) -> Option<impl PowerCoordinates<F> + '_> {
+pub(super) fn coordinates<F: FiniteField>(
+    witness: &F,
+) -> Option<ResolvedCoordinates<impl PowerCoordinates<F> + '_, impl PowerCoordinates<F> + '_>> {
     let presentation = witness.presentation_coordinates()?;
-    presentation.admits_packed_powers().then_some(Coordinates {
-        witness,
-        presentation,
+    if !presentation.admits_packed_powers() {
+        return None;
+    }
+    Some(match presentation.resolve() {
+        ResolvedCoordinates::Direct(presentation) => ResolvedCoordinates::Direct(Coordinates {
+            witness,
+            presentation,
+        }),
+        ResolvedCoordinates::FromIdentity(presentation) => {
+            ResolvedCoordinates::FromIdentity(Coordinates {
+                witness,
+                presentation,
+            })
+        }
     })
 }
+
+// The two concrete converter types share a loop body. Match outside the loop.
+#[cfg(not(verify_lean))]
+macro_rules! with_coordinates {
+    ($choice:expr, |$codec:ident| $body:expr) => {
+        match $choice {
+            $crate::field::ResolvedCoordinates::Direct($codec) => $body,
+            $crate::field::ResolvedCoordinates::FromIdentity($codec) => $body,
+        }
+    };
+}
+
+#[cfg(not(verify_lean))]
+pub(super) use with_coordinates;
 
 struct Coordinates<'a, F, C> {
     witness: &'a F,
@@ -236,7 +294,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coor
         &self.presentation
     }
 
-    fn tables(&mut self) -> Option<Arc<PackedPowers>> {
+    fn tables(&self) -> Option<Arc<PackedPowers>> {
         PackedPowers::for_field(
             &self.presentation,
             self.witness,
@@ -244,7 +302,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coor
         )
     }
 
-    fn log(&mut self, tables: &PackedPowers, value: &F) -> Option<u32> {
+    fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32> {
         Some(tables.log(self.presentation.encode_u16_unchecked(value)?))
     }
 

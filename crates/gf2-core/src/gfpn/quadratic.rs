@@ -401,7 +401,7 @@ impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
         Some(crate::field::coordinates::extension(
             self,
             base,
-            |base| crate::field::extension::binomial_presentation(base, C::NON_RESIDUE, 2),
+            crate::field::coordinates::BinomialIdentity(C::NON_RESIDUE),
             |v, i| match i {
                 0 => &mut v.c0,
                 1 => &mut v.c1,

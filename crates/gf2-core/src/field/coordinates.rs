@@ -17,6 +17,15 @@ pub enum CoordinateLayout {
     FixedPrimeQuotient,
 }
 
+/// A batch converter selected from the presentation's two sources of coordinates.
+#[cfg(not(verify_lean))]
+pub enum ResolvedCoordinates<D, I> {
+    /// The carrier and its coefficients supply conversions directly.
+    Direct(D),
+    /// A coefficient uses its guaranteed [`FieldIdentity`](super::FieldIdentity) conversions.
+    FromIdentity(I),
+}
+
 /// Conversion between elements of one presentation and its prime-field digits.
 ///
 /// The identity includes the defining moduli and bases. Digits are constant
@@ -24,6 +33,19 @@ pub enum CoordinateLayout {
 /// decoding each take O(absolute degree) digit operations. A runtime carrier
 /// can additionally compare presentation identities for distinct descriptors.
 pub trait PresentationCoordinates<F> {
+    /// Selects the concrete converter for a batch. Both variants implement the
+    /// same conversions. A quotient uses the second when its coefficient field
+    /// supplies coordinates through [`FieldIdentity`](super::FieldIdentity).
+    #[cfg(not(verify_lean))]
+    fn resolve(
+        self,
+    ) -> ResolvedCoordinates<impl PresentationCoordinates<F>, impl PresentationCoordinates<F>>
+    where
+        Self: Sized,
+    {
+        ResolvedCoordinates::<Self, std::convert::Infallible>::Direct(self)
+    }
+
     /// The field presentation to which the conversions apply.
     fn field_id(&self) -> FieldId;
 
@@ -119,17 +141,61 @@ impl<F> PresentationCoordinates<F> for std::convert::Infallible {
     }
 }
 
+#[cfg(not(verify_lean))]
+pub(crate) trait ExtensionIdentity<F: PanelCarrier> {
+    fn field_id(&self, witness: &F, base: &impl PresentationCoordinates<F::Base>) -> FieldId;
+}
+
+#[cfg(not(verify_lean))]
+impl<F: PanelCarrier, I: Fn(&F) -> FieldId> ExtensionIdentity<F> for I {
+    fn field_id(&self, witness: &F, _: &impl PresentationCoordinates<F::Base>) -> FieldId {
+        self(witness)
+    }
+}
+
+#[cfg(not(verify_lean))]
+pub(crate) struct BinomialIdentity<B>(pub(crate) B);
+
+#[cfg(not(verify_lean))]
+impl<F: PanelCarrier> ExtensionIdentity<F> for BinomialIdentity<F::Base>
+where
+    F::Base: super::ConstField,
+{
+    fn field_id(&self, witness: &F, base: &impl PresentationCoordinates<F::Base>) -> FieldId {
+        super::extension::binomial_presentation(base, self.0, witness.relative_degree())
+    }
+}
+
 /// Composition in the coefficient order shared by all polynomial carriers.
 #[cfg(not(verify_lean))]
 struct ExtensionCoordinates<'a, F, B, I, M, T> {
-    witness: &'a F,
     base: B,
+    // Used only when the complete index fits u16.
+    base_radix: u32,
+    geometry: ExtensionGeometry<'a, F, I, M, T>,
+}
+
+#[cfg(not(verify_lean))]
+struct ExtensionGeometry<'a, F, I, M, T> {
+    witness: &'a F,
     identity: I,
     coefficient_mut: M,
     compatible: T,
-    // Used only when the complete index fits u16.
-    base_radix: u32,
     layout: CoordinateLayout,
+}
+
+#[cfg(not(verify_lean))]
+impl<'a, F: PanelCarrier, I, M, T> ExtensionGeometry<'a, F, I, M, T> {
+    fn over<B: PresentationCoordinates<F::Base>>(
+        self,
+        base: B,
+    ) -> ExtensionCoordinates<'a, F, B, I, M, T> {
+        ExtensionCoordinates {
+            base_radix: base.small_order().unwrap_or_default(),
+            base,
+            geometry: self,
+        }
+    }
 }
 
 #[cfg(not(verify_lean))]
@@ -137,25 +203,40 @@ impl<F, B, I, M, T> PresentationCoordinates<F> for ExtensionCoordinates<'_, F, B
 where
     F: PanelCarrier,
     B: PresentationCoordinates<F::Base>,
-    I: Fn(&B) -> FieldId,
+    I: ExtensionIdentity<F>,
     M: Fn(&mut F, usize) -> &mut F::Base,
     T: Fn(&F, &F) -> bool,
 {
+    fn resolve(
+        self,
+    ) -> ResolvedCoordinates<impl PresentationCoordinates<F>, impl PresentationCoordinates<F>> {
+        match self.base.resolve() {
+            ResolvedCoordinates::Direct(base) => {
+                ResolvedCoordinates::Direct(self.geometry.over(base))
+            }
+            ResolvedCoordinates::FromIdentity(base) => {
+                ResolvedCoordinates::FromIdentity(self.geometry.over(base))
+            }
+        }
+    }
+
     fn field_id(&self) -> FieldId {
-        (self.identity)(&self.base)
+        self.geometry
+            .identity
+            .field_id(self.geometry.witness, &self.base)
     }
     fn degree(&self) -> usize {
-        self.witness.extension_degree()
+        self.geometry.witness.extension_degree()
     }
     fn characteristic(&self) -> u64 {
         self.base.characteristic()
     }
     fn layout(&self) -> CoordinateLayout {
-        self.layout
+        self.geometry.layout
     }
 
     fn encode(&self, value: &F, digits: &mut [u64]) -> Option<()> {
-        if !(self.compatible)(self.witness, value) {
+        if !(self.geometry.compatible)(self.geometry.witness, value) {
             return None;
         }
         assert_eq!(digits.len(), self.degree());
@@ -167,7 +248,7 @@ where
 
     #[inline]
     fn encode_u16_unchecked(&self, value: &F) -> Option<u16> {
-        if !(self.compatible)(self.witness, value) {
+        if !(self.geometry.compatible)(self.geometry.witness, value) {
             return None;
         }
         let mut code = 0;
@@ -182,7 +263,8 @@ where
     fn decode(&self, value: &mut F, digits: &[u64]) {
         assert_eq!(digits.len(), self.degree());
         for (i, chunk) in digits.chunks_exact(self.base.degree()).enumerate() {
-            self.base.decode((self.coefficient_mut)(value, i), chunk);
+            self.base
+                .decode((self.geometry.coefficient_mut)(value, i), chunk);
         }
     }
 
@@ -191,7 +273,9 @@ where
         let width = self.base.degree();
         for i in 0..value.relative_degree() {
             self.base
-                .decode_residues((self.coefficient_mut)(value, i), |j| digit(i * width + j));
+                .decode_residues((self.geometry.coefficient_mut)(value, i), |j| {
+                    digit(i * width + j)
+                });
         }
     }
 }
@@ -208,19 +292,18 @@ pub(crate) fn extension<'a, F, B, I, M, T>(
 where
     F: PanelCarrier,
     B: PresentationCoordinates<F::Base> + 'a,
-    I: Fn(&B) -> FieldId + 'a,
+    I: ExtensionIdentity<F> + 'a,
     M: Fn(&mut F, usize) -> &mut F::Base + 'a,
     T: Fn(&F, &F) -> bool + 'a,
 {
-    ExtensionCoordinates {
-        base_radix: base.small_order().unwrap_or_default(),
+    ExtensionGeometry {
         witness,
-        base,
         identity,
         coefficient_mut,
         compatible,
         layout,
     }
+    .over(base)
 }
 
 /// A quotient's FieldIdentity bound supplies coordinates even for an external
@@ -245,6 +328,20 @@ struct KnownBase<'a, F, C> {
 impl<F: super::FieldIdentity, C: PresentationCoordinates<F>> PresentationCoordinates<F>
     for KnownBase<'_, F, C>
 {
+    fn resolve(
+        self,
+    ) -> ResolvedCoordinates<impl PresentationCoordinates<F>, impl PresentationCoordinates<F>> {
+        if let Some(codec) = self.direct {
+            if let ResolvedCoordinates::Direct(direct) = codec.resolve() {
+                return ResolvedCoordinates::Direct(direct);
+            }
+        }
+        ResolvedCoordinates::FromIdentity(KnownBase {
+            witness: self.witness,
+            direct: None::<std::convert::Infallible>,
+        })
+    }
+
     fn field_id(&self) -> FieldId {
         self.witness.field_id()
     }
@@ -345,5 +442,32 @@ impl<F: super::FieldIdentity, C: Fn(&F, &F) -> bool, E: Fn(&F) -> u16> Presentat
     }
     fn encode_u16_unchecked(&self, value: &F) -> Option<u16> {
         (self.compatible)(self.witness, value).then(|| (self.index)(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::field::{ConstField, FiniteField};
+    use crate::gfp::Fp;
+    use crate::gfpn::quotient::Gf9;
+
+    #[test]
+    fn quotient_base_with_only_identity_round_trips_its_indices() {
+        let witness = Gf9::one();
+        let base = KnownBase {
+            witness: &witness,
+            direct: None::<std::convert::Infallible>,
+        };
+        let ResolvedCoordinates::FromIdentity(codec) = base.resolve() else {
+            panic!("declining coefficient codec must select the identity conversion")
+        };
+        for index in 0..9 {
+            let digits = [index % 3, index / 3];
+            let mut element = witness.zero_like();
+            codec.decode(&mut element, &digits);
+            assert_eq!(element, Gf9::new(Fp::new(digits[0]), Fp::new(digits[1])));
+            assert_eq!(codec.encode_u16_unchecked(&element), Some(index as u16));
+        }
     }
 }
