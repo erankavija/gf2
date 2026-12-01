@@ -136,13 +136,6 @@ impl Grid {
         }
     }
 
-    pub(crate) fn budgets(self) -> &'static [Budget] {
-        match self {
-            Self::Frozen => Budget::ALL,
-            Self::OffGrid => &[Budget::OneCore],
-        }
-    }
-
     pub(crate) fn cells(self) -> Vec<Cell> {
         match self {
             Self::Frozen => cells(),
@@ -301,12 +294,13 @@ impl Cell {
     }
 }
 
-/// Enumerates the frozen workloads, once each, independent of CLI filters.
-pub fn cells() -> Vec<Cell> {
+type Workload = (Operation, usize, usize, Regime);
+
+const FROZEN_WORKLOADS: &[Workload] = &{
     use Operation::*;
     use Regime::*;
     // The shape of sparse-matmat's right operand is fixed at 16 columns.
-    let workloads = [
+    [
         (Gemm, 64, 64, DenseRandom),
         (Gemm, 256, 256, DenseRandom),
         (Gemm, 1024, 1024, DenseRandom),
@@ -329,33 +323,32 @@ pub fn cells() -> Vec<Cell> {
         (SparseMatmul, 4096, 4096, RowWeight(16)),
         (SparseRref, 256, 512, RowWeight(4)),
         (SparseRref, 256, 512, RowWeight(16)),
-    ];
-    workloads_for(Field::ALL, &workloads)
+    ]
+};
+
+/// Enumerates the frozen workloads, once each, independent of CLI filters.
+pub fn cells() -> Vec<Cell> {
+    workloads_for(Field::ALL, FROZEN_WORKLOADS.iter().copied())
 }
 
-/// Enumerates the off-grid workloads in their one-core budget.
+/// Enumerates the frozen workload shapes and square full-rank RREF for the off-grid fields.
 pub fn off_grid_cells() -> Vec<Cell> {
-    use Operation::*;
-    use Regime::*;
     workloads_for(
         Field::OFF_GRID,
-        &[
-            (Gemm, 64, 64, DenseRandom),
-            (Gemm, 256, 256, DenseRandom),
-            (Gemm, 1024, 1024, DenseRandom),
-            (Rref, 256, 256, FullRank),
-            (SparseMatvec, 65536, 65536, RowWeight(8)),
-        ],
+        FROZEN_WORKLOADS
+            .iter()
+            .copied()
+            .chain([(Operation::Rref, 256, 256, Regime::FullRank)]),
     )
 }
 
-fn workloads_for(fields: &[Field], workloads: &[(Operation, usize, usize, Regime)]) -> Vec<Cell> {
+fn workloads_for(fields: &[Field], workloads: impl Iterator<Item = Workload> + Clone) -> Vec<Cell> {
     fields
         .iter()
         .flat_map(|&field| {
             workloads
-                .iter()
-                .map(move |&(operation, rows, cols, regime)| Cell {
+                .clone()
+                .map(move |(operation, rows, cols, regime)| Cell {
                     field,
                     operation,
                     rows,

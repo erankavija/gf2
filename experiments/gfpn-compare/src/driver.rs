@@ -1175,9 +1175,6 @@ impl Request {
                         }
                     }
                 }
-                if !grid.budgets().contains(&budget) {
-                    return Err("off-grid workloads use the one-core budget".into());
-                }
                 Ok(Self {
                     mode: Mode::Indication,
                     grid,
@@ -1210,7 +1207,7 @@ impl Request {
                         Snapshot::parse(label.clone())?
                     },
                     selected: grid.cells(),
-                    budgets: grid.budgets().to_vec(),
+                    budgets: Budget::ALL.to_vec(),
                     deadline_s: deadline_s.unwrap_or(8 * 60 * 60),
                 })
             }

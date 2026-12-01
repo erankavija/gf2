@@ -272,6 +272,41 @@ fn window_configuration_encoding_is_pinned() {
 }
 
 #[test]
+fn off_grid_covers_frozen_workloads_and_square_full_rank_rref_in_both_budgets() {
+    let request =
+        Request::parse(&["window", "baseline", "--grid", "offgrid"].map(String::from)).unwrap();
+    let frozen = cells();
+    let expected: Vec<_> = Field::OFF_GRID
+        .iter()
+        .flat_map(|&field| {
+            frozen
+                .iter()
+                .filter(move |cell| cell.field == Field::ALL[0])
+                .map(move |cell| Cell { field, ..*cell })
+                .chain([Cell {
+                    field,
+                    operation: Operation::Rref,
+                    rows: 256,
+                    cols: 256,
+                    regime: Regime::FullRank,
+                }])
+        })
+        .collect();
+    let pairs = |cells: &[Cell], budgets: &[Budget]| {
+        let mut pairs: Vec<_> = cells
+            .iter()
+            .flat_map(|cell| budgets.iter().map(move |budget| (cell.id(), *budget)))
+            .collect();
+        pairs.sort_by_key(|(id, budget)| (id.clone(), *budget == Budget::CoreSet));
+        pairs
+    };
+    let actual = pairs(&request.selected, &request.budgets);
+    let expected = pairs(&expected, Budget::ALL);
+    assert_eq!(actual.len(), expected.len());
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn off_grid_selection_has_its_own_snapshot_and_configuration() {
     let parse = |args: &[&str]| {
         Request::parse(&args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>()).unwrap()
@@ -280,19 +315,19 @@ fn off_grid_selection_has_its_own_snapshot_and_configuration() {
     let off_grid = parse(&["window", "baseline", "--grid", "offgrid"]);
     assert_eq!(frozen.selected, cells());
     assert_eq!(off_grid.selected, crate::grid::off_grid_cells());
-    assert_eq!(off_grid.budgets, [Budget::OneCore]);
     let root = Path::new("evidence");
-    assert_ne!(
+    assert_eq!(
         frozen.snapshot.directory(root, frozen.grid),
-        off_grid.snapshot.directory(root, off_grid.grid)
+        root.join("baseline")
     );
-    let indication = parse(&["indicate", "31^6/gemm/n64"]);
+    assert_eq!(
+        off_grid.snapshot.directory(root, off_grid.grid),
+        root.join("offgrid/snapshots/baseline")
+    );
+    let indication = parse(&["indicate", "31^6/gemm/n64", "--budget", "core-set"]);
     assert_eq!(indication.grid, Grid::OffGrid);
     assert_eq!(indication.selected, [find_cell("31^6/gemm/n64").unwrap()]);
-    assert!(Request::parse(
-        &["indicate", "31^6/gemm/n64", "--budget", "core-set"].map(String::from)
-    )
-    .is_err());
+    assert_eq!(indication.budgets, [Budget::CoreSet]);
 
     let cpus = CpuSet::parse("2,4-5").unwrap();
     let frozen_config = configuration(&[], &cpus);
@@ -305,6 +340,52 @@ fn off_grid_selection_has_its_own_snapshot_and_configuration() {
         off_grid_config["grid"],
         serde_json::to_value(off_grid.selected).unwrap()
     );
+}
+
+#[test]
+fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
+    let arms_file = include_str!("../../arms.json").replace("${GF2_EXT_ROOT}", "./fixed-root");
+    let arms = arm_configs(arms_file.as_bytes()).unwrap();
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    h.identity.references.extend(arms.iter().map(|arm| {
+        (
+            arm.name.clone(),
+            ReferenceIdentity {
+                executable: BinaryIdentity {
+                    sha256: Some(Sha256Digest::of(b"present")),
+                },
+                libraries: vec![],
+            },
+        )
+    }));
+    let cpus = CpuSet::parse("2-5").unwrap();
+    for cell in Grid::OffGrid.cells() {
+        for &budget in Budget::ALL {
+            let variants = variants(Path::new("gf2"), &arms, &h.identity, budget, &cpus, cell);
+            let (gf2, references) =
+                variants.split_at(if cell.field == Field::F31D6 { 2 } else { 1 });
+            assert_eq!(gf2[0].name.0, "gf2");
+            if cell.field == Field::F31D6 {
+                assert_eq!(gf2[1].name.0, "gf2-tower");
+                assert_eq!(gf2[1].command[1..], ["--carrier", "tower"]);
+            }
+            assert!(gf2.iter().all(|variant| variant.reference.is_none()
+                && variant.workers == (budget == Budget::OneCore).then_some(1)));
+
+            let workers: &[_] = match budget {
+                Budget::OneCore => &[1],
+                Budget::CoreSet => &[1, 4],
+            };
+            assert_eq!(references.len(), arms.len() * workers.len());
+            for (arm, variants) in arms.iter().zip(references.chunks_exact(workers.len())) {
+                for (variant, &workers) in variants.iter().zip(workers) {
+                    assert_eq!(variant.reference.as_ref(), Some(&arm.name));
+                    assert_eq!(variant.workers, Some(workers));
+                    assert_eq!(variant.unavailable, None, "{} on {}", arm.name.0, cell.id());
+                }
+            }
+        }
+    }
 }
 
 #[test]
