@@ -243,11 +243,33 @@ target/release/gfpn-compare verify --grid offgrid --order 16
 
 Off-grid logs and scratch space use `<root>/offgrid/snapshots/<snapshot>/`.
 The driver offers each fixture to all installed reference configurations.
-Their `pairs` lists apply to the frozen grid. The off-grid run uses five paired
-rounds and prints each gf2 arm's ratio over the fastest verified reference
-median, the reference's name and the completed round count. The check record
-and summary include packed-power table admission and, for GEMM, the algorithm
-and base-product count from `panel_route`.
+Their `pairs` lists apply to the frozen grid.
+
+The driver applies D-12 of @/issue/47c1538f per off-grid unit, which has one
+shape. The frozen grid's `pairs` come from the same rule applied across shapes:
+a configuration is kept for an operation and field when it qualifies at the
+smallest or the largest shape. A unit sees only its own shape, so the off-grid
+selection ranks there alone, and it can keep a configuration for one shape
+that the cross-shape rule would keep for all of them, or the reverse. Each check starts with the unit deadline. Once a reference passes its
+check, later reference checks also have a wall-time bound of the larger of 3 s
+and five times the fastest verified reference check so far. The earlier deadline
+wins. A check stopped by the D-12 bound is `ineligible` with reason
+`dominated` and records its elapsed check time, the fastest check time, the
+bound, and `output_verified: false`. A failing check retains its failure
+status. An available arm that the unit deadline prevents from starting is
+`not-reached`. The bound applies only to references.
+
+The driver records the elapsed wall time of each started reference check,
+including the arm invocation and coefficient validation. A reference enters the
+timing rounds if its check ranks among the three fastest verified checks and
+took at most twice as long as the fastest verified check. Ties use configuration
+order. Other verified references are `ineligible` with reason `pruned` and
+retain their check times.
+
+The off-grid run uses five paired rounds and prints each gf2 arm's ratio over
+the fastest selected reference median, the reference's name and the completed
+round count. The check record and summary include packed-power table admission
+and, for GEMM, the algorithm and base-product count from `panel_route`.
 
 ## Reference arm protocol
 
@@ -293,8 +315,8 @@ stdout are failures. Diagnostics belong on stderr. A check uses
 `--min-sample-ms 0`; timed samples use `100`. Calls repeat until their total
 measured call time reaches the sample floor, or one call already exceeds it.
 
-Before timing, the driver creates a fixture, checks gf2's output, then checks
-every reference variant. Non-PLE outputs must match gf2's payload bytes and
+Before timing, the driver creates a fixture, checks gf2's output, then processes
+the reference checks. Non-PLE outputs must match gf2's payload bytes and
 the cell's shapes/storage; the canonical loader checks coordinates and CSR
 structure without hashing child output. A mismatch records the first differing
 file, word, field element and prime coefficient, or the differing shape/length. PLE factors can differ:
@@ -343,7 +365,7 @@ Records are JSON objects with the `event` discriminant, without a schema version
 | `event` | Members and meaning |
 |---|---|
 | `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`. |
-| `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers` and off-grid gf2 `routes`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, or `mismatch` + `location`). |
+| `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, off-grid gf2 `routes` and off-grid reference `check_elapsed`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, `mismatch` + `location`, or off-grid `not-reached`). A dominated outcome includes `dominance` with `fastest_check`, `bound`, and `output_verified`. Check durations have integer `secs` and `nanos` members. |
 | `sample` | `cell`, `budget`, `sample`: zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, optional applied `workers`. |
 | `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`. |
 | `reuse` | `cell`, `budget`, `identity`: a completed unit is reused without executing arms. |
@@ -371,8 +393,9 @@ no additional validity tokens or protocol versions.
 A window reuses only `complete: true` unit records with the same workload,
 budget and identity. Otherwise it appends a fresh measurement. A failure has a
 non-null `failure` and `complete: false`; deadline interruption can leave just
-check/sample records, which are never reused. Per-unit arrays repeat the check
-and sample events so a renderer can read completed units directly; streaming
+check/sample records, which are never reused. Off-grid check events are written
+after selection and before the timing rounds. Per-unit arrays repeat the check
+and sample events so a renderer can read completed units directly. Streaming
 events preserve progress when interruption precedes the unit record.
 
 ## Dense reference builds and verification

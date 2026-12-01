@@ -77,9 +77,7 @@ fn reference_check(
 ) -> CheckedArm {
     let mut workers = None;
     let outcome = if let Some(reason) = &variant.unavailable {
-        Check::Ineligible {
-            reason: reason.clone(),
-        }
+        Check::ineligible(reason.clone())
     } else {
         match invoke(
             variant,
@@ -90,17 +88,13 @@ fn reference_check(
             cpus,
             ChildDeadline::Wall(Instant::now() + Duration::from_secs(60)),
         ) {
-            Ok(Err(reason)) => Check::Ineligible { reason },
+            Ok(Err(reason)) => Check::ineligible(reason),
             Err(error) => Check::Failed {
                 reason: error.to_string(),
             },
             Ok(Ok(time)) => {
                 workers = time.workers;
-                match check::validate(cell, fixture, out, Some(expected)) {
-                    Ok(()) => Check::Eligible,
-                    Err(check::Problem::Mismatch(location)) => Check::Mismatch { location },
-                    Err(check::Problem::Invalid(reason)) => Check::Failed { reason },
-                }
+                Check::from_validation(check::validate(cell, fixture, out, Some(expected)))
             }
         }
     };
@@ -109,6 +103,7 @@ fn reference_check(
         outcome,
         workers,
         routes: None,
+        check_elapsed: None,
     }
 }
 
@@ -122,11 +117,7 @@ fn check_gf2(
     let (outcome, workers, routes) =
         match run_cell_with_carrier(cell, fixture, out, Some(1), Duration::ZERO, carrier) {
             Ok(time) => {
-                let outcome = match check::validate(cell, fixture, out, expected) {
-                    Ok(()) => Check::Eligible,
-                    Err(check::Problem::Mismatch(location)) => Check::Mismatch { location },
-                    Err(check::Problem::Invalid(reason)) => Check::Failed { reason },
-                };
+                let outcome = Check::from_validation(check::validate(cell, fixture, out, expected));
                 (outcome, Some(time.workers), time.routes)
             }
             Err(error) => (
@@ -142,6 +133,7 @@ fn check_gf2(
         outcome,
         workers,
         routes,
+        check_elapsed: None,
     }
 }
 
@@ -270,6 +262,7 @@ pub(super) fn main(args: &[String]) -> Result<()> {
                     arm: arm.name.clone(),
                     workers: None,
                     routes: None,
+                    check_elapsed: None,
                     outcome: Check::Failed {
                         reason: "gf2 failed its check; comparison unavailable".into(),
                     },

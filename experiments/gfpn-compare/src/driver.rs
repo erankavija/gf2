@@ -100,9 +100,42 @@ enum Mode {
 #[serde(tag = "status", rename_all = "kebab-case")]
 enum Check {
     Eligible,
-    Ineligible { reason: String },
-    Failed { reason: String },
-    Mismatch { location: String },
+    Ineligible {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dominance: Option<Dominance>,
+    },
+    Failed {
+        reason: String,
+    },
+    Mismatch {
+        location: String,
+    },
+    NotReached,
+}
+
+impl Check {
+    fn ineligible(reason: impl Into<String>) -> Self {
+        Self::Ineligible {
+            reason: reason.into(),
+            dominance: None,
+        }
+    }
+
+    fn from_validation(result: std::result::Result<(), check::Problem>) -> Self {
+        match result {
+            Ok(()) => Self::Eligible,
+            Err(check::Problem::Mismatch(location)) => Self::Mismatch { location },
+            Err(check::Problem::Invalid(reason)) => Self::Failed { reason },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Dominance {
+    fastest_check: Duration,
+    bound: Duration,
+    output_verified: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -113,6 +146,8 @@ struct CheckedArm {
     workers: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     routes: Option<Routes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_elapsed: Option<Duration>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -453,22 +488,46 @@ fn variants(
 #[derive(Clone, Copy)]
 enum ChildDeadline {
     Wall(Instant),
+    OffGridCheck(Instant),
     #[cfg(test)]
     FromStub,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CheckTimeout {
+    BeforeLaunch,
+    Running,
+}
+
+impl std::fmt::Display for CheckTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("deadline exceeded")
+    }
+}
+
+impl std::error::Error for CheckTimeout {}
+
 fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Output> {
+    let off_grid_check = matches!(deadline, ChildDeadline::OffGridCheck(_));
     let mut child = match deadline {
-        ChildDeadline::Wall(deadline) => {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or("deadline exceeded")?;
+        ChildDeadline::Wall(end) | ChildDeadline::OffGridCheck(end) => {
+            let Some(remaining) = end.checked_duration_since(Instant::now()) else {
+                return Err(if off_grid_check {
+                    CheckTimeout::BeforeLaunch.into()
+                } else {
+                    "deadline exceeded".into()
+                });
+            };
             let mut child = Command::new("timeout");
             child.args([
                 "--signal=KILL",
                 &format!("{:.6}s", remaining.as_secs_f64().max(0.000001)),
-                "taskset",
             ]);
+            if off_grid_check {
+                // Preserve command failures as exit codes, even when the arm dies by signal.
+                child.args(["sh", "-c", "\"$@\"; exit $?", "check"]);
+            }
+            child.arg("taskset");
             child
         }
         #[cfg(test)]
@@ -479,7 +538,11 @@ fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Ou
         .args(command)
         .env_remove("RAYON_NUM_THREADS")
         .output()?;
-    if matches!(deadline, ChildDeadline::Wall(end) if Instant::now() >= end)
+    if let ChildDeadline::OffGridCheck(end) = deadline {
+        if output.status.code().is_none() && Instant::now() >= end {
+            return Err(CheckTimeout::Running.into());
+        }
+    } else if matches!(deadline, ChildDeadline::Wall(end) if Instant::now() >= end)
         || matches!(output.status.code(), Some(124 | 137))
     {
         return Err("deadline exceeded".into());
@@ -579,6 +642,61 @@ fn invoke(
     }
 }
 
+struct ReferencePruning {
+    dominance_floor: Duration,
+    dominance_factor: u32,
+    max_arms: usize,
+    selection_factor: u32,
+}
+
+/// D-12 of @/issue/47c1538f, applied to each off-grid unit at its single shape.
+const D12: ReferencePruning = ReferencePruning {
+    dominance_floor: Duration::from_secs(3),
+    dominance_factor: 5,
+    max_arms: 3,
+    selection_factor: 2,
+};
+
+impl ReferencePruning {
+    fn deadline(
+        &self,
+        deadline: ChildDeadline,
+        start: Instant,
+        fastest_check: Option<Duration>,
+    ) -> (ChildDeadline, Option<Dominance>) {
+        let ChildDeadline::Wall(end) = deadline else {
+            return (deadline, None);
+        };
+        if let Some(fastest_check) = fastest_check {
+            let bound = self
+                .dominance_floor
+                .max(fastest_check.saturating_mul(self.dominance_factor));
+            if bound < end.saturating_duration_since(start) {
+                return (
+                    ChildDeadline::OffGridCheck(start + bound),
+                    Some(Dominance {
+                        fastest_check,
+                        bound,
+                        output_verified: false,
+                    }),
+                );
+            }
+        }
+        (ChildDeadline::OffGridCheck(end), None)
+    }
+
+    fn select(&self, checks: &mut [CheckedArm], completed: BTreeSet<(Duration, usize)>) {
+        if let Some(&(fastest, _)) = completed.first() {
+            let limit = fastest.saturating_mul(self.selection_factor);
+            for (rank, (elapsed, index)) in completed.into_iter().enumerate() {
+                if rank >= self.max_arms || elapsed > limit {
+                    checks[index].outcome = Check::ineligible("pruned");
+                }
+            }
+        }
+    }
+}
+
 struct Engine<'a> {
     log: &'a mut ExecutionLog,
     identity: &'a Identity,
@@ -609,7 +727,8 @@ impl Engine<'_> {
             failure: None,
             complete: false,
         };
-        let mut eligible = Vec::new();
+        let grid = Grid::for_field(cell.field);
+        let mut completed_references = BTreeSet::new();
         let mut longest: f64 = 0.;
         let mut mismatches: Vec<(ArmName, PathBuf)> = Vec::new();
         let gf2_out = workspace.join("arm-0");
@@ -617,60 +736,88 @@ impl Engine<'_> {
             let out = workspace.join(format!("arm-{index}"));
             let mut workers = None;
             let mut routes = None;
+            let mut check_elapsed = None;
+            let off_grid_reference = grid == Grid::OffGrid && variant.reference.is_some();
             let outcome = if variant.unavailable.as_deref() == Some("not-selected") {
-                Check::Ineligible {
-                    reason: "not-selected".into(),
-                }
+                Check::ineligible("not-selected")
+            } else if grid == Grid::OffGrid
+                && variant.unavailable.is_none()
+                && matches!(self.deadline, ChildDeadline::Wall(end) if Instant::now() >= end)
+            {
+                Check::NotReached
             } else if unit.failure.is_some() {
                 Check::Failed {
                     reason: "gf2 failed its check; comparison unavailable".into(),
                 }
             } else if let Some(reason) = &variant.unavailable {
-                Check::Ineligible {
-                    reason: reason.clone(),
-                }
+                Check::ineligible(reason.clone())
             } else {
-                match invoke(
-                    variant,
-                    cell,
-                    fixture,
-                    &out,
-                    0,
-                    &self.affinity,
-                    self.deadline,
-                ) {
-                    Ok(Err(reason)) => Check::Ineligible { reason },
-                    Err(error) => Check::Failed {
-                        reason: error.to_string(),
-                    },
+                let start = Instant::now();
+                let (deadline, dominance) = if grid == Grid::OffGrid {
+                    D12.deadline(
+                        self.deadline,
+                        start,
+                        completed_references
+                            .first()
+                            .filter(|_| off_grid_reference)
+                            .map(|&(elapsed, _)| elapsed),
+                    )
+                } else {
+                    (self.deadline, None)
+                };
+                let result = match invoke(variant, cell, fixture, &out, 0, &self.affinity, deadline)
+                {
+                    Ok(Err(reason)) => Ok(Check::ineligible(reason)),
+                    Err(error)
+                        if dominance.is_none()
+                            && error.downcast_ref() == Some(&CheckTimeout::BeforeLaunch) =>
+                    {
+                        Ok(Check::NotReached)
+                    }
+                    Err(error) => Err(error),
                     Ok(Ok(time)) => {
                         workers = time.workers;
                         if variant.reference.is_none() {
                             routes = time.routes;
                         }
                         longest = longest.max(time.ns_per_call);
-                        match self.validate(
+                        self.validate(
                             cell,
                             fixture,
                             &out,
-                            if index == 0 { None } else { Some(&gf2_out) },
-                        ) {
-                            Ok(()) => {
-                                eligible.push(index);
-                                Check::Eligible
-                            }
-                            Err(check::Problem::Mismatch(location)) => {
-                                if let Some(reference) = &variant.reference {
-                                    if self.validate(cell, fixture, &out, None).is_ok() {
-                                        mismatches.push((reference.clone(), out));
-                                    }
-                                }
-                                Check::Mismatch { location }
-                            }
-                            Err(check::Problem::Invalid(reason)) => Check::Failed { reason },
+                            (index != 0).then_some(gf2_out.as_path()),
+                            deadline,
+                        )
+                    }
+                };
+                let outcome = match result {
+                    Ok(outcome) => outcome,
+                    Err(error) if dominance.is_some() && error.is::<CheckTimeout>() => {
+                        Check::Ineligible {
+                            reason: "dominated".into(),
+                            dominance,
                         }
                     }
+                    Err(error) => Check::Failed {
+                        reason: error.to_string(),
+                    },
+                };
+                if off_grid_reference && outcome != Check::NotReached {
+                    let elapsed = start.elapsed();
+                    check_elapsed = Some(elapsed);
+                    if outcome == Check::Eligible {
+                        completed_references.insert((elapsed, index));
+                    }
                 }
+                if let (Check::Mismatch { .. }, Some(reference)) = (&outcome, &variant.reference) {
+                    if self
+                        .validate(cell, fixture, &out, None, deadline)
+                        .is_ok_and(|check| check == Check::Eligible)
+                    {
+                        mismatches.push((reference.clone(), out));
+                    }
+                }
+                outcome
             };
             if variant.reference.is_none() && !matches!(outcome, Check::Eligible) {
                 unit.failure
@@ -681,14 +828,33 @@ impl Engine<'_> {
                 outcome,
                 workers,
                 routes,
+                check_elapsed,
             };
-            self.log.append(&Event::Check {
-                cell,
-                budget,
-                check: checked.clone(),
-            })?;
+            if grid == Grid::Frozen {
+                self.log.append(&Event::Check {
+                    cell,
+                    budget,
+                    check: checked.clone(),
+                })?;
+            }
             unit.checks.push(checked);
         }
+        if grid == Grid::OffGrid {
+            D12.select(&mut unit.checks, completed_references);
+            for check in &unit.checks {
+                self.log.append(&Event::Check {
+                    cell,
+                    budget,
+                    check: check.clone(),
+                })?;
+            }
+        }
+        let eligible: Vec<_> = unit
+            .checks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, check)| (check.outcome == Check::Eligible).then_some(index))
+            .collect();
         let eligible_references = || {
             eligible
                 .iter()
@@ -698,13 +864,16 @@ impl Engine<'_> {
         if unit.failure.is_none() && eligible_references().next().is_none() {
             for (i, (name, out)) in mismatches.iter().enumerate() {
                 if mismatches[..i].iter().any(|(other, path)| {
-                    name != other && self.validate(cell, fixture, out, Some(path)).is_ok()
+                    name != other
+                        && self
+                            .validate(cell, fixture, out, Some(path), self.deadline)
+                            .is_ok_and(|check| check == Check::Eligible)
                 }) {
                     unit.failure = Some("gf2 disagrees with agreeing references".into());
                 }
             }
         }
-        let round_count = match Grid::for_field(cell.field) {
+        let round_count = match grid {
             Grid::Frozen => rounds(longest),
             Grid::OffGrid => 5,
         };
@@ -836,11 +1005,12 @@ fn check_worker(args: &[String]) -> Result<()> {
         [path] => Some(Path::new(path)),
         _ => return Err("invalid check arguments".into()),
     };
-    let result = match check::validate(cell, Path::new(fixture), Path::new(out), expected) {
-        Ok(()) => Check::Eligible,
-        Err(check::Problem::Mismatch(location)) => Check::Mismatch { location },
-        Err(check::Problem::Invalid(reason)) => Check::Failed { reason },
-    };
+    let result = Check::from_validation(check::validate(
+        cell,
+        Path::new(fixture),
+        Path::new(out),
+        expected,
+    ));
     serde_json::to_writer(std::io::stdout().lock(), &result)?;
     Ok(())
 }
@@ -852,42 +1022,40 @@ impl Engine<'_> {
         fixture: &Path,
         out: &Path,
         expected: Option<&Path>,
-    ) -> std::result::Result<(), check::Problem> {
+        deadline: ChildDeadline,
+    ) -> Result<Check> {
         #[cfg(test)]
         {
-            check::validate(cell, fixture, out, expected)
+            let _ = deadline;
+            Ok(Check::from_validation(check::validate(
+                cell, fixture, out, expected,
+            )))
         }
         #[cfg(not(test))]
         {
-            let run = || -> Result<Check> {
-                let mut command = vec![
-                    std::env::current_exe()?.to_string_lossy().into_owned(),
-                    "__check".into(),
-                    cell.id(),
-                    fixture.to_string_lossy().into_owned(),
-                    out.to_string_lossy().into_owned(),
-                ];
-                if let Some(expected) = expected {
-                    command.push(expected.to_string_lossy().into_owned());
-                }
-                let output = bounded(&command, &self.affinity, self.deadline)?;
-                if !output.status.success() {
-                    return Err(format!(
-                        "validation exit {}: {}",
-                        output.status,
-                        String::from_utf8_lossy(&output.stderr)
-                    )
-                    .into());
-                }
-                Ok(serde_json::from_slice(&output.stdout)?)
-            };
-            match run() {
-                Ok(Check::Eligible) => Ok(()),
-                Ok(Check::Mismatch { location }) => Err(check::Problem::Mismatch(location)),
-                Ok(Check::Failed { reason } | Check::Ineligible { reason }) => {
-                    Err(check::Problem::Invalid(reason))
-                }
-                Err(error) => Err(check::Problem::Invalid(error.to_string())),
+            let mut command = vec![
+                std::env::current_exe()?.to_string_lossy().into_owned(),
+                "__check".into(),
+                cell.id(),
+                fixture.to_string_lossy().into_owned(),
+                out.to_string_lossy().into_owned(),
+            ];
+            if let Some(expected) = expected {
+                command.push(expected.to_string_lossy().into_owned());
+            }
+            let output = bounded(&command, &self.affinity, deadline)?;
+            if !output.status.success() {
+                return Err(format!(
+                    "validation exit {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .into());
+            }
+            match serde_json::from_slice(&output.stdout)? {
+                Check::Ineligible { reason, .. } => Ok(Check::Failed { reason }),
+                Check::NotReached => Err("unexpected validation status".into()),
+                outcome => Ok(outcome),
             }
         }
     }
