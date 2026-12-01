@@ -239,15 +239,32 @@ impl Llr {
 
     /// Saturate a batch of LLRs to the range `[-max, max]`.
     ///
+    /// With SIMD enabled, batches containing a full AVX2 vector use AVX2 when
+    /// available. Shorter batches use the scalar route. NaN inputs and both
+    /// signed zeros retain their bit patterns.
+    ///
     /// # Panics
     ///
     /// Panics if `llrs` is non-empty and `max` is negative or NaN.
     pub fn saturate_batch(llrs: &[Llr], max: f32) -> Vec<Llr> {
+        #[cfg(feature = "simd")]
+        if llrs.len() >= gf2_kernels_simd::llr::AVX2_F32_LANES {
+            if let Some(avx2) = gf2_kernels_simd::llr::Avx2F32Batch::detect() {
+                return avx2.saturate(llrs, max, Self::value, Self::new);
+            }
+        }
         llrs.iter().map(|llr| llr.saturate(max)).collect()
     }
 
-    /// Applies [`Llr::hard_decision`] to each LLR.
+    /// Applies [`Llr::hard_decision`] to each LLR using the same SIMD routing as
+    /// [`Self::saturate_batch`]. Both signed zeros and NaN produce `false`.
     pub fn hard_decision_batch(llrs: &[Llr]) -> Vec<bool> {
+        #[cfg(feature = "simd")]
+        if llrs.len() >= gf2_kernels_simd::llr::AVX2_F32_LANES {
+            if let Some(avx2) = gf2_kernels_simd::llr::Avx2F32Batch::detect() {
+                return avx2.hard_decision(llrs, Self::value);
+            }
+        }
         llrs.iter().map(|llr| llr.hard_decision()).collect()
     }
 

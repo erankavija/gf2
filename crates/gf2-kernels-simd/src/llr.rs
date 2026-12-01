@@ -49,6 +49,65 @@ pub fn detect() -> Option<LlrFns> {
     detect_f32()
 }
 
+/// Number of f32 lanes in one AVX2 batch vector.
+pub const AVX2_F32_LANES: usize = 8;
+
+/// Access to the f32 batch kernels after runtime AVX2 detection.
+#[doc(hidden)]
+pub struct Avx2F32Batch(());
+
+impl Avx2F32Batch {
+    /// Returns access to the batch kernels when AVX2 is available.
+    #[inline]
+    pub fn detect() -> Option<Self> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return Some(Self(()));
+        }
+        None
+    }
+
+    /// Saturates each lane through the supplied value conversions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `inputs` is nonempty and `max` is negative or NaN.
+    #[inline]
+    pub fn saturate<T: Copy>(
+        self,
+        inputs: &[T],
+        max: f32,
+        read: impl Fn(T) -> f32,
+        write: impl Fn(f32) -> T,
+    ) -> Vec<T> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            // SAFETY: this type is constructed only after successful detection.
+            unsafe { saturate_f32_batch_avx2(inputs, max, read, write) }
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            let _ = (inputs, max, read, write);
+            unreachable!("AVX2 capability is unavailable on this architecture");
+        }
+    }
+
+    /// Compares each lane with zero through the supplied value conversion.
+    #[inline]
+    pub fn hard_decision<T: Copy>(self, inputs: &[T], read: impl Fn(T) -> f32) -> Vec<bool> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            // SAFETY: this type is constructed only after successful detection.
+            unsafe { hard_decision_f32_batch_avx2(inputs, read) }
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            let _ = (inputs, read);
+            unreachable!("AVX2 capability is unavailable on this architecture");
+        }
+    }
+}
+
 /// Attempts AVX2 saturation through safe value conversion at the slice boundary.
 ///
 /// Returns `None` when AVX2 is unavailable.
@@ -62,13 +121,7 @@ pub fn try_saturate_f32_batch<T: Copy>(
     read: impl Fn(T) -> f32,
     write: impl Fn(f32) -> T,
 ) -> Option<Vec<T>> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: runtime detection established AVX2 support.
-        return Some(unsafe { saturate_f32_batch_avx2(inputs, max, read, write) });
-    }
-    let _ = (inputs, max, read, write);
-    None
+    Some(Avx2F32Batch::detect()?.saturate(inputs, max, read, write))
 }
 
 /// Attempts AVX2 ordered comparisons with zero through safe value conversion.
@@ -79,13 +132,7 @@ pub fn try_hard_decision_f32_batch<T: Copy>(
     inputs: &[T],
     read: impl Fn(T) -> f32,
 ) -> Option<Vec<bool>> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: runtime detection established AVX2 support.
-        return Some(unsafe { hard_decision_f32_batch_avx2(inputs, read) });
-    }
-    let _ = (inputs, read);
-    None
+    Some(Avx2F32Batch::detect()?.hard_decision(inputs, read))
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -113,9 +160,10 @@ unsafe fn saturate_f32_batch_avx2<T: Copy>(
     let _ = 0.0_f32.clamp(min, max);
     let v_min = _mm256_set1_ps(min);
     let v_max = _mm256_set1_ps(max);
-    let (blocks, tail) = inputs.as_chunks::<8>();
+    let (blocks, tail) = inputs.as_chunks::<AVX2_F32_LANES>();
     let mut out = Vec::with_capacity(inputs.len());
-    let (out_blocks, out_tail) = out.spare_capacity_mut()[..inputs.len()].as_chunks_mut::<8>();
+    let (out_blocks, out_tail) =
+        out.spare_capacity_mut()[..inputs.len()].as_chunks_mut::<AVX2_F32_LANES>();
     for (block, destination) in blocks.iter().zip(out_blocks) {
         let mut lanes = block.map(&read);
         // SAFETY: the load covers exactly the eight local lanes.
@@ -145,9 +193,10 @@ unsafe fn hard_decision_f32_batch_avx2<T: Copy>(
     read: impl Fn(T) -> f32,
 ) -> Vec<bool> {
     let zero = _mm256_setzero_ps();
-    let (blocks, tail) = inputs.as_chunks::<8>();
+    let (blocks, tail) = inputs.as_chunks::<AVX2_F32_LANES>();
     let mut out = Vec::with_capacity(inputs.len());
-    let (out_blocks, out_tail) = out.spare_capacity_mut()[..inputs.len()].as_chunks_mut::<8>();
+    let (out_blocks, out_tail) =
+        out.spare_capacity_mut()[..inputs.len()].as_chunks_mut::<AVX2_F32_LANES>();
     for (block, destination) in blocks.iter().zip(out_blocks) {
         let lanes = block.map(&read);
         // SAFETY: the load covers exactly the eight local lanes.
