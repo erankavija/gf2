@@ -74,7 +74,7 @@ structure core.ops.arith.AddAssign (Self : Type _) (Rhs : Type _) where
   add_assign : Self → Rhs → Result Self
 
 /-- Trait declaration: [gf2_core::field::traits::FiniteField]
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 21:0-38:33
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 26:0-44:33
     Name pattern: [gf2_core::field::traits::FiniteField]
     Visibility: public -/
 @[rust_trait "gf2_core::field::traits::FiniteField"

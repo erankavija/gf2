@@ -1244,6 +1244,10 @@ impl<F: FieldIdentity> FieldExtension for QuotientField<F> {
 /// is reducible; see `@/inv/caller-trusted-fast-paths` for the trust model
 /// [`ConstQuotient::extension_unchecked`] applies instead.
 ///
+/// The configuration is `'static` because its carrier is a [`FiniteField`]; a
+/// modulus chosen at run time belongs in [`QuotientElement`], whose elements
+/// share their parameters through an `Arc`.
+///
 /// # Examples
 ///
 /// ```
@@ -1261,7 +1265,7 @@ impl<F: FieldIdentity> FieldExtension for QuotientField<F> {
 /// assert_eq!(ConstQuotient::<4, Gf16>::extension()?.ext_order(), Some(16));
 /// # Ok::<(), gf2_core::field::FieldError>(())
 /// ```
-pub trait ConstQuotientConfig<const R: usize> {
+pub trait ConstQuotientConfig<const R: usize>: 'static {
     /// The base field $B$, itself a compile-time carrier with an identity.
     type BaseField: ConstField + FieldIdentity;
 

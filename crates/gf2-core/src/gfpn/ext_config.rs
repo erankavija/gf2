@@ -12,11 +12,14 @@ use crate::field::ConstField;
 /// giving the irreducible polynomial x³ − β.
 ///
 /// The associated `BaseField` must implement [`ConstField`] so that extension
-/// types can themselves implement `ConstField` for nested towers. The trait
-/// has no `'static` supertrait bound: extension element types only store
-/// base-field coefficients, and code that needs a static config can add that
-/// bound locally.
-pub trait ExtConfig {
+/// types can themselves implement `ConstField` for nested towers. The
+/// configuration is `'static` because its carriers are [`FiniteField`]s; a
+/// non-residue chosen at run time belongs in a run-time quotient such as
+/// [`QuotientElement`](crate::gfpn::QuotientElement), which shares its
+/// parameters through an `Arc`.
+///
+/// [`FiniteField`]: crate::field::FiniteField
+pub trait ExtConfig: 'static {
     /// The base field being extended.
     ///
     /// Only [`ConstField`] is required at the algebra layer. The

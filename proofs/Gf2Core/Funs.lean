@@ -4912,7 +4912,7 @@ def
 }
 
 /-- [gf2_core::gfpn::ext_config::ExtConfig::mul_by_non_residue]:
-    Source: 'crates/gf2-core/src/gfpn/ext_config.rs', lines 53:4-62:5
+    Source: 'crates/gf2-core/src/gfpn/ext_config.rs', lines 56:4-65:5
     Visibility: public -/
 @[trait_default]
 def gfpn.ext_config.ExtConfig.mul_by_non_residue.default
