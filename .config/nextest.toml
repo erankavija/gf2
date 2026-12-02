@@ -58,10 +58,9 @@ slow-timeout = { period = "20s", terminate-after = 1 }
 # using the same wrapper and host-wide flock. `cargo test` takes no lock.
 #
 # `slow-serial` is the nightly analogue for CPU-bound heavy tests (see
-# [profile.slow] below): the sim MODCOD sweeps and the n=28/32 permanent
-# cross-checks each want the whole machine, and nextest's default parallelism
-# can make them contend with each other and their own rayon pools. The two
-# groups never overlap on a single test.
+# [profile.slow] below): each wants the whole machine, and nextest's default
+# parallelism can make them contend with each other and their own rayon pools.
+# The two groups never overlap on a single test.
 [test-groups]
 gpu-serial = { max-threads = 1 }
 slow-serial = { max-threads = 1 }
@@ -163,9 +162,9 @@ test-group = 'gpu-serial'
 slow-timeout = { period = "600s", terminate-after = 1 }
 fail-fast = false
 
-# CPU-bound sim sweeps and permanent cross-checks want the whole machine for
-# the duration of one test: each drives its own rayon pool (up to 24 workers),
-# so running several at once oversubscribes the runner several times over.
+# CPU-bound slow tests that each drive their own rayon pool want the whole
+# machine for the duration of one test: running several at once oversubscribes
+# the runner several times over and pushes them past the slow-timeout.
 # GPU legs stay in the inherited `gpu-serial` group, which holds the host-wide
 # GPU lock; a GPU leg can run beside one of these sweeps.
 [[profile.slow.overrides]]
@@ -178,6 +177,7 @@ filter = '''
     or (package(gf2-algebra) and (
         test(test_simd_vs_scalar_n32) or test(test_parallel_cross_check_n28)
     ))
+    or (package(gf2-coding) and binary(dvb_t2_density_evolution))
 '''
 test-group = 'slow-serial'
 

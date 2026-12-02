@@ -1,6 +1,16 @@
 # gf2
 
-[![CI](https://github.com/erankavija/gf2/workflows/CI/badge.svg)](https://github.com/erankavija/gf2/actions)
+[![CI](https://github.com/erankavija/gf2/actions/workflows/ci.yml/badge.svg)](https://github.com/erankavija/gf2/actions/workflows/ci.yml)
+[![Slow tests (nightly)](https://github.com/erankavija/gf2/actions/workflows/ci-slow.yml/badge.svg)](https://github.com/erankavija/gf2/actions/workflows/ci-slow.yml)
+[![gf2-core coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-core.svg)](https://github.com/erankavija/gf2/actions)
+[![gf2-coding coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-coding.svg)](https://github.com/erankavija/gf2/actions)
+[![gf2-algebra coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-algebra.svg)](https://github.com/erankavija/gf2/actions)
+[![gf2-sim coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-sim.svg)](https://github.com/erankavija/gf2/actions)
+[![gf2-kernels-simd coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-kernels-simd.svg)](https://github.com/erankavija/gf2/actions)
+[![gf2-stats coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/gf2-stats.svg)](https://github.com/erankavija/gf2/actions)
+[![workspace coverage](https://raw.githubusercontent.com/erankavija/gf2/badges/workspace.svg)](https://github.com/erankavija/gf2/actions)
+[![MSRV](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Ferankavija%2Fgf2%2Fmain%2Fcrates%2Fgf2-core%2FCargo.toml&query=%24.package%5B%27rust-version%27%5D&label=MSRV)](crates/gf2-core/Cargo.toml)
+[![License](https://img.shields.io/github/license/erankavija/gf2)](LICENSE-MIT)
 
 gf2 is a Rust workspace for research in finite-field computing and coding
 theory. It aims to pair composable APIs with correctness evidence from
