@@ -18,8 +18,14 @@ pub enum PlePanelLane {
 ///
 /// Provides arithmetic operations, identity elements, and a wide accumulator type
 /// for delayed-reduction dot products.
+///
+/// Elements are `'static`, so per-thread retained workspaces can hold any field's
+/// matrices; a field defined at run time owns or shares its tables, as
+/// [`QuotientElement`](crate::gfpn::QuotientElement) shares its parameters
+/// through an `Arc`, instead of borrowing them.
 pub trait FiniteField:
     Sized
+    + 'static
     + Clone
     + PartialEq
     + Eq
