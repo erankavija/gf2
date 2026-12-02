@@ -52,7 +52,7 @@ SVGEOF
 }
 
 COVERAGE_DATA=$(python3 -c "
-import json, sys
+import json, re, sys
 from collections import defaultdict
 
 data = json.load(open(sys.argv[1]))
@@ -64,14 +64,14 @@ data = json.load(open(sys.argv[1]))
 # --ignore-filename-regex in the CI 'Generate coverage data' step (see that step
 # for the full rationale). No duplicate filtering is needed here; the remaining
 # files[] entries are library code.
+# One badge per library crate under crates/ that the run measured; a crate
+# outside the workspace build (gf2-kernels-hip) has no files here.
 crates = defaultdict(lambda: [0, 0])
 for f in data['data'][0]['files']:
-    # gf2-kernels-hip is intentionally absent: it is feature-gated out of the
-    # default workspace and needs a GPU/ROCm device CI runners don't have.
-    for name in ['gf2-core', 'gf2-coding', 'gf2-algebra', 'gf2-sim', 'gf2-kernels-simd']:
-        if '/crates/' + name + '/' in f['filename']:
-            crates[name][0] += f['summary']['lines']['covered']
-            crates[name][1] += f['summary']['lines']['count']
+    match = re.search(r'/crates/([^/]+)/', f['filename'])
+    if match:
+        crates[match.group(1)][0] += f['summary']['lines']['covered']
+        crates[match.group(1)][1] += f['summary']['lines']['count']
 
 for name in sorted(crates):
     cov, total = crates[name]
