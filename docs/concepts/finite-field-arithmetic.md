@@ -197,13 +197,30 @@ with coefficients in $\{0, 1, -1\}$ using sums and differences and write
 the reconstructed elements directly.
 [`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
 
-For a prime base, the characteristic, product shape and detected kernels
-determine $L$. For Montgomery primes outside the packed prime kernels,
-the exact three-digit AVX2/FMA product requires the prime and inner
-dimension to meet its exactness bounds. By default it also requires a full
-register tile and the smaller operand to fill at least private L2, with
-equality excluded when concurrent work spans multiple waves. The portable
-integer register block serves the remaining shapes. With `parallel` and a
+For a prime base, the characteristic, product shape and available kernels
+determine the route. For balanced digits let $b$ be the bit length of
+$p-1$ and $s$ the largest positive width with $k 2^{2s} \le 2^{53}$.
+
+| Prime field | GEMM route |
+|---|---|
+| $p=2$ | Bitwise field arithmetic |
+| $3 \le p \le 251$ | Byte lanes, with an f32 cascade for wide outputs at 251 by default |
+| $251 < p < 2^{16}$ | u16 panel or f64 cascade for wide outputs, with $k_c(p-1)^2 \le 2^{53}$ per cascade chunk |
+| $p=2^{31}-1$ | Mersenne31 row-major strips or transposed dots |
+| Other canonical Mersenne and Proth primes, and `GoldilocksFp` | Canonical field arithmetic |
+| Other Montgomery primes above $2^{16}$ | Exact binary64 products on AVX2/FMA, or a portable integer block |
+
+The digit route uses $D=\lceil b/s\rceil$ digits. One product per digit
+and one per unordered pair give $D(D+1)/2$ products, hence one, three, six
+and ten products for the first four bands. Each digit has magnitude at
+most $2^{s-1}$, so a pair sum fits the exact signed-dot bound. By default
+a full register tile must fit the output and the smaller operand must fill
+at least private L2 at eight bytes per packed coefficient. Equality requires
+that concurrent work fit in one wave. `MontgomeryGemm` exposes the route,
+footprint cutoff, tile, panel group and digit width.
+[`gfp::simd_ops::prime_gemm_route`](../../crates/gf2-core/src/gfp/simd_ops.rs)
+
+With `parallel` and a
 base kernel that supports concurrent panel products, independent products
 can use the calling Rayon pool. Recursive Karatsuba batches also require
 at least one vector chunk of work per base element that fits in private L2,

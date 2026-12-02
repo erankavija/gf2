@@ -610,7 +610,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     }
 
     /// Dispatches to the Mersenne31, byte-lane or medium-prime kernels first.
-    /// Other Montgomery products use six exact binary64 digit products on
+    /// Other Montgomery products use exact binary64 digit products on
     /// eligible AVX2/FMA shapes, or the portable blocked integer product.
     /// [`crate::tuning::MontgomeryGemm`] controls wide-product selection.
     /// Returns false when the selected backend declines the shape or storage.
@@ -649,11 +649,11 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[inline]
     fn gemm_capability(m: usize, k: usize, n: usize) -> crate::field::panel_gemm::GemmCapability {
         #[cfg(feature = "simd")]
-        if block_gemm::three_digit_plan::<P>(m, k, n).is_some() {
+        if let Some(plan) = block_gemm::digit_plan::<P>(m, k, n) {
             return crate::field::panel_gemm::GemmCapability {
                 classical: true,
                 panels: false,
-                lane_width: simd_ops::PrimeGemmRoute::ThreeDigit.lane_width(),
+                lane_width: plan.route().lane_width(),
             };
         }
         crate::field::panel_gemm::GemmCapability {

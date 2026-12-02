@@ -89,14 +89,11 @@ fn medium_primes_take_the_f64_cascade_from_the_conservative_column_bound() {
 }
 
 #[test]
-fn primes_outside_both_eligibility_windows_reach_no_dispatcher_arm() {
+fn a_single_row_outside_the_packed_prime_windows_defers() {
     let wide = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols() + 512;
 
-    // `fp_small_enabled` covers `3 ..= 251` and `fp_medium_eligible` covers
-    // `252 .. 65536`; a prime outside both reaches neither dispatcher, whose
-    // eligibility gate runs before any window predicate.
     assert_eq!(
-        prime_gemm_route::<65537>(M, K, wide),
+        prime_gemm_route::<65537>(1, K, wide),
         PrimeGemmRoute::Deferred
     );
     assert_eq!(prime_gemm_route::<2>(M, K, wide), PrimeGemmRoute::Deferred);
@@ -120,29 +117,34 @@ fn a_degenerate_shape_reaches_no_dispatcher_arm() {
 
 #[test]
 fn wide_montgomery_dispatch_obeys_l2_and_exactness() {
-    const P: u64 = (1 << 62) - 57;
-    let k = 2048;
-    let rows = gf2_core::tuning::host_caches().l2.div_ceil(8 * k).max(4);
-    let cols = rows.max(12);
-    let route = prime_gemm_route::<P>(rows, k, cols);
-    assert_eq!(
-        route,
-        if gf2_kernels_simd::fp_medium_f64::detect().is_some() {
-            PrimeGemmRoute::ThreeDigit
-        } else {
+    fn check<const P: u64>(k: usize, digits: usize) {
+        let (mr, nr) = gf2_core::tuning::MontgomeryGemm::default().tile.shape();
+        let rows = gf2_core::tuning::host_caches().l2.div_ceil(8 * k).max(mr);
+        let cols = rows.max(nr);
+        let route = prime_gemm_route::<P>(rows, k, cols);
+        assert_eq!(
+            route,
+            if gf2_kernels_simd::fp_medium_f64::detect().is_some() {
+                PrimeGemmRoute::Digits(digits)
+            } else {
+                PrimeGemmRoute::Deferred
+            },
+            "Fp<{P}> at {rows}×{k}×{cols}"
+        );
+        assert_eq!(
+            prime_gemm_route::<P>(rows - 1, k, cols),
             PrimeGemmRoute::Deferred
-        }
-    );
-    assert_eq!(
-        prime_gemm_route::<P>(rows - 1, k, cols),
-        PrimeGemmRoute::Deferred
-    );
-    assert_eq!(
-        prime_gemm_route::<P>(rows, k, cols - 1),
-        PrimeGemmRoute::Deferred
-    );
-    assert_eq!(
-        prime_gemm_route::<P>(rows, k + 1, cols),
-        PrimeGemmRoute::Deferred
-    );
+        );
+        assert_eq!(
+            prime_gemm_route::<P>(rows, k, cols - 1),
+            PrimeGemmRoute::Deferred
+        );
+    }
+
+    check::<65_537>(256, 1);
+    check::<16_777_213>(256, 2);
+    check::<2_147_483_629>(1024, 2);
+    check::<4_294_967_291>(1024, 2);
+    check::<{ (1 << 62) - 57 }>(2048, 3);
+    check::<{ (1 << 63) - 25 }>(2049, 4);
 }

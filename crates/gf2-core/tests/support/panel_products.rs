@@ -36,7 +36,6 @@ pub fn install_wide(route: gf2_core::tuning::MontgomeryGemmRoute) {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     selectors.gemm = selectors.gemm.with_montgomery(MontgomeryGemm {
         route,
-        digit_width: 21.try_into().ok(),
         ..Default::default()
     });
     tuning::install(crate::support::prepared_core(CoreTuning::from_selectors(

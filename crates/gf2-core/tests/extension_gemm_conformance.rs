@@ -2021,7 +2021,7 @@ fn wide_extension_cases() {
             let route = prime_gemm_route::<P62>(3, 7, 5);
             assert_eq!(
                 last_executed_prime_gemm_route(),
-                (route == PrimeGemmRoute::ThreeDigit).then_some(route)
+                (route == PrimeGemmRoute::Digits(3)).then_some(route)
             );
         }
         algorithm_conformance(QuadraticExt::<WideTower>::zero(), |s| {
@@ -2044,7 +2044,14 @@ fn wide_extension_cases() {
     check();
 }
 
-fn wide_base_dispatch(three_digit: bool) {
+fn wide_base_dispatch(force_digits: bool) {
+    prime_gemm_boundaries::<65_537>();
+    prime_gemm_boundaries::<16_777_213>();
+    prime_gemm_boundaries::<2_147_483_629>();
+    prime_gemm_boundaries::<4_294_967_291>();
+    prime_gemm_boundaries::<P62>();
+    prime_gemm_boundaries::<{ (1 << 63) - 25 }>();
+
     type F = Fp<P62>;
     let half = 1 << 20;
     let pair_tie = (half - 1) * (2 * half) + half;
@@ -2074,20 +2081,20 @@ fn wide_base_dispatch(three_digit: bool) {
         );
         let accelerated = cfg!(feature = "simd")
             && gf2_kernels_simd::fp_medium_f64::detect().is_some()
-            && three_digit
-            && k <= 2048;
+            && force_digits;
         assert_eq!(F::gemm_capability(1, k, b.cols()).classical, accelerated);
         #[cfg(feature = "simd")]
         {
             use gf2_core::gfp::simd_ops::{
                 last_executed_prime_gemm_route, prime_gemm_route, PrimeGemmRoute,
             };
+            let route = PrimeGemmRoute::Digits(if k > 2048 { 4 } else { 3 });
             assert_eq!(
                 last_executed_prime_gemm_route(),
-                accelerated.then_some(PrimeGemmRoute::ThreeDigit)
+                accelerated.then_some(route)
             );
             assert_eq!(
-                prime_gemm_route::<P62>(1, k, b.cols()) == PrimeGemmRoute::ThreeDigit,
+                prime_gemm_route::<P62>(1, k, b.cols()) == route,
                 accelerated
             );
         }
@@ -2156,10 +2163,10 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
             assert_eq!(gemm(&a, &b), expected_product);
             assert_eq!(
                 last_executed_prime_gemm_route(),
-                standalone_exact.then_some(PrimeGemmRoute::ThreeDigit)
+                standalone_exact.then_some(PrimeGemmRoute::Digits(3))
             );
             assert_eq!(
-                prime_gemm_route::<P62>(a.rows(), k, n) == PrimeGemmRoute::ThreeDigit,
+                prime_gemm_route::<P62>(a.rows(), k, n) == PrimeGemmRoute::Digits(3),
                 standalone_exact
             );
             assert_eq!(
@@ -2177,12 +2184,12 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
             );
             assert_eq!(
                 last_executed_prime_gemm_route(),
-                batch_exact.then_some(PrimeGemmRoute::ThreeDigit),
+                batch_exact.then_some(PrimeGemmRoute::Digits(3)),
                 "{workers} workers, {pairs} pairs, {n} columns with equality at {side}"
             );
             pool.broadcast(|_| {
                 assert_eq!(
-                    prime_gemm_route::<P62>(a.rows(), k, n) == PrimeGemmRoute::ThreeDigit,
+                    prime_gemm_route::<P62>(a.rows(), k, n) == PrimeGemmRoute::Digits(3),
                     standalone_exact
                 );
             });
@@ -2285,30 +2292,30 @@ support::fresh_tuning_test!(
         #[cfg(all(feature = "simd", feature = "parallel"))]
         wide_batch_dispatch(true);
     },
-    forced_three_digit_quadratic_boundaries,
+    forced_digit_quadratic_boundaries,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
         montgomery_prime_base_matches_generic();
     },
-    forced_three_digit_quartic_boundaries,
+    forced_digit_quartic_boundaries,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
         recursive_karatsuba_degree_matches_generic();
     },
-    forced_three_digit_panel_products,
+    forced_digit_panel_products,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
         wide_base_dispatch(true);
         wide_extension_cases();
     },
-    forced_three_digit_wide_tower_boundaries,
+    forced_digit_wide_tower_boundaries,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
         wide_tower_boundaries();
     },
-    forced_three_digit_wide_quotient_boundaries,
+    forced_digit_wide_quotient_boundaries,
     {
-        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::ThreeDigit);
+        panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
         wide_quotient_boundaries();
     },
     forced_integer_panel_products,

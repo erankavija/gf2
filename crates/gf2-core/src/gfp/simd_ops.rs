@@ -741,7 +741,7 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
 
         PrimeGemmRoute::F64Cascade
         | PrimeGemmRoute::U16Panel
-        | PrimeGemmRoute::ThreeDigit
+        | PrimeGemmRoute::Digits(_)
         | PrimeGemmRoute::Mersenne31RowMajor
         | PrimeGemmRoute::Mersenne31Dot
         | PrimeGemmRoute::Deferred => false,
@@ -1392,9 +1392,6 @@ const fn select_f64_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
 }
 
 /// The arm the prime-field GEMM dispatchers run for one cell.
-///
-/// Covers the small- and medium-prime arms and the three-digit Montgomery arm.
-/// Mersenne31 has a separate dispatcher.
 #[cfg(feature = "simd")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrimeGemmRoute {
@@ -1415,8 +1412,8 @@ pub enum PrimeGemmRoute {
     ByteLaneBaseline,
     /// The u16 panel kernel, the medium-prime baseline.
     U16Panel,
-    /// Six exact binary64 products on balanced Montgomery digits.
-    ThreeDigit,
+    /// Exact binary64 products of the reported number of balanced Montgomery digits.
+    Digits(usize),
     /// AVX2 Mersenne31 product using row-major packed strips.
     Mersenne31RowMajor,
     /// AVX2 Mersenne31 per-cell dot products against the transposed right operand.
@@ -1435,7 +1432,7 @@ impl PrimeGemmRoute {
     pub fn lane_width(self) -> usize {
         match self {
             Self::F32CascadeTabled | Self::F32CascadeDirect => 32 / 4,
-            Self::F64Cascade | Self::ThreeDigit => 32 / 8,
+            Self::F64Cascade | Self::Digits(_) => 32 / 8,
             Self::U8Panel | Self::ByteLaneBaseline => 32,
             Self::U16Panel => 32 / 2,
             Self::Mersenne31RowMajor | Self::Mersenne31Dot => M31_GEMM_STRIP,
@@ -1511,10 +1508,20 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 /// Reports the prime-field GEMM arm for the field `Fp<P>` at output shape
 /// `m × n` with inner dimension `k`.
 ///
-/// Uses the execution selectors for the small-, medium-, Mersenne31 and
-/// Montgomery-prime kernels. The small and medium windows are baked at
-/// compile time. GF(251), Mersenne31 and wide Montgomery products also use
-/// the installed GEMM tuning and detected ISA.
+/// | Prime band | Default route on a supported host |
+/// |---|---|
+/// | 2 | Bitwise field arithmetic (deferred) |
+/// | 3 through 251 | Byte lanes, f32 cascade on wide outputs at 251 |
+/// | 252 through 65535 | u16 panel, f64 cascade on wide outputs |
+/// | Mersenne31 | Row-major strips or transposed dots |
+/// | Other canonical Mersenne and Proth primes | Canonical field arithmetic (deferred) |
+/// | Other Montgomery primes above 65536 | `Digits(D)` on admitted shapes, otherwise the portable integer block (deferred) |
+///
+/// `GoldilocksFp` has its own canonical carrier. The small and medium windows
+/// use baked bounds. For the Montgomery route, `D = ceil(bit_length(P−1)/s)`
+/// and `k · 2^(2s) ≤ 2^53`. One through four digits take one, three, six
+/// and ten exact products. AVX2/FMA, a full register tile and the private
+/// L2 footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
@@ -1528,10 +1535,10 @@ pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemm
     }
     let route = prime_gemm_select::<P>(m, k, n);
     #[cfg(not(verify_lean))]
-    if route == PrimeGemmRoute::Deferred
-        && super::block_gemm::three_digit_plan::<P>(m, k, n).is_some()
-    {
-        return PrimeGemmRoute::ThreeDigit;
+    if route == PrimeGemmRoute::Deferred {
+        if let Some(plan) = super::block_gemm::digit_plan::<P>(m, k, n) {
+            return plan.route();
+        }
     }
     route
 }
@@ -1564,7 +1571,7 @@ pub fn prime_gemm_k_chunk_cap(route: PrimeGemmRoute) -> Option<usize> {
         PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
         | PrimeGemmRoute::U16Panel
-        | PrimeGemmRoute::ThreeDigit
+        | PrimeGemmRoute::Digits(_)
         | PrimeGemmRoute::Mersenne31RowMajor
         | PrimeGemmRoute::Mersenne31Dot
         | PrimeGemmRoute::Deferred => None,
@@ -1591,9 +1598,9 @@ pub(super) fn record_executed_prime_gemm_route(route: PrimeGemmRoute) {
         PrimeGemmRoute::ByteLaneBaseline => 4,
         PrimeGemmRoute::U16Panel => 5,
         PrimeGemmRoute::Deferred => 6,
-        PrimeGemmRoute::ThreeDigit => 7,
-        PrimeGemmRoute::Mersenne31RowMajor => 8,
-        PrimeGemmRoute::Mersenne31Dot => 9,
+        PrimeGemmRoute::Digits(d) => 8 + d,
+        PrimeGemmRoute::Mersenne31RowMajor => 7,
+        PrimeGemmRoute::Mersenne31Dot => 8,
     };
     LAST_EXECUTED_PRIME_GEMM_ROUTE.store(encoded, Ordering::Relaxed);
 }
@@ -1621,10 +1628,10 @@ pub fn last_executed_prime_gemm_route() -> Option<PrimeGemmRoute> {
         4 => Some(PrimeGemmRoute::ByteLaneBaseline),
         5 => Some(PrimeGemmRoute::U16Panel),
         6 => Some(PrimeGemmRoute::Deferred),
-        7 => Some(PrimeGemmRoute::ThreeDigit),
-        8 => Some(PrimeGemmRoute::Mersenne31RowMajor),
-        9 => Some(PrimeGemmRoute::Mersenne31Dot),
-        _ => None,
+        7 => Some(PrimeGemmRoute::Mersenne31RowMajor),
+        8 => Some(PrimeGemmRoute::Mersenne31Dot),
+        usize::MAX => None,
+        encoded => Some(PrimeGemmRoute::Digits(encoded - 8)),
     }
 }
 
@@ -1699,7 +1706,7 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
         | PrimeGemmRoute::F32CascadeDirect
         | PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
-        | PrimeGemmRoute::ThreeDigit
+        | PrimeGemmRoute::Digits(_)
         | PrimeGemmRoute::Mersenne31RowMajor
         | PrimeGemmRoute::Mersenne31Dot
         | PrimeGemmRoute::Deferred => false,
