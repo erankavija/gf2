@@ -84,8 +84,9 @@ class FreshExtractionTests(unittest.TestCase):
                 "out = Path(sys.argv[sys.argv.index('-dest') + 1])\n"
                 "for name in ('Types', 'Funs', 'FunsExternal_Template', 'TypesExternal_Template'):\n"
                 "    (out / (name + '.lean')).write_text('fresh')\n"
-                "if out.name == 'Gf2Algebra' and os.environ.get('EXTRA_GENERATED_FILE'):\n"
-                "    (out / 'New.lean').write_text('fresh')\n"
+                "extra = os.environ.get('EXTRA_GENERATED_FILE')\n"
+                "if out.name == 'Gf2Algebra' and extra:\n"
+                "    (out / extra).write_text('fresh')\n"
             )
             aeneas.chmod(0o755)
             for crate in ("Gf2Core", "Gf2Algebra"):
@@ -110,10 +111,11 @@ class FreshExtractionTests(unittest.TestCase):
 
             git("init", "-q")
             commit()
-            result = verify(EXTRA_GENERATED_FILE="1")
+            extra = stale.with_name("New.lean")
+            result = verify(EXTRA_GENERATED_FILE=extra.name)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("proofs/Gf2Algebra/Funs.lean", result.stderr)
-            self.assertIn("proofs/Gf2Algebra/New.lean", result.stderr)
+            self.assertIn(extra.relative_to(root).as_posix(), result.stderr)
             self.assertIn("./scripts/verify-lean.sh --regenerate", result.stderr)
             self.assertEqual(stale.read_text(), "stale")
             self.assertNotIn("Lake ran", result.stdout)
