@@ -504,8 +504,8 @@ enum ChildDeadline {
 }
 
 impl ChildDeadline {
-    fn unit_deadline_reached(self) -> bool {
-        matches!(self, Self::Wall(end) if Instant::now() >= end)
+    fn unit_deadline_reached(self, now: Instant) -> bool {
+        matches!(self, Self::Wall(end) if now >= end)
     }
 }
 
@@ -758,6 +758,26 @@ impl Engine<'_> {
         fixture: &Path,
         workspace: &Path,
     ) -> Result<Unit> {
+        self.measure_with(cell, budget, fixture, workspace, Instant::now, invoke)
+    }
+
+    fn measure_with(
+        &mut self,
+        cell: Cell,
+        budget: Budget,
+        fixture: &Path,
+        workspace: &Path,
+        now: impl Fn() -> Instant,
+        mut invoke: impl FnMut(
+            &Variant,
+            Cell,
+            &Path,
+            &Path,
+            u64,
+            &str,
+            ChildDeadline,
+        ) -> Result<std::result::Result<Measurement, String>>,
+    ) -> Result<Unit> {
         let mut unit = Unit {
             cell,
             budget,
@@ -782,7 +802,7 @@ impl Engine<'_> {
         let mut pass_count = 1;
         loop {
             let Some(index) = pending.pop_front() else {
-                if deferred.is_empty() || self.deadline.unit_deadline_reached() {
+                if deferred.is_empty() || self.deadline.unit_deadline_reached(now()) {
                     break;
                 }
                 std::mem::swap(&mut pending, &mut deferred);
@@ -793,7 +813,7 @@ impl Engine<'_> {
                 continue;
             };
             let retrying = index < unit.checks.len();
-            if retrying && self.deadline.unit_deadline_reached() {
+            if retrying && self.deadline.unit_deadline_reached(now()) {
                 break;
             }
             let variant = &self.variants[index];
@@ -806,7 +826,7 @@ impl Engine<'_> {
                 Check::ineligible("not-selected")
             } else if grid == Grid::OffGrid
                 && variant.unavailable.is_none()
-                && self.deadline.unit_deadline_reached()
+                && self.deadline.unit_deadline_reached(now())
             {
                 Check::NotReached
             } else if unit.failure.is_some() {
@@ -816,7 +836,7 @@ impl Engine<'_> {
             } else if let Some(reason) = &variant.unavailable {
                 Check::ineligible(reason.clone())
             } else {
-                let start = Instant::now();
+                let start = now();
                 let (deadline, limit) = if off_grid_reference {
                     let limit = completed_references.first().map_or(
                         ReferenceLimit::Provisional {
@@ -865,7 +885,7 @@ impl Engine<'_> {
                         },
                     },
                 };
-                let elapsed = start.elapsed();
+                let elapsed = now().duration_since(start);
                 if off_grid_reference && outcome != Check::NotReached {
                     check_elapsed = Some(elapsed);
                     if outcome == Check::Eligible {
@@ -913,7 +933,7 @@ impl Engine<'_> {
             }
         }
         if grid == Grid::OffGrid {
-            if completed_references.is_empty() && self.deadline.unit_deadline_reached() {
+            if completed_references.is_empty() && self.deadline.unit_deadline_reached(now()) {
                 unit.failure.get_or_insert_with(|| {
                     "deadline exceeded before any reference check completed".into()
                 });

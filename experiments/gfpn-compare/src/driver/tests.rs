@@ -449,36 +449,102 @@ fn check_elapsed(record: &serde_json::Value) -> Duration {
 #[test]
 fn off_grid_defers_slow_first_reference_then_rechecks_it_under_d12() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
-    let mut tower = h.stub("gf2-tower", "sleep-0.75", &[1]);
+    let mut tower = h.stub("gf2-tower", "good", &[1]);
     tower.reference = None;
-    let arms = vec![
-        h.stub("gf2", "sleep-1.6", &[1]),
+    let variants = vec![
+        h.stub("gf2", "good", &[1]),
         tower,
-        h.stub("slow-first", "sleep-30,30", &[1]),
+        h.stub("slow-first", "good", &[1]),
         h.stub("fast", "good", &[2]),
     ];
-    let unit = h.measure_with_deadline(
-        arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(12)),
+    let clock = std::cell::Cell::new(Instant::now());
+    let mut check_order = Vec::new();
+    let unit = Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Window,
+        deadline: ChildDeadline::Wall(clock.get() + Duration::from_secs(12)),
+        minimum_ms: 0,
+    }
+    .measure_with(
+        h.cell,
+        Budget::OneCore,
+        &h.fixture,
+        h.root.path(),
+        || clock.get(),
+        |variant, cell, fixture, out, minimum, cpus, deadline| {
+            let start = clock.get();
+            let (end, elapsed) = match deadline {
+                ChildDeadline::OffGridCheck(end) => {
+                    check_order.push(variant.name.0.clone());
+                    let millis = match variant.name.0.as_str() {
+                        "gf2" => 1600,
+                        "gf2-tower" => 750,
+                        "slow-first" => 30_000,
+                        "fast" => 100,
+                        _ => unreachable!(),
+                    };
+                    (end, Duration::from_millis(millis))
+                }
+                ChildDeadline::Wall(end) => (end, Duration::from_millis(1)),
+                ChildDeadline::FromStub => unreachable!(),
+            };
+            if start + elapsed >= end {
+                clock.set(end);
+                return Err(CheckTimeout::Running.into());
+            }
+            clock.set(start + elapsed);
+            invoke(
+                variant,
+                cell,
+                fixture,
+                out,
+                minimum,
+                cpus,
+                ChildDeadline::FromStub,
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        check_order,
+        ["gf2", "gf2-tower", "slow-first", "fast", "slow-first"]
     );
     assert!(unit.complete, "{unit:?}");
     assert_eq!(unit.denominator_arm, Some(ArmName("fast".into())));
     assert_eq!(unit.ratio, Some(0.5));
-    let deferred = h.events().into_iter().find_map(|event| match event {
-        Event::Check { check, .. } if check.arm.0 == "slow-first" => {
-            Some(serde_json::to_value(check).unwrap())
-        }
-        _ => None,
-    });
-    let deferred = deferred.unwrap();
-    assert_eq!(deferred["outcome"]["status"], "deferred");
-    assert_eq!(deferred["outcome"]["pass_count"], 1);
-    assert!(check_elapsed(&deferred) >= 5 * Duration::from_millis(750));
-    let final_check = serde_json::to_value(&unit.checks[2]).unwrap();
-    assert_eq!(final_check["outcome"]["reason"], "dominated");
+    assert_eq!(completed_rounds(&unit), 5);
+    assert!(unit
+        .samples
+        .iter()
+        .all(|sample| sample.arm.0 != "slow-first"));
+    let slow_checks: Vec<_> = h
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Check { check, .. } if check.arm.0 == "slow-first" => Some(check),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(slow_checks.len(), 2);
+    assert_eq!(slow_checks[0].outcome, Check::Deferred { pass_count: 1 });
     assert_eq!(
-        final_check["outcome"]["dominance"]["output_verified"],
-        false
+        slow_checks[0].check_elapsed,
+        Some(Duration::from_millis(3750))
+    );
+    assert_eq!(slow_checks[1].check_elapsed, Some(Duration::from_secs(3)));
+    assert_eq!(
+        slow_checks[1].outcome,
+        Check::Ineligible {
+            reason: "dominated".into(),
+            dominance: Some(Dominance {
+                fastest_check: Duration::from_millis(100),
+                bound: Duration::from_secs(3),
+                output_verified: false,
+            }),
+        }
     );
 }
 
