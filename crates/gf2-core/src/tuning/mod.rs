@@ -1512,7 +1512,7 @@ impl GemmSelectors {
         self.panel_evaluation_min_operand_bytes
     }
 
-    /// Sets the idle workspace limit per panel-product thread in bytes.
+    /// Sets the per-thread idle byte limit for panel products and elimination.
     /// `None` divides the last-level cache by the pool width, or uses its
     /// per-core share outside a pool. Unknown cache budgets use private L2.
     /// Zero limits reuse to a single call.
@@ -1522,7 +1522,7 @@ impl GemmSelectors {
         self
     }
 
-    /// Returns the caller's override of the per-thread panel workspace limit.
+    /// Returns the caller's override of the shared per-thread workspace limit.
     pub fn panel_workspace_retention_bytes(&self) -> Option<usize> {
         self.panel_workspace_retention_bytes
     }

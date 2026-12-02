@@ -411,10 +411,10 @@ impl<const P: u64> FiniteField for Fp<P> {
     fn with_panel_workspace<R>(
         product: impl FnOnce(&mut crate::field::panel_gemm::PanelWorkspace<Self>) -> R,
     ) -> R {
-        use crate::field::panel_gemm::{with_retained_workspace, PanelWorkspace};
+        use crate::field::panel_gemm::{with_retained_panels, PanelWorkspace};
 
         let bound = crate::tuning::active().gemm().panel_workspace_limit();
-        with_retained_workspace(bound, |workspace: &mut PanelWorkspace<Self>| {
+        with_retained_panels(bound, |workspace: &mut PanelWorkspace<Self>| {
             workspace.set_algorithm(None);
             product(workspace)
         })

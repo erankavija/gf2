@@ -1186,35 +1186,35 @@ fn cold_warm_parallel_panel_products() {
     let fq2 = |s| Fq2Small::new(coordinate(s), coordinate(s + 1));
     panel_products::each_pool(|| {
         for n in SHAPES {
-            check_reused_product(
+            check_reused_elimination_and_product(
                 &serial,
                 n,
                 PanelThreshold::Karatsuba,
                 Gf49Tower::zero(),
                 |s| Gf49Tower::new(coordinate(s), coordinate(s + 1)),
             );
-            check_reused_product(
+            check_reused_elimination_and_product(
                 &serial,
                 n,
                 PanelThreshold::EvaluationInterpolation,
                 runtime.element(vec![]).unwrap(),
                 runtime_element(&runtime, 2),
             );
-            check_reused_product(
+            check_reused_elimination_and_product(
                 &serial,
                 n,
                 PanelThreshold::EvaluationInterpolation,
                 Fq3Fp31Beta11::zero(),
                 |s| Fq3Fp31Beta11::new(coordinate(s), coordinate(s + 1), coordinate(s + 2)),
             );
-            check_reused_product(
+            check_reused_elimination_and_product(
                 &serial,
                 n,
                 PanelThreshold::Karatsuba,
                 ConstQuotient::<5, Gf243>::zero(),
                 const_quotient(coordinate::<3>),
             );
-            check_reused_product(
+            check_reused_elimination_and_product(
                 &serial,
                 n,
                 PanelThreshold::Karatsuba,
@@ -1245,6 +1245,46 @@ fn quartic_evaluation_batch_matches_serial_at_order_256() {
                 const_quotient(coordinate::<P62>),
             );
         });
+}
+
+#[cfg(feature = "parallel")]
+fn check_reused_elimination_and_product<F: PanelCarrier + Send + Sync>(
+    serial: &rayon::ThreadPool,
+    n: usize,
+    threshold: PanelThreshold,
+    zero: F,
+    element: impl Fn(u64) -> F,
+) {
+    fn check<R: Send + Eq + std::fmt::Debug>(
+        serial: &rayon::ThreadPool,
+        call: impl Fn() -> R + Sync,
+    ) {
+        let cold = serial.install(|| {
+            gf2_core::field::panel_gemm::release_thread_scratch();
+            call()
+        });
+        assert_eq!(call(), cold);
+        assert_eq!(call(), cold);
+    }
+    // A non-leading pivot with free entries exercises the gather in RREF.
+    let mut a = FieldMatrix::new(n, n, zero.clone());
+    if n > 0 {
+        a.set(n - 1, n / 2, zero.one_like());
+        for j in n / 2 + 1..n {
+            a.set(n - 1, j, element(j as u64));
+        }
+    }
+    check(serial, || a.ple());
+    check_reused_product(serial, n, threshold, zero.clone(), &element);
+    check(serial, || a.rref());
+    // Cyclically permuting the rows changes the RHS order during the solve.
+    for i in 0..n {
+        a.row_mut(i).fill(zero.clone());
+        a.set(i, (i + 1) % n, zero.one_like());
+    }
+    let rhs = (0..n).map(|i| element(i as u64)).collect();
+    check(serial, || a.solve(&rhs).unwrap());
+    check(serial, || a.inv().unwrap());
 }
 
 #[cfg(feature = "parallel")]

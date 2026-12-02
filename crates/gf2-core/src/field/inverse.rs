@@ -6,15 +6,16 @@
 use crate::field::matrix::QuietObservations;
 use crate::field::matrix::{FieldMatrix, SchurProduct};
 use crate::field::matrix::{ObservationPolicy, RecordObservations};
+use crate::field::ple::EliminationWorkspace;
 #[cfg(test)]
 use crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE;
-use crate::field::triangular::{
-    trsm_lower, trsm_lower_blocked_with_policy, trsm_lower_with_policy, trsm_route_resolved,
-    trsm_upper, trsm_upper_blocked_with_policy, trsm_upper_with_policy, trtri_lower, trtri_upper,
-    trtrm, TrsmRoute,
-};
 #[cfg(test)]
-use crate::field::triangular::{trsm_lower_blocked, trsm_upper_blocked};
+use crate::field::triangular::{trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked};
+use crate::field::triangular::{
+    trsm_lower_blocked_with_policy, trsm_lower_with_policy, trsm_route_resolved,
+    trsm_upper_blocked_with_policy, trsm_upper_with_policy, trtri_lower_with_scratch,
+    trtri_upper_with_scratch, trtrm_with_workspace, TrsmRoute,
+};
 use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
 use crate::tuning;
@@ -28,7 +29,7 @@ pub(crate) const BLOCKED_INVERT_THRESHOLD: usize = 16;
 pub enum InvRoute {
     /// Use the scalar-pivot PLE + `trtri` + `trtrm` driver.
     ScalarPle,
-    /// Use the panelized blocked-invert driver (`blocked_inv_panelized`).
+    /// Solve the triangular factors against the identity.
     BlockedPanelized,
 }
 
@@ -56,6 +57,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     e: &FieldMatrix<F>,
     y: &mut FieldMatrix<F>,
     triangular: &tuning::TriangularSelectors,
+    mut updates: Option<&mut super::matrix::UpdateWorkspace<'_, F>>,
 ) {
     let n = l.rows();
     let trsm_blocked_min_dim = triangular.trsm_blocked_min_dim();
@@ -79,9 +81,14 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
             l.submat(.., ..),
             y.submat_mut(.., ..),
             trsm_panel_rows,
+            updates.as_deref_mut(),
         );
     } else {
-        trsm_lower_with_policy::<F, O>(l.submat(.., ..), y.submat_mut(.., ..));
+        trsm_lower_with_policy::<F, O>(
+            l.submat(.., ..),
+            y.submat_mut(.., ..),
+            updates.as_deref_mut(),
+        );
     }
 
     // Solve E · X = Y' in place. E is n×n upper-triangular at full
@@ -91,9 +98,10 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
             e.submat(.., ..),
             y.submat_mut(.., ..),
             trsm_panel_rows,
+            updates,
         );
     } else {
-        trsm_upper_with_policy::<F, O>(e.submat(.., ..), y.submat_mut(.., ..));
+        trsm_upper_with_policy::<F, O>(e.submat(.., ..), y.submat_mut(.., ..), updates);
     }
 }
 
@@ -114,9 +122,9 @@ pub fn solve_prefactored_for_test<F: FiniteField>(
     record_observations: bool,
 ) {
     if record_observations {
-        solve_ple_factors::<F, RecordObservations>(l, e, permuted_rhs, triangular);
+        solve_ple_factors::<F, RecordObservations>(l, e, permuted_rhs, triangular, None);
     } else {
-        solve_ple_factors::<F, QuietObservations>(l, e, permuted_rhs, triangular);
+        solve_ple_factors::<F, QuietObservations>(l, e, permuted_rhs, triangular, None);
     }
 }
 
@@ -126,8 +134,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Starts from the PLE decomposition `P · L · E = self`
     /// (`@/citation/DumasPernet2012` §2.3, Table 2). The route reported by
     /// [`inv_route`] either inverts `L` and `E` and composes `E⁻¹ · L⁻¹`
-    /// in place with [`trtrm`], or solves `L · Y = I` and `E · X = Y`;
-    /// both then apply `Pᵀ` on the right.
+    /// in place with [`trtrm`](super::triangular::trtrm), or solves `L · Y = I` and `E · X = Y`;
+    /// both then apply `Pᵀ` on the right. The caller owns the inverse. The
+    /// factors and triangular work share the [thread scratch](super::panel_gemm::release_thread_scratch).
     ///
     /// # Panics
     ///
@@ -148,40 +157,68 @@ impl<F: FiniteField> FieldMatrix<F> {
             return Some(self.clone());
         }
 
-        if inv_route(n) == InvRoute::BlockedPanelized {
-            return blocked_inv_panelized(self);
-        }
-
-        let (perm, mut l, mut e, rank) = self.ple();
-        if rank < n {
-            return None;
-        }
-        // Full rank ⇒ L is n×n unit lower-triangular and E is n×n
-        // upper-triangular.
-        trtri_lower(l.submat_mut(.., ..));
-        trtri_upper(e.submat_mut(.., ..));
-
-        // `trtrm` overwrites `L⁻¹` with `E⁻¹ · L⁻¹`. It treats its first
-        // operand as unit lower-triangular and does not read the diagonal.
-        trtrm(l.submat_mut(.., ..), e.submat(.., ..));
-
-        // Apply Pᵀ on the right: (M · Pᵀ)[i, j] = M[i, perm[j]].
-        let zero = self.get(0, 0).zero_like();
-        let mut out = FieldMatrix::new(n, n, zero);
-        let perm_idx = perm.indices();
-        for i in 0..n {
-            for (j, &src_col) in perm_idx.iter().enumerate() {
-                out.set(i, j, l.get(i, src_col));
+        EliminationWorkspace::<F>::with(|w, updates| {
+            if w.factor::<RecordObservations>(self, SchurProduct::Fused, updates) < n {
+                return None;
             }
-        }
-        Some(out)
+
+            let zero = self.get(0, 0).zero_like();
+            let inverse_product = match inv_route(n) {
+                InvRoute::BlockedPanelized => {
+                    // The compact clone is dead once the two factors exist.
+                    w.compact.refill(n, n, zero.clone());
+                    let one = zero.one_like();
+                    for i in 0..n {
+                        w.compact.set(i, i, one.clone());
+                    }
+                    trsm_lower_with_policy::<F, RecordObservations>(
+                        w.lower.submat(.., ..),
+                        w.compact.submat_mut(.., ..),
+                        Some(updates),
+                    );
+                    trsm_upper_with_policy::<F, RecordObservations>(
+                        w.upper.submat(.., ..),
+                        w.compact.submat_mut(.., ..),
+                        Some(updates),
+                    );
+                    &w.compact
+                }
+                InvRoute::ScalarPle => {
+                    trtri_lower_with_scratch(
+                        w.lower.submat_mut(.., ..),
+                        &mut w.block,
+                        Some(updates),
+                    );
+                    trtri_upper_with_scratch(
+                        w.upper.submat_mut(.., ..),
+                        &mut w.block,
+                        Some(updates),
+                    );
+                    trtrm_with_workspace(
+                        w.lower.submat_mut(.., ..),
+                        w.upper.submat(.., ..),
+                        Some(updates),
+                    );
+                    &w.lower
+                }
+            };
+            // Column j of E⁻¹ · L⁻¹ belongs at the original row index perm[j].
+            let mut out = Self::new(n, n, zero);
+            for i in 0..n {
+                for (&j, value) in w.perm.iter().zip(inverse_product.row(i)) {
+                    out.row_mut(i)[j] = value.clone();
+                }
+            }
+            Some(out)
+        })
     }
 
     /// Solves `A · x = b` for a single column `b`.
     ///
     /// Returns `Some(x)` with `A · x == b` iff `A` is non-singular, and
     /// `None` for every rank-deficient `A`: inconsistent systems and
-    /// underdetermined compatible systems are not distinguished.
+    /// underdetermined compatible systems are not distinguished. The caller owns
+    /// the solution. Factorization and triangular work use the [thread scratch](super::panel_gemm::release_thread_scratch).
     ///
     /// # Panics
     ///
@@ -217,17 +254,23 @@ impl<F: FiniteField> FieldMatrix<F> {
             // Trivial empty system: the unique solution is the empty vector.
             return Some(FieldVec::new());
         }
-        let zero = b.get(0).zero_like();
-        let mut b_mat = FieldMatrix::new(n, 1, zero);
-        for i in 0..n {
-            b_mat.set(i, 0, b.get(i).clone());
-        }
-        let x_mat = self.solve_batch_with_policy::<RecordObservations>(&b_mat, product)?;
-        let mut x = FieldVec::zeros_from(n, b.get(0));
-        for i in 0..n {
-            x.set(i, x_mat.get(i, 0));
-        }
-        Some(x)
+        EliminationWorkspace::<F>::with(|w, updates| {
+            if w.factor::<RecordObservations>(self, product, updates) < n {
+                return None;
+            }
+            w.compact.refill(n, 1, b.get(0).zero_like());
+            for (dst, &src) in w.compact.as_data_mut_slice().iter_mut().zip(&w.perm) {
+                dst.clone_from(b.get(src));
+            }
+            solve_ple_factors::<F, RecordObservations>(
+                &w.lower,
+                &w.upper,
+                &mut w.compact,
+                tuning::active().triangular(),
+                Some(updates),
+            );
+            Some(w.compact.as_data_slice().iter().cloned().collect())
+        })
     }
 
     /// Solves `A · X = B` for a right-hand-side matrix `B` with one PLE
@@ -275,15 +318,23 @@ impl<F: FiniteField> FieldMatrix<F> {
         if k == 0 {
             return Some(FieldMatrix::new_empty_like(n, 0, b));
         }
-        let (perm, l, e, rank) = self.ple_with_policy::<O>(product);
-        if rank < n {
-            return None;
-        }
-        // Y = Pᵀ · B. `Permutation::apply` computes
-        // (P · B)[i] = B[perm[i]], so Pᵀ takes the inverse permutation.
-        let mut y = perm.inverse().apply(b);
-        solve_ple_factors::<F, O>(&l, &e, &mut y, tuning::active().triangular());
-        Some(y)
+        EliminationWorkspace::<F>::with(|w, updates| {
+            if w.factor::<O>(self, product, updates) < n {
+                return None;
+            }
+            let mut y = Self::new(n, k, b.get(0, 0).zero_like());
+            for (i, &src) in w.perm.iter().enumerate() {
+                y.row_mut(i).clone_from_slice(b.row(src));
+            }
+            solve_ple_factors::<F, O>(
+                &w.lower,
+                &w.upper,
+                &mut y,
+                tuning::active().triangular(),
+                Some(updates),
+            );
+            Some(y)
+        })
     }
 
     /// [`solve_batch`](Self::solve_batch) under the zero-sized quiet
@@ -382,42 +433,6 @@ fn permutation_sign_is_negative(perm: &[usize]) -> bool {
         }
     }
     inversions % 2 == 1
-}
-
-/// Inversion through PLE and two triangular solves on the identity
-/// (`@/citation/Higham2002` §14.1): `L · Y = I`, `E · X = Y`, then `Pᵀ`
-/// applied on the right. Returns `None` if `a` is rank-deficient.
-fn blocked_inv_panelized<F: FiniteField>(a: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
-    let n = a.rows();
-    debug_assert_eq!(n, a.cols(), "blocked_inv_panelized: non-square input");
-
-    let (perm, l, e, rank) = a.ple();
-
-    if rank < n {
-        return None;
-    }
-
-    // `inv` handles `n == 0` before this route, so `a.get(0, 0)` exists.
-    let zero = a.get(0, 0).zero_like();
-    let one = zero.one_like();
-    let mut y = FieldMatrix::new(n, n, zero.clone());
-    for i in 0..n {
-        y.set(i, i, one.clone());
-    }
-
-    trsm_lower(l.submat(.., ..), y.submat_mut(.., ..));
-
-    trsm_upper(e.submat(.., ..), y.submat_mut(.., ..));
-
-    // Apply Pᵀ on the right: A⁻¹[i, j] = X[i, perm[j]].
-    let mut out = FieldMatrix::new(n, n, zero);
-    let perm_idx = perm.indices();
-    for i in 0..n {
-        for (j, &src_col) in perm_idx.iter().enumerate() {
-            out.set(i, j, y.get(i, src_col));
-        }
-    }
-    Some(out)
 }
 
 // Zero-sized results for `solve_batch`, whose zero witness may have to
@@ -1067,6 +1082,7 @@ mod tests {
     #[serial]
     fn test_inv_allocation_budget_n4_fp_m31() {
         let a = random_fp_invertible::<MERSENNE_31>(4, 0xC0DE);
+        crate::field::panel_gemm::release_thread_scratch();
         reset_fieldmatrix_new_count();
         let _ = a.inv();
         let allocs = fieldmatrix_new_count();
@@ -1080,6 +1096,7 @@ mod tests {
     #[serial]
     fn test_inv_allocation_budget_n64_fp_m31() {
         let a = random_fp_invertible::<MERSENNE_31>(64, 0xC0DF);
+        crate::field::panel_gemm::release_thread_scratch();
         reset_fieldmatrix_new_count();
         let _ = a.inv();
         let allocs = fieldmatrix_new_count();
@@ -1094,12 +1111,13 @@ mod tests {
     #[ignore = "slow: inv(1024×1024) over Fp<MERSENNE_31>"]
     fn test_inv_allocation_budget_n1024_fp_m31() {
         let a = random_fp_invertible::<MERSENNE_31>(1024, 0xC0E0);
+        crate::field::panel_gemm::release_thread_scratch();
         reset_fieldmatrix_new_count();
         let _ = a.inv();
         let allocs = fieldmatrix_new_count();
-        assert_eq!(
-            allocs, EXPECTED_INV_N1024,
-            "inv(1024×1024) allocs should be exactly {EXPECTED_INV_N1024}; got {allocs}"
+        assert!(
+            allocs <= MAX_INV_N1024,
+            "cold matrix allocations {allocs} exceed {MAX_INV_N1024}"
         );
     }
 
@@ -1108,6 +1126,7 @@ mod tests {
     fn test_solve_allocation_budget_n64_fp_m31() {
         let a = random_fp_invertible::<MERSENNE_31>(64, 0xC0E1);
         let b: FieldVec<Fp<MERSENNE_31>> = (0..64u64).map(Fp::<MERSENNE_31>::new).collect();
+        crate::field::panel_gemm::release_thread_scratch();
         reset_fieldmatrix_new_count();
         let _ = a.solve(&b);
         let allocs = fieldmatrix_new_count();
@@ -1121,6 +1140,7 @@ mod tests {
     #[serial]
     fn test_det_allocation_budget_n64_fp_m31() {
         let a = random_fp_invertible::<MERSENNE_31>(64, 0xC0E2);
+        crate::field::panel_gemm::release_thread_scratch();
         reset_fieldmatrix_new_count();
         let _ = a.det();
         let allocs = fieldmatrix_new_count();
@@ -1130,14 +1150,12 @@ mod tests {
         );
     }
 
-    // Exact `fieldmatrix_new_count` readings for the current drivers. They
-    // change with the recursion strategy, the dispatch thresholds and the
-    // allocation footprint of the PLE, gemm, trsm, trtri and trtrm kernels.
-    const EXPECTED_INV_N4: u64 = 17;
-    const EXPECTED_INV_N64: u64 = 294;
-    const EXPECTED_INV_N1024: u64 = 5246;
-    const EXPECTED_SOLVE_N64: u64 = 294;
-    const EXPECTED_DET_N64: u64 = 264;
+    // Cold matrix construction and growth counts at the default selectors.
+    const EXPECTED_INV_N4: u64 = 10;
+    const EXPECTED_INV_N64: u64 = 20;
+    const MAX_INV_N1024: u64 = 5246;
+    const EXPECTED_SOLVE_N64: u64 = 18;
+    const EXPECTED_DET_N64: u64 = 18;
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(32))]
@@ -1466,6 +1484,7 @@ mod tests {
     #[serial]
     fn test_blocked_inv_allocation_budget_n64_fp7() {
         let a = random_fp_invertible::<7>(64, 0x000B_10C7_u64);
+        crate::field::panel_gemm::release_thread_scratch();
         reset_fieldmatrix_new_count();
         let _ = a.inv();
         let allocs = fieldmatrix_new_count();

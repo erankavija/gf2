@@ -348,11 +348,11 @@ pub trait FiniteField:
         )
     }
 
+    crate::field::panel_gemm::elimination_panel_hook!(default);
+
     /// Supplies scratch for a panel product over this immediate base field.
-    /// The default uses call-local storage, including for fields that borrow
-    /// their parameters. `Fp<P>` shares one idle workspace per thread across
-    /// all moduli. A nested or concurrent call that finds the slot borrowed
-    /// uses a call-local workspace.
+    /// The default uses call-local storage. `Fp<P>` shares one idle workspace
+    /// per thread with elimination. Independent re-entry uses call-local storage.
     ///
     /// Repeated compatible serial products reuse the large panel buffers.
     /// See [`crate::field::panel_gemm::release_thread_scratch`] for the
