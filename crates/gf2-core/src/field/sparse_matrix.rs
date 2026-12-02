@@ -258,10 +258,11 @@ mod log_products {
     #[cfg(not(verify_lean))]
     impl<F: FiniteField> SparseFieldMatrix<F> {
         fn log_witness(&self) -> Option<&F> {
+            let witness = self.values.first()?;
             if matches!(self.log_values.get(), Some(None)) {
                 return None;
             }
-            self.values.first()
+            Some(witness)
         }
 
         fn matrix_logs(&self, codec: &impl PowerCoordinates<F>) -> Option<&MatrixLogs> {
