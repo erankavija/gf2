@@ -15,8 +15,10 @@ image ID per line) pins, and the staged driver directory STAGE/LABEL; the pinned
 label 'default'.
 `run` writes one JSON line per triple attempt to OUT. Before each attempt it waits at most
 CELL_WAIT for load1 below LOAD_MAX and no build process, then starts; an attempt started on a
-loaded host is recorded with its load and void. It exits 3, listing the cells that remain, at
-STOP or when every attempt of a cell started on a loaded host.
+loaded host is recorded with its load and void, also when a call exceeds the cell budget. It
+exits 3, listing the cells that remain, at STOP or when every attempt of a cell started on a
+loaded host. Otherwise it exits 1 when a cell ended without a valid or excluded attempt (a
+driver error, or every attempt void), listing those cells, and 0 when none did.
 """
 import json
 import os
@@ -137,8 +139,10 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
                 print(f"{utc()} remaining {candidate} {cell}", flush=True)
             return 3
 
+        unresolved = []
         for index, (candidate, library, cell, driver, args) in enumerate(rows):
             loaded_attempts = 0
+            resolved = False
             for attempt in range(1, ATTEMPTS + 1):
                 if time.time() > stop:
                     return remaining(index, "at the row deadline")
@@ -162,14 +166,22 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
                     c = calls(stage, images, candidate, cpu, driver, args.split())
                     p2 = calls(stage, images, PINNED, cpu, driver, args.split())
                 except Exceeded as error:
+                    if loaded_start:
+                        record.update(end=utc(), exceeded=str(error), void="load or build at start")
+                        write(record)
+                        print(f"{record['end']} {candidate} {cell} VOID exceeded after a loaded start",
+                              flush=True)
+                        continue
                     record.update(end=utc(), excluded=str(error))
                     write(record)
                     print(f"{record['end']} {candidate} {cell} EXCLUDED {error}", flush=True)
+                    resolved = True
                     break
                 except (RuntimeError, subprocess.TimeoutExpired) as error:
                     record.update(end=utc(), error=str(error))
                     write(record)
                     print(f"{record['end']} {candidate} {cell} ERROR {error}", flush=True)
+                    unresolved.append((candidate, cell, "driver error"))
                     break
                 load1, builds1 = quiet()
                 m1, mc, m2 = map(statistics.median, (p1, c, p2))
@@ -185,10 +197,15 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
                 print(f"{record['end']} {candidate} {cell} ratio={record['ratio']} gap={record['pinned_gap']}"
                       f"{' VOID ' + record['void'] if 'void' in record else ''}", flush=True)
                 if "void" not in record:
+                    resolved = True
                     break
             if loaded_attempts == ATTEMPTS:
-                return remaining(index + 1, f"after {ATTEMPTS} attempts of {candidate} {cell} met a loaded host")
-    return 0
+                return remaining(index, f"after {ATTEMPTS} attempts of {candidate} {cell} met a loaded host")
+            if not resolved and not (unresolved and unresolved[-1][:2] == (candidate, cell)):
+                unresolved.append((candidate, cell, f"all {ATTEMPTS} attempts void"))
+        for candidate, cell, reason in unresolved:
+            print(f"{utc()} unresolved {candidate} {cell}: {reason}", flush=True)
+    return 1 if unresolved else 0
 
 
 if __name__ == "__main__":
