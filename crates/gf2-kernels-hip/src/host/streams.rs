@@ -188,7 +188,15 @@ impl Drop for HipStream {
 // device (no hipSetDevice needed), and the hipStreamQuery text treats other
 // host threads sending work to a stream as a supported situation (HIP 7.17.0
 // stream management reference, same text in the 7.16.0 runtime API header).
-// No vendor sentence states that moving a stream between threads is sound.
+// No vendor sentence states that moving a stream between threads is sound,
+// and no vendor guarantee covers concurrent waits on one stream. The tested
+// basis is the cross-thread use in the concurrent-waiter tests in
+// `crates/gf2-kernels-hip/src/host/completion.rs`, which stub the raw wait.
+//
+// Callers rely on this today when a stream or its pool moves to another
+// thread: the gf2-sim hybrid scheduler hands `&HipStreamPool` to rayon
+// workers, and `HipStreamPool` owns its streams. Open question:
+// @/issue/9c7e6369.
 unsafe impl Send for HipStream {}
 
 // SAFETY: the vendor guarantee is limited to hipStreamQuery, which the HIP
