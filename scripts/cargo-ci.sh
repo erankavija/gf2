@@ -18,8 +18,8 @@ set -euo pipefail
 #
 # Exit codes:
 #   0 — all steps passed
-#   1 — one or more steps failed
-#   2 — environment problem (no real cargo available on PATH) or bad usage
+#   1 — a step failed or target ownership could not be verified
+#   2 — no real cargo available on PATH or bad usage
 #
 # A failed step prints the path of its full log under `target/cargo-ci-logs/`;
 # a failed nextest step (`test`, `test-build` and the per-package `*-build` and
@@ -150,6 +150,8 @@ for arg in "$@"; do
     *) echo "usage: scripts/cargo-ci.sh [--all]" >&2; exit 2 ;;
   esac
 done
+
+python3 "$(dirname "$0")/cargo-target-owner.py"
 
 failed=0
 skipped=0
@@ -305,6 +307,7 @@ run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
 run_step test-budgets-gate bash scripts/test-budgets-gate.test.sh
 run_step failure-report-self-test bash scripts/cargo-ci-failure.test.sh
 run_step cargo-features-self-test sh scripts/cargo-features.test.sh
+run_step cargo-target-collision-self-test bash scripts/cargo-target-collision.test.sh
 run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
