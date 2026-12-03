@@ -30,7 +30,6 @@
 #![deny(unsafe_code)]
 
 use std::io::Write;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -561,29 +560,22 @@ fn build_configured_pipeline(
         rate: args.rate,
         modulation: args.modulation,
     };
-    let parallelism =
-        NonZeroUsize::new(std::thread::available_parallelism().map_or(1, |n| n.get()))
-            .unwrap_or(NonZeroUsize::new(1).expect("1 is non-zero"));
-
     let mut pipeline = Pipeline::dvb_t2()
         .modcod(modcod)
         .decoder(args.decoder)
         .demap(args.demap)
         .channel(Channel::awgn(channel_es_n0 as f32))
-        .parallelism(parallelism)
+        .esn0_db_points(esn0_points)
+        .target_errors(target_errors as u64)
+        .max_frames(max_frames as u64)
         .seed(args.seed)
+        .checkpoint_dir(checkpoint_dir)
         .with_gpu(args.gpu)
         .build()
-        .map_err(|e| format!("Cannot build DVB-T2 pipeline: {e:?}"))?;
+        .map_err(|e| format!("Cannot build DVB-T2 pipeline: {e}"))?;
 
     let cfg = pipeline.config_mut();
-    cfg.esn0_db_points = esn0_points.to_vec();
-    cfg.target_errors = target_errors as u64;
-    cfg.max_frames = max_frames as u64;
-    cfg.seed = args.seed;
-    cfg.gpu_enabled = args.gpu;
     cfg.strict_gpu = args.strict_gpu;
-    cfg.checkpoint_dir = checkpoint_dir;
     cfg.heartbeat_every_frames = heartbeat_every_frames;
     cfg.tracing_log_path = tracing_log_path;
     Ok(pipeline)

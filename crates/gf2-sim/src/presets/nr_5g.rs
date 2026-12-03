@@ -1,7 +1,7 @@
 //! 5G NR LDPC BICM preset: a typestate fluent builder over the graph API.
 //! [`Pipeline::nr_5g`](crate::Pipeline::nr_5g) returns a
 //! `Builder<NeedsBaseGraph>`. [`Pipeline::run`] drives its configured Es/N0 sweep.
-//! Set the points and frame budget through [`Pipeline::config_mut`]. For a
+//! Set the points and frame budget on the builder. For a
 //! resumable sweep, set a checkpoint directory and use
 //! [`Pipeline::run_checkpointed`]. [`TopologyExecutor::run`](crate::TopologyExecutor::run)
 //! processes a supplied batch at the Es/N0 specified by [`Builder::channel`].
@@ -11,10 +11,10 @@
 //! The required setters are called in order,
 //! [`base_graph`](Builder::base_graph) →
 //! [`lifting_size`](Builder::lifting_size) → [`rate`](Builder::rate) →
-//! [`decoder`](Builder::decoder) → [`demap`](Builder::demap) →
-//! [`channel`](Builder::channel); each exists only on its predecessor state,
-//! and [`lifting_set`](Builder::lifting_set) only alongside `lifting_size`. A
-//! [`Builder<Ready>`] exposes the optional setters and
+//! [`channel`](Builder::channel). Set [`lifting_set`](Builder::lifting_set)
+//! alongside `lifting_size` and override [`decoder`](Builder::decoder),
+//! [`modulation`](Builder::modulation) or [`demap`](Builder::demap) before the
+//! channel. The resulting [`Builder<Ready>`] exposes the sweep setters and
 //! [`build`](Builder::build).
 //!
 //! # Code dimensions
@@ -29,11 +29,11 @@
 //! the requested one.
 
 use std::marker::PhantomData;
-use std::num::NonZeroUsize;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use gf2_coding::ldpc::nr_5g::{lifting_set_index, max_payload_for_lifting, Nr5gRateMatchedCode};
+use gf2_coding::ldpc::nr_5g::{
+    lifting_set_index, max_payload_for_lifting, Nr5gRateMatchedCode, SOFT_DECODE_MAX_ITERATIONS,
+};
 use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
 use gf2_coding::modem::DemapMethod;
 
@@ -46,6 +46,8 @@ use crate::stages::nr_5g::{
     Nr5gBitInterleave, Nr5gDecode, Nr5gEncode, Nr5gLlrDeinterleave, NrGrayQamDemap, NrGrayQamMap,
 };
 use crate::PipelineConfig;
+
+use super::{default_run_config, DEFAULT_DEMAP};
 
 /// A 5G NR LDPC base graph (`@/citation/ThreeGpp2017` Section 5.3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +152,12 @@ pub struct Nr5gDecoderConfig {
     pub algorithm: DecoderAlgorithm,
     /// The BP iteration cap per frame.
     pub max_iterations: usize,
+}
+
+impl Default for Nr5gDecoderConfig {
+    fn default() -> Self {
+        Self::normalized_min_sum(SOFT_DECODE_MAX_ITERATIONS)
+    }
 }
 
 impl Nr5gDecoderConfig {
@@ -278,15 +286,7 @@ pub enum NeedsLifting {}
 #[derive(Debug)]
 pub enum NeedsRate {}
 
-/// Typestate marker: only [`Builder::decoder`] is available.
-#[derive(Debug)]
-pub enum NeedsDecoder {}
-
-/// Typestate marker: only [`Builder::demap`] is available.
-#[derive(Debug)]
-pub enum NeedsDemap {}
-
-/// Typestate marker: only [`Builder::channel`] is available.
+/// Typestate marker: select the channel or override the decoder and demapper.
 #[derive(Debug)]
 pub enum NeedsChannel {}
 
@@ -298,7 +298,7 @@ pub enum Ready {}
 /// A typestate fluent builder for the 5G NR LDPC BICM pipeline.
 ///
 /// `State` is one of [`NeedsBaseGraph`], [`NeedsLifting`], [`NeedsRate`],
-/// [`NeedsDecoder`], [`NeedsDemap`], [`NeedsChannel`], [`Ready`]. Construct
+/// [`NeedsChannel`], [`Ready`]. Construct
 /// one via [`Pipeline::nr_5g`](crate::Pipeline::nr_5g); see the
 /// [module docs](self) for the call sequence.
 pub struct Builder<State> {
@@ -309,32 +309,24 @@ pub struct Builder<State> {
     cfg_lifting_set: Option<usize>,
     cfg_lifting_size: Option<usize>,
     cfg_rate: Option<Nr5gRate>,
-    cfg_decoder: Option<Nr5gDecoderConfig>,
-    cfg_modulation: Option<NrModulation>,
-    cfg_demap: Option<DemapMethod>,
-    cfg_channel: Option<Channel>,
-    cfg_parallelism: NonZeroUsize,
-    cfg_seed: u64,
-    cfg_checkpoint_dir: Option<PathBuf>,
+    cfg_decoder: Nr5gDecoderConfig,
+    cfg_modulation: NrModulation,
+    cfg_demap: DemapMethod,
+    cfg_channel: Option<(Channel, PipelineConfig)>,
     _state: PhantomData<fn() -> State>,
 }
 
 impl Builder<NeedsBaseGraph> {
-    /// Defaults: `parallelism = 1`, `seed = 0`, no lifting-set index, no
-    /// checkpoint directory.
     pub(crate) fn new() -> Self {
         Self {
             cfg_base_graph: None,
             cfg_lifting_set: None,
             cfg_lifting_size: None,
             cfg_rate: None,
-            cfg_decoder: None,
-            cfg_modulation: None,
-            cfg_demap: None,
+            cfg_decoder: Nr5gDecoderConfig::default(),
+            cfg_modulation: NrModulation::Qpsk,
+            cfg_demap: DEFAULT_DEMAP,
             cfg_channel: None,
-            cfg_parallelism: NonZeroUsize::new(1).expect("1 is non-zero"),
-            cfg_seed: 0,
-            cfg_checkpoint_dir: None,
             _state: PhantomData,
         }
     }
@@ -367,65 +359,44 @@ impl Builder<NeedsLifting> {
 }
 
 impl Builder<NeedsRate> {
-    /// Selects the nominal code rate, advancing to [`NeedsDecoder`].
+    /// Selects the nominal code rate, advancing to [`NeedsChannel`].
     /// [`build`](Builder::build) rejects BG2 with rate 5/6.
-    pub fn rate(self, rate: Nr5gRate) -> Builder<NeedsDecoder> {
+    pub fn rate(self, rate: Nr5gRate) -> Builder<NeedsChannel> {
         self.with_state(|b| b.cfg_rate = Some(rate))
     }
 }
 
-impl Builder<NeedsDecoder> {
-    /// Sets the LDPC BP decoder configuration, advancing to [`NeedsDemap`].
-    pub fn decoder(self, decoder: Nr5gDecoderConfig) -> Builder<NeedsDemap> {
-        self.with_state(|b| b.cfg_decoder = Some(decoder))
-    }
-}
-
-impl Builder<NeedsDemap> {
-    /// Sets the modulation and soft-demap method, advancing to
-    /// [`NeedsChannel`].
-    ///
-    /// The modulation order `Q_m` parameterises the bit interleaver, the
-    /// Gray-QAM mapper, and the soft demapper.
-    pub fn demap(self, modulation: NrModulation, method: DemapMethod) -> Builder<NeedsChannel> {
-        self.with_state(|b| {
-            b.cfg_modulation = Some(modulation);
-            b.cfg_demap = Some(method);
-        })
-    }
-}
-
 impl Builder<NeedsChannel> {
+    /// Overrides the LDPC belief-propagation decoder configuration.
+    #[must_use]
+    pub fn decoder(mut self, decoder: Nr5gDecoderConfig) -> Self {
+        self.cfg_decoder = decoder;
+        self
+    }
+
+    /// Sets the modulation order for interleaving, mapping and demapping.
+    #[must_use]
+    pub fn modulation(mut self, modulation: NrModulation) -> Self {
+        self.cfg_modulation = modulation;
+        self
+    }
+
+    /// Overrides the modulation and soft-demap method.
+    #[must_use]
+    pub fn demap(mut self, modulation: NrModulation, method: DemapMethod) -> Self {
+        self.cfg_demap = method;
+        self.modulation(modulation)
+    }
+
     /// Sets the channel, advancing to [`Ready`].
     pub fn channel(self, channel: Channel) -> Builder<Ready> {
-        self.with_state(|b| b.cfg_channel = Some(channel))
+        let Channel::Awgn { es_n0_db } = channel;
+        self.with_state(|b| b.cfg_channel = Some((channel, default_run_config(es_n0_db))))
     }
 }
 
 impl Builder<Ready> {
-    /// Sets the number of parallel workers carried on the built pipeline's
-    /// [`PipelineConfig`].
-    #[must_use]
-    pub fn parallelism(mut self, parallelism: NonZeroUsize) -> Self {
-        self.cfg_parallelism = parallelism;
-        self
-    }
-
-    /// Sets the base ChaCha20 seed carried on the built pipeline's
-    /// [`PipelineConfig`].
-    #[must_use]
-    pub fn seed(mut self, seed: u64) -> Self {
-        self.cfg_seed = seed;
-        self
-    }
-
-    /// Sets the optional per-SNR checkpoint directory carried on the built
-    /// pipeline's [`PipelineConfig`].
-    #[must_use]
-    pub fn checkpoint_dir(mut self, checkpoint_dir: Option<PathBuf>) -> Self {
-        self.cfg_checkpoint_dir = checkpoint_dir;
-        self
-    }
+    run_setters!();
 
     /// Validates the parameters and compiles the 5G NR chain into a
     /// [`Pipeline`].
@@ -461,10 +432,10 @@ impl Builder<Ready> {
             .cfg_lifting_size
             .expect("lifting size set before Ready");
         let rate = self.cfg_rate.expect("rate set before Ready");
-        let decoder = self.cfg_decoder.expect("decoder set before Ready");
-        let modulation = self.cfg_modulation.expect("modulation set before Ready");
-        let demap = self.cfg_demap.expect("demap method set before Ready");
-        let channel = self.cfg_channel.expect("channel set before Ready");
+        let decoder = self.cfg_decoder;
+        let modulation = self.cfg_modulation;
+        let demap = self.cfg_demap;
+        let (channel, config) = self.cfg_channel.expect("channel set before Ready");
 
         // An out-of-`u16` Z maps to 0, which is not a lifting size.
         let actual_i_ls = lifting_set_index(u16::try_from(z).unwrap_or(0)).ok_or_else(|| {
@@ -555,21 +526,6 @@ impl Builder<Ready> {
                 ),
             });
         }
-
-        let config = PipelineConfig {
-            seed: self.cfg_seed,
-            esn0_db_points: Vec::new(),
-            target_errors: 0,
-            max_frames: 0,
-            heartbeat_every_frames: 0,
-            checkpoint_dir: self.cfg_checkpoint_dir,
-            tracing_log_path: None,
-            parallelism: self.cfg_parallelism,
-            gpu_enabled: false,
-            strict_gpu: false,
-            diagnostic_dump_dir: None,
-            inject_gpu_oom_modulus: None,
-        };
 
         let plan = Nr5gRunPlan {
             base_graph,
@@ -669,9 +625,6 @@ impl<State> Builder<State> {
             cfg_modulation: self.cfg_modulation,
             cfg_demap: self.cfg_demap,
             cfg_channel: self.cfg_channel,
-            cfg_parallelism: self.cfg_parallelism,
-            cfg_seed: self.cfg_seed,
-            cfg_checkpoint_dir: self.cfg_checkpoint_dir,
             _state: PhantomData,
         }
     }
@@ -680,6 +633,12 @@ impl<State> Builder<State> {
 impl Pipeline {
     /// Starts a 5G NR LDPC preset builder in the [`NeedsBaseGraph`] state.
     ///
+    /// Normalized min-sum (α = 0.75) with early syndrome termination and
+    /// [`DemapMethod::MaxLog`] avoid the transcendental operations of sum-product
+    /// updates and exact log-MAP demapping, and min-sum allows the decoder to
+    /// select the host's supported QC and lane kernels.
+    /// The default modulation is QPSK.
+    ///
     /// See the [module docs](crate::presets::nr_5g) for the call sequence.
     ///
     /// # Examples
@@ -687,25 +646,23 @@ impl Pipeline {
     /// Run two QPSK points using the same rate-matched BG2 code.
     ///
     /// ```
-    /// use gf2_coding::modem::DemapMethod;
-    /// use gf2_sim::presets::nr_5g::{
-    ///     BaseGraph, Channel, Nr5gDecoderConfig, Nr5gRate, NrModulation,
-    /// };
+    /// use gf2_sim::presets::nr_5g::{BaseGraph, Channel, Nr5gRate};
     /// use gf2_sim::Pipeline;
     ///
-    /// let mut pipeline = Pipeline::nr_5g()
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let pipeline = Pipeline::nr_5g()
     ///     .base_graph(BaseGraph::Bg2)
     ///     .lifting_size(52)
     ///     .rate(Nr5gRate::R1_3)
-    ///     .decoder(Nr5gDecoderConfig::normalized_min_sum(12))
-    ///     .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
     ///     .channel(Channel::awgn(3.0))
+    ///     .esn0_db_points([2.0, 3.0])
+    ///     .max_frames(4)
     ///     .seed(42)
-    ///     .build().unwrap();
-    /// pipeline.config_mut().esn0_db_points = vec![2.0, 3.0];
-    /// pipeline.config_mut().max_frames = 4;
-    /// let results = pipeline.run().unwrap();
+    ///     .build()?;
+    /// let results = pipeline.run()?;
     /// assert_eq!(results.per_point.len(), 2);
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     pub fn nr_5g() -> Builder<NeedsBaseGraph> {
@@ -716,24 +673,27 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{num::NonZeroUsize, path::PathBuf};
 
     fn nms25() -> Nr5gDecoderConfig {
         Nr5gDecoderConfig::normalized_min_sum(25)
     }
 
-    fn small_builder() -> Builder<Ready> {
+    fn small_builder() -> Builder<NeedsChannel> {
         Pipeline::nr_5g()
             .base_graph(BaseGraph::Bg2)
             .lifting_size(52)
             .rate(Nr5gRate::R1_3)
             .decoder(nms25())
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(3.0))
     }
 
     #[test]
     fn test_build_produces_seven_stage_pipeline() {
-        let pipeline = small_builder().build().expect("in-scope tuple builds");
+        let pipeline = small_builder()
+            .channel(Channel::awgn(3.0))
+            .build()
+            .expect("in-scope tuple builds");
         assert_eq!(pipeline.stage_count(), 7);
         assert_eq!(pipeline.edges().len(), 6);
     }
@@ -742,6 +702,7 @@ mod tests {
     fn test_build_threads_optional_config() {
         let dir = PathBuf::from("checkpoints");
         let pipeline = small_builder()
+            .channel(Channel::awgn(3.0))
             .parallelism(NonZeroUsize::new(8).unwrap())
             .seed(0xABCD)
             .checkpoint_dir(Some(dir.clone()))
@@ -757,10 +718,12 @@ mod tests {
 
     #[test]
     fn checkpoint_identity_includes_nr_decoder_settings() {
-        let pipeline = small_builder().build().unwrap();
-        let mut other = small_builder();
-        other.cfg_decoder = Some(Nr5gDecoderConfig::normalized_min_sum(1));
-        let other = other.build().unwrap();
+        let pipeline = small_builder().channel(Channel::awgn(3.0)).build().unwrap();
+        let other = small_builder()
+            .decoder(Nr5gDecoderConfig::normalized_min_sum(1))
+            .channel(Channel::awgn(3.0))
+            .build()
+            .unwrap();
         assert_ne!(
             crate::snr_checkpoint::pipeline_config_hash(&pipeline),
             crate::snr_checkpoint::pipeline_config_hash(&other),
@@ -1090,7 +1053,10 @@ mod tests {
     /// In this BG2 band the full payload would select Z = 72 instead of 52.
     #[test]
     fn test_bg2_small_z_realizes_requested_z() {
-        let pipeline = small_builder().build().expect("BG2 Z=52 builds");
+        let pipeline = small_builder()
+            .channel(Channel::awgn(3.0))
+            .build()
+            .expect("BG2 Z=52 builds");
         let encode = pipeline.stages()[0]
             .stage_as_any()
             .expect("erased stage exposes its concrete stage")

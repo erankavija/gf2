@@ -28,6 +28,7 @@ use gf2_sim::Pipeline;
 /// Above the waterfall of r3/4 64-QAM, the hardest MODCOD tested, so every
 /// config decodes its frame error-free while the channel still injects noise.
 const ES_N0_DB: f32 = 20.0;
+const WORKERS: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN;
 
 fn decoder_config() -> DecoderConfig {
     DecoderConfig::new(DecoderAlgorithm::SumProduct, true)
@@ -54,6 +55,7 @@ fn build_preset(rate: CodeRate, modulation: DvbT2Modulation, seed: u64) -> Pipel
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(ES_N0_DB))
+        .parallelism(WORKERS)
         .seed(seed)
         .build()
         .expect("in-scope MODCOD builds via the preset")
@@ -68,7 +70,7 @@ fn build_graph(rate: CodeRate, modulation: DvbT2Modulation, seed: u64) -> Pipeli
         ES_N0_DB,
         expected_demap_n0(ES_N0_DB),
         seed,
-        std::num::NonZeroUsize::new(1).expect("1 is non-zero"),
+        WORKERS,
     )
 }
 

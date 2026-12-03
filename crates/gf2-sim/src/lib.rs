@@ -10,27 +10,24 @@
 //! # Examples
 //!
 //! ```no_run
-//! use std::num::NonZeroUsize;
 //! use gf2_sim::Pipeline;
 //! use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 //! use gf2_coding::CodeRate;
 //! use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
-//! use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
-//! use gf2_coding::modem::DemapMethod;
 //!
-//! let mut pipeline = Pipeline::dvb_t2()
-//!     .modcod(Modcod::Normal { rate: CodeRate::Rate1_2, modulation: DvbT2Modulation::Qam16 })
-//!     .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
-//!     .demap(DemapMethod::ExactLogMap)
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let pipeline = Pipeline::dvb_t2()
+//!     .modcod(Modcod::normal(CodeRate::Rate1_2, DvbT2Modulation::Qam16))
 //!     .channel(Channel::awgn(6.0))
+//!     .esn0_db_points([6.0, 6.5])
+//!     .target_errors(4)
+//!     .max_frames(24)
 //!     .seed(0xDE16_0FC5)
-//!     .parallelism(NonZeroUsize::new(4).unwrap())
-//!     .build()
-//!     .unwrap();
-//! pipeline.config_mut().esn0_db_points = vec![6.0];
-//! pipeline.config_mut().max_frames = 24;
-//! let results = pipeline.run().unwrap();
+//!     .build()?;
+//! let results = pipeline.run()?;
 //! println!("FER = {}", results.per_point[0].fer);
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # Determinism

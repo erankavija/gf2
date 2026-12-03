@@ -20,7 +20,7 @@ const SEED: u64 = 0x75C2_2FA8;
 const ES_N0: f64 = 9.0; // well above the r1/2 16-QAM waterfall
 
 fn build(workers: usize, frames: u64) -> Pipeline {
-    let mut p = Pipeline::dvb_t2()
+    Pipeline::dvb_t2()
         .modcod(Modcod::Normal {
             rate: CodeRate::Rate1_2,
             modulation: DvbT2Modulation::Qam16,
@@ -28,13 +28,13 @@ fn build(workers: usize, frames: u64) -> Pipeline {
         .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(ES_N0 as f32))
+        .esn0_db_points([ES_N0])
+        .target_errors(0)
+        .max_frames(frames)
         .parallelism(NonZeroUsize::new(workers).unwrap())
         .seed(SEED)
         .build()
-        .expect("in-scope MODCOD builds");
-    p.config_mut().esn0_db_points = vec![ES_N0];
-    p.config_mut().max_frames = frames;
-    p
+        .expect("in-scope MODCOD builds")
 }
 
 #[test]

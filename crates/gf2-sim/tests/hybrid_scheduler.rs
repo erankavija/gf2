@@ -20,7 +20,7 @@ fn gpu_present() -> bool {
 }
 
 fn hybrid_pipeline(workers: usize, max_frames: u64, es_n0_db: f32) -> Pipeline {
-    let mut p = Pipeline::dvb_t2()
+    Pipeline::dvb_t2()
         .modcod(Modcod::Normal {
             rate: CodeRate::Rate1_2,
             modulation: DvbT2Modulation::Qam16,
@@ -29,14 +29,14 @@ fn hybrid_pipeline(workers: usize, max_frames: u64, es_n0_db: f32) -> Pipeline {
         .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
         .demap(DemapMethod::MaxLog)
         .channel(Channel::awgn(es_n0_db))
+        .esn0_db_points([f64::from(es_n0_db)])
+        .target_errors(0)
+        .max_frames(max_frames)
         .parallelism(NonZeroUsize::new(workers).unwrap())
         .seed(0x75C2_2FA8)
         .with_gpu(true)
         .build()
-        .expect("in-scope MODCOD builds");
-    p.config_mut().esn0_db_points = vec![es_n0_db as f64];
-    p.config_mut().max_frames = max_frames;
-    p
+        .expect("in-scope MODCOD builds")
 }
 
 #[test]

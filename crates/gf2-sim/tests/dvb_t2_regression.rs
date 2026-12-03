@@ -55,18 +55,18 @@ fn build_mode_a(
     es_n0_db: f64,
     frames: u64,
 ) -> Pipeline {
-    let mut p = Pipeline::dvb_t2()
+    Pipeline::dvb_t2()
         .modcod(Modcod::Normal { rate, modulation })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(es_n0_db as f32))
+        .esn0_db_points([es_n0_db])
+        .target_errors(0)
+        .max_frames(frames)
         .seed(SEED)
         .parallelism(NonZeroUsize::new(1).expect("1 is non-zero"))
         .build()
-        .expect("in-scope MODCOD builds via preset");
-    p.config_mut().esn0_db_points = vec![es_n0_db];
-    p.config_mut().max_frames = frames;
-    p
+        .expect("in-scope MODCOD builds via preset")
 }
 
 fn build_mode_b(
@@ -75,18 +75,18 @@ fn build_mode_b(
     es_n0_db: f64,
     frames: u64,
 ) -> Pipeline {
-    let mut p = Pipeline::dvb_t2()
+    Pipeline::dvb_t2()
         .modcod(Modcod::Normal { rate, modulation })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(es_n0_db as f32))
+        .esn0_db_points([es_n0_db])
+        .target_errors(0)
+        .max_frames(frames)
         .seed(SEED)
         .parallelism(NonZeroUsize::new(MODE_B_PARALLELISM).expect("24 is non-zero"))
         .build()
-        .expect("in-scope MODCOD builds via preset");
-    p.config_mut().esn0_db_points = vec![es_n0_db];
-    p.config_mut().max_frames = frames;
-    p
+        .expect("in-scope MODCOD builds via preset")
 }
 
 #[cfg(feature = "hip")]
@@ -96,19 +96,19 @@ fn build_mode_c(
     es_n0_db: f64,
     frames: u64,
 ) -> Pipeline {
-    let mut p = Pipeline::dvb_t2()
+    Pipeline::dvb_t2()
         .modcod(Modcod::Normal { rate, modulation })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(es_n0_db as f32))
+        .esn0_db_points([es_n0_db])
+        .target_errors(0)
+        .max_frames(frames)
         .seed(SEED)
         .parallelism(NonZeroUsize::new(MODE_B_PARALLELISM).expect("24 is non-zero"))
         .with_gpu(true)
         .build()
-        .expect("in-scope MODCOD builds via preset");
-    p.config_mut().esn0_db_points = vec![es_n0_db];
-    p.config_mut().max_frames = frames;
-    p
+        .expect("in-scope MODCOD builds via preset")
 }
 
 #[track_caller]

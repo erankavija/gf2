@@ -224,6 +224,36 @@ pub enum BuildError {
     },
 }
 
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cyclic { involved } => write!(f, "cycle involving stages {involved:?}"),
+            Self::TypeMismatch { from_stage, from_type, to_stage, to_type } => write!(
+                f,
+                "incompatible types on edge {from_stage:?} → {to_stage:?}: {from_type:?} → {to_type:?}"
+            ),
+            Self::Disconnected { stages } => write!(f, "unreachable stages: {stages:?}"),
+            Self::NoFallback { gpu_stage: stage } => write!(f, "GPU stage {stage:?} has no CPU fallback"),
+            Self::DuplicateFallback { gpu_stage: stage } => write!(f, "GPU stage {stage:?} has multiple CPU fallbacks"),
+            Self::FallbackTypeMismatch { gpu_stage, cpu_stage, gpu_input_type, gpu_output_type, cpu_input_type, cpu_output_type } => write!(
+                f,
+                "fallback {cpu_stage:?} ({cpu_input_type:?} → {cpu_output_type:?}) is incompatible with GPU stage {gpu_stage:?} ({gpu_input_type:?} → {gpu_output_type:?})"
+            ),
+            Self::FallbackRoleConflict { stage } => write!(f, "stage {stage:?} has conflicting GPU and fallback roles"),
+            Self::FallbackForCpuStage { gpu_stage: stage } => write!(f, "CPU-only stage {stage:?} cannot take a fallback"),
+            Self::FallbackNotCpuCapable { cpu_stage: stage } => write!(f, "fallback stage {stage:?} cannot run on the CPU"),
+            Self::FallbackTargetHasEdge { stage, edge_peer } => write!(f, "fallback stage {stage:?} is connected to {edge_peer:?}"),
+            Self::InvalidModcod { rate, modulation } => write!(f, "unsupported MODCOD: rate {rate}, {modulation}"),
+            Self::InvalidNr5gParams { reason } => write!(f, "invalid 5G NR parameters: {reason}"),
+            Self::InvalidChannel { reason } => write!(f, "invalid channel: {reason}"),
+            Self::ExecutionValidation { reason } => write!(f, "invalid pipeline execution: {reason}"),
+            Self::ConfigHashMismatch { loaded, expected } => write!(f, "checkpoint configuration hash {loaded} does not match {expected}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
+
 impl std::fmt::Display for StageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

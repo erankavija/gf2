@@ -5,12 +5,14 @@
 //! frame's global-index offset, so the outcome is a function of the global
 //! frame index.
 
+use std::sync::{Arc, Mutex};
+
 use rand::Rng as _;
 
 use gf2_coding::dvb_t2_bicm_harness::{box_muller_cos, rate_f64, BicmAwgnChannel};
 use gf2_coding::info_theory::{ebn0_to_esn0, esn0_to_ebn0};
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::{DvbT2Modcod, DvbT2Modulation};
-use gf2_coding::ldpc::dvb_t2::concat::{ConcatError, DvbT2Concat};
+use gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat;
 use gf2_coding::ldpc::dvb_t2::FrameSize;
 use gf2_coding::ldpc::DecoderConfig;
 use gf2_coding::modem::DemapMethod;
@@ -18,14 +20,15 @@ use gf2_coding::simulation::count_bit_errors;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 
+use crate::batch::LlrBatch;
 use crate::parallel::{FrameOutcome, WorkerCtx};
+use crate::stage::Stage;
+use crate::stages::{DecodeScratch, DvbT2Decode};
 
 /// A DVB-T2 BICM-AWGN single-frame simulator for one MODCOD and Es/N0 point.
 ///
-/// [`DvbT2Concat`] holds its LDPC decoder behind a `Mutex`, so a simulator
-/// shared across workers serialises every decode. Give each worker its own
-/// clone, as in `make_state = || template.clone()` for
-/// [`run_snr_point`](crate::parallel::run_snr_point).
+/// Each clone has independent [`DvbT2Decode`] scratch. Give each worker its
+/// own clone to decode concurrently.
 pub struct DvbT2BicmFrameSim {
     // Build parameters retained so [`Clone`] can rebuild the (non-`Clone`)
     // codec for a fresh per-worker instance.
@@ -33,7 +36,9 @@ pub struct DvbT2BicmFrameSim {
     modulation: DvbT2Modulation,
     decoder: DecoderConfig,
     demap: DemapMethod,
-    codec: DvbT2Concat,
+    codec: Arc<DvbT2Concat>,
+    decode: DvbT2Decode,
+    decode_scratch: Mutex<DecodeScratch>,
     /// Transmit and demodulate chain; this kernel supplies the noise draws.
     channel: BicmAwgnChannel,
     bits_per_symbol: usize,
@@ -91,6 +96,8 @@ impl DvbT2BicmFrameSim {
         let noise_var = crate::channels::es_n0_db_to_n0_f64(es_n0_db);
 
         let k = codec.k_bch();
+        let codec = Arc::new(codec);
+        let decode = DvbT2Decode::new(Arc::clone(&codec));
 
         Self {
             rate,
@@ -98,6 +105,8 @@ impl DvbT2BicmFrameSim {
             decoder,
             demap,
             codec,
+            decode,
+            decode_scratch: Mutex::default(),
             channel,
             bits_per_symbol,
             k,
@@ -205,8 +214,8 @@ impl DvbT2BicmFrameSim {
     /// interleave, cell demultiplex and map, per-axis Box-Muller AWGN, soft demap with the
     /// channel `N0`, deinterleave, soft decode, information-bit error count.
     ///
-    /// All randomness comes from `ctx`'s RNG; `_global_frame_idx` is unused
-    /// because the dispatcher has already positioned that RNG. A frame is
+    /// All randomness comes from `ctx`'s RNG, which the dispatcher positions
+    /// by global frame index. A frame is
     /// errored iff any information bit differs. A non-converged LDPC decode
     /// keeps its best-effort BBFRAME estimate, and `iterations` is the BP
     /// iteration count on both the converged and the non-converged arm. The
@@ -216,39 +225,18 @@ impl DvbT2BicmFrameSim {
     /// # Complexity
     ///
     /// Dominated by one LDPC belief-propagation decode (`O(iters · edges)`).
-    pub fn simulate_frame(&self, _global_frame_idx: usize, ctx: &mut WorkerCtx) -> FrameOutcome {
-        let rng = ctx.rng_mut();
-
-        let message = random_bitvec(self.k, rng);
-        let codeword = self.codec.encode(&message);
-
-        // Draw order: u1 then u2 per sample, all I-axis samples then all
-        // Q-axis samples.
-        let llrs = self.channel.transmit_and_demodulate_with_noise(
-            &codeword,
-            self.sigma,
-            self.noise_var,
-            || {
-                let u1 = rng.random::<f64>();
-                let u2 = rng.random::<f64>();
-                box_muller_cos(u1, u2)
-            },
-        );
-
-        let (decoded, iterations) = match self.codec.decode_soft_counted(&llrs) {
-            Ok((bbframe, iters))
-            | Err(ConcatError::LdpcDecodeFailed {
-                bbframe,
-                iterations: iters,
-            }) => (bbframe, iters as u64),
-            // `DvbT2Concat::decode_soft_counted` returns only the two arms
-            // above; `Unsupported` is produced by `DvbT2Concat::new` alone.
-            Err(ConcatError::Unsupported { .. }) => {
-                unreachable!("decode_soft_counted does not return Unsupported")
-            }
+    pub fn simulate_frame(&self, global_frame_idx: usize, ctx: &mut WorkerCtx) -> FrameOutcome {
+        let FramePrep { message, llrs } = self.prepare_frame(global_frame_idx, ctx);
+        let (decoded, iterations) = {
+            let mut scratch = self.decode_scratch.lock().expect("decode scratch poisoned");
+            let decoded = self
+                .decode
+                .process(&LlrBatch::new(vec![llrs]), &mut scratch)
+                .expect("DVB-T2 CPU decode stage is infallible");
+            (decoded, scratch.iterations[0])
         };
 
-        let bit_errors = count_bit_errors(&message, &decoded) as u64;
+        let bit_errors = count_bit_errors(&message, &decoded.frames[0]) as u64;
         FrameOutcome {
             errored: bit_errors > 0,
             iterations,
@@ -347,17 +335,18 @@ pub(crate) fn random_bitvec<R: rand::Rng>(len_bits: usize, rng: &mut R) -> BitVe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gf2_coding::ldpc::dvb_t2::concat::ConcatError;
     use gf2_coding::ldpc::DecoderAlgorithm;
     use std::num::NonZeroUsize;
 
     #[test]
-    fn simulate_frame_scores_a_non_converged_decode_by_hamming_distance() {
+    fn simulate_frame_matches_scalar_nonconverged_decode() {
         let sim = DvbT2BicmFrameSim::new(
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
             -5.0,
-            DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
-            DemapMethod::ExactLogMap,
+            DecoderConfig::default(),
+            DemapMethod::MaxLog,
         );
         let outcome = sim.simulate_frame(0, &mut WorkerCtx::new(11, 0, 0));
 
@@ -380,6 +369,10 @@ mod tests {
         assert_eq!(outcome.bit_errors, expected);
         assert_eq!(outcome.iterations, iterations as u64);
         assert_eq!(outcome.info_bits, sim.k() as u64);
+        assert_eq!(
+            sim.decode_scratch.lock().unwrap().iterations,
+            [outcome.iterations]
+        );
     }
 
     #[test]

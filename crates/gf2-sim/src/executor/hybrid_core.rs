@@ -283,6 +283,11 @@ where
 /// match exactly (the checkpointed `mean_iters` byte-identity rests on it).
 pub(crate) const BATCH_FRAMES: usize = 16;
 
+/// Number of frames below `end` in a worker's global strided partition.
+pub(super) fn worker_prefix_len(end: usize, worker: usize, workers: usize) -> usize {
+    end.saturating_sub(worker).div_ceil(workers)
+}
+
 fn elapsed_us(run_start: Instant) -> u128 {
     run_start.elapsed().as_micros()
 }

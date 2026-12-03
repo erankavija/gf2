@@ -20,7 +20,7 @@ const ES_N0_DB: f32 = 6.0;
 const FRAMES: u64 = 24;
 
 fn run_at(parallelism: usize) -> SnrPointResult {
-    let mut pipeline = Pipeline::dvb_t2()
+    let pipeline = Pipeline::dvb_t2()
         .modcod(Modcod::Normal {
             rate: CodeRate::Rate1_2,
             modulation: DvbT2Modulation::Qam16,
@@ -28,12 +28,13 @@ fn run_at(parallelism: usize) -> SnrPointResult {
         .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(ES_N0_DB))
+        .esn0_db_points([f64::from(ES_N0_DB)])
+        .target_errors(0)
+        .max_frames(FRAMES)
         .seed(SEED)
         .parallelism(NonZeroUsize::new(parallelism).expect("parallelism is non-zero"))
         .build()
         .expect("r1/2 16-QAM Normal is an in-scope MODCOD");
-    pipeline.config_mut().esn0_db_points = vec![f64::from(ES_N0_DB)];
-    pipeline.config_mut().max_frames = FRAMES;
     let results = pipeline.run().expect("the DVB-T2 sweep runs end-to-end");
     results.per_point[0]
 }

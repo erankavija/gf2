@@ -37,7 +37,7 @@ fn main() {
     }
 
     let run_arm = |gpu: bool| -> SnrPointResult {
-        let mut pipeline = Pipeline::dvb_t2()
+        let pipeline = Pipeline::dvb_t2()
             .modcod(Modcod::Normal {
                 rate: CodeRate::Rate1_2,
                 modulation: DvbT2Modulation::Qam16,
@@ -48,13 +48,14 @@ fn main() {
             ))
             .demap(DemapMethod::MaxLog)
             .channel(Channel::awgn(ES_N0_DB))
+            .esn0_db_points([f64::from(ES_N0_DB)])
+            .target_errors(0)
+            .max_frames(FRAMES)
             .seed(SEED)
             .parallelism(NonZeroUsize::new(4).expect("4 is non-zero"))
             .with_gpu(gpu)
             .build()
             .expect("r1/2 16-QAM Normal is an in-scope MODCOD");
-        pipeline.config_mut().esn0_db_points = vec![f64::from(ES_N0_DB)];
-        pipeline.config_mut().max_frames = FRAMES;
         pipeline
             .run()
             .expect("the DVB-T2 sweep runs end-to-end")

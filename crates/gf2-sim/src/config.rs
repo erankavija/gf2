@@ -14,14 +14,14 @@ pub struct PipelineConfig {
     pub seed: u64,
     /// The Es/N0 points (in dB) to simulate.
     pub esn0_db_points: Vec<f64>,
-    /// Minimum number of frame errors to collect per SNR point.
+    /// Frame-error target per SNR point. Zero disables early stopping.
     pub target_errors: u64,
     /// Maximum number of frames to simulate per SNR point.
     pub max_frames: u64,
     /// Within-SNR heartbeat / checkpoint cadence, in frames.
     ///
-    /// A value of `0` disables within-SNR heartbeats (only completed SNR
-    /// points are checkpointed).
+    /// A value of `0` disables periodic checkpoints. The runner still
+    /// checkpoints on completion or interrupt.
     pub heartbeat_every_frames: u64,
     /// Optional directory for v2 per-SNR checkpoint files.
     pub checkpoint_dir: Option<PathBuf>,
@@ -55,6 +55,37 @@ pub struct PipelineConfig {
     /// fatal error under `strict_gpu`. The effective modulus is part of the
     /// checkpoint identity. Zero and `None` both disable injection.
     pub inject_gpu_oom_modulus: Option<u64>,
+}
+
+impl PipelineConfig {
+    pub(crate) fn reached_error_target(&self, errors: u64) -> bool {
+        self.target_errors > 0 && errors >= self.target_errors
+    }
+
+    // Keep chunk boundaries independent of worker count. At most one error can
+    // occur per frame, so the target itself is the first useful check without
+    // a configured heartbeat cadence.
+    pub(crate) fn sweep_chunk_frames(&self) -> usize {
+        let chunk = match (self.target_errors, self.heartbeat_every_frames) {
+            (0, _) => self.max_frames,
+            (target, 0) => target,
+            (_, heartbeat) => heartbeat,
+        };
+        usize::try_from(chunk.max(1)).unwrap_or(usize::MAX)
+    }
+
+    pub(crate) fn checkpoint_chunk_frames(&self, alignment: usize) -> usize {
+        if self.target_errors > 0 || self.heartbeat_every_frames == 0 {
+            return self.sweep_chunk_frames();
+        }
+
+        // Without an error target, checkpoint-only boundaries can align to
+        // whole GPU batches without changing the stopping rule.
+        usize::try_from(self.heartbeat_every_frames)
+            .unwrap_or(usize::MAX)
+            .div_ceil(alignment)
+            .saturating_mul(alignment)
+    }
 }
 
 impl From<&SimulationConfig> for PipelineConfig {
