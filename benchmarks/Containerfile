@@ -255,7 +255,8 @@ RUN curl -fsSL -o /tmp/gf2x.tar.gz \
 # ---------------------------------------------------------------------------
 # LIBRARY_CHECK=1 runs NTL's and FLINT's own check targets before install.
 ARG LIBRARY_CHECK=
-# Extra DoConfig arguments, e.g. TUNE=auto or CXXFLAGS="-O3 -march=native".
+# Extra DoConfig arguments of the /usr/local build the matrix drivers link, e.g.
+# TUNE=auto or CXXFLAGS="-O3 -march=native". The /opt/ntl-gf2x build keeps its fixed options.
 ARG NTL_CONFIGURE_OPTIONS=
 ARG NTL_VERSION=11.6.0
 ARG NTL_SHA256=bc0ef9aceb075a6a0673ac8d8f47d5f8458c72fe806e4468fbd5d3daff056182
