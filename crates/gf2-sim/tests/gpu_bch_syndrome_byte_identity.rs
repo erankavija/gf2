@@ -217,7 +217,7 @@ fn run_outcome_identity(frame_size: FrameSize, label: &str) {
         .iter_mut()
         .map(|word| {
             decoder
-                .correct_in_place(word, &mut workspace)
+                .correct_in_place_with(word, &mut workspace)
                 .expect("the received word has length n")
         })
         .collect();

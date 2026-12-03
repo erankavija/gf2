@@ -77,7 +77,7 @@ fn dvb_t2_decoding_reaches_no_allocator() {
         let mut word = received.clone();
         let (outcomes, requests) = count(|| {
             let corrected = decoder
-                .correct_in_place(&mut word, &mut workspace)
+                .correct_in_place_with(&mut word, &mut workspace)
                 .expect("a length-n word decodes");
             let decoded = decoder
                 .decode_into(&received, &mut bbframe, &mut workspace)

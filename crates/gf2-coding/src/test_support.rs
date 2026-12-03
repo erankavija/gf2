@@ -599,12 +599,8 @@ where
 /// cyclotomic closure run over $2^{16} - 1$ exponents.
 pub fn visit_bch_corpus<V: BchCorpusVisitor>(visitor: &mut V) {
     let binary = |degree: usize, distance: u64| {
-        BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-            Fp::<2>::zero(),
-            degree,
-            bch_corpus_distance(distance),
-        )
-        .expect("a binary primitive narrow-sense row")
+        BinaryBchCode::<u64>::primitive_narrow_sense_auto(degree, bch_corpus_distance(distance))
+            .expect("a binary primitive narrow-sense row")
     };
 
     for (id, degree, distance) in [("B1", 4, 7), ("B2", 7, 21), ("B3", 8, 9)] {

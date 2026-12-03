@@ -53,7 +53,6 @@ fn dvb_t2_normal_mother() -> BinaryBchCode {
 
 fn binary_mother(degree: usize, designed_distance: u64) -> BinaryBchCode {
     BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-        Fp::<2>::zero(),
         degree,
         DesignedDistance::try_from(designed_distance).expect("a positive designed distance"),
     )

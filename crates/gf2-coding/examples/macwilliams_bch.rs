@@ -7,10 +7,8 @@
 //! BCH(63, 45), whose $2^{45}$ codewords are out of reach, the identity gives
 //! the distribution from the $2^{18}$ dual codewords alone.
 
-use gf2_coding::bch::{BinaryBchCode, DesignedDistance};
-use gf2_coding::traits::block::{GeneratorMatrixAccess, ParityCheckMatrixAccess};
-use gf2_core::field::ConstField;
-use gf2_core::gfp::Fp;
+use gf2_coding::bch::{BchDecodeOutcome, BinaryBchCode, BinaryBchDecoder, DesignedDistance};
+use gf2_coding::traits::block::{BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess};
 use gf2_core::{BitMatrix, BitVec};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -73,7 +71,6 @@ fn show(name: &str, dist: &[u128]) {
 pub fn main() -> Result<()> {
     for (m, d, enumerate_primal) in [(5, 5usize, true), (6, 7, false)] {
         let code = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-            Fp::<2>::zero(),
             m,
             DesignedDistance::try_from(d as u64)?,
         )?;
@@ -86,6 +83,16 @@ pub fn main() -> Result<()> {
         let d_min = (1..=n).find(|&w| primal[w] != 0).unwrap();
         println!("  minimum distance {d_min} (designed {d})");
         assert!(d_min >= d);
+
+        // Check a received sample against the distribution after correction.
+        let codeword = code.encode(&BitVec::random_seeded(k, 1))?;
+        let mut received = codeword.clone();
+        received.set(0, !received.get(0));
+        let outcome = BinaryBchDecoder::new(&code).correct_in_place(&mut received)?;
+        assert_eq!(outcome, BchDecodeOutcome::Corrected { count: 1 });
+        assert_eq!(received, codeword);
+        assert!(primal[received.count_ones()] > 0);
+
         if enumerate_primal {
             assert_eq!(weight_distribution(&code.generator_matrix()?), primal);
             println!("  matches direct enumeration of all 2^{k} codewords");

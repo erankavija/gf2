@@ -19,7 +19,7 @@ use gf2_core::field::extension::{
 };
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::modulus_select::SelectExtension;
-use gf2_core::field::{FieldPoly, FieldVec, FiniteField, FiniteFieldExt};
+use gf2_core::field::{ConstField, FieldPoly, FieldVec, FiniteField, FiniteFieldExt};
 use gf2_core::{gcd_u64, BitMatrix, BitVec};
 
 use crate::bch::error::BchError;
@@ -352,6 +352,25 @@ pub type DenseBchCode<X> =
 ///
 /// Symbols are [`BitVec`] bits and matrices are [`BitMatrix`] rows, with no
 /// unpacked intermediate.
+///
+/// # Examples
+///
+/// ```
+/// use gf2_coding::bch::{BchDecodeOutcome, BinaryBchCode, BinaryBchDecoder, DesignedDistance};
+/// use gf2_coding::traits::block::BlockEncoder;
+/// use gf2_core::BitVec;
+///
+/// let code = BinaryBchCode::<u64>::primitive_narrow_sense_auto(6, DesignedDistance::try_from(7)?)?;
+/// assert_eq!((code.n(), code.k()), (63, 45));
+/// let codeword = code.encode(&BitVec::random_seeded(code.k(), 1))?;
+/// let mut received = codeword.clone();
+/// received.set(3, !received.get(3));
+///
+/// let decoder = BinaryBchDecoder::new(&code);
+/// assert_eq!(decoder.correct_in_place(&mut received)?, BchDecodeOutcome::Corrected { count: 1 });
+/// assert_eq!(received, codeword);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub type BinaryBchCode<V = u64> = BchCode<BinaryPrimeExt<V>, BitVec, BitMatrix>;
 
 impl<X, S, M> BchCode<X, S, M>
@@ -529,8 +548,11 @@ where
         })
     }
 
-    /// Constructs a primitive narrow-sense BCH code after automatic extension
-    /// selection from a base witness and relative degree.
+    /// Constructs a primitive narrow-sense BCH code from the extension degree
+    /// and designed distance when the base field is fixed by its type.
+    ///
+    /// For a runtime base field, pass the extension from [`SelectExtension::select`]
+    /// to [`Self::primitive_narrow_sense`].
     ///
     /// # Errors
     ///
@@ -538,14 +560,14 @@ where
     /// otherwise see [`Self::construct`] for the complete construction error
     /// list.
     pub fn primitive_narrow_sense_auto(
-        base: X::Base,
         degree: usize,
         designed_distance: DesignedDistance,
     ) -> Result<Self, BchError>
     where
         X: SelectExtension,
+        X::Base: ConstField,
     {
-        Self::primitive_narrow_sense(X::select(base, degree)?, designed_distance)
+        Self::primitive_narrow_sense(X::select(X::Base::zero(), degree)?, designed_distance)
     }
 
     /// Constructs a primitive BCH code after automatic extension selection.
@@ -1511,9 +1533,8 @@ mod tests {
     #[test]
     fn automatic_selection_equals_explicit_construction_on_the_registry_field() {
         let designed_distance = DesignedDistance::try_from(9).expect("positive");
-        let automatic =
-            BinaryBchCode::primitive_narrow_sense_auto(Fp::<2>::zero(), 8, designed_distance)
-                .expect("automatic GF(256) selection");
+        let automatic = BinaryBchCode::primitive_narrow_sense_auto(8, designed_distance)
+            .expect("automatic GF(256) selection");
         let explicit = BinaryBchCode::primitive_narrow_sense(
             binary_extension(8, 0b1_0001_1101),
             designed_distance,
@@ -1523,7 +1544,7 @@ mod tests {
 
         let designed_distance = DesignedDistance::try_from(5).expect("positive");
         let base = Fp::<5>::zero();
-        let automatic = DenseBchCode::primitive_narrow_sense_auto(base, 2, designed_distance)
+        let automatic = DenseBchCode::primitive_narrow_sense_auto(2, designed_distance)
             .expect("automatic GF(25) selection");
         let modulus = select_modulus(&base, 2).expect("the selected GF(25) modulus");
         let extension = QuotientField::new(base, modulus).expect("explicit GF(25) extension");
@@ -1535,13 +1556,11 @@ mod tests {
     #[test]
     fn automatic_selection_is_deterministic() {
         let first = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-            Fp::<2>::zero(),
             8,
             DesignedDistance::try_from(9).expect("positive"),
         )
         .expect("the first automatic construction");
         let second = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-            Fp::<2>::zero(),
             8,
             DesignedDistance::try_from(9).expect("positive"),
         )
@@ -1552,7 +1571,6 @@ mod tests {
     #[test]
     fn automatic_selection_errors_are_typed() {
         let zero_degree = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-            Fp::<2>::zero(),
             0,
             DesignedDistance::try_from(1).expect("positive"),
         )
@@ -1565,7 +1583,6 @@ mod tests {
         )
         .expect_err("the explicit path must reject an oversized bound");
         let automatic = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-            Fp::<2>::zero(),
             4,
             DesignedDistance::try_from(17).expect("positive"),
         )

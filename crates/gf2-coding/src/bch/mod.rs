@@ -18,34 +18,7 @@
 //! word. A reversed codeword belongs to the reciprocal code, which in general
 //! differs, so a descending-layout word decodes only through its layout.
 //!
-//! # Examples
-//!
-//! ```
-//! use gf2_coding::bch::encode::SystematicLayout;
-//! use gf2_coding::bch::{BchDecodeOutcome, BinaryBchCode, BinaryBchDecoder, DesignedDistance};
-//! use gf2_coding::traits::block::{BlockCode, BlockEncoder};
-//! use gf2_core::field::extension::BinaryPrimeExt;
-//! use gf2_core::gf2m::Gf2mField;
-//! use gf2_core::BitVec;
-//!
-//! // BCH(15, 7): designed distance 5 and a witnessed run of four roots, so t = 2.
-//! let extension = BinaryPrimeExt::new(Gf2mField::new(4, 0b10011))?;
-//! let code = BinaryBchCode::primitive_narrow_sense(extension, DesignedDistance::try_from(5)?)?;
-//! assert_eq!((code.n(), code.k()), (15, 7));
-//!
-//! let message = BitVec::ones(code.k());
-//! let mut received = code.encode(&message)?;
-//! received.set(2, !received.get(2));
-//! received.set(11, !received.get(11));
-//!
-//! let decoder = BinaryBchDecoder::new(&code);
-//! let mut workspace = decoder.workspace();
-//! let layout = SystematicLayout::default();
-//! let outcome = decoder.correct_systematic_in_place(&mut received, layout, &mut workspace)?;
-//! assert_eq!(outcome, BchDecodeOutcome::Corrected { count: 2 });
-//! assert_eq!(code.systematic_message(&received, layout)?, message);
-//! # Ok::<(), Box<dyn std::error::Error>>(())
-//! ```
+//! See [`BinaryBchCode`] for a construction, encoding, and correction example.
 
 mod core;
 pub mod dvb_t2;
