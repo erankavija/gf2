@@ -337,8 +337,7 @@ if [[ "${RUN_SMOKE_EQUALITY}" -eq 1 ]]; then
     # both support the same (op, field, n) cell at n=16:
     #   * ntl_flint_smoke         — NTL ↔ FLINT for fgemm/inv/solve/charpoly
     #     (FLINT-only invariants for pluq/echelon/minpoly).
-    #   * charpoly_minpoly_smoke  — LinBox ↔ FLINT for charpoly + minpoly
-    #     (NTL has no user-facing matrix-minpoly API).
+    #   * charpoly_minpoly_smoke  — LinBox ↔ FLINT for charpoly.
     # A non-zero exit on either is a hard semantics-mismatch FAIL.
     echo "[run.sh] running ntl_flint_smoke (NTL ↔ FLINT) inside ${IMAGE_TAG}" >&2
     "${RUNTIME}" run --rm \

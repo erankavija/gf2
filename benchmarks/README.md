@@ -62,6 +62,11 @@ Every row in `results/<timestamp>.csv` has exactly **ten** columns:
 | `wall_ns`        | uint64   | Mean wall-clock nanoseconds per iteration (steady_clock / CLOCK_MONOTONIC, total wall time / `--iters`).                                  |
 | `throughput_ops` | float    | Conventional op-count divided by `wall_ns`. `fgemm`: `2·m·k·n`. Square `n×n` factorizations and `charpoly`: `n³`. `minpoly`: `n⁴` (LCM-merge sweep over `n` Krylov passes). `spmv`: `nnz` (one mul + one add per stored entry). M4RI `matmul`: `2·n³`.       |
 
+The FFLAS and LinBox sweeps omit matrix `minpoly` because their native
+paths compute the annihilator of a sampled vector, which can be a proper
+divisor of the matrix minimal polynomial. The FLINT sweep measures the
+matrix minimal polynomial.
+
 A header row is emitted by `run.sh` exactly once per file. Bitpoly rows use
 `GF(2)[x]`, with `m = k = 0`, `n` equal to polynomial degree, and
 `rank_regime = dense_monic`. Each row records the input seed, elapsed
@@ -108,10 +113,9 @@ Consequently a shared cell seed produces different GF(2) matrix entries.
 | fgemm                  | 64, 256, 1024, 4096  | Configured comparison primes                  | uniform             |
 | PLUQ (≡ PLE)           | 64, 256, 1024        | Configured comparison primes                  | uniform + deficient |
 | RowEchelonForm         | 64, 256, 1024        | Configured comparison primes                  | uniform + deficient |
-| Invert                 | 64, 256, 1024        | Configured comparison primes                  | uniform + deficient |
+| Invert2                | 64, 256, 1024        | Configured comparison primes                  | uniform + deficient |
 | Solve (Ax=b)           | 64, 256, 1024        | Configured comparison primes                  | uniform + deficient |
 | CharPoly               | 64, 256              | Configured comparison primes                  | uniform             |
-| MinPoly                | 64, 256, 1024        | Configured comparison primes                  | uniform             |
 | M4RI mzd_mul (matmul)  | 64, 256, 1024, 4096  | GF(2)                                         | uniform + deficient |
 | M4RI echelonize        | 64, 256, 1024        | GF(2)                                         | uniform + deficient |
 | M4RI pluq              | 64, 256, 1024        | GF(2)                                         | uniform + deficient |
@@ -119,12 +123,13 @@ Consequently a shared cell seed produces different GF(2) matrix entries.
 | M4RI solve (Ax=b)      | 64, 256, 1024        | GF(2)                                         | uniform + deficient |
 
 `uniform`        — i.i.d. samples from the field's canonical range.
-`deficient`      — exact rank `n/2`, generated as `L · R` with a shared
-                   inner dimension. For `invert` and `solve` this means
-                   the call hits its singular-matrix path; the timing
-                   measures the work fflas-ffpack does to detect that,
-                   which is the same PLUQ pass it would otherwise use
-                   to compute the inverse / solution.
+`deficient`      — rank at most `n/2`, generated as `L · R` with a shared
+                   inner dimension.
+
+FFLAS inversion reports uniform timings when `Invert2` returns zero
+nullity and deficient timings when it returns positive nullity.
+Its smoke check verifies both inverse products for the GF(7) witness
+and verifies the nullity of a rank-two control.
 
 The harness applies a **per-cell wall-clock cap** of 30 s (configured
 in `benchmarks/reference/fflas_bench.cpp` as `kCellBudgetNs`). Cells that exceed the cap

@@ -5,7 +5,7 @@
 //
 //   lib,operation,field,m,k,n,rank_regime,seed,wall_ns,throughput_ops
 //
-// The legacy sweep measures charpoly and minpoly at n = 64, 256, and solve
+// The legacy sweep measures charpoly at n = 64, 256, and solve
 // at n = 64, 256, 1024 in uniform and deficient regimes. SplitMix64 fixes
 // the inputs; LinBox constructs its own RNG for the dense polynomial methods.
 //
@@ -39,7 +39,6 @@
 #include <linbox/matrix/dense-matrix.h>
 #include <linbox/vector/blas-vector.h>
 #include <linbox/solutions/charpoly.h>
-#include <linbox/solutions/minpoly.h>
 #include <linbox/solutions/solve.h>
 #include <linbox/solutions/echelon.h>
 #include <linbox/solutions/methods.h>
@@ -71,11 +70,8 @@ static inline uint64_t derive_seed(uint64_t master,
     return gf2_bench_derive_seed(master, tag, op_idx, size_idx, regime_idx);
 }
 
-// Time-cap per cell — same 30 s budget as fflas_bench.cpp so the LinBox
-// harness has the same fail-soft semantics on slow hosts. minpoly at
-// n=256 over a small prime is the most likely to exceed this; the
-// emitted CSV row carries the partial mean and stderr emits an
-// `early_exit` annotation.
+// Past the per-cell budget, the CSV row carries the partial mean and
+// stderr reports `early_exit`.
 static constexpr uint64_t kCellBudgetNs = 30ULL * 1000ULL * 1000ULL * 1000ULL;
 
 // CSV row emitter (identical wire format to fflas_bench.cpp).
@@ -224,55 +220,6 @@ static void bench_charpoly(const Field& F,
 }
 
 template <typename Field>
-static void bench_minpoly(const Field& F,
-                          const char* field_label,
-                          size_t n,
-                          uint64_t seed,
-                          int warmup, int iters) {
-    typename Field::Element_ptr A_buf = FFLAS::fflas_new(F, n * n);
-    fill_uniform_buf(F, A_buf, n * n, seed);
-
-    using Vec = std::vector<typename Field::Element>;
-
-    auto run_once = [&]() -> Vec {
-        LinBox::DenseMatrix<Field> M = buf_to_dense(F, A_buf, n, n);
-        Vec minp;
-        LinBox::minpoly(minp, M, LinBox::Method::Auto());
-        return minp;
-    };
-
-    for (int i = 0; i < warmup; ++i) (void)run_once();
-
-    uint64_t total_ns = 0;
-    int actual_iters = 0;
-    bool early_exit = false;
-    for (int i = 0; i < iters; ++i) {
-        uint64_t t0 = monotonic_ns();
-        (void)run_once();
-        total_ns += monotonic_ns() - t0;
-        ++actual_iters;
-        if (total_ns >= kCellBudgetNs) {
-            early_exit = true;
-            break;
-        }
-    }
-    uint64_t mean_ns = (actual_iters > 0)
-        ? total_ns / static_cast<uint64_t>(actual_iters)
-        : total_ns;
-    // benchmarks/README.md normalizer: minpoly uses n^4 (Krylov sweep
-    // over n iterations of an O(n^3)-dominated step).
-    double tput = (static_cast<double>(n) * static_cast<double>(n)
-                   * static_cast<double>(n) * static_cast<double>(n))
-                  / (static_cast<double>(mean_ns) * 1.0e-9);
-
-    if (early_exit) warn_early_exit("minpoly", field_label, n, "uniform", total_ns);
-    emit_csv("linbox", "minpoly", field_label, n, n, n,
-             "uniform", seed, mean_ns, tput);
-
-    FFLAS::fflas_delete(A_buf);
-}
-
-template <typename Field>
 static void bench_solve(const Field& F,
                         const char* field_label,
                         size_t n,
@@ -364,7 +311,6 @@ static void bench_solve(const Field& F,
 //
 //   * charpoly: monic (leading coeff = 1), degree exactly n, satisfies
 //     Cayley-Hamilton (p(A) = 0).
-//   * minpoly: monic, degree ≤ n, divides charpoly, satisfies p(A) = 0.
 //   * solve  (uniform + deficient): A·x ≡ b (canonical equality
 //     bitwise). Both regimes force consistency via b = A·x0 so the
 //     check holds even when A is rank-deficient (b ∈ colspace(A) by
@@ -472,58 +418,6 @@ static int smoke_charpoly(const Field& F,
 }
 
 template <typename Field>
-static int smoke_minpoly(const Field& F,
-                         const char* field_label,
-                         size_t n,
-                         uint64_t seed) {
-    typename Field::Element_ptr A_buf = FFLAS::fflas_new(F, n * n);
-    fill_uniform_buf(F, A_buf, n * n, seed);
-    LinBox::DenseMatrix<Field> M = buf_to_dense(F, A_buf, n, n);
-    std::vector<typename Field::Element> minp;
-    LinBox::minpoly(minp, M, LinBox::Method::Auto());
-
-    int rc = 0;
-    if (minp.empty()) {
-        std::fprintf(stderr,
-                     "[smoke] FAIL minpoly empty: field=%s n=%zu\n",
-                     field_label, n);
-        rc = 1;
-    } else {
-        // Monic: leading coeff = 1.
-        typename Field::Element one;
-        F.init(one, 1);
-        if (!F.areEqual(minp.back(), one)) {
-            std::fprintf(stderr,
-                         "[smoke] FAIL minpoly not monic: field=%s n=%zu\n",
-                         field_label, n);
-            rc = 1;
-        }
-        if (minp.size() > n + 1) {
-            std::fprintf(stderr,
-                         "[smoke] FAIL minpoly degree > n: field=%s n=%zu "
-                         "size=%zu\n",
-                         field_label, n, minp.size());
-            rc = 1;
-        }
-        // p(A) = 0: minpoly annihilates A by definition.
-        if (evaluate_poly_at_matrix(F, A_buf, minp, n) != 0) {
-            std::fprintf(stderr,
-                         "[smoke] FAIL minpoly does not annihilate A: "
-                         "field=%s n=%zu\n",
-                         field_label, n);
-            rc = 1;
-        }
-    }
-    FFLAS::fflas_delete(A_buf);
-    if (rc == 0) {
-        std::fprintf(stderr,
-                     "[smoke] OK minpoly field=%s n=%zu\n",
-                     field_label, n);
-    }
-    return rc;
-}
-
-template <typename Field>
 static int smoke_solve(const Field& F,
                        const char* field_label,
                        size_t n,
@@ -617,13 +511,10 @@ static void run_field(const Field& F,
                       uint64_t master_seed,
                       int warmup, int iters,
                       const std::vector<size_t>& charpoly_sizes,
-                      const std::vector<size_t>& minpoly_sizes,
                       const std::vector<size_t>& solve_sizes) {
     std::fprintf(stderr,
                  "[linbox_bench] field=%s charpoly_sizes=", field_label);
     for (size_t n : charpoly_sizes) std::fprintf(stderr, "%zu ", n);
-    std::fprintf(stderr, "minpoly_sizes=");
-    for (size_t n : minpoly_sizes) std::fprintf(stderr, "%zu ", n);
     std::fprintf(stderr, "solve_sizes=");
     for (size_t n : solve_sizes) std::fprintf(stderr, "%zu ", n);
     std::fprintf(stderr, "\n");
@@ -632,11 +523,6 @@ static void run_field(const Field& F,
         bench_charpoly(F, field_label, charpoly_sizes[ci],
                        derive_seed(master_seed, "charpoly", 5, ci, 0),
                        warmup, iters);
-    }
-    for (size_t ci = 0; ci < minpoly_sizes.size(); ++ci) {
-        bench_minpoly(F, field_label, minpoly_sizes[ci],
-                      derive_seed(master_seed, "minpoly", 6, ci, 0),
-                      warmup, iters);
     }
     for (size_t si = 0; si < solve_sizes.size(); ++si) {
         size_t n = solve_sizes[si];
@@ -658,8 +544,6 @@ static int smoke_field(const Field& F,
     int rc = 0;
     rc |= smoke_charpoly(F, field_label, n,
                          derive_seed(master_seed, "charpoly", 5, 0, 0));
-    rc |= smoke_minpoly(F, field_label, n,
-                        derive_seed(master_seed, "minpoly", 6, 0, 0));
     // Smoke covers both regimes the timing path emits to CSV; the
     // regime_idx values (0 = uniform, 1 = deficient) match the
     // derive_seed contract used by bench_solve in run_field below so
@@ -826,6 +710,8 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(master_seed),
                  warmup, iters, static_cast<int>(smoke));
 
+    // Dense Auto delegates to FFPACK MinPoly and returns a vector annihilator.
+    std::fprintf(stderr, "[linbox_bench] SKIP matrix minpoly: MinPoly computes a vector annihilator\n");
     if (smoke) {
         // Smoke mode: assert correctness contract at n=16 across every
         // (op, field) cell the harness covers.
@@ -842,20 +728,17 @@ int main(int argc, char** argv) {
     // Bench mode. Sizes mirror the protocol scope:
     //
     //   * charpoly: n in {64, 256}     (matches fflas charpoly_sizes)
-    //   * minpoly : n in {64, 256}     (LinBox-only; fflas does not
-    //                                     emit a comparable minpoly cell)
     //   * solve   : n in {64, 256, 1024} both regimes (matches fflas
     //                                     dense_sizes minus 4096)
     //
     // The separate --dense-cell mode runs the advertised 4096 cases.
     const std::vector<size_t> charpoly_sizes = {64, 256};
-    const std::vector<size_t> minpoly_sizes  = {64, 256};
     const std::vector<size_t> solve_sizes    = {64, 256, 1024};
 
     for (const auto& prime : primes_in_legacy_order()) if (prime.shared)
         with_integer_prime(prime, [&](const auto& F) {
             run_field(F, prime.label, master_seed ^ prime.seed_salt, warmup, iters,
-                      charpoly_sizes, minpoly_sizes, solve_sizes);
+                      charpoly_sizes, solve_sizes);
         });
 
     return 0;
