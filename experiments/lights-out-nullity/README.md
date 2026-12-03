@@ -4,12 +4,14 @@ The harness for @/issue/f277809b computes the nullity of the Lights Out toggle
 matrix on an $n \times n$ grid. Sutner's formula takes the degree of the gcd
 of $f_{n+1}(x)$ and $f_{n+1}(x+1)$, where $f_i$ is the binary Fibonacci
 polynomial. The experiment supplies the coefficients and uses
-`gf2_core::BitPoly` for the translation and gcd. [Boyles, Sections 2 and 5](https://arxiv.org/abs/2202.09878v3).
+`gf2_core::BitPoly` for the translation and gcd. Boyles gives the formula and
+the conjectures evaluated here (`@/citation/Boyles2022`). The published nullity
+values are listed in OEIS A159257 (`@/citation/Oeis2026a`).
 
 Build the executable with `cargo build --release -p lights-out-nullity`. On
-Linux it reads the hostname from procfs and the CPU model and topology from
-`lscpu`. Set `bfile` to the path of a local copy of the A159257 b-file
-and pass an output directory outside the checkout. [A159257 b-file](https://oeis.org/A159257/b159257.txt).
+Linux it reads the hostname from procfs and the CPU model and topology through
+the shared experiment observer. Set `bfile` to the path of a local copy of the
+A159257 b-file and pass an output directory outside the checkout.
 
 ```bash
 out=$(mktemp -d)

@@ -4,11 +4,10 @@
 
 mod campaign;
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use clap::{error::ErrorKind, value_parser, Arg, ArgMatches, Command as Cli};
 use experiments_common::{CpuIdentity, ExecutionLog, Sha256Digest};
@@ -37,47 +36,11 @@ impl Host {
         let hostname = fs::read_to_string("/proc/sys/kernel/hostname")?
             .trim()
             .to_owned();
-        let summary = lscpu(&[])?;
-        let cpu_model = summary
-            .lines()
-            .find_map(|line| line.strip_prefix("Model name:"))
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
-            .ok_or_else(|| io::Error::other("lscpu did not report the CPU model"))?
-            .to_owned();
-        let topology = lscpu(&["--parse=SOCKET,CORE"])?;
-        let threads = topology
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with('#'));
-        let logical_threads = threads.clone().count();
-        if logical_threads == 0 {
-            return Err(io::Error::other("lscpu did not report the CPU topology"));
-        }
-        let physical_cores = threads.collect::<BTreeSet<_>>().len();
         Ok(Self {
             hostname,
-            cpu: CpuIdentity {
-                model: cpu_model,
-                physical_cores: u32::try_from(physical_cores).map_err(io::Error::other)?,
-                logical_threads: u32::try_from(logical_threads).map_err(io::Error::other)?,
-            },
+            cpu: CpuIdentity::observe()?,
         })
     }
-}
-
-fn lscpu(args: &[&str]) -> io::Result<String> {
-    let output = Command::new("lscpu")
-        .env("LC_ALL", "C")
-        .args(args)
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "lscpu exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    String::from_utf8(output.stdout).map_err(io::Error::other)
 }
 
 fn cli() -> Cli {

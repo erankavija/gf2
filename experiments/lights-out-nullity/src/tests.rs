@@ -28,7 +28,7 @@ fn packed_nullity_agrees_with_grid_elimination() {
 
 #[test]
 fn published_a159257_values() {
-    // https://oeis.org/A159257
+    // Boyles [@/citation/Boyles2022] and OEIS A159257 [@/citation/Oeis2026a].
     for (n, expected) in [(4, 4), (5, 2), (56, 0), (3248, 36)] {
         assert_eq!(nullity(n), expected, "n = {n}");
     }
