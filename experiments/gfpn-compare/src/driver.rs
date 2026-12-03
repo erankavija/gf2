@@ -187,17 +187,37 @@ struct Unit {
 /// How an off-grid unit chose the references it timed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Pruning {
-    /// Relative tie margin: the larger of the floor and the check spread.
+    /// Relative tie margin: the largest spread among `repeated`, or the floor if larger.
     tie_margin: f64,
-    /// Check times of the fastest reference's repeated calls, the first being its ranking check.
-    spread_checks: Vec<Duration>,
+    /// Whether the measured spread or the lower guard set the margin.
+    margin_source: MarginSource,
+    /// The lower guard on the margin.
+    margin_floor: f64,
+    /// Median check of the fastest reference, the tie reference.
     fastest_check: Duration,
     /// `fastest_check × (1 + tie_margin)`; references at or below it are timed.
     tie_limit: Duration,
+    /// Every reference whose check was repeated, in configuration order.
+    repeated: Vec<RepeatedChecks>,
     pruned: Vec<PrunedArm>,
 }
 
-/// A verified reference left out of timing, with the check time that ranked it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum MarginSource {
+    Spread,
+    Floor,
+}
+
+/// The checks of one reference: the ranking check first, then the repeats.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct RepeatedChecks {
+    arm: ArmName,
+    checks: Vec<Duration>,
+    median: Duration,
+}
+
+/// A verified reference left out of timing, with the median check that ranked it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct PrunedArm {
     arm: ArmName,
@@ -308,6 +328,11 @@ fn rotation(count: usize, round: usize) -> Vec<usize> {
 fn median(samples: &[f64]) -> f64 {
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
+    sorted[sorted.len() / 2]
+}
+fn median_duration(samples: &[Duration]) -> Duration {
+    let mut sorted = samples.to_vec();
+    sorted.sort();
     sorted[sorted.len() / 2]
 }
 fn rounds(longest_ns: f64) -> usize {
@@ -703,10 +728,10 @@ const D12: ReferencePruning = ReferencePruning {
     provisional_growth: 2,
     max_arms: 3,
     selection_factor: 2,
-    // A reference whose check lies within the larger of this fraction and the
-    // fastest check's own spread of the fastest check is tied and timed.
-    tie_floor: 0.02,
-    // Extra calls of the fastest reference's check that measure that spread.
+    // Lower guard on the tie margin, which is the largest relative range of the
+    // repeated checks of the references inside the selection window.
+    tie_floor: 0.01,
+    // Extra calls of each windowed reference's check: three checks per reference.
     tie_repeats: 2,
 };
 
@@ -760,29 +785,45 @@ impl ReferencePruning {
         }
     }
 
-    /// Relative spread of repeated checks of one arm, floored at `tie_floor`.
-    fn tie_margin(&self, spread: &[Duration]) -> f64 {
-        let (Some(min), Some(max)) = (spread.iter().min(), spread.iter().max()) else {
-            return self.tie_floor;
-        };
-        let relative = (*max - *min).as_secs_f64() / min.as_secs_f64().max(f64::MIN_POSITIVE);
-        relative.max(self.tie_floor)
-    }
-
-    /// Keeps every reference tied with the fastest check, then the fastest few
-    /// within `selection_factor`; marks the rest `pruned` and returns the record.
+    /// Keeps every reference whose median check ties with the fastest, then the
+    /// fastest few within `selection_factor`; marks the rest `pruned`.
+    ///
+    /// `repeated` holds the checks of each reference inside the selection window
+    /// (indexed like `checks`), the ranking check first. The margin is their
+    /// largest relative range, never below `tie_floor`.
     fn select(
         &self,
         checks: &mut [CheckedArm],
-        completed: BTreeSet<(Duration, usize)>,
-        spread: &[Duration],
+        completed: &BTreeSet<(Duration, usize)>,
+        repeated: &BTreeMap<usize, Vec<Duration>>,
     ) -> Option<Pruning> {
-        let &(fastest, _) = completed.first()?;
-        let tie_margin = self.tie_margin(spread);
+        completed.first()?;
+        let median_of = |index: usize, elapsed: Duration| {
+            repeated
+                .get(&index)
+                .map_or(elapsed, |samples| median_duration(samples))
+        };
+        let ranked: BTreeSet<(Duration, usize)> = completed
+            .iter()
+            .map(|&(elapsed, index)| (median_of(index, elapsed), index))
+            .collect();
+        let &(fastest, _) = ranked.first()?;
+        let spread = repeated
+            .values()
+            .filter_map(|samples| {
+                let (min, max) = (samples.iter().min()?, samples.iter().max()?);
+                Some((*max - *min).as_secs_f64() / min.as_secs_f64().max(f64::MIN_POSITIVE))
+            })
+            .fold(0., f64::max);
+        let (tie_margin, margin_source) = if spread >= self.tie_floor {
+            (spread, MarginSource::Spread)
+        } else {
+            (self.tie_floor, MarginSource::Floor)
+        };
         let tie_limit = fastest.mul_f64(1. + tie_margin);
         let limit = fastest.saturating_mul(self.selection_factor);
         let mut pruned = Vec::new();
-        for (rank, (elapsed, index)) in completed.into_iter().enumerate() {
+        for (rank, &(elapsed, index)) in ranked.iter().enumerate() {
             if elapsed > tie_limit && (rank >= self.max_arms || elapsed > limit) {
                 checks[index].outcome = Check::ineligible("pruned");
                 pruned.push(PrunedArm {
@@ -793,9 +834,18 @@ impl ReferencePruning {
         }
         Some(Pruning {
             tie_margin,
-            spread_checks: spread.to_vec(),
+            margin_source,
+            margin_floor: self.tie_floor,
             fastest_check: fastest,
             tie_limit,
+            repeated: repeated
+                .iter()
+                .map(|(&index, samples)| RepeatedChecks {
+                    arm: checks[index].arm.clone(),
+                    checks: samples.clone(),
+                    median: median_duration(samples),
+                })
+                .collect(),
             pruned,
         })
     }
@@ -827,6 +877,7 @@ impl Engine<'_> {
     fn repeat_check(
         &self,
         index: usize,
+        fastest: Duration,
         cell: Cell,
         fixture: &Path,
         workspace: &Path,
@@ -840,7 +891,7 @@ impl Engine<'_> {
             &str,
             ChildDeadline,
         ) -> Result<std::result::Result<Measurement, String>>,
-        spread: &mut Vec<Duration>,
+        samples: &mut Vec<Duration>,
     ) {
         let variant = &self.variants[index];
         let out = workspace.join(format!("arm-{index}"));
@@ -850,9 +901,7 @@ impl Engine<'_> {
                 return;
             }
             let start = now();
-            let (deadline, _) = D12
-                .dominance_limit(spread[0])
-                .deadline(self.deadline, start);
+            let (deadline, _) = D12.dominance_limit(fastest).deadline(self.deadline, start);
             let passed = matches!(
                 invoke(variant, cell, fixture, &out, 0, &self.affinity, deadline),
                 Ok(Ok(_))
@@ -862,7 +911,7 @@ impl Engine<'_> {
             if !passed {
                 return;
             }
-            spread.push(now().duration_since(start));
+            samples.push(now().duration_since(start));
         }
     }
 
@@ -1044,23 +1093,33 @@ impl Engine<'_> {
                     "deadline exceeded before any reference check completed".into()
                 });
             }
-            let mut spread = Vec::new();
-            if let Some(&(fastest, index)) = completed_references.first() {
-                spread.push(fastest);
+            let mut repeated = BTreeMap::new();
+            if let Some(&(fastest, _)) = completed_references.first() {
+                let window = fastest.saturating_mul(D12.selection_factor);
+                let windowed: Vec<_> = completed_references
+                    .iter()
+                    .filter(|&&(elapsed, _)| elapsed <= window)
+                    .copied()
+                    .collect();
                 // One reference has no tie to decide.
-                if completed_references.len() > 1 {
-                    self.repeat_check(
-                        index,
-                        cell,
-                        fixture,
-                        workspace,
-                        &now,
-                        &mut invoke,
-                        &mut spread,
-                    );
+                if windowed.len() > 1 {
+                    for (elapsed, index) in windowed {
+                        let mut samples = vec![elapsed];
+                        self.repeat_check(
+                            index,
+                            fastest,
+                            cell,
+                            fixture,
+                            workspace,
+                            &now,
+                            &mut invoke,
+                            &mut samples,
+                        );
+                        repeated.insert(index, samples);
+                    }
                 }
             }
-            unit.pruning = D12.select(&mut unit.checks, completed_references, &spread);
+            unit.pruning = D12.select(&mut unit.checks, &completed_references, &repeated);
             for check in unit
                 .checks
                 .iter()

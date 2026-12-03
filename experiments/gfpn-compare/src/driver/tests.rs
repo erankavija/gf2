@@ -700,7 +700,7 @@ fn off_grid_timing_prunes_checks_beyond_twice_the_fastest() {
 }
 
 /// Runs one off-grid unit whose check calls take the scripted durations; the
-/// k-th check call of an arm takes `script(arm, k)` milliseconds.
+/// k-th check call of an arm takes `script(arm, k)` microseconds.
 fn off_grid_unit_with_checks(
     h: &mut Harness,
     variants: Vec<Variant>,
@@ -728,7 +728,7 @@ fn off_grid_unit_with_checks(
                 ChildDeadline::OffGridCheck(_) => {
                     let call = calls.entry(variant.name.0.clone()).or_default();
                     *call += 1;
-                    Duration::from_millis(script(&variant.name.0, *call - 1))
+                    Duration::from_micros(script(&variant.name.0, *call - 1))
                 }
                 _ => Duration::from_millis(1),
             };
@@ -758,18 +758,20 @@ fn tie_arms(h: &Harness, names: &[&str]) -> Vec<Variant> {
 fn off_grid_times_every_reference_tied_with_the_fastest_check() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
     let arms = tie_arms(&h, &["a", "b", "c", "d"]);
-    // Four checks within the 2 % floor of 100 ms; the rank cap alone kept three.
+    // Four checks within the 1 % floor of 100 ms; the rank cap alone kept three.
     let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
-        "b" | "d" => 101,
-        "c" => 102,
-        "a" => 100,
-        _ => 1,
+        "a" => 100_000,
+        "b" => 100_500,
+        "c" => 100_900,
+        "d" => 100_200,
+        _ => 1_000,
     });
     let timed: BTreeSet<_> = unit.medians_ns.keys().map(|arm| arm.0.as_str()).collect();
     assert_eq!(timed, BTreeSet::from(["gf2", "a", "b", "c", "d"]));
     let pruning = unit.pruning.as_ref().unwrap();
     assert!(pruning.pruned.is_empty());
-    assert_eq!(pruning.tie_limit, Duration::from_millis(102));
+    assert_eq!(pruning.margin_source, MarginSource::Floor);
+    assert_eq!(pruning.tie_limit, Duration::from_millis(101));
 }
 
 #[test]
@@ -777,22 +779,46 @@ fn off_grid_margin_follows_the_spread_of_repeated_checks() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
     let arms = tie_arms(&h, &["a", "b", "c", "d", "e"]);
     // The fastest arm's repeated checks span 10 %, so 108 ms ties and 120 ms does not.
+    // Every reference within twice the fastest check is repeated.
     let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
-        ("a", 1) => 110,
-        ("a", _) => 100,
-        ("b" | "c" | "d", _) => 108,
-        ("e", _) => 120,
-        _ => 1,
+        ("a", 1) => 110_000,
+        ("a", _) => 100_000,
+        ("b" | "c" | "d", _) => 108_000,
+        ("e", _) => 120_000,
+        _ => 1_000,
     });
     let pruning = unit.pruning.as_ref().unwrap();
     assert!((pruning.tie_margin - 0.10).abs() < 1e-9, "{pruning:?}");
-    assert_eq!(
-        pruning.spread_checks,
-        [100, 110, 100].map(Duration::from_millis)
-    );
+    assert_eq!(pruning.margin_source, MarginSource::Spread);
+    let a = pruning.repeated.iter().find(|r| r.arm.0 == "a").unwrap();
+    assert_eq!(a.checks, [100, 110, 100].map(Duration::from_millis));
+    assert_eq!(pruning.repeated.len(), 5);
     assert_eq!(pruning.tie_limit, Duration::from_millis(110));
     assert!(unit.medians_ns.contains_key(&ArmName("d".into())));
     assert!(!unit.medians_ns.contains_key(&ArmName("e".into())));
+}
+
+#[test]
+fn off_grid_times_the_faster_configuration_whose_first_check_was_slower() {
+    // Replays 31^6/gemm/64x64 core-set of generality-3: equal true check times,
+    // the faster configuration's single first check 4.5 % above the fastest and
+    // repeated checks jittering by 4 %.
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["fq-auto", "fq-nmod-ks"]);
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        ("fq-auto", 0) => 100_000,
+        ("fq-auto", 1) => 104_000,
+        ("fq-auto", _) => 96_000,
+        ("fq-nmod-ks", 0) => 104_500,
+        ("fq-nmod-ks", 1) => 96_000,
+        ("fq-nmod-ks", _) => 104_000,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Spread);
+    assert!(pruning.pruned.is_empty(), "{pruning:?}");
+    assert!(unit.medians_ns.contains_key(&ArmName("fq-nmod-ks".into())));
+    assert!(unit.medians_ns.contains_key(&ArmName("fq-auto".into())));
 }
 
 #[test]
@@ -800,17 +826,20 @@ fn off_grid_records_each_pruned_reference_outside_the_margin() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
     let arms = tie_arms(&h, &["a", "b", "far"]);
     let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
-        "a" => 100,
-        "b" => 101,
-        "far" => 250,
-        _ => 1,
+        "a" => 100_000,
+        "b" => 100_500,
+        "far" => 250_000,
+        _ => 1_000,
     });
     assert!(unit.medians_ns.contains_key(&ArmName("b".into())));
     assert!(!unit.medians_ns.contains_key(&ArmName("far".into())));
     let pruning = unit.pruning.as_ref().unwrap();
     assert_eq!(pruning.tie_margin, D12.tie_floor);
+    assert_eq!(pruning.margin_source, MarginSource::Floor);
     assert_eq!(pruning.fastest_check, Duration::from_millis(100));
-    assert_eq!(pruning.tie_limit, Duration::from_millis(102));
+    assert_eq!(pruning.tie_limit, Duration::from_millis(101));
+    // Outside twice the fastest check, so never repeated.
+    assert_eq!(pruning.repeated.len(), 2);
     assert_eq!(pruning.pruned.len(), 1);
     assert_eq!(pruning.pruned[0].arm.0, "far");
     assert_eq!(pruning.pruned[0].check_elapsed, Duration::from_millis(250));

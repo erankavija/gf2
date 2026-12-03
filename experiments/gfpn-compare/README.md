@@ -297,20 +297,28 @@ When no reference passes its check, the driver prints
 `reference-checks=none-completed` and `ratio=none`.
 
 The driver records the elapsed wall time of each started reference check,
-including the arm invocation and coefficient validation. When two or more
-references pass, it repeats the fastest reference's check twice more (two extra
-calls of about the check's length per unit) and takes the relative spread
-(longest over shortest minus one) of the three times. The tie margin is the
-larger of that spread and 2 %. Every verified reference whose check lies within
-`fastest × (1 + margin)` enters the timing rounds. A verified reference outside
-the margin enters them if its check ranks among the three fastest and took at
-most twice as long as the fastest verified check. Ties use configuration order.
-Other verified references are `ineligible` with reason `pruned` and retain their
-check times.
+including the arm invocation and coefficient validation. Every verified
+reference whose check lies within twice the fastest check is the selection
+window. Each reference in the window, when it holds two or more, is checked
+twice more, so each has three checks, and is ranked by the median of them. The
+tie margin is the largest relative range (longest over shortest minus one) of
+those three-check sets, never below a 1 % guard. Every reference whose
+median check lies within `fastest × (1 + margin)` of the fastest median enters
+the timing rounds. A reference outside the margin enters them if its median
+ranks among the three fastest and lies within twice the fastest median. Ties
+use configuration order. Other verified references are `ineligible` with reason
+`pruned` and retain their check times.
 
-An off-grid `unit` record carries `pruning` once a reference passes: the
-`tie_margin`, the `spread_checks` durations, `fastest_check`, `tie_limit` and
-`pruned`, a list of each pruned reference's `arm` and `check_elapsed`.
+The repeated checks add two check times per windowed reference to a unit. On the
+230 off-grid units of the generality-3 log, 196 units have a window of two or
+more references (mean about ten), which adds an estimated 1,436 s over the
+window (generality-2 log: 1,437 s), at most 113 s for one unit.
+
+An off-grid `unit` record carries `pruning` once a reference passes:
+`tie_margin`, `margin_source` (`spread` or `floor`), `margin_floor`,
+`fastest_check` (the fastest median), `tie_limit`, `repeated` (each windowed
+reference's `arm`, `checks` with the ranking check first, and `median`) and
+`pruned` (each pruned reference's `arm` and median `check_elapsed`).
 
 The off-grid run uses five paired rounds and prints each gf2 arm's ratio over
 the fastest selected reference median, the reference's name and the completed
