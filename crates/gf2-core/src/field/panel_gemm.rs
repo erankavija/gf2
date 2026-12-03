@@ -553,7 +553,7 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 // One slot across workspace types, including across prime moduli.
 #[cfg(not(verify_lean))]
 thread_local! {
-    static RETAINED_WORKSPACE: std::cell::RefCell<Option<ThreadWorkspace>> =
+    static RETAINED_WORKSPACE: std::cell::RefCell<Option<Box<StoredPart>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -562,12 +562,16 @@ thread_local! {
 /// A call with no idle workspace does nothing.
 ///
 /// A cold call or a growing shape allocates its live scratch on demand.
-/// On return, a workspace with allocated capacity `S` is retained exactly
-/// when `0 < S <= B`. The charge includes spare capacity, matrix descriptors,
-/// and the evaluation plan. A fitting workspace reuses its large temporaries
-/// across compatible calls. Elimination drops heap-owning cells before keeping
-/// their backing arrays. Returned factors, solutions and inverses belong to
-/// the caller. Above the bound the next call allocates its scratch again.
+/// Each call checks out its elimination and panel buffers by type. Nested
+/// products reuse idle buffers of their own type. If all buffers of the
+/// requested type are in use, the call starts cold. On return, the thread retains its
+/// buffers when their combined allocated capacity `S` satisfies `0 < S <= B`,
+/// evicting older parts as needed to keep the total at or below `B`. When
+/// `S > B`, the thread releases all idle scratch. The charge includes spare
+/// capacity, matrix descriptors, the evaluation plan and storage for the parts
+/// themselves. Repeated compatible calls reuse their large temporaries when
+/// all their parts fit together. Elimination drops heap-owning cells before
+/// keeping their backing arrays. Returned outputs belong to the caller.
 ///
 /// With last-level cache size `C`, a thread in a Rayon pool of width `W`
 /// defaults to `B = floor(C / W)`, for at most `C` idle bytes across the
@@ -595,10 +599,45 @@ pub fn release_thread_scratch() {
     });
 }
 
+/// Sums the allocated bytes in the calling thread's idle workspace parts
+/// in time proportional to the number of parts.
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+#[must_use]
+pub fn retained_thread_scratch_bytes() -> usize {
+    RETAINED_WORKSPACE.with(|slot| {
+        let idle = slot.borrow();
+        std::iter::successors(idle.as_deref(), |part| part.next.as_deref())
+            .map(|part| part.bytes)
+            .sum()
+    })
+}
+
 #[cfg(not(verify_lean))]
 pub(crate) trait RetainedWorkspace: std::any::Any {
-    /// Capacity of the boxed workspace and all allocations it owns when idle.
-    fn allocated_bytes(&mut self) -> usize;
+    /// Releases heap-owning cells and returns the capacity of the remaining buffers.
+    fn idle_buffer_bytes(&mut self) -> usize;
+}
+
+// The link travels with its workspace, so checkout and return never allocate
+// bookkeeping on a warm call. The idle list is most-recently-used first.
+#[cfg(not(verify_lean))]
+struct StoredPart<W: ?Sized = dyn RetainedWorkspace> {
+    next: Option<Box<StoredPart>>,
+    bytes: usize,
+    workspace: W,
+}
+
+#[cfg(not(verify_lean))]
+impl StoredPart {
+    fn take(mut idle: &mut Option<Box<Self>>, id: std::any::TypeId) -> Option<Box<Self>> {
+        loop {
+            if let Some(mut part) = idle.take_if(|part| part.workspace.type_id() == id) {
+                *idle = part.next.take();
+                return Some(part);
+            }
+            idle = &mut idle.as_mut()?.next;
+        }
+    }
 }
 
 // A public type in a private module: carrier hooks receive it, and no path
@@ -608,7 +647,7 @@ mod lent {
     #[derive(Default)]
     pub struct WorkspacePart {
         #[cfg(not(verify_lean))]
-        pub(super) storage: Option<Box<dyn super::RetainedWorkspace>>,
+        pub(super) storage: Option<Box<super::StoredPart>>,
     }
 }
 pub(crate) use lent::WorkspacePart;
@@ -616,19 +655,25 @@ pub(crate) use lent::WorkspacePart;
 #[cfg(not(verify_lean))]
 impl WorkspacePart {
     fn get<W: RetainedWorkspace + Default>(&mut self) -> &mut W {
-        if !self
-            .storage
-            .as_deref()
-            .is_some_and(|w| (w as &dyn std::any::Any).is::<W>())
-        {
-            self.storage = Some(Box::<W>::default());
-        }
-        let w = self.storage.as_deref_mut().unwrap();
-        (w as &mut dyn std::any::Any).downcast_mut().unwrap()
-    }
-
-    fn allocated_bytes(&mut self) -> usize {
-        self.storage.as_mut().map_or(0, |w| w.allocated_bytes())
+        // Each lent part serves one field type throughout a checkout.
+        let part = self.storage.get_or_insert_with(|| {
+            RETAINED_WORKSPACE
+                .with(|slot| {
+                    slot.try_borrow_mut().ok().and_then(|mut idle| {
+                        StoredPart::take(&mut idle, std::any::TypeId::of::<W>())
+                    })
+                })
+                .unwrap_or_else(|| {
+                    Box::new(StoredPart {
+                        workspace: W::default(),
+                        bytes: 0,
+                        next: None,
+                    })
+                })
+        });
+        (&mut part.workspace as &mut dyn std::any::Any)
+            .downcast_mut()
+            .expect("workspace part has the checkout's field type")
     }
 }
 
@@ -646,6 +691,34 @@ impl ThreadWorkspace {
     ) -> (&mut super::ple::EliminationWorkspace<F>, &mut WorkspacePart) {
         (self.elimination.get(), &mut self.panels)
     }
+
+    fn retain(self, idle: &mut Option<Box<StoredPart>>, bound: usize) {
+        let mut parts = [self.elimination.storage, self.panels.storage];
+        let mut remaining = bound;
+        for part in parts.iter_mut().flatten() {
+            part.bytes = std::mem::size_of_val(part.as_ref()) + part.workspace.idle_buffer_bytes();
+            let Some(left) = remaining.checked_sub(part.bytes) else {
+                *idle = None;
+                return;
+            };
+            remaining = left;
+        }
+        for part in parts.iter().flatten() {
+            // Same-type re-entry can return a second workspace first.
+            StoredPart::take(idle, part.workspace.type_id());
+        }
+        let mut older = &mut *idle;
+        while older.as_ref().is_some_and(|part| part.bytes <= remaining) {
+            let part = older.as_mut().unwrap();
+            remaining -= part.bytes;
+            older = &mut part.next;
+        }
+        *older = None;
+        for mut part in parts.into_iter().flatten() {
+            part.next = idle.take();
+            *idle = Some(part);
+        }
+    }
 }
 
 #[cfg(not(verify_lean))]
@@ -654,19 +727,18 @@ pub(crate) fn with_retained_workspace<R>(
     use_workspace: impl FnOnce(&mut ThreadWorkspace) -> R,
 ) -> R {
     RETAINED_WORKSPACE.with(|slot| {
-        let Ok(mut slot) = slot.try_borrow_mut() else {
-            return use_workspace(&mut ThreadWorkspace::default());
-        };
-        let previous = slot.take();
-        let mut workspace = previous.filter(|_| bound != 0).unwrap_or_default();
-        let result = use_workspace(&mut workspace);
-        if bound > 0 {
-            let bytes =
-                workspace.elimination.allocated_bytes() + workspace.panels.allocated_bytes();
-            if (1..=bound).contains(&bytes) {
-                *slot = Some(workspace);
-            }
+        let mut workspace = ThreadWorkspace::default();
+        if slot.try_borrow_mut().is_err() {
+            // Ordered parallel tasks hold a shared borrow and own their scratch.
+            return use_workspace(&mut workspace);
         }
+        if bound == 0 {
+            release_thread_scratch();
+            let _disabled = slot.borrow();
+            return use_workspace(&mut workspace);
+        }
+        let result = use_workspace(&mut workspace);
+        workspace.retain(&mut slot.borrow_mut(), bound);
         result
     })
 }
@@ -681,7 +753,7 @@ pub(crate) fn with_retained_panels<W: RetainedWorkspace + Default, R>(
 
 #[cfg(not(verify_lean))]
 impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
-    fn allocated_bytes(&mut self) -> usize {
+    fn idle_buffer_bytes(&mut self) -> usize {
         // A runtime base can own its modulus and heap-backed coefficients.
         if std::mem::needs_drop::<B>() {
             self.evaluation = None;
@@ -691,7 +763,7 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
             v.capacity() * size_of::<T>()
         }
 
-        let mut total = size_of::<Self>() + bytes(&self.cell);
+        let mut total = bytes(&self.cell);
         for planes in [
             &mut self.a_panels,
             &mut self.b_panels,
@@ -987,8 +1059,16 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
 macro_rules! elimination_panel_hook {
     ($route:ident) => {
         /// Offers a fused panel product using the factorization's disjoint scratch.
+        /// The default forwards to [`try_panel_gemm`](Self::try_panel_gemm), which
+        /// declines with `false` and leaves `out` untouched for fields without panels.
+        ///
+        /// # Panics
+        ///
+        /// A panel implementation may panic on a shape or field mismatch or
+        /// if forced evaluation requires more prime-subfield points.
         #[doc(hidden)]
         #[cfg(not(verify_lean))]
+        #[inline]
         fn try_panel_gemm_with_workspace<A, B>(
             scalars: (&Self, &Self), a: &A, b: &B,
             out: &mut $crate::field::matrix::MatViewMut<'_, Self>,
@@ -2910,7 +2990,7 @@ mod tests {
             );
             out
         };
-        let (local, bytes) = with_retained_panels(0, |w| (product(w, 4), w.allocated_bytes()));
+        let (local, bytes) = with_retained_panels(0, |w| (product(w, 4), w.idle_buffer_bytes()));
         RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
         let a = FieldMatrix::new(4, 4, value);
         let default = crate::field::matrix::gemm_with_panel_threshold(
@@ -2922,15 +3002,17 @@ mod tests {
         RETAINED_WORKSPACE.with(|slot| {
             assert_eq!(
                 slot.borrow().is_some(),
-                bytes <= crate::tuning::active().gemm().panel_workspace_limit()
+                bytes + size_of::<StoredPart<PanelWorkspace<Fp<11>>>>()
+                    <= crate::tuning::active().gemm().panel_workspace_limit()
             );
         });
-        let bound = with_retained_panels(usize::MAX, |w| {
+        let bytes = with_retained_panels(usize::MAX, |w| {
             assert_eq!(product(w, 4), local);
-            w.allocated_bytes()
+            w.idle_buffer_bytes()
         });
+        let bound = retained_thread_scratch_bytes();
         with_retained_panels::<PanelWorkspace<Fp<11>>, _>(bound, |w| {
-            assert_eq!(w.allocated_bytes(), bound);
+            assert_eq!(w.idle_buffer_bytes(), bytes);
             assert!(w.evaluation.is_some());
             crate::field::matrix::reset_fieldmatrix_new_count();
             assert_eq!(product(w, 4), local);
@@ -2938,14 +3020,14 @@ mod tests {
             assert_eq!(crate::field::matrix::fieldmatrix_new_count(), 2);
         });
         with_retained_panels::<PanelWorkspace<Fp<11>>, _>(bound, |w| {
-            assert_eq!(w.allocated_bytes(), bound);
+            assert_eq!(w.idle_buffer_bytes(), bytes);
             // A re-entrant borrower must get its own empty workspace.
             with_retained_panels::<PanelWorkspace<Fp<11>>, _>(bound, |inner| {
                 assert!(inner.a_panels.is_empty());
                 assert_eq!(product(inner, 4), local);
             });
             product(w, 16);
-            assert!(w.allocated_bytes() > bound);
+            assert!(w.idle_buffer_bytes() > bytes);
         });
         RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
     }
@@ -2955,9 +3037,10 @@ mod tests {
         let fill = |w: &mut PanelWorkspace<Fp<7>>| {
             w.cell.reserve_exact(4096);
             w.cell.push(Fp::new(1));
-            w.allocated_bytes()
+            w.idle_buffer_bytes()
         };
-        let bytes = with_retained_panels(usize::MAX, fill);
+        with_retained_panels(usize::MAX, fill);
+        let bytes = retained_thread_scratch_bytes();
         assert!(bytes >= size_of::<PanelWorkspace<Fp<7>>>() + 4096 * size_of::<Fp<7>>());
         for bound in [0, bytes - 1, bytes] {
             with_retained_panels(bound, fill);
@@ -2979,24 +3062,27 @@ mod tests {
             elim.ple.compact.copy_from_matrix(&input);
             let panel = panels.get::<PanelWorkspace<Fp<11>>>();
             panel.cell.reserve_exact(64);
-            let elim_bytes = elim.allocated_bytes();
-            let panel_bytes = panel.allocated_bytes();
+            let elim_bytes = elim.idle_buffer_bytes();
+            let panel_bytes = panel.idle_buffer_bytes();
             assert!(elim_bytes >= 16 * 16 * size_of::<F>());
             assert!(panel_bytes >= 64 * size_of::<Fp<11>>());
             elim_bytes + panel_bytes
         };
-        let bound = with_retained_workspace(usize::MAX, exercise);
+        let buffers = with_retained_workspace(usize::MAX, exercise);
+        let bound = retained_thread_scratch_bytes();
         with_retained_workspace(bound, |w| {
             let (elim, panels) = w.elimination::<F>();
             assert_eq!(elim.ple.compact, input);
             assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.capacity() >= 64);
             with_retained_workspace(bound, |inner| {
-                assert!(inner.elimination.storage.is_none() && inner.panels.storage.is_none());
+                let (elim, panels) = inner.elimination::<F>();
+                assert!(elim.ple.compact.is_empty());
+                assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.is_empty());
             });
         });
         RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_some()));
         for limit in [bound - 1, 0] {
-            with_retained_workspace(limit, |w| assert_eq!(exercise(w), bound));
+            with_retained_workspace(limit, |w| assert_eq!(exercise(w), buffers));
             RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
         }
         with_retained_workspace(bound, exercise);
@@ -3057,17 +3143,19 @@ mod tests {
     }
 
     #[test]
-    fn changing_prime_replaces_the_threads_single_workspace() {
-        with_retained_panels::<PanelWorkspace<Fp<3>>, _>(usize::MAX, |w| w.cell.push(Fp::new(2)));
-        with_retained_panels::<PanelWorkspace<Fp<3>>, _>(usize::MAX, |w| {
-            assert_eq!(w.cell, [Fp::new(2)])
+    fn different_primes_reuse_their_own_panels() {
+        type Mod3 = PanelWorkspace<Fp<3>>;
+        type Mod7 = PanelWorkspace<Fp<7>>;
+        with_retained_panels::<Mod3, _>(usize::MAX, |w| w.cell.push(Fp::new(2)));
+        with_retained_panels::<Mod7, _>(usize::MAX, |w| w.cell.push(Fp::new(6)));
+        let bound = retained_thread_scratch_bytes();
+        with_retained_panels::<Mod3, _>(bound, |outer| {
+            assert_eq!(outer.cell, [Fp::new(2)]);
+            with_retained_panels::<Mod7, _>(bound, |inner| {
+                assert_eq!(inner.cell, [Fp::new(6)]);
+            });
         });
-        with_retained_panels::<PanelWorkspace<Fp<7>>, _>(usize::MAX, |w| {
-            assert!(w.cell.is_empty())
-        });
-        with_retained_panels::<PanelWorkspace<Fp<3>>, _>(usize::MAX, |w| {
-            assert!(w.cell.is_empty())
-        });
+        assert_eq!(retained_thread_scratch_bytes(), bound);
     }
 
     fn mix(state: u64) -> u64 {

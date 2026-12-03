@@ -1,7 +1,9 @@
 //! Heap requests on repeated panel products and elimination calls.
 use gf2_core::field::matrix::{gemm_with_panel_threshold, FieldMatrix};
-use gf2_core::field::panel_gemm::{release_thread_scratch, PanelThreshold};
-use gf2_core::field::ConstField;
+use gf2_core::field::panel_gemm::{
+    release_thread_scratch, retained_thread_scratch_bytes, PanelThreshold, PanelWorkspace,
+};
+use gf2_core::field::{ConstField, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
@@ -9,6 +11,7 @@ use thread_allocations::{count, CountingAllocator};
 
 #[path = "support/carrier_families.rs"]
 mod carriers;
+mod common;
 #[path = "support/core_tuning.rs"]
 mod support;
 
@@ -65,7 +68,7 @@ impl ConstQuotientConfig<8> for Gf7Octic {
 
 // Count from the submitting thread. Keep the cold result alive while measuring
 // the warm call, so its outputs cannot furnish the warm call's storage.
-fn check_elimination<R: Eq + std::fmt::Debug>(
+fn check_warm_allocations<R: Eq + std::fmt::Debug>(
     call: impl Fn() -> R,
     output_bytes: usize,
     temporary_count: usize,
@@ -94,9 +97,9 @@ fn full_rank<const D: usize, C: ConstQuotientConfig<D>>(n: usize) {
     let a = FieldMatrix::<F<D, C>>::identity(n);
     let rhs = gf2_core::field::FieldVec::zeros(n);
     let matrix = n * n * size_of::<F<D, C>>();
-    check_elimination(|| a.ple(), 2 * matrix, 1, matrix);
-    check_elimination(|| a.solve(&rhs).unwrap(), matrix / n, 3, matrix);
-    check_elimination(|| a.inv().unwrap(), matrix, 3, matrix);
+    check_warm_allocations(|| a.ple(), 2 * matrix, 1, matrix);
+    check_warm_allocations(|| a.solve(&rhs).unwrap(), matrix / n, 3, matrix);
+    check_warm_allocations(|| a.inv().unwrap(), matrix, 3, matrix);
 }
 
 fn elimination_cells() {
@@ -117,9 +120,9 @@ fn elimination_cells() {
         }
         let matrix = n * n * size_of::<F>();
         let factor = n * r * size_of::<F>();
-        check_elimination(|| a.ple(), 2 * factor, 1, matrix);
+        check_warm_allocations(|| a.ple(), 2 * factor, 1, matrix);
         let rhs = gf2_core::field::FieldVec::zeros(n);
-        check_elimination(
+        check_warm_allocations(
             || {
                 assert!(a.solve(&rhs).is_none());
             },
@@ -127,16 +130,9 @@ fn elimination_cells() {
             1,
             matrix,
         );
-        check_elimination(|| a.rref(), matrix, 2, r * r * size_of::<F>());
+        check_warm_allocations(|| a.rref(), matrix, 2, r * r * size_of::<F>());
     };
-    #[cfg(feature = "parallel")]
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .unwrap()
-        .install(check_cells);
-    #[cfg(not(feature = "parallel"))]
-    check_cells();
+    on_serial_worker(check_cells);
 }
 
 #[cfg(feature = "parallel")]
@@ -150,7 +146,7 @@ fn octic_on_worker() {
         .build()
         .unwrap()
         .install(|| {
-            check_elimination(|| a.ple(), 2 * matrix, 1, matrix);
+            check_warm_allocations(|| a.ple(), 2 * matrix, 1, matrix);
         });
 }
 
@@ -165,23 +161,124 @@ fn install_bound(bound: usize) {
     .unwrap();
 }
 
+fn on_serial_worker(test: impl FnOnce() + Send) {
+    #[cfg(feature = "parallel")]
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(test);
+    #[cfg(not(feature = "parallel"))]
+    test();
+}
+
+// Checking out the prime base removes its panels from the idle total.
+fn assert_retained_prime_plane(plane_bytes: usize) {
+    let idle = retained_thread_scratch_bytes();
+    Fp::<7>::with_panel_workspace(|_| {
+        assert!(idle >= retained_thread_scratch_bytes() + plane_bytes);
+    });
+}
+
+fn tower_product() {
+    install_bound(usize::MAX);
+    on_serial_worker(|| {
+        let n = 64;
+        let a = FieldMatrix::<common::Fq6Small>::identity(n);
+        let output = n * n * size_of::<common::Fq6Small>();
+        let prime_plane = n * n * size_of::<Fp<7>>();
+        check_warm_allocations(
+            || gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba),
+            output,
+            1,
+            prime_plane,
+        );
+        assert_retained_prime_plane(prime_plane);
+    });
+}
+
+fn tower_ple() {
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    // Exercise the coefficient panels in the Schur update.
+    selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
+    selectors.gemm = selectors
+        .gemm
+        .with_panel_workspace_retention_bytes(Some(usize::MAX));
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    on_serial_worker(|| {
+        let n = 128;
+        let a = FieldMatrix::<common::Fq6Small>::identity(n);
+        let output = 2 * n * n * size_of::<common::Fq6Small>() + n * size_of::<usize>();
+        // The top-level Schur update is an order-n/2 tower product.
+        let prime_plane = (n / 2) * (n / 2) * size_of::<Fp<7>>();
+        check_warm_allocations(|| a.ple(), output, 1, prime_plane);
+        assert_retained_prime_plane(prime_plane);
+    });
+}
+
+fn aggregate_cap() {
+    type Prime = Fp<7>;
+    type Base = common::Fq2Small;
+    let prime = size_of::<PanelWorkspace<Prime>>();
+    let base = size_of::<PanelWorkspace<Base>>();
+    let bound = prime.max(base) + prime.min(base) / 2;
+    install_bound(bound);
+    let use_prime = || Prime::with_panel_workspace(|_| ());
+    let use_base = || Base::with_panel_workspace(|_| ());
+    // Resolve the host selectors outside the allocation count.
+    use_prime();
+    release_thread_scratch();
+    assert_eq!(
+        count(use_prime).1.bytes,
+        retained_thread_scratch_bytes() as u64
+    );
+    assert!((prime..=bound).contains(&retained_thread_scratch_bytes()));
+    assert_eq!(
+        count(use_base).1.bytes,
+        retained_thread_scratch_bytes() as u64
+    );
+    assert!((base..=bound).contains(&retained_thread_scratch_bytes()));
+    assert_eq!(count(use_base).1.bytes, 0);
+    assert!(count(use_prime).1.bytes >= prime as u64);
+
+    Prime::with_panel_workspace(|_| {
+        use_base();
+        assert!((base..=bound).contains(&retained_thread_scratch_bytes()));
+        assert_eq!(count(use_base).1.bytes, 0);
+    });
+    assert!((prime..=bound).contains(&retained_thread_scratch_bytes()));
+    assert_eq!(count(use_prime).1.bytes, 0);
+    assert!(count(use_base).1.bytes >= base as u64);
+    assert!(count(release_thread_scratch).1.deallocations > 0);
+    assert_eq!(retained_thread_scratch_bytes(), 0);
+    assert!(count(release_thread_scratch).1.is_zero());
+}
+
 fn serial_products(bound: usize) {
     install_bound(bound);
     let check_both = || {
         check::<5, carriers::Gf243>(PanelThreshold::Karatsuba, bound == usize::MAX);
         check::<3, carriers::Gf343>(PanelThreshold::EvaluationInterpolation, bound == usize::MAX);
     };
-    #[cfg(feature = "parallel")]
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .unwrap()
-        .install(check_both);
-    #[cfg(not(feature = "parallel"))]
-    check_both();
+    on_serial_worker(check_both);
 }
 
 support::fresh_tuning_test!(
+    tower_type_switch_and_nested_call_share_one_cap,
+    {
+        aggregate_cap();
+    },
+    fitting_tower_product_reuses_outer_and_prime_panels,
+    {
+        tower_product();
+    },
+    fitting_tower_ple_reuses_nested_panels,
+    {
+        tower_ple();
+    },
     fitting_elimination_temporaries_allocate_once,
     {
         elimination_cells();

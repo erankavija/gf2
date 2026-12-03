@@ -176,10 +176,9 @@ impl<F: FiniteField> Default for EliminationWorkspace<F> {
 
 #[cfg(not(verify_lean))]
 impl<F: FiniteField> super::panel_gemm::RetainedWorkspace for EliminationWorkspace<F> {
-    fn allocated_bytes(&mut self) -> usize {
+    fn idle_buffer_bytes(&mut self) -> usize {
         let ple = &mut self.ple;
-        size_of::<Self>()
-            + (ple.perm.capacity() + ple.pivots.capacity()) * size_of::<usize>()
+        (ple.perm.capacity() + ple.pivots.capacity()) * size_of::<usize>()
             + ple.compact.idle_bytes()
             + ple.lower.idle_bytes()
             + ple.upper.idle_bytes()
