@@ -303,6 +303,23 @@ list gives one common advanced GF(7) seed for both operations across the
 selected drivers. Use `--gf2-dense` to supply the Rust dense driver
 outside the staging directory.
 
+### Candidate builds
+
+Build arguments of the `Containerfile` select candidate configurations
+of the references; each image records its arguments, and the tables
+name them. `build-triples-row.sh ROW` runs one window row of
+indication triples against the pinned build: the pinned build, the
+candidate and the pinned build again, with five driver calls each, on
+the cells `build-triples.tsv` lists for that row. It reads the staged
+driver directories, image IDs and rectangle listing from
+`$GF2_EXT_ROOT/3d593744`, checked against `SHA256SUMS` there. Each
+driver call is capped at the harness's 30 s cell budget; a cell beyond
+it is recorded as excluded. Each attempt waits at most 10 min for load1
+below 4.0 with no build process, then starts; an attempt started on a
+loaded host is recorded with its load and void. The row stops, listing
+the cells that remain, when every attempt of a cell met a loaded host
+or at `GF2_TRIPLES_ROW_MAX_MIN`.
+
 ## Gate coverage
 
 `cargo-ci` validates neither the container build nor the harness

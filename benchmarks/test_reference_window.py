@@ -94,17 +94,73 @@ class ReferencePlan(unittest.TestCase):
                 self.assertIn("against the pinned build (image image, Containerfile)", first)
                 configuration = {row.split()[1]: row for row in rows if row.startswith("# ")}
                 self.assertEqual(
-                    set(configuration), {"givaro", "fflas-ffpack", "flint", "linbox", "m4ri", "m4rie", "ntl"},
+                    set(configuration), {"givaro", "fflas-ffpack", "flint", "linbox", "m4ri", "m4rie", "ntl", "gmp"},
                 )
-                for library, row in configuration.items():
-                    if library != Library.NTL.value:
-                        self.assertIn("-march=native", row)
+                self.assertIn("Debian package libgmp-dev", configuration.pop("gmp"))
+                ntl = configuration.pop("ntl")
+                self.assertIn("CXXFLAGS='NTL defaults'", ntl)
+                self.assertIn("configure='PREFIX=/usr/local SHARED=on NTL_GMP_LIP=on'", ntl)
+                for row in configuration.values():
+                    self.assertIn("-march=native", row)
                     self.assertIn("configure=", row)
                     self.assertIn("BLAS=", row)
                 self.assertIn("BLAS='OpenBLAS ", configuration["fflas-ffpack"])
                 self.assertIn("BLAS='none'", configuration["flint"])
-                self.assertIn("CXXFLAGS='NTL defaults'", configuration["ntl"])
-                self.assertIn("configure='PREFIX=/usr/local SHARED=on NTL_GMP_LIP=on'", configuration["ntl"])
+
+    def test_candidate_build_states_its_arguments_and_effective_flags(self):
+        build = window.default_build() | {
+            "FLINT_CONFIGURE_OPTIONS": "--with-blas", "FLINT_OWN_FLAGS": "1",
+            "NTL_CONFIGURE_OPTIONS": 'CXXFLAGS="-O3 -march=native"',
+        }
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_build("image", build)
+        first, *rows = output.getvalue().splitlines()
+        self.assertIn("against a candidate build (image image, Containerfile,", first)
+        self.assertIn("FLINT_OWN_FLAGS='1'", first)
+        configuration = {row.split()[1]: row for row in rows}
+        self.assertIn("BLAS='OpenBLAS ", configuration["flint"])
+        self.assertIn("CFLAGS='chosen by FLINT configure'", configuration["flint"])
+        self.assertIn("CXXFLAGS='-O3 -march=native'", configuration["ntl"])
+
+    def test_pinned_build_is_labelled_weaker_for_ntl_flint_and_gmp(self):
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_build("image")
+        first = output.getvalue().splitlines()[0]
+        self.assertIn("a weaker configuration for FLINT (", first)
+        self.assertIn("NTL (its configure receives no CXXFLAGS argument)", first)
+        self.assertIn("and GMP (the Debian package libgmp-dev=", first)
+
+    def test_build_with_own_flags_and_native_gmp_is_not_weaker(self):
+        build = window.default_build() | {
+            "FLINT_OWN_FLAGS": "1", "GMP_SOURCE_VERSION": "6.3.0",
+            "NTL_CONFIGURE_OPTIONS": 'CXXFLAGS="-O3 -march=native"',
+        }
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_build("image", build)
+        first, *rows = output.getvalue().splitlines()
+        self.assertNotIn("weaker", first)
+        gmp = next(row for row in rows if row.split()[1] == "gmp")
+        # The GMP stage runs before the image sets CFLAGS, so its configure chooses them.
+        self.assertIn("# gmp 6.3.0 CFLAGS='chosen by GMP configure' source configure=", gmp)
+        self.assertIn("--enable-cxx", gmp)
+
+    def test_resolve_build_merges_the_record_over_the_defaults(self):
+        record = "FLINT_VERSION=3.6.0\nFLINT_OWN_FLAGS=1\n"
+        with patch.object(window, "capture_container", return_value=(0, record, "")) as run:
+            build = window.resolve_build("image", 30)
+        self.assertEqual(build["FLINT_VERSION"], "3.6.0")
+        self.assertEqual(build["FLINT_OWN_FLAGS"], "1")
+        self.assertEqual(build["M4RIE_VERSION"], window.default_build()["M4RIE_VERSION"])
+        self.assertTrue(run.call_args.kwargs["in_image"])
+
+    def test_resolve_build_treats_only_an_absent_record_as_pinned(self):
+        absent = (window.RECORD_ABSENT, "", "")
+        with patch.object(window, "capture_container", return_value=absent):
+            self.assertEqual(window.resolve_build("image", 30), window.default_build())
+        for failure in ((125, "", "podman error"), (None, "", ""), (1, "", "")):
+            with self.subTest(failure=failure), patch.object(window, "capture_container", return_value=failure):
+                with self.assertRaises(ValueError):
+                    window.resolve_build("image", 30)
 
     def test_filter_distinguishes_prime_and_binary_modulus(self):
         prime = window.field_key(7, FieldFamily.PRIME)

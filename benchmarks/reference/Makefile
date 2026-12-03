@@ -22,6 +22,8 @@ OPT      ?= -O3 -march=native
 # pkg-config drives include + link flags for fflas/givaro.
 FFLAS_CFLAGS := $(shell pkg-config --cflags fflas-ffpack givaro)
 FFLAS_LIBS   := $(shell pkg-config --libs   fflas-ffpack givaro)
+# The BLAS the drivers link; the image sets it to its FFLAS_BLAS_LIBS.
+BLAS_LIBS ?= -lopenblas
 
 # M4RI is a plain Autoconf install: header at /usr/local/include/m4ri,
 # library at /usr/local/lib/libm4ri.so.
@@ -59,17 +61,17 @@ comparison-primes.generated.h: comparison-primes.inc
 	  sed -n -e '/^[[:space:]]*(/ { s/^[[:space:]]*(/PRIME(/; s/),[[:space:]]*$$/)/; s/"shared")$$/1)/; s/"fflas")$$/0)/; p; }' $< > "$$tmp" && mv "$$tmp" "$@"
 
 fflas_bench: fflas_bench.cpp comparison_givaro.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
-	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(FFLAS_CFLAGS) $< $(FFLAS_LIBS) -lopenblas -o $@
+	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(FFLAS_CFLAGS) $< $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
 # fflas-ffpack sparse SpMV / SpMM harness (jit:47698404). Same link line
 # as `fflas_bench` since both pull in fflas-ffpack + givaro + openblas.
 fflas_sparse_bench: fflas_sparse_bench.cpp
-	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(FFLAS_CFLAGS) $< $(FFLAS_LIBS) -lopenblas -o $@
+	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(FFLAS_CFLAGS) $< $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
 # LinBox sparse harness (jit:47698404) — sparse-elim canonical, SpMV
 # cross-check. Uses the same link line as `linbox_bench`.
 linbox_sparse_bench: linbox_sparse_bench.cpp
-	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
+	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
 # Cross-equality oracle for sparse cells at n=16 (jit:47698404; the comparable-semantics requirement of issue 1d6043e8).
 # Links LinBox in addition to fflas-ffpack so the smoke chain has two
@@ -91,7 +93,7 @@ linbox_sparse_bench: linbox_sparse_bench.cpp
 # `GF2_SPARSE_SMOKE_EXPECTED` env var. Use `./sparse_smoke --self-test`
 # to verify the file structure parses without running candidates.
 sparse_smoke: sparse_smoke.cpp
-	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
+	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
 m4ri_bench: m4ri_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(M4RI_CFLAGS) $< $(M4RI_LIBS) -o $@
@@ -123,7 +125,7 @@ ntl_gf2pow32_smoke: ntl_gf2pow32_smoke.cpp gf2pow32_constants.h
 	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $< $(NTL_LIBS) -o $@
 
 linbox_bench: linbox_bench.cpp comparison_givaro.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
-	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) -lopenblas -o $@
+	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
 m4rie_bench: m4rie_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(M4RIE_CFLAGS) $< $(M4RIE_LIBS) -o $@
@@ -140,7 +142,7 @@ m4rie_one_cell: m4rie_one_cell.c
 # both LinBox and FLINT.
 charpoly_minpoly_smoke: charpoly_minpoly_smoke.cpp
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $(FLINT_CFLAGS) $< \
-	  $(LINBOX_LIBS) $(FFLAS_LIBS) $(FLINT_LIBS) -lopenblas -o $@
+	  $(LINBOX_LIBS) $(FFLAS_LIBS) $(FLINT_LIBS) $(BLAS_LIBS) -o $@
 
 clean:
 	rm -f comparison-primes.generated.h dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench ntl_bitpoly_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke

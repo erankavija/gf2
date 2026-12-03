@@ -24,6 +24,11 @@
 # Libraries build with the CFLAGS/CXXFLAGS below, -O3 -march=native, except
 # NTL, whose configure ignores them and keeps its own default flags. The
 # benchmark clients use -O3 -march=native to mirror the gf2 release build.
+# FLINT keeps the image's CFLAGS unless FLINT_OWN_FLAGS is set.
+#
+# Build arguments select candidate configurations (@/issue/3d593744); every
+# default reproduces the pinned build. The selected values are written to
+# /usr/local/share/gf2-reference-build.txt.
 
 # Base image — pinned by digest. The dated tag `bookworm-20260421-slim`
 # is non-floating per Debian's tag policy (dated slim tags are immutable
@@ -64,6 +69,47 @@ RUN apt-get update \
 RUN update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 100 \
  && update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100
 
+# A BLAS beside the pinned OpenBLAS, e.g. libblis-serial-dev=0.9.0-1;
+# FFLAS_BLAS_LIBS then links it.
+ARG REFERENCE_BLAS_PACKAGES=
+RUN if [ -n "${REFERENCE_BLAS_PACKAGES}" ]; then \
+        apt-get update \
+     && apt-get install -y --no-install-recommends ${REFERENCE_BLAS_PACKAGES} \
+     && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+# Host-native GMP from source into /usr/local, ahead of Debian's generic
+# libgmp-dev for every library built after it; empty keeps Debian's GMP.
+ARG GMP_SOURCE_VERSION=
+ARG GMP_SOURCE_SHA256=
+RUN if [ -n "${GMP_SOURCE_VERSION}" ]; then \
+        curl -fsSL -o /tmp/gmp.tar.xz https://gmplib.org/download/gmp/gmp-${GMP_SOURCE_VERSION}.tar.xz \
+     && echo "${GMP_SOURCE_SHA256}  /tmp/gmp.tar.xz" | sha256sum -c - \
+     && tar -C /tmp -xf /tmp/gmp.tar.xz \
+     && cd /tmp/gmp-${GMP_SOURCE_VERSION} \
+     && ./configure --prefix=/usr/local --enable-cxx --disable-static \
+     && make -j"$(nproc)" \
+     && make check \
+     && make install \
+     && ldconfig \
+     && rm -rf /tmp/gmp-${GMP_SOURCE_VERSION} /tmp/gmp.tar.xz; \
+    fi
+
+# Single-threaded OpenBLAS from source for this host into /opt/openblas;
+# FFLAS_BLAS_LIBS then links it. Empty keeps the pinned Debian OpenBLAS.
+ARG OPENBLAS_SOURCE_VERSION=
+ARG OPENBLAS_SOURCE_SHA256=
+RUN if [ -n "${OPENBLAS_SOURCE_VERSION}" ]; then \
+        curl -fsSL -o /tmp/openblas.tar.gz \
+            https://github.com/OpenMathLib/OpenBLAS/releases/download/v${OPENBLAS_SOURCE_VERSION}/OpenBLAS-${OPENBLAS_SOURCE_VERSION}.tar.gz \
+     && echo "${OPENBLAS_SOURCE_SHA256}  /tmp/openblas.tar.gz" | sha256sum -c - \
+     && tar -C /tmp -xf /tmp/openblas.tar.gz \
+     && cd /tmp/OpenBLAS-${OPENBLAS_SOURCE_VERSION} \
+     && make -j"$(nproc)" USE_THREAD=0 USE_OPENMP=0 NO_FORTRAN=1 \
+     && make PREFIX=/opt/openblas NO_FORTRAN=1 install \
+     && rm -rf /tmp/OpenBLAS-${OPENBLAS_SOURCE_VERSION} /tmp/openblas.tar.gz; \
+    fi
+
 ENV CFLAGS="-O3 -march=native -fPIC"
 ENV CXXFLAGS="-O3 -march=native -fPIC -std=c++17"
 ENV LDFLAGS=""
@@ -85,7 +131,14 @@ RUN curl -fsSL -o /tmp/givaro.tar.gz \
 
 # ---------------------------------------------------------------------------
 # fflas-ffpack 2.5.0 — dense linear algebra over finite fields.
+# FFLAS_AUTOTUNE=1 runs `make autotune` before install (after ldconfig, so its
+# programs find Givaro): it measures the
+# Winograd, PLUQ, charpoly, ftrtri, fsytrf and fsyrk thresholds on the build
+# host and writes the installed fflas-ffpack-thresholds.h, which takes
+# precedence over fflas-ffpack-default-thresholds.h. Empty keeps the defaults.
 # ---------------------------------------------------------------------------
+ARG FFLAS_AUTOTUNE=
+ARG FFLAS_BLAS_LIBS=-lopenblas
 ARG FFLAS_VERSION=2.5.0
 ARG FFLAS_SHA256=dafb4c0835824d28e4f823748579be6e4c8889c9570c6ce9cce1e186c3ebbb23
 RUN curl -fsSL -o /tmp/fflas.tar.gz \
@@ -95,15 +148,17 @@ RUN curl -fsSL -o /tmp/fflas.tar.gz \
  && cd /tmp/fflas-ffpack-${FFLAS_VERSION} \
  && ./configure --prefix=/usr/local \
         --with-givaro=/usr/local \
-        --with-blas-libs="-lopenblas" \
+        --with-blas-libs="${FFLAS_BLAS_LIBS}" \
         --disable-static \
  && make -j"$(nproc)" \
+ && if [ -n "${FFLAS_AUTOTUNE}" ]; then ldconfig && make autotune; fi \
  && make install \
  && rm -rf /tmp/fflas-ffpack-${FFLAS_VERSION} /tmp/fflas.tar.gz
 
 # ---------------------------------------------------------------------------
 # M4RI 20260122 — dense GF(2) linear algebra (the M4RM reference).
 # ---------------------------------------------------------------------------
+ARG M4RI_CONFIGURE_OPTIONS=
 ARG M4RI_VERSION=20260122
 ARG M4RI_SHA256=7e033ca1fd36be8861e2f67d9d124c398fc0d830209bb0226462485876346404
 RUN curl -fsSL -o /tmp/m4ri.tar.gz \
@@ -111,7 +166,7 @@ RUN curl -fsSL -o /tmp/m4ri.tar.gz \
  && echo "${M4RI_SHA256}  /tmp/m4ri.tar.gz" | sha256sum -c - \
  && tar -C /tmp -xf /tmp/m4ri.tar.gz \
  && cd /tmp/m4ri-${M4RI_VERSION} \
- && ./configure --prefix=/usr/local --disable-static \
+ && ./configure --prefix=/usr/local --disable-static ${M4RI_CONFIGURE_OPTIONS} \
  && make -j"$(nproc)" \
  && make install \
  && rm -rf /tmp/m4ri-${M4RI_VERSION} /tmp/m4ri.tar.gz
@@ -126,9 +181,8 @@ RUN curl -fsSL -o /tmp/m4ri.tar.gz \
 # configure.ac), and the optional NTL/FLINT/IML/MPFR pieces are not
 # needed for our finite-field-only scope.
 #
-# `--disable-openmp` mirrors the existing fflas posture and ensures the
-# single-thread requirement of the same-hardware requirement (issue 1d6043e8) is met
-# without runtime ENV overrides. `--disable-static` matches sibling pins.
+# LinBox 1.7.1 has no OpenMP configure option; the harness runs it on one
+# thread through its environment. `--disable-static` matches sibling pins.
 # ---------------------------------------------------------------------------
 ARG LINBOX_VERSION=1.7.1
 ARG LINBOX_SHA256=a2b5f910a54a46fa75b03f38ad603cae1afa973c95455813d85cf72c27553bd8
@@ -140,8 +194,7 @@ RUN curl -fsSL -o /tmp/linbox.tar.gz \
  && ./configure --prefix=/usr/local \
         --with-givaro=/usr/local \
         --with-fflas-ffpack=/usr/local \
-        --with-blas-libs="-lopenblas" \
-        --disable-openmp \
+        --with-blas-libs="${FFLAS_BLAS_LIBS}" \
         --disable-static \
  && make -j"$(nproc)" \
  && make install \
@@ -200,6 +253,11 @@ RUN curl -fsSL -o /tmp/gf2x.tar.gz \
 # A second build serves the binary polynomial benchmark (@/issue/17981ce0)
 # because gf2x speeds up GF2X and slows the GF(2^32) matrix lane.
 # ---------------------------------------------------------------------------
+# LIBRARY_CHECK=1 runs NTL's and FLINT's own check targets before install.
+ARG LIBRARY_CHECK=
+# Extra DoConfig arguments of the /usr/local build the matrix drivers link, e.g.
+# TUNE=auto or CXXFLAGS="-O3 -march=native". The /opt/ntl-gf2x build keeps its fixed options.
+ARG NTL_CONFIGURE_OPTIONS=
 ARG NTL_VERSION=11.6.0
 ARG NTL_SHA256=bc0ef9aceb075a6a0673ac8d8f47d5f8458c72fe806e4468fbd5d3daff056182
 RUN curl -fsSL -o /tmp/ntl.tar.gz \
@@ -207,8 +265,9 @@ RUN curl -fsSL -o /tmp/ntl.tar.gz \
  && echo "${NTL_SHA256}  /tmp/ntl.tar.gz" | sha256sum -c - \
  && tar -C /tmp -xf /tmp/ntl.tar.gz \
  && cd /tmp/ntl-${NTL_VERSION}/src \
- && ./configure PREFIX=/usr/local SHARED=on NTL_GMP_LIP=on \
+ && eval "./configure PREFIX=/usr/local SHARED=on NTL_GMP_LIP=on ${NTL_CONFIGURE_OPTIONS}" \
  && make -j"$(nproc)" \
+ && if [ -n "${LIBRARY_CHECK}" ]; then make check; fi \
  && make install \
  && cd /tmp \
  && rm -rf /tmp/ntl-${NTL_VERSION} \
@@ -237,6 +296,10 @@ RUN apt-get update \
         libmpfr-dev=4.2.0-1 \
  && rm -rf /var/lib/apt/lists/*
 
+# FLINT_OWN_FLAGS=1 unsets CFLAGS so that FLINT's configure chooses its own
+# -march and per-module flags.
+ARG FLINT_CONFIGURE_OPTIONS=
+ARG FLINT_OWN_FLAGS=
 ARG FLINT_VERSION=3.5.0
 ARG FLINT_SHA256=3982f385f00610a944e0152eb0a29893b2366fa640e8f5f3076c47564cf7e2a6
 RUN curl -fsSL -o /tmp/flint.tar.gz \
@@ -244,14 +307,34 @@ RUN curl -fsSL -o /tmp/flint.tar.gz \
  && echo "${FLINT_SHA256}  /tmp/flint.tar.gz" | sha256sum -c - \
  && tar -C /tmp -xf /tmp/flint.tar.gz \
  && cd /tmp/flint-${FLINT_VERSION} \
- && ./configure --prefix=/usr/local --disable-static \
+ && if [ -n "${FLINT_OWN_FLAGS}" ]; then unset CFLAGS; fi \
+ && ./configure --prefix=/usr/local --disable-static ${FLINT_CONFIGURE_OPTIONS} \
  && make -j"$(nproc)" \
+ && if [ -n "${LIBRARY_CHECK}" ]; then make -j"$(nproc)" check; fi \
  && make install \
  && rm -rf /tmp/flint-${FLINT_VERSION} /tmp/flint.tar.gz
 # === flint end ===
 
-# Refresh the loader cache so the freshly installed shared libs are picked up.
-RUN ldconfig
+# The drivers built in this image link the same BLAS as FFLAS-FFPACK and LinBox
+# (benchmarks/reference/Makefile reads BLAS_LIBS from the environment).
+ENV BLAS_LIBS="${FFLAS_BLAS_LIBS}"
+
+# Refresh the loader cache so the freshly installed shared libs are picked up,
+# and record the build configuration.
+RUN ldconfig \
+ && printf '%s\n' \
+        "GMP_SOURCE_VERSION=${GMP_SOURCE_VERSION}" \
+        "OPENBLAS_SOURCE_VERSION=${OPENBLAS_SOURCE_VERSION}" \
+        "REFERENCE_BLAS_PACKAGES=${REFERENCE_BLAS_PACKAGES}" \
+        "FFLAS_BLAS_LIBS=${FFLAS_BLAS_LIBS}" \
+        "FFLAS_AUTOTUNE=${FFLAS_AUTOTUNE}" \
+        "M4RI_CONFIGURE_OPTIONS=${M4RI_CONFIGURE_OPTIONS}" \
+        "NTL_CONFIGURE_OPTIONS=${NTL_CONFIGURE_OPTIONS}" \
+        "FLINT_VERSION=${FLINT_VERSION}" \
+        "FLINT_CONFIGURE_OPTIONS=${FLINT_CONFIGURE_OPTIONS}" \
+        "FLINT_OWN_FLAGS=${FLINT_OWN_FLAGS}" \
+        "LIBRARY_CHECK=${LIBRARY_CHECK}" \
+        > /usr/local/share/gf2-reference-build.txt
 
 # ---------------------------------------------------------------------------
 # Reference benchmark sources are bind-mounted at /work at run time.

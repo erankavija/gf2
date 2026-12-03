@@ -400,8 +400,9 @@ def clean_container(identifier, interrupted):
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
-def capture_container(image, binary, args, budget, deadline):
-    executable = Path(binary).resolve(strict=True)
+def capture_container(image, binary, args, budget, deadline, *, in_image=False):
+    """Run a host executable mounted read-only, or with ``in_image`` a program of the image."""
+    executable = None if in_image else Path(binary).resolve(strict=True)
     name = "gf2-ref-window-" + uuid.uuid4().hex
     identifier = name
     interrupted = True
@@ -412,11 +413,11 @@ def capture_container(image, binary, args, budget, deadline):
     create = [
         "podman", "create", "--pull=never", "--network=none", "--read-only",
         "--name", name, "--timeout", str(max(1, math.ceil(budget))),
-        "--mount", f"type=bind,src={executable.parent},target=/qualified,ro",
+        *(() if in_image else ("--mount", f"type=bind,src={executable.parent},target=/qualified,ro")),
         "--env", "OPENBLAS_NUM_THREADS=1", "--env", "OMP_NUM_THREADS=1",
         "--env", "RAYON_NUM_THREADS=1", "--env", f"GF2_REFERENCE_BUDGET_S={budget:g}",
         "--entrypoint", "/usr/bin/timeout", image, "--kill-after=0.1s", f"{inside:g}s",
-        "/usr/bin/taskset", "-c", cpus, f"/qualified/{executable.name}", *args,
+        "/usr/bin/taskset", "-c", cpus, binary if in_image else f"/qualified/{executable.name}", *args,
     ]
     try:
         status, cid, error = capture(create, deadline)
@@ -659,31 +660,107 @@ def advance_dense_seeds(plan, probe, budget, image):
     ]
 
 
-def print_pinned_build(image):
-    recipe = Path(__file__).with_name("Containerfile").read_text().replace("\\\n", " ")
+BUILD_RECORD = "/usr/local/share/gf2-reference-build.txt"
+RECORD_ABSENT = 3
+
+
+def containerfile():
+    return Path(__file__).with_name("Containerfile").read_text().replace("\\\n", " ")
+
+
+def default_build():
+    """Build arguments of the pinned build: the Containerfile's ARG defaults."""
+    return dict(re.findall(r"^ARG (\w+)=(.*)$", containerfile(), re.MULTILINE))
+
+
+def resolve_build(image, budget):
+    """The image's recorded build arguments over the defaults. An image without
+    the record predates it and is a pinned build; any other read error fails."""
+    build = default_build()
+    code, output, error = capture_container(
+        image, "/bin/sh", ["-c", f"test -f {BUILD_RECORD} || exit {RECORD_ABSENT}; cat {BUILD_RECORD}"],
+        budget, time.monotonic() + budget, in_image=True,
+    )
+    if code == 0:
+        build.update(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    elif code != RECORD_ABSENT:
+        raise ValueError(f"cannot read the build record of image {image}: {error.strip() or code}")
+    return build
+
+
+def configure_stage(recipe, key, build):
+    """The configure arguments of the stage built from ``${KEY_VERSION}``, with build
+    arguments substituted, and whether the stage runs before the image sets CFLAGS."""
+    stages = [
+        stage for stage in re.finditer(rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&&(.*?)&& make ", recipe)
+        if "./configure " in stage.group(1)
+    ]
+    if key == "NTL":
+        # the second NTL build serves the GF2X benchmark, not the matrix drivers
+        stages = [stage for stage in stages if " PREFIX=/usr/local " in stage.group(1)]
+    stage, = stages
+    options = re.sub(r"\$\{(\w+)\}", lambda match: build.get(match.group(1), ""),
+                     stage.group(1).split("./configure ", 1)[1].strip().rstrip('"'))
+    before_flags = stage.start() < recipe.index('ENV CFLAGS="')
+    return shlex.split(options), before_flags
+
+
+def print_build(image, build=None):
+    recipe = containerfile()
+    defaults = default_build()
+    build = defaults if build is None else build
+    pinned = all(build.get(key, "") == value for key, value in defaults.items())
     flags = dict(re.findall(r'^ENV (CFLAGS|CXXFLAGS)="([^"]+)"$', recipe, re.MULTILINE))
-    env_flags = f"CFLAGS={flags['CFLAGS']!r} CXXFLAGS={flags['CXXFLAGS']!r}"
+    image_flags = f"CFLAGS={flags['CFLAGS']!r} CXXFLAGS={flags['CXXFLAGS']!r}"
     openblas, = re.findall(r"\blibopenblas-dev=(\S+)", recipe)
-    lines = [f"# comparison against the pinned build (image {image}, Containerfile)"]
-    libraries = [("givaro", "GIVARO"), *((lib.native_name, lib.value.upper()) for lib in DENSE)]
-    for name, key in libraries:
-        version, = re.findall(rf"^ARG {key}_VERSION=(\S+)$", recipe, re.MULTILINE)
-        configurations = re.findall(
-            rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&& \./configure (.*?)\s+&& make ", recipe,
-        )
-        compiler_flags = env_flags
-        if key == Library.NTL.name:
-            configurations = [options for options in configurations if "PREFIX=/usr/local" in shlex.split(options)]
-            compiler_flags = "CXXFLAGS='NTL defaults'"
-        options, = configurations
-        configure = shlex.join(shlex.split(options))
-        blas = f"OpenBLAS {openblas}" if "--with-blas-libs=-lopenblas" in configure else "none"
-        lines.append(f"# {name} {version} {compiler_flags} BLAS={blas!r} configure={configure!r}")
-    print("\n".join(lines), flush=True)
+    rows, weaker = [], []
+    for name, key, lib in [("givaro", "GIVARO", None), *((lib.native_name, lib.value.upper(), lib) for lib in DENSE)]:
+        arguments, _ = configure_stage(recipe, key, build)
+        blas = "none"
+        if any(arg.startswith("--with-blas-libs=") for arg in arguments) or (
+            lib is Library.FLINT and "--with-blas" in arguments
+        ):
+            source = build.get("OPENBLAS_SOURCE_VERSION")
+            blas = build.get("REFERENCE_BLAS_PACKAGES") or (
+                f"OpenBLAS {source} (source)" if source else f"OpenBLAS {openblas}")
+            if lib is not Library.FLINT and build["FFLAS_BLAS_LIBS"] != defaults["FFLAS_BLAS_LIBS"]:
+                blas += f" via {build['FFLAS_BLAS_LIBS']}"
+        compile_flags = image_flags
+        if lib is Library.NTL:
+            ntl = next((arg.split("=", 1)[1] for arg in arguments if arg.startswith("CXXFLAGS=")), None)
+            compile_flags = f"CXXFLAGS={ntl!r}" if ntl else "CXXFLAGS='NTL defaults'"
+            if ntl is None:
+                weaker.append("NTL (its configure receives no CXXFLAGS argument)")
+        elif lib is Library.FLINT:
+            if build.get("FLINT_OWN_FLAGS"):
+                compile_flags = "CFLAGS='chosen by FLINT configure'"
+            else:
+                weaker.append("FLINT (the image's CFLAGS replace the flags its configure chooses)")
+        rows.append(f"# {name} {build[f'{key}_VERSION']} {compile_flags} BLAS={blas!r} "
+                    f"configure={shlex.join(arguments)!r}")
+    if build.get("GMP_SOURCE_VERSION"):
+        arguments, before_flags = configure_stage(recipe, "GMP_SOURCE", build)
+        compile_flags = "CFLAGS='chosen by GMP configure'" if before_flags else image_flags
+        rows.append(f"# gmp {build['GMP_SOURCE_VERSION']} {compile_flags} source configure={shlex.join(arguments)!r}")
+    else:
+        pins = re.findall(r"\blibgmp-dev=(\S+)", recipe)
+        if len(pins) != 1:
+            raise ValueError("the Containerfile pins no single libgmp-dev version")
+        rows.append(f"# gmp {pins[0]} Debian package libgmp-dev")
+        weaker.append(f"GMP (the Debian package libgmp-dev={pins[0]})")
+    if pinned:
+        label = f"# comparison against the pinned build (image {image}, Containerfile)"
+    else:
+        changed = " ".join(f"{key}={build[key]!r}" for key in sorted(build) if build[key] != defaults.get(key, ""))
+        label = f"# comparison against a candidate build (image {image}, Containerfile, {changed})"
+    if weaker:
+        label += ", a weaker configuration for " + (
+            weaker[0] if len(weaker) == 1 else ", ".join(weaker[:-1]) + " and " + weaker[-1])
+    print("\n".join([label, *rows]), flush=True)
 
 
-def print_plan(rectangles, dense, budget, image):
-    print_pinned_build(image)
+def print_plan(rectangles, dense, budget, image, build=None):
+    print_build(image, build)
     for cell in (*rectangles, *dense):
         if cell.op is not Operation.FGEMM:
             excluded = exclusion(cell)
@@ -854,8 +931,8 @@ def print_summary(counts):
           file=sys.stderr, flush=True)
 
 
-def result_writer(image):
-    print_pinned_build(image)
+def result_writer(image, build=None):
+    print_build(image, build)
     writer = csv.writer(sys.stdout)
     writer.writerow(("host", "lib", "operation", "field", "m", "k", "n", "seed", "seed_b",
                      "config", "image", "executable_sha256", "budget_s", "status",
@@ -1119,6 +1196,7 @@ def main():
             parser.error(f"no requested cell matches {item.value}")
 
     image = resolve_image(args.image, args.budget)
+    build = resolve_build(image, args.budget)
     dense_plan = []
     if dense:
         if args.gf2_dense and not os.access(args.gf2_dense, os.X_OK):
@@ -1138,7 +1216,7 @@ def main():
         verify_criterion(args.rust, rect_plan, args.budget)
 
     if args.mode in (Mode.LIST, Mode.DENSE_LIST):
-        print_plan(rect_plan, dense_plan, args.budget, image)
+        print_plan(rect_plan, dense_plan, args.budget, image, build)
         return 0
 
     if rectangles:
@@ -1150,7 +1228,7 @@ def main():
     describe_worker()
     print(f"Native rectangles use {RECT_SAMPLES} interleaved samples with one warmup per sample. "
           "Criterion supplies its sample mean. Dense rows time one call.", file=sys.stderr)
-    writer = result_writer(image)
+    writer = result_writer(image, build)
     counts = Counter()
     try:
         if rectangles:
