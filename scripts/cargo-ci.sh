@@ -18,7 +18,7 @@ set -euo pipefail
 #
 # Exit codes:
 #   0 — all steps passed
-#   1 — a step failed or target ownership could not be verified
+#   1 — a step failed or the artifact provenance check refused a verdict
 #   2 — no real cargo available on PATH or bad usage
 #
 # A failed step prints the path of its full log under `target/cargo-ci-logs/`;
@@ -151,7 +151,7 @@ for arg in "$@"; do
   esac
 done
 
-python3 "$(dirname "$0")/cargo-target-owner.py"
+python3 "$(dirname "$0")/cargo-target-provenance.py"
 
 failed=0
 skipped=0

@@ -161,6 +161,12 @@ if [ "${1:-}" = --version ]; then
   echo 'cargo 1.95.0 (fake self-test)'
   exit 0
 fi
+if [ "${1:-}" = metadata ]; then
+  python3 -c 'import json, os; print(json.dumps(dict(workspace_root=os.getcwd(),
+    target_directory=os.environ["TMPDIR"], build_directory=os.environ["TMPDIR"],
+    workspace_members=[], packages=[])))'
+  exit 0
+fi
 printf '%s\n' "${RUSTC_WRAPPER-<unset>}" >"$CARGO_CAPTURE_WRAPPER"
 printf '%s\n' "$*" >"$CARGO_CAPTURE_ARGS"
 SH

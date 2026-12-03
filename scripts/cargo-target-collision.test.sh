@@ -11,7 +11,7 @@ unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR RUSTC_WORKSP
 export CARGO_HOME="$fixture/cargo-home" CARGO_NET_OFFLINE=true RUSTC_WRAPPER=
 
 a="$fixture/worktree a"
-b="$fixture/worktree b"
+b="$a/linked worktree b"
 shared="$fixture/shared target"
 log="$fixture/test.log"
 
@@ -26,7 +26,8 @@ EOF
 
 write_marker() {
   local tree="$1" marker="$2"
-  printf 'pub fn marker() -> u32 { %s }\n' "$marker" >"$tree/src/lib.rs"
+  printf 'pub fn marker() -> u32 { include!("marker value.rs") }\n' >"$tree/src/lib.rs"
+  printf '%s\n' "$marker" >"$tree/src/marker value.rs"
   printf '#[test]\nfn own_marker() { assert_eq!(collision_fixture::marker(), %s); }\n' \
     "$marker" >"$tree/tests/own_marker.rs"
 }
@@ -45,66 +46,70 @@ run_marker_test() (
 
 preflight() (
   cd "$1"
-  python3 "$script_dir/cargo-target-owner.py"
+  python3 "$script_dir/cargo-target-provenance.py"
 )
 
-expect_refusal() {
-  local tree="$1" reason="$2"
-  if preflight "$tree" >"$log" 2>&1 ||
-     ! grep -qF "$reason" "$log" || ! grep -qF "$tree" "$log" ||
-     ! grep -qF "$shared" "$log"; then
-    echo "FAIL: expected $reason for $tree" >&2
+guarded_marker_test() {
+  preflight "$1" && run_marker_test "$1"
+}
+
+expect_collision() {
+  local storage="$1" library status=0
+  library=$(find "$storage" -type f -name 'libcollision_fixture-*.rlib' -print -quit)
+  if [[ -z "$library" || ! "$a/src/lib.rs" -ot "$library" ||
+        ! "$a/src/marker value.rs" -ot "$library" ]]; then
+    echo "FAIL: A's library source must predate B's artifact in $storage" >&2
+    exit 1
+  fi
+  touch "$a/tests/own_marker.rs"
+  guarded_marker_test "$a" >"$log" 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -Fq "Cargo artifact collision for $a" "$log" ||
+     ! grep -Fxq -e "  $library (from $b)" -e "  ${library%.rlib}.rmeta (from $b)" "$log" ||
+     grep -q 'test result:' "$log"; then
+    echo "FAIL: expected a preflight refusal before the marker test" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+
+  if run_marker_test "$a" >"$log" 2>&1 ||
+     ! grep -qF 'test result: FAILED' "$log" ||
+     ! grep -qF 'left: 222' "$log" || ! grep -qF 'right: 111' "$log"; then
+    echo "FAIL: plain Cargo did not link A's test to B's library" >&2
     cat "$log" >&2
     exit 1
   fi
 }
 
-touch -t 200001010000 "$a/src/lib.rs" "$a/tests/own_marker.rs"
-CARGO_TARGET_DIR="$shared" preflight "$b"
-CARGO_TARGET_DIR="$shared" run_marker_test "$b"
-CARGO_TARGET_DIR="$shared" preflight "$b"
-library=$(find "$shared" -type f -name 'libcollision_fixture-*.rlib' -print -quit)
-if [[ -z "$library" || ! "$a/src/lib.rs" -ot "$library" ]]; then
-  echo "FAIL: A's library source must predate B's artifact" >&2
-  exit 1
-fi
+touch -t 200001010000 "$a/src/lib.rs" "$a/src/marker value.rs" "$a/tests/own_marker.rs"
+CARGO_TARGET_DIR="$fixture/private a" guarded_marker_test "$a"
+guarded_marker_test "$b"
+guarded_marker_test "$b"
 
-# Only A's test becomes newer than B's compiled library.
-touch "$a/tests/own_marker.rs"
-CARGO_TARGET_DIR="$shared" expect_refusal "$a" 'Cargo target collision'
-grep -qF "$b" "$log"
+CARGO_TARGET_DIR="$shared" run_marker_test "$b"
+CARGO_TARGET_DIR="$shared" expect_collision "$shared"
+
 mkdir "$a/.cargo"
 printf '[build]\ntarget-dir = "../shared target"\n' >"$a/.cargo/config.toml"
-expect_refusal "$a" 'Cargo target collision'
-grep -qF "$b" "$log"
-if run_marker_test "$a" >"$log" 2>&1; then
-  echo "FAIL: plain Cargo did not reproduce cross-worktree reuse" >&2
-  cat "$log" >&2
-  exit 1
-fi
-if ! grep -qF 'test result: FAILED' "$log" ||
-   ! grep -qF 'left: 222' "$log" || ! grep -qF 'right: 111' "$log"; then
-  cat "$log" >&2
-  exit 1
-fi
-
+expect_collision "$shared"
 rm "$a/.cargo/config.toml"
 
-# A cache seed can bring another checkout's record into the default target.
-cp -R "$shared" "$a/target"
-preflight "$a"
-if [[ $(cat "$a/target/.cargo-ci-workspace") != "$a" ]]; then
-  echo "FAIL: the default target's owner record must name $a" >&2
-  exit 1
-fi
-mv "$a/target" "$fixture/seeded target"
+CARGO_TARGET_DIR="$a/target" run_marker_test "$b"
+expect_collision "$a/target"
+mv "$a/target" "$fixture/foreign default target"
 
-preflight "$a"
-run_marker_test "$a"
-run_marker_test "$b"
-preflight "$b"
-
-# An external target built by plain Cargo has no ownership record.
-shared="$fixture/legacy target"
+shared="$fixture/initially built by a"
+CARGO_TARGET_DIR="$shared" guarded_marker_test "$a"
+touch "$b/src/lib.rs" "$b/tests/own_marker.rs"
 CARGO_TARGET_DIR="$shared" run_marker_test "$b"
-CARGO_TARGET_DIR="$shared" expect_refusal "$a" 'unknown owner'
+CARGO_TARGET_DIR="$shared" expect_collision "$shared"
+
+shared="$fixture/shared intermediates"
+CARGO_BUILD_BUILD_DIR="$shared" run_marker_test "$b"
+CARGO_BUILD_BUILD_DIR="$shared" expect_collision "$shared"
+
+# Advancing even one library input makes Cargo rebuild the seeded artifact.
+cp -a "$b/target/." "$a/target"
+expect_collision "$a/target"
+touch "$a/src/marker value.rs" "$a/tests/own_marker.rs"
+guarded_marker_test "$a"
+guarded_marker_test "$a"
