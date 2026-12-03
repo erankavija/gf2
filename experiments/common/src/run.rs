@@ -67,6 +67,18 @@ pub struct CpuIdentity {
     pub logical_threads: u32,
 }
 
+impl CpuIdentity {
+    /// Observes the processor model and topology from the host's procfs and sysfs.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the host files cannot be read or do not provide a valid model
+    /// and topology.
+    pub fn observe() -> io::Result<Self> {
+        parse_proc_cpuinfo(&fs::read_to_string("/proc/cpuinfo")?)
+    }
+}
+
 /// Accelerator identity of the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,7 +151,7 @@ impl RunRecord {
                 rng,
                 toolchain_version: env!("EXPERIMENTS_BUILD_TOOLCHAIN").to_owned(),
                 host: HostFacts {
-                    cpu: observe_cpu()?,
+                    cpu: CpuIdentity::observe()?,
                     accelerator: observe_accelerator(),
                 },
             },
@@ -190,10 +202,6 @@ fn observe_accelerator() -> AcceleratorIdentity {
 }
 
 const AMD_PCI_VENDOR: &str = "0x1002";
-
-fn observe_cpu() -> io::Result<CpuIdentity> {
-    parse_proc_cpuinfo(&fs::read_to_string("/proc/cpuinfo")?)
-}
 
 /// Counts distinct `(physical id, core id)` pairs, falling back to sysfs
 /// topology where `/proc/cpuinfo` omits them, as it does on some architectures.
