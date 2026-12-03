@@ -139,6 +139,10 @@ assert_queue_refused empty-fields \
   'line=2 reason=wrong field count \(empty required field\)' \
   'line=3 reason=wrong field count \(empty required field\)' \
   'line=4 reason=wrong field count \(empty required field\)'
+assert_queue_refused blank-first-field \
+  $'a\t.\t1\ttouch '"$TMP"'/blank-first-field.ran\n  \t.\t1\ttrue\n  \t.\n' \
+  'line=2 reason=wrong field count \(empty required field\)' \
+  'line=3 reason=wrong field count'
 assert_queue_refused estimate-suffix \
   $'a\t.\t1\ttouch '"$TMP"'/estimate-suffix.ran\nb\t.\t5m\ttrue\n' \
   'line=2 reason=non-numeric estimate'

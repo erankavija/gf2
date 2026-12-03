@@ -94,9 +94,11 @@ validate_queue() {
 
     while IFS= read -r line || [[ -n "$line" ]]; do
         ((line_number += 1))
-        # Preserve the runner's existing first-field comment and blank rules.
+        # A blank line holds only whitespace; a comment keeps the runner's
+        # first-field rule.
+        [[ "$line" =~ ^[[:space:]]*$ ]] && continue
         IFS=$'\t' read -r parsed_issue _ <<< "$line"
-        [[ -z "${parsed_issue// /}" || "$parsed_issue" == \#* ]] && continue
+        [[ "$parsed_issue" == \#* ]] && continue
 
         case "$line" in
             '<<<<<<<'*|'|||||||'*|'======='*|'>>>>>>>'*)
@@ -118,7 +120,7 @@ validate_queue() {
         minutes=${rest%%$'\t'*}
         command=${rest#*$'\t'}
 
-        if [[ -z "$issue" || -z "$worktree" || -z "$command" ]]; then
+        if [[ -z "${issue//[[:space:]]/}" || -z "${worktree//[[:space:]]/}" || -z "${command//[[:space:]]/}" ]]; then
             errors+=("queue refusal line=$line_number reason=wrong field count (empty required field)")
         elif [[ -z "$minutes" || "$minutes" == *[!0123456789]* ]]; then
             errors+=("queue refusal line=$line_number reason=non-numeric estimate")
