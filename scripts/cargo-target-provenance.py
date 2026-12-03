@@ -1,18 +1,34 @@
 #!/usr/bin/env python3
-"""Refuse a CI verdict when Cargo could reuse a foreign worktree's library.
+"""Refuse a CI verdict when Cargo could reuse a foreign checkout's library.
 
 Cost is linear in directory entries, member dep-info and potentially fresh
 member library bytes. File mtimes are cached and each colliding unit reports once.
+
+Producer recognition: rustc writes every string in crate metadata as a LEB128
+byte length, the UTF-8 bytes and the sentinel 0xC1, a byte UTF-8 never contains.
+Each local source file is recorded as its name, the compile's working directory
+W and the path W joined with the name. Cargo compiles a workspace member from
+the workspace root and names its crate root relative to that root, so the crate
+root's record holds the producing root as W, immediately followed by
+W + "/" + S, where S is the library target's src_path relative to the workspace
+root. A producer is a W found in such an adjacent string pair; the exact pair
+excludes source paths below a root, other crates' records (registry and
+/rustc/<hash> sources name other files, relative to other directories) and
+any other absolute string. Any producer other than this checkout's root is
+foreign, whether or not Git still registers it as a worktree.
 """
 
 from functools import cache
 import json
+import math
 import mmap
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+
+SENTINEL = 0xC1
 
 
 @cache
@@ -24,6 +40,10 @@ def mtime(path):
 
 
 def newest_source(dep_info, workspace, roots):
+    """Newest input mtime: None without dep-info, infinity when an input is gone.
+
+    Cargo rebuilds a unit whose recorded input is missing.
+    """
     try:
         with dep_info.open("rb") as info:
             # rustc's first rule lists every input, escaping spaces with a backslash.
@@ -41,18 +61,70 @@ def newest_source(dep_info, workspace, roots):
                     break
         stamp = mtime(workspace / path)
         if stamp is None:
-            return None
+            return math.inf
         newest = stamp if newest is None else max(newest, stamp)
     return newest
 
 
+def leb128(data):
+    value = 0
+    for i, byte in enumerate(data):
+        if (byte & 0x80) != (i < len(data) - 1) * 0x80:
+            return None
+        value |= (byte & 0x7F) << (7 * i)
+    return value
+
+
+def string_start(data, start, end):
+    """Whether a one- or two-byte length prefix before `start` spans `start..end`."""
+    return any(leb128(data[start - k:start]) == end - start for k in (1, 2) if start >= k)
+
+
+def producers(data, crate_root):
+    """Working directories of records whose path is <W>/<crate_root>."""
+    marker = b"/" + crate_root + bytes([SENTINEL])
+    found = set()
+    at = data.find(marker)
+    while at >= 0:
+        end = at + len(marker) - 1
+        previous = data.rfind(bytes([SENTINEL]), max(0, at - 65536), at)
+        for k in (1, 2):
+            start = previous + 1 + k
+            root = data[start:at]
+            if (previous >= 0 and root.startswith(b"/") and string_start(data, start, end)
+                    and data[previous - len(root):previous] == root
+                    and string_start(data, previous - len(root), previous)):
+                found.add(root)
+        at = data.find(marker, at + 1)
+    return found
+
+
+def profile_dirs(storage):
+    """`<storage>/<profile>` and, for an explicit target, `<storage>/<triple>/<profile>`."""
+    children = [child for child in storage.glob("*") if child.is_dir()]
+    nested = [child for child in children if any(child.glob("*/deps")) or any(child.glob("*/build"))]
+    if not nested:
+        return children
+    # Names other than known triples are nested target directories Cargo never reads.
+    triples = set(subprocess.check_output(["rustc", "--print", "target-list"], text=True).split())
+    configured = os.environ.get("CARGO_BUILD_TARGET")
+    if configured:
+        triples.add(Path(configured).stem)
+    return children + [
+        profile for child in nested if child.name in triples
+        for profile in child.glob("*") if profile.is_dir()
+    ]
+
+
 def member_units(storage, packages):
-    libraries = {lib for libs in packages.values() for lib in libs}
-    directories = [(deps, libraries) for deps in storage.glob("*/deps")]
-    # Cargo 1.100 also writes intermediates into package- and unit-specific directories.
-    for package in storage.glob("*/build/*"):
-        if package.name in packages:
-            directories.extend((out, packages[package.name]) for out in package.glob("*/out"))
+    libraries = {lib: src for libs in packages.values() for lib, src in libs.items()}
+    directories = []
+    for profile in profile_dirs(storage):
+        directories.append((profile / "deps", libraries))
+        # Cargo 1.100 also writes intermediates into package- and unit-specific directories.
+        for package in profile.glob("build/*"):
+            if package.name in packages:
+                directories.extend((out, packages[package.name]) for out in package.glob("*/out"))
 
     for directory, names in directories:
         units = {}
@@ -61,9 +133,9 @@ def member_units(storage, packages):
                 unit = file.stem.removeprefix("lib")
                 name, _, digest = unit.rpartition("-")
                 if name in names and re.fullmatch("[0-9a-f]+", digest):
-                    units.setdefault(unit, []).append(file)
-        for unit, artifacts in units.items():
-            yield directory / (unit + ".d"), artifacts
+                    units.setdefault(unit, (names[name], []))[1].append(file)
+        for unit, (crate_root, artifacts) in units.items():
+            yield directory / (unit + ".d"), crate_root, artifacts
 
 
 def check_provenance():
@@ -74,42 +146,54 @@ def check_provenance():
     worktrees = subprocess.check_output(
         ["git", "-C", workspace, "worktree", "list", "--porcelain", "-z"]
     )
-    roots = sorted(
-        (line.removeprefix(b"worktree ") for line in worktrees.split(b"\0")
-         if line.startswith(b"worktree ")),
-        key=len, reverse=True,
-    )
+    registered = {
+        line.removeprefix(b"worktree ") for line in worktrees.split(b"\0")
+        if line.startswith(b"worktree ")
+    }
     current = os.fsencode(workspace)
-    if not any(root != current for root in roots):
-        return
-    # Match the complete cwd string (rustc metadata or NUL-terminated debug info).
-    # A parent directory is only a prefix, even after Git prunes the nested worktree.
-    pattern = re.compile(b"(?:" + b"|".join(map(re.escape, roots)) + rb")(?=[\xc1\x00])")
-    root_paths = [Path(os.fsdecode(root)) for root in roots]
+    root_paths = sorted((Path(os.fsdecode(root)) for root in registered),
+                        key=lambda p: len(p.parts), reverse=True)
     members = set(metadata["workspace_members"])
     lib_kinds = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
     packages = {
-        p["name"]: {t["name"] for t in p["targets"] if lib_kinds.intersection(t["kind"])}
+        p["name"]: {
+            t["name"]: os.fsencode(Path(t["src_path"]).relative_to(workspace))
+            for t in p["targets"]
+            if lib_kinds.intersection(t["kind"]) and Path(t["src_path"]).is_relative_to(workspace)
+        }
         for p in metadata["packages"] if p["id"] in members
     }
     storage = {Path(metadata[key]).resolve() for key in ("target_directory", "build_directory")}
     collisions = []
     for location in sorted(storage):
-        for dep_info, artifacts in member_units(location, packages):
+        for dep_info, crate_root, artifacts in member_units(location, packages):
             newest = newest_source(dep_info, workspace, root_paths)
             for artifact in artifacts:
                 stat = artifact.stat()
                 if not stat.st_size or (newest is not None and newest > stat.st_mtime_ns):
                     continue
                 with artifact.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                    foreign = next((m[0] for m in pattern.finditer(data) if m[0] != current), None)
-                if foreign:
-                    collisions.append(f"  {artifact} (from {os.fsdecode(foreign)})")
-                    break
+                    foreign = sorted(producers(data, crate_root) - {current})
+                if not foreign:
+                    continue
+                # Cargo resolves inputs below the producing package against this checkout.
+                fallback = [Path(os.fsdecode(root)) for root in foreign] + root_paths
+                stamp = newest_source(dep_info, workspace, fallback)
+                if stamp is not None and stamp > stat.st_mtime_ns:
+                    continue
+                origin = ", ".join(
+                    os.fsdecode(root) + (" (registered worktree)" if root in registered
+                                         else " (unregistered root)")
+                    for root in foreign
+                )
+                collisions.append(f"  {artifact} from {origin}")
+                break
     if collisions:
         raise ValueError(
             f"Cargo artifact collision for {workspace}:\n" + "\n".join(collisions)
-            + "\nRemove the listed artifacts, or clean the affected packages, and rerun."
+            + "\nAn artifact that names a former location of this checkout, after a move"
+            " or rename, is refused too.\nRemove the listed artifacts, or clean the"
+            " affected packages, and rerun."
         )
 
 

@@ -54,7 +54,7 @@ guarded_marker_test() {
 }
 
 expect_collision() {
-  local storage="$1" library status=0
+  local storage="$1" origin="${2:-$b (registered worktree)}" library status=0
   library=$(find "$storage" -type f -name 'libcollision_fixture-*.rlib' -print -quit)
   if [[ -z "$library" || ! "$a/src/lib.rs" -ot "$library" ||
         ! "$a/src/marker value.rs" -ot "$library" ]]; then
@@ -64,7 +64,7 @@ expect_collision() {
   touch "$a/tests/own_marker.rs"
   guarded_marker_test "$a" >"$log" 2>&1 || status=$?
   if [[ $status != 1 ]] || ! grep -Fq "Cargo artifact collision for $a" "$log" ||
-     ! grep -Fxq -e "  $library (from $b)" -e "  ${library%.rlib}.rmeta (from $b)" "$log" ||
+     ! grep -Fxq -e "  $library from $origin" -e "  ${library%.rlib}.rmeta from $origin" "$log" ||
      grep -q 'test result:' "$log"; then
     echo "FAIL: expected a preflight refusal before the marker test" >&2
     cat "$log" >&2
@@ -113,3 +113,27 @@ expect_collision "$a/target"
 touch "$a/src/marker value.rs" "$a/tests/own_marker.rs"
 guarded_marker_test "$a"
 guarded_marker_test "$a"
+
+shared="$fixture/shared explicit target"
+host=$(rustc -vV | sed -n 's/^host: //p')
+CARGO_BUILD_TARGET="$host" CARGO_TARGET_DIR="$shared" run_marker_test "$b"
+CARGO_BUILD_TARGET="$host" CARGO_TARGET_DIR="$shared" expect_collision "$shared/$host"
+
+# Artifacts name their producer after Git forgets the worktree.
+shared="$fixture/removed producer"
+CARGO_TARGET_DIR="$shared" run_marker_test "$b"
+git -C "$a" worktree remove --force "$b"
+CARGO_TARGET_DIR="$shared" expect_collision "$shared" "$b (unregistered root)"
+
+# A moved checkout's own earlier artifacts name its former root.
+moved="$fixture/moved a"
+mv "$a" "$moved"
+touch "$moved/tests/own_marker.rs"
+if preflight "$moved" >"$log" 2>&1 ||
+   ! grep -q "^  $moved/target/.*/libcollision_fixture-[0-9a-f]*\.r" "$log" ||
+   ! grep -Fq " from $a (unregistered root)" "$log" ||
+   ! grep -Fq 'names a former location of this checkout' "$log"; then
+  echo "FAIL: expected a refusal of the moved checkout's earlier artifacts" >&2
+  cat "$log" >&2
+  exit 1
+fi
