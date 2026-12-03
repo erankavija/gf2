@@ -280,14 +280,115 @@ class Harness:
             return self.commit(resolution, message=message)
         raise AssertionError("expected a merge conflict")
 
-    def check(self, calls, *args, jit_on_path=True, env=None, script=None):
+    def check(self, calls, *args, jit_on_path=True, env=None, script=None, path=None):
+        """Runs the script; `path` replaces the PATH of the stand-in jit and git."""
         with open(os.path.join(self.bin, "fixture.json"), "w") as f:
             json.dump(calls, f)
         env = {**self.env, "JIT_DATA_DIR": self.store, **(env or {}),
-               "PATH": self.bin if jit_on_path else self.bare_bin}
+               "PATH": path or (self.bin if jit_on_path else self.bare_bin)}
         proc = subprocess.run([sys.executable, "-B", script or self.script, *args],
                               cwd=self.repo, env=env, capture_output=True, text=True)
         return proc.returncode, proc.stdout, proc.stderr
+
+
+VERIFY_LEAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verify-lean.sh")
+
+# Stand-in Charon: the extraction of a crate is the digest of its sources.
+CHARON = """#!{python}
+import hashlib, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+crate = Path(args[args.index("--manifest-path") + 1]).parent
+digest = hashlib.sha256()
+for path in sorted((crate / "src").rglob("*.rs")):
+    digest.update(path.read_bytes())
+Path(args[args.index("--dest-file") + 1]).write_text(digest.hexdigest() + "\\n")
+"""
+
+# Stand-in Aeneas: every generated file holds the extraction it translates.
+AENEAS = """#!{python}
+import sys
+from pathlib import Path
+dest, llbc = Path(sys.argv[sys.argv.index("-dest") + 1]), Path(sys.argv[-1])
+for name in ("Types", "Funs", "FunsExternal_Template", "TypesExternal_Template"):
+    (dest / (name + ".lean")).write_text(llbc.read_text())
+"""
+
+
+def manifest(name, *dependencies):
+    deps = "".join(f'{d} = {{ path = "../{d}" }}\n' for d in dependencies)
+    return (f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
+            f"\n[dependencies]\n{deps}")
+
+
+class LeanRepository:
+    """A scratch repository whose committed extraction the real
+    `scripts/verify-lean.sh` checks with stand-in Charon and Aeneas.
+
+    gf2-core depends on gf2-kernels-simd, which the extraction script names
+    nowhere, and gf2-algebra on gf2-core. `other/` lies outside every input.
+    """
+
+    def __init__(self, h, tmp):
+        self.h = h
+        self.tools = os.path.join(tmp, "lean-tools")
+        tool_bin = os.path.join(self.tools, "bin")
+        os.makedirs(tool_bin)
+        for name, text in (("charon", CHARON), ("charon-driver", CHARON), ("aeneas", AENEAS)):
+            path = os.path.join(tool_bin, name)
+            with open(path, "w") as f:
+                f.write(text.format(python=sys.executable))
+            os.chmod(path, 0o755)
+        self.path = f"{h.bin}:{os.environ['PATH']}"
+        self.env = {"LEAN_TOOLS_DIR": self.tools}
+        os.makedirs(h.repo)
+        h.git("init", "-q", "--initial-branch=main")
+        with open(VERIFY_LEAN) as f:
+            verify = f.read()
+        h.commit({
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+            ".gitignore": "/target/\n",
+            "crates/gf2-kernels-simd/Cargo.toml": manifest("gf2-kernels-simd"),
+            "crates/gf2-kernels-simd/src/lib.rs": "// kernels\n",
+            "crates/gf2-core/Cargo.toml": manifest("gf2-core", "gf2-kernels-simd"),
+            "crates/gf2-core/src/lib.rs": "// core\n",
+            "crates/gf2-algebra/Cargo.toml": manifest("gf2-algebra", "gf2-core"),
+            "crates/gf2-algebra/src/lib.rs": "// algebra\n",
+            "scripts/verify-lean.sh": verify,
+            "scripts/fix-aeneas-dupes.py": "",
+            "scripts/fix-aeneas-gf2algebra.py": "",
+            "scripts/lake-build-strict.sh": "#!/bin/sh\necho 'stand-in lake build'\n",
+            "proofs/Gf2Core/FunsExternal.lean": "-- hand-maintained\n",
+            "proofs/Gf2Algebra/FunsExternal.lean": "",
+            "other/x": "x\n",
+        })
+        for script in ("verify-lean.sh", "lake-build-strict.sh"):
+            os.chmod(os.path.join(h.repo, "scripts", script), 0o755)
+        self.regenerate()
+        self.base = h.commit({}, message="chore(jit:none): extraction")
+
+    def verify(self, *args):
+        return subprocess.run(["bash", "scripts/verify-lean.sh", *args], cwd=self.h.repo,
+                              env={**self.h.env, **self.env, "PATH": self.path},
+                              capture_output=True, text=True)
+
+    def regenerate(self):
+        proc = self.verify("--regenerate")
+        if proc.returncode != 0:
+            raise AssertionError(f"regeneration failed:\n{proc.stdout}{proc.stderr}")
+
+    def change(self, path, message, regenerate=False, parent=None):
+        """Commits a change of `path`, with the extraction regenerated when asked."""
+        self.h.commit({path: f"// {message}\n"}, parent=parent)
+        if regenerate:
+            self.regenerate()
+        self.h.git("add", "-A")
+        self.h.git("commit", "-q", "--amend", "-m", message)
+        return self.h.git("rev-parse", "HEAD")
+
+    def check(self, calls, *args, **kwargs):
+        env = {**self.env, **kwargs.pop("env", {})}
+        return self.h.check(calls, *args, env=env, path=self.path, **kwargs)
 
 
 FAILURES = []

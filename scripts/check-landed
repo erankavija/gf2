@@ -17,6 +17,15 @@ gate with a built-in checker as store-judged; neither records a commit, so
 neither imposes a condition. An issue without an executed-command gate
 passes with no commit judged.
 
+Once every judged commit is on main, the committed Lean extraction is judged
+over the landing: the range from main before the landing to the commit of
+main's first-parent history that brought the issue's newest commit of scope
+`jit:<short-id>`. When that range changes an extraction input, which
+`scripts/verify-lean.sh --inputs` lists, the freshness test runs in the
+current checkout, whose HEAD and working tree must equal that commit at the
+inputs. It fails while the committed extraction is stale, whether or not a
+Lean file is in the range, and when a Lean tool is missing.
+
 Run records are machine-local, since the tracker ignores `.jit/gate-runs`:
 on a machine that did not write an executed-command gate's run, jit lists
 the run without its record, so the gate has no run here.
@@ -24,7 +33,8 @@ the run without its record, so the gate has no run here.
 Exit statuses:
     0   every judged commit is on main, or no commit was judged
     1   not landed: a judged gate has no run, its run records no commit, or
-        main reaches no commit for which its verdict counts
+        main reaches no commit for which its verdict counts; or the landing
+        changes an extraction input and the freshness test fails
     2   git, jit or the store is unavailable or failed, or the issue does not exist
     64  usage error: arguments given or JIT_ISSUE_ID unset
 """
@@ -36,6 +46,7 @@ from sys import stderr
 
 from landing_gates import (
     MAIN,
+    ExtractionLabel,
     GateKeyKind,
     GateKind,
     GateLabel,
@@ -48,6 +59,8 @@ from landing_gates import (
     gate_kind,
     is_reused,
     jit,
+    judge_extraction,
+    landing_commit,
     parse_gate_key,
     parse_gate_run,
     require_git_version,
@@ -107,8 +120,19 @@ def check(issue_id):
         if not on_main:
             not_landed.append(key.value)
     if not_landed:
+        print(f"  lean extraction: {ExtractionLabel.NOT_JUDGED.value}: a gate is not landed")
         print(f"check-landed: {GateLabel.NOT_LANDED.value}: {', '.join(not_landed)}")
         return EXIT_NOT_LANDED
+    landing, base = landing_commit(issue_id[:8], MAIN)
+    if landing is None:
+        print(f"  lean extraction: {ExtractionLabel.NOT_JUDGED.value}:"
+              f" main holds no commit of jit:{issue_id[:8]}")
+    else:
+        fresh, label, detail = judge_extraction(base, landing)
+        print(f"  lean extraction: {label.value}: {detail}")
+        if not fresh:
+            print(f"check-landed: {GateLabel.NOT_LANDED.value}: lean extraction")
+            return EXIT_NOT_LANDED
     if not judged:
         print("check-landed: no executed-command gate, so no commit was judged")
     else:

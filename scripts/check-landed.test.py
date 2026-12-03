@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from landing_gates_fixture import (
-    DEFINITIONS, ISSUE, Harness, attested, builtin, errored, executed, expect, expect_status,
+    DEFINITIONS, ISSUE, Harness, LeanRepository, attested, builtin, errored, executed, expect, expect_status,
     fixture, gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import GitError, RunStatus, require_git_version
 
@@ -32,6 +32,8 @@ def main():
     try:
         run_cases(Harness(tmp, SCRIPT))
         rebased_cases(Harness(os.path.join(tmp, "rebased"), SCRIPT))
+        lean = os.path.join(tmp, "lean")
+        lean_cases(LeanRepository(Harness(lean, SCRIPT), lean))
     finally:
         shutil.rmtree(tmp)
     return report("check-landed")
@@ -240,6 +242,61 @@ def rebased_cases(h):
     h.git("branch", "-f", "main", amended_main)
     expect_status("amended: landed", landed(), 1, "check-landed: not landed: rev\n",
                   "ci: on main", NO_COUNTING, absent=(LANDED,))
+
+
+def lean_cases(lean):
+    """REQ-01, REQ-02: a landing that changes an extraction input runs the
+    freshness test and fails while the committed extraction is stale."""
+    h = lean.h
+    tag = f"(jit:{ISSUE[:8]})"
+    core, kernels = "crates/gf2-core/src/lib.rs", "crates/gf2-kernels-simd/src/lib.rs"
+    runs = {"att": attested(3)}
+
+    def landed(env=None):
+        return lean.check(fixture(runs, ref=ISSUE), env={**ISSUE_ENV, **(env or {})})
+
+    def land(path, regenerate, step):
+        tip = lean.change(path, f"fix{tag}: change {step}", regenerate, parent=lean.base)
+        merged = h.merge(lean.base, tip, f"chore{tag}: merge {step}")
+        h.git("branch", "-f", "main", merged)
+        return merged
+
+    merged = land(core, False, "stale")
+    expect("stale: no Lean file in the landing",
+           "proofs" not in h.git("diff", "--name-only", f"{merged}^1", merged))
+    expect_status("stale extraction", landed(), 1, "lean extraction: failed",
+                  "Committed Lean extraction differs", core,
+                  "check-landed: not landed: lean extraction\n", absent=(NONE_JUDGED,))
+
+    merged = land(core, True, "regenerated")
+    expect_status("regenerated extraction", landed(), 0, NONE_JUDGED, "lean extraction: fresh",
+                  f"passed at {merged}", core)
+    expect_status("missing Lean tools", landed(env={"LEAN_TOOLS_DIR": h.store}), 1,
+                  "lean extraction: failed", "scripts/install-lean-tools.sh", absent=(NONE_JUDGED,))
+    h.git("checkout", "-q", "--detach", lean.base)
+    expect_status("checkout differs from the landing", landed(), 1,
+                  "lean extraction: failed", f"differs from {merged} at", absent=(NONE_JUDGED,))
+    # Main moves on without touching an input: the landing is judged.
+    later = h.commit({"other/x": "later\n"}, parent=merged, message="fix(jit:none): later")
+    h.git("branch", "-f", "main", later)
+    expect_status("main moved on", landed(), 0, NONE_JUDGED, f"passed at {merged}")
+
+    # REQ-03: a path dependency the extraction script never names is an input.
+    land(kernels, False, "dependency")
+    expect_status("dependency input", landed(), 0, NONE_JUDGED, "lean extraction: fresh", kernels)
+
+    # A landing outside every input runs no Lean tool.
+    land("other/x", False, "unrelated")
+    expect_status("unrelated change", landed(env={"LEAN_TOOLS_DIR": h.store}), 0, NONE_JUDGED,
+                  "lean extraction: inputs unchanged")
+
+    # A landing without a merge commit is judged from its oldest issue commit.
+    first = lean.change(core, f"fix{tag}: change linear", parent=lean.base)
+    second = lean.change("other/x", f"fix{tag}: change linear tail")
+    h.git("branch", "-f", "main", second)
+    expect("linear landing", h.git("rev-parse", f"{second}^1") == first)
+    expect_status("linear stale extraction", landed(), 1, "lean extraction: failed",
+                  "Committed Lean extraction differs", absent=(NONE_JUDGED,))
 
 
 if __name__ == "__main__":
