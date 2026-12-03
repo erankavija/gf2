@@ -1,10 +1,11 @@
 //! SNR-point checkpoint payload and resumable sweep execution over the
 //! persistence mechanism of [`crate::checkpoint`]:
-//! [`run_snr_point_checkpointed`] and [`run_sweep_checkpointed`] run frames in
-//! heartbeat-sized chunks over [`crate::parallel::run_snr_point_range`] and flush a checkpoint
-//! after each chunk.
+//! [`run_snr_point_checkpointed`] and [`run_sweep_checkpointed`] dispatch
+//! chunks through [`crate::parallel::run_snr_point_range`] and checkpoint at
+//! heartbeats, completion and interrupt.
 
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -23,7 +24,7 @@ use gf2_coding::CodeRate;
 
 use crate::config::PipelineConfig;
 use crate::error::{BuildError, FatalError, StageError};
-use crate::executor::RunPlan;
+use crate::executor::{run_point_chunks, RunPlan};
 use crate::parallel::{
     try_run_snr_point_range, worker_offset, FrameOutcome, WorkerCounters, WorkerCtx,
 };
@@ -267,6 +268,22 @@ fn hash_run_config(
     hasher.update(&[u8::from(*gpu_enabled)]);
     hasher.update(&[u8::from(*strict_gpu)]);
     hasher.update(&inject_gpu_oom_modulus.unwrap_or(0).to_le_bytes());
+
+    // Older runs without heartbeats checked the error target only at the
+    // frame cap. Hybrid runs with heartbeats rounded their checks up to
+    // full batches. Such checkpoints can contain too many frames.
+    let chunk = config.sweep_chunk_frames();
+    #[cfg(feature = "hip")]
+    let rounded_hybrid = hybrid.is_some()
+        && !chunk.is_multiple_of(crate::executor::BATCH_FRAMES * parallelism.get());
+    #[cfg(not(feature = "hip"))]
+    let rounded_hybrid = false;
+    if *target_errors > 0
+        && (chunk as u64) < *max_frames
+        && (*heartbeat_every_frames == 0 || rounded_hybrid)
+    {
+        hasher.update(b"sweep-error-target-boundaries");
+    }
 }
 
 /// The destructuring and every `match` are exhaustive: a field added to
@@ -555,13 +572,10 @@ pub struct CheckpointedRun {
 /// Runs one SNR point with heartbeat, SNR-boundary and interrupt
 /// checkpointing.
 ///
-/// Frames are dispatched over [`crate::parallel::run_snr_point_range`] in chunks of
-/// `config.heartbeat_every_frames` (one chunk when it is `0`). After each
-/// chunk the runner adds the chunk's counters to the total, records each
-/// worker's cumulative frame count in `worker_states[]`, and writes a
-/// [`CheckpointV2`] through `writer`. It stops at `config.max_frames`, once
-/// `errors >= config.target_errors` when that is non-zero, or when
-/// [`is_interrupted`] holds at a chunk boundary.
+/// The runner checks the error target at the same boundaries as
+/// [`Pipeline::run`]. It writes a [`CheckpointV2`] at each configured heartbeat,
+/// at completion, and when [`is_interrupted`] stops the run after new progress.
+/// Each checkpoint records the counters and cumulative per-worker frame counts.
 ///
 /// With `resume = Some(ckpt)` the runner continues from
 /// `ckpt.frames_completed` and folds the loaded counters into the result;
@@ -571,7 +585,7 @@ pub struct CheckpointedRun {
 /// counters immediately.
 ///
 /// `on_heartbeat_flush(snr_index, frames_completed)` fires after each
-/// checkpoint write that leaves the point incomplete.
+/// heartbeat write that leaves the point incomplete.
 ///
 /// # Errors
 ///
@@ -620,7 +634,7 @@ pub(crate) fn try_run_snr_point_checkpointed<S, M, F, H, E>(
     resume: Option<CheckpointV2>,
     make_state: M,
     sim_frame: F,
-    mut on_heartbeat_flush: H,
+    on_heartbeat_flush: H,
 ) -> Result<CheckpointedRun, E>
 where
     M: Fn() -> S + Sync,
@@ -630,30 +644,19 @@ where
 {
     let parallelism = config.parallelism;
     let num_workers = parallelism.get();
-    let max_frames = config.max_frames as usize;
-    let target_errors = config.target_errors;
-
-    let chunk = if config.heartbeat_every_frames == 0 {
-        max_frames
-    } else {
-        config.heartbeat_every_frames as usize
-    };
-
     // `cumulative[w]` counts the frames worker `w` completed across all
     // chunks. It differs from a single `0..frames_completed` striding because
     // each chunk's striding restarts at the chunk's `start`.
-    let mut start = 0usize;
     let mut total = WorkerCounters::default();
     let mut cumulative = vec![0u64; num_workers];
     if let Some(ref ck) = resume {
-        if ck.completed || ck.frames_completed as usize >= max_frames {
+        if ck.completed {
             return Ok(CheckpointedRun {
                 counters: loaded_counters(ck),
                 completed: true,
                 interrupted: false,
             });
         }
-        start = ck.frames_completed as usize;
         total = loaded_counters(ck);
         // Loaded entries map by `worker_idx`; entries at or above
         // `num_workers` are ignored.
@@ -664,57 +667,79 @@ where
         }
     }
 
-    let mut completed = false;
-    let mut interrupted = false;
+    run_checkpointed_chunks(
+        config,
+        config.checkpoint_chunk_frames(1),
+        snr_index,
+        esn0_db,
+        writer,
+        expected_hash,
+        total,
+        &mut cumulative,
+        |frames, cumulative| {
+            let out = try_run_snr_point_range(
+                config.seed,
+                snr_index,
+                frames,
+                parallelism,
+                &make_state,
+                &sim_frame,
+            )?;
+            for (done, chunk_frames) in cumulative.iter_mut().zip(out.per_worker_frames) {
+                *done += chunk_frames;
+            }
+            Ok(out.counters)
+        },
+        on_heartbeat_flush,
+    )
+}
 
-    while start < max_frames {
-        if is_interrupted() {
-            interrupted = true;
-            break;
-        }
-
-        let end = (start + chunk.max(1)).min(max_frames);
-        let out = try_run_snr_point_range(
-            config.seed,
-            snr_index,
-            start..end,
-            parallelism,
-            &make_state,
-            &sim_frame,
-        )?;
-        drain_for_checkpoint();
-
-        total = WorkerCounters::reduce_in_worker_order(&[total, out.counters]);
-        for (w, &chunk_frames) in out.per_worker_frames.iter().enumerate() {
-            cumulative[w] += chunk_frames;
-        }
-        start = end;
-
-        let reached_target = target_errors > 0 && total.errors >= target_errors;
-        completed = start >= max_frames || reached_target;
-
-        let ckpt = build_checkpoint(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_checkpointed_chunks<E: From<std::io::Error>>(
+    config: &PipelineConfig,
+    chunk: usize,
+    snr_index: usize,
+    esn0_db: f64,
+    writer: &CheckpointWriter,
+    expected_hash: &str,
+    initial: WorkerCounters,
+    worker_frames: &mut [u64],
+    run_range: impl FnMut(Range<usize>, &mut [u64]) -> Result<WorkerCounters, E>,
+    mut on_heartbeat_flush: impl FnMut(usize, u64),
+) -> Result<CheckpointedRun, E> {
+    let flush = |total: &WorkerCounters, worker_frames: &[u64], completed| {
+        writer.write(&build_checkpoint(
             config,
             snr_index,
             esn0_db,
             expected_hash,
-            &total,
-            &cumulative,
+            total,
+            worker_frames,
             completed,
-        );
-        writer.write(&ckpt)?;
-
-        if completed {
-            break;
-        }
-        on_heartbeat_flush(snr_index, total.frames);
+        ))
+    };
+    let heartbeat = config.heartbeat_every_frames > 0;
+    let run = run_point_chunks(
+        config,
+        chunk,
+        initial,
+        worker_frames,
+        run_range,
+        |total, worker_frames, completed| {
+            if completed || heartbeat {
+                flush(total, worker_frames, completed)?;
+            }
+            if heartbeat && !completed {
+                on_heartbeat_flush(snr_index, total.frames);
+            }
+            Ok(())
+        },
+        is_interrupted,
+    )?;
+    if run.interrupted && !heartbeat && run.counters.frames > initial.frames {
+        flush(&run.counters, worker_frames, false)?;
     }
-
-    Ok(CheckpointedRun {
-        counters: total,
-        completed,
-        interrupted,
-    })
+    Ok(run)
 }
 
 /// The outcome of a full checkpointed SNR sweep ([`run_sweep_checkpointed`]).

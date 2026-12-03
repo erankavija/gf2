@@ -376,9 +376,10 @@ impl<State> Builder<State> {
 impl Pipeline {
     /// Starts a DVB-T2 BICM preset builder in the [`NeedsModcod`] state.
     ///
-    /// Min-sum with early syndrome termination ([`DecoderConfig::default`]) and
-    /// [`DemapMethod::MaxLog`] avoid the transcendental operations of sum-product
-    /// updates and exact log-MAP demapping.
+    /// Defaults to min-sum with early syndrome termination
+    /// ([`DecoderConfig::default`]) and [`DemapMethod::MaxLog`]. CPU decoding
+    /// uses [`DvbT2ConcatBatchDecoder`](gf2_coding::ldpc::dvb_t2::concat::DvbT2ConcatBatchDecoder)
+    /// to select the host LDPC backend.
     ///
     /// See the [module docs](crate::presets::dvb_t2) for the call sequence.
     #[must_use]

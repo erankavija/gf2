@@ -454,54 +454,39 @@ impl Scheduler {
 
 #[cfg(feature = "hip")]
 mod hybrid_checkpoint {
+    use std::ops::Range;
     use std::time::Instant;
 
     use super::*;
     use crate::executor::hybrid_core::{
-        run_hybrid_double_buffer, HybridDecode, HybridRunCtx, WorkerDevice, BATCH_FRAMES,
+        run_hybrid_double_buffer, worker_prefix_len, HybridDecode, HybridRunCtx, WorkerDevice,
+        BATCH_FRAMES,
     };
+    use crate::executor::point_chunk;
     use crate::parallel::WorkerCounters;
-    use crate::snr_checkpoint::{build_checkpoint, is_interrupted, loaded_counters};
+    use crate::snr_checkpoint::{loaded_counters, run_checkpointed_chunks};
     use gf2_kernels_hip::launch_ldpc_bp::LdpcStreamScratch;
     use gf2_kernels_hip::GpuLdpcBp as KernelGpuLdpcBp;
     use rayon::prelude::*;
 
-    /// Validates that every worker's `done[w]` from a resumed checkpoint is
-    /// `BATCH_FRAMES`-aligned or at the complete partition end.
-    ///
-    /// A misaligned count means the checkpoint was written by the CPU executor
-    /// (which records per-chunk progress, not batch-aligned progress) —
-    /// resuming it on the hybrid path would start `worker_round_hybrid`
-    /// mid-batch, making the batch composition diverge from the uncheckpointed
-    /// scheduler and silently breaking `mean_iters` byte-identity.
-    ///
-    /// Returns the first violation found, naming the worker, its `done` value,
-    /// and the expected alignment.
+    /// Validates resume progress against the worker's batches in this chunk.
     pub(super) fn validate_batch_alignment(
         done: &[u64],
         num_workers: usize,
-        max_frames: usize,
+        chunk: Range<usize>,
     ) -> Result<(), SweepError> {
-        for (w, &d) in done.iter().enumerate().take(num_workers) {
-            if d == 0 {
-                continue; // not started yet — always valid
-            }
-            let partition_end = if max_frames > w {
-                (max_frames - w).div_ceil(num_workers)
-            } else {
-                0
-            } as u64;
-            let batch_aligned = d.is_multiple_of(BATCH_FRAMES as u64);
-            let partition_complete = d == partition_end;
-            if !batch_aligned && !partition_complete {
+        for (w, &d) in done.iter().enumerate() {
+            let start = worker_prefix_len(chunk.start, w, num_workers) as u64;
+            let end = worker_prefix_len(chunk.end, w, num_workers) as u64;
+            if d < start
+                || d > end
+                || (d != end && !(d - start).is_multiple_of(BATCH_FRAMES as u64))
+            {
                 return Err(SweepError::Load(FatalError::BuildError(
                     BuildError::ExecutionValidation {
                         reason: format!(
-                            "hybrid resume: worker {w} done={d} is not \
-                             BATCH_FRAMES({BATCH_FRAMES})-aligned and is not the \
-                             partition end ({partition_end}); the checkpoint was \
-                             written by a non-hybrid executor (degraded-then-GPU \
-                             or corrupted)"
+                            "hybrid resume: worker {w} done={d} is outside \
+                             {start}..={end} or splits a batch of {BATCH_FRAMES} frames"
                         ),
                     },
                 )));
@@ -524,12 +509,9 @@ mod hybrid_checkpoint {
     impl Scheduler {
         /// The checkpointed hybrid per-SNR-point driver.
         ///
-        /// Processes the point in heartbeat **rounds**. A round covers the
-        /// aligned global-frame range up to the next multiple of
-        /// `R = ceil(heartbeat / (BATCH_FRAMES·W)) · BATCH_FRAMES · W`
-        /// (`heartbeat_every_frames = 0` ⇒ one round to `max_frames`), so
-        /// every checkpoint boundary lands on whole per-worker batches and the
-        /// batch composition matches the uncheckpointed scheduler exactly.
+        /// Error-target checks use the same chunk boundaries as the
+        /// uncheckpointed scheduler. With no error target, heartbeats round up
+        /// to whole per-worker batches.
         /// Within a round each worker runs the
         /// double-buffer (CPU prep of batch `N+1` ∥ stream-ordered GPU decode
         /// of batch `N` on its owned stream), checking
@@ -559,19 +541,8 @@ mod hybrid_checkpoint {
         ) -> Result<CheckpointedRun, SweepError> {
             let num_workers = self.parallelism().get();
             let seed = self.seed();
-            let max_frames = config.max_frames as usize;
-            let target_errors = config.target_errors;
-
-            // Heartbeat round size in global frames, rounded UP to whole
-            // per-worker batches so flush boundaries are batch-aligned.
-            let round_frames: usize = if config.heartbeat_every_frames == 0 {
-                max_frames.max(1)
-            } else {
-                let batches_per_worker = (config.heartbeat_every_frames as usize)
-                    .div_ceil(BATCH_FRAMES * num_workers)
-                    .max(1);
-                batches_per_worker * BATCH_FRAMES * num_workers
-            };
+            let max_frames = usize::try_from(config.max_frames).unwrap_or(usize::MAX);
+            let chunk = config.checkpoint_chunk_frames(BATCH_FRAMES * num_workers);
 
             // Resume restore: fold the saved counters and restore each
             // worker's strided-partition PROGRESS from `frames_in_worker`.
@@ -580,7 +551,7 @@ mod hybrid_checkpoint {
             let mut total = WorkerCounters::default();
             let mut done: Vec<u64> = vec![0; num_workers];
             if let Some(ref ck) = resume {
-                if ck.completed || ck.frames_completed as usize >= max_frames {
+                if ck.completed || ck.frames_completed >= max_frames as u64 {
                     return Ok(CheckpointedRun {
                         counters: loaded_counters(ck),
                         completed: true,
@@ -608,7 +579,11 @@ mod hybrid_checkpoint {
                         },
                     )));
                 }
-                validate_batch_alignment(&done, num_workers, max_frames)?;
+                validate_batch_alignment(
+                    &done,
+                    num_workers,
+                    point_chunk(total.frames as usize, chunk, max_frames),
+                )?;
             }
 
             let mut states: Vec<Option<WorkerGpuState>> = (0..num_workers).map(|_| None).collect();
@@ -629,29 +604,17 @@ mod hybrid_checkpoint {
 
             let run_start = Instant::now();
 
-            let mut completed = false;
-            let mut interrupted = false;
-
-            while (total.frames as usize) < max_frames {
-                if is_interrupted() {
-                    interrupted = true;
-                    break;
-                }
-
-                // The next aligned round boundary above the least-advanced
-                // worker. Workers ahead of it simply contribute no frames this
-                // round (possible after a ragged SIGINT stop).
-                let min_next = (0..num_workers)
-                    .map(|w| w + done[w] as usize * num_workers)
-                    .filter(|&g| g < max_frames)
-                    .min();
-                let Some(min_next) = min_next else {
-                    break; // defensive: every partition exhausted
-                };
-                let round_end = (((min_next / round_frames) + 1) * round_frames).min(max_frames);
-
-                let per_worker: Vec<Result<(WorkerCounters, u64), StageError>> =
-                    self.rayon_pool().install(|| {
+            run_checkpointed_chunks(
+                config,
+                chunk,
+                snr_idx,
+                es_n0_db,
+                writer,
+                expected_hash,
+                total,
+                &mut done,
+                |frames, done| {
+                    let round = self.rayon_pool().install(|| {
                         states
                             .par_iter_mut()
                             .enumerate()
@@ -663,65 +626,27 @@ mod hybrid_checkpoint {
                                     worker_idx,
                                     snr_idx,
                                     done[worker_idx] as usize,
-                                    round_end,
+                                    frames.end,
                                     seed,
                                     run_start,
                                     frame_observer,
                                 )
+                                .map_err(SweepError::Stage)
                             })
-                            .collect()
-                    });
+                            .collect::<Result<Vec<_>, _>>()
+                    })?;
+                    self.drain_for_checkpoint(&tally)
+                        .map_err(SweepError::Stage)?;
 
-                // Propagate a worker fault first (no checkpoint is written for
-                // a faulted round), then drain BEFORE latching.
-                let mut round: Vec<(WorkerCounters, u64)> = Vec::with_capacity(num_workers);
-                for r in per_worker {
-                    round.push(r.map_err(SweepError::Stage)?);
-                }
-                self.drain_for_checkpoint(&tally)
-                    .map_err(SweepError::Stage)?;
-
-                // Latch AFTER the drain. Reduce the round's counters
-                // in worker_idx order (the SSOT order), fold into the total,
-                // and advance the authoritative per-worker progress.
-                let round_counters: Vec<WorkerCounters> = round.iter().map(|(c, _)| *c).collect();
-                total = WorkerCounters::reduce_in_worker_order(&[
-                    total,
-                    WorkerCounters::reduce_in_worker_order(&round_counters),
-                ]);
-                for (w, (_, frames_done)) in round.iter().enumerate() {
-                    done[w] += frames_done;
-                }
-
-                let reached_target = target_errors > 0 && total.errors >= target_errors;
-                completed = total.frames as usize >= max_frames || reached_target;
-
-                let ckpt = build_checkpoint(
-                    config,
-                    snr_idx,
-                    es_n0_db,
-                    expected_hash,
-                    &total,
-                    &done,
-                    completed,
-                );
-                writer.write(&ckpt).map_err(SweepError::Io)?;
-
-                if completed {
-                    break;
-                }
-                if is_interrupted() {
-                    // The SIGINT flush above is the resumable checkpoint.
-                    interrupted = true;
-                    break;
-                }
-            }
-
-            Ok(CheckpointedRun {
-                counters: total,
-                completed,
-                interrupted,
-            })
+                    let mut counters = Vec::with_capacity(num_workers);
+                    for (completed, (worker_counters, frames_done)) in done.iter_mut().zip(round) {
+                        *completed += frames_done;
+                        counters.push(worker_counters);
+                    }
+                    Ok(WorkerCounters::reduce_in_worker_order(&counters))
+                },
+                |_, _| {},
+            )
         }
 
         /// One worker's slice of one heartbeat round: its strided-partition
@@ -752,13 +677,7 @@ mod hybrid_checkpoint {
             frame_observer: &(dyn Fn(usize, usize) + Sync),
         ) -> Result<(WorkerCounters, u64), StageError> {
             let num_workers = self.parallelism().get();
-            // Partition frames with g < round_end: indices 0..part_end where
-            // g = worker_idx + j * num_workers.
-            let part_end = if round_end > worker_idx {
-                (round_end - worker_idx).div_ceil(num_workers)
-            } else {
-                0
-            };
+            let part_end = worker_prefix_len(round_end, worker_idx, num_workers);
             if done_in_worker >= part_end {
                 return Ok((WorkerCounters::default(), 0));
             }
@@ -783,10 +702,7 @@ mod hybrid_checkpoint {
                 scratch,
             } = slot.as_mut().expect("worker state just initialised");
 
-            // The worker's remaining round frames, in partition order. Chunked
-            // by BATCH_FRAMES from a batch-aligned start (done_in_worker is a
-            // whole number of batches except at the partition tail), so the
-            // batch composition matches the uncheckpointed scheduler's.
+            // Resume on the worker's next batch within the current chunk.
             let my_frames: Vec<usize> = (done_in_worker..part_end)
                 .map(|j| worker_idx + j * num_workers)
                 .collect();
@@ -888,21 +804,21 @@ mod tests {
         // Invalid: done=5 (neither 0, nor BATCH_FRAMES-aligned, nor partition-complete).
 
         assert!(
-            validate_batch_alignment(&[0, 0], 2, 34).is_ok(),
+            validate_batch_alignment(&[0, 0], 2, 0..34).is_ok(),
             "all-zero is valid"
         );
 
         assert!(
-            validate_batch_alignment(&[BATCH_FRAMES as u64, BATCH_FRAMES as u64], 2, 34).is_ok(),
+            validate_batch_alignment(&[BATCH_FRAMES as u64, BATCH_FRAMES as u64], 2, 0..34).is_ok(),
             "batch-aligned is valid"
         );
 
         assert!(
-            validate_batch_alignment(&[17, 17], 2, 34).is_ok(),
+            validate_batch_alignment(&[17, 17], 2, 0..34).is_ok(),
             "partition-complete tail is valid"
         );
 
-        let err = validate_batch_alignment(&[5, 0], 2, 34)
+        let err = validate_batch_alignment(&[5, 0], 2, 0..34)
             .expect_err("misaligned done[0]=5 must be rejected");
         match err {
             crate::snr_checkpoint::SweepError::Load(FatalError::BuildError(
@@ -920,7 +836,7 @@ mod tests {
             other => panic!("expected ExecutionValidation, got {other:?}"),
         }
 
-        let err = validate_batch_alignment(&[BATCH_FRAMES as u64, 7], 2, 34)
+        let err = validate_batch_alignment(&[BATCH_FRAMES as u64, 7], 2, 0..34)
             .expect_err("misaligned done[1]=7 must be rejected");
         match err {
             crate::snr_checkpoint::SweepError::Load(FatalError::BuildError(
@@ -933,6 +849,15 @@ mod tests {
             }
             other => panic!("expected ExecutionValidation, got {other:?}"),
         }
+    }
+
+    #[cfg(feature = "hip")]
+    #[test]
+    fn hybrid_resume_aligns_batches_within_the_current_chunk() {
+        use super::hybrid_checkpoint::validate_batch_alignment;
+
+        assert!(validate_batch_alignment(&[36, 33], 2, 35..71).is_ok());
+        assert!(validate_batch_alignment(&[36, 32], 2, 35..71).is_err());
     }
 
     fn sweep_tmp(label: &str) -> gf2_core::test_scratch::Scratch {

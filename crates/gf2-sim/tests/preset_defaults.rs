@@ -4,7 +4,8 @@ use std::num::NonZeroUsize;
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::CodeRate;
 use gf2_sim::presets::{dvb_t2, nr_5g};
-use gf2_sim::{Pipeline, SimulationResults};
+use gf2_sim::snr_checkpoint::{clear_interrupt, request_interrupt};
+use gf2_sim::{Pipeline, Scheduler, SimulationResults};
 
 #[path = "../examples/dvb_t2_quickstart.rs"]
 mod dvb_t2_quickstart;
@@ -76,6 +77,47 @@ fn dvb_t2_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn E
         builder().build()?,
         builder().parallelism(NonZeroUsize::MIN).build()?,
     )
+}
+
+#[test]
+fn checkpointed_preset_sweep_stops_at_the_same_boundary() -> Result<(), Box<dyn Error>> {
+    let dir = gf2_core::test_scratch::scratch("preset-sweep");
+    let pipeline = Pipeline::dvb_t2()
+        .modcod(dvb_t2::Modcod::normal(
+            CodeRate::Rate1_2,
+            DvbT2Modulation::Qam16,
+        ))
+        .channel(dvb_t2::Channel::awgn(6.0))
+        .esn0_db_points([-8.0, 20.0])
+        .target_errors(1)
+        .max_frames(3)
+        .parallelism(NonZeroUsize::MIN)
+        .checkpoint_dir(Some(dir.path().to_path_buf()))
+        .seed(42)
+        .build()?;
+    let ordinary = pipeline.run()?;
+    assert_sweep_stops_at_error_target_or_frame_cap(&ordinary);
+    let checkpointed = pipeline.run_checkpointed(false)?;
+    assert!(!checkpointed.interrupted);
+    assert_eq!(ordinary, checkpointed.results);
+
+    let partial = Scheduler::from_pipeline(&pipeline).run_sweep_checkpointed(
+        &pipeline,
+        false,
+        &|point, frame| {
+            if (point, frame) == (1, 0) {
+                request_interrupt();
+            }
+        },
+    );
+    clear_interrupt();
+    let partial = partial?;
+    assert!(partial.interrupted);
+    assert_eq!(partial.results.per_point[1].frames, 1);
+    let resumed = pipeline.run_checkpointed(true)?;
+    assert!(!resumed.interrupted);
+    assert_eq!(ordinary, resumed.results);
+    Ok(())
 }
 
 #[test]

@@ -110,9 +110,13 @@ impl Pipeline {
 
     /// Runs the SNR sweep with checkpointing and resume.
     ///
+    /// The error target is checked at the same frame boundaries as in
+    /// [`run`](Self::run).
+    ///
     /// Every SNR point checkpoints to `config.checkpoint_dir` at the
     /// `heartbeat_every_frames` cadence, at the SNR boundary, and on
-    /// SIGINT. On the hybrid CPU+GPU path the in-flight GPU batches
+    /// SIGINT. With GPU offload and no error target, heartbeats round up to
+    /// whole per-worker batches. On the hybrid CPU+GPU path the in-flight GPU batches
     /// are drained per stream
     /// ([`Scheduler::drain_for_checkpoint`](crate::Scheduler::drain_for_checkpoint))
     /// before every flush. With `resume`, existing checkpoints in

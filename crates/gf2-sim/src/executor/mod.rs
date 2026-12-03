@@ -15,6 +15,9 @@ pub(crate) use hybrid_core::BATCH_FRAMES;
 pub(crate) use scheduler::find_gpu_ldpc_stage;
 mod results;
 mod scheduler;
+#[cfg(feature = "hip")]
+pub(crate) use scheduler::point_chunk;
+pub(crate) use scheduler::run_point_chunks;
 mod topology;
 
 pub use drain::{CheckpointedSweep, StreamInFlight};

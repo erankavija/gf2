@@ -20,8 +20,8 @@ pub struct PipelineConfig {
     pub max_frames: u64,
     /// Within-SNR heartbeat / checkpoint cadence, in frames.
     ///
-    /// A value of `0` disables within-SNR heartbeats (only completed SNR
-    /// points are checkpointed).
+    /// A value of `0` disables periodic checkpoints. The runner still
+    /// checkpoints on completion or interrupt.
     pub heartbeat_every_frames: u64,
     /// Optional directory for v2 per-SNR checkpoint files.
     pub checkpoint_dir: Option<PathBuf>,
@@ -72,6 +72,19 @@ impl PipelineConfig {
             (_, heartbeat) => heartbeat,
         };
         usize::try_from(chunk.max(1)).unwrap_or(usize::MAX)
+    }
+
+    pub(crate) fn checkpoint_chunk_frames(&self, alignment: usize) -> usize {
+        if self.target_errors > 0 || self.heartbeat_every_frames == 0 {
+            return self.sweep_chunk_frames();
+        }
+
+        // Without an error target, checkpoint-only boundaries can align to
+        // whole GPU batches without changing the stopping rule.
+        usize::try_from(self.heartbeat_every_frames)
+            .unwrap_or(usize::MAX)
+            .div_ceil(alignment)
+            .saturating_mul(alignment)
     }
 }
 
