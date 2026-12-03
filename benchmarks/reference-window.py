@@ -662,18 +662,23 @@ def advance_dense_seeds(plan, probe, budget, image):
 def print_pinned_build(image):
     recipe = Path(__file__).with_name("Containerfile").read_text().replace("\\\n", " ")
     flags = dict(re.findall(r'^ENV (CFLAGS|CXXFLAGS)="([^"]+)"$', recipe, re.MULTILINE))
+    env_flags = f"CFLAGS={flags['CFLAGS']!r} CXXFLAGS={flags['CXXFLAGS']!r}"
     openblas, = re.findall(r"\blibopenblas-dev=(\S+)", recipe)
     lines = [f"# comparison against the pinned build (image {image}, Containerfile)"]
     libraries = [("givaro", "GIVARO"), *((lib.native_name, lib.value.upper()) for lib in DENSE)]
     for name, key in libraries:
         version, = re.findall(rf"^ARG {key}_VERSION=(\S+)$", recipe, re.MULTILINE)
-        options, = re.findall(
+        configurations = re.findall(
             rf"\$\{{{key}_VERSION\}}(?:/src)?\s+&& \./configure (.*?)\s+&& make ", recipe,
         )
+        compiler_flags = env_flags
+        if key == Library.NTL.name:
+            configurations = [options for options in configurations if "PREFIX=/usr/local" in shlex.split(options)]
+            compiler_flags = "CXXFLAGS='NTL defaults'"
+        options, = configurations
         configure = shlex.join(shlex.split(options))
         blas = f"OpenBLAS {openblas}" if "--with-blas-libs=-lopenblas" in configure else "none"
-        lines.append(f"# {name} {version} CFLAGS={flags['CFLAGS']!r} CXXFLAGS={flags['CXXFLAGS']!r} "
-                     f"BLAS={blas!r} configure={configure!r}")
+        lines.append(f"# {name} {version} {compiler_flags} BLAS={blas!r} configure={configure!r}")
     print("\n".join(lines), flush=True)
 
 

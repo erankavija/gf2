@@ -247,8 +247,8 @@ def group_by_op_field(rows: Iterable[CellRow]) -> "OrderedDict[Tuple[str, str], 
 def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
     """Pick the reference lib name we expect for a given (operation, field) cell.
 
-    GF(2) goes to M4RI, GF(2^m) for m ≥ 2 goes to M4RIE, everything
-    else (GF(p) families) goes to fflas-ffpack. This is a
+    GF(2)[x] goes to NTL, GF(2) goes to M4RI, GF(2^m) for m ≥ 2 goes
+    to M4RIE, and GF(p) families go to fflas-ffpack. This is a
     presentation-only decision — multiple libs may legitimately
     co-exist in the same CSV, and `render_table` will surface
     whichever the canonical reference is for that field.
@@ -337,6 +337,8 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
         if FIELD_FAMILY.get(field_value) == "gf2m":
             return "gf2"
         return "linbox"
+    if field_value == "GF(2)[x]":
+        return "ntl"
     if field_value == "GF(2)":
         return "m4ri"
     if FIELD_FAMILY.get(field_value) == "gf2m":
@@ -460,6 +462,8 @@ def _run_smoke() -> int:
     assert "fgemm × GF(2^31-1)" in md, "fgemm/Fp table missing"
     assert "matmul × GF(2)" in md, "matmul/GF(2) table missing"
     assert "charpoly × GF(2^31-1)" in md, "charpoly/Fp table missing"
+    assert reference_lib_for("GF(2)[x]", "gcd") == "ntl"
+    assert reference_lib_for("GF(2)[x]", "extended_gcd") == "ntl"
     assert "PENDING" in md, "expected PENDING marker for unmeasured ref cell"
     assert "0.80×" in md, "expected ratio 0.80× for gf2/fflas at n=256 (got md=\n" + md + ")"
     print("[smoke] OK", file=sys.stderr)

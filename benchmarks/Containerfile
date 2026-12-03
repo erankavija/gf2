@@ -21,7 +21,9 @@
 #     therefore reproduce the exact same toolchain.
 #   * fflas-ffpack / Givaro / M4RI tarballs are pinned by version + sha256.
 #
-# All compilers run with -O3 -march=native to mirror the gf2 release build.
+# Libraries build with the CFLAGS/CXXFLAGS below, -O3 -march=native, except
+# NTL, whose configure ignores them and keeps its own default flags. The
+# benchmark clients use -O3 -march=native to mirror the gf2 release build.
 
 # Base image — pinned by digest. The dated tag `bookworm-20260421-slim`
 # is non-floating per Debian's tag policy (dated slim tags are immutable
@@ -167,6 +169,23 @@ RUN curl -fsSL -o /tmp/m4rie.tar.gz \
  && rm -rf /tmp/m4rie-${M4RIE_VERSION} /tmp/m4rie.tar.gz
 # === m4rie end ===
 
+# === gf2x begin ===
+# gf2x supplies NTL's binary polynomial multiplication backend.
+# License: see gf2x-1.3.0/COPYING.
+ARG GF2X_VERSION=1.3.0
+ARG GF2X_SHA256=9472cd651972a1de38e3c4c47697a86e0ecf19d7d33454d4bc2a62bc85841b59
+RUN curl -fsSL -o /tmp/gf2x.tar.gz \
+        https://gitlab.inria.fr/gf2x/gf2x/uploads/c46b1047ba841c20d1225ae73ad6e4cd/gf2x-${GF2X_VERSION}.tar.gz \
+ && echo "${GF2X_SHA256}  /tmp/gf2x.tar.gz" | sha256sum -c - \
+ && tar --no-same-owner -C /tmp -xf /tmp/gf2x.tar.gz \
+ && cd /tmp/gf2x-${GF2X_VERSION} \
+ && ./configure --prefix=/usr/local --disable-static --enable-shared CFLAGS="-O3 -march=native" \
+ && make -j"$(nproc)" \
+ && make install \
+ && ldconfig \
+ && rm -rf /tmp/gf2x-${GF2X_VERSION} /tmp/gf2x.tar.gz
+# === gf2x end ===
+
 # === ntl begin ===
 # ---------------------------------------------------------------------------
 # NTL 11.6.0 — number-theoretic library (Victor Shoup). Used as a
@@ -177,6 +196,9 @@ RUN curl -fsSL -o /tmp/m4rie.tar.gz \
 # NTL is configured with NTL_GMP_LIP=on so big-integer ops route to
 # GMP (already present from libgmp-dev); shared-lib install lands at
 # /usr/local/lib/libntl.so. License: LGPL-2.1-or-later.
+#
+# A second build serves the binary polynomial benchmark (@/issue/17981ce0)
+# because gf2x speeds up GF2X and slows the GF(2^32) matrix lane.
 # ---------------------------------------------------------------------------
 ARG NTL_VERSION=11.6.0
 ARG NTL_SHA256=bc0ef9aceb075a6a0673ac8d8f47d5f8458c72fe806e4468fbd5d3daff056182
@@ -186,6 +208,14 @@ RUN curl -fsSL -o /tmp/ntl.tar.gz \
  && tar -C /tmp -xf /tmp/ntl.tar.gz \
  && cd /tmp/ntl-${NTL_VERSION}/src \
  && ./configure PREFIX=/usr/local SHARED=on NTL_GMP_LIP=on \
+ && make -j"$(nproc)" \
+ && make install \
+ && cd /tmp \
+ && rm -rf /tmp/ntl-${NTL_VERSION} \
+ && tar -C /tmp -xf /tmp/ntl.tar.gz \
+ && cd /tmp/ntl-${NTL_VERSION}/src \
+ && ./configure PREFIX=/opt/ntl-gf2x SHARED=on NTL_GMP_LIP=on \
+        NTL_GF2X_LIB=on GF2X_PREFIX=/usr/local \
  && make -j"$(nproc)" \
  && make install \
  && rm -rf /tmp/ntl-${NTL_VERSION} /tmp/ntl.tar.gz
@@ -243,16 +273,24 @@ WORKDIR /work
 
 # Compile-time smoke check: verify all installed libraries are visible
 # at the expected paths so a broken image fails to build, not at run
-# time. fflas-ffpack/givaro use pkg-config; m4ri/m4rie/linbox/ntl/flint
-# are plain Autoconf installs and exposed by header path / library file.
+# time. Check pkg-config metadata, installed headers and shared libraries,
+# and NTL's gf2x configuration.
 RUN pkg-config --cflags fflas-ffpack givaro \
  && pkg-config --libs fflas-ffpack givaro \
  && test -f /usr/local/include/m4ri/m4ri.h \
  && test -f /usr/local/lib/libm4ri.so \
  && test -f /usr/local/include/m4rie/m4rie.h \
  && test -f /usr/local/lib/libm4rie.so \
+ && test -f /usr/local/include/gf2x.h \
+ && test -f /usr/local/lib/libgf2x.so \
+ && pkg-config --exists gf2x \
  && test -f /usr/local/include/NTL/mat_lzz_p.h \
  && test -f /usr/local/lib/libntl.so \
+ && test -f /opt/ntl-gf2x/lib/libntl.so \
+ && printf '%s\n' '#ifdef NTL_GF2X_LIB' '#error /usr/local NTL must disable gf2x' '#endif' \
+    | c++ -include /usr/local/include/NTL/config.h -x c++ -fsyntax-only - \
+ && printf '%s\n' '#ifndef NTL_GF2X_LIB' '#error /opt/ntl-gf2x NTL must enable gf2x' '#endif' \
+    | c++ -include /opt/ntl-gf2x/include/NTL/config.h -x c++ -fsyntax-only - \
  && test -f /usr/local/include/flint/nmod_mat.h \
  && test -f /usr/local/lib/libflint.so
 
@@ -266,6 +304,7 @@ echo 'g++:        '$(g++ -dumpfullversion -dumpversion); \
 echo 'givaro/fflas: '$(pkg-config --modversion givaro fflas-ffpack 2>/dev/null | paste -sd ' / ' -); \
 echo 'm4ri:       '$(grep -E '#define +M4RI_VERSION ' /usr/local/include/m4ri/m4ri_config.h 2>/dev/null | awk '{print $3}' | tr -d '\"'); \
 echo 'm4rie:      '$(grep -E '#define +M4RIE_VERSION ' /usr/local/include/m4rie/m4rie.h 2>/dev/null | awk '{print $3}' | tr -d '\"'); \
+echo 'gf2x:       '$(pkg-config --modversion gf2x); \
 echo 'ntl:        '$(grep -E 'NTL_VERSION ' /usr/local/include/NTL/version.h 2>/dev/null | awk '{print $3}' | tr -d '\"'); \
 echo 'flint:      '$(grep -E '#define +FLINT_VERSION ' /usr/local/include/flint/flint.h 2>/dev/null | awk '{print $3}' | tr -d '\"'); \
 echo 'openblas:   '$(dpkg -s libopenblas-dev | awk '/^Version:/{print $2}'); \

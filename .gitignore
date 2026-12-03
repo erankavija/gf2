@@ -52,6 +52,8 @@ benchmarks/reference/linbox_bench
 benchmarks/reference/m4rie_bench
 benchmarks/reference/m4rie_one_cell
 benchmarks/reference/ntl_bench
+benchmarks/reference/ntl_bitpoly_bench
+benchmarks/reference/dense_seed
 benchmarks/reference/flint_bench
 benchmarks/reference/ntl_flint_smoke
 benchmarks/reference/charpoly_minpoly_smoke

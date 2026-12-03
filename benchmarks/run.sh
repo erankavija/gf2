@@ -11,20 +11,21 @@
 #   ./benchmarks/run.sh                  # full run, default seed
 #   ./benchmarks/run.sh --seed 0xCAFE     # override the master seed
 #   ./benchmarks/run.sh --skip-build      # reuse the existing image
-#   ./benchmarks/run.sh --skip-fflas      # M4RI only (CI smoke run)
-#   ./benchmarks/run.sh --skip-m4ri       # fflas-ffpack only
+#   ./benchmarks/run.sh --skip-fflas      # skip fflas-ffpack
+#   ./benchmarks/run.sh --skip-m4ri       # skip M4RI
+#   ./benchmarks/run.sh --skip-ntl        # skip NTL matrix operations
+#   ./benchmarks/run.sh --skip-bitpoly    # skip paired gf2/NTL polynomial gcd
+#   ./benchmarks/run.sh --iters 5        # samples per bitpoly cell
 #   ./benchmarks/run.sh --image-tag T     # use a non-default tag
-#   ./benchmarks/run.sh --smoke-equality  # run each harness's --smoke
-#                                          # equality oracle before the
-#                                          # CSV pass (issue 5dea7457)
+#   ./benchmarks/run.sh --smoke-equality  # run matrix equality oracles before timing
 #
 # Environment overrides:
 #   GF2_RUNTIME=podman|docker             # default: podman
 #   GF2_BENCH_TAG=gf2-bench:ref           # built image tag
 #   GF2_BENCH_OUT=<dir>                   # output directory
 #                                         # (default: <repo>/target/reference-benchmarks)
-#   GF2_BENCH_WARMUP=3
-#   GF2_BENCH_ITERS=5
+#   GF2_BENCH_WARMUP=3                    # matrix harnesses
+#   GF2_BENCH_ITERS=5                     # matrix iterations and bitpoly samples
 #
 # All output lands in <out> (outside the tracked tree): host.txt,
 # results/ (CSVs and latest links) and image-id.txt, the per-host
@@ -49,6 +50,7 @@ SKIP_BUILD=0
 RUN_FFLAS=1
 RUN_M4RI=1
 RUN_NTL=1
+RUN_BITPOLY=1
 RUN_SMOKE_EQUALITY=0
 SEED_OVERRIDE=""
 
@@ -59,12 +61,13 @@ while [[ $# -gt 0 ]]; do
         --skip-fflas)      RUN_FFLAS=0; shift ;;
         --skip-m4ri)       RUN_M4RI=0; shift ;;
         --skip-ntl)        RUN_NTL=0; shift ;;
+        --skip-bitpoly)    RUN_BITPOLY=0; shift ;;
         --image-tag)       IMAGE_TAG="$2"; shift 2 ;;
         --warmup)          WARMUP="$2"; shift 2 ;;
         --iters)           ITERS="$2"; shift 2 ;;
         --smoke-equality)  RUN_SMOKE_EQUALITY=1; shift ;;
         -h|--help)
-            sed -n '2,34p' "${BASH_SOURCE[0]}"
+            sed -n '2,/^$/p' "${BASH_SOURCE[0]}"
             exit 0
             ;;
         *)
@@ -87,6 +90,18 @@ fi
 if [[ -z "${SEED}" ]]; then
     echo "run.sh: failed to determine master seed" >&2
     exit 1
+fi
+if [[ "${RUN_BITPOLY}" -eq 1 ]]; then
+    if [[ ! "${ITERS}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "run.sh: bitpoly samples (--iters) must be a positive integer" >&2
+        exit 2
+    fi
+    # Both single-cell clients take decimal uint64 seeds.
+    if [[ ! "${SEED}" =~ ^(0[xX][[:xdigit:]]+|[0-9]+)$ ]] ||
+        ! printf -v BITPOLY_SEED '%u' "${SEED}"; then
+        echo "run.sh: bitpoly --seed must be an unsigned 64-bit integer" >&2
+        exit 2
+    fi
 fi
 echo "[run.sh] runtime=${RUNTIME} image=${IMAGE_TAG} seed=${SEED}" >&2
 echo "[run.sh] warmup=${WARMUP} iters=${ITERS}" >&2
@@ -166,6 +181,7 @@ verify_sha FFLAS_SHA256  libs.fflas-ffpack
 verify_sha M4RI_SHA256   libs.m4ri
 verify_sha LINBOX_SHA256 libs.linbox
 verify_sha M4RIE_SHA256  libs.m4rie
+verify_sha GF2X_SHA256   libs.gf2x
 verify_sha NTL_SHA256    libs.ntl
 verify_sha FLINT_SHA256  libs.flint
 
@@ -394,6 +410,41 @@ if [[ "${RUN_NTL}" -eq 1 ]]; then
         "${IMAGE_TAG}" \
         bash -c "${COMPILE_CMD} && /work/reference/ntl_bench --seed ${SEED} --warmup ${WARMUP} --iters ${ITERS}" \
         >> "${CSV_OUT}"
+fi
+
+# The paired client checks operands, gcd words and its own Bézout identity.
+if [[ "${RUN_BITPOLY}" -eq 1 ]]; then
+    echo "[run.sh] building the host bitpoly benchmark" >&2
+    bitpoly_exe="$(
+        cd "${REPO_ROOT}"
+        cargo bench --locked -p gf2-core --bench bitpoly --no-run --message-format=json \
+            | python3 -c 'import json, sys; print([item["executable"] for item in map(json.loads, sys.stdin) if item.get("executable") and item["target"]["name"] == "bitpoly"][-1])'
+    )"
+    echo "[run.sh] compiling ntl_bitpoly_bench inside ${IMAGE_TAG}" >&2
+    "${RUNTIME}" run --rm \
+        --security-opt label=disable \
+        -v "${HERE}:/work${MOUNT_OPTS}" \
+        "${IMAGE_TAG}" bash -c "${COMPILE_CMD} ntl_bitpoly_bench"
+
+    expected_dir="$(mktemp -d "${OUT_DIR}/bitpoly-expected.XXXXXX")"
+    for degree in 10000 100000 1000000; do
+        for op in gcd extended_gcd; do
+            echo "[run.sh] pairing ${ITERS} samples of ${op} at degree ${degree}" >&2
+            expected="${op}-${degree}.words"
+            cell=("${op}" "${degree}" --seed "${BITPOLY_SEED}")
+            "${bitpoly_exe}" --bitpoly-smoke "${cell[@]}" > "${expected_dir}/${expected}"
+            for ((sample = 0; sample < ITERS; ++sample)); do
+                gf2_row="$("${bitpoly_exe}" --bitpoly-cell "${cell[@]}")"
+                ntl_row="$("${RUNTIME}" run --rm \
+                    --security-opt label=disable \
+                    -v "${HERE}:/work${MOUNT_OPTS}" \
+                    -v "${expected_dir}:/reference-benchmarks:ro" \
+                    "${IMAGE_TAG}" /work/reference/ntl_bitpoly_bench --bitpoly-cell "${cell[@]}" \
+                    --expected "/reference-benchmarks/${expected}")"
+                printf '%s\n' "${gf2_row}" "${ntl_row}" >> "${CSV_OUT}"
+            done
+        done
+    done
 fi
 
 # Convenience symlink to the most recent run.

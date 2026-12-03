@@ -37,11 +37,17 @@ configurations of one reference, it selects the fastest checked one per cell.
 | M4RI | `./configure --disable-static CFLAGS="-O3 -march=native -fPIC"`; SSE2 enabled, OpenMP off | The library's SSE2 kernels |
 | M4RIE | `./configure --disable-static --with-m4ri=<the M4RI prefix> CFLAGS="-O3 -march=native -fPIC"` | The three multiplication routines named by the entry that uses it |
 | FLINT 3.6.0 | Installed system library or native `--enable-shared --disable-static --enable-pthread --enable-assembly --enable-avx2` with `-O3 -march=native`, OpenBLAS and required `fft_small` detection. Both C11 clients use `-O3 -march=native` | Eligible `fq_nmod`, `fq_zech` and `fq` configurations with automatic selection or forced KS or classical GEMM. The system `fq_nmod` dense conversion serves as the sparse RREF fallback |
-| NTL 11.6.0 | Installed system library or native `SHARED=on NATIVE=on NTL_GMP_LIP=on NTL_GF2X_LIB=on NTL_THREADS=on NTL_THREAD_BOOST=on CXXFLAGS=-O3` with system GMP and gf2x prefixes. Both C++17 clients use `-O3 -march=native` | Eligible `zz_pE` and `ZZ_pE` configurations |
+| NTL 11.6.0 | Both reference image builds use `SHARED=on NTL_GMP_LIP=on` and NTL's default compiler flags. The `/opt/ntl-gf2x` build also uses `NTL_GF2X_LIB=on GF2X_PREFIX=/usr/local`. The independent $\mathrm{GF}(p^n)$ harness uses a staged or system NTL. The C++17 clients use `-O3 -march=native` | `ntl_bitpoly_bench` uses `/opt/ntl-gf2x` and the other image clients use `/usr/local` because gf2x speeds up `GF2X` and slows GF(2^32) matrix multiplication. The $\mathrm{GF}(p^n)$ comparison evaluates eligible `zz_pE` and `ZZ_pE` configurations |
 | LinBox 1.7.1 with Givaro 4.2.2 | System libraries. C++17 clients use `-O3 -march=native` and OpenBLAS. Dense clients use `pkg-config` flags, with sequential and `-fopenmp` builds. The sparse client uses `-fopenmp -DDISABLE_COMMENTATOR` | Eligible `MatrixDomain`, Toom–Cook and sparse configurations |
 | fflas-ffpack 2.5.0 with Givaro 4.2.2 | System libraries and the same dense and sparse client options as LinBox | Eligible Classic `fgemm` and CSR sparse configurations |
 
 ISA-L, M4RI and M4RIE install into one prefix, `$GF2_EXT_ROOT/6c6b09b1/prefix`.
+
+The pinned reference image installs gf2x with
+`./configure --prefix=/usr/local --disable-static --enable-shared CFLAGS="-O3 -march=native"`.
+The image build checks for the gf2x shared library and compiles probes against
+both NTL configuration headers to verify where `NTL_GF2X_LIB` is enabled.
+[`benchmarks/Containerfile`](../../benchmarks/Containerfile)
 
 For $\mathrm{GF}(p^n)$, the driver selects the fastest checked reference
 configuration as the denominator for each workload and worker budget.

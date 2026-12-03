@@ -7,8 +7,8 @@
 #   * Engages each harness's `--smoke` mode first so the per-operation
 #     algebraic-equality oracles (issue 5dea7457; the comparable-semantics requirement of issue 1d6043e8) run at
 #     n=16 before any timing pass. A failed oracle exits 1 immediately.
-#   * Forces warmup=0, iters=1 so the harness produces one CSV row per
-#     (field, op, size, regime) cell as cheaply as possible.
+#   * Uses warmup=0 and iters=1 for the matrix cells.
+#   * Checks the gf2 and NTL bitpoly outputs in one pair per cell.
 #   * Builds the image (or reuses if already built).
 #   * Writes the CSV under <out>/results/smoke-<timestamp>.csv (default
 #     target/reference-benchmarks, override with GF2_BENCH_OUT) so
@@ -35,13 +35,9 @@ export GF2_BENCH_ITERS=1
 # real timing runs emit.
 export GF2_CSV_PREFIX=smoke
 
-# Drive the canonical fflas + m4ri smoke through run.sh, then layer on
-# the secondary references (linbox, m4rie, ntl, flint) and the
-# cross-equality oracle. We do not modify run.sh further: each new lane
-# either appends its CSV rows to the smoke CSV file run.sh wrote, or
-# runs as a hard equality oracle whose exit code gates the whole smoke
-# run. The fflas/m4ri per-op equality contracts are exercised by
-# run.sh's own --smoke-equality flag (added by jit:5dea7457).
+# Run the fflas, M4RI and NTL matrix drivers and the paired bitpoly cells
+# through run.sh. The secondary drivers append to its smoke CSV, and
+# the equality oracles gate the whole smoke run.
 SEED_OVERRIDE=""
 # Pre-parse so we can pass through to run.sh and reuse the same image
 # for the secondary lanes.
@@ -58,9 +54,7 @@ for ((i=1; i<=$#; i++)); do
     esac
 done
 
-# Run the canonical smoke (fflas + m4ri) — non-exec so we keep going.
-# `--smoke-equality` engages the per-op n=16 algebraic-equality oracle
-# (jit:5dea7457) before the timing pass.
+# --smoke-equality engages the matrix equality oracles before timing.
 "${HERE}/run.sh" --image-tag "${IMAGE_TAG}" --smoke-equality "${ARGS[@]}"
 
 # Locate the CSV run.sh just wrote (smoke-<TS>.csv plus a

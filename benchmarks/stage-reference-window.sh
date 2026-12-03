@@ -21,5 +21,5 @@ cp "$here"/reference/{Makefile,*.h,*.c,*.cpp,comparison-primes.inc,comparison_pr
 podman run --rm --pull=never --network=none --userns=keep-id \
     --volume "$(realpath "$stage"):/work:Z" --workdir /work \
     --entrypoint /usr/bin/make "$image" -B dense_seed fflas_bench flint_bench linbox_bench \
-    m4ri_bench m4rie_bench ntl_bench
+    m4ri_bench m4rie_bench ntl_bench ntl_bitpoly_bench
 printf '%s\n' "$image" > "$stage/image-id.txt"
