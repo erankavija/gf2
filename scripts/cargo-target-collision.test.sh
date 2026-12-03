@@ -125,6 +125,29 @@ CARGO_TARGET_DIR="$shared" run_marker_test "$b"
 git -C "$a" worktree remove --force "$b"
 CARGO_TARGET_DIR="$shared" expect_collision "$shared" "$b (unregistered root)"
 
+# Exercise the LEB128 width boundary and a length byte equal to 0xC1
+# in both the absolute crate-root string and the working directory.
+(
+  export LC_ALL=C
+  crate_root=/src/lib.rs
+  for length in 127 128 193; do
+    for suffix in "$crate_root" ''; do
+      printf -v padding '%*s' "$((length - ${#a} - 1 - ${#suffix}))" ''
+      b="$a/${padding// /b}"
+      measured="$b$suffix"
+      [[ ${#measured} -eq $length ]]
+      git -C "$a" worktree add -q --detach "$b" HEAD
+      write_marker "$b" 222
+      shared="$fixture/length $length suffix ${#suffix}"
+      CARGO_TARGET_DIR="$shared" run_marker_test "$b"
+      printf 'Checking collision with working directory %s bytes and crate root %s bytes\n' \
+        "${#b}" "$((${#b} + ${#crate_root}))"
+      CARGO_TARGET_DIR="$shared" expect_collision "$shared"
+      git -C "$a" worktree remove --force "$b"
+    done
+  done
+)
+
 # A moved checkout's own earlier artifacts name its former root.
 moved="$fixture/moved a"
 mv "$a" "$moved"

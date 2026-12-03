@@ -11,7 +11,8 @@ W and the path W joined with the name. Cargo compiles a workspace member from
 the workspace root and names its crate root relative to that root, so the crate
 root's record holds the producing root as W, immediately followed by
 W + "/" + S, where S is the library target's src_path relative to the workspace
-root. A producer is a W found in such an adjacent string pair; the exact pair
+root. The crate-root suffix locates candidate paths, and their length prefixes
+are decoded forward to validate both strings' boundaries. The exact pair
 excludes source paths below a root, other crates' records (registry and
 /rustc/<hash> sources name other files, relative to other directories) and
 any other absolute string. Any producer other than this checkout's root is
@@ -75,9 +76,14 @@ def leb128(data):
     return value
 
 
-def string_start(data, start, end):
-    """Whether a one- or two-byte length prefix before `start` spans `start..end`."""
-    return any(leb128(data[start - k:start]) == end - start for k in (1, 2) if start >= k)
+def string_prefix(data, start, end):
+    """Offset of the LEB128 prefix if it encodes the string at start..end."""
+    length = end - start
+    width = max(1, (length.bit_length() + 6) // 7)
+    prefix = start - width
+    if prefix >= 0 and data[end] == SENTINEL and leb128(data[prefix:start]) == length:
+        return prefix
+    return None
 
 
 def producers(data, crate_root):
@@ -87,14 +93,17 @@ def producers(data, crate_root):
     at = data.find(marker)
     while at >= 0:
         end = at + len(marker) - 1
-        previous = data.rfind(bytes([SENTINEL]), max(0, at - 65536), at)
-        for k in (1, 2):
-            start = previous + 1 + k
-            root = data[start:at]
-            if (previous >= 0 and root.startswith(b"/") and string_start(data, start, end)
-                    and data[previous - len(root):previous] == root
-                    and string_start(data, previous - len(root), previous)):
-                found.add(root)
+        start = data.find(b"/", max(0, at - 65536), at)
+        while start >= 0:
+            prefix = string_prefix(data, start, end)
+            if prefix is not None:
+                root_end = prefix - 1
+                root_start = root_end - (at - start)
+                if root_start >= 0 and string_prefix(data, root_start, root_end) is not None:
+                    root = data[start:at]
+                    if data[root_start:root_end] == root:
+                        found.add(root)
+            start = data.find(b"/", start + 1, at)
         at = data.find(marker, at + 1)
     return found
 
