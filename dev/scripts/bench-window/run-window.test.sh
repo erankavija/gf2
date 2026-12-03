@@ -222,6 +222,19 @@ cap_check deferred 20 60
 
 # External inputs resolve under the window's repository root unless overridden,
 # and no queue command finds them relative to its worktree's depth.
+# An unsupported argument list is refused before the window opens.
+for args in --bogus '--print-root extra' --cap-check '--load-wait-only --cap-check 5'; do
+  mkdir -p "$TMP/badargs"
+  rc=0
+  # shellcheck disable=SC2086 # split the argument list on purpose
+  GF2_WINDOW_STATE="$TMP/badargs" "$HERE/run-window.sh" $args >"$TMP/badargs.stdout" 2>"$TMP/badargs.stderr" || rc=$?
+  equals "badargs $args" 2 "$rc"
+  expect "badargs $args" '^usage: run-window\.sh ' "$(cat "$TMP/badargs.stderr")"
+  [[ ! -e "$TMP/badargs/window.log" ]] || {
+    printf 'run-window.test: badargs %s: window log written\n' "$args" >&2
+    exit 1
+  }
+done
 root=$("$HERE/run-window.sh" --print-root)
 ext=$(env -u GF2_EXT_ROOT "$HERE/run-window.sh" --print-ext-root)
 [[ $ext == "$root/.agents/ext" ]] || {

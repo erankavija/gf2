@@ -44,7 +44,8 @@
 # working session's builds take for a window; the night window sets
 # GF2_WINDOW_MAX_EST_MIN=0, which lifts the cap.
 #
-# --print-root prints the resolved repository root and --print-ext-root the
+# Any other argument list prints a usage line and exits 2 before the window
+# opens. --print-root prints the resolved repository root and --print-ext-root the
 # external-input root; each exits before the window opens. --load-wait-only runs the load wait into the window log and exits
 # before the window opens, and --cap-check <minutes> exits 0 when a job of
 # that estimate runs under the cap and 1 when it is deferred;
@@ -59,6 +60,13 @@ MAX_EST_MIN="${GF2_WINDOW_MAX_EST_MIN:-5}"
 bound_passed=0
 
 under_cap() { ((MAX_EST_MIN == 0 || $1 <= MAX_EST_MIN)); }
+case "$#:${1:-}" in
+    0: | 1:--print-root | 1:--print-ext-root | 1:--load-wait-only | 2:--cap-check) ;;
+    *)
+        echo "usage: run-window.sh [--print-root | --print-ext-root | --load-wait-only | --cap-check <minutes>]" >&2
+        exit 2
+        ;;
+esac
 if [[ "${1:-}" == --cap-check ]]; then
     under_cap "$2"
     exit
