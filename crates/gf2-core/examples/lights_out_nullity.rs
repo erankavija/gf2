@@ -10,9 +10,12 @@
 //!   Fibonacci polynomials $f_0 = 0$, $f_1 = 1$, $f_n = x f_{n-1} + f_{n-2}$;
 //! - Theorems 3.1 and 4.1, $d_{2n+1} = 2 d_n + \delta_n$ with $\delta_n = 2$
 //!   iff $3 \mid n + 1$, else $0$;
-//! - the open Conjectures 5.1, $d_{2 \cdot 3^k - 1} = 2$, and 5.2,
-//!   $d_{a^k - 1} = d_{a - 1}$ for odd $a$ not divisible by 21, on the
-//!   instances up to `--max-side`.
+//! - Conjecture 5.1, $d_{2 \cdot 3^k - 1} = 2$, open, on the instances up
+//!   to `--max-side`;
+//! - Conjecture 5.2, $d_{a^k - 1} = d_{a - 1}$ for odd $a$ not divisible by
+//!   21, on the instances up to `--max-side`. The conjecture is false: by
+//!   Sutner's formula $d_{56} = 0$ but $d_{57^2 - 1} = d_{3248} = 36$, which
+//!   the example confirms, and which OEIS A159257 also lists.
 //!
 //! `--sweep-side` (default 64) bounds the sides of the full sweep and the
 //! theorem checks; `--max-side` (default 64) bounds the conjecture instances.
@@ -52,21 +55,33 @@ fn nullity(n: usize) -> usize {
     n * n - rref(&m, false).rank
 }
 
-/// Sutner's $\deg\gcd(f_{n+1}(x), f_{n+1}(x+1))$ for every $n <$ `count`.
-fn sutner(count: usize) -> Vec<usize> {
+/// The pairs $(f_{n+1}(x), f_{n+1}(x+1))$ for $n = 0, 1, \ldots$
+fn fibonacci_pairs() -> impl Iterator<Item = (FieldPoly<F2>, FieldPoly<F2>)> {
     let one = FieldPoly::constant(F2::one());
     let x = FieldPoly::monomial(F2::one(), 1);
     let x1 = x.clone() + &one;
     let (mut f, mut f_next) = (FieldPoly::zero_like(&F2::one()), one.clone());
     let (mut g, mut g_next) = (f.clone(), one);
-    (0..count)
-        .map(|_| {
-            let degree = FieldPoly::gcd(&f_next, &g_next).degree().unwrap_or(0);
-            (f, f_next) = (f_next.clone(), x.clone() * &f_next + &f);
-            (g, g_next) = (g_next.clone(), x1.clone() * &g_next + &g);
-            degree
-        })
-        .collect()
+    std::iter::from_fn(move || {
+        let pair = (f_next.clone(), g_next.clone());
+        (f, f_next) = (f_next.clone(), x.clone() * &f_next + &f);
+        (g, g_next) = (g_next.clone(), x1.clone() * &g_next + &g);
+        Some(pair)
+    })
+}
+
+fn gcd_degree((f, g): (FieldPoly<F2>, FieldPoly<F2>)) -> usize {
+    FieldPoly::gcd(&f, &g).degree().unwrap_or(0)
+}
+
+/// Sutner's $\deg\gcd(f_{n+1}(x), f_{n+1}(x+1))$ for every $n <$ `count`.
+fn sutner(count: usize) -> Vec<usize> {
+    fibonacci_pairs().take(count).map(gcd_degree).collect()
+}
+
+/// Sutner's formula at one $n$.
+fn sutner_at(n: usize) -> usize {
+    gcd_degree(fibonacci_pairs().nth(n).expect("the pairs never end"))
 }
 
 fn ensure(holds: bool, claim: String) -> Result<()> {
@@ -142,7 +157,17 @@ pub fn run(sweep_side: usize, max_side: usize) -> Result<()> {
             checked.push(format!("d_{n} = d_{} = {base}", a - 1));
         }
     }
-    println!("Conjecture 5.2 holds: {}", checked.join(", "));
+    println!(
+        "Conjecture 5.2 agrees on n <= {max_side}: {}",
+        checked.join(", ")
+    );
+
+    let (base, square) = (sutner_at(56), sutner_at(3248));
+    ensure(
+        base == 0 && square == 36,
+        format!("expected d_56 = 0 and d_3248 = 36, got {base} and {square}"),
+    )?;
+    println!("Conjecture 5.2 fails at a = 57: d_56 = {base}, d_3248 = {square}");
     Ok(())
 }
 
