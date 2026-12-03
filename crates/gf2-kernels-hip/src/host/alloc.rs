@@ -484,8 +484,9 @@ impl<T> DeviceBuffer<T> {
     }
 }
 
-// SAFETY: device pointers are opaque handles managed by the thread-safe HIP
-// runtime and never dereferenced on the host. Moving across threads is sound.
+// SAFETY: device pointers are opaque handles never dereferenced on the host.
+// Moving across threads rests on the same indirect vendor statements as
+// `HipStream`'s `Send` (@/issue/9c7e6369).
 //
 // `DeviceBuffer` is not `Sync`: `copy_from_host` and `copy_from_pinned_async`
 // write device memory through `&self`, so two threads sharing a `&DeviceBuffer`

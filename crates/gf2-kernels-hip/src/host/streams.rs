@@ -182,13 +182,61 @@ impl Drop for HipStream {
     }
 }
 
-// SAFETY: a hipStream_t is an opaque handle managed by the thread-safe HIP
-// runtime and is never dereferenced on the host. Moving it across threads is
-// sound; all access goes through HIP API calls that synchronize internally.
+// SAFETY: a hipStream_t is an opaque handle never dereferenced on the host.
+// `Send` transfers ownership: after a move, every call on the stream,
+// including hipStreamDestroy in `Drop`, runs on the receiving thread. The only
+// vendor thread-safety statement is for hipStreamQuery, which the HIP 7.17.0
+// stream management reference (same text in the 7.16.0 runtime API header)
+// calls thread-safe. For kernel launches, hipMemcpyAsync, hipEventRecord,
+// hipLaunchHostFunc (test-only), hipStreamSynchronize and hipStreamDestroy
+// the claim rests on indirect vendor statements only:
+// hipStreamSynchronize's note that the stream is associated with its device
+// (no hipSetDevice needed), and the hipStreamQuery text treating other host
+// threads sending work to a stream as supported. No test transfers ownership
+// of a real stream to another thread or destroys one there: the
+// concurrent-waiter tests in `crates/gf2-kernels-hip/src/host/completion.rs`
+// move `Arc<HipStream>` clones into spawned threads, but their test stream's
+// handle is null and the raw wait is stubbed, so they exercise only host-side
+// pending state and completion bookkeeping, and `Drop` skips
+// hipStreamDestroy. Cross-thread use of borrowed real streams is the `Sync`
+// evidence below. No vendor guarantee covers concurrent waits on one stream.
+//
+// Callers rely on ownership transfer today only in those tests. No workspace
+// production path moves a stream or its pool to another thread; shared access
+// from several threads is the `Sync` claim below. Open question:
+// @/issue/9c7e6369.
 unsafe impl Send for HipStream {}
 
-// SAFETY: HIP supports concurrent calls on the opaque handle. The mutex
-// protects all host-side pending state, and destruction requires exclusivity.
+// SAFETY: the vendor guarantee is limited to hipStreamQuery, which the HIP
+// 7.17.0 reference (same text in 7.16.0) calls thread-safe. Every other call
+// on a shared stream (kernel launches, hipMemcpyAsync, hipEventRecord,
+// hipStreamSynchronize, and hipLaunchHostFunc, which only a single-threaded
+// test calls) rests on the indirect statements named for `Send`. For
+// hipMemcpyAsync, kernel launches and hipStreamSynchronize it also rests on
+// tests that use a real stream from a thread other than its creator, one
+// thread at a time; hipEventRecord and hipLaunchHostFunc have no such test.
+// The gf2-sim hybrid-scheduler tests (`hybrid_two_run_byte_identical`,
+// `hybrid_drain_resume_smoke`, `hybrid_partial_point_restore`, and the ignored
+// `hybrid_gpu_cpu_overlap_exceeds_50pct` and `hybrid_resume_parity_*`) create
+// streams on the calling thread and make hipMemcpyAsync, kernel launches and
+// hipStreamSynchronize on them from rayon workers. No test makes these calls
+// concurrently on one real stream. The concurrent-waiter tests,
+// e.g. `empty_second_wait_publishes_first_waiters_batch` and
+// `failure_orders_concurrent_submission_against_publication`, share one
+// `Arc<HipStream>` across threads with a null handle and a stubbed raw wait:
+// they exercise the mutex-protected host-side pending state and completion
+// bookkeeping, not HIP. No vendor guarantee covers concurrent waits on one
+// stream. The mutex protects all host-side pending state, and destruction
+// requires exclusivity.
+//
+// Callers rely on this today where another thread reaches a `&HipStream`: the
+// gf2-sim hybrid scheduler sizes its pool to its worker count and lends worker
+// `i` stream `i` (`pool.get(i % n_streams)`) on a rayon thread, which uses it
+// through the launch paths (`submit`/`admit`) and `synchronize`;
+// `HipEvent::record` takes a shared `&HipStream` and calls hipEventRecord
+// outside those paths, so threads with their own events can reach one stream;
+// `HipStreamPool::acquire` and `acquire_idle` under concurrent callers use
+// `is_idle` and the same paths; and the completion tests. Open question: @/issue/9c7e6369.
 unsafe impl Sync for HipStream {}
 
 /// A fixed-size pool of [`HipStream`]s bound to a single device.
@@ -205,6 +253,10 @@ unsafe impl Sync for HipStream {}
 /// [`get(i % len)`](HipStreamPool::get) is bound to one stream regardless of
 /// scheduling; the [`acquire`](HipStreamPool::acquire) cursor advances in call
 /// order, which is scheduler-dependent under concurrent callers.
+///
+/// The `Sync` claim on [`HipStream`] rests on the HIP reference for
+/// `hipStreamQuery` and on indirect vendor statements for other calls; no
+/// vendor guarantee covers concurrent waits on one stream (@/issue/9c7e6369).
 pub struct HipStreamPool {
     device_id: i32,
     streams: Vec<HipStream>,
