@@ -3,8 +3,8 @@
 //! space of $A + I$ over GF(2), with $A$ the grid adjacency matrix; the
 //! nullity $d_n = \dim\ker(A + I)$ says $2^{-d_n}$ of all boards are solvable.
 //!
-//! The example computes $d_n$ by elimination on the $n^2 \times n^2$ matrix and
-//! checks it against Boyles, "Resolution to Sutner's Conjecture"
+//! The example computes $d_n$ by a packed polynomial gcd, checks it by
+//! elimination throughout the sweep, and checks Boyles, "Resolution to Sutner's Conjecture"
 //! (arXiv:2202.09878):
 //! - Sutner's formula $d_n = \deg\gcd(f_{n+1}(x), f_{n+1}(x+1))$ over the
 //!   Fibonacci polynomials $f_0 = 0$, $f_1 = 1$, $f_n = x f_{n-1} + f_{n-2}$;
@@ -22,14 +22,10 @@
 //! Elimination costs $O(n^6 / 64)$ word operations on side $n$.
 
 use gf2_core::alg::rref::rref;
-use gf2_core::field::poly::FieldPoly;
-use gf2_core::field::ConstField;
-use gf2_core::gfp::Fp;
-use gf2_core::BitMatrix;
+use gf2_core::{BitMatrix, BitPoly};
 use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-type F2 = Fp<2>;
 
 /// $\dim\ker(A + I)$ for the $n \times n$ grid.
 fn nullity(n: usize) -> usize {
@@ -55,33 +51,18 @@ fn nullity(n: usize) -> usize {
     n * n - rref(&m, false).rank
 }
 
-/// The pairs $(f_{n+1}(x), f_{n+1}(x+1))$ for $n = 0, 1, \ldots$
-fn fibonacci_pairs() -> impl Iterator<Item = (FieldPoly<F2>, FieldPoly<F2>)> {
-    let one = FieldPoly::constant(F2::one());
-    let x = FieldPoly::monomial(F2::one(), 1);
-    let x1 = x.clone() + &one;
-    let (mut f, mut f_next) = (FieldPoly::zero_like(&F2::one()), one.clone());
-    let (mut g, mut g_next) = (f.clone(), one);
-    std::iter::from_fn(move || {
-        let pair = (f_next.clone(), g_next.clone());
-        (f, f_next) = (f_next.clone(), x.clone() * &f_next + &f);
-        (g, g_next) = (g_next.clone(), x1.clone() * &g_next + &g);
-        Some(pair)
-    })
-}
-
-fn gcd_degree((f, g): (FieldPoly<F2>, FieldPoly<F2>)) -> usize {
-    FieldPoly::gcd(&f, &g).degree().unwrap_or(0)
-}
-
-/// Sutner's $\deg\gcd(f_{n+1}(x), f_{n+1}(x+1))$ for every $n <$ `count`.
-fn sutner(count: usize) -> Vec<usize> {
-    fibonacci_pairs().take(count).map(gcd_degree).collect()
-}
-
-/// Sutner's formula at one $n$.
-fn sutner_at(n: usize) -> usize {
-    gcd_degree(fibonacci_pairs().nth(n).expect("the pairs never end"))
+/// Sutner's formula for one side. In f_(n+1), the coefficient at n - 2j is
+/// binomial(n - j, j). It is odd exactly when j + (n - 2j) has no binary carry.
+fn sutner(n: usize) -> usize {
+    let mut words = vec![0; n / 64 + 1];
+    for j in 0..=n / 2 {
+        let exponent = n - 2 * j;
+        if j & exponent == 0 {
+            words[exponent / 64] |= 1 << (exponent % 64);
+        }
+    }
+    let f = BitPoly::from_words(words);
+    f.gcd(&f.translate_one()).degree().unwrap()
 }
 
 fn ensure(holds: bool, claim: String) -> Result<()> {
@@ -92,28 +73,17 @@ fn ensure(holds: bool, claim: String) -> Result<()> {
     }
 }
 
-/// $d_n$ by elimination, memoized and checked against Sutner's formula when
-/// `formula` reaches $n$.
-fn nullity_checked(d: &mut BTreeMap<usize, usize>, formula: &[usize], n: usize) -> Result<usize> {
-    if let Some(&v) = d.get(&n) {
-        return Ok(v);
-    }
-    let v = nullity(n);
-    ensure(
-        v == formula[n],
-        format!("d_{n} = {v} disagrees with Sutner's formula {}", formula[n]),
-    )?;
-    d.insert(n, v);
-    Ok(v)
-}
-
+/// Checks elimination for each swept side and the conjectures at their sampled sides.
 pub fn run(sweep_side: usize, max_side: usize) -> Result<()> {
-    let formula = sutner(max_side.max(sweep_side) + 1);
     let mut d = BTreeMap::new();
-    let by_elimination = |d: &mut BTreeMap<usize, usize>, n| nullity_checked(d, &formula, n);
-
     for n in 1..=sweep_side {
-        by_elimination(&mut d, n)?;
+        let rank_nullity = nullity(n);
+        let formula = sutner(n);
+        ensure(
+            rank_nullity == formula,
+            format!("d_{n} = {rank_nullity} disagrees with Sutner's formula {formula}"),
+        )?;
+        d.insert(n, formula);
     }
     let row: Vec<String> = (1..=sweep_side.min(40))
         .map(|n| d[&n].to_string())
@@ -130,13 +100,14 @@ pub fn run(sweep_side: usize, max_side: usize) -> Result<()> {
     }
     println!("Theorems 3.1 and 4.1 hold for 2n + 1 <= {sweep_side}");
 
+    let mut by_formula = |n| *d.entry(n).or_insert_with(|| sutner(n));
     let mut checked = Vec::new();
     for n in (1..)
         .map(|k| 2 * 3usize.pow(k) - 1)
         .take_while(|&n| n <= max_side)
     {
         ensure(
-            by_elimination(&mut d, n)? == 2,
+            by_formula(n) == 2,
             format!("Conjecture 5.1 fails at n = {n}"),
         )?;
         checked.push(n.to_string());
@@ -148,10 +119,10 @@ pub fn run(sweep_side: usize, max_side: usize) -> Result<()> {
         if a % 21 == 0 {
             continue;
         }
-        let base = by_elimination(&mut d, a - 1)?;
+        let base = by_formula(a - 1);
         for n in (2..).map(|k| a.pow(k) - 1).take_while(|&n| n <= max_side) {
             ensure(
-                by_elimination(&mut d, n)? == base,
+                by_formula(n) == base,
                 format!("Conjecture 5.2 fails at a = {a}, n = {n}"),
             )?;
             checked.push(format!("d_{n} = d_{} = {base}", a - 1));
@@ -162,7 +133,7 @@ pub fn run(sweep_side: usize, max_side: usize) -> Result<()> {
         checked.join(", ")
     );
 
-    let (base, square) = (sutner_at(56), sutner_at(3248));
+    let (base, square) = (sutner(56), sutner(3248));
     ensure(
         base == 0 && square == 36,
         format!("expected d_56 = 0 and d_3248 = 36, got {base} and {square}"),
@@ -171,7 +142,7 @@ pub fn run(sweep_side: usize, max_side: usize) -> Result<()> {
     Ok(())
 }
 
-pub fn main() -> Result<()> {
+fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut sweep_side, mut max_side) = (64, 64);
     while let Some(flag) = args.next() {

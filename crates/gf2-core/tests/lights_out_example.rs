@@ -9,3 +9,8 @@ mod lights_out_nullity;
 fn lights_out_example_runs() {
     lights_out_nullity::run(64, 64).expect("every check holds");
 }
+
+#[test]
+fn conjecture_instances_beyond_elimination_sweep() {
+    lights_out_nullity::run(2, 161).expect("formula checks through 2 × 3^4 − 1");
+}

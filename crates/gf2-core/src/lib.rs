@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 pub mod alg;
+pub mod bitpoly;
 mod bitslice;
 mod bitvec;
 pub mod compute;
@@ -43,6 +44,7 @@ pub mod dispatch_contract;
 #[cfg(feature = "test-support")]
 pub mod test_scratch;
 
+pub use bitpoly::{BitPoly, BitPolyThresholds};
 pub use bitslice::{BitSlice, BitSliceMut};
 pub use bitvec::{packed_window, BitVec};
 pub use matrix::BitMatrix;
