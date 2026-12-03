@@ -1,9 +1,8 @@
-// Checks seeded characteristic- and minimal-polynomial identities across reference libraries.
+// Checks seeded characteristic-polynomial agreement across reference libraries.
 
 #include <linbox/ring/modular.h>
 #include <linbox/matrix/dense-matrix.h>
 #include <linbox/solutions/charpoly.h>
-#include <linbox/solutions/minpoly.h>
 #include <linbox/solutions/methods.h>
 
 #include <givaro/modular.h>
@@ -48,7 +47,7 @@ void fill_both(const Field& F,
 }
 
 // Compare a LinBox-style coefficient vector (low→high) against a FLINT
-// nmod_poly (low→high). LinBox's charpoly/minpoly returns coefficients
+// nmod_poly (low→high). LinBox's charpoly returns coefficients
 // in `std::vector<Field::Element>` ordered from constant term up to
 // leading; FLINT's `nmod_poly_get_coeff_ui(p, i)` is also indexed
 // constant→leading. Both libraries return monic polynomials by
@@ -134,64 +133,20 @@ int check_charpoly(const Field& F,
     return ok ? 0 : 1;
 }
 
-template <typename Field>
-int check_minpoly(const Field& F,
-                  const char* field_label,
-                  long n,
-                  uint64_t seed) {
-    nmod_mat_t A_fl;
-    nmod_mat_init(A_fl, n, n, (ulong)F.cardinality());
-    std::vector<typename Field::Element> A_lb_buf((size_t)n * (size_t)n);
-    fill_both(F, A_lb_buf.data(), A_fl, n, seed);
-
-    LinBox::DenseMatrix<Field> M(F, n, n);
-    for (long i = 0; i < n; ++i)
-        for (long j = 0; j < n; ++j)
-            M.setEntry(i, j, A_lb_buf[i * n + j]);
-
-    std::vector<typename Field::Element> lb_minp;
-    LinBox::minpoly(lb_minp, M, LinBox::Method::Auto());
-
-    nmod_poly_t fl_minp;
-    nmod_poly_init(fl_minp, (ulong)F.cardinality());
-    nmod_mat_minpoly(fl_minp, A_fl);
-
-    bool ok = poly_equal(F, lb_minp, fl_minp, "minpoly", field_label, n);
-    std::fprintf(stderr, "[smoke] %s minpoly     : %s (lb_deg=%zu fl_deg=%ld)\n",
-                 field_label, ok ? "ok" : "FAIL",
-                 lb_minp.size() ? lb_minp.size() - 1 : (size_t)0,
-                 (long)nmod_poly_degree(fl_minp));
-
-    nmod_poly_clear(fl_minp);
-    nmod_mat_clear(A_fl);
-    return ok ? 0 : 1;
-}
-
-// Per-field driver.
-//
-// The XOR pattern (master_seed ^ {0x33,0x22,0x11,0}) and the tag/op_idx
-// pairs ("charpoly", 5) and ("minpoly", 6) match the convention used by
-// `linbox_bench` / `flint_bench` so the smoke seeds for size_idx=0 are
-// the same `derive_seed(...)` outputs those harnesses produce. We use
-// size_idx=0 (the slot that maps to n=16 in the smoke configuration of
-// each harness — both `flint_bench --smoke` and `linbox_bench --smoke`
-// use `size_idx=0` for their n=16 inputs).
+// Use the same characteristic-polynomial fixture as the LinBox smoke.
 template <typename Field>
 int check_field(long p, const char* field_label, uint64_t master) {
     Field F(p);
     constexpr long n = 16;
-    int fails = 0;
-    fails += check_charpoly(F, field_label, n,
-                            gf2_bench_derive_seed(master, "charpoly", 5, 0, 0));
-    fails += check_minpoly(F, field_label, n,
-                           gf2_bench_derive_seed(master, "minpoly", 6, 0, 0));
-    return fails;
+    return check_charpoly(F, field_label, n,
+                          gf2_bench_derive_seed(master, "charpoly", 5, 0, 0));
 }
 
 }  // namespace
 
 int main() {
     flint_set_num_threads(1);
+    std::fprintf(stderr, "[smoke] SKIP LinBox matrix minpoly: MinPoly computes a vector annihilator\n");
     using Field = Givaro::Modular<int64_t>;
     const uint64_t master = 0x6F73AC91D31E4A7CULL;
 

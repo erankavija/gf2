@@ -7,12 +7,9 @@ Both inputs share the schema documented in `benchmarks/README.md`:
     lib,operation,field,m,k,n,rank_regime,seed,wall_ns,throughput_ops
 
 Where `lib` is one of {"gf2", "fflas-ffpack", "m4ri", "m4rie",
-"linbox", "ntl", "flint"}. The first two are the canonical references
-selected by `reference_lib_for()` for GF(p) (fflas-ffpack), GF(2)
-(m4ri), and GF(2^m) for m≥2 (m4rie). The remaining libs (linbox, ntl,
-flint) are secondary references — their rows merge into the CSV
-without changing canonical selection, available for explicit per-cell
-designations by the target-matrix story.
+"linbox", "ntl", "flint"}. `reference_lib_for()` selects the canonical
+reference for each operation and field, including FLINT for prime-field
+matrix minimal polynomials.
 
 Usage
 -----
@@ -263,19 +260,15 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
 
     * charpoly × GF(p): canonical = fflas-ffpack. fflas-ffpack
       promotes charpoly via FFPACK::CharPoly with the n^3 normalizer,
-      measured across all four reference primes at n ∈ {64, 256}. LinBox + FLINT + NTL rows
+      measured across the configured primes at n ∈ {64, 256}. LinBox + FLINT + NTL rows
       exist as secondary-reference cross-checks (issues 79388011,
       73ab8eef) — they merge into the reference CSV stream but
       analyze.py renders only the fflas-ffpack column to keep the
       side-by-side narrow.
 
-    * minpoly × GF(p): canonical = fflas-ffpack. fflas-ffpack
-      promotes minpoly via FFPACK::MinPoly (added in issue 5dea7457,
-      across all four primes at n ∈ {64, 256, 1024}). Before 5dea7457
-      no fflas-ffpack minpoly rows existed; LinBox + FLINT minpoly
-      rows continue to exist as secondary-reference cross-checks
-      (LinBox 79388011, FLINT 73ab8eef). NTL is excluded from minpoly
-      because it does not expose a user-facing matrix-minpoly API.
+    * minpoly × GF(p): FLINT supplies the matrix minimal polynomial.
+      FFLAS and LinBox compute a sampled-vector polynomial and do not
+      supply a comparable matrix reference.
 
     A future per-cell override (e.g. designating LinBox as canonical
     for a specific charpoly cell where it is materially faster than
@@ -343,6 +336,8 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
         return "m4ri"
     if FIELD_FAMILY.get(field_value) == "gf2m":
         return "m4rie"
+    if operation == "minpoly":
+        return "flint"
     return "fflas-ffpack"
 
 
@@ -459,6 +454,7 @@ def _run_smoke() -> int:
     print(md)
 
     # Sanity assertions.
+    assert reference_lib_for("GF(7)", "minpoly") == "flint", "matrix minpoly needs the FLINT reference"
     assert "fgemm × GF(2^31-1)" in md, "fgemm/Fp table missing"
     assert "matmul × GF(2)" in md, "matmul/GF(2) table missing"
     assert "charpoly × GF(2^31-1)" in md, "charpoly/Fp table missing"

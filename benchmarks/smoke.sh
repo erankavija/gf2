@@ -90,8 +90,8 @@ fi
 # === linbox begin ===
 # Per the comparable-semantics requirement *Correctness-oracle harness*,
 # invoke linbox_bench --smoke to assert the n=16 per-op equality
-# contract (charpoly Cayley-Hamilton, minpoly annihilation, solve
-# A·x ≡ b) for every (op, field) cell the LinBox harness covers.
+# contract (charpoly Cayley-Hamilton and solve A·x ≡ b) for every
+# operation and field the legacy LinBox harness measures.
 # A non-zero exit here is a hard semantics-mismatch failure under the acceptance workflow.
 if [[ "${GF2_SKIP_LINBOX_SMOKE:-0}" -eq 0 ]]; then
     echo "[smoke.sh] running linbox_bench --smoke inside ${IMAGE_TAG}" >&2
@@ -186,12 +186,8 @@ if [[ "${GF2_SKIP_NTL_GF2POW32_SMOKE:-0}" -eq 0 ]]; then
 fi
 # === b13799ac GF(2^32) NTL bitwise-equality smoke end ===
 
-# === c3e79272 charpoly/minpoly cross-library smoke begin ===
-# LinBox ↔ FLINT bitwise polynomial-coefficient equality oracle for
-# charpoly + minpoly at n=16 across the four reference primes (issue
-# c3e79272). Complements ntl_flint_smoke by adding the minpoly cross-
-# check (NTL has no user-facing matrix-minpoly API). Skipped silently
-# if the image was built without LinBox + FLINT both installed.
+# === c3e79272 charpoly cross-library smoke begin ===
+# LinBox and FLINT compare characteristic-polynomial coefficients at n=16.
 if [[ "${GF2_SKIP_CHARPOLY_MINPOLY_SMOKE:-0}" -eq 0 ]]; then
     echo "[smoke.sh] running charpoly_minpoly_smoke (LinBox ↔ FLINT)" >&2
     "${RUNTIME}" run --rm \
@@ -201,7 +197,7 @@ if [[ "${GF2_SKIP_CHARPOLY_MINPOLY_SMOKE:-0}" -eq 0 ]]; then
         bash -c "set -e; cd /work/reference && make charpoly_minpoly_smoke >/dev/null && ./charpoly_minpoly_smoke" \
         >&2
 fi
-# === c3e79272 charpoly/minpoly cross-library smoke end ===
+# === c3e79272 charpoly cross-library smoke end ===
 
 # === 47698404 + 96fde7c7 sparse cross-equality oracle begin ===
 # Cross-equality oracle for sparse cells at n=16 (issues 47698404,

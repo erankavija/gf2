@@ -1,4 +1,4 @@
-// Seeded FFLAS reference harness; smoke mode checks polynomial identities.
+// Seeded FFLAS reference harness; smoke mode checks inversion identities.
 
 #include <algorithm>
 #include <chrono>
@@ -116,8 +116,7 @@ static void fill_uniform(const Field& F,
     }
 }
 
-// Make a matrix with rank exactly `rank` (rank-deficient when rank < n)
-// by sampling two random rank-`rank` factors and multiplying them.
+// Make a matrix of rank at most `rank` by multiplying two sampled factors.
 //
 // A = L * R   with L: m×rank, R: rank×n, both uniform.
 template <typename Field>
@@ -378,24 +377,60 @@ static void bench_echelon(const Field& F,
 }
 
 template <typename Field>
+static int invert_square(const Field& F, size_t n, typename Field::Element_ptr matrix,
+                         typename Field::Element_ptr inverse) {
+    int nullity = 0;
+    FFPACK::Invert2(F, n, matrix, n, inverse, n, nullity);
+    return nullity;
+}
+
+template <typename Field>
+static bool is_inverse_product(const Field& F, size_t n,
+                               typename Field::ConstElement_ptr a,
+                               typename Field::ConstElement_ptr b) {
+    for (size_t r = 0; r < n; ++r) {
+        for (size_t c = 0; c < n; ++c) {
+            typename Field::Element sum = F.zero;
+            for (size_t k = 0; k < n; ++k) F.axpyin(sum, a[r * n + k], b[k * n + c]);
+            if (!F.areEqual(sum, r == c ? F.one : F.zero)) return false;
+        }
+    }
+    return true;
+}
+
+static int smoke_invert() {
+    const Givaro::Modular<int64_t> field(7);
+    constexpr size_t n = 3;
+    std::vector<int64_t> input(n * n), inverse(n * n);
+    fill_uniform(field, input.data(), input.size(), 6);
+    auto work = input;
+    if (invert_square(field, n, work.data(), inverse.data()) != 0 ||
+        !is_inverse_product(field, n, input.data(), inverse.data()) ||
+        !is_inverse_product(field, n, inverse.data(), input.data())) {
+        std::fprintf(stderr, "[fflas_bench] SMOKE FAIL invert GF(7) n=3 seed=6\n");
+        return 1;
+    }
+    work = input;
+    std::copy_n(work.begin(), n, work.begin() + 2 * n);
+    if (invert_square(field, n, work.data(), inverse.data()) != 1) {
+        std::fprintf(stderr, "[fflas_bench] SMOKE FAIL singular invert GF(7) n=3 rank=2\n");
+        return 1;
+    }
+    std::fprintf(stderr, "[fflas_bench] SMOKE OK invert GF(7) n=3 seed=6 and rank-two control\n");
+    return 0;
+}
+
+template <typename Field>
 static void bench_invert(const Field& F,
                          const char* field_label,
                          size_t n,
                          const char* regime,
                          uint64_t seed,
                          int warmup, int iters) {
-    // In the `uniform` regime we sample i.i.d. — over a finite field,
-    // a random n×n matrix is invertible with probability ~1, so we
-    // accept the negligible singularity risk.
-    //
-    // In the `deficient` regime we deliberately generate a rank=n/2
-    // matrix as L·R. Invert is *expected* to report nullity > 0 here;
-    // we still time the call (the cost of detecting singularity is
-    // dominated by the same PLUQ pass that would compute the inverse).
-    // The CSV column documents the regime so consumers know not to
-    // compare the two cells naively.
-    const size_t rank_target = (std::strcmp(regime, "deficient") == 0)
-                                   ? n / 2 : n;
+    // A uniform draw can be singular. The deficient regime measures
+    // singularity detection on an input with rank at most n/2.
+    const bool deficient = std::strcmp(regime, "deficient") == 0;
+    const size_t rank_target = deficient ? n / 2 : n;
 
     typename Field::Element_ptr A0   = FFLAS::fflas_new(F, n * n);
     typename Field::Element_ptr A    = FFLAS::fflas_new(F, n * n);
@@ -410,8 +445,7 @@ static void bench_invert(const Field& F,
 
     auto run_once = [&]() {
         FFLAS::fassign(F, n, n, A0, n, A, n);
-        nullity = 0;
-        FFPACK::Invert(F, n, A, n, Ainv, n, nullity);
+        nullity = invert_square(F, n, A, Ainv);
     };
 
     for (int i = 0; i < warmup; ++i) run_once();
@@ -437,17 +471,13 @@ static void bench_invert(const Field& F,
     if (early_exit) {
         warn_early_exit("invert", field_label, n, regime, total_ns);
     }
-    if (rank_target != n && nullity == 0) {
-        // Sanity check: a deliberately rank-deficient input must report
-        // nullity > 0 from FFPACK::Invert. Stash a stderr breadcrumb so
-        // a corrupt run is auditable.
+    if (deficient ? nullity > 0 : nullity == 0) {
+        emit_csv("fflas-ffpack", "invert", field_label, n, n, n, regime, seed, mean_ns, tput);
+    } else {
         std::fprintf(stderr,
-                     "[fflas_bench] WARN deficient invert reported "
-                     "nullity=0 (expected >0) field=%s n=%zu\n",
-                     field_label, n);
+                     "[fflas_bench] SKIP invert field=%s n=%zu regime=%s seed=%llu nullity=%d\n",
+                     field_label, n, regime, static_cast<unsigned long long>(seed), nullity);
     }
-    emit_csv("fflas-ffpack", "invert", field_label, n, n, n,
-             regime, seed, mean_ns, tput);
 
     FFLAS::fflas_delete(A0);
     FFLAS::fflas_delete(A);
@@ -661,161 +691,6 @@ static int run_rectangle(const Field& F, const char* label, RectGemm rect, int w
     return 0;
 }
 
-// ----- minpoly (issue 5dea7457) ------------------------------------------
-//
-// Times fflas-ffpack's MinPoly via the `MatVecMinPoly`-backed Krylov
-// path (see `ffpack_minpoly.inl`). The polynomial returned is monic,
-// in canonical [0,p) form for GF(p), with coefficients in ascending
-// degree order and length `deg(minpoly)+1`.
-//
-// Conventional throughput op-count: `n^4` (LCM-merge sweep over n
-// Krylov passes) — matches the README CSV-schema rationale.
-template <typename Field>
-static void bench_minpoly(const Field& F,
-                          const char* field_label,
-                          size_t n,
-                          uint64_t seed,
-                          int warmup, int iters) {
-    typename Field::Element_ptr A0 = FFLAS::fflas_new(F, n * n);
-    typename Field::Element_ptr A  = FFLAS::fflas_new(F, n * n);
-    fill_uniform(F, A0, n * n, seed);
-
-    using PolRing = Givaro::Poly1Dom<Field>;
-    using Polynomial = typename PolRing::Element;
-    PolRing R(F);
-    // Same RandIter-seeding approach as bench_charpoly: derive the
-    // randomness from the per-cell SplitMix64 stream so the wall-clock
-    // measurement is reproducible. fflas-ffpack's MinPoly uses a
-    // random non-zero starting vector for the Krylov chain.
-    typename Field::RandIter G(F, /*seed*/ static_cast<uint64_t>(seed));
-
-    auto run_once = [&]() {
-        FFLAS::fassign(F, n, n, A0, n, A, n);
-        Polynomial minP;
-        FFPACK::MinPoly(F, minP, n, A, n, G);
-    };
-
-    for (int i = 0; i < warmup; ++i) run_once();
-
-    uint64_t total_ns = 0;
-    int actual_iters = 0;
-    bool early_exit = false;
-    for (int i = 0; i < iters; ++i) {
-        uint64_t t0 = monotonic_ns();
-        run_once();
-        total_ns += monotonic_ns() - t0;
-        ++actual_iters;
-        if (total_ns >= kCellBudgetNs) {
-            early_exit = true;
-            break;
-        }
-    }
-    uint64_t mean_ns = total_ns / static_cast<uint64_t>(actual_iters);
-    // n^4 dominant-term op-count per benchmarks/README.md § CSV schema.
-    double tput = (static_cast<double>(n) * static_cast<double>(n)
-                   * static_cast<double>(n) * static_cast<double>(n))
-                  / (static_cast<double>(mean_ns) * 1.0e-9);
-
-    if (early_exit) {
-        warn_early_exit("minpoly", field_label, n, "uniform", total_ns);
-    }
-    emit_csv("fflas-ffpack", "minpoly", field_label, n, n, n,
-             "uniform", seed, mean_ns, tput);
-
-    FFLAS::fflas_delete(A0);
-    FFLAS::fflas_delete(A);
-}
-
-// Smoke equality oracle for minpoly (issue 5dea7457): per the comparable-semantics requirement (issue 1d6043e8)
-// the per-operation contract is: minpoly is monic and is a divisor of
-// charpoly. We compute both polynomials on the same fixed-seeded n=16
-// input, verify monicity (leading coefficient == 1), and verify that
-// `charpoly mod minpoly == 0` via Givaro's Poly1Dom::divmod. A failed
-// invariant raises a hard exit(1).
-template <typename Field>
-static int smoke_minpoly_equality(const Field& F,
-                                  const char* field_label,
-                                  uint64_t seed) {
-    constexpr size_t n = 16;
-    typename Field::Element_ptr A  = FFLAS::fflas_new(F, n * n);
-    typename Field::Element_ptr A2 = FFLAS::fflas_new(F, n * n);
-    fill_uniform(F, A,  n * n, seed);
-    fill_uniform(F, A2, n * n, seed);  // identical seeded copy
-
-    using PolRing = Givaro::Poly1Dom<Field>;
-    using Polynomial = typename PolRing::Element;
-    PolRing R(F);
-    typename Field::RandIter G(F, /*seed*/ static_cast<uint64_t>(seed));
-
-    Polynomial charP(n + 1);
-    typename Field::Element_ptr A_for_char = FFLAS::fflas_new(F, n * n);
-    FFLAS::fassign(F, n, n, A2, n, A_for_char, n);
-    FFPACK::CharPoly(R, charP, n, A_for_char, n, G, FFPACK::FfpackAuto);
-
-    Polynomial minP;
-    typename Field::Element_ptr A_for_min = FFLAS::fflas_new(F, n * n);
-    FFLAS::fassign(F, n, n, A, n, A_for_min, n);
-    FFPACK::MinPoly(F, minP, n, A_for_min, n, G);
-
-    // Monicity check: leading coefficient of minP equals F.one.
-    if (minP.size() == 0) {
-        std::fprintf(stderr,
-                     "[fflas_bench] SMOKE FAIL minpoly empty field=%s\n",
-                     field_label);
-        FFLAS::fflas_delete(A);
-        FFLAS::fflas_delete(A2);
-        FFLAS::fflas_delete(A_for_char);
-        FFLAS::fflas_delete(A_for_min);
-        return 1;
-    }
-    typename Field::Element lead = minP[minP.size() - 1];
-    if (!F.isOne(lead)) {
-        std::fprintf(stderr,
-                     "[fflas_bench] SMOKE FAIL minpoly not monic "
-                     "field=%s leading_coef!=1\n",
-                     field_label);
-        FFLAS::fflas_delete(A);
-        FFLAS::fflas_delete(A2);
-        FFLAS::fflas_delete(A_for_char);
-        FFLAS::fflas_delete(A_for_min);
-        return 1;
-    }
-
-    // Divisibility check: charpoly mod minpoly == 0.
-    Polynomial q, rem;
-    R.divmod(q, rem, charP, minP);
-    bool rem_is_zero = true;
-    for (size_t i = 0; i < rem.size(); ++i) {
-        if (!F.isZero(rem[i])) { rem_is_zero = false; break; }
-    }
-    if (!rem_is_zero) {
-        std::fprintf(stderr,
-                     "[fflas_bench] SMOKE FAIL minpoly does not divide "
-                     "charpoly field=%s\n",
-                     field_label);
-        FFLAS::fflas_delete(A);
-        FFLAS::fflas_delete(A2);
-        FFLAS::fflas_delete(A_for_char);
-        FFLAS::fflas_delete(A_for_min);
-        return 1;
-    }
-
-    std::fprintf(stderr,
-                 "[fflas_bench] SMOKE OK minpoly field=%s "
-                 "deg=%zu charpoly_deg=%zu\n",
-                 field_label,
-                 minP.size() ? minP.size() - 1 : 0,
-                 charP.size() ? charP.size() - 1 : 0);
-
-    FFLAS::fflas_delete(A);
-    FFLAS::fflas_delete(A2);
-    FFLAS::fflas_delete(A_for_char);
-    FFLAS::fflas_delete(A_for_min);
-    return 0;
-}
-
-// The pinned MinPoly computes a random-vector annihilator. Divisibility by
-// CharPoly does not certify the matrix minimal polynomial, so it is omitted.
 static const char* const dense_ops[] = {"pluq", "ref", "rref", "invert", "solve", "charpoly"};
 
 template <typename Field>
@@ -837,11 +712,8 @@ static int dense_cell(const Field& F, const char* label, const char* op,
     uint64_t ns;
     if (std::strcmp(op, "invert") == 0) {
         std::vector<Element> inverse(n * n);
-        int nullity = 0;
         const uint64_t start = monotonic_ns();
-        // Invert2 restores both pivot orders on the GF(7) permutation
-        // witness of @/issue/720f5f74.
-        FFPACK::Invert2(F, n, a.data(), n, inverse.data(), n, nullity);
+        const int nullity = invert_square(F, n, a.data(), inverse.data());
         ns = monotonic_ns() - start;
         if (nullity != 0) {
             std::fprintf(stderr, "singular matrix for dense inversion\n");
@@ -897,9 +769,6 @@ static int dense_cell(const Field& F, const char* label, const char* op,
 // `dense_sizes`     drives fgemm / pluq / echelon / invert / solve.
 // `charpoly_sizes`  drives charpoly only (smaller because the algorithm
 //                    superlinearly grows with n on these inputs).
-// `minpoly_sizes`   drives minpoly only (issue 5dea7457). Matches the
-//                    dense-sweep range {64, 256, 1024} per the issue
-//                    contract; n=4096 deferred to T2.
 template <typename Field>
 static void run_field(const Field& F,
                       const char* field_label,
@@ -907,14 +776,11 @@ static void run_field(const Field& F,
                       int warmup, int iters,
                       const std::vector<size_t>& dense_sizes,
                       const std::vector<size_t>& charpoly_sizes,
-                      const std::vector<size_t>& minpoly_sizes,
                       bool fgemm_only_at_max) {
     std::fprintf(stderr, "[fflas_bench] field=%s dense_sizes=", field_label);
     for (size_t n : dense_sizes) std::fprintf(stderr, "%zu ", n);
     std::fprintf(stderr, "charpoly_sizes=");
     for (size_t n : charpoly_sizes) std::fprintf(stderr, "%zu ", n);
-    std::fprintf(stderr, "minpoly_sizes=");
-    for (size_t n : minpoly_sizes) std::fprintf(stderr, "%zu ", n);
     std::fprintf(stderr, "\n");
 
     // The story budget caps factorization wall-clock at a few seconds
@@ -972,15 +838,6 @@ static void run_field(const Field& F,
         bench_charpoly(F, field_label, charpoly_sizes[ci],
                        derive_seed(master_seed, "charpoly", 5, ci, 0),
                        warmup, iters);
-    }
-
-    // Minpoly (issue 5dea7457): own size sweep matching the dense-op
-    // range. The kCellBudgetNs cap shields any host where n=1024
-    // exceeds the per-cell budget on this field.
-    for (size_t mi = 0; mi < minpoly_sizes.size(); ++mi) {
-        bench_minpoly(F, field_label, minpoly_sizes[mi],
-                      derive_seed(master_seed, "minpoly", 6, mi, 0),
-                      warmup, iters);
     }
 }
 
@@ -1062,36 +919,21 @@ int main(int argc, char** argv) {
                  smoke ? 1 : 0);
     }
 
-    // Smoke-mode equality oracle for new operations (issue 5dea7457).
-    // Per the comparable-semantics requirement the per-operation correctness contract is enforced
-    // at n=16 against a fixed seeded input. For minpoly: monic + divides
-    // charpoly. We exit non-zero on any failure so smoke.sh fails fast.
+    if (!dense_list && !dense_op && rect.field == 0) {
+        // FFPACK MinPoly uses MatVecMinPoly on one sampled vector.
+        std::fprintf(stderr, "[fflas_bench] SKIP matrix minpoly: MinPoly computes a vector annihilator\n");
+    }
+    if (smoke) return smoke_invert();
+
     auto with_field = [](const ComparisonPrime& prime, auto callback) {
         if (prime.modulus == 251)
             callback(Givaro::Modular<float>(251));
         else
             with_integer_prime(prime, callback);
     };
-    if (smoke) {
-        int rc = 0;
-        for (const auto& prime : primes_in_legacy_order()) {
-            if (prime.shared) with_field(prime, [&](const auto& F) {
-                rc |= smoke_minpoly_equality(F, prime.label,
-                    derive_seed(master_seed ^ prime.seed_salt, "minpoly_smoke", 6, 0, 0));
-            });
-        }
-        if (rc != 0) {
-            std::fprintf(stderr, "[fflas_bench] smoke failed (rc=%d)\n", rc);
-            return 1;
-        }
-        std::fprintf(stderr, "[fflas_bench] smoke OK\n");
-        return 0;
-    }
-
     // Dense sizes for T1. The story matrix specifies
     //   n in {64, 256, 1024, 4096} for fgemm/pluq/echelon/invert/solve,
     //   n in {64, 256}             for charpoly,
-    //   n in {64, 256, 1024}       for minpoly (issue 5dea7457; 4096 deferred),
     // across the configured GF(p) reference fields.
     //
     // We honour 4096 for fgemm (the cheapest at that size) on every
@@ -1102,7 +944,6 @@ int main(int argc, char** argv) {
     // it managed to take, so consumers can downstream-filter.
     const std::vector<size_t> dense_sizes    = {64, 256, 1024, 4096};
     const std::vector<size_t> charpoly_sizes = {64, 256};
-    const std::vector<size_t> minpoly_sizes  = {64, 256, 1024};
 
     bool matched_rect = false;
     int rect_rc = 0;
@@ -1115,7 +956,7 @@ int main(int argc, char** argv) {
                 dense_rc = dense_cell(F, label, dense_op, order, dense_seed, dense_dump);
         } else if (rect.field == 0) {
             run_field(F, label, master_seed ^ salt, warmup, iters,
-                      dense_sizes, charpoly_sizes, minpoly_sizes,
+                      dense_sizes, charpoly_sizes,
                       /*fgemm_only_at_max=*/true);
         } else if (rect.field == static_cast<uint64_t>(F.cardinality())) {
             matched_rect = true;
