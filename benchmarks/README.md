@@ -44,7 +44,9 @@ the substrate before drawing conclusions.
 
 All run output goes to `target/reference-benchmarks/` under the repository
 root (override with `GF2_BENCH_OUT`): `host.txt`, `results/`, and
-`image-id.txt`, the local content-addressable id of the built image.
+`image-id.txt`, the local content-addressable id of the built image. The
+bitpoly comparison writes its expected coefficient words to a per-run
+`bitpoly-expected.*` directory there.
 `run.sh --skip-build` warns when the image id differs from the recorded one.
 
 ## CSV schema
@@ -62,9 +64,10 @@ Every row in `results/<timestamp>.csv` has exactly **ten** columns:
 | `wall_ns`        | uint64   | Mean wall-clock nanoseconds per iteration (steady_clock / CLOCK_MONOTONIC, total wall time / `--iters`).                                  |
 | `throughput_ops` | float    | Conventional op-count divided by `wall_ns`. `fgemm`: `2·m·k·n`. Square `n×n` factorizations and `charpoly`: `n³`. `minpoly`: `n⁴` (LCM-merge sweep over `n` Krylov passes). `spmv`: `nnz` (one mul + one add per stored entry). M4RI `matmul`: `2·n³`.       |
 
-A header row is emitted by `run.sh` exactly once per file. Both
-harnesses emit only data rows on stdout so they can be concatenated
-without de-duplication.
+A header row is emitted by `run.sh` exactly once per file. Bitpoly rows use
+`GF(2)[x]`, with `m = k = 0`, `n` equal to polynomial degree, and
+`rank_regime = dense_monic`. Each row records the input seed, elapsed
+nanoseconds for one call, and calls per second.
 
 ### Column rationale
 
@@ -273,7 +276,7 @@ call its interface to FFPACK.
 Run these commands from the repository root. `GF2_RECT_STAGE` names a
 writable staging directory outside the tracked tree. The staging
 script uses the existing pinned image. To prepare the image when needed,
-use `bash benchmarks/run.sh --skip-fflas --skip-m4ri --skip-ntl`.
+use `bash benchmarks/run.sh --skip-fflas --skip-m4ri --skip-ntl --skip-bitpoly`.
 
 ```sh
 ./scripts/cargo-ci.sh
@@ -293,7 +296,7 @@ bash benchmarks/reference-window.sh --dense-list --budget 600 --staged "$GF2_REC
 ```
 
 The CI gate checks formatting, lint, the workspace test build and the
-fast tier. Staging compiles the six native drivers and the seed probe.
+fast tier. Staging compiles the native drivers and the seed probe.
 The unit suite checks filtering, output metadata and the native seed
 probe. The rectangle list shows both widths for each field and prints a
 budget per entry point. Rectangle qualification reports zero failed
@@ -325,15 +328,17 @@ the harnesses with `--warmup 0 --iters 1`, without a full timing run.
 ## Running
 
 ```bash
-# Default: build the image (if not already built), capture host info,
-# run both harnesses, write target/reference-benchmarks/results/<timestamp>.csv.
+# Build the image, capture host info, and run the matrix and bitpoly harnesses.
 ./benchmarks/run.sh
 
 # Override the master seed (for cross-validation with a sibling run).
 ./benchmarks/run.sh --seed 0xCAFEBABEDEADBEEF
 
-# CI smoke run: M4RI only, single warm-up + iter.
-GF2_BENCH_WARMUP=1 GF2_BENCH_ITERS=1 ./benchmarks/run.sh --skip-fflas
+# M4RI only, single warm-up and iteration.
+./benchmarks/run.sh --skip-fflas --skip-ntl --skip-bitpoly --warmup 1 --iters 1
+
+# Paired bitpoly only, with five samples per degree and operation.
+./benchmarks/run.sh --skip-build --skip-fflas --skip-m4ri --skip-ntl --iters 5
 
 # Use Docker if podman is unavailable.
 GF2_RUNTIME=docker ./benchmarks/run.sh
@@ -349,3 +354,6 @@ GF2_RUNTIME=docker ./benchmarks/run.sh
    fflas-ffpack + M4RI source trees + build artefacts).
 4. **A host CPU that satisfies `-march=native`**. The `host.txt` file
    at run time captures the microarchitecture.
+5. **The workspace Rust toolchain and Python 3** on the host for the bitpoly
+   comparison. Cargo builds the release benchmark, and Python reads the
+   executable path from Cargo's build messages.
