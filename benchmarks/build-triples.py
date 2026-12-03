@@ -6,12 +6,13 @@ with five driver calls per build in one container, and compares the medians.
 
   build-triples.py selectors SPEC ROW              print the row's --cell selectors
   build-triples.py jobs SPEC ROW LISTING...        print the row's job list from harness listings
-  build-triples.py run STAGE CPU JOBS OUT STOP     run the jobs; STOP is a Unix time
+  build-triples.py run STAGE IMAGES CPU JOBS OUT STOP  run the jobs; STOP is a Unix time
 
 SPEC is a TSV of row, candidate, library and field ID (decimal, as the harness lists it).
 A row selects every dense cell of each library and field, and both rectangle shapes on the
-library's auto route. A candidate label names image gf2-bench:cand-LABEL and the staged
-driver directory STAGE/LABEL; the pinned build is the label 'default'.
+library's auto route. A candidate label names the image whose ID the IMAGES file (label and
+image ID per line) pins, and the staged driver directory STAGE/LABEL; the pinned build is the
+label 'default'.
 `run` writes one JSON line per triple attempt to OUT. Before each attempt it waits at most
 CELL_WAIT for load1 below LOAD_MAX and no build process, then starts; an attempt started on a
 loaded host is recorded with its load and void. It exits 3, listing the cells that remain, at
@@ -99,7 +100,7 @@ class Exceeded(Exception):
     pass
 
 
-def calls(stage, label, cpu, driver, args):
+def calls(stage, images, label, cpu, driver, args):
     """Five driver calls in one container on CPU; returns the five reported times in ns."""
     loop = (f"for i in 1 2 3 4 5; do /usr/bin/timeout -k 1 {CALL_BUDGET} /usr/bin/taskset -c {cpu} "
             f"/qualified/{driver} \"$@\" || exit $?; done")
@@ -108,7 +109,7 @@ def calls(stage, label, cpu, driver, args):
         "--name", f"gf2-triples-{uuid.uuid4().hex[:12]}", "--timeout", str(ROUNDS * CALL_BUDGET + 30),
         "--mount", f"type=bind,src={stage / label},target=/qualified,ro",
         "--env", "OPENBLAS_NUM_THREADS=1", "--env", "OMP_NUM_THREADS=1", "--env", "RAYON_NUM_THREADS=1",
-        "--entrypoint", "/bin/sh", f"gf2-bench:cand-{label}", "-c", loop, "sh", *args,
+        "--entrypoint", "/bin/sh", images[label], "-c", loop, "sh", *args,
     ]
     result = subprocess.run(command, capture_output=True, text=True, timeout=ROUNDS * CALL_BUDGET + 90)
     if result.returncode == EXCEEDED:
@@ -121,8 +122,9 @@ def calls(stage, label, cpu, driver, args):
     return [int(row[8]) for row in rows]
 
 
-def run(stage, cpu, jobs_path, out, stop):
+def run(stage, images_path, cpu, jobs_path, out, stop):
     stage, cpu, stop = Path(stage), int(cpu), int(stop)
+    images = dict(line.split() for line in Path(images_path).read_text().splitlines() if line.strip())
     rows = [line.split("\t") for line in Path(jobs_path).read_text().splitlines() if line.strip()]
     with open(out, "a") as log:
         def write(record):
@@ -156,9 +158,9 @@ def run(stage, cpu, jobs_path, out, stop):
                     record["builds_start"] = builds0
                     loaded_attempts += 1
                 try:
-                    p1 = calls(stage, PINNED, cpu, driver, args.split())
-                    c = calls(stage, candidate, cpu, driver, args.split())
-                    p2 = calls(stage, PINNED, cpu, driver, args.split())
+                    p1 = calls(stage, images, PINNED, cpu, driver, args.split())
+                    c = calls(stage, images, candidate, cpu, driver, args.split())
+                    p2 = calls(stage, images, PINNED, cpu, driver, args.split())
                 except Exceeded as error:
                     record.update(end=utc(), excluded=str(error))
                     write(record)
@@ -195,7 +197,7 @@ if __name__ == "__main__":
         selectors(*arguments)
     elif command == "jobs" and len(arguments) >= 3:
         jobs(arguments[0], arguments[1], arguments[2:])
-    elif command == "run" and len(arguments) == 5:
+    elif command == "run" and len(arguments) == 6:
         sys.exit(run(*arguments))
     else:
         sys.exit(__doc__)

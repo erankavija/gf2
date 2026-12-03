@@ -30,8 +30,7 @@ if [[ ${1:-} != --measure ]]; then
   labels=" default $(awk -F'\t' -v r="$row" '$1 == r {print $2}' "$spec" | sort -u | tr '\n' ' ')"
   while read -r label id; do
     [[ $labels == *" $label "* ]] || continue
-    got=$(podman image inspect --format '{{.Id}}' "gf2-bench:cand-$label")
-    [[ $got == "$id" ]] || { echo "build-triples-row: gf2-bench:cand-$label is $got, pinned $id" >&2; exit 2; }
+    podman image exists "$id" || { echo "build-triples-row: image $id of $label is missing" >&2; exit 2; }
   done < "$inputs/images.txt"
   exec "$root/$(lookup ccx1-bench-flock.sh)" bash "${BASH_SOURCE[0]}" --measure "$row"
 fi
@@ -50,7 +49,7 @@ done
 log "row $row start cpus=$(taskset -pc $$ | sed 's/.*: //') selectors=${sel[*]}"
 excluded=" "
 for label in default $(awk -F'\t' -v r="$row" '$1 == r {print $2}' "$spec" | sort -u); do
-  image=$(podman image inspect --format '{{.Id}}' "gf2-bench:cand-$label")
+  image=$(awk -v l="$label" '$1 == l {print $2}' "$inputs/images.txt")
   log "check $label start"
   set +e
   timeout 1800 python3 "$harness" --staged "$inputs/stage/$label" --image "$image" --check "${check[@]}" \
@@ -64,7 +63,7 @@ for label in default $(awk -F'\t' -v r="$row" '$1 == r {print $2}' "$spec" | sor
     log "check $label failed, excluded"
   fi
 done
-image=$(podman image inspect --format '{{.Id}}' gf2-bench:cand-default)
+image=$(awk '$1 == "default" {print $2}' "$inputs/images.txt")
 log "dense-list start"
 timeout 2400 python3 "$harness" --staged "$inputs/stage/default" --image "$image" --dense-list "${sel[@]}" \
   > "$out/dense.txt" 2> "$out/dense.err"
@@ -74,7 +73,7 @@ python3 -I "$triples" jobs "$spec" "$row" "$inputs/plan/rect-list.txt" "$out/den
 log "jobs $(wc -l < "$out/jobs.tsv")"
 log "triples start cpu=10 launcher=11"
 set +e
-taskset -c 11 python3 -I "$triples" run "$inputs/stage" 10 "$out/jobs.tsv" "$out/triples.jsonl" "$stop" 2>&1 \
+taskset -c 11 python3 -I "$triples" run "$inputs/stage" "$inputs/images.txt" 10 "$out/jobs.tsv" "$out/triples.jsonl" "$stop" 2>&1 \
   | tee -a "$out/row.log"
 rc=${PIPESTATUS[0]}
 set -e
