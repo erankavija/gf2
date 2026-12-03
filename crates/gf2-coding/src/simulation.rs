@@ -39,6 +39,9 @@ static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 #[cfg(feature = "sim-observability")]
 static FINISH_CURRENT_POINTS: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "sim-observability")]
+static POINT_ADMISSION_LOG: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
+
 /// The process-wide interrupt flag; the first call registers the `ctrlc` handler.
 #[cfg(feature = "sim-observability")]
 fn interrupted_flag() -> &'static Arc<AtomicBool> {
@@ -48,6 +51,12 @@ fn interrupted_flag() -> &'static Arc<AtomicBool> {
         // Ignore errors — if ctrlc::set_handler fails (e.g. in a test that
         // already registered a handler) we continue without graceful flush.
         let _ = ctrlc::set_handler(move || {
+            use std::io::Write;
+
+            let mut log = POINT_ADMISSION_LOG.get().map(|log| log.lock().unwrap());
+            if let Some(log) = &mut log {
+                let _ = writeln!(log, "interrupt");
+            }
             f2.store(true, Ordering::SeqCst);
         });
         flag
@@ -68,8 +77,24 @@ fn is_interrupted() -> bool {
 }
 
 #[cfg(feature = "sim-observability")]
-fn stop_at_point_boundary() {
-    if is_interrupted() {
+fn is_interrupted_at_admission(eb_n0_db: f64) -> bool {
+    use std::io::Write;
+
+    let Some(log) = POINT_ADMISSION_LOG.get() else {
+        return is_interrupted();
+    };
+    // The flag check and its log entry share an ordering with the handler.
+    let mut log = log.lock().unwrap();
+    let interrupted = is_interrupted();
+    if !interrupted {
+        let _ = writeln!(log, "admitted {eb_n0_db:.6}");
+    }
+    interrupted
+}
+
+#[cfg(feature = "sim-observability")]
+fn stop_at_point_boundary(interrupted: bool) {
+    if interrupted {
         eprintln!("Interrupted at an SNR boundary. Resume by re-running with the same config.");
         std::process::exit(1);
     }
@@ -1089,8 +1114,17 @@ impl SimulationRunner {
     /// In-flight points finish and the process exits with status 1 at their
     /// boundary. Call once before the first sweep to cover consecutive curves.
     /// Library sweeps otherwise retain their within-point checkpoint handling.
+    /// `GF2_SIM_POINT_LOG`, when set, names a file for SNR admissions and SIGINT receipts.
     #[cfg(feature = "sim-observability")]
     pub fn finish_points_on_interrupt() {
+        if let Some(path) = std::env::var_os("GF2_SIM_POINT_LOG") {
+            match std::fs::File::create(path) {
+                Ok(file) => {
+                    let _ = POINT_ADMISSION_LOG.set(Mutex::new(file));
+                }
+                Err(e) => eprintln!("Warning: cannot open SNR admission log: {e}"),
+            }
+        }
         FINISH_CURRENT_POINTS.store(true, Ordering::SeqCst);
         interrupted_flag();
     }
@@ -1137,7 +1171,7 @@ impl SimulationRunner {
         for (index, &db) in config.eb_n0_range_db.iter().enumerate() {
             #[cfg(feature = "sim-observability")]
             {
-                stop_at_point_boundary();
+                stop_at_point_boundary(is_interrupted_at_admission(db));
                 if let Some(saved) = completed_checkpoint(config, &hash, index) {
                     points.push(saved);
                     continue;
@@ -1156,7 +1190,7 @@ impl SimulationRunner {
             points.push(point);
         }
         #[cfg(feature = "sim-observability")]
-        stop_at_point_boundary();
+        stop_at_point_boundary(is_interrupted());
         let results = SimulationResults { points };
         if let Some(path) = &config.output_path {
             results.write_to(path);
@@ -2161,7 +2195,7 @@ where
     for (point_idx, &eb_n0_db) in config.eb_n0_range_db.iter().enumerate() {
         #[cfg(feature = "sim-observability")]
         if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
-            stop_at_point_boundary();
+            stop_at_point_boundary(is_interrupted_at_admission(eb_n0_db));
         }
         let cached = existing.get(&format!("{eb_n0_db:.6}"));
         let remaining_snr: Vec<f64> = config.eb_n0_range_db[point_idx + 1..].to_vec();
@@ -2292,7 +2326,7 @@ where
 
     #[cfg(feature = "sim-observability")]
     if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
-        stop_at_point_boundary();
+        stop_at_point_boundary(is_interrupted());
     }
     let results = SimulationResults { points };
     if let Some(ref path) = config.output_path {
@@ -2717,7 +2751,7 @@ impl SimulationRunner {
             // Workers that have not started skip their point; the flag is
             // checked again after all workers return.
             #[cfg(feature = "sim-observability")]
-            if is_interrupted() {
+            if is_interrupted_at_admission(eb_n0_db) {
                 return;
             }
 
