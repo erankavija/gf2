@@ -89,6 +89,7 @@ cell = args['--cell']
 counter = pathlib.Path(__file__ + '.count')
 k = int(counter.read_text()) if counter.exists() else 0
 counter.write_text(str(k + 1))
+if behavior == 'corrupt-second': behavior = 'corrupt' if k == 1 else 'good'
 if behavior == 'ineligible':
     print(json.dumps(dict(cell=cell, ineligible='unsupported field')))
     sys.exit(0)
@@ -819,6 +820,52 @@ fn off_grid_times_the_faster_configuration_whose_first_check_was_slower() {
     assert!(pruning.pruned.is_empty(), "{pruning:?}");
     assert!(unit.medians_ns.contains_key(&ArmName("fq-nmod-ks".into())));
     assert!(unit.medians_ns.contains_key(&ArmName("fq-auto".into())));
+}
+
+#[test]
+fn off_grid_measures_the_margin_for_a_singleton_window() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "far"]);
+    // Only `a` lies within twice the fastest check; its own spread sets the margin.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        ("a", 1) => 105_000,
+        ("a", _) => 100_000,
+        ("far", _) => 250_000,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Spread);
+    assert!((pruning.tie_margin - 0.05).abs() < 1e-9, "{pruning:?}");
+    assert_eq!(pruning.repeated.len(), 1);
+    assert_eq!(pruning.pruned.len(), 1);
+    assert_eq!(pruning.pruned[0].arm.0, "far");
+}
+
+#[test]
+fn off_grid_reference_failing_a_repeated_check_is_not_timed() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut arms = tie_arms(&h, &["next"]);
+    arms.insert(1, h.stub("fast", "corrupt-second", &[1]));
+    // `fast` has the fastest first check, then returns a wrong result.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "fast" => 100_000,
+        "next" => 101_000,
+        _ => 1_000,
+    });
+    assert!(
+        matches!(unit.checks[1].outcome, Check::Mismatch { .. }),
+        "{:?}",
+        unit.checks[1]
+    );
+    assert!(!unit.medians_ns.contains_key(&ArmName("fast".into())));
+    assert_eq!(unit.denominator_arm, Some(ArmName("next".into())));
+    let pruning = unit.pruning.as_ref().unwrap();
+    let fast = pruning.repeated.iter().find(|r| r.arm.0 == "fast").unwrap();
+    assert_eq!(fast.checks, [Duration::from_millis(100)]);
+    assert!(h.events().iter().any(|event| matches!(event,
+        Event::Check { check, .. } if check.arm.0 == "fast"
+            && matches!(check.outcome, Check::Mismatch { .. })
+    )));
 }
 
 #[test]

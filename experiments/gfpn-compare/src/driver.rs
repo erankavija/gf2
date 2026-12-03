@@ -797,7 +797,9 @@ impl ReferencePruning {
         completed: &BTreeSet<(Duration, usize)>,
         repeated: &BTreeMap<usize, Vec<Duration>>,
     ) -> Option<Pruning> {
-        completed.first()?;
+        if repeated.is_empty() {
+            return None;
+        }
         let median_of = |index: usize, elapsed: Duration| {
             repeated
                 .get(&index)
@@ -805,12 +807,14 @@ impl ReferencePruning {
         };
         let ranked: BTreeSet<(Duration, usize)> = completed
             .iter()
+            .filter(|&&(_, index)| checks[index].outcome == Check::Eligible)
             .map(|&(elapsed, index)| (median_of(index, elapsed), index))
             .collect();
         let &(fastest, _) = ranked.first()?;
         let spread = repeated
-            .values()
-            .filter_map(|samples| {
+            .iter()
+            .filter(|&(&index, _)| checks[index].outcome == Check::Eligible)
+            .filter_map(|(_, samples)| {
                 let (min, max) = (samples.iter().min()?, samples.iter().max()?);
                 Some((*max - *min).as_secs_f64() / min.as_secs_f64().max(f64::MIN_POSITIVE))
             })
@@ -872,7 +876,9 @@ impl Engine<'_> {
     }
 
     /// Repeats the check of reference `index` up to `tie_repeats` times, pushing
-    /// each complete check's elapsed time; stops at the unit deadline or a failed check.
+    /// each passing check's elapsed time. Stops at the unit deadline or a check
+    /// timeout, which leave the reference as it is, and returns the outcome of a
+    /// check that fails or does not validate, as a first check would record it.
     #[allow(clippy::too_many_arguments)]
     fn repeat_check(
         &self,
@@ -892,27 +898,36 @@ impl Engine<'_> {
             ChildDeadline,
         ) -> Result<std::result::Result<Measurement, String>>,
         samples: &mut Vec<Duration>,
-    ) {
+    ) -> Option<Check> {
         let variant = &self.variants[index];
         let out = workspace.join(format!("arm-{index}"));
         let gf2_out = workspace.join("arm-0");
         for _ in 0..D12.tie_repeats {
             if self.deadline.unit_deadline_reached(now()) {
-                return;
+                return None;
             }
             let start = now();
             let (deadline, _) = D12.dominance_limit(fastest).deadline(self.deadline, start);
-            let passed = matches!(
-                invoke(variant, cell, fixture, &out, 0, &self.affinity, deadline),
-                Ok(Ok(_))
-            ) && self
-                .validate(cell, fixture, &out, Some(&gf2_out), deadline)
-                .is_ok_and(|check| check == Check::Eligible);
-            if !passed {
-                return;
+            let outcome = match invoke(variant, cell, fixture, &out, 0, &self.affinity, deadline) {
+                Ok(Err(reason)) => Check::ineligible(reason),
+                Err(error) if error.is::<CheckTimeout>() => return None,
+                Err(error) => Check::Failed {
+                    reason: error.to_string(),
+                },
+                Ok(Ok(_)) => match self.validate(cell, fixture, &out, Some(&gf2_out), deadline) {
+                    Ok(check) => check,
+                    Err(error) if error.is::<CheckTimeout>() => return None,
+                    Err(error) => Check::Failed {
+                        reason: error.to_string(),
+                    },
+                },
+            };
+            if outcome != Check::Eligible {
+                return Some(outcome);
             }
             samples.push(now().duration_since(start));
         }
+        None
     }
 
     fn measure_with(
@@ -1101,11 +1116,11 @@ impl Engine<'_> {
                     .filter(|&&(elapsed, _)| elapsed <= window)
                     .copied()
                     .collect();
-                // One reference has no tie to decide.
-                if windowed.len() > 1 {
+                // One passing reference has no tie to decide.
+                if completed_references.len() > 1 {
                     for (elapsed, index) in windowed {
                         let mut samples = vec![elapsed];
-                        self.repeat_check(
+                        let failure = self.repeat_check(
                             index,
                             fastest,
                             cell,
@@ -1115,6 +1130,10 @@ impl Engine<'_> {
                             &mut invoke,
                             &mut samples,
                         );
+                        if let Some(outcome) = failure {
+                            // A reference that fails a repeat is never timed.
+                            unit.checks[index].outcome = outcome;
+                        }
                         repeated.insert(index, samples);
                     }
                 }

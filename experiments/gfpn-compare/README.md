@@ -299,20 +299,25 @@ When no reference passes its check, the driver prints
 The driver records the elapsed wall time of each started reference check,
 including the arm invocation and coefficient validation. Every verified
 reference whose check lies within twice the fastest check is the selection
-window. Each reference in the window, when it holds two or more, is checked
-twice more, so each has three checks, and is ranked by the median of them. The
+window. When two or more references pass, each reference in the window,
+including a window of one, is checked twice more, so each has three checks, and is ranked by the median of them. The
 tie margin is the largest relative range (longest over shortest minus one) of
 those three-check sets, never below a 1 % guard. Every reference whose
 median check lies within `fastest × (1 + margin)` of the fastest median enters
 the timing rounds. A reference outside the margin enters them if its median
 ranks among the three fastest and lies within twice the fastest median. Ties
 use configuration order. Other verified references are `ineligible` with reason
-`pruned` and retain their check times.
+`pruned` and retain their check times. A reference whose repeated check fails or
+does not validate takes the outcome of that result (`failed`, `mismatch` or
+`ineligible`), exactly as a first check would; it is not timed or ranked, and
+its repeats so far stay in the record. A repeat stopped by a deadline or bound
+leaves the reference as it is. With one passing reference nothing is repeated
+and nothing is pruned.
 
 The repeated checks add two check times per windowed reference to a unit. On the
-230 off-grid units of the generality-3 log, 196 units have a window of two or
-more references (mean about ten), which adds an estimated 1,436 s over the
-window (generality-2 log: 1,437 s), at most 113 s for one unit.
+230 off-grid units of the generality-3 log, 202 units have two or more passing
+references, which adds an estimated 1,439 s over the window (generality-2 log:
+1,440 s), at most 113 s for one unit.
 
 An off-grid `unit` record carries `pruning` once a reference passes:
 `tie_margin`, `margin_source` (`spread` or `floor`), `margin_floor`,
