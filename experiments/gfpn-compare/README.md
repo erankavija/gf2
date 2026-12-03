@@ -297,11 +297,36 @@ When no reference passes its check, the driver prints
 `reference-checks=none-completed` and `ratio=none`.
 
 The driver records the elapsed wall time of each started reference check,
-including the arm invocation and coefficient validation. A reference enters the
-timing rounds if its check ranks among the three fastest verified checks and
-took at most twice as long as the fastest verified check. Ties use configuration
-order. Other verified references are `ineligible` with reason `pruned` and
-retain their check times.
+including the arm invocation and coefficient validation. Every verified
+reference whose check lies within twice the fastest check is the selection
+window. When two or more references pass, each reference in the window,
+including a window of one, is checked twice more, so each has three checks, and is ranked by the median of them. The
+tie margin is the largest relative range (longest over shortest minus one) of
+those three-check sets, never below a 1 % guard. Every reference whose
+median check lies within `fastest × (1 + margin)` of the fastest median enters
+the timing rounds. A reference outside the margin enters them if its median
+ranks among the three fastest and lies within twice the fastest median. Ties
+use configuration order. Other verified references are `ineligible` with reason
+`pruned` and retain their check times. A reference whose repeated check fails or
+does not validate takes the outcome of that result (`failed`, `mismatch` or
+`ineligible`), exactly as a first check would; it is not timed or ranked, and
+its repeats so far stay in the record. A repeat stopped by a deadline or bound
+leaves the reference as it is. The margin comes from the references that kept
+two or more checks. When none did, `margin_source` is `unmeasured`: the margin
+spans the selection window, nothing inside twice the fastest check is pruned,
+and the guard sets nothing. `floor` means the measured spreads all lie below
+the guard. With one passing reference nothing is repeated and nothing is pruned.
+
+The repeated checks add two check times per windowed reference to a unit. On the
+230 off-grid units of the generality-3 log, 202 units have two or more passing
+references, which adds an estimated 1,439 s over the window (generality-2 log:
+1,440 s), at most 113 s for one unit.
+
+An off-grid `unit` record carries `pruning` once a reference passes:
+`tie_margin`, `margin_source` (`spread`, `floor` or `unmeasured`), `margin_floor`,
+`fastest_check` (the fastest median), `tie_limit`, `repeated` (each windowed
+reference's `arm`, `checks` with the ranking check first, and `median`) and
+`pruned` (each pruned reference's `arm` and median `check_elapsed`).
 
 The off-grid run uses five paired rounds and prints each gf2 arm's ratio over
 the fastest selected reference median, the reference's name and the completed
@@ -404,7 +429,7 @@ Records are JSON objects with the `event` discriminant, without a schema version
 | `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`. |
 | `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, off-grid gf2 `routes` and off-grid reference `check_elapsed`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, `mismatch` + `location`, or off-grid `not-reached`). A dominated outcome includes `dominance` with `fastest_check`, `bound`, and `output_verified`. Check durations have integer `secs` and `nanos` members. |
 | `sample` | `cell`, `budget`, `sample`: zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, optional applied `workers`. |
-| `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`. |
+| `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`, and off-grid `pruning`. |
 | `reuse` | `cell`, `budget`, `identity`: a completed unit is reused without executing arms. |
 
 `cell` is the serialized grid workload (field, operation, rows, columns, regime);
@@ -434,6 +459,20 @@ check/sample records, which are never reused. Off-grid check events are written
 after selection and before the timing rounds. Per-unit arrays repeat the check
 and sample events so a renderer can read completed units directly. Streaming
 events preserve progress when interruption precedes the unit record.
+
+## Reading the minimum across logs
+
+```sh
+target/release/gfpn-compare minimum LOG...
+```
+
+reads execution logs and prints one tab-separated line per cell and budget:
+the cell, the budget, the smallest reference median in milliseconds over every
+complete unit of every log, the reference configuration that set it
+(`<name>/workers-N/variant-K`) and the log it came from. Equal medians keep the
+earlier log. The command exits nonzero when a log has no `run` record or when
+the reference build identities (`references` of the `run` and `unit` records)
+differ between or within logs, so a minimum never mixes reference builds.
 
 ## Dense reference builds and verification
 

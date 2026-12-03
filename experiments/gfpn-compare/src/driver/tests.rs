@@ -89,6 +89,7 @@ cell = args['--cell']
 counter = pathlib.Path(__file__ + '.count')
 k = int(counter.read_text()) if counter.exists() else 0
 counter.write_text(str(k + 1))
+if behavior == 'corrupt-second': behavior = 'corrupt' if k == 1 else 'good'
 if behavior == 'ineligible':
     print(json.dumps(dict(cell=cell, ineligible='unsupported field')))
     sys.exit(0)
@@ -553,12 +554,12 @@ fn off_grid_doubles_the_provisional_bound_until_a_reference_passes() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
-        h.stub("slow", "sleep-3.3,3.3", &[2]),
-        h.stub("faster-on-retry", "sleep-3.3,1.1", &[4]),
+        h.stub("slow", "sleep-3.3,3.3,3.3,3.3", &[2]),
+        h.stub("faster-on-retry", "sleep-3.3,1.1,1.1,1.1", &[4]),
     ];
     let unit = h.measure_with_deadline(
         arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(14)),
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(20)),
     );
     assert!(unit.complete, "{unit:?}");
     assert_eq!(
@@ -679,33 +680,8 @@ fn off_grid_unit_deadline_distinguishes_interrupted_and_unstarted_checks() {
 }
 
 #[test]
-fn off_grid_timing_uses_both_check_time_selection_limits() {
+fn off_grid_timing_prunes_checks_beyond_twice_the_fastest() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
-    let mut arms = vec![h.stub("gf2", "good", &[1])];
-    for index in 0..4 {
-        arms.push(h.stub(&format!("near-{index}"), "sleep-0.35", &[1]));
-    }
-    let unit = h.measure_with_deadline(
-        arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(15)),
-    );
-    let checks = serde_json::to_value(&unit.checks).unwrap();
-    let mut ranked: Vec<_> = (1..=4).collect();
-    ranked.sort_by_key(|&index| check_elapsed(&checks[index]));
-    assert!(check_elapsed(&checks[ranked[3]]) <= 2 * check_elapsed(&checks[ranked[0]]));
-    let excluded = ranked[3];
-    assert_eq!(checks[excluded]["outcome"]["status"], "ineligible");
-    assert_eq!(checks[excluded]["outcome"]["reason"], "pruned");
-    assert_eq!(completed_rounds(&unit), 5);
-    assert_eq!(unit.samples.len(), 20);
-    assert!(unit
-        .samples
-        .iter()
-        .all(|sample| sample.arm != unit.checks[excluded].arm));
-    assert!(h.events().iter().any(|event| matches!(event,
-        Event::Check { check, .. } if serde_json::to_value(check).unwrap() == checks[excluded]
-    )));
-
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("too-far", "sleep-2", &[1]),
@@ -722,6 +698,449 @@ fn off_grid_timing_uses_both_check_time_selection_limits() {
     assert_eq!(completed_rounds(&unit), 5);
     assert_eq!(unit.samples.len(), 10);
     assert!(unit.samples.iter().all(|sample| sample.arm.0 != "too-far"));
+}
+
+/// Runs one off-grid unit whose check calls take the scripted durations; the
+/// k-th check call of an arm takes `script(arm, k)` microseconds; 0 is a check timeout.
+fn off_grid_unit_with_checks(
+    h: &mut Harness,
+    variants: Vec<Variant>,
+    script: impl Fn(&str, usize) -> u64,
+) -> Unit {
+    let clock = std::cell::Cell::new(Instant::now());
+    let mut calls: BTreeMap<String, usize> = BTreeMap::new();
+    Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Window,
+        deadline: ChildDeadline::Wall(clock.get() + Duration::from_secs(600)),
+        minimum_ms: 0,
+    }
+    .measure_with(
+        h.cell,
+        Budget::OneCore,
+        &h.fixture,
+        h.root.path(),
+        || clock.get(),
+        |variant, cell, fixture, out, minimum, cpus, deadline| {
+            let elapsed = match deadline {
+                ChildDeadline::OffGridCheck(end) => {
+                    let call = calls.entry(variant.name.0.clone()).or_default();
+                    *call += 1;
+                    let micros = script(&variant.name.0, *call - 1);
+                    if micros == 0 {
+                        clock.set(end);
+                        return Err(CheckTimeout::Running.into());
+                    }
+                    Duration::from_micros(micros)
+                }
+                _ => Duration::from_millis(1),
+            };
+            clock.set(clock.get() + elapsed);
+            invoke(
+                variant,
+                cell,
+                fixture,
+                out,
+                minimum,
+                cpus,
+                ChildDeadline::FromStub,
+            )
+        },
+    )
+    .unwrap()
+}
+
+fn tie_arms(h: &Harness, names: &[&str]) -> Vec<Variant> {
+    std::iter::once("gf2")
+        .chain(names.iter().copied())
+        .map(|name| h.stub(name, "good", &[1]))
+        .collect()
+}
+
+#[test]
+fn off_grid_times_every_reference_tied_with_the_fastest_check() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "c", "d"]);
+    // Four checks within the 1 % floor of 100 ms; the rank cap alone kept three.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "a" => 100_000,
+        "b" => 100_500,
+        "c" => 100_900,
+        "d" => 100_200,
+        _ => 1_000,
+    });
+    let timed: BTreeSet<_> = unit.medians_ns.keys().map(|arm| arm.0.as_str()).collect();
+    assert_eq!(timed, BTreeSet::from(["gf2", "a", "b", "c", "d"]));
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert!(pruning.pruned.is_empty());
+    assert_eq!(pruning.margin_source, MarginSource::Floor);
+    assert_eq!(pruning.tie_limit, Duration::from_millis(101));
+}
+
+#[test]
+fn off_grid_margin_follows_the_spread_of_repeated_checks() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "c", "d", "e"]);
+    // The fastest arm's repeated checks span 10 %, so 108 ms ties and 120 ms does not.
+    // Every reference within twice the fastest check is repeated.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        ("a", 1) => 110_000,
+        ("a", _) => 100_000,
+        ("b" | "c" | "d", _) => 108_000,
+        ("e", _) => 120_000,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert!((pruning.tie_margin - 0.10).abs() < 1e-9, "{pruning:?}");
+    assert_eq!(pruning.margin_source, MarginSource::Spread);
+    let a = pruning.repeated.iter().find(|r| r.arm.0 == "a").unwrap();
+    assert_eq!(a.checks, [100, 110, 100].map(Duration::from_millis));
+    assert_eq!(pruning.repeated.len(), 5);
+    assert_eq!(pruning.tie_limit, Duration::from_millis(110));
+    assert!(unit.medians_ns.contains_key(&ArmName("d".into())));
+    assert!(!unit.medians_ns.contains_key(&ArmName("e".into())));
+}
+
+#[test]
+fn off_grid_times_the_faster_configuration_whose_first_check_was_slower() {
+    // Replays 31^6/gemm/64x64 core-set of generality-3: equal true check times,
+    // the faster configuration's single first check 4.5 % above the fastest and
+    // repeated checks jittering by 4 %.
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["fq-auto", "fq-nmod-ks"]);
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        ("fq-auto", 0) => 100_000,
+        ("fq-auto", 1) => 104_000,
+        ("fq-auto", _) => 96_000,
+        ("fq-nmod-ks", 0) => 104_500,
+        ("fq-nmod-ks", 1) => 96_000,
+        ("fq-nmod-ks", _) => 104_000,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Spread);
+    assert!(pruning.pruned.is_empty(), "{pruning:?}");
+    assert!(unit.medians_ns.contains_key(&ArmName("fq-nmod-ks".into())));
+    assert!(unit.medians_ns.contains_key(&ArmName("fq-auto".into())));
+}
+
+#[test]
+fn off_grid_measures_the_margin_for_a_singleton_window() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "far"]);
+    // Only `a` lies within twice the fastest check; its own spread sets the margin.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        ("a", 1) => 105_000,
+        ("a", _) => 100_000,
+        ("far", _) => 250_000,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Spread);
+    assert!((pruning.tie_margin - 0.05).abs() < 1e-9, "{pruning:?}");
+    assert_eq!(pruning.repeated.len(), 1);
+    assert_eq!(pruning.pruned.len(), 1);
+    assert_eq!(pruning.pruned[0].arm.0, "far");
+}
+
+#[test]
+fn off_grid_reference_failing_a_repeated_check_is_not_timed() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut arms = tie_arms(&h, &["next"]);
+    arms.insert(1, h.stub("fast", "corrupt-second", &[1]));
+    // `fast` has the fastest first check, then returns a wrong result.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "fast" => 100_000,
+        "next" => 101_000,
+        _ => 1_000,
+    });
+    assert!(
+        matches!(unit.checks[1].outcome, Check::Mismatch { .. }),
+        "{:?}",
+        unit.checks[1]
+    );
+    assert!(!unit.medians_ns.contains_key(&ArmName("fast".into())));
+    assert_eq!(unit.denominator_arm, Some(ArmName("next".into())));
+    let pruning = unit.pruning.as_ref().unwrap();
+    let fast = pruning.repeated.iter().find(|r| r.arm.0 == "fast").unwrap();
+    assert_eq!(fast.checks, [Duration::from_millis(100)]);
+    assert!(h.events().iter().any(|event| matches!(event,
+        Event::Check { check, .. } if check.arm.0 == "fast"
+            && matches!(check.outcome, Check::Mismatch { .. })
+    )));
+}
+
+#[test]
+fn off_grid_without_a_measured_spread_times_the_whole_window() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "far"]);
+    // Every repeat times out, so no reference holds two checks. The window ties
+    // although `b` is 50 % above `a`; only `far` lies beyond twice the fastest.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        (_, 1..) => 0,
+        ("a", _) => 100_000,
+        ("b", _) => 150_000,
+        ("far", _) => 250_000,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Unmeasured);
+    assert!(unit.medians_ns.contains_key(&ArmName("a".into())));
+    assert!(unit.medians_ns.contains_key(&ArmName("b".into())));
+    assert!(!unit.medians_ns.contains_key(&ArmName("far".into())));
+    assert_eq!(pruning.pruned.len(), 1);
+}
+
+#[test]
+fn off_grid_one_measured_reference_sets_the_margin_for_cut_short_ones() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "c", "d"]);
+    // `a` is repeated (6 % spread); `b`, `c` and `d` are cut short and keep one check.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        ("a", 1) => 106_000,
+        ("a", _) => 100_000,
+        ("b", 0) => 105_000,
+        ("c", 0) => 106_000,
+        ("d", 0) => 150_000,
+        (_, 1..) => 0,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Spread);
+    assert!((pruning.tie_margin - 0.06).abs() < 1e-9, "{pruning:?}");
+    for timed in ["a", "b", "c"] {
+        assert!(
+            unit.medians_ns.contains_key(&ArmName(timed.into())),
+            "{timed}"
+        );
+    }
+    assert_eq!(pruning.pruned.len(), 1);
+    assert_eq!(pruning.pruned[0].arm.0, "d");
+}
+
+#[test]
+fn off_grid_identical_repeats_leave_the_floor_as_the_recorded_guard() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b"]);
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "a" => 100_000,
+        "b" => 100_500,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Floor);
+    assert!(pruning.repeated.iter().all(|r| r.checks.len() == 3));
+}
+
+#[test]
+fn off_grid_window_failing_its_repeats_times_the_survivors_unpruned() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut arms = tie_arms(&h, &["c", "d"]);
+    arms.insert(1, h.stub("a", "corrupt-second", &[1]));
+    arms.insert(2, h.stub("b", "corrupt-second", &[1]));
+    // `a` and `b` fill the window and fail their repeats; `c` and `d` lie beyond
+    // twice the fastest first check, so nothing measured them. Both are timed.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "a" => 100_000,
+        "b" => 101_000,
+        "c" => 250_000,
+        "d" => 300_000,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Unmeasured);
+    assert!(pruning.pruned.is_empty(), "{pruning:?}");
+    assert!(unit.medians_ns.contains_key(&ArmName("c".into())));
+    assert!(unit.medians_ns.contains_key(&ArmName("d".into())));
+    assert!(!unit.medians_ns.contains_key(&ArmName("a".into())));
+}
+
+#[test]
+fn off_grid_records_each_pruned_reference_outside_the_margin() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "far"]);
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "a" => 100_000,
+        "b" => 100_500,
+        "far" => 250_000,
+        _ => 1_000,
+    });
+    assert!(unit.medians_ns.contains_key(&ArmName("b".into())));
+    assert!(!unit.medians_ns.contains_key(&ArmName("far".into())));
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.tie_margin, D12.tie_floor);
+    assert_eq!(pruning.margin_source, MarginSource::Floor);
+    assert_eq!(pruning.fastest_check, Duration::from_millis(100));
+    assert_eq!(pruning.tie_limit, Duration::from_millis(101));
+    // Outside twice the fastest check, so never repeated.
+    assert_eq!(pruning.repeated.len(), 2);
+    assert_eq!(pruning.pruned.len(), 1);
+    assert_eq!(pruning.pruned[0].arm.0, "far");
+    assert_eq!(pruning.pruned[0].check_elapsed, Duration::from_millis(250));
+    let record = serde_json::to_value(&unit).unwrap();
+    assert_eq!(record["pruning"]["pruned"][0]["arm"], "far");
+    assert_eq!(
+        unit.checks[3].outcome,
+        Check::ineligible("pruned"),
+        "the check record keeps the pruned outcome"
+    );
+}
+
+fn reference_identity(tag: &[u8]) -> ReferenceIdentity {
+    ReferenceIdentity {
+        executable: BinaryIdentity {
+            sha256: Some(Sha256Digest::of(tag)),
+        },
+        libraries: vec![],
+    }
+}
+
+/// Writes a log with one run record and one complete unit per median list.
+fn write_minimum_log(
+    h: &Harness,
+    name: &str,
+    build: &[u8],
+    units: &[(Budget, &[(&str, f64)])],
+) -> PathBuf {
+    let path = h.root.path().join(name);
+    let mut identity = h.identity.clone();
+    identity.references = ["flint", "ntl"]
+        .map(|arm| (ArmName(arm.into()), reference_identity(build)))
+        .into();
+    let mut log = ExecutionLog::open(&path).unwrap();
+    log.append(&Event::Run {
+        snapshot: Snapshot::parse(name.replace('.', "-")).unwrap(),
+        mode: Mode::Window,
+        budgets: Budget::ALL.to_vec(),
+        deadline_s: 1,
+        run: Box::new(
+            RunRecord::observe(
+                &RepositoryRoot::containing(Path::new(".")).unwrap(),
+                Sha256Digest::of(b"config"),
+                1,
+                RngIdentity {
+                    algorithm: RngAlgorithm::SplitMix64,
+                    version: "test".into(),
+                },
+            )
+            .unwrap(),
+        ),
+        identity: identity.clone(),
+        configuration: serde_json::Value::Null,
+    })
+    .unwrap();
+    for &(budget, medians) in units {
+        log.append(&Event::Unit {
+            unit: Box::new(Unit {
+                cell: h.cell,
+                budget,
+                identity: identity.clone(),
+                checks: vec![],
+                samples: vec![],
+                medians_ns: medians
+                    .iter()
+                    .map(|&(arm, ns)| (ArmName(arm.into()), ns))
+                    .collect(),
+                denominator_arm: None,
+                denominator_kind: DenominatorKind::Native,
+                ratio: None,
+                failure: None,
+                complete: true,
+                pruning: None,
+            }),
+        })
+        .unwrap();
+    }
+    path
+}
+
+#[test]
+fn minimum_reading_reports_the_smallest_reference_median_with_its_source() {
+    let h = Harness::new(Operation::Gemm);
+    let first = write_minimum_log(
+        &h,
+        "first.jsonl",
+        b"build",
+        &[
+            (
+                Budget::CoreSet,
+                &[
+                    ("gf2", 10.),
+                    ("flint/workers-1/variant-0", 30.),
+                    ("ntl/workers-1/variant-1", 25.),
+                ],
+            ),
+            (
+                Budget::OneCore,
+                &[("gf2", 1.), ("flint/workers-1/variant-0", 90.)],
+            ),
+        ],
+    );
+    let second = write_minimum_log(
+        &h,
+        "second.jsonl",
+        b"build",
+        &[(
+            Budget::CoreSet,
+            &[
+                ("gf2", 2.),
+                ("flint/workers-6/variant-1", 20.),
+                ("ntl/workers-1/variant-1", 25.),
+            ],
+        )],
+    );
+    let minima = minimum::minima(&[first.clone(), second.clone()]).unwrap();
+    let got: Vec<_> = minima
+        .iter()
+        .map(|m| (m.budget, m.median_ns, m.arm.0.as_str(), &m.log))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Budget::OneCore, 90., "flint/workers-1/variant-0", &first),
+            (Budget::CoreSet, 20., "flint/workers-6/variant-1", &second),
+        ]
+    );
+}
+
+#[test]
+fn minimum_reading_refuses_logs_with_different_reference_builds() {
+    let h = Harness::new(Operation::Gemm);
+    let units: &[(Budget, &[(&str, f64)])] =
+        &[(Budget::CoreSet, &[("flint/workers-1/variant-0", 3.)])];
+    let old = write_minimum_log(&h, "old.jsonl", b"build-1", units);
+    let new = write_minimum_log(&h, "new.jsonl", b"build-2", units);
+    let error = minimum::minima(&[old, new]).unwrap_err().to_string();
+    assert!(error.contains("reference build identities"), "{error}");
+}
+
+#[test]
+fn unit_records_without_pruning_still_parse_and_reuse_requires_equal_identity() {
+    let h = Harness::new(Operation::Gemm);
+    let path = write_minimum_log(
+        &h,
+        "old.jsonl",
+        b"build",
+        &[(Budget::CoreSet, &[("gf2", 1.)])],
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("pruning"),
+        "absent pruning is not serialized"
+    );
+    let events: Vec<Event> = ExecutionLog::read(&path).unwrap();
+    let mut other = h.identity.clone();
+    assert!(reusable(&events, h.cell, Budget::CoreSet, &other).is_none());
+    let Event::Unit { unit } = &events[1] else {
+        panic!("unit record expected")
+    };
+    other = unit.identity.clone();
+    assert!(reusable(&events, h.cell, Budget::CoreSet, &other).is_some());
+    other.driver_sha256 = Sha256Digest::of(b"another driver");
+    assert!(reusable(&events, h.cell, Budget::CoreSet, &other).is_none());
 }
 
 #[test]
