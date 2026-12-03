@@ -325,6 +325,44 @@ loaded host is recorded with its load and void. The row stops, listing
 the cells that remain, when every attempt of a cell met a loaded host
 or at `GF2_TRIPLES_ROW_MAX_MIN`.
 
+#### Extended-budget result rows
+
+Rows `r2` and `r3` of `build-triples.tsv` apply the ruling in
+@/issue/89934c1b and DEC-02 in @/issue/3d593744. Their fifth column
+names the dense operations. The row launcher uses
+`reference-window.py --dense-list --include-expired` to print the
+driver commands for the reference expiry exclusions. A `dec-02:`
+selection uses those exclusions. Each build gets a call with a 600 s
+budget. When it completes the first call, the runner collects four
+more calls at the same budget. The explicit NTL GF(2^32) selections
+run all five calls at 600 s per call. All calls of a build on a cell
+run in one container.
+
+Each cell attempt runs the pinned build once, then its candidates in
+row order. All builds share the triple runner's quiet-host wait and
+start and end load checks. A load void retries the entire cell, up to
+three attempts per window invocation. The extended rows use one pinned
+arm, so their validity uses the host checks alone. A quiet-host expiry
+counts as a completed outcome for that build, and the runner continues
+to the next build or cell.
+
+Each row keeps its own folder under `$GF2_EXT_ROOT/3d593744/rows`.
+The input manifest pins the host, runner and row selection, plus the
+digests of `images.txt` and `SHA256SUMS` that pin the image IDs and
+staged drivers. The saved job list stores the prepared commands and
+seeds. A deadline stop lists the remaining cells and exits 3. Invoking
+the same row resumes those cells under the same pins, using its
+append-only JSON Lines log.
+
+The log records `library`, `cell`, `cpu`, `rule`, the per-call
+`budget_s`, and the `attempt` number. It records `start` and `end`
+timestamps, the `load1_start` and `load1_end` readings, and any build
+processes at those checks. The `builds` map gives each build's
+`status` (`timed` or `expired`) and `times_ns` in call order,
+with `null` for an expiry. A build has a `median_ns` when all five
+calls complete. The attempt's `void` or `error` field, when
+present, makes its outcomes ineligible for the result table.
+
 ## Gate coverage
 
 `cargo-ci` validates neither the container build nor the harness

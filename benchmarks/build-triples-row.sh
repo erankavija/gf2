@@ -10,7 +10,8 @@
 #      candidate is excluded; LinBox has no rectangular cells and is left out of the selection);
 #   2. the dense seed probes, through --dense-list limited to the row's cells;
 #   3. the job list, then build-triples.py run on CPU 10 with this launcher on CPU 11.
-# Output goes to "$GF2_EXT_ROOT/3d593744/rows/ROW-UTC". GF2_TRIPLES_ROW_MAX_MIN (default 115)
+# Triple output goes to "$GF2_EXT_ROOT/3d593744/rows/ROW-UTC". Extended rows resume in
+# "$GF2_EXT_ROOT/3d593744/rows/ROW". GF2_TRIPLES_ROW_MAX_MIN (default 115)
 # stops the triples before a new attempt once that many minutes have passed since the row began.
 # Each attempt waits at most 10 min for a quiet host; one started on a loaded host is void, and a
 # cell whose every attempt met a loaded host ends the row. A stopped row exits 3 and lists the
@@ -23,53 +24,88 @@ inputs="$GF2_EXT_ROOT/3d593744"
 spec="$here/build-triples.tsv"
 triples="$here/build-triples.py"
 
-if [[ ${1:-} != --measure ]]; then
+if [[ ${1:-} == --measure ]]; then
+  row=${2:?row}
+else
   row=${1:?usage: build-triples-row.sh ROW}
-  python3 -I "$triples" selectors "$spec" "$row" > /dev/null
+fi
+mode=$(python3 -I "$triples" mode "$spec" "$row")
+labels=(default)
+while read -r label; do
+  labels+=("$label")
+done < <(awk -F'\t' -v r="$row" '$1 == r && $2 != "default" {print $2}' "$spec" | sort -u)
+image_for() { awk -v l="$1" '$1 == l {print $2}' "$inputs/images.txt"; }
+
+if [[ ${1:-} != --measure ]]; then
   (cd "$inputs" && sha256sum --quiet -c SHA256SUMS)
-  labels=" default $(awk -F'\t' -v r="$row" '$1 == r {print $2}' "$spec" | sort -u | tr '\n' ' ')"
-  while read -r label id; do
-    [[ $labels == *" $label "* ]] || continue
-    podman image exists "$id" || { echo "build-triples-row: image $id of $label is missing" >&2; exit 2; }
-  done < "$inputs/images.txt"
+  for label in "${labels[@]}"; do
+    id=$(image_for "$label")
+    if [[ -z $id ]] || ! podman image exists "$id"; then
+      echo "build-triples-row: pinned image for $label is unavailable: $id" >&2
+      exit 2
+    fi
+  done
   exec "$root/$(lookup ccx1-bench-flock.sh)" bash "${BASH_SOURCE[0]}" --measure "$row"
 fi
 
-row=${2:?row}
 harness="$root/$(lookup reference-window.py)"
-out="$inputs/rows/$row-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$out"
 stop=$(( $(date +%s) + ${GF2_TRIPLES_ROW_MAX_MIN:-115} * 60 ))
-log() { echo "$(date -u +%FT%TZ) $* load=$(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$out/row.log"; }
-read -r -a sel <<<"$(python3 -I "$triples" selectors "$spec" "$row" | tr '\n' ' ')"
-check=()
-for ((i = 0; i < ${#sel[@]}; i += 2)); do
-  [[ ${sel[i+1]} == linbox:* ]] || check+=("${sel[i]}" "${sel[i+1]}")
-done
-log "row $row start cpus=$(taskset -pc $$ | sed 's/.*: //') selectors=${sel[*]}"
-excluded=" "
-for label in default $(awk -F'\t' -v r="$row" '$1 == r {print $2}' "$spec" | sort -u); do
-  image=$(awk -v l="$label" '$1 == l {print $2}' "$inputs/images.txt")
-  log "check $label start"
-  set +e
-  timeout 1800 python3 "$harness" --staged "$inputs/stage/$label" --image "$image" --check "${check[@]}" \
-    > "$out/check-$label.txt" 2> "$out/check-$label.err"
-  rc=$?
-  set -e
-  log "check $label rc=$rc"
-  if (( rc != 0 )); then
-    [[ $label == default ]] && exit 1
-    excluded+="$label "
-    log "check $label failed, excluded"
+listing_options=()
+if [[ $mode == extended ]]; then
+  out="$inputs/rows/$row"
+  mkdir -p "$out"
+  {
+    hostname
+    (cd "$inputs" && sha256sum SHA256SUMS images.txt)
+    (cd "$here" && sha256sum build-triples.py build-triples-row.sh reference-window.py)
+    awk -F'\t' -v r="$row" '$1 == r' "$spec"
+  } > "$out/inputs.tmp"
+  if [[ -f $out/inputs.txt ]]; then
+    if ! cmp -s "$out/inputs.tmp" "$out/inputs.txt"; then
+      echo "build-triples-row: $row campaign inputs changed" >&2
+      exit 2
+    fi
+    rm "$out/inputs.tmp"
+  else
+    mv "$out/inputs.tmp" "$out/inputs.txt"
   fi
-done
-image=$(awk '$1 == "default" {print $2}' "$inputs/images.txt")
-log "dense-list start"
-timeout 2400 python3 "$harness" --staged "$inputs/stage/default" --image "$image" --dense-list "${sel[@]}" \
-  > "$out/dense.txt" 2> "$out/dense.err"
-log "dense-list done"
-python3 -I "$triples" jobs "$spec" "$row" "$inputs/plan/rect-list.txt" "$out/dense.txt" \
-  | awk -F'\t' -v x="$excluded" 'index(x, " " $1 " ") == 0' > "$out/jobs.tsv"
+  listing_options=(--include-expired --budget 600)
+else
+  out="$inputs/rows/$row-$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$out"
+fi
+log() { echo "$(date -u +%FT%TZ) $* load=$(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$out/row.log"; }
+log "row $row start cpus=$(taskset -pc $$ | sed 's/.*: //')"
+if [[ $mode != extended || ! -f $out/jobs.tsv ]]; then
+  read -r -a sel <<<"$(python3 -I "$triples" selectors "$spec" "$row" | tr '\n' ' ')"
+  check=()
+  for ((i = 0; i < ${#sel[@]}; i += 2)); do
+    [[ ${sel[i+1]} == linbox:* ]] || check+=("${sel[i]}" "${sel[i+1]}")
+  done
+  log "qualification selectors=${sel[*]}"
+  excluded=" "
+  for label in "${labels[@]}"; do
+    image=$(image_for "$label")
+    log "check $label start image=$image"
+    rc=0
+    timeout 1800 python3 "$harness" --staged "$inputs/stage/$label" --image "$image" --check "${check[@]}" \
+      > "$out/check-$label.txt" 2> "$out/check-$label.err" || rc=$?
+    log "check $label rc=$rc"
+    if (( rc != 0 )); then
+      [[ $label == default || $mode == extended ]] && exit 1
+      excluded+="$label "
+      log "check $label failed, excluded"
+    fi
+  done
+  read -r -a sel <<<"$(python3 -I "$triples" selectors "$spec" "$row" --dense | tr '\n' ' ')"
+  log "dense-list start selectors=${sel[*]}"
+  timeout 2400 python3 "$harness" --staged "$inputs/stage/default" --image "$(image_for default)" \
+    --dense-list "${listing_options[@]}" "${sel[@]}" > "$out/dense.txt" 2> "$out/dense.err"
+  log "dense-list done"
+  python3 -I "$triples" jobs "$spec" "$row" "$inputs/plan/rect-list.txt" "$out/dense.txt" \
+    | awk -F'\t' -v x="$excluded" 'index(x, " " $1 " ") == 0' > "$out/jobs.tmp"
+  mv "$out/jobs.tmp" "$out/jobs.tsv"
+fi
 log "jobs $(wc -l < "$out/jobs.tsv")"
 log "triples start cpu=10 launcher=11"
 set +e
