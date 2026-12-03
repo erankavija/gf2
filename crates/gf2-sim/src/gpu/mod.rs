@@ -87,7 +87,9 @@ mod imp {
     ///
     /// The dispatcher is owned by the orchestrator thread: its
     /// [`StageScratch`] embeds a `Send`-only `PinnedHostBuffer`, so
-    /// `HipDispatcher` is `Send` but not `Sync`. The stream pool is `Sync`; the
+    /// `HipDispatcher` is `Send` but not `Sync`. The stream pool is `Sync` on the
+    /// basis stated for `HipStream` (a vendor thread-safety statement for
+    /// `hipStreamQuery` only; @/issue/9c7e6369). The
     /// orchestrator borrows it via [`streams`](HipDispatcher::streams) and
     /// workers call `acquire` / `acquire_idle` on the shared `&HipStreamPool`.
     pub struct HipDispatcher {
