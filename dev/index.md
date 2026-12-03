@@ -106,9 +106,10 @@ alone or joins a batch.
 5. `scripts/tracker-snapshot` records the merge-time store.
 6. The `landed` gate verifies that for each executed-command gate, `main`
    reaches a commit for which its verdict counts. It then judges the
-   committed Lean extraction over the landing: from `main` before the
-   landing to the commit of `main`'s first-parent history that brought the
-   issue's newest commit.
+   committed Lean extraction over the landing update in `main`'s local
+   reflog. The range runs from the previous tip to the merge commit for a
+   single landing. Without the reflog entry, the first-parent commit that
+   brought the issue's newest commit supplies the range's end.
 7. `scripts/tracker-env scripts/sweep-verdict-pins` removes the pins of
    terminal issues. An issue that stays open for evidence retains its pins.
 8. `scripts/tracker-snapshot` records the `landed` verdict.
@@ -137,9 +138,11 @@ other issues through its declared inputs, and a review counts by the issue's
 commits. When `scripts/check-landing <issue> <integration-tip>` passes for
 every issue and `main` has not moved, `main` fast-forwards to the
 integration tip in one update, so its tip always holds a gated tree; the
-merge commits below the tip are gated through it. Steps 5 to 8 follow for
-each issue. A batch whose build fails lands its failing issue alone and
-batches the rest.
+merge commits below the tip are gated through it. In step 6 every issue in
+the batch uses that same update, from pre-batch `main` to the gated
+integration tip, to judge the committed Lean extraction. Steps 5 to 8
+follow for each issue. A batch whose build fails lands its failing issue
+alone and batches the rest.
 
 A store-sourced projection, such as the invariant list in `AGENTS.md`
 rendered from `.jit/invariants.toml`, lands in this order: the tracked copy

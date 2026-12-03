@@ -15,7 +15,7 @@ from landing_gates_fixture import (
     DEFINITIONS, ISSUE, SOURCE_ISSUE, Harness, LeanRepository, attested, builtin, errored, executed, expect,
     expect_status, fixture,
     gates_toml, latest, not_run, report, reply, reused, run_id)
-from landing_gates import GitError, RunStatus, require_git_version
+from landing_gates import GitError, LEAN_CHECK, RunStatus, require_git_version
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landing")
 SWEEP = os.path.join(os.path.dirname(SCRIPT), "sweep-verdict-pins")
@@ -443,11 +443,25 @@ def lean_cases(lean):
     expect_status("stale extraction", lean.check(calls, short, stale), 1,
                   "lean extraction: failed", "Committed Lean extraction differs", core,
                   "check-landing: refused: the lean extraction failed", absent=(SUCCESS,))
+    os.remove(os.path.join(h.repo, LEAN_CHECK))
+    expect_status("extraction script deleted from checkout", lean.check(calls, short, stale), 1,
+                  "lean extraction: failed", f"differs from {stale} at {LEAN_CHECK}",
+                  absent=(SUCCESS,))
+    absent = h.commit({}, message=f"fix(jit:{short}): remove extraction script")
+    expect_status("extraction script absent from revision", lean.check(calls, short, absent), 0,
+                  "lean extraction: no extraction", SUCCESS)
     fresh = lean.change(core, f"fix(jit:{short}): regenerated", True, parent=lean.base)
     expect_status("regenerated extraction", lean.check(calls, short, fresh), 0, SUCCESS,
                   "lean extraction: fresh", core)
+    expect_status("revision without script, checkout with script", lean.check(calls, short, absent), 0,
+                  "lean extraction: no extraction", SUCCESS)
     expect_status("checkout differs from the revision", lean.check(calls, short, stale), 1,
                   f"differs from {stale} at", absent=(SUCCESS,))
+    with open(os.path.join(h.repo, LEAN_CHECK), "w") as script:
+        script.write("exit 77\n")
+    expect_status("extraction script modified in checkout", lean.check(calls, short, fresh), 1,
+                  f"differs from {fresh} at {LEAN_CHECK}", absent=("--inputs exited", SUCCESS))
+    h.git("restore", "--", LEAN_CHECK)
     expect_status("refused verdicts skip the extraction",
                   lean.check(fixture({"att": attested(3, RunStatus.FAILED)}), short, fresh), 1,
                   "lean extraction: not judged", absent=(SUCCESS,))

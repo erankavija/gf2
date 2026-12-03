@@ -188,8 +188,8 @@ def reply(data, rc=0):
     return {"out": json.dumps(data, indent=2) + "\n", "rc": rc}
 
 
-def fixture(runs, history=None, ref=ISSUE[:8], state="ready"):
-    """Calls for an issue, shown as `ref`, requiring the gates in `runs`.
+def fixture(runs, history=None, ref=None, state="ready", *, issue_id=ISSUE):
+    """Calls for `issue_id`, shown as `ref` or its short ID, with gates `runs`.
 
     `runs` maps a gate key to its latest run, or to None for a reply that
     lists no entry; the `landed` gate's run is absent, so a script that
@@ -197,7 +197,7 @@ def fixture(runs, history=None, ref=ISSUE[:8], state="ready"):
     newest first.
     """
     issue = {
-        "assignee": None, "id": ISSUE, "short_id": ISSUE[:8], "state": state,
+        "assignee": None, "id": issue_id, "short_id": issue_id[:8], "state": state,
         "title": "t", "description": "d", "labels": [], "dependencies": [],
         "gates": [
             {"exit_code": r.get("exit_code"), "key": k,
@@ -206,11 +206,13 @@ def fixture(runs, history=None, ref=ISSUE[:8], state="ready"):
             for k, r in ((k, r or {}) for k, r in runs.items())
         ],
     }
+    if ref is None:
+        ref = issue_id[:8]
     calls = {f"issue show {ref} --json": reply(issue)}
     for key, run in runs.items():
         if parse_gate_key(key).kind is GateKeyKind.LANDED:
             continue
-        calls[f"gate status {ISSUE} {key} --json"] = latest(run)
+        calls[f"gate status {issue_id} {key} --json"] = latest(run)
     for key, results in (history or {}).items():
         calls[f"gate status {SOURCE_ISSUE} --all --gate {key} --json"] = reply(
             envelope(results, SOURCE_ISSUE))

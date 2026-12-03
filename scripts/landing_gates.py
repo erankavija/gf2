@@ -613,10 +613,11 @@ def parent_or_empty(commit):
 def landing_commit(short_id, ref):
     """Returns (landing, base) for the issue's commits on `ref`, or (None, None).
 
-    `landing` is the commit of the first-parent history of `ref` that brought
-    the newest commit of scope `jit:<short_id>`; the range base..landing holds
-    everything that landing brought: the merge's first parent for a merge,
-    otherwise the parent of the oldest issue commit.
+    The local reflog identifies the update that brought the newest issue
+    commit. A batch's update spans its intermediate merges and ends at the
+    integration tip. Without that reflog entry, use the first-parent commit
+    that brought the newest issue commit, with its first parent as the base
+    for a merge or the parent of the oldest issue commit for a linear landing.
     """
     commits = issue_commits(short_id, ref)
     if not commits:
@@ -626,9 +627,23 @@ def landing_commit(short_id, ref):
     landing = newest
     if later and parent_or_empty(later[-1]) != newest:
         landing = later[-1]
+    containing_issue = {*later, landing}
+    updates = _git_lines("reflog", "show", "--format=%H", ref)
+    parent = parent_or_empty(landing)
+    for tip, base in zip(updates, updates[1:]):
+        if (tip in containing_issue and base not in containing_issue
+                and parent != EMPTY_TREE and is_ancestor(base, parent)):
+            return tip, base
     if _git_lines("rev-list", "--no-walk", "--merges", landing):
-        return landing, parent_or_empty(landing)
+        return landing, parent
     return landing, parent_or_empty(commits[0])
+
+
+def _checkout_differences(commit, specs):
+    return sorted(set(
+        _git_paths("diff", "--name-only", "--no-renames", "HEAD", commit, "--", *specs)
+        + _git_paths("diff", "--name-only", "--no-renames", commit, "--", *specs)
+        + _git_paths("ls-files", "--others", "--exclude-standard", "--", *specs)))
 
 
 def judge_extraction(base, commit):
@@ -638,12 +653,18 @@ def judge_extraction(base, commit):
     When the range changes a path that `scripts/verify-lean.sh --inputs`
     lists, the freshness test runs in the current checkout, whose HEAD and
     working tree must equal `commit` at those paths; it fails while the
-    committed extraction is stale or a Lean tool is missing.
+    committed extraction is stale or a Lean tool is missing. The checkout
+    must match the revision's script before running it to list inputs.
     """
+    if not _git_paths("ls-tree", "--full-tree", "--name-only", commit, "--", LEAN_CHECK):
+        return True, ExtractionLabel.ABSENT, f"{commit} holds no {LEAN_CHECK}"
     top = _git_lines("rev-parse", "--show-toplevel")[0]
     script = os.path.join(top, LEAN_CHECK)
-    if not os.path.isfile(script):
-        return True, ExtractionLabel.ABSENT, f"the checkout holds no {LEAN_CHECK}"
+    checkout_differs = f"the checkout {top} differs from {commit} at"
+    checkout_hint = f"run the check from a checkout of {commit}"
+    script_spec = f":(top,literal){LEAN_CHECK}"
+    if not os.path.isfile(script) or _checkout_differences(commit, [script_spec]):
+        return False, ExtractionLabel.FAILED, f"{checkout_differs} {LEAN_CHECK}; {checkout_hint}"
     status, out, err = run(["bash", script, "--inputs"])
     if status != 0:
         return False, ExtractionLabel.FAILED, (
@@ -652,14 +673,11 @@ def judge_extraction(base, commit):
     changed = _git_paths("diff", "--name-only", "--no-renames", base, commit, "--", *specs)
     if not changed:
         return True, ExtractionLabel.UNCHANGED, f"{base}..{commit} changes no extraction input"
-    differing = sorted(set(
-        _git_paths("diff", "--name-only", "--no-renames", "HEAD", commit, "--", *specs)
-        + _git_paths("diff", "--name-only", "--no-renames", commit, "--", *specs)
-        + _git_paths("ls-files", "--others", "--exclude-standard", "--", *specs)))
+    differing = _checkout_differences(commit, specs)
     if differing:
         return False, ExtractionLabel.FAILED, (
-            f"changed inputs: {_shown(changed)}; the checkout {top} differs from"
-            f" {commit} at {_shown(differing)}; run the check from a checkout of {commit}"
+            f"changed inputs: {_shown(changed)}; {checkout_differs} {_shown(differing)};"
+            f" {checkout_hint}"
         )
     proc = subprocess.run(["bash", script], stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True)

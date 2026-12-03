@@ -18,9 +18,12 @@ neither imposes a condition. An issue without an executed-command gate
 passes with no commit judged.
 
 Once every judged commit is on main, the committed Lean extraction is judged
-over the landing: the range from main before the landing to the commit of
-main's first-parent history that brought the issue's newest commit of scope
-`jit:<short-id>`. When that range changes an extraction input, which
+over the update that brought the newest commit of scope `jit:<short-id>` to
+main, using main's local reflog. The range goes from the previous main tip
+to the merge commit for a single landing or to the gated integration tip
+for every issue in a batch. Without the reflog entry, the first-parent
+commit that brought the issue's newest commit supplies the range's end.
+When that range changes an extraction input, which
 `scripts/verify-lean.sh --inputs` lists, the freshness test runs in the
 current checkout, whose HEAD and working tree must equal that commit at the
 inputs. It fails while the committed extraction is stale, whether or not a
