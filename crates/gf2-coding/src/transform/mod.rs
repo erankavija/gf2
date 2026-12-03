@@ -186,6 +186,17 @@ where
     }
 }
 
+impl<C> Extended<C>
+where
+    C: BlockCode,
+{
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
+    }
+}
+
 impl<C> BlockEncoder for Extended<C>
 where
     C: BlockCode + BlockEncoder,
@@ -708,6 +719,17 @@ where
 
     fn n(&self) -> usize {
         self.local_map.derived_len()
+    }
+}
+
+impl<C> Shortened<C>
+where
+    C: BlockCode,
+{
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
     }
 }
 
@@ -1498,6 +1520,17 @@ where
 
     fn n(&self) -> usize {
         self.generator.cols()
+    }
+}
+
+impl<C> Punctured<C>
+where
+    C: BlockCode,
+{
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
     }
 }
 

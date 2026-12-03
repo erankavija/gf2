@@ -14,7 +14,6 @@ use crate::llr::Llr;
 use crate::traits::block::{
     BlockCode as CanonicalBlockCode, BlockEncoder as CanonicalBlockEncoder, ParityCheckMatrixAccess,
 };
-use crate::traits::BlockEncoder;
 use crate::transform::Extended;
 use gf2_core::field::extension::BinaryPrimeExt;
 use gf2_core::gf2m::Gf2mField;
@@ -149,6 +148,12 @@ impl ExtendedBchComponent {
     pub fn ebch_64_57() -> Self {
         Self::from_parameters(6, 0b1000011, 3)
     }
+
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
+    }
 }
 
 impl CanonicalBlockCode for ExtendedBchComponent {
@@ -220,7 +225,7 @@ impl SisoEngine {
 }
 
 /// Trait abstracting a component code for use in product code constructions.
-pub trait ProductComponent: BlockEncoder {
+pub trait ProductComponent: crate::traits::BlockEncoder {
     /// Returns the codeword length of the component code.
     fn comp_n(&self) -> usize;
 
@@ -497,7 +502,7 @@ impl<C: ProductComponent> ProductCode<C> {
     }
 }
 
-impl<C: ProductComponent> BlockEncoder for ProductCode<C> {
+impl<C: ProductComponent> crate::traits::BlockEncoder for ProductCode<C> {
     fn k(&self) -> usize {
         ProductCode::k(self)
     }

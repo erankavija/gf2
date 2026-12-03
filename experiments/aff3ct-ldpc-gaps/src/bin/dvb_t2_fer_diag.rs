@@ -470,7 +470,7 @@ fn main() {
     let encoder = LdpcEncoder::new(code.clone());
     let degrees = column_degrees(&code);
     let k = gf2_coding::traits::BlockEncoder::k(&encoder);
-    let rate = k as f64 / code.n() as f64;
+    let rate = encoder.rate();
     let chunks = args.frames.div_ceil(CHUNK);
     for &ebn0 in &args.ebn0 {
         let variance = 1.0 / (2.0 * rate * 10f64.powf(ebn0 / 10.0));
