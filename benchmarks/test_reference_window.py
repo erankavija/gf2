@@ -96,12 +96,15 @@ class ReferencePlan(unittest.TestCase):
                 self.assertEqual(
                     set(configuration), {"givaro", "fflas-ffpack", "flint", "linbox", "m4ri", "m4rie", "ntl"},
                 )
-                for row in configuration.values():
-                    self.assertIn("-march=native", row)
+                for library, row in configuration.items():
+                    if library != Library.NTL.value:
+                        self.assertIn("-march=native", row)
                     self.assertIn("configure=", row)
                     self.assertIn("BLAS=", row)
                 self.assertIn("BLAS='OpenBLAS ", configuration["fflas-ffpack"])
                 self.assertIn("BLAS='none'", configuration["flint"])
+                self.assertIn("CXXFLAGS='NTL defaults'", configuration["ntl"])
+                self.assertIn("configure='PREFIX=/usr/local SHARED=on NTL_GMP_LIP=on'", configuration["ntl"])
 
     def test_filter_distinguishes_prime_and_binary_modulus(self):
         prime = window.field_key(7, FieldFamily.PRIME)

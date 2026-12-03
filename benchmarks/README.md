@@ -35,12 +35,10 @@ Rootless podman quirks worth noting:
 | `fflas-ffpack 2.5.0`                   | upstream tarball + sha256 (`image.lock`) |
 | `m4ri 20260122`                        | upstream tarball + sha256 (`image.lock`) |
 
-The Containerfile compiles every C and C++ artefact with
-`-O3 -march=native` so timings reflect what production code on the
-target host can actually achieve. `-march=native` does mean numbers are
-not portable across host CPUs — `host.txt` (in the output directory) captures the CPU model,
-microarchitecture flags, and cache topology so any reader can verify
-the substrate before drawing conclusions.
+The reference clients compile with `-O3 -march=native` by default, and
+the `Containerfile` defines each library's build options. `host.txt`
+captures the CPU model, microarchitecture flags, and cache topology for
+the resulting host-specific timings.
 
 All run output goes to `target/reference-benchmarks/` under the repository
 root (override with `GF2_BENCH_OUT`): `host.txt`, `results/`, and

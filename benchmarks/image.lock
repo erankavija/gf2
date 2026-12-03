@@ -93,6 +93,7 @@ sha256  = "9472cd651972a1de38e3c4c47697a86e0ecf19d7d33454d4bc2a62bc85841b59"
 # Promoted by jit:73ab8eef. NTL provides a single-precision modular
 # field path (`zz_p` / `mat_zz_p`) that complements fflas-ffpack as a
 # secondary GF(p) reference for fgemm / inv / solve / charpoly.
+# The image builds NTL twice from this pin. The bitpoly build enables gf2x.
 # License: LGPL-2.1-or-later (see ntl-11.6.0/doc/copying.txt).
 [libs.ntl]
 version = "11.6.0"
