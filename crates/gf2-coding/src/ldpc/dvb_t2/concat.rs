@@ -13,6 +13,7 @@ use crate::traits::block::{BlockCode, BlockEncoder};
 // `LdpcEncoder` implements `traits::BlockEncoder`; the BCH outer code
 // implements the `traits::block` trait of the same name.
 use crate::traits::BlockEncoder as LdpcBlockEncoder;
+use gf2_core::gfp::Fp;
 use gf2_core::BitVec;
 use once_cell::sync::OnceCell;
 use std::sync::Mutex;
@@ -76,6 +77,29 @@ impl std::error::Error for ConcatError {}
 /// is O(nnz). The LDPC decoder
 /// is wrapped in a [`Mutex`] so that `decode_soft` takes `&self` while still
 /// allowing BP scratch-buffer mutation; this also makes `DvbT2Concat` [`Sync`].
+///
+/// # Example
+///
+/// Encode a BBFRAME, pass the codec's rate to the channel model, and decode
+/// the received LLRs:
+///
+/// ```
+/// use gf2_coding::bch::CodeRate;
+/// use gf2_coding::ldpc::dvb_t2::{concat::DvbT2Concat, FrameSize};
+/// use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
+/// use gf2_core::BitVec;
+/// use rand::{rngs::StdRng, SeedableRng};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let codec = DvbT2Concat::new(FrameSize::Normal, CodeRate::Rate1_2)?;
+/// let frame = BitVec::random_seeded(codec.k_bch(), 1);
+/// let codeword = codec.encode(&frame);
+/// let mut rng = StdRng::seed_from_u64(42);
+/// let llrs = BpskAwgnChannel.transmit_and_demodulate(&codeword, 1.5, codec.rate(), &mut rng);
+/// assert_eq!(codec.decode_soft(&llrs)?, frame);
+/// # Ok(())
+/// # }
+/// ```
 pub struct DvbT2Concat {
     /// BCH outer code, the mother code of its frame size shortened to the
     /// standard's `K_bch`.
@@ -169,6 +193,12 @@ impl DvbT2Concat {
     /// FECFRAME length in bits (LDPC codeword length).
     pub fn n_ldpc(&self) -> usize {
         self.n_ldpc
+    }
+
+    /// Code rate of the concatenated BCH+LDPC code, `k_bch / n_ldpc`.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k_bch as f64 / self.n_ldpc as f64
     }
 
     /// The inner LDPC code (a clone of the configured DVB-T2 LDPC code).
@@ -355,6 +385,23 @@ impl DvbT2Concat {
         );
 
         bch_decode_ldpc_codeword(&self.bch_code, full_codeword)
+    }
+}
+
+impl BlockCode for DvbT2Concat {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Self::Symbol {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        self.k_bch
+    }
+
+    fn n(&self) -> usize {
+        self.n_ldpc
     }
 }
 
