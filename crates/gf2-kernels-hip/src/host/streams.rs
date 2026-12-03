@@ -189,35 +189,36 @@ impl Drop for HipStream {
 // stream management reference (same text in the 7.16.0 runtime API header)
 // calls thread-safe. For kernel launches, hipMemcpyAsync, hipEventRecord,
 // hipLaunchHostFunc (test-only), hipStreamSynchronize and hipStreamDestroy
-// the claim rests on indirect vendor statements, named as such:
+// the claim rests on indirect vendor statements only:
 // hipStreamSynchronize's note that the stream is associated with its device
 // (no hipSetDevice needed), and the hipStreamQuery text treating other host
-// threads sending work to a stream as supported. It also rests on tested
-// behavior: the concurrent-waiter tests in
-// `crates/gf2-kernels-hip/src/host/completion.rs` move `Arc<HipStream>` clones
-// into spawned threads, which stub the raw wait; no test exercises
-// hipEventRecord or hipLaunchHostFunc from another thread. No vendor guarantee
-// covers concurrent waits on one stream.
+// threads sending work to a stream as supported. No test makes any of these
+// calls from a thread other than the stream's creator: the concurrent-waiter
+// tests in `crates/gf2-kernels-hip/src/host/completion.rs` move
+// `Arc<HipStream>` clones into spawned threads, but their test stream's handle
+// is null and the raw wait is stubbed, so they exercise only host-side pending
+// state and completion bookkeeping, and `Drop` skips hipStreamDestroy. No
+// vendor guarantee covers concurrent waits on one stream.
 //
-// Callers rely on ownership transfer today only in those tests, where the last
-// clone may drop, and so destroy the stream, on a spawned thread. No workspace
+// Callers rely on ownership transfer today only in those tests. No workspace
 // production path moves a stream or its pool to another thread; shared access
 // from several threads is the `Sync` claim below. Open question:
 // @/issue/9c7e6369.
 unsafe impl Send for HipStream {}
 
 // SAFETY: the vendor guarantee is limited to hipStreamQuery, which the HIP
-// 7.17.0 reference (same text in 7.16.0) calls thread-safe. For every other
-// call on a shared stream (kernel launches, hipMemcpyAsync, hipEventRecord,
+// 7.17.0 reference (same text in 7.16.0) calls thread-safe. Every other call
+// on a shared stream (kernel launches, hipMemcpyAsync, hipEventRecord,
 // hipStreamSynchronize, and hipLaunchHostFunc, which only a single-threaded
-// test calls) the claim rests on tested behavior (the concurrent-waiter tests in
-// `crates/gf2-kernels-hip/src/host/completion.rs`, e.g. `empty_second_wait_publishes_first_waiters_batch`
-// and `failure_orders_concurrent_submission_against_publication`, which stub
-// the raw wait) and on the same indirect statements as `Send`. hipEventRecord
-// and hipLaunchHostFunc rest on those indirect statements only: no test calls
-// them concurrently on one stream. No vendor guarantee covers concurrent waits
-// on one stream. The mutex protects all
-// host-side pending state, and destruction requires exclusivity.
+// test calls) rests on the indirect statements named for `Send` only; no test
+// makes these calls concurrently on one stream. The concurrent-waiter tests,
+// e.g. `empty_second_wait_publishes_first_waiters_batch` and
+// `failure_orders_concurrent_submission_against_publication`, share one
+// `Arc<HipStream>` across threads with a null handle and a stubbed raw wait:
+// they exercise the mutex-protected host-side pending state and completion
+// bookkeeping, not HIP. No vendor guarantee covers concurrent waits on one
+// stream. The mutex protects all host-side pending state, and destruction
+// requires exclusivity.
 //
 // Callers rely on this today where two threads reach one `&HipStream`: the
 // gf2-sim hybrid scheduler gives worker `i` `pool.get(i % n_streams)`, so
@@ -245,8 +246,8 @@ unsafe impl Sync for HipStream {}
 /// order, which is scheduler-dependent under concurrent callers.
 ///
 /// The `Sync` claim on [`HipStream`] rests on the HIP reference for
-/// `hipStreamQuery` and on tested behavior for other calls; no vendor
-/// guarantee covers concurrent waits on one stream (@/issue/9c7e6369).
+/// `hipStreamQuery` and on indirect vendor statements for other calls; no
+/// vendor guarantee covers concurrent waits on one stream (@/issue/9c7e6369).
 pub struct HipStreamPool {
     device_id: i32,
     streams: Vec<HipStream>,
