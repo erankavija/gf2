@@ -297,11 +297,20 @@ When no reference passes its check, the driver prints
 `reference-checks=none-completed` and `ratio=none`.
 
 The driver records the elapsed wall time of each started reference check,
-including the arm invocation and coefficient validation. A reference enters the
-timing rounds if its check ranks among the three fastest verified checks and
-took at most twice as long as the fastest verified check. Ties use configuration
-order. Other verified references are `ineligible` with reason `pruned` and
-retain their check times.
+including the arm invocation and coefficient validation. When two or more
+references pass, it repeats the fastest reference's check twice more (two extra
+calls of about the check's length per unit) and takes the relative spread
+(longest over shortest minus one) of the three times. The tie margin is the
+larger of that spread and 2 %. Every verified reference whose check lies within
+`fastest × (1 + margin)` enters the timing rounds. A verified reference outside
+the margin enters them if its check ranks among the three fastest and took at
+most twice as long as the fastest verified check. Ties use configuration order.
+Other verified references are `ineligible` with reason `pruned` and retain their
+check times.
+
+An off-grid `unit` record carries `pruning` once a reference passes: the
+`tie_margin`, the `spread_checks` durations, `fastest_check`, `tie_limit` and
+`pruned`, a list of each pruned reference's `arm` and `check_elapsed`.
 
 The off-grid run uses five paired rounds and prints each gf2 arm's ratio over
 the fastest selected reference median, the reference's name and the completed
@@ -404,7 +413,7 @@ Records are JSON objects with the `event` discriminant, without a schema version
 | `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`. |
 | `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, off-grid gf2 `routes` and off-grid reference `check_elapsed`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, `mismatch` + `location`, or off-grid `not-reached`). A dominated outcome includes `dominance` with `fastest_check`, `bound`, and `output_verified`. Check durations have integer `secs` and `nanos` members. |
 | `sample` | `cell`, `budget`, `sample`: zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, optional applied `workers`. |
-| `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`. |
+| `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`, and off-grid `pruning`. |
 | `reuse` | `cell`, `budget`, `identity`: a completed unit is reused without executing arms. |
 
 `cell` is the serialized grid workload (field, operation, rows, columns, regime);
@@ -434,6 +443,20 @@ check/sample records, which are never reused. Off-grid check events are written
 after selection and before the timing rounds. Per-unit arrays repeat the check
 and sample events so a renderer can read completed units directly. Streaming
 events preserve progress when interruption precedes the unit record.
+
+## Reading the minimum across logs
+
+```sh
+target/release/gfpn-compare minimum LOG...
+```
+
+reads execution logs and prints one tab-separated line per cell and budget:
+the cell, the budget, the smallest reference median in milliseconds over every
+complete unit of every log, the reference configuration that set it
+(`<name>/workers-N/variant-K`) and the log it came from. Equal medians keep the
+earlier log. The command exits nonzero when a log has no `run` record or when
+the reference build identities (`references` of the `run` and `unit` records)
+differ between or within logs, so a minimum never mixes reference builds.
 
 ## Dense reference builds and verification
 

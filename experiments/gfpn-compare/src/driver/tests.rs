@@ -823,6 +823,160 @@ fn off_grid_records_each_pruned_reference_outside_the_margin() {
     );
 }
 
+fn reference_identity(tag: &[u8]) -> ReferenceIdentity {
+    ReferenceIdentity {
+        executable: BinaryIdentity {
+            sha256: Some(Sha256Digest::of(tag)),
+        },
+        libraries: vec![],
+    }
+}
+
+/// Writes a log with one run record and one complete unit per median list.
+fn write_minimum_log(
+    h: &Harness,
+    name: &str,
+    build: &[u8],
+    units: &[(Budget, &[(&str, f64)])],
+) -> PathBuf {
+    let path = h.root.path().join(name);
+    let mut identity = h.identity.clone();
+    identity.references = ["flint", "ntl"]
+        .map(|arm| (ArmName(arm.into()), reference_identity(build)))
+        .into();
+    let mut log = ExecutionLog::open(&path).unwrap();
+    log.append(&Event::Run {
+        snapshot: Snapshot::parse(name.replace('.', "-")).unwrap(),
+        mode: Mode::Window,
+        budgets: Budget::ALL.to_vec(),
+        deadline_s: 1,
+        run: Box::new(
+            RunRecord::observe(
+                &RepositoryRoot::containing(Path::new(".")).unwrap(),
+                Sha256Digest::of(b"config"),
+                1,
+                RngIdentity {
+                    algorithm: RngAlgorithm::SplitMix64,
+                    version: "test".into(),
+                },
+            )
+            .unwrap(),
+        ),
+        identity: identity.clone(),
+        configuration: serde_json::Value::Null,
+    })
+    .unwrap();
+    for &(budget, medians) in units {
+        log.append(&Event::Unit {
+            unit: Box::new(Unit {
+                cell: h.cell,
+                budget,
+                identity: identity.clone(),
+                checks: vec![],
+                samples: vec![],
+                medians_ns: medians
+                    .iter()
+                    .map(|&(arm, ns)| (ArmName(arm.into()), ns))
+                    .collect(),
+                denominator_arm: None,
+                denominator_kind: DenominatorKind::Native,
+                ratio: None,
+                failure: None,
+                complete: true,
+                pruning: None,
+            }),
+        })
+        .unwrap();
+    }
+    path
+}
+
+#[test]
+fn minimum_reading_reports_the_smallest_reference_median_with_its_source() {
+    let h = Harness::new(Operation::Gemm);
+    let first = write_minimum_log(
+        &h,
+        "first.jsonl",
+        b"build",
+        &[
+            (
+                Budget::CoreSet,
+                &[
+                    ("gf2", 10.),
+                    ("flint/workers-1/variant-0", 30.),
+                    ("ntl/workers-1/variant-1", 25.),
+                ],
+            ),
+            (
+                Budget::OneCore,
+                &[("gf2", 1.), ("flint/workers-1/variant-0", 90.)],
+            ),
+        ],
+    );
+    let second = write_minimum_log(
+        &h,
+        "second.jsonl",
+        b"build",
+        &[(
+            Budget::CoreSet,
+            &[
+                ("gf2", 2.),
+                ("flint/workers-6/variant-1", 20.),
+                ("ntl/workers-1/variant-1", 25.),
+            ],
+        )],
+    );
+    let minima = minimum::minima(&[first.clone(), second.clone()]).unwrap();
+    let got: Vec<_> = minima
+        .iter()
+        .map(|m| (m.budget, m.median_ns, m.arm.0.as_str(), &m.log))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Budget::OneCore, 90., "flint/workers-1/variant-0", &first),
+            (Budget::CoreSet, 20., "flint/workers-6/variant-1", &second),
+        ]
+    );
+}
+
+#[test]
+fn minimum_reading_refuses_logs_with_different_reference_builds() {
+    let h = Harness::new(Operation::Gemm);
+    let units: &[(Budget, &[(&str, f64)])] =
+        &[(Budget::CoreSet, &[("flint/workers-1/variant-0", 3.)])];
+    let old = write_minimum_log(&h, "old.jsonl", b"build-1", units);
+    let new = write_minimum_log(&h, "new.jsonl", b"build-2", units);
+    let error = minimum::minima(&[old, new]).unwrap_err().to_string();
+    assert!(error.contains("reference build identities"), "{error}");
+}
+
+#[test]
+fn unit_records_without_pruning_still_parse_and_reuse_requires_equal_identity() {
+    let h = Harness::new(Operation::Gemm);
+    let path = write_minimum_log(
+        &h,
+        "old.jsonl",
+        b"build",
+        &[(Budget::CoreSet, &[("gf2", 1.)])],
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("pruning"),
+        "absent pruning is not serialized"
+    );
+    let events: Vec<Event> = ExecutionLog::read(&path).unwrap();
+    let mut other = h.identity.clone();
+    assert!(reusable(&events, h.cell, Budget::CoreSet, &other).is_none());
+    let Event::Unit { unit } = &events[1] else {
+        panic!("unit record expected")
+    };
+    other = unit.identity.clone();
+    assert!(reusable(&events, h.cell, Budget::CoreSet, &other).is_some());
+    other.driver_sha256 = Sha256Digest::of(b"another driver");
+    assert!(reusable(&events, h.cell, Budget::CoreSet, &other).is_none());
+}
+
 #[test]
 fn stubs_exclude_bad_arms_and_select_fastest_median_in_rotating_rounds() {
     let mut h = Harness::new(Operation::Gemm);

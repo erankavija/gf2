@@ -14,6 +14,7 @@ use crate::runner::{Carrier, Routes, RrefMode};
 use crate::{cells, find_cell, Budget, Cell, Operation, Result};
 
 mod check;
+mod minimum;
 #[cfg(test)]
 mod tests;
 mod verify;
@@ -1297,7 +1298,7 @@ struct Request {
 impl Request {
     fn parse(args: &[String]) -> Result<Self> {
         let [command, label, tail @ ..] = args else {
-            return Err("usage: gfpn-compare indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid] [--deadline-s N]".into());
+            return Err("usage: gfpn-compare minimum LOG... | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid] [--deadline-s N]".into());
         };
         match command.as_str() {
             "indicate" => {
@@ -1376,6 +1377,9 @@ pub fn compare_main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "__check") {
         return check_worker(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "minimum") {
+        return minimum::main(&args[1..]);
     }
     if args.first().is_some_and(|arg| arg == "verify") {
         return verify::main(&args[1..]);
