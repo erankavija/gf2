@@ -219,6 +219,9 @@ fn run_and_assert_scheduler_oom_fallback(frames: usize, workers: usize, label: &
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(es_n0))
+        .esn0_db_points([f64::from(es_n0)])
+        .target_errors(0)
+        .max_frames(frames as u64)
         .parallelism(NonZeroUsize::new(workers).unwrap())
         .seed(SEED)
         .with_gpu(true)
@@ -229,8 +232,6 @@ fn run_and_assert_scheduler_oom_fallback(frames: usize, workers: usize, label: &
         // A batch whose first global frame is even injects OOM and decodes on the CPU.
         cfg.inject_gpu_oom_modulus = Some(2);
         cfg.diagnostic_dump_dir = Some(dump_dir.clone());
-        cfg.esn0_db_points = vec![f64::from(es_n0)];
-        cfg.max_frames = frames as u64;
     }
 
     let results = pipeline

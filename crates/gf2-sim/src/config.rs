@@ -14,7 +14,7 @@ pub struct PipelineConfig {
     pub seed: u64,
     /// The Es/N0 points (in dB) to simulate.
     pub esn0_db_points: Vec<f64>,
-    /// Minimum number of frame errors to collect per SNR point.
+    /// Frame-error target per SNR point. Zero disables early stopping.
     pub target_errors: u64,
     /// Maximum number of frames to simulate per SNR point.
     pub max_frames: u64,
@@ -55,6 +55,24 @@ pub struct PipelineConfig {
     /// fatal error under `strict_gpu`. The effective modulus is part of the
     /// checkpoint identity. Zero and `None` both disable injection.
     pub inject_gpu_oom_modulus: Option<u64>,
+}
+
+impl PipelineConfig {
+    pub(crate) fn reached_error_target(&self, errors: u64) -> bool {
+        self.target_errors > 0 && errors >= self.target_errors
+    }
+
+    // Keep chunk boundaries independent of worker count. At most one error can
+    // occur per frame, so the target itself is the first useful check without
+    // a configured heartbeat cadence.
+    pub(crate) fn sweep_chunk_frames(&self) -> usize {
+        let chunk = match (self.target_errors, self.heartbeat_every_frames) {
+            (0, _) => self.max_frames,
+            (target, 0) => target,
+            (_, heartbeat) => heartbeat,
+        };
+        usize::try_from(chunk.max(1)).unwrap_or(usize::MAX)
+    }
 }
 
 impl From<&SimulationConfig> for PipelineConfig {

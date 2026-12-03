@@ -1,0 +1,98 @@
+use std::error::Error;
+use std::num::NonZeroUsize;
+
+use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
+use gf2_coding::CodeRate;
+use gf2_sim::presets::{dvb_t2, nr_5g};
+use gf2_sim::{Pipeline, SimulationResults};
+
+#[path = "../examples/dvb_t2_quickstart.rs"]
+mod dvb_t2_quickstart;
+
+#[test]
+fn readme_dvb_t2_sweep_matches_compiled_example() -> Result<(), Box<dyn Error>> {
+    let readme = include_str!("../../../README.md");
+    let source = include_str!("../examples/dvb_t2_quickstart.rs");
+    let snippet = readme
+        .split_once("<!-- DVB-T2 quickstart -->\n\n```rust\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    let compiled = source
+        .split_once("    // README snippet start\n")
+        .unwrap()
+        .1
+        .split_once("\n    // README snippet end")
+        .unwrap()
+        .0;
+    let compiled = compiled
+        .lines()
+        .map(|line| line.strip_prefix("    ").unwrap());
+    assert!(snippet.lines().count() <= 6);
+    assert_eq!(snippet, compiled.collect::<Vec<_>>().join("\n"));
+    dvb_t2_quickstart::main()
+}
+
+fn assert_sweep_stops_at_error_target_or_frame_cap(results: &SimulationResults) {
+    let [noisy, clean] = results.per_point.as_slice() else {
+        panic!("expected two sweep points");
+    };
+    assert_eq!((noisy.es_n0_db, noisy.frames, noisy.errors), (-8.0, 1, 1));
+    assert_eq!((clean.es_n0_db, clean.frames, clean.errors), (20.0, 3, 0));
+}
+
+fn assert_default_workers_are_deterministic(
+    default: Pipeline,
+    one: Pipeline,
+) -> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        default.config().parallelism,
+        std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
+    );
+    assert_eq!(one.config().parallelism, NonZeroUsize::MIN);
+    let results = default.run()?;
+    assert_sweep_stops_at_error_target_or_frame_cap(&results);
+    assert_eq!(results, one.run()?);
+    Ok(())
+}
+
+#[test]
+fn dvb_t2_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn Error>> {
+    let builder = || {
+        Pipeline::dvb_t2()
+            .modcod(dvb_t2::Modcod::normal(
+                CodeRate::Rate1_2,
+                DvbT2Modulation::Qam16,
+            ))
+            .channel(dvb_t2::Channel::awgn(6.0))
+            .esn0_db_points([-8.0, 20.0])
+            .target_errors(1)
+            .max_frames(3)
+            .seed(42)
+    };
+    assert_default_workers_are_deterministic(
+        builder().build()?,
+        builder().parallelism(NonZeroUsize::MIN).build()?,
+    )
+}
+
+#[test]
+fn nr_5g_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn Error>> {
+    let builder = || {
+        Pipeline::nr_5g()
+            .base_graph(nr_5g::BaseGraph::Bg2)
+            .lifting_size(2)
+            .rate(nr_5g::Nr5gRate::R1_2)
+            .channel(nr_5g::Channel::awgn(6.0))
+            .esn0_db_points([-8.0, 20.0])
+            .target_errors(1)
+            .max_frames(3)
+            .seed(42)
+    };
+    assert_default_workers_are_deterministic(
+        builder().build()?,
+        builder().parallelism(NonZeroUsize::MIN).build()?,
+    )
+}

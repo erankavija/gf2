@@ -94,6 +94,11 @@ impl Pipeline {
     /// feature provides a usable device; otherwise the CPU within-SNR
     /// frame-parallel path runs.
     ///
+    /// Each point runs up to the frame cap. For a nonzero frame-error target,
+    /// the runner checks the target after each chunk of frames. The chunk size
+    /// is the configured heartbeat interval, or the target count when the
+    /// heartbeat is disabled.
+    ///
     /// # Errors
     ///
     /// Returns a [`StageError`] if the pipeline carries no [`RunPlan`] (built via
@@ -141,11 +146,12 @@ impl Pipeline {
     ///     .channel(Channel::awgn(6.0))
     ///     .parallelism(NonZeroUsize::new(8).unwrap())
     ///     .checkpoint_dir(Some("/tmp/ck".into()))
+    ///     .esn0_db_points([6.0, 6.5])
+    ///     .target_errors(0)
+    ///     .max_frames(200)
     ///     .with_gpu(true)
     ///     .build()
     ///     .unwrap();
-    /// pipeline.config_mut().esn0_db_points = vec![6.0, 6.5];
-    /// pipeline.config_mut().max_frames = 200;
     /// pipeline.config_mut().heartbeat_every_frames = 64;
     /// let sweep = pipeline.run_checkpointed(false).unwrap();
     /// if sweep.interrupted {
@@ -158,9 +164,8 @@ impl Pipeline {
         scheduler.run_sweep_checkpointed(self, resume, &|_, _| {})
     }
 
-    /// Mutable access to the run configuration, so a caller can set the sweep
-    /// (`esn0_db_points`, `max_frames`, …) on a pipeline the preset built with
-    /// empty sweep defaults before [`run`](Pipeline::run).
+    /// Mutable access to the run configuration, including checkpoint cadence
+    /// and tracing output.
     pub fn config_mut(&mut self) -> &mut PipelineConfig {
         &mut self.config
     }

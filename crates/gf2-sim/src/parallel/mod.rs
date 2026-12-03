@@ -444,13 +444,19 @@ where
     let per_worker = (0..num_workers)
         .into_par_iter()
         .map(|worker_idx| {
+            let mut indices =
+                worker_index_partition(start as u64..end as u64, worker_idx, parallelism)
+                    .peekable();
+            if indices.peek().is_none() {
+                return Ok((WorkerCounters::default(), 0));
+            }
             // Logical worker 0: the seek is keyed on the global frame index;
             // the physical `worker_idx` only selects which frames run here.
             let mut ctx = WorkerCtx::new(seed, snr_idx, 0);
             let mut state = make_state();
 
             let mut frames_done = 0;
-            for g in worker_index_partition(start as u64..end as u64, worker_idx, parallelism) {
+            for g in indices {
                 let g = usize::try_from(g).expect("frame index fits the host word size");
                 ctx.reseek_to_frame(g);
                 let outcome = sim_frame(g, &mut ctx, &mut state)?;

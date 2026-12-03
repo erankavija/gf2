@@ -1,14 +1,11 @@
 //! DVB-T2 BICM preset: a typestate fluent builder over the graph API.
 //! [`Pipeline::dvb_t2`](crate::Pipeline::dvb_t2) returns a
-//! `Builder<NeedsModcod>`. The required setters are called in order,
-//! [`modcod`](Builder::modcod) → [`decoder`](Builder::decoder) →
-//! [`demap`](Builder::demap) → [`channel`](Builder::channel); each exists only
-//! on its predecessor state. A [`Builder<Ready>`] exposes the optional setters
-//! and [`build`](Builder::build).
+//! `Builder<NeedsModcod>`. Select [`modcod`](Builder::modcod), then
+//! [`channel`](Builder::channel). Override [`decoder`](Builder::decoder) or
+//! [`demap`](Builder::demap) between them. The resulting [`Builder<Ready>`]
+//! exposes the sweep setters and [`build`](Builder::build).
 
 use std::marker::PhantomData;
-use std::num::NonZeroUsize;
-use std::path::PathBuf;
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::DecoderConfig;
@@ -22,6 +19,8 @@ use crate::pipeline::Pipeline;
 use crate::stage::erase;
 use crate::stages::dvb_t2_bicm_stages;
 use crate::PipelineConfig;
+
+use super::{default_run_config, DEFAULT_DEMAP};
 
 /// A DVB-T2 MODCOD: a `(code-rate, modulation)` pair on the Normal FECFRAME.
 ///
@@ -40,6 +39,12 @@ pub enum Modcod {
 }
 
 impl Modcod {
+    /// Selects a Normal FECFRAME; [`Builder::build`] validates the pair.
+    #[must_use]
+    pub fn normal(rate: CodeRate, modulation: DvbT2Modulation) -> Self {
+        Self::Normal { rate, modulation }
+    }
+
     fn parts(self) -> (CodeRate, DvbT2Modulation) {
         match self {
             Modcod::Normal { rate, modulation } => (rate, modulation),
@@ -170,15 +175,7 @@ impl Channel {
 #[derive(Debug)]
 pub enum NeedsModcod {}
 
-/// Typestate marker: only [`Builder::decoder`] is available.
-#[derive(Debug)]
-pub enum NeedsDecoder {}
-
-/// Typestate marker: only [`Builder::demap`] is available.
-#[derive(Debug)]
-pub enum NeedsDemap {}
-
-/// Typestate marker: only [`Builder::channel`] is available.
+/// Typestate marker: select the channel or override the decoder and demapper.
 #[derive(Debug)]
 pub enum NeedsChannel {}
 
@@ -189,8 +186,7 @@ pub enum Ready {}
 
 /// A typestate fluent builder for the DVB-T2 BICM pipeline.
 ///
-/// `State` is one of [`NeedsModcod`], [`NeedsDecoder`], [`NeedsDemap`],
-/// [`NeedsChannel`], [`Ready`]. Construct one via
+/// `State` is one of [`NeedsModcod`], [`NeedsChannel`], [`Ready`]. Construct one via
 /// [`Pipeline::dvb_t2`](crate::Pipeline::dvb_t2); see the [module docs](self)
 /// for the call sequence.
 pub struct Builder<State> {
@@ -198,86 +194,54 @@ pub struct Builder<State> {
     // an out-of-order call reports "no method named `decoder`" instead of
     // "private field, not a method".
     cfg_modcod: Option<Modcod>,
-    cfg_decoder: Option<DecoderConfig>,
-    cfg_demap: Option<DemapMethod>,
-    cfg_channel: Option<Channel>,
-    cfg_parallelism: NonZeroUsize,
-    cfg_seed: u64,
-    cfg_checkpoint_dir: Option<PathBuf>,
-    cfg_gpu_enabled: bool,
+    cfg_decoder: DecoderConfig,
+    cfg_demap: DemapMethod,
+    cfg_channel: Option<(Channel, PipelineConfig)>,
     _state: PhantomData<fn() -> State>,
 }
 
 impl Builder<NeedsModcod> {
-    /// Defaults: `parallelism = 1`, `seed = 0`, no checkpoint directory, GPU
-    /// offload disabled.
     pub(crate) fn new() -> Self {
         Self {
             cfg_modcod: None,
-            cfg_decoder: None,
-            cfg_demap: None,
+            cfg_decoder: DecoderConfig::default(),
+            cfg_demap: DEFAULT_DEMAP,
             cfg_channel: None,
-            cfg_parallelism: NonZeroUsize::new(1).expect("1 is non-zero"),
-            cfg_seed: 0,
-            cfg_checkpoint_dir: None,
-            cfg_gpu_enabled: false,
             _state: PhantomData,
         }
     }
 
-    /// Selects the DVB-T2 MODCOD, advancing to [`NeedsDecoder`].
+    /// Selects the DVB-T2 MODCOD, advancing to [`NeedsChannel`].
     /// [`build`](Builder::build) validates it via [`Modcod::validate`].
-    pub fn modcod(self, modcod: Modcod) -> Builder<NeedsDecoder> {
+    pub fn modcod(self, modcod: Modcod) -> Builder<NeedsChannel> {
         self.with_state(|b| b.cfg_modcod = Some(modcod))
     }
 }
 
-impl Builder<NeedsDecoder> {
-    /// Sets the LDPC belief-propagation decoder configuration, advancing to
-    /// [`NeedsDemap`].
-    pub fn decoder(self, decoder: DecoderConfig) -> Builder<NeedsDemap> {
-        self.with_state(|b| b.cfg_decoder = Some(decoder))
-    }
-}
-
-impl Builder<NeedsDemap> {
-    /// Sets the soft-demap method, advancing to [`NeedsChannel`].
-    pub fn demap(self, demap: DemapMethod) -> Builder<NeedsChannel> {
-        self.with_state(|b| b.cfg_demap = Some(demap))
-    }
-}
-
 impl Builder<NeedsChannel> {
+    /// Overrides the LDPC belief-propagation decoder configuration.
+    #[must_use]
+    pub fn decoder(mut self, decoder: DecoderConfig) -> Self {
+        self.cfg_decoder = decoder;
+        self
+    }
+
+    /// Overrides the soft-demap method.
+    #[must_use]
+    pub fn demap(mut self, demap: DemapMethod) -> Self {
+        self.cfg_demap = demap;
+        self
+    }
+
     /// Sets the channel, advancing to [`Ready`].
     pub fn channel(self, channel: Channel) -> Builder<Ready> {
-        self.with_state(|b| b.cfg_channel = Some(channel))
+        let Channel::Awgn { es_n0_db } = channel;
+        self.with_state(|b| b.cfg_channel = Some((channel, default_run_config(es_n0_db))))
     }
 }
 
 impl Builder<Ready> {
-    /// Sets the number of parallel workers carried on the built pipeline's
-    /// [`PipelineConfig`].
-    #[must_use]
-    pub fn parallelism(mut self, parallelism: NonZeroUsize) -> Self {
-        self.cfg_parallelism = parallelism;
-        self
-    }
-
-    /// Sets the base ChaCha20 seed carried on the built pipeline's
-    /// [`PipelineConfig`].
-    #[must_use]
-    pub fn seed(mut self, seed: u64) -> Self {
-        self.cfg_seed = seed;
-        self
-    }
-
-    /// Sets the optional per-SNR checkpoint directory carried on the built
-    /// pipeline's [`PipelineConfig`].
-    #[must_use]
-    pub fn checkpoint_dir(mut self, checkpoint_dir: Option<PathBuf>) -> Self {
-        self.cfg_checkpoint_dir = checkpoint_dir;
-        self
-    }
+    run_setters!();
 
     /// Enables or disables GPU offload of the LDPC decode, and records
     /// `gpu_enabled` on the [`PipelineConfig`].
@@ -291,7 +255,7 @@ impl Builder<Ready> {
     /// Without `hip` the chain stays all-CPU (seven stages).
     #[must_use]
     pub fn with_gpu(mut self, enabled: bool) -> Self {
-        self.cfg_gpu_enabled = enabled;
+        self.config_mut().gpu_enabled = enabled;
         self
     }
 
@@ -323,9 +287,9 @@ impl Builder<Ready> {
         // reached on an unsupported rate.
         modcod.validate()?;
         let (rate, modulation) = modcod.parts();
-        let decoder = self.cfg_decoder.expect("decoder set before Ready");
-        let demap = self.cfg_demap.expect("demap set before Ready");
-        let channel = self.cfg_channel.expect("channel set before Ready");
+        let decoder = self.cfg_decoder;
+        let demap = self.cfg_demap;
+        let (channel, config) = self.cfg_channel.expect("channel set before Ready");
 
         let demap_noise_var = channel.validate()?;
 
@@ -336,7 +300,7 @@ impl Builder<Ready> {
         let channel_stage = channel.into_stage(modulation.bits_per_cell());
 
         #[cfg(feature = "hip")]
-        let gpu_decode = self.cfg_gpu_enabled;
+        let gpu_decode = config.gpu_enabled;
         #[cfg(not(feature = "hip"))]
         let gpu_decode = false;
 
@@ -384,21 +348,6 @@ impl Builder<Ready> {
                 .expect("consecutive DVB-T2 BICM stages are type-compatible");
         }
 
-        let config = PipelineConfig {
-            seed: self.cfg_seed,
-            esn0_db_points: Vec::new(),
-            target_errors: 0,
-            max_frames: 0,
-            heartbeat_every_frames: 0,
-            checkpoint_dir: self.cfg_checkpoint_dir,
-            tracing_log_path: None,
-            parallelism: self.cfg_parallelism,
-            gpu_enabled: self.cfg_gpu_enabled,
-            strict_gpu: false,
-            diagnostic_dump_dir: None,
-            inject_gpu_oom_modulus: None,
-        };
-
         let mut pipeline = chain.with_config(config).build()?;
         pipeline.set_run_plan(crate::executor::RunPlan::Dvbt2 {
             rate,
@@ -419,10 +368,6 @@ impl<State> Builder<State> {
             cfg_decoder: self.cfg_decoder,
             cfg_demap: self.cfg_demap,
             cfg_channel: self.cfg_channel,
-            cfg_parallelism: self.cfg_parallelism,
-            cfg_seed: self.cfg_seed,
-            cfg_checkpoint_dir: self.cfg_checkpoint_dir,
-            cfg_gpu_enabled: self.cfg_gpu_enabled,
             _state: PhantomData,
         }
     }
@@ -430,6 +375,10 @@ impl<State> Builder<State> {
 
 impl Pipeline {
     /// Starts a DVB-T2 BICM preset builder in the [`NeedsModcod`] state.
+    ///
+    /// Min-sum with early syndrome termination ([`DecoderConfig::default`]) and
+    /// [`DemapMethod::MaxLog`] avoid the transcendental operations of sum-product
+    /// updates and exact log-MAP demapping.
     ///
     /// See the [module docs](crate::presets::dvb_t2) for the call sequence.
     #[must_use]
@@ -442,6 +391,7 @@ impl Pipeline {
 mod tests {
     use super::*;
     use gf2_coding::ldpc::DecoderAlgorithm;
+    use std::{num::NonZeroUsize, path::PathBuf};
 
     fn sp() -> DecoderConfig {
         DecoderConfig::new(DecoderAlgorithm::SumProduct, true)

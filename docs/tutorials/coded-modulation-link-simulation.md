@@ -16,8 +16,7 @@ interruption, resumption and the complete output layout are in
 
 `Pipeline::dvb_t2()` is a typestate builder whose call order is checked at
 compile time ([`dvb_t2_typestate.rs`](../../crates/gf2-sim/examples/dvb_t2_typestate.rs)).
-The binary builds the pipeline from its arguments and then sets the sweep on
-the pipeline's `PipelineConfig`:
+The binary passes its sweep points and stopping rule to the builder.
 
 ```rust
 let mut pipeline = Pipeline::dvb_t2()
@@ -25,26 +24,23 @@ let mut pipeline = Pipeline::dvb_t2()
     .decoder(args.decoder)
     .demap(args.demap)
     .channel(Channel::awgn(channel_es_n0 as f32))
-    .parallelism(parallelism)
+    .esn0_db_points(esn0_points)
+    .target_errors(target_errors as u64)
+    .max_frames(max_frames as u64)
     .seed(args.seed)
+    .checkpoint_dir(checkpoint_dir)
     .with_gpu(args.gpu)
     .build()
-    .map_err(|e| format!("Cannot build DVB-T2 pipeline: {e:?}"))?;
+    .map_err(|e| format!("Cannot build DVB-T2 pipeline: {e}"))?;
 
 let cfg = pipeline.config_mut();
-cfg.esn0_db_points = esn0_points.to_vec();
-cfg.target_errors = target_errors as u64;
-cfg.max_frames = max_frames as u64;
-cfg.seed = args.seed;
-cfg.gpu_enabled = args.gpu;
 cfg.strict_gpu = args.strict_gpu;
-cfg.checkpoint_dir = checkpoint_dir;
 cfg.heartbeat_every_frames = heartbeat_every_frames;
 cfg.tracing_log_path = tracing_log_path;
 ```
 
-`modcod` is `Modcod::Normal` with the requested rate and modulation, and
-`parallelism` is the host's available parallelism. Each sweep point derives
+`modcod` is `Modcod::Normal` with the requested rate and modulation. The preset
+uses the host's available parallelism. Each sweep point derives
 its noise level from its own entry of `esn0_db_points`, in dB Es/N0, so the
 `Channel::awgn` argument does not fix the sweep. `target_errors` and
 `max_frames` are the per-point frame budget. The sweep simulates
@@ -139,6 +135,6 @@ describes the checkpoint identity.
 
 `--rate` and `--modulation` select the other preset MODCODs listed by `--help`.
 `Pipeline::nr_5g()` builds the 5G NR LDPC chain of `@/citation/ThreeGpp2017`
-without a sweep plan;
+and exposes the same sweep setters.
 [`nr_5g_quickstart.rs`](../../crates/gf2-sim/examples/nr_5g_quickstart.rs)
 drives one frame of it through `TopologyExecutor::run`.

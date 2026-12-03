@@ -70,6 +70,21 @@ the defaults. Constraints, each detailed in
   compiled for gfx1030. `gf2-kernels-hip` is outside the default Cargo
   workspace, and a build with `--workspace --all-features` requires ROCm.
 
+Run a short DVB-T2 Es/N0 sweep and read the first point's frame error rate.
+The [runnable example](crates/gf2-sim/examples/dvb_t2_quickstart.rs) includes
+the imports and uses `Result<(), Box<dyn std::error::Error>>` for error propagation.
+
+<!-- DVB-T2 quickstart -->
+
+```rust
+let sim = Pipeline::dvb_t2()
+    .modcod(Modcod::normal(CodeRate::Rate1_2, DvbT2Modulation::Qam16))
+    .channel(Channel::awgn(8.0))
+    .esn0_db_points([8.0, 9.0])
+    .build()?;
+println!("FER at 8 dB = {}", sim.run()?.per_point[0].fer);
+```
+
 ## Documentation
 
 The [documentation index](docs/index.md) lists the tutorials, how-to guides,

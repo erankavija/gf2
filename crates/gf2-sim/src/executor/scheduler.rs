@@ -17,6 +17,7 @@
 //! [`WorkerCounters::reduce_in_worker_order`](crate::WorkerCounters::reduce_in_worker_order).
 
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -25,10 +26,11 @@ use gf2_coding::ldpc::DecoderConfig;
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 
+use crate::config::PipelineConfig;
 use crate::error::StageError;
 use crate::executor::results::{SimulationResults, SnrPointResult};
 use crate::frame_sim::DvbT2BicmFrameSim;
-use crate::parallel::{run_snr_point, WorkerCounters};
+use crate::parallel::{run_snr_point_range, try_run_snr_point_range, WorkerCounters};
 use crate::pipeline::Pipeline;
 
 /// The kind of activity an [`OverlapTimeline`] interval records.
@@ -278,7 +280,8 @@ impl Scheduler {
     ///
     /// The whole sweep is processed; its extent comes from the pipeline's
     /// [`PipelineConfig`](crate::PipelineConfig) (`esn0_db_points`,
-    /// `max_frames`, `seed`, `parallelism`, `gpu_enabled`, `strict_gpu`).
+    /// `target_errors`, `max_frames`, `seed`, `parallelism`, `gpu_enabled`,
+    /// `strict_gpu`).
     ///
     /// GPU stage errors are handled via
     /// [`dispatch_with_fallback`](crate::executor::failure::dispatch_with_fallback):
@@ -370,6 +373,7 @@ impl Scheduler {
         dump_dir: &std::path::Path,
         inject_oom_modulus: Option<u64>,
     ) -> Result<WorkerCounters, StageError> {
+        let config = pipeline.config();
         let (rate, modulation, decoder, demap) = match plan {
             RunPlan::Dvbt2 {
                 rate,
@@ -379,30 +383,18 @@ impl Scheduler {
             } => (rate, modulation, decoder, demap),
             RunPlan::Nr5g(plan) => {
                 let point = super::topology::NrPoint::new(plan, pipeline, es_n0_db)?;
-                let config = pipeline.config();
-                let chunk = if config.target_errors > 0 && config.heartbeat_every_frames > 0 {
-                    usize::try_from(config.heartbeat_every_frames).unwrap_or(usize::MAX)
-                } else {
-                    max_frames.max(1)
-                };
                 return self.rayon_pool.install(|| {
-                    let mut total = WorkerCounters::default();
-                    for start in (0..max_frames).step_by(chunk) {
-                        let range = start..start.saturating_add(chunk).min(max_frames);
-                        let part = crate::parallel::try_run_snr_point_range(
+                    run_point_chunks(config, max_frames, |frames| {
+                        try_run_snr_point_range(
                             config.seed,
                             snr_idx,
-                            range,
+                            frames,
                             config.parallelism,
                             || point.worker_scratch(),
                             |g, ctx, scratch| point.frame(self, snr_idx, g, ctx, scratch),
-                        )?;
-                        total = WorkerCounters::reduce_in_worker_order(&[total, part.counters]);
-                        if config.target_errors > 0 && total.errors >= config.target_errors {
-                            break;
-                        }
-                    }
-                    Ok(total)
+                        )
+                        .map(|out| out.counters)
+                    })
                 });
             }
         };
@@ -414,17 +406,19 @@ impl Scheduler {
             // placed it there with its fallback registered), never from a
             // template reconstruction.
             if let Some(gpu_stage) = hybrid::find_gpu_ldpc_stage(pipeline) {
-                return self.run_point_hybrid(
-                    &template,
-                    gpu_stage,
-                    snr_idx,
-                    max_frames,
-                    timeline,
-                    run_start,
-                    strict_gpu,
-                    dump_dir,
-                    inject_oom_modulus,
-                );
+                return run_point_chunks(config, max_frames, |frames| {
+                    self.run_point_hybrid(
+                        &template,
+                        gpu_stage,
+                        snr_idx,
+                        frames,
+                        timeline,
+                        run_start,
+                        strict_gpu,
+                        dump_dir,
+                        inject_oom_modulus,
+                    )
+                });
             }
             // gpu_enabled but the stage list carries no GpuOnly stage (e.g. a
             // graph-API chain without the preset's GPU placement): every stage
@@ -441,18 +435,38 @@ impl Scheduler {
         // count is honoured. Byte-identical to the `run_snr_point` contract
         // (pinned by `tests/pipeline_run_cpu.rs`).
         let _ = (timeline, run_start); // unused on the CPU path
-        let counters = self.rayon_pool.install(|| {
-            run_snr_point(
-                self.seed,
-                snr_idx,
-                max_frames,
-                self.parallelism,
-                || template.clone(),
-                |g, ctx, sim| sim.simulate_frame(g, ctx),
-            )
-        });
-        Ok(counters)
+        self.rayon_pool.install(|| {
+            run_point_chunks(config, max_frames, |frames| {
+                Ok(run_snr_point_range(
+                    self.seed,
+                    snr_idx,
+                    frames,
+                    self.parallelism,
+                    || template.clone(),
+                    |g, ctx, sim| sim.simulate_frame(g, ctx),
+                )
+                .counters)
+            })
+        })
     }
+}
+
+fn run_point_chunks(
+    config: &PipelineConfig,
+    max_frames: usize,
+    mut run_range: impl FnMut(Range<usize>) -> Result<WorkerCounters, StageError>,
+) -> Result<WorkerCounters, StageError> {
+    let mut total = WorkerCounters::default();
+    let chunk = config.sweep_chunk_frames();
+    for start in (0..max_frames).step_by(chunk) {
+        let end = start.saturating_add(chunk).min(max_frames);
+        let counters = run_range(start..end)?;
+        total = WorkerCounters::reduce_in_worker_order(&[total, counters]);
+        if config.reached_error_target(total.errors) {
+            break;
+        }
+    }
+    Ok(total)
 }
 
 /// GPU-stage discovery, re-exported so the checkpointed hybrid runner
@@ -514,7 +528,7 @@ mod hybrid {
             template: &DvbT2BicmFrameSim,
             gpu_stage: &crate::gpu::ldpc_bp::GpuLdpcBp,
             snr_idx: usize,
-            max_frames: usize,
+            frames: Range<usize>,
             timeline: &Mutex<OverlapTimeline>,
             run_start: Instant,
             strict_gpu: bool,
@@ -548,7 +562,7 @@ mod hybrid {
                                 worker_idx,
                                 stream_id,
                                 snr_idx,
-                                max_frames,
+                                frames.clone(),
                                 seed,
                                 timeline,
                                 run_start,
@@ -583,7 +597,7 @@ mod hybrid {
             worker_idx: usize,
             stream_id: usize,
             snr_idx: usize,
-            max_frames: usize,
+            frames: Range<usize>,
             seed: u64,
             timeline: &Mutex<OverlapTimeline>,
             run_start: Instant,
@@ -591,8 +605,13 @@ mod hybrid {
             dump_dir: &std::path::Path,
             inject_oom_modulus: Option<u64>,
         ) -> Result<WorkerCounters, StageError> {
-            let num_workers = self.parallelism.get();
-            let my_frames: Vec<usize> = (worker_idx..max_frames).step_by(num_workers).collect();
+            let my_frames: Vec<usize> = crate::parallel::worker_index_partition(
+                frames.start as u64..frames.end as u64,
+                worker_idx,
+                self.parallelism,
+            )
+            .map(|g| g as usize)
+            .collect();
             if my_frames.is_empty() {
                 return Ok(WorkerCounters::default());
             }
