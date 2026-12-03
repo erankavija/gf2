@@ -553,8 +553,8 @@ fn off_grid_doubles_the_provisional_bound_until_a_reference_passes() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
-        h.stub("slow", "sleep-3.3,3.3", &[2]),
-        h.stub("faster-on-retry", "sleep-3.3,1.1", &[4]),
+        h.stub("slow", "sleep-3.3,3.3,3.3,3.3", &[2]),
+        h.stub("faster-on-retry", "sleep-3.3,1.1,1.1,1.1", &[4]),
     ];
     let unit = h.measure_with_deadline(
         arms,
@@ -679,33 +679,8 @@ fn off_grid_unit_deadline_distinguishes_interrupted_and_unstarted_checks() {
 }
 
 #[test]
-fn off_grid_timing_uses_both_check_time_selection_limits() {
+fn off_grid_timing_prunes_checks_beyond_twice_the_fastest() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
-    let mut arms = vec![h.stub("gf2", "good", &[1])];
-    for index in 0..4 {
-        arms.push(h.stub(&format!("near-{index}"), "sleep-0.35", &[1]));
-    }
-    let unit = h.measure_with_deadline(
-        arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(15)),
-    );
-    let checks = serde_json::to_value(&unit.checks).unwrap();
-    let mut ranked: Vec<_> = (1..=4).collect();
-    ranked.sort_by_key(|&index| check_elapsed(&checks[index]));
-    assert!(check_elapsed(&checks[ranked[3]]) <= 2 * check_elapsed(&checks[ranked[0]]));
-    let excluded = ranked[3];
-    assert_eq!(checks[excluded]["outcome"]["status"], "ineligible");
-    assert_eq!(checks[excluded]["outcome"]["reason"], "pruned");
-    assert_eq!(completed_rounds(&unit), 5);
-    assert_eq!(unit.samples.len(), 20);
-    assert!(unit
-        .samples
-        .iter()
-        .all(|sample| sample.arm != unit.checks[excluded].arm));
-    assert!(h.events().iter().any(|event| matches!(event,
-        Event::Check { check, .. } if serde_json::to_value(check).unwrap() == checks[excluded]
-    )));
-
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("too-far", "sleep-2", &[1]),
@@ -722,6 +697,130 @@ fn off_grid_timing_uses_both_check_time_selection_limits() {
     assert_eq!(completed_rounds(&unit), 5);
     assert_eq!(unit.samples.len(), 10);
     assert!(unit.samples.iter().all(|sample| sample.arm.0 != "too-far"));
+}
+
+/// Runs one off-grid unit whose check calls take the scripted durations; the
+/// k-th check call of an arm takes `script(arm, k)` milliseconds.
+fn off_grid_unit_with_checks(
+    h: &mut Harness,
+    variants: Vec<Variant>,
+    script: impl Fn(&str, usize) -> u64,
+) -> Unit {
+    let clock = std::cell::Cell::new(Instant::now());
+    let mut calls: BTreeMap<String, usize> = BTreeMap::new();
+    Engine {
+        log: &mut h.log,
+        identity: &h.identity,
+        variants,
+        affinity: h.cpus.affinity(Budget::OneCore),
+        mode: Mode::Window,
+        deadline: ChildDeadline::Wall(clock.get() + Duration::from_secs(600)),
+        minimum_ms: 0,
+    }
+    .measure_with(
+        h.cell,
+        Budget::OneCore,
+        &h.fixture,
+        h.root.path(),
+        || clock.get(),
+        |variant, cell, fixture, out, minimum, cpus, deadline| {
+            let elapsed = match deadline {
+                ChildDeadline::OffGridCheck(_) => {
+                    let call = calls.entry(variant.name.0.clone()).or_default();
+                    *call += 1;
+                    Duration::from_millis(script(&variant.name.0, *call - 1))
+                }
+                _ => Duration::from_millis(1),
+            };
+            clock.set(clock.get() + elapsed);
+            invoke(
+                variant,
+                cell,
+                fixture,
+                out,
+                minimum,
+                cpus,
+                ChildDeadline::FromStub,
+            )
+        },
+    )
+    .unwrap()
+}
+
+fn tie_arms(h: &Harness, names: &[&str]) -> Vec<Variant> {
+    std::iter::once("gf2")
+        .chain(names.iter().copied())
+        .map(|name| h.stub(name, "good", &[1]))
+        .collect()
+}
+
+#[test]
+fn off_grid_times_every_reference_tied_with_the_fastest_check() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "c", "d"]);
+    // Four checks within the 2 % floor of 100 ms; the rank cap alone kept three.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "b" | "d" => 101,
+        "c" => 102,
+        "a" => 100,
+        _ => 1,
+    });
+    let timed: BTreeSet<_> = unit.medians_ns.keys().map(|arm| arm.0.as_str()).collect();
+    assert_eq!(timed, BTreeSet::from(["gf2", "a", "b", "c", "d"]));
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert!(pruning.pruned.is_empty());
+    assert_eq!(pruning.tie_limit, Duration::from_millis(102));
+}
+
+#[test]
+fn off_grid_margin_follows_the_spread_of_repeated_checks() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "c", "d", "e"]);
+    // The fastest arm's repeated checks span 10 %, so 108 ms ties and 120 ms does not.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        ("a", 1) => 110,
+        ("a", _) => 100,
+        ("b" | "c" | "d", _) => 108,
+        ("e", _) => 120,
+        _ => 1,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert!((pruning.tie_margin - 0.10).abs() < 1e-9, "{pruning:?}");
+    assert_eq!(
+        pruning.spread_checks,
+        [100, 110, 100].map(Duration::from_millis)
+    );
+    assert_eq!(pruning.tie_limit, Duration::from_millis(110));
+    assert!(unit.medians_ns.contains_key(&ArmName("d".into())));
+    assert!(!unit.medians_ns.contains_key(&ArmName("e".into())));
+}
+
+#[test]
+fn off_grid_records_each_pruned_reference_outside_the_margin() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "far"]);
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "a" => 100,
+        "b" => 101,
+        "far" => 250,
+        _ => 1,
+    });
+    assert!(unit.medians_ns.contains_key(&ArmName("b".into())));
+    assert!(!unit.medians_ns.contains_key(&ArmName("far".into())));
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.tie_margin, D12.tie_floor);
+    assert_eq!(pruning.fastest_check, Duration::from_millis(100));
+    assert_eq!(pruning.tie_limit, Duration::from_millis(102));
+    assert_eq!(pruning.pruned.len(), 1);
+    assert_eq!(pruning.pruned[0].arm.0, "far");
+    assert_eq!(pruning.pruned[0].check_elapsed, Duration::from_millis(250));
+    let record = serde_json::to_value(&unit).unwrap();
+    assert_eq!(record["pruning"]["pruned"][0]["arm"], "far");
+    assert_eq!(
+        unit.checks[3].outcome,
+        Check::ineligible("pruned"),
+        "the check record keeps the pruned outcome"
+    );
 }
 
 #[test]
