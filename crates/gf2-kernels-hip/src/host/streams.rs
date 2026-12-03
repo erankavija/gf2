@@ -211,9 +211,11 @@ unsafe impl Send for HipStream {}
 // 7.17.0 reference (same text in 7.16.0) calls thread-safe. Every other call
 // on a shared stream (kernel launches, hipMemcpyAsync, hipEventRecord,
 // hipStreamSynchronize, and hipLaunchHostFunc, which only a single-threaded
-// test calls) rests on the indirect statements named for `Send` and on tests
-// that use a real stream from a thread other than its creator, one thread at a
-// time: the gf2-sim hybrid-scheduler tests (`hybrid_two_run_byte_identical`,
+// test calls) rests on the indirect statements named for `Send`. For
+// hipMemcpyAsync, kernel launches and hipStreamSynchronize it also rests on
+// tests that use a real stream from a thread other than its creator, one
+// thread at a time; hipEventRecord and hipLaunchHostFunc have no such test.
+// The gf2-sim hybrid-scheduler tests (`hybrid_two_run_byte_identical`,
 // `hybrid_drain_resume_smoke`, `hybrid_partial_point_restore`, and the ignored
 // `hybrid_gpu_cpu_overlap_exceeds_50pct` and `hybrid_resume_parity_*`) create
 // streams on the calling thread and make hipMemcpyAsync, kernel launches and
