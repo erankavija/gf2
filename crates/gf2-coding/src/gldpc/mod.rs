@@ -36,8 +36,6 @@ impl BchComponentCode {
             BlockCode as CanonicalBlockCode,
             GeneratorMatrixAccess as CanonicalGeneratorMatrixAccess,
         };
-        use gf2_core::field::ConstField;
-        use gf2_core::gfp::Fp;
 
         assert!(n > k, "Codeword length must exceed message length");
         assert!(t > 0, "Error correction capability must be positive");
@@ -57,12 +55,8 @@ impl BchComponentCode {
         // polynomials of alpha^1..alpha^(2t)).
         let designed_distance =
             DesignedDistance::try_from(2 * t as u64 + 1).expect("a positive BCH designed distance");
-        let bch = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-            Fp::<2>::zero(),
-            m,
-            designed_distance,
-        )
-        .expect("a valid binary BCH construction");
+        let bch = BinaryBchCode::<u64>::primitive_narrow_sense_auto(m, designed_distance)
+            .expect("a valid binary BCH construction");
         assert_eq!(
             CanonicalBlockCode::k(&bch),
             k,
@@ -165,8 +159,6 @@ pub fn extended_bch_component(n_bch: usize, k_bch: usize, t_bch: usize) -> BchCo
     use crate::traits::block::{
         BlockCode as CanonicalBlockCode, GeneratorMatrixAccess as CanonicalGeneratorMatrixAccess,
     };
-    use gf2_core::field::ConstField;
-    use gf2_core::gfp::Fp;
 
     let n_ext = n_bch + 1;
     let r_ext = n_ext - k_bch;
@@ -185,9 +177,8 @@ pub fn extended_bch_component(n_bch: usize, k_bch: usize, t_bch: usize) -> BchCo
 
     let designed_distance =
         DesignedDistance::try_from(2 * t_bch as u64 + 1).expect("a positive BCH designed distance");
-    let bch =
-        BinaryBchCode::<u64>::primitive_narrow_sense_auto(Fp::<2>::zero(), m, designed_distance)
-            .expect("a valid binary BCH construction");
+    let bch = BinaryBchCode::<u64>::primitive_narrow_sense_auto(m, designed_distance)
+        .expect("a valid binary BCH construction");
     assert_eq!(
         CanonicalBlockCode::k(&bch),
         k_bch,
@@ -921,11 +912,8 @@ mod tests {
     fn test_component_code_validates_bch_codewords() {
         use crate::bch::spec::{BinaryBchCode, DesignedDistance};
         use crate::traits::block::BlockEncoder as CanonicalBlockEncoder;
-        use gf2_core::field::ConstField;
-        use gf2_core::gfp::Fp;
 
         let bch = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-            Fp::<2>::zero(),
             3,
             DesignedDistance::try_from(3).expect("a positive BCH designed distance"),
         )
@@ -951,11 +939,8 @@ mod tests {
     fn test_component_code_rejects_errors() {
         use crate::bch::spec::{BinaryBchCode, DesignedDistance};
         use crate::traits::block::BlockEncoder as CanonicalBlockEncoder;
-        use gf2_core::field::ConstField;
-        use gf2_core::gfp::Fp;
 
         let bch = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-            Fp::<2>::zero(),
             3,
             DesignedDistance::try_from(3).expect("a positive BCH designed distance"),
         )

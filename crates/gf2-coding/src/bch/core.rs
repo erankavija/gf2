@@ -62,7 +62,7 @@ impl BchDecodeOutcome {
 /// Every buffer is sized once, by [`BinaryBchDecoder::workspace`], from the
 /// code's syndrome count and correction radius, and is only overwritten in
 /// place afterwards, which gives
-/// [`correct_in_place`](BinaryBchDecoder::correct_in_place) its
+/// [`correct_in_place_with`](BinaryBchDecoder::correct_in_place_with) its
 /// no-heap-allocation contract.
 ///
 /// A workspace belongs to the decoder that produced it. Every workspace
@@ -130,19 +130,12 @@ pub struct BchDecodeWorkspace<V: UintExt = u64> {
 /// # Examples
 ///
 /// ```
-/// use gf2_coding::bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
-/// use gf2_coding::bch::{BchDecodeOutcome, BinaryBchDecoder};
-/// use gf2_core::field::extension::BinaryPrimeExt;
+/// use gf2_coding::bch::{BchDecodeOutcome, BinaryBchCode, BinaryBchDecoder, DesignedDistance};
 /// use gf2_core::field::FiniteField;
-/// use gf2_core::gf2m::Gf2mField;
 /// use gf2_core::BitVec;
 ///
 /// // BCH(15, 7) with a witnessed run of four consecutive roots, so t = 2.
-/// let extension = BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_tables())?;
-/// let code = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-///     extension,
-///     designed_distance: DesignedDistance::try_from(5)?,
-/// })?;
+/// let code = BinaryBchCode::<u64>::primitive_narrow_sense_auto(4, DesignedDistance::try_from(5)?)?;
 /// assert_eq!(code.correction_radius(), 2);
 ///
 /// // The generator polynomial is itself a codeword, and coordinate i carries
@@ -153,12 +146,10 @@ pub struct BchDecodeWorkspace<V: UintExt = u64> {
 /// }
 ///
 /// let decoder = BinaryBchDecoder::new(&code);
-/// let mut workspace = decoder.workspace();
-///
-/// // Two errors are inside the radius, so the fast path recovers the word.
+/// // Two errors are inside the radius, so the decoder recovers the word.
 /// word.set(0, !word.get(0));
 /// word.set(9, !word.get(9));
-/// let outcome = decoder.correct_in_place(&mut word, &mut workspace)?;
+/// let outcome = decoder.correct_in_place(&mut word)?;
 /// assert_eq!(outcome, BchDecodeOutcome::Corrected { count: 2 });
 ///
 /// // The diagnostic path names the evidence; the repaired word is clean.
@@ -324,7 +315,7 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     /// Allocates the scratch space one decode needs.
     ///
     /// Build this once and pass the same value to every
-    /// [`correct_in_place`](Self::correct_in_place) call: the buffers are
+    /// [`correct_in_place_with`](Self::correct_in_place_with) call: the buffers are
     /// sized here for the worst case and are only overwritten afterwards, so
     /// the per-word path performs no allocation.
     ///
@@ -344,7 +335,24 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
         }
     }
 
-    /// Corrects `received` in place and reports the outcome.
+    /// Corrects one word in internal coordinates and reports the outcome.
+    ///
+    /// Allocates its own [workspace](Self::workspace). Use
+    /// [`Self::correct_in_place_with`] to reuse scratch space across words.
+    ///
+    /// # Errors
+    ///
+    /// [`BchError::Decode`] wrapping [`CodeError::BufferLengthMismatch`]
+    /// when `received` is not `n` coordinates long.
+    ///
+    /// # Complexity
+    ///
+    /// That of [`Self::workspace`] and [`Self::correct_in_place_with`].
+    pub fn correct_in_place(&self, received: &mut BitVec) -> Result<BchDecodeOutcome, BchError> {
+        self.correct_in_place_with(received, &mut self.workspace())
+    }
+
+    /// Corrects `received` in place using reusable scratch space and reports the outcome.
     ///
     /// This is the fast path: it returns status and count, performs no heap
     /// allocation on any path (see [`BchDecodeWorkspace`]), and leaves
@@ -368,7 +376,7 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     ///
     /// $O(sn)$ field multiplications for $s$ syndrome evaluations, plus
     /// $O(tn)$ for the Chien search and $O(r^2)$ for Berlekamp-Massey.
-    pub fn correct_in_place(
+    pub fn correct_in_place_with(
         &self,
         received: &mut BitVec,
         workspace: &mut BchDecodeWorkspace<V>,
@@ -380,7 +388,7 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     /// Corrects `received`, a word in the user coordinates of `layout`, in
     /// place and reports the outcome.
     ///
-    /// This is [`correct_in_place`](Self::correct_in_place) for a word written
+    /// This is [`correct_in_place_with`](Self::correct_in_place_with) for a word written
     /// by [`encode_systematic`](crate::bch::BchCode::encode_systematic) under
     /// the same `layout`: the decoder reads and flips the coordinates the
     /// layout assigns to each degree, so the caller maps nothing and the
@@ -423,11 +431,11 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     ///
     /// # Errors
     ///
-    /// Those of [`correct_in_place`](Self::correct_in_place).
+    /// Those of [`correct_in_place_with`](Self::correct_in_place_with).
     ///
     /// # Complexity
     ///
-    /// That of [`correct_in_place`](Self::correct_in_place).
+    /// That of [`correct_in_place_with`](Self::correct_in_place_with).
     pub fn correct_systematic_in_place(
         &self,
         received: &mut BitVec,
@@ -460,7 +468,7 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     pub fn decode(&self, received: &BitVec) -> Result<BchDecodeReport, BchError> {
         let mut workspace = self.workspace();
         let mut corrected = received.clone();
-        let outcome = self.correct_in_place(&mut corrected, &mut workspace)?;
+        let outcome = self.correct_in_place_with(&mut corrected, &mut workspace)?;
         let error_positions = workspace.positions.clone();
         Ok(
             self.report(outcome, corrected, error_positions, |codeword| {
@@ -484,7 +492,7 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     ///
     /// # Complexity
     ///
-    /// That of [`correct_in_place`](Self::correct_in_place), plus $O(n)$ to
+    /// That of [`correct_systematic_in_place`](Self::correct_systematic_in_place), plus $O(n)$ to
     /// copy the word and $O(t \log t)$ to order the error positions.
     pub fn decode_systematic(
         &self,
@@ -1162,7 +1170,7 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
         received
             .iter_mut()
             .map(|word| {
-                self.correct_in_place(word, &mut workspace)
+                self.correct_in_place_with(word, &mut workspace)
                     .expect("every frame of the batch is n coordinates long")
             })
             .collect()
@@ -1292,7 +1300,7 @@ mod canonical_decoder_tests {
         let decoder_b = BinaryBchDecoder::new(&code_b);
         let mut foreign = decoder_b.workspace();
         let mut received = BitVec::zeros(15);
-        let result = decoder_a.correct_in_place(&mut received, &mut foreign);
+        let result = decoder_a.correct_in_place_with(&mut received, &mut foreign);
         assert!(matches!(
             result,
             Err(BchError::WorkspaceMismatch { expected_stamp, actual_stamp })
@@ -1300,7 +1308,9 @@ mod canonical_decoder_tests {
         ));
         let twin = build();
         let mut own = BinaryBchDecoder::new(&twin).workspace();
-        assert!(decoder_a.correct_in_place(&mut received, &mut own).is_ok());
+        assert!(decoder_a
+            .correct_in_place_with(&mut received, &mut own)
+            .is_ok());
     }
 
     fn codes() -> &'static [BinaryBchCode] {
@@ -1397,6 +1407,72 @@ mod canonical_decoder_tests {
     }
 
     #[test]
+    fn single_correction_matches_workspace_reuse_at_word_boundaries() {
+        use crate::bch::spec::BchLength;
+        use crate::traits::block::BlockEncoder;
+        use gf2_core::field::ConstField;
+
+        let distance = DesignedDistance::try_from(5).unwrap();
+        let unit = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
+            1,
+            DesignedDistance::try_from(1).unwrap(),
+        )
+        .unwrap();
+        let primitive = BinaryBchCode::<u64>::primitive_narrow_sense_auto(6, distance).unwrap();
+        let non_primitive = BinaryBchCode::<u64>::consecutive_roots_auto(
+            Fp::<2>::zero(),
+            12,
+            BchLength::try_from(65).unwrap(),
+            RootExponent::from(1),
+            distance,
+        )
+        .unwrap();
+
+        for (code, length, errors) in [
+            (unit, 1, &[][..]),
+            (primitive, 63, &[0, 62][..]),
+            (non_primitive, 65, &[63, 64][..]),
+        ] {
+            assert_eq!(code.n(), length);
+            let decoder = BinaryBchDecoder::new(&code);
+            let mut workspace = decoder.workspace();
+            let codeword = code.encode(&BitVec::random_seeded(code.k(), 1)).unwrap();
+            for count in (0..=errors.len()).rev() {
+                let mut single = codeword.clone();
+                flip(&mut single, &errors[..count]);
+                let mut reused = single.clone();
+                let outcome = decoder.correct_in_place(&mut single).unwrap();
+                assert_eq!(
+                    outcome,
+                    decoder
+                        .correct_in_place_with(&mut reused, &mut workspace)
+                        .unwrap()
+                );
+                assert_eq!(outcome.corrected_count(), Some(count));
+                assert_eq!(single, reused);
+                assert_eq!(single, codeword);
+            }
+
+            for actual in [0, 64] {
+                let original = BitVec::ones(actual);
+                let mut single = original.clone();
+                let mut reused = original.clone();
+                let error = BchError::Decode(CodeError::BufferLengthMismatch {
+                    expected: length,
+                    actual,
+                });
+                assert_eq!(decoder.correct_in_place(&mut single), Err(error.clone()));
+                assert_eq!(
+                    decoder.correct_in_place_with(&mut reused, &mut workspace),
+                    Err(error)
+                );
+                assert_eq!(single, original);
+                assert_eq!(reused, original);
+            }
+        }
+    }
+
+    #[test]
     fn a_codeword_decodes_to_its_information_word() {
         for code in codes() {
             let decoder = BinaryBchDecoder::new(code);
@@ -1408,7 +1484,7 @@ mod canonical_decoder_tests {
             let mut storage = codeword.clone();
             assert_eq!(
                 decoder
-                    .correct_in_place(&mut storage, &mut workspace)
+                    .correct_in_place_with(&mut storage, &mut workspace)
                     .expect("the received word has length n"),
                 BchDecodeOutcome::NoErrors
             );
@@ -1467,7 +1543,7 @@ mod canonical_decoder_tests {
 
                 let mut storage = received.clone();
                 let outcome = decoder
-                    .correct_in_place(&mut storage, &mut workspace)
+                    .correct_in_place_with(&mut storage, &mut workspace)
                     .expect("the received word has length n");
                 prop_assert_eq!(outcome, expected);
                 prop_assert_eq!(&storage, &codeword);
@@ -1494,7 +1570,7 @@ mod canonical_decoder_tests {
             );
 
             let outcome = decoder
-                .correct_in_place(&mut received, &mut workspace)
+                .correct_in_place_with(&mut received, &mut workspace)
                 .expect("the received word has length n");
             match outcome {
                 BchDecodeOutcome::NoErrors => {
@@ -1521,7 +1597,7 @@ mod canonical_decoder_tests {
             let received = bits_to_word(&bits[..code.n()]);
             let mut storage = received.clone();
             let outcome = decoder
-                .correct_in_place(&mut storage, &mut workspace)
+                .correct_in_place_with(&mut storage, &mut workspace)
                 .expect("the received word has length n");
 
             match outcome {
@@ -1561,7 +1637,7 @@ mod canonical_decoder_tests {
                     let original = received.clone();
 
                     let outcome = decoder
-                        .correct_in_place(&mut received, &mut workspace)
+                        .correct_in_place_with(&mut received, &mut workspace)
                         .expect("the received word has length n");
                     match outcome {
                         BchDecodeOutcome::NoErrors => {
@@ -1632,11 +1708,17 @@ mod canonical_decoder_tests {
         let mut storage = received.clone();
         assert_eq!(
             decoder
-                .correct_in_place(&mut storage, &mut workspace)
+                .correct_in_place_with(&mut storage, &mut workspace)
                 .expect("the received word has length n"),
             BchDecodeOutcome::Uncorrectable
         );
         assert_eq!(storage, received, "the caller's storage is left intact");
+
+        assert_eq!(
+            decoder.correct_in_place(&mut storage).unwrap(),
+            BchDecodeOutcome::Uncorrectable
+        );
+        assert_eq!(storage, received);
 
         let report = decoder.decode(&received).expect("the word has length n");
         assert_eq!(report.outcome(), BchDecodeOutcome::Uncorrectable);
@@ -1684,7 +1766,7 @@ mod canonical_decoder_tests {
                 flip(&mut received, &positions);
 
                 let outcome = decoder
-                    .correct_in_place(&mut received, &mut workspace)
+                    .correct_in_place_with(&mut received, &mut workspace)
                     .expect("the received word has length n");
                 assert!(matches!(
                     outcome.corrected_count(),
@@ -1708,7 +1790,7 @@ mod canonical_decoder_tests {
         let mut short = BitVec::zeros(code.n() - 1);
         assert_eq!(
             decoder
-                .correct_in_place(&mut short, &mut workspace)
+                .correct_in_place_with(&mut short, &mut workspace)
                 .expect_err("a received word has n coordinates"),
             BchError::Decode(CodeError::BufferLengthMismatch {
                 expected: code.n(),
@@ -1720,7 +1802,9 @@ mod canonical_decoder_tests {
         let other = narrow_sense(4, 0b10011, 7);
         let mut foreign = BinaryBchDecoder::new(&other).workspace();
         let mut word = BitVec::zeros(code.n());
-        assert!(decoder.correct_in_place(&mut word, &mut foreign).is_err());
+        assert!(decoder
+            .correct_in_place_with(&mut word, &mut foreign)
+            .is_err());
     }
 
     #[test]
@@ -1737,7 +1821,7 @@ mod canonical_decoder_tests {
             let mut storage = received.clone();
             assert_eq!(
                 decoder
-                    .correct_in_place(&mut storage, &mut workspace)
+                    .correct_in_place_with(&mut storage, &mut workspace)
                     .expect("the received word has length n"),
                 BchDecodeOutcome::NoErrors
             );
@@ -1786,7 +1870,7 @@ mod canonical_decoder_tests {
             let mut storage = received;
             assert_eq!(
                 decoder
-                    .correct_in_place(&mut storage, &mut workspace)
+                    .correct_in_place_with(&mut storage, &mut workspace)
                     .expect("the received word has length n"),
                 BchDecodeOutcome::Corrected {
                     count: positions.len()
@@ -1849,7 +1933,7 @@ mod canonical_decoder_tests {
                 .iter_mut()
                 .map(|word| {
                     decoder
-                        .correct_in_place(word, &mut workspace)
+                        .correct_in_place_with(word, &mut workspace)
                         .expect("the received word has length n")
                 })
                 .collect();

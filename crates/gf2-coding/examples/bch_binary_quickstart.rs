@@ -23,8 +23,7 @@ pub fn main() -> Result<()> {
     // derived as 2^6 - 1, and the defining set is the cyclotomic closure of
     // the requested consecutive roots 1..=6.
     let designed_distance = DesignedDistance::try_from(7)?;
-    let code =
-        BinaryBchCode::<u64>::primitive_narrow_sense_auto(Fp::<2>::zero(), 6, designed_distance)?;
+    let code = BinaryBchCode::<u64>::primitive_narrow_sense_auto(6, designed_distance)?;
     let bound = code.distance_bound();
     println!(
         "BCH({}, {}): witnessed run of {} roots, so d_min >= {} and t = {}",
@@ -47,12 +46,11 @@ pub fn main() -> Result<()> {
     // transmitted codeword. The default layout is a cyclic rotation of the
     // polynomial coordinates, so a default-layout word decodes directly.
     let decoder = BinaryBchDecoder::new(&code);
-    let mut workspace = decoder.workspace();
     let mut received = codeword.clone();
     for position in [3, 30, 61] {
         received.set(position, !received.get(position));
     }
-    let outcome = decoder.correct_in_place(&mut received, &mut workspace)?;
+    let outcome = decoder.correct_in_place(&mut received)?;
     println!("decode outcome with 3 errors: {outcome:?}");
     assert_eq!(outcome, BchDecodeOutcome::Corrected { count: 3 });
     assert_eq!(received, codeword);

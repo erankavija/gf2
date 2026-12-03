@@ -91,11 +91,12 @@ pub fn dvb_t2_bch_code(frame_size: FrameSize, rate: CodeRate) -> Result<DvbT2Bch
     Ok(Shortened::shorten_first(mother, shortening)?)
 }
 
-/// Reusable scratch for one [`DvbT2BchDecoder`] call.
+/// Reusable scratch for [`DvbT2BchDecoder::correct_in_place_with`] and
+/// [`DvbT2BchDecoder::decode_into`].
 ///
 /// Build one with [`DvbT2BchDecoder::workspace`] and pass the same value to
-/// every call: the mother-length word and the mother decoder's own buffers
-/// are sized here, so the per-word path reaches no allocator.
+/// these calls: the mother-length word and the mother decoder's own buffers
+/// are sized here, so these per-word paths reach no allocator.
 #[derive(Clone, Debug)]
 pub struct DvbT2DecodeWorkspace {
     /// The mother-length word, in the mother's layout, the canonical decoder
@@ -167,7 +168,24 @@ impl<'code> DvbT2BchDecoder<'code> {
         }
     }
 
-    /// Corrects `received` in place and reports the outcome.
+    /// Corrects one word in the standard's transmission order and reports the outcome.
+    ///
+    /// Allocates its own [workspace](Self::workspace). Use
+    /// [`Self::correct_in_place_with`] to reuse scratch space across words.
+    ///
+    /// # Errors
+    ///
+    /// [`BchError::Decode`] wrapping [`CodeError::BufferLengthMismatch`]
+    /// when `received` is not `code().n()` coordinates long.
+    ///
+    /// # Complexity
+    ///
+    /// That of [`Self::workspace`] and [`Self::correct_in_place_with`].
+    pub fn correct_in_place(&self, received: &mut BitVec) -> Result<BchDecodeOutcome, BchError> {
+        self.correct_in_place_with(received, &mut self.workspace())
+    }
+
+    /// Corrects `received` in place using reusable scratch space and reports the outcome.
     ///
     /// `received` is a codeword-length word in the standard's transmission
     /// order. It is left untouched unless the call returns
@@ -177,12 +195,12 @@ impl<'code> DvbT2BchDecoder<'code> {
     ///
     /// [`BchError::Decode`] when `received` is not `code().n()` coordinates
     /// long, and the workspace and buffer errors of
-    /// [`BinaryBchDecoder::correct_in_place`].
+    /// [`BinaryBchDecoder::correct_systematic_in_place`].
     ///
     /// # Complexity
     ///
     /// $O(n)$ coordinate moves plus one mother decode.
-    pub fn correct_in_place(
+    pub fn correct_in_place_with(
         &self,
         received: &mut BitVec,
         workspace: &mut DvbT2DecodeWorkspace,
@@ -210,7 +228,7 @@ impl<'code> DvbT2BchDecoder<'code> {
     /// [`BchError::Decode`] when `received` is not `code().n()` coordinates
     /// long or `bbframe` is not `code().k()` coordinates long, and the
     /// workspace and buffer errors of
-    /// [`BinaryBchDecoder::correct_in_place`].
+    /// [`BinaryBchDecoder::correct_systematic_in_place`].
     ///
     /// # Complexity
     ///
@@ -475,12 +493,40 @@ mod tests {
 
                 let mut corrected = received.clone();
                 let repeated = decoder
-                    .correct_in_place(&mut corrected, &mut workspace)
+                    .correct_in_place_with(&mut corrected, &mut workspace)
                     .expect("a codeword-length word corrects");
                 assert_eq!(repeated, BchDecodeOutcome::Corrected { count });
                 assert_eq!(corrected, codeword, "the corrected word is the codeword");
             }
         }
+    }
+
+    #[test]
+    fn workspace_free_correction_matches_reused_workspace() {
+        let code =
+            dvb_t2_bch_code(FrameSize::Short, CodeRate::Rate1_2).expect("a standard configuration");
+        let decoder = DvbT2BchDecoder::new(&code);
+        let payload = BitVec::random_seeded(code.k(), SEED);
+        let codeword = code.encode(&payload).expect("a payload encodes");
+        let mut received = codeword.clone();
+        for position in error_positions(code.n(), decoder.correction_radius(), SEED + 1) {
+            received.set(position, !received.get(position));
+        }
+
+        let mut allocated = received.clone();
+        let allocated_outcome = decoder
+            .correct_in_place(&mut allocated)
+            .expect("a codeword-length word corrects");
+
+        let mut reused = received;
+        let mut workspace = decoder.workspace();
+        let reused_outcome = decoder
+            .correct_in_place_with(&mut reused, &mut workspace)
+            .expect("a codeword-length word corrects");
+
+        assert_eq!(allocated_outcome, reused_outcome);
+        assert_eq!(allocated, reused);
+        assert_eq!(allocated, codeword);
     }
 
     #[test]

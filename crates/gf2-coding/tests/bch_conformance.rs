@@ -726,12 +726,8 @@ fn packed_binary_codes_hold_the_word_boundary_layout() {
     let mut rng = StdRng::seed_from_u64(SEED);
     // The GF(2^8) primitive narrow-sense row, whose length 255 is above every
     // word boundary the case reduces to.
-    let mother = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-        Fp::<2>::zero(),
-        8,
-        bch_corpus_distance(9),
-    )
-    .expect("the binary mother of the word-boundary cases");
+    let mother = BinaryBchCode::<u64>::primitive_narrow_sense_auto(8, bch_corpus_distance(9))
+        .expect("the binary mother of the word-boundary cases");
     assert_packed_layout(&mother, &mut rng);
 
     for length in WORD_BOUNDARY_LENGTHS {
