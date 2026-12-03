@@ -4,8 +4,10 @@
 //! coordinate order permuted so that the pivot columns come first.
 
 use crate::linear::LinearBlockCode;
+use crate::traits::block::BlockCode as CanonicalBlockCode;
 use crate::traits::{BlockEncoder, GeneratorMatrixAccess};
 use gf2_core::alg::rref::rref;
+use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
 use std::sync::OnceLock;
 
@@ -107,6 +109,12 @@ impl DrmCode {
     /// Returns the message length.
     pub fn k(&self) -> usize {
         self.inner.k()
+    }
+
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
     }
 
     /// Returns the parity-check matrix H.
@@ -447,15 +455,32 @@ impl DrmCode {
 
 impl BlockEncoder for DrmCode {
     fn k(&self) -> usize {
-        self.inner.k()
+        DrmCode::k(self)
     }
 
     fn n(&self) -> usize {
-        self.inner.n()
+        DrmCode::n(self)
     }
 
     fn encode(&self, message: &BitVec) -> BitVec {
         self.inner.encode(message)
+    }
+}
+
+impl CanonicalBlockCode for DrmCode {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Self::Symbol {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        DrmCode::k(self)
+    }
+
+    fn n(&self) -> usize {
+        DrmCode::n(self)
     }
 }
 

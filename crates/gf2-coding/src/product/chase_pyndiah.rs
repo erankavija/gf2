@@ -684,7 +684,6 @@ mod tests {
 
         let component = DrmCode::drm_32_21();
         let product = ProductCode::new(component.clone());
-        let n = 32;
         let k = 21;
         let config = ChasePyndiahConfig {
             max_iterations: 8,
@@ -693,7 +692,7 @@ mod tests {
         };
         let decoder = ChasePyndiahDecoder::new(component.clone(), config);
         let channel = BpskAwgnChannel;
-        let rate = (k * k) as f64 / (n * n) as f64;
+        let rate = product.rate();
 
         let mut rng = StdRng::seed_from_u64(42);
         let mut total_errors = 0;

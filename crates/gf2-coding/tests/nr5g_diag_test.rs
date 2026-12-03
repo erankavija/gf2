@@ -13,7 +13,7 @@ fn diag_bler_simulation_mother_code() {
 
     let n = code.n();
     let k = code.k();
-    let rate = k as f64 / n as f64;
+    let rate = encoder.rate();
 
     eprintln!("Mother code: n={}, k={}, rate={:.3}", n, k, rate);
 

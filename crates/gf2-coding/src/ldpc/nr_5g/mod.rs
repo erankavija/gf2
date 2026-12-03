@@ -187,7 +187,9 @@ pub fn max_payload_for_lifting(base_graph: u8, z: usize) -> usize {
 use super::flooding_profile::{FloodingProfile, NrBaseGraph, NrFloodingProfile};
 use super::{DecoderAlgorithm, DecoderConfig, LdpcCode, LdpcDecoder, QuasiCyclicLdpc};
 use crate::llr::Llr;
+use crate::traits::block::BlockCode as CanonicalBlockCode;
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use gf2_core::gfp::Fp;
 use gf2_core::BitVec;
 
 // The constructor and profile witnesses share both Z-selection constraints.
@@ -483,6 +485,12 @@ impl Nr5gRateMatchedCode {
         self.params.target_k
     }
 
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
+    }
+
     /// Returns a reference to the rate matching parameters.
     pub fn params(&self) -> &NrRateMatchParams {
         &self.params
@@ -603,15 +611,32 @@ impl Nr5gRateMatchedCode {
 
 impl crate::traits::BlockEncoder for Nr5gRateMatchedCode {
     fn k(&self) -> usize {
-        self.params.target_k
+        Nr5gRateMatchedCode::k(self)
     }
 
     fn n(&self) -> usize {
-        self.params.target_n
+        Nr5gRateMatchedCode::n(self)
     }
 
     fn encode(&self, message: &BitVec) -> BitVec {
         self.encode_rate_matched(message)
+    }
+}
+
+impl CanonicalBlockCode for Nr5gRateMatchedCode {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Self::Symbol {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        Nr5gRateMatchedCode::k(self)
+    }
+
+    fn n(&self) -> usize {
+        Nr5gRateMatchedCode::n(self)
     }
 }
 
@@ -1331,7 +1356,7 @@ mod tests {
     #[test]
     fn test_rate_matched_effective_rate() {
         let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
-        let rate = rm_code.params().effective_rate();
+        let rate = rm_code.rate();
         assert!(
             (rate - 121.0 / 256.0).abs() < 1e-6,
             "Expected rate ~0.473, got {rate}"
@@ -1475,7 +1500,7 @@ mod tests {
             bg, target_n, target_k,
         ));
 
-        let rate = rm_code.params().effective_rate();
+        let rate = rm_code.rate();
         let channel = BpskAwgnChannel;
         let mut rng = rand::thread_rng();
 

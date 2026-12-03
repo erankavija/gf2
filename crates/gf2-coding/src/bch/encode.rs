@@ -3406,6 +3406,12 @@ where
         self.layout
     }
 
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
+    }
+
     /// Returns the wrapped code's encoding descriptor under the declared
     /// layout, which maps the view's coordinates to internal coordinates.
     pub fn plan(&self) -> SystematicPlan<'_, X::Base> {

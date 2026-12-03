@@ -69,7 +69,7 @@ fn point(
     let target_errors = setting("GF2_LAYERED_FER_ERRORS", 100);
     let algorithm = flooding_algorithm(&layered);
     let k = gf2_coding::traits::BlockEncoder::k(encoder);
-    let rate = k as f64 / code.n() as f64;
+    let rate = encoder.rate();
     let variance = 1.0 / (2.0 * rate * 10f64.powf(ebn0_db / 10.0));
     let errors = [AtomicUsize::new(0), AtomicUsize::new(0)];
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());

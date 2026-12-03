@@ -5,7 +5,9 @@
 //! truncated notation of `@/citation/Yuan2025`.
 
 use crate::linear::LinearBlockCode;
+use crate::traits::block::BlockCode as CanonicalBlockCode;
 use crate::traits::{BlockEncoder, GeneratorMatrixAccess};
+use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
 
 /// A CRC code as a systematic linear block code: the parity bits of a message
@@ -97,6 +99,12 @@ impl CrcCode {
         self.inner.k()
     }
 
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
+    }
+
     /// The generator polynomial in full representation (leading x^r bit set).
     pub fn poly(&self) -> u64 {
         self.poly
@@ -143,15 +151,32 @@ impl CrcCode {
 
 impl BlockEncoder for CrcCode {
     fn k(&self) -> usize {
-        self.inner.k()
+        CrcCode::k(self)
     }
 
     fn n(&self) -> usize {
-        self.inner.n()
+        CrcCode::n(self)
     }
 
     fn encode(&self, message: &BitVec) -> BitVec {
         self.inner.encode(message)
+    }
+}
+
+impl CanonicalBlockCode for CrcCode {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Self::Symbol {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        CrcCode::k(self)
+    }
+
+    fn n(&self) -> usize {
+        CrcCode::n(self)
     }
 }
 

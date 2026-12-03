@@ -1557,6 +1557,14 @@ impl BlockCode for LdpcEncoder {
     }
 }
 
+impl LdpcEncoder {
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
+    }
+}
+
 /// Batch encoding of the encoder's code, as [`LdpcCode`]'s [`BatchEncoder`]
 /// implementation; the encoder's preparation is the code's shared one.
 impl BatchEncoder for LdpcEncoder {

@@ -661,6 +661,12 @@ where
         self.dimension
     }
 
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
+    }
+
     /// Returns the monic generator polynomial over the base field.
     pub fn generator(&self) -> &FieldPoly<X::Base> {
         &self.generator

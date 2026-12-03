@@ -16,7 +16,7 @@ fn main() {
         code.n()
     );
     println!("   k = {} (message length - your actual data)", code.k());
-    let rate = code.k() as f64 / code.n() as f64;
+    let rate = code.rate();
     println!(
         "   Rate = {:.2} ({}/{} = fraction of useful data)",
         rate,

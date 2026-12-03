@@ -418,7 +418,7 @@ fn awgn_frame(encoder: &LdpcEncoder, n: usize, ebn0: f64, seed: u64) -> (BitVec,
         gf2_coding::traits::BlockEncoder::k(encoder),
         &mut rng,
     ));
-    let rate = gf2_coding::traits::BlockEncoder::k(encoder) as f64 / n as f64;
+    let rate = encoder.rate();
     let channel = AwgnChannel::from_variance(1.0 / (2.0 * rate * 10f64.powf(ebn0 / 10.0)));
     let gain = 2.0 / channel.variance();
     let llrs = (0..n)
@@ -605,7 +605,7 @@ fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, 
         gf2_coding::traits::BlockEncoder::k(&encoder),
         &mut rng,
     ));
-    let rate = gf2_coding::traits::BlockEncoder::k(&encoder) as f64 / code.n() as f64;
+    let rate = encoder.rate();
     let channel = AwgnChannel::from_variance(1.0 / (2.0 * rate * 10f64.powf(0.6)));
     let gain = 2.0 / channel.variance();
     let symbol = |i: usize| if codeword.get(i) { -1.0 } else { 1.0 };
