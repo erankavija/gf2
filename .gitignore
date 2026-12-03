@@ -78,6 +78,7 @@ benchmarks/reference/ntl_gf2pow32_smoke
 
 benchmarks/reference/fflas_sparse_bench
 benchmarks/reference/linbox_sparse_bench
+benchmarks/reference/linbox_sparse_rref
 benchmarks/reference/sparse_smoke
 
 .claude/scheduled_tasks.lock
