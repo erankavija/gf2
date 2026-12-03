@@ -15,7 +15,8 @@ image ID per line) pins, and the staged driver directory STAGE/LABEL; the pinned
 label 'default'.
 `run` writes one JSON line per triple attempt to OUT. Before each attempt it waits at most
 CELL_WAIT for load1 below LOAD_MAX and no build process, then starts; an attempt started on a
-loaded host is recorded with its load and void, also when a call exceeds the cell budget. It
+loaded host is recorded with its load and void, also when a call exceeds the cell budget; a
+call over the budget excludes the cell only when the host is quiet at its start and end. It
 exits 3, listing the cells that remain, at STOP or when every attempt of a cell started on a
 loaded host. Otherwise it exits 1 when a cell ended without a valid or excluded attempt (a
 driver error, or every attempt void), listing those cells, and 0 when none did.
@@ -172,7 +173,14 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
                         print(f"{record['end']} {candidate} {cell} VOID exceeded after a loaded start",
                               flush=True)
                         continue
-                    record.update(end=utc(), excluded=str(error))
+                    load1, builds1 = quiet()
+                    if load1 >= LOAD_MAX or builds1:
+                        record.update(end=utc(), load1_end=load1, builds_end=builds1, exceeded=str(error),
+                                      void="load or build at end")
+                        write(record)
+                        print(f"{record['end']} {candidate} {cell} VOID exceeded with load at end", flush=True)
+                        continue
+                    record.update(end=utc(), load1_end=load1, builds_end=builds1, excluded=str(error))
                     write(record)
                     print(f"{record['end']} {candidate} {cell} EXCLUDED {error}", flush=True)
                     resolved = True

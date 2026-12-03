@@ -71,10 +71,18 @@ class Run(unittest.TestCase):
         self.assertNotIn("excluded", records[0])
         self.assertNotIn("void", records[1])
 
-    def test_budget_exceeded_on_a_quiet_start_excludes_the_cell(self):
-        rc, records, _ = self.run_jobs([triples.Exceeded("over budget")], [QUIET])
+    def test_budget_exceeded_on_a_quiet_host_excludes_the_cell(self):
+        rc, records, _ = self.run_jobs([triples.Exceeded("over budget")], [QUIET, QUIET])
         self.assertEqual(rc, 0)
         self.assertEqual(records[0]["excluded"], "over budget")
+
+    def test_budget_exceeded_with_load_at_the_end_is_void_and_retried(self):
+        exceeded = triples.Exceeded("over budget")
+        rc, records, _ = self.run_jobs([exceeded, EVEN, EVEN, EVEN], [QUIET, LOADED, QUIET, QUIET])
+        self.assertEqual(rc, 0)
+        self.assertEqual(records[0]["void"], "load or build at end")
+        self.assertNotIn("excluded", records[0])
+        self.assertNotIn("void", records[1])
 
     def test_loaded_host_on_every_attempt_lists_the_current_cell(self):
         rc, _, lines = self.run_jobs([EVEN] * 9, [LOADED, LOADED] * 3)
