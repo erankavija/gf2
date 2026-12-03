@@ -559,7 +559,7 @@ fn off_grid_doubles_the_provisional_bound_until_a_reference_passes() {
     ];
     let unit = h.measure_with_deadline(
         arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(14)),
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(20)),
     );
     assert!(unit.complete, "{unit:?}");
     assert_eq!(
@@ -701,7 +701,7 @@ fn off_grid_timing_prunes_checks_beyond_twice_the_fastest() {
 }
 
 /// Runs one off-grid unit whose check calls take the scripted durations; the
-/// k-th check call of an arm takes `script(arm, k)` microseconds.
+/// k-th check call of an arm takes `script(arm, k)` microseconds; 0 is a check timeout.
 fn off_grid_unit_with_checks(
     h: &mut Harness,
     variants: Vec<Variant>,
@@ -726,10 +726,15 @@ fn off_grid_unit_with_checks(
         || clock.get(),
         |variant, cell, fixture, out, minimum, cpus, deadline| {
             let elapsed = match deadline {
-                ChildDeadline::OffGridCheck(_) => {
+                ChildDeadline::OffGridCheck(end) => {
                     let call = calls.entry(variant.name.0.clone()).or_default();
                     *call += 1;
-                    Duration::from_micros(script(&variant.name.0, *call - 1))
+                    let micros = script(&variant.name.0, *call - 1);
+                    if micros == 0 {
+                        clock.set(end);
+                        return Err(CheckTimeout::Running.into());
+                    }
+                    Duration::from_micros(micros)
                 }
                 _ => Duration::from_millis(1),
             };
@@ -866,6 +871,91 @@ fn off_grid_reference_failing_a_repeated_check_is_not_timed() {
         Event::Check { check, .. } if check.arm.0 == "fast"
             && matches!(check.outcome, Check::Mismatch { .. })
     )));
+}
+
+#[test]
+fn off_grid_without_a_measured_spread_times_the_whole_window() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "far"]);
+    // Every repeat times out, so no reference holds two checks. The window ties
+    // although `b` is 50 % above `a`; only `far` lies beyond twice the fastest.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        (_, 1..) => 0,
+        ("a", _) => 100_000,
+        ("b", _) => 150_000,
+        ("far", _) => 250_000,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Unmeasured);
+    assert!(unit.medians_ns.contains_key(&ArmName("a".into())));
+    assert!(unit.medians_ns.contains_key(&ArmName("b".into())));
+    assert!(!unit.medians_ns.contains_key(&ArmName("far".into())));
+    assert_eq!(pruning.pruned.len(), 1);
+}
+
+#[test]
+fn off_grid_one_measured_reference_sets_the_margin_for_cut_short_ones() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b", "c", "d"]);
+    // `a` is repeated (6 % spread); `b`, `c` and `d` are cut short and keep one check.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
+        ("a", 1) => 106_000,
+        ("a", _) => 100_000,
+        ("b", 0) => 105_000,
+        ("c", 0) => 106_000,
+        ("d", 0) => 150_000,
+        (_, 1..) => 0,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Spread);
+    assert!((pruning.tie_margin - 0.06).abs() < 1e-9, "{pruning:?}");
+    for timed in ["a", "b", "c"] {
+        assert!(
+            unit.medians_ns.contains_key(&ArmName(timed.into())),
+            "{timed}"
+        );
+    }
+    assert_eq!(pruning.pruned.len(), 1);
+    assert_eq!(pruning.pruned[0].arm.0, "d");
+}
+
+#[test]
+fn off_grid_identical_repeats_leave_the_floor_as_the_recorded_guard() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let arms = tie_arms(&h, &["a", "b"]);
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "a" => 100_000,
+        "b" => 100_500,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Floor);
+    assert!(pruning.repeated.iter().all(|r| r.checks.len() == 3));
+}
+
+#[test]
+fn off_grid_window_failing_its_repeats_times_the_survivors_unpruned() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut arms = tie_arms(&h, &["c", "d"]);
+    arms.insert(1, h.stub("a", "corrupt-second", &[1]));
+    arms.insert(2, h.stub("b", "corrupt-second", &[1]));
+    // `a` and `b` fill the window and fail their repeats; `c` and `d` lie beyond
+    // twice the fastest first check, so nothing measured them. Both are timed.
+    let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
+        "a" => 100_000,
+        "b" => 101_000,
+        "c" => 250_000,
+        "d" => 300_000,
+        _ => 1_000,
+    });
+    let pruning = unit.pruning.as_ref().unwrap();
+    assert_eq!(pruning.margin_source, MarginSource::Unmeasured);
+    assert!(pruning.pruned.is_empty(), "{pruning:?}");
+    assert!(unit.medians_ns.contains_key(&ArmName("c".into())));
+    assert!(unit.medians_ns.contains_key(&ArmName("d".into())));
+    assert!(!unit.medians_ns.contains_key(&ArmName("a".into())));
 }
 
 #[test]

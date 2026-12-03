@@ -311,8 +311,11 @@ use configuration order. Other verified references are `ineligible` with reason
 does not validate takes the outcome of that result (`failed`, `mismatch` or
 `ineligible`), exactly as a first check would; it is not timed or ranked, and
 its repeats so far stay in the record. A repeat stopped by a deadline or bound
-leaves the reference as it is. With one passing reference nothing is repeated
-and nothing is pruned.
+leaves the reference as it is. The margin comes from the references that kept
+two or more checks. When none did, `margin_source` is `unmeasured`: the margin
+spans the selection window, nothing inside twice the fastest check is pruned,
+and the guard sets nothing. `floor` means the measured spreads all lie below
+the guard. With one passing reference nothing is repeated and nothing is pruned.
 
 The repeated checks add two check times per windowed reference to a unit. On the
 230 off-grid units of the generality-3 log, 202 units have two or more passing
@@ -320,7 +323,7 @@ references, which adds an estimated 1,439 s over the window (generality-2 log:
 1,440 s), at most 113 s for one unit.
 
 An off-grid `unit` record carries `pruning` once a reference passes:
-`tie_margin`, `margin_source` (`spread` or `floor`), `margin_floor`,
+`tie_margin`, `margin_source` (`spread`, `floor` or `unmeasured`), `margin_floor`,
 `fastest_check` (the fastest median), `tie_limit`, `repeated` (each windowed
 reference's `arm`, `checks` with the ranking check first, and `median`) and
 `pruned` (each pruned reference's `arm` and median `check_elapsed`).

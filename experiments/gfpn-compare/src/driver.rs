@@ -205,8 +205,12 @@ struct Pruning {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum MarginSource {
+    /// The largest measured spread of repeated checks.
     Spread,
+    /// Measured spreads all lie below the lower guard.
     Floor,
+    /// No reference kept two checks; the whole selection window is tied.
+    Unmeasured,
 }
 
 /// The checks of one reference: the ranking check first, then the repeats.
@@ -790,7 +794,9 @@ impl ReferencePruning {
     ///
     /// `repeated` holds the checks of each reference inside the selection window
     /// (indexed like `checks`), the ranking check first. The margin is their
-    /// largest relative range, never below `tie_floor`.
+    /// largest relative range, never below `tie_floor`. When no eligible reference
+    /// kept two checks (repeats cut short, or every windowed reference failed them)
+    /// the margin is `Unmeasured` and spans the selection window.
     fn select(
         &self,
         checks: &mut [CheckedArm],
@@ -811,15 +817,25 @@ impl ReferencePruning {
             .map(|&(elapsed, index)| (median_of(index, elapsed), index))
             .collect();
         let &(fastest, _) = ranked.first()?;
-        let spread = repeated
-            .iter()
-            .filter(|&(&index, _)| checks[index].outcome == Check::Eligible)
+        let measurable = || {
+            repeated.iter().filter(|&(&index, samples)| {
+                checks[index].outcome == Check::Eligible && samples.len() > 1
+            })
+        };
+        let measured = measurable().next().is_some();
+        let spread = measurable()
             .filter_map(|(_, samples)| {
                 let (min, max) = (samples.iter().min()?, samples.iter().max()?);
                 Some((*max - *min).as_secs_f64() / min.as_secs_f64().max(f64::MIN_POSITIVE))
             })
             .fold(0., f64::max);
-        let (tie_margin, margin_source) = if spread >= self.tie_floor {
+        let (tie_margin, margin_source) = if !measured {
+            // No noise estimate: the selection window itself ties, nothing inside it is pruned.
+            (
+                f64::from(self.selection_factor) - 1.,
+                MarginSource::Unmeasured,
+            )
+        } else if spread >= self.tie_floor {
             (spread, MarginSource::Spread)
         } else {
             (self.tie_floor, MarginSource::Floor)
