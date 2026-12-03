@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Indication triples of candidate reference builds (@/issue/3d593744).
+"""Triples of candidate reference builds (@/issue/3d593744).
 
 Each triple times one cell on the pinned build, the candidate and the pinned build again,
 with five driver calls per build in one container, and compares the medians.
@@ -34,7 +34,7 @@ LOAD_MAX = 4.0
 # Longest wait for a quiet host before an attempt; an attempt started past it is void.
 CELL_WAIT = 600
 # The reference harness's default cell budget; a cell beyond it is timed only at a larger
-# budget in the window line of the result, and is excluded from the indication.
+# budget in the window line of the result, and is excluded from the triples.
 CALL_BUDGET = 30
 EXCEEDED = 124
 BUILD_PROCS = {"cc1", "cc1plus", "rustc", "ld", "ld.bfd", "ld.gold", "lto1", "make", "cargo", "buildah"}

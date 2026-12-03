@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One window row of indication triples for candidate reference builds (@/issue/3d593744).
+# One window row of triples of candidate reference builds (@/issue/3d593744).
 #
 # Usage: build-triples-row.sh ROW        (ROW names rows of build-triples.tsv)
 #

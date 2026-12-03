@@ -1,5 +1,6 @@
-# Indication rows of candidate reference builds (@/issue/3d593744): row, candidate, library, field ID.
+# Triple rows of candidate reference builds (@/issue/3d593744): row, candidate, library, field ID.
 # b1, b2: the judged candidates at each library's largest field. c1, c2: the other candidates on the field their change acts on.
+# d1: the result line, every surviving candidate on each library and field it entered for (@/issue/89934c1b).
 b1	flint36	flint	2147483647
 b1	flint-lto	flint	2147483647
 b1	gmp-native	flint	2147483647
@@ -30,3 +31,16 @@ c2	m4ri-l2-256k	m4rie	285
 c2	m4ri-l2-1m	m4ri	2
 c2	m4ri-l2-1m	m4rie	19
 c2	m4ri-l2-1m	m4rie	285
+d1	flint36	flint	2147483647
+d1	flint-lto	flint	2147483647
+d1	ntl-avx-fft	ntl	2147483647
+d1	blis-serial	fflas	251
+d1	openblas-0334	fflas	251
+d1	ntl-o3	ntl	65521
+d1	flint-own	flint	7
+d1	flint-blas	flint	65521
+d1	m4ri-nosse2	m4ri	2
+d1	m4ri-nosse2	m4rie	19
+d1	m4ri-nosse2	m4rie	285
+d1	m4ri-l2-256k	m4ri	2
+d1	m4ri-l2-1m	m4rie	285
