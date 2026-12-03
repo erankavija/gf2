@@ -81,6 +81,61 @@ log="$state/window.log"
 queue="${GF2_WINDOW_QUEUE:-$here/queue.tsv}"
 
 say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$log"; }
+refuse_queue() {
+    local message record
+    message=$1
+    record="$(date -u +%Y-%m-%dT%H:%M:%SZ) $message"
+    printf '%s\n' "$record" >> "$log"
+    printf '%s\n' "$record" >&2
+}
+validate_queue() {
+    local line line_number=0 parsed_issue tabs issue rest worktree minutes command
+    local -a errors=()
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        ((line_number += 1))
+        # Preserve the runner's existing first-field comment and blank rules.
+        IFS=$'\t' read -r parsed_issue _ <<< "$line"
+        [[ -z "${parsed_issue// /}" || "$parsed_issue" == \#* ]] && continue
+
+        case "$line" in
+            '<<<<<<<'*|'|||||||'*|'======='*|'>>>>>>>'*)
+                errors+=("queue refusal line=$line_number reason=conflict marker")
+                continue
+                ;;
+        esac
+
+        tabs=${line//$'\t'/}
+        if (( ${#line} - ${#tabs} != 3 )); then
+            errors+=("queue refusal line=$line_number reason=wrong field count")
+            continue
+        fi
+
+        issue=${line%%$'\t'*}
+        rest=${line#*$'\t'}
+        worktree=${rest%%$'\t'*}
+        rest=${rest#*$'\t'}
+        minutes=${rest%%$'\t'*}
+        command=${rest#*$'\t'}
+
+        if [[ -z "$issue" || -z "$worktree" || -z "$command" ]]; then
+            errors+=("queue refusal line=$line_number reason=wrong field count (empty required field)")
+        elif [[ -z "$minutes" || "$minutes" == *[!0123456789]* ]]; then
+            errors+=("queue refusal line=$line_number reason=non-numeric estimate")
+        fi
+    done < "$queue"
+
+    if ((${#errors[@]} > 0)); then
+        local error
+        for error in "${errors[@]}"; do
+            refuse_queue "$error"
+        done
+        refuse_queue "queue refused invalid_lines=${#errors[@]}"
+        return 1
+    fi
+}
+
+validate_queue || exit 1
 load() { cut -d' ' -f1-3 "$LOADAVG"; }
 
 wait_for_quiet_host() {

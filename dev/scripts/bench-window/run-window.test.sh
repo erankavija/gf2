@@ -78,6 +78,42 @@ run_window() {
   cat "$TMP/$name/window.log"
   return "$rc"
 }
+assert_queue_refused() {
+  local name=$1 queue=$2 rc=0 expected_count log
+  shift 2
+  expected_count=$#
+  prepare_window "$name" "$queue" 0.40
+  if PATH="$TMP/stub:$PATH" GF2_WINDOW_STATE="$TMP/$name" GF2_WINDOW_LOADAVG="$TMP/$name.loadavg" \
+      GF2_WINDOW_QUEUE="$TMP/$name.queue" GF2_WINDOW_LOAD_MAX=1.0 \
+      GF2_WINDOW_LOAD_WAIT_MAX_S=10 GF2_WINDOW_LOAD_POLL_S=1 \
+      "$HERE/run-window.sh" >"$TMP/$name.stdout" 2>"$TMP/$name.stderr"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  [[ $rc -ne 0 ]] || {
+    printf 'run-window.test: %s: malformed queue was accepted\n' "$name" >&2
+    exit 1
+  }
+  log=$(cat "$TMP/$name/window.log")
+  expect "$name" "queue refused invalid_lines=$expected_count" "$log"
+  expect "$name" "queue refused invalid_lines=$expected_count" "$(cat "$TMP/$name.stderr")"
+  local expected
+  for expected in "$@"; do
+    expect "$name" "queue refusal $expected" "$log"
+    expect "$name" "queue refusal $expected" "$(cat "$TMP/$name.stderr")"
+  done
+  cmp -s "$TMP/$name/window.log" "$TMP/$name.stderr" || {
+    printf 'run-window.test: %s: stderr did not match the refusal log\n' "$name" >&2
+    exit 1
+  }
+  reject "$name" 'window start|job start' "$log"
+  [[ -z $(find "$TMP/$name" -name '*.done' -print -quit) ]] || {
+    printf 'run-window.test: %s: malformed queue wrote a done marker\n' "$name" >&2
+    exit 1
+  }
+  test ! -e "$TMP/$name.ran"
+}
 # The load-wait and job lifecycle records of a log, in order, as one line.
 lifecycle() {
   grep -oE 'job (start|exit) issue=[a-z]+|load wait (start|quiet|bound passed)|skip issue=[a-z]+' <<<"$1" | tr '\n' ',' || true
@@ -89,6 +125,58 @@ equals() {
     exit 1
   fi
 }
+
+# Queue validation completes before the first valid row can run.
+assert_queue_refused conflict \
+  $'a\t.\t1\ttouch '"$TMP"'/conflict.ran\n<<<<<<< HEAD\n||||||| parent of 1234567\n=======\n>>>>>>> topic\n' \
+  'line=2 reason=conflict marker' 'line=3 reason=conflict marker' \
+  'line=4 reason=conflict marker' 'line=5 reason=conflict marker'
+assert_queue_refused three-fields \
+  $'a\t.\t1\ttouch '"$TMP"'/three-fields.ran\nb\t.\t1\n' \
+  'line=2 reason=wrong field count'
+assert_queue_refused empty-fields \
+  $'a\t.\t1\ttouch '"$TMP"'/empty-fields.ran\n\t.\t1\ttrue\nb\t\t1\ttrue\nc\t.\t1\t\n' \
+  'line=2 reason=wrong field count \(empty required field\)' \
+  'line=3 reason=wrong field count \(empty required field\)' \
+  'line=4 reason=wrong field count \(empty required field\)'
+assert_queue_refused estimate-suffix \
+  $'a\t.\t1\ttouch '"$TMP"'/estimate-suffix.ran\nb\t.\t5m\ttrue\n' \
+  'line=2 reason=non-numeric estimate'
+assert_queue_refused estimate-name \
+  $'a\t.\t1\ttouch '"$TMP"'/estimate-name.ran\nb\t.\tx\ttrue\n' \
+  'line=2 reason=non-numeric estimate'
+
+# The tracked queue is validated in place. A negative cap defers every
+# nonnegative estimate, so this check does not run any queued command.
+mkdir -p "$TMP/committed" "$TMP/stub"
+printf '%s 2.00 3.00 1/100 4242\n' 0.40 >"$TMP/committed.loadavg"
+rc=0
+PATH="$TMP/stub:$PATH" GF2_WINDOW_STATE="$TMP/committed" GF2_WINDOW_LOADAVG="$TMP/committed.loadavg" \
+  GF2_WINDOW_QUEUE="$HERE/queue.tsv" GF2_WINDOW_MAX_EST_MIN=-1 \
+  "$HERE/run-window.sh" >"$TMP/committed.stdout" 2>"$TMP/committed.stderr" || rc=$?
+equals committed-queue 0 "$rc"
+committed_log=$(cat "$TMP/committed/window.log")
+reject committed-queue 'queue refusal|queue refused|job start' "$committed_log"
+deferred=$(grep -c ' defer issue=' <<<"$committed_log" || true)
+[[ $deferred -gt 0 ]] || {
+  printf 'run-window.test: committed queue had no deferred rows\n' >&2
+  exit 1
+}
+
+# Comments and blank lines are ignored, and valid jobs keep their order and
+# existing start-line keys without a queue-validation success record.
+req3=$(run_window req3 \
+  $'# heading\n\na\t.\t1\tprintf a >> '"$TMP"'/req3.order\n\n# second comment\nb\t.\t1\tprintf b >> '"$TMP"'/req3.order\nc\t.\t1\tprintf c >> '"$TMP"'/req3.order\n' \
+  0.40)
+equals req3-order abc "$(cat "$TMP/req3.order")"
+equals req3-lifecycle \
+  'load wait start,load wait quiet,job start issue=a,job exit issue=a,load wait start,load wait quiet,job start issue=b,job exit issue=b,load wait start,load wait quiet,job start issue=c,job exit issue=c,' \
+  "$(lifecycle "$req3")"
+for issue in a b c; do
+  key=$(printf '%s\t%s\t%s' "$issue" . "printf $issue >> $TMP/req3.order" | sha256sum | cut -c1-16)
+  expect req3 "job start issue=$issue key=$key est_min=1 worktree=\\. load=0\\.40 2\\.00 3\\.00 command=printf $issue >> $TMP/req3.order$" "$req3"
+done
+reject req3 'queue refusal|queue refused' "$req3"
 
 # Job a leaves the host loaded and quiets it two seconds after it exits; the
 # runner waits for that before job b starts.
