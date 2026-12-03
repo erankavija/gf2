@@ -183,19 +183,24 @@ impl Drop for HipStream {
 }
 
 // SAFETY: a hipStream_t is an opaque handle never dereferenced on the host.
-// Moving it across threads rests on indirect vendor statements only:
-// hipStreamSynchronize documents that the stream is associated with its
-// device (no hipSetDevice needed), and the hipStreamQuery text treats other
-// host threads sending work to a stream as a supported situation (HIP 7.17.0
-// stream management reference, same text in the 7.16.0 runtime API header).
-// No vendor sentence states that moving a stream between threads is sound,
-// and no vendor guarantee covers concurrent waits on one stream. The tested
-// basis is the cross-thread use in the concurrent-waiter tests in
-// `crates/gf2-kernels-hip/src/host/completion.rs`, which stub the raw wait.
+// `Send` transfers ownership: after a move, every call on the stream,
+// including hipStreamDestroy in `Drop`, runs on the receiving thread. The only
+// vendor thread-safety statement is for hipStreamQuery, which the HIP 7.17.0
+// stream management reference (same text in the 7.16.0 runtime API header)
+// calls thread-safe. For launches, hipMemcpyAsync, hipStreamSynchronize and
+// hipStreamDestroy the claim rests on indirect vendor statements, named as
+// such: hipStreamSynchronize's note that the stream is associated with its
+// device (no hipSetDevice needed), and the hipStreamQuery text treating other
+// host threads sending work to a stream as supported. It also rests on tested
+// behavior: the concurrent-waiter tests in
+// `crates/gf2-kernels-hip/src/host/completion.rs` move `Arc<HipStream>` clones
+// into spawned threads, which stub the raw wait. No vendor guarantee covers
+// concurrent waits on one stream.
 //
-// Callers rely on this today when a stream or its pool moves to another
-// thread: the gf2-sim hybrid scheduler hands `&HipStreamPool` to rayon
-// workers, and `HipStreamPool` owns its streams. Open question:
+// Callers rely on ownership transfer today only in those tests, where the last
+// clone may drop, and so destroy the stream, on a spawned thread. No workspace
+// production path moves a stream or its pool to another thread; shared access
+// from several threads is the `Sync` claim below. Open question:
 // @/issue/9c7e6369.
 unsafe impl Send for HipStream {}
 
