@@ -111,6 +111,13 @@ run-wrapper = 'gpu-lock'
 # nproc test binaries each opening an nproc-wide rayon pool, which is what the
 # gpu-serial group and the 20 s CPU-smoke overrides above were sized against.
 # Those two remain in force; re-measure before narrowing either.
+#
+# On a host whose cargo wrapper provides a jobserver token pool, the target
+# runner holds tokens equal to each test's `threads-required` for the test's
+# lifetime, so host-wide runnable workers are bounded by C + R: C the pool size
+# and R the number of concurrent Cargo roots, each holding one implicit slot.
+# Threads a test starts beyond its declaration, linker threads and runs started
+# from a terminal fall outside that bound.
 [[profile.ci.overrides]]
 filter = '''
     (package(gf2-sim) and (

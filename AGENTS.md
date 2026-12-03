@@ -56,6 +56,9 @@ release mode.
 - `RAYON_NUM_THREADS` in `.cargo/config.toml` pairs with `threads-required` in
   `.config/nextest.toml`; change one and change the other. A binary run directly
   from `target/` inherits neither.
+- With the cargo token pool, each test holds tokens equal to its
+  `threads-required`; runnable workers stay within the pool size plus one
+  implicit slot per Cargo root, with exceptions named in `.config/nextest.toml`.
 
 ## Architecture boundaries
 

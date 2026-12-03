@@ -79,7 +79,7 @@ done
 say "host kernel=$(uname -srmo) cpus=$(nproc) affinity=$(awk '/Cpus_allowed_list:/ {print $2}' /proc/self/status)"
 say "host cpu=$(awk -F ': ' '/model name/ {print $2; exit}' /proc/cpuinfo) memory_kb=$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
 say "configuration command=./scripts/cargo-ci.sh seed=none window=${GF2_BENCH_WINDOW:-0} term_grace_s=$term_grace"
-say "configuration CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-} CARGO_CI_STEPS=unset BUSY_HOST_OVERRIDE=${BUSY_HOST_OVERRIDE:-} RUSTFLAGS=${RUSTFLAGS:-} RUSTC_WRAPPER=${RUSTC_WRAPPER:-}"
+say "configuration CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-} CARGO_CI_STEPS=unset RUSTFLAGS=${RUSTFLAGS:-} RUSTC_WRAPPER=${RUSTC_WRAPPER:-}"
 index=0
 for commit in "$@"; do
     index=$((index + 1))
