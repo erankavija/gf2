@@ -96,6 +96,10 @@ m4ri_bench: m4ri_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_ar
 ntl_bench: ntl_bench.cpp gf2pow32_constants.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $< $(NTL_LIBS) -o $@
 
+# Opt-in target for an NTL installation with its gf2x backend enabled.
+ntl_bitpoly_bench: ntl_bitpoly_bench.cpp seed_helpers.h cell_args.h
+	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $< $(NTL_LIBS) -lgf2x -o $@
+
 flint_bench: flint_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(FLINT_CFLAGS) $< $(FLINT_LIBS) -o $@
 
@@ -136,7 +140,7 @@ charpoly_minpoly_smoke: charpoly_minpoly_smoke.cpp
 	  $(LINBOX_LIBS) $(FFLAS_LIBS) $(FLINT_LIBS) -lopenblas -o $@
 
 clean:
-	rm -f comparison-primes.generated.h dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
+	rm -f comparison-primes.generated.h dense_seed fflas_bench m4ri_bench linbox_bench m4rie_bench m4rie_one_cell ntl_bench ntl_bitpoly_bench flint_bench ntl_flint_smoke charpoly_minpoly_smoke ntl_gf2pow32_smoke fflas_sparse_bench linbox_sparse_bench sparse_smoke
 
 dense_seed: dense_seed.cpp comparison-primes.generated.h dense_cell_args.h cell_args.h seed_helpers.h
 	@$(CXX) $(CXXSTD) $(OPT) $< -o $@
