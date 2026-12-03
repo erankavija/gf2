@@ -187,15 +187,17 @@ impl Drop for HipStream {
 // including hipStreamDestroy in `Drop`, runs on the receiving thread. The only
 // vendor thread-safety statement is for hipStreamQuery, which the HIP 7.17.0
 // stream management reference (same text in the 7.16.0 runtime API header)
-// calls thread-safe. For launches, hipMemcpyAsync, hipStreamSynchronize and
-// hipStreamDestroy the claim rests on indirect vendor statements, named as
-// such: hipStreamSynchronize's note that the stream is associated with its
-// device (no hipSetDevice needed), and the hipStreamQuery text treating other
-// host threads sending work to a stream as supported. It also rests on tested
+// calls thread-safe. For kernel launches, hipMemcpyAsync, hipEventRecord,
+// hipLaunchHostFunc (test-only), hipStreamSynchronize and hipStreamDestroy
+// the claim rests on indirect vendor statements, named as such:
+// hipStreamSynchronize's note that the stream is associated with its device
+// (no hipSetDevice needed), and the hipStreamQuery text treating other host
+// threads sending work to a stream as supported. It also rests on tested
 // behavior: the concurrent-waiter tests in
 // `crates/gf2-kernels-hip/src/host/completion.rs` move `Arc<HipStream>` clones
-// into spawned threads, which stub the raw wait. No vendor guarantee covers
-// concurrent waits on one stream.
+// into spawned threads, which stub the raw wait; no test exercises
+// hipEventRecord or hipLaunchHostFunc from another thread. No vendor guarantee
+// covers concurrent waits on one stream.
 //
 // Callers rely on ownership transfer today only in those tests, where the last
 // clone may drop, and so destroy the stream, on a spawned thread. No workspace
@@ -206,18 +208,23 @@ unsafe impl Send for HipStream {}
 
 // SAFETY: the vendor guarantee is limited to hipStreamQuery, which the HIP
 // 7.17.0 reference (same text in 7.16.0) calls thread-safe. For every other
-// call on a shared stream (launches, hipMemcpyAsync, hipStreamSynchronize) the
-// claim rests on tested behavior (the concurrent-waiter tests in
+// call on a shared stream (kernel launches, hipMemcpyAsync, hipEventRecord,
+// hipStreamSynchronize, and hipLaunchHostFunc, which only a single-threaded
+// test calls) the claim rests on tested behavior (the concurrent-waiter tests in
 // `crates/gf2-kernels-hip/src/host/completion.rs`, e.g. `empty_second_wait_publishes_first_waiters_batch`
 // and `failure_orders_concurrent_submission_against_publication`, which stub
-// the raw wait) and on the same indirect statements as `Send`. No vendor
-// guarantee covers concurrent waits on one stream. The mutex protects all
+// the raw wait) and on the same indirect statements as `Send`. hipEventRecord
+// and hipLaunchHostFunc rest on those indirect statements only: no test calls
+// them concurrently on one stream. No vendor guarantee covers concurrent waits
+// on one stream. The mutex protects all
 // host-side pending state, and destruction requires exclusivity.
 //
 // Callers rely on this today where two threads reach one `&HipStream`: the
 // gf2-sim hybrid scheduler gives worker `i` `pool.get(i % n_streams)`, so
 // more workers than streams share a stream through the launch paths
-// (`submit`/`admit`) and `synchronize`; `HipStreamPool::acquire` and
+// (`submit`/`admit`) and `synchronize`; `HipEvent::record` takes a shared
+// `&HipStream` and calls hipEventRecord outside those paths, so threads with
+// their own events can reach one stream; `HipStreamPool::acquire` and
 // `acquire_idle` under concurrent callers use `is_idle` and the same paths;
 // and the completion tests. Open question: @/issue/9c7e6369.
 unsafe impl Sync for HipStream {}
