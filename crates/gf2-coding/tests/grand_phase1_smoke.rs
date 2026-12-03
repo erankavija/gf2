@@ -44,7 +44,7 @@ fn test_fig3_ebch_product_encode_decode() {
 
     let k = product.k();
     let n = product.n();
-    let rate = k as f64 / n as f64;
+    let rate = product.rate();
 
     let eb_n0_db = 4.0;
     for _ in 0..3 {
@@ -83,7 +83,7 @@ fn test_fig3_nr5g_ldpc_encode_decode() {
 
     let k = rm_code.k();
     let n = rm_code.n();
-    let rate = k as f64 / n as f64;
+    let rate = rm_code.rate();
 
     let eb_n0_db = 4.0;
     for _ in 0..3 {
@@ -168,7 +168,7 @@ fn test_fig1_drm_product_encode_decode() {
 
     let k = product.k();
     let n = product.n();
-    let rate = k as f64 / n as f64;
+    let rate = product.rate();
 
     let eb_n0_db = 4.0;
     for _ in 0..3 {
@@ -207,7 +207,7 @@ fn test_fig1_nr5g_ldpc_encode_decode() {
 
     let k = rm_code.k();
     let n = rm_code.n();
-    let rate = k as f64 / n as f64;
+    let rate = rm_code.rate();
 
     let eb_n0_db = 3.0;
     for _ in 0..3 {

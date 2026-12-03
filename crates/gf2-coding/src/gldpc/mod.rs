@@ -5,7 +5,9 @@
 
 use crate::grand::{OrbGrand, OrbGrandConfig, SoGrand};
 use crate::llr::Llr;
+use crate::traits::block::BlockCode as CanonicalBlockCode;
 use crate::traits::{BlockEncoder, DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use gf2_core::gfp::Fp;
 use gf2_core::sparse::SpBitMatrixDual;
 use gf2_core::{BitMatrix, BitVec};
 
@@ -383,6 +385,12 @@ impl QcGldpcCode {
         self.k
     }
 
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        CanonicalBlockCode::k(self) as f64 / CanonicalBlockCode::n(self) as f64
+    }
+
     /// Returns the number of check nodes (2 * n_c).
     pub fn num_check_nodes(&self) -> usize {
         self.num_check_nodes
@@ -561,6 +569,23 @@ impl BlockEncoder for QcGldpcCode {
             }
         }
         codeword
+    }
+}
+
+impl CanonicalBlockCode for QcGldpcCode {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Self::Symbol {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        self.code_k()
+    }
+
+    fn n(&self) -> usize {
+        self.code_n()
     }
 }
 

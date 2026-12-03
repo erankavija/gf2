@@ -18,6 +18,7 @@ use crate::traits::BlockEncoder;
 use crate::transform::Extended;
 use gf2_core::field::extension::BinaryPrimeExt;
 use gf2_core::gf2m::Gf2mField;
+use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
 
 enum SisoEngine {
@@ -323,6 +324,12 @@ impl<C: ProductComponent> ProductCode<C> {
         self.comp_k * self.comp_k
     }
 
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.k() as f64 / self.n() as f64
+    }
+
     /// Returns a reference to the component code.
     pub fn component(&self) -> &C {
         &self.component
@@ -492,15 +499,32 @@ impl<C: ProductComponent> ProductCode<C> {
 
 impl<C: ProductComponent> BlockEncoder for ProductCode<C> {
     fn k(&self) -> usize {
-        self.comp_k * self.comp_k
+        ProductCode::k(self)
     }
 
     fn n(&self) -> usize {
-        self.comp_n * self.comp_n
+        ProductCode::n(self)
     }
 
     fn encode(&self, message: &BitVec) -> BitVec {
         self.encode_product(message)
+    }
+}
+
+impl<C: ProductComponent> CanonicalBlockCode for ProductCode<C> {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Self::Symbol {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        ProductCode::k(self)
+    }
+
+    fn n(&self) -> usize {
+        ProductCode::n(self)
     }
 }
 

@@ -10,8 +10,10 @@ use crate::ldpc::dvb_t2::concat::DvbT2Concat;
 use crate::llr::Llr;
 use crate::modem::{DemapInput, DemapMethod};
 use crate::simulation::ChannelModel;
+use crate::traits::block::BlockCode as CanonicalBlockCode;
 use crate::traits::BlockEncoder;
 use crate::CodeRate;
+use gf2_core::gfp::Fp;
 use gf2_core::BitVec;
 use rand::Rng;
 
@@ -83,6 +85,12 @@ impl BicmFecEncoder {
     pub fn new(concat: DvbT2Concat) -> Self {
         Self { concat }
     }
+
+    /// Returns the code rate k/n.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.concat.rate()
+    }
 }
 
 impl BlockEncoder for BicmFecEncoder {
@@ -96,6 +104,23 @@ impl BlockEncoder for BicmFecEncoder {
 
     fn encode(&self, message: &BitVec) -> BitVec {
         self.concat.encode(message)
+    }
+}
+
+impl CanonicalBlockCode for BicmFecEncoder {
+    type Symbol = Fp<2>;
+    type Symbols = BitVec;
+
+    fn symbol_zero(&self) -> Self::Symbol {
+        Fp::<2>::new(0)
+    }
+
+    fn k(&self) -> usize {
+        BlockEncoder::k(self)
+    }
+
+    fn n(&self) -> usize {
+        BlockEncoder::n(self)
     }
 }
 

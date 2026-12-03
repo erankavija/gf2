@@ -685,9 +685,8 @@ where
     use rand::SeedableRng;
     use rayon::prelude::*;
 
-    let n = product.n();
     let k = product.k();
-    let rate = k as f64 / n as f64;
+    let rate = product.rate();
 
     let is_chase_pyndiah = turbo_cfg.chase_pyndiah.is_some();
     let cp_config = turbo_cfg
