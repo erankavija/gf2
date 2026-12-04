@@ -230,6 +230,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     pub(super) fn refill(&mut self, rows: usize, cols: usize, fill: F) {
         if self.shape() == (rows, cols) {
             self.as_data_mut_slice().fill(fill);
+        } else if self.data.backing_mut().capacity() < rows * cols {
+            // A fresh collected zero fill compiles to `calloc`, whose large
+            // pages arrive zeroed and are first touched by the consumer,
+            // possibly a pool worker, instead of by a serial fill here.
+            self.data = FieldVec::new();
+            *self = Self::new(rows, cols, fill);
         } else {
             self.scratch_cells(rows, cols).resize(rows * cols, fill);
         }
