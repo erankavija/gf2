@@ -17,12 +17,13 @@ gate with a built-in checker as store-judged; neither records a commit, so
 neither imposes a condition.
 
 Once every gate verdict counts on main, the committed Lean extraction is
-judged over the landing range. The range ends at the newest recorded gate
-commit on main's first-parent history that contains the newest issue commit,
-or at the first commit in that history to contain it. The reflog supplies
-the previous main tip when available. Otherwise the range starts at the
-issue merge's first parent or, for a linear landing, the oldest issue
-commit's parent. The checkout's HEAD and working tree must match the range's
+judged over the update of main that brought the newest issue commit, from
+main's local reflog: a batch's update ends at the integration tip. Without
+that reflog entry, the range ends at the newest recorded gate commit on
+main's first-parent history that contains the newest issue commit, or else
+at the first commit in that history to contain it, and starts at the issue
+merge's first parent or, for a linear landing, the oldest issue commit's
+parent. The checkout's HEAD and working tree must match the range's
 last commit at the Cargo configuration among the paths
 `scripts/verify-lean.sh --inputs` lists, since it decides the list, and at
 every listed path when the range changes one. The freshness test then runs

@@ -348,6 +348,10 @@ def lean_batch_cases(lean, regenerate):
                                  env={"JIT_ISSUE_ID": issue_id}),
                       status, verdict, detail, core)
     if regenerate:
+        branch_runs = {"ci": executed("ci", first, 1)}
+        expect_status("regenerated batch, verdict recorded at the branch tip",
+                      lean.check(fixture(branch_runs, ref=ISSUE), env=ISSUE_ENV),
+                      0, "lean extraction: fresh", f"passed at {tip}", core)
         h.git("reflog", "expire", "--expire=all", "main")
         expect_status("regenerated batch without a main reflog entry",
                       lean.check(fixture(runs, ref=ISSUE), env=ISSUE_ENV),

@@ -106,12 +106,13 @@ alone or joins a batch.
 5. `scripts/tracker-snapshot` records the merge-time store.
 6. The `landed` gate verifies that for each executed-command gate, `main`
    reaches a commit for which its verdict counts. It judges the committed
-   Lean extraction through the newest recorded gate commit on `main`'s
-   first-parent history that contains the newest issue commit. If no such
-   gate commit exists, the range ends at the first commit in that history
-   to contain the newest issue commit. The reflog supplies the pre-landing
-   tip when available. Otherwise the range starts at the issue merge's first
-   parent or, for a linear landing, the oldest issue commit's parent.
+   Lean extraction over the update of `main` that brought the newest issue
+   commit, from `main`'s local reflog: a batch's update ends at the
+   integration tip. Without that reflog entry, the range ends at the newest
+   recorded gate commit on `main`'s first-parent history that contains the
+   newest issue commit, or else at the first commit in that history to
+   contain it, and starts at the issue merge's first parent or, for a linear
+   landing, the oldest issue commit's parent.
 7. `scripts/tracker-env scripts/sweep-verdict-pins` removes the pins of
    terminal issues. An issue that stays open for evidence retains its pins.
 8. `scripts/tracker-snapshot` records the `landed` verdict.

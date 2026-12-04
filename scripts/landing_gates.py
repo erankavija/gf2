@@ -613,11 +613,12 @@ def parent_or_empty(commit):
 def landing_commit(short_id, ref, recorded_commits):
     """Returns (landing, base) for the issue's commits on `ref`, or (None, None).
 
-    Use the newest recorded gate commit on the first-parent path that
-    contains the newest issue commit, or the commit that brought it to `ref`.
-    The reflog supplies the tip before that update. Without the entry, use
-    the issue merge's first parent or the parent of the oldest issue commit
-    for a linear landing.
+    The local reflog identifies the update that brought the newest issue
+    commit; a batch's update ends at the integration tip. Without that entry,
+    the range ends at the newest recorded gate commit on the first-parent
+    path that contains the newest issue commit, or at the commit that brought
+    it to `ref`, and starts at the issue merge's first parent or the parent
+    of the oldest issue commit for a linear landing.
     """
     commits = issue_commits(short_id, ref)
     if not commits:
@@ -634,7 +635,7 @@ def landing_commit(short_id, ref, recorded_commits):
     for tip, base in zip(updates, updates[1:]):
         if (tip in containing_issue and base not in containing_issue
                 and parent != EMPTY_TREE and is_ancestor(base, parent)):
-            return landing, base
+            return tip, base
     if _git_lines("rev-list", "--no-walk", "--merges", introduced):
         return landing, parent
     return landing, parent_or_empty(commits[0])
