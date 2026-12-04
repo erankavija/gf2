@@ -4,11 +4,11 @@
 use gf2_coding::Llr;
 use gf2_core::BitVec;
 
-/// A self-contained deterministic AWGN channel-LLR source: a SplitMix64
-/// stream feeds a Box-Muller cosine transform to produce N(0, 1) noise,
-/// added to a BPSK-mapped codeword (bit `b` → `1 - 2b`, i.e. `+1` for 0,
-/// `-1` for 1). The channel LLR is `2·r/N0` with `N0 = 2·sigma²` (the
-/// standard AWGN-BPSK LLR).
+/// Deterministic BPSK-AWGN channel LLRs from SplitMix64 and Box-Muller.
+///
+/// BPSK maps bit 0 to `+1` and bit 1 to `-1`. For received sample
+/// `r = 1 - 2b + sigma·z` with `z ~ N(0, 1)`, the channel LLR is
+/// `2·r/sigma²`, positive in favor of bit 0.
 pub struct AwgnLlrSource {
     state: u64,
 }
@@ -41,15 +41,14 @@ impl AwgnLlrSource {
         r * (std::f64::consts::TAU * u2).cos()
     }
 
-    /// One LLR sample for BPSK symbol `s` (`+1.0` or `-1.0`) at noise std
-    /// `sigma`: `r = s + N(0, sigma)`, LLR `= 2·r/N0`.
-    ///
-    /// The expression tree (`(2.0 * r / n0) as f32`, noise = `normal * sigma`)
-    /// fixes the `f32` output bits.
-    fn llr_sample(&mut self, s: f64, sigma: f64, n0: f64) -> Llr {
-        let noise = self.next_normal() * sigma;
-        let r = s + noise;
-        Llr::new((2.0 * r / n0) as f32)
+    fn frame_for_symbols(&mut self, symbols: impl Iterator<Item = f64>, sigma: f64) -> Vec<Llr> {
+        let variance = sigma * sigma;
+        symbols
+            .map(|symbol| {
+                let r = symbol + self.next_normal() * sigma;
+                Llr::new((2.0 * r / variance) as f32)
+            })
+            .collect()
     }
 
     /// One frame of channel LLRs for the **all-zero codeword** (every BPSK
@@ -60,27 +59,65 @@ impl AwgnLlrSource {
     /// `BitVec::zeros(n)`.
     #[must_use]
     pub fn frame_all_zero(&mut self, n: usize, sigma: f64) -> Vec<Llr> {
-        let n0 = 2.0 * sigma * sigma;
-        (0..n).map(|_| self.llr_sample(1.0, sigma, n0)).collect()
+        self.frame_for_symbols(std::iter::repeat_n(1.0, n), sigma)
     }
 
     /// One frame of channel LLRs over a transmitted codeword `cw` at noise
     /// std `sigma`. BPSK: bit `b` → `1 - 2b` (`+1` for 0, `-1` for 1).
     #[must_use]
     pub fn frame_for_codeword(&mut self, cw: &BitVec, sigma: f64) -> Vec<Llr> {
-        let n0 = 2.0 * sigma * sigma;
-        (0..cw.len())
-            .map(|i| {
-                let s = if cw.get(i) { -1.0 } else { 1.0 };
-                self.llr_sample(s, sigma, n0)
-            })
-            .collect()
+        let symbols = (0..cw.len()).map(|i| if cw.get(i) { -1.0 } else { 1.0 });
+        self.frame_for_symbols(symbols, sigma)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gf2_coding::modem::{
+        BatchSoftDemapper, DemapInput, DemapMethod, ModemSpec, ReferenceSoftDemapper,
+    };
+
+    #[test]
+    fn test_frame_llrs_match_bpsk_reference_demapper() {
+        let demapper = ReferenceSoftDemapper::new(ModemSpec::<f64>::bpsk_with_scalar());
+        let seed = 0x1234;
+        let codeword = BitVec::from_bytes_le(&[0b1010_1010]);
+
+        for sigma in [0.5_f64, 1.25] {
+            let actual = AwgnLlrSource::new(seed).frame_for_codeword(&codeword, sigma);
+            // Replay the frame's noise draws to pass the same received samples to the demapper.
+            let mut replay = AwgnLlrSource::new(seed);
+            let rx_i: [f64; 8] = std::array::from_fn(|i| {
+                let symbol = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
+                symbol + replay.next_normal() * sigma
+            });
+            let mut reference = [Llr::new(0.0); 8];
+            demapper.demap_llrs(
+                DemapInput {
+                    rx_i: &rx_i,
+                    rx_q: &[0.0; 8],
+                    gain_i: None,
+                    gain_q: None,
+                    noise_var: &[2.0 * sigma * sigma; 8],
+                    method: DemapMethod::ExactLogMap,
+                },
+                &mut reference,
+            );
+
+            assert_eq!(actual.len(), reference.len());
+            for ((r, llr), expected) in rx_i.into_iter().zip(actual).zip(reference) {
+                let llr = llr.value();
+                let expected = expected.value();
+                // Allow for rounding when the demapper subtracts squared distances.
+                let tolerance = f32::EPSILON * expected.abs().max(1.0);
+                assert!(
+                    (llr - expected).abs() <= tolerance,
+                    "sigma={sigma}, r={r}: frame LLR={llr}, demapper LLR={expected}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_splitmix64_reference_stream() {

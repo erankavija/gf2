@@ -14,8 +14,10 @@
 //! base-row layers (46 layers of Z=384 rows each), so the iteration unit is
 //! directly comparable to one flooding iteration.
 //!
-//! Channel (verbatim from the receipt): per-bit BPSK-AWGN,
-//!   sigma = 1/sqrt(2 * 10^(EsN0_dB/10)),  channel LLR = 2*r/N0,  N0 = 2*sigma^2.
+//! The receipt uses per-bit BPSK-AWGN with
+//! `sigma = 1/sqrt(2 * 10^(EsN0_dB/10))` and `N0 = 2*sigma^2`.
+//! This reproducer uses the receipt's `2*r/N0` scale, half the BPSK LLR
+//! `4*r/N0`.
 //!
 //! Determinism: a fixed-seed ChaCha20 stream (one stream, sequential blocks) so
 //! the run is reproducible. We feed the SAME received LLRs to both decoders so
@@ -221,8 +223,7 @@ impl LayeredDecoder {
     }
 }
 
-/// BPSK-AWGN channel matching the receipt: maps a transmitted codeword bit
-/// (0/1) to +/-1, adds N(0, sigma^2), returns channel LLR = 2*r/N0.
+/// Maps bits 0/1 to +1/-1, adds N(0, sigma^2), and applies the receipt's scale.
 fn awgn_llrs(codeword: &BitVec, sigma: f32, rng: &mut ChaCha20Rng) -> Vec<f32> {
     let n0 = 2.0 * sigma * sigma;
     let mut out = Vec::with_capacity(codeword.len());
