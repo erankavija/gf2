@@ -382,7 +382,7 @@ mod tests {
                     PackedPowers::for_field(codec.presentation(), &one, usize::MAX).unwrap();
                 assert_eq!(tables.direct_logs().is_some(), direct);
                 let zero = one.zero_like();
-                let values = [zero.clone(), one.clone(), zero, one.clone() + one.clone()];
+                let values = [zero, one, zero, one + one];
                 let batch = codec.logs(&tables, &values).unwrap();
                 for (value, log) in values.iter().zip(batch) {
                     assert_eq!(codec.log(&tables, value), Some(log));
