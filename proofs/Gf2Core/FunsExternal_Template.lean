@@ -114,7 +114,7 @@ axiom core.option.Option.and_then
   Option T → F → Result (Option U)
 
 /-- [gf2_core::field::traits::FiniteField::zero_hint]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 79:4-81:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 85:4-87:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.zero_hint.default
@@ -124,7 +124,7 @@ axiom field.traits.FiniteField.zero_hint.default
   Result (Option Self)
 
 /-- [gf2_core::field::traits::FiniteField::cardinality_log2_hint]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 89:4-91:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 95:4-97:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.cardinality_log2_hint.default
@@ -134,7 +134,7 @@ axiom field.traits.FiniteField.cardinality_log2_hint.default
   Result (Option Std.U32)
 
 /-- [gf2_core::field::traits::FiniteField::mul_product_sum_wide]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 141:4-143:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 147:4-149:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.mul_product_sum_wide.default
@@ -144,7 +144,7 @@ axiom field.traits.FiniteField.mul_product_sum_wide.default
   Self → Self → Result Clause0_Wide
 
 /-- [gf2_core::field::traits::FiniteField::reduce_product_sum_wide]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 160:4-162:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 166:4-168:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.reduce_product_sum_wide.default
@@ -154,7 +154,7 @@ axiom field.traits.FiniteField.reduce_product_sum_wide.default
   Clause0_Wide → Result Self
 
 /-- [gf2_core::field::traits::FiniteField::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 514:4-516:5
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 538:4-540:5
     Visibility: public -/
 @[trait_default]
 axiom field.traits.FiniteField.theorem_4_operand_bound.default

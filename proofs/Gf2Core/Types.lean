@@ -74,7 +74,7 @@ structure core.ops.arith.AddAssign (Self : Type _) (Rhs : Type _) where
   add_assign : Self → Rhs → Result Self
 
 /-- Trait declaration: [gf2_core::field::traits::FiniteField]
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 21:0-577:1
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 26:0-601:1
     Visibility: public -/
 structure field.traits.FiniteField (Self : Type _) (Self_Characteristic :
   Type _) (Self_Wide : Type _) where
@@ -120,7 +120,7 @@ structure field.traits.FiniteField (Self : Type _) (Self_Characteristic :
   theorem_4_operand_bound : Result Std.U128
 
 /-- Trait declaration: [gf2_core::field::traits::ConstField]
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 583:0-606:1
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 607:0-630:1
     Visibility: public -/
 structure field.traits.ConstField (Self : Type _) (Self_Clause0_Characteristic
   : Type _) (Self_Clause0_Wide : Type _) where
@@ -177,7 +177,7 @@ structure gfpn.cubic.CubicExt (C : Type _) (Clause0_BaseField : Type _)
   c2 : Clause0_BaseField
 
 /-- Trait declaration: [gf2_core::gfpn::ext_config::ExtConfig]
-    Source: 'crates/gf2-core/src/gfpn/ext_config.rs', lines 19:0-63:1
+    Source: 'crates/gf2-core/src/gfpn/ext_config.rs', lines 22:0-66:1
     Visibility: public -/
 structure gfpn.ext_config.ExtConfig (Self : Type _) (Self_BaseField : Type _)
   (Self_Clause0_Clause0_Characteristic : Type _) (Self_Clause0_Clause0_Wide :
