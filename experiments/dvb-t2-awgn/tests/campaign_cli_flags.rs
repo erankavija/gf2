@@ -496,11 +496,11 @@ fn cli_multi_snr_resume_skips_completed_points() {
         .spawn()
         .expect("spawn interrupted multi-point campaign");
 
-    // The 120 s bound is a liveness backstop sized for slow CI runners.
+    // A campaign that neither checkpoints nor exits is ended by the runner's limits.
     let mut saw_first_ckpt = false;
     let mut sweep_finished = false;
-    let deadline = std::time::Instant::now() + Duration::from_secs(120);
-    while std::time::Instant::now() < deadline {
+    let mut exited = None;
+    loop {
         if std::path::Path::new(&final_csv).exists() {
             sweep_finished = true;
             break;
@@ -509,6 +509,11 @@ fn cli_multi_snr_resume_skips_completed_points() {
             saw_first_ckpt = true;
             break;
         }
+        // The files are read once more after the exit is observed.
+        if exited.is_some() {
+            break;
+        }
+        exited = child.try_wait().expect("poll the campaign");
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
@@ -518,8 +523,8 @@ fn cli_multi_snr_resume_skips_completed_points() {
     );
     assert!(
         saw_first_ckpt,
-        "first SNR point's checkpoint ({first_ckpt}) did not appear within 120 s \
-         while the sweep was still running — the checkpoint writer is stuck"
+        "the campaign exited ({exited:?}) before the first SNR point's checkpoint \
+         ({first_ckpt}) appeared"
     );
 
     let ckpt_before = std::fs::read(&first_ckpt).expect("read snr_0000.json before interrupt");

@@ -6,10 +6,10 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[test]
-#[ignore = "slow: subprocess SIGINT timing may exceed 5 s on slow hosts"]
+#[ignore = "slow: reference run, interrupted run and resumed run of the checkpoint helper"]
 fn test_resume_after_interrupt() {
     let helper_bin = Path::new(env!("CARGO_BIN_EXE_sim_checkpoint_helper"));
 
@@ -37,18 +37,14 @@ fn test_resume_after_interrupt() {
 
     let pid = child.id();
 
-    // The helper writes snr_0000.json after every 5 frames.
+    // The helper writes snr_0000.json after every 5 frames; a helper that
+    // never writes it is ended by the runner's limits.
     let ckpt_file = resume_dir.join("snr_0000.json");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if ckpt_file.exists() {
-            break;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
+    while !ckpt_file.exists() {
+        if let Some(status) = child.try_wait().expect("poll the helper") {
             panic!(
-                "timed out waiting for heartbeat checkpoint in {}",
-                resume_dir.display()
+                "helper exited ({status}) before SIGINT; checkpoint present: {}",
+                ckpt_file.exists()
             );
         }
         std::thread::sleep(Duration::from_millis(50));

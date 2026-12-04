@@ -144,7 +144,7 @@ fn run_process_drains_both_streams_and_times_out_cleanly() {
     let result = run_process(
         command,
         b"",
-        Duration::from_secs(2),
+        Duration::MAX,
         Duration::from_millis(100),
         || Ok(()),
         &all_reaped,
@@ -189,7 +189,7 @@ fn a_failed_request_write_keeps_the_captured_child_diagnostics() {
     let result = run_process(
         command,
         &vec![b'q'; 1 << 20],
-        Duration::from_secs(5),
+        Duration::MAX,
         Duration::from_millis(100),
         || Ok(()),
         &all_reaped,

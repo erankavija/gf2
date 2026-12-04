@@ -235,7 +235,8 @@ impl Drop for ChildGuard<'_> {
 /// so the caller still receives the captured streams and the observed outcome
 /// of a child that exits before it reads its request. Errors from
 /// spawning, stream setup, waiting, or process-tree management are returned
-/// directly. The callback is not called after its first error.
+/// directly. The callback is not called after its first error. A `timeout` of
+/// `Duration::MAX` sets no deadline.
 #[allow(clippy::too_many_arguments)]
 pub fn run_process(
     mut command: Command,
