@@ -187,6 +187,8 @@ runs dense cells and `--all` or `--all-window` runs both grids. Individual drive
 with `--fflas`, `--flint`, `--linbox`, `--m4ri`, `--m4rie` and `--ntl`.
 The launcher accepts `--list` and `--dense-list` for the command plan
 and `--check` for rectangle qualification without timing.
+`--check-fixtures` checks the Rust grid and reduced fixtures without
+starting containers.
 
 Run `bash benchmarks/reference-window.sh --prime-eligibility` to list each
 configured prime, native library and supported operation. The rows in
@@ -299,7 +301,10 @@ bash benchmarks/reference-window.sh --dense-list --budget 600 --staged "$GF2_REC
 ```
 
 The CI gate checks formatting, lint, the workspace test build and the
-fast tier. Staging compiles the native drivers and the seed probe.
+fast tier. Staging compiles the native drivers and the seed probe and
+copies the prime comparison configuration used to check staged grids.
+For a stage without that configuration, pass its complete pinned
+rectangle listing with `--rect-plan`.
 The unit suite checks filtering, output metadata and the native seed
 probe. The rectangle list shows both widths for each field and prints a
 budget per entry point. Rectangle qualification reports zero failed
@@ -317,9 +322,16 @@ indication triples against the pinned build: the pinned build, the
 candidate and the pinned build again, with five driver calls each, on
 the cells `build-triples.tsv` lists for that row. It reads the staged
 driver directories, image IDs and rectangle listing from
-`$GF2_EXT_ROOT/3d593744`, checked against `SHA256SUMS` there. Each
-driver call is capped at the harness's 30 s cell budget; a cell beyond
-it is recorded as excluded. Each attempt waits at most 10 min for load1
+`$GF2_EXT_ROOT/3d593744`, checked against `SHA256SUMS` there. The
+pinned listing supplies the expected paired rectangles and the shared
+prime fields for dense driver validation. Outside the window, or with
+`build-triples-row.sh --check ROW`, the launcher verifies the checksums
+and checks every staged Rust rectangle grid and reduced fixture without
+containers. Inside the window it takes the host lock, qualifies the
+selected reference routes against those fixtures, and checks the dense
+list before running the triples. Each driver call is capped at the
+harness's 30 s cell budget; a cell beyond it is recorded as excluded.
+Each attempt waits at most 10 min for load1
 below 4.0 with no build process, then starts; an attempt started on a
 loaded host is recorded with its load and void. The row stops, listing
 the cells that remain, when every attempt of a cell met a loaded host

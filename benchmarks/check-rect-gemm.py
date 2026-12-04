@@ -22,7 +22,8 @@ def integers(text, separator=None):
 
 _prime_config = run_path(str(Path(__file__).with_name("reference") / "comparison_primes.py"))
 ComparisonScope = _prime_config["ComparisonScope"]
-PRIMES = _prime_config["load"]()
+load_primes = _prime_config["load"]
+PRIMES = load_primes()
 SHARED_PRIMES = tuple(field.modulus for field in PRIMES if field.scope is ComparisonScope.SHARED)
 M4RIE_FIELDS = (0x7, 0xB, 0x13, 0x25, 0x43, 0x83, 0x11D, 0x1002D)
 BINARY_FIELDS = (2, *M4RIE_FIELDS, 0x100008299)
@@ -61,11 +62,18 @@ def scalar_product(a, b, field, m, k, n, binary):
     return tuple(product)
 
 
-def grid(rust, family, invoke=run):
+def paired_shapes(fields):
+    return {(field, 1024, 1024, n) for field in fields for n in (8, 32)}
+
+
+def grid(rust, family, invoke=run, *, fields=None, paired=None):
     listed = [integers(line, ",") for line in invoke(rust, family.value + "-list")]
-    fields = BINARY_FIELDS if family is FieldFamily.BINARY else (p.modulus for p in PRIMES)
-    expected = {(field, 1024, 1024, n) for field in fields for n in (8, 32)}
-    if len(listed) != len(expected) or {cell[:4] for cell in listed} != expected:
+    if fields is None:
+        fields = BINARY_FIELDS if family is FieldFamily.BINARY else (p.modulus for p in PRIMES)
+    expected = paired_shapes(fields)
+    if (len(listed) != len(expected) or any(len(cell) != 6 for cell in listed)
+            or {cell[:4] for cell in listed} != expected
+            or (paired is not None and set(listed) != paired)):
         raise ValueError(f"unexpected paired grid: {listed}")
     return listed
 

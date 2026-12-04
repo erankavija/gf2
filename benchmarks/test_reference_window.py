@@ -7,6 +7,7 @@ from io import StringIO
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -27,6 +28,55 @@ DenseNote = window.DenseNote
 
 
 class ReferencePlan(unittest.TestCase):
+    def test_pinned_rectangle_plan_checks_full_staged_grid(self):
+        family = FieldFamily.PRIME
+        lines, descriptors = [], []
+        for field_family, fields in (
+            (family, {p: window.PRIME[p] for p in (7, 31)}),
+            (FieldFamily.BINARY, window.BINARY),
+        ):
+            for modulus, (criterion, label, libraries) in fields.items():
+                for width in (8, 32):
+                    lines.extend((
+                        f"# gf2/fgemm {label} (1024, 1024, {width}) owned budget_s=30",
+                        f"fieldmatrix_gemm '^gemm_rect/{criterion}/{criterion}/1024x1024x{width}$' --bench --noplot",
+                    ))
+                    for library in libraries:
+                        lines.extend((
+                            f"# {library.value}/fgemm {label} (1024, 1024, {width}) auto budget_s=30",
+                            f"{library.value}_bench {field_family.value} {modulus} 1024 1024 {width} 1 2 "
+                            "--rect-config auto --warmup 1 --iters 1",
+                        ))
+                    if field_family is family:
+                        descriptors.append(f"{modulus},1024,1024,{width},1,2")
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "rect-list.txt"
+            path.write_text("\n".join(lines))
+            grid = window.read_pinned_grid(path)
+
+        self.assertEqual(set(grid.dense[Library.FLINT]), {7})
+        self.assertEqual(set(grid.dense[Library.NTL]), {7, 0x100008299})
+        self.assertEqual(set(grid.dense[Library.FFLAS]), {7, 31})
+        for listing, valid in (
+            (descriptors, True),
+            ([*descriptors, "1000003,1024,1024,8,1,2", "1000003,1024,1024,32,1,2"], False),
+            (descriptors[2:], False),
+            ([*descriptors[:-1], descriptors[0]], False),
+            ([*descriptors[:-1], descriptors[-1].replace(",1,2", ",2,1")], False),
+        ):
+            with self.subTest(listing=listing):
+                def check():
+                    return window.check["grid"]("rust", family, lambda *_: listing,
+                                                fields=grid.rectangles[family],
+                                                paired=grid.paired[family])
+
+                if valid:
+                    self.assertEqual(len(check()), len(descriptors))
+                else:
+                    with self.assertRaisesRegex(ValueError, "unexpected paired grid"):
+                        check()
+
     def test_reference_primes_cover_generic_bands_and_preserve_gf31_scope(self):
         primes = window.PRIME
         self.assertTrue(any(2**16 < p < 2**24 for p in primes))
@@ -62,9 +112,7 @@ class ReferencePlan(unittest.TestCase):
         field_id = 0x13
         prime = window.Field("GF(19)", field_id, FieldFamily.PRIME)
         binary = window.field_key(field_id, FieldFamily.BINARY)
-        with patch.dict(window.PRIME, {field_id: ("Fp_19", prime.label, (Library.FFLAS,))}), patch.dict(
-            window.FIELDS_BY_LABEL, {prime.label: prime}
-        ):
+        with patch.dict(window.PRIME, {field_id: ("Fp_19", prime.label, (Library.FFLAS,))}):
             self.assertEqual(window.dense_field(Library.FFLAS, field_id), prime)
             self.assertEqual(window.dense_field(Library.M4RIE, field_id), binary)
             self.assertEqual(window.dense_argument(prime), "19")
@@ -76,7 +124,7 @@ class ReferencePlan(unittest.TestCase):
         binary32 = window.field_key(0x100008299, FieldFamily.BINARY)
         expected = {prime: Library.FFLAS, binary: Library.M4RIE, binary32: Library.NTL}
         with patch.dict(window.DENSE[Library.NTL], {19: (Operation.INVERT,)}), patch.dict(
-            window.GF2_DENSE, {prime: (Operation.INVERT,)}
+            window.DEFAULT_GRID.gf2_dense, {prime: (Operation.INVERT,)}
         ), patch.dict(window.PRIME, {19: ("Fp_19", prime.label, (Library.FFLAS, Library.NTL))}):
             plan = window.plan_dense(dict.fromkeys(window.DENSE), 80, 60, "image",
                                      lambda lib, op, field: field in expected and op is Operation.INVERT,
@@ -183,7 +231,8 @@ class ReferencePlan(unittest.TestCase):
         libraries = "gf2 fflas flint linbox m4ri m4rie ntl *".split()
         operations = "pluq ref rref invert solve charpoly minpoly fgemm *".split()
         fields = [
-            "*", "02", "0X11D", *window.FIELDS_BY_LABEL,
+            "*", "02", "0X11D",
+            *(label for fields in window.DEFAULT_GRID.rectangles.values() for _, label, _ in fields.values()),
             *map(str, window.PRIME), *map(hex, window.BINARY),
         ]
         parser = window.argument_parser()
@@ -198,7 +247,7 @@ class ReferencePlan(unittest.TestCase):
             self.assertIsInstance(item.op, (Operation, window.Wildcard))
             self.assertIsInstance(item.field, (window.FieldSelector, window.Wildcard))
 
-        for flag in ("--list", "--check", "--window", "--dense-list", "--dense-window", "--all-window"):
+        for flag in ("--list", "--check", "--check-fixtures", "--window", "--dense-list", "--dense-window", "--all-window"):
             with self.subTest(flag=flag):
                 mode = parser.parse_args([flag]).mode
                 self.assertIsInstance(mode, window.Mode)
@@ -236,6 +285,31 @@ class ReferencePlan(unittest.TestCase):
                 self.assertIn("excluded:", output.getvalue().lower())
                 lines = [line for line in output.getvalue().splitlines() if not line.startswith("#")]
                 self.assertEqual(lines, [f"{command} # excluded"] if flags else [])
+
+    def test_staged_dense_list_checks_only_the_staged_shared_primes(self):
+        manifest = [f"{op},7,4096" for op in ("rref", "invert", "solve", "charpoly", "minpoly")]
+        with TemporaryDirectory() as directory:
+            stage = Path(directory)
+            (stage / "comparison-primes.inc").write_text(
+                'comparison_primes!((7, "Fp_7", "GF(7)", 0x33, "shared"),'
+                '(31, "Fp_31", "GF(31)", 0x44, "fflas"),)\n'
+            )
+            args = ["reference-window.py", "--dense-list", "--staged", directory,
+                    "--flint", "flint_bench", "--cell", "flint:charpoly:7", "--include-expired"]
+            for listing in (manifest, manifest[1:], [*manifest, "charpoly,31,4096"]):
+                with self.subTest(listing=listing), patch("sys.stdout", new_callable=StringIO) as output, \
+                        patch.object(window, "resolve_image", return_value="image"), \
+                        patch.object(window, "resolve_build", return_value=window.default_build()), \
+                        patch.object(window, "bounded_read", return_value=listing) as read, \
+                        patch.object(sys, "argv", args):
+                    if listing == manifest:
+                        self.assertEqual(window.main(), 0)
+                        self.assertIn("flint_bench --dense-cell charpoly 7 4096 --seed 12648430 # excluded",
+                                      output.getvalue())
+                        read.assert_called_once_with(["flint_bench", "--dense-list"], 30, "image")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "unexpected flint dense cell list"):
+                            window.main()
 
     def test_other_modes_reject_the_expired_listing_option(self):
         for mode in ("--list", "--check", "--window", "--dense-window", "--all-window", "--prime-eligibility"):
@@ -566,7 +640,7 @@ class NativeSeed(unittest.TestCase):
         probe = os.environ["GF2_DENSE_SEED_PROBE"]
         image = window.resolve_image(os.environ.get("GF2_REFERENCE_IMAGE"), 30)
         cases = [(window.field_key(2, FieldFamily.BINARY), n) for n in (1, 63, 64, 65)]
-        cases.extend((field, 5) for field in window.GF2_DENSE if field.id != 2)
+        cases.extend((field, 5) for field in window.DEFAULT_GRID.gf2_dense if field.id != 2)
         for field, order in cases:
             with self.subTest(field=field.label, order=order):
                 seed = 0

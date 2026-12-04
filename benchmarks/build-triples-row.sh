@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # One window row of triples of candidate reference builds (@/issue/3d593744).
 #
-# Usage: build-triples-row.sh ROW        (ROW names rows of build-triples.tsv)
+# Usage: build-triples-row.sh [--check] ROW   (ROW names rows of build-triples.tsv)
 #
 # Inputs live in "$GF2_EXT_ROOT/3d593744": the staged driver directories stage/LABEL, the
 # image IDs in images.txt, the rectangle listing plan/rect-list.txt, and SHA256SUMS over them.
-# The row checks them, then runs under the window's lock wrapper:
+# A dry check validates the pinned inputs and Rust fixtures without containers.
+# Inside the window the row runs under the lock wrapper:
 #   1. reference-window.py --check on the pinned image and each candidate of the row (a failing
 #      candidate is excluded; LinBox has no rectangular cells and is left out of the selection);
 #   2. the dense seed probes, through --dense-list limited to the row's cells;
@@ -21,14 +22,15 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 lookup() { python3 "$root/$(git -C "$root" ls-files -- ':(glob)**/repository_files.py')" file "$1"; }
 inputs="$GF2_EXT_ROOT/3d593744"
+rect_plan="$inputs/plan/rect-list.txt"
 spec="$here/build-triples.tsv"
 triples="$here/build-triples.py"
+harness="$root/$(lookup reference-window.py)"
 
-if [[ ${1:-} == --measure ]]; then
-  row=${2:?row}
-else
-  row=${1:?usage: build-triples-row.sh ROW}
-fi
+case ${1:-} in
+  --measure|--check) row=${2:?row} ;;
+  *) row=${1:?usage: build-triples-row.sh [--check] ROW} ;;
+esac
 mode=$(python3 -I "$triples" mode "$spec" "$row")
 labels=(default)
 while read -r label; do
@@ -38,6 +40,13 @@ image_for() { awk -v l="$1" '$1 == l {print $2}' "$inputs/images.txt"; }
 
 if [[ ${1:-} != --measure ]]; then
   (cd "$inputs" && sha256sum --quiet -c SHA256SUMS)
+  if [[ ${1:-} == --check || ${GF2_BENCH_WINDOW:-} != 1 ]]; then
+    for label in "${labels[@]}"; do
+      echo "Checking staged grid and fixtures for $row/$label"
+      python3 "$harness" --check-fixtures --staged "$inputs/stage/$label" --rect-plan "$rect_plan"
+    done
+    exit 0
+  fi
   for label in "${labels[@]}"; do
     id=$(image_for "$label")
     if [[ -z $id ]] || ! podman image exists "$id"; then
@@ -48,7 +57,11 @@ if [[ ${1:-} != --measure ]]; then
   exec "$root/$(lookup ccx1-bench-flock.sh)" bash "${BASH_SOURCE[0]}" --measure "$row"
 fi
 
-harness="$root/$(lookup reference-window.py)"
+if [[ ${GF2_BENCH_WINDOW:-} != 1 ]]; then
+  echo "build-triples-row: measurements require the benchmark window" >&2
+  exit 3
+fi
+
 stop=$(( $(date +%s) + ${GF2_TRIPLES_ROW_MAX_MIN:-115} * 60 ))
 listing_options=()
 out="$inputs/rows/$row"
@@ -85,7 +98,8 @@ if [[ ! -f $out/jobs.tsv ]]; then
     image=$(image_for "$label")
     log "check $label start image=$image"
     rc=0
-    timeout 1800 python3 "$harness" --staged "$inputs/stage/$label" --image "$image" --check "${check[@]}" \
+    timeout 1800 python3 "$harness" --staged "$inputs/stage/$label" --rect-plan "$rect_plan" \
+      --image "$image" --check "${check[@]}" \
       > "$out/check-$label.txt" 2> "$out/check-$label.err" || rc=$?
     log "check $label rc=$rc"
     if (( rc != 0 )); then
@@ -96,10 +110,11 @@ if [[ ! -f $out/jobs.tsv ]]; then
   done
   read -r -a sel <<<"$(python3 -I "$triples" selectors "$spec" "$row" --dense | tr '\n' ' ')"
   log "dense-list start selectors=${sel[*]}"
-  timeout 2400 python3 "$harness" --staged "$inputs/stage/default" --image "$(image_for default)" \
-    --dense-list "${listing_options[@]}" "${sel[@]}" > "$out/dense.txt" 2> "$out/dense.err"
+  timeout 2400 python3 "$harness" --staged "$inputs/stage/default" --rect-plan "$rect_plan" \
+    --image "$(image_for default)" --dense-list "${listing_options[@]}" "${sel[@]}" \
+    > "$out/dense.txt" 2> "$out/dense.err"
   log "dense-list done"
-  python3 -I "$triples" jobs "$spec" "$row" "$inputs/plan/rect-list.txt" "$out/dense.txt" \
+  python3 -I "$triples" jobs "$spec" "$row" "$rect_plan" "$out/dense.txt" \
     | awk -F'\t' -v x="$excluded" 'index(x, " " $1 " ") == 0' > "$out/jobs.tmp"
   mv "$out/jobs.tmp" "$out/jobs.tsv"
 fi

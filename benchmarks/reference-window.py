@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 import csv
 from enum import Enum
-from functools import cache
+from functools import cache, cached_property
 from hashlib import file_digest
 from itertools import groupby, product
 import json
@@ -78,6 +78,7 @@ class Mode(Enum):
     PRIME_ELIGIBILITY = "--prime-eligibility"
     LIST = "--list"
     CHECK = "--check"
+    CHECK_FIXTURES = "--check-fixtures"
     WINDOW = "--window"
     DENSE_LIST = "--dense-list"
     DENSE_WINDOW = "--dense-window"
@@ -111,10 +112,11 @@ class FieldSelector:
         if re.fullmatch(r"[0-9]+", value):
             field_id = int(value)
             return cls(value, field_id, None if field_id == 2 else FieldFamily.PRIME)
-        field = FIELDS_BY_LABEL.get(value)
-        return cls(value, field.id, field.family) if field else cls(value)
+        return cls(value)
 
     def matches(self, field):
+        if self.field_id is None:
+            return self.value == field.label
         return self.field_id == field.id and (self.family is None or self.family is field.family)
 
 
@@ -153,11 +155,16 @@ M4RIE_EIGHT_TABLE = {
     Route("strassen-base"), Route("add-strassen-base"),
 }
 
-PRIME = {
-    p.modulus: (p.criterion, p.label, (Library.FFLAS, Library.FLINT, Library.NTL)
-                if p.scope is check["ComparisonScope"].SHARED else (Library.FFLAS,))
-    for p in check["PRIMES"]
-}
+SHARED_RECT_LIBRARIES = (Library.FFLAS, Library.FLINT, Library.NTL)
+
+
+def prime_fields(primes):
+    return {
+        p.modulus: (p.criterion, p.label, SHARED_RECT_LIBRARIES
+                    if p.scope is check["ComparisonScope"].SHARED else (Library.FFLAS,))
+        for p in primes
+    }
+
 
 BINARY = {
     2: ("Gf2", "GF(2)", (Library.M4RI,)),
@@ -167,12 +174,6 @@ for modulus in check["M4RIE_FIELDS"]:
     degree = modulus.bit_length() - 1
     rust_label = "Gf2m16" if degree == 16 else f"Gf2m{degree}_{modulus:#x}"
     BINARY[modulus] = (rust_label, f"GF(2^{degree})", (Library.M4RIE,))
-RECT_FIELDS = {FieldFamily.PRIME: PRIME, FieldFamily.BINARY: BINARY}
-FIELDS_BY_LABEL = {
-    label: Field(label, field_id, family)
-    for family, fields in RECT_FIELDS.items()
-    for field_id, (_, label, _) in fields.items()
-}
 
 # Operation tokens mirror each native manifest. Legacy CSV aliases are
 # validated below before the more precise planned name is printed.
@@ -183,48 +184,125 @@ DENSE_BINARY = {
     Library.M4RIE: dict.fromkeys((0x13, 0x11D, 0x1002D), (Operation.PLUQ, Operation.RREF, Operation.INVERT)),
     Library.NTL: {0x100008299: (Operation.REF, Operation.INVERT, Operation.SOLVE)},
 }
-DENSE = {
-    Library.FFLAS: dict.fromkeys(PRIME, FFPACK_DENSE_OPS),
-    Library.FLINT: dict.fromkeys(check["SHARED_PRIMES"], (
-        Operation.RREF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY, Operation.MINPOLY,
-    )),
-    Library.LINBOX: dict.fromkeys(check["SHARED_PRIMES"], FFPACK_DENSE_OPS),
-    Library.M4RI: DENSE_BINARY[Library.M4RI],
-    Library.M4RIE: DENSE_BINARY[Library.M4RIE],
-    Library.NTL: {
-        **dict.fromkeys(check["SHARED_PRIMES"], (Operation.REF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY)),
-        **DENSE_BINARY[Library.NTL],
-    },
-}
 
 
-def field_key(field_id, family):
-    return Field(RECT_FIELDS[family][field_id][1], field_id, family)
+@dataclass(frozen=True)
+class ComparisonGrid:
+    primes: dict
+    paired: dict | None = None
+
+    @property
+    def rectangles(self):
+        return {FieldFamily.PRIME: self.primes, FieldFamily.BINARY: BINARY}
+
+    @cached_property
+    def dense(self):
+        shared = [p for p, (_, _, libraries) in self.primes.items() if libraries == SHARED_RECT_LIBRARIES]
+        return {
+            Library.FFLAS: dict.fromkeys(self.primes, FFPACK_DENSE_OPS),
+            Library.FLINT: dict.fromkeys(shared, (
+                Operation.RREF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY, Operation.MINPOLY,
+            )),
+            Library.LINBOX: dict.fromkeys(shared, FFPACK_DENSE_OPS),
+            Library.M4RI: DENSE_BINARY[Library.M4RI],
+            Library.M4RIE: DENSE_BINARY[Library.M4RIE],
+            Library.NTL: {
+                **dict.fromkeys(shared, (Operation.REF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY)),
+                **DENSE_BINARY[Library.NTL],
+            },
+        }
+
+    @cached_property
+    def gf2_dense(self):
+        union = defaultdict(set)
+        for library, fields in self.dense.items():
+            for field_id, operations in fields.items():
+                union[dense_field(library, field_id, self)].update(operations)
+        return union
 
 
-def dense_field(library, field_id):
-    binary = field_id in DENSE_BINARY.get(library, ())
-    return field_key(field_id, FieldFamily.BINARY if binary else FieldFamily.PRIME)
+def read_pinned_grid(path):
+    """Recover the grid of a stage that predates comparison-primes.inc."""
+    families = {family.value: family for family in FieldFamily}
+    rust_names = {}
+    native = {family: {} for family in FieldFamily}
+    heading = ""
+    for line in path.read_text().splitlines():
+        if line.startswith("#"):
+            heading = line
+        elif line.strip():
+            exe, mode, *args = shlex.split(line)
+            driver = Path(exe).name
+            if driver == "fieldmatrix_gemm":
+                criterion = re.fullmatch(r"\^gemm_rect/([^/]+)/\1/(\d+)x(\d+)x(\d+)\$", mode)
+                if criterion is None or not heading.startswith("# gf2/fgemm "):
+                    raise ValueError(f"{path}: invalid gf2 rectangle command: {line}")
+                name, *shape = criterion.groups()
+                label = heading.removeprefix("# gf2/fgemm ").split(" (", 1)[0]
+                rust_names[(label, *map(int, shape))] = name
+            elif mode in families and args[6:8] == ["--rect-config", "auto"]:
+                library = Library(driver.removesuffix("_bench"))
+                label = heading.removeprefix(f"# {library.value}/fgemm ").split(" (", 1)[0]
+                field, m, k, n, seed_a, seed_b = map(int, args[:6])
+                routes = native[families[mode]].setdefault((field, m, k, n), {})
+                if library in routes:
+                    raise ValueError(f"{path}: duplicate auto rectangle command: {line}")
+                routes[library] = (label, seed_a, seed_b)
+
+    primes = {}
+    paired = {family: set() for family in FieldFamily}
+    for family, cells in native.items():
+        for (field, m, k, n), routes in cells.items():
+            witnesses = set(routes.values())
+            if len(witnesses) != 1:
+                raise ValueError(f"{path}: conflicting auto rectangle descriptors for {field}, {m}x{k}x{n}")
+            (label, seed_a, seed_b), = witnesses
+            if family is FieldFamily.PRIME:
+                # The full plan records either all shared references or FFLAS alone.
+                libraries = SHARED_RECT_LIBRARIES if len(routes) > 1 else (Library.FFLAS,)
+                criterion = rust_names.get((label, m, k, n))
+                entry = (criterion, label, libraries)
+                if not criterion or set(routes) != set(libraries) or primes.setdefault(field, entry) != entry:
+                    raise ValueError(f"{path}: inconsistent prime rectangle plan for {field}")
+            paired[family].add((field, m, k, n, seed_a, seed_b))
+    result = ComparisonGrid(primes, paired)
+    if not primes or any({cell[:4] for cell in paired[family]} != check["paired_shapes"](fields)
+                         for family, fields in result.rectangles.items()):
+        raise ValueError(f"{path}: incomplete rectangle plan")
+    return result
 
 
-def dense_operations(library, field):
-    operations = DENSE[library].get(field.id, ())
-    return operations if operations and dense_field(library, field.id) == field else ()
+PRIME = prime_fields(check["PRIMES"])
+DEFAULT_GRID = ComparisonGrid(PRIME)
+DENSE = DEFAULT_GRID.dense
 
 
-def dense_argument(field):
+def field_key(field_id, family, grid=DEFAULT_GRID):
+    return Field(grid.rectangles[family][field_id][1], field_id, family)
+
+
+def dense_family(library, field_id):
+    return FieldFamily.BINARY if field_id in DENSE_BINARY.get(library, ()) else FieldFamily.PRIME
+
+
+def dense_field(library, field_id, grid=DEFAULT_GRID):
+    return field_key(field_id, dense_family(library, field_id), grid)
+
+
+def dense_operations(library, field, grid=DEFAULT_GRID):
+    operations = grid.dense[library].get(field.id, ())
+    return operations if operations and dense_field(library, field.id, grid) == field else ()
+
+
+def dense_argument(field, grid=DEFAULT_GRID):
     # A binary modulus can also be a configured prime (e.g. 0x13 and 19).
-    return hex(field.id) if field.family is FieldFamily.BINARY and field.id in PRIME else str(field.id)
+    return hex(field.id) if field.family is FieldFamily.BINARY and field.id in grid.primes else str(field.id)
 
 
 PACKED_GF2 = field_key(2, FieldFamily.BINARY)
 DENSE_DEFAULT_SEED = 0xC0FFEE
 DENSE_ORDER = 4096
 DENSE_QUALIFICATION_ORDER = 17
-GF2_DENSE = defaultdict(set)
-for library, fields in DENSE.items():
-    for field_id, operations in fields.items():
-        GF2_DENSE[dense_field(library, field_id)].update(operations)
 
 DENSE_CSV_OP = {
     (Library.FLINT, Operation.RREF): "echelon",
@@ -282,11 +360,11 @@ class Exclusion:
         return f"{self.reason.value}. {self.algorithm.value}"
 
 
-DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, Field, int], Exclusion]] = {
+DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, FieldFamily, int, int], Exclusion]] = {
     library: {} for library in DENSE
 }
 DENSE_EXCLUSIONS[Library.GF2] = {
-    (Operation.PLUQ, PACKED_GF2, DENSE_ORDER): Exclusion(
+    (Operation.PLUQ, PACKED_GF2.family, PACKED_GF2.id, DENSE_ORDER): Exclusion(
         Status.UNSUPPORTED, DenseNote.GF2_PLUQ_UNSUPPORTED,
     ),
 }
@@ -305,7 +383,9 @@ for _library, _op, _fields, _algorithm in (
     (Library.NTL, Operation.CHARPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.NTL_HESSENBERG),
 ):
     DENSE_EXCLUSIONS[_library].update({
-        (_op, dense_field(_library, field), DENSE_ORDER): Exclusion(Status.EXCLUDED, DenseNote.REFERENCE_DENSE_EXPIRY, _algorithm)
+        (_op, dense_family(_library, field), field, DENSE_ORDER): Exclusion(
+            Status.EXCLUDED, DenseNote.REFERENCE_DENSE_EXPIRY, _algorithm
+        )
         for field in _fields
     })
 FULL_RANK_OPS = {Operation.INVERT, Operation.SOLVE}
@@ -523,7 +603,15 @@ def rect_config_applies(lib, config, field_id, width):
     return True
 
 
-def plan_rectangles(rust, references, budget, image, selected):
+def rectangle_grids(rust, budget, grid):
+    return {
+        family: check["grid"](rust, family, lambda exe, arg: bounded_read([exe, arg], budget),
+                              fields=fields, paired=grid.paired[family] if grid.paired else None)
+        for family, fields in grid.rectangles.items()
+    }
+
+
+def plan_rectangles(rust, references, budget, image, selected, grid=DEFAULT_GRID):
     @cache
     def configs(library):
         names = bounded_read([references[library], "--rect-config-list"], budget, image)
@@ -536,13 +624,12 @@ def plan_rectangles(rust, references, budget, image, selected):
         return routes
 
     plan = []
-    grids = {}
-    for family, fields in RECT_FIELDS.items():
-        descriptors = check["grid"](rust, family, lambda exe, arg: bounded_read([exe, arg], budget))
-        grids[family] = descriptors
+    grids = rectangle_grids(rust, budget, grid)
+    for family, descriptors in grids.items():
+        fields = grid.rectangles[family]
         for field_id, m, k, n, seed_a, seed_b in descriptors:
-            rust_label, _, libraries = fields[field_id]
-            field = field_key(field_id, family)
+            rust_label, label, libraries = fields[field_id]
+            field = Field(label, field_id, family)
             if selected(Library.GF2, Operation.FGEMM, field):
                 benchmark_id = f"gemm_rect/{rust_label}/{rust_label}/{m}x{k}x{n}"
                 command = (rust, f"^{re.escape(benchmark_id)}$", "--bench", "--noplot")
@@ -608,9 +695,9 @@ def effective_seed(value):
     return seed
 
 
-def plan_dense(references, seed, budget, image, selected, *, gf2=None):
+def plan_dense(references, seed, budget, image, selected, *, gf2=None, grid=DEFAULT_GRID):
     plan = []
-    for field, operations in GF2_DENSE.items():
+    for field, operations in grid.gf2_dense.items():
         for op in Operation:
             if op not in operations or not selected(Library.GF2, op, field):
                 continue
@@ -621,12 +708,12 @@ def plan_dense(references, seed, budget, image, selected, *, gf2=None):
             if not exclusion(cell):
                 if not gf2:
                     raise ValueError("provide the Rust fieldmatrix_dense executable with --gf2-dense")
-                cell = replace(cell, command=(gf2, "--dense-cell", op.value, dense_argument(field),
+                cell = replace(cell, command=(gf2, "--dense-cell", op.value, dense_argument(field, grid),
                                               str(DENSE_ORDER), "--seed", str(seed)))
             plan.append(cell)
-    for driver, fields in DENSE.items():
+    for driver, fields in grid.dense.items():
         binary = references[driver]
-        if not binary or not any(selected(driver, op, dense_field(driver, field))
+        if not binary or not any(selected(driver, op, dense_field(driver, field, grid))
                                  for field, operations in fields.items() for op in operations):
             continue
         descriptors = [line.split(",") for line in bounded_read([binary, "--dense-list"], budget, image)]
@@ -636,14 +723,14 @@ def plan_dense(references, seed, budget, image, selected, *, gf2=None):
         for token, p, order in descriptors:
             op = Operation(token)
             field_id, n = int(p), int(order)
-            field = dense_field(driver, field_id)
+            field = dense_field(driver, field_id, grid)
             if selected(driver, op, field):
                 command = (binary, "--dense-cell", op.value, p, order, "--seed", str(seed))
                 plan.append(Cell(driver, op, field, (n, n, n), seed, command, NATIVE_ROUTE))
     return plan
 
 
-def advance_dense_seeds(plan, probe, budget, image):
+def advance_dense_seeds(plan, probe, budget, image, grid=DEFAULT_GRID):
     @cache
     def seed_for(field, shape, seed):
         size = shape[0]
@@ -655,7 +742,7 @@ def advance_dense_seeds(plan, probe, budget, image):
     return [
         replace(cell, seed=seed, command=(*cell.command[:-1], str(seed)))
         if cell.op in FULL_RANK_OPS and
-        (seed := seed_for(dense_argument(cell.field), cell.shape, cell.seed)) != cell.seed else cell
+        (seed := seed_for(dense_argument(cell.field, grid), cell.shape, cell.seed)) != cell.seed else cell
         for cell in plan
     ]
 
@@ -775,7 +862,7 @@ def print_plan(rectangles, dense, budget, image, build=None, *, include_expired=
 
 
 def exclusion(cell):
-    return DENSE_EXCLUSIONS[cell.library].get((cell.op, cell.field, cell.shape[0]))
+    return DENSE_EXCLUSIONS[cell.library].get((cell.op, cell.field.family, cell.field.id, cell.shape[0]))
 
 
 def reference_expiry(excluded):
@@ -882,7 +969,7 @@ def canonical_echelon(values, n, field):
     return rows
 
 
-def qualify_dense(cell, references, probe, budget, image):
+def qualify_dense(cell, references, probe, budget, image, grid=DEFAULT_GRID):
     n = 65 if cell.field == PACKED_GF2 else DENSE_QUALIFICATION_ORDER
     oracle = dense_oracle(cell)
     try:
@@ -890,11 +977,11 @@ def qualify_dense(cell, references, probe, budget, image):
             raise ValueError(f"provide the {oracle.value} driver for reduced qualification")
         seed = cell.seed
         if cell.op in FULL_RANK_OPS:
-            seed_line, = bounded_read([probe, dense_argument(cell.field), str(n), str(seed)], budget, image)
+            seed_line, = bounded_read([probe, dense_argument(cell.field, grid), str(n), str(seed)], budget, image)
             seed = effective_seed(seed_line)
         reference_op = Operation.RREF if cell.op is Operation.PLUQ else cell.op
         reference_args = ["--dense-smoke", reference_op.value, str(cell.field.id), str(n), "--seed", str(seed)]
-        actual_args = ["--dense-smoke", cell.op.value, dense_argument(cell.field), str(n), "--seed", str(seed)]
+        actual_args = ["--dense-smoke", cell.op.value, dense_argument(cell.field, grid), str(n), "--seed", str(seed)]
         expected = tuple(map(integers, bounded_read([references[oracle], *reference_args], budget, image)))
         actual = tuple(map(integers, bounded_read([cell.command[0], *actual_args], budget)))
         if cell.op is Operation.PLUQ:
@@ -1103,12 +1190,14 @@ def argument_parser():
     for driver in DENSE:
         parser.add_argument(f"--{driver.value}", help="compiled native driver path")
     parser.add_argument("--staged", type=Path, help="directory of standard-named prebuilt executables")
+    parser.add_argument("--rect-plan", type=Path, help="complete pinned rectangle listing for a legacy stage")
     parser.add_argument("--seed-probe", help="compiled independent dense_seed executable")
     modes = parser.add_mutually_exclusive_group(required=True)
     for mode, help_text in (
         (Mode.PRIME_ELIGIBILITY, "list prime-field operations supported by every reference"),
         (Mode.LIST, "validate and print rectangle commands without timing"),
         (Mode.CHECK, "check every selected reduced exact rectangle fixture"),
+        (Mode.CHECK_FIXTURES, "check the Rust rectangle grid and reduced fixtures without containers"),
         (Mode.WINDOW, "qualify and time selected rectangle configurations"),
         (Mode.DENSE_LIST, "validate and print selected 4096 commands"),
         (Mode.DENSE_WINDOW, "time the selected 4096 cells"),
@@ -1142,6 +1231,8 @@ def main():
     args = parser.parse_args(window_arguments(sys.argv[1:]))
     if args.include_expired and args.mode is not Mode.DENSE_LIST:
         parser.error("--include-expired requires --dense-list")
+    if args.rect_plan and not args.staged:
+        parser.error("--rect-plan requires --staged")
     if args.mode is Mode.PRIME_ELIGIBILITY:
         print_prime_eligibility()
         return
@@ -1149,8 +1240,16 @@ def main():
     if args.budget < 1:
         parser.error("--budget must be positive")
 
+    grid = DEFAULT_GRID
     refs = {library: getattr(args, library.value) for library in DENSE}
     if args.staged:
+        if args.rect_plan:
+            grid = read_pinned_grid(args.rect_plan)
+        else:
+            prime_config = args.staged / "comparison-primes.inc"
+            if not prime_config.is_file():
+                parser.error("stage has no comparison-primes.inc; provide its pinned --rect-plan")
+            grid = ComparisonGrid(prime_fields(check["load_primes"](prime_config)))
         for library in DENSE:
             candidate = args.staged / f"{library.value}_bench"
             if not refs[library] and candidate.is_file():
@@ -1165,6 +1264,14 @@ def main():
     if not dense and (args.seed is not None or args.seed_probe and not args.staged):
         parser.error("--seed and --seed-probe apply to dense cells")
 
+    if args.mode is Mode.CHECK_FIXTURES:
+        if not args.rust or selectors:
+            parser.error("--check-fixtures requires the Rust benchmark and checks the full grid without --cell")
+        grids = rectangle_grids(args.rust, args.budget, grid)
+        qualify(args.rust, [], grids, args.budget, None)
+        print(f"Checked {sum(map(len, grids.values()))} Rust rectangle fixtures")
+        return 0
+
     def selected(lib, op, field):
         return not selectors or selection_matches(selectors, lib, op, field)
 
@@ -1174,11 +1281,11 @@ def main():
             parser.error("provide --gf2-dense or a native dense driver")
         if args.mode is Mode.ALL_WINDOW and not selectors and not all(refs[lib] for lib in DENSE):
             parser.error("provide all six reference drivers for the combined window")
-        candidates.update((lib, op, dense_field(lib, field_id))
-                          for lib, fields in DENSE.items() if refs[lib]
+        candidates.update((lib, op, dense_field(lib, field_id, grid))
+                          for lib, fields in grid.dense.items() if refs[lib]
                           for field_id, operations in fields.items() for op in operations)
         candidates.update((Library.GF2, op, field)
-                          for field, operations in GF2_DENSE.items() for op in operations)
+                          for field, operations in grid.gf2_dense.items() for op in operations)
 
     if args.mode in (Mode.WINDOW, Mode.DENSE_WINDOW, Mode.ALL_WINDOW):
         if os.environ.get("GF2_BENCH_WINDOW") != "1":
@@ -1189,9 +1296,9 @@ def main():
     if rectangles:
         if not args.rust:
             parser.error("provide the Rust benchmark executable")
-        for family, fields in RECT_FIELDS.items():
+        for family, fields in grid.rectangles.items():
             for field_id, (_, _, libraries) in fields.items():
-                key = field_key(field_id, family)
+                key = field_key(field_id, family, grid)
                 candidates.add((Library.GF2, Operation.FGEMM, key))
                 for lib in libraries:
                     if selected(lib, Operation.FGEMM, key) and not refs[lib]:
@@ -1211,7 +1318,7 @@ def main():
         if args.gf2_dense and not os.access(args.gf2_dense, os.X_OK):
             parser.error(f"gf2 dense driver is not executable: {args.gf2_dense}")
         seed = DENSE_DEFAULT_SEED if args.seed is None else args.seed
-        dense_plan = plan_dense(refs, seed, args.budget, image, selected, gf2=args.gf2_dense)
+        dense_plan = plan_dense(refs, seed, args.budget, image, selected, gf2=args.gf2_dense, grid=grid)
         def participates(cell):
             excluded = exclusion(cell)
             return not excluded or args.include_expired and reference_expiry(excluded)
@@ -1220,12 +1327,12 @@ def main():
         if any(cell.op in FULL_RANK_OPS for cell in active):
             driver = next((ref for ref in refs.values() if ref), active[0].command[0])
             args.seed_probe = args.seed_probe or str(Path(driver).resolve().with_name("dense_seed"))
-            effective = iter(advance_dense_seeds(active, args.seed_probe, max(600, args.budget), image))
+            effective = iter(advance_dense_seeds(active, args.seed_probe, max(600, args.budget), image, grid))
             dense_plan = [next(effective) if participates(cell) else cell for cell in dense_plan]
 
     rect_plan = []
     if rectangles:
-        rect_plan, grids = plan_rectangles(args.rust, refs, args.budget, image, selected)
+        rect_plan, grids = plan_rectangles(args.rust, refs, args.budget, image, selected, grid)
         verify_criterion(args.rust, rect_plan, args.budget)
 
     if args.mode in (Mode.LIST, Mode.DENSE_LIST):
@@ -1248,7 +1355,7 @@ def main():
             execute_rectangles(rect_plan, args.budget, image, failed, writer, counts)
         dense_failed = {
             cell for cell in dense_plan if cell.library is Library.GF2 and not exclusion(cell)
-            and not qualify_dense(cell, refs, args.seed_probe, args.budget, image)
+            and not qualify_dense(cell, refs, args.seed_probe, args.budget, image, grid)
         }
         execute_dense(dense_plan, args.budget, image, writer, counts, dense_failed)
     finally:
