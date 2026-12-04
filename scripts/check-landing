@@ -19,10 +19,17 @@ machine. Run records are machine-local, since the tracker ignores
 has no run here. The `landed` gate is skipped and listed as judged after the
 merge.
 
+Once every verdict counts, the committed Lean extraction is judged over the
+range from the merge base with main to the revision. The checkout's HEAD and
+working tree must match the revision at the Cargo configuration among the
+paths `scripts/verify-lean.sh --inputs` lists, since it decides the list, and
+at every listed path when the range changes one. The freshness test then runs
+and refuses stale extraction or a missing Lean tool.
+
 Exit statuses:
     0   every required verdict counts for the revision
-    1   refused: the revision carries a merge of main, or a required verdict
-        is missing or does not count
+    1   refused: the revision carries a merge of main, a required verdict
+        is missing or does not count, or the Lean extraction check fails
     2   git, jit or the store is unavailable or failed, or the issue does not exist
     64  usage error or a revision git cannot resolve
 """
@@ -32,6 +39,9 @@ import sys
 from sys import stderr
 
 from landing_gates import (
+    EMPTY_TREE,
+    MAIN,
+    ExtractionLabel,
     GateKeyKind,
     GateKind,
     GateLabel,
@@ -45,6 +55,7 @@ from landing_gates import (
     git,
     is_reused,
     jit,
+    judge_extraction,
     merge_of_main,
     parse_gate_key,
     parse_gate_run,
@@ -152,10 +163,19 @@ def check(issue_ref, revision):
         refused += not counts
         print(f"  {key.value}: {label.value}" + (f": {detail}" if detail else ""))
     if refused:
+        print(f"  lean extraction: {ExtractionLabel.NOT_JUDGED.value}: a verdict is refused")
         print(
             f"check-landing: {GateLabel.REFUSED.value}: {refused} gate verdict(s) "
             f"do not count for {commit}"
         )
+        return EXIT_REFUSED
+    status, out, err = git("merge-base", MAIN, commit)
+    if status not in (0, 1):
+        raise GitError(f"cannot find the merge base of {MAIN} and {commit}: {err.strip()}")
+    fresh, label, detail = judge_extraction(out.strip() or EMPTY_TREE, commit)
+    print(f"  lean extraction: {label.value}: {detail}")
+    if not fresh:
+        print(f"check-landing: {GateLabel.REFUSED.value}: the lean extraction {label.value}")
         return EXIT_REFUSED
     print(f"check-landing: every required verdict counts for {commit}")
     return EXIT_OK

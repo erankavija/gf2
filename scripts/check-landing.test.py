@@ -12,10 +12,10 @@ import sys
 import tempfile
 
 from landing_gates_fixture import (
-    DEFINITIONS, ISSUE, SOURCE_ISSUE, Harness, attested, builtin, errored, executed, expect,
-    expect_status, fixture,
+    DEFINITIONS, ISSUE, SOURCE_ISSUE, Harness, LeanRepository, attested, builtin, errored, executed, expect,
+    expect_status, fixture, manifest,
     gates_toml, latest, not_run, report, reply, reused, run_id)
-from landing_gates import GitError, RunStatus, require_git_version
+from landing_gates import GitError, LEAN_CHECK, RunStatus, require_git_version
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landing")
 SWEEP = os.path.join(os.path.dirname(SCRIPT), "sweep-verdict-pins")
@@ -33,6 +33,8 @@ def main():
         review_cases(Harness(os.path.join(tmp, "review"), SCRIPT))
         pin_cases(Harness(os.path.join(tmp, "pins"), SCRIPT))
         quoted_path_cases(Harness(os.path.join(tmp, "quoted"), SCRIPT))
+        lean = os.path.join(tmp, "lean")
+        lean_cases(LeanRepository(Harness(lean, SCRIPT), lean))
     finally:
         shutil.rmtree(tmp)
     return report("check-landing")
@@ -427,6 +429,62 @@ def quoted_path_cases(h):
     expect_status("review: hand edit in an issue file with a quoted name",
                   h.check(calls, short, hand_edit), 1, "rev: refused",
                   f"merge {hand_edit} resolves src/\u00e4 by hand", absent=(SUCCESS,))
+
+
+def lean_cases(lean):
+    """REQ-01, REQ-02: a candidate that changes an extraction input is refused
+    before the merge while the committed extraction is stale."""
+    h = lean.h
+    short = ISSUE[:8]
+    core = "crates/gf2-core/src/lib.rs"
+    calls = fixture({"att": attested(3)})
+
+    stale = lean.change(core, f"fix(jit:{short}): stale", parent=lean.base)
+    expect_status("stale extraction", lean.check(calls, short, stale), 1,
+                  "lean extraction: failed", "Committed Lean extraction differs", core,
+                  "check-landing: refused: the lean extraction failed", absent=(SUCCESS,))
+    os.remove(os.path.join(h.repo, LEAN_CHECK))
+    expect_status("extraction script deleted from checkout", lean.check(calls, short, stale), 1,
+                  "lean extraction: failed", f"differs from {stale} at {LEAN_CHECK}",
+                  absent=(SUCCESS,))
+    absent = h.commit({}, message=f"fix(jit:{short}): remove extraction script")
+    expect_status("extraction script absent from revision", lean.check(calls, short, absent), 0,
+                  "lean extraction: no extraction", SUCCESS)
+    fresh = lean.change(core, f"fix(jit:{short}): regenerated", True, parent=lean.base)
+    expect_status("regenerated extraction", lean.check(calls, short, fresh), 0, SUCCESS,
+                  "lean extraction: fresh", core)
+    expect_status("revision without script, checkout with script", lean.check(calls, short, absent), 0,
+                  "lean extraction: no extraction", SUCCESS)
+    expect_status("checkout differs from the revision", lean.check(calls, short, stale), 1,
+                  f"differs from {stale} at", absent=(SUCCESS,))
+    with open(os.path.join(h.repo, LEAN_CHECK), "w") as script:
+        script.write("exit 77\n")
+    expect_status("extraction script modified in checkout", lean.check(calls, short, fresh), 1,
+                  f"differs from {fresh} at {LEAN_CHECK}", absent=("--inputs exited", SUCCESS))
+    h.git("restore", "--", LEAN_CHECK)
+    expect_status("refused verdicts skip the extraction",
+                  lean.check(fixture({"att": attested(3, RunStatus.FAILED)}), short, fresh), 1,
+                  "lean extraction: not judged", absent=(SUCCESS,))
+    dependency = lean.change("crates/gf2-kernels-simd/src/lib.rs",
+                             f"fix(jit:{short}): dependency change", parent=lean.base)
+    core_manifest = "crates/gf2-core/Cargo.toml"
+    with open(os.path.join(h.repo, core_manifest), "w") as f:
+        f.write(manifest("gf2-core"))
+    expect_status("checkout manifest hides a changed extraction dependency",
+                  lean.check(calls, short, dependency), 1, "lean extraction: failed",
+                  f"differs from {dependency} at {core_manifest}",
+                  absent=("inputs unchanged", SUCCESS))
+    h.git("restore", "--", core_manifest)
+    unrelated = lean.change("other/x", f"fix(jit:{short}): unrelated", parent=lean.base)
+    expect_status("unrelated change",
+                  lean.check(calls, short, unrelated, env={"LEAN_TOOLS_DIR": h.store}), 0,
+                  SUCCESS, "lean extraction: inputs unchanged")
+    with open(os.path.join(h.repo, core), "a") as f:
+        f.write("// later source change\n")
+    expect_status("checkout source differs, range changes no input",
+                  lean.check(calls, short, unrelated, env={"LEAN_TOOLS_DIR": h.store}), 0,
+                  SUCCESS, "lean extraction: inputs unchanged")
+    h.git("restore", "--", core)
 
 
 if __name__ == "__main__":

@@ -11,9 +11,10 @@ import sys
 import tempfile
 
 from landing_gates_fixture import (
-    DEFINITIONS, ISSUE, Harness, attested, builtin, errored, executed, expect, expect_status,
-    fixture, gates_toml, latest, not_run, report, reply, reused, run_id)
-from landing_gates import GitError, RunStatus, require_git_version
+    DEFINITIONS, ISSUE, SOURCE_ISSUE, Harness, LeanRepository, attested, builtin, errored,
+    executed, expect, expect_status, fixture, gates_toml, latest, not_run, report, reply,
+    reused, run_id)
+from landing_gates import GitError, LEAN_CHECK, RunStatus, require_git_version
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landed")
 CHECK_LANDING = os.path.join(os.path.dirname(SCRIPT), "check-landing")
@@ -32,6 +33,11 @@ def main():
     try:
         run_cases(Harness(tmp, SCRIPT))
         rebased_cases(Harness(os.path.join(tmp, "rebased"), SCRIPT))
+        lean = os.path.join(tmp, "lean")
+        lean_cases(LeanRepository(Harness(lean, SCRIPT), lean))
+        for regenerate in (False, True):
+            batch = os.path.join(tmp, f"batch-{regenerate}")
+            lean_batch_cases(LeanRepository(Harness(batch, SCRIPT), batch), regenerate)
     finally:
         shutil.rmtree(tmp)
     return report("check-landed")
@@ -240,6 +246,116 @@ def rebased_cases(h):
     h.git("branch", "-f", "main", amended_main)
     expect_status("amended: landed", landed(), 1, "check-landed: not landed: rev\n",
                   "ci: on main", NO_COUNTING, absent=(LANDED,))
+
+
+def lean_cases(lean):
+    """REQ-01, REQ-02: a landing that changes an extraction input runs the
+    freshness test and fails while the committed extraction is stale."""
+    h = lean.h
+    tag = f"(jit:{ISSUE[:8]})"
+    core, kernels = "crates/gf2-core/src/lib.rs", "crates/gf2-kernels-simd/src/lib.rs"
+    runs = {"att": attested(3)}
+
+    def landed(env=None):
+        return lean.check(fixture(runs, ref=ISSUE), env={**ISSUE_ENV, **(env or {})})
+
+    def land(path, regenerate, step):
+        tip = lean.change(path, f"fix{tag}: change {step}", regenerate, parent=lean.base)
+        merged = h.merge(lean.base, tip, f"chore{tag}: merge {step}")
+        h.git("branch", "-f", "main", merged)
+        return merged
+
+    merged = land(core, False, "stale")
+    expect("stale: no Lean file in the landing",
+           "proofs" not in h.git("diff", "--name-only", f"{merged}^1", merged))
+    expect_status("stale extraction", landed(), 1, "lean extraction: failed",
+                  "Committed Lean extraction differs", core,
+                  "check-landed: not landed: lean extraction\n", absent=(NONE_JUDGED,))
+    os.remove(os.path.join(h.repo, LEAN_CHECK))
+    expect_status("extraction script deleted from checkout", landed(), 1,
+                  "lean extraction: failed", f"differs from {merged} at {LEAN_CHECK}",
+                  absent=(NONE_JUDGED,))
+    absent = h.commit({}, message=f"fix{tag}: remove extraction script")
+    h.git("branch", "-f", "main", absent)
+    expect_status("extraction script absent from landed revision", landed(), 0,
+                  "lean extraction: no extraction", NONE_JUDGED)
+    h.git("checkout", "-q", "--detach", merged)
+    expect_status("landed revision without script, checkout with script", landed(), 0,
+                  "lean extraction: no extraction", NONE_JUDGED)
+
+    merged = land(core, True, "regenerated")
+    expect_status("regenerated extraction", landed(), 0, NONE_JUDGED, "lean extraction: fresh",
+                  f"passed at {merged}", core)
+    expect_status("missing Lean tools", landed(env={"LEAN_TOOLS_DIR": h.store}), 1,
+                  "lean extraction: failed", "scripts/install-lean-tools.sh", absent=(NONE_JUDGED,))
+    h.git("checkout", "-q", "--detach", lean.base)
+    expect_status("checkout differs from the landing", landed(), 1,
+                  "lean extraction: failed", f"differs from {merged} at", absent=(NONE_JUDGED,))
+    # Main moves on without touching an input: the landing is judged.
+    later = h.commit({"other/x": "later\n"}, parent=merged, message="fix(jit:none): later")
+    h.git("branch", "-f", "main", later)
+    expect_status("main moved on", landed(), 0, NONE_JUDGED, f"passed at {merged}")
+
+    # REQ-03: a path dependency the extraction script never names is an input.
+    land(kernels, False, "dependency")
+    expect_status("dependency input", landed(), 0, NONE_JUDGED, "lean extraction: fresh", kernels)
+
+    # A landing outside every input runs no Lean tool.
+    land("other/x", False, "unrelated")
+    expect_status("unrelated change", landed(env={"LEAN_TOOLS_DIR": h.store}), 0, NONE_JUDGED,
+                  "lean extraction: inputs unchanged")
+
+    # A landing without a merge commit is judged from its oldest issue commit.
+    first = lean.change(core, f"fix{tag}: change linear", parent=lean.base)
+    second = lean.change("other/x", f"fix{tag}: change linear tail")
+    h.git("branch", "-f", "main", second)
+    expect("linear landing", h.git("rev-parse", f"{second}^1") == first)
+    expect_status("linear stale extraction", landed(), 1, "lean extraction: failed",
+                  "Committed Lean extraction differs", absent=(NONE_JUDGED,))
+
+
+def lean_batch_cases(lean, regenerate):
+    h = lean.h
+    core = "crates/gf2-core/src/lib.rs"
+    first = lean.change(core, f"fix(jit:{ISSUE[:8]}): change extraction input", parent=lean.base)
+    second = lean.change("other/x", f"fix(jit:{SOURCE_ISSUE[:8]}): unrelated", parent=lean.base)
+    merged = h.merge(lean.base, first, f"chore(jit:{ISSUE[:8]}): merge first")
+    tip = h.merge(merged, second, f"chore(jit:{SOURCE_ISSUE[:8]}): merge second")
+    if regenerate:
+        lean.regenerate()
+        tip = h.commit({}, message="chore(jit:none): regenerate at integration tip")
+
+    runs = {"ci": executed("ci", tip, 1)}
+    status = 0 if regenerate else 1
+    verdict = "lean extraction: fresh" if regenerate else "lean extraction: failed"
+    detail = f"passed at {tip}" if regenerate else f"exited 1 at {tip}"
+    issues = (ISSUE, SOURCE_ISSUE)
+    calls = {}
+    for issue_id in issues:
+        calls.update(fixture(runs, issue_id=issue_id))
+    for issue_id in issues:
+        expect_status(f"batch before landing, {issue_id[:8]}, regenerated={regenerate}",
+                      lean.check(calls, issue_id[:8], tip, script=CHECK_LANDING),
+                      status, verdict, detail, core)
+    h.git("checkout", "-q", "main")
+    h.git("merge", "-q", "--ff-only", tip)
+    if regenerate:
+        # A later update leaves the original batch as the range to judge.
+        h.commit({"other/x": "later\n"}, message="fix(jit:none): advance main")
+    for issue_id in issues:
+        expect_status(f"batch after landing, {issue_id[:8]}, regenerated={regenerate}",
+                      lean.check(fixture(runs, ref=issue_id, issue_id=issue_id),
+                                 env={"JIT_ISSUE_ID": issue_id}),
+                      status, verdict, detail, core)
+    if regenerate:
+        branch_runs = {"ci": executed("ci", first, 1)}
+        expect_status("regenerated batch, verdict recorded at the branch tip",
+                      lean.check(fixture(branch_runs, ref=ISSUE), env=ISSUE_ENV),
+                      0, "lean extraction: fresh", f"passed at {tip}", core)
+        h.git("reflog", "expire", "--expire=all", "main")
+        expect_status("regenerated batch without a main reflog entry",
+                      lean.check(fixture(runs, ref=ISSUE), env=ISSUE_ENV),
+                      0, "lean extraction: fresh", f"passed at {tip}", core)
 
 
 if __name__ == "__main__":

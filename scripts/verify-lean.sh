@@ -2,16 +2,74 @@
 # Regenerate the selected Rust arithmetic and check its Lean proofs.
 # Install the pinned upstream pair with scripts/install-lean-tools.sh.
 # Extraction limits and post-processing are documented in proofs/WORKAROUNDS.md.
+# --inputs prints the repository paths whose content decides the check.
 set -euo pipefail
 
 case "$#:${1:-}" in
-  0:) regenerate=0 ;;
-  1:--regenerate) regenerate=1 ;;
-  *) echo "Usage: ./scripts/verify-lean.sh [--regenerate]" >&2; exit 2 ;;
+  0:) mode=check ;;
+  1:--regenerate) mode=regenerate ;;
+  1:--inputs) mode=inputs ;;
+  *) echo "Usage: ./scripts/verify-lean.sh [--regenerate | --inputs]" >&2; exit 2 ;;
 esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROOFS_DIR="$REPO_ROOT/proofs"
+# The extracted crates and the scripts this check runs, relative to REPO_ROOT.
+CORE_MANIFEST="crates/gf2-core/Cargo.toml"
+ALGEBRA_MANIFEST="crates/gf2-algebra/Cargo.toml"
+FIX_DUPES="scripts/fix-aeneas-dupes.py"
+FIX_ALGEBRA="scripts/fix-aeneas-gf2algebra.py"
+LAKE_BUILD="scripts/lake-build-strict.sh"
+
+if [ "$mode" = inputs ]; then
+  # The extracted crates' directories and those of their non-development path
+  # dependencies, as Cargo resolves them; the files through which Cargo
+  # configures the workspace; this script and the scripts it runs; and the
+  # proofs, which hold the committed extraction and the Lean build.
+  python3 - "$REPO_ROOT" "$CORE_MANIFEST" "$ALGEBRA_MANIFEST" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+root, manifests = sys.argv[1], sys.argv[2:]
+packages, roots, pending = {}, set(), [os.path.join(root, m) for m in manifests]
+
+
+def metadata(manifest):
+    out = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1",
+         "--manifest-path", manifest], check=True, stdout=subprocess.PIPE, text=True).stdout
+    data = json.loads(out)
+    roots.add(data["workspace_root"])
+    for package in data["packages"]:
+        packages[os.path.dirname(package["manifest_path"])] = package
+
+
+crates = set()
+while pending:
+    directory = os.path.dirname(os.path.realpath(pending.pop()))
+    if directory in crates:
+        continue
+    crates.add(directory)
+    if directory not in packages:
+        metadata(os.path.join(directory, "Cargo.toml"))
+    for dependency in packages.get(directory, {}).get("dependencies", []):
+        if dependency.get("path") and dependency.get("kind") != "dev":
+            pending.append(os.path.join(dependency["path"], "Cargo.toml"))
+paths = set(crates)
+for workspace in roots:
+    paths.update(os.path.join(workspace, name)
+                 for name in ("Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"))
+real_root = os.path.realpath(root)
+listed = sorted(os.path.relpath(os.path.realpath(p), real_root) for p in paths)
+for path in listed:
+    if not any(path.startswith(crate + os.sep) for crate in listed):
+        print(path)
+PY
+  printf '%s\n' "scripts/$(basename "$0")" "$FIX_DUPES" "$FIX_ALGEBRA" "$LAKE_BUILD" proofs
+  exit 0
+fi
 TOOLS_DIR="${LEAN_TOOLS_DIR:-$REPO_ROOT/target/lean-tools}"
 for tool in charon charon-driver aeneas; do
   if [ ! -x "$TOOLS_DIR/bin/$tool" ]; then
@@ -65,7 +123,7 @@ charon cargo \
   --opaque 'gf2_core::io' \
   --opaque 'gf2_core::macros' \
   --dest-file "$LLBC_FILE" \
-  -- --manifest-path "$REPO_ROOT/crates/gf2-core/Cargo.toml" --no-default-features
+  -- --manifest-path "$REPO_ROOT/$CORE_MANIFEST" --no-default-features
 
 if [ ! -f "$LLBC_FILE" ]; then
   echo "ERROR: Charon did not produce $LLBC_FILE"
@@ -141,7 +199,7 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg=verify_lean" charon cargo \
   --opaque 'gf2_core::io' \
   --opaque 'gf2_core::macros' \
   --dest-file "$LLBC_FILE_ALGEBRA" \
-  -- --manifest-path "$REPO_ROOT/crates/gf2-algebra/Cargo.toml" --no-default-features --features f5,f7
+  -- --manifest-path "$REPO_ROOT/$ALGEBRA_MANIFEST" --no-default-features --features f5,f7
 
 if [ ! -f "$LLBC_FILE_ALGEBRA" ]; then
   echo "ERROR: Charon did not produce $LLBC_FILE_ALGEBRA"
@@ -186,7 +244,7 @@ echo "=== Step 3: Post-processing ==="
 # Workaround: Aeneas generates duplicate field names in the FiniteField struct
 # when a trait has bounds on multiple associated types (Self, Characteristic, Wide).
 # See proofs/WORKAROUNDS.md for details.
-python3 "$REPO_ROOT/scripts/fix-aeneas-dupes.py" "$LEAN_DIR/Types.lean" "$LEAN_DIR/Funs.lean"
+python3 "$REPO_ROOT/$FIX_DUPES" "$LEAN_DIR/Types.lean" "$LEAN_DIR/Funs.lean"
 
 cp "$LEAN_DIR/TypesExternal_Template.lean" "$LEAN_DIR/TypesExternal.lean"
 
@@ -229,7 +287,7 @@ echo "=== Step 3b: Post-processing (gf2-algebra) ==="
 # gf2-algebra transitively pulls in the FiniteField trait declaration,
 # which has the multi-associated-type field-name collisions
 # fix-aeneas-dupes.py resolves.
-python3 "$REPO_ROOT/scripts/fix-aeneas-dupes.py" \
+python3 "$REPO_ROOT/$FIX_DUPES" \
   "$LEAN_DIR_ALGEBRA/Types.lean" "$LEAN_DIR_ALGEBRA/Funs.lean"
 
 # Replace the transitively-extracted but unresolvable gf2_core::gfp::Fp
@@ -237,7 +295,7 @@ python3 "$REPO_ROOT/scripts/fix-aeneas-dupes.py" \
 # these instances; axiomatising them eliminates `Unknown constant` errors
 # on the imports. The ordinary FiniteField dictionary remains generated.
 # See the script's docstring for the full reasoning.
-python3 "$REPO_ROOT/scripts/fix-aeneas-gf2algebra.py" "$LEAN_DIR_ALGEBRA/Funs.lean"
+python3 "$REPO_ROOT/$FIX_ALGEBRA" "$LEAN_DIR_ALGEBRA/Funs.lean"
 
 # Algebra external declarations have no hand-maintained definitions.
 if [ -f "$LEAN_DIR_ALGEBRA/TypesExternal_Template.lean" ]; then
@@ -247,7 +305,7 @@ cp "$LEAN_DIR_ALGEBRA/FunsExternal_Template.lean" "$LEAN_DIR_ALGEBRA/FunsExterna
 echo "Post-processing (gf2-algebra) done"
 
 echo ""
-if [ "$regenerate" -eq 1 ]; then
+if [ "$mode" = regenerate ]; then
   # Publish only after both translations and post-processing have succeeded.
   cp "$LEAN_DIR/"*.lean "$PROOFS_DIR/Gf2Core/"
   cp "$LEAN_DIR_ALGEBRA/"*.lean "$PROOFS_DIR/Gf2Algebra/"
@@ -277,7 +335,7 @@ fi
 
 echo "=== Step 4: Lake build ==="
 # The pinned Lake dependency is the same revision used by install-lean-tools.sh.
-"$REPO_ROOT/scripts/lake-build-strict.sh"
+"$REPO_ROOT/$LAKE_BUILD"
 
 echo ""
 echo "=== All steps passed ==="

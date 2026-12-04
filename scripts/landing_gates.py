@@ -5,7 +5,9 @@ definitions from the store's `gates.toml`, classifies a definition by how its
 verdict is reached, follows a reused verdict to the run that executed the
 checker, and holds the counting rule of the landing flow in `dev/index.md`
 (`verdict_counts`), which both scripts apply. The store is `JIT_DATA_DIR`
-when set, otherwise `.jit` under the checkout's top level.
+when set, otherwise `.jit` under the checkout's top level. Both scripts also
+judge the committed Lean extraction over the landing's range
+(`judge_extraction`).
 """
 
 import json
@@ -85,6 +87,16 @@ class GateLabel(Enum):
     JUDGED_AFTER_MERGE = "judged after the merge"
     ON_MAIN = "on main"
     NOT_LANDED = "not landed"
+
+
+class ExtractionLabel(Enum):
+    """The landing checkers' verdict on the committed Lean extraction."""
+
+    UNCHANGED = "inputs unchanged"
+    FRESH = "fresh"
+    FAILED = "failed"
+    NOT_JUDGED = "not judged"
+    ABSENT = "no extraction"
 
 
 def _parse(enum_type, value, vocabulary):
@@ -454,6 +466,14 @@ PATH_LIMIT = 20
 SCAN_CHUNK = 256
 
 
+def _shown(paths):
+    """Lists `paths`, at most PATH_LIMIT of them by name."""
+    shown = ", ".join(paths[:PATH_LIMIT])
+    if len(paths) > PATH_LIMIT:
+        shown += f" and {len(paths) - PATH_LIMIT} more"
+    return shown
+
+
 def commit_exists(sha):
     return git("cat-file", "-e", f"{sha}^{{commit}}")[0] == 0
 
@@ -511,10 +531,7 @@ def _input_verdicts(definition, recorded, candidates):
         elif specs is not None and not paths[candidate]:
             verdicts.append((True, "declared inputs identical"))
         else:
-            listed = paths[candidate]
-            shown = ", ".join(listed[:PATH_LIMIT]) or "none"
-            if len(listed) > PATH_LIMIT:
-                shown += f" and {len(listed) - PATH_LIMIT} more"
+            shown = _shown(paths[candidate]) or "none"
             if specs is None:
                 verdicts.append((False, (
                     "no declared inputs, so it counts only for the recorded commit;"
@@ -580,3 +597,109 @@ def counting_commit(definition, short_id, recorded, ref):
             if same:
                 return candidate, detail
     return None, None
+
+
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+LEAN_CHECK = "scripts/verify-lean.sh"
+LEAN_TAIL = 20
+
+
+def parent_or_empty(commit):
+    """The first parent of `commit`, or the empty tree for a root commit."""
+    status, out, _ = git("rev-parse", "--verify", "--quiet", f"{commit}^1")
+    return out.strip() if status == 0 else EMPTY_TREE
+
+
+def landing_commit(short_id, ref, recorded_commits):
+    """Returns (landing, base) for the issue's commits on `ref`, or (None, None).
+
+    The local reflog identifies the update that brought the newest issue
+    commit; a batch's update ends at the integration tip. Without that entry,
+    the range ends at the newest recorded gate commit on the first-parent
+    path that contains the newest issue commit, or at the commit that brought
+    it to `ref`, and starts at the issue merge's first parent or the parent
+    of the oldest issue commit for a linear landing.
+    """
+    commits = issue_commits(short_id, ref)
+    if not commits:
+        return None, None
+    newest = commits[-1]
+    later = _git_lines("rev-list", "--first-parent", "--ancestry-path", f"{newest}..{ref}")
+    introduced = newest
+    if later and parent_or_empty(later[-1]) != newest:
+        introduced = later[-1]
+    landing = next((commit for commit in later if commit in recorded_commits), introduced)
+    containing_issue = {*later, introduced}
+    updates = _git_lines("reflog", "show", "--format=%H", ref)
+    parent = parent_or_empty(introduced)
+    for tip, base in zip(updates, updates[1:]):
+        if (tip in containing_issue and base not in containing_issue
+                and parent != EMPTY_TREE and is_ancestor(base, parent)):
+            return tip, base
+    if _git_lines("rev-list", "--no-walk", "--merges", introduced):
+        return landing, parent
+    return landing, parent_or_empty(commits[0])
+
+
+def _checkout_differences(commit, specs):
+    return sorted(set(
+        _git_paths("diff", "--name-only", "--no-renames", "HEAD", commit, "--", *specs)
+        + _git_paths("diff", "--name-only", "--no-renames", commit, "--", *specs)
+        + _git_paths("ls-files", "--others", "--exclude-standard", "--", *specs)))
+
+
+def _drives_discovery(path):
+    """Whether `path` is Cargo configuration, which decides the input list."""
+    name = os.path.basename(path)
+    return (name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
+            or path.startswith(".cargo/"))
+
+
+def judge_extraction(base, commit):
+    """Returns (passes, label, detail) for the committed Lean extraction over
+    the landing range base..commit.
+
+    The checkout must match the revision's script before running it to list
+    inputs, and its Cargo configuration among the listed paths, which decides
+    the list, before the list is trusted. If the range changes an input, the
+    checkout must match `commit` at every listed path, and the freshness test
+    fails for stale committed extraction or a missing Lean tool.
+    """
+    if not _git_paths("ls-tree", "--full-tree", "--name-only", commit, "--", LEAN_CHECK):
+        return True, ExtractionLabel.ABSENT, f"{commit} holds no {LEAN_CHECK}"
+    top = _git_lines("rev-parse", "--show-toplevel")[0]
+    script = os.path.join(top, LEAN_CHECK)
+    checkout_differs = f"the checkout {top} differs from {commit} at"
+    checkout_hint = f"run the check from a checkout of {commit}"
+    script_spec = f":(top,literal){LEAN_CHECK}"
+    if not os.path.isfile(script) or _checkout_differences(commit, [script_spec]):
+        return False, ExtractionLabel.FAILED, f"{checkout_differs} {LEAN_CHECK}; {checkout_hint}"
+    status, out, err = run(["bash", script, "--inputs"])
+    if status != 0:
+        return False, ExtractionLabel.FAILED, (
+            f"{LEAN_CHECK} --inputs exited {status}: {err.strip()}")
+    specs = [f":(top,literal){path}" for path in out.splitlines() if path]
+    differing = _checkout_differences(commit, specs)
+    configuration = [path for path in differing if _drives_discovery(path)]
+    if configuration:
+        return False, ExtractionLabel.FAILED, (
+            f"{checkout_differs} {_shown(configuration)}; {checkout_hint}"
+        )
+    changed = _git_paths("diff", "--name-only", "--no-renames", base, commit, "--", *specs)
+    if not changed:
+        return True, ExtractionLabel.UNCHANGED, f"{base}..{commit} changes no extraction input"
+    if differing:
+        return False, ExtractionLabel.FAILED, (
+            f"changed inputs: {_shown(changed)}; {checkout_differs} {_shown(differing)};"
+            f" {checkout_hint}"
+        )
+    proc = subprocess.run(["bash", script], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True)
+    if proc.returncode == 0:
+        return True, ExtractionLabel.FRESH, (
+            f"{LEAN_CHECK} passed at {commit}; changed inputs: {_shown(changed)}")
+    tail = "".join(f"\n    {line}" for line in proc.stdout.splitlines()[-LEAN_TAIL:])
+    return False, ExtractionLabel.FAILED, (
+        f"{LEAN_CHECK} exited {proc.returncode} at {commit}; changed inputs:"
+        f" {_shown(changed)}{tail}"
+    )

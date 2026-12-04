@@ -84,15 +84,14 @@ A branch catches up with `main` by rebasing. It follows these steps to land
 alone or joins a batch.
 
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
-   through `scripts/tracker-env` in the branch's worktree. For changes to the
-   Lean extraction inputs or outputs, run `./scripts/verify-lean.sh` on the
-   committed candidate tree before merging. The check compares a fresh
-   extraction with the commit and builds the proofs.
+   through `scripts/tracker-env` in the branch's worktree.
 2. `scripts/check-landing <issue> <tip>` verifies that every verdict counts
    for the tip and refuses a merge of `main`: any merge the tip reaches and
    `main` does not, through any parent, with a non-first parent reachable
    from `main`. Reviews run concurrently and
-   judge the issue's commits.
+   judge the issue's commits. It then judges the committed Lean extraction
+   over the range from the merge base with `main` to the tip, as described
+   below.
 3. The tip merges into `main` with `git merge --no-ff`, under a
    `chore(jit:<id>): merge ...` subject.
 4. The merged-tree step: the required executed-command gates hold for the tree
@@ -106,10 +105,32 @@ alone or joins a batch.
    inputs.
 5. `scripts/tracker-snapshot` records the merge-time store.
 6. The `landed` gate verifies that for each executed-command gate, `main`
-   reaches a commit for which its verdict counts.
+   reaches a commit for which its verdict counts. It judges the committed
+   Lean extraction over the update of `main` that brought the newest issue
+   commit, from `main`'s local reflog: a batch's update ends at the
+   integration tip. Without that reflog entry, the range ends at the newest
+   recorded gate commit on `main`'s first-parent history that contains the
+   newest issue commit, or else at the first commit in that history to
+   contain it, and starts at the issue merge's first parent or, for a linear
+   landing, the oldest issue commit's parent.
 7. `scripts/tracker-env scripts/sweep-verdict-pins` removes the pins of
    terminal issues. An issue that stays open for evidence retains its pins.
 8. `scripts/tracker-snapshot` records the `landed` verdict.
+
+Both landing checkers require the checkout's HEAD and working tree to match
+the range's last commit at the Cargo configuration among the paths
+`./scripts/verify-lean.sh --inputs` lists before deciding whether any input
+changed, and at every listed path when one changed. The script derives the paths
+from the extracted crates and their non-development path dependencies as
+Cargo resolves them, the workspace's Cargo configuration, the script and the
+scripts it runs, and `proofs/`. When the range changes a listed path, the
+checkers run `./scripts/verify-lean.sh` in that checkout. The check fails for
+stale extraction or a missing Lean tool. A linked worktree points
+`LEAN_TOOLS_DIR` at the primary checkout's `target/lean-tools` or installs the
+tools with `scripts/install-lean-tools.sh`. A range that changes no input runs
+no Lean tool. A checkout's first run builds the Lean dependencies, which takes
+minutes; step 2 runs in the branch's worktree before the merge, so the
+`landed` gate's run there in step 6 finds the build current.
 
 A batch lands several branches behind one build, and its lead chooses its
 size. An integration branch starts at `main` and merges each branch with
@@ -120,9 +141,11 @@ other issues through its declared inputs, and a review counts by the issue's
 commits. When `scripts/check-landing <issue> <integration-tip>` passes for
 every issue and `main` has not moved, `main` fast-forwards to the
 integration tip in one update, so its tip always holds a gated tree; the
-merge commits below the tip are gated through it. Steps 5 to 8 follow for
-each issue. A batch whose build fails lands its failing issue alone and
-batches the rest.
+merge commits below the tip are gated through it. In step 6 every issue in
+the batch uses the recorded integration tip as the range's end. The reflog
+entry for the fast-forward supplies pre-batch `main` as its start. Steps 5
+to 8 follow for each issue. A batch whose build fails lands its failing
+issue alone and batches the rest.
 
 A store-sourced projection, such as the invariant list in `AGENTS.md`
 rendered from `.jit/invariants.toml`, lands in this order: the tracked copy
