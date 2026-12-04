@@ -257,6 +257,52 @@ fn aggregate_cap() {
     assert!(count(release_thread_scratch).1.is_zero());
 }
 
+// An order-256 cubic solve: its three elimination temporaries fit the bound
+// below, its elimination and panel parts together do not.
+const SOLVE_ORDER: usize = 256;
+type Cubic251 = ConstQuotient<3, Gf251Cubic>;
+const SOLVE_MATRIX: usize = SOLVE_ORDER * SOLVE_ORDER * size_of::<Cubic251>();
+const PARTIAL_BOUND: usize = 3 * SOLVE_MATRIX + SOLVE_MATRIX / 2;
+
+fn cubic_solve() -> impl Fn() -> gf2_core::field::FieldVec<Cubic251> {
+    let a = FieldMatrix::<Cubic251>::identity(SOLVE_ORDER);
+    let rhs = gf2_core::field::FieldVec::zeros(SOLVE_ORDER);
+    move || a.solve(&rhs).unwrap()
+}
+
+fn solve_parts_exceed_partial_bound() {
+    install_bound(usize::MAX);
+    on_serial_worker(|| {
+        let solve = cubic_solve();
+        solve();
+        assert!(retained_thread_scratch_bytes() > PARTIAL_BOUND);
+    });
+}
+
+// The panel part, released on every return, is requested again; the three
+// elimination temporaries are not.
+fn elimination_part_retained_alone() {
+    install_bound(PARTIAL_BOUND);
+    on_serial_worker(|| {
+        let solve = cubic_solve();
+        release_thread_scratch();
+        let (cold, cold_requests) = count(&solve);
+        for _ in 0..2 {
+            let (warm, warm_requests) = count(&solve);
+            assert_eq!(cold, warm);
+            assert!(
+                cold_requests.bytes >= warm_requests.bytes + 3 * SOLVE_MATRIX as u64,
+                "cold {cold_requests:?}, warm {warm_requests:?}"
+            );
+            let idle = retained_thread_scratch_bytes();
+            assert!(
+                (3 * SOLVE_MATRIX..=PARTIAL_BOUND).contains(&idle),
+                "idle {idle}"
+            );
+        }
+    });
+}
+
 fn serial_products(bound: usize) {
     install_bound(bound);
     let check_both = || {
@@ -282,6 +328,14 @@ support::fresh_tuning_test!(
     fitting_elimination_temporaries_allocate_once,
     {
         elimination_cells();
+    },
+    solve_parts_together_exceed_the_partial_bound,
+    {
+        solve_parts_exceed_partial_bound();
+    },
+    fitting_elimination_part_is_kept_without_the_panel_part,
+    {
+        elimination_part_retained_alone();
     },
     fitting_serial_temporaries_allocate_once,
     {

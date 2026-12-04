@@ -564,14 +564,15 @@ thread_local! {
 /// A cold call or a growing shape allocates its live scratch on demand.
 /// Each call checks out its elimination and panel buffers by type. Nested
 /// products reuse idle buffers of their own type. If all buffers of the
-/// requested type are in use, the call starts cold. On return, the thread retains its
-/// buffers when their combined allocated capacity `S` satisfies `0 < S <= B`,
-/// evicting older parts as needed to keep the total at or below `B`. When
-/// `S > B`, the thread releases all idle scratch. The charge includes spare
-/// capacity, matrix descriptors, the evaluation plan and storage for the parts
-/// themselves. Repeated compatible calls reuse their large temporaries when
-/// all their parts fit together. Elimination drops heap-owning cells before
-/// keeping their backing arrays. Returned outputs belong to the caller.
+/// requested type are in use, the call starts cold. On return, the thread keeps
+/// its elimination part when its allocated capacity fits the per-thread bound
+/// `B`, then its panel part when it fits what remains, and releases a part that
+/// does not fit. Older idle parts are evicted as needed to keep the total at
+/// or below `B`. The charge includes spare capacity, matrix descriptors, the
+/// evaluation plan and storage for the parts themselves. Repeated compatible
+/// calls reuse the large temporaries of every kept part. Elimination drops
+/// heap-owning cells before keeping their backing arrays. Returned outputs
+/// belong to the caller.
 ///
 /// With last-level cache size `C`, a thread in a Rayon pool of width `W`
 /// defaults to `B = floor(C / W)`, for at most `C` idle bytes across the
@@ -695,13 +696,13 @@ impl ThreadWorkspace {
     fn retain(self, idle: &mut Option<Box<StoredPart>>, bound: usize) {
         let mut parts = [self.elimination.storage, self.panels.storage];
         let mut remaining = bound;
-        for part in parts.iter_mut().flatten() {
+        for slot in &mut parts {
+            let Some(part) = slot else { continue };
             part.bytes = std::mem::size_of_val(part.as_ref()) + part.workspace.idle_buffer_bytes();
-            let Some(left) = remaining.checked_sub(part.bytes) else {
-                *idle = None;
-                return;
-            };
-            remaining = left;
+            match remaining.checked_sub(part.bytes) {
+                Some(left) => remaining = left,
+                None => *slot = None,
+            }
         }
         for part in parts.iter().flatten() {
             // Same-type re-entry can return a second workspace first.
@@ -3032,7 +3033,11 @@ mod tests {
             product(w, 16);
             assert!(w.idle_buffer_bytes() > bytes);
         });
-        RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+        // The outgrown workspace is released; the re-entrant one still fits.
+        assert!((1..=bound).contains(&retained_thread_scratch_bytes()));
+        with_retained_panels::<PanelWorkspace<Fp<11>>, _>(bound, |w| {
+            assert_eq!(w.a_panels[0].shape(), (4, 4));
+        });
     }
 
     #[test]
@@ -3084,10 +3089,16 @@ mod tests {
             });
         });
         RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_some()));
-        for limit in [bound - 1, 0] {
-            with_retained_workspace(limit, |w| assert_eq!(exercise(w), buffers));
-            RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
-        }
+        // Below the joint charge the elimination part, charged first, stays.
+        with_retained_workspace(bound - 1, |w| assert_eq!(exercise(w), buffers));
+        assert!((1..bound).contains(&retained_thread_scratch_bytes()));
+        with_retained_workspace(bound, |w| {
+            let (elim, panels) = w.elimination::<F>();
+            assert_eq!(elim.ple.compact, input);
+            assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.is_empty());
+        });
+        with_retained_workspace(0, |w| assert_eq!(exercise(w), buffers));
+        RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
         with_retained_workspace(bound, exercise);
         release_thread_scratch();
         RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
