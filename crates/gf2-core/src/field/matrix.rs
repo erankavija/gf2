@@ -242,10 +242,37 @@ impl<F: FiniteField> FieldMatrix<F> {
 
     fn transpose_from<M: MatrixLike<F> + ?Sized>(&mut self, source: &M) {
         let (rows, cols) = source.shape();
-        let data = self.scratch_cells(cols, rows);
-        for col in 0..cols {
-            data.extend((0..rows).map(|row| source.get(row, col)));
+        #[cfg(test)]
+        if self.data.backing_mut().capacity() < rows * cols {
+            FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         }
+        let dst = self.overwrite_cells(cols, rows, || source.get(0, 0));
+        transpose_blocked(rows, cols, dst, |col, top, out| {
+            for (cell, row) in out.iter_mut().zip(top..) {
+                *cell = source.get(row, col);
+            }
+        });
+    }
+
+    /// Shapes the cells for a full overwrite. Stale cells stay in place, so
+    /// only cells beyond the previous length are filled first.
+    fn overwrite_cells(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        filler: impl FnOnce() -> F,
+    ) -> &mut [F] {
+        self.rows = rows;
+        self.cols = cols;
+        let data = self.data.backing_mut();
+        let len = rows * cols;
+        if data.len() >= len {
+            data.truncate(len);
+        } else {
+            data.reserve_exact(len - data.len());
+            data.resize(len, filler());
+        }
+        data
     }
 
     #[cfg(not(verify_lean))]
@@ -725,17 +752,18 @@ impl<F: FiniteField> FieldMatrix<F> {
         if previous.is_none() {
             FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         }
-        let mut data: Vec<F> = previous.map(|t| t.data.into()).unwrap_or_default();
-        data.clear();
-        data.reserve_exact(self.data.len());
-        if !self.is_empty() {
-            // A strided column iterator drops the per-element source bounds check.
-            let source = self.data.as_slice();
-            for c in 0..self.cols {
-                data.extend(source[c..].iter().step_by(self.cols).cloned());
+        let mut out = previous.unwrap_or_else(Self::empty_scratch);
+        let (rows, cols) = self.shape();
+        let source = self.data.as_slice();
+        let dst = out.overwrite_cells(cols, rows, || source[0].clone());
+        transpose_blocked(rows, cols, dst, |col, top, out| {
+            let mut at = top * cols + col;
+            for cell in out {
+                cell.clone_from(&source[at]);
+                at += cols;
             }
-        }
-        Self::from_raw_parts(self.cols, self.rows, data.into())
+        });
+        out
     }
 
     /// Converts this dense matrix into a [`SparseFieldMatrix<F>`](crate::field::sparse_matrix::SparseFieldMatrix),
@@ -2081,6 +2109,32 @@ fn try_whole_gemm_with<F: FiniteField>(
     F::try_simd_gemm_classical(left, b_t.data.as_slice(), m, k, n, dest)
 }
 
+/// Writes the transpose of a `rows × cols` source into `dst` in tiles one
+/// cache line of elements wide and two lines tall, or in whole columns when
+/// one element fills a line. A tile reads each source line and page once
+/// instead of once per column and writes whole output lines. For power-of-two
+/// shapes a tile's source lines share one 8-way L1 set; the second line of
+/// height halves the per-column loop setup for some refetches from L2.
+/// `column(col, top, out)` fills `out` with source column `col` from row `top`.
+fn transpose_blocked<F>(
+    rows: usize,
+    cols: usize,
+    dst: &mut [F],
+    mut column: impl FnMut(usize, usize, &mut [F]),
+) {
+    let side = (64 / size_of::<F>().max(1)).max(1);
+    // An element of a line or more shares no line with its row neighbours.
+    let height = if side == 1 { rows.max(1) } else { 2 * side };
+    for first in (0..cols).step_by(side) {
+        for top in (0..rows).step_by(height) {
+            let bottom = (top + height).min(rows);
+            for col in first..(first + side).min(cols) {
+                column(col, top, &mut dst[col * rows + top..col * rows + bottom]);
+            }
+        }
+    }
+}
+
 /// Function-pointer type for a monomorphized GEMM tile candidate.
 #[cfg(any(test, feature = "test-support"))]
 pub type GemmCandidateFn<F> = fn(&FieldMatrix<F>, &FieldMatrix<F>) -> FieldMatrix<F>;
@@ -3189,6 +3243,55 @@ mod tests {
             .map(|row| FieldVec::from(row.iter().map(|v| field.element(*v)).collect::<Vec<_>>()))
             .collect();
         FieldMatrix::from_rows(rows)
+    }
+
+    /// Shapes straddle the tile sides of 8-, 16- and 48-byte elements, and
+    /// each reused destination last held another shape.
+    #[test]
+    fn tiled_transposes_match_the_definition() {
+        struct Wide;
+        impl crate::gfpn::ConstQuotientConfig<6> for Wide {
+            type BaseField = Fp<11>;
+            const MODULUS: [Fp<11>; 6] = [Fp::new(2); 6];
+        }
+        fn check<E: FiniteField>(element: impl Fn(u64) -> E) {
+            const SIDES: [usize; 8] = [0, 1, 4, 7, 8, 9, 17, 33];
+            let mut owned = FieldMatrix::<E>::empty_scratch();
+            let mut viewed = FieldMatrix::<E>::empty_scratch();
+            for &rows in &SIDES {
+                for &cols in &SIDES {
+                    let mut a = FieldMatrix::new(rows, cols, element(0));
+                    for r in 0..rows {
+                        for c in 0..cols {
+                            a.set(r, c, element((r * 31 + c * 7 + 1) as u64));
+                        }
+                    }
+                    owned = a.transpose_reusing(Some(owned));
+                    viewed.transpose_from(&a.submat(.., ..));
+                    for t in [&a.transpose(), &owned, &viewed] {
+                        assert_eq!(t.shape(), (cols, rows));
+                        for r in 0..rows {
+                            for c in 0..cols {
+                                assert!(t.get(c, r) == a.get(r, c), "{rows}x{cols} at ({r}, {c})");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        check(f);
+        let field = gf16();
+        check(|v| field.element(v % 16));
+        check(|v| {
+            crate::gfpn::ConstQuotient::<6, Wide>::new([
+                Fp::new(v),
+                Fp::new(v + 1),
+                Fp::new(0),
+                Fp::new(3),
+                Fp::new(v * 5),
+                Fp::new(1),
+            ])
+        });
     }
 
     #[test]
