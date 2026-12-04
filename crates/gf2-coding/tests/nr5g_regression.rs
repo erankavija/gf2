@@ -88,7 +88,7 @@ fn test_bg1_4096_3249_regression() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "slow: prints regression vectors by encoding the six rate-matched NR 5G configs up to (4096, 3249)"]
 fn generate_vectors() {
     let configs: &[(u8, usize, usize, usize)] = &[
         (2, 256, 121, 3),

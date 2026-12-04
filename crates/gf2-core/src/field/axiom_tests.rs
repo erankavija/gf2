@@ -855,7 +855,7 @@ fn test_order_panics_at_m256() {
 
 /// `test_axioms_gf2m_wide_256` at the full `CASES_PER_AXIOM` budget.
 #[test]
-#[ignore]
+#[ignore = "slow: runs the GF(2^256) axiom suite at the full CASES_PER_AXIOM budget"]
 fn test_axioms_gf2m_wide_256_stress() {
     test_const_field_axioms(gf2m_wide_strategy::<4, Gf2m256TestConfig>(), 2);
 }

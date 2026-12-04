@@ -750,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // enumerates 2^26 codewords for eBCH(32,26)
+    #[ignore = "slow: enumerates 2^26 codewords of eBCH(32,26)"]
     fn test_weight_distribution_comparison() {
         use crate::bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
         use crate::traits::block::{
