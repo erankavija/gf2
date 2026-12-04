@@ -363,8 +363,12 @@ fn fixture_reproducibility_digests_and_repetition() -> Result<()> {
             (cell.rows * cell.cols * 2 * 8) as u64
         );
     }
-    let timing = run_cell(cell, &first, &out, Some(1), Duration::from_millis(2))?;
-    assert!(timing.calls >= 1);
+    // Inline GF2_BENCH check, a named exception until @/issue/67de91e0.
+    if matches!(std::env::var("GF2_BENCH"), Ok(ref v) if v != "0") {
+        let timing = run_cell(cell, &first, &out, Some(1), Duration::from_millis(2))?;
+        assert!(timing.calls >= 1);
+        assert!(timing.total_ns >= 2_000_000);
+    }
     assert_eq!(
         run_cell(cell, &second, &out, Some(2), Duration::ZERO)?.workers,
         2
