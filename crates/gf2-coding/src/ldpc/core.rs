@@ -2565,7 +2565,7 @@ mod profiling_helpers {
     use super::*;
 
     #[test]
-    #[ignore]
+    #[ignore = "slow: builds the DVB-T2 normal rate 3/5 parity-check matrix and prints its degree histogram"]
     fn measure_check_node_degrees() {
         let code = LdpcCode::dvb_t2_normal(crate::CodeRate::Rate3_5);
         let h = code.parity_check_matrix();
