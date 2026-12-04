@@ -144,7 +144,76 @@ impl std::error::Error for CheckpointLoadError {
     }
 }
 
-fn atomic_write_json(path: &Path, json: &[u8], on_pre_fsync: impl FnOnce()) -> std::io::Result<()> {
+/// A point in the atomic checkpoint write, in the order the writer reaches it.
+///
+/// [`CheckpointWriter::write_payload_with_phase_hook`] reports each phase to
+/// crash-safety tests, which stop the writer there and kill it. Phases before
+/// [`Renamed`](Self::Renamed) leave the canonical file as it was; from
+/// `Renamed` on it holds the new checkpoint.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WritePhase {
+    /// The temporary file exists and is empty.
+    TmpCreated,
+    /// The first half of the serialized bytes is in the temporary file.
+    TmpPartial,
+    /// Every byte is in the temporary file; file fsync comes next.
+    TmpWritten,
+    /// The temporary file is fsynced; the rename comes next.
+    TmpSynced,
+    /// The rename has replaced the canonical file; directory fsync comes next.
+    Renamed,
+    /// The directory is fsynced and the write is durable.
+    Durable,
+}
+
+impl WritePhase {
+    /// Every phase, in write order.
+    pub const ALL: [Self; 6] = [
+        Self::TmpCreated,
+        Self::TmpPartial,
+        Self::TmpWritten,
+        Self::TmpSynced,
+        Self::Renamed,
+        Self::Durable,
+    ];
+
+    /// The phase's kebab-case token.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TmpCreated => "tmp-created",
+            Self::TmpPartial => "tmp-partial",
+            Self::TmpWritten => "tmp-written",
+            Self::TmpSynced => "tmp-synced",
+            Self::Renamed => "renamed",
+            Self::Durable => "durable",
+        }
+    }
+}
+
+impl std::fmt::Display for WritePhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for WritePhase {
+    type Err = String;
+
+    fn from_str(token: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|phase| phase.as_str() == token)
+            .ok_or_else(|| format!("unknown write phase {token:?}"))
+    }
+}
+
+fn atomic_write_json(
+    path: &Path,
+    json: &[u8],
+    mut on_phase: impl FnMut(WritePhase),
+) -> std::io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
@@ -164,14 +233,21 @@ fn atomic_write_json(path: &Path, json: &[u8], on_pre_fsync: impl FnOnce()) -> s
     {
         use std::io::Write as _;
         let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(json)?;
-        on_pre_fsync();
+        on_phase(WritePhase::TmpCreated);
+        let (head, tail) = json.split_at(json.len() / 2);
+        file.write_all(head)?;
+        on_phase(WritePhase::TmpPartial);
+        file.write_all(tail)?;
+        on_phase(WritePhase::TmpWritten);
         file.sync_all()?;
+        on_phase(WritePhase::TmpSynced);
     }
 
     std::fs::rename(&tmp, path)?;
+    on_phase(WritePhase::Renamed);
     let directory = std::fs::File::open(dir)?;
     directory.sync_all()?;
+    on_phase(WritePhase::Durable);
     Ok(())
 }
 
@@ -281,23 +357,22 @@ where
     /// directory-fsync failures are propagated without weakening the
     /// durability contract.
     pub fn write_payload(&self, payload: &P) -> std::io::Result<()> {
-        self.write_payload_with_fsync_hook(payload, || {})
+        self.write_payload_with_phase_hook(payload, |_| {})
     }
 
-    /// Writes with a callback immediately before the temporary-file fsync.
+    /// Writes with a callback at each [`WritePhase`] of the atomic write.
     ///
-    /// The callback runs after all temporary-file bytes have been written and
-    /// immediately before file fsync. It exists for crash-safety testing;
-    /// production callers use [`write_payload`](Self::write_payload).
+    /// The callback exists for crash-safety testing; production callers use
+    /// [`write_payload`](Self::write_payload).
     ///
     /// # Errors
     ///
     /// The same errors as [`write_payload`](Self::write_payload).
     #[doc(hidden)]
-    pub fn write_payload_with_fsync_hook(
+    pub fn write_payload_with_phase_hook(
         &self,
         payload: &P,
-        on_pre_fsync: impl FnOnce(),
+        on_phase: impl FnMut(WritePhase),
     ) -> std::io::Result<()> {
         if P::IDENTITY.is_empty() {
             return Err(std::io::Error::new(
@@ -312,7 +387,7 @@ where
             payload,
         };
         let json = serde_json::to_vec_pretty(&envelope).map_err(std::io::Error::other)?;
-        atomic_write_json(&self.path, &json, on_pre_fsync)
+        atomic_write_json(&self.path, &json, on_phase)
     }
 }
 
@@ -438,7 +513,11 @@ mod tests {
             samples: 1,
         };
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            writer.write_payload_with_fsync_hook(&payload, || panic!("interrupted"))
+            writer.write_payload_with_phase_hook(&payload, |phase| {
+                if phase == WritePhase::TmpWritten {
+                    panic!("interrupted");
+                }
+            })
         }));
         assert!(interrupted.is_err());
         assert!(!path.exists());
