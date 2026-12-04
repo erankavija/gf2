@@ -28,31 +28,45 @@ fn main() {
     println!("   Generator matrix: {} × {} matrix", g.rows(), g.cols());
 
     println!("\n🔧 Systematic Encoding:");
-    println!("   Codeword format: [message | parity]");
-    println!("   First {} bits = your data (unchanged)", code.k());
+    // Message coordinate i is the generator column equal to the unit vector e_i.
+    let message_coordinates: Vec<usize> = (0..code.k())
+        .map(|i| {
+            (0..code.n())
+                .find(|&c| (0..code.k()).all(|r| g.get(r, c) == (r == i)))
+                .expect("a systematic generator has an identity column per message bit")
+        })
+        .collect();
+    let parity_coordinates: Vec<usize> = (0..code.n())
+        .filter(|c| !message_coordinates.contains(c))
+        .collect();
+    println!("   Message coordinates: {message_coordinates:?} (your data, unchanged)");
+    println!("   Parity coordinates:  {parity_coordinates:?} (computed parity checks)");
     println!(
-        "   Last {} bits = computed parity checks",
-        code.n() - code.k()
+        "   Canonical [message | parity] order: {}",
+        gf2_coding::traits::block::GeneratorMatrixAccess::has_canonical_message_order(&code)
+            .unwrap()
     );
 
     let mut message = BitVec::zeros(4);
     message.set(0, true);
 
     let codeword = code.encode(&message);
+    let projected = code.project_message(&codeword);
+    assert_eq!(projected, message, "project_message recovers the message");
     println!("\n   Example with message [1 0 0 0]:");
     print!("   Message:  [");
     for i in 0..code.k() {
-        print!("{}", if codeword.get(i) { "1" } else { "0" });
+        print!("{}", if projected.get(i) { "1" } else { "0" });
         if i < code.k() - 1 {
             print!(" ");
         }
     }
-    println!("] (your data)");
+    println!("] (project_message of the codeword)");
 
-    print!("   Parity:          [");
-    for i in code.k()..code.n() {
-        print!("{}", if codeword.get(i) { "1" } else { "0" });
-        if i < code.n() - 1 {
+    print!("   Parity:   [");
+    for (i, &c) in parity_coordinates.iter().enumerate() {
+        print!("{}", if codeword.get(c) { "1" } else { "0" });
+        if i + 1 < parity_coordinates.len() {
             print!(" ");
         }
     }
