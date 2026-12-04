@@ -209,11 +209,21 @@ impl std::str::FromStr for WritePhase {
     }
 }
 
+/// Writes `json` to `path` through a temporary sibling, fsync and rename.
+///
+/// Without a hook the bytes go out in one `write_all`. With a hook the same
+/// bytes are written as two halves so the hook sees [`WritePhase::TmpPartial`].
 fn atomic_write_json(
     path: &Path,
     json: &[u8],
-    mut on_phase: impl FnMut(WritePhase),
+    mut on_phase: Option<&mut dyn FnMut(WritePhase)>,
 ) -> std::io::Result<()> {
+    let hooked = on_phase.is_some();
+    let mut notify = |phase| {
+        if let Some(hook) = on_phase.as_deref_mut() {
+            hook(phase);
+        }
+    };
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
@@ -233,21 +243,25 @@ fn atomic_write_json(
     {
         use std::io::Write as _;
         let mut file = std::fs::File::create(&tmp)?;
-        on_phase(WritePhase::TmpCreated);
-        let (head, tail) = json.split_at(json.len() / 2);
-        file.write_all(head)?;
-        on_phase(WritePhase::TmpPartial);
-        file.write_all(tail)?;
-        on_phase(WritePhase::TmpWritten);
+        notify(WritePhase::TmpCreated);
+        if hooked {
+            let (head, tail) = json.split_at(json.len() / 2);
+            file.write_all(head)?;
+            notify(WritePhase::TmpPartial);
+            file.write_all(tail)?;
+        } else {
+            file.write_all(json)?;
+        }
+        notify(WritePhase::TmpWritten);
         file.sync_all()?;
-        on_phase(WritePhase::TmpSynced);
+        notify(WritePhase::TmpSynced);
     }
 
     std::fs::rename(&tmp, path)?;
-    on_phase(WritePhase::Renamed);
+    notify(WritePhase::Renamed);
     let directory = std::fs::File::open(dir)?;
     directory.sync_all()?;
-    on_phase(WritePhase::Durable);
+    notify(WritePhase::Durable);
     Ok(())
 }
 
@@ -357,7 +371,8 @@ where
     /// directory-fsync failures are propagated without weakening the
     /// durability contract.
     pub fn write_payload(&self, payload: &P) -> std::io::Result<()> {
-        self.write_payload_with_phase_hook(payload, |_| {})
+        let json = self.envelope_json(payload)?;
+        atomic_write_json(&self.path, &json, None)
     }
 
     /// Writes with a callback at each [`WritePhase`] of the atomic write.
@@ -372,8 +387,13 @@ where
     pub fn write_payload_with_phase_hook(
         &self,
         payload: &P,
-        on_phase: impl FnMut(WritePhase),
+        mut on_phase: impl FnMut(WritePhase),
     ) -> std::io::Result<()> {
+        let json = self.envelope_json(payload)?;
+        atomic_write_json(&self.path, &json, Some(&mut on_phase))
+    }
+
+    fn envelope_json(&self, payload: &P) -> std::io::Result<Vec<u8>> {
         if P::IDENTITY.is_empty() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -386,8 +406,7 @@ where
             config_hash: self.hash_provider.config_hash(),
             payload,
         };
-        let json = serde_json::to_vec_pretty(&envelope).map_err(std::io::Error::other)?;
-        atomic_write_json(&self.path, &json, on_phase)
+        serde_json::to_vec_pretty(&envelope).map_err(std::io::Error::other)
     }
 }
 
@@ -497,6 +516,34 @@ mod tests {
         fn config_hash(&self) -> String {
             self.0.to_string()
         }
+    }
+
+    #[test]
+    fn plain_and_hooked_writes_produce_identical_bytes() {
+        let dir = tempdir();
+        let payload = UnrelatedPayload {
+            shard_name: "q5-n12-s003".to_string(),
+            samples: 7,
+        };
+        let write = |name: &str, hooked: bool| {
+            let path = dir.path().join(name);
+            let writer = CheckpointWriter::<UnrelatedPayload, _>::for_payload(
+                &path,
+                TestConfigHash("blake3:campaign-a"),
+            )
+            .unwrap();
+            if hooked {
+                let mut seen = Vec::new();
+                writer
+                    .write_payload_with_phase_hook(&payload, |phase| seen.push(phase))
+                    .unwrap();
+                assert_eq!(seen, WritePhase::ALL);
+            } else {
+                writer.write_payload(&payload).unwrap();
+            }
+            std::fs::read(path).unwrap()
+        };
+        assert_eq!(write("plain.json", false), write("hooked.json", true));
     }
 
     #[test]

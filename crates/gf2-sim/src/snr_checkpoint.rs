@@ -393,7 +393,7 @@ impl CheckpointWriter {
     ///
     /// Propagates serialization and durability errors from the generic writer.
     pub fn write(&self, checkpoint: &CheckpointV2) -> std::io::Result<()> {
-        self.write_with_phase_hook(checkpoint, |_| {})
+        self.generic_writer(checkpoint)?.write_payload(checkpoint)
     }
 
     /// Writes with a callback at each [`WritePhase`] of the atomic write.
@@ -410,11 +410,18 @@ impl CheckpointWriter {
         checkpoint: &CheckpointV2,
         on_phase: impl FnMut(WritePhase),
     ) -> std::io::Result<()> {
-        GenericCheckpointWriter::<CheckpointV2, _>::for_payload(
+        self.generic_writer(checkpoint)?
+            .write_payload_with_phase_hook(checkpoint, on_phase)
+    }
+
+    fn generic_writer(
+        &self,
+        checkpoint: &CheckpointV2,
+    ) -> std::io::Result<GenericCheckpointWriter<CheckpointV2, String>> {
+        GenericCheckpointWriter::for_payload(
             checkpoint_path(&self.dir, checkpoint.snr_index),
             checkpoint.config_hash.clone(),
-        )?
-        .write_payload_with_phase_hook(checkpoint, on_phase)
+        )
     }
 }
 
