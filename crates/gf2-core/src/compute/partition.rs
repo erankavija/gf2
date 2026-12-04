@@ -28,7 +28,7 @@ pub fn partition_offset(items: usize, partitions: usize, index: usize) -> usize 
 /// its threading does not change when feature unification enables gf2-core's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartitionDispatch {
-    /// The halves of each split go to [`rayon::join`] under gf2-core's
+    /// The halves of each split go to `rayon::join` under gf2-core's
     /// `parallel` feature and run left before right on the calling thread
     /// without it.
     Pool,
