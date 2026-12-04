@@ -16,10 +16,13 @@ export GF2_CPUFREQ_ROOT="$TMP/cpu" GF2_CLOCK_HELPER="$TMP/helper"
 export GF2_CCX1_LOCK="$TMP/lock"
 unset GF2_CLOCK_UNHELD
 
-# Runs the wait with fake load $1 and prints the window log it wrote.
+# Runs the wait with fake load $1 on a fake clock and prints the window log it
+# wrote; the clock advances only by the wait's sleeps.
 run_wait() {
   local name=$1 one=$2 bound=${3:-2} poll=${4:-1}
   printf '%s 2.00 3.00 1/100 4242\n' "$one" >"$TMP/$name.loadavg"
+  echo 1000 >"$TMP/$name.clock"
+  GF2_WINDOW_CLOCK="$TMP/$name.clock" \
   GF2_WINDOW_STATE="$TMP/$name" GF2_WINDOW_LOADAVG="$TMP/$name.loadavg" \
     GF2_WINDOW_LOAD_MAX=1.0 GF2_WINDOW_LOAD_WAIT_MAX_S=$bound GF2_WINDOW_LOAD_POLL_S=$poll \
     "$HERE/run-window.sh" --load-wait-only
@@ -51,11 +54,13 @@ reject quiet 'bound passed|window start' "$quiet"
 # A host that stays loaded is polled until the bound, then the job starts.
 loaded=$(run_wait loaded 3.50)
 expect loaded 'load wait start max=1\.0 bound_s=2 load=3\.50 2\.00 3\.00$' "$loaded"
-expect loaded 'load wait bound passed after_s=[2-9] load=3\.50 2\.00 3\.00; starting anyway$' "$loaded"
+expect loaded 'load wait bound passed after_s=2 load=3\.50 2\.00 3\.00; starting anyway$' "$loaded"
 reject loaded 'load wait quiet|window start' "$loaded"
 
 # A poll interval that does not divide the bound stops at the bound.
 capped=$(run_wait capped 3.50 1 5)
+# The capped sleep is the one second left, not the five-second poll.
+[[ $(cat "$TMP/capped.clock") == 1001 ]] || { echo "run-window.test: capped: clock $(cat "$TMP/capped.clock")" >&2; exit 1; }
 expect capped 'load wait bound passed after_s=1 load=3\.50 2\.00 3\.00; starting anyway$' "$capped"
 
 # Stub sccache and pgrep keep the host's compiler-cache servers untouched.
