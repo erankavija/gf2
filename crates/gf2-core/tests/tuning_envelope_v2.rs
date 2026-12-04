@@ -1032,11 +1032,12 @@ fn gf251_gemm_route_round_trips_as_an_optional_selector() {
 fn panel_gemm_selectors_round_trip_independently() {
     use std::num::NonZeroUsize;
 
-    for (json, cap, grain, operand_bytes, retention, signed) in [
-        (r#"{"gemm":{}}"#, None, None, None, None, true),
+    for (json, cap, grain, operand_bytes, retention, transpose, signed) in [
+        (r#"{"gemm":{}}"#, None, None, None, None, None, true),
         (
             r#"{"gemm":{"panel_parallel_batch_cap":1}}"#,
             Some(1),
+            None,
             None,
             None,
             None,
@@ -1048,6 +1049,7 @@ fn panel_gemm_selectors_round_trip_independently() {
             Some(0),
             None,
             None,
+            None,
             true,
         ),
         (
@@ -1056,10 +1058,21 @@ fn panel_gemm_selectors_round_trip_independently() {
             None,
             Some(0),
             None,
+            None,
             true,
         ),
         (
             r#"{"gemm":{"panel_workspace_retention_bytes":0}}"#,
+            None,
+            None,
+            None,
+            Some(0),
+            None,
+            true,
+        ),
+        (
+            r#"{"gemm":{"transpose_tile_bytes":0}}"#,
+            None,
             None,
             None,
             None,
@@ -1072,10 +1085,12 @@ fn panel_gemm_selectors_round_trip_independently() {
             None,
             None,
             None,
+            None,
             false,
         ),
         (
             r#"{"gemm":{"panel_signed_owned_finish":true}}"#,
+            None,
             None,
             None,
             None,
@@ -1096,6 +1111,7 @@ fn panel_gemm_selectors_round_trip_independently() {
             operand_bytes
         );
         assert_eq!(selectors.panel_workspace_retention_bytes(), retention);
+        assert_eq!(selectors.transpose_tile_bytes(), transpose);
         assert_eq!(selectors.panel_signed_owned_finish(), signed);
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
@@ -1107,6 +1123,7 @@ fn panel_gemm_selectors_round_trip_independently() {
         .with_panel_parallel_min_vector_chunks(Some(0))
         .with_panel_evaluation_min_operand_bytes(Some(65))
         .with_panel_workspace_retention_bytes(Some(4096))
+        .with_transpose_tile_bytes(Some(16))
         .with_panel_signed_owned_finish(false);
     let section = CoreTuning::from_selectors(selectors);
     let body = CoreTuningCodec::encode_body(&section).unwrap();

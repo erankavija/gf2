@@ -253,7 +253,8 @@ impl<F: FiniteField> FieldMatrix<F> {
             FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         }
         let dst = self.overwrite_cells(cols, rows, || source.get(0, 0));
-        transpose_blocked(rows, cols, dst, |col, top, out| {
+        let tile_bytes = crate::tuning::active().gemm().transpose_tile_width_bytes();
+        transpose_blocked(rows, cols, tile_bytes, dst, |col, top, out| {
             for (cell, row) in out.iter_mut().zip(top..) {
                 *cell = source.get(row, col);
             }
@@ -762,7 +763,8 @@ impl<F: FiniteField> FieldMatrix<F> {
         let (rows, cols) = self.shape();
         let source = self.data.as_slice();
         let dst = out.overwrite_cells(cols, rows, || source[0].clone());
-        transpose_blocked(rows, cols, dst, |col, top, out| {
+        let tile_bytes = crate::tuning::active().gemm().transpose_tile_width_bytes();
+        transpose_blocked(rows, cols, tile_bytes, dst, |col, top, out| {
             let mut at = top * cols + col;
             for cell in out {
                 cell.clone_from(&source[at]);
@@ -2115,26 +2117,28 @@ fn try_whole_gemm_with<F: FiniteField>(
     F::try_simd_gemm_classical(left, b_t.data.as_slice(), m, k, n, dest)
 }
 
-/// Writes the transpose of a `rows × cols` source into `dst` in tiles one
-/// cache line of elements wide and two lines tall, or in whole columns when
-/// one element fills a line. A tile reads each source line and page once
-/// instead of once per column and writes whole output lines. For power-of-two
-/// shapes a tile's source lines share one 8-way L1 set; the second line of
-/// height halves the per-column loop setup for some refetches from L2.
+/// Writes the transpose of a `rows × cols` source into `dst`. Tile width is
+/// `tile_bytes` (the cache line size by default) divided by the element size,
+/// with a minimum of one byte per element and one element per tile. Tiles one
+/// element wide span the whole column. Wider tiles are twice as tall as they are wide.
 /// `column(col, top, out)` fills `out` with source column `col` from row `top`.
 fn transpose_blocked<F>(
     rows: usize,
     cols: usize,
+    tile_bytes: usize,
     dst: &mut [F],
     mut column: impl FnMut(usize, usize, &mut [F]),
 ) {
-    let side = (64 / size_of::<F>().max(1)).max(1);
-    // An element of a line or more shares no line with its row neighbours.
-    let height = if side == 1 { rows.max(1) } else { 2 * side };
+    let side = (tile_bytes / size_of::<F>().max(1)).max(1);
+    let height = if side == 1 {
+        rows.max(1)
+    } else {
+        side.saturating_mul(2)
+    };
     for first in (0..cols).step_by(side) {
         for top in (0..rows).step_by(height) {
-            let bottom = (top + height).min(rows);
-            for col in first..(first + side).min(cols) {
+            let bottom = top.saturating_add(height).min(rows);
+            for col in first..first.saturating_add(side).min(cols) {
                 column(col, top, &mut dst[col * rows + top..col * rows + bottom]);
             }
         }
@@ -3251,10 +3255,29 @@ mod tests {
         FieldMatrix::from_rows(rows)
     }
 
-    /// Shapes straddle the tile sides of 8-, 16- and 48-byte elements, and
-    /// each reused destination last held another shape.
     #[test]
     fn tiled_transposes_match_the_definition() {
+        use crate::tuning::{host_caches, CoreSelectors};
+
+        assert_eq!(
+            CoreSelectors::CONSERVATIVE
+                .gemm
+                .transpose_tile_width_bytes(),
+            host_caches().line.max(1)
+        );
+        check_tiled_transposes();
+    }
+
+    /// The shapes exercise partial tiles and destinations reused across shapes.
+    fn check_tiled_transposes() {
+        use crate::gf2m::{Gf256, Gf2mWideConfig};
+
+        struct Poly11d;
+        impl Gf2mWideConfig<1> for Poly11d {
+            const M: usize = 8;
+            const MODULUS: [u64; 1] = [0x1d];
+        }
+
         struct Wide;
         impl crate::gfpn::ConstQuotientConfig<6> for Wide {
             type BaseField = Fp<11>;
@@ -3285,6 +3308,7 @@ mod tests {
                 }
             }
         }
+        check(|v| Gf256::<Poly11d>::new(v as u8));
         check(f);
         let field = gf16();
         check(|v| field.element(v % 16));
@@ -3299,6 +3323,58 @@ mod tests {
             ])
         });
     }
+
+    mod support {
+        use crate as gf2_core;
+        include!("../../tests/support/core_tuning.rs");
+    }
+
+    fn check_transpose_tile_override(bytes: usize) {
+        use crate::tuning::{self, CoreSelectors, CoreTuning};
+
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_transpose_tile_bytes(Some(bytes));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        assert_eq!(
+            tuning::active().gemm().transpose_tile_width_bytes(),
+            bytes.max(1)
+        );
+        check_tiled_transposes();
+    }
+
+    support::fresh_tuning_test!(
+        transpose_tile_zero,
+        {
+            check_transpose_tile_override(0);
+        },
+        transpose_tile_one_byte,
+        {
+            check_transpose_tile_override(1);
+        },
+        transpose_tile_three_bytes,
+        {
+            check_transpose_tile_override(3);
+        },
+        transpose_tile_sixteen_bytes,
+        {
+            check_transpose_tile_override(16);
+        },
+        transpose_tile_sixty_four_bytes,
+        {
+            check_transpose_tile_override(64);
+        },
+        transpose_tile_four_kib,
+        {
+            check_transpose_tile_override(4096);
+        },
+        transpose_tile_max_bytes,
+        {
+            check_transpose_tile_override(usize::MAX);
+        }
+    );
 
     #[test]
     fn test_zeros_and_identity_construct_correctly() {

@@ -1381,6 +1381,7 @@ pub struct GemmSelectors {
     panel_parallel_min_vector_chunks: Option<usize>,
     panel_evaluation_min_operand_bytes: Option<usize>,
     panel_workspace_retention_bytes: Option<usize>,
+    transpose_tile_bytes: Option<usize>,
     panel_signed_owned_finish: bool,
 }
 
@@ -1540,6 +1541,25 @@ impl GemmSelectors {
                 share => share,
             }
         })
+    }
+
+    /// Sets the width of a transpose tile in bytes. `None` uses the detected
+    /// cache line size. Zero is treated as one byte when transposing.
+    #[must_use]
+    pub fn with_transpose_tile_bytes(mut self, bytes: Option<usize>) -> Self {
+        self.transpose_tile_bytes = bytes;
+        self
+    }
+
+    /// Returns the caller's override of the transpose tile width in bytes.
+    pub fn transpose_tile_bytes(&self) -> Option<usize> {
+        self.transpose_tile_bytes
+    }
+
+    pub(crate) fn transpose_tile_width_bytes(&self) -> usize {
+        self.transpose_tile_bytes
+            .unwrap_or_else(|| host_caches().line)
+            .max(1)
     }
 
     /// Selects the direct owned Karatsuba finish for signed moduli when enabled.
@@ -1992,6 +2012,7 @@ impl CoreSelectors {
             panel_parallel_min_vector_chunks: None,
             panel_evaluation_min_operand_bytes: None,
             panel_workspace_retention_bytes: None,
+            transpose_tile_bytes: None,
             panel_signed_owned_finish: true,
         },
         field_vec: FieldVecSelectors {
@@ -2203,6 +2224,7 @@ impl CorePresence {
     const SKINNY_OUTPUT: u64 = 1 << 59;
     const GF251_ROUTE: u64 = 1 << 60;
     const PANEL_WORKSPACE_RETENTION_BYTES: u64 = 1 << 61;
+    const TRANSPOSE_TILE_BYTES: u64 = 1 << 62;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -2238,6 +2260,9 @@ impl CorePresence {
         }
         if gemm.panel_workspace_retention_bytes.is_some() {
             presence.fields |= Self::PANEL_WORKSPACE_RETENTION_BYTES;
+        }
+        if gemm.transpose_tile_bytes.is_some() {
+            presence.fields |= Self::TRANSPOSE_TILE_BYTES;
         }
         if !gemm.skinny_output.is_structural() {
             presence.fields |= Self::SKINNY_OUTPUT;
@@ -2636,6 +2661,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         .with_panel_workspace_retention_bytes(section_optional(
             gemm.panel_workspace_retention_bytes,
         )?)
+        .with_transpose_tile_bytes(section_optional(gemm.transpose_tile_bytes)?)
         .with_panel_signed_owned_finish(
             section_optional(gemm.panel_signed_owned_finish)?
                 .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.panel_signed_owned_finish),
@@ -2955,6 +2981,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
             panel_evaluation_min_operand_bytes => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES,
             panel_workspace_retention_bytes => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES,
+            transpose_tile_bytes => CorePresence::TRANSPOSE_TILE_BYTES,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
             gf251_route => CorePresence::GF251_ROUTE,
             skinny_output_route => CorePresence::SKINNY_OUTPUT,
@@ -3120,6 +3147,7 @@ fn encode_core_body(
             "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
             "panel_evaluation_min_operand_bytes" => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES => selectors.gemm.panel_evaluation_min_operand_bytes.expect("declared operand size"),
             "panel_workspace_retention_bytes" => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES => selectors.gemm.panel_workspace_retention_bytes.expect("declared retention limit"),
+            "transpose_tile_bytes" => CorePresence::TRANSPOSE_TILE_BYTES => selectors.gemm.transpose_tile_bytes.expect("declared transpose tile width"),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
             "gf251_route" => CorePresence::GF251_ROUTE => selectors.gemm.gf251_route as usize,
             "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
@@ -3420,6 +3448,7 @@ struct JsonGemm {
     panel_parallel_min_vector_chunks: Present<usize>,
     panel_evaluation_min_operand_bytes: Present<usize>,
     panel_workspace_retention_bytes: Present<usize>,
+    transpose_tile_bytes: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
     gf251_route: Present<u64>,
     skinny_output_route: Present<u64>,
