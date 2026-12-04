@@ -221,6 +221,31 @@ class ReferencePlan(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertIs(parser.parse_args(window.window_arguments(argv)).mode, mode)
 
+    def test_dense_list_emits_expired_driver_command_only_when_requested(self):
+        descriptors = [f"{op.value},{field},4096" for field, ops in window.DENSE[Library.NTL].items()
+                       for op in ops]
+        command = "ntl_bench --dense-cell charpoly 7 4096 --seed 12648430"
+        for flags in ([], ["--include-expired"]):
+            with self.subTest(flags=flags), patch("sys.stdout", new_callable=StringIO) as output, \
+                    patch.object(window, "resolve_image", return_value="image"), \
+                    patch.object(window, "resolve_build", return_value=window.default_build()), \
+                    patch.object(window, "bounded_read", return_value=descriptors), \
+                    patch.object(sys, "argv", ["reference-window.py", "--dense-list", "--ntl", "ntl_bench",
+                                               "--cell", "ntl:charpoly:7", *flags]):
+                self.assertEqual(window.main(), 0)
+                self.assertIn("excluded:", output.getvalue().lower())
+                lines = [line for line in output.getvalue().splitlines() if not line.startswith("#")]
+                self.assertEqual(lines, [f"{command} # excluded"] if flags else [])
+
+    def test_other_modes_reject_the_expired_listing_option(self):
+        for mode in ("--list", "--check", "--window", "--dense-window", "--all-window", "--prime-eligibility"):
+            with self.subTest(mode=mode), patch("sys.stderr", new_callable=StringIO) as output, \
+                    patch.object(sys, "argv", ["reference-window.py", mode, "--include-expired"]):
+                with self.assertRaises(SystemExit) as error:
+                    window.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("--include-expired requires --dense-list", output.getvalue())
+
     def test_unknown_tokens_are_rejected(self):
         parser = window.argument_parser()
         for token in ("unknown:invert:7", "fflas:unknown:7"):

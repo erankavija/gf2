@@ -759,15 +759,16 @@ def print_build(image, build=None):
     print("\n".join([label, *rows]), flush=True)
 
 
-def print_plan(rectangles, dense, budget, image, build=None):
+def print_plan(rectangles, dense, budget, image, build=None, *, include_expired=False):
     print_build(image, build)
     for cell in (*rectangles, *dense):
-        if cell.op is not Operation.FGEMM:
-            excluded = exclusion(cell)
-            if excluded:
-                print(f"# {cell.identity} budget_s={budget} {excluded.status.value}: "
-                      f"{excluded.description}")
-                continue
+        excluded = exclusion(cell) if cell.op is not Operation.FGEMM else None
+        if excluded:
+            print(f"# {cell.identity} budget_s={budget} {excluded.status.value}: "
+                  f"{excluded.description}")
+            if include_expired and reference_expiry(excluded):
+                print(f"{shlex.join(cell.command)} # excluded")
+            continue
         note = f" note: {cell.note.value}" if cell.note else ""
         print(f"# {cell.identity} budget_s={budget}{note}")
         print(shlex.join(cell.command))
@@ -775,6 +776,10 @@ def print_plan(rectangles, dense, budget, image, build=None):
 
 def exclusion(cell):
     return DENSE_EXCLUSIONS[cell.library].get((cell.op, cell.field, cell.shape[0]))
+
+
+def reference_expiry(excluded):
+    return excluded.status is Status.EXCLUDED and excluded.reason is DenseNote.REFERENCE_DENSE_EXPIRY
 
 
 def qualify(rust, plan, grids, budget, image):
@@ -1113,6 +1118,8 @@ def argument_parser():
     parser.add_argument("--cell", action=SelectCells, default=[],
                         help="select LIB:OP:FIELD, with comma-separated alternatives or *")
     parser.add_argument("--budget", type=int, default=30, help="outer deadline in seconds per cell")
+    parser.add_argument("--include-expired", action="store_true",
+                        help="include commands for reference expiry exclusions in --dense-list")
     parser.add_argument("--seed", type=effective_seed, help="initial dense seed (default 0xC0FFEE)")
     parser.add_argument("--image", type=image_id, help="full local ID of the pinned image")
     return parser
@@ -1133,6 +1140,8 @@ def window_arguments(argv):
 def main():
     parser = argument_parser()
     args = parser.parse_args(window_arguments(sys.argv[1:]))
+    if args.include_expired and args.mode is not Mode.DENSE_LIST:
+        parser.error("--include-expired requires --dense-list")
     if args.mode is Mode.PRIME_ELIGIBILITY:
         print_prime_eligibility()
         return
@@ -1203,12 +1212,16 @@ def main():
             parser.error(f"gf2 dense driver is not executable: {args.gf2_dense}")
         seed = DENSE_DEFAULT_SEED if args.seed is None else args.seed
         dense_plan = plan_dense(refs, seed, args.budget, image, selected, gf2=args.gf2_dense)
-        active = [cell for cell in dense_plan if not exclusion(cell)]
+        def participates(cell):
+            excluded = exclusion(cell)
+            return not excluded or args.include_expired and reference_expiry(excluded)
+
+        active = [cell for cell in dense_plan if participates(cell)]
         if any(cell.op in FULL_RANK_OPS for cell in active):
             driver = next((ref for ref in refs.values() if ref), active[0].command[0])
             args.seed_probe = args.seed_probe or str(Path(driver).resolve().with_name("dense_seed"))
             effective = iter(advance_dense_seeds(active, args.seed_probe, max(600, args.budget), image))
-            dense_plan = [cell if exclusion(cell) else next(effective) for cell in dense_plan]
+            dense_plan = [next(effective) if participates(cell) else cell for cell in dense_plan]
 
     rect_plan = []
     if rectangles:
@@ -1216,7 +1229,7 @@ def main():
         verify_criterion(args.rust, rect_plan, args.budget)
 
     if args.mode in (Mode.LIST, Mode.DENSE_LIST):
-        print_plan(rect_plan, dense_plan, args.budget, image, build)
+        print_plan(rect_plan, dense_plan, args.budget, image, build, include_expired=args.include_expired)
         return 0
 
     if rectangles:
