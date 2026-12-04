@@ -182,21 +182,23 @@ for issue in a b c; do
 done
 reject req3 'queue refusal|queue refused' "$req3"
 
-# Job a leaves the host loaded and quiets it two seconds after it exits; the
-# runner waits for that before job b starts.
-# shellcheck disable=SC2016 # the script body expands $1 when it runs
+# Job a leaves the host loaded and quiets it once the runner waits for job b,
+# and the runner starts job b only after that. The bound lies beyond the test:
+# the quiet load decides the wait.
+# shellcheck disable=SC2016 # the script body expands $1 and $2 when it runs
 printf '%s\n' '#!/usr/bin/env bash' \
   'printf "3.50 2.00 3.00 1/100 4242\n" >"$1"' \
-  '(sleep 2; printf "0.40 2.00 3.00 1/100 4242\n" >"$1") >/dev/null 2>&1 &' >"$TMP/settle.sh"
-between=$(run_window between "a\t.\t1\tbash $TMP/settle.sh $TMP/between.loadavg\nb\t.\t1\ttrue\n" 0.40)
+  '(until (( $(grep -c "load wait start" "$2") >= 2 )); do sleep 0.02; done' \
+  ' printf "0.40 2.00 3.00 1/100 4242\n" >"$1") >/dev/null 2>&1 &' >"$TMP/settle.sh"
+between=$(run_window between "a\t.\t1\tbash $TMP/settle.sh $TMP/between.loadavg $TMP/between/window.log\nb\t.\t1\ttrue\n" 0.40 86400)
 equals between 'load wait start,load wait quiet,job start issue=a,job exit issue=a,load wait start,load wait quiet,job start issue=b,job exit issue=b,' "$(lifecycle "$between")"
-expect between 'load wait start max=1\.0 bound_s=10 load=3\.50 2\.00 3\.00$' "$between"
-expect between 'load wait quiet after_s=[1-9] load=0\.40 2\.00 3\.00$' "$between"
+expect between 'load wait start max=1\.0 bound_s=86400 load=3\.50 2\.00 3\.00$' "$between"
+expect between 'load wait quiet after_s=[0-9]+ load=0\.40 2\.00 3\.00$' "$between"
 reject between 'bound passed|load_bound_passed' "$between"
 
 # A job that starts after the bound passed says so in its start line, before the command.
-stuck=$(run_window stuck "a\t.\t1\ttrue\n" 3.50 1)
-expect stuck 'load wait bound passed after_s=1 load=3\.50 2\.00 3\.00; starting anyway$' "$stuck"
+stuck=$(run_window stuck "a\t.\t1\ttrue\n" 3.50 0)
+expect stuck 'load wait bound passed after_s=[0-9]+ load=3\.50 2\.00 3\.00; starting anyway$' "$stuck"
 expect stuck 'job start issue=a key=[0-9a-f]{16} est_min=1 worktree=\. load=3\.50 2\.00 3\.00 load_bound_passed=1 command=true$' "$stuck"
 
 # A skipped job triggers no wait; the next job waits once.
@@ -333,9 +335,9 @@ PATH="$TMP/stub:$PATH" GF2_WINDOW_STATE="$TMP/signal" GF2_WINDOW_LOADAVG="$TMP/s
   CLOCK_TEST_FIXTURES="$HERE/../with-held-clock.test.sh" GF2_CLOCK_HELPER="$TMP/trace-helper" \
   GF2_WINDOW_QUEUE="$TMP/signal.queue" GF2_WINDOW_MAX_EST_MIN=0 "$HERE/run-window.sh" &
 window=$!
-wait_for_file "$TMP/ready"
+wait_for_file "$TMP/ready" "$window"
 kill -TERM "$window"
-wait_for_file "$TMP/releasing"
+wait_for_file "$TMP/releasing" "$window"
 equals signal 2 "$(head -n 1 "$TMP/clock.state")"
 touch "$TMP/continue-release"
 rc=0

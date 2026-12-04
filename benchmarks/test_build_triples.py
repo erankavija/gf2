@@ -41,9 +41,9 @@ class Run(unittest.TestCase):
                     mock.patch.object(triples, "quiet", lambda: next(loads)), \
                     mock.patch.object(triples, "CELL_WAIT", 0), \
                     mock.patch.object(time, "sleep"), \
+                    mock.patch.object(time, "time", lambda: 0), \
                     mock.patch("builtins.print") as printed:
-                rc = triples.run(tmp, tmp / "images.txt", 10, tmp / "jobs.tsv", out,
-                                 int(time.time()) + 3600)
+                rc = triples.run(tmp, tmp / "images.txt", 10, tmp / "jobs.tsv", out, 3600)
             records = [json.loads(line) for line in out.read_text().splitlines()]
             lines = [" ".join(map(str, c.args)) for c in printed.call_args_list]
         return rc, records, lines

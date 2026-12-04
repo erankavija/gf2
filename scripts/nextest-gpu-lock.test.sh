@@ -32,29 +32,47 @@ rc=0
 "$WRAP" bash -c 'exit 7' || rc=$?
 [[ "$rc" == 7 ]] || fail "exit status 7 became $rc"
 
+# Every handover waits on an event; cargo-ci bounds the step.
+await() { until eval "$1"; do sleep 0.02; done; }
+
 # --- 3. A contended test waits, then runs once the holder releases ---------
-flock "$GF2_GPU_LOCK" sleep 1 &
+# shellcheck disable=SC2016 # expanded by the holding shell
+flock "$GF2_GPU_LOCK" bash -c 'touch "$1/held"; until [[ -e $1/release ]]; do sleep 0.02; done' _ "$TMP" &
 HOLDER=$!
-sleep 0.2
-start=$SECONDS
-out=$("$WRAP" bash -c "echo ran" 2>"$TMP/err4")
-[[ "$out" == ran ]] || fail "contended test did not run after release: $out"
+# shellcheck disable=SC2016 # await evaluates its condition
+await '[[ -e $TMP/held ]]'
+# shellcheck disable=SC2016 # expanded by the wrapped shell
+"$WRAP" bash -c '[[ -e $1/release ]] && echo ran-after-release' _ "$TMP" >"$TMP/out4" 2>"$TMP/err4" &
+contended=$!
+# shellcheck disable=SC2016 # await evaluates its condition
+await 'grep -qF "waiting for" "$TMP/err4" || ! kill -0 "$contended" 2>/dev/null'
 grep -qF "waiting for the host-wide GPU lock $GF2_GPU_LOCK" "$TMP/err4" ||
-  fail "contended test did not name the lock it waits for: $(cat "$TMP/err4")"
+  fail "contended test did not wait naming the lock: $(cat "$TMP/out4" "$TMP/err4")"
+touch "$TMP/release"
 wait "$HOLDER"
 HOLDER=
-(( SECONDS - start <= 5 )) || fail "contended test waited past the holder's release"
+rc=0
+wait "$contended" || rc=$?
+[[ "$rc" == 0 && "$(cat "$TMP/out4")" == ran-after-release ]] ||
+  fail "contended test did not run once the holder released: rc=$rc $(cat "$TMP/out4" "$TMP/err4")"
 
 # --- 4. A test terminated while waiting fails naming the lock --------------
 # nextest ends a test that exceeds its budget with SIGTERM to its process group.
-flock "$GF2_GPU_LOCK" sleep 30 &
+# shellcheck disable=SC2016 # expanded by the holding shell
+flock "$GF2_GPU_LOCK" bash -c 'touch "$1/held5"; exec sleep 30' _ "$TMP" &
 HOLDER=$!
-sleep 0.2
+# shellcheck disable=SC2016 # await evaluates its condition
+await '[[ -e $TMP/held5 ]]'
 # shellcheck disable=SC2016 # expanded by the setsid shell
-setsid bash -c 'echo $$ >"$1/pgid"; exec "$2" bash -c "echo ran"' \
+setsid bash -c 'echo $$ >"$1/pgid.tmp"; mv "$1/pgid.tmp" "$1/pgid"; exec "$2" bash -c "echo ran"' \
   _ "$TMP" "$WRAP" >"$TMP/out5" 2>"$TMP/err5" &
 waiter=$!
-sleep 0.5
+# shellcheck disable=SC2016 # await evaluates its condition
+await '[[ -e $TMP/pgid ]] || ! kill -0 "$waiter" 2>/dev/null'
+# The wrapper starts its background flock after installing the TERM trap.
+# shellcheck disable=SC2016 # await evaluates its condition
+await 'pgrep -g "$(cat "$TMP/pgid")" -x flock >/dev/null || ! kill -0 "$waiter" 2>/dev/null'
+kill -0 "$waiter" 2>/dev/null || fail "test ran or exited without waiting: $(cat "$TMP/out5" "$TMP/err5")"
 kill -TERM -- "-$(cat "$TMP/pgid")"
 rc=0
 wait "$waiter" || rc=$?

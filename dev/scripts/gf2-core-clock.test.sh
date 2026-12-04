@@ -37,7 +37,7 @@ test ! -e "$state"
 
 bash -c '"$1" hold && touch "$2" && exec sleep 60' _ "$helper" "$TMP/ready" &
 holder=$!
-wait_for_file "$TMP/ready"
+wait_for_file "$TMP/ready" "$holder"
 kill -KILL "$holder"
 wait "$holder" 2>/dev/null || true
 test "$(head -n 1 "$state")" = 1

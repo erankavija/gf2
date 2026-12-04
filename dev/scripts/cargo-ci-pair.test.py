@@ -35,7 +35,7 @@ if mode in ("interrupt", "ignore_child", "ignore_descendant", "separate_group"):
     child = subprocess.Popen(["sleep", "600"], process_group=0 if mode == "separate_group" else None)
     def stop(signum, frame):
         if mode == "interrupt":
-            child.wait(timeout=5)
+            child.wait()
         pathlib.Path(os.environ["PAIR_STOPPED"]).write_text("stopped")
         raise SystemExit(128 + signum)
     if mode != "ignore_child":
@@ -94,7 +94,7 @@ class PairTest(unittest.TestCase):
 
     def run_pair(self, **env):
         return subprocess.run(self.command(), cwd=self.repo, env=dict(self.env, **env),
-                              capture_output=True, text=True, timeout=15)
+                              capture_output=True, text=True)
 
     def assert_removed(self):
         trees = [line for line in self.git("worktree", "list", "--porcelain").splitlines()
@@ -186,10 +186,12 @@ class PairTest(unittest.TestCase):
         unrelated = subprocess.Popen(["sleep", "600"])
         pids = []
         try:
-            self.assertTrue(select.select([fd], [], [], 10)[0], "stub never started")
+            # The stub reports its PIDs or the harness exits; cargo-ci bounds the step.
+            while not select.select([fd], [], [], 0.05)[0]:
+                self.assertIsNone(process.poll(), "the harness exited before the stub started")
             pids = [int(pid) for pid in os.read(fd, 1024).split()]
             process.send_signal(signum)
-            process.communicate(timeout=10)
+            process.communicate()
             self.assertEqual(process.returncode, 128 + signum)
             if mode != "ignore_child":
                 self.assertTrue(stopped.exists(), "CI command did not handle TERM")
@@ -204,7 +206,7 @@ class PairTest(unittest.TestCase):
             self.assertTrue(list(self.out.rglob("step.log")), "interrupted step log lost")
         finally:
             unrelated.terminate()
-            unrelated.wait(timeout=5)
+            unrelated.wait()
             for pid in pids:
                 try:
                     os.kill(pid, signal.SIGKILL)
@@ -212,7 +214,7 @@ class PairTest(unittest.TestCase):
                     pass
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
-            process.communicate(timeout=5)
+            process.communicate()
 
 
 if __name__ == "__main__":
