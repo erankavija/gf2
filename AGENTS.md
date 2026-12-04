@@ -31,6 +31,7 @@ results. Optimization never relaxes mathematical or standards conformance.
 - For focused work, keep the `ci-test` profile and select a package or test
   expression, for example
   `cargo nextest run -p gf2-core --cargo-profile ci-test --profile ci`.
+- `scripts/scalar-lane-tests.sh --list-selection` shows the dispatch unit modules and integration targets selected from source for the build without `simd`.
 - Build benchmarks under `--release`; `ci-test` disables LTO to shorten test compile time.
 - Check formatting with `cargo fmt --all -- --check` and lint with
   `cargo clippy --workspace --all-targets $(./scripts/cargo-features.sh) --features tuning-profile -- -D warnings`.
