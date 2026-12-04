@@ -850,11 +850,13 @@ fn update_right<F: FiniteField, O: ObservationPolicy>(
     let zero = a.get(row_off, pivots[0]).zero_like();
     let one = zero.one_like();
     block.refill(r, r, zero);
+    let view = a.as_view();
     for i in 0..r {
-        block.set(i, i, one.clone());
-        for (j, &col) in pivots[..i].iter().enumerate() {
-            block.set(i, j, a.get(row_off + i, col));
+        let (src, dst) = (view.row_slice(row_off + i), block.row_mut(i));
+        for (cell, &col) in dst.iter_mut().zip(&pivots[..i]) {
+            *cell = src[col].clone();
         }
+        dst[i] = one.clone();
     }
     trsm_lower_with_product::<F, O>(
         block.submat(.., ..),
@@ -894,8 +896,9 @@ fn materialise_block_at_cols<F: FiniteField>(
     let zero = a.get(row_off, pivot_cols[0]).zero_like();
     out.refill(rows, cols, zero);
     for i in 0..rows {
-        for (j, &pcj) in pivot_cols.iter().enumerate() {
-            out.set(i, j, a.get(row_off + i, pcj));
+        let src = a.row_slice(row_off + i);
+        for (cell, &pcj) in out.row_mut(i).iter_mut().zip(pivot_cols) {
+            *cell = src[pcj].clone();
         }
     }
 }
@@ -919,18 +922,17 @@ fn split_compact<F: FiniteField>(
     let zero = working.get(0, 0).zero_like();
     let one = zero.one_like();
     e.refill(rank, n, zero.clone());
-    for (i, &pci) in pivot_cols.iter().enumerate().take(rank) {
-        for j in pci..n {
-            e.set(i, j, working.get(i, j));
-        }
+    for (i, &pci) in pivot_cols.iter().enumerate() {
+        e.row_mut(i)[pci..].clone_from_slice(&working.row(i)[pci..]);
     }
     l.refill(m, rank, zero);
-    for k in 0..rank {
-        l.set(k, k, one.clone());
-    }
-    for (j, &pcj) in pivot_cols.iter().enumerate().take(rank) {
-        for i in (j + 1)..m {
-            l.set(i, j, working.get(i, pcj));
+    for i in 0..m {
+        let (src, dst) = (working.row(i), l.row_mut(i));
+        for (cell, &pcj) in dst.iter_mut().zip(pivot_cols).take(i) {
+            *cell = src[pcj].clone();
+        }
+        if i < rank {
+            dst[i] = one.clone();
         }
     }
 }

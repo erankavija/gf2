@@ -729,10 +729,10 @@ impl<F: FiniteField> FieldMatrix<F> {
         data.clear();
         data.reserve_exact(self.data.len());
         if !self.is_empty() {
+            // A strided column iterator drops the per-element source bounds check.
+            let source = self.data.as_slice();
             for c in 0..self.cols {
-                for r in 0..self.rows {
-                    data.push(self.data.get(r * self.cols + c).clone());
-                }
+                data.extend(source[c..].iter().step_by(self.cols).cloned());
             }
         }
         Self::from_raw_parts(self.cols, self.rows, data.into())
@@ -2329,7 +2329,7 @@ fn packed_sub_product<F: FiniteField>(
 
     let sample = &a.row_slice(0)[0];
     with_coordinates!(coordinates(sample)?, |codec| packed_sub_product_with(
-        a, b, out, codec
+        a, b, out, logs, codec
     ))
 }
 
@@ -2338,6 +2338,7 @@ fn packed_sub_product_with<F: FiniteField>(
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
+    logs: &mut [Vec<u32>; 2],
     codec: impl super::packed_powers::PowerCoordinates<F>,
 ) -> Option<()> {
     let sample = &a.row_slice(0)[0];
@@ -2350,19 +2351,27 @@ fn packed_sub_product_with<F: FiniteField>(
     ) {
         return None;
     }
-    let [left, right] = logs;
-    left.clear();
-    left.reserve(a.rows() * k);
-    for row in 0..a.rows() {
-        for x in a.row_slice(row) {
-            left.push(codec.log(&tables, x)?);
+    // Local vectors keep their lengths in registers across the pushes.
+    let [mut left, mut right] = std::mem::take(logs);
+    let logged = (|| {
+        left.clear();
+        left.reserve(a.rows() * k);
+        for row in 0..a.rows() {
+            for x in a.row_slice(row) {
+                left.push(codec.log(&tables, x)?);
+            }
         }
-    }
-    right.resize(b.cols() * k, 0);
-    for row in 0..k {
-        for (col, x) in b.row_slice(row).iter().enumerate() {
-            right[col * k + row] = codec.log(&tables, x)?;
+        right.resize(b.cols() * k, 0);
+        for row in 0..k {
+            for (col, x) in b.row_slice(row).iter().enumerate() {
+                right[col * k + row] = codec.log(&tables, x)?;
+            }
         }
+        Some(())
+    })();
+    if logged.is_none() {
+        *logs = [left, right];
+        return None;
     }
     for (i, row) in left.chunks_exact(k).enumerate() {
         for (j, col) in right.chunks_exact(k).enumerate() {
@@ -2374,6 +2383,7 @@ fn packed_sub_product_with<F: FiniteField>(
             );
         }
     }
+    *logs = [left, right];
     Some(())
 }
 

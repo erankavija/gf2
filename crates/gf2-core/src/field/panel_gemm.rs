@@ -958,10 +958,12 @@ fn panel_gemm_with_observations<
             &mut workspace.coefficients
         }
     };
+    // A local cell keeps its length and pointer in registers across the
+    // per-cell loop; through the workspace reference each push reloads them.
+    let mut cell = std::mem::take(&mut workspace.cell);
     if signed.is_some() {
-        scatter_owned(&template, &coefficients[..d], &mut workspace.cell, out);
+        scatter_owned(&template, &coefficients[..d], &mut cell, out);
     } else {
-        let cell = &mut workspace.cell;
         for i in 0..m {
             for j in 0..n {
                 cell.clear();
@@ -970,12 +972,13 @@ fn panel_gemm_with_observations<
                         .iter()
                         .map(|c| c.as_data_slice()[i * n + j].clone()),
                 );
-                let product = F::from_coefficients_unchecked(&template, cell);
+                let product = F::from_coefficients_unchecked(&template, &cell);
                 let v = alpha.clone() * product + beta.clone() * out.get(i, j);
                 out.set(i, j, v);
             }
         }
     }
+    workspace.cell = cell;
     #[cfg(any(test, feature = "test-support"))]
     if record_observations {
         *LAST_PANEL.lock().unwrap() = Some(PanelRoute::Panels {
