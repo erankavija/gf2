@@ -2,6 +2,7 @@
 
 pub mod batch_ops;
 pub mod charpoly;
+pub(crate) mod coordinates;
 pub mod expr;
 pub mod extension;
 pub mod extension_wiedemann;
@@ -32,6 +33,9 @@ pub use batch_ops::{
     batch_inverse, batch_inverse_in_place, batch_inverse_skip_zeros,
     batch_inverse_skip_zeros_in_place, batch_inverse_with_scratch,
 };
+#[cfg(not(verify_lean))]
+pub use coordinates::ResolvedCoordinates;
+pub use coordinates::{CoordinateLayout, PresentationCoordinates};
 pub use extension::{
     convert_element, convert_into_const, Basis, BinaryPrimeExt, CertificateBasis, ConstExt,
     ConstSimpleExtension, ElementRepr, ExtensionCertificate, FactorWitness, FieldError,

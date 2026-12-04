@@ -4,7 +4,9 @@ use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::FieldVec;
-use gf2_core::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
+use gf2_core::field::{
+    ConstField, CoordinateLayout, FieldPoly, FiniteField, FiniteFieldExt, PresentationCoordinates,
+};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
@@ -37,24 +39,29 @@ fn element<F: FieldIdentity>(zero: &F, mut index: u64) -> F {
 
 fn coordinate_conformance<F: FieldIdentity>(zero: &F, fixed: bool) {
     let id = zero.field_id();
-    let codec = zero.small_field_coordinates();
-    assert_eq!(codec.is_some(), id.order().is_some_and(|q| q <= 1 << 16));
+    let codec = zero.presentation_coordinates().unwrap();
+    assert_eq!(codec.field_id(), id);
+    assert_eq!(
+        codec.admits_packed_powers() && codec.layout() == CoordinateLayout::FixedPrimeQuotient,
+        fixed
+    );
     let bits = u64::BITS as usize / id.degree();
     let mask = u64::MAX >> (u64::BITS as usize - bits);
-    let fixed_codec = zero.fixed_packed_coordinates(|sum, i| ((sum >> (i * bits)) & mask) as u32);
-    assert_eq!(fixed_codec.is_some(), fixed, "{id:?}");
-    if let Some((presentation, mut encode, decode)) = codec {
-        assert_eq!(presentation, id);
+    if codec.small_order().is_some() {
         let mut digits = Vec::new();
         let mut rebuilt = zero.clone();
         for i in 0..id.order().unwrap() as u64 {
             let value = element(zero, i);
-            assert_eq!(encode(&value), Some(i as u16));
+            assert_eq!(codec.encode_u16_unchecked(&value), Some(i as u16));
             value.write_prime_coords(&mut digits);
-            decode(&mut rebuilt, &digits);
+            codec.decode(&mut rebuilt, &digits);
             assert_eq!(rebuilt, value);
-            if let Some((encode_fixed, decode_fixed)) = &fixed_codec {
-                assert_eq!(encode_fixed(&value), i as u16);
+            if fixed {
+                let decode_fixed = |sum| {
+                    let mut x = zero.clone();
+                    codec.decode_residues(&mut x, |i| (sum >> (i * bits)) & mask);
+                    x
+                };
                 let pack = |lift| {
                     digits.iter().enumerate().fold(0, |sum, (i, &digit)| {
                         let lane = if lift {

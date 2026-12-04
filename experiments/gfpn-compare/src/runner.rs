@@ -7,7 +7,7 @@ use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::panel_gemm::{
     panel_route, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
 };
-use gf2_core::field::{ConstField, FieldIdentity, Permutation};
+use gf2_core::field::{ConstField, FieldIdentity, Permutation, PresentationCoordinates};
 use serde::{Deserialize, Serialize};
 
 use crate::fixture::load;
@@ -73,7 +73,10 @@ impl Routes {
             }
         });
         // These fields exceed the packed codec's order limit.
-        let packed_power_table = witness.small_field_coordinates().is_none().then_some(false);
+        let packed_power_table = (!witness
+            .presentation_coordinates()
+            .is_some_and(|codec| codec.admits_packed_powers()))
+        .then_some(false);
         Self {
             panel,
             packed_power_table,

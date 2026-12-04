@@ -1,6 +1,8 @@
 //! Logarithms and packed prime-coordinate powers shared by extension-field products.
 
-use crate::field::{FieldId, FiniteField};
+#[cfg(not(verify_lean))]
+use crate::field::ResolvedCoordinates;
+use crate::field::{FieldId, FiniteField, PresentationCoordinates};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -8,6 +10,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 thread_local! { pub(super) static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 pub(super) struct PackedPowers {
+    /// Discrete log by radix code. Zero's entry has two forms: `zero_log()` itself
+    /// when it fits `u16` (q ≤ 32,769), so a batch encoder reads every entry as a
+    /// log without a sentinel test (in one count, about five fewer instructions per
+    /// encoded right-hand-side element of a sparse matvec), and `u16::MAX` above
+    /// that. Read entries through [`Self::log`] or [`Self::direct_logs`], which
+    /// hide the form.
     logs: Vec<u16>,
     powers: Vec<u64>,
     pub(super) lanes: PackedLanes,
@@ -46,13 +54,12 @@ impl PackedPowers {
     }
 
     fn for_field<F: FiniteField>(
-        id: FieldId,
+        coordinates: &impl PresentationCoordinates<F>,
         witness: &F,
         budget: usize,
-        encode: &mut impl FnMut(&F) -> Option<u16>,
-        decode: &impl Fn(&mut F, &[u64]),
     ) -> Option<Arc<Self>> {
         static CACHE: OnceLock<Mutex<HashMap<FieldId, Arc<PackedPowers>>>> = OnceLock::new();
+        let id = coordinates.field_id();
         let degree = id.degree();
         let q = usize::try_from(id.order()?).ok()?;
         if !(2..=16).contains(&degree) || q > 1 << 16 {
@@ -83,13 +90,18 @@ impl PackedPowers {
                     q,
                     |code| {
                         let mut v = witness.zero_like();
-                        decode(&mut v, &digits(code)[..degree]);
+                        coordinates.decode(&mut v, &digits(code)[..degree]);
                         v
                     },
-                    |x| encode(x).expect("generator walk stays in one field"),
+                    |x| {
+                        coordinates
+                            .encode_u16_unchecked(x)
+                            .expect("generator walk stays in one field")
+                    },
                     |a, b| a * b,
                 )?;
-                logs[0] = u16::MAX;
+                // Zero's log is the last power slot, 2·period − 1, when it fits u16.
+                logs[0] = u16::try_from(2 * period - 1).unwrap_or(u16::MAX);
                 let mut powers = Vec::with_capacity(2 * period);
                 powers.extend(exponents.into_iter().map(|code| {
                     digits(code)[..degree]
@@ -150,6 +162,13 @@ impl PackedPowers {
         (self.powers.len() - 1) as u32
     }
 
+    /// The log table when every entry, zero's included, is the log itself.
+    #[cfg(not(verify_lean))]
+    #[inline]
+    pub(super) fn direct_logs(&self) -> Option<&[u16]> {
+        (self.zero_log() <= u32::from(u16::MAX)).then_some(&self.logs)
+    }
+
     #[inline]
     pub(super) fn log(&self, code: u16) -> u32 {
         let log = self.logs[usize::from(code)];
@@ -206,54 +225,107 @@ impl PackedPowers {
 }
 
 pub(super) trait PowerCoordinates<F> {
-    /// The field order, when it fits `usize`.
-    fn order(&self) -> Option<usize>;
-    fn tables(&mut self) -> Option<Arc<PackedPowers>>;
-    fn log(&mut self, tables: &PackedPowers, value: &F) -> Option<u32>;
+    fn presentation(&self) -> &impl PresentationCoordinates<F>;
+    fn tables(&self) -> Option<Arc<PackedPowers>>;
+    fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32>;
+    #[cfg(not(verify_lean))]
+    fn logs(&self, tables: &PackedPowers, values: &[F]) -> Option<Vec<u32>> {
+        fn collect<F>(values: &[F], log: impl Fn(&F) -> Option<u32>) -> Option<Vec<u32>> {
+            // Mapping the exact-length slice fills the allocation in a single pass.
+            let mut compatible = true;
+            let logs = values
+                .iter()
+                .map(|v| {
+                    log(v).unwrap_or_else(|| {
+                        compatible = false;
+                        0
+                    })
+                })
+                .collect();
+            compatible.then_some(logs)
+        }
+        let codec = self.presentation();
+        if let Some(direct) = tables.direct_logs() {
+            collect(values, |v| {
+                Some(u32::from(
+                    direct[usize::from(codec.encode_u16_unchecked(v)?)],
+                ))
+            })
+        } else {
+            collect(values, |v| self.log(tables, v))
+        }
+    }
+
+    #[cfg(not(verify_lean))]
+    fn fixed_element(&self, sum: u64, lanes: PackedLanes) -> F;
     fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F;
 }
 
 #[cfg(not(verify_lean))]
-pub(super) fn coordinates<F: FiniteField>(witness: &F) -> Option<impl PowerCoordinates<F> + '_> {
-    // Prime fields keep their native products; their codec serves extension bases.
-    if witness.extension_degree() == 1 {
+pub(super) fn coordinates<F: FiniteField>(
+    witness: &F,
+) -> Option<ResolvedCoordinates<impl PowerCoordinates<F> + '_, impl PowerCoordinates<F> + '_>> {
+    let presentation = witness.presentation_coordinates()?;
+    if !presentation.admits_packed_powers() {
         return None;
     }
-    let (id, encode, decode) = witness.small_field_coordinates()?;
-    Some(Coordinates {
-        witness,
-        id,
-        encode,
-        decode,
+    Some(match presentation.resolve() {
+        ResolvedCoordinates::Direct(presentation) => ResolvedCoordinates::Direct(Coordinates {
+            witness,
+            presentation,
+        }),
+        ResolvedCoordinates::FromIdentity(presentation) => {
+            ResolvedCoordinates::FromIdentity(Coordinates {
+                witness,
+                presentation,
+            })
+        }
     })
 }
 
-struct Coordinates<'a, F, E, D> {
-    witness: &'a F,
-    id: FieldId,
-    encode: E,
-    decode: D,
+// The two concrete converter types share a loop body. Match outside the loop.
+#[cfg(not(verify_lean))]
+macro_rules! with_coordinates {
+    ($choice:expr, |$codec:ident| $body:expr) => {
+        match $choice {
+            $crate::field::ResolvedCoordinates::Direct($codec) => $body,
+            $crate::field::ResolvedCoordinates::FromIdentity($codec) => $body,
+        }
+    };
 }
 
-impl<F: FiniteField, E: FnMut(&F) -> Option<u16>, D: Fn(&mut F, &[u64])> PowerCoordinates<F>
-    for Coordinates<'_, F, E, D>
-{
-    fn order(&self) -> Option<usize> {
-        usize::try_from(self.id.order()?).ok()
+#[cfg(not(verify_lean))]
+pub(super) use with_coordinates;
+
+struct Coordinates<'a, F, C> {
+    witness: &'a F,
+    presentation: C,
+}
+
+impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coordinates<'_, F, C> {
+    fn presentation(&self) -> &impl PresentationCoordinates<F> {
+        &self.presentation
     }
 
-    fn tables(&mut self) -> Option<Arc<PackedPowers>> {
+    fn tables(&self) -> Option<Arc<PackedPowers>> {
         PackedPowers::for_field(
-            self.id.clone(),
+            &self.presentation,
             self.witness,
             crate::tuning::active().extension_field().log_table_bytes(),
-            &mut self.encode,
-            &self.decode,
         )
     }
 
-    fn log(&mut self, tables: &PackedPowers, value: &F) -> Option<u32> {
-        Some(tables.log((self.encode)(value)?))
+    fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32> {
+        Some(tables.log(self.presentation.encode_u16_unchecked(value)?))
+    }
+
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn fixed_element(&self, sum: u64, lanes: PackedLanes) -> F {
+        let mut result = self.witness.zero_like();
+        self.presentation
+            .decode_residues(&mut result, |i| u64::from(lanes.lane_sum(sum, i)));
+        result
     }
 
     fn element(&self, tables: &PackedPowers, sum: u64, lanes: PackedLanes) -> F {
@@ -261,7 +333,7 @@ impl<F: FiniteField, E: FnMut(&F) -> Option<u16>, D: Fn(&mut F, &[u64])> PowerCo
         let digits = &mut digits[..lanes.degree];
         tables.unpack(sum, lanes, digits);
         let mut result = self.witness.zero_like();
-        (self.decode)(&mut result, digits);
+        self.presentation.decode(&mut result, digits);
         result
     }
 }
@@ -274,21 +346,62 @@ mod tests {
     fn cache_budget_includes_the_zero_slot_and_second_period() {
         use crate::gfpn::quotient::Gf9;
         let one = Gf9::one();
-        let (id, mut encode, decode) = one.small_field_coordinates().unwrap();
+        let coordinates = one.presentation_coordinates().unwrap();
         let bytes = 9 * size_of::<u16>() + 2 * 8 * size_of::<u64>();
         for (budget, fits) in [(bytes, true), (bytes - 1, false)] {
             assert_eq!(
-                PackedPowers::for_field(id.clone(), &one, budget, &mut encode, &decode).is_some(),
+                PackedPowers::for_field(&coordinates, &one, budget).is_some(),
                 fits
             );
         }
     }
 
     #[test]
+    fn zero_log_form_switches_where_it_leaves_u16() {
+        use crate::gfp::Fp;
+        use crate::gfpn::{ExtConfig, QuadraticExt};
+        // q = 181² keeps 2·period − 1 = 65,519 in u16; q = 191² needs 72,959.
+        struct Below;
+        impl ExtConfig for Below {
+            type BaseField = Fp<181>;
+            const NON_RESIDUE: Fp<181> = Fp::<181>::new(2);
+        }
+        struct Above;
+        impl ExtConfig for Above {
+            type BaseField = Fp<191>;
+            const NON_RESIDUE: Fp<191> = Fp::<191>::new(190);
+        }
+        fn check<C: ExtConfig>(direct: bool)
+        where
+            QuadraticExt<C>: FiniteField + ConstField,
+        {
+            let one = QuadraticExt::<C>::one();
+            let codec = coordinates(&one).unwrap();
+            with_coordinates!(codec, |codec| {
+                let tables =
+                    PackedPowers::for_field(codec.presentation(), &one, usize::MAX).unwrap();
+                assert_eq!(tables.direct_logs().is_some(), direct);
+                let zero = one.zero_like();
+                let values = [zero, one, zero, one + one];
+                let batch = codec.logs(&tables, &values).unwrap();
+                for (value, log) in values.iter().zip(batch) {
+                    assert_eq!(codec.log(&tables, value), Some(log));
+                }
+                assert_eq!(
+                    codec.log(&tables, &one.zero_like()),
+                    Some(tables.zero_log())
+                );
+            });
+        }
+        check::<Below>(true);
+        check::<Above>(false);
+    }
+
+    #[test]
     fn prime_fields_take_no_table_coordinates() {
         use crate::gfp::Fp;
         let zero = Fp::<3>::zero();
-        assert!(zero.small_field_coordinates().is_some());
+        assert!(zero.presentation_coordinates().is_some());
         assert!(coordinates(&zero).is_none());
     }
 
@@ -297,11 +410,20 @@ mod tests {
         use crate::gfp::Fp;
 
         fn check<const P: u64>() {
-            let (prime, encode, decode) = Fp::<P>::small_prime_coordinates().unwrap();
-            assert_eq!(u64::from(prime), P);
+            let zero = Fp::<P>::zero();
+            let codec = zero.presentation_coordinates().unwrap();
+            let decode = |digit: u32| {
+                let mut value = zero;
+                codec.decode_residues(&mut value, |_| u64::from(digit));
+                value
+            };
+            assert_eq!(codec.characteristic(), P);
             for reduced in 0..P {
                 let value = Fp::<P>::new(reduced);
-                assert_eq!(u64::from(encode(&value)), value.value());
+                assert_eq!(
+                    u64::from(codec.encode_u16_unchecked(&value).unwrap()),
+                    value.value()
+                );
                 assert_eq!(decode(reduced as u32), value);
             }
             for degree in (2..=16).take_while(|&d| P.checked_pow(d).is_some_and(|q| q <= 1 << 16)) {
@@ -331,7 +453,6 @@ mod tests {
             89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179,
             181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251,
         );
-        assert!(Fp::<257>::small_prime_coordinates().is_none());
     }
 
     #[test]

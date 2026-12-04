@@ -1199,6 +1199,17 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     // XOR addition never overflows, so Wide = Self is correct for binary fields.
     type Wide = Self;
 
+    #[cfg(not(verify_lean))]
+    fn presentation_coordinates(
+        &self,
+    ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {
+        Some(crate::field::coordinates::BinaryCoordinates {
+            witness: self,
+            compatible: |a: &Self, b: &Self| a.same_field(b),
+            index: |v: &Self| v.value().as_u64_truncated() as u16,
+        })
+    }
+
     fn characteristic(&self) -> u64 {
         2
     }

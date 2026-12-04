@@ -220,7 +220,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithDivShared0FpFp (P : Std.U64) :
   P)
 
 /-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 351:0-351:40
+    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 409:0-409:40
     Name pattern: [gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>] -/
 @[reducible, rust_trait_impl
   "gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>"]

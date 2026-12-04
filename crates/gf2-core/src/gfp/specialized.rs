@@ -551,6 +551,14 @@ impl FiniteField for GoldilocksFp {
     type Characteristic = u64;
     type Wide = u128;
 
+    #[cfg(not(verify_lean))]
+    fn presentation_coordinates(
+        &self,
+    ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {
+        // The characteristic exceeds the range of FieldId::prime.
+        None::<std::convert::Infallible>
+    }
+
     #[inline]
     fn characteristic(&self) -> u64 {
         GOLDILOCKS_PRIME
