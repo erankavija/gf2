@@ -161,15 +161,15 @@ fn install_bound(bound: usize) {
     .unwrap();
 }
 
-fn on_serial_worker(test: impl FnOnce() + Send) {
+fn on_serial_worker<R: Send>(test: impl FnOnce() -> R + Send) -> R {
     #[cfg(feature = "parallel")]
-    rayon::ThreadPoolBuilder::new()
+    return rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
         .unwrap()
         .install(test);
     #[cfg(not(feature = "parallel"))]
-    test();
+    test()
 }
 
 // Checking out the prime base removes its panels from the idle total.
@@ -257,12 +257,12 @@ fn aggregate_cap() {
     assert!(count(release_thread_scratch).1.is_zero());
 }
 
-// An order-256 cubic solve: its three elimination temporaries fit the bound
-// below, its elimination and panel parts together do not.
+// An order-256 cubic solve keeps an elimination part, charged first, and a
+// panel part for its `Fp<251>` Schur products.
 const SOLVE_ORDER: usize = 256;
 type Cubic251 = ConstQuotient<3, Gf251Cubic>;
 const SOLVE_MATRIX: usize = SOLVE_ORDER * SOLVE_ORDER * size_of::<Cubic251>();
-const PARTIAL_BOUND: usize = 3 * SOLVE_MATRIX + SOLVE_MATRIX / 2;
+const BOUND_VAR: &str = "GF2_PARTIAL_FIT_BOUND";
 
 fn cubic_solve() -> impl Fn() -> gf2_core::field::FieldVec<Cubic251> {
     let a = FieldMatrix::<Cubic251>::identity(SOLVE_ORDER);
@@ -270,36 +270,75 @@ fn cubic_solve() -> impl Fn() -> gf2_core::field::FieldVec<Cubic251> {
     move || a.solve(&rhs).unwrap()
 }
 
-fn solve_parts_exceed_partial_bound() {
-    install_bound(usize::MAX);
-    on_serial_worker(|| {
-        let solve = cubic_solve();
+/// The idle elimination and panel charges after `calls` solves.
+fn solve_parts(calls: usize) -> (usize, usize) {
+    let solve = cubic_solve();
+    for _ in 0..calls {
         solve();
-        assert!(retained_thread_scratch_bytes() > PARTIAL_BOUND);
-    });
+    }
+    let total = retained_thread_scratch_bytes();
+    // Checking out the panel part leaves the elimination part idle.
+    let elimination = Fp::<251>::with_panel_workspace(|_| retained_thread_scratch_bytes());
+    (elimination, total - elimination)
 }
 
-// The panel part, released on every return, is requested again; the three
-// elimination temporaries are not.
-fn elimination_part_retained_alone() {
-    install_bound(PARTIAL_BOUND);
+// Without a bound, measures both parts and reruns this case in fresh
+// processes at the bounds around the elimination and joint charges.
+fn partial_fit_boundaries(module: &str) {
+    let Ok(bound) = std::env::var(BOUND_VAR) else {
+        install_bound(usize::MAX);
+        let (elimination, panels) = on_serial_worker(|| solve_parts(2));
+        assert!(elimination >= 3 * SOLVE_MATRIX && panels > 0);
+        let joint = elimination + panels;
+        for bound in [joint, joint - 1, elimination, elimination - 1] {
+            let case = support::FreshProcessCase::named("partial_fit_at_the_part_boundaries");
+            support::fresh_tuning_process_with_env(
+                case.unwrap(),
+                module,
+                &[
+                    (BOUND_VAR, bound.to_string()),
+                    ("GF2_PARTIAL_FIT_PARTS", format!("{elimination} {panels}")),
+                ],
+            )
+            .unwrap_or_else(|error| panic!("bound {bound}: {error}"));
+        }
+        return;
+    };
+    let bound: usize = bound.parse().unwrap();
+    let parts = std::env::var("GF2_PARTIAL_FIT_PARTS").unwrap();
+    let (elimination, panels) = parts.split_once(' ').unwrap();
+    let (elimination, panels): (usize, usize) =
+        (elimination.parse().unwrap(), panels.parse().unwrap());
+    let keep_elimination = elimination <= bound;
+    let left = if keep_elimination {
+        bound - elimination
+    } else {
+        bound
+    };
+    let expected = (
+        if keep_elimination { elimination } else { 0 },
+        if panels <= left { panels } else { 0 },
+    );
+    install_bound(bound);
     on_serial_worker(|| {
         let solve = cubic_solve();
+        // A first call settles one-time state; the counted cold call then
+        // differs from a warm one only by what the thread retained.
+        solve();
         release_thread_scratch();
         let (cold, cold_requests) = count(&solve);
         for _ in 0..2 {
             let (warm, warm_requests) = count(&solve);
             assert_eq!(cold, warm);
-            assert!(
+            // A kept elimination part spares its three factorization temporaries.
+            assert_eq!(
                 cold_requests.bytes >= warm_requests.bytes + 3 * SOLVE_MATRIX as u64,
-                "cold {cold_requests:?}, warm {warm_requests:?}"
+                keep_elimination,
+                "bound {bound}, cold {cold_requests:?}, warm {warm_requests:?}"
             );
-            let idle = retained_thread_scratch_bytes();
-            assert!(
-                (3 * SOLVE_MATRIX..=PARTIAL_BOUND).contains(&idle),
-                "idle {idle}"
-            );
+            assert!(retained_thread_scratch_bytes() <= bound);
         }
+        assert_eq!(solve_parts(0), expected, "bound {bound}");
     });
 }
 
@@ -329,13 +368,9 @@ support::fresh_tuning_test!(
     {
         elimination_cells();
     },
-    solve_parts_together_exceed_the_partial_bound,
+    partial_fit_at_the_part_boundaries,
     {
-        solve_parts_exceed_partial_bound();
-    },
-    fitting_elimination_part_is_kept_without_the_panel_part,
-    {
-        elimination_part_retained_alone();
+        partial_fit_boundaries(module_path!());
     },
     fitting_serial_temporaries_allocate_once,
     {
