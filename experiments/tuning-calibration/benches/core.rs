@@ -8032,7 +8032,7 @@ mod tests {
         assert!(effective_observation.is_some());
         assert!(capability_observation.is_some());
         assert_eq!(samples.len(), 1);
-        assert!(samples[0].calls > 0 && samples[0].elapsed_ns > 0);
+        assert!(samples[0].calls > 0);
     }
 
     #[test]

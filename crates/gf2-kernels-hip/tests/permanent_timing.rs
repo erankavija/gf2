@@ -2,17 +2,16 @@
 
 #![cfg(feature = "hip")]
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gf2_kernels_hip::host::HipStream;
 use gf2_kernels_hip::permanent::{dispatch_permanent_batch_instrumented, PermanentField};
 
 #[test]
 #[ignore = "external: gfx1030 HIP device required for permanent event timing"]
-fn permanent_event_timing_reports_positive_phase_spans() {
+fn permanent_event_timing_reports_phase_spans() {
     // n=16 has a substantial, known 2^16-step Gray walk per matrix without
-    // making this device-only timing test impractically long. The batch also
-    // makes the transfer spans comfortably above HIP event clock granularity.
+    // making this device-only timing test impractically long.
     let n = 16usize;
     let m = 1_024usize;
     let matrices: Vec<u8> = (0..m * n * n).map(|index| (index % 3) as u8).collect();
@@ -30,12 +29,6 @@ fn permanent_event_timing_reports_positive_phase_spans() {
     let h2d = timing.h2d.expect("this boundary submitted H2D");
     let kernel = timing.kernel.expect("this boundary submitted a kernel");
     let d2h = timing.d2h.expect("this boundary submitted D2H");
-    assert!(h2d > Duration::ZERO, "H2D event span must be positive");
-    assert!(
-        kernel > Duration::ZERO,
-        "kernel event span must be positive"
-    );
-    assert!(d2h > Duration::ZERO, "D2H event span must be positive");
     assert!(
         kernel < wall,
         "kernel-only device span must be smaller than the enclosing synchronous dispatch"

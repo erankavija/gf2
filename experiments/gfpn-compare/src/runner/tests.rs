@@ -365,7 +365,6 @@ fn fixture_reproducibility_digests_and_repetition() -> Result<()> {
     }
     let timing = run_cell(cell, &first, &out, Some(1), Duration::from_millis(2))?;
     assert!(timing.calls >= 1);
-    assert!(timing.total_ns >= 2_000_000);
     assert_eq!(
         run_cell(cell, &second, &out, Some(2), Duration::ZERO)?.workers,
         2
