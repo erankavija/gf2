@@ -37,18 +37,21 @@ class ReferencePlan(unittest.TestCase):
             for field_id, operations in fields.items():
                 field = window.dense_field(library, field_id)
                 for operation in operations:
-                    plannable.add((library, operation, field.label, (4096, 4096, 4096)))
+                    plannable.add((library, operation, field, (4096, 4096, 4096)))
         for family, fields in window.DEFAULT_GRID.rectangles.items():
             for field_id, (_, label, libraries) in fields.items():
                 for library in libraries:
                     for width in (8, 32):
-                        plannable.add((library, Operation.FGEMM, label, (1024, 1024, width)))
+                        plannable.add((library, Operation.FGEMM, window.field_key(field_id, family),
+                                       (1024, 1024, width)))
 
         self.assertTrue(denominators)
         for key in denominators:
             with self.subTest(key=key):
                 self.assertIsInstance(key[0], Library)
                 self.assertIsInstance(key[1], Operation)
+                self.assertIsInstance(key[2], window.Field)
+                self.assertIsInstance(denominators[key], window.Denominator)
                 self.assertIn(key, plannable)
 
     def test_denominator_build_uses_candidate_pinned_absent_and_none_states(self):
@@ -57,10 +60,26 @@ class ReferencePlan(unittest.TestCase):
             field = window.dense_field(library, field_id)
             return window.Cell(library, operation, field, shape, 80, (), window.NATIVE_ROUTE)
 
-        self.assertEqual(window.denominator_build(cell(Library.FLINT, Operation.RREF, 7)), "flint-own")
-        self.assertEqual(window.denominator_build(cell(Library.FLINT, Operation.INVERT, 2147483647)), "pinned")
-        self.assertEqual(window.denominator_build(cell(Library.LINBOX, Operation.REF, 251)), "pinned")
-        self.assertEqual(window.denominator_build(cell(Library.FLINT, Operation.CHARPOLY, 65521)), "none")
+        build = window.denominator_build
+        own = build(cell(Library.FLINT, Operation.RREF, 7))
+        self.assertIs(own.kind, window.BuildKind.CANDIDATE)
+        self.assertIs(own.candidate, window.Candidate("flint-own"))
+        self.assertEqual(str(own), "flint-own")
+        pinned = build(cell(Library.FLINT, Operation.INVERT, 2147483647))
+        self.assertEqual(pinned, window.PINNED_BUILD)
+        self.assertEqual(str(pinned), "pinned")
+        self.assertEqual(build(cell(Library.LINBOX, Operation.REF, 251)), window.PINNED_BUILD)
+        none = build(cell(Library.FLINT, Operation.CHARPOLY, 65521))
+        self.assertEqual(none, window.Denominator(window.BuildKind.NONE))
+        self.assertEqual(str(none), "none")
+
+    def test_denominator_vocabulary_comes_from_build_triples_and_refuses_unknown_names(self):
+        with self.assertRaisesRegex(ValueError, "unknown denominator build 'no-such-build'"):
+            window.Denominator.parse("no-such-build")
+        with self.assertRaises(ValueError):
+            window.Denominator(window.BuildKind.CANDIDATE)
+        with self.assertRaisesRegex(ValueError, "invalid denominator field"):
+            window.parse_denominator_key("flint", "rref", "GF(7)", "4096")
 
     def test_plan_cell_comments_end_with_denominator_for_normal_and_excluded_cells(self):
         shape = (4096, 4096, 4096)

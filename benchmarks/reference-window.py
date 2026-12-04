@@ -415,13 +415,60 @@ class Cell:
                 f"{self.shape} {self.config.value}")
 
 
-def parse_denominator_key(library, operation, field_label, shape):
+class BuildKind(Enum):
+    PINNED = "pinned"
+    CANDIDATE = "candidate"
+    NONE = "none"
+
+
+def load_candidates():
+    path = Path(__file__).with_name("build-triples.tsv")
+    names = dict.fromkeys(line.split("\t")[1] for line in path.read_text().splitlines()
+                          if line and not line.startswith("#"))
+    return Enum("Candidate", {name: name for name in names})
+
+
+Candidate = load_candidates()
+
+
+@dataclass(frozen=True)
+class Denominator:
+    kind: BuildKind
+    candidate: Candidate | None = None
+
+    def __post_init__(self):
+        if (self.kind is BuildKind.CANDIDATE) != (self.candidate is not None):
+            raise ValueError(f"build kind {self.kind} with candidate {self.candidate}")
+
+    @classmethod
+    def parse(cls, text):
+        for kind in (BuildKind.PINNED, BuildKind.NONE):
+            if text == kind.value:
+                return cls(kind)
+        try:
+            return cls(BuildKind.CANDIDATE, Candidate(text))
+        except ValueError:
+            raise ValueError(f"unknown denominator build {text!r}") from None
+
+    def __str__(self):
+        return self.candidate.value if self.candidate else self.kind.value
+
+
+PINNED_BUILD = Denominator(BuildKind.PINNED)
+
+
+def parse_denominator_key(library, operation, field, shape):
     dimensions = tuple(map(int, shape.split("x")))
     if len(dimensions) == 1:
         dimensions *= 3
     if len(dimensions) != 3:
         raise ValueError(f"invalid denominator shape {shape!r}")
-    return Library(library), Operation(operation), field_label, dimensions
+    family, _, field_id = field.partition(":")
+    families = {family.name.lower(): family for family in FieldFamily}
+    if family not in families or not field_id.isdecimal():
+        raise ValueError(f"invalid denominator field {field!r}")
+    return (Library(library), Operation(operation),
+            field_key(int(field_id), families[family]), dimensions)
 
 
 def load_denominators():
@@ -433,11 +480,15 @@ def load_denominators():
         parts = line.split("\t")
         if len(parts) != 5:
             raise ValueError(f"{path}:{line_number}: expected five tab-separated fields")
-        library, operation, field_label, shape, build = parts
-        key = parse_denominator_key(library, operation, field_label, shape)
+        library, operation, field, shape, build = parts
+        try:
+            key = parse_denominator_key(library, operation, field, shape)
+            value = Denominator.parse(build)
+        except (KeyError, ValueError) as error:
+            raise ValueError(f"{path}:{line_number}: {error}") from None
         if key in denominators:
             raise ValueError(f"{path}:{line_number}: duplicate denominator cell {key!r}")
-        denominators[key] = build
+        denominators[key] = value
     return denominators
 
 
@@ -445,11 +496,11 @@ DENOMINATORS = load_denominators()
 
 
 def denominator_key(cell):
-    return cell.library, cell.op, cell.field.label, cell.shape
+    return cell.library, cell.op, cell.field, cell.shape
 
 
 def denominator_build(cell):
-    return DENOMINATORS.get(denominator_key(cell), "pinned")
+    return DENOMINATORS.get(denominator_key(cell), PINNED_BUILD)
 
 
 # The external deadline covers native initialization, inputs and cleanup.
@@ -1085,7 +1136,7 @@ def write_result(writer, cell, budget, image, status, samples=(), library_winner
                      budget, status.value, mean(samples) if samples else None,
                      min(samples) if len(samples) > 1 else None, max(samples) if len(samples) > 1 else None,
                      "yes" if library_winner else "", "yes" if winner else "", ratio,
-                     reason, "" if cell.library is Library.GF2 else denominator_build(cell)))
+                     reason, "" if cell.library is Library.GF2 else str(denominator_build(cell))))
     sys.stdout.flush()
 
 
