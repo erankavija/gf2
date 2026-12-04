@@ -50,10 +50,11 @@ finish() {
     trap '' INT TERM
     if [[ -n "$child" ]]; then
         pkill -TERM -s "$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
-        # The grace ends early once only zombies remain in the session.
+        # The grace ends early once only zombies remain in the session; awk reads
+        # all of ps's output, so ps never meets a closed pipe.
         local end
         end=$(LC_ALL=C awk -v now="${EPOCHREALTIME/,/.}" -v g="$term_grace" 'BEGIN { printf "%.6f", now + g }')
-        while ps -o stat= -s "$child" 2>/dev/null | grep -qv '^Z' &&
+        while ps -o stat= -s "$child" 2>/dev/null | awk '$1 !~ /^Z/ { live = 1 } END { exit !live }' &&
             LC_ALL=C awk -v now="${EPOCHREALTIME/,/.}" -v end="$end" 'BEGIN { exit !(now < end) }'; do
             sleep 0.05
         done

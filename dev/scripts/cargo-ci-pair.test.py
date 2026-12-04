@@ -87,6 +87,13 @@ class PairTest(unittest.TestCase):
             '#!/bin/bash\nif [[ ${PAIR_FAIL_CLEANUP:-} == 1 && "$*" == *"worktree remove"* ]]; then\n'
             '  echo "injected worktree removal failure" >&2\n  exit 90\nfi\n'
             f'exec "{shutil.which("git")}" "$@"\n')
+        # A live session's process list outgrows a pipe buffer, so a reader that
+        # stops at the first live process leaves ps writing to a closed pipe.
+        # Each live listing is counted in $PAIR_PS_LOG.
+        (bin_dir / "ps").write_text(
+            f'#!/bin/sh\nout=$("{shutil.which("ps")}" "$@") || exit\nprintf \'%s\\n\' "$out"\n'
+            'case $out in *[!Z[:space:]]*) echo live >>"${PAIR_PS_LOG:-/dev/null}"; '
+            'yes S | head -n 100000 ;; esac\n')
         for path in bin_dir.iterdir():
             path.chmod(0o755)
         self.env["PATH"] = str(bin_dir) + os.pathsep + self.env["PATH"]
@@ -185,6 +192,7 @@ class PairTest(unittest.TestCase):
         ready = self.root / "ready"
         stopped = self.root / "stopped"
         release = self.root / "release"
+        ps_log = self.root / "ps.log"
         grace = "0.1" if mode == "ignore_child" else self.env["CARGO_CI_PAIR_TERM_GRACE_SECONDS"]
         os.mkfifo(ready)
         fd = os.open(ready, os.O_RDWR | os.O_NONBLOCK)
@@ -192,6 +200,7 @@ class PairTest(unittest.TestCase):
         process = subprocess.Popen(self.command(), cwd=self.repo, start_new_session=True,
                                    env=dict(self.env, PAIR_MODE=mode, PAIR_READY=str(ready),
                                             PAIR_STOPPED=str(stopped), PAIR_RELEASE=str(release),
+                                            PAIR_PS_LOG=str(ps_log),
                                             CARGO_CI_PAIR_TERM_GRACE_SECONDS=grace),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         unrelated = subprocess.Popen(["sleep", "600"])
@@ -206,6 +215,10 @@ class PairTest(unittest.TestCase):
                 # The grace holds while a descendant lives on after the CI command stopped.
                 while not stopped.exists():
                     self.assertIsNone(process.poll(), "the harness exited before the CI command stopped")
+                    time.sleep(0.02)
+                # A second live listing means the grace outlived its first check.
+                while not ps_log.exists() or len(ps_log.read_text().split()) < 2:
+                    self.assertIsNone(process.poll(), "the grace ended with a live descendant")
                     time.sleep(0.02)
                 self.assertIsNone(process.poll(), "the grace ended with a live descendant")
                 self.assertNotEqual(Path(f"/proc/{pids[1]}/stat").read_text().split(") ", 1)[1].split()[0],
