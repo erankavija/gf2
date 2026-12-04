@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Behavioral test for scripts/nextest-gpu-lock.sh. Every lock is a file under
-# $TMP, so the host-wide GPU lock is never touched.
+# $TMP, so the host-wide GPU lock is never touched. A fixture holder keeps its
+# lock until the test releases it or removes $TMP.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,7 +38,7 @@ await() { until eval "$1"; do sleep 0.02; done; }
 
 # --- 3. A contended test waits, then runs once the holder releases ---------
 # shellcheck disable=SC2016 # expanded by the holding shell
-flock "$GF2_GPU_LOCK" bash -c 'touch "$1/held"; until [[ -e $1/release ]]; do sleep 0.02; done' _ "$TMP" &
+flock "$GF2_GPU_LOCK" bash -c 'touch "$1/held"; until [[ -e $1/release || ! -d $1 ]]; do sleep 0.02; done' _ "$TMP" &
 HOLDER=$!
 # shellcheck disable=SC2016 # await evaluates its condition
 await '[[ -e $TMP/held ]]'
@@ -59,7 +60,7 @@ wait "$contended" || rc=$?
 # --- 4. A test terminated while waiting fails naming the lock --------------
 # nextest ends a test that exceeds its budget with SIGTERM to its process group.
 # shellcheck disable=SC2016 # expanded by the holding shell
-flock "$GF2_GPU_LOCK" bash -c 'touch "$1/held5"; exec sleep 30' _ "$TMP" &
+flock "$GF2_GPU_LOCK" bash -c 'touch "$1/held5"; until [[ -e $1/release5 || ! -d $1 ]]; do sleep 0.02; done' _ "$TMP" &
 HOLDER=$!
 # shellcheck disable=SC2016 # await evaluates its condition
 await '[[ -e $TMP/held5 ]]'
@@ -80,7 +81,8 @@ wait "$waiter" || rc=$?
 [[ ! -s "$TMP/out5" ]] || fail "test ran without the lock: $(cat "$TMP/out5")"
 grep -qF "timed out waiting for the host-wide GPU lock $GF2_GPU_LOCK" "$TMP/err5" ||
   fail "terminated waiter did not name the lock: $(cat "$TMP/err5")"
-kill "$HOLDER" 2>/dev/null || true
+touch "$TMP/release5"
+wait "$HOLDER"
 HOLDER=
 
 # --- 5. The filter check rejects a script filter that differs ---------------
