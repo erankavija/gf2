@@ -1038,42 +1038,55 @@ fn test_kill_during_fsync_deterministic() {
     );
 }
 
+/// The writer parks at each phase of its atomic write and is SIGKILLed there.
+/// The canonical file keeps its prior state, absent or the earlier checkpoint,
+/// until the rename, and holds the complete new checkpoint from then on.
 #[test]
 #[cfg(unix)]
-fn test_kill_mid_write_randomized_defense_in_depth() {
+fn test_kill_at_every_write_phase_defense_in_depth() {
     use std::io::{BufRead, BufReader};
     use std::os::unix::process::ExitStatusExt;
 
+    use gf2_sim::checkpoint::WritePhase;
+
     for (tag, has_prior) in [("first-write", false), ("overwrite", true)] {
-        let dir = tempdir(tag);
-        let canonical = gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0);
-        let prior = has_prior.then(|| {
-            run_full_sweep(dir.path(), "awgn", 1, 8, 4);
-            std::fs::read(&canonical).unwrap()
-        });
+        for phase in WritePhase::ALL {
+            let ctx = format!("{tag} killed at {phase}");
+            let dir = tempdir(&format!("{tag}-{phase}"));
+            let canonical = gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0);
+            let prior = has_prior.then(|| {
+                run_full_sweep(dir.path(), "awgn", 1, 8, 4);
+                std::fs::read(&canonical).unwrap()
+            });
 
-        let mut sweep = ParkedSweep(spawn_sweep_piped(&[
-            "--checkpoint-dir",
-            dir.path().to_str().unwrap(),
-            "--snr-points",
-            "1",
-            "--crash-before-fsync",
-        ]));
-        let mut marker = String::new();
-        BufReader::new(sweep.0.stdout.take().unwrap())
-            .read_line(&mut marker)
-            .unwrap();
-        assert_eq!(marker.trim_end(), "BEGIN_FSYNC", "{tag}");
-        sweep.0.kill().unwrap();
-        assert_eq!(sweep.0.wait().unwrap().signal(), Some(9), "{tag}");
+            let mut sweep = ParkedSweep(spawn_sweep_piped(&[
+                "--checkpoint-dir",
+                dir.path().to_str().unwrap(),
+                "--snr-points",
+                "1",
+                "--crash-at",
+                phase.as_str(),
+            ]));
+            let mut marker = String::new();
+            BufReader::new(sweep.0.stdout.take().unwrap())
+                .read_line(&mut marker)
+                .unwrap();
+            assert_eq!(marker.trim_end(), format!("PARKED {phase}"), "{ctx}");
+            sweep.0.kill().unwrap();
+            assert_eq!(sweep.0.wait().unwrap().signal(), Some(9), "{ctx}");
 
-        assert_eq!(
-            assert_canonical_complete_or_absent(dir.path(), tag),
-            has_prior,
-            "{tag}"
-        );
-        if let Some(prior) = prior {
-            assert_eq!(std::fs::read(&canonical).unwrap(), prior, "{tag}");
+            let replaced = matches!(phase, WritePhase::Renamed | WritePhase::Durable);
+            let present = assert_canonical_complete_or_absent(dir.path(), &ctx);
+            if replaced {
+                assert!(present, "{ctx}: the renamed checkpoint must be present");
+                let written = checkpoint_payload(&std::fs::read(&canonical).unwrap()).unwrap();
+                assert_eq!(written.frames_completed, 2, "{ctx}: not the new checkpoint");
+            } else {
+                assert_eq!(present, has_prior, "{ctx}");
+                if let Some(prior) = &prior {
+                    assert_eq!(&std::fs::read(&canonical).unwrap(), prior, "{ctx}");
+                }
+            }
         }
     }
 }

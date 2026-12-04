@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::checkpoint::{
     CheckpointLoadError, CheckpointPayload, CheckpointReader as GenericCheckpointReader,
-    CheckpointWriter as GenericCheckpointWriter, ConfigHashProvider,
+    CheckpointWriter as GenericCheckpointWriter, ConfigHashProvider, WritePhase,
 };
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::DecoderAlgorithm;
@@ -393,28 +393,35 @@ impl CheckpointWriter {
     ///
     /// Propagates serialization and durability errors from the generic writer.
     pub fn write(&self, checkpoint: &CheckpointV2) -> std::io::Result<()> {
-        self.write_with_fsync_hook(checkpoint, || {})
+        self.generic_writer(checkpoint)?.write_payload(checkpoint)
     }
 
-    /// Writes with an instrumentation callback immediately before file fsync.
+    /// Writes with a callback at each [`WritePhase`] of the atomic write.
     ///
-    /// The callback serves the kill-during-fsync test; production callers use
-    /// [`write`](Self::write).
+    /// The callback serves crash-safety tests and is a test seam outside the
+    /// supported API; production callers use [`write`](Self::write).
     ///
     /// # Errors
     ///
     /// The same errors as [`write`](Self::write).
     #[doc(hidden)]
-    pub fn write_with_fsync_hook(
+    pub fn write_with_phase_hook(
         &self,
         checkpoint: &CheckpointV2,
-        on_pre_fsync: impl FnOnce(),
+        on_phase: impl FnMut(WritePhase),
     ) -> std::io::Result<()> {
-        GenericCheckpointWriter::<CheckpointV2, _>::for_payload(
+        self.generic_writer(checkpoint)?
+            .write_payload_with_phase_hook(checkpoint, on_phase)
+    }
+
+    fn generic_writer(
+        &self,
+        checkpoint: &CheckpointV2,
+    ) -> std::io::Result<GenericCheckpointWriter<CheckpointV2, String>> {
+        GenericCheckpointWriter::for_payload(
             checkpoint_path(&self.dir, checkpoint.snr_index),
             checkpoint.config_hash.clone(),
-        )?
-        .write_payload_with_fsync_hook(checkpoint, on_pre_fsync)
+        )
     }
 }
 
