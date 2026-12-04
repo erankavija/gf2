@@ -13,7 +13,7 @@ import tempfile
 
 from landing_gates_fixture import (
     DEFINITIONS, ISSUE, SOURCE_ISSUE, Harness, LeanRepository, attested, builtin, errored, executed, expect,
-    expect_status, fixture,
+    expect_status, fixture, manifest,
     gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import GitError, LEAN_CHECK, RunStatus, require_git_version
 
@@ -465,10 +465,26 @@ def lean_cases(lean):
     expect_status("refused verdicts skip the extraction",
                   lean.check(fixture({"att": attested(3, RunStatus.FAILED)}), short, fresh), 1,
                   "lean extraction: not judged", absent=(SUCCESS,))
+    dependency = lean.change("crates/gf2-kernels-simd/src/lib.rs",
+                             f"fix(jit:{short}): dependency change", parent=lean.base)
+    core_manifest = "crates/gf2-core/Cargo.toml"
+    with open(os.path.join(h.repo, core_manifest), "w") as f:
+        f.write(manifest("gf2-core"))
+    expect_status("checkout manifest hides a changed extraction dependency",
+                  lean.check(calls, short, dependency), 1, "lean extraction: failed",
+                  f"differs from {dependency} at {core_manifest}",
+                  absent=("inputs unchanged", SUCCESS))
+    h.git("restore", "--", core_manifest)
     unrelated = lean.change("other/x", f"fix(jit:{short}): unrelated", parent=lean.base)
     expect_status("unrelated change",
                   lean.check(calls, short, unrelated, env={"LEAN_TOOLS_DIR": h.store}), 0,
                   SUCCESS, "lean extraction: inputs unchanged")
+    with open(os.path.join(h.repo, core), "a") as f:
+        f.write("// later source change\n")
+    expect_status("checkout source differs, range changes no input",
+                  lean.check(calls, short, unrelated, env={"LEAN_TOOLS_DIR": h.store}), 0,
+                  SUCCESS, "lean extraction: inputs unchanged")
+    h.git("restore", "--", core)
 
 
 if __name__ == "__main__":

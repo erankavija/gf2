@@ -20,18 +20,16 @@ has no run here. The `landed` gate is skipped and listed as judged after the
 merge.
 
 Once every verdict counts, the committed Lean extraction is judged over the
-range from the merge base with main to the revision. When that range changes
-an extraction input, which `scripts/verify-lean.sh --inputs` lists, the
-freshness test runs in the current checkout, whose HEAD and working tree must
-equal the revision at the inputs. It refuses while the committed extraction
-is stale, whether or not a Lean file is in the range, and when a Lean tool is
-missing.
+range from the merge base with main to the revision. The checkout's HEAD and
+working tree must match the revision at the Cargo configuration among the
+paths `scripts/verify-lean.sh --inputs` lists, since it decides the list, and
+at every listed path when the range changes one. The freshness test then runs
+and refuses stale extraction or a missing Lean tool.
 
 Exit statuses:
     0   every required verdict counts for the revision
     1   refused: the revision carries a merge of main, a required verdict
-        is missing or does not count, or the range changes an extraction
-        input and the freshness test fails
+        is missing or does not count, or the Lean extraction check fails
     2   git, jit or the store is unavailable or failed, or the issue does not exist
     64  usage error or a revision git cannot resolve
 """

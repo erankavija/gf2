@@ -610,31 +610,32 @@ def parent_or_empty(commit):
     return out.strip() if status == 0 else EMPTY_TREE
 
 
-def landing_commit(short_id, ref):
+def landing_commit(short_id, ref, recorded_commits):
     """Returns (landing, base) for the issue's commits on `ref`, or (None, None).
 
-    The local reflog identifies the update that brought the newest issue
-    commit. A batch's update spans its intermediate merges and ends at the
-    integration tip. Without that reflog entry, use the first-parent commit
-    that brought the newest issue commit, with its first parent as the base
-    for a merge or the parent of the oldest issue commit for a linear landing.
+    Use the newest recorded gate commit on the first-parent path that
+    contains the newest issue commit, or the commit that brought it to `ref`.
+    The reflog supplies the tip before that update. Without the entry, use
+    the issue merge's first parent or the parent of the oldest issue commit
+    for a linear landing.
     """
     commits = issue_commits(short_id, ref)
     if not commits:
         return None, None
     newest = commits[-1]
     later = _git_lines("rev-list", "--first-parent", "--ancestry-path", f"{newest}..{ref}")
-    landing = newest
+    introduced = newest
     if later and parent_or_empty(later[-1]) != newest:
-        landing = later[-1]
-    containing_issue = {*later, landing}
+        introduced = later[-1]
+    landing = next((commit for commit in later if commit in recorded_commits), introduced)
+    containing_issue = {*later, introduced}
     updates = _git_lines("reflog", "show", "--format=%H", ref)
-    parent = parent_or_empty(landing)
+    parent = parent_or_empty(introduced)
     for tip, base in zip(updates, updates[1:]):
         if (tip in containing_issue and base not in containing_issue
                 and parent != EMPTY_TREE and is_ancestor(base, parent)):
-            return tip, base
-    if _git_lines("rev-list", "--no-walk", "--merges", landing):
+            return landing, base
+    if _git_lines("rev-list", "--no-walk", "--merges", introduced):
         return landing, parent
     return landing, parent_or_empty(commits[0])
 
@@ -646,15 +647,22 @@ def _checkout_differences(commit, specs):
         + _git_paths("ls-files", "--others", "--exclude-standard", "--", *specs)))
 
 
+def _drives_discovery(path):
+    """Whether `path` is Cargo configuration, which decides the input list."""
+    name = os.path.basename(path)
+    return (name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
+            or path.startswith(".cargo/"))
+
+
 def judge_extraction(base, commit):
     """Returns (passes, label, detail) for the committed Lean extraction over
     the landing range base..commit.
 
-    When the range changes a path that `scripts/verify-lean.sh --inputs`
-    lists, the freshness test runs in the current checkout, whose HEAD and
-    working tree must equal `commit` at those paths; it fails while the
-    committed extraction is stale or a Lean tool is missing. The checkout
-    must match the revision's script before running it to list inputs.
+    The checkout must match the revision's script before running it to list
+    inputs, and its Cargo configuration among the listed paths, which decides
+    the list, before the list is trusted. If the range changes an input, the
+    checkout must match `commit` at every listed path, and the freshness test
+    fails for stale committed extraction or a missing Lean tool.
     """
     if not _git_paths("ls-tree", "--full-tree", "--name-only", commit, "--", LEAN_CHECK):
         return True, ExtractionLabel.ABSENT, f"{commit} holds no {LEAN_CHECK}"
@@ -670,10 +678,15 @@ def judge_extraction(base, commit):
         return False, ExtractionLabel.FAILED, (
             f"{LEAN_CHECK} --inputs exited {status}: {err.strip()}")
     specs = [f":(top,literal){path}" for path in out.splitlines() if path]
+    differing = _checkout_differences(commit, specs)
+    configuration = [path for path in differing if _drives_discovery(path)]
+    if configuration:
+        return False, ExtractionLabel.FAILED, (
+            f"{checkout_differs} {_shown(configuration)}; {checkout_hint}"
+        )
     changed = _git_paths("diff", "--name-only", "--no-renames", base, commit, "--", *specs)
     if not changed:
         return True, ExtractionLabel.UNCHANGED, f"{base}..{commit} changes no extraction input"
-    differing = _checkout_differences(commit, specs)
     if differing:
         return False, ExtractionLabel.FAILED, (
             f"changed inputs: {_shown(changed)}; {checkout_differs} {_shown(differing)};"

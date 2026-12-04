@@ -105,24 +105,26 @@ alone or joins a batch.
    inputs.
 5. `scripts/tracker-snapshot` records the merge-time store.
 6. The `landed` gate verifies that for each executed-command gate, `main`
-   reaches a commit for which its verdict counts. It then judges the
-   committed Lean extraction over the landing update in `main`'s local
-   reflog. The range runs from the previous tip to the merge commit for a
-   single landing. Without the reflog entry, the first-parent commit that
-   brought the issue's newest commit supplies the range's end.
+   reaches a commit for which its verdict counts. It judges the committed
+   Lean extraction through the newest recorded gate commit on `main`'s
+   first-parent history that contains the newest issue commit. If no such
+   gate commit exists, the range ends at the first commit in that history
+   to contain the newest issue commit. The reflog supplies the pre-landing
+   tip when available. Otherwise the range starts at the issue merge's first
+   parent or, for a linear landing, the oldest issue commit's parent.
 7. `scripts/tracker-env scripts/sweep-verdict-pins` removes the pins of
    terminal issues. An issue that stays open for evidence retains its pins.
 8. `scripts/tracker-snapshot` records the `landed` verdict.
 
-Both landing checkers judge the committed Lean extraction the same way. When
-the range changes a path that `./scripts/verify-lean.sh --inputs` lists, they
-run `./scripts/verify-lean.sh` in the current checkout, whose HEAD and working
-tree must equal the range's last commit at those paths. The script derives the
-paths from its extraction configuration: the extracted crates with their
-non-development path dependencies as Cargo resolves them, the workspace's
-Cargo configuration, the script and the scripts it runs, and `proofs/`. The
-check fails while the committed extraction is stale, whether or not a Lean file
-is in the range, and when a Lean tool is missing; a linked worktree points
+Both landing checkers require the checkout's HEAD and working tree to match
+the range's last commit at the Cargo configuration among the paths
+`./scripts/verify-lean.sh --inputs` lists before deciding whether any input
+changed, and at every listed path when one changed. The script derives the paths
+from the extracted crates and their non-development path dependencies as
+Cargo resolves them, the workspace's Cargo configuration, the script and the
+scripts it runs, and `proofs/`. When the range changes a listed path, the
+checkers run `./scripts/verify-lean.sh` in that checkout. The check fails for
+stale extraction or a missing Lean tool. A linked worktree points
 `LEAN_TOOLS_DIR` at the primary checkout's `target/lean-tools` or installs the
 tools with `scripts/install-lean-tools.sh`. A range that changes no input runs
 no Lean tool. A checkout's first run builds the Lean dependencies, which takes
@@ -139,10 +141,10 @@ commits. When `scripts/check-landing <issue> <integration-tip>` passes for
 every issue and `main` has not moved, `main` fast-forwards to the
 integration tip in one update, so its tip always holds a gated tree; the
 merge commits below the tip are gated through it. In step 6 every issue in
-the batch uses that same update, from pre-batch `main` to the gated
-integration tip, to judge the committed Lean extraction. Steps 5 to 8
-follow for each issue. A batch whose build fails lands its failing issue
-alone and batches the rest.
+the batch uses the recorded integration tip as the range's end. The reflog
+entry for the fast-forward supplies pre-batch `main` as its start. Steps 5
+to 8 follow for each issue. A batch whose build fails lands its failing
+issue alone and batches the rest.
 
 A store-sourced projection, such as the invariant list in `AGENTS.md`
 rendered from `.jit/invariants.toml`, lands in this order: the tracked copy
