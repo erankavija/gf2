@@ -415,6 +415,43 @@ class Cell:
                 f"{self.shape} {self.config.value}")
 
 
+def parse_denominator_key(library, operation, field_label, shape):
+    dimensions = tuple(map(int, shape.split("x")))
+    if len(dimensions) == 1:
+        dimensions *= 3
+    if len(dimensions) != 3:
+        raise ValueError(f"invalid denominator shape {shape!r}")
+    return Library(library), Operation(operation), field_label, dimensions
+
+
+def load_denominators():
+    path = Path(__file__).with_name("denominators.tsv")
+    denominators = {}
+    for line_number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 5:
+            raise ValueError(f"{path}:{line_number}: expected five tab-separated fields")
+        library, operation, field_label, shape, build = parts
+        key = parse_denominator_key(library, operation, field_label, shape)
+        if key in denominators:
+            raise ValueError(f"{path}:{line_number}: duplicate denominator cell {key!r}")
+        denominators[key] = build
+    return denominators
+
+
+DENOMINATORS = load_denominators()
+
+
+def denominator_key(cell):
+    return cell.library, cell.op, cell.field.label, cell.shape
+
+
+def denominator_build(cell):
+    return DENOMINATORS.get(denominator_key(cell), "pinned")
+
+
 # The external deadline covers native initialization, inputs and cleanup.
 ENV = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", RAYON_NUM_THREADS="1")
 ENV.pop("CARGO_CRITERION_PORT", None)
@@ -852,12 +889,12 @@ def print_plan(rectangles, dense, budget, image, build=None, *, include_expired=
         excluded = exclusion(cell) if cell.op is not Operation.FGEMM else None
         if excluded:
             print(f"# {cell.identity} budget_s={budget} {excluded.status.value}: "
-                  f"{excluded.description}")
+                  f"{excluded.description} denominator={denominator_build(cell)}")
             if include_expired and reference_expiry(excluded):
                 print(f"{shlex.join(cell.command)} # excluded")
             continue
         note = f" note: {cell.note.value}" if cell.note else ""
-        print(f"# {cell.identity} budget_s={budget}{note}")
+        print(f"# {cell.identity} budget_s={budget}{note} denominator={denominator_build(cell)}")
         print(shlex.join(cell.command))
 
 
@@ -1029,7 +1066,7 @@ def result_writer(image, build=None):
     writer.writerow(("host", "lib", "operation", "field", "m", "k", "n", "seed", "seed_b",
                      "config", "image", "executable_sha256", "budget_s", "status",
                      "wall_ns", "min_ns", "max_ns", "fastest_library", "fastest_reference",
-                     "gf2_over_fastest_reference_against_pinned_build", "reason"))
+                     "gf2_over_fastest_reference_against_pinned_build", "reason", "denominator_build"))
     return writer
 
 
@@ -1048,7 +1085,7 @@ def write_result(writer, cell, budget, image, status, samples=(), library_winner
                      budget, status.value, mean(samples) if samples else None,
                      min(samples) if len(samples) > 1 else None, max(samples) if len(samples) > 1 else None,
                      "yes" if library_winner else "", "yes" if winner else "", ratio,
-                     reason))
+                     reason, "" if cell.library is Library.GF2 else denominator_build(cell)))
     sys.stdout.flush()
 
 

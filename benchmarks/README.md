@@ -224,6 +224,10 @@ gives its time divided by that winning reference time, labelled
 `against the pinned build`. The table includes the host, operation,
 field, shape, seeds, image, executable digest, entry point, budget,
 status and time.
+Each reference cell names its denominator build from
+`benchmarks/denominators.tsv`, the result of @/issue/89934c1b. Tables written
+before this result have no `denominator_build` column and stay labelled as
+against the pinned build.
 
 `--budget` sets the outer deadline per cell in seconds and defaults to
 30. It covers startup, input preparation, the operation and driver
