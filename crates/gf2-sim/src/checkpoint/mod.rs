@@ -149,7 +149,8 @@ impl std::error::Error for CheckpointLoadError {
 /// [`CheckpointWriter::write_payload_with_phase_hook`] reports each phase to
 /// crash-safety tests, which stop the writer there and kill it. Phases before
 /// [`Renamed`](Self::Renamed) leave the canonical file as it was; from
-/// `Renamed` on it holds the new checkpoint.
+/// `Renamed` on it holds the new checkpoint. It is a test seam outside the
+/// supported API.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WritePhase {
@@ -377,7 +378,8 @@ where
 
     /// Writes with a callback at each [`WritePhase`] of the atomic write.
     ///
-    /// The callback exists for crash-safety testing; production callers use
+    /// The callback exists for crash-safety testing and is a test seam outside
+    /// the supported API; production callers use
     /// [`write_payload`](Self::write_payload).
     ///
     /// # Errors

@@ -398,8 +398,8 @@ impl CheckpointWriter {
 
     /// Writes with a callback at each [`WritePhase`] of the atomic write.
     ///
-    /// The callback serves crash-safety tests; production callers use
-    /// [`write`](Self::write).
+    /// The callback serves crash-safety tests and is a test seam outside the
+    /// supported API; production callers use [`write`](Self::write).
     ///
     /// # Errors
     ///
