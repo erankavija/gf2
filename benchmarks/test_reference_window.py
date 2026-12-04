@@ -28,6 +28,85 @@ DenseNote = window.DenseNote
 
 
 class ReferencePlan(unittest.TestCase):
+    def test_denominator_map_parses_only_plannable_reference_cells(self):
+        denominators = window.load_denominators()
+        self.assertEqual(denominators, window.DENOMINATORS)
+
+        plannable = set()
+        for library, fields in window.DEFAULT_GRID.dense.items():
+            for field_id, operations in fields.items():
+                field = window.dense_field(library, field_id)
+                for operation in operations:
+                    plannable.add((library, operation, field, (4096, 4096, 4096)))
+        for family, fields in window.DEFAULT_GRID.rectangles.items():
+            for field_id, (_, label, libraries) in fields.items():
+                for library in libraries:
+                    for width in (8, 32):
+                        plannable.add((library, Operation.FGEMM, window.field_key(field_id, family),
+                                       (1024, 1024, width)))
+
+        self.assertTrue(denominators)
+        for key in denominators:
+            with self.subTest(key=key):
+                self.assertIsInstance(key[0], Library)
+                self.assertIsInstance(key[1], Operation)
+                self.assertIsInstance(key[2], window.Field)
+                self.assertIsInstance(denominators[key], window.Denominator)
+                self.assertIn(key, plannable)
+
+    def test_denominator_build_uses_candidate_pinned_absent_and_none_states(self):
+        shape = (4096, 4096, 4096)
+        def cell(library, operation, field_id):
+            field = window.dense_field(library, field_id)
+            return window.Cell(library, operation, field, shape, 80, (), window.NATIVE_ROUTE)
+
+        build = window.denominator_build
+        own = build(cell(Library.FLINT, Operation.RREF, 7))
+        self.assertIs(own.kind, window.BuildKind.CANDIDATE)
+        self.assertIs(own.candidate, window.Candidate("flint-own"))
+        self.assertEqual(str(own), "flint-own")
+        pinned = build(cell(Library.FLINT, Operation.INVERT, 2147483647))
+        self.assertEqual(pinned, window.PINNED_BUILD)
+        self.assertEqual(str(pinned), "pinned")
+        self.assertEqual(build(cell(Library.LINBOX, Operation.REF, 251)), window.PINNED_BUILD)
+        none = build(cell(Library.FLINT, Operation.CHARPOLY, 65521))
+        self.assertEqual(none, window.Denominator(window.BuildKind.NONE))
+        self.assertEqual(str(none), "none")
+
+    def test_denominator_vocabulary_comes_from_build_triples_and_refuses_unknown_names(self):
+        with self.assertRaisesRegex(ValueError, "unknown denominator build 'no-such-build'"):
+            window.Denominator.parse("no-such-build")
+        with self.assertRaises(ValueError):
+            window.Denominator(window.BuildKind.CANDIDATE)
+        with self.assertRaisesRegex(ValueError, "invalid denominator field"):
+            window.parse_denominator_key("flint", "rref", "GF(7)", "4096")
+
+    def test_plan_cell_comments_end_with_denominator_for_normal_and_excluded_cells(self):
+        shape = (4096, 4096, 4096)
+        normal = window.Cell(Library.FLINT, Operation.RREF, window.dense_field(Library.FLINT, 7),
+                             shape, 80, (), window.NATIVE_ROUTE)
+        excluded = window.Cell(Library.FLINT, Operation.CHARPOLY,
+                               window.dense_field(Library.FLINT, 65521), shape, 80, (), window.NATIVE_ROUTE)
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_plan([], [normal, excluded], 30, "image")
+        comments = [line for line in output.getvalue().splitlines() if line.startswith("# flint/")]
+        self.assertIn(f"# {normal.identity} budget_s=30 denominator=flint-own", comments)
+        excluded_line = next(line for line in comments if excluded.identity in line)
+        self.assertIn(" excluded: ", excluded_line)
+        self.assertTrue(excluded_line.endswith(" denominator=none"))
+
+    def test_measurement_csv_projects_denominator_and_leaves_gf2_empty(self):
+        field = window.dense_field(Library.FLINT, 7)
+        reference = window.Cell(Library.FLINT, Operation.RREF, field, (4096,) * 3, 80, (), window.NATIVE_ROUTE)
+        gf2 = window.Cell(Library.GF2, Operation.RREF, field, (4096,) * 3, 80, (), window.OWNED_ROUTE)
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            writer = window.result_writer("image")
+            window.write_result(writer, reference, 30, "image", Status.OK, [123])
+            window.write_result(writer, gf2, 30, "image", Status.OK, [456])
+        rows = list(csv.DictReader(line for line in output.getvalue().splitlines() if not line.startswith("#")))
+        self.assertEqual(rows[0]["denominator_build"], "flint-own")
+        self.assertEqual(rows[1]["denominator_build"], "")
+
     def test_pinned_rectangle_plan_checks_full_staged_grid(self):
         family = FieldFamily.PRIME
         lines, descriptors = [], []

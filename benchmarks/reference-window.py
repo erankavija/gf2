@@ -415,6 +415,94 @@ class Cell:
                 f"{self.shape} {self.config.value}")
 
 
+class BuildKind(Enum):
+    PINNED = "pinned"
+    CANDIDATE = "candidate"
+    NONE = "none"
+
+
+def load_candidates():
+    path = Path(__file__).with_name("build-triples.tsv")
+    names = dict.fromkeys(line.split("\t")[1] for line in path.read_text().splitlines()
+                          if line and not line.startswith("#"))
+    return Enum("Candidate", {name: name for name in names})
+
+
+Candidate = load_candidates()
+
+
+@dataclass(frozen=True)
+class Denominator:
+    kind: BuildKind
+    candidate: Candidate | None = None
+
+    def __post_init__(self):
+        if (self.kind is BuildKind.CANDIDATE) != (self.candidate is not None):
+            raise ValueError(f"build kind {self.kind} with candidate {self.candidate}")
+
+    @classmethod
+    def parse(cls, text):
+        for kind in (BuildKind.PINNED, BuildKind.NONE):
+            if text == kind.value:
+                return cls(kind)
+        try:
+            return cls(BuildKind.CANDIDATE, Candidate(text))
+        except ValueError:
+            raise ValueError(f"unknown denominator build {text!r}") from None
+
+    def __str__(self):
+        return self.candidate.value if self.candidate else self.kind.value
+
+
+PINNED_BUILD = Denominator(BuildKind.PINNED)
+
+
+def parse_denominator_key(library, operation, field, shape):
+    dimensions = tuple(map(int, shape.split("x")))
+    if len(dimensions) == 1:
+        dimensions *= 3
+    if len(dimensions) != 3:
+        raise ValueError(f"invalid denominator shape {shape!r}")
+    family, _, field_id = field.partition(":")
+    families = {family.name.lower(): family for family in FieldFamily}
+    if family not in families or not field_id.isdecimal():
+        raise ValueError(f"invalid denominator field {field!r}")
+    return (Library(library), Operation(operation),
+            field_key(int(field_id), families[family]), dimensions)
+
+
+def load_denominators():
+    path = Path(__file__).with_name("denominators.tsv")
+    denominators = {}
+    for line_number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 5:
+            raise ValueError(f"{path}:{line_number}: expected five tab-separated fields")
+        library, operation, field, shape, build = parts
+        try:
+            key = parse_denominator_key(library, operation, field, shape)
+            value = Denominator.parse(build)
+        except (KeyError, ValueError) as error:
+            raise ValueError(f"{path}:{line_number}: {error}") from None
+        if key in denominators:
+            raise ValueError(f"{path}:{line_number}: duplicate denominator cell {key!r}")
+        denominators[key] = value
+    return denominators
+
+
+DENOMINATORS = load_denominators()
+
+
+def denominator_key(cell):
+    return cell.library, cell.op, cell.field, cell.shape
+
+
+def denominator_build(cell):
+    return DENOMINATORS.get(denominator_key(cell), PINNED_BUILD)
+
+
 # The external deadline covers native initialization, inputs and cleanup.
 ENV = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", RAYON_NUM_THREADS="1")
 ENV.pop("CARGO_CRITERION_PORT", None)
@@ -852,12 +940,12 @@ def print_plan(rectangles, dense, budget, image, build=None, *, include_expired=
         excluded = exclusion(cell) if cell.op is not Operation.FGEMM else None
         if excluded:
             print(f"# {cell.identity} budget_s={budget} {excluded.status.value}: "
-                  f"{excluded.description}")
+                  f"{excluded.description} denominator={denominator_build(cell)}")
             if include_expired and reference_expiry(excluded):
                 print(f"{shlex.join(cell.command)} # excluded")
             continue
         note = f" note: {cell.note.value}" if cell.note else ""
-        print(f"# {cell.identity} budget_s={budget}{note}")
+        print(f"# {cell.identity} budget_s={budget}{note} denominator={denominator_build(cell)}")
         print(shlex.join(cell.command))
 
 
@@ -1029,7 +1117,7 @@ def result_writer(image, build=None):
     writer.writerow(("host", "lib", "operation", "field", "m", "k", "n", "seed", "seed_b",
                      "config", "image", "executable_sha256", "budget_s", "status",
                      "wall_ns", "min_ns", "max_ns", "fastest_library", "fastest_reference",
-                     "gf2_over_fastest_reference_against_pinned_build", "reason"))
+                     "gf2_over_fastest_reference_against_pinned_build", "reason", "denominator_build"))
     return writer
 
 
@@ -1048,7 +1136,7 @@ def write_result(writer, cell, budget, image, status, samples=(), library_winner
                      budget, status.value, mean(samples) if samples else None,
                      min(samples) if len(samples) > 1 else None, max(samples) if len(samples) > 1 else None,
                      "yes" if library_winner else "", "yes" if winner else "", ratio,
-                     reason))
+                     reason, "" if cell.library is Library.GF2 else str(denominator_build(cell))))
     sys.stdout.flush()
 
 
