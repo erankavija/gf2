@@ -44,7 +44,8 @@
 # working session's builds take for a window; the night window sets
 # GF2_WINDOW_MAX_EST_MIN=0, which lifts the cap.
 #
-# --print-root prints the resolved repository root and --print-ext-root the
+# Any other argument list prints a usage line and exits 2 before the window
+# opens. --print-root prints the resolved repository root and --print-ext-root the
 # external-input root; each exits before the window opens. --load-wait-only runs the load wait into the window log and exits
 # before the window opens, and --cap-check <minutes> exits 0 when a job of
 # that estimate runs under the cap and 1 when it is deferred;
@@ -59,6 +60,13 @@ MAX_EST_MIN="${GF2_WINDOW_MAX_EST_MIN:-5}"
 bound_passed=0
 
 under_cap() { ((MAX_EST_MIN == 0 || $1 <= MAX_EST_MIN)); }
+case "$#:${1:-}" in
+    0: | 1:--print-root | 1:--print-ext-root | 1:--load-wait-only | 2:--cap-check) ;;
+    *)
+        echo "usage: run-window.sh [--print-root | --print-ext-root | --load-wait-only | --cap-check <minutes>]" >&2
+        exit 2
+        ;;
+esac
 if [[ "${1:-}" == --cap-check ]]; then
     under_cap "$2"
     exit
@@ -81,6 +89,63 @@ log="$state/window.log"
 queue="${GF2_WINDOW_QUEUE:-$here/queue.tsv}"
 
 say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$log"; }
+refuse_queue() {
+    local message record
+    message=$1
+    record="$(date -u +%Y-%m-%dT%H:%M:%SZ) $message"
+    printf '%s\n' "$record" >> "$log"
+    printf '%s\n' "$record" >&2
+}
+validate_queue() {
+    local line line_number=0 parsed_issue tabs issue rest worktree minutes command
+    local -a errors=()
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        ((line_number += 1))
+        # A blank line holds only whitespace; a comment keeps the runner's
+        # first-field rule.
+        [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+        IFS=$'\t' read -r parsed_issue _ <<< "$line"
+        [[ "$parsed_issue" == \#* ]] && continue
+
+        case "$line" in
+            '<<<<<<<'*|'|||||||'*|'======='*|'>>>>>>>'*)
+                errors+=("queue refusal line=$line_number reason=conflict marker")
+                continue
+                ;;
+        esac
+
+        tabs=${line//$'\t'/}
+        if (( ${#line} - ${#tabs} != 3 )); then
+            errors+=("queue refusal line=$line_number reason=wrong field count")
+            continue
+        fi
+
+        issue=${line%%$'\t'*}
+        rest=${line#*$'\t'}
+        worktree=${rest%%$'\t'*}
+        rest=${rest#*$'\t'}
+        minutes=${rest%%$'\t'*}
+        command=${rest#*$'\t'}
+
+        if [[ -z "${issue//[[:space:]]/}" || -z "${worktree//[[:space:]]/}" || -z "${command//[[:space:]]/}" ]]; then
+            errors+=("queue refusal line=$line_number reason=wrong field count (empty required field)")
+        elif [[ -z "$minutes" || "$minutes" == *[!0123456789]* ]]; then
+            errors+=("queue refusal line=$line_number reason=non-numeric estimate")
+        fi
+    done < "$queue"
+
+    if ((${#errors[@]} > 0)); then
+        local error
+        for error in "${errors[@]}"; do
+            refuse_queue "$error"
+        done
+        refuse_queue "queue refused invalid_lines=${#errors[@]}"
+        return 1
+    fi
+}
+
+validate_queue || exit 1
 load() { cut -d' ' -f1-3 "$LOADAVG"; }
 
 wait_for_quiet_host() {
