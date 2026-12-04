@@ -16,7 +16,7 @@ or their expiry exclusions (prefixed with dec-02:). Each cell includes the pinne
 A build label names the image whose ID the IMAGES file (label and
 image ID per line) pins, and the staged driver directory STAGE/LABEL; the pinned build is the
 label 'default'.
-`run` writes one JSON line per attempt to OUT. Extended rows skip completed cells in OUT.
+`run` writes one JSON line per attempt to OUT and skips the cells OUT already completed.
 Before each attempt it waits at most
 CELL_WAIT for load1 below LOAD_MAX and no build process, then starts; an attempt started on a
 loaded host is recorded with its load and void, also when a call exceeds the cell budget; a
@@ -194,15 +194,15 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
     rows = [line.split("\t") for line in Path(jobs_path).read_text().splitlines() if line.strip()]
     extended = any(len(row) == 6 for row in rows)
     last_attempt = {}
-    if extended and out.exists():
+    if out.exists():
         complete = set()
         for line in out.read_text().splitlines():
             record = json.loads(line)
-            cell = record["cell"]
-            last_attempt[cell] = record["attempt"]
-            if "builds" in record and "void" not in record and "error" not in record:
-                complete.add(cell)
-        rows = [row for row in rows if row[2] not in complete]
+            key = (record["candidate"], record["cell"])
+            last_attempt[key] = record["attempt"]
+            if "void" not in record and "error" not in record:
+                complete.add(key)
+        rows = [row for row in rows if (row[0], row[2]) not in complete]
     with open(out, "a") as log:
         def write(record):
             log.write(json.dumps(record) + "\n")
@@ -235,7 +235,7 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
                 if time.time() > stop:
                     return remaining(index, "at the row deadline")
                 record = {"candidate": candidate, "library": library, "cell": cell,
-                          "attempt": last_attempt.get(cell, 0) + attempt,
+                          "attempt": last_attempt.get((candidate, cell), 0) + attempt,
                           "cpu": cpu, "start": utc(), "load1_start": load0}
                 loaded_start = load0 >= LOAD_MAX or bool(builds0)
                 if loaded_start:

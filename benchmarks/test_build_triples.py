@@ -21,7 +21,7 @@ EVEN = [100.0] * 5
 
 
 class Run(unittest.TestCase):
-    def run_jobs(self, calls, loads, *, jobs="cand\tflint\tcell-1\tdriver\t--n 8\n"):
+    def run_jobs(self, calls, loads, *, jobs="cand\tflint\tcell-1\tdriver\t--n 8\n", prior=()):
         """Runs one job; `calls` and `loads` are scripted in call order."""
         calls, loads = iter(calls), iter(loads)
 
@@ -36,6 +36,7 @@ class Run(unittest.TestCase):
             (tmp / "images.txt").write_text("default aaa\ncand bbb\n")
             (tmp / "jobs.tsv").write_text(jobs)
             out = tmp / "out.jsonl"
+            out.write_text("".join(json.dumps(record) + "\n" for record in prior))
             with mock.patch.object(triples, "calls", call), \
                     mock.patch.object(triples, "quiet", lambda: next(loads)), \
                     mock.patch.object(triples, "CELL_WAIT", 0), \
@@ -52,6 +53,14 @@ class Run(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(records[0]["ratio"], 1.0)
         self.assertNotIn("void", records[0])
+
+    def test_triple_row_resume_skips_completed_cells_and_numbers_retries(self):
+        jobs = "cand\tflint\tcell-1\tdriver\t--n 8\ncand\tflint\tcell-2\tdriver\t--n 8\n"
+        prior = [{"candidate": "cand", "cell": "cell-1", "attempt": 1, "ratio": 1.0},
+                 {"candidate": "cand", "cell": "cell-2", "attempt": 1, "void": "pinned gap"}]
+        rc, records, _ = self.run_jobs([EVEN, EVEN, EVEN], [QUIET, QUIET], jobs=jobs, prior=prior)
+        self.assertEqual(rc, 0)
+        self.assertEqual([(r["cell"], r["attempt"]) for r in records[2:]], [("cell-2", 2)])
 
     def test_driver_error_exits_one_and_lists_the_cell(self):
         rc, records, lines = self.run_jobs([RuntimeError("rc=1")], [QUIET])

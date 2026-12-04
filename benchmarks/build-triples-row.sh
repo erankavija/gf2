@@ -10,8 +10,8 @@
 #      candidate is excluded; LinBox has no rectangular cells and is left out of the selection);
 #   2. the dense seed probes, through --dense-list limited to the row's cells;
 #   3. the job list, then build-triples.py run on CPU 10 with this launcher on CPU 11.
-# Triple output goes to "$GF2_EXT_ROOT/3d593744/rows/ROW-UTC". Extended rows resume in
-# "$GF2_EXT_ROOT/3d593744/rows/ROW". GF2_TRIPLES_ROW_MAX_MIN (default 115)
+# Each row keeps one campaign folder, "$GF2_EXT_ROOT/3d593744/rows/ROW": a rerun of the row
+# resumes its remaining cells there and refuses changed inputs. GF2_TRIPLES_ROW_MAX_MIN (default 115)
 # stops the triples before a new attempt once that many minutes have passed since the row began.
 # Each attempt waits at most 10 min for a quiet host; one started on a loaded host is void, and a
 # cell whose every attempt met a loaded host ends the row. A stopped row exits 3 and lists the
@@ -51,32 +51,29 @@ fi
 harness="$root/$(lookup reference-window.py)"
 stop=$(( $(date +%s) + ${GF2_TRIPLES_ROW_MAX_MIN:-115} * 60 ))
 listing_options=()
-if [[ $mode == extended ]]; then
-  out="$inputs/rows/$row"
-  mkdir -p "$out"
-  {
-    hostname
-    (cd "$inputs" && sha256sum SHA256SUMS images.txt)
-    (cd "$here" && sha256sum build-triples.py build-triples-row.sh reference-window.py)
-    awk -F'\t' -v r="$row" '$1 == r' "$spec"
-  } > "$out/inputs.tmp"
-  if [[ -f $out/inputs.txt ]]; then
-    if ! cmp -s "$out/inputs.tmp" "$out/inputs.txt"; then
-      echo "build-triples-row: $row campaign inputs changed" >&2
-      exit 2
-    fi
-    rm "$out/inputs.tmp"
-  else
-    mv "$out/inputs.tmp" "$out/inputs.txt"
+out="$inputs/rows/$row"
+mkdir -p "$out"
+{
+  hostname
+  (cd "$inputs" && sha256sum SHA256SUMS images.txt)
+  (cd "$here" && sha256sum build-triples.py build-triples-row.sh reference-window.py)
+  awk -F'\t' -v r="$row" '$1 == r' "$spec"
+} > "$out/inputs.tmp"
+if [[ -f $out/inputs.txt ]]; then
+  if ! cmp -s "$out/inputs.tmp" "$out/inputs.txt"; then
+    echo "build-triples-row: $row campaign inputs changed" >&2
+    exit 2
   fi
-  listing_options=(--include-expired --budget 600)
+  rm "$out/inputs.tmp"
 else
-  out="$inputs/rows/$row-$(date -u +%Y%m%dT%H%M%SZ)"
-  mkdir -p "$out"
+  mv "$out/inputs.tmp" "$out/inputs.txt"
+fi
+if [[ $mode == extended ]]; then
+  listing_options=(--include-expired --budget 600)
 fi
 log() { echo "$(date -u +%FT%TZ) $* load=$(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$out/row.log"; }
 log "row $row start cpus=$(taskset -pc $$ | sed 's/.*: //')"
-if [[ $mode != extended || ! -f $out/jobs.tsv ]]; then
+if [[ ! -f $out/jobs.tsv ]]; then
   read -r -a sel <<<"$(python3 -I "$triples" selectors "$spec" "$row" | tr '\n' ' ')"
   check=()
   for ((i = 0; i < ${#sel[@]}; i += 2)); do

@@ -325,6 +325,14 @@ loaded host is recorded with its load and void. The row stops, listing
 the cells that remain, when every attempt of a cell met a loaded host
 or at `GF2_TRIPLES_ROW_MAX_MIN`.
 
+Every row, triple or extended, keeps one campaign folder under `$GF2_EXT_ROOT/3d593744/rows`.
+The input manifest pins the host, runner and row selection, plus the
+digests of `images.txt` and `SHA256SUMS` that pin the image IDs and
+staged drivers. The saved job list stores the prepared commands and
+seeds. A completed cell, timed, excluded or expired, is not run again. A deadline stop lists the remaining cells and exits 3. Invoking
+the same row resumes those cells under the same pins, using its
+append-only JSON Lines log.
+
 #### Extended-budget result rows
 
 Rows `r2` and `r3` of `build-triples.tsv` apply the ruling in
@@ -345,14 +353,6 @@ three attempts per window invocation. The extended rows use one pinned
 arm, so their validity uses the host checks alone. A quiet-host expiry
 counts as a completed outcome for that build, and the runner continues
 to the next build or cell.
-
-Each row keeps its own folder under `$GF2_EXT_ROOT/3d593744/rows`.
-The input manifest pins the host, runner and row selection, plus the
-digests of `images.txt` and `SHA256SUMS` that pin the image IDs and
-staged drivers. The saved job list stores the prepared commands and
-seeds. A deadline stop lists the remaining cells and exits 3. Invoking
-the same row resumes those cells under the same pins, using its
-append-only JSON Lines log.
 
 The log records `library`, `cell`, `cpu`, `rule`, the per-call
 `budget_s`, and the `attempt` number. It records `start` and `end`
