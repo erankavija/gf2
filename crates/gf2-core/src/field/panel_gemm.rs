@@ -576,8 +576,10 @@ thread_local! {
 ///
 /// With last-level cache size `C`, a thread in a Rayon pool of width `W`
 /// defaults to `B = floor(C / W)`, for at most `C` idle bytes across the
-/// pool. Outside a pool, `H` physical cores sharing the cache give a bound
-/// of `C / H` per thread and up to `T * C / H` for `T` external threads.
+/// pool. An external thread defaults to `B = floor(C / W_g)` for the global
+/// pool width `W_g`, so `T` external threads retain up to `T * C / W_g`.
+/// Without the `parallel` feature, `H` physical cores sharing the cache give
+/// `C / H` per thread.
 /// An unknown cache budget uses the detected L2 size or its conservative
 /// 256 KiB fallback. Independent pools add their own bounds.
 /// [`gemm.panel_workspace_retention_bytes`](crate::tuning::GemmSelectors::with_panel_workspace_retention_bytes)
@@ -3138,11 +3140,11 @@ mod tests {
     fn retention_limit_follows_the_calling_pool() {
         let caches = crate::tuning::host_caches();
         let selectors = crate::tuning::CoreSelectors::CONSERVATIVE.gemm;
-        let external = caches.last_level_per_core();
-        assert_eq!(
-            selectors.panel_workspace_limit(),
-            if external == 0 { caches.l2 } else { external }
-        );
+        let external = match caches.last_level_size() {
+            0 => caches.l2,
+            c => (c / rayon::current_num_threads()).max(1),
+        };
+        assert_eq!(selectors.panel_workspace_limit(), external);
         for width in [1, 2, 3, 6] {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(width)
@@ -3153,6 +3155,45 @@ mod tests {
                 c => c / width,
             };
             assert_eq!(pool.install(|| selectors.panel_workspace_limit()), expected);
+        }
+    }
+
+    // The global pool width is process-wide, so each width runs in a child.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn external_limit_divides_the_cache_by_the_global_width() {
+        const CHILD: &str = "GF2_EXTERNAL_LIMIT_WIDTH";
+        let caches = crate::tuning::host_caches();
+        let selectors = crate::tuning::CoreSelectors::CONSERVATIVE.gemm;
+        if let Ok(width) = std::env::var(CHILD) {
+            let width: usize = width.parse().unwrap();
+            assert_eq!(rayon::current_num_threads(), width);
+            assert!(rayon::current_thread_index().is_none());
+            let expected = match caches.last_level_size() {
+                0 => caches.l2,
+                c => c / width,
+            };
+            assert_eq!(selectors.panel_workspace_limit(), expected);
+            if width == 1 && caches.last_level_size() != 0 {
+                assert_eq!(selectors.panel_workspace_limit(), caches.last_level_size());
+            }
+            return;
+        }
+        let executable = std::env::current_exe().unwrap();
+        for width in [1, 3] {
+            let output = std::process::Command::new(&executable)
+                .args(["--exact", "field::panel_gemm::tests::external_limit_divides_the_cache_by_the_global_width"])
+                .env(CHILD, width.to_string())
+                .env("RAYON_NUM_THREADS", width.to_string())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "width {width}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
         }
     }
 

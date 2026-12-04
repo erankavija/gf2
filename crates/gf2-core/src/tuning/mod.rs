@@ -1514,8 +1514,9 @@ impl GemmSelectors {
     }
 
     /// Sets the per-thread idle byte limit for panel products and elimination.
-    /// `None` divides the last-level cache by the pool width, or uses its
-    /// per-core share outside a pool. Unknown cache budgets use private L2.
+    /// `None` divides the last-level cache by the pool width, or by the global
+    /// pool width outside a pool (the per-core share without `parallel`).
+    /// Unknown cache budgets use private L2.
     /// Zero limits reuse to a single call.
     #[must_use]
     pub fn with_panel_workspace_retention_bytes(mut self, bytes: Option<usize>) -> Self {
@@ -1532,8 +1533,9 @@ impl GemmSelectors {
     pub(crate) fn panel_workspace_limit(&self) -> usize {
         self.panel_workspace_retention_bytes.unwrap_or_else(|| {
             let caches = host_caches();
+            // Outside a pool this reads, and so initialises, the global pool.
             #[cfg(feature = "parallel")]
-            if rayon::current_thread_index().is_some() && caches.last_level_size() != 0 {
+            if caches.last_level_size() != 0 {
                 return (caches.last_level_size() / rayon::current_num_threads()).max(1);
             }
             match caches.last_level_per_core() {

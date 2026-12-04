@@ -351,7 +351,38 @@ fn serial_products(bound: usize) {
     on_serial_worker(check_both);
 }
 
+// At global pool width one the external default is the whole last-level
+// cache, so a repeated product keeps its workspace between calls.
+fn external_default_retains() {
+    if tuning::host_caches().last_level_size() == 0 {
+        return;
+    }
+    release_thread_scratch();
+    let a = FieldMatrix::new(256, 256, ConstQuotient::<5, carriers::Gf243>::one());
+    let _ = gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba);
+    let width_one =
+        cfg!(feature = "parallel") && std::env::var("RAYON_NUM_THREADS").as_deref() == Ok("1");
+    if width_one {
+        assert!(retained_thread_scratch_bytes() > 0);
+    }
+}
+
+#[test]
+fn external_thread_retains_at_global_width_one() {
+    let case = support::FreshProcessCase::named("external_default_retains_child").unwrap();
+    support::fresh_tuning_process_with_env(
+        case,
+        module_path!(),
+        &[("RAYON_NUM_THREADS", "1".to_owned())],
+    )
+    .unwrap();
+}
+
 support::fresh_tuning_test!(
+    external_default_retains_child,
+    {
+        external_default_retains();
+    },
     tower_type_switch_and_nested_call_share_one_cap,
     {
         aggregate_cap();
