@@ -1,5 +1,40 @@
 //! Arithmetic and reducer properties for public prime-field APIs.
 
+#[test]
+fn vector_dispatch_matches_element_arithmetic_across_prime_families() {
+    use gf2_core::field::FieldVec;
+    use gf2_core::gfp::Fp;
+
+    fn check<const P: u64>() {
+        for n in [0, 1, 63, 64, 65] {
+            let a: FieldVec<_> = (0..n).map(|i| Fp::<P>::new(P - 1 - i as u64 % P)).collect();
+            let b: FieldVec<_> = (0..n).map(|i| Fp::<P>::new(17 * i as u64 + 3)).collect();
+            #[cfg(not(feature = "simd"))]
+            {
+                use gf2_core::gfp::simd_ops::SimdVecOps;
+                assert!(Fp::try_simd_add_vec(a.as_slice(), b.as_slice()).is_none());
+                assert!(Fp::try_simd_sub_vec(a.as_slice(), b.as_slice()).is_none());
+                assert!(Fp::try_simd_mul_vec(a.as_slice(), b.as_slice()).is_none());
+            }
+            let sum = a.add_vec(&b);
+            let difference = a.sub_vec(&b);
+            let product = a.mul_vec(&b);
+            assert_eq!((sum.len(), difference.len(), product.len()), (n, n, n));
+            for i in 0..n {
+                assert_eq!(sum[i], a[i] + b[i]);
+                assert_eq!(difference[i], a[i] - b[i]);
+                assert_eq!(product[i], a[i] * b[i]);
+            }
+        }
+    }
+
+    check::<251>();
+    check::<65521>();
+    check::<65537>();
+    check::<2_147_483_647>();
+    check::<16_777_213>();
+}
+
 mod proptest_cross_verify {
     use gf2_core::field::FiniteField;
     use gf2_core::gfp::Fp;

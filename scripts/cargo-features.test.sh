@@ -81,3 +81,5 @@ ln -s "$scratch/custom install" "$workspace/workspace-only"
   check_resolution 'relative PATH resolves the installed prefix' "$scratch/path install" \
     env PATH=path-prefix/bin ROCM_PATH=missing
 )
+
+python3 -B "$script_dir/scalar-lane-selection.test.py"

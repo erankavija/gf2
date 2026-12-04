@@ -132,13 +132,15 @@ Hot loops that repeat one operation width resolve the route once, as
 SIMD and scalar routes run shared behavioral suites, for example
 [`tests/simd_equiv/`](../../crates/gf2-core/tests/simd_equiv/mod.rs) and
 [`popcount_routes.rs`](../../crates/gf2-core/tests/popcount_routes.rs) in
-`gf2-core`. Test binaries compiled without `simd`, such as
-[`m4rm_tiled_effective_no_simd.rs`](../../crates/gf2-core/tests/m4rm_tiled_effective_no_simd.rs),
-pin the scalar route's behavior.
-[`scripts/scalar-lane-tests.sh`](../../scripts/scalar-lane-tests.sh) runs the
-suites of the packages it lists, `gf2-core` among them, with their default
-features without `simd` and prints the feature list Cargo resolves for the
-build.
+`gf2-core`. The scalar lane runs unit tests in modules that switch on
+`simd` or use their dispatch functions and field hooks. It also runs eligible
+integration targets that use those interfaces, check the feature themselves,
+or share the SIMD/scalar equivalence driver. Selection takes place at each
+invocation. The packages build together with their default features minus
+`simd`. The script prints their resolved features, including dev-dependencies,
+and fails if any workspace package in the build enables `simd`.
+Inspect the selection without a build with
+[`scripts/scalar-lane-tests.sh --list-selection`](../../scripts/scalar-lane-tests.sh).
 
 ## HIP backend
 

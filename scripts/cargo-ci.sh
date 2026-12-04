@@ -359,9 +359,8 @@ run_step default-features-core-check cargo check -p gf2-core --all-targets --pro
 run_step default-features-core-build cargo nextest run -p gf2-core --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE" --test dispatch_fallback --no-run
 run_step default-features-core-nextest cargo nextest run -p gf2-core --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE" --test dispatch_fallback
 
-# The scalar lane of the two packages whose default features select `simd`:
-# their suites in a build that resolves no `simd` feature, which the script
-# verifies and whose resolved feature lists the summary carries.
+# Build the selected dispatch modules' unit-test harnesses and integration
+# targets together. The lane verifies the resolved features before both steps.
 run_step scalar-lane-build "$SCALAR_LANE" --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE" --no-run
 run_step scalar-lane-nextest "$SCALAR_LANE" --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE"
 

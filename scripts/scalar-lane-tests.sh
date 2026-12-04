@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs the `gf2-core`, `gf2-algebra` and `gf2-coding` test suites on the scalar
-# lane: each package's default features without `simd`, selected in one build
-# so the packages link one `gf2-core`.
+# Runs the dispatch modules' unit tests and the matching integration targets
+# in one build of the lane packages with their default features minus `simd`.
 #
 # Usage:
 #   scripts/scalar-lane-tests.sh [nextest args...]
+#   scripts/scalar-lane-tests.sh --list-selection
 #
 # Before the run it prints, one `scalar lane:` line per workspace package of
 # the build, the feature list Cargo resolves with dev-dependencies included,
@@ -15,7 +15,8 @@ set -euo pipefail
 
 packages=(gf2-core gf2-algebra gf2-coding)
 
-features=$(cargo metadata --no-deps --format-version 1 | python3 -B -c '
+metadata=$(cargo metadata --no-deps --format-version 1)
+features=$(python3 -B -c '
 import json, sys
 
 print(",".join(
@@ -24,7 +25,7 @@ print(",".join(
     if package["name"] in sys.argv[1:]
     for feature in package["features"]["default"]
     if feature != "simd"
-))' "${packages[@]}")
+))' "${packages[@]}" <<<"$metadata")
 
 selection=("${packages[@]/#/--package=}" --no-default-features --features "$features")
 
@@ -39,4 +40,10 @@ if grep -qE '[[,]simd[],]' <<<"$resolved"; then
   exit 1
 fi
 
-exec cargo nextest run "${selection[@]}" "$@"
+args=$(python3 -B "$(dirname "$0")/scalar-lane-selection.py" "$resolved" "${packages[@]}" <<<"$metadata")
+if [[ ${1:-} == --list-selection ]]; then
+  echo "$args"
+  exit 0
+fi
+mapfile -t targets <<<"$args"
+exec cargo nextest run "${selection[@]}" "${targets[@]}" "$@"
