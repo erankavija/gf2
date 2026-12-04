@@ -490,7 +490,7 @@ fn off_grid_defers_slow_first_reference_then_rechecks_it_under_d12() {
                     (end, Duration::from_millis(millis))
                 }
                 ChildDeadline::Wall(end) => (end, Duration::from_millis(1)),
-                ChildDeadline::FromStub => unreachable!(),
+                ChildDeadline::FromStub | ChildDeadline::OffGridFromStub => unreachable!(),
             };
             if start + elapsed >= end {
                 clock.set(end);
@@ -554,26 +554,32 @@ fn off_grid_doubles_the_provisional_bound_until_a_reference_passes() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
-        h.stub("slow", "sleep-3.3,3.3,3.3,3.3", &[2]),
-        h.stub("faster-on-retry", "sleep-3.3,1.1,1.1,1.1", &[4]),
+        h.stub("slow", "good", &[2]),
+        h.stub("faster-on-retry", "good", &[4]),
     ];
-    let unit = h.measure_with_deadline(
-        arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(20)),
-    );
+    let unit = off_grid_unit_within(&mut h, arms, Duration::from_secs(20), |arm, call| {
+        match (arm, call) {
+            ("slow", _) | ("faster-on-retry", 0) => 3_300_000,
+            ("faster-on-retry", _) => 1_100_000,
+            _ => 10_000,
+        }
+    });
     assert!(unit.complete, "{unit:?}");
     assert_eq!(
         unit.denominator_arm,
         Some(ArmName("faster-on-retry".into()))
     );
     assert_eq!(unit.ratio, Some(0.25));
-    assert!(unit.checks[1].check_elapsed.unwrap() > Duration::from_secs(3));
+    assert_eq!(
+        unit.checks[1].check_elapsed,
+        Some(Duration::from_millis(3300))
+    );
     let deferred: Vec<_> = h
         .events()
         .into_iter()
         .filter_map(|event| match event {
             Event::Check { check, .. } if matches!(check.outcome, Check::Deferred { .. }) => {
-                assert!(check.check_elapsed.unwrap() >= Duration::from_secs(3));
+                assert_eq!(check.check_elapsed, Some(Duration::from_secs(3)));
                 assert_eq!(check.outcome, Check::Deferred { pass_count: 1 });
                 Some(check.arm.0)
             }
@@ -590,14 +596,14 @@ fn off_grid_deadline_preserves_deferral_without_a_completed_reference() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
-        h.stub("deferred", "sleep-30", &[1]),
-        h.stub("interrupted", "sleep-30", &[1]),
+        h.stub("deferred", "good", &[1]),
+        h.stub("interrupted", "good", &[1]),
         h.stub("unstarted", "fail", &[1]),
     ];
-    let unit = h.measure_with_deadline(
-        arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(4)),
-    );
+    let unit = off_grid_unit_within(&mut h, arms, Duration::from_secs(4), |arm, _| match arm {
+        "deferred" | "interrupted" => 0,
+        _ => 10_000,
+    });
     assert!(!unit.complete);
     assert_eq!(unit.denominator_arm, None);
     assert_eq!(unit.ratio, None);
@@ -608,11 +614,12 @@ fn off_grid_deadline_preserves_deferral_without_a_completed_reference() {
     let checks = serde_json::to_value(&unit.checks).unwrap();
     assert_eq!(checks[1]["outcome"]["status"], "deferred");
     assert_eq!(checks[1]["outcome"]["pass_count"], 1);
-    assert!(check_elapsed(&checks[1]) >= Duration::from_secs(3));
+    assert_eq!(check_elapsed(&checks[1]), Duration::from_secs(3));
     assert_eq!(checks[2]["outcome"]["status"], "failed");
     assert_eq!(checks[2]["outcome"]["reason"], "deadline exceeded");
     assert_eq!(checks[3]["outcome"]["status"], "not-reached");
     assert!(checks[3].get("check_elapsed").is_none());
+    assert!(!h.root.path().join("deferred.py.count").exists());
     assert!(!h.root.path().join("unstarted.py.count").exists());
 }
 
@@ -626,33 +633,36 @@ fn off_grid_stops_dominated_checks_and_preserves_failures() {
         h.stub("exit-124", "deadline", &[1]),
         h.stub("exit-137", "exit-137", &[1]),
         h.stub("signaled", "signal-kill", &[1]),
-        h.stub("slow", "sleep-30", &[1]),
+        h.stub("slow", "good", &[1]),
     ];
-    let unit = h.measure_with_deadline(
-        arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(15)),
-    );
+    let unit = off_grid_unit_within(&mut h, arms, Duration::from_secs(15), |arm, _| match arm {
+        "slow" => 0,
+        "fast" => 20_000,
+        _ => 10_000,
+    });
     assert!(unit.complete, "{unit:?}");
     let checks = serde_json::to_value(&unit.checks).unwrap();
     assert!(checks[0].get("check_elapsed").is_none());
     for index in [1, 3, 4, 5] {
         assert_eq!(checks[index]["outcome"]["status"], "failed");
         assert_ne!(checks[index]["outcome"]["reason"], "deadline exceeded");
-        assert!(check_elapsed(&checks[index]) > Duration::ZERO);
+        assert_eq!(check_elapsed(&checks[index]), Duration::from_millis(10));
     }
     let dominated = &checks[6];
     let outcome = &dominated["outcome"];
     assert_eq!(outcome["status"], "ineligible");
     assert_eq!(outcome["reason"], "dominated");
     assert_eq!(outcome["dominance"]["output_verified"], false);
-    let fastest = check_elapsed(&checks[2]);
-    let bound = Duration::from_secs(3).max(5 * fastest);
+    let fastest = Duration::from_millis(20);
+    let bound = Duration::from_secs(3);
+    assert_eq!(check_elapsed(&checks[2]), fastest);
     assert_eq!(
         outcome["dominance"]["fastest_check"],
         serde_json::json!(fastest)
     );
     assert_eq!(outcome["dominance"]["bound"], serde_json::json!(bound));
-    assert!(check_elapsed(dominated) >= bound);
+    assert_eq!(check_elapsed(dominated), bound);
+    assert!(!h.root.path().join("slow.py.count").exists());
     assert!(unit.samples.iter().all(|sample| sample.arm.0 != "slow"));
 }
 
@@ -662,21 +672,54 @@ fn off_grid_unit_deadline_distinguishes_interrupted_and_unstarted_checks() {
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("fast", "good", &[1]),
-        h.stub("interrupted", "sleep-30", &[1]),
+        h.stub("interrupted", "good", &[1]),
         h.stub("unstarted", "fail", &[1]),
     ];
-    let unit = h.measure_with_deadline(
-        arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(1)),
-    );
+    let unit = off_grid_unit_within(&mut h, arms, Duration::from_secs(1), |arm, _| match arm {
+        "interrupted" => 0,
+        _ => 10_000,
+    });
     assert!(!unit.complete);
     let checks = serde_json::to_value(&unit.checks).unwrap();
     assert_eq!(checks[2]["outcome"]["status"], "failed");
     assert_eq!(checks[2]["outcome"]["reason"], "deadline exceeded");
-    assert!(check_elapsed(&checks[2]) > Duration::ZERO);
+    assert_eq!(check_elapsed(&checks[2]), Duration::from_millis(980));
     assert_eq!(checks[3]["outcome"]["status"], "not-reached");
     assert!(checks[3].get("check_elapsed").is_none());
     assert!(!h.root.path().join("unstarted.py.count").exists());
+}
+
+#[test]
+fn bounded_stops_a_check_at_its_deadline() {
+    let h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let cpus = h.cpus.affinity(Budget::OneCore);
+    let started = h.root.path().join("started");
+    let command = [
+        "sh".to_owned(),
+        "-c".to_owned(),
+        "touch \"$1\"; exec sleep 1000".to_owned(),
+        "check".to_owned(),
+        started.to_string_lossy().into_owned(),
+    ];
+    let past = Instant::now() - Duration::from_secs(1);
+    let error = bounded(&command, &cpus, ChildDeadline::OffGridCheck(past)).unwrap_err();
+    assert_eq!(error.downcast_ref(), Some(&CheckTimeout::BeforeLaunch));
+    let error = bounded(&command, &cpus, ChildDeadline::Wall(past)).unwrap_err();
+    assert_eq!(error.to_string(), "deadline exceeded");
+    assert!(!started.exists());
+
+    // The child never exits by itself, so only the deadline returns the call.
+    let end = Instant::now() + Duration::from_millis(50);
+    let error = bounded(&command, &cpus, ChildDeadline::OffGridCheck(end)).unwrap_err();
+    let timeout = error.downcast_ref::<CheckTimeout>();
+    assert!(
+        timeout == Some(&CheckTimeout::Running)
+            || (timeout == Some(&CheckTimeout::BeforeLaunch) && !started.exists()),
+        "{error}"
+    );
+    let end = Instant::now() + Duration::from_millis(50);
+    let error = bounded(&command, &cpus, ChildDeadline::Wall(end)).unwrap_err();
+    assert_eq!(error.to_string(), "deadline exceeded");
 }
 
 #[test]
@@ -684,15 +727,16 @@ fn off_grid_timing_prunes_checks_beyond_twice_the_fastest() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
-        h.stub("too-far", "sleep-2", &[1]),
+        h.stub("too-far", "good", &[1]),
         h.stub("best", "good", &[1]),
     ];
-    let unit = h.measure_with_deadline(
-        arms,
-        ChildDeadline::Wall(Instant::now() + Duration::from_secs(15)),
-    );
+    let unit = off_grid_unit_within(&mut h, arms, Duration::from_secs(15), |arm, _| match arm {
+        "too-far" => 2_000_000,
+        _ => 10_000,
+    });
     let checks = serde_json::to_value(&unit.checks).unwrap();
-    assert!(check_elapsed(&checks[1]) > 2 * check_elapsed(&checks[2]));
+    assert_eq!(check_elapsed(&checks[1]), Duration::from_secs(2));
+    assert_eq!(check_elapsed(&checks[2]), Duration::from_millis(10));
     assert_eq!(checks[1]["outcome"]["status"], "ineligible");
     assert_eq!(checks[1]["outcome"]["reason"], "pruned");
     assert_eq!(completed_rounds(&unit), 5);
@@ -707,6 +751,20 @@ fn off_grid_unit_with_checks(
     variants: Vec<Variant>,
     script: impl Fn(&str, usize) -> u64,
 ) -> Unit {
+    off_grid_unit_within(h, variants, Duration::from_secs(600), script)
+}
+
+/// Runs one off-grid unit with a `unit` deadline on an injected clock. The k-th
+/// check call of an arm takes `script(arm, k)` microseconds and every other call
+/// one millisecond; a call reaching its deadline, or scripted 0, runs until that
+/// deadline and is stopped there. A call that completes runs the stub with its
+/// exit status preserved, as a timed check runs its arm.
+fn off_grid_unit_within(
+    h: &mut Harness,
+    variants: Vec<Variant>,
+    unit: Duration,
+    script: impl Fn(&str, usize) -> u64,
+) -> Unit {
     let clock = std::cell::Cell::new(Instant::now());
     let mut calls: BTreeMap<String, usize> = BTreeMap::new();
     Engine {
@@ -715,7 +773,7 @@ fn off_grid_unit_with_checks(
         variants,
         affinity: h.cpus.affinity(Budget::OneCore),
         mode: Mode::Window,
-        deadline: ChildDeadline::Wall(clock.get() + Duration::from_secs(600)),
+        deadline: ChildDeadline::Wall(clock.get() + unit),
         minimum_ms: 0,
     }
     .measure_with(
@@ -725,29 +783,35 @@ fn off_grid_unit_with_checks(
         h.root.path(),
         || clock.get(),
         |variant, cell, fixture, out, minimum, cpus, deadline| {
-            let elapsed = match deadline {
+            let start = clock.get();
+            let (end, elapsed, stub) = match deadline {
                 ChildDeadline::OffGridCheck(end) => {
                     let call = calls.entry(variant.name.0.clone()).or_default();
                     *call += 1;
                     let micros = script(&variant.name.0, *call - 1);
-                    if micros == 0 {
-                        clock.set(end);
-                        return Err(CheckTimeout::Running.into());
-                    }
-                    Duration::from_micros(micros)
+                    let elapsed = (micros > 0).then(|| Duration::from_micros(micros));
+                    (end, elapsed, ChildDeadline::OffGridFromStub)
                 }
-                _ => Duration::from_millis(1),
+                ChildDeadline::Wall(end) => {
+                    (end, Some(Duration::from_millis(1)), ChildDeadline::FromStub)
+                }
+                ChildDeadline::FromStub | ChildDeadline::OffGridFromStub => unreachable!(),
             };
-            clock.set(clock.get() + elapsed);
-            invoke(
-                variant,
-                cell,
-                fixture,
-                out,
-                minimum,
-                cpus,
-                ChildDeadline::FromStub,
-            )
+            if start > end {
+                return Err(CheckTimeout::BeforeLaunch.into());
+            }
+            match elapsed {
+                Some(elapsed) if start + elapsed < end => clock.set(start + elapsed),
+                _ => {
+                    clock.set(end);
+                    return Err(if matches!(stub, ChildDeadline::OffGridFromStub) {
+                        CheckTimeout::Running.into()
+                    } else {
+                        "deadline exceeded".into()
+                    });
+                }
+            }
+            invoke(variant, cell, fixture, out, minimum, cpus, stub)
         },
     )
     .unwrap()
