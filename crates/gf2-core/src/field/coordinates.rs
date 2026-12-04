@@ -72,6 +72,11 @@ pub trait PresentationCoordinates<F> {
 
     /// Sets an element of this presentation from its canonical digits.
     ///
+    /// `value` must already be an element of this codec's presentation, for
+    /// example a clone of its witness: decoding writes only the coefficients
+    /// and keeps `value`'s field parameters. A destination of another
+    /// presentation is caller error with an unspecified result.
+    ///
     /// # Panics
     /// May panic if the slice length differs from the absolute degree or a digit
     /// exceeds the canonical range.
@@ -82,7 +87,8 @@ pub trait PresentationCoordinates<F> {
 
     /// Sets an element of this presentation from coefficient sums, reducing
     /// each supplied residue modulo the characteristic. Propagates panics from
-    /// the digit source.
+    /// the digit source. `value` must already be an element of this
+    /// presentation, as for [`decode`](Self::decode).
     fn decode_residues(&self, value: &mut F, digit: impl Fn(usize) -> u64);
 
     /// The order when every canonical base-`p` index fits in a `u16`.
