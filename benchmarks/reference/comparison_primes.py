@@ -20,8 +20,8 @@ class Prime:
     scope: ComparisonScope
 
 
-def load():
-    text = Path(__file__).with_name("comparison-primes.inc").read_text()
+def load(path=Path(__file__).with_name("comparison-primes.inc")):
+    text = path.read_text()
     rows = tuple(
         Prime(modulus, criterion, label, salt, ComparisonScope(scope))
         for modulus, criterion, label, salt, scope
@@ -31,6 +31,8 @@ def load():
         p = field.modulus
         if not (2 <= p < 2**32) or any(p % i == 0 for i in range(2, isqrt(p) + 1)):
             raise ValueError(f"expected a prime below 2^32, got {p}")
+    if not rows:
+        raise ValueError(f"no comparison primes in {path}")
     if len({field.modulus for field in rows}) != len(rows):
         raise ValueError("duplicate comparison prime")
     return rows
