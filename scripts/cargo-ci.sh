@@ -278,6 +278,7 @@ FEAT_FLAGS=$("$CARGO_FEATURES")
 # stops there, before the compile and test steps, and reports the quick checks
 # only.
 run_step fmt    cargo fmt --all -- --check
+run_step standalone-lockfiles bash scripts/check-standalone-lockfiles.sh
 run_step gfpn-compare-render python3 -B -m unittest discover -s experiments/gfpn-compare/tests -p 'test_render.py'
 run_step aff3ct-ldpc-gaps-python python3 -m pytest -q experiments/aff3ct-ldpc-gaps
 # The optional native witness requires a staged executable and is skipped by
@@ -307,6 +308,7 @@ run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
 run_step test-budgets-gate bash scripts/test-budgets-gate.test.sh
 run_step failure-report-self-test bash scripts/cargo-ci-failure.test.sh
 run_step cargo-features-self-test sh scripts/cargo-features.test.sh
+run_step standalone-lockfiles-self-test sh scripts/check-standalone-lockfiles.test.sh
 run_step cargo-target-collision-self-test bash scripts/cargo-target-collision.test.sh
 run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
