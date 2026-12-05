@@ -63,7 +63,8 @@ impl<'a, F: FiniteField> MatvecDriver<'a, F> {
 pub const KG_DISPATCH_MIN_N: usize = usize::MAX;
 
 /// The arm of the [`FieldMatrix::charpoly`] size gate at a given matrix
-/// dimension.
+/// dimension. The gate applies after the full-degree Wiedemann projection
+/// declines.
 ///
 /// [`CharpolyRoute::KellerGehrig`] still passes through the
 /// field-cardinality gate and the Las-Vegas retry loop, both of which
@@ -71,7 +72,7 @@ pub const KG_DISPATCH_MIN_N: usize = usize::MAX;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CharpolyRoute {
     /// `n` is below the active threshold: the dispatcher returns
-    /// [`FieldMatrix::charpoly_cubic`] unconditionally.
+    /// [`FieldMatrix::charpoly_cubic`].
     Cubic,
     /// `n` clears the size gate: the dispatcher proceeds to the
     /// field-cardinality gate and, on success, the Las-Vegas
