@@ -32,6 +32,8 @@ gf2-coding = { path = "../gf2-coding", features = ["test-support"] }
 proptest = { workspace = true }
 trybuild = { workspace = true }
 rayon = "1"
+# Per-thread counting allocator of the allocation-witness tests.
+thread-allocations = { workspace = true }
 # Self-dev-dependency exposing the `test-support` feature so integration
 # tests and benches can use `gf2_sim::testutil::AwgnLlrSource` — the SSOT
 # for the deterministic SplitMix64 + Box-Muller AWGN channel-LLR source
