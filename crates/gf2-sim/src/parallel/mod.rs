@@ -129,6 +129,16 @@ where
 /// `()` carries none and costs nothing; `u64` carries one count and
 /// `[u64; N]` carries `N`. A struct of several counters implements
 /// [`accumulate`](Self::accumulate) as the field-wise sum.
+///
+/// # Contract
+///
+/// `accumulate` is associative and commutative, and `Default::default()` is
+/// its identity. The partition of frames across workers, and so the grouping
+/// and order in which per-frame values are combined, changes with the worker
+/// count; under this contract the reduced counters do not. An implementation
+/// that violates it, such as a floating-point sum or a "last value" field,
+/// makes [`WorkerCounters::extra`] depend on the worker count. The provided
+/// implementations satisfy the contract.
 pub trait ExtraCounters: Clone + Default + Send {
     /// Adds `other` into `self`.
     fn accumulate(&mut self, other: &Self);
@@ -343,8 +353,9 @@ pub struct FrameOutcome<C = ()> {
 /// target. A non-zero `heartbeat_every_frames` of the checkpointed sweep
 /// ([`run_snr_point_checkpointed`](crate::snr_checkpoint::run_snr_point_checkpointed))
 /// replaces `target_errors` as the boundary spacing. [`run_snr_point`] and the
-/// checkpointed sweep both decide completion through this rule, so for one
-/// configuration they report the same frames and counters.
+/// checkpointed sweep both decide completion through this rule; they report
+/// the same frames and counters when their boundaries coincide, that is when
+/// the sweep's `heartbeat_every_frames` is zero or equals `target_errors`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopRule {
     /// Frame cap of the point.
@@ -470,7 +481,38 @@ where
     M: Fn() -> S + Sync,
     F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome<C> + Sync,
 {
-    let max_frames = usize::try_from(stop.max_frames).unwrap_or(usize::MAX);
+    run_until(
+        seed,
+        snr_idx,
+        stop,
+        usize::MAX,
+        parallelism,
+        make_state,
+        sim_frame,
+    )
+}
+
+/// [`run_snr_point`] with the frame cap lowered to `frame_cap`, the largest
+/// frame count the host's frame indices reach.
+fn run_until<S, C, M, F>(
+    seed: u64,
+    snr_idx: usize,
+    stop: StopRule,
+    frame_cap: usize,
+    parallelism: NonZeroUsize,
+    make_state: M,
+    sim_frame: F,
+) -> WorkerCounters<C>
+where
+    C: ExtraCounters,
+    M: Fn() -> S + Sync,
+    F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome<C> + Sync,
+{
+    let stop = StopRule {
+        max_frames: stop.max_frames.min(frame_cap as u64),
+        ..stop
+    };
+    let max_frames = usize::try_from(stop.max_frames).expect("the cap fits the host word size");
     let interval = stop.check_interval(0);
     let mut total = WorkerCounters::default();
     let mut intervals_done = 0_usize;
@@ -1017,6 +1059,39 @@ mod tests {
                     stop_rule_frame,
                 );
                 assert_eq!(observed, reference, "max {max_frames}, {workers} workers");
+            }
+        }
+    }
+
+    #[test]
+    fn test_stop_rule_terminates_at_the_host_frame_cap() {
+        for target_errors in [0_u64, u64::MAX] {
+            let stop = StopRule {
+                max_frames: u64::MAX,
+                target_errors,
+            };
+            let reference = run_snr_point(
+                3,
+                0,
+                StopRule::frames(65),
+                NonZeroUsize::new(2).unwrap(),
+                || (),
+                stop_rule_frame,
+            );
+            for workers in 1..=4 {
+                let observed = run_until(
+                    3,
+                    0,
+                    stop,
+                    65,
+                    NonZeroUsize::new(workers).unwrap(),
+                    || (),
+                    stop_rule_frame,
+                );
+                assert_eq!(
+                    observed, reference,
+                    "target {target_errors}, {workers} workers"
+                );
             }
         }
     }
