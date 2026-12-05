@@ -914,12 +914,13 @@ fn panel_gemm_with_observations<
     let tuning = crate::tuning::active();
     let gemm = tuning.gemm();
     let batch = concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n));
-    let signed =
-        if owned && algorithm == PanelAlgorithm::Karatsuba && gemm.panel_signed_owned_finish() {
-            signed_modulus(&template, d, &base_zero)
-        } else {
-            None
-        };
+    let direct_finish =
+        owned && algorithm == PanelAlgorithm::Karatsuba && gemm.panel_signed_owned_finish();
+    let signed = if direct_finish {
+        signed_modulus(&template, d, &base_zero)
+    } else {
+        None
+    };
     let mut base_products = 0;
     let mut batch_coefficients = Vec::new();
     let coefficients = match algorithm {
@@ -964,7 +965,7 @@ fn panel_gemm_with_observations<
     // A local cell keeps its length and pointer in registers across the
     // per-cell loop; through the workspace reference each push reloads them.
     let mut cell = std::mem::take(&mut workspace.cell);
-    if signed.is_some() {
+    if direct_finish {
         scatter_owned(&template, &coefficients[..d], &mut cell, out);
     } else {
         for i in 0..m {

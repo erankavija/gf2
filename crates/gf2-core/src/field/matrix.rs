@@ -1869,8 +1869,8 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// [`crate::field::panel_gemm::structural_min_volume`] runs it as
 /// base-field `gemm` calls on coefficient panels, with the algorithm and count
 /// reported by [`crate::field::panel_gemm::panel_route`]. Karatsuba products
-/// reduce signed moduli with base-field sums and differences and write the
-/// reconstructed elements directly when
+/// write reconstructed elements directly and reduce signed moduli with
+/// base-field sums and differences when
 /// [`crate::tuning::GemmSelectors::panel_signed_owned_finish`] is enabled.
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
 /// per-cell route. Automatic panel products obtain their scratch through

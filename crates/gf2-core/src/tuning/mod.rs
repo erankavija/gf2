@@ -1564,8 +1564,8 @@ impl GemmSelectors {
             .max(1)
     }
 
-    /// Selects the direct owned Karatsuba finish for signed moduli when enabled.
-    /// Disabling it uses the generic panel finish.
+    /// Writes owned Karatsuba results directly and reduces signed moduli by
+    /// sums and differences. Disabling it uses the generic panel finish.
     #[must_use]
     pub fn with_panel_signed_owned_finish(mut self, enabled: bool) -> Self {
         self.panel_signed_owned_finish = enabled;
