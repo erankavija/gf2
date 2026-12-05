@@ -1,6 +1,6 @@
-//! Word-level bit kernels behind the [`Backend`] trait: a scalar implementation
-//! that is always available and, under the `simd` feature, an AVX2
-//! implementation selected by runtime CPU detection.
+//! The [`ops`] module exposes word-slice operations and in-place byte XOR.
+//! Word kernels use the [`Backend`] trait with scalar and runtime-selected
+//! SIMD implementations.
 
 pub mod backend;
 pub mod ops;

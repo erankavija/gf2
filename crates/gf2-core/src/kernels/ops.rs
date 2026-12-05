@@ -1,6 +1,6 @@
-//! Word-slice operations that dispatch between the scalar and SIMD backends
-//! through [`select_backend_for_size`](crate::kernels::select_backend_for_size)
-//! and runtime CPU detection.
+//! Slice operations with scalar and SIMD backends. Word operations use
+//! [`select_backend_for_size`](crate::kernels::select_backend_for_size).
+//! Byte XOR shares the dispatch of [`Gf2mField::gf256_axpy`](crate::gf2m::Gf2mField::gf256_axpy).
 
 /// In-place XOR resolved by [`resolve_xor_inplace`] for one word width, so a
 /// loop over rows of that width selects the backend once.
@@ -48,6 +48,17 @@ pub fn xor_inplace(dst: &mut [u64], src: &[u64]) {
 
     let xor = resolve_xor_inplace(dst.len());
     xor(dst, src);
+}
+
+/// XORs each byte of `src` into the corresponding byte of `dst` in linear
+/// time. Both slices may start at arbitrary byte offsets.
+///
+/// # Panics
+///
+/// Panics if the slice lengths differ.
+#[inline]
+pub fn xor_bytes_inplace(dst: &mut [u8], src: &[u8]) {
+    (crate::gf256_region().xor)(dst, src);
 }
 
 /// Performs bitwise AND: dst\[i\] &= src\[i\] for all i.

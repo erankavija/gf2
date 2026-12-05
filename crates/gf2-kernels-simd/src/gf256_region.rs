@@ -1,4 +1,4 @@
-//! GF(2^8) region multiply-add and matrix-product blocks over bytes, with
+//! GF(2^8) byte-region arithmetic and matrix-product blocks, with
 //! multiplication by a constant split into two 16-entry nibble tables. The
 //! kernels take the tables as data, so they serve every GF(2^8) modulus.
 
@@ -54,6 +54,16 @@ pub struct GemmBlock<'a> {
 /// Panics unless `x.len() == y.len()`.
 pub type MulAddFn = fn(&SplitTable, &[u8], &mut [u8]);
 
+/// Replaces each byte `v` with `table.apply(v)` in linear time.
+pub type ScaleFn = fn(&SplitTable, &mut [u8]);
+
+/// XORs the source into the destination in linear time at any alignment.
+///
+/// # Panics
+///
+/// Panics if the region lengths differ.
+pub type XorFn = fn(&mut [u8], &[u8]);
+
 /// `c[r * c_stride + j] ^= XOR over p of tables[a[r * a_stride + p]]
 /// .apply(b[p * b_stride + j])` for `r < rows`, `j < width`. Takes
 /// O(`rows * depth * width`) time.
@@ -70,6 +80,10 @@ pub type GemmBlockFn = fn(&GemmBlock<'_>, &mut [u8], usize);
 pub struct Gf256RegionFns {
     /// Region multiply-add.
     pub mul_add: MulAddFn,
+    /// In-place region scale.
+    pub scale: ScaleFn,
+    /// In-place byte-wise XOR.
+    pub xor: XorFn,
     /// Matrix-product block.
     pub gemm_block: GemmBlockFn,
     /// Columns one step of `gemm_block` carries across the inner dimension
@@ -84,6 +98,8 @@ pub struct Gf256RegionFns {
 pub const fn portable() -> Gf256RegionFns {
     Gf256RegionFns {
         mul_add: mul_add_portable,
+        scale: scale_scalar,
+        xor: xor_portable,
         gemm_block: gemm_block_portable,
         gemm_strip: 1,
         name: "portable",
@@ -103,8 +119,22 @@ pub fn detect() -> Option<Gf256RegionFns> {
 }
 
 fn mul_add_portable(table: &SplitTable, x: &[u8], y: &mut [u8]) {
-    check_mul_add(x, y);
+    check_region_lengths(x, y);
     mul_add_scalar(table, x, y);
+}
+
+pub(crate) fn scale_scalar(table: &SplitTable, y: &mut [u8]) {
+    for v in y {
+        *v = table.apply(*v);
+    }
+}
+
+#[inline]
+pub(crate) fn xor_portable(dst: &mut [u8], src: &[u8]) {
+    check_region_lengths(dst, src);
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d ^= s;
+    }
 }
 
 fn gemm_block_portable(block: &GemmBlock<'_>, c: &mut [u8], c_stride: usize) {
@@ -113,7 +143,7 @@ fn gemm_block_portable(block: &GemmBlock<'_>, c: &mut [u8], c_stride: usize) {
     }
 }
 
-pub(crate) fn check_mul_add(x: &[u8], y: &[u8]) {
+pub(crate) fn check_region_lengths(x: &[u8], y: &[u8]) {
     assert_eq!(x.len(), y.len(), "region lengths differ");
 }
 
@@ -241,32 +271,54 @@ mod tests {
 
     #[test]
     fn every_backend_multiplies_regions_by_the_definition() {
-        let mut state = 0x6a09_e667;
         for low in [0x1d, 0x1b] {
             let tables = tables(low);
             for fns in backends() {
+                let mut state = 0x6a09_e667;
                 for len in LENGTHS {
                     for offset in [0, 1, 5] {
                         for c in [0u8, 1, 2, 0x53, 0x80, 0xff, lcg(&mut state)] {
                             let x: Vec<u8> = (0..len + offset).map(|_| lcg(&mut state)).collect();
                             let y: Vec<u8> = (0..len + offset).map(|_| lcg(&mut state)).collect();
+                            let table = &tables[usize::from(c)];
+                            let mut scaled = x.clone();
                             let mut got = y.clone();
-                            (fns.mul_add)(
-                                &tables[usize::from(c)],
-                                &x[offset..],
-                                &mut got[offset..],
-                            );
-                            let expected: Vec<u8> = (0..len + offset)
-                                .map(|i| {
-                                    if i < offset {
-                                        y[i]
-                                    } else {
-                                        y[i] ^ multiply(c, x[i], low)
-                                    }
-                                })
-                                .collect();
-                            assert_eq!(got, expected, "{} len {len} offset {offset}", fns.name);
+                            (fns.scale)(table, &mut scaled[offset..]);
+                            (fns.mul_add)(table, &x[offset..], &mut got[offset..]);
+                            let mut products = x;
+                            let mut sums = y;
+                            for i in offset..offset + len {
+                                products[i] = multiply(c, products[i], low);
+                                sums[i] ^= products[i];
+                            }
+                            assert_eq!(scaled, products, "{} len {len} offset {offset}", fns.name);
+                            assert_eq!(got, sums, "{} len {len} offset {offset}", fns.name);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_backend_xors_regions_at_every_pair_of_vector_phases() {
+        for fns in backends() {
+            let mut state = 0x84a1_f2b6;
+            for len in LENGTHS {
+                let x: Vec<_> = (0..len + 32).map(|_| lcg(&mut state)).collect();
+                let y: Vec<_> = (0..len + 32).map(|_| lcg(&mut state)).collect();
+                let mut got = y.clone();
+                let mut expected = y.clone();
+                for from in 0..32 {
+                    let src = &x[from..from + len];
+                    for at in 0..32 {
+                        got.copy_from_slice(&y);
+                        expected.copy_from_slice(&y);
+                        for (dst, &v) in expected[at..at + len].iter_mut().zip(src) {
+                            *dst ^= v;
+                        }
+                        (fns.xor)(&mut got[at..at + len], src);
+                        assert_eq!(got, expected, "{} len {len} src {from} dst {at}", fns.name);
                     }
                 }
             }
@@ -357,6 +409,7 @@ mod tests {
         let tables = tables(0x1d);
         for fns in backends() {
             let table = tables[3];
+            assert!(std::panic::catch_unwind(|| (fns.xor)(&mut [0; 33], &[0; 32])).is_err());
             assert!(
                 std::panic::catch_unwind(|| (fns.mul_add)(&table, &[0; 33], &mut [0; 32])).is_err()
             );

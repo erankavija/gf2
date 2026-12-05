@@ -105,11 +105,14 @@ Batch and region entry points dispatch separately:
   VPCLMULQDQ, PCLMULQDQ and SSE4.1, and per-element scalar multiplication
   otherwise; both produce identical results.
 - $\mathrm{GF}(2^8)$ byte regions and byte matrices, through
-  `Gf2mField::gf256_axpy` and `Gf2mField::gf256_gemm`, run the kernels of
-  `gf2_kernels_simd::gf256_region`: multiplication by each constant split
-  into two 16-entry nibble tables, built once per reduction polynomial, and
-  applied through `vpshufb` under the `simd` feature on AVX2 hosts and by
-  table lookup otherwise. Classical GEMM over a single-word representation
+  `Gf2mField::gf256_scale`, `Gf2mField::gf256_axpy` and
+  `Gf2mField::gf256_gemm`, run the kernels of `gf2_kernels_simd::gf256_region`.
+  The kernels multiply by a constant using two 16-entry nibble tables built
+  once per reduction polynomial. They apply the tables through `vpshufb` under
+  the `simd` feature on AVX2 hosts and by scalar lookup otherwise.
+  `kernels::ops::xor_bytes_inplace` uses the same
+  dispatch for field addition on arbitrarily aligned byte slices.
+  Classical GEMM over a single-word representation
   (`u64`-backed `Gf2mElement` or `Gf2mWide<1, Cfg>`) copies its operands
   into bytes and runs the same blocked product; AXPY over those
   representations makes one table-lookup pass over the elements.

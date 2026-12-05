@@ -608,6 +608,18 @@ impl Gf2mField_ {
         (crate::gf256_region().mul_add)(&tables[usize::from(c)], x, y);
     }
 
+    /// Multiplies every byte-coded element of `y` by `c` in place.
+    /// Takes O(`y.len()`) time and shares the cached split tables of
+    /// [`Self::gf256_axpy`].
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the field has degree 8.
+    pub fn gf256_scale(&self, c: u8, y: &mut [u8]) {
+        let tables = self.gf256_split_tables();
+        (crate::gf256_region().scale)(&tables[usize::from(c)], y);
+    }
+
     /// `c = a · b` over byte-coded elements of this GF(2^8) field: `a` is
     /// `m × k`, `b` `k × n` and `c` `m × n`, all row-major, and `c` is
     /// overwritten.

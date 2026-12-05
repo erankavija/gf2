@@ -1,9 +1,9 @@
-//! AVX2 GF(2^8) region kernels: two `vpshufb` nibble lookups per 32 bytes.
+//! AVX2 GF(2^8) region kernels. Products use two `vpshufb` lookups per 32 bytes.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::gf256_region::{
-    check_gemm_block, check_mul_add, gemm_block_scalar, mul_add_scalar, GemmBlock, Gf256RegionFns,
-    SplitTable,
+    check_gemm_block, check_region_lengths, gemm_block_scalar, mul_add_scalar, scale_scalar,
+    xor_portable, GemmBlock, Gf256RegionFns, SplitTable,
 };
 #[cfg(target_arch = "x86")]
 use core::arch::x86::*;
@@ -19,6 +19,8 @@ const STRIP: usize = 32;
 pub(crate) fn detect() -> Option<Gf256RegionFns> {
     std::arch::is_x86_feature_detected!("avx2").then_some(Gf256RegionFns {
         mul_add: mul_add_avx2,
+        scale: scale_avx2,
+        xor: xor_avx2,
         gemm_block: gemm_block_avx2,
         gemm_strip: STRIP,
         name: "avx2-pshufb",
@@ -26,9 +28,37 @@ pub(crate) fn detect() -> Option<Gf256RegionFns> {
 }
 
 fn mul_add_avx2(table: &SplitTable, x: &[u8], y: &mut [u8]) {
-    check_mul_add(x, y);
+    check_region_lengths(x, y);
     // SAFETY: detect publishes this entry only on AVX2 hosts.
     unsafe { mul_add_avx2_unchecked(table, x, y) }
+}
+
+fn scale_avx2(table: &SplitTable, y: &mut [u8]) {
+    // SAFETY: detect publishes this entry only on AVX2 hosts.
+    unsafe { scale_avx2_unchecked(table, y) }
+}
+
+fn xor_avx2(dst: &mut [u8], src: &[u8]) {
+    // SAFETY: detect publishes this entry only on AVX2 hosts.
+    unsafe { xor_avx2_unchecked(dst, src) }
+}
+
+/// # Safety
+/// The host must support AVX2.
+#[target_feature(enable = "avx2")]
+fn xor_avx2_unchecked(dst: &mut [u8], src: &[u8]) {
+    check_region_lengths(dst, src);
+    let (dst, dst_tail) = dst.as_chunks_mut::<STRIP>();
+    let (src, src_tail) = src.as_chunks::<STRIP>();
+    for (d, s) in dst.iter_mut().zip(src) {
+        // SAFETY: both chunks span one full vector and need no alignment.
+        unsafe {
+            let x = _mm256_loadu_si256(s.as_ptr().cast());
+            let y = _mm256_loadu_si256(d.as_ptr().cast());
+            _mm256_storeu_si256(d.as_mut_ptr().cast(), _mm256_xor_si256(x, y));
+        }
+    }
+    xor_portable(dst_tail, src_tail);
 }
 
 fn gemm_block_avx2(block: &GemmBlock<'_>, c: &mut [u8], c_stride: usize) {
@@ -66,6 +96,22 @@ fn products(low: __m256i, high: __m256i, x: __m256i) -> __m256i {
     let lo = _mm256_and_si256(x, mask);
     let hi = _mm256_and_si256(_mm256_srli_epi16::<4>(x), mask);
     _mm256_xor_si256(_mm256_shuffle_epi8(low, lo), _mm256_shuffle_epi8(high, hi))
+}
+
+/// # Safety
+/// The host must support AVX2.
+#[target_feature(enable = "avx2")]
+fn scale_avx2_unchecked(table: &SplitTable, y: &mut [u8]) {
+    let (low, high) = broadcast(table);
+    let (vectors, tail) = y.as_chunks_mut::<STRIP>();
+    for v in vectors {
+        // SAFETY: v spans one full vector and both accesses permit unaligned bytes.
+        unsafe {
+            let x = _mm256_loadu_si256(v.as_ptr().cast());
+            _mm256_storeu_si256(v.as_mut_ptr().cast(), products(low, high, x));
+        }
+    }
+    scale_scalar(table, tail);
 }
 
 /// # Safety
