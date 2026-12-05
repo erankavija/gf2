@@ -192,7 +192,11 @@ impl<F: ConstField + FieldIdentity> Data<F> {
     }
 }
 
-fn write_words(dir: &Path, name: &str, words: impl IntoIterator<Item = u64>) -> Result<()> {
+pub(crate) fn write_words(
+    dir: &Path,
+    name: &str,
+    words: impl IntoIterator<Item = u64>,
+) -> Result<()> {
     let mut out = BufWriter::new(fs::File::create(dir.join(name))?);
     for word in words {
         out.write_all(&word.to_le_bytes())?;

@@ -166,9 +166,21 @@ impl FieldTask for OutputChecks {
             assert_eq!(timing.ns_per_call, timing.total_ns as f64);
             assert_eq!(timing.workers, 1);
             if Grid::for_field(cell.field) == Grid::OffGrid {
-                let routes = timing.routes.unwrap();
-                assert_eq!(routes.packed_power_table, Some(false));
-                assert_eq!(routes.panel.is_some(), cell.operation == Operation::Gemm);
+                let spec = cell.field.spec();
+                if spec.p == 2 {
+                    assert!(timing.routes.is_none());
+                } else {
+                    let routes = timing.routes.unwrap();
+                    let exceeds_packed_order = spec
+                        .p
+                        .checked_pow(spec.degree as u32)
+                        .is_none_or(|order| order > 1 << 16);
+                    assert_eq!(
+                        routes.packed_power_table,
+                        exceeds_packed_order.then_some(false)
+                    );
+                    assert_eq!(routes.panel.is_some(), cell.operation == Operation::Gemm);
+                }
             }
             assert!(!out.join("output.json").exists());
             let op = cell.operation;

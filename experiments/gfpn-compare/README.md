@@ -6,8 +6,9 @@ This experiment implements @/issue/96df996c and @/issue/0c0de91f. Its grid origi
 The plan's `reference-selection` contract defines eligibility and timing;
 `evidence-placement` defines where executable builds and campaign records live.
 
-[`src/grid.rs`](src/grid.rs) is the authoritative machine-readable source for
-field presentations, operations, shapes, regimes, output contracts and budgets.
+[`src/grid.rs`](src/grid.rs) and [`src/frozen_fields.rs`](src/frozen_fields.rs)
+define the frozen field presentations, operations, shapes, regimes, output
+contracts and budgets.
 `gfpn-fixture --list` prints one workload identifier per line;
 `--list-json` exports the complete grid, including input shapes and output
 contracts. Budget is a separate run dimension. Identifiers encode field,
@@ -221,26 +222,21 @@ use the same fixtures, rotation and worker budget.
 ### Off-grid fields
 
 The off-grid presentations come from @/issue/1ad745b2. The workload set
-implements @/issue/c86144aa. The field table in
-[`src/grid.rs`](src/grid.rs) records the low-first moduli, including the monic
-coefficient in the exported descriptors. Use `gfpn-fixture --list-json --grid offgrid`
-to inspect the presentations, workloads and budgets.
+implements @/issue/c86144aa. [`offgrid.json`](offgrid.json) supplies the
+default fields for @/issue/40a15e4b. Each record has a prime characteristic
+`p` and the modulus coefficients in low-first order, including the leading
+one. The build checks the modulus against gf2-core's `select_modulus` and
+generates const carriers in Cargo's output directory. The binaries read the
+same configuration bytes at run time, and their SHA-256 enters the off-grid
+run identity. `gfpn-fixture --list-json --grid offgrid` lists the active
+presentations, workloads and budgets.
 
-| Field | gf2 carrier |
-|---|---|
-| 65521^2 | `ConstQuotient` over `Fp<65521>` |
-| 4294967291^2 | `ConstQuotient` over `Fp<4294967291>` |
-| 251^3 | `ConstQuotient` over `Fp<251>` |
-| 7^8 | `ConstQuotient` over `Fp<7>` |
-| 31^6 | `ConstQuotient` over `Fp<31>` (`gf2`) and `QuadraticExt` over `CubicExt` (`gf2-tower`) |
-
-The first four moduli follow gf2-core's `select_modulus` (Conway first, then
-the first irreducible in its deterministic candidate order). The degree-six
-presentation departs from Conway-first and uses the irreducible binomial
-$z^6 - 3$. The tower has $x^2 = y$ and $y^3 = 3$.
-In both arms the fixture and result use the degree-six power basis, with the
-tower coordinate of $x^i y^j$ in the slot for $z^{2j+i}$. The arm applies
-that permutation during import and export.
+The gf2 arm uses `ConstQuotient` over `Fp<P>` for odd primes and `Gf2mWide`
+for characteristic two. A record with `"tower": true` selects $z^6 - \alpha$
+with the first positive $\alpha$ that makes it irreducible. The additional
+`gf2-tower` arm uses $x^2 = y$ and $y^3 = \alpha$. It imports and exports the
+same power-basis coordinates as the flat arm, placing $x^i y^j$ in the slot
+for $z^{2j+i}$.
 
 Each field uses the workload shapes in the frozen grid above plus
 `rref/n256-full-rank`, in both the one-core and core-set budgets. Both degree-six
@@ -249,6 +245,22 @@ carriers run on every shape and budget with the same fixtures and references.
 ```sh
 experiments/gfpn-compare/run.sh indicate '31^6/gemm/n64'
 experiments/gfpn-compare/run.sh window generality --grid offgrid --deadline-s 28800
+target/release/gfpn-compare verify --grid offgrid --order 16
+```
+
+For the D-34 held-out set, pass the closure pin's commit ID to `draw`.
+The draw uses one odd prime of each specified bit width and one degree from
+each degree range per width. It also draws one field from each binary range
+and one byte-prime tower. The existing presentations are excluded. The
+limb-based FLINT arms support the full draw domain, so generating a
+configuration works without an installed reference. Add `--list` after the
+seed to check each reference on each stratum's drawn field using one-core
+order-one workloads and the same eligibility replies as `verify`.
+
+```sh
+target/release/gfpn-compare draw --seed "$CLOSURE_PIN" > "$TMPDIR/gfpn-held-out.json"
+target/release/gfpn-compare draw --seed "$CLOSURE_PIN" --list
+GFPN_OFFGRID_CONFIG="$TMPDIR/gfpn-held-out.json" cargo build --release -p gfpn-compare
 target/release/gfpn-compare verify --grid offgrid --order 16
 ```
 
@@ -568,8 +580,8 @@ target/release/gfpn-compare verify --order 16 --arm flint-fq_nmod-auto-system
 `verify` defaults to the frozen grid. It creates the order-N analogue of every frozen dense workload, including
 both full-rank and half-rank regimes and the repeated degree-eight companion
 construction. Wide matrices have 2N columns. N must be a positive multiple of
-eight. `--grid offgrid` scales the off-grid cells and checks both degree-six
-carriers against the same fixture. Workloads that scale to the same cell
+eight. `--grid offgrid` scales the off-grid cells and checks each configured
+tower against its flat carrier on the same fixture. Workloads that scale to the same cell
 remain separate checks: each JSON line identifies the `source`, scaled `cell`, and `check` (arm, outcome
 and applied workers). gf2 runs once with one worker; each selected reference
 runs once with `--min-sample-ms 0 --workers 1`, pinned to the first allowed CPU,
@@ -627,8 +639,10 @@ in [the arm issue's exclusion notes](../../.jit/docs/fd6a205a-reference-arms-lin
 `--type float|double|int64|integer` (Givaro modular bases),
 `--repr agreed|binomial` and `--mul streaming|unlimited` (LinBox's two memory
 modes). The floating and fixed-width bases check their own `maxCardinality()`;
-`integer` uses Givaro arbitrary-precision integers. Every configuration requires
-`2d-1` distinct evaluation points in the prime field.
+`integer` uses Givaro arbitrary-precision integers. The `int64` arm requires
+`(p-1)^2` to fit in the signed type used by FFLAS to compute its delayed-product
+bound. Every configuration requires `2d-1` distinct evaluation points in the
+prime field.
 
 The `agreed` presentation runs the fixture modulus directly. LinBox's Toom-Cook
 fold omits the coefficient of degree `d-1`; the driver records wrong products

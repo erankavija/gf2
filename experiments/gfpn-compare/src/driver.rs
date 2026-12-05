@@ -21,6 +21,7 @@ use crate::runner::{Carrier, Routes, RrefMode};
 use crate::{cells, find_cell, Budget, Cell, Operation, Result};
 
 mod check;
+mod draw;
 mod minimum;
 #[cfg(test)]
 mod tests;
@@ -366,12 +367,16 @@ fn configuration(arms: &[ArmConfig], cpus: &CpuSet) -> serde_json::Value {
 }
 
 fn grid_configuration(arms: &[ArmConfig], cpus: &CpuSet, grid: Grid) -> serde_json::Value {
-    serde_json::json!({
+    let mut config = serde_json::json!({
         "arms": arms,
         "grid": grid.cells(),
         "fields": grid.fields().iter().map(|field| field.spec()).collect::<Vec<_>>(),
         "cpus": cpus.0,
-    })
+    });
+    if grid == Grid::OffGrid {
+        config["offgrid_sha256"] = serde_json::json!(Sha256Digest::of(crate::grid::OFF_GRID_BYTES));
+    }
+    config
 }
 
 fn executable(text: &str) -> PathBuf {
@@ -733,13 +738,25 @@ fn invoke(
     cpus: &str,
     deadline: ChildDeadline,
 ) -> Result<std::result::Result<Measurement, String>> {
+    invoke_by_id(variant, &cell.id(), fixture, out, minimum, cpus, deadline)
+}
+
+fn invoke_by_id(
+    variant: &Variant,
+    cell: &str,
+    fixture: &Path,
+    out: &Path,
+    minimum: u64,
+    cpus: &str,
+    deadline: ChildDeadline,
+) -> Result<std::result::Result<Measurement, String>> {
     if out.exists() {
         fs::remove_dir_all(out)?;
     }
     let mut command = variant.command.clone();
     command.extend([
         "--cell".into(),
-        cell.id(),
+        cell.into(),
         "--fixture".into(),
         fixture.to_string_lossy().into_owned(),
         "--out".into(),
@@ -763,7 +780,7 @@ fn invoke(
         Reply::Ineligible {
             cell: id,
             ineligible,
-        } if id == cell.id() => Ok(Err(ineligible)),
+        } if id == cell => Ok(Err(ineligible)),
         Reply::Timing {
             cell: id,
             calls,
@@ -771,7 +788,7 @@ fn invoke(
             ns_per_call,
             workers,
             routes,
-        } if id == cell.id()
+        } if id == cell
             && calls > 0
             && ns_per_call.is_finite()
             && ns_per_call > 0.
@@ -1474,7 +1491,7 @@ struct Request {
 impl Request {
     fn parse(args: &[String]) -> Result<Self> {
         let [command, label, tail @ ..] = args else {
-            return Err("usage: gfpn-compare minimum LOG... | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid] [--deadline-s N]".into());
+            return Err("usage: gfpn-compare draw --seed SEED [--list] | minimum LOG... | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid] [--deadline-s N]".into());
         };
         match command.as_str() {
             "indicate" => {
@@ -1544,7 +1561,8 @@ impl Request {
 /// Runs the paired comparison CLI with deadline-bounded child processes and
 /// writes its report lines to `out`.
 /// `verify --order N [--arm NAME] [--grid frozen|offgrid]` checks scaled workloads without samples
-/// or log records. Indications use prebuilt sibling binaries; window mode requires
+/// or log records. `draw --seed SEED [--list]` prints a held-out configuration or
+/// its per-arm eligibility. Indications use prebuilt sibling binaries. Window mode requires
 /// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
 ///
 /// # Errors
@@ -1560,6 +1578,9 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     }
     if args.first().is_some_and(|arg| arg == "verify") {
         return verify::main(&args[1..], out);
+    }
+    if args.first().is_some_and(|arg| arg == "draw") {
+        return draw::main(&args[1..]);
     }
     let Request {
         mode,

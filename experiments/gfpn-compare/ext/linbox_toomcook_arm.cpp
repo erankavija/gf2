@@ -117,6 +117,12 @@ template <class Base> int run(const arm_args &a, int workers) {
         if (a.p > Base::maxCardinality())
             return ineligible(&a, "characteristic exceeds modular base maxCardinality");
     }
+    if constexpr (std::is_same_v<Base, Givaro::Modular<int64_t>>) {
+        // FFLAS computes the product bound in its signed delayed field.
+        const uint64_t residue = a.p - 1;
+        if (residue && residue > uint64_t(INT64_MAX) / residue)
+            return ineligible(&a, "residue product exceeds the signed FFLAS delayed field");
+    }
     bool mapped = !strcmp(a.repr, "binomial");
     Presentation presentation;
     std::unique_ptr<F> agreed, product_field;

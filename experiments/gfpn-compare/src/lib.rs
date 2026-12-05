@@ -1,4 +1,4 @@
-//! Frozen GF(p^n) workloads, canonical fixtures and paired public-call comparisons.
+//! GF(p^n) workloads, canonical fixtures and paired public-call comparisons.
 //!
 //! The experiment protocol is described in the crate's README. Fixture sampling
 //! delegates exclusively to `gf2_core::bench_seed`.
@@ -10,6 +10,8 @@ mod cli;
 mod driver;
 mod fixture;
 pub mod grid;
+mod offgrid_config;
+mod offgrid_modulus;
 mod protocol;
 mod runner;
 

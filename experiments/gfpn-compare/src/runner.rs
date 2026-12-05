@@ -11,9 +11,9 @@ use gf2_core::field::{ConstField, FieldIdentity, Permutation, PresentationCoordi
 use serde::{Deserialize, Serialize};
 
 use crate::fixture::load;
-use crate::grid::{certify_tower, dispatch, FieldTask, Grid, Tower};
+use crate::grid::{dispatch, dispatch_tower, FieldTask, Grid};
 use crate::protocol::{write_payload, write_permutation, CoordinateOrder, Data};
-use crate::{Cell, Field, Operation, Result};
+use crate::{Cell, Operation, Result};
 
 /// Accumulated public-call time, excluding import, projection and output IO.
 #[derive(Clone, Debug, Serialize)]
@@ -94,7 +94,7 @@ impl Carrier {
     pub(crate) const TOWER_NAME: &'static str = "tower";
 
     pub(crate) fn for_cell(cell: Cell) -> &'static [Self] {
-        if cell.field == Field::F31D6 {
+        if cell.field.has_tower() {
             &[Self::Quotient, Self::Tower]
         } else {
             &[Self::Quotient]
@@ -250,7 +250,7 @@ struct Run<'a> {
 }
 impl FieldTask for Run<'_> {
     type Output = Timing;
-    fn run<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Timing> {
+    fn run<F: ConstField + FieldIdentity>(self) -> Result<Timing> {
         let inputs = load::<F>(self.cell, self.fixture, self.order)?;
         let (output, mut total) = call(self.cell.operation, &inputs, self.rref_mode)?;
         write_output(self.out, output, self.order)?;
@@ -261,16 +261,23 @@ impl FieldTask for Run<'_> {
             calls += 1;
             drop(output);
         }
-        let routes = (Grid::for_field(self.cell.field) == Grid::OffGrid)
-            .then(|| Routes::for_cell::<F>(self.cell));
         Ok(Timing {
             cell: self.cell.id(),
             workers: rayon::current_num_threads(),
             calls,
             total_ns: total.as_nanos(),
             ns_per_call: total.as_nanos() as f64 / calls as f64,
-            routes,
+            routes: None,
         })
+    }
+
+    fn run_panel<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Timing> {
+        let cell = self.cell;
+        let mut timing = self.run::<F>()?;
+        if Grid::for_field(cell.field) == Grid::OffGrid {
+            timing.routes = Some(Routes::for_cell::<F>(cell));
+        }
+        Ok(timing)
     }
 }
 
@@ -332,10 +339,7 @@ pub(crate) fn run_cell_variant(
         };
         match carrier {
             Carrier::Quotient => dispatch(cell.field, task),
-            Carrier::Tower => {
-                certify_tower()?;
-                task.run::<Tower>()
-            }
+            Carrier::Tower => dispatch_tower(cell.field, task),
         }
     };
     match workers {

@@ -171,3 +171,98 @@ pub(crate) fn load<F: ConstField + FieldIdentity>(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::{off_grid_cells, OFF_GRID_BYTES};
+    use crate::Field;
+    use gf2_core::gfp::Fp;
+    use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
+
+    fn compare_fixtures<
+        const D: usize,
+        C: ConstQuotientConfig<D, BaseField = Fp<P>>,
+        const P: u64,
+    >(
+        field: Field,
+    ) -> Result<()> {
+        assert_eq!(
+            field.spec().modulus,
+            C::MODULUS
+                .into_iter()
+                .map(|c| c.value())
+                .chain([1])
+                .collect::<Vec<_>>()
+        );
+        let scratch = tempfile::tempdir()?;
+        let legacy = scratch.path().join("legacy");
+        let configured = scratch.path().join("configured");
+        for mut cell in off_grid_cells()
+            .into_iter()
+            .filter(|cell| cell.field == field)
+        {
+            cell.cols = if cell.cols > cell.rows { 16 } else { 8 };
+            cell.rows = 8;
+            cell.regime = match cell.regime {
+                Regime::Rank(_) => Regime::Rank(4),
+                Regime::RowWeight(weight) => Regime::RowWeight(weight.min(cell.cols)),
+                regime => regime,
+            };
+            let manifest = WriteFixture { cell, dir: &legacy }.run::<ConstQuotient<D, C>>()?;
+            write_fixture(cell, &configured)?;
+            for name in manifest
+                .operands
+                .iter()
+                .flat_map(|operand| &operand.files)
+                .map(|file| file.name.as_str())
+                .chain(["fixture.json"])
+            {
+                assert_eq!(
+                    fs::read(legacy.join(name))?,
+                    fs::read(configured.join(name))?,
+                    "{} {name}",
+                    cell.id()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn working_configuration_preserves_the_compiled_presentations_and_fixtures() -> Result<()> {
+        if OFF_GRID_BYTES != include_bytes!("../offgrid.json") {
+            return Ok(());
+        }
+        let [a, b, c, d, e] = Field::OFF_GRID else {
+            panic!("expected the five working fields");
+        };
+        assert_eq!(
+            [a, b, c, d, e].map(|field| field.spec().name),
+            ["65521^2", "4294967291^2", "251^3", "7^8", "31^6"]
+        );
+        for field in [a, b, c, d, e] {
+            let encoded = serde_json::to_value(field)?;
+            assert_eq!(encoded, serde_json::json!(field.spec().name));
+            assert_eq!(*field, serde_json::from_value::<Field>(encoded)?);
+        }
+        assert!(e.has_tower());
+
+        macro_rules! legacy {
+            ($field:expr, $p:literal, $d:literal, [$($c:literal),+]) => {{
+                struct Legacy;
+                impl ConstQuotientConfig<$d> for Legacy {
+                    type BaseField = Fp<$p>;
+                    const MODULUS: [Fp<$p>; $d] = [$(Fp::new($c)),+];
+                }
+                compare_fixtures::<$d, Legacy, $p>(*$field)?;
+            }};
+        }
+        legacy!(a, 65521, 2, [17, 0]);
+        legacy!(b, 4294967291, 2, [1, 0]);
+        legacy!(c, 251, 3, [4, 1, 0]);
+        legacy!(d, 7, 8, [3, 1, 0, 0, 0, 0, 0, 0]);
+        legacy!(e, 31, 6, [28, 0, 0, 0, 0, 0]);
+        Ok(())
+    }
+}

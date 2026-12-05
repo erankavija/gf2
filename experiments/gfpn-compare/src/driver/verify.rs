@@ -79,15 +79,7 @@ fn reference_check(
     let outcome = if let Some(reason) = &variant.unavailable {
         Check::ineligible(reason.clone())
     } else {
-        match invoke(
-            variant,
-            cell,
-            fixture,
-            out,
-            0,
-            cpus,
-            ChildDeadline::Wall(Instant::now() + Duration::from_secs(60)),
-        ) {
+        match invoke_reference(variant, &cell.id(), fixture, out, cpus) {
             Ok(Err(reason)) => Check::ineligible(reason),
             Err(error) => Check::Failed {
                 reason: error.to_string(),
@@ -104,6 +96,35 @@ fn reference_check(
         workers,
         routes: None,
         check_elapsed: None,
+    }
+}
+
+pub(super) fn invoke_reference(
+    variant: &Variant,
+    cell: &str,
+    fixture: &Path,
+    out: &Path,
+    cpus: &str,
+) -> Result<std::result::Result<Measurement, String>> {
+    invoke_by_id(
+        variant,
+        cell,
+        fixture,
+        out,
+        0,
+        cpus,
+        ChildDeadline::Wall(Instant::now() + Duration::from_secs(60)),
+    )
+}
+
+pub(super) fn reference_variant(arm: &ArmConfig) -> Variant {
+    Variant {
+        name: arm.name.clone(),
+        reference: Some(arm.name.clone()),
+        command: arm.command.clone(),
+        workers: Some(1),
+        denominator: arm.denominator,
+        unavailable: (!Path::new(&arm.command[0]).is_file()).then(|| "absent".into()),
     }
 }
 
@@ -144,11 +165,32 @@ fn check_gf2(
     }
 }
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
+impl Scratch {
+    pub(super) fn new(mode: &str) -> Result<Self> {
+        let path = std::env::temp_dir().join(format!(
+            "gfpn-{mode}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+pub(super) fn read_arms() -> Result<Vec<u8>> {
+    let root = RepositoryRoot::containing(&std::env::current_dir()?)?;
+    Ok(fs::read(
+        root.resolve(&"experiments/gfpn-compare/arms.json".parse()?),
+    )?)
 }
 
 pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
@@ -191,26 +233,17 @@ pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
             cases.push((format!("{}/{label}", field.spec().name), cell, cancellation));
         }
     }
-    let root = RepositoryRoot::containing(&std::env::current_dir()?)?;
-    let mut arms = arm_configs(&fs::read(
-        root.resolve(&"experiments/gfpn-compare/arms.json".parse()?),
-    )?)?;
+    let mut arms = arm_configs(&read_arms()?)?;
     if let Some(name) = selected {
         arms.retain(|arm| &arm.name.0 == name);
         if arms.is_empty() {
             return Err(format!("unknown arm: {name}").into());
         }
     }
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-            "gfpn-verify-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-        )));
-    fs::create_dir(&scratch.0)?;
+    let scratch = Scratch::new("verify")?;
     let affinity = CpuSet::current()?.affinity(Budget::OneCore);
     let mut failures = 0;
+    let variants: Vec<_> = arms.iter().map(reference_variant).collect();
     for (source, cell, cancellation) in cases {
         let workspace = scratch.0.join("unit");
         if workspace.exists() {
@@ -242,22 +275,10 @@ pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
             })
             .collect();
         let gf2_ok = matches!(checks[0].outcome, Check::Eligible);
-        for (index, arm) in arms.iter().enumerate() {
-            let variant = Variant {
-                name: arm.name.clone(),
-                reference: Some(arm.name.clone()),
-                command: arm.command.clone(),
-                workers: Some(1),
-                denominator: arm.denominator,
-                unavailable: if !Path::new(&arm.command[0]).is_file() {
-                    Some("absent".into())
-                } else {
-                    None
-                },
-            };
+        for (index, variant) in variants.iter().enumerate() {
             checks.push(if gf2_ok {
                 reference_check(
-                    &variant,
+                    variant,
                     cell,
                     &fixture,
                     &workspace.join(format!("arm-{index}")),
@@ -266,7 +287,7 @@ pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
                 )
             } else {
                 CheckedArm {
-                    arm: arm.name.clone(),
+                    arm: variant.name.clone(),
                     workers: None,
                     routes: None,
                     check_elapsed: None,
@@ -302,7 +323,7 @@ mod tests {
     fn tower_matches_quotient_contract_on_every_scaled_workload() -> Result<()> {
         for (source, cell) in small_cells(16, Grid::OffGrid)?
             .into_iter()
-            .filter(|(_, cell)| cell.field == crate::Field::F31D6)
+            .filter(|(_, cell)| cell.field.has_tower())
         {
             let scratch = tempfile::tempdir()?;
             let fixture = scratch.path().join("fixture");

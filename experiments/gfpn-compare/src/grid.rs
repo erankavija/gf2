@@ -1,16 +1,26 @@
 //! Authoritative fields, shapes, regimes, outputs and resource budgets.
 
+use std::sync::LazyLock;
+
 use gf2_core::field::panel_gemm::PanelCarrier;
 use gf2_core::field::{prove_irreducible, ConstExt, ConstField, FieldIdentity, FieldPoly};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
 use serde::{Deserialize, Serialize};
 
+use crate::offgrid_config::FieldConfig;
 use crate::Result;
 
 pub(crate) trait FieldTask {
     type Output;
-    fn run<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Self::Output>;
+    fn run<F: ConstField + FieldIdentity>(self) -> Result<Self::Output>;
+
+    fn run_panel<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Self::Output>
+    where
+        Self: Sized,
+    {
+        self.run::<F>()
+    }
 }
 
 macro_rules! fields {
@@ -19,6 +29,9 @@ macro_rules! fields {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum Field {
             $($(#[doc = $name] #[serde(rename = $name)] $variant,)+)+
+            /// A presentation from the selected off-grid configuration.
+            #[serde(untagged)]
+            OffGrid(OffGridField),
         }
         $($(struct $config;
         impl ConstQuotientConfig<$d> for $config {
@@ -26,6 +39,9 @@ macro_rules! fields {
             const MODULUS: [Fp<$p>; $d] = [$(Fp::new($c)),+];
         })+)+
         impl Field {
+            /// The configured off-grid presentations in configuration order.
+            pub const OFF_GRID: &'static [Self] = CONFIGURED_FIELDS;
+
             $(
                 /// Field presentations belonging to this workload set.
                 pub const $group: &'static [Self] = &[$(Self::$variant),+];
@@ -38,6 +54,11 @@ macro_rules! fields {
                         field: self, name: $name.into(), p: $p, degree: $d,
                         modulus: vec![$($c),+, 1],
                     },)+)+
+                    Self::OffGrid(index) => {
+                        let config = &OFF_GRID_CONFIG[index.0];
+                        FieldSpec { field: self, name: config.name(), p: config.p,
+                            degree: config.degree(), modulus: config.modulus.clone() }
+                    }
                 }
             }
         }
@@ -45,64 +66,86 @@ macro_rules! fields {
             match field {
                 $($(Field::$variant => {
                     certify::<$d, $config>()?;
-                    task.run::<ConstQuotient<$d, $config>>()
+                    task.run_panel::<ConstQuotient<$d, $config>>()
                 },)+)+
+                Field::OffGrid(index) => dispatch_configured(index, task),
             }
         }
     }
 }
 
-// Each row supplies both the runtime descriptor and the compile-time carrier.
-fields! {
-    ALL {
-        F7D2, C7D2, "7^2", 7, 2, [3, 6];
-        F7D3, C7D3, "7^3", 7, 3, [4, 0, 6];
-        F31D2, C31D2, "31^2", 31, 2, [3, 29];
-        F3D5, C3D5, "3^5", 3, 5, [1, 2, 0, 0, 0];
-        M31D2, CM31D2, "(2^31-1)^2", 2147483647, 2, [1, 0];
-        P62D2, CP62D2, "p62^2", 4611686018427387847, 2, [2, 1];
-        P62D4, CP62D4, "p62^4", 4611686018427387847, 4, [2, 1, 0, 0];
+include!("frozen_fields.rs");
+include!(concat!(env!("OUT_DIR"), "/offgrid.rs"));
+
+pub(crate) const OFF_GRID_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/offgrid.json"));
+static OFF_GRID_CONFIG: LazyLock<Vec<FieldConfig>> = LazyLock::new(|| {
+    serde_json::from_slice(OFF_GRID_BYTES).expect("validated off-grid configuration")
+});
+
+/// A field in the off-grid configuration, serialized by its presentation name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OffGridField(usize);
+
+impl Serialize for OffGridField {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&OFF_GRID_CONFIG[self.0].name())
     }
-    OFF_GRID {
-        F65521D2, C65521D2, "65521^2", 65521, 2, [17, 0];
-        F4294967291D2, C4294967291D2, "4294967291^2", 4294967291, 2, [1, 0];
-        F251D3, C251D3, "251^3", 251, 3, [4, 1, 0];
-        F7D8, C7D8, "7^8", 7, 8, [3, 1, 0, 0, 0, 0, 0, 0];
-        F31D6, C31D6, "31^6", 31, 6, [31 - TOWER_ALPHA, 0, 0, 0, 0, 0];
+}
+
+impl<'de> Deserialize<'de> for OffGridField {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        OFF_GRID_CONFIG
+            .iter()
+            .position(|field| field.name() == name)
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown off-grid field {name}")))
     }
 }
 
-const TOWER_ALPHA: u64 = 3;
-
-pub(crate) struct TowerCubic;
-impl ExtConfig for TowerCubic {
-    type BaseField = Fp<31>;
-    const NON_RESIDUE: Fp<31> = Fp::new(TOWER_ALPHA);
+impl Field {
+    pub(crate) fn has_tower(self) -> bool {
+        matches!(self, Self::OffGrid(field) if OFF_GRID_CONFIG[field.0].tower)
+    }
 }
 
-type TowerBase = CubicExt<TowerCubic>;
-
-pub(crate) struct TowerQuadratic;
-impl ExtConfig for TowerQuadratic {
-    type BaseField = TowerBase;
-    const NON_RESIDUE: TowerBase = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+struct TowerCubic<const P: u64, const A: u64>;
+impl<const P: u64, const A: u64> ExtConfig for TowerCubic<P, A> {
+    type BaseField = Fp<P>;
+    const NON_RESIDUE: Fp<P> = Fp::new(A);
 }
 
-pub(crate) type Tower = QuadraticExt<TowerQuadratic>;
+type TowerBase<const P: u64, const A: u64> = CubicExt<TowerCubic<P, A>>;
+
+struct TowerQuadratic<const P: u64, const A: u64>;
+impl<const P: u64, const A: u64> ExtConfig for TowerQuadratic<P, A> {
+    type BaseField = TowerBase<P, A>;
+    const NON_RESIDUE: Self::BaseField = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+}
 
 fn binomial<F: ConstField>(degree: usize, non_residue: F) -> FieldPoly<F> {
     FieldPoly::monomial(F::one(), degree) - FieldPoly::constant(non_residue)
 }
 
-pub(crate) fn certify_tower() -> Result<()> {
-    let cubic = prove_irreducible(&binomial(3, TowerCubic::NON_RESIDUE), &Fp::<31>::zero())?;
-    ConstExt::<TowerBase>::from_certificate_unchecked(cubic.extension_certificate())?;
-    let quadratic = prove_irreducible(
-        &binomial(2, TowerQuadratic::NON_RESIDUE),
-        &TowerBase::zero(),
+#[allow(dead_code, reason = "a configuration may omit the tower carrier")]
+fn run_tower<const P: u64, const A: u64, T: FieldTask>(task: T) -> Result<T::Output> {
+    let cubic = prove_irreducible(
+        &binomial(3, TowerCubic::<P, A>::NON_RESIDUE),
+        &Fp::<P>::zero(),
     )?;
-    ConstExt::<Tower>::from_certificate_unchecked(quadratic.extension_certificate())?;
-    Ok(())
+    ConstExt::<TowerBase<P, A>>::from_certificate_unchecked(cubic.extension_certificate())?;
+    let quadratic = prove_irreducible(
+        &binomial(2, TowerQuadratic::<P, A>::NON_RESIDUE),
+        &TowerBase::<P, A>::zero(),
+    )?;
+    type Tower<const P: u64, const A: u64> = QuadraticExt<TowerQuadratic<P, A>>;
+    ConstExt::<Tower<P, A>>::from_certificate_unchecked(quadratic.extension_certificate())?;
+    task.run_panel::<Tower<P, A>>()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,7 +165,7 @@ impl Grid {
     }
 
     pub(crate) fn for_field(field: Field) -> Self {
-        if Field::OFF_GRID.contains(&field) {
+        if matches!(field, Field::OffGrid(_)) {
             Self::OffGrid
         } else {
             Self::Frozen
@@ -223,7 +266,7 @@ impl Operation {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Gemm => "gemm",
             Self::Ple => "ple",
@@ -506,48 +549,6 @@ pub(crate) fn markdown() -> String {
 
 #[cfg(test)]
 mod tests {
-    use gf2_core::field::modulus_select::select_modulus;
-    use gf2_core::gfp::Fp;
-
-    fn selected<const P: u64>(degree: usize) -> Vec<u64> {
-        let modulus = select_modulus(&Fp::<P>::new(0), degree).unwrap();
-        (0..=degree).map(|i| modulus.coeff(i).value()).collect()
-    }
-
-    #[test]
-    fn off_grid_moduli_follow_library_selection() {
-        let actual = [
-            selected::<65521>(2),
-            selected::<4294967291>(2),
-            selected::<251>(3),
-            selected::<7>(8),
-        ];
-        assert_eq!(
-            actual,
-            [
-                super::Field::F65521D2,
-                super::Field::F4294967291D2,
-                super::Field::F251D3,
-                super::Field::F7D8,
-            ]
-            .map(|field| field.spec().modulus)
-        );
-    }
-
-    #[test]
-    fn tower_uses_the_first_irreducible_binomial() {
-        use super::{binomial, certify_tower, prove_irreducible, Field, TOWER_ALPHA};
-        let alpha = (1..31)
-            .find(|&alpha| {
-                let modulus = binomial(6, Fp::<31>::new(alpha));
-                prove_irreducible(&modulus, &Fp::<31>::new(0)).is_ok()
-            })
-            .unwrap();
-        assert_eq!(alpha, TOWER_ALPHA);
-        assert_eq!(Field::F31D6.spec().modulus, [31 - alpha, 0, 0, 0, 0, 0, 1]);
-        certify_tower().unwrap();
-    }
-
     #[test]
     fn readme_grid_is_a_projection_of_the_source() {
         let readme = include_str!("../README.md");

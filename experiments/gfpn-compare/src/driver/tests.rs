@@ -357,9 +357,10 @@ fn off_grid_selection_has_its_own_snapshot_and_configuration() {
         off_grid.snapshot.directory(root, off_grid.grid),
         root.join("offgrid/snapshots/baseline")
     );
-    let indication = parse(&["indicate", "31^6/gemm/n64", "--budget", "core-set"]);
+    let id = format!("{}/gemm/n64", Field::OFF_GRID[0].spec().name);
+    let indication = parse(&["indicate", &id, "--budget", "core-set"]);
     assert_eq!(indication.grid, Grid::OffGrid);
-    assert_eq!(indication.selected, [find_cell("31^6/gemm/n64").unwrap()]);
+    assert_eq!(indication.selected, [find_cell(&id).unwrap()]);
     assert_eq!(indication.budgets, [Budget::CoreSet]);
 
     let cpus = CpuSet::parse("2,4-5").unwrap();
@@ -373,13 +374,30 @@ fn off_grid_selection_has_its_own_snapshot_and_configuration() {
         off_grid_config["grid"],
         serde_json::to_value(off_grid.selected).unwrap()
     );
+    assert!(frozen_config.get("offgrid_sha256").is_none());
+    assert_eq!(
+        Sha256Digest::of(&serde_json::to_vec(&frozen_config).unwrap()).to_string(),
+        "ee5374040a8a0d6f5f5776b0c70b0d9d4330f0347210cc2a22ccf418256033d4"
+    );
+    assert_eq!(
+        off_grid_config["offgrid_sha256"],
+        serde_json::json!(Sha256Digest::of(crate::grid::OFF_GRID_BYTES))
+    );
+}
+
+fn tower_field() -> Field {
+    Field::OFF_GRID
+        .iter()
+        .copied()
+        .find(|field| field.has_tower())
+        .expect("tower fixtures require an off-grid tower")
 }
 
 #[test]
 fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
     let arms_file = include_str!("../../arms.json").replace("${GF2_EXT_ROOT}", "./fixed-root");
     let arms = arm_configs(arms_file.as_bytes()).unwrap();
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     h.identity.references.extend(arms.iter().map(|arm| {
         (
             arm.name.clone(),
@@ -395,10 +413,9 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
     for cell in Grid::OffGrid.cells() {
         for &budget in Budget::ALL {
             let variants = variants(Path::new("gf2"), &arms, &h.identity, budget, &cpus, cell);
-            let (gf2, references) =
-                variants.split_at(if cell.field == Field::F31D6 { 2 } else { 1 });
+            let (gf2, references) = variants.split_at(if cell.field.has_tower() { 2 } else { 1 });
             assert_eq!(gf2[0].name.0, "gf2");
-            if cell.field == Field::F31D6 {
+            if cell.field.has_tower() {
                 assert_eq!(gf2[1].name.0, "gf2-tower");
                 assert_eq!(gf2[1].command[1..], ["--carrier", "tower"]);
             }
@@ -423,7 +440,7 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
 
 #[test]
 fn off_grid_tower_shares_reference_selection_and_denominator() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let quotient = h.stub("gf2", "good", &[1, 10]);
     let mut tower = h.stub("gf2-tower", "good", &[1, 5]);
     tower.reference = None;
@@ -449,7 +466,7 @@ fn check_elapsed(record: &serde_json::Value) -> Duration {
 
 #[test]
 fn off_grid_defers_slow_first_reference_then_rechecks_it_under_d12() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let mut tower = h.stub("gf2-tower", "good", &[1]);
     tower.reference = None;
     let variants = vec![
@@ -551,7 +568,7 @@ fn off_grid_defers_slow_first_reference_then_rechecks_it_under_d12() {
 
 #[test]
 fn off_grid_doubles_the_provisional_bound_until_a_reference_passes() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let mut h = Harness::for_field(Operation::Gemm, Field::OFF_GRID[0]);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("slow", "good", &[2]),
@@ -593,7 +610,7 @@ fn off_grid_doubles_the_provisional_bound_until_a_reference_passes() {
 
 #[test]
 fn off_grid_deadline_preserves_deferral_without_a_completed_reference() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let mut h = Harness::for_field(Operation::Gemm, Field::OFF_GRID[0]);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("deferred", "good", &[1]),
@@ -625,7 +642,7 @@ fn off_grid_deadline_preserves_deferral_without_a_completed_reference() {
 
 #[test]
 fn off_grid_stops_dominated_checks_and_preserves_failures() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let mut h = Harness::for_field(Operation::Gemm, Field::OFF_GRID[0]);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("first-failure", "fail", &[1]),
@@ -668,7 +685,7 @@ fn off_grid_stops_dominated_checks_and_preserves_failures() {
 
 #[test]
 fn off_grid_unit_deadline_distinguishes_interrupted_and_unstarted_checks() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let mut h = Harness::for_field(Operation::Gemm, Field::OFF_GRID[0]);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("fast", "good", &[1]),
@@ -691,7 +708,7 @@ fn off_grid_unit_deadline_distinguishes_interrupted_and_unstarted_checks() {
 
 #[test]
 fn bounded_stops_a_check_at_its_deadline() {
-    let h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let h = Harness::for_field(Operation::Gemm, Field::OFF_GRID[0]);
     let cpus = h.cpus.affinity(Budget::OneCore);
     let started = h.root.path().join("started");
     let command = [
@@ -808,7 +825,7 @@ fn bounded_stops_a_command_that_closes_its_output_early() {
 
 #[test]
 fn off_grid_timing_prunes_checks_beyond_twice_the_fastest() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let mut h = Harness::for_field(Operation::Gemm, Field::OFF_GRID[0]);
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("too-far", "good", &[1]),
@@ -910,7 +927,7 @@ fn tie_arms(h: &Harness, names: &[&str]) -> Vec<Variant> {
 
 #[test]
 fn off_grid_times_every_reference_tied_with_the_fastest_check() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let arms = tie_arms(&h, &["a", "b", "c", "d"]);
     // Four checks within the 1 % floor of 100 ms; the rank cap alone kept three.
     let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
@@ -930,7 +947,7 @@ fn off_grid_times_every_reference_tied_with_the_fastest_check() {
 
 #[test]
 fn off_grid_margin_follows_the_spread_of_repeated_checks() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let arms = tie_arms(&h, &["a", "b", "c", "d", "e"]);
     // The fastest arm's repeated checks span 10 %, so 108 ms ties and 120 ms does not.
     // Every reference within twice the fastest check is repeated.
@@ -957,7 +974,7 @@ fn off_grid_times_the_faster_configuration_whose_first_check_was_slower() {
     // Replays 31^6/gemm/64x64 core-set of generality-3: equal true check times,
     // the faster configuration's single first check 4.5 % above the fastest and
     // repeated checks jittering by 4 %.
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let arms = tie_arms(&h, &["fq-auto", "fq-nmod-ks"]);
     let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
         ("fq-auto", 0) => 100_000,
@@ -977,7 +994,7 @@ fn off_grid_times_the_faster_configuration_whose_first_check_was_slower() {
 
 #[test]
 fn off_grid_measures_the_margin_for_a_singleton_window() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let arms = tie_arms(&h, &["a", "far"]);
     // Only `a` lies within twice the fastest check; its own spread sets the margin.
     let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
@@ -996,7 +1013,7 @@ fn off_grid_measures_the_margin_for_a_singleton_window() {
 
 #[test]
 fn off_grid_reference_failing_a_repeated_check_is_not_timed() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let mut arms = tie_arms(&h, &["next"]);
     arms.insert(1, h.stub("fast", "corrupt-second", &[1]));
     // `fast` has the fastest first check, then returns a wrong result.
@@ -1023,7 +1040,7 @@ fn off_grid_reference_failing_a_repeated_check_is_not_timed() {
 
 #[test]
 fn off_grid_without_a_measured_spread_times_the_whole_window() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let arms = tie_arms(&h, &["a", "b", "far"]);
     // Every repeat times out, so no reference holds two checks. The window ties
     // although `b` is 50 % above `a`; only `far` lies beyond twice the fastest.
@@ -1044,7 +1061,7 @@ fn off_grid_without_a_measured_spread_times_the_whole_window() {
 
 #[test]
 fn off_grid_one_measured_reference_sets_the_margin_for_cut_short_ones() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let arms = tie_arms(&h, &["a", "b", "c", "d"]);
     // `a` is repeated (6 % spread); `b`, `c` and `d` are cut short and keep one check.
     let unit = off_grid_unit_with_checks(&mut h, arms, |arm, call| match (arm, call) {
@@ -1071,7 +1088,7 @@ fn off_grid_one_measured_reference_sets_the_margin_for_cut_short_ones() {
 
 #[test]
 fn off_grid_identical_repeats_leave_the_floor_as_the_recorded_guard() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let arms = tie_arms(&h, &["a", "b"]);
     let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
         "a" => 100_000,
@@ -1085,7 +1102,7 @@ fn off_grid_identical_repeats_leave_the_floor_as_the_recorded_guard() {
 
 #[test]
 fn off_grid_window_failing_its_repeats_times_the_survivors_unpruned() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let mut arms = tie_arms(&h, &["c", "d"]);
     arms.insert(1, h.stub("a", "corrupt-second", &[1]));
     arms.insert(2, h.stub("b", "corrupt-second", &[1]));
@@ -1108,7 +1125,7 @@ fn off_grid_window_failing_its_repeats_times_the_survivors_unpruned() {
 
 #[test]
 fn off_grid_records_each_pruned_reference_outside_the_margin() {
-    let mut h = Harness::for_field(Operation::Gemm, Field::F31D6);
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let arms = tie_arms(&h, &["a", "b", "far"]);
     let unit = off_grid_unit_with_checks(&mut h, arms, |arm, _| match arm {
         "a" => 100_000,
