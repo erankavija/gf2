@@ -331,11 +331,11 @@ run_step tuning-algebra-codec-only cargo check -p gf2-algebra --no-default-featu
 run_step tuning-coding-no-default cargo check -p gf2-coding --no-default-features
 run_step tuning-coding-codec-only cargo check -p gf2-coding --no-default-features --features tuning-profile
 
-# One package configuration without --all-features: `-p gf2-core` resolves its
-# default features (io, rand, simd) plus the `test-support` feature its
-# dev-dependencies enable, the build a bare `cargo nextest run -p <package>`
-# selects. The check compiles every target, so a test or bench that needs a
-# feature it does not name fails here. The execution step runs the target of
+# One package configuration without --all-features: `-p gf2-core` resolves the
+# `default` set of crates/gf2-core/Cargo.toml, which includes `simd`, plus the
+# features its dev-dependencies enable: the build a bare
+# `cargo nextest run -p <package>` selects. The check compiles every target,
+# so a test or bench that needs a feature it does not name fails here. The execution step runs the target of
 # the kernel-dispatch fallback contract (`gf2_core::dispatch_contract`) in this
 # build, which has a kernel route to select. The same target runs without
 # `simd` in `scalar-lane-nextest` below, whose selection includes it.
