@@ -1163,7 +1163,7 @@ fn validate_registers<W>(words: usize, registers: &EncodeRegisters<W>) -> Result
     Ok(())
 }
 
-impl<F: FieldIdentity + 'static> SystematicKernel<F> for FieldVec<F> {
+impl<F: FieldIdentity> SystematicKernel<F> for FieldVec<F> {
     type Word = F;
 
     fn reset_registers(plan: &SystematicPlan<'_, F>, registers: &mut EncodeRegisters<F>) {
@@ -4105,7 +4105,7 @@ mod tests {
     /// and each iteration takes the closed-form update
     /// $R'_0 = -f g_0$, $R'_i = R_{i-1} - f g_i$ with $f = R_{r-1} + a$,
     /// which is the reduction of $x R + x^r a$.
-    fn assert_field_register_follows_the_recurrence<F: FieldIdentity + 'static>(
+    fn assert_field_register_follows_the_recurrence<F: FieldIdentity>(
         plan: &SystematicPlan<'_, F>,
         message: &FieldVec<F>,
     ) {

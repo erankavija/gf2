@@ -312,7 +312,6 @@ fn shortened_rows(c: &mut Criterion) {
 fn nonbinary_messages<X, S, M>(code: &BchCode<X, S, M>) -> Vec<FieldVec<X::Base>>
 where
     X: FieldExtension,
-    X::Base: 'static,
     S: SystematicKernel<X::Base>,
     M: MatrixFill<X::Base>,
 {
@@ -341,7 +340,7 @@ impl BchCorpusVisitor for NonbinaryRows<'_, '_> {
     fn visit<X, S, M>(&mut self, row: &BchCorpusRow, code: &BchCode<X, S, M>)
     where
         X: FieldExtension,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync,
     {
@@ -359,7 +358,7 @@ impl BchCorpusVisitor for NonbinaryRows<'_, '_> {
     where
         X: FieldExtension + Sync,
         X::Ext: Sync,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: SystematicKernel<X::Base> + Send + Sync,
         S::Word: Send,
         M: MatrixFill<X::Base> + Send + Sync,

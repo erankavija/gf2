@@ -907,8 +907,7 @@ fn test_axioms_gf2m_wide_gf256_poly_11d() {
 /// `quadratic_strategy::<Outer>` samples GF(3⁴) presented over GF(3²).
 pub fn quadratic_strategy<C>(base: BoxedStrategy<C::BaseField>) -> BoxedStrategy<QuadraticExt<C>>
 where
-    C: ExtConfig + 'static,
-    C::BaseField: 'static,
+    C: ExtConfig,
 {
     (base.clone(), base)
         .prop_map(|(c0, c1)| QuadraticExt::<C>::new(c0, c1))
@@ -922,8 +921,7 @@ where
 /// base-field coefficients and assembles `c0 + c1·v + c2·v²`.
 pub fn cubic_strategy<C>(base: BoxedStrategy<C::BaseField>) -> BoxedStrategy<CubicExt<C>>
 where
-    C: ExtConfig + 'static,
-    C::BaseField: 'static,
+    C: ExtConfig,
 {
     (base.clone(), base.clone(), base)
         .prop_map(|(c0, c1, c2)| CubicExt::<C>::new(c0, c1, c2))
@@ -936,7 +934,7 @@ fn quotient_strategy<F>(
     base: BoxedStrategy<F>,
 ) -> BoxedStrategy<QuotientElement<F>>
 where
-    F: FieldIdentity + 'static,
+    F: FieldIdentity,
 {
     let field = field.clone();
     let degree = field.relative_degree();
@@ -956,8 +954,7 @@ fn const_quotient_strategy<const R: usize, C>(
     base: BoxedStrategy<C::BaseField>,
 ) -> BoxedStrategy<ConstQuotient<R, C>>
 where
-    C: ConstQuotientConfig<R> + 'static,
-    C::BaseField: 'static,
+    C: ConstQuotientConfig<R>,
 {
     proptest::collection::vec(base, R)
         .prop_map(|coefficients| ConstQuotient::<R, C>::reduce(&coefficients))

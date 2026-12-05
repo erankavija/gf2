@@ -133,7 +133,7 @@ const IN_RANGE: &str = "the caller has checked the output shape";
 ///     cols: usize,
 /// }
 ///
-/// impl<F: FieldIdentity + 'static> SymbolMatrix<F> for RowMajor<F> {
+/// impl<F: FieldIdentity> SymbolMatrix<F> for RowMajor<F> {
 ///     fn zeroed(rows: usize, cols: usize, zero: &F) -> Self {
 ///         RowMajor { cells: vec![vec![zero.clone(); cols]; rows], cols }
 ///     }
@@ -167,7 +167,7 @@ const IN_RANGE: &str = "the caller has checked the output shape";
 /// }
 ///
 /// // The whole opt-in.
-/// impl<F: FieldIdentity + 'static> MatrixFill<F> for RowMajor<F> {}
+/// impl<F: FieldIdentity> MatrixFill<F> for RowMajor<F> {}
 ///
 /// let extension = BinaryPrimeExt::new(Gf2mField::new(4, 0b10011)).unwrap();
 /// let code: BchCode<_, FieldVec<Fp<2>>, RowMajor<Fp<2>>> =
@@ -378,7 +378,7 @@ impl MatrixFill<Fp<2>> for BitMatrix {
 
 impl<F> MatrixFill<F> for FieldMatrix<F>
 where
-    F: FieldIdentity + 'static,
+    F: FieldIdentity,
 {
     fn fill_generator(&mut self, generator: &FieldPoly<F>, dimension: usize, zero: &F) {
         let length = FieldMatrix::cols(self);
@@ -1023,7 +1023,7 @@ mod tests {
 
     impl<F> SymbolMatrix<F> for RowMajorMatrix<F>
     where
-        F: FieldIdentity + 'static,
+        F: FieldIdentity,
     {
         fn zeroed(rows: usize, cols: usize, zero: &F) -> Self {
             Self {
@@ -1065,7 +1065,7 @@ mod tests {
 
     /// The whole opt-in: every canonical matrix this representation exposes
     /// comes from [`MatrixFill`]'s provided bodies.
-    impl<F> MatrixFill<F> for RowMajorMatrix<F> where F: FieldIdentity + 'static {}
+    impl<F> MatrixFill<F> for RowMajorMatrix<F> where F: FieldIdentity {}
 
     type RowMajorBchCode<X> = BchCode<
         X,
@@ -1076,7 +1076,6 @@ mod tests {
     fn row_major_code<X>(extension: X, designed_distance: u64) -> RowMajorBchCode<X>
     where
         X: FieldExtension,
-        X::Base: 'static,
     {
         BchCode::construct(BchSpec::PrimitiveNarrowSense {
             extension,
@@ -1111,7 +1110,6 @@ mod tests {
     fn assert_agrees_with_field_generic<X>(opting_in: &RowMajorBchCode<X>, dense: &DenseBchCode<X>)
     where
         X: FieldExtension,
-        X::Base: 'static,
         FieldVec<X::Base>: SystematicKernel<X::Base>,
     {
         assert_eq!((opting_in.k(), opting_in.n()), (dense.k(), dense.n()));

@@ -180,7 +180,7 @@ pub mod block {
 
     impl<F> SymbolSequence<F> for FieldVec<F>
     where
-        F: FieldIdentity + 'static,
+        F: FieldIdentity,
     {
         fn zeroed(len: usize, zero: &F) -> Self {
             Self::zeros_from(len, zero)
@@ -212,7 +212,7 @@ pub mod block {
 
     impl<F> SymbolMatrix<F> for FieldMatrix<F>
     where
-        F: FieldIdentity + 'static,
+        F: FieldIdentity,
     {
         fn zeroed(rows: usize, cols: usize, zero: &F) -> Self {
             Self::new(rows, cols, zero.clone())
@@ -946,7 +946,7 @@ pub mod block {
         /// departs from the contract.
         pub fn symbol_sequence_contract<F, S>(zero: &F, one: &F)
         where
-            F: FieldIdentity + 'static,
+            F: FieldIdentity,
             S: SymbolSequence<F>,
         {
             for &len in &[0usize, 1, 63, 64, 65] {
@@ -994,7 +994,7 @@ pub mod block {
         /// departs from the contract.
         pub fn symbol_matrix_contract<F, M>(zero: &F, one: &F)
         where
-            F: FieldIdentity + 'static,
+            F: FieldIdentity,
             M: SymbolMatrix<F>,
         {
             for &(rows, cols) in &[(0usize, 0usize), (1, 1), (2, 63), (3, 64), (4, 65)] {
@@ -1201,12 +1201,12 @@ pub mod block {
         /// The length-`repetitions` repetition code over `F`, a minimal
         /// implementor of the canonical traits for conformance coverage over
         /// a non-BCH code.
-        pub struct RepetitionCode<F: FieldIdentity + 'static> {
+        pub struct RepetitionCode<F: FieldIdentity> {
             repetitions: usize,
             zero: F,
         }
 
-        impl<F: FieldIdentity + 'static> RepetitionCode<F> {
+        impl<F: FieldIdentity> RepetitionCode<F> {
             /// Creates the repetition code of length `repetitions`.
             ///
             /// # Panics
@@ -1218,7 +1218,7 @@ pub mod block {
             }
         }
 
-        impl<F: FieldIdentity + 'static> BlockCode for RepetitionCode<F> {
+        impl<F: FieldIdentity> BlockCode for RepetitionCode<F> {
             type Symbol = F;
             type Symbols = FieldVec<F>;
 
@@ -1235,7 +1235,7 @@ pub mod block {
             }
         }
 
-        impl<F: FieldIdentity + 'static> BlockEncoder for RepetitionCode<F> {
+        impl<F: FieldIdentity> BlockEncoder for RepetitionCode<F> {
             fn encode_into(
                 &self,
                 message: &Self::Symbols,
@@ -1262,7 +1262,7 @@ pub mod block {
             }
         }
 
-        impl<F: FieldIdentity + 'static> GeneratorMatrixAccess for RepetitionCode<F> {
+        impl<F: FieldIdentity> GeneratorMatrixAccess for RepetitionCode<F> {
             type GeneratorMatrix = FieldMatrix<F>;
 
             fn generator_matrix_into(
@@ -1289,7 +1289,7 @@ pub mod block {
             }
         }
 
-        impl<F: FieldIdentity + 'static> ParityCheckMatrixAccess for RepetitionCode<F> {
+        impl<F: FieldIdentity> ParityCheckMatrixAccess for RepetitionCode<F> {
             type ParityCheckMatrix = FieldMatrix<F>;
 
             fn parity_check_matrix_into(
@@ -2989,7 +2989,7 @@ mod block_conformance_tests {
 
     #[test]
     fn repetition_code_satisfies_block_code_contracts() {
-        fn check<F: gf2_core::field::extension::FieldIdentity + 'static>(zero: F) {
+        fn check<F: gf2_core::field::extension::FieldIdentity>(zero: F) {
             let code = RepetitionCode::new(3, zero);
             let one = code.symbol_zero().one_like();
             let message = FieldVec::from(vec![one.clone()]);

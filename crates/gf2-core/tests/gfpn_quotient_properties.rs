@@ -45,8 +45,7 @@ proptest! {
 ///    Frobenius, `minimal_polynomial`, and `canonical_generator`.
 fn assert_forms_agree<const R: usize, C>(base: BoxedStrategy<C::BaseField>)
 where
-    C: ConstQuotientConfig<R> + 'static,
-    C::BaseField: 'static,
+    C: ConstQuotientConfig<R>,
 {
     let runtime = ConstQuotient::<R, C>::runtime_field().expect("the declaration is irreducible");
     let extension = ConstQuotient::<R, C>::extension().expect("the declaration is irreducible");
@@ -140,8 +139,7 @@ fn const_and_runtime_forms_agree_on_gf81_over_gf9() {
 /// property covers inputs both below and above the modulus degree.
 fn assert_reduction_is_invariant<const R: usize, C>(base: BoxedStrategy<C::BaseField>)
 where
-    C: ConstQuotientConfig<R> + 'static,
-    C::BaseField: 'static,
+    C: ConstQuotientConfig<R>,
 {
     /// Case budget for the invariance property. Each case runs two
     /// divisions and one polynomial product, so it affords more cases than

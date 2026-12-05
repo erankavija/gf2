@@ -46,7 +46,7 @@ mod sealed {
 /// The trait is sealed: its complete implementation set is `Fp<3>`, `Fp<5>`,
 /// and `Fp<7>`. This keeps the state encoding's one-byte field identity and
 /// the exhaustive validation domain closed.
-pub trait SupportedPrimeField: sealed::Sealed + FiniteField + Copy + Send + Sync + 'static {
+pub trait SupportedPrimeField: sealed::Sealed + FiniteField + Copy + Send + Sync {
     /// Prime field order as its canonical one-byte identity.
     const ORDER: u8;
 
