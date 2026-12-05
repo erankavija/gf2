@@ -133,7 +133,7 @@ fn expected_structural_route<F: PanelCarrier>(
     n: usize,
 ) -> GemmAxpyRoute {
     let base = F::Base::gemm_capability(m, k, n);
-    if (base.lane_width > 1 || base.panels)
+    if (base.lane_width > 1 || base.classical || base.panels)
         && m * k * n >= structural_min_volume::<F::Base>(sample.relative_degree(), m, k, n)
     {
         GemmAxpyRoute::WholeGemm

@@ -50,8 +50,9 @@ pub struct GemmCapability {
     pub panels: bool,
     /// Carrier elements per vector of the owned product's kernel, the output
     /// cells of one register block for a register-blocked scalar kernel, or
-    /// 1 for per-cell scalar work. Panel carriers report 1: their vectors act on base-field
-    /// coefficients, whose own capability supplies the panel threshold.
+    /// 1 for scalar dot products, including packed byte dots. Panel carriers
+    /// report 1: their base coefficients supply the lane width for the panel
+    /// threshold.
     pub lane_width: usize,
 }
 
@@ -318,9 +319,9 @@ pub fn panel_route<F: PanelCarrier>(
 
 /// Reports the panel route available to a fused view update for `sample` and
 /// shape `m × k` by `k × n`. Under `Structural`, it admits panels only when
-/// the immediate base has a whole-product kernel (`lane_width > 1` or `panels`),
-/// since that kernel amortises gather, Karatsuba recombination and fold costs;
-/// `MinVolume` and `Generic` remain caller overrides.
+/// the immediate base has a classical GEMM hook, a lane width greater than
+/// one, or a panel kernel. The base kernel amortises gather, Karatsuba
+/// recombination and fold costs. `MinVolume` and `Generic` remain caller overrides.
 #[must_use]
 #[cfg(not(verify_lean))]
 pub fn fused_panel_route<F: PanelCarrier>(
@@ -381,7 +382,7 @@ fn panel_algorithm_with_policy<F: PanelCarrier>(
         )
     {
         let capability = F::Base::gemm_capability(m, k, n);
-        if capability.lane_width <= 1 && !capability.panels {
+        if capability.lane_width <= 1 && !capability.classical && !capability.panels {
             return None;
         }
     }

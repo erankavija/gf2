@@ -1376,6 +1376,7 @@ pub struct GemmSelectors {
     panel_parallel_min_products: usize,
     montgomery: MontgomeryGemm,
     gf251_route: Gf251GemmRoute,
+    byte_prime_register_block: bool,
     skinny_output: SkinnyOutputGemm,
     panel_parallel_batch_cap: Option<NonZeroUsize>,
     panel_parallel_min_vector_chunks: Option<usize>,
@@ -1458,6 +1459,29 @@ impl GemmSelectors {
     /// Returns the configured GF(251) product route.
     pub fn gf251_route(&self) -> Gf251GemmRoute {
         self.gf251_route
+    }
+
+    /// Selects the Montgomery register block for byte primes when no vector
+    /// byte GEMM kernel is available. Format-2 profiles use the boolean
+    /// `gemm.byte_prime_register_block`, which defaults to false.
+    ///
+    /// The default packs both operands and computes one output per dot
+    /// (lane width 1). The integer block shares each left load across its
+    /// four register columns and packs one four-column right panel in
+    /// 64-bit words. Byte packing fits eight times as many coefficients
+    /// per L1d or L2 cache and accumulates the products in 32-bit sums.
+    /// As an indication on fraktaali (32 KiB L1d, 512 KiB L2), the packed
+    /// route was 3.4–3.9× faster for primes 7 and 251 at orders 64 and
+    /// 256 in a one-worker release build without SIMD dispatch (@/issue/d0c9e195).
+    #[must_use]
+    pub fn with_byte_prime_register_block(mut self, enabled: bool) -> Self {
+        self.byte_prime_register_block = enabled;
+        self
+    }
+
+    /// Returns whether byte primes use the register block without a vector byte kernel.
+    pub fn byte_prime_register_block(&self) -> bool {
+        self.byte_prime_register_block
     }
 
     /// Sets the route, admission, and slab overrides for skinny-output products.
@@ -2011,6 +2035,7 @@ impl CoreSelectors {
             panel_parallel_min_products: 2,
             montgomery: MontgomeryGemm::STRUCTURAL,
             gf251_route: Gf251GemmRoute::Auto,
+            byte_prime_register_block: false,
             skinny_output: SkinnyOutputGemm::STRUCTURAL,
             panel_parallel_batch_cap: None,
             panel_parallel_min_vector_chunks: None,
@@ -2229,6 +2254,7 @@ impl CorePresence {
     const GF251_ROUTE: u64 = 1 << 60;
     const PANEL_WORKSPACE_RETENTION_BYTES: u64 = 1 << 61;
     const TRANSPOSE_TILE_BYTES: u64 = 1 << 62;
+    const BYTE_PRIME_REGISTER_BLOCK: u64 = 1 << 63;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -2273,6 +2299,9 @@ impl CorePresence {
         }
         if !matches!(gemm.gf251_route, Gf251GemmRoute::Auto) {
             presence.fields |= Self::GF251_ROUTE;
+        }
+        if gemm.byte_prime_register_block {
+            presence.fields |= Self::BYTE_PRIME_REGISTER_BLOCK;
         }
         if m4rm.parallel_min_worker_bytes.is_some() {
             presence.fields |= Self::M4RM_PARALLEL_MIN_WORKER_BYTES;
@@ -2634,6 +2663,10 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 });
             }
         })
+        .with_byte_prime_register_block(
+            section_optional(gemm.byte_prime_register_block)?
+                .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.byte_prime_register_block),
+        )
         .with_skinny_output(SkinnyOutputGemm {
             route: match section_optional(gemm.skinny_output_route)?.unwrap_or(0) {
                 0 => SkinnyOutputRoute::Auto,
@@ -2988,6 +3021,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             transpose_tile_bytes => CorePresence::TRANSPOSE_TILE_BYTES,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
             gf251_route => CorePresence::GF251_ROUTE,
+            byte_prime_register_block => CorePresence::BYTE_PRIME_REGISTER_BLOCK,
             skinny_output_route => CorePresence::SKINNY_OUTPUT,
             skinny_output_min_rows => CorePresence::SKINNY_OUTPUT,
             skinny_output_min_inner => CorePresence::SKINNY_OUTPUT,
@@ -3154,6 +3188,7 @@ fn encode_core_body(
             "transpose_tile_bytes" => CorePresence::TRANSPOSE_TILE_BYTES => selectors.gemm.transpose_tile_bytes.expect("declared transpose tile width"),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
             "gf251_route" => CorePresence::GF251_ROUTE => selectors.gemm.gf251_route as usize,
+            "byte_prime_register_block" => CorePresence::BYTE_PRIME_REGISTER_BLOCK => selectors.gemm.byte_prime_register_block,
             "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
             "skinny_output_min_rows" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_rows.map_or(0, NonZeroUsize::get),
             "skinny_output_min_inner" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_inner.map_or(0, NonZeroUsize::get),
@@ -3455,6 +3490,7 @@ struct JsonGemm {
     transpose_tile_bytes: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
     gf251_route: Present<u64>,
+    byte_prime_register_block: Present<bool>,
     skinny_output_route: Present<u64>,
     skinny_output_min_rows: Present<usize>,
     skinny_output_min_inner: Present<usize>,

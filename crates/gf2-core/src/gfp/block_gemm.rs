@@ -5,6 +5,8 @@
 //! [`try_gemm`] computes `out = a · b_tᵀ` for Montgomery-stored `Fp<P>`
 //! primes that no existing whole-product kernel serves on this build and
 //! host, as reported by the availability predicates in [`super::simd_ops`].
+//! Without vector byte GEMM, callers can select the integer block over
+//! packed byte dots with [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
 //! The portable kernel leaves `a` row-major and packs only rows of `b_t`
 //! (columns of `b`) once per call into panels of [`BLOCK_COLS`] interleaved
 //! rows. Canonical specialized storage and `P = 2` are excluded. Each output
