@@ -1,6 +1,7 @@
 //! Core BitVec type for bit string manipulation.
 
 use std::fmt;
+use std::ops::RangeBounds;
 use std::sync::Mutex;
 
 /// Reverses the lowest `num_bits` bits of `x`.
@@ -471,6 +472,16 @@ impl BitVec {
         crate::kernels::ops::popcount(&self.data) as usize
     }
 
+    /// Counts set bits in the given range, in time proportional to the number
+    /// of words touched.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range is reversed or extends beyond the vector length.
+    pub fn count_ones_range(&self, range: impl RangeBounds<usize>) -> usize {
+        self.bit_slice(..).count_ones_range(range)
+    }
+
     /// Returns `true` if the number of set bits is odd.
     pub fn parity(&self) -> bool {
         self.data
@@ -754,55 +765,26 @@ impl BitVec {
         bytes
     }
 
-    /// Returns an immutable `BitSlice` view for the given inclusive-exclusive range.
+    /// Returns an immutable `BitSlice` view for the given range.
     ///
     /// Panics if the range is out of bounds.
-    pub fn bit_slice<R: std::ops::RangeBounds<usize>>(&self, range: R) -> crate::BitSlice<'_> {
-        let start = match range.start_bound() {
-            std::ops::Bound::Included(&s) => s,
-            std::ops::Bound::Excluded(&s) => s + 1,
-            std::ops::Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            std::ops::Bound::Included(&e) => e + 1,
-            std::ops::Bound::Excluded(&e) => e,
-            std::ops::Bound::Unbounded => self.len_bits,
-        };
-        assert!(
-            end >= start && end <= self.len_bits,
-            "BitSlice range out of bounds"
-        );
+    pub fn bit_slice<R: RangeBounds<usize>>(&self, range: R) -> crate::BitSlice<'_> {
+        let range = crate::bitslice::resolve_range(range, self.len_bits);
         crate::BitSlice {
             words: &self.data,
-            offset: start,
-            len_bits: end - start,
+            offset: range.start,
+            len_bits: range.len(),
         }
     }
 
     /// Returns a mutable `BitSliceMut` view for the specified range.
     /// Panics if out of bounds.
-    pub fn bit_slice_mut<R: std::ops::RangeBounds<usize>>(
-        &mut self,
-        range: R,
-    ) -> crate::BitSliceMut<'_> {
-        let start = match range.start_bound() {
-            std::ops::Bound::Included(&s) => s,
-            std::ops::Bound::Excluded(&s) => s + 1,
-            std::ops::Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            std::ops::Bound::Included(&e) => e + 1,
-            std::ops::Bound::Excluded(&e) => e,
-            std::ops::Bound::Unbounded => self.len_bits,
-        };
-        assert!(
-            end >= start && end <= self.len_bits,
-            "BitSlice range out of bounds"
-        );
+    pub fn bit_slice_mut<R: RangeBounds<usize>>(&mut self, range: R) -> crate::BitSliceMut<'_> {
+        let range = crate::bitslice::resolve_range(range, self.len_bits);
         crate::BitSliceMut {
             words: self.words_mut(),
-            offset: start,
-            len_bits: end - start,
+            offset: range.start,
+            len_bits: range.len(),
         }
     }
 
