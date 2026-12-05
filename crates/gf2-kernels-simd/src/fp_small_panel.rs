@@ -7,6 +7,27 @@
 /// Cache-blocking factor along the k-axis, chosen to fit L1d.
 pub const KC: usize = 256;
 
+/// Left rows sharing one packed right load.
+pub const MR: usize = 4;
+/// Output cells in an AVX2 vector of 32-bit accumulators.
+pub const LANES: usize = 8;
+/// Output columns in the full register tile.
+pub const NR: usize = 3 * LANES;
+
+/// Computes a tile from inner pairs. Each left word holds successive residues
+/// in its low and high 16 bits. For each inner pair the right panel holds
+/// `groups` vectors of interleaved byte pairs, one per output lane.
+/// The first `groups * LANES` columns of each returned row contain the sums
+/// modulo `p`. An odd final inner pair needs a zero high term. Discard
+/// unused output rows and columns when the tile is partial.
+/// All residues must be below the odd prime `p` in `3..=251`.
+///
+/// # Panics
+///
+/// Panics for a group count outside `1..=NR/LANES`, a mismatched right
+/// panel length, or a modulus outside `3..=251`.
+pub type PackedTileFn = fn(&[[u32; MR]], &[[u8; 2 * LANES]], usize, u8) -> [[u8; NR]; MR];
+
 /// Whole-GEMM panelized integer kernel signature for `Fp<P>` with
 /// `P <= 251`.
 ///
@@ -35,6 +56,8 @@ pub struct SmallPrimePanelFns {
     /// Panelized whole-GEMM kernel for canonical-byte `Fp<P>` operands with
     /// `P ≤ 251`.
     pub batch_gemm_fn: SmallPrimePanelGemmFn,
+    /// Kernel for already packed inner pairs.
+    pub packed_tile_fn: PackedTileFn,
 }
 
 /// Detect and return the best available small-prime panelized integer
@@ -57,10 +80,25 @@ fn detect_x86() -> Option<SmallPrimePanelFns> {
     if is_x86_feature_detected!("avx2") {
         Some(SmallPrimePanelFns {
             batch_gemm_fn: batch_gemm_safe,
+            packed_tile_fn: packed_tile_safe,
         })
     } else {
         None
     }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn packed_tile_safe(
+    a: &[[u32; MR]],
+    b: &[[u8; 2 * LANES]],
+    groups: usize,
+    p: u8,
+) -> [[u8; NR]; MR] {
+    assert!((3..=251).contains(&p));
+    crate::entry_check::assert_shape("fp_small_packed_tile", "b", b.len(), a.len(), groups);
+    // SAFETY: detect_x86 installs this function only on AVX2. Each group
+    // has a full 16-byte load and each pair has all MR broadcast words.
+    unsafe { crate::x86::fp_small_panel::packed_tile(a, b, groups, p) }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
