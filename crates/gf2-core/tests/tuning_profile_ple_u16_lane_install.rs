@@ -19,7 +19,8 @@ support::fresh_tuning_test!(installed_u16_lane_width_bounds_the_u16_lane_panel_w
     let text = r#"
     {
         "ple": {
-          "panel_u16_lane_max_cols": 32
+          "panel_u16_lane_max_cols": 32,
+          "scalar_base_max_cols": 33
         }
       }"#;
     let profile = support::prepared_core_json(text).expect("test profile is valid");
@@ -54,8 +55,8 @@ support::fresh_tuning_test!(installed_u16_lane_width_bounds_the_u16_lane_panel_w
     );
     assert_eq!(
         ple_panel_route(Some(PlePanelLane::U16), panel_base + 1),
-        PlePanelRoute::RecursiveSplit,
-        "a lane narrower than the panel base width leaves no window for the sub-panel walk"
+        PlePanelRoute::SubPanelRecursion,
+        "above the panel base width the walk uses lane-sized sub-panels"
     );
 
     let byte = ple.panel_byte_lane_max_cols();
@@ -91,7 +92,7 @@ support::fresh_tuning_test!(installed_u16_lane_width_bounds_the_u16_lane_panel_w
         "above the installed width the halving split takes the window on every host"
     );
 
-    let a = random_fp::<65521>(96, 96, 0xC701);
+    let a = random_fp::<65521>(96, panel_base + 1, 0xC701);
     let (p, l, e, rank) = a.ple();
     assert_eq!(l.cols(), rank);
     assert_eq!(e.rows(), rank);

@@ -59,8 +59,8 @@ support::fresh_tuning_test!(
         );
         assert_eq!(
             ple_panel_route(Some(PlePanelLane::Byte), panel_base + 1),
-            PlePanelRoute::RecursiveSplit,
-            "a lane narrower than the panel base width leaves no window for the sub-panel walk"
+            PlePanelRoute::SubPanelRecursion,
+            "above the panel base width the walk uses lane-sized sub-panels"
         );
 
         let u16_width = ple.panel_u16_lane_max_cols();
@@ -98,13 +98,9 @@ support::fresh_tuning_test!(
             "above the installed width the halving split takes the window on every host"
         );
 
-        // 256 columns exceeds the installed lane width, so the recursive
-        // splitter runs; the recorder observes the widest window the panel
-        // kernel actually received. Output equality cannot show this — a
-        // splitter slicing at the panel base width alone would still produce
-        // correct results while bypassing the installed 64-column lane ceiling.
+        // A wide, ragged window reaches the installed lane ceiling on the walk.
         reset_max_effective_panel_dispatch_cols();
-        let a = random_fp::<251>(96, 256, 0xB702);
+        let a = random_fp::<251>(96, 257, 0xB702);
         let (p, l, e, rank) = a.ple();
         assert_eq!(l.cols(), rank);
         assert_eq!(e.rows(), rank);
@@ -112,11 +108,7 @@ support::fresh_tuning_test!(
         match max_effective_panel_dispatch_cols() {
             Some(widest) => {
                 assert!(lane.is_some(), "panel dispatch observed without a lane");
-                assert!(
-                    widest <= byte,
-                    "panel kernel received a {widest}-column window above the installed \
-                 byte-lane ceiling {byte}"
-                );
+                assert_eq!(widest, byte);
             }
             None => assert!(
                 lane.is_none(),
