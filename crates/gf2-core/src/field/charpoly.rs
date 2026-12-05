@@ -1681,7 +1681,11 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// products for the Wiedemann projection (about `2d` when it stops at a
     /// minimal polynomial of degree `d < n`); see
     /// [`charpoly_keller_gehrig`](Self::charpoly_keller_gehrig) for the
-    /// other.
+    /// other. A derogatory input, one whose minimal polynomial has degree
+    /// `d < n`, pays for the projection's `2d` products and then the cubic
+    /// path; this includes every matrix of nullity two or more. For inputs
+    /// known to be derogatory, call [`charpoly_cubic`](Self::charpoly_cubic)
+    /// directly.
     pub fn charpoly(&self) -> FieldPoly<F> {
         charpoly_dispatch(self)
     }
