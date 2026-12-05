@@ -723,6 +723,59 @@ fn bounded_stops_a_check_at_its_deadline() {
 }
 
 #[test]
+fn bounded_kills_a_descendant_that_outlives_its_parent() {
+    let h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let cpus = h.cpus.affinity(Budget::OneCore);
+    let pid_file = h.root.path().join("descendant");
+    // The background sleep inherits stdout and survives the death of its parent.
+    let command = [
+        "sh".to_owned(),
+        "-c".to_owned(),
+        "sleep 1000 & echo $! > \"$1\"; exec sleep 1000".to_owned(),
+        "check".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    ];
+    for off_grid in [false, true] {
+        let _ = fs::remove_file(&pid_file);
+        let end = Instant::now() + Duration::from_millis(200);
+        let deadline = if off_grid {
+            ChildDeadline::OffGridCheck(end)
+        } else {
+            ChildDeadline::Wall(end)
+        };
+        // The call returns only once no process holds the output pipes.
+        let error = bounded(&command, &cpus, deadline).unwrap_err();
+        if off_grid {
+            let timeout = error.downcast_ref::<CheckTimeout>();
+            assert!(
+                timeout == Some(&CheckTimeout::Running)
+                    || (timeout == Some(&CheckTimeout::BeforeLaunch) && !pid_file.exists()),
+                "{error}"
+            );
+        } else {
+            assert_eq!(error.to_string(), "deadline exceeded");
+        }
+        if let Ok(pid) = fs::read_to_string(&pid_file) {
+            let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+            // A killed descendant is gone, a zombie, or still exiting
+            // (`PF_EXITING`, bit 0x4 of the stat flags field).
+            let alive = stat.as_deref().is_ok_and(|stat| {
+                let Some((_, rest)) = stat.rsplit_once(") ") else {
+                    return true;
+                };
+                let fields: Vec<&str> = rest.split_whitespace().collect();
+                let exiting = fields
+                    .get(6)
+                    .and_then(|flags| flags.parse::<u64>().ok())
+                    .is_some_and(|flags| flags & 0x4 != 0);
+                !(rest.starts_with('Z') || rest.starts_with('X') || exiting)
+            });
+            assert!(!alive, "descendant {} survives: {stat:?}", pid.trim());
+        }
+    }
+}
+
+#[test]
 fn off_grid_timing_prunes_checks_beyond_twice_the_fastest() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
     let arms = vec![

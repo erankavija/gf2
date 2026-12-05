@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use experiments_common::{
@@ -584,6 +587,10 @@ impl std::fmt::Display for CheckTimeout {
 
 impl std::error::Error for CheckTimeout {}
 
+/// Runs `command` pinned to `cpus` in its own process group and collects its output.
+///
+/// At an expired deadline the whole group is killed, so a descendant that keeps the
+/// output pipes open ends with the command.
 fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Output> {
     let off_grid_check = match deadline {
         ChildDeadline::OffGridCheck(_) => true,
@@ -591,58 +598,80 @@ fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Ou
         ChildDeadline::OffGridFromStub => true,
         _ => false,
     };
-    let mut child = match deadline {
-        ChildDeadline::Wall(end) | ChildDeadline::OffGridCheck(end) => {
-            let Some(remaining) = end.checked_duration_since(Instant::now()) else {
-                return Err(if off_grid_check {
-                    CheckTimeout::BeforeLaunch.into()
-                } else {
-                    "deadline exceeded".into()
-                });
-            };
-            let mut child = Command::new("timeout");
-            child.args([
-                "--signal=KILL",
-                &format!("{:.6}s", remaining.as_secs_f64().max(0.000001)),
-            ]);
-            if off_grid_check {
-                child.args(PRESERVE_EXIT_STATUS);
-            }
-            child.arg("taskset");
-            child
-        }
+    let end = match deadline {
+        ChildDeadline::Wall(end) | ChildDeadline::OffGridCheck(end) => Some(end),
         #[cfg(test)]
-        ChildDeadline::FromStub => Command::new("taskset"),
-        #[cfg(test)]
-        ChildDeadline::OffGridFromStub => {
-            let mut child = Command::new(PRESERVE_EXIT_STATUS[0]);
-            child.args(&PRESERVE_EXIT_STATUS[1..]).arg("taskset");
-            child
-        }
+        _ => None,
     };
-    let output = child
+    if end.is_some_and(|end| Instant::now() >= end) {
+        return Err(if off_grid_check {
+            CheckTimeout::BeforeLaunch.into()
+        } else {
+            "deadline exceeded".into()
+        });
+    }
+    let mut child = if off_grid_check {
+        let mut child = Command::new(PRESERVE_EXIT_STATUS[0]);
+        child.args(&PRESERVE_EXIT_STATUS[1..]).arg("taskset");
+        child
+    } else {
+        Command::new("taskset")
+    };
+    let mut child = child
         .args(["-c", cpus])
         .args(command)
         .env_remove("RAYON_NUM_THREADS")
-        .output()?;
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
+    // The unreaped leader keeps the group id valid until the watchdog is joined.
+    let group = format!("-{}", child.id());
+    let (stop, stopped) = mpsc::channel::<()>();
+    let (killed, stdout, stderr) = thread::scope(|scope| {
+        let watchdog = scope.spawn(move || {
+            end.is_some_and(|end| {
+                let remaining = end.saturating_duration_since(Instant::now());
+                stopped.recv_timeout(remaining) == Err(RecvTimeoutError::Timeout)
+                    && Command::new("kill")
+                        .args(["-KILL", "--", &group])
+                        .status()
+                        .is_ok_and(|status| status.success())
+            })
+        });
+        let errors = scope.spawn(move || read_all(stderr.as_mut()));
+        let output = read_all(stdout.as_mut());
+        let errors = errors.join();
+        drop(stop);
+        (watchdog.join(), output, errors)
+    });
+    let killed = killed.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let output = Output {
+        status: child.wait()?,
+        stdout: stdout?,
+        stderr: stderr.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
+    };
     match deadline {
-        ChildDeadline::OffGridCheck(end) => {
-            if output.status.code().is_none() && Instant::now() >= end {
-                return Err(CheckTimeout::Running.into());
-            }
-        }
+        ChildDeadline::OffGridCheck(_) if killed => Err(CheckTimeout::Running.into()),
+        ChildDeadline::Wall(end) if Instant::now() >= end => Err("deadline exceeded".into()),
         #[cfg(test)]
-        ChildDeadline::OffGridFromStub => {}
-        _ => {
-            if matches!(deadline, ChildDeadline::Wall(end) if Instant::now() >= end)
-                || matches!(output.status.code(), Some(124 | 137))
-            {
-                return Err("deadline exceeded".into());
-            }
+        ChildDeadline::FromStub if matches!(output.status.code(), Some(124 | 137)) => {
+            Err("deadline exceeded".into())
         }
+        _ => Ok(output),
     }
-    Ok(output)
 }
+
+fn read_all(pipe: Option<&mut impl Read>) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(pipe) = pipe {
+        pipe.read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Reply {
