@@ -126,16 +126,12 @@ impl RuEncodingMatrices {
 
         let k = n - m;
 
-        eprintln!("  Converting to dense ({} × {})...", m, n);
-
         let mut h_dense = BitMatrix::zeros(m, n);
         for row in 0..m {
             for col_idx in h.row_iter(row) {
                 h_dense.set(row, col_idx, true);
             }
         }
-
-        eprintln!("  Running Gaussian elimination...");
 
         Self::compute_generator_matrix(&h_dense, k, n)
     }
@@ -149,36 +145,24 @@ impl RuEncodingMatrices {
     ) -> Result<Self, PreprocessError> {
         let m = h.rows();
 
-        eprintln!("  Running RREF (word-level + SIMD)...");
         let SystematicReduction {
             reduced: h_work,
             parity_cols,
             message_cols,
         } = SystematicReduction::of(h)?;
-        eprintln!("  RREF complete (rank = {})", m);
-
         if message_cols.len() != k {
             return Err(PreprocessError::GaussianEliminationFailed);
         }
 
         let mut p = BitMatrix::zeros(k, m);
 
-        eprintln!("  Building dense parity matrix ({} × {})...", k, m);
-        let mut nnz = 0;
         for (i, &msg_col) in message_cols.iter().enumerate() {
             for j in 0..m {
                 if h_work.get(j, msg_col) {
                     p.set(i, j, true);
-                    nnz += 1;
                 }
             }
         }
-        let density = (nnz as f64) / ((k * m) as f64) * 100.0;
-        eprintln!(
-            "  Parity matrix: {} non-zero entries ({:.1}% dense)",
-            nnz, density
-        );
-
         Ok(Self::assemble(k, n, p, message_cols, parity_cols))
     }
 

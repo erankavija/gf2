@@ -1,5 +1,9 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
 //! Packed finite-field abstractions and permanent algorithms: the
 //! `PackedField<F>` trait, the per-prime packed types (`Bipedal3` for F_3,
 //! `Packed5` for F_5, `Packed7` for F_7), and the `permanent_*` algorithm

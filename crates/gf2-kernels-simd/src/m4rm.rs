@@ -323,27 +323,28 @@ pub mod contract {
         outcomes
     }
 
-    /// Runs [`cases`] over `builders`, prints one line per builder and case,
-    /// and panics after the report when a case failed.
+    /// Runs [`cases`] over `builders` and panics with all failed cases.
     ///
     /// # Panics
     ///
     /// Panics when `builders` is empty or a case failed.
     pub fn assert_contract(builders: &[Builder<'_>]) {
         assert!(!builders.is_empty(), "no Gray-table builder was enumerated");
-        let mut failures = 0usize;
-        for builder in builders {
-            for (case, outcome) in cases(builder) {
-                match outcome {
-                    Ok(()) => println!("ok      {}: {case}", builder.label),
-                    Err(reason) => {
-                        failures += 1;
-                        println!("FAILED  {}: {case}: {reason}", builder.label);
-                    }
-                }
-            }
-        }
-        assert_eq!(failures, 0, "Gray-table contract cases failed");
+        let failures: Vec<String> = builders
+            .iter()
+            .flat_map(|builder| {
+                cases(builder).into_iter().filter_map(|(case, outcome)| {
+                    outcome
+                        .err()
+                        .map(|reason| format!("{}: {case}: {reason}", builder.label))
+                })
+            })
+            .collect();
+        assert!(
+            failures.is_empty(),
+            "Gray-table contract cases failed:\n{}",
+            failures.join("\n")
+        );
     }
 }
 

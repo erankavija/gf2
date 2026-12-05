@@ -8,6 +8,10 @@
 //! decoders; modems, channels, and Monte Carlo simulation.
 
 #![deny(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
 
 pub mod bch;
 pub mod bcjr;

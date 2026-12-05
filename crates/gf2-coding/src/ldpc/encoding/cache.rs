@@ -171,29 +171,14 @@ impl EncodingCache {
             (FrameSize::Normal, CodeRate::Rate5_6),
         ];
 
-        eprintln!("Preprocessing all DVB-T2 LDPC configurations...");
-        let total_start = std::time::Instant::now();
-
-        for (i, (frame_size, rate)) in configs.iter().enumerate() {
-            eprint!("[{:2}/12] {:?} {:?}... ", i + 1, frame_size, rate);
-            let start = std::time::Instant::now();
-
+        for (frame_size, rate) in &configs {
             let code = match frame_size {
                 FrameSize::Short => LdpcCode::dvb_t2_short(*rate),
                 FrameSize::Normal => LdpcCode::dvb_t2_normal(*rate),
             };
 
             let _ = self.get_or_compute_for_code(&code);
-
-            let elapsed = start.elapsed();
-            eprintln!("done in {:.1}s", elapsed.as_secs_f64());
         }
-
-        let total_elapsed = total_start.elapsed();
-        eprintln!(
-            "\nAll configurations preprocessed in {:.1}s",
-            total_elapsed.as_secs_f64()
-        );
     }
 
     /// Get cache statistics.

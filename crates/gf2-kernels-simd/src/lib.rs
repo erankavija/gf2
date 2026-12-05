@@ -12,6 +12,11 @@
 //! targets: x86/x86_64, with per-bundle use of AVX2, FMA, BMI2, PCLMULQDQ,
 //! VPCLMULQDQ, SSE4.1, and POPCNT. Other architectures run scalar code.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 

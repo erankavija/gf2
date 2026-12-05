@@ -13,8 +13,8 @@ use crate::config::PipelineConfig;
 ///
 /// Each tracing event is written as one JSON object per line to
 /// [`PipelineConfig::tracing_log_path`]. When that path is `None`, nothing is
-/// installed. When the file cannot be opened, a warning goes to stderr and
-/// the function returns `Ok(())` with tracing disabled.
+/// installed. When the file cannot be opened, a tracing warning is emitted and
+/// the function returns `Ok(())` with the campaign subscriber disabled.
 ///
 /// # Errors
 ///
@@ -34,10 +34,7 @@ pub fn install_campaign_subscriber(config: &PipelineConfig) -> Result<(), SetGlo
     {
         Ok(f) => f,
         Err(e) => {
-            eprintln!(
-                "Warning: cannot open tracing log {} — tracing disabled: {e}",
-                path.display()
-            );
+            tracing::warn!(path = %path.display(), error = %e, "cannot open tracing log; campaign subscriber disabled");
             return Ok(());
         }
     };
