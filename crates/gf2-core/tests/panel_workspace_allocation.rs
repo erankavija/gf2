@@ -352,17 +352,16 @@ fn serial_products(bound: usize) {
 }
 
 // At global pool width one the external default is the whole last-level
-// cache, so a repeated product keeps its workspace between calls.
+// cache, so a product whose workspace fits keeps it between calls. The cold
+// call's requests bound the workspace from above.
 fn external_default_retains() {
-    if tuning::host_caches().last_level_size() == 0 {
-        return;
-    }
+    let llc = tuning::host_caches().last_level_size();
     release_thread_scratch();
-    let a = FieldMatrix::new(256, 256, ConstQuotient::<5, carriers::Gf243>::one());
-    let _ = gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba);
+    let a = FieldMatrix::new(64, 64, ConstQuotient::<5, carriers::Gf243>::one());
+    let (_, cold) = count(|| gemm_with_panel_threshold(&a, &a, PanelThreshold::Karatsuba));
     let width_one =
         cfg!(feature = "parallel") && std::env::var("RAYON_NUM_THREADS").as_deref() == Ok("1");
-    if width_one {
+    if width_one && cold.bytes <= llc as u64 {
         assert!(retained_thread_scratch_bytes() > 0);
     }
 }
