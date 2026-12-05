@@ -714,14 +714,18 @@ mod tests {
                 llrs: &llrs[..batch * code.n()],
                 executed_routes: &[observed.last().map(|wave| wave.route)],
             };
-            policy.report(context, vec![observed], vec![0], &mut cell)
+            policy
+                .report(context, vec![observed], vec![0], &mut cell)
+                .map(|_| cell.conversion)
         };
-        // Probe one frame, full lane waves, and full waves routed to the
-        // single-frame decoder with six workers.
+        // One frame, full waves on the lane route, and full waves the six
+        // workers route to the single-frame decoder.
         for (batch, workers) in [(1, 1), (2 * LANES, 1), (LANES, 6)] {
-            report(batch, workers).unwrap_or_else(|error| {
-                panic!("stage probe for batch {batch} workers {workers}: {error}")
-            });
+            let conversion = report(batch, workers).expect("probed");
+            assert!(
+                conversion.batch_fill_ns > 0,
+                "batch {batch} workers {workers}"
+            );
         }
         let mixed = cell_report(
             &policy,
