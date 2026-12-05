@@ -3384,7 +3384,6 @@ mod tests {
         assert!(wiedemann_full_degree_charpoly(&b).is_none());
     }
 
-    /// The shortcuts return the same polynomials on one worker and on four.
     #[cfg(feature = "parallel")]
     #[test]
     fn test_wiedemann_shortcut_worker_count_invariant() {
