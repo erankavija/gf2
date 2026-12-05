@@ -45,7 +45,6 @@ class DenseNote(Enum):
     PLE_WITHOUT_COLUMN_PERMUTATION = (
         "PLE without the column permutation applied; Q would cost no field arithmetic"
     )
-    GF2_PLUQ_UNSUPPORTED = "gf2 has no bit-packed PLE; see @/issue/ca69bb6f"
     REFERENCE_DENSE_EXPIRY = "reached the 30 s outer budget on fraktaali; see @/issue/720f5f74"
 
 
@@ -361,12 +360,7 @@ class Exclusion:
 
 
 DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, FieldFamily, int, int], Exclusion]] = {
-    library: {} for library in DENSE
-}
-DENSE_EXCLUSIONS[Library.GF2] = {
-    (Operation.PLUQ, PACKED_GF2.family, PACKED_GF2.id, DENSE_ORDER): Exclusion(
-        Status.UNSUPPORTED, DenseNote.GF2_PLUQ_UNSUPPORTED,
-    ),
+    library: {} for library in (Library.GF2, *DENSE)
 }
 # Only the November 30 expiries without a December 1 measurement remain excluded.
 # LinBox 1.7.1 blas-matrix-domain.inl delegates charpoly to FFPACK::CharPoly.
@@ -791,7 +785,7 @@ def plan_dense(references, seed, budget, image, selected, *, gf2=None, grid=DEFA
                 continue
             shape = (DENSE_ORDER,) * 3
             cell = Cell(Library.GF2, op, field, shape, seed, (), OWNED_ROUTE)
-            if op is Operation.PLUQ and field != PACKED_GF2:
+            if op is Operation.PLUQ:
                 cell = replace(cell, note=DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION)
             if not exclusion(cell):
                 if not gf2:

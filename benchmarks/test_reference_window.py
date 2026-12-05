@@ -466,17 +466,8 @@ class ReferencePlan(unittest.TestCase):
         for cell in plan:
             self.assertIs(cell.library, Library.GF2)
             self.assertEqual(cell.shape, (4096, 4096, 4096))
-            if cell.op is Operation.PLUQ:
-                if cell.field.id == 2:
-                    self.assertIs(window.exclusion(cell).status, Status.UNSUPPORTED)
-                    self.assertFalse(cell.command)
-                else:
-                    self.assertIs(cell.note, DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION)
-                    self.assertEqual(cell.command, ("fieldmatrix_dense", "--dense-cell", "pluq",
-                                                     window.dense_argument(cell.field), "4096", "--seed", "80"))
-            else:
-                self.assertEqual(cell.command, ("fieldmatrix_dense", "--dense-cell", cell.op.value,
-                                                 window.dense_argument(cell.field), "4096", "--seed", "80"))
+            self.assertEqual(cell.command, ("fieldmatrix_dense", "--dense-cell", cell.op.value,
+                                            window.dense_argument(cell.field), "4096", "--seed", "80"))
 
     def test_gf2_pluq_plans_and_serializes_supported_ple_cells(self):
         selection = window.parse_selection("gf2:pluq:*")
@@ -484,14 +475,13 @@ class ReferencePlan(unittest.TestCase):
             dict.fromkeys(window.DENSE, None), 80, 600, "image",
             lambda *key: window.selection_matches(selection, *key), gf2="fieldmatrix_dense",
         )
-        supported = [cell for cell in plan if not window.exclusion(cell)]
         self.assertEqual(len(plan), len(window.PRIME) + 4)
-        self.assertEqual(len(supported), len(window.PRIME) + 3)
         self.assertEqual(
-            {cell.field.id for cell in supported},
-            set(window.PRIME) | {0x13, 0x11D, 0x1002D},
+            {cell.field.id for cell in plan},
+            set(window.PRIME) | {2, 0x13, 0x11D, 0x1002D},
         )
-        for cell in supported:
+        for cell in plan:
+            self.assertIsNone(window.exclusion(cell))
             self.assertIs(cell.op, Operation.PLUQ)
             self.assertIs(cell.note, DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION)
             self.assertEqual(cell.command[2], "pluq")
@@ -500,12 +490,12 @@ class ReferencePlan(unittest.TestCase):
             self.assertEqual(window.csv_sample(sample, cell), (123, 80))
 
         with patch("sys.stdout", new_callable=StringIO) as output:
-            window.print_plan([], supported, 600, "image")
-        self.assertEqual(output.getvalue().count(DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION.value), len(supported))
+            window.print_plan([], plan, 600, "image")
+        self.assertEqual(output.getvalue().count(DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION.value), len(plan))
         with (patch("sys.stdout", new_callable=StringIO) as output,
               patch.object(window, "executable_digest", return_value="digest")):
             writer = window.result_writer("image")
-            window.write_result(writer, supported[0], 600, "image", Status.OK, [123])
+            window.write_result(writer, plan[0], 600, "image", Status.OK, [123])
         row, = csv.DictReader(line for line in output.getvalue().splitlines() if not line.startswith("#"))
         self.assertEqual(row["reason"], DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION.value)
 
@@ -533,24 +523,23 @@ class ReferencePlan(unittest.TestCase):
             gf2 = next(call.args for call in write.call_args_list if call.args[1].library is Library.GF2)
             self.assertEqual((gf2[4], gf2[5], gf2[-1]), (Status.OK, [20], expected_ratio))
 
-    def test_unsupported_dense_cell_records_status_and_reason(self):
-        selection = window.parse_selection("gf2:pluq:2")
-        cell, = window.plan_dense(
-            dict.fromkeys(window.DENSE, None), 80, 30, "image",
-            lambda *key: window.selection_matches(selection, *key),
-        )
-        with patch("sys.stdout", new_callable=StringIO) as output:
-            window.print_plan([], [cell], 30, "image")
-            self.assertIn(Status.UNSUPPORTED.value, output.getvalue())
-            self.assertIn(window.exclusion(cell).reason.value, output.getvalue())
-        counts = Counter()
-        with patch("sys.stdout", new_callable=StringIO) as output:
-            window.execute_dense([cell], 30, "image", window.result_writer("image"), counts, set())
-        row, = csv.DictReader(line for line in output.getvalue().splitlines() if not line.startswith("#"))
-        self.assertEqual(counts, {Status.UNSUPPORTED: 1})
-        self.assertEqual(row["status"], Status.UNSUPPORTED.value)
-        self.assertEqual(row["reason"], window.exclusion(cell).reason.value)
-        self.assertEqual(row["wall_ns"], "")
+    def test_packed_ple_is_paired_with_m4ri_pluq(self):
+        selection = window.parse_selection("gf2,m4ri:pluq:2")
+        refs = dict.fromkeys(window.DENSE, None) | {Library.M4RI: "m4ri"}
+        with patch.object(window, "bounded_read", return_value=[
+            f"{op.value},2,4096" for op in window.DENSE[Library.M4RI][2]
+        ]):
+            gf2, m4ri = window.plan_dense(
+                refs, 80, 30, "image",
+                lambda *key: window.selection_matches(selection, *key), gf2="fieldmatrix_dense",
+            )
+        self.assertIs(window.dense_oracle(gf2), Library.M4RI)
+        times = {gf2: (Status.OK, 20), m4ri: (Status.OK, 10)}
+        with (patch.object(window, "time_cell", side_effect=lambda cell, *_: times[cell]),
+              patch.object(window, "write_result") as write):
+            window.execute_dense([gf2, m4ri], 30, "image", None, Counter(), set())
+        result = next(call.args for call in write.call_args_list if call.args[1] == gf2)
+        self.assertEqual((result[4], result[5], result[-1]), (Status.OK, [20], 2.0))
 
     def test_expired_dense_reference_cell_records_exclusion_and_times_gf2(self):
         field = window.dense_field(Library.FLINT, 7)

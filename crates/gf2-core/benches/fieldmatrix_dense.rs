@@ -212,6 +212,21 @@ impl Cell<'_> {
             dump_bits(&matrix);
         }
         match self.operation {
+            Operation::Pluq => self.measure(
+                "GF(2)",
+                || Some(gf2_core::alg::ple::ple(&matrix)),
+                |(permutation, lower, echelon, rank)| {
+                    let product = lower * echelon;
+                    for (row, &source) in permutation.indices().iter().enumerate() {
+                        assert_eq!(
+                            product.row_words(source),
+                            matrix.row_words(row),
+                            "wrong PLE factorization"
+                        );
+                    }
+                    dump([*rank as u64]);
+                },
+            ),
             Operation::Rref => self.measure(
                 "GF(2)",
                 || Some(rref(&matrix, false)),
