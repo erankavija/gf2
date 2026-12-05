@@ -331,7 +331,7 @@ rm -- "$TMP/trace"
 cat >"$TMP/signal-job" <<'EOF'
 #!/usr/bin/env bash
 touch "$(dirname "$0")/ready"
-exec sleep 60
+exec sleep infinity
 EOF
 chmod +x "$TMP/signal-job"
 prepare_window signal \

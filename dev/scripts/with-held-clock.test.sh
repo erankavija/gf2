@@ -91,7 +91,7 @@ grep -qx 'clock: NOT held (GF2_CLOCK_UNHELD=1), policy as found' <<<"$output"
 grep -qx 'clock: cpus=0 governor=powersave epp=balance_performance min_khz=800000 max_khz=4500000 held=no' <<<"$output"
 
 # shellcheck disable=SC2016 # bash -c expands its own arguments
-"$clock" bash -c 'touch "$1"; exec sleep 60' _ "$TMP/ready" >"$TMP/signal.out" &
+"$clock" bash -c 'touch "$1"; exec sleep infinity' _ "$TMP/ready" >"$TMP/signal.out" &
 pid=$!
 wait_for_file "$TMP/ready" "$pid"
 kill -TERM "$pid"

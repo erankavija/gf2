@@ -35,7 +35,7 @@ test "$(cat "$policy/energy_performance_preference")" = balance_performance
 test "$(cat "$TMP/cpu/cpufreq/policy6/scaling_governor")" = powersave
 test ! -e "$state"
 
-bash -c '"$1" hold && touch "$2" && exec sleep 60' _ "$helper" "$TMP/ready" &
+bash -c '"$1" hold && touch "$2" && exec sleep infinity' _ "$helper" "$TMP/ready" &
 holder=$!
 wait_for_file "$TMP/ready" "$holder"
 kill -KILL "$holder"

@@ -408,7 +408,6 @@ mod tests {
     #[test]
     #[ignore = "bench: reference_check runs each stub under its real 60 s wall deadline; set GF2_BENCH=1"]
     fn check_only_uses_the_same_payload_and_failure_contract() {
-        // Inline GF2_BENCH check, a named exception until @/issue/67de91e0.
         if !matches!(std::env::var("GF2_BENCH"), Ok(ref v) if v != "0") {
             eprintln!(
                 "SKIP check_only_uses_the_same_payload_and_failure_contract: real wall \

@@ -129,7 +129,7 @@ cat >"$TMP/wrapped" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 "$(dirname "$0")/observe" $$ >"$1"
-setsid bash -c 'echo $$ >"$1"; exec sleep 60' _ "$2" </dev/null >/dev/null 2>&1 &
+setsid bash -c 'echo $$ >"$1"; exec sleep infinity' _ "$2" </dev/null >/dev/null 2>&1 &
 until [ -s "$2" ]; do sleep 0.02; done
 EOF
 chmod +x "$TMP/observe" "$TMP/wrapped"
@@ -162,7 +162,7 @@ check_release bench \
 
 # shellcheck disable=SC2016 # bash -c expands its own arguments
 "$ROOT/dev/scripts/ccx1-bench-flock.sh" --full-host \
-  bash -c 'touch "$1"; exec sleep 60' _ "$TMP/ready" >"$TMP/signal.out" &
+  bash -c 'touch "$1"; exec sleep infinity' _ "$TMP/ready" >"$TMP/signal.out" &
 wrapper=$!
 wait_for_file "$TMP/ready" "$wrapper"
 kill -TERM "$wrapper"
