@@ -6,21 +6,22 @@
 //! whichever of itself and its dual has the smaller dimension.
 
 use crate::error::CodeError;
+use gf2_core::alg::rref::rref;
 use gf2_core::{BitMatrix, BitVec};
 
-/// Weight distribution of the code spanned by the rows of `basis`:
+/// Weight distribution of the code spanned by the rows of `generators`:
 /// entry `w` counts the codewords of Hamming weight `w`.
 ///
-/// The rows must be linearly independent; dependent rows count every
-/// codeword once per representation. The walk visits the `2^k` codewords of
-/// a `k`-row basis in Gray-code order, so each costs one row XOR and one
-/// popcount. Time is `O(2^k · n / 64)`; `k` beyond the low 30s is
+/// The rows may be dependent or zero. They are first reduced to an
+/// independent basis of rank `k` by row reduction, `O(k² · n / 64)`. The walk
+/// then visits the `2^k` codewords in Gray-code order, so each costs one row
+/// XOR and one popcount. Time is `O(2^k · n / 64)`; `k` beyond the low 30s is
 /// impractical, and the transform of the dual's distribution ([`macwilliams`])
 /// replaces enumeration when `n - k` is the smaller dimension.
 ///
 /// # Panics
 ///
-/// Panics if `basis` has 64 or more rows.
+/// Panics if the rank of `generators` is 64 or more.
 ///
 /// # Examples
 ///
@@ -40,15 +41,18 @@ use gf2_core::{BitMatrix, BitVec};
 /// assert_eq!(primal.iter().sum::<u128>(), 1 << 45);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub fn weight_distribution(basis: &BitMatrix) -> Vec<u128> {
+pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
+    let reduced = rref(generators, false);
     assert!(
-        basis.rows() < 64,
+        reduced.rank < 64,
         "cannot enumerate a code of dimension {}",
-        basis.rows()
+        reduced.rank
     );
-    let rows: Vec<BitVec> = (0..basis.rows()).map(|r| basis.row_as_bitvec(r)).collect();
-    let mut counts = vec![0u128; basis.cols() + 1];
-    let mut word = BitVec::zeros(basis.cols());
+    let rows: Vec<BitVec> = (0..reduced.rank)
+        .map(|r| reduced.reduced.row_as_bitvec(r))
+        .collect();
+    let mut counts = vec![0u128; generators.cols() + 1];
+    let mut word = BitVec::zeros(generators.cols());
     counts[0] = 1;
     for step in 1u64..1 << rows.len() {
         word.bit_xor_into(&rows[step.trailing_zeros() as usize]);
@@ -139,7 +143,6 @@ pub fn macwilliams(distribution: &[u128]) -> Result<Vec<u128>, CodeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gf2_core::alg::rref::rref;
     use proptest::prelude::*;
 
     /// Basis of the row space of `g` and of its dual (the null space of `g`),
@@ -198,6 +201,34 @@ mod tests {
                 *slot = binomials(n).unwrap()[n][w] as u128;
             }
             assert_eq!(even, expected);
+        }
+    }
+
+    #[test]
+    fn dependent_and_zero_rows_do_not_change_the_distribution() {
+        for n in [1usize, 5, 63, 64, 65] {
+            let k = n.min(6);
+            let independent = BitMatrix::random_seeded(k, n, n as u64);
+            let expected = weight_distribution(&rref(&independent, false).reduced);
+            // Rows: the originals, a duplicate, a zero row, and a sum of two.
+            let mut padded = BitMatrix::zeros(k + 3, n);
+            for r in 0..k {
+                for c in (0..n).filter(|&c| independent.get(r, c)) {
+                    padded.set(r, c, true);
+                    if r == 0 {
+                        padded.set(k, c, true);
+                    }
+                    if r < 2 {
+                        let current = padded.get(k + 2, c);
+                        padded.set(k + 2, c, !current);
+                    }
+                }
+            }
+            assert_eq!(weight_distribution(&padded), expected, "n = {n}");
+            assert_eq!(
+                expected.iter().sum::<u128>(),
+                1 << rref(&independent, false).rank
+            );
         }
     }
 
