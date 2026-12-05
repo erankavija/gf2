@@ -1,6 +1,8 @@
 //! Convolutional codes: feedforward encoding and hard-decision Viterbi decoding.
 
+use crate::error::CodeError;
 use crate::traits::{StreamingDecoder, StreamingEncoder};
+use gf2_core::BitVec;
 
 /// A feedforward convolutional encoder.
 #[derive(Debug, Clone)]
@@ -49,20 +51,39 @@ impl ConvolutionalEncoder {
 }
 
 impl StreamingEncoder for ConvolutionalEncoder {
-    fn encode_bit(&mut self, input: bool) -> Vec<bool> {
-        self.state = (self.state << 1) | (input as u32);
+    /// `input_len * n` for `n` generators.
+    fn encoded_len(&self, input_len: usize) -> usize {
+        input_len * self.generators.len()
+    }
 
-        let mask = (1u32 << self.constraint_length) - 1;
-        self.state &= mask;
-
-        let mut outputs = Vec::new();
-        for &gen in &self.generators {
-            let product = self.state & gen;
-            let output = product.count_ones() % 2 == 1;
-            outputs.push(output);
+    /// Input bit `i` yields output bits `i * n..(i + 1) * n`, one per generator
+    /// in order.
+    fn encode_into(&mut self, input: &BitVec, output: &mut BitVec) -> Result<(), CodeError> {
+        let expected = self.encoded_len(input.len());
+        if output.len() != expected {
+            return Err(CodeError::BufferLengthMismatch {
+                expected,
+                actual: output.len(),
+            });
         }
 
-        outputs
+        let mask = (1u32 << self.constraint_length) - 1;
+        let (mut word, mut filled, mut offset) = (0u64, 0usize, 0usize);
+        for i in 0..input.len() {
+            self.state = ((self.state << 1) | u32::from(input.get(i))) & mask;
+            for &gen in &self.generators {
+                word |= u64::from((self.state & gen).count_ones() & 1) << filled;
+                filled += 1;
+                if filled == 64 {
+                    output.write_bits(offset, &[word], 64);
+                    (word, filled, offset) = (0, 0, offset + 64);
+                }
+            }
+        }
+        if filled > 0 {
+            output.write_bits(offset, &[word], filled);
+        }
+        Ok(())
     }
 
     fn reset(&mut self) {
@@ -81,8 +102,8 @@ pub struct ConvolutionalDecoder {
     num_states: usize,
     metrics: Vec<u32>,
     prev_metrics: Vec<u32>,
-    /// Survivor paths: decisions[time][state] = (input_bit, prev_state)
-    decisions: Vec<Vec<(bool, usize)>>,
+    /// Survivor paths: `decisions[time * num_states + state] = (input_bit, prev_state)`
+    decisions: Vec<(bool, usize)>,
 }
 
 impl ConvolutionalDecoder {
@@ -108,45 +129,42 @@ impl ConvolutionalDecoder {
         }
     }
 
-    fn compute_output(&self, prev_state: usize, input_bit: bool) -> Vec<bool> {
-        let full_state = (prev_state << 1) | (input_bit as usize);
+    /// Hamming distance between the branch output of `full_state` and the
+    /// `n` received symbols starting at `offset`.
+    fn branch_metric(&self, full_state: usize, symbols: &BitVec, offset: usize) -> u32 {
         let masked_state = full_state & ((1 << self.constraint_length) - 1);
-
         self.generators
             .iter()
-            .map(|&gen| {
-                let product = masked_state & (gen as usize);
-                product.count_ones() % 2 == 1
+            .enumerate()
+            .map(|(j, &gen)| {
+                let expected = (masked_state & (gen as usize)).count_ones() & 1 == 1;
+                u32::from(expected != symbols.get(offset + j))
             })
-            .collect()
+            .sum()
     }
 
-    fn hamming_distance(a: &[bool], b: &[bool]) -> u32 {
-        a.iter().zip(b).filter(|(x, y)| x != y).count() as u32
-    }
-
-    fn viterbi_step(&mut self, received: &[bool]) {
+    fn viterbi_step(&mut self, symbols: &BitVec, offset: usize) {
         std::mem::swap(&mut self.metrics, &mut self.prev_metrics);
         self.metrics.fill(u32::MAX / 2);
 
-        let mut current_decisions = vec![(false, 0); self.num_states];
+        let base = self.decisions.len();
+        self.decisions.resize(base + self.num_states, (false, 0));
 
-        for (next_state, decision) in current_decisions.iter_mut().enumerate() {
+        for next_state in 0..self.num_states {
             let mut best_metric = u32::MAX / 2;
             let mut best_input = false;
             let mut best_prev = 0;
 
             for prev_state in 0..self.num_states {
                 for input_bit in [false, true] {
-                    let resulting_state = (prev_state << 1 | (input_bit as usize))
-                        & ((1 << (self.constraint_length - 1)) - 1);
+                    let full_state = prev_state << 1 | (input_bit as usize);
+                    let resulting_state = full_state & ((1 << (self.constraint_length - 1)) - 1);
 
                     if resulting_state != next_state {
                         continue;
                     }
 
-                    let expected = self.compute_output(prev_state, input_bit);
-                    let branch_metric = Self::hamming_distance(&expected, received);
+                    let branch_metric = self.branch_metric(full_state, symbols, offset);
                     let path_metric = self.prev_metrics[prev_state].saturating_add(branch_metric);
 
                     if path_metric < best_metric {
@@ -158,28 +176,23 @@ impl ConvolutionalDecoder {
             }
 
             self.metrics[next_state] = best_metric;
-            *decision = (best_input, best_prev);
+            self.decisions[base + next_state] = (best_input, best_prev);
         }
-
-        self.decisions.push(current_decisions);
     }
 
-    fn traceback(&self) -> Vec<bool> {
-        if self.decisions.is_empty() {
-            return Vec::new();
-        }
+    fn steps(&self) -> usize {
+        self.decisions.len() / self.num_states
+    }
 
-        let mut decoded = Vec::with_capacity(self.decisions.len());
+    /// Writes the survivor path ending in state 0 into `decoded`, which holds
+    /// [`Self::steps`] bits.
+    fn traceback_into(&self, decoded: &mut BitVec) {
         let mut state = 0usize; // End at state 0 (terminated)
-
-        for t in (0..self.decisions.len()).rev() {
-            let (input_bit, prev_state) = self.decisions[t][state];
-            decoded.push(input_bit);
+        for t in (0..self.steps()).rev() {
+            let (input_bit, prev_state) = self.decisions[t * self.num_states + state];
+            decoded.set(t, input_bit);
             state = prev_state;
         }
-
-        decoded.reverse();
-        decoded
     }
 }
 
@@ -190,20 +203,42 @@ impl Default for ConvolutionalDecoder {
 }
 
 impl StreamingDecoder for ConvolutionalDecoder {
-    /// Returns the traceback over every symbol received since the last reset.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `symbols.len()` is not a multiple of the number of generators.
-    fn decode_symbols(&mut self, symbols: &[bool]) -> Vec<bool> {
-        let n = self.generators.len();
-        assert_eq!(symbols.len() % n, 0, "Symbols must be multiple of {}", n);
+    /// Steps since the last reset plus `symbols_len / n` for `n` generators.
+    fn decoded_len(&self, symbols_len: usize) -> usize {
+        self.steps() + symbols_len / self.generators.len()
+    }
 
-        for chunk in symbols.chunks(n) {
-            self.viterbi_step(chunk);
+    /// Writes the traceback over every symbol received since the last reset.
+    /// Steps grow the survivor memory, which [`reset`](Self::reset) keeps for
+    /// reuse.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::BufferLengthMismatch`] when `symbols.len()` is not
+    /// a multiple of the number of generators, with the next multiple as
+    /// `expected`, or when `decoded.len()` is not
+    /// [`decoded_len(symbols.len())`](Self::decoded_len).
+    fn decode_into(&mut self, symbols: &BitVec, decoded: &mut BitVec) -> Result<(), CodeError> {
+        let n = self.generators.len();
+        if !symbols.len().is_multiple_of(n) {
+            return Err(CodeError::BufferLengthMismatch {
+                expected: symbols.len().next_multiple_of(n),
+                actual: symbols.len(),
+            });
+        }
+        let expected = self.decoded_len(symbols.len());
+        if decoded.len() != expected {
+            return Err(CodeError::BufferLengthMismatch {
+                expected,
+                actual: decoded.len(),
+            });
         }
 
-        self.traceback()
+        for offset in (0..symbols.len()).step_by(n) {
+            self.viterbi_step(symbols, offset);
+        }
+        self.traceback_into(decoded);
+        Ok(())
     }
 
     fn reset(&mut self) {
@@ -217,6 +252,26 @@ impl StreamingDecoder for ConvolutionalDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bits(values: &[bool]) -> BitVec {
+        let mut v = BitVec::with_capacity(values.len());
+        for &b in values {
+            v.push_bit(b);
+        }
+        v
+    }
+
+    fn encode(encoder: &mut ConvolutionalEncoder, input: &BitVec) -> BitVec {
+        let mut output = BitVec::zeros(encoder.encoded_len(input.len()));
+        encoder.encode_into(input, &mut output).unwrap();
+        output
+    }
+
+    fn decode(decoder: &mut ConvolutionalDecoder, symbols: &BitVec) -> BitVec {
+        let mut decoded = BitVec::zeros(decoder.decoded_len(symbols.len()));
+        decoder.decode_into(symbols, &mut decoded).unwrap();
+        decoded
+    }
 
     #[test]
     #[should_panic(expected = "constraint_length")]
@@ -233,7 +288,7 @@ mod tests {
     #[test]
     fn encoder_accepts_constraint_length_31() {
         let mut encoder = ConvolutionalEncoder::new(31, vec![1, 0x4000_0001]);
-        assert_eq!(encoder.encode_bit(true), vec![true, true]);
+        assert_eq!(encode(&mut encoder, &bits(&[true])), bits(&[true, true]));
     }
 
     #[test]
@@ -246,27 +301,20 @@ mod tests {
     #[test]
     fn test_convolutional_encoder_reset() {
         let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
-        encoder.encode_bit(true);
-        encoder.encode_bit(true);
+        encode(&mut encoder, &bits(&[true, true]));
         encoder.reset();
 
-        let output = encoder.encode_bit(false);
-        assert_eq!(output.len(), 2);
+        assert_eq!(encode(&mut encoder, &bits(&[false])), bits(&[false, false]));
     }
 
     #[test]
     fn test_convolutional_encoder_basic() {
         let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
-        encoder.reset();
-
-        let output = encoder.encode_bit(true);
-        assert_eq!(output.len(), 2);
 
         // With state = 001 (binary), gen1 = 111, gen2 = 101
         // output1 = 001 & 111 = 001 -> XOR = 1
         // output2 = 001 & 101 = 001 -> XOR = 1
-        assert!(output[0]);
-        assert!(output[1]);
+        assert_eq!(encode(&mut encoder, &bits(&[true])), bits(&[true, true]));
     }
 
     #[test]
@@ -280,23 +328,201 @@ mod tests {
         let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
         let mut decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]);
 
-        encoder.reset();
-        decoder.reset();
-
-        let message = vec![true, false, true];
-        let mut codeword = Vec::new();
-
-        for &bit in &message {
-            codeword.extend(encoder.encode_bit(bit));
-        }
-
         // Terminate with K-1 zeros
-        for _ in 0..2 {
-            codeword.extend(encoder.encode_bit(false));
+        let message = bits(&[true, false, true, false, false]);
+        let codeword = encode(&mut encoder, &message);
+
+        assert_eq!(decode(&mut decoder, &codeword), message);
+    }
+
+    #[test]
+    fn encoder_rejects_a_wrongly_sized_output_without_advancing() {
+        let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
+        let mut output = BitVec::zeros(3);
+        assert_eq!(
+            encoder.encode_into(&bits(&[true]), &mut output),
+            Err(CodeError::BufferLengthMismatch {
+                expected: 2,
+                actual: 3
+            })
+        );
+        assert_eq!((encoder.state(), output), (0, BitVec::zeros(3)));
+    }
+
+    #[test]
+    fn decoder_rejects_partial_steps_and_wrongly_sized_outputs() {
+        let mut decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]);
+        let mut decoded = BitVec::zeros(1);
+        assert_eq!(
+            decoder.decode_into(&BitVec::zeros(3), &mut decoded),
+            Err(CodeError::BufferLengthMismatch {
+                expected: 4,
+                actual: 3
+            })
+        );
+        assert_eq!(
+            decoder.decode_into(&BitVec::zeros(4), &mut decoded),
+            Err(CodeError::BufferLengthMismatch {
+                expected: 2,
+                actual: 1
+            })
+        );
+        assert_eq!(decoder.decoded_len(0), 0);
+    }
+
+    /// One stream of the fixture the removed per-bit interface produced:
+    /// `encoded` concatenates its outputs over `message_pattern(len)`, and
+    /// `clean` and `noisy` are its traceback over `encoded` and over `encoded`
+    /// with every symbol at a position congruent to 3 mod 11 flipped.
+    struct PerBitFixture {
+        constraint_length: usize,
+        generators: [u32; 2],
+        len: usize,
+        encoded: &'static [u64],
+        clean: &'static [u64],
+        noisy: &'static [u64],
+    }
+
+    const PER_BIT_FIXTURES: &[PerBitFixture] = &[
+        PerBitFixture {
+            constraint_length: 3,
+            generators: [0b111, 0b101],
+            len: 0,
+            encoded: &[],
+            clean: &[],
+            noisy: &[],
+        },
+        PerBitFixture {
+            constraint_length: 3,
+            generators: [0b111, 0b101],
+            len: 1,
+            encoded: &[0x0000000000000003],
+            clean: &[0x0000000000000000],
+            noisy: &[0x0000000000000000],
+        },
+        PerBitFixture {
+            constraint_length: 3,
+            generators: [0b111, 0b101],
+            len: 63,
+            encoded: &[0xb03acd2895b3449b, 0x3a261fa28737d262],
+            clean: &[0x1ba6d12ec18b7c57],
+            noisy: &[0x1ba6d12ec18b7c57],
+        },
+        PerBitFixture {
+            constraint_length: 3,
+            generators: [0b111, 0b101],
+            len: 64,
+            encoded: &[0x11f4acdf703987eb, 0x898a255be626f496],
+            clean: &[0x1dbf3b97a96241d3],
+            noisy: &[0x1dbf3b97a96241d3],
+        },
+        PerBitFixture {
+            constraint_length: 3,
+            generators: [0b111, 0b101],
+            len: 65,
+            encoded: &[0xfafa11c37e55849b, 0x587eb3496c396f4a, 0x0000000000000001],
+            clean: &[0x74c5e1e599a84fd7, 0x0000000000000000],
+            noisy: &[0x34c5e1e599a84fd7, 0x0000000000000000],
+        },
+        PerBitFixture {
+            constraint_length: 7,
+            generators: [0o171, 0o133],
+            len: 0,
+            encoded: &[],
+            clean: &[],
+            noisy: &[],
+        },
+        PerBitFixture {
+            constraint_length: 7,
+            generators: [0o171, 0o133],
+            len: 1,
+            encoded: &[0x0000000000000003],
+            clean: &[0x0000000000000000],
+            noisy: &[0x0000000000000000],
+        },
+        PerBitFixture {
+            constraint_length: 7,
+            generators: [0o171, 0o133],
+            len: 63,
+            encoded: &[0x4a34d9bdda38ef57, 0x1c0941258c1a73d2],
+            clean: &[0x00a6d12ec18b7c57],
+            noisy: &[0x00a6d12ec18b7c57],
+        },
+        PerBitFixture {
+            constraint_length: 7,
+            generators: [0o171, 0o133],
+            len: 64,
+            encoded: &[0x2aa84050897253e7, 0x0faf4172f0e19277],
+            clean: &[0x009f3b97a96241d3],
+            noisy: &[0x013f3b97a96241d3],
+        },
+        PerBitFixture {
+            constraint_length: 7,
+            generators: [0o171, 0o133],
+            len: 65,
+            encoded: &[0xc32b1db2d82d2f57, 0xe53d352a65991ab3, 0x0000000000000002],
+            clean: &[0x04c5e1e599a84fd7, 0x0000000000000000],
+            noisy: &[0x038de1e599a84fd7, 0x0000000000000000],
+        },
+    ];
+
+    fn message_pattern(len: usize) -> BitVec {
+        let mut x = (len as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut message = BitVec::with_capacity(len);
+        for _ in 0..len {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            message.push_bit(x & 1 == 1);
         }
+        message
+    }
 
-        let decoded = decoder.decode_symbols(&codeword);
+    fn noisy(encoded: &BitVec) -> BitVec {
+        let mut corrupted = encoded.clone();
+        for p in (3..encoded.len()).step_by(11) {
+            corrupted.set(p, !encoded.get(p));
+        }
+        corrupted
+    }
 
-        assert_eq!(&decoded[..message.len()], &message[..]);
+    #[test]
+    fn streaming_traits_reproduce_the_per_bit_fixture_across_chunk_splits() {
+        for case in PER_BIT_FIXTURES {
+            let message = message_pattern(case.len);
+            let n = case.generators.len();
+            let encoded = BitVec::from_words(case.encoded.to_vec(), case.len * n);
+            let label = format!("K={} len={}", case.constraint_length, case.len);
+            for split in [0, case.len / 2, case.len] {
+                let mut encoder =
+                    ConvolutionalEncoder::new(case.constraint_length, case.generators.to_vec());
+                let mut decoder =
+                    ConvolutionalDecoder::new(case.constraint_length, case.generators.to_vec());
+                let mut streamed = encode(
+                    &mut encoder,
+                    &BitVec::from_bitslice(message.bit_slice(..split)),
+                );
+                let tail = encode(
+                    &mut encoder,
+                    &BitVec::from_bitslice(message.bit_slice(split..)),
+                );
+                for i in 0..tail.len() {
+                    streamed.push_bit(tail.get(i));
+                }
+                assert_eq!(streamed, encoded, "{label} encode split at {split}");
+
+                for (symbols, words) in [(&encoded, case.clean), (&noisy(&encoded), case.noisy)] {
+                    decoder.reset();
+                    let head = symbols.bit_slice(..split * n);
+                    decode(&mut decoder, &BitVec::from_bitslice(head));
+                    let decoded = decode(
+                        &mut decoder,
+                        &BitVec::from_bitslice(symbols.bit_slice(split * n..)),
+                    );
+                    let expected = BitVec::from_words(words.to_vec(), case.len);
+                    assert_eq!(decoded, expected, "{label} decode split at {split}");
+                }
+            }
+        }
     }
 }

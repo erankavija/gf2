@@ -2579,19 +2579,47 @@ pub mod conformance {
 }
 
 /// Streaming encoder for convolutional codes; state persists across calls.
+///
+/// Bits travel in [`BitVec`] under the canonical bit indexing of the block
+/// traits, and outputs are caller-provided buffers of exactly the required
+/// length, so a reused buffer makes a call allocation-free.
 pub trait StreamingEncoder {
-    /// Encodes a single input bit and returns the output symbol(s).
-    fn encode_bit(&mut self, input: bool) -> Vec<bool>;
+    /// Number of output bits [`encode_into`](Self::encode_into) writes for
+    /// `input_len` input bits.
+    fn encoded_len(&self, input_len: usize) -> usize;
+
+    /// Encodes `input` in stream order, continuing from the current state,
+    /// into `output`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::BufferLengthMismatch`] when `output.len()` is not
+    /// [`encoded_len(input.len())`](Self::encoded_len), before any state
+    /// change or write.
+    fn encode_into(&mut self, input: &BitVec, output: &mut BitVec) -> Result<(), CodeError>;
 
     /// Resets the encoder state to initial conditions.
     fn reset(&mut self);
 }
 
 /// Streaming decoder for convolutional codes; state persists across calls.
+///
+/// Uses the buffer convention of [`StreamingEncoder`].
 pub trait StreamingDecoder {
-    /// Decodes received symbols; the result is empty while more symbols are
-    /// needed.
-    fn decode_symbols(&mut self, symbols: &[bool]) -> Vec<bool>;
+    /// Number of bits [`decode_into`](Self::decode_into) writes when it
+    /// accepts `symbols_len` more received symbols; zero while more symbols
+    /// are needed.
+    fn decoded_len(&self, symbols_len: usize) -> usize;
+
+    /// Accepts `symbols` after those received since the last reset and writes
+    /// the decoded bits into `decoded`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::BufferLengthMismatch`] when `symbols` or `decoded`
+    /// has a length the decoder cannot accept, before any state change or
+    /// write.
+    fn decode_into(&mut self, symbols: &BitVec, decoded: &mut BitVec) -> Result<(), CodeError>;
 
     /// Resets the decoder state to initial conditions.
     fn reset(&mut self);

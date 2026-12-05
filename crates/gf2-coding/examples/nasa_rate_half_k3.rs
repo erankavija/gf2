@@ -4,12 +4,13 @@
 
 use gf2_coding::traits::{StreamingDecoder, StreamingEncoder};
 use gf2_coding::{ConvolutionalDecoder, ConvolutionalEncoder};
+use gf2_core::BitVec;
 
 fn main() {
     let mut encoder = ConvolutionalEncoder::new(3, vec![0b111, 0b101]);
     let mut decoder = ConvolutionalDecoder::new(3, vec![0b111, 0b101]);
 
-    let message = vec![true, false, true, true];
+    let message = [true, false, true, true];
 
     let codeword = encode_with_trace(&mut encoder, &message);
 
@@ -20,32 +21,38 @@ fn main() {
     print_performance_summary();
 }
 
+/// Encodes one bit per call to trace the register; a whole stream is a single
+/// `encode_into` call.
 fn encode_with_trace(encoder: &mut ConvolutionalEncoder, message: &[bool]) -> Vec<bool> {
     encoder.reset();
     let mut codeword = Vec::new();
+    let mut input = BitVec::zeros(1);
+    let mut output = BitVec::zeros(encoder.encoded_len(1));
 
     print_encoder_header(encoder);
     print_message_info(message);
     print_encoding_table_header();
 
-    for (t, &bit) in message.iter().enumerate() {
-        let old_state = encoder.state();
-        let output = encoder.encode_bit(bit);
-        let new_state = encoder.state();
-        codeword.extend(output.iter());
-
-        print_encoding_step(t + 1, bit, old_state, new_state, &output);
-    }
-
     // Termination: K-1 zero bits return the encoder to state 0.
-    print_encoding_separator();
-    for t in 0..(encoder.constraint_length() - 1) {
+    let termination = encoder.constraint_length() - 1;
+    let stream = message
+        .iter()
+        .copied()
+        .chain(std::iter::repeat_n(false, termination));
+    for (t, bit) in stream.enumerate() {
+        if t == message.len() {
+            print_encoding_separator();
+        }
         let old_state = encoder.state();
-        let output = encoder.encode_bit(false);
+        input.set(0, bit);
+        encoder
+            .encode_into(&input, &mut output)
+            .expect("output holds encoded_len(1) bits");
         let new_state = encoder.state();
-        codeword.extend(output.iter());
+        let symbols: Vec<bool> = (0..output.len()).map(|i| output.get(i)).collect();
+        codeword.extend_from_slice(&symbols);
 
-        print_encoding_step(message.len() + t + 1, false, old_state, new_state, &output);
+        print_encoding_step(t + 1, bit, old_state, new_state, &symbols);
     }
 
     print_encoding_table_footer();
@@ -54,13 +61,25 @@ fn encode_with_trace(encoder: &mut ConvolutionalEncoder, message: &[bool]) -> Ve
     codeword
 }
 
+fn decode(decoder: &mut ConvolutionalDecoder, received: &[bool]) -> Vec<bool> {
+    let mut symbols = BitVec::with_capacity(received.len());
+    for &bit in received {
+        symbols.push_bit(bit);
+    }
+    decoder.reset();
+    let mut decoded = BitVec::zeros(decoder.decoded_len(symbols.len()));
+    decoder
+        .decode_into(&symbols, &mut decoded)
+        .expect("whole symbol pairs and a decoded_len-bit output");
+    (0..decoded.len()).map(|i| decoded.get(i)).collect()
+}
+
 fn decode_message(
     decoder: &mut ConvolutionalDecoder,
     codeword: &[bool],
     message: &[bool],
 ) -> Vec<bool> {
-    decoder.reset();
-    let decoded = decoder.decode_symbols(codeword);
+    let decoded = decode(decoder, codeword);
 
     print_decoding_result(
         "without errors",
@@ -81,8 +100,7 @@ fn test_error_correction(decoder: &mut ConvolutionalDecoder, codeword: &[bool], 
         };
 
         let corrupted = introduce_errors(codeword, &error_positions);
-        decoder.reset();
-        let decoded = decoder.decode_symbols(&corrupted);
+        let decoded = decode(decoder, &corrupted);
 
         print_error_correction_result(
             &corrupted,
