@@ -209,9 +209,8 @@ grep -Fq '✓ fmt: ok' <<<"$out" ||
 [ "$(cat "$SCCACHE_TMP/args")" = 'fmt --all -- --check' ] ||
   fail 'cargo-ci did not invoke the selected fmt step'
 
-# A successful server probe must use host-stable temp space. Simulate the
-# server retaining its startup TMPDIR, remove the caller's directory, then
-# compile through the wrapper after cargo-ci has exited.
+# A successful server probe must use host-stable temp space: a fake sccache
+# records the TMPDIR it was started with.
 SCCACHE_STABLE_TMP="$TMP/sccache-stable"
 mkdir -p "$SCCACHE_STABLE_TMP/bin" "$SCCACHE_STABLE_TMP/caller-tmp" \
   "$SCCACHE_STABLE_TMP/logs"
@@ -243,12 +242,7 @@ if [ "$TMPDIR" != "$server_tmp" ] || [ ! -d "$server_tmp" ]; then
 fi
 exec "$@"
 SH
-cat >"$SCCACHE_STABLE_TMP/bin/rustc" <<'SH'
-#!/bin/sh
-printf '%s\n' "$*" >"$RUSTC_COMPILE_MARKER"
-SH
-chmod +x "$SCCACHE_STABLE_TMP/bin/cargo" "$SCCACHE_STABLE_TMP/bin/sccache" \
-  "$SCCACHE_STABLE_TMP/bin/rustc"
+chmod +x "$SCCACHE_STABLE_TMP/bin/cargo" "$SCCACHE_STABLE_TMP/bin/sccache"
 
 if ! out=$(env -u CARGO_CI_NO_SCCACHE -u RUSTC_WRAPPER \
   -u CARGO_CI_SYSTEM_TMPDIR \
@@ -269,18 +263,36 @@ fi
   fail 'cargo-ci did not pass the sccache wrapper to the selected step'
 [ "$(cat "$SCCACHE_STABLE_TMP/system-tmpdir")" = /tmp ] ||
   fail 'cargo-ci did not pass the host-stable temp directory to the wrapper'
-rm -rf "$SCCACHE_STABLE_TMP/caller-tmp"
-if ! env -u CARGO_MAKEFLAGS \
-  PATH="$SCCACHE_STABLE_TMP/bin:$PATH" \
-  TMPDIR="$SCCACHE_STABLE_TMP/caller-tmp" \
-  CARGO_CI_SYSTEM_TMPDIR="$(cat "$SCCACHE_STABLE_TMP/system-tmpdir")" \
-  SCCACHE_SERVER_TMPDIR_FILE="$SCCACHE_STABLE_TMP/server-tmpdir" \
-  RUSTC_COMPILE_MARKER="$SCCACHE_STABLE_TMP/compile.marker" \
-  "$(cat "$SCCACHE_STABLE_TMP/wrapper")" \
-  "$SCCACHE_STABLE_TMP/bin/rustc" --crate-name regression; then
-  fail 'compile through the sccache server failed after caller TMPDIR removal'
+# Real server: start it through the wrapper under a caller TMPDIR, delete that
+# directory, then compile through the same server. A private port, cache dir
+# and system tmp keep the host's shared server untouched.
+if ! command -v sccache >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+  echo "SKIP: real sccache regression: sccache or rustc is not installed"
+else
+  REAL="$TMP/sccache-real"
+  mkdir -p "$REAL/caller-tmp" "$REAL/system-tmp" "$REAL/out"
+  printf 'pub fn f() -> u32 { 1 }\n' >"$REAL/lib.rs"
+  real_port=$((20000 + $$ % 20000))
+  real_env=(env -u CARGO_MAKEFLAGS -u RUSTC_WRAPPER
+    TMPDIR="$REAL/caller-tmp" CARGO_CI_SYSTEM_TMPDIR="$REAL/system-tmp"
+    SCCACHE_DIR="$REAL/cache" SCCACHE_SERVER_PORT="$real_port"
+    SCCACHE_ERROR_LOG="$REAL/error.log")
+  stop_real() {
+    "${real_env[@]}" sccache --stop-server >/dev/null 2>&1 || true
+  }
+  trap 'stop_real; rm -rf "$TMP"' EXIT
+  "${real_env[@]}" "$ROOT/scripts/sccache-system-tmp.sh" --start-server >/dev/null 2>&1 ||
+    fail 'real sccache server did not start through the wrapper'
+  rm -rf "$REAL/caller-tmp"
+  "${real_env[@]}" "$ROOT/scripts/sccache-system-tmp.sh" "$(command -v rustc)" \
+    --crate-type lib --crate-name regression --edition 2021 \
+    --out-dir "$REAL/out" "$REAL/lib.rs" ||
+    fail 'compile through the real sccache server failed after caller TMPDIR removal'
+  ls "$REAL"/out/libregression* >/dev/null 2>&1 ||
+    fail 'real compile produced no library'
+  "${real_env[@]}" sccache --show-stats 2>&1 | grep -Eq 'Compile requests +[1-9]' ||
+    fail 'real server did not see the compile request'
+  stop_real
 fi
-grep -Fq -- '--crate-name regression' "$SCCACHE_STABLE_TMP/compile.marker" ||
-  fail 'sccache did not invoke the later compile'
 
 echo "cargo-ci-failure: ok"
