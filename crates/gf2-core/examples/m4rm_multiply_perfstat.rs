@@ -6,7 +6,8 @@
 //! - `B3_GRAY_TARGET_BYTES` (default 262144): table footprint for
 //!   `gray-schedule`.
 //! - `B3_GRAY_MAX_K` (default 10): maximum panel width for `gray-schedule`.
-//! - `B3_PERFSTAT_SIZE` (default 1024): square matrix side.
+//! - `B3_PERFSTAT_SIZE` (default 1024): rows and inner dimension.
+//! - `B3_PERFSTAT_COLS` (default `B3_PERFSTAT_SIZE`): output columns.
 //! - `B3_PERFSTAT_WARMUP` (default 64): warmup iterations.
 
 use gf2_core::alg::m4rm::{
@@ -47,13 +48,17 @@ fn main() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1024);
+    let cols: usize = std::env::var("B3_PERFSTAT_COLS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(size);
     let warmup: usize = std::env::var("B3_PERFSTAT_WARMUP")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(64);
 
     let a = random_matrix(size, size, 0x19bc_3199_0000_0001);
-    let b = random_matrix(size, size, 0x19bc_3199_0000_0002);
+    let b = random_matrix(size, cols, 0x19bc_3199_0000_0002);
 
     for _ in 0..warmup {
         let c = multiply_mode(&a, &b, &mode, gray_target_bytes, gray_max_k);
@@ -67,7 +72,7 @@ fn main() {
     }
 
     println!(
-        "mode={mode} iters={iters} gray_target_bytes={gray_target_bytes} gray_max_k={gray_max_k} checksum={checksum}"
+        "mode={mode} cols={cols} iters={iters} gray_target_bytes={gray_target_bytes} gray_max_k={gray_max_k} checksum={checksum}"
     );
 }
 
