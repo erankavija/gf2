@@ -1,7 +1,8 @@
 //! Within-SNR frame parallelism: the per-frame [`ChaCha20Rng`] seek
 //! ([`worker_offset`], [`WorkerCtx`]), frame dispatch across rayon workers
-//! ([`run_snr_point`], [`map_indices_in_order`]) and counter reduction in
-//! `worker_idx` order ([`WorkerCounters`]).
+//! ([`run_snr_point`], [`map_indices_in_order`]), the error-target stop rule
+//! ([`StopRule`]) and counter reduction in `worker_idx` order
+//! ([`WorkerCounters`], [`ExtraCounters`]).
 
 use std::num::NonZeroUsize;
 
@@ -122,24 +123,71 @@ where
         .collect()
 }
 
-/// Per-worker simulation counters, summed across workers by
-/// [`reduce_in_worker_order`](WorkerCounters::reduce_in_worker_order).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WorkerCounters {
-    /// Frames simulated by this worker.
-    pub frames: u64,
-    /// Frames in error (decoded BBFRAME ≠ transmitted BBFRAME).
-    pub errors: u64,
-    /// Sum of decoder iteration counts across this worker's frames.
-    pub total_iterations: u64,
-    /// Sum of information bits across this worker's frames.
-    pub total_bits: u64,
-    /// Sum of bit errors across this worker's frames.
-    pub total_bit_errors: u64,
+/// Caller-defined per-frame counters carried by [`FrameOutcome::extra`] and
+/// summed into [`WorkerCounters::extra`].
+///
+/// `()` carries none and costs nothing; `u64` carries one count and
+/// `[u64; N]` carries `N`. A struct of several counters implements
+/// [`accumulate`](Self::accumulate) as the field-wise sum.
+///
+/// # Contract
+///
+/// `accumulate` is associative and commutative, and `Default::default()` is
+/// its identity. The partition of frames across workers, and so the grouping
+/// and order in which per-frame values are combined, changes with the worker
+/// count; under this contract the reduced counters do not. An implementation
+/// that violates it, such as a floating-point sum or a "last value" field,
+/// makes [`WorkerCounters::extra`] depend on the worker count. The provided
+/// implementations satisfy the contract.
+pub trait ExtraCounters: Clone + Default + Send {
+    /// Adds `other` into `self`.
+    fn accumulate(&mut self, other: &Self);
 }
 
-impl WorkerCounters {
-    /// Records one completed frame into the counters.
+impl ExtraCounters for () {
+    #[inline]
+    fn accumulate(&mut self, (): &Self) {}
+}
+
+impl ExtraCounters for u64 {
+    #[inline]
+    fn accumulate(&mut self, other: &Self) {
+        *self += other;
+    }
+}
+
+impl<const N: usize> ExtraCounters for [u64; N]
+where
+    [u64; N]: Default,
+{
+    #[inline]
+    fn accumulate(&mut self, other: &Self) {
+        for (a, b) in self.iter_mut().zip(other) {
+            *a += b;
+        }
+    }
+}
+
+/// Simulation counters, summed across workers by
+/// [`reduce_in_worker_order`](WorkerCounters::reduce_in_worker_order).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkerCounters<C = ()> {
+    /// Frames simulated.
+    pub frames: u64,
+    /// Frames in error (decoded information bits ≠ transmitted ones).
+    pub errors: u64,
+    /// Sum of decoder iteration counts across the frames.
+    pub total_iterations: u64,
+    /// Sum of information bits across the frames.
+    pub total_bits: u64,
+    /// Sum of bit errors across the frames.
+    pub total_bit_errors: u64,
+    /// Sum of the frames' [`FrameOutcome::extra`] counters.
+    pub extra: C,
+}
+
+impl<C: ExtraCounters> WorkerCounters<C> {
+    /// Records one completed frame's built-in counts; `extra` is untouched.
     #[inline]
     pub fn record_frame(&mut self, errored: bool, iterations: u64, bits: u64, bit_errors: u64) {
         self.frames += 1;
@@ -150,18 +198,30 @@ impl WorkerCounters {
     }
 
     #[inline]
-    fn add(&mut self, other: &WorkerCounters) {
+    fn record(&mut self, outcome: &FrameOutcome<C>) {
+        self.record_frame(
+            outcome.errored,
+            outcome.iterations,
+            outcome.info_bits,
+            outcome.bit_errors,
+        );
+        self.extra.accumulate(&outcome.extra);
+    }
+
+    #[inline]
+    fn add(&mut self, other: &WorkerCounters<C>) {
         self.frames += other.frames;
         self.errors += other.errors;
         self.total_iterations += other.total_iterations;
         self.total_bits += other.total_bits;
         self.total_bit_errors += other.total_bit_errors;
+        self.extra.accumulate(&other.extra);
     }
 
     /// Reduces per-worker counters, indexed by `worker_idx`, into their
     /// field-wise sum, iterating in slice order.
     #[must_use]
-    pub fn reduce_in_worker_order(workers: &[WorkerCounters]) -> WorkerCounters {
+    pub fn reduce_in_worker_order(workers: &[WorkerCounters<C>]) -> WorkerCounters<C> {
         let mut total = WorkerCounters::default();
         for w in workers {
             total.add(w);
@@ -192,14 +252,12 @@ impl WorkerCounters {
 
 /// Per-worker simulation context: a [`ChaCha20Rng`] on the stream selected by
 /// `seed`, repositioned per frame by
-/// [`reseek_to_frame`](Self::reseek_to_frame), plus the worker's
-/// [`WorkerCounters`].
+/// [`reseek_to_frame`](Self::reseek_to_frame).
 pub struct WorkerCtx {
     seed: u64,
     snr_idx: usize,
     worker_idx: usize,
     rng: ChaCha20Rng,
-    counters: WorkerCounters,
 }
 
 impl WorkerCtx {
@@ -215,7 +273,6 @@ impl WorkerCtx {
             snr_idx,
             worker_idx,
             rng: ChaCha20Rng::seed_from_u64(seed),
-            counters: WorkerCounters::default(),
         }
     }
 
@@ -235,19 +292,6 @@ impl WorkerCtx {
     #[inline]
     pub fn rng_mut(&mut self) -> &mut ChaCha20Rng {
         &mut self.rng
-    }
-
-    /// Mutable access to the worker's [`WorkerCounters`].
-    #[inline]
-    pub fn counters_mut(&mut self) -> &mut WorkerCounters {
-        &mut self.counters
-    }
-
-    /// The worker's accumulated [`WorkerCounters`] (by value).
-    #[inline]
-    #[must_use]
-    pub fn counters(&self) -> WorkerCounters {
-        self.counters
     }
 
     /// This worker's `worker_idx`.
@@ -285,7 +329,7 @@ impl WorkerCtx {
 /// Outcome of simulating a single frame, returned by the per-frame closure
 /// passed to [`run_snr_point`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrameOutcome {
+pub struct FrameOutcome<C = ()> {
     /// `true` if the frame is in error (any information-bit mismatch).
     pub errored: bool,
     /// Decoder iteration count for the frame.
@@ -294,88 +338,251 @@ pub struct FrameOutcome {
     pub info_bits: u64,
     /// Information-bit errors for the frame.
     pub bit_errors: u64,
+    /// The frame's caller-defined counters, summed into
+    /// [`WorkerCounters::extra`].
+    pub extra: C,
 }
 
-/// Runs global frames `0..max_frames` of one SNR point across `parallelism`
-/// rayon workers and returns the counters reduced in `worker_idx` order.
+/// When the simulation of one SNR point stops.
 ///
-/// Before `sim_frame(g, ctx, state)` runs, the worker's RNG is reseeked to
-/// [`worker_offset`]`(seed, snr_idx, 0, g)`. When `sim_frame` draws all
-/// randomness from `ctx.rng_mut()` and `make_state`, called once per worker,
-/// produces equivalent state on every call, each [`FrameOutcome`] is a
-/// function of `g` and the aggregate does not depend on `parallelism`
-/// (`tests::test_run_snr_point_byte_identical_smoke` compares 1 and 2
-/// workers). Every frame of `0..max_frames` runs; there is no early stop on an
-/// error target.
+/// The point is complete at the first check boundary where
+/// [`is_met`](Self::is_met) holds: `max_frames` frames have run, or
+/// `target_errors` (when non-zero) frame errors have accumulated. The check
+/// boundaries are the multiples of `target_errors` frames and `max_frames`;
+/// a frame holds at most one error, so no smaller frame count can reach the
+/// target. A non-zero `heartbeat_every_frames` of the checkpointed sweep
+/// ([`run_snr_point_checkpointed`](crate::snr_checkpoint::run_snr_point_checkpointed))
+/// replaces `target_errors` as the boundary spacing. [`run_snr_point`] and the
+/// checkpointed sweep both decide completion through this rule; they report
+/// the same frames and counters when their boundaries coincide, that is when
+/// the sweep's `heartbeat_every_frames` is zero or equals `target_errors`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopRule {
+    /// Frame cap of the point.
+    pub max_frames: u64,
+    /// Frame-error target of the point; zero runs all `max_frames` frames.
+    pub target_errors: u64,
+}
+
+impl StopRule {
+    /// Runs exactly `max_frames` frames.
+    #[must_use]
+    pub const fn frames(max_frames: u64) -> Self {
+        Self {
+            max_frames,
+            target_errors: 0,
+        }
+    }
+
+    /// Whether a point whose counters at a check boundary are `counters` is
+    /// complete.
+    #[must_use]
+    pub fn is_met<C>(&self, counters: &WorkerCounters<C>) -> bool {
+        counters.frames >= self.max_frames
+            || (self.target_errors > 0 && counters.errors >= self.target_errors)
+    }
+
+    /// This rule with `max_frames` lowered to `frame_cap`, the largest frame
+    /// count a runner's frame indices reach; a runner loops until the capped
+    /// rule is met, so a cap above the host word size still terminates.
+    pub(crate) fn capped(self, frame_cap: usize) -> Self {
+        Self {
+            max_frames: self
+                .max_frames
+                .min(u64::try_from(frame_cap).unwrap_or(u64::MAX)),
+            ..self
+        }
+    }
+
+    /// The check-boundary spacing in frames, independent of the worker count.
+    pub(crate) fn check_interval(&self, heartbeat_every_frames: u64) -> usize {
+        let interval = match (self.target_errors, heartbeat_every_frames) {
+            (0, _) => self.max_frames,
+            (target, 0) => target,
+            (_, heartbeat) => heartbeat,
+        };
+        usize::try_from(interval.max(1)).unwrap_or(usize::MAX)
+    }
+}
+
+/// Simulates one SNR point across `parallelism` rayon workers until `stop`
+/// is met and returns the counters reduced in `worker_idx` order.
+///
+/// Before `sim_frame(g, ctx, state)` runs global frame `g`, the worker's RNG is
+/// reseeked to [`worker_offset`]`(seed, snr_idx, 0, g)`. When `sim_frame`
+/// draws all randomness from `ctx.rng_mut()` and `make_state` produces
+/// equivalent state on every call, each [`FrameOutcome`] is a function of `g`,
+/// and the stop decision is taken on the frame-ordered prefix at the
+/// [`StopRule`] boundaries, so the frames counted and every counter,
+/// [`WorkerCounters::extra`] included, do not depend on `parallelism`.
+///
+/// A dispatch runs several check intervals at once, as many as the error rate
+/// observed so far predicts the target needs and at most as many as have
+/// already run; frames past the stopping boundary are simulated and
+/// discarded.
 ///
 /// # Complexity
 ///
-/// `O(max_frames)` `sim_frame` calls plus one `make_state` call per worker.
+/// At most `2 * frames` `sim_frame` calls for a reported count of `frames`,
+/// one `make_state` call per worker and dispatch, and
+/// `O(log(frames / interval))` dispatches while no errors occur.
 ///
 /// # Examples
 ///
+/// A Hamming(7,4) BER simulation over a binary symmetric channel that stops
+/// at 50 frame errors and counts the frames whose channel errors the decoder
+/// corrected:
+///
 /// ```
 /// use std::num::NonZeroUsize;
-/// use gf2_sim::parallel::{run_snr_point, FrameOutcome};
-/// use rand::Rng;
+/// use gf2_coding::simulation::count_bit_errors;
+/// use gf2_coding::traits::block::BlockEncoder as _;
+/// use gf2_coding::traits::HardDecisionDecoder as _;
+/// use gf2_coding::{LinearBlockCode, SyndromeTableDecoder};
+/// use gf2_core::BitVec;
+/// use gf2_sim::parallel::{run_snr_point, FrameOutcome, StopRule};
+/// use rand::Rng as _;
 ///
-/// // Per-worker state: a running XOR fold (stands in for a decoder's scratch).
-/// let one = run_snr_point(
-///     99, 0, 64, NonZeroUsize::new(1).unwrap(),
-///     || 0u64,
-///     |_g, ctx, acc| {
-///         let x: u64 = ctx.rng_mut().random();
-///         *acc ^= x;
-///         FrameOutcome { errored: x & 1 == 1, iterations: 1, info_bits: 8, bit_errors: x & 1 }
-///     },
-/// );
-/// let eight = run_snr_point(
-///     99, 0, 64, NonZeroUsize::new(8).unwrap(),
-///     || 0u64,
-///     |_g, ctx, acc| {
-///         let x: u64 = ctx.rng_mut().random();
-///         *acc ^= x;
-///         FrameOutcome { errored: x & 1 == 1, iterations: 1, info_bits: 8, bit_errors: x & 1 }
-///     },
-/// );
-/// // Byte-identical regardless of worker count.
-/// assert_eq!(one, eight);
-/// assert_eq!(one.frames, 64);
+/// let code = LinearBlockCode::hamming(3);
+/// let decoder = SyndromeTableDecoder::new(code.clone());
+/// let crossover = 0.05;
+/// let stop = StopRule { max_frames: 1_000_000, target_errors: 50 };
+///
+/// let simulate = |workers| {
+///     run_snr_point(7, 0, stop, NonZeroUsize::new(workers).unwrap(), || (), |_g, ctx, ()| {
+///         let rng = ctx.rng_mut();
+///         let mut message = BitVec::zeros(code.k());
+///         for i in 0..code.k() {
+///             message.set(i, rng.random());
+///         }
+///         let mut received = code.encode(&message).unwrap();
+///         let mut channel_errors = 0;
+///         for i in 0..code.n() {
+///             if rng.random_bool(crossover) {
+///                 received.set(i, !received.get(i));
+///                 channel_errors += 1;
+///             }
+///         }
+///         let bit_errors = count_bit_errors(&message, &decoder.decode(&received)) as u64;
+///         FrameOutcome {
+///             errored: bit_errors > 0,
+///             iterations: 1,
+///             info_bits: code.k() as u64,
+///             bit_errors,
+///             extra: u64::from(channel_errors > 0 && bit_errors == 0),
+///         }
+///     })
+/// };
+///
+/// let counters = simulate(4);
+/// let ber = counters.total_bit_errors as f64 / counters.total_bits as f64;
+/// println!("BER {ber:.3e}, FER {:.3e}, corrected frames {}", counters.fer(), counters.extra);
+/// assert!(counters.errors >= 50 && counters.frames % 50 == 0);
+/// assert_eq!(counters, simulate(1));
 /// ```
-pub fn run_snr_point<S, M, F>(
+pub fn run_snr_point<S, C, M, F>(
     seed: u64,
     snr_idx: usize,
-    max_frames: usize,
+    stop: StopRule,
     parallelism: NonZeroUsize,
     make_state: M,
     sim_frame: F,
-) -> WorkerCounters
+) -> WorkerCounters<C>
 where
+    C: ExtraCounters,
     M: Fn() -> S + Sync,
-    F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome + Sync,
+    F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome<C> + Sync,
 {
-    run_snr_point_range(
+    run_until(
         seed,
         snr_idx,
-        0..max_frames,
+        stop,
+        usize::MAX,
         parallelism,
         make_state,
         sim_frame,
     )
-    .counters
+}
+
+/// [`run_snr_point`] with the frame cap lowered to `frame_cap`, the largest
+/// frame count the host's frame indices reach.
+fn run_until<S, C, M, F>(
+    seed: u64,
+    snr_idx: usize,
+    stop: StopRule,
+    frame_cap: usize,
+    parallelism: NonZeroUsize,
+    make_state: M,
+    sim_frame: F,
+) -> WorkerCounters<C>
+where
+    C: ExtraCounters,
+    M: Fn() -> S + Sync,
+    F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome<C> + Sync,
+{
+    let stop = stop.capped(frame_cap);
+    let max_frames = usize::try_from(stop.max_frames).expect("the cap fits the host word size");
+    let interval = stop.check_interval(0);
+    let mut total = WorkerCounters::default();
+    let mut intervals_done = 0_usize;
+    while !stop.is_met(&total) {
+        let start = usize::try_from(total.frames).expect("frame count fits the host word size");
+        let end = start
+            .saturating_add(
+                dispatch_intervals(&stop, &total, intervals_done).saturating_mul(interval),
+            )
+            .min(max_frames);
+        let run = try_run_intervals(
+            seed,
+            snr_idx,
+            start..end,
+            interval,
+            parallelism,
+            &make_state,
+            |g, ctx, state| Ok::<_, std::convert::Infallible>(sim_frame(g, ctx, state)),
+        )
+        .unwrap_or_else(|never| match never {});
+        for counters in &run.per_interval {
+            total.add(counters);
+            intervals_done += 1;
+            if stop.is_met(&total) {
+                break;
+            }
+        }
+    }
+    total
+}
+
+/// Check intervals of the next [`run_snr_point`] dispatch: those the observed
+/// error rate predicts the target needs, clamped to `1..=max(intervals_done, 1)`
+/// so a mispredicted dispatch at most doubles the frames run.
+fn dispatch_intervals<C>(
+    stop: &StopRule,
+    total: &WorkerCounters<C>,
+    intervals_done: usize,
+) -> usize {
+    let cap = intervals_done.max(1);
+    if total.errors == 0 {
+        return cap;
+    }
+    let remaining = u128::from(stop.target_errors.saturating_sub(total.errors));
+    let predicted = (remaining * intervals_done as u128).div_ceil(u128::from(total.errors));
+    usize::try_from(predicted)
+        .unwrap_or(usize::MAX)
+        .clamp(1, cap)
 }
 
 /// Per-worker breakdown of a [`run_snr_point_range`] dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SnrPointRangeOutcome {
+pub struct SnrPointRangeOutcome<C = ()> {
     /// The `worker_idx`-ordered aggregate counters over the dispatched range.
-    pub counters: WorkerCounters,
+    pub counters: WorkerCounters<C>,
     /// Frames each worker simulated in this dispatch, indexed by `worker_idx`.
     pub per_worker_frames: Vec<u64>,
 }
 
 /// Runs the global-frame sub-range `frames` of an SNR point across
-/// `parallelism` rayon workers.
+/// `parallelism` rayon workers, with no stop rule.
 ///
 /// The per-frame seek is that of [`run_snr_point`], so the aggregate over a
 /// frame set is the same whether it runs as one `0..N` dispatch or as `0..M`
@@ -390,7 +597,7 @@ pub struct SnrPointRangeOutcome {
 ///
 /// let sim = |_g: usize, ctx: &mut gf2_sim::parallel::WorkerCtx, _s: &mut ()| {
 ///     let x: u64 = ctx.rng_mut().random();
-///     FrameOutcome { errored: x & 1 == 1, iterations: 1, info_bits: 8, bit_errors: x & 1 }
+///     FrameOutcome { errored: x & 1 == 1, iterations: 1, info_bits: 8, bit_errors: x & 1, extra: () }
 /// };
 /// // Whole range in one dispatch.
 /// let whole = run_snr_point_range(5, 0, 0..40, NonZeroUsize::new(4).unwrap(), || (), sim);
@@ -401,17 +608,18 @@ pub struct SnrPointRangeOutcome {
 /// summed = gf2_sim::parallel::WorkerCounters::reduce_in_worker_order(&[summed, b.counters]);
 /// assert_eq!(whole.counters, summed);
 /// ```
-pub fn run_snr_point_range<S, M, F>(
+pub fn run_snr_point_range<S, C, M, F>(
     seed: u64,
     snr_idx: usize,
     frames: std::ops::Range<usize>,
     parallelism: NonZeroUsize,
     make_state: M,
     sim_frame: F,
-) -> SnrPointRangeOutcome
+) -> SnrPointRangeOutcome<C>
 where
+    C: ExtraCounters,
     M: Fn() -> S + Sync,
-    F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome + Sync,
+    F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome<C> + Sync,
 {
     try_run_snr_point_range(
         seed,
@@ -424,36 +632,76 @@ where
     .unwrap_or_else(|never| match never {})
 }
 
-pub(crate) fn try_run_snr_point_range<S, M, F, E>(
+pub(crate) fn try_run_snr_point_range<S, C, M, F, E>(
     seed: u64,
     snr_idx: usize,
     frames: std::ops::Range<usize>,
     parallelism: NonZeroUsize,
     make_state: M,
     sim_frame: F,
-) -> Result<SnrPointRangeOutcome, E>
+) -> Result<SnrPointRangeOutcome<C>, E>
 where
+    C: ExtraCounters,
     M: Fn() -> S + Sync,
-    F: Fn(usize, &mut WorkerCtx, &mut S) -> Result<FrameOutcome, E> + Sync,
+    F: Fn(usize, &mut WorkerCtx, &mut S) -> Result<FrameOutcome<C>, E> + Sync,
     E: Send,
 {
-    let num_workers = parallelism.get();
-    let start = frames.start;
-    let end = frames.end;
+    let interval = frames.len().max(1);
+    let run = try_run_intervals(
+        seed,
+        snr_idx,
+        frames,
+        interval,
+        parallelism,
+        make_state,
+        sim_frame,
+    )?;
+    Ok(SnrPointRangeOutcome {
+        counters: run.per_interval.into_iter().next().unwrap_or_default(),
+        per_worker_frames: run.per_worker_frames,
+    })
+}
 
-    let per_worker = (0..num_workers)
+struct IntervalRun<C> {
+    /// Counters of each `interval`-frame slice of the range, in frame order.
+    per_interval: Vec<WorkerCounters<C>>,
+    per_worker_frames: Vec<u64>,
+}
+
+/// Runs `frames`, whose start is a multiple of `interval`, and tallies each
+/// `interval`-frame slice separately, reduced in `worker_idx` order.
+fn try_run_intervals<S, C, M, F, E>(
+    seed: u64,
+    snr_idx: usize,
+    frames: std::ops::Range<usize>,
+    interval: usize,
+    parallelism: NonZeroUsize,
+    make_state: M,
+    sim_frame: F,
+) -> Result<IntervalRun<C>, E>
+where
+    C: ExtraCounters,
+    M: Fn() -> S + Sync,
+    F: Fn(usize, &mut WorkerCtx, &mut S) -> Result<FrameOutcome<C>, E> + Sync,
+    E: Send,
+{
+    let start = frames.start;
+    let intervals = frames.len().div_ceil(interval);
+
+    let per_worker = (0..parallelism.get())
         .into_par_iter()
         .map(|worker_idx| {
             let mut indices =
-                worker_index_partition(start as u64..end as u64, worker_idx, parallelism)
+                worker_index_partition(start as u64..frames.end as u64, worker_idx, parallelism)
                     .peekable();
             if indices.peek().is_none() {
-                return Ok((WorkerCounters::default(), 0));
+                return Ok((Vec::new(), 0));
             }
             // Logical worker 0: the seek is keyed on the global frame index;
             // the physical `worker_idx` only selects which frames run here.
             let mut ctx = WorkerCtx::new(seed, snr_idx, 0);
             let mut state = make_state();
+            let mut tallies = vec![WorkerCounters::<C>::default(); intervals];
 
             let mut frames_done = 0;
             for g in indices {
@@ -461,40 +709,46 @@ where
                 ctx.reseek_to_frame(g);
                 let outcome = sim_frame(g, &mut ctx, &mut state)?;
                 ctx.debug_assert_frame_budget(g);
-                ctx.counters_mut().record_frame(
-                    outcome.errored,
-                    outcome.iterations,
-                    outcome.info_bits,
-                    outcome.bit_errors,
-                );
+                tallies[(g - start) / interval].record(&outcome);
                 frames_done += 1;
             }
-            Ok((ctx.counters(), frames_done))
+            Ok((tallies, frames_done))
         })
         .collect::<Result<Vec<_>, E>>()?;
 
-    let (counters, per_worker_frames): (Vec<_>, Vec<_>) = per_worker.into_iter().unzip();
-    Ok(SnrPointRangeOutcome {
-        counters: WorkerCounters::reduce_in_worker_order(&counters),
-        per_worker_frames,
+    let per_interval = (0..intervals)
+        .map(|i| {
+            let mut total = WorkerCounters::default();
+            for (tallies, _) in &per_worker {
+                if let Some(counters) = tallies.get(i) {
+                    total.add(counters);
+                }
+            }
+            total
+        })
+        .collect();
+    Ok(IntervalRun {
+        per_interval,
+        per_worker_frames: per_worker.into_iter().map(|(_, n)| n).collect(),
     })
 }
 
 /// [`run_snr_point`] for per-frame kernels without per-worker mutable state.
-pub fn run_snr_point_stateless<F>(
+pub fn run_snr_point_stateless<C, F>(
     seed: u64,
     snr_idx: usize,
-    max_frames: usize,
+    stop: StopRule,
     parallelism: NonZeroUsize,
     sim_frame: &F,
-) -> WorkerCounters
+) -> WorkerCounters<C>
 where
-    F: Fn(usize, &mut WorkerCtx) -> FrameOutcome + Sync,
+    C: ExtraCounters,
+    F: Fn(usize, &mut WorkerCtx) -> FrameOutcome<C> + Sync,
 {
     run_snr_point(
         seed,
         snr_idx,
-        max_frames,
+        stop,
         parallelism,
         || (),
         |g, ctx, ()| sim_frame(g, ctx),
@@ -541,6 +795,7 @@ mod tests {
                 total_iterations: 50,
                 total_bits: 1000,
                 total_bit_errors: 3,
+                extra: [1, 0],
             },
             WorkerCounters {
                 frames: 5,
@@ -548,6 +803,7 @@ mod tests {
                 total_iterations: 25,
                 total_bits: 500,
                 total_bit_errors: 7,
+                extra: [2, 5],
             },
         ];
         let total = WorkerCounters::reduce_in_worker_order(&workers);
@@ -556,11 +812,12 @@ mod tests {
         assert_eq!(total.total_iterations, 75);
         assert_eq!(total.total_bits, 1500);
         assert_eq!(total.total_bit_errors, 10);
+        assert_eq!(total.extra, [3, 5]);
     }
 
     #[test]
     fn test_reduce_empty_is_zero() {
-        let total = WorkerCounters::reduce_in_worker_order(&[]);
+        let total = WorkerCounters::<()>::reduce_in_worker_order(&[]);
         assert_eq!(total, WorkerCounters::default());
     }
 
@@ -572,11 +829,12 @@ mod tests {
             total_iterations: 8,
             total_bits: 0,
             total_bit_errors: 0,
+            extra: (),
         };
         assert!((c.fer() - 0.25).abs() < 1e-12);
         assert!((c.mean_iters() - 2.0).abs() < 1e-12);
-        assert_eq!(WorkerCounters::default().fer(), 0.0);
-        assert_eq!(WorkerCounters::default().mean_iters(), 0.0);
+        assert_eq!(WorkerCounters::<()>::default().fer(), 0.0);
+        assert_eq!(WorkerCounters::<()>::default().mean_iters(), 0.0);
     }
 
     #[test]
@@ -613,11 +871,13 @@ mod tests {
                 iterations: if errored { 50 } else { 1 },
                 info_bits: 32,
                 bit_errors: u64::from(errored),
+                extra: (),
             }
         };
 
-        let one = run_snr_point_stateless(0xABCD, 2, 40, NonZeroUsize::new(1).unwrap(), &sim);
-        let two = run_snr_point_stateless(0xABCD, 2, 40, NonZeroUsize::new(2).unwrap(), &sim);
+        let stop = StopRule::frames(40);
+        let one = run_snr_point_stateless(0xABCD, 2, stop, NonZeroUsize::new(1).unwrap(), &sim);
+        let two = run_snr_point_stateless(0xABCD, 2, stop, NonZeroUsize::new(2).unwrap(), &sim);
         assert_eq!(one, two);
         assert_eq!(one.frames, 40);
     }
@@ -707,7 +967,7 @@ mod tests {
         let counters = run_snr_point(
             1,
             0,
-            20,
+            StopRule::frames(20),
             NonZeroUsize::new(4).unwrap(),
             || {
                 factory_calls.fetch_add(1, Ordering::Relaxed);
@@ -721,11 +981,184 @@ mod tests {
                     iterations: 1,
                     info_bits: 1,
                     bit_errors: 0,
+                    extra: (),
                 }
             },
         );
         assert_eq!(counters.frames, 20);
         assert_eq!(factory_calls.load(Ordering::Relaxed), 4);
+    }
+
+    /// A frame errs with probability about 1/8; `extra` counts the frames
+    /// whose low byte is zero.
+    fn stop_rule_frame(_g: usize, ctx: &mut WorkerCtx, _s: &mut ()) -> FrameOutcome<u64> {
+        let x: u64 = ctx.rng_mut().random();
+        let errored = x.is_multiple_of(8);
+        FrameOutcome {
+            errored,
+            iterations: 1 + (x >> 60),
+            info_bits: 16,
+            bit_errors: if errored { 1 + (x >> 61) } else { 0 },
+            extra: u64::from(x & 0xFF == 0),
+        }
+    }
+
+    /// The counters of the shortest frame prefix `0..b`, with `b` a check
+    /// boundary of `stop`, at which `stop` is met, frame by frame.
+    fn sequential_stop_reference(seed: u64, stop: StopRule) -> WorkerCounters<u64> {
+        let interval = stop.check_interval(0) as u64;
+        let mut total = WorkerCounters::default();
+        let mut ctx = WorkerCtx::new(seed, 0, 0);
+        loop {
+            let at_boundary = total.frames % interval == 0 || total.frames >= stop.max_frames;
+            if at_boundary && stop.is_met(&total) {
+                break;
+            }
+            let g = total.frames as usize;
+            ctx.reseek_to_frame(g);
+            total.record(&stop_rule_frame(g, &mut ctx, &mut ()));
+        }
+        total
+    }
+
+    #[test]
+    fn test_stop_rule_run_matches_the_sequential_reference_at_every_worker_count() {
+        for target_errors in [1_u64, 7, 40] {
+            let stop = StopRule {
+                max_frames: 100_000,
+                target_errors,
+            };
+            let reference = sequential_stop_reference(31, stop);
+            assert!(reference.errors >= target_errors);
+            assert_eq!(reference.frames % target_errors, 0);
+            assert!(reference.frames < stop.max_frames);
+            for workers in 1..=4 {
+                let observed = run_snr_point(
+                    31,
+                    0,
+                    stop,
+                    NonZeroUsize::new(workers).unwrap(),
+                    || (),
+                    stop_rule_frame,
+                );
+                assert_eq!(
+                    observed, reference,
+                    "target {target_errors}, {workers} workers"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_stop_rule_is_bounded_by_max_frames() {
+        for max_frames in [0_u64, 1, 63, 64, 65] {
+            let stop = StopRule {
+                max_frames,
+                target_errors: 1_000,
+            };
+            let reference = sequential_stop_reference(5, stop);
+            assert_eq!(reference.frames, max_frames);
+            for workers in 1..=4 {
+                let observed = run_snr_point(
+                    5,
+                    0,
+                    stop,
+                    NonZeroUsize::new(workers).unwrap(),
+                    || (),
+                    stop_rule_frame,
+                );
+                assert_eq!(observed, reference, "max {max_frames}, {workers} workers");
+            }
+        }
+    }
+
+    #[test]
+    fn test_capped_lowers_only_a_cap_above_the_frame_cap() {
+        let rule = |max_frames| StopRule {
+            max_frames,
+            target_errors: 7,
+        };
+        assert_eq!(rule(u64::MAX).capped(65), rule(65));
+        assert_eq!(rule(64).capped(65), rule(64));
+        assert_eq!(rule(65).capped(65), rule(65));
+        assert_eq!(rule(0).capped(usize::MAX), rule(0));
+    }
+
+    #[test]
+    fn test_stop_rule_terminates_at_the_host_frame_cap() {
+        for target_errors in [0_u64, u64::MAX] {
+            let stop = StopRule {
+                max_frames: u64::MAX,
+                target_errors,
+            };
+            let reference = run_snr_point(
+                3,
+                0,
+                StopRule::frames(65),
+                NonZeroUsize::new(2).unwrap(),
+                || (),
+                stop_rule_frame,
+            );
+            for workers in 1..=4 {
+                let observed = run_until(
+                    3,
+                    0,
+                    stop,
+                    65,
+                    NonZeroUsize::new(workers).unwrap(),
+                    || (),
+                    stop_rule_frame,
+                );
+                assert_eq!(
+                    observed, reference,
+                    "target {target_errors}, {workers} workers"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_stop_rule_without_target_runs_every_frame() {
+        let stop = StopRule::frames(65);
+        let whole = run_snr_point_range(
+            9,
+            0,
+            0..65,
+            NonZeroUsize::new(3).unwrap(),
+            || (),
+            stop_rule_frame,
+        );
+        let observed = run_snr_point(
+            9,
+            0,
+            stop,
+            NonZeroUsize::new(3).unwrap(),
+            || (),
+            stop_rule_frame,
+        );
+        assert_eq!(observed, whole.counters);
+        assert_eq!(observed.frames, 65);
+    }
+
+    #[test]
+    fn test_dispatch_intervals_follow_the_observed_error_rate() {
+        let stop = StopRule {
+            max_frames: u64::MAX,
+            target_errors: 100,
+        };
+        let at = |errors, intervals_done| {
+            let total = WorkerCounters::<()> {
+                errors,
+                ..WorkerCounters::default()
+            };
+            dispatch_intervals(&stop, &total, intervals_done)
+        };
+        assert_eq!(at(0, 0), 1);
+        assert_eq!(at(0, 8), 8, "no errors yet: double the frames run");
+        assert_eq!(at(10, 8), 8, "the prediction of 72 is capped at doubling");
+        assert_eq!(at(50, 200), 200);
+        assert_eq!(at(80, 200), 50);
+        assert_eq!(at(99, 99), 1);
     }
 
     fn measure_frame_word_draw(

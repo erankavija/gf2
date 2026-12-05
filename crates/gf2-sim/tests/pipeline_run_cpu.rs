@@ -9,7 +9,7 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 use gf2_sim::frame_sim::DvbT2BicmFrameSim;
-use gf2_sim::parallel::run_snr_point;
+use gf2_sim::parallel::{run_snr_point, StopRule};
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::{Pipeline, Scheduler};
 
@@ -65,7 +65,7 @@ fn pipeline_run_cpu_matches_run_snr_point_ssot() {
     let direct = run_snr_point(
         SEED,
         0,
-        frames as usize,
+        StopRule::frames(frames),
         NonZeroUsize::new(4).unwrap(),
         || template.clone(),
         |g, ctx, sim| sim.simulate_frame(g, ctx),
@@ -97,7 +97,7 @@ fn scheduler_run_matches_run_snr_point_ssot() {
     let direct = run_snr_point(
         SEED,
         0,
-        frames as usize,
+        StopRule::frames(frames),
         NonZeroUsize::new(4).unwrap(),
         || template.clone(),
         |g, ctx, sim| sim.simulate_frame(g, ctx),

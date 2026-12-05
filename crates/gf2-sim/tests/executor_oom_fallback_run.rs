@@ -17,7 +17,7 @@ use gf2_coding::CodeRate;
 
 use gf2_core::test_scratch::scratch;
 use gf2_sim::frame_sim::DvbT2BicmFrameSim;
-use gf2_sim::parallel::{run_snr_point, WorkerCounters};
+use gf2_sim::parallel::{run_snr_point, StopRule, WorkerCounters};
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
 
@@ -46,7 +46,7 @@ fn ssot_counters(es_n0_db: f64, frames: usize, workers: usize) -> WorkerCounters
     run_snr_point(
         SEED,
         0,
-        frames,
+        StopRule::frames(frames as u64),
         NonZeroUsize::new(workers).unwrap(),
         || template.clone(),
         |g, ctx, sim| sim.simulate_frame(g, ctx),

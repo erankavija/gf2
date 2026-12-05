@@ -72,6 +72,7 @@ impl Counters {
             total_iterations: self.iter_sum.unwrap_or(0),
             total_bits: 0,
             total_bit_errors: self.bit_error_sum,
+            extra: (),
         }
     }
 }

@@ -242,6 +242,7 @@ impl DvbT2BicmFrameSim {
             iterations,
             info_bits: self.k as u64,
             bit_errors,
+            extra: (),
         }
     }
 
@@ -296,6 +297,7 @@ impl DvbT2BicmFrameSim {
             iterations,
             info_bits: self.k as u64,
             bit_errors,
+            extra: (),
         }
     }
 }
@@ -390,7 +392,7 @@ mod tests {
 
     #[test]
     fn test_single_frame_above_threshold_decodes() {
-        use crate::parallel::run_snr_point;
+        use crate::parallel::{run_snr_point, StopRule};
         let sim = DvbT2BicmFrameSim::new(
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
@@ -401,7 +403,7 @@ mod tests {
         let counters = run_snr_point(
             7,
             0,
-            1,
+            StopRule::frames(1),
             NonZeroUsize::new(1).unwrap(),
             || sim.clone(),
             |g, ctx, s| s.simulate_frame(g, ctx),
