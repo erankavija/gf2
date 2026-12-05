@@ -4,7 +4,6 @@
 use super::byte_table::{
     gemm_bytes, gemm_transposed_bytes, split_tables, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
 };
-use super::gf256_bytes::{as_bytes, as_bytes_mut};
 use super::{Gf2mWide, Gf2mWideConfig};
 use core::fmt;
 use core::hash::{Hash, Hasher};
@@ -55,7 +54,8 @@ pub struct Gf256<Cfg: Gf2mWideConfig<1>> {
 }
 
 impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
-    const DEGREE_IS_8: () = assert!(Cfg::M == 8, "Gf256 needs a configuration of degree 8");
+    pub(super) const DEGREE_IS_8: () =
+        assert!(Cfg::M == 8, "Gf256 needs a configuration of degree 8");
 
     /// The element whose polynomial-basis coefficients are the bits of `value`.
     #[must_use]
@@ -300,7 +300,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
     /// allocates nothing.
     fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         let table = &Self::tables()[usize::from(a.value)];
-        (crate::gf256_region().mul_add)(table, as_bytes(x), as_bytes_mut(y));
+        (crate::gf256_region().mul_add)(table, Self::as_byte_slice(x), Self::as_byte_slice_mut(y));
         true
     }
 
@@ -318,9 +318,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
             Self::tables(),
             &GemmShape { m, k, n },
             Gf256GemmBlocking::structural(),
-            as_bytes(a),
-            as_bytes(b),
-            as_bytes_mut(out),
+            Self::as_byte_slice(a),
+            Self::as_byte_slice(b),
+            Self::as_byte_slice_mut(out),
         );
         true
     }
@@ -340,9 +340,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
             Self::tables(),
             &GemmShape { m, k, n },
             Gf256GemmBlocking::structural(),
-            as_bytes(a),
-            as_bytes(b_t),
-            as_bytes_mut(out),
+            Self::as_byte_slice(a),
+            Self::as_byte_slice(b_t),
+            Self::as_byte_slice_mut(out),
         );
         true
     }

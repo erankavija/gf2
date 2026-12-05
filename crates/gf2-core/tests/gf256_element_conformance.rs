@@ -221,3 +221,71 @@ fn the_wide_representation_round_trips() {
         assert_eq!(Gf256::from(Gf2mWide::from(element)), element);
     }
 }
+
+#[test]
+fn the_byte_views_alias_the_caller_storage() {
+    let mut bytes: Vec<u8> = (0..=255).collect();
+    let address = bytes.as_ptr();
+    let elements = Gf256::<Poly11d>::from_byte_slice(&bytes);
+    assert_eq!(elements.len(), 256);
+    assert!(elements.iter().zip(0..=255u8).all(|(e, v)| e.value() == v));
+    assert_eq!(Gf256::as_byte_slice(elements).as_ptr(), address);
+
+    let elements = Gf256::<Poly11d>::from_byte_slice_mut(&mut bytes);
+    elements[7] = Gf256::new(0xa5);
+    Gf256::as_byte_slice_mut(elements)[8] = 0x5a;
+    assert_eq!(elements[8].value(), 0x5a);
+    assert_eq!((bytes[7], bytes[8]), (0xa5, 0x5a));
+}
+
+/// A caller's byte buffer becomes `FieldVec` and `FieldMatrix` storage and
+/// comes back in the same allocation, with the results of the byte API.
+fn byte_storage_runs_the_element_api<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64) {
+    let mut state = seed;
+    for len in [0, 1, 63, 64, 65, 4097] {
+        let c = lcg(&mut state);
+        let x: Vec<u8> = (0..len).map(|_| lcg(&mut state)).collect();
+        let mut y: Vec<u8> = Vec::with_capacity(len + 3);
+        y.extend((0..len).map(|_| lcg(&mut state)));
+        let (address, capacity) = (y.as_ptr(), y.capacity());
+        let mut expected = y.clone();
+        field.gf256_axpy(c, &x, &mut expected);
+
+        let mut vector: FieldVec<Gf256<Cfg>> = Gf256::from_byte_vec(y).into();
+        vector.axpy(&Gf256::new(c), &narrow::<Cfg>(&x));
+        let y = Gf256::into_byte_vec(vector.into());
+        assert_eq!((y.as_ptr(), y.capacity()), (address, capacity));
+        assert_eq!(y, expected, "axpy len {len}");
+    }
+
+    let (m, k, n) = (5, 33, 65);
+    let a: Vec<u8> = (0..m * k).map(|_| lcg(&mut state)).collect();
+    let b: Vec<u8> = (0..k * n).map(|_| lcg(&mut state)).collect();
+    let mut expected = vec![0u8; m * n];
+    field.gf256_gemm(m, k, n, &a, &b, &mut expected);
+    let a_address = a.as_ptr();
+    let a = FieldMatrix::<Gf256<Cfg>>::from_row_major(m, k, Gf256::from_byte_vec(a).into());
+    let b = FieldMatrix::from_row_major(k, n, Gf256::from_byte_vec(b).into());
+    assert_eq!(
+        gemm(&a, &b)
+            .into_row_major()
+            .iter()
+            .map(|e| e.value())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let a = Gf256::into_byte_vec(a.into_row_major().into());
+    assert_eq!(a.as_ptr(), a_address);
+}
+
+#[test]
+fn a_byte_buffer_runs_field_vec_and_field_matrix_operations_in_place() {
+    byte_storage_runs_the_element_api::<Poly11d>(&Gf2mField::gf256(), 5);
+    byte_storage_runs_the_element_api::<Poly11b>(&Gf2mField::new(8, 0x11b), 6);
+}
+
+#[test]
+#[should_panic(expected = "data length does not match shape")]
+fn row_major_storage_must_match_the_shape() {
+    let _ = FieldMatrix::<Gf256<Poly11d>>::from_row_major(2, 3, FieldVec::zeros(5));
+}
