@@ -52,6 +52,50 @@ unsafe fn avx2_xor_into(dst: &mut [u64], src: &[u64]) {
     }
 }
 
+/// XORs `N` sources into `dst` with one load and one store of each `dst`
+/// vector.
+///
+/// # Safety
+///
+/// The caller must have passed runtime AVX2 detection, `sources` holds `N`
+/// slices, and each holds at least `dst.len()` words. Rust slice validity and
+/// exclusive `dst` borrowing cover pointer validity and mutable aliasing;
+/// every vector spans four words below `dst.len()`.
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_xor_sources_into<const N: usize>(dst: &mut [u64], sources: &[&[u64]]) {
+    let len = dst.len();
+    let dst_ptr = dst.as_mut_ptr();
+    let src: [*const u64; N] = core::array::from_fn(|k| sources.get_unchecked(k).as_ptr());
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let mut lo = loadu(dst_ptr.add(i).cast());
+        let mut hi = loadu(dst_ptr.add(i + 4).cast());
+        for s in src {
+            lo = _mm256_xor_si256(lo, loadu(s.add(i).cast()));
+            hi = _mm256_xor_si256(hi, loadu(s.add(i + 4).cast()));
+        }
+        storeu(dst_ptr.add(i).cast(), lo);
+        storeu(dst_ptr.add(i + 4).cast(), hi);
+        i += 8;
+    }
+    if i + 4 <= len {
+        let mut acc = loadu(dst_ptr.add(i).cast());
+        for s in src {
+            acc = _mm256_xor_si256(acc, loadu(s.add(i).cast()));
+        }
+        storeu(dst_ptr.add(i).cast(), acc);
+        i += 4;
+    }
+    while i < len {
+        let mut acc = *dst_ptr.add(i);
+        for s in src {
+            acc ^= *s.add(i);
+        }
+        *dst_ptr.add(i) = acc;
+        i += 1;
+    }
+}
+
 /// # Safety
 ///
 /// The host supports AVX2 and `src` holds at least 16 words. The references
@@ -863,6 +907,27 @@ pub(crate) fn fns() -> LogicalFns {
         // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
         unsafe { avx2_xor_into(dst, src) }
     }
+    fn xor_sources_fn(dst: &mut [u64], sources: &[&[u64]]) {
+        let len = sources.iter().fold(dst.len(), |len, s| len.min(s.len()));
+        let dst = &mut dst[..len];
+        for chunk in sources.chunks(8) {
+            // SAFETY: `detect_x86` returns this bundle only after detecting
+            // AVX2, every source holds at least `len` words, and each arm
+            // passes a chunk of exactly its `N` sources.
+            unsafe {
+                match chunk.len() {
+                    1 => avx2_xor_sources_into::<1>(dst, chunk),
+                    2 => avx2_xor_sources_into::<2>(dst, chunk),
+                    3 => avx2_xor_sources_into::<3>(dst, chunk),
+                    4 => avx2_xor_sources_into::<4>(dst, chunk),
+                    5 => avx2_xor_sources_into::<5>(dst, chunk),
+                    6 => avx2_xor_sources_into::<6>(dst, chunk),
+                    7 => avx2_xor_sources_into::<7>(dst, chunk),
+                    _ => avx2_xor_sources_into::<8>(dst, chunk),
+                }
+            }
+        }
+    }
     fn m4rm_gray_xor16_fn(acc: &mut [[u64; 8]; 2], src: &[u64]) {
         assert!(
             src.len() >= 16,
@@ -1031,6 +1096,7 @@ pub(crate) fn fns() -> LogicalFns {
         and_fn,
         or_fn,
         xor_fn,
+        xor_sources_fn,
         m4rm_gray_xor16_fn,
         m4rm_gray_build4_fn,
         m4rm_gray_build8_fn,
@@ -1093,6 +1159,34 @@ fn m4rm_table_rows_cover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every vector body and tail width, against a word loop, for one and two
+    /// passes of sources.
+    #[test]
+    fn xor_sources_matches_the_word_loop() {
+        let fns = crate::contract::require_detected("detect()", crate::detect());
+        for words in 0..=20 {
+            for count in 0..=17u64 {
+                let sources: Vec<Vec<u64>> = (0..count)
+                    .map(|k| {
+                        (0..words as u64)
+                            .map(|i| (k + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ i)
+                            .collect()
+                    })
+                    .collect();
+                let views: Vec<&[u64]> = sources.iter().map(Vec::as_slice).collect();
+                let mut expected: Vec<u64> = (0..words as u64).map(|i| i.rotate_left(17)).collect();
+                let mut fused = expected.clone();
+                for source in &views {
+                    for (word, s) in expected.iter_mut().zip(*source) {
+                        *word ^= s;
+                    }
+                }
+                (fns.xor_sources_fn)(&mut fused, &views);
+                assert_eq!(expected, fused, "{words} words, {count} sources");
+            }
+        }
+    }
     #[test]
     fn test_m4rm_table_rows_cover_accepts_valid_tile() {
         let idx = [0, 1, 2, 3, 4, 5, 6, 7];

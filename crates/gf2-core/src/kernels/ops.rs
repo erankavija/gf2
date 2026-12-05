@@ -33,6 +33,50 @@ pub fn resolve_xor_inplace(word_len: usize) -> XorInplaceFn {
     }
 }
 
+/// Multi-source XOR resolved by [`resolve_xor_sources`]:
+/// `dst[i] ^= s₀[i] ^ s₁[i] ^ …` over the shortest of `dst` and the sources,
+/// with one load and store of `dst` per eight sources.
+pub type XorSourcesFn = fn(&mut [u64], &[&[u64]]);
+
+fn scalar_xor_sources(dst: &mut [u64], sources: &[&[u64]]) {
+    fn fused<const N: usize>(dst: &mut [u64], sources: &[&[u64]]) {
+        let sources: [&[u64]; N] = core::array::from_fn(|k| &sources[k][..dst.len()]);
+        for (i, word) in dst.iter_mut().enumerate() {
+            *word = sources.iter().fold(*word, |acc, source| acc ^ source[i]);
+        }
+    }
+    let len = sources.iter().fold(dst.len(), |len, s| len.min(s.len()));
+    let dst = &mut dst[..len];
+    for chunk in sources.chunks(8) {
+        match chunk.len() {
+            1 => fused::<1>(dst, chunk),
+            2 => fused::<2>(dst, chunk),
+            3 => fused::<3>(dst, chunk),
+            4 => fused::<4>(dst, chunk),
+            5 => fused::<5>(dst, chunk),
+            6 => fused::<6>(dst, chunk),
+            7 => fused::<7>(dst, chunk),
+            _ => fused::<8>(dst, chunk),
+        }
+    }
+}
+
+/// Returns the multi-source XOR for `word_len`-word rows: the detected SIMD
+/// `LogicalFns::xor_sources_fn` under the backend selection of
+/// [`resolve_xor_inplace`], otherwise the scalar loop.
+#[inline]
+pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
+    use crate::kernels::backend::select_backend_for_size;
+
+    match select_backend_for_size(word_len) {
+        #[cfg(feature = "simd")]
+        crate::kernels::backend::SelectedBackend::Simd => crate::simd::maybe_simd()
+            .map(|backend| backend.xor_sources_fn)
+            .unwrap_or(scalar_xor_sources),
+        crate::kernels::backend::SelectedBackend::Scalar => scalar_xor_sources,
+    }
+}
+
 /// Performs bitwise XOR: dst\[i\] ^= src\[i\] for all i.
 ///
 /// # Panics
