@@ -556,11 +556,13 @@ class ReferencePlan(unittest.TestCase):
         self.assertEqual([line for line in output.getvalue().splitlines() if not line.startswith("#")],
                          [" ".join(cell.command) for cell in plan])
 
-        for listing in ([line for line in manifest if not line.startswith("fgemm,")],
-                        [*manifest, "fgemm,7,4096"]):
-            with self.subTest(listing=listing), patch.object(window, "bounded_read", return_value=listing):
-                with self.assertRaisesRegex(ValueError, "unexpected flint dense cell list"):
-                    window.plan_dense(references, 80, 30, "image", lambda lib, *_: lib is Library.FLINT)
+        without_fgemm = [line for line in manifest if not line.startswith("fgemm,")]
+        with patch.object(window, "bounded_read", return_value=without_fgemm):
+            with self.assertRaisesRegex(ValueError, "flint dense listing lacks cell fgemm:2147483647"):
+                window.plan_dense(references, 80, 30, "image", lambda lib, *_: lib is Library.FLINT)
+        with patch.object(window, "bounded_read", return_value=[*manifest, "fgemm,7,4096"]):
+            extra = window.plan_dense(references, 80, 30, "image", lambda lib, *_: lib is Library.FLINT)
+        self.assertNotIn(("fgemm", "7"), {(cell.op.value, cell.command[3]) for cell in extra})
 
     def test_gf2_dense_fgemm_qualifies_both_operands_and_product_against_flint(self):
         selection = window.parse_selection("gf2:fgemm:2147483647")
