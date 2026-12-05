@@ -822,6 +822,11 @@ fn test_fp7_const_field_axioms() {
 }
 
 #[test]
+fn test_fp65521_const_field_axioms() {
+    test_const_field_axioms(fp_strategy::<65521>(), 65521);
+}
+
+#[test]
 fn test_fp65537_const_field_axioms() {
     test_const_field_axioms(fp_strategy::<65537>(), 65537);
 }

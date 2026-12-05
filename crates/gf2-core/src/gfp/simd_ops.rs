@@ -2320,6 +2320,66 @@ fn unpack_small_prime_storage<const P: u64>(values: &mut [Fp<P>], bytes: &[u8]) 
     }
 }
 
+/// A fixed medium-prime matrix and the transposed operand for a thin block
+/// product. The binary64 panel kernel accumulates exact residue products.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(crate) struct MediumBlockProduct {
+    matrix: Vec<f64>,
+    rhs_t: Vec<f64>,
+    inner: usize,
+    width: usize,
+    prime: u16,
+    multiply: gf2_kernels_simd::fp_medium_f64::FpMediumF64GemmFn,
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+impl MediumBlockProduct {
+    pub(crate) fn pack<F>(
+        matrix: &[F],
+        inner: usize,
+        width: usize,
+        coords: &impl crate::field::PresentationCoordinates<F>,
+    ) -> Option<Self> {
+        let prime = u16::try_from(coords.characteristic()).ok()?;
+        if prime <= 251 || coords.degree() != 1 {
+            return None;
+        }
+        let multiply = crate::simd::maybe_fp_medium_f64()?.batch_gemm_fn;
+        let matrix = matrix
+            .iter()
+            .map(|x| coords.encode_u16_unchecked(x).map(f64::from))
+            .collect::<Option<_>>()?;
+        Some(Self {
+            matrix,
+            rhs_t: vec![0.0; inner * width],
+            inner,
+            width,
+            prime,
+            multiply,
+        })
+    }
+
+    /// Multiplies the packed matrix by a row-major block of canonical residues.
+    pub(crate) fn apply(&mut self, rhs: &[u16], out: &mut [u16]) {
+        assert_eq!(rhs.len(), self.rhs_t.len());
+        for (c, column) in self.rhs_t.chunks_exact_mut(self.inner).enumerate() {
+            for (dst, row) in column.iter_mut().zip(rhs.chunks_exact(self.width)) {
+                *dst = f64::from(row[c]);
+            }
+        }
+        (self.multiply)(
+            &self.matrix,
+            &self.rhs_t,
+            self.matrix.len() / self.inner,
+            self.inner,
+            self.width,
+            self.prime,
+            f64_k_chunk_cap(),
+            out,
+        );
+    }
+}
+
 /// Internal cache that holds a pre-packed copy of an `m × k` `Fp<P>`
 /// matrix in the storage-domain byte (`P ≤ 251`) or `u16`
 /// (`252 ≤ P < 65536`) layout used by the AVX2 kernels.
@@ -3653,6 +3713,37 @@ mod tests {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn medium_block_product_matches_independent_column_dots() {
+        const P: u64 = 65521;
+        let (m, inner, width) = (5, 65, 3);
+        let zero = Fp::<P>::new(0);
+        let coords = zero.presentation_coordinates().unwrap();
+        let a: Vec<_> = (0..m * inner)
+            .map(|i| Fp::<P>::new(P - 1 - i as u64))
+            .collect();
+        let Some(mut product) = MediumBlockProduct::pack(&a, inner, width, &coords) else {
+            return;
+        };
+        for stride in [1, 257] {
+            let b: Vec<_> = (0..inner * width)
+                .map(|i| (P - 1 - (i as u64 * stride) % P) as u16)
+                .collect();
+            let mut out = vec![0; m * width];
+            product.apply(&b, &mut out);
+            for c in 0..width {
+                let x: Vec<_> = b
+                    .chunks_exact(width)
+                    .map(|row| Fp::new(row[c].into()))
+                    .collect();
+                for (r, row) in a.chunks_exact(inner).enumerate() {
+                    assert_eq!(u128::from(out[r * width + c]), integer_dot(row, &x));
                 }
             }
         }
