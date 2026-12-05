@@ -804,17 +804,16 @@ def plan_dense(references, seed, budget, image, selected, *, gf2=None, grid=DEFA
         if not binary or not any(selected(driver, op, dense_field(driver, field, grid))
                                  for field, operations in fields.items() for op in operations):
             continue
-        descriptors = [line.split(",") for line in bounded_read([binary, "--dense-list"], budget, image)]
-        expected = {(op.value, str(p), str(DENSE_ORDER)) for p, operations in fields.items() for op in operations}
-        if len(descriptors) != len(expected) or set(map(tuple, descriptors)) != expected:
-            raise ValueError(f"unexpected {driver.value} dense cell list")
-        for token, p, order in descriptors:
-            op = Operation(token)
-            field_id, n = int(p), int(order)
-            field = dense_field(driver, field_id, grid)
-            if selected(driver, op, field):
-                command = (binary, "--dense-cell", op.value, p, order, "--seed", str(seed))
-                plan.append(Cell(driver, op, field, (n, n, n), seed, command, NATIVE_ROUTE))
+        listed = {tuple(line.split(",")) for line in bounded_read([binary, "--dense-list"], budget, image)}
+        for p, operations in fields.items():
+            field = dense_field(driver, p, grid)
+            for op in operations:
+                if not selected(driver, op, field):
+                    continue
+                if (op.value, str(p), str(DENSE_ORDER)) not in listed:
+                    raise ValueError(f"{driver.value} dense listing lacks cell {op.value}:{p}")
+                command = (binary, "--dense-cell", op.value, str(p), str(DENSE_ORDER), "--seed", str(seed))
+                plan.append(Cell(driver, op, field, (DENSE_ORDER,) * 3, seed, command, NATIVE_ROUTE))
     return plan
 
 

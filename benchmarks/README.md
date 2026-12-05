@@ -332,8 +332,11 @@ prime fields for dense driver validation. Outside the window, or with
 `build-triples-row.sh --check ROW`, the launcher verifies the checksums
 and checks every staged Rust rectangle grid and reduced fixture without
 containers. Inside the window it takes the host lock, qualifies the
-selected reference routes against those fixtures, and checks the dense
-list before running the triples. Each driver call is capped at the
+selected reference routes against those fixtures, and checks that each
+selected dense cell appears in its driver's `--dense-list` before running
+the triples. Cells the driver lists beyond the selection are ignored; a
+selected cell the driver does not list stops the row with an error naming
+the driver and the cell. Each driver call is capped at the
 harness's 30 s cell budget; a cell beyond it is recorded as excluded.
 Each attempt waits at most 10 min for load1
 below 4.0 with no build process, then starts; an attempt started on a

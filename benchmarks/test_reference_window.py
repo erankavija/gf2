@@ -367,6 +367,7 @@ class ReferencePlan(unittest.TestCase):
 
     def test_staged_dense_list_checks_only_the_staged_shared_primes(self):
         manifest = [f"{op},7,4096" for op in ("rref", "invert", "solve", "charpoly", "minpoly")]
+        without_charpoly = [line for line in manifest if not line.startswith("charpoly")]
         with TemporaryDirectory() as directory:
             stage = Path(directory)
             (stage / "comparison-primes.inc").write_text(
@@ -375,20 +376,39 @@ class ReferencePlan(unittest.TestCase):
             )
             args = ["reference-window.py", "--dense-list", "--staged", directory,
                     "--flint", "flint_bench", "--cell", "flint:charpoly:7", "--include-expired"]
-            for listing in (manifest, manifest[1:], [*manifest, "charpoly,31,4096"]):
+            for listing in (manifest, without_charpoly, [*manifest, "charpoly,31,4096", "future-op,7,4096", "rref,9,4096"]):
                 with self.subTest(listing=listing), patch("sys.stdout", new_callable=StringIO) as output, \
                         patch.object(window, "resolve_image", return_value="image"), \
                         patch.object(window, "resolve_build", return_value=window.default_build()), \
                         patch.object(window, "bounded_read", return_value=listing) as read, \
                         patch.object(sys, "argv", args):
-                    if listing == manifest:
+                    if listing is not without_charpoly:
                         self.assertEqual(window.main(), 0)
-                        self.assertIn("flint_bench --dense-cell charpoly 7 4096 --seed 12648430 # excluded",
-                                      output.getvalue())
+                        lines = [line for line in output.getvalue().splitlines() if not line.startswith("#")]
+                        self.assertEqual(lines, ["flint_bench --dense-cell charpoly 7 4096 --seed 12648430 # excluded"])
                         read.assert_called_once_with(["flint_bench", "--dense-list"], 30, "image")
                     else:
-                        with self.assertRaisesRegex(ValueError, "unexpected flint dense cell list"):
+                        with self.assertRaisesRegex(ValueError, "flint dense listing lacks cell charpoly:7"):
                             window.main()
+
+    def test_dense_plan_runs_selected_cells_of_a_listing_with_extra_cells(self):
+        listing = ["rref,7,4096", "invert,7,4096", "charpoly,7,4096", "charpoly,31,4096", "future-op,7,4096",
+                   "invert,9,4096"]
+        with patch.object(window, "bounded_read", return_value=listing):
+            plan = window.plan_dense({lib: None for lib in window.DENSE} | {Library.FLINT: "flint_bench"}, 1, 30,
+                                     "image", lambda lib, op, field: lib is Library.FLINT and field.id == 7
+                                     and op in (window.Operation.INVERT, window.Operation.RREF))
+        self.assertEqual(sorted((cell.op.value, cell.field.id) for cell in plan), [("invert", 7), ("rref", 7)])
+        self.assertTrue(all(cell.command[:2] == ("flint_bench", "--dense-cell") for cell in plan))
+
+    def test_selector_matching_no_grid_cell_is_an_error(self):
+        with patch("sys.stderr", new_callable=StringIO) as output, \
+                patch.object(sys, "argv", ["reference-window.py", "--dense-list", "--flint", "flint_bench",
+                                           "--cell", "flint:invert:4099"]):
+            with self.assertRaises(SystemExit) as error:
+                window.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("no requested cell matches", output.getvalue())
 
     def test_other_modes_reject_the_expired_listing_option(self):
         for mode in ("--list", "--check", "--window", "--dense-window", "--all-window", "--prime-eligibility"):
