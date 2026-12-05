@@ -2,6 +2,7 @@
 # b1, b2: the judged candidates at each library's largest field. c1, c2: the other candidates on the field their change acts on.
 # d1: the result line, every surviving candidate on each library and field it entered for (@/issue/89934c1b).
 # r2, r3: the fifth column names dense operations at 600 s. dec-02: selects expiry exclusions.
+# g1: M4RI's fastest evaluated build per GF(2) cell beside the packed solve and PLE (@/issue/b1eabfe3, @/issue/ca69bb6f).
 # Each selected cell also runs default. A default entry supplies a cell with no candidate.
 b1	flint36	flint	2147483647
 b1	flint-lto	flint	2147483647
@@ -55,3 +56,5 @@ r3	flint-own	flint	7	dec-02:charpoly,minpoly
 r3	flint-blas	flint	65521	dec-02:charpoly,minpoly
 r3	flint36	flint	2147483647	dec-02:charpoly,minpoly
 r3	flint-lto	flint	2147483647	dec-02:charpoly,minpoly
+g1	m4ri-nosse2	m4ri	2	solve
+g1	m4ri-l2-256k	m4ri	2	pluq
