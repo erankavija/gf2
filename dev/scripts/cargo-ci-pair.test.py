@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -32,10 +33,15 @@ mode = os.environ.get("PAIR_MODE", "")
 if mode in ("interrupt", "ignore_child", "ignore_descendant", "separate_group"):
     if mode != "interrupt":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    child = subprocess.Popen(["sleep", "600"], process_group=0 if mode == "separate_group" else None)
+    # The TERM-ignoring descendant outlives its parent until the test releases it.
+    command = (["sh", "-c", 'until [ -e "$1" ]; do sleep 0.02; done', "release", os.environ["PAIR_RELEASE"]]
+               if mode == "ignore_descendant" else ["sleep", "600"])
+    restore = (lambda: signal.signal(signal.SIGTERM, signal.SIG_DFL)) if mode == "separate_group" else None
+    child = subprocess.Popen(command, process_group=0 if mode == "separate_group" else None,
+                             preexec_fn=restore)
     def stop(signum, frame):
         if mode == "interrupt":
-            child.wait(timeout=5)
+            child.wait()
         pathlib.Path(os.environ["PAIR_STOPPED"]).write_text("stopped")
         raise SystemExit(128 + signum)
     if mode != "ignore_child":
@@ -58,7 +64,7 @@ class PairTest(unittest.TestCase):
         self.trace = self.root / "trace"
         self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_CONFIG_NOSYSTEM="1", PAIR_TRACE=str(self.trace),
-                        CARGO_CI_PAIR_TERM_GRACE_SECONDS="0.1")
+                        CARGO_CI_PAIR_TERM_GRACE_SECONDS="3600")
         for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
             self.env.pop(name, None)
         self.git("init", "-q")
@@ -81,6 +87,13 @@ class PairTest(unittest.TestCase):
             '#!/bin/bash\nif [[ ${PAIR_FAIL_CLEANUP:-} == 1 && "$*" == *"worktree remove"* ]]; then\n'
             '  echo "injected worktree removal failure" >&2\n  exit 90\nfi\n'
             f'exec "{shutil.which("git")}" "$@"\n')
+        # A live session's process list outgrows a pipe buffer, so a reader that
+        # stops at the first live process leaves ps writing to a closed pipe.
+        # Each live listing is counted in $PAIR_PS_LOG.
+        (bin_dir / "ps").write_text(
+            f'#!/bin/sh\nout=$("{shutil.which("ps")}" "$@") || exit\nprintf \'%s\\n\' "$out"\n'
+            'case $out in *[!Z[:space:]]*) echo live >>"${PAIR_PS_LOG:-/dev/null}"; '
+            'yes S | head -n 100000 ;; esac\n')
         for path in bin_dir.iterdir():
             path.chmod(0o755)
         self.env["PATH"] = str(bin_dir) + os.pathsep + self.env["PATH"]
@@ -94,7 +107,7 @@ class PairTest(unittest.TestCase):
 
     def run_pair(self, **env):
         return subprocess.run(self.command(), cwd=self.repo, env=dict(self.env, **env),
-                              capture_output=True, text=True, timeout=15)
+                              capture_output=True, text=True)
 
     def assert_removed(self):
         trees = [line for line in self.git("worktree", "list", "--porcelain").splitlines()
@@ -174,22 +187,46 @@ class PairTest(unittest.TestCase):
         self.interruption(signal.SIGTERM, "ignore_descendant")
 
     def interruption(self, signum, mode="interrupt"):
+        """The grace outlasts the test except for a TERM-ignoring CI command,
+        whose session only the KILL after the grace ends."""
         ready = self.root / "ready"
         stopped = self.root / "stopped"
+        release = self.root / "release"
+        ps_log = self.root / "ps.log"
+        grace = "0.1" if mode == "ignore_child" else self.env["CARGO_CI_PAIR_TERM_GRACE_SECONDS"]
         os.mkfifo(ready)
         fd = os.open(ready, os.O_RDWR | os.O_NONBLOCK)
         self.addCleanup(os.close, fd)
         process = subprocess.Popen(self.command(), cwd=self.repo, start_new_session=True,
                                    env=dict(self.env, PAIR_MODE=mode, PAIR_READY=str(ready),
-                                            PAIR_STOPPED=str(stopped)),
+                                            PAIR_STOPPED=str(stopped), PAIR_RELEASE=str(release),
+                                            PAIR_PS_LOG=str(ps_log),
+                                            CARGO_CI_PAIR_TERM_GRACE_SECONDS=grace),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         unrelated = subprocess.Popen(["sleep", "600"])
         pids = []
         try:
-            self.assertTrue(select.select([fd], [], [], 10)[0], "stub never started")
+            # The stub reports its PIDs or the harness exits; cargo-ci bounds the step.
+            while not select.select([fd], [], [], 0.05)[0]:
+                self.assertIsNone(process.poll(), "the harness exited before the stub started")
             pids = [int(pid) for pid in os.read(fd, 1024).split()]
             process.send_signal(signum)
-            process.communicate(timeout=10)
+            if mode == "ignore_descendant":
+                # The grace holds while a descendant lives on after the CI command stopped.
+                while not stopped.exists():
+                    self.assertIsNone(process.poll(), "the harness exited before the CI command stopped")
+                    time.sleep(0.02)
+                # A second live listing means the grace outlived its first check.
+                while not ps_log.exists() or len(ps_log.read_text().split()) < 2:
+                    self.assertIsNone(process.poll(), "the grace ended with a live descendant")
+                    time.sleep(0.02)
+                self.assertIsNone(process.poll(), "the grace ended with a live descendant")
+                self.assertNotEqual(Path(f"/proc/{pids[1]}/stat").read_text().split(") ", 1)[1].split()[0],
+                                    "Z", "the descendant ended before its release")
+                release.touch()
+            # Every other process exits on TERM, so the harness ends before the grace.
+            process.communicate()
+            self.assertIn(f"end status={128 + signum}", (self.out / "pair.log").read_text())
             self.assertEqual(process.returncode, 128 + signum)
             if mode != "ignore_child":
                 self.assertTrue(stopped.exists(), "CI command did not handle TERM")
@@ -204,7 +241,7 @@ class PairTest(unittest.TestCase):
             self.assertTrue(list(self.out.rglob("step.log")), "interrupted step log lost")
         finally:
             unrelated.terminate()
-            unrelated.wait(timeout=5)
+            unrelated.wait()
             for pid in pids:
                 try:
                     os.kill(pid, signal.SIGKILL)
@@ -212,7 +249,7 @@ class PairTest(unittest.TestCase):
                     pass
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
-            process.communicate(timeout=5)
+            process.communicate()
 
 
 if __name__ == "__main__":

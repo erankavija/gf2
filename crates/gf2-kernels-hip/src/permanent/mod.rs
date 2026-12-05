@@ -1263,10 +1263,8 @@ mod gray_update_micro_tests {
             },
             1_025,
         )
-        .expect("event-timed Bipedal3 Gray update");
+        .expect("record update and baseline spans for the Bipedal3 Gray update");
 
-        assert!(timings.update.as_nanos() > 0);
-        assert!(timings.compiler_barrier_baseline.as_nanos() > 0);
         assert_eq!(
             timings.update_checksum,
             super::GrayUpdateChecksum::Bipedal3 {
@@ -1398,9 +1396,7 @@ mod horizontal_product_micro_tests {
             3,
             HorizontalProductBranch::ZeroFast,
         )
-        .expect("event-timed F_3 zero-mask product");
-        assert!(timings.product.as_nanos() > 0);
-        assert!(timings.compiler_barrier_baseline.as_nanos() > 0);
+        .expect("record product and baseline spans for the F_3 zero-mask product");
         assert_eq!(timings.values, vec![0]);
     }
 }

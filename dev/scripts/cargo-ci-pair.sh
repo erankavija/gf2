@@ -10,8 +10,8 @@
 # The output directory receives an append-only pair.log and a unique attempt
 # directory containing each run's output and step logs. Each commit gets a
 # fresh worktree with an empty target, reused for its warm run and then removed.
-# Interrupted runs get CARGO_CI_PAIR_TERM_GRACE_SECONDS (default 10) to stop
-# before every process group in their dedicated session is killed.
+# Interrupted runs get up to CARGO_CI_PAIR_TERM_GRACE_SECONDS (default 10) to
+# stop before every process group in their dedicated session is killed.
 set -euo pipefail
 [[ $# -ge 2 ]] || { echo "usage: cargo-ci-pair.sh <output-dir> <commit>..." >&2; exit 2; }
 term_grace=${CARGO_CI_PAIR_TERM_GRACE_SECONDS:-10}
@@ -50,7 +50,14 @@ finish() {
     trap '' INT TERM
     if [[ -n "$child" ]]; then
         pkill -TERM -s "$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
-        sleep "$term_grace"
+        # The grace ends early once only zombies remain in the session; awk reads
+        # all of ps's output, so ps never meets a closed pipe.
+        local end
+        end=$(LC_ALL=C awk -v now="${EPOCHREALTIME/,/.}" -v g="$term_grace" 'BEGIN { printf "%.6f", now + g }')
+        while ps -o stat= -s "$child" 2>/dev/null | awk '$1 !~ /^Z/ { live = 1 } END { exit !live }' &&
+            LC_ALL=C awk -v now="${EPOCHREALTIME/,/.}" -v end="$end" 'BEGIN { exit !(now < end) }'; do
+            sleep 0.05
+        done
         pkill -KILL -s "$child" 2>/dev/null || true
         wait "$child" 2>/dev/null || true
     fi

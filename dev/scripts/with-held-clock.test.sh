@@ -27,14 +27,17 @@ fake_clock_helper() {
   chmod +x "$tmp/helper"
 }
 
+# Waits until file $1 exists, failing once its producer, PID $2 when given, has
+# exited without it; the runner's limits end a wait that never resolves.
 wait_for_file() {
-  local attempt
-  for ((attempt=0; attempt<100; attempt++)); do
-    [[ -e $1 ]] && return 0
+  until [[ -e $1 ]]; do
+    if [[ -n ${2:-} ]] && ! kill -0 "$2" 2>/dev/null; then
+      [[ -e $1 ]] && return 0
+      printf 'Producer %s exited before %s appeared\n' "$2" "$1" >&2
+      return 1
+    fi
     sleep 0.02
   done
-  printf 'Timed out waiting for %s\n' "$1" >&2
-  return 1
 }
 
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
@@ -90,7 +93,7 @@ grep -qx 'clock: cpus=0 governor=powersave epp=balance_performance min_khz=80000
 # shellcheck disable=SC2016 # bash -c expands its own arguments
 "$clock" bash -c 'touch "$1"; exec sleep 60' _ "$TMP/ready" >"$TMP/signal.out" &
 pid=$!
-wait_for_file "$TMP/ready"
+wait_for_file "$TMP/ready" "$pid"
 kill -TERM "$pid"
 rc=0
 wait "$pid" || rc=$?
@@ -113,7 +116,7 @@ chmod +x "$TMP/pause-helper"
 CLOCK_TEST_FIXTURES="$HERE/with-held-clock.test.sh" GF2_CLOCK_HELPER="$TMP/pause-helper" \
   "$clock" touch "$TMP/ran" >"$TMP/acquiring.out" &
 pid=$!
-wait_for_file "$TMP/entered"
+wait_for_file "$TMP/entered" "$pid"
 kill -TERM "$pid"
 touch "$TMP/continue"
 rc=0
@@ -170,7 +173,7 @@ chmod +x "$TMP/descendant"
 script -qfec "bash -c 'echo \$\$ >\"$TMP/wrapper.pid\"; exec \"$clock\" --cpus 0 bash -c \"env -i \\\"$TMP/descendant\\\" \\\"$governor\\\" \\\"$TMP\\\" & wait\"'" \
   /dev/null >"$TMP/tty.out" 2>&1 </dev/null &
 session=$!
-wait_for_file "$TMP/descendant-ready"
+wait_for_file "$TMP/descendant-ready" "$session"
 kill -TERM "$(cat "$TMP/wrapper.pid")"
 # The wrapper cannot release while the descendant waits here.
 test "$(cat "$governor")" = performance

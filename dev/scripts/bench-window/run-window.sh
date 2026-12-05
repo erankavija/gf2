@@ -36,8 +36,8 @@
 # own start line records the load it ran under and, when the bound passed,
 # carries load_bound_passed=1 before command=. GF2_WINDOW_LOAD_MAX,
 # GF2_WINDOW_LOAD_WAIT_MAX_S, GF2_WINDOW_LOAD_POLL_S, GF2_WINDOW_LOADAVG (a
-# file in /proc/loadavg format) and GF2_WINDOW_QUEUE (the queue file) override
-# these for testing.
+# file in /proc/loadavg format), GF2_WINDOW_CLOCK (the wait's clock) and
+# GF2_WINDOW_QUEUE (the queue file) override these for testing.
 #
 # A window runs the jobs whose estimated minutes are at most MAX_EST_MIN and
 # logs every longer job as deferred. The default, 5, is the longest pause a
@@ -148,23 +148,29 @@ validate_queue() {
 validate_queue || exit 1
 load() { cut -d' ' -f1-3 "$LOADAVG"; }
 
+# GF2_WINDOW_CLOCK names a file of whole seconds that stands in for the load
+# wait's clock; its sleeps advance the file (testing).
+now() { if [[ -n ${GF2_WINDOW_CLOCK:-} ]]; then cat "$GF2_WINDOW_CLOCK"; else echo "$SECONDS"; fi; }
+pause() { if [[ -n ${GF2_WINDOW_CLOCK:-} ]]; then echo $(($(now) + $1)) >"$GF2_WINDOW_CLOCK"; else sleep "$1"; fi; }
+
 wait_for_quiet_host() {
-    local start=$SECONDS one left
+    local start one left
+    start=$(now)
     bound_passed=0
     say "load wait start max=$LOAD_MAX bound_s=$LOAD_WAIT_MAX_S load=$(load)"
     while true; do
         one=$(cut -d' ' -f1 "$LOADAVG")
         if awk -v l="$one" -v m="$LOAD_MAX" 'BEGIN { exit !(l < m) }'; then
-            say "load wait quiet after_s=$((SECONDS - start)) load=$(load)"
+            say "load wait quiet after_s=$(($(now) - start)) load=$(load)"
             return
         fi
-        if ((SECONDS - start >= LOAD_WAIT_MAX_S)); then
+        if (($(now) - start >= LOAD_WAIT_MAX_S)); then
             bound_passed=1
-            say "load wait bound passed after_s=$((SECONDS - start)) load=$(load); starting anyway"
+            say "load wait bound passed after_s=$(($(now) - start)) load=$(load); starting anyway"
             return
         fi
-        left=$((LOAD_WAIT_MAX_S - (SECONDS - start)))
-        sleep "$((left < LOAD_POLL_S ? left : LOAD_POLL_S))"
+        left=$((LOAD_WAIT_MAX_S - ($(now) - start)))
+        pause "$((left < LOAD_POLL_S ? left : LOAD_POLL_S))"
     done
 }
 

@@ -2907,6 +2907,9 @@ mod tests {
     use tuning_campaign_support::repository::repository_root;
     use tuning_campaign_support::scratch::{scratch, Scratch};
 
+    /// The child timeout of a run whose child exits by itself: no deadline.
+    const NO_DEADLINE: Duration = Duration::MAX;
+
     /// The committed declaration of the published extent campaign.
     fn extent_declaration() -> CampaignDeclaration {
         CampaignDeclaration::for_campaign(
@@ -3717,7 +3720,7 @@ mod tests {
         let result = run_process(
             command,
             b"",
-            Duration::from_secs(2),
+            NO_DEADLINE,
             Duration::from_millis(100),
             |_| Ok(()),
             |bytes| {
@@ -3736,7 +3739,7 @@ mod tests {
         let result = run_process(
             command,
             b"",
-            Duration::from_secs(2),
+            NO_DEADLINE,
             Duration::from_millis(100),
             |_| Ok(()),
             |_| Ok(()),
@@ -3873,7 +3876,7 @@ mod tests {
         let result = run_process(
             command,
             b"",
-            Duration::from_secs(2),
+            NO_DEADLINE,
             Duration::from_millis(100),
             |_| Ok(()),
             |chunk| {
@@ -4081,7 +4084,7 @@ mod tests {
         let result = run_process(
             command,
             b"",
-            Duration::from_secs(2),
+            NO_DEADLINE,
             Duration::from_millis(100),
             |_| Ok(()),
             |_| Err(io::Error::other("bad progress")),

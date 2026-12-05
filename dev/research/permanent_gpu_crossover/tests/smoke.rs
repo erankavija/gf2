@@ -41,13 +41,11 @@ fn test_crossover_sim_runs_one_cell() {
     let t_cpu = Instant::now();
     let cpu_results: Vec<Fp<3>> = matrices.iter().map(permanent_bipedal3).collect();
     let cpu_elapsed = t_cpu.elapsed().as_secs_f64();
-    assert!(cpu_elapsed < 60.0, "CPU path took too long: {cpu_elapsed}s");
 
     // GPU batch path.
     let t_gpu = Instant::now();
     let gpu_results = permanent_batch_bipedal3(&matrices).expect("GPU permanent batch");
     let gpu_elapsed = t_gpu.elapsed().as_secs_f64();
-    assert!(gpu_elapsed < 60.0, "GPU path took too long: {gpu_elapsed}s");
 
     // Correctness: both paths must agree on every matrix.
     assert_eq!(
@@ -68,35 +66,6 @@ fn test_crossover_sim_runs_one_cell() {
         gpu_elapsed * 1e3
     );
 
-    // Basic throughput plausibility check: GPU result count matches input count.
+    // One GPU result per input matrix.
     assert_eq!(gpu_results.len(), m);
-}
-
-/// Verify that the harness correctly computes the CPU SIMD wall-clock and
-/// perm/s for a known small case without GPU involvement.
-#[test]
-#[ignore = "external: gfx1030 device required"]
-fn test_cpu_path_timing_plausible() {
-    let n = 4;
-    let m = 8;
-    let seed = 0x0000_0001_0000_0002_u64;
-
-    let mut rng = Lcg::new(seed);
-    let matrices: Vec<Bipedal3Matrix> = (0..m)
-        .map(|_| {
-            let elems: Vec<Fp<3>> = random_matrix_with_rng::<3>(&mut rng, n);
-            Bipedal3Matrix::from_row_major(&elems, n, n)
-        })
-        .collect();
-
-    let t0 = Instant::now();
-    for mat in &matrices {
-        let _ = std::hint::black_box(permanent_bipedal3(mat));
-    }
-    let elapsed = t0.elapsed().as_secs_f64();
-    let pps = m as f64 / elapsed;
-
-    assert!(pps > 1.0, "implausibly low perm/s: {pps}");
-    assert!(elapsed < 10.0, "implausibly slow for n={n}: {elapsed}s");
-    println!("cpu timing smoke: n={n} M={m} pps={pps:.0} elapsed={elapsed:.6}s");
 }

@@ -552,9 +552,16 @@ fn variants(
 enum ChildDeadline {
     Wall(Instant),
     OffGridCheck(Instant),
+    /// A stub run without a timeout; the stub's exit status reports a deadline.
     #[cfg(test)]
     FromStub,
+    /// An off-grid check of a stub run without a timeout, its exit status preserved.
+    #[cfg(test)]
+    OffGridFromStub,
 }
+
+/// Preserves command failures as exit codes, even when the arm dies by signal.
+const PRESERVE_EXIT_STATUS: [&str; 4] = ["sh", "-c", "\"$@\"; exit $?", "check"];
 
 impl ChildDeadline {
     fn unit_deadline_reached(self, now: Instant) -> bool {
@@ -577,7 +584,12 @@ impl std::fmt::Display for CheckTimeout {
 impl std::error::Error for CheckTimeout {}
 
 fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Output> {
-    let off_grid_check = matches!(deadline, ChildDeadline::OffGridCheck(_));
+    let off_grid_check = match deadline {
+        ChildDeadline::OffGridCheck(_) => true,
+        #[cfg(test)]
+        ChildDeadline::OffGridFromStub => true,
+        _ => false,
+    };
     let mut child = match deadline {
         ChildDeadline::Wall(end) | ChildDeadline::OffGridCheck(end) => {
             let Some(remaining) = end.checked_duration_since(Instant::now()) else {
@@ -593,28 +605,40 @@ fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Ou
                 &format!("{:.6}s", remaining.as_secs_f64().max(0.000001)),
             ]);
             if off_grid_check {
-                // Preserve command failures as exit codes, even when the arm dies by signal.
-                child.args(["sh", "-c", "\"$@\"; exit $?", "check"]);
+                child.args(PRESERVE_EXIT_STATUS);
             }
             child.arg("taskset");
             child
         }
         #[cfg(test)]
         ChildDeadline::FromStub => Command::new("taskset"),
+        #[cfg(test)]
+        ChildDeadline::OffGridFromStub => {
+            let mut child = Command::new(PRESERVE_EXIT_STATUS[0]);
+            child.args(&PRESERVE_EXIT_STATUS[1..]).arg("taskset");
+            child
+        }
     };
     let output = child
         .args(["-c", cpus])
         .args(command)
         .env_remove("RAYON_NUM_THREADS")
         .output()?;
-    if let ChildDeadline::OffGridCheck(end) = deadline {
-        if output.status.code().is_none() && Instant::now() >= end {
-            return Err(CheckTimeout::Running.into());
+    match deadline {
+        ChildDeadline::OffGridCheck(end) => {
+            if output.status.code().is_none() && Instant::now() >= end {
+                return Err(CheckTimeout::Running.into());
+            }
         }
-    } else if matches!(deadline, ChildDeadline::Wall(end) if Instant::now() >= end)
-        || matches!(output.status.code(), Some(124 | 137))
-    {
-        return Err("deadline exceeded".into());
+        #[cfg(test)]
+        ChildDeadline::OffGridFromStub => {}
+        _ => {
+            if matches!(deadline, ChildDeadline::Wall(end) if Instant::now() >= end)
+                || matches!(output.status.code(), Some(124 | 137))
+            {
+                return Err("deadline exceeded".into());
+            }
+        }
     }
     Ok(output)
 }

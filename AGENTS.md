@@ -100,10 +100,9 @@ and has a 600-second budget. Tests too heavy for that tier must self-gate on
 required host data or benchmark mode, or use the configured `slow-serial` group.
 Every nextest profile in the workspace and standalone `gf2-kernels-hip` crate
 inherits the `gpu-serial` group and its `scripts/nextest-gpu-lock.sh` wrapper.
-Device-opening workspace tests, ignored tests included, join that group; all
-standalone HIP crate tests join it. Each holds a host-wide lock while running: the wrapper runs
-flock `/tmp/gf2-gpu.lock` unless `GF2_GPU_LOCK` names another file. `cargo test` takes no lock.
-Do not widen a wall-clock assertion to accommodate a busy runner.
+Device-opening workspace tests, ignored tests included, join that group; all standalone HIP crate tests join it.
+Each holds a host-wide lock while running: the wrapper runs flock `/tmp/gf2-gpu.lock` unless `GF2_GPU_LOCK` names another file.
+`cargo test` takes no lock. A test asserts no real-clock duration and the runner's limits end a hang (`@/inv/no-clock-assertions`).
 
 ## Performance and research evidence
 
@@ -178,6 +177,7 @@ mechanical documentation check resolves.
 - **researcher-audience** — Permanent documentation addresses researchers evaluating or adopting gf2: it assumes relevant technical competence and states capabilities and measured results in neutral technical terms.
 - **document-placement** — Every permanent page under `docs/` other than `docs/index.md` lives in exactly one of `tutorials/`, `how-to/`, `concepts/`, or `reference/`. An issue's development documents live in its document directory under `.jit/docs/`, named by its short id and the slug given when the issue is created. Every `AGENTS.md` governs its directory subtree and stays at or below 200 lines.
 - **no-dev-path-coupling** — Code that locates development artifacts at run time resolves them through one configured repository root or by content identity; a hard-coded `dev/` location, a historical-path allow-list, or a path that depends on the caller's directory depth is a defect. Paths a build system requires literally, such as Cargo manifest dependencies and workspace members, are outside this rule.
+- **no-clock-assertions** — Tests assert observable events, states, exit statuses and orderings and never a real-clock duration: no upper or lower bound on elapsed time and no deadline whose expiry fails the test. The test runner's limits end a hang. Benchmark gates that run only under `GF2_BENCH=1` measure throughput and are outside this rule.
 <!-- jit:invariants:end -->
 
 ## JIT workflow
