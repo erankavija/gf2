@@ -10,8 +10,9 @@ in [Supported configurations](../reference/supported-configurations.md).
 
 ## Crate layering
 
-All production `unsafe` code lives in `gf2-kernels-simd` and `gf2-kernels-hip`
-(`@/inv/unsafe-kernel-isolation`). Both expose safe entry points, and the
+Production `unsafe` code lives in `gf2-kernels-simd` and `gf2-kernels-hip`,
+apart from the layout views the invariant names as exceptions
+(`@/inv/unsafe-kernel-isolation`). Both kernel crates expose safe entry points, and the
 library crates decide when to call them:
 
 | Layer | SIMD | HIP |
