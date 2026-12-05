@@ -4,7 +4,8 @@
 
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    last_gf256_table_lane, Gf2mElement, Gf2mField, Gf2mWide, Poly11d, GF256_TABLE_LANE,
+    last_gf256_table_lane, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d,
+    GF256_TABLE_LANE,
 };
 use thread_allocations::{count, CountingAllocator};
 
