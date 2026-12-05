@@ -7,6 +7,30 @@ pinned pair is `@/citation/AeneasVerif2026`). Hand-written theorems under
 scope is the `--start-from` and `--opaque` flag list of the script's two Charon
 invocations.
 
+## Trust base
+
+A theorem about an extracted function holds for the Rust source only if Charon
+and Aeneas translate that source faithfully: the Lean definition in
+`Funs.lean` computes what the compiled Rust function computes, including panics
+as `fail` and integer overflow as `fail`. Neither tool is verified, so this
+translation-fidelity assumption is the pipeline's foundation. It covers every
+obligation that has an extracted anchor.
+
+The assumption covers the extracted definitions and the Rust semantics Aeneas
+models. It excludes:
+
+- code that extraction does not see, such as items under
+  `#[cfg(not(verify_lean))]` and `--opaque` modules. Their theorems state a
+  Lean model and cite a refinement anchor, a Rust test that decides the same
+  statement on the production path (see the last section);
+- standard-library calls Aeneas cannot translate, which appear as `axiom`s in
+  `FunsExternal.lean`;
+- the correctness of the compiler, the hardware and Lean itself.
+
+Generated Lean contains no `sorry`. `./scripts/lake-build-strict.sh` fails on a
+`sorry` in any hand-written file under `proofs/Gf2Core/Proofs/` or
+`proofs/Gf2Algebra/Proofs/`, so a proof is complete or does not build.
+
 ## Install the toolchain
 
 - Lean and Mathlib: [elan](https://github.com/leanprover/elan) selects the
@@ -39,8 +63,7 @@ cd proofs && lake build
 
 The `lake-build` quality gate runs `./scripts/lake-build-strict.sh`, which also
 fails on a `declaration uses 'sorry'` warning in `proofs/Gf2Core/Proofs/` or
-`proofs/Gf2Algebra/Proofs/`. Generated files may carry translation `sorry`s and
-are exempt. The default targets are the `Gf2Core` and `Gf2Algebra` libraries,
+`proofs/Gf2Algebra/Proofs/`. The default targets are the `Gf2Core` and `Gf2Algebra` libraries,
 so a proof module is checked only when `proofs/Gf2Core.lean` or
 `proofs/Gf2Algebra.lean` imports it.
 
