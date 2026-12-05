@@ -1934,7 +1934,7 @@ mod tests {
         zero: F,
     }
 
-    impl<F: FieldIdentity + 'static> BlockCode for DenseTestCode<F> {
+    impl<F: FieldIdentity> BlockCode for DenseTestCode<F> {
         type Symbol = F;
         type Symbols = FieldVec<F>;
 
@@ -1951,7 +1951,7 @@ mod tests {
         }
     }
 
-    impl<F: FieldIdentity + 'static> BlockEncoder for DenseTestCode<F> {
+    impl<F: FieldIdentity> BlockEncoder for DenseTestCode<F> {
         fn encode_into(
             &self,
             message: &Self::Symbols,
@@ -1986,7 +1986,7 @@ mod tests {
         }
     }
 
-    impl<F: FieldIdentity + 'static> GeneratorMatrixAccess for DenseTestCode<F> {
+    impl<F: FieldIdentity> GeneratorMatrixAccess for DenseTestCode<F> {
         type GeneratorMatrix = FieldMatrix<F>;
 
         fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
@@ -2026,7 +2026,7 @@ mod tests {
         }
     }
 
-    impl<F: FieldIdentity + 'static> crate::traits::block::BatchEncoder for DenseTestCode<F> {
+    impl<F: FieldIdentity> crate::traits::block::BatchEncoder for DenseTestCode<F> {
         type EncodeWorkspace = bool;
         type EncodeError = CodeError;
         fn encode_workspace(&self) -> Result<bool, CodeError> {

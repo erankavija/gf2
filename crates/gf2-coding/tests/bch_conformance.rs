@@ -349,7 +349,7 @@ impl BchCorpusVisitor for ConstructionCases {
     fn visit<X, S, M>(&mut self, row: &BchCorpusRow, code: &BchCode<X, S, M>)
     where
         X: FieldExtension,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: gf2_coding::bch::encode::SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync,
     {
@@ -368,7 +368,7 @@ impl BchCorpusVisitor for EncodingCases {
     fn visit<X, S, M>(&mut self, row: &BchCorpusRow, code: &BchCode<X, S, M>)
     where
         X: FieldExtension,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: gf2_coding::bch::encode::SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync,
     {
@@ -409,7 +409,7 @@ impl BchCorpusVisitor for MatrixCases {
     fn visit<X, S, M>(&mut self, row: &BchCorpusRow, code: &BchCode<X, S, M>)
     where
         X: FieldExtension,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: gf2_coding::bch::encode::SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync,
     {
@@ -481,7 +481,7 @@ impl BchCorpusVisitor for TransformationCases {
     fn visit<X, S, M>(&mut self, row: &BchCorpusRow, code: &BchCode<X, S, M>)
     where
         X: FieldExtension,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: gf2_coding::bch::encode::SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync,
     {
@@ -559,7 +559,7 @@ impl BchCorpusVisitor for DeferredMatrixCases {
     fn visit<X, S, M>(&mut self, row: &BchCorpusRow, code: &BchCode<X, S, M>)
     where
         X: FieldExtension,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: gf2_coding::bch::encode::SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync,
     {
@@ -664,7 +664,6 @@ fn extension_boundary(distance: u64) -> DenseBchCode<QuotientField<QuotientEleme
 fn boundary_cases<X, S, M>(code: &BchCode<X, S, M>, designed_distance: u64, rng: &mut StdRng)
 where
     X: FieldExtension,
-    X::Base: 'static,
     S: gf2_coding::bch::encode::SystematicKernel<X::Base>,
     M: MatrixFill<X::Base> + Send + Sync,
 {

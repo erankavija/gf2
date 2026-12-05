@@ -553,7 +553,7 @@ pub trait BchCorpusVisitor {
     fn visit<X, S, M>(&mut self, row: &BchCorpusRow, code: &BchCode<X, S, M>)
     where
         X: FieldExtension,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync;
 
@@ -564,7 +564,7 @@ pub trait BchCorpusVisitor {
     where
         X: FieldExtension + Sync,
         X::Ext: Sync,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: SystematicKernel<X::Base> + Send + Sync,
         S::Word: Send,
         M: MatrixFill<X::Base> + Send + Sync,
@@ -577,7 +577,7 @@ where
     V: BchCorpusVisitor,
     X: FieldExtension + Sync,
     X::Ext: Sync,
-    X::Base: Send + Sync + 'static,
+    X::Base: Send + Sync,
     S: SystematicKernel<X::Base> + Send + Sync,
     S::Word: Send,
     M: MatrixFill<X::Base> + Send + Sync,
@@ -911,7 +911,6 @@ pub fn bch_corpus_dense_twin<X, S, M>(
 ) -> DenseBchCode<X>
 where
     X: FieldExtension,
-    X::Base: 'static,
     S: SymbolSequence<X::Base>,
     M: SymbolMatrix<X::Base>,
 {

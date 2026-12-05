@@ -247,7 +247,7 @@ impl BchCorpusVisitor for NonbinaryRows<'_, '_> {
     fn visit<X, S, M>(&mut self, row: &BchCorpusRow, code: &BchCode<X, S, M>)
     where
         X: FieldExtension,
-        X::Base: Send + Sync + 'static,
+        X::Base: Send + Sync,
         S: SystematicKernel<X::Base>,
         M: MatrixFill<X::Base> + Send + Sync,
     {

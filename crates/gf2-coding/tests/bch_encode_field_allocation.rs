@@ -35,7 +35,7 @@ fn length(value: u64) -> BchLength {
 }
 
 /// Field-generic messages drawn from `alphabet`, seeded per message.
-fn field_messages<F: Clone + gf2_core::field::extension::FieldIdentity + 'static>(
+fn field_messages<F: Clone + gf2_core::field::extension::FieldIdentity>(
     alphabet: &[F],
     k: usize,
 ) -> Vec<FieldVec<F>> {
@@ -183,7 +183,7 @@ impl ExtConfig for Gf343Cfg {
 /// is the symbol field.
 fn const_rs<F>(designed: u64) -> DenseBchCode<TrivialExt<F>>
 where
-    F: ConstField + gf2_core::field::extension::FieldIdentity + 'static,
+    F: ConstField + gf2_core::field::extension::FieldIdentity,
 {
     DenseBchCode::<TrivialExt<F>>::primitive_narrow_sense(
         TrivialExt::new(F::zero()),
@@ -195,7 +195,7 @@ where
 /// [`assert_first_encodes_allocation_free`] over [`const_rs`].
 fn assert_const_rs<F>(name: &str, alphabet: impl Fn() -> Vec<F>, designed: u64)
 where
-    F: ConstField + gf2_core::field::extension::FieldIdentity + 'static,
+    F: ConstField + gf2_core::field::extension::FieldIdentity,
 {
     let code = const_rs::<F>(designed);
     let k = code.k();
