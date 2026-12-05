@@ -16,6 +16,8 @@ use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
 
 const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
+/// The native drivers draw the second product operand from this seed salt.
+const PRODUCT_SALT: u64 = 0x1111_1111_1111_1111;
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -27,6 +29,7 @@ enum Operation {
     Solve,
     Charpoly,
     Minpoly,
+    Fgemm,
 }
 
 impl Operation {
@@ -40,6 +43,7 @@ impl Operation {
             "solve" => Some(Self::Solve),
             "charpoly" => Some(Self::Charpoly),
             "minpoly" => Some(Self::Minpoly),
+            "fgemm" => Some(Self::Fgemm),
             _ => None,
         }
     }
@@ -90,12 +94,13 @@ impl Cell<'_> {
             let Self {
                 token, order, seed, ..
             } = self;
-            let exponent = if matches!(self.operation, Operation::Minpoly) {
-                4
-            } else {
-                3
+            let side = *order as f64;
+            let work = match self.operation {
+                Operation::Minpoly => side.powi(4),
+                Operation::Fgemm => 2.0 * side.powi(3),
+                _ => side.powi(3),
             };
-            let throughput = (*order as f64).powi(exponent) * 1e9 / ns as f64;
+            let throughput = work * 1e9 / ns as f64;
             println!(
                 "gf2,{token},{label},{order},{order},{order},uniform,{seed},{ns},{throughput}"
             );
@@ -181,10 +186,24 @@ impl Cell<'_> {
                 },
                 |poly| dump(poly.iter().cloned().map(residue)),
             ),
+            Operation::Fgemm => usage(),
         }
     }
 
     fn prime<const P: u64>(&self, label: &str) -> ExitCode {
+        if matches!(self.operation, Operation::Fgemm) {
+            let a = fp_matrix_from_seed::<P>(self.order, self.order, self.seed);
+            let b = fp_matrix_from_seed::<P>(self.order, self.order, self.seed ^ PRODUCT_SALT);
+            if self.smoke {
+                dump_matrix(&a, Fp::value);
+                dump_matrix(&b, Fp::value);
+            }
+            return self.measure(
+                label,
+                || Some(gemm(&a, &b)),
+                |product| dump_matrix(product, Fp::value),
+            );
+        }
         self.field(
             label,
             fp_matrix_from_seed::<P>(self.order, self.order, self.seed),

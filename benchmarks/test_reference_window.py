@@ -184,7 +184,7 @@ class ReferencePlan(unittest.TestCase):
             for library, dense in window.DENSE.items():
                 expected = [Operation.FGEMM] if library in rectangles else []
                 if library not in (Library.M4RI, Library.M4RIE):
-                    expected.extend(dense.get(prime, ()))
+                    expected.extend(op for op in dense.get(prime, ()) if op not in expected)
                 self.assertEqual(by_key[prime, library], " ".join(op.value for op in expected) or "unsupported")
 
     def test_prime_and_binary_dense_ids_remain_distinct(self):
@@ -518,6 +518,72 @@ class ReferencePlan(unittest.TestCase):
             window.write_result(writer, plan[0], 600, "image", Status.OK, [123])
         row, = csv.DictReader(line for line in output.getvalue().splitlines() if not line.startswith("#"))
         self.assertEqual(row["reason"], DenseNote.PLE_WITHOUT_COLUMN_PERMUTATION.value)
+
+    def test_dense_fgemm_pairs_flint_and_gf2_at_the_mersenne_prime_only(self):
+        mersenne = window.dense_field(Library.FLINT, 2**31 - 1)
+        for library, fields in window.DENSE.items():
+            for field_id, operations in fields.items():
+                with self.subTest(library=library, field=field_id):
+                    self.assertEqual(Operation.FGEMM in operations,
+                                     library is Library.FLINT and field_id == mersenne.id)
+        self.assertEqual({field for field, ops in window.DEFAULT_GRID.gf2_dense.items()
+                          if Operation.FGEMM in ops}, {mersenne})
+
+        selection = window.parse_selection("*:fgemm:*")
+        manifest = [f"{op.value},{field},4096" for field, operations in window.DENSE[Library.FLINT].items()
+                    for op in operations]
+        references = dict.fromkeys(window.DENSE, None) | {Library.FLINT: "flint_bench"}
+        with patch.object(window, "bounded_read", return_value=manifest):
+            plan = window.plan_dense(references, 80, 30, "image",
+                                     lambda *key: window.selection_matches(selection, *key),
+                                     gf2="fieldmatrix_dense")
+        self.assertEqual([(cell.library, cell.field, cell.command) for cell in plan], [
+            (Library.GF2, mersenne,
+             ("fieldmatrix_dense", "--dense-cell", "fgemm", "2147483647", "4096", "--seed", "80")),
+            (Library.FLINT, mersenne,
+             ("flint_bench", "--dense-cell", "fgemm", "2147483647", "4096", "--seed", "80")),
+        ])
+        for cell in plan:
+            self.assertFalse(cell.rectangle)
+            self.assertIsNone(window.exclusion(cell))
+            sample = f"{cell.library.value},fgemm,GF(2^31-1),4096,4096,4096,uniform,80,123,1"
+            self.assertEqual(window.csv_sample(sample, cell), (123, 80))
+            with self.assertRaisesRegex(ValueError, "unexpected timing row"):
+                window.csv_sample(sample.replace(",uniform,", ",uniform_rect_owned,"), cell)
+        self.assertEqual(window.advance_dense_seeds(plan, "dense_seed", 600, "image"), plan)
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            window.print_plan([], plan, 600, "image")
+        self.assertEqual([line for line in output.getvalue().splitlines() if not line.startswith("#")],
+                         [" ".join(cell.command) for cell in plan])
+
+        for listing in ([line for line in manifest if not line.startswith("fgemm,")],
+                        [*manifest, "fgemm,7,4096"]):
+            with self.subTest(listing=listing), patch.object(window, "bounded_read", return_value=listing):
+                with self.assertRaisesRegex(ValueError, "unexpected flint dense cell list"):
+                    window.plan_dense(references, 80, 30, "image", lambda lib, *_: lib is Library.FLINT)
+
+    def test_gf2_dense_fgemm_qualifies_both_operands_and_product_against_flint(self):
+        selection = window.parse_selection("gf2:fgemm:2147483647")
+        refs = dict.fromkeys(window.DENSE, None) | {Library.FLINT: "flint"}
+        cell, = window.plan_dense(
+            refs, 80, 30, "image", lambda *key: window.selection_matches(selection, *key),
+            gf2="fieldmatrix_dense",
+        )
+        self.assertIs(window.dense_oracle(cell), Library.FLINT)
+        n = window.DENSE_QUALIFICATION_ORDER
+        expected = [" ".join(["1"] * (n * n))] * 3
+        for index in (None, 0, 1, 2):
+            actual = expected.copy()
+            if index is not None:
+                actual[index] = actual[index].replace("1", "0", 1)
+            with (patch.object(window, "bounded_read", side_effect=[expected, actual]) as read,
+                  patch("sys.stderr", new_callable=StringIO)):
+                self.assertEqual(window.qualify_dense(cell, refs, "dense_seed", 30, "image"), index is None)
+            args = ["--dense-smoke", "fgemm", "2147483647", str(n), "--seed", "80"]
+            self.assertEqual([call.args for call in read.call_args_list], [
+                (["flint", *args], 30, "image"),
+                (["fieldmatrix_dense", *args], 30),
+            ])
 
     def test_dense_pair_keeps_gf2_time_when_a_reference_times_out(self):
         refs = dict.fromkeys(window.DENSE, None) | {Library.FFLAS: "fflas", Library.FLINT: "flint"}

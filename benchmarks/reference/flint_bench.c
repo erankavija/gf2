@@ -664,7 +664,13 @@ static void run_field(ulong p, const char* field_label,
     }
 }
 
-static const char* DENSE_OPS[] = {"rref", "invert", "solve", "charpoly", "minpoly"};
+static const char* DENSE_OPS[] = {"rref", "invert", "solve", "charpoly", "minpoly", "fgemm"};
+/* The dense product cell covers the Mersenne prime 2^31-1 only. */
+static const uint64_t DENSE_FGEMM_FIELD = UINT64_C(2147483647);
+
+static int dense_op_supported(size_t op, uint64_t field_id) {
+    return strcmp(DENSE_OPS[op], "fgemm") || field_id == DENSE_FGEMM_FIELD;
+}
 
 static int run_dense_cell(const char* op, const char* prime, const char* order,
                           uint64_t seed, int dump) {
@@ -679,8 +685,8 @@ static int run_dense_cell(const char* op, const char* prime, const char* order,
     size_t index = 0;
     while (index < sizeof(DENSE_OPS) / sizeof(*DENSE_OPS) && strcmp(op, DENSE_OPS[index]))
         ++index;
-    if (index == sizeof(DENSE_OPS) / sizeof(*DENSE_OPS)) return 2;
-    if (dump && strcmp(op, "minpoly")) return 2;
+    if (index == sizeof(DENSE_OPS) / sizeof(*DENSE_OPS) || !dense_op_supported(index, field_id)) return 2;
+    if (dump && strcmp(op, "minpoly") && strcmp(op, "fgemm")) return 2;
 
     switch (index) {
         case 0: bench_rref(label, n, p, seed, 0, 1); break;
@@ -688,6 +694,8 @@ static int run_dense_cell(const char* op, const char* prime, const char* order,
         case 2: return bench_solve(label, n, p, seed, 0, 1, 1);
         case 3: bench_charpoly(label, n, p, seed, 0, 1); break;
         case 4: bench_minpoly(label, n, p, seed, 0, 1, dump); break;
+        case 5: return bench_mul(label, (GemmCell){n, n, n, seed, seed ^ 0x1111111111111111ULL},
+                                 p, 0, 1, 0, dump, AUTO);
     }
     return 0;
 }
@@ -761,7 +769,8 @@ int main(int argc, char** argv) {
                 const ComparisonPrime* field = &comparison_primes[i];
                 if (!field->shared) continue;
                 for (size_t op = 0; op < sizeof(DENSE_OPS) / sizeof(*DENSE_OPS); ++op)
-                    printf("%s,%lu,%d\n", DENSE_OPS[op], (ulong)field->modulus, DENSE_CELL_MAX_ORDER);
+                    if (dense_op_supported(op, field->modulus))
+                        printf("%s,%lu,%d\n", DENSE_OPS[op], (ulong)field->modulus, DENSE_CELL_MAX_ORDER);
             }
             return 0;
         }
