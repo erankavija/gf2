@@ -21,10 +21,19 @@ enum Representation {
 /// both the mother length and the derived length, so trailing mother
 /// coordinates that are not present in a derived code remain
 /// distinguishable from a shorter mother code.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CoordinateMap {
     mother_length: usize,
     representation: Representation,
+}
+
+impl std::fmt::Debug for CoordinateMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoordinateMap")
+            .field("mother_len", &self.mother_len())
+            .field("derived_len", &self.derived_len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl CoordinateMap {

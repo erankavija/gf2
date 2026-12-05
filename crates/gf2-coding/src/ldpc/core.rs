@@ -45,10 +45,6 @@ use std::sync::{Arc, OnceLock};
 /// assert_eq!(decoded, sent);
 /// ```
 #[derive(Clone)]
-||||||| parent of ff8479c3c (feat(jit:6dc17904): implement Debug and Clone on encoders and decoders)
-#[derive(Clone)]
-=======
-#[derive(Clone)]
 pub struct LdpcCode {
     /// Sparse parity-check matrix in dual representation
     h: SpBitMatrixDual,

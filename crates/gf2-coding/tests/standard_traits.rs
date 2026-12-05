@@ -104,3 +104,34 @@ fn debug_of_matrix_holders_omits_contents() {
     assert!(format!("{code:?}").contains(&format!("n: {}", code.n())));
     assert!(format!("{layered:?}").contains(&format!("n: {}", code.n())));
 }
+
+#[test]
+fn debug_of_nested_tables_omits_contents() {
+    use gf2_coding::ldpc::dvb_t2::{DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation, FrameSize};
+    use gf2_coding::modem::analysis::{HistogramConfig, PerBitLlrStats};
+    use gf2_coding::transform::CoordinateMap;
+    use gf2_coding::CodeRate;
+    use std::num::NonZeroUsize;
+
+    let permutation: Vec<usize> = (0..4000).rev().collect();
+    let map = CoordinateMap::from_permutation(4000, permutation).unwrap();
+    let interleaver = DvbT2BitInterleaver::new(DvbT2Modcod::new(
+        FrameSize::Normal,
+        CodeRate::Rate3_5,
+        DvbT2Modulation::Qam64,
+    ));
+    let stats = PerBitLlrStats::new(6).with_histogram(HistogramConfig {
+        min: -20.0,
+        max: 20.0,
+        num_bins: NonZeroUsize::new(4096).unwrap(),
+    });
+    let texts = [
+        format!("{map:?}"),
+        format!("{interleaver:?}"),
+        format!("{stats:?}"),
+    ];
+    for text in &texts {
+        assert!(text.len() < 400, "{} bytes: {text}", text.len());
+    }
+    assert!(texts[0].contains("4000"));
+}
