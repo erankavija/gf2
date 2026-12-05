@@ -484,18 +484,22 @@ fn gf251_forced_skinny_products() {
     let left = F::new((1..251).find(|a| a * radix % 251 == 250).unwrap());
     let right = F::new(250);
     let [_, k, _] = byte_lane_inner_dimensions::<251>();
-    let a = FieldMatrix::new(5, k, left);
-    for n in BYTE_PRODUCT_WIDTHS {
-        let b = FieldMatrix::new(k, n, right);
-        let expected = FieldMatrix::new(a.rows(), n, left * right * F::new(k as u64));
-        assert_eq!(gemm(&a, &b), expected, "shape 5×{k}×{n}");
-        #[cfg(feature = "simd")]
-        if gf2_kernels_simd::fp_small_panel::detect().is_some() {
-            use gf2_core::gfp::simd_ops::{last_executed_prime_gemm_route, PrimeGemmRoute};
-            assert_eq!(
-                last_executed_prime_gemm_route(),
-                Some(PrimeGemmRoute::U8Panel)
-            );
+    // Sweep every column tail at odd depth, then cross the reduction bound
+    // at representative widths with the same maximal products.
+    for depth in [65, k] {
+        let a = FieldMatrix::new(5, depth, left);
+        for n in (1..=65).filter(|n| depth == 65 || BYTE_PRODUCT_WIDTHS.contains(n)) {
+            let b = FieldMatrix::new(depth, n, right);
+            let expected = FieldMatrix::new(a.rows(), n, left * right * F::new(depth as u64));
+            assert_eq!(gemm(&a, &b), expected, "shape 5×{depth}×{n}");
+            #[cfg(feature = "simd")]
+            if gf2_kernels_simd::fp_small_panel::detect().is_some() {
+                use gf2_core::gfp::simd_ops::{last_executed_prime_gemm_route, PrimeGemmRoute};
+                assert_eq!(
+                    last_executed_prime_gemm_route(),
+                    Some(PrimeGemmRoute::U8Panel)
+                );
+            }
         }
     }
 
