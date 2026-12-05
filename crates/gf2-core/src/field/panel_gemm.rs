@@ -968,19 +968,7 @@ fn panel_gemm_with_observations<
     if direct_finish {
         scatter_owned(&template, &coefficients[..d], &mut cell, out);
     } else {
-        for i in 0..m {
-            for j in 0..n {
-                cell.clear();
-                cell.extend(
-                    coefficients[..d]
-                        .iter()
-                        .map(|c| c.as_data_slice()[i * n + j].clone()),
-                );
-                let product = F::from_coefficients_unchecked(&template, &cell);
-                let v = alpha.clone() * product + beta.clone() * out.get(i, j);
-                out.set(i, j, v);
-            }
-        }
+        cell = scatter_scaled((alpha, beta), &template, coefficients, cell, out);
     }
     workspace.cell = cell;
     #[cfg(any(test, feature = "test-support"))]
@@ -1015,6 +1003,40 @@ fn scatter_owned<F: PanelCarrier>(
     }
 }
 
+/// Writes `alpha * product + beta * out` into every cell.
+///
+/// Out of line, so that LLVM inlines the extension multiplications into the
+/// cell loop; inside `panel_gemm_with_observations`, behind the owned-finish
+/// branch, it emits them as calls. The relative degree read from `template`
+/// is a constant for constant-degree carriers, and the cell held by value
+/// keeps its length and pointer in registers.
+#[cfg(not(verify_lean))]
+#[inline(never)]
+fn scatter_scaled<F: PanelCarrier>(
+    (alpha, beta): (&F, &F),
+    template: &F,
+    coefficients: &[FieldMatrix<F::Base>],
+    mut cell: Vec<F::Base>,
+    out: &mut MatViewMut<'_, F>,
+) -> Vec<F::Base> {
+    let coefficients = &coefficients[..template.relative_degree()];
+    let n = out.cols();
+    for i in 0..out.rows() {
+        for j in 0..n {
+            cell.clear();
+            cell.extend(
+                coefficients
+                    .iter()
+                    .map(|c| c.as_data_slice()[i * n + j].clone()),
+            );
+            let product = F::from_coefficients_unchecked(template, &cell);
+            let v = alpha.clone() * product + beta.clone() * out.get(i, j);
+            out.set(i, j, v);
+        }
+    }
+    cell
+}
+
 #[cfg(not(verify_lean))]
 pub(crate) enum PanelDestination<'a> {
     Owned,
@@ -1025,8 +1047,8 @@ pub(crate) enum PanelDestination<'a> {
 /// [`panel_gemm`] with the immediate base's workspace when [`panel_route`]
 /// selects panels, and declines otherwise.
 #[cfg(not(verify_lean))]
-// Keep the scalar arguments in the same scatter instantiation for owned and
-// fused calls so quotient multiplication inlines inside the cell loop.
+// Out of line, owned and fused calls share one instantiation per operand
+// pair; `scatter_scaled` keeps the quotient multiplication in its cell loop.
 #[inline(never)]
 pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     scalars: (&F, &F),
