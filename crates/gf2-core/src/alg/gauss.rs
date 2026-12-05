@@ -1,12 +1,12 @@
-//! Matrix inversion over GF(2) by Gauss–Jordan elimination on the augmented
-//! matrix `[A | I]`: [`invert`] selects between a scalar path
+//! Matrix inversion and solving over GF(2) by Gauss–Jordan elimination.
+//! [`invert`] reduces `[A | I]` and selects between a scalar path
 //! ([`invert_scalar`]) and a blocked M4RI path ([`invert_m4ri`]), and
-//! [`invert_route`] reports the selected arm.
+//! [`invert_route`] reports the selected arm. [`solve`] reduces `[A | b]`.
 
-use crate::alg::rref::{default_block_size, eliminate_block, find_block_pivot};
+use crate::alg::rref::{default_block_size, eliminate_block, find_block_pivot, rref};
 use crate::kernels::ops::{resolve_xor_inplace, xor_inplace};
 use crate::matrix::BitMatrix;
-use crate::tuning;
+use crate::{tuning, BitVec};
 
 /// Conservative default for `dense_inverse.m4ri_min_dim()`, consumed by
 /// [`crate::tuning::CoreTuning::CONSERVATIVE`]: [`invert`] takes
@@ -55,6 +55,38 @@ pub fn invert(m: &BitMatrix) -> Option<BitMatrix> {
     match invert_route(n) {
         InvertRoute::Scalar => invert_scalar(m),
         InvertRoute::M4ri => invert_m4ri(m),
+    }
+}
+
+/// Solves the square bit-packed system `A · x = b` over GF(2).
+///
+/// Reduces `[A | b]` with [`rref`] and returns the unique solution, or `None`
+/// if `a` is singular.
+///
+/// # Panics
+/// Panics if `a` is not square or `b.len() != a.rows()`.
+///
+/// # Complexity
+/// `O(n² × ⌈(n + 1) / 64⌉)` word operations for a dense system of order `n`,
+/// dominated by the packed RREF of the `n × (n + 1)` augmented matrix.
+pub fn solve(a: &BitMatrix, b: &BitVec) -> Option<BitVec> {
+    let n = a.rows();
+    assert_eq!(n, a.cols(), "coefficient matrix must be square");
+    assert_eq!(b.len(), n, "right-hand side length must match matrix order");
+
+    let mut augmented = BitMatrix::zeros(n, n + 1);
+    for row in 0..n {
+        let coefficients = a.row_words(row);
+        let dst = augmented.row_words_mut(row);
+        dst[..coefficients.len()].copy_from_slice(coefficients);
+        dst[n / 64] |= u64::from(b.get(row)) << (n % 64);
+    }
+
+    let result = rref(&augmented, false);
+    if result.pivot_cols.iter().copied().eq(0..n) {
+        Some(result.reduced.col_as_bitvec(n))
+    } else {
+        None
     }
 }
 
@@ -212,6 +244,61 @@ mod tests {
 
     fn random_matrix(n: usize, seed: u64) -> BitMatrix {
         BitMatrix::random_seeded(n, n, seed)
+    }
+
+    fn substitute(a: &BitMatrix, x: &BitVec) -> BitVec {
+        let mut b = BitVec::with_capacity(a.rows());
+        for row in 0..a.rows() {
+            let bit = (0..a.cols()).fold(false, |sum, col| sum ^ (a.get(row, col) & x.get(col)));
+            b.push_bit(bit);
+        }
+        b
+    }
+
+    #[test]
+    fn test_solve_at_word_boundaries() {
+        use rand::{rngs::StdRng, Rng, SeedableRng};
+
+        let mut rng = StdRng::seed_from_u64(0x0005_01ce);
+        for n in [0, 1, 63, 64, 65] {
+            for _ in 0..4 {
+                let mut a = BitMatrix::identity(n);
+                if n > 1 {
+                    for _ in 0..4 * n {
+                        let src = rng.gen_range(0..n);
+                        let dst = (src + rng.gen_range(1..n)) % n;
+                        a.row_xor(dst, src);
+                        a.swap_rows(dst, src);
+                    }
+                }
+
+                let expected = BitVec::random(n, &mut rng);
+                let mut b = substitute(&a, &expected);
+                let x = solve(&a, &b).expect("elementary row operations preserve invertibility");
+                assert_eq!(substitute(&a, &x), b, "n={n}");
+                assert_eq!(x, expected, "n={n}");
+
+                if n > 0 {
+                    a.row_words_mut(n - 1).fill(0);
+                    b.set(n - 1, false);
+                    assert_eq!(solve(&a, &b), None, "compatible singular system n={n}");
+                    b.set(n - 1, true);
+                    assert_eq!(solve(&a, &b), None, "RHS column pivots at n={n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "coefficient matrix must be square")]
+    fn test_solve_rejects_non_square_matrix() {
+        let _ = solve(&BitMatrix::zeros(1, 2), &BitVec::zeros(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "right-hand side length must match matrix order")]
+    fn test_solve_rejects_wrong_rhs_length() {
+        let _ = solve(&BitMatrix::identity(1), &BitVec::zeros(0));
     }
 
     #[test]
