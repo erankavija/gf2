@@ -478,8 +478,8 @@ pub(crate) fn run_point_chunks<S: ?Sized, E>(
     mut on_chunk: impl FnMut(&WorkerCounters, &S, bool) -> Result<(), E>,
     mut is_interrupted: impl FnMut() -> bool,
 ) -> Result<CheckpointedRun, E> {
-    let stop = config.stop_rule();
-    let max_frames = usize::try_from(stop.max_frames).unwrap_or(usize::MAX);
+    let stop = config.stop_rule().capped(usize::MAX);
+    let max_frames = usize::try_from(stop.max_frames).expect("the cap fits the host word size");
     let mut completed = total.frames >= stop.max_frames;
     while !completed && !is_interrupted() {
         let start = total.frames as usize;

@@ -382,6 +382,18 @@ impl StopRule {
             || (self.target_errors > 0 && counters.errors >= self.target_errors)
     }
 
+    /// This rule with `max_frames` lowered to `frame_cap`, the largest frame
+    /// count a runner's frame indices reach; a runner loops until the capped
+    /// rule is met, so a cap above the host word size still terminates.
+    pub(crate) fn capped(self, frame_cap: usize) -> Self {
+        Self {
+            max_frames: self
+                .max_frames
+                .min(u64::try_from(frame_cap).unwrap_or(u64::MAX)),
+            ..self
+        }
+    }
+
     /// The check-boundary spacing in frames, independent of the worker count.
     pub(crate) fn check_interval(&self, heartbeat_every_frames: u64) -> usize {
         let interval = match (self.target_errors, heartbeat_every_frames) {
@@ -508,10 +520,7 @@ where
     M: Fn() -> S + Sync,
     F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome<C> + Sync,
 {
-    let stop = StopRule {
-        max_frames: stop.max_frames.min(frame_cap as u64),
-        ..stop
-    };
+    let stop = stop.capped(frame_cap);
     let max_frames = usize::try_from(stop.max_frames).expect("the cap fits the host word size");
     let interval = stop.check_interval(0);
     let mut total = WorkerCounters::default();
@@ -1061,6 +1070,18 @@ mod tests {
                 assert_eq!(observed, reference, "max {max_frames}, {workers} workers");
             }
         }
+    }
+
+    #[test]
+    fn test_capped_lowers_only_a_cap_above_the_frame_cap() {
+        let rule = |max_frames| StopRule {
+            max_frames,
+            target_errors: 7,
+        };
+        assert_eq!(rule(u64::MAX).capped(65), rule(65));
+        assert_eq!(rule(64).capped(65), rule(64));
+        assert_eq!(rule(65).capped(65), rule(65));
+        assert_eq!(rule(0).capped(usize::MAX), rule(0));
     }
 
     #[test]
