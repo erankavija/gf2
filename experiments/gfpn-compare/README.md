@@ -710,14 +710,15 @@ sparse-times-sparse cell is outside the grid's square-product shape contract.
 ## Deterministic comparison figures
 
 `render.py` (matplotlib) turns snapshot logs, in snapshot order, and the frozen
-`--list-json` grid into three SVG figures (ratio, throughput, progress) and the
-per-cell Markdown table `cells.md`. Keep the grid, logs and outputs outside the
+`--list-json` grid into one result figure per budget (`result-<budget>.svg`), one series figure
+per operation and budget (`series-<operation>-<budget>.svg`) and the per-cell Markdown table `cells.md`. Keep the grid, logs and outputs outside the
 tracked tree:
 
 ```sh
 target/release/gfpn-fixture --list-json > "$TMPDIR/gfpn-grid.json"
 python3 -B experiments/gfpn-compare/render.py \
   --grid "$TMPDIR/gfpn-grid.json" --out "$TMPDIR/gfpn-render" \
+  --baseline-date "$GF2_BASELINE_DATE" --now-date "$GF2_CLOSURE_DATE" \
   "$GF2_BASELINE/execution.jsonl" "$GF2_PRODUCT/execution.jsonl" \
   "$GF2_CLOSURE/execution.jsonl"
 ```
@@ -729,11 +730,21 @@ under one identity (@/inv/campaign-evidence). Otherwise the unit, a complete
 one first, is `measured`, `fallback`, `no-reference` or `failed` with its
 reason, and a workload without a unit is `missing`.
 
-Snapshots are keyed by argument position. The ratio figure compares the first
-and last snapshots on a log axis with parity at 1.0 and the contract at 1.5;
-ratios outside 0.25–16 are clamped with a triangle and their value. The
-throughput figure plots operations with a work model (`2mn²` gemm, `n³` PLE and
-characteristic polynomial, `m·n·r` rref with `r` the regime rank or `min(m, n)`)
-and several orders (`n` for rref).
+Snapshots are keyed by argument position. Each result figure plots the cells of
+one budget that have a ratio in the first (baseline) and last (now) snapshot,
+ordered by baseline speed ascending. Speed is the reference median over the gf2
+median of the same snapshot, so each line is divided by its own window's fastest
+reference and 1 or above is ahead. The figure shows the cells behind, the median
+speed and the slowest cell for both snapshots, marks where the baseline crosses
+1, and notes both window dates (`--baseline-date`, `--now-date`), the host from
+the logs' run records, and the cells whose denominator is a fallback reference.
+`--provisional` states that the last log is the current snapshot and not the
+closure window.
+Each series figure is a row of one panel per field on one shared log axis, with
+the matrix order on the x axis: gemm over `dense-random` cells, PLE over
+`full-rank` cells and characteristic polynomial over `dense-random` cells, all
+square. Its three lines are gf2 now, gf2 baseline and the fastest reference at
+1, each gf2 line divided by its own window's reference. Row echelon form is left
+out because its cells do not form an order series.
 Unknown record types or fields are errors; blank lines and torn appends are
 skipped. Repeated renders are byte-identical.
