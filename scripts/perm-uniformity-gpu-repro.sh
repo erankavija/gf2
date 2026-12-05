@@ -18,7 +18,7 @@
 #   PLOT_ONLY=1 bash scripts/perm-uniformity-gpu-repro.sh
 #
 # Requirements:
-#   - Rust toolchain (1.95+) with cargo
+#   - Rust toolchain at or above the manifests' `rust-version`, with cargo
 #   - ROCm + a gfx1030-class GPU (build-time hipcc on PATH, device at runtime)
 #
 # Build invocation note:

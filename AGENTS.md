@@ -13,7 +13,7 @@ results. Optimization never relaxes mathematical or standards conformance.
 
 ## Supported toolchain and commands
 
-- The Rust MSRV is 1.95. Use that toolchain for compatibility-sensitive work.
+- `rust-toolchain.toml` names the toolchain of every cargo command: run cargo with no `+toolchain` override. The MSRV is `rust-version` in the crate manifests.
 - Run the task-level CI contract with `./scripts/cargo-ci.sh`: fmt, clippy over
   all targets, the workspace test build and the fast test tier. It is the
   `cargo-ci` gate of every task and landing.
@@ -124,7 +124,7 @@ mechanical documentation check resolves.
   `[hard] REQ-01:` or `[aspirational] REQ-02:`. Correctness is always hard;
   aspirational is limited to explicitly provisional empirical targets.
 - Work mentioning specific intrinsics or toolchain-sensitive behavior verifies
-  the design with Rust 1.95 before breakdown. Preserve a tested scalar fallback
+  the design at the MSRV before breakdown. Preserve a tested scalar fallback
   when the intended intrinsic is unavailable at the MSRV.
 - Formal-proof or model-checking work needs an approved sketch before proof code:
   lemma statements, proof strategy, exact production path, and, for Kani,

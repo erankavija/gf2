@@ -105,8 +105,8 @@ supported non-finite cases in affected decoder paths. Numerical changes require
 a reviewed contract before implementation/adoption; faster arithmetic does not
 implicitly authorize different semantics.
 
-Compile intrinsic-bearing designs with Rust 1.95 before implementation breakdown
-and verify shipped code at that MSRV. Preserve tested scalar fallback, canonical
+Compile intrinsic-bearing designs at the MSRV, `rust-version` in the crate
+manifests, before implementation breakdown and verify shipped code at it. Preserve tested scalar fallback, canonical
 library/tuning abstractions and isolated unsafe kernels with safety contracts.
 Newly selected intrinsic designs require their own feasibility evidence; an
 instruction list is not such evidence.

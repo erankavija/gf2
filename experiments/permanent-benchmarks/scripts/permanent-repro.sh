@@ -27,7 +27,8 @@
 #   bash experiments/permanent-benchmarks/scripts/permanent-repro.sh
 #
 # Requirements:
-#   - Rust toolchain (MSRV 1.95+) with cargo, cargo-nextest optional
+#   - Rust toolchain at or above the manifests' `rust-version`, with cargo;
+#     cargo-nextest optional
 #   - Python 3 (REQUIRED): drives the S3 CSV assembly, the T27 plot step
 #     (matplotlib 3.10.x), and the provenance.json rewrite. The script
 #     fail-fast aborts if python3 is unavailable.
