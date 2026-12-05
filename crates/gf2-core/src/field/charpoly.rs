@@ -1243,7 +1243,7 @@ fn wiedemann_full_degree_charpoly<F: FiniteField>(a: &FieldMatrix<F>) -> Option<
     }
     #[cfg(all(feature = "simd", not(verify_lean)))]
     {
-        let k = block_krylov::width(n, tuning::active().charpoly().keller_gehrig_min_dim());
+        let k = block_krylov::width(n, tuning::active().charpoly().block_krylov_width());
         if let Some(p) = block_krylov::full_degree(a, k) {
             return Some(p);
         }
@@ -1681,12 +1681,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// uses a block Krylov basis when the packed matrix exceeds L2. Its width
     /// balances matrix packing against companion projections, in whole
     /// binary64 register tiles when they fit the per-core cache budget.
-    /// A `charpoly.keller_gehrig_min_dim()` below `n` that fits this
-    /// cache budget selects that exact width. Zero or one selects scalar
-    /// projection. Larger settings use the automatic width. A spanning
-    /// basis gives a matrix recurrence for the projected sequence. A scalar generator of degree
-    /// `n` equals the characteristic polynomial. If the block projection
-    /// declines, the scalar projection runs on the original matrix.
+    /// [`charpoly.block_krylov_width`](crate::tuning::CharpolySelectors::block_krylov_width)
+    /// controls this width independently of the Keller–Gehrig size gate.
+    /// A spanning basis gives a matrix recurrence for the projected sequence.
+    /// A scalar generator of degree `n` equals the characteristic polynomial.
+    /// If the block projection declines, the scalar projection runs on the
+    /// original matrix.
     ///
     /// If neither projection reaches full degree, runs
     /// [`charpoly_keller_gehrig`](Self::charpoly_keller_gehrig) when

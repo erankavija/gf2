@@ -21,12 +21,12 @@ pub(super) fn width(n: usize, requested: usize) -> usize {
 }
 
 fn width_for_cache(n: usize, requested: usize, l2: usize, cache: usize) -> usize {
-    if n < 2 {
+    if n < 2 || requested == 1 {
         return 1;
     }
     let (rows, cols) = gf2_kernels_simd::fp_medium_f64::ExactTile::FourByTwelve.shape();
     let cache_cols = (cache / size_of::<f64>() / n).saturating_sub(rows) / 2;
-    if requested < n && requested <= cache_cols {
+    if requested != 0 && requested < n && requested <= cache_cols {
         return requested;
     }
     if n.saturating_mul(n).saturating_mul(size_of::<u16>()) <= l2 {
@@ -45,9 +45,17 @@ fn configured_width_overrides_automatic_tile_count() {
     let (rows, cols) = gf2_kernels_simd::fp_medium_f64::ExactTile::FourByTwelve.shape();
     let n = 2 * cols * cols;
     let cache = size_of::<f64>() * n * (rows + 4 * cols);
-    for (selector, expected) in [(usize::MAX, cols), (cols * 2, cols * 2), (2, 2), (1, 1)] {
+    for (selector, expected) in [
+        (0, cols),
+        (1, 1),
+        (2, 2),
+        (cols * 2, cols * 2),
+        (cols * 2 + 1, cols),
+        (n, cols),
+    ] {
         assert_eq!(width_for_cache(n, selector, cache, cache), expected);
     }
+    assert_eq!(width_for_cache(n, 1, 0, 0), 1);
 }
 
 pub(super) fn full_degree<F: FiniteField>(a: &FieldMatrix<F>, k: usize) -> Option<FieldPoly<F>> {
