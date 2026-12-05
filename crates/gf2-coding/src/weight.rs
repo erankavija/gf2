@@ -12,13 +12,13 @@ use gf2_core::{BitMatrix, BitVec};
 /// Weight distribution of the code spanned by the rows of `generators`:
 /// entry `w` counts the codewords of Hamming weight `w`.
 ///
-/// The `m` rows may be dependent or zero. Row reduction first takes them to
-/// an independent basis of rank `k`, in `O(m · k · n / 64)`. The walk then
-/// visits the `2^k` codewords in Gray-code order, so each costs one row XOR
-/// and one popcount. Time is `O((m · k + 2^k) · n / 64)`; `k` beyond the low
-/// 30s is impractical, and the transform of the dual's distribution
-/// ([`macwilliams`]) replaces enumeration when `n - k` is the smaller
-/// dimension.
+/// The rows may be dependent or zero. [`gf2_core::alg::rref::rref`] first
+/// reduces them to an independent basis of rank `k`, at the cost its rustdoc
+/// states. The walk then visits the `2^k` codewords in Gray-code order, so
+/// each costs one row XOR and one popcount: `O(2^k · n / 64)` after the
+/// reduction. `k` beyond the low 30s is impractical, and the transform of the
+/// dual's distribution ([`macwilliams`]) replaces enumeration when `n - k` is
+/// the smaller dimension.
 ///
 /// # Panics
 ///
