@@ -543,7 +543,7 @@ fn fused_panel_view_product_overwrites_a_different_runtime_field() {
         expected.submat_mut(2..5, 3..7),
         PanelThreshold::Generic,
     );
-    for threshold in [PanelThreshold::Generic, PanelThreshold::MinVolume(0)] {
+    for threshold in panel_thresholds(&element(0)) {
         let mut got = before.clone();
         gemm_into_view_with_panel_threshold(&a, &b, got.submat_mut(2..5, 3..7), threshold);
         assert_eq!(got, expected);
@@ -558,6 +558,8 @@ fn fused_panel_runtime_field_checks_match_for_overwrite_and_fused_updates() {
     let foreign = other.element(vec![]).unwrap();
     let a = FieldMatrix::new(2, 2, zero.one_like());
     let b = FieldMatrix::new(2, 2, foreign.one_like());
+    let mut mixed = a.clone();
+    mixed.set(1, 1, foreign.one_like());
     for threshold in [PanelThreshold::Generic, PanelThreshold::MinVolume(0)] {
         assert!(std::panic::catch_unwind(|| {
             let mut out = a.clone();
@@ -566,6 +568,7 @@ fn fused_panel_runtime_field_checks_match_for_overwrite_and_fused_updates() {
         .is_err());
         for entry in [0, 2] {
             for (alpha, beta, initial) in [
+                (zero.one_like(), zero.clone(), mixed.clone()),
                 (zero.clone(), zero.clone(), b.clone()),
                 (foreign.clone(), zero.clone(), a.clone()),
                 (zero.clone(), foreign.clone(), a.clone()),
@@ -953,6 +956,47 @@ fn prime_field_routes_are_unchanged() {
 fn binary_field_routes_follow_operand_capability() {
     use gf2_core::gf2m::Gf2mField;
     legacy_routes(Gf2mField::new(8, 0x11d).zero());
+}
+
+#[test]
+fn recursive_ple_schur_update_and_triangular_solve_match_generic_products() {
+    use gf2_core::field::matrix::gemm_with_panel_threshold;
+    use gf2_core::field::triangular::trsm_lower;
+
+    type F = ConstQuotient<2, Modulus>;
+    let n = 65;
+    let element = |s| F::new([Fp::new(s), Fp::new(s + 1)]);
+    let mut lower = fixture(n, n, &element);
+    let mut upper = fixture(n, n, &element);
+    for r in 0..n {
+        lower.set(r, r, F::one());
+        upper.set(r, r, F::one());
+        for c in r + 1..n {
+            lower.set(r, c, F::zero());
+            upper.set(c, r, F::zero());
+        }
+    }
+    let product = gemm_with_panel_threshold(&lower, &upper, PanelThreshold::Generic);
+    let split = n / 2;
+    let expects_panels = |cols| {
+        expected_structural_route(&F::zero(), n - split, split, cols) == GemmAxpyRoute::WholeGemm
+    };
+    reset_panel_observation();
+    let (permutation, l, e, rank) = product.ple();
+    assert_eq!(
+        last_panel_observation().is_some(),
+        expects_panels(n - split)
+    );
+    assert_eq!(rank, n);
+    assert_eq!(
+        permutation.apply(&gemm_with_panel_threshold(&l, &e, PanelThreshold::Generic)),
+        product
+    );
+    let mut rhs = product;
+    reset_panel_observation();
+    trsm_lower(lower.submat(.., ..), rhs.submat_mut(.., ..));
+    assert_eq!(last_panel_observation().is_some(), expects_panels(n));
+    assert_eq!(rhs, upper);
 }
 
 #[test]

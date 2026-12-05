@@ -808,7 +808,8 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 ///
 /// Each output cell is `alpha · p + beta · c` in the carrier's arithmetic,
 /// as on the generic route, so the runtime-field checks of that arithmetic
-/// apply to `alpha`, `beta` and `out` whatever their values.
+/// apply to `alpha`, `beta` and `out` whatever their values. For
+/// `(alpha, beta) = (1, 0)`, scatter writes the folded coefficients directly.
 ///
 /// # Panics
 ///
@@ -844,11 +845,11 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// gathered operands and holds the same sum pair and three results as the
 /// sequential path. Both routes can additionally have up to
 /// `min(workers, r) - 1` extra base-kernel workspaces live (`r = 3` for
-/// quadratic Karatsuba), each including the `k × n` transpose and any packing
+/// quadratic Karatsuba), each holding the right operand in the layout
 /// required by the selected kernel. Recursive Karatsuba stages
 /// operand pairs for one terminal group, subject to the batch cap. Every
-/// concurrent base product allocates its result and releases its private
-/// transpose on completion. The submitter consumes results in pair order.
+/// concurrent base product allocates its result. The submitter consumes
+/// results in pair order.
 #[cfg(not(verify_lean))]
 pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
     alpha: &F,
@@ -897,10 +898,15 @@ fn panel_gemm_with_observations<
         return;
     }
     if k == 0 {
+        let overwrite = alpha.is_one() && beta.is_zero();
         for i in 0..m {
-            for j in 0..n {
-                let v = beta.clone() * out.get(i, j);
-                out.set(i, j, v);
+            for slot in out.row_slice_mut(i) {
+                if overwrite {
+                    beta.assert_same_field(slot);
+                    slot.clone_from(beta);
+                } else {
+                    *slot = beta.clone() * slot.clone();
+                }
             }
         }
         return;
@@ -914,9 +920,9 @@ fn panel_gemm_with_observations<
     let tuning = crate::tuning::active();
     let gemm = tuning.gemm();
     let batch = concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n));
-    let direct_finish =
+    let use_signed_fold =
         owned && algorithm == PanelAlgorithm::Karatsuba && gemm.panel_signed_owned_finish();
-    let signed = if direct_finish {
+    let signed = if use_signed_fold {
         signed_modulus(&template, d, &base_zero)
     } else {
         None
@@ -965,8 +971,10 @@ fn panel_gemm_with_observations<
     // A local cell keeps its length and pointer in registers across the
     // per-cell loop; through the workspace reference each push reloads them.
     let mut cell = std::mem::take(&mut workspace.cell);
-    if direct_finish {
-        scatter_owned(&template, &coefficients[..d], &mut cell, out);
+    if owned || (alpha.is_one() && beta.is_zero()) {
+        template.assert_same_field(alpha);
+        template.assert_same_field(beta);
+        scatter_owned(&template, &coefficients[..d], &mut cell, out, owned);
     } else {
         cell = scatter_scaled((alpha, beta), &template, coefficients, cell, out);
     }
@@ -988,17 +996,20 @@ fn scatter_owned<F: PanelCarrier>(
     coefficients: &[FieldMatrix<F::Base>],
     cell: &mut Vec<F::Base>,
     out: &mut MatViewMut<'_, F>,
+    owned: bool,
 ) {
     let n = out.cols();
+    cell.resize_with(coefficients.len(), || template.coefficient(0).clone());
+    let cell = &mut cell[..coefficients.len()]; // Expose the fixed degree to loop unrolling.
     for i in 0..out.rows() {
-        for j in 0..n {
-            cell.clear();
-            cell.extend(
-                coefficients
-                    .iter()
-                    .map(|c| c.as_data_slice()[i * n + j].clone()),
-            );
-            out.set(i, j, F::from_coefficients_unchecked(template, cell));
+        for (j, slot) in out.row_slice_mut(i).iter_mut().enumerate() {
+            if !owned {
+                template.assert_same_field(slot);
+            }
+            for (dst, plane) in cell.iter_mut().zip(coefficients) {
+                dst.clone_from(&plane.as_data_slice()[i * n + j]);
+            }
+            *slot = F::from_coefficients_unchecked(template, cell);
         }
     }
 }

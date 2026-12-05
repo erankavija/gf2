@@ -13,7 +13,7 @@ fn check_route(preference: Gf251GemmRoute) {
     let baseline = if gf2_kernels_simd::fp_small::detect().is_some() {
         PrimeGemmRoute::ByteLaneBaseline
     } else {
-        PrimeGemmRoute::Deferred
+        PrimeGemmRoute::ScalarByte
     };
     let f32_available = gf2_kernels_simd::fp_small_f32::detect().is_some();
     let panel_available = gf2_kernels_simd::fp_small_panel::detect().is_some();

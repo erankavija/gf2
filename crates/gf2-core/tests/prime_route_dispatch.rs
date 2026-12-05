@@ -19,6 +19,14 @@ use std::sync::Mutex;
 /// reset and read.
 static OBSERVATION_MUTEX: Mutex<()> = Mutex::new(());
 
+fn byte_baseline() -> PrimeGemmRoute {
+    if gf2_kernels_simd::fp_small::detect().is_some() {
+        PrimeGemmRoute::ByteLaneBaseline
+    } else {
+        PrimeGemmRoute::ScalarByte
+    }
+}
+
 fn executed_route<const Q: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
     let a = fp_matrix_from_seed::<Q>(m, k, 0x5eed_0001);
     let b = fp_matrix_from_seed::<Q>(k, n, 0x5eed_0002);
@@ -41,11 +49,11 @@ fn gf251_above_the_column_bound_executes_the_reported_cascade() {
 
     let reported = prime_gemm_route::<251>(m, k, n);
     assert_eq!(executed_route::<251>(m, k, n), reported);
-    assert!(
-        reported.is_f32_cascade(),
-        "this host registers no f32 cascade kernel, so the cell above the \
-         column bound reported {reported:?} instead of a cascade arm"
-    );
+    if gf2_kernels_simd::fp_small_f32::detect().is_some() {
+        assert!(reported.is_f32_cascade());
+    } else {
+        assert_eq!(reported, byte_baseline());
+    }
 }
 
 #[test]
@@ -55,7 +63,7 @@ fn gf251_below_the_column_bound_executes_the_reported_baseline() {
 
     let reported = prime_gemm_route::<251>(m, k, n);
     assert_eq!(executed_route::<251>(m, k, n), reported);
-    assert_eq!(reported, PrimeGemmRoute::ByteLaneBaseline);
+    assert_eq!(reported, byte_baseline());
 }
 
 #[test]
@@ -65,7 +73,7 @@ fn a_small_prime_below_the_prime_bound_executes_the_reported_baseline() {
 
     let reported = prime_gemm_route::<241>(m, k, n);
     assert_eq!(executed_route::<241>(m, k, n), reported);
-    assert_eq!(reported, PrimeGemmRoute::ByteLaneBaseline);
+    assert_eq!(reported, byte_baseline());
 }
 
 #[test]

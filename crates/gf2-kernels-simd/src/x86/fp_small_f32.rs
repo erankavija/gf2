@@ -699,7 +699,7 @@ unsafe fn run_one_panel<const M_EFF: usize>(
 /// Largest whole number of f32 chunks that fits in an integer lane
 /// alongside a reduced residue.
 fn integer_reduction_interval(p: u8, k_chunk: usize, accumulator_max: u32) -> usize {
-    let cap = super::fp_small::dot_chunk_len(p, accumulator_max - u32::from(p - 1));
+    let cap = crate::fp_small::dot_chunk_len(p, accumulator_max - u32::from(p - 1));
     cap / k_chunk * k_chunk
 }
 
