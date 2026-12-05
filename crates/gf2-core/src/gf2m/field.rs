@@ -540,15 +540,6 @@ impl Gf2mField_ {
             .expect("2^m - 1 factors within the bounded search for every m < 64")
     }
 
-    /// Creates a new GF(2^m) field using the supplied polynomial.
-    ///
-    /// This does not reject or report a database conflict. To inspect whether
-    /// the polynomial matches or conflicts with a known standard, use
-    /// [`crate::primitive_polys::PrimitivePolynomialDatabase::verify`].
-    pub fn new_verified(m: usize, primitive_poly: u64) -> Self {
-        Self::new(m, primitive_poly)
-    }
-
     /// Creates the GF(2^8) field of [`Poly11d`](crate::gf2m::Poly11d), with
     /// primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D).
     ///

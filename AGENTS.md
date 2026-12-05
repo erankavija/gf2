@@ -34,7 +34,7 @@ results. Optimization never relaxes mathematical or standards conformance.
 - `scripts/scalar-lane-tests.sh --list-selection` shows the dispatch unit modules and integration targets selected from source for the build without `simd`.
 - Build benchmarks under `--release`; `ci-test` disables LTO to shorten test compile time.
 - Check formatting with `cargo fmt --all -- --check` and lint with
-  `cargo clippy --workspace --all-targets $(./scripts/cargo-features.sh) --features tuning-profile -- -D warnings`.
+  `CARGO_CI_STEPS='^clippy$' ./scripts/cargo-ci.sh`; its `--lib` pass denies print and `dbg!` macros.
 - Build API documentation with `cargo doc --workspace $(./scripts/cargo-features.sh doc) --no-deps`;
   `doc` selects the one host-independent set both CI entry points document.
 - Check Lean extraction freshness with `./scripts/verify-lean.sh` and regenerate

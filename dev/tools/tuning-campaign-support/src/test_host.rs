@@ -65,16 +65,11 @@ pub fn fixed_observation() -> HostObservation {
     }
 }
 
-/// Reports whether this host exposes no CPU frequency governor, printing
-/// `SKIP <test>: no cpufreq governors` when it does not, so the caller returns.
-pub fn governors_unobservable(test: &str) -> bool {
-    let observable = fs::read_dir("/sys/devices/system/cpu")
+/// Reports whether this host exposes no CPU frequency governor.
+pub fn governors_unobservable() -> bool {
+    !fs::read_dir("/sys/devices/system/cpu")
         .into_iter()
         .flatten()
         .flatten()
-        .any(|entry| entry.path().join("cpufreq/scaling_governor").is_file());
-    if !observable {
-        eprintln!("SKIP {test}: no cpufreq governors");
-    }
-    !observable
+        .any(|entry| entry.path().join("cpufreq/scaling_governor").is_file())
 }

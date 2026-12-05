@@ -12,6 +12,7 @@ use gf2_coding::tuning::{self, CodingTuning, CodingTuningCodec, DecodeSelectors}
 use gf2_core::tuning::{ProfileRegistryBuilder, SectionResolution};
 use gf2_kernels_simd::ldpc_lanes::LANES;
 use serde::{Serialize, Serializer};
+use std::io::Write;
 use std::num::NonZeroUsize;
 use tuning_campaign_support::protocol::sha256_hex;
 
@@ -209,6 +210,7 @@ impl ArmPolicy for TunedProfile {
         observations: Vec<Self::Observation>,
         workspace_bytes: Vec<usize>,
         cell: &mut CellRun,
+        diagnostics: &mut dyn Write,
     ) -> Result<String, String> {
         let selectors = tuning::active().section.decode().clone();
         let executed = verify_executed_routes(&context, &observations, &selectors)?;
@@ -246,7 +248,7 @@ impl ArmPolicy for TunedProfile {
             cell.workers_observed,
             cell.threads.ready
         );
-        let diagnostics = Diagnostics {
+        let record = Diagnostics {
             kind: "batch-decoder-diagnostics",
             arm: self.arm,
             tuning_profile: &self.envelope,
@@ -264,26 +266,28 @@ impl ArmPolicy for TunedProfile {
             stage_statistic: "median",
             conversion: cell.conversion,
         };
-        eprintln!(
+        writeln!(
+            diagnostics,
             "{}",
-            serde_json::to_string(&diagnostics).map_err(|e| e.to_string())?
-        );
+            serde_json::to_string(&record).map_err(|e| e.to_string())?
+        )
+        .map_err(|e| e.to_string())?;
 
         Ok(selected_path)
     }
 }
 
 /// Runs the production decoder arm under [`ENVELOPE`], with QC structure
-/// attached outside timing.
+/// attached outside timing, writing diagnostic lines to `diagnostics`.
 ///
 /// # Errors
 /// Returns envelope installation or shared arm errors, an error when the
 /// waves of a batch decode on several routes, which the stage probe refuses,
 /// and an error when the NR corpus matrix differs from NR BG1 Z=384 or a
 /// worker decodes other than the route the envelope selects.
-pub fn run() -> Result<(), String> {
+pub fn run(diagnostics: &mut dyn Write) -> Result<(), String> {
     let envelope = install_envelope(ENVELOPE)?;
-    run_with_policy(ARM, TunedProfile { arm: ARM, envelope })
+    run_with_policy(ARM, TunedProfile { arm: ARM, envelope }, diagnostics)
 }
 
 /// Runs the candidate arm: the production decoder under
@@ -291,7 +295,7 @@ pub fn run() -> Result<(), String> {
 ///
 /// # Errors
 /// As [`run`].
-pub fn run_candidate() -> Result<(), String> {
+pub fn run_candidate(diagnostics: &mut dyn Write) -> Result<(), String> {
     let envelope = install_envelope(CANDIDATE_ENVELOPE)?;
     run_with_policy(
         CANDIDATE_ARM,
@@ -299,6 +303,7 @@ pub fn run_candidate() -> Result<(), String> {
             arm: CANDIDATE_ARM,
             envelope,
         },
+        diagnostics,
     )
 }
 
@@ -475,6 +480,7 @@ mod tests {
             vec![observed; workers],
             vec![0; workers],
             &mut cell,
+            &mut std::io::sink(),
         )
     }
 
@@ -715,7 +721,13 @@ mod tests {
                 executed_routes: &[observed.last().map(|wave| wave.route)],
             };
             policy
-                .report(context, vec![observed], vec![0], &mut cell)
+                .report(
+                    context,
+                    vec![observed],
+                    vec![0],
+                    &mut cell,
+                    &mut std::io::sink(),
+                )
                 .map(|_| cell.conversion)
         };
         // One frame, full waves on the lane route, and full waves the six

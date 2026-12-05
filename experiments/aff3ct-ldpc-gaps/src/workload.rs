@@ -4,6 +4,7 @@ use crate::arm::{ArmRequest, CacheState, DecoderCase, Quality};
 use crate::bundle::BundleManifest;
 use crate::pool::{Finished, WorkerObservation};
 use serde::Serialize;
+use std::io::Write;
 use std::path::PathBuf;
 
 /// A digest-verified recorded bundle held in memory.
@@ -156,8 +157,8 @@ pub struct PlacementReport<'a> {
     pub workers: Vec<WorkerObservation>,
 }
 
-/// Verifies placement and decisions of every finished worker, prints the
-/// placement report and returns the number of verified workers.
+/// Verifies placement and decisions of every finished worker, writes the
+/// placement report to `diagnostics` and returns the number of verified workers.
 ///
 /// Each worker must have run only on its assigned CPU, completed `calls` body
 /// invocations, and decoded exactly the prepared per-frame error vector for
@@ -167,6 +168,7 @@ pub struct PlacementReport<'a> {
 /// # Errors
 ///
 /// Returns an error for the first violated condition.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_workers<S>(
     arm: &str,
     finished: &[Finished<S>],
@@ -175,6 +177,7 @@ pub fn verify_workers<S>(
     decisions: impl Fn(&S) -> &[u8],
     workload: &Workload,
     quality: &Quality,
+    diagnostics: &mut dyn Write,
 ) -> Result<u32, String> {
     let report = PlacementReport {
         kind: "worker-placement",
@@ -182,10 +185,12 @@ pub fn verify_workers<S>(
         threads,
         workers: finished.iter().map(|f| f.observation.clone()).collect(),
     };
-    eprintln!(
+    writeln!(
+        diagnostics,
         "{}",
         serde_json::to_string(&report).map_err(|e| e.to_string())?
-    );
+    )
+    .map_err(|e| e.to_string())?;
     check_threads(threads, finished.len())?;
     for done in finished {
         let observation = &done.observation;

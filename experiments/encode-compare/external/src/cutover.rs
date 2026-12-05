@@ -471,7 +471,8 @@ pub fn main() {
             .map(encode_compare::cutover::current::generator_coefficients)
             .collect(),
     };
+    let mut out = std::io::stdout().lock();
     for arm in [&Bchlib as &dyn Arm, &Aff3ct, &m4ri] {
-        harness::run_round(arm, round);
+        harness::run_round(arm, round, &mut out);
     }
 }

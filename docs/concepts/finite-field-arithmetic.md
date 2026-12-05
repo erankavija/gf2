@@ -297,10 +297,6 @@ carries the DVB-T2 BCH field polynomials of `@/citation/Etsi2015`.
 - `primitive_polys::is_primitive_u128` decides primitivity directly from the
   polynomial's bits for degrees through 127, using complete order
   factorizations checked by deterministic primality tests.
-- `Gf2mField::new_verified` constructs the field without checking its
-  polynomial against the database. Call
-  `PrimitivePolynomialDatabase::verify` to inspect whether it matches a
-  database entry.
 
 ### Polynomial database
 

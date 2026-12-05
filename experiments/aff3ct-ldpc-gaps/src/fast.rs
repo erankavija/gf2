@@ -5,6 +5,7 @@
 use crate::arm::DecoderCase;
 use crate::pool::{physical_first_cpus, pin_current_thread};
 use crate::workload::{median_u64, Workload};
+use std::io::Write;
 use std::time::Instant;
 
 /// Iteration cap of every fast-bench decoder.
@@ -193,9 +194,13 @@ impl FastCell {
         Ok(median_u64(medians))
     }
 
-    /// Prints the cell's JSON line. `frame_errors` counts the frames of the
-    /// untimed quality pass over `quality_frames` frames that decode with an
-    /// information-bit error.
+    /// Writes the cell's JSON line to `out`. `frame_errors` counts the frames
+    /// of the untimed quality pass over `quality_frames` frames that decode
+    /// with an information-bit error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when writing to `out` fails.
     #[allow(clippy::too_many_arguments)]
     pub fn report(
         &self,
@@ -205,9 +210,11 @@ impl FastCell {
         median_call_ns: u64,
         quality_frames: usize,
         frame_errors: usize,
-    ) {
+        out: &mut dyn Write,
+    ) -> Result<(), String> {
         let frames_per_second = (self.workers * self.batch) as f64 / (median_call_ns as f64 * 1e-9);
-        println!(
+        writeln!(
+            out,
             "{}",
             serde_json::json!({
                 "decoder": decoder,
@@ -226,7 +233,8 @@ impl FastCell {
                 "quality_frames": quality_frames,
                 "frame_errors": frame_errors,
             })
-        );
+        )
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -241,25 +249,29 @@ pub fn erroneous_frames(workload: &Workload, decisions: &[u8]) -> usize {
         .count()
 }
 
-/// Runs `run` on the process arguments and maps an error to a failing exit
-/// status with the program name. `--digests <path>...` prints the SHA-256 of
-/// the executable and of each path instead.
+/// Runs `run` on the process arguments and `out`, and maps an error to a
+/// failing exit status and a line on `err` with the program name.
+/// `--digests <path>...` writes the SHA-256 of the executable and of each path
+/// to `out` instead.
 pub fn main_with(
     program: &str,
-    run: impl FnOnce(&[String]) -> Result<(), String>,
+    mut out: &mut dyn Write,
+    err: &mut dyn Write,
+    run: impl FnOnce(&[String], &mut dyn Write) -> Result<(), String>,
 ) -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
         Some((flag, paths)) if flag == "--digests" => {
-            experiments_common::write_executable_digests(&mut std::io::stdout(), paths)
+            experiments_common::write_executable_digests(&mut out, paths)
                 .map_err(|error| error.to_string())
         }
-        _ => run(&args),
+        _ => run(&args, out),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{program}: {error}");
+            // The exit status reports the failure when `err` is unwritable.
+            let _ = writeln!(err, "{program}: {error}");
             std::process::ExitCode::FAILURE
         }
     }
