@@ -1,4 +1,5 @@
-//! AWGN channel stage: additive white Gaussian noise on IQ symbol batches.
+//! AWGN channel stage: additive white Gaussian noise on IQ symbol batches and
+//! on real or complex symbol slices.
 
 use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
@@ -26,7 +27,9 @@ impl Default for ChannelScratch {
 }
 
 /// AWGN channel stage: adds circularly-symmetric complex Gaussian noise to
-/// every symbol in a [`SymbolBatch`].
+/// every symbol in a [`SymbolBatch`], or noise to caller-owned real
+/// ([`apply_real`](Self::apply_real)) or complex
+/// ([`apply_complex`](Self::apply_complex)) symbol slices.
 ///
 /// The noise variance is `sigma^2 = 1 / (2 * 10^(Es/N0_dB / 10))` per axis.
 ///
@@ -103,11 +106,8 @@ impl Awgn {
     /// Applies AWGN noise to `batch` in-place, drawing from `rng` at its
     /// current position.
     ///
-    /// Within each frame every I-axis sample is drawn first, then every Q-axis
-    /// sample, the draw order of
-    /// [`BicmAwgnChannel::transmit_and_demodulate_with_noise`](gf2_coding::dvb_t2_bicm_harness::BicmAwgnChannel::transmit_and_demodulate_with_noise).
-    /// Each sample consumes 4 ChaCha20 32-bit words.
-    /// Frames draw consecutively, so a batch of `n` frames stays within `n`
+    /// Each frame is [`apply_complex`](Self::apply_complex) on its lanes;
+    /// frames draw consecutively, so a batch of `n` frames stays within `n`
     /// frame strides of the starting position.
     ///
     /// # Panics
@@ -117,14 +117,55 @@ impl Awgn {
     pub fn apply(&self, batch: &mut SymbolBatch, rng: &mut ChaCha20Rng) {
         assert_frame_budget("AWGN", batch, Self::MAX_FRAME_SYMBOLS);
         for (i_frame, q_frame) in batch.i.iter_mut().zip(batch.q.iter_mut()) {
-            for xi in i_frame.iter_mut() {
-                *xi += draw_standard_normal(rng) * self.sigma;
-            }
-            for xq in q_frame.iter_mut() {
-                *xq += draw_standard_normal(rng) * self.sigma;
-            }
+            self.apply_complex(i_frame, q_frame, rng);
         }
     }
+
+    /// Adds AWGN noise to the real symbols `x` in-place, drawing from `rng` at
+    /// its current position and allocating nothing.
+    ///
+    /// Draws one sample per symbol, 4 ChaCha20 32-bit words each, and none for
+    /// a quadrature lane. The noise equals the in-phase noise
+    /// [`apply`](Self::apply) adds to a one-frame batch.
+    ///
+    /// # Panics
+    ///
+    /// Panics before drawing if `x` has more than
+    /// [`MAX_FRAME_SYMBOLS`](Self::MAX_FRAME_SYMBOLS) symbols.
+    pub fn apply_real(&self, x: &mut [f32], rng: &mut ChaCha20Rng) {
+        assert_symbol_budget(x.len());
+        for xi in x.iter_mut() {
+            *xi += draw_standard_normal(rng) * self.sigma;
+        }
+    }
+
+    /// Adds AWGN noise to the complex symbols `(i[k], q[k])` in-place, drawing
+    /// from `rng` at its current position and allocating nothing.
+    ///
+    /// Every in-phase sample is drawn first, then every quadrature sample, the
+    /// draw order of
+    /// [`BicmAwgnChannel::transmit_and_demodulate_with_noise`](gf2_coding::dvb_t2_bicm_harness::BicmAwgnChannel::transmit_and_demodulate_with_noise).
+    /// Each sample consumes 4 ChaCha20 32-bit words.
+    ///
+    /// # Panics
+    ///
+    /// Panics before drawing if `i.len() != q.len()` or the symbol count
+    /// exceeds [`MAX_FRAME_SYMBOLS`](Self::MAX_FRAME_SYMBOLS).
+    pub fn apply_complex(&self, i: &mut [f32], q: &mut [f32], rng: &mut ChaCha20Rng) {
+        assert_eq!(i.len(), q.len(), "AWGN I and Q lanes differ in length");
+        assert_symbol_budget(i.len());
+        self.apply_real(i, rng);
+        self.apply_real(q, rng);
+    }
+}
+
+/// Panics unless `symbols` fits [`Awgn::MAX_FRAME_SYMBOLS`].
+fn assert_symbol_budget(symbols: usize) {
+    assert!(
+        symbols <= Awgn::MAX_FRAME_SYMBOLS,
+        "AWGN frame has {symbols} symbols; a frame holds at most {} symbols",
+        Awgn::MAX_FRAME_SYMBOLS
+    );
 }
 
 impl Stage<SymbolBatch, SymbolBatch> for Awgn {
@@ -197,5 +238,94 @@ mod tests {
         let out = ch.process(&input, &mut scratch).unwrap();
         assert_eq!(out.batch_size(), 2);
         assert_eq!(out.i[0].len(), 100);
+    }
+
+    /// Noise the batch path adds, drawn by hand: I lane then Q lane.
+    fn oracle(ch: &Awgn, i: &mut [f32], q: Option<&mut [f32]>, rng: &mut ChaCha20Rng) {
+        for x in i.iter_mut() {
+            *x += draw_standard_normal(rng) * ch.sigma();
+        }
+        for x in q.into_iter().flatten() {
+            *x += draw_standard_normal(rng) * ch.sigma();
+        }
+    }
+
+    const LENGTHS: [usize; 8] = [0, 1, 2, 3, 63, 64, 65, 1001];
+
+    #[test]
+    fn apply_real_adds_the_in_phase_noise_of_a_one_frame_batch() {
+        let ch = Awgn::new(3.0, 2);
+        for n in LENGTHS {
+            let mut batch = make_batch(1, n);
+            ch.apply(&mut batch, &mut ChaCha20Rng::seed_from_u64(7));
+            let mut x = vec![1.0_f32; n];
+            let mut rng = ChaCha20Rng::seed_from_u64(7);
+            ch.apply_real(&mut x, &mut rng);
+            assert_eq!(x, batch.i[0], "n = {n}");
+            // Reference RNG: the batch draws n I samples then n Q samples.
+            let mut reference = ChaCha20Rng::seed_from_u64(7);
+            let mut expect = vec![1.0_f32; n];
+            oracle(&ch, &mut expect, None, &mut reference);
+            assert_eq!(x, expect, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn apply_real_draws_no_quadrature_samples() {
+        let ch = Awgn::new(3.0, 2);
+        for n in LENGTHS {
+            let mut x = vec![0.0_f32; n];
+            let mut rng = ChaCha20Rng::seed_from_u64(9);
+            ch.apply_real(&mut x, &mut rng);
+            assert_eq!(rng.get_word_pos(), 4 * n as u128, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn apply_complex_adds_the_noise_of_a_one_frame_batch() {
+        let ch = Awgn::new(3.0, 2);
+        for n in LENGTHS {
+            let mut batch = make_batch(1, n);
+            let mut rng_b = ChaCha20Rng::seed_from_u64(11);
+            ch.apply(&mut batch, &mut rng_b);
+            let mut i = vec![1.0_f32; n];
+            let mut q = vec![0.0_f32; n];
+            let mut rng = ChaCha20Rng::seed_from_u64(11);
+            ch.apply_complex(&mut i, &mut q, &mut rng);
+            assert_eq!((&i, &q), (&batch.i[0], &batch.q[0]), "n = {n}");
+            assert_eq!(rng.get_word_pos(), 8 * n as u128, "n = {n}");
+            assert_eq!(rng.get_word_pos(), rng_b.get_word_pos(), "n = {n}");
+            let mut reference = ChaCha20Rng::seed_from_u64(11);
+            let mut ei = vec![1.0_f32; n];
+            let mut eq = vec![0.0_f32; n];
+            oracle(&ch, &mut ei, Some(&mut eq), &mut reference);
+            assert_eq!((i, q), (ei, eq), "n = {n}");
+        }
+    }
+
+    #[test]
+    fn apply_consumes_frames_consecutively() {
+        let ch = Awgn::new(3.0, 2);
+        let mut batch = make_batch(3, 65);
+        let mut rng = ChaCha20Rng::seed_from_u64(5);
+        ch.apply(&mut batch, &mut rng);
+        let mut reference = ChaCha20Rng::seed_from_u64(5);
+        for f in 0..3 {
+            let mut i = vec![1.0_f32; 65];
+            let mut q = vec![0.0_f32; 65];
+            oracle(&ch, &mut i, Some(&mut q), &mut reference);
+            assert_eq!((&i, &q), (&batch.i[f], &batch.q[f]), "frame {f}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "differ in length")]
+    fn apply_complex_rejects_unequal_lanes() {
+        let ch = Awgn::new(3.0, 2);
+        ch.apply_complex(
+            &mut [0.0; 3],
+            &mut [0.0; 2],
+            &mut ChaCha20Rng::seed_from_u64(0),
+        );
     }
 }
