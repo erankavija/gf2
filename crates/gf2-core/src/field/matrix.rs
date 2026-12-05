@@ -4354,9 +4354,9 @@ mod tests {
         struct MatGf2m16Cfg;
         impl crate::gf2m::Gf2mWideConfig<1> for MatGf2m16Cfg {
             const M: usize = 16;
-            // x^16 + x^12 + x^3 + x + 1 → low 16 bits of 0x11009 (= 0x1009
-            // after stripping the implicit leading 1).
-            const MODULUS: [u64; 1] = [0x1009];
+            // x^16 + x^5 + x^3 + x^2 + 1, the DVB-T2 GF(2^16), without its
+            // implicit leading term.
+            const MODULUS: [u64; 1] = [0x002D];
             const NAME: &'static str = "MatGf2m16Cfg";
         }
         type Gf2m16 = crate::gf2m::Gf2mWide<1, MatGf2m16Cfg>;
