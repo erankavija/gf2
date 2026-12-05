@@ -1,6 +1,4 @@
-//! Allocation witness for the GF(2^8) split-table dense product: pins
-//! the allocation count and total bytes at one shape for both single-word
-//! representations.
+//! Scratch allocation bounds for binary-extension dense products.
 
 #![cfg(feature = "test-support")]
 
@@ -76,4 +74,28 @@ fn the_wide_product_allocates_three_byte_buffers() {
     assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
     assert_eq!(counts.allocations + counts.reallocations, 3);
     assert_eq!(counts.bytes, EXPECTED_BYTES);
+}
+
+#[test]
+fn narrow_quartic_product_uses_less_scratch_than_a_byte_per_left_entry() {
+    struct Quartic;
+    impl Gf2mWideConfig<1> for Quartic {
+        const M: usize = 4;
+        const MODULUS: [u64; 1] = [3];
+    }
+    type Wide = Gf2mWide<1, Quartic>;
+    let (m, k, n) = (128, 65, 8);
+    let a = vec![Wide::from_u64(2); m * k];
+    let b = vec![Wide::from_u64(8); k * n];
+    let mut out = vec![Wide::from_u64(0); m * n];
+    let mut product = || Wide::try_simd_gemm_row_major(&a, &b, m, k, n, &mut out);
+    assert!(product());
+    let (accepted, counts) = count(product);
+    assert!(accepted);
+    assert!(
+        counts.bytes < a.len() as u64,
+        "scratch bytes: {}",
+        counts.bytes
+    );
+    assert!(out.iter().all(|value| value.words() == &[3]));
 }
