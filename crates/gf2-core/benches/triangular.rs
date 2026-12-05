@@ -4,21 +4,14 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::triangular::{trmm_upper, trsm_lower, trsm_upper, trtri_upper, trtrm};
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Poly11b};
 use gf2_core::gfp::Fp;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 const MERSENNE_31: u64 = 2_147_483_647;
 
-/// GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-struct TriBenchGf2m8Cfg;
-impl Gf2mWideConfig<1> for TriBenchGf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "TriBenchGf2m8Cfg";
-}
-type Gf2m8 = Gf2mWide<1, TriBenchGf2m8Cfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 const SIZES: &[usize] = &[64, 256, 1024];
 

@@ -1244,23 +1244,16 @@ mod tests {
     use super::*;
     use crate::field::matrix::gemm;
     use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig};
+    use crate::gf2m::{Gf2mWide, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
 
-    // GF(2^8) with the AES reduction polynomial (`@/citation/Nist2001`).
-    struct TriGf2m8Cfg;
-    impl Gf2mWideConfig<1> for TriGf2m8Cfg {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1B];
-        const NAME: &'static str = "TriGf2m8Cfg";
-    }
-    type TriGf2m8 = Gf2mWide<1, TriGf2m8Cfg>;
+    type TriGf2m8 = Gf2mWide<1, Poly11b>;
 
     const MERSENNE_31: u64 = 2_147_483_647;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<TriGf2m8> {
-        random_gf2m_wide_1::<TriGf2m8Cfg>(rows, cols, seed)
+        random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
     }
 
     /// Returns an upper-triangular `m × m` matrix with non-zero diagonal.

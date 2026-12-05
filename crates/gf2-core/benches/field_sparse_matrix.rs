@@ -5,22 +5,14 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::FieldVec;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Poly11b};
 use gf2_core::gfp::Fp;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 const MERSENNE_31: u64 = 2_147_483_647;
 
-/// GF(2^8) with the AES polynomial `x^8 + x^4 + x^3 + x + 1`
-/// (`@/citation/Nist2001`); the leading bit is implicit, so `MODULUS` is `0x1B`.
-struct Gf2m8AesCfg;
-impl Gf2mWideConfig<1> for Gf2m8AesCfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "Gf2m8AesCfg";
-}
-type Gf2m8 = Gf2mWide<1, Gf2m8AesCfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 const SIZES: &[usize] = &[256, 1024, 4096];
 const DENSITIES: &[f64] = &[0.01, 0.05];

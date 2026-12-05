@@ -5,7 +5,7 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Poly11b};
 
 const PRIME_65521: u64 = 65521;
 const PRIME_251: u64 = 251;
@@ -13,19 +13,12 @@ const PRIME_31: u64 = 31;
 const PRIME_7: u64 = 7;
 const MERSENNE_31: u64 = 2_147_483_647;
 
-/// GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-struct CpBenchGf2m8Cfg;
-impl Gf2mWideConfig<1> for CpBenchGf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "CpBenchGf2m8Cfg";
-}
-type Gf2m8 = Gf2mWide<1, CpBenchGf2m8Cfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 const SIZES: &[usize] = &[32, 128, 512];
 
 fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-    random_gf2m_wide_1::<CpBenchGf2m8Cfg>(rows, cols, seed)
+    random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
 }
 
 fn bench_charpoly(c: &mut Criterion) {

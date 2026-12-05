@@ -2004,21 +2004,14 @@ mod tests {
     use super::*;
     use crate::field::matrix::FieldMatrix;
     use crate::field::FieldVec;
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig};
+    use crate::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
     use crate::gfp::Fp;
 
     type F7 = Fp<7>;
     type F65521 = Fp<65521>;
     const M31: u64 = (1u64 << 31) - 1;
 
-    // GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-    struct Gf2m8AesCfg;
-    impl Gf2mWideConfig<1> for Gf2m8AesCfg {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1B];
-        const NAME: &'static str = "SparseTestsGf2m8AesCfg";
-    }
-    type G8 = Gf2mWide<1, Gf2m8AesCfg>;
+    type G8 = Gf2mWide<1, Poly11b>;
 
     use crate::field::test_random_matrix::{
         dense_random_fp_sparse, direct_rref_oracle_fp as direct_rref_reference_fp_shared,

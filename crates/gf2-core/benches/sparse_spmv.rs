@@ -6,7 +6,7 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
 
 #[path = "common/seed.rs"]
@@ -22,14 +22,7 @@ const PRIME_251: u64 = 251;
 const PRIME_65521: u64 = 65521;
 const MERSENNE_31: u64 = 2_147_483_647;
 
-/// GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-struct SpGf2m8Cfg;
-impl Gf2mWideConfig<1> for SpGf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "SpGf2m8Cfg";
-}
-type Gf2m8 = Gf2mWide<1, SpGf2m8Cfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with `x^16 + x^5 + x^3 + x^2 + 1`.
 struct SpGf2m16Cfg;
@@ -152,8 +145,8 @@ fn bench_gf2m8(c: &mut Criterion) {
         "Gf2m8",
         SIZES,
         DENSITIES,
-        random_sparse_gf2m_wide_1::<SpGf2m8Cfg>,
-        gf2m_vec::<SpGf2m8Cfg>,
+        random_sparse_gf2m_wide_1::<Poly11b>,
+        gf2m_vec::<Poly11b>,
     );
 }
 

@@ -7,7 +7,7 @@
 use experiments_common::write_executable_digests;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FieldVec;
-use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf256, Gf2mField, Poly11d};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -16,13 +16,7 @@ const BATCHES: usize = 5;
 const AXPY_LENGTHS: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
 const GEMM_SIZES: [usize; 3] = [64, 256, 1024];
 
-/// GF(2^8) under 0x11D, the modulus of `Gf2mField::gf256` and of both
-/// references.
-struct Poly11d;
-impl Gf2mWideConfig<1> for Poly11d {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1d];
-}
+/// GF(2^8) under 0x11D, the modulus of both references.
 type Element = Gf256<Poly11d>;
 
 fn elements(bytes: &[u8]) -> FieldVec<Element> {

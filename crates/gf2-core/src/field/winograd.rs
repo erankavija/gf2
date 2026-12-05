@@ -449,18 +449,11 @@ pub fn theorem_4_bound(levels: u32, k: usize, p_minus_1: u128) -> u128 {
 mod tests {
     use super::*;
     use crate::field::matrix::gemm;
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig};
+    use crate::gf2m::{Gf2mWide, Poly11b};
     use crate::gfp::Fp;
     use rand::{Rng, SeedableRng};
 
-    // GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-    struct WinoGf2m8Cfg;
-    impl Gf2mWideConfig<1> for WinoGf2m8Cfg {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1B];
-        const NAME: &'static str = "WinoGf2m8Cfg";
-    }
-    type WinoGf2m8 = Gf2mWide<1, WinoGf2m8Cfg>;
+    type WinoGf2m8 = Gf2mWide<1, Poly11b>;
 
     const MERSENNE_31: u64 = 2_147_483_647;
 

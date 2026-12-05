@@ -5,19 +5,12 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-/// GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-struct MmGf2m8Cfg;
-impl Gf2mWideConfig<1> for MmGf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "MmGf2m8Cfg";
-}
-type Gf2m8 = Gf2mWide<1, MmGf2m8Cfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^32) in one storage word.
 struct MmGf2m32Cfg;

@@ -1522,20 +1522,13 @@ mod tests {
     };
     use crate::gf2m::wide::Gf2mWide;
     use crate::gf2m::wide_config::Gf2mWideConfig;
-    use crate::gf2m::{Gf2mElement, Gf2mField};
+    use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
     use crate::gfp::Fp;
     use serial_test::serial;
 
     const MERSENNE_31: u64 = 2_147_483_647;
 
-    /// GF(2^8) with the AES reduction polynomial (`@/citation/Nist2001`).
-    struct PleGf2m8Cfg;
-    impl Gf2mWideConfig<1> for PleGf2m8Cfg {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1B];
-        const NAME: &'static str = "PleGf2m8Cfg";
-    }
-    type Gf2m8 = Gf2mWide<1, PleGf2m8Cfg>;
+    type Gf2m8 = Gf2mWide<1, Poly11b>;
 
     /// Gf2mWide<16>: Conway polynomial x^16 + x^5 + x^3 + x^2 + 1 (`@/citation/Lubeck2024`)
     /// → low 16 bits 0x002D (with implicit leading one at bit 16).
@@ -1548,7 +1541,7 @@ mod tests {
     type Gf2m16 = Gf2mWide<1, PleGf2m16Cfg>;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-        random_gf2m_wide_1::<PleGf2m8Cfg>(rows, cols, seed)
+        random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
     }
 
     fn random_gf2m16(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m16> {

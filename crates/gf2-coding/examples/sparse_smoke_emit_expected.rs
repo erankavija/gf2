@@ -56,20 +56,13 @@ use gf2_core::bench_seed::{derive_seed, splitmix64};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::FieldVec;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
 use gf2_core::sparse::SpBitMatrix;
 use gf2_core::BitVec;
 
 // The moduli match `GF2M8` and `GF2M16` in `sparse_smoke.cpp`.
-
-struct EmitterGf2m8Cfg;
-impl Gf2mWideConfig<1> for EmitterGf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "Gf2m8";
-}
 
 struct EmitterGf2m16Cfg;
 impl Gf2mWideConfig<1> for EmitterGf2m16Cfg {
@@ -851,7 +844,7 @@ fn collect_cells(master_seed: u64) -> Vec<Cell> {
         ),
         emit_spmv_fp::<PRIME_7>("GF(7)", cell_seed(master_seed, FIELD_XOR_7, "smoke-spmv")),
         emit_spmv_gf2(cell_seed(master_seed, FIELD_XOR_GF2, "smoke-spmv")),
-        emit_spmv_gf2m::<EmitterGf2m8Cfg>(
+        emit_spmv_gf2m::<Poly11b>(
             "GF(2^8)",
             cell_seed(master_seed, FIELD_XOR_GF2M8, "smoke-spmv"),
         ),
@@ -876,7 +869,7 @@ fn collect_cells(master_seed: u64) -> Vec<Cell> {
             cell_seed(master_seed, FIELD_XOR_7, "smoke-spmatmul"),
         ),
         emit_sparse_matmul_gf2(cell_seed(master_seed, FIELD_XOR_GF2, "smoke-spmatmul")),
-        emit_sparse_matmul_gf2m::<EmitterGf2m8Cfg>(
+        emit_sparse_matmul_gf2m::<Poly11b>(
             "GF(2^8)",
             cell_seed(master_seed, FIELD_XOR_GF2M8, "smoke-spmatmul"),
         ),
@@ -898,7 +891,7 @@ fn collect_cells(master_seed: u64) -> Vec<Cell> {
         ),
         emit_sparse_dense_fp::<PRIME_7>("GF(7)", cell_seed(master_seed, FIELD_XOR_7, "smoke-spmm")),
         emit_sparse_dense_gf2(cell_seed(master_seed, FIELD_XOR_GF2, "smoke-spmm")),
-        emit_sparse_dense_gf2m::<EmitterGf2m8Cfg>(
+        emit_sparse_dense_gf2m::<Poly11b>(
             "GF(2^8)",
             cell_seed(master_seed, FIELD_XOR_GF2M8, "smoke-spmm"),
         ),
@@ -923,7 +916,7 @@ fn collect_cells(master_seed: u64) -> Vec<Cell> {
             cell_seed(master_seed, FIELD_XOR_7, "smoke-spelim"),
         ),
         emit_sparse_elim_gf2(cell_seed(master_seed, FIELD_XOR_GF2, "smoke-spelim")),
-        emit_sparse_elim_gf2m::<EmitterGf2m8Cfg>(
+        emit_sparse_elim_gf2m::<Poly11b>(
             "GF(2^8)",
             cell_seed(master_seed, FIELD_XOR_GF2M8, "smoke-spelim"),
         ),
@@ -1000,7 +993,7 @@ fn main() -> io::Result<()> {
             .expect("integer sample count");
         assert!(args.next().is_none());
         return match degree.as_str() {
-            "8" => compare_sparse_rref::<EmitterGf2m8Cfg>(samples),
+            "8" => compare_sparse_rref::<Poly11b>(samples),
             "16" => compare_sparse_rref::<EmitterGf2m16Cfg>(samples),
             _ => panic!("expected binary extension degree 8 or 16"),
         };
@@ -1261,7 +1254,7 @@ mod tests {
 
     #[test]
     fn sparse_matmul_matches_dense_round_trip_gf2m8() {
-        let cell = emit_sparse_matmul_gf2m::<EmitterGf2m8Cfg>("GF(2^8)", 0x1122_3344_5566_7788);
+        let cell = emit_sparse_matmul_gf2m::<Poly11b>("GF(2^8)", 0x1122_3344_5566_7788);
 
         let seed_a = 0x1122_3344_5566_7788_u64;
         let mut s_b = seed_a;
@@ -1271,13 +1264,13 @@ mod tests {
 
         let triples_a = build_csr_gf2m_walk(seed_a, CELL_N, CELL_DENSITY, 8);
         let triples_b = build_csr_gf2m_walk(seed_b, CELL_N, CELL_DENSITY, 8);
-        let a = gf2m_csr_from_triples::<EmitterGf2m8Cfg>(CELL_N, CELL_N, &triples_a);
-        let b = gf2m_csr_from_triples::<EmitterGf2m8Cfg>(CELL_N, CELL_N, &triples_b);
+        let a = gf2m_csr_from_triples::<Poly11b>(CELL_N, CELL_N, &triples_a);
+        let b = gf2m_csr_from_triples::<Poly11b>(CELL_N, CELL_N, &triples_b);
 
         let a_dense = a.to_dense();
         let b_dense = b.to_dense();
         let c_round_trip = gemm(&a_dense, &b_dense);
-        let c_round_trip_vals = gf2m_dense_to_u64::<EmitterGf2m8Cfg>(&c_round_trip);
+        let c_round_trip_vals = gf2m_dense_to_u64::<Poly11b>(&c_round_trip);
 
         let mut recorded = Vec::with_capacity(CELL_N * CELL_N);
         for i in 0..(CELL_N * CELL_N) {

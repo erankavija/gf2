@@ -22,7 +22,7 @@ use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
     force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route,
     with_gf256_classical_for_test, Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField,
-    Gf2mField_, Gf2mWide, Gf2mWideConfig, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 
@@ -39,20 +39,6 @@ const POLY_11B: u8 = 0x1b;
 const POLY_11D: u8 = 0x1d;
 
 const SWEEP_POLYNOMIALS: [u8; 2] = [POLY_11B, POLY_11D];
-
-/// GF(2^8) under `x^8 + x^4 + x^3 + x + 1` (0x11B).
-struct Gf256Poly11bCfg;
-impl Gf2mWideConfig<1> for Gf256Poly11bCfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [POLY_11B as u64];
-}
-
-/// GF(2^8) under `x^8 + x^4 + x^3 + x^2 + 1` (0x11D).
-struct Gf256Poly11dCfg;
-impl Gf2mWideConfig<1> for Gf256Poly11dCfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [POLY_11D as u64];
-}
 
 /// GF(2^16), a single-word configuration the dispatch declines on degree.
 struct Gf2m16Cfg;
@@ -287,8 +273,8 @@ fn rectangular_route_conformance(options: SkinnyOutputGemm) {
                 assert_eq!(element, expected, "element {reduction_low:#04x} {shape:?}");
 
                 let wide = match reduction_low {
-                    POLY_11B => wide_gemm::<Gf256Poly11bCfg>(shape, &left, &right),
-                    POLY_11D => wide_gemm::<Gf256Poly11dCfg>(shape, &left, &right),
+                    POLY_11B => wide_gemm::<Poly11b>(shape, &left, &right),
+                    POLY_11D => wide_gemm::<Poly11d>(shape, &left, &right),
                     _ => unreachable!(),
                 };
                 assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
@@ -475,12 +461,12 @@ fn gf256_padding_indication() {
     let host = std::env::var("HOSTNAME").expect("set HOSTNAME for the indication");
     let (m, k) = (1024, 1024);
     let (seed_a, seed_b) = (0x9eed_0013, 0x9eed_0014);
-    let a = wide_matrix::<Gf256Poly11dCfg>(m, k, &seeded_bytes(seed_a, m * k));
+    let a = wide_matrix::<Poly11d>(m, k, &seeded_bytes(seed_a, m * k));
     println!(
         "indication host={host} modulus=0x11d route={mode} m={m} k={k} seeds={seed_a:#x},{seed_b:#x}"
     );
     for n in 1..strip {
-        let b = wide_matrix::<Gf256Poly11dCfg>(k, n, &seeded_bytes(seed_b, k * n));
+        let b = wide_matrix::<Poly11d>(k, n, &seeded_bytes(seed_b, k * n));
         let product = || drop(black_box(gemm(black_box(&a), black_box(&b))));
         for _ in 0..3 {
             product();
@@ -555,11 +541,11 @@ fn the_wide_product_agrees_with_the_path_without_the_table() {
         let right = seeded_bytes(0x9eed_0004, k * n);
 
         let restore = force_scalar_gf256_table(true);
-        let without_b = wide_gemm::<Gf256Poly11bCfg>(shape, &left, &right);
-        let without_d = wide_gemm::<Gf256Poly11dCfg>(shape, &left, &right);
+        let without_b = wide_gemm::<Poly11b>(shape, &left, &right);
+        let without_d = wide_gemm::<Poly11d>(shape, &left, &right);
         force_scalar_gf256_table(restore);
-        let with_b = wide_gemm::<Gf256Poly11bCfg>(shape, &left, &right);
-        let with_d = wide_gemm::<Gf256Poly11dCfg>(shape, &left, &right);
+        let with_b = wide_gemm::<Poly11b>(shape, &left, &right);
+        let with_d = wide_gemm::<Poly11d>(shape, &left, &right);
 
         assert_eq!(with_b, without_b, "0x11B, shape {m}x{k}x{n}");
         assert_eq!(with_d, without_d, "0x11D, shape {m}x{k}x{n}");
@@ -590,12 +576,12 @@ fn the_two_representations_agree_with_each_other_over_both_polynomials() {
 
         assert_eq!(
             element_gemm(&element_field(POLY_11B), shape, &left, &right),
-            wide_gemm::<Gf256Poly11bCfg>(shape, &left, &right),
+            wide_gemm::<Poly11b>(shape, &left, &right),
             "0x11B, shape {m}x{k}x{n}"
         );
         assert_eq!(
             element_gemm(&element_field(POLY_11D), shape, &left, &right),
-            wide_gemm::<Gf256Poly11dCfg>(shape, &left, &right),
+            wide_gemm::<Poly11d>(shape, &left, &right),
             "0x11D, shape {m}x{k}x{n}"
         );
     }
@@ -620,7 +606,7 @@ fn a_zero_operand_gives_the_zero_matrix() {
         );
     }
     assert_eq!(
-        wide_gemm::<Gf256Poly11dCfg>(shape, &values[..m * k], &zeros[..k * n]),
+        wide_gemm::<Poly11d>(shape, &values[..m * k], &zeros[..k * n]),
         vec![0u8; m * n]
     );
 }
@@ -647,14 +633,8 @@ fn an_identity_operand_reproduces_the_other_operand() {
             "poly {reduction_low:#04x}, I · A"
         );
     }
-    assert_eq!(
-        wide_gemm::<Gf256Poly11dCfg>((m, k, n), &values, &identity),
-        values
-    );
-    assert_eq!(
-        wide_gemm::<Gf256Poly11dCfg>((m, k, n), &identity, &values),
-        values
-    );
+    assert_eq!(wide_gemm::<Poly11d>((m, k, n), &values, &identity), values);
+    assert_eq!(wide_gemm::<Poly11d>((m, k, n), &identity, &values), values);
 }
 
 #[test]
@@ -674,11 +654,11 @@ fn a_single_column_operand_gives_the_schoolbook_dot_products() {
         );
     }
     assert_eq!(
-        wide_gemm::<Gf256Poly11bCfg>(shape, &left, &right),
+        wide_gemm::<Poly11b>(shape, &left, &right),
         schoolbook_gemm(&left, &right, shape, POLY_11B)
     );
     assert_eq!(
-        wide_gemm::<Gf256Poly11dCfg>(shape, &left, &right),
+        wide_gemm::<Poly11d>(shape, &left, &right),
         schoolbook_gemm(&left, &right, shape, POLY_11D)
     );
 }
@@ -696,13 +676,13 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
 
     let _ = element_gemm(&element_field(POLY_11D), shape, &left, &right);
     let element_lane = last_gf256_table_lane();
-    let _ = wide_gemm::<Gf256Poly11dCfg>(shape, &left, &right);
+    let _ = wide_gemm::<Poly11d>(shape, &left, &right);
     let wide_lane = last_gf256_table_lane();
 
     let restore = force_scalar_gf256_table(true);
     let _ = element_gemm(&element_field(POLY_11D), shape, &left, &right);
     let forced_element_lane = last_gf256_table_lane();
-    let _ = wide_gemm::<Gf256Poly11dCfg>(shape, &left, &right);
+    let _ = wide_gemm::<Poly11d>(shape, &left, &right);
     let forced_wide_lane = last_gf256_table_lane();
     force_scalar_gf256_table(restore);
 
@@ -734,7 +714,7 @@ fn every_shape_that_reaches_the_hook_takes_the_table_lane() {
             GF256_TABLE_LANE,
             "element, shape {m}x{k}x{n}"
         );
-        let _ = wide_gemm::<Gf256Poly11bCfg>(shape, &left, &right);
+        let _ = wide_gemm::<Poly11b>(shape, &left, &right);
         assert_eq!(
             last_gf256_table_lane(),
             GF256_TABLE_LANE,
@@ -904,11 +884,11 @@ fn gf256_classical_availability_uses_the_field_degree() {
     // The dynamic type alone cannot distinguish degree eight from other fields.
     assert!(!<Gf2mElement as FiniteField>::gemm_capability(0, 0, 0).classical);
     assert_eq!(
-        <Gf2mWide<1, Gf256Poly11bCfg> as FiniteField>::gemm_capability(0, 0, 0).classical,
+        <Gf2mWide<1, Poly11b> as FiniteField>::gemm_capability(0, 0, 0).classical,
         vector_backend
     );
     assert_eq!(
-        <Gf2mWide<1, Gf256Poly11dCfg> as FiniteField>::gemm_capability(0, 0, 0).classical,
+        <Gf2mWide<1, Poly11d> as FiniteField>::gemm_capability(0, 0, 0).classical,
         vector_backend
     );
 }
@@ -971,6 +951,6 @@ fn fused_product_and_batch_solve_preserve_both_byte_field_representations() {
         let field = element_field(poly);
         check_fused_and_solve(poly, 2, |r, c, bytes| element_matrix(&field, r, c, bytes));
     }
-    check_fused_and_solve(POLY_11B, 1, wide_matrix::<Gf256Poly11bCfg>);
-    check_fused_and_solve(POLY_11D, 1, wide_matrix::<Gf256Poly11dCfg>);
+    check_fused_and_solve(POLY_11B, 1, wide_matrix::<Poly11b>);
+    check_fused_and_solve(POLY_11D, 1, wide_matrix::<Poly11d>);
 }

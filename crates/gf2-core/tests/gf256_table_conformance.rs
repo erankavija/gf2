@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{
     force_scalar_gf256_table, gf256_table_builds, last_gf256_table_lane, Gf2mField, Gf2mField_,
-    Gf2mWide, Gf2mWideConfig, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
 
 /// Serialises `force_scalar_gf256_table` toggle-and-observe sections: the
@@ -27,20 +27,6 @@ const POLY_11B: u8 = 0x1b;
 const POLY_11D: u8 = 0x1d;
 
 const SWEEP_POLYNOMIALS: [u8; 2] = [POLY_11B, POLY_11D];
-
-/// GF(2^8) under `x^8 + x^4 + x^3 + x + 1` (0x11B).
-struct Gf256Poly11bCfg;
-impl Gf2mWideConfig<1> for Gf256Poly11bCfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [POLY_11B as u64];
-}
-
-/// GF(2^8) under `x^8 + x^4 + x^3 + x^2 + 1` (0x11D).
-struct Gf256Poly11dCfg;
-impl Gf2mWideConfig<1> for Gf256Poly11dCfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [POLY_11D as u64];
-}
 
 /// GF(2^16), a single-word configuration the dispatch declines on degree.
 struct Gf2m16Cfg;
@@ -182,14 +168,12 @@ fn wide_axpy_agrees_with_the_scalar_lane_for_every_coefficient() {
         for coefficient in 0..=255u8 {
             let restore = force_scalar_gf256_table(true);
             let (scalar_b, scalar_b_lane) =
-                wide_axpy::<Gf256Poly11bCfg>(coefficient, &destination, &source);
+                wide_axpy::<Poly11b>(coefficient, &destination, &source);
             let (scalar_d, scalar_d_lane) =
-                wide_axpy::<Gf256Poly11dCfg>(coefficient, &destination, &source);
+                wide_axpy::<Poly11d>(coefficient, &destination, &source);
             force_scalar_gf256_table(restore);
-            let (table_b, table_b_lane) =
-                wide_axpy::<Gf256Poly11bCfg>(coefficient, &destination, &source);
-            let (table_d, table_d_lane) =
-                wide_axpy::<Gf256Poly11dCfg>(coefficient, &destination, &source);
+            let (table_b, table_b_lane) = wide_axpy::<Poly11b>(coefficient, &destination, &source);
+            let (table_d, table_d_lane) = wide_axpy::<Poly11d>(coefficient, &destination, &source);
 
             assert_eq!(scalar_b_lane, GF256_SCALAR_LANE);
             assert_eq!(scalar_d_lane, GF256_SCALAR_LANE);
@@ -218,12 +202,12 @@ fn the_two_representations_agree_with_each_other_over_both_polynomials() {
         for coefficient in [0u8, 1, 2, 0x53, 0x8d, 0xff] {
             let (element_b, _) =
                 element_axpy(&element_field(POLY_11B), coefficient, &destination, &source);
-            let (wide_b, _) = wide_axpy::<Gf256Poly11bCfg>(coefficient, &destination, &source);
+            let (wide_b, _) = wide_axpy::<Poly11b>(coefficient, &destination, &source);
             assert_eq!(element_b, wide_b, "0x11B, coefficient {coefficient}");
 
             let (element_d, _) =
                 element_axpy(&element_field(POLY_11D), coefficient, &destination, &source);
-            let (wide_d, _) = wide_axpy::<Gf256Poly11dCfg>(coefficient, &destination, &source);
+            let (wide_d, _) = wide_axpy::<Poly11d>(coefficient, &destination, &source);
             assert_eq!(element_d, wide_d, "0x11D, coefficient {coefficient}");
         }
     }
@@ -238,8 +222,8 @@ fn a_zero_coefficient_leaves_the_destination_unchanged() {
         assert_eq!(lane, GF256_TABLE_LANE);
         assert_eq!(result, destination);
     }
-    let (wide_b, _) = wide_axpy::<Gf256Poly11bCfg>(0, &destination, &source);
-    let (wide_d, _) = wide_axpy::<Gf256Poly11dCfg>(0, &destination, &source);
+    let (wide_b, _) = wide_axpy::<Poly11b>(0, &destination, &source);
+    let (wide_d, _) = wide_axpy::<Poly11d>(0, &destination, &source);
     assert_eq!(wide_b, destination);
     assert_eq!(wide_d, destination);
 }
@@ -259,8 +243,8 @@ fn a_one_coefficient_reduces_the_operation_to_xor() {
         assert_eq!(lane, GF256_TABLE_LANE);
         assert_eq!(result, expected);
     }
-    let (wide_b, _) = wide_axpy::<Gf256Poly11bCfg>(1, &destination, &source);
-    let (wide_d, _) = wide_axpy::<Gf256Poly11dCfg>(1, &destination, &source);
+    let (wide_b, _) = wide_axpy::<Poly11b>(1, &destination, &source);
+    let (wide_d, _) = wide_axpy::<Poly11d>(1, &destination, &source);
     assert_eq!(wide_b, expected);
     assert_eq!(wide_d, expected);
 }
@@ -313,7 +297,7 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
     let destination = seeded_bytes(0x5eed_000d, 65);
     let source = seeded_bytes(0x5eed_000e, 65);
     let (_, element_lane) = element_axpy(&element_field(POLY_11D), 0x53, &destination, &source);
-    let (_, wide_lane) = wide_axpy::<Gf256Poly11dCfg>(0x53, &destination, &source);
+    let (_, wide_lane) = wide_axpy::<Poly11d>(0x53, &destination, &source);
     assert_eq!(element_lane, GF256_TABLE_LANE);
     assert_eq!(wide_lane, GF256_TABLE_LANE);
 }
@@ -522,12 +506,12 @@ fn the_force_switch_holds_every_caller_on_the_scalar_lane() {
 
     let (table_element, table_element_lane) =
         element_axpy(&element_field(POLY_11D), 0x53, &destination, &source);
-    let (table_wide, table_wide_lane) = wide_axpy::<Gf256Poly11dCfg>(0x53, &destination, &source);
+    let (table_wide, table_wide_lane) = wide_axpy::<Poly11d>(0x53, &destination, &source);
 
     let restore = force_scalar_gf256_table(true);
     let (scalar_element, scalar_element_lane) =
         element_axpy(&element_field(POLY_11D), 0x53, &destination, &source);
-    let (scalar_wide, scalar_wide_lane) = wide_axpy::<Gf256Poly11dCfg>(0x53, &destination, &source);
+    let (scalar_wide, scalar_wide_lane) = wide_axpy::<Poly11d>(0x53, &destination, &source);
     let was_forced = force_scalar_gf256_table(restore);
 
     let (released_element, released_element_lane) =
@@ -558,7 +542,7 @@ fn repeated_calls_on_one_polynomial_build_one_table() {
     let builds = gf256_table_builds();
     for coefficient in 0..=255u8 {
         let _ = element_axpy(&field, coefficient, &destination, &source);
-        let _ = wide_axpy::<Gf256Poly11dCfg>(coefficient, &destination, &source);
+        let _ = wide_axpy::<Poly11d>(coefficient, &destination, &source);
     }
     assert_eq!(gf256_table_builds(), builds);
 }

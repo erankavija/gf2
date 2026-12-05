@@ -3236,7 +3236,7 @@ fn resolve_range(bounds: impl RangeBounds<usize>, upper: usize) -> (usize, usize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gf2m::{Gf2mElement, Gf2mField};
+    use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
 
@@ -3273,13 +3273,7 @@ mod tests {
 
     /// The shapes exercise partial tiles and destinations reused across shapes.
     fn check_tiled_transposes() {
-        use crate::gf2m::{Gf256, Gf2mWideConfig};
-
-        struct Poly11d;
-        impl Gf2mWideConfig<1> for Poly11d {
-            const M: usize = 8;
-            const MODULUS: [u64; 1] = [0x1d];
-        }
+        use crate::gf2m::{Gf256, Poly11d};
 
         struct Wide;
         impl crate::gfpn::ConstQuotientConfig<6> for Wide {
@@ -4220,15 +4214,7 @@ mod tests {
 
     use crate::field::FiniteField;
 
-    // GF(2^8) with the AES reduction polynomial x^8 + x^4 + x^3 + x + 1
-    // (`@/citation/Nist2001`); `MODULUS` stores the low byte `0x1B`.
-    struct MatGf2m8AesCfg;
-    impl crate::gf2m::Gf2mWideConfig<1> for MatGf2m8AesCfg {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1B];
-        const NAME: &'static str = "MatGf2m8AesCfg";
-    }
-    type Gf2m8 = crate::gf2m::Gf2mWide<1, MatGf2m8AesCfg>;
+    type Gf2m8 = crate::gf2m::Gf2mWide<1, Poly11b>;
 
     /// Naive triple-loop gemm reference: every multiply is reduced
     /// immediately, bypassing the `Wide` accumulator.
