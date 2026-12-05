@@ -1470,9 +1470,9 @@ impl GemmSelectors {
     /// four register columns and packs one four-column right panel in
     /// 64-bit words. Byte packing fits eight times as many coefficients
     /// per L1d or L2 cache and accumulates the products in 32-bit sums.
-    /// As an indication on fraktaali (32 KiB L1d, 512 KiB L2), the packed
-    /// route was 3.4–3.9× faster for primes 7 and 251 at orders 64 and
-    /// 256 in a one-worker release build without SIMD dispatch (@/issue/d0c9e195).
+    /// An indication on fraktaali (32 KiB L1d, 512 KiB L2) favoured the
+    /// packed route for primes 7 and 251 at orders 64 and 256 in a
+    /// one-worker release build without SIMD dispatch (@/issue/d0c9e195).
     #[must_use]
     pub fn with_byte_prime_register_block(mut self, enabled: bool) -> Self {
         self.byte_prime_register_block = enabled;
