@@ -1079,7 +1079,10 @@ impl PleSelectors {
         })
     }
 
-    /// Returns the maximum recursive PLE panel width.
+    /// Returns the widest PLE column window the panel base takes directly.
+    ///
+    /// Wider windows up to the carrier's lane width walk in sub-panels of
+    /// this width; windows above the lane width split recursively.
     pub fn panel_base_max_cols(&self) -> usize {
         self.panel_base_max_cols
     }

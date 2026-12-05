@@ -2783,12 +2783,19 @@ fn gemm_axpy_into_view_threshold_tiled<
         scratch.clear();
         scratch.resize(m * n, zero.clone());
         if F::try_simd_gemm_classical(a_flat, b_t.data.as_slice(), m, k, n, scratch) {
-            for i in 0..m {
-                let row_start = i * n;
-                for j in 0..n {
-                    let prod = scratch[row_start + j].clone();
+            // The elimination update `α = −1, β = 1` subtracts without the
+            // two per-cell multiplications of the general form.
+            let one = beta.one_like();
+            let subtract = beta == one && alpha == -one;
+            for (i, products) in scratch.chunks_exact(n).enumerate() {
+                for (j, prod) in products.iter().enumerate() {
                     let c_old = out.get(i, j);
-                    out.set(i, j, alpha.clone() * prod + beta.clone() * c_old);
+                    let value = if subtract {
+                        c_old - prod.clone()
+                    } else {
+                        alpha.clone() * prod.clone() + beta.clone() * c_old
+                    };
+                    out.set(i, j, value);
                 }
             }
             O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
@@ -4831,6 +4838,52 @@ mod tests {
             "gemm_axpy_into_view_diag m={} k={} n={}",
             m, k, n
         );
+    }
+
+    /// Strided whole-GEMM updates with the elimination coefficients
+    /// `α = −1, β = 1` and with general coefficients agree with the naive
+    /// reference.
+    fn check_whole_gemm_axpy_strided<const P: u64>(m: usize, k: usize, n: usize, seed: u64) {
+        let a = random_fp_matrix::<P>(m + 2, k + 1, seed);
+        let b = random_fp_matrix::<P>(k + 1, n + 3, seed.wrapping_add(11));
+        let out0 = random_fp_matrix::<P>(m + 1, n + 2, seed.wrapping_add(23));
+        let a_view = a.submat(1..m + 1, 1..k + 1);
+        let b_view = b.submat(..k, 2..n + 2);
+        let (a_ref, b_ref) = (a_view.to_owned(), b_view.to_owned());
+        let one = Fp::<P>::new(1);
+        for (alpha, beta) in [(-one, one), (Fp::<P>::new(2), Fp::<P>::new(3))] {
+            let mut got = out0.clone();
+            reset_last_gemm_axpy_dispatch_route();
+            gemm_axpy_into_view(alpha, &a_view, &b_view, beta, got.submat_mut(1.., 2..));
+            assert_eq!(
+                last_gemm_axpy_dispatch_route(),
+                Some(GemmAxpyRoute::WholeGemm),
+                "P={P} m={m} k={k} n={n}"
+            );
+            let window = out0.submat(1.., 2..).to_owned();
+            let want = axpy_reference(alpha, &a_ref, &b_ref, beta, &window);
+            assert_eq!(
+                got.submat(1.., 2..).to_owned(),
+                want,
+                "P={P} m={m} k={k} n={n} alpha={alpha:?} beta={beta:?}"
+            );
+            assert_eq!(got.row(0), out0.row(0), "row outside the view changed");
+            for i in 1..=m {
+                assert_eq!(&got.row(i)[..2], &out0.row(i)[..2]);
+            }
+        }
+    }
+
+    #[test]
+    fn test_gemm_axpy_into_view_whole_gemm_subtract_and_general_coefficients() {
+        for &(m, k, n) in &[(1usize, 64, 65), (63, 64, 65), (65, 63, 64), (64, 65, 63)] {
+            check_whole_gemm_axpy_strided::<7>(m, k, n, 0x5B00 + (m * k + n) as u64);
+            check_whole_gemm_axpy_strided::<65521>(m, k, n, 0x5B01 + (m * k + n) as u64);
+        }
+        // `Fp<251>` reaches its f32 cascade from 512 output columns.
+        for &(m, k, n) in &[(1usize, 65, 513), (65, 64, 512), (63, 1, 575)] {
+            check_whole_gemm_axpy_strided::<251>(m, k, n, 0x5B02 + (m * k + n) as u64);
+        }
     }
 
     #[test]

@@ -469,9 +469,19 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
 }
 
 /// Conservative default for `ple.panel_base_max_cols()`: the widest column
-/// window the panel base handles directly before [`ple_in_place_window`]
-/// splits it into sub-panels.
-pub(crate) const PLE_PANEL_RECURSIVE_BASE: usize = 128;
+/// window the panel base handles directly, and the sub-panel width of the walk
+/// over windows up to the lane width. It is the narrower of the two lane
+/// kernels' L1d column blocks, [`gf2_kernels_simd::fp_small_panel::KC`] and
+/// [`gf2_kernels_simd::fp_medium_ple::KC_U16`], so one sub-panel fits either
+/// lane's block.
+pub(crate) const PLE_PANEL_RECURSIVE_BASE: usize = {
+    use gf2_kernels_simd::{fp_medium_ple::KC_U16, fp_small_panel::KC};
+    if KC < KC_U16 {
+        KC
+    } else {
+        KC_U16
+    }
+};
 
 /// The selected arm of the [`FieldMatrix::ple`] base-case dispatcher for one
 /// column window.
@@ -566,17 +576,17 @@ pub enum PlePanelRoute {
     /// kernel may still decline at run time, in which case the window falls
     /// through to the binary-halving split.
     PanelBase,
-    /// The column window is wider than the profile's panel base width and is
-    /// walked in narrow sub-panels — each at most that width, capped at the
-    /// resolved lane ceiling when an installed profile sets it lower — every
-    /// sub-panel dispatched to the panel base and followed by a wide trsm +
-    /// gemm update of the right tail.
+    /// The column window fits the lane's width but not the profile's panel
+    /// base width, and is walked in sub-panels of the panel base width, every
+    /// sub-panel dispatched to the panel base and followed by a trsm + gemm
+    /// update of the right tail.
     SubPanelRecursion,
     /// The column window is halved and driven by the recursive trsm + gemm
-    /// split: the carrier registers no panel kernel, or the window lies
-    /// between the resolved lane ceiling and the profile's panel base width
-    /// (too wide for one panel dispatch, not wide enough for the sub-panel
-    /// walk).
+    /// split: the carrier registers no panel kernel, or the window is wider
+    /// than the lane's width. Each halving doubles the inner dimension of the
+    /// window's Schur update, over which the update's per-cell operand gather
+    /// and write-back amortise; a walk keeps that dimension at the sub-panel
+    /// width.
     RecursiveSplit,
 }
 
@@ -598,12 +608,12 @@ fn ple_panel_route_resolved(
     let Some(lane_max_cols) = panel_lane_max_cols else {
         return PlePanelRoute::RecursiveSplit;
     };
-    if win > panel_base_max_cols {
-        PlePanelRoute::SubPanelRecursion
-    } else if win <= lane_max_cols {
-        PlePanelRoute::PanelBase
-    } else {
+    if win > lane_max_cols {
         PlePanelRoute::RecursiveSplit
+    } else if win > panel_base_max_cols {
+        PlePanelRoute::SubPanelRecursion
+    } else {
+        PlePanelRoute::PanelBase
     }
 }
 
@@ -702,14 +712,9 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
     let mut rank_total = 0usize;
 
     while col_cur < col_hi && rank_total < m {
-        // An installed profile may set the lane ceiling below the split
-        // width; a sub-panel honours both.
-        let sub_panel_cols = widths
-            .panel_lane_max_cols
-            .map_or(widths.panel_base_max_cols, |lane_max_cols| {
-                lane_max_cols.min(widths.panel_base_max_cols)
-            });
-        let sub_hi = (col_cur + sub_panel_cols).min(col_hi);
+        // The route admits the walk only below the lane width, so a sub-panel
+        // of the panel base width fits the lane.
+        let sub_hi = (col_cur + widths.panel_base_max_cols).min(col_hi);
 
         let pivot_cols_start = pivot_cols.len();
 
@@ -2833,14 +2838,26 @@ mod tests {
         let ple = active_tuning.ple();
         assert!(ple.panel_byte_lane_max_cols() >= ple.panel_base_max_cols());
         assert!(ple.panel_u16_lane_max_cols() >= ple.panel_base_max_cols());
-        for lane in [PlePanelLane::Byte, PlePanelLane::U16] {
+        for (lane, lane_max_cols) in [
+            (PlePanelLane::Byte, ple.panel_byte_lane_max_cols()),
+            (PlePanelLane::U16, ple.panel_u16_lane_max_cols()),
+        ] {
             assert_eq!(
                 ple_panel_route(Some(lane), ple.panel_base_max_cols()),
                 PlePanelRoute::PanelBase
             );
+            let above_base = if ple.panel_base_max_cols() < lane_max_cols {
+                PlePanelRoute::SubPanelRecursion
+            } else {
+                PlePanelRoute::RecursiveSplit
+            };
             assert_eq!(
                 ple_panel_route(Some(lane), ple.panel_base_max_cols() + 1),
-                PlePanelRoute::SubPanelRecursion
+                above_base
+            );
+            assert_eq!(
+                ple_panel_route(Some(lane), lane_max_cols + 1),
+                PlePanelRoute::RecursiveSplit
             );
         }
         for w in [
@@ -2851,9 +2868,8 @@ mod tests {
         ] {
             assert_eq!(ple_panel_route(None, w), PlePanelRoute::RecursiveSplit);
         }
-        // Per-lane width boundaries are covered by the installed-profile
-        // binaries `tests/tuning_profile_ple_*_install*.rs`, because the
-        // conservative panel base width is narrower than either lane width.
+        // Installed lane widths are covered by the installed-profile binaries
+        // `tests/tuning_profile_ple_*_install*.rs`.
 
         // On an AVX2 host with the `simd` feature the lane is `Byte` for
         // P <= 251 and `U16` for 252 <= P < 65536.
@@ -4205,6 +4221,73 @@ mod tests {
             ple_panel_route(Some(PlePanelLane::Byte), PLE_PANEL_RECURSIVE_BASE + 1),
             PlePanelRoute::SubPanelRecursion
         );
+    }
+
+    #[test]
+    fn test_ple_panel_route_splits_windows_wider_than_the_lane() {
+        // (panel base width, lane width, window, route)
+        let cases = [
+            (128, Some(256), 128, PlePanelRoute::PanelBase),
+            (128, Some(256), 129, PlePanelRoute::SubPanelRecursion),
+            (128, Some(256), 256, PlePanelRoute::SubPanelRecursion),
+            (128, Some(256), 257, PlePanelRoute::RecursiveSplit),
+            (128, Some(256), 4096, PlePanelRoute::RecursiveSplit),
+            (128, Some(128), 128, PlePanelRoute::PanelBase),
+            (128, Some(128), 129, PlePanelRoute::RecursiveSplit),
+            (32, Some(16), 16, PlePanelRoute::PanelBase),
+            (32, Some(16), 17, PlePanelRoute::RecursiveSplit),
+            (32, Some(16), 33, PlePanelRoute::RecursiveSplit),
+            (usize::MAX, Some(256), 256, PlePanelRoute::PanelBase),
+            (
+                usize::MAX,
+                Some(256),
+                usize::MAX,
+                PlePanelRoute::RecursiveSplit,
+            ),
+            (128, None, 64, PlePanelRoute::RecursiveSplit),
+        ];
+        for (base, lane, win, route) in cases {
+            assert_eq!(
+                ple_panel_route_resolved(base, lane, win),
+                route,
+                "base={base} lane={lane:?} win={win}"
+            );
+        }
+    }
+
+    /// Full-rank and rank-deficient PLE on windows at the lane-width split
+    /// boundary equals the column-by-column oracle.
+    fn lane_split_boundary_sweep_fp<const P: u64>(lane_max_cols: usize) {
+        for d in [0usize, 1, 63, 64, 65] {
+            for n in [lane_max_cols + d, 2 * lane_max_cols + d] {
+                for m in [1usize, 63, 64, 65, lane_max_cols + 1] {
+                    let seed = (P << 32) ^ ((m as u64) << 16) ^ n as u64;
+                    let full = random_fp::<P>(m, n, seed);
+                    let deficient =
+                        random_fp_rank_deficient::<P>(m, n, m.min(n).div_ceil(2), seed ^ 0xD5);
+                    for a in [full, deficient] {
+                        assert_eq!(a.ple(), ple_scalar_oracle(&a), "P={P} m={m} n={n}");
+                    }
+                }
+            }
+        }
+        let empty = random_fp::<P>(0, lane_max_cols + 1, 0);
+        assert_eq!(empty.ple(), ple_scalar_oracle(&empty));
+    }
+
+    #[test]
+    fn test_ple_lane_split_boundary_matches_oracle_fp7() {
+        lane_split_boundary_sweep_fp::<7>(tuning::active().ple().panel_byte_lane_max_cols());
+    }
+
+    #[test]
+    fn test_ple_lane_split_boundary_matches_oracle_fp251() {
+        lane_split_boundary_sweep_fp::<251>(tuning::active().ple().panel_byte_lane_max_cols());
+    }
+
+    #[test]
+    fn test_ple_lane_split_boundary_matches_oracle_fp65521() {
+        lane_split_boundary_sweep_fp::<65521>(tuning::active().ple().panel_u16_lane_max_cols());
     }
 
     #[test]

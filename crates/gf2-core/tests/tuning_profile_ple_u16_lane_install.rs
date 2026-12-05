@@ -54,8 +54,8 @@ support::fresh_tuning_test!(installed_u16_lane_width_bounds_the_u16_lane_panel_w
     );
     assert_eq!(
         ple_panel_route(Some(PlePanelLane::U16), panel_base + 1),
-        PlePanelRoute::SubPanelRecursion,
-        "the panel base width still opens the sub-panel walk above it"
+        PlePanelRoute::RecursiveSplit,
+        "a lane narrower than the panel base width leaves no window for the sub-panel walk"
     );
 
     let byte = ple.panel_byte_lane_max_cols();

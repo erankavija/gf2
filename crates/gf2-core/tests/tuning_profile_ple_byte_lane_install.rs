@@ -59,8 +59,8 @@ support::fresh_tuning_test!(
         );
         assert_eq!(
             ple_panel_route(Some(PlePanelLane::Byte), panel_base + 1),
-            PlePanelRoute::SubPanelRecursion,
-            "the panel base width still opens the sub-panel walk above it"
+            PlePanelRoute::RecursiveSplit,
+            "a lane narrower than the panel base width leaves no window for the sub-panel walk"
         );
 
         let u16_width = ple.panel_u16_lane_max_cols();
@@ -98,11 +98,11 @@ support::fresh_tuning_test!(
             "above the installed width the halving split takes the window on every host"
         );
 
-        // 256 columns exceeds the conservative sub-panel split width (128), so the
-        // recursive splitter runs; the recorder observes the widest window the
-        // panel kernel actually received. Output equality cannot show this — a
-        // splitter slicing at the split width alone would still produce correct
-        // results while bypassing the installed 64-column lane ceiling.
+        // 256 columns exceeds the installed lane width, so the recursive
+        // splitter runs; the recorder observes the widest window the panel
+        // kernel actually received. Output equality cannot show this — a
+        // splitter slicing at the panel base width alone would still produce
+        // correct results while bypassing the installed 64-column lane ceiling.
         reset_max_effective_panel_dispatch_cols();
         let a = random_fp::<251>(96, 256, 0xB702);
         let (p, l, e, rank) = a.ple();
