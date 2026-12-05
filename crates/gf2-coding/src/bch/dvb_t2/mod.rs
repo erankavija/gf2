@@ -97,13 +97,22 @@ pub fn dvb_t2_bch_code(frame_size: FrameSize, rate: CodeRate) -> Result<DvbT2Bch
 /// Build one with [`DvbT2BchDecoder::workspace`] and pass the same value to
 /// these calls: the mother-length word and the mother decoder's own buffers
 /// are sized here, so these per-word paths reach no allocator.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DvbT2DecodeWorkspace {
     /// The mother-length word, in the mother's layout, the canonical decoder
     /// runs on.
     word: BitVec,
     /// The canonical decoder's own scratch.
     inner: BchDecodeWorkspace,
+}
+
+impl std::fmt::Debug for DvbT2DecodeWorkspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2DecodeWorkspace")
+            .field("word_len", &self.word.len())
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The DVB-T2 outer BCH decoder.

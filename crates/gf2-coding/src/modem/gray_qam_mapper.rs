@@ -7,7 +7,7 @@ use super::{BatchMapper, DefaultScalar, ModemScalar, ModemSpec, ModemView};
 ///
 /// Splits each MSB-first label into I and Q half-labels and indexes a
 /// cached Gray-PAM level table once per axis.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GrayQamMapper<S: ModemScalar> {
     spec: ModemSpec<S>,
     /// Cached Gray-PAM-label → post-normalization level lookup.
@@ -23,6 +23,15 @@ pub struct GrayQamMapper<S: ModemScalar> {
     mask_half: u16,
     /// `true` iff this mapper was built from the BPSK preset.
     is_bpsk: bool,
+}
+
+impl<S: ModemScalar> std::fmt::Debug for GrayQamMapper<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrayQamMapper")
+            .field("spec", &self.spec)
+            .field("is_bpsk", &self.is_bpsk)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GrayQamMapper<DefaultScalar> {

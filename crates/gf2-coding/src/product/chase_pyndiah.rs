@@ -63,6 +63,16 @@ pub struct ChasePyndiahDecoder<C: ProductComponent> {
     product_code: ProductCode<C>,
 }
 
+impl<C: ProductComponent> std::fmt::Debug for ChasePyndiahDecoder<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChasePyndiahDecoder")
+            .field("n", &self.n)
+            .field("k", &self.k)
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
     /// Creates a Chase-Pyndiah decoder for the given component code.
     ///

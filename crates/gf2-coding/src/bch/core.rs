@@ -69,7 +69,7 @@ impl BchDecodeOutcome {
 /// carries a fingerprint of the code it was built for, and the decoder
 /// rejects a foreign workspace with a typed error even when its buffer
 /// lengths happen to match.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BchDecodeWorkspace<V: UintExt = u64> {
     /// Fingerprint of the producing decoder's code, checked on every decode.
     fingerprint: CodeFingerprint,
@@ -85,6 +85,15 @@ pub struct BchDecodeWorkspace<V: UintExt = u64> {
     chien: Vec<Gf2mElement_<V>>,
     /// Ascending error positions of the last candidate correction.
     positions: Vec<usize>,
+}
+
+impl<V: UintExt> std::fmt::Debug for BchDecodeWorkspace<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BchDecodeWorkspace")
+            .field("syndromes", &self.syndromes.len())
+            .field("locator", &self.locator.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A bounded-distance decoder for a canonical binary BCH code.
@@ -158,7 +167,7 @@ pub struct BchDecodeWorkspace<V: UintExt = u64> {
 /// assert!(report.error_positions().is_empty());
 /// # Ok::<(), gf2_coding::bch::error::BchError>(())
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BinaryBchDecoder<'code, V: UintExt = u64> {
     code: &'code BinaryBchCode<V>,
     /// Evaluation points `β^e`, the witnessed consecutive run first.
@@ -171,6 +180,16 @@ pub struct BinaryBchDecoder<'code, V: UintExt = u64> {
     inverse_root_powers: Box<[Gf2mElement_<V>]>,
     zero: Gf2mElement_<V>,
     one: Gf2mElement_<V>,
+}
+
+impl<V: UintExt> std::fmt::Debug for BinaryBchDecoder<'_, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BinaryBchDecoder")
+            .field("code", &self.code)
+            .field("run_length", &self.run_length)
+            .field("radius", &self.radius)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Structured evidence from one [`BinaryBchDecoder::decode`].

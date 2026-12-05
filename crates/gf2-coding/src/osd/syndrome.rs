@@ -34,10 +34,20 @@ use super::{
 /// [`super::OsdTermination::InconsistentTransform`], and a zero candidate cap.
 /// A rank-deficient `H` with a consistent syndrome stays searchable: rank `r`
 /// leaves `n - r` free coordinates, which carry the whole coset search.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SyndromeOsdCorrector {
     parity_check: BitMatrix,
     config: OsdConfig,
+}
+
+impl std::fmt::Debug for SyndromeOsdCorrector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyndromeOsdCorrector")
+            .field("rows", &self.parity_check.rows())
+            .field("cols", &self.parity_check.cols())
+            .field("config", &self.config)
+            .finish()
+    }
 }
 
 impl SyndromeOsdCorrector {

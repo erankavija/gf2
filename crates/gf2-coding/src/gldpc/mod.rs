@@ -12,7 +12,7 @@ use gf2_core::sparse::SpBitMatrixDual;
 use gf2_core::{BitMatrix, BitVec};
 
 /// An `(n_c, k_c)` BCH component code used at GLDPC check nodes.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BchComponentCode {
     n_c: usize,
     k_c: usize,
@@ -22,6 +22,17 @@ pub struct BchComponentCode {
     h_rows: Vec<Vec<usize>>,
     /// Number of parity checks (n_c - k_c).
     num_checks: usize,
+}
+
+impl std::fmt::Debug for BchComponentCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BchComponentCode")
+            .field("n_c", &self.n_c)
+            .field("k_c", &self.k_c)
+            .field("t", &self.t)
+            .field("num_checks", &self.num_checks)
+            .finish()
+    }
 }
 
 impl BchComponentCode {
@@ -242,7 +253,7 @@ pub fn extended_bch_component(n_bch: usize, k_bch: usize, t_bch: usize) -> BchCo
 /// ```
 ///
 /// where `I^i` is the `n_c x n_c` identity matrix right-rotated by `i` positions.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct QcGldpcCode {
     component: BchComponentCode,
     n: usize,
@@ -257,6 +268,17 @@ pub struct QcGldpcCode {
     /// Non-pivot column indices from RREF, used as systematic (information) positions.
     systematic_positions: Vec<usize>,
     cached_generator: std::sync::Arc<std::sync::Mutex<Option<gf2_core::BitMatrix>>>,
+}
+
+impl std::fmt::Debug for QcGldpcCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QcGldpcCode")
+            .field("component", &self.component)
+            .field("n", &self.n)
+            .field("k", &self.k)
+            .field("num_check_nodes", &self.num_check_nodes)
+            .finish()
+    }
 }
 
 impl QcGldpcCode {

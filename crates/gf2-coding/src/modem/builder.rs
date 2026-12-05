@@ -49,7 +49,7 @@ fn default_analysis_slice(bits_per_symbol: u8) -> &'static [BitChannelAnalysis] 
 ///     .build();
 /// assert_eq!(spec.num_symbols(), 2);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ModemSpecBuilder<S: ModemScalar> {
     bits_per_symbol: Option<u8>,
     points: Option<Vec<SymbolPoint<S>>>,
@@ -57,6 +57,17 @@ pub struct ModemSpecBuilder<S: ModemScalar> {
     bit_channels: Option<Vec<BitChannelSemantics>>,
     normalization: Normalization<S>,
     capabilities: Option<ModemCapabilities>,
+}
+
+impl<S: ModemScalar> std::fmt::Debug for ModemSpecBuilder<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModemSpecBuilder")
+            .field("bits_per_symbol", &self.bits_per_symbol)
+            .field("num_points", &self.points.as_ref().map(Vec::len))
+            .field("normalization", &self.normalization)
+            .field("capabilities", &self.capabilities)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S: ModemScalar> ModemSpecBuilder<S> {

@@ -36,7 +36,7 @@ use gf2_core::SpBitMatrixDual;
 /// let edges: Vec<u32> = slots.map(|slot| layout.var_edge_to_check_edge()[slot]).collect();
 /// assert_eq!(edges, vec![1, 2]);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EdgeLayout {
     n: usize,
     m: usize,
@@ -51,6 +51,17 @@ pub struct EdgeLayout {
     /// The variable-major slot of each canonical edge.
     check_edge_to_var_edge: Vec<u32>,
     max_check_degree: usize,
+}
+
+impl std::fmt::Debug for EdgeLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EdgeLayout")
+            .field("n", &self.n)
+            .field("m", &self.m)
+            .field("edges", &self.check_edge_var.len())
+            .field("max_check_degree", &self.max_check_degree)
+            .finish()
+    }
 }
 
 impl EdgeLayout {

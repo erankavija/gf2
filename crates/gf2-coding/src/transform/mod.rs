@@ -812,6 +812,15 @@ pub struct ShortenedEncodeWorkspace<C: BatchEncoder> {
     staging: ShortenedStaging<C>,
 }
 
+impl<C: BatchEncoder> fmt::Debug for ShortenedEncodeWorkspace<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShortenedEncodeWorkspace")
+            .field("mother_k", &self.mother_k)
+            .field("mother_n", &self.mother_n)
+            .finish_non_exhaustive()
+    }
+}
+
 enum ShortenedStaging<C: BatchEncoder> {
     RankDerived {
         k: usize,

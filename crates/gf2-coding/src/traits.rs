@@ -1665,6 +1665,17 @@ pub struct ErasedBlockCode {
     inner: Arc<dyn ErasedCodeVtable>,
 }
 
+impl fmt::Debug for ErasedBlockCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedBlockCode")
+            .field("field_id", self.field_id())
+            .field("representation", &self.symbol_representation())
+            .field("k", &self.k())
+            .field("n", &self.n())
+            .finish_non_exhaustive()
+    }
+}
+
 impl ErasedBlockCode {
     /// Wraps a fully constructed static block code.
     pub fn new<C>(code: C) -> Self
@@ -1737,6 +1748,14 @@ pub struct ErasedBlockEncoder {
     inner: Arc<dyn ErasedEncoderVtable>,
 }
 
+impl fmt::Debug for ErasedBlockEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedBlockEncoder")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ErasedBlockEncoder {
     /// Wraps a fully constructed static encoder.
     pub fn new<C>(encoder: C) -> Self
@@ -1799,6 +1818,14 @@ where
 pub struct ErasedGeneratorMatrixAccess {
     code: ErasedBlockCode,
     inner: Arc<dyn ErasedGeneratorVtable>,
+}
+
+impl fmt::Debug for ErasedGeneratorMatrixAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedGeneratorMatrixAccess")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ErasedGeneratorMatrixAccess {
@@ -1864,6 +1891,14 @@ where
 pub struct ErasedParityCheckMatrixAccess {
     code: ErasedBlockCode,
     inner: Arc<dyn ErasedParityVtable>,
+}
+
+impl fmt::Debug for ErasedParityCheckMatrixAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedParityCheckMatrixAccess")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ErasedParityCheckMatrixAccess {

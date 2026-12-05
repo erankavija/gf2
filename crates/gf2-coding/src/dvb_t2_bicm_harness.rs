@@ -75,6 +75,7 @@ pub fn mod_str(m: DvbT2Modulation) -> &'static str {
 
 /// [`BlockEncoder`] adapter for [`DvbT2Concat`]: `k` is the BBFRAME length
 /// `k_bch` and `n` the FECFRAME length `n_ldpc`.
+#[derive(Debug)]
 pub struct BicmFecEncoder {
     /// The BCH and LDPC codec whose `encode` and frame lengths the adapter exposes.
     pub concat: DvbT2Concat,
@@ -128,6 +129,7 @@ impl CanonicalBlockCode for BicmFecEncoder {
 /// demultiplex and map ([`DvbT2CellMapper`]), per-axis AWGN, soft demap and
 /// multiplex, bit deinterleave. Es/N0 follows from `eb_n0_db` and the code
 /// rate through [`ebn0_to_esn0`].
+#[derive(Debug)]
 pub struct BicmAwgnChannel {
     /// Interleaves the coded bits before mapping and deinterleaves the LLRs after demapping.
     pub interleaver: DvbT2BitInterleaver,

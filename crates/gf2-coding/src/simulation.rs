@@ -479,6 +479,7 @@ pub trait ChannelModel {
 /// # Panics
 ///
 /// [`ChannelModel::transmit_and_demodulate`] panics if `rate` is not in `(0, 1]`.
+#[derive(Debug)]
 pub struct BpskAwgnChannel;
 
 /// Process-wide BPSK reference mapper shared by every frame.
@@ -1088,6 +1089,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
 }
 
 /// Entry points for uncoded and coded Monte Carlo sweeps.
+#[derive(Debug)]
 pub struct SimulationRunner;
 
 impl SimulationRunner {

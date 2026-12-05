@@ -11,6 +11,14 @@ pub struct ReferenceMapper<S: ModemScalar> {
     bits_per_symbol: u8,
 }
 
+impl<S: ModemScalar> std::fmt::Debug for ReferenceMapper<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReferenceMapper")
+            .field("spec", &self.spec)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S: ModemScalar> ReferenceMapper<S> {
     /// Takes ownership of a validated [`ModemSpec`] and precomputes the
     /// label → point lookup table.

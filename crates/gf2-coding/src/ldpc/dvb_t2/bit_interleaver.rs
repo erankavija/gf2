@@ -177,7 +177,7 @@ impl InterleaverConfig {
 /// Both stages are composed into one precomputed permutation table, so
 /// `interleave`, `deinterleave` and `deinterleave_llrs` run in O(N) with
 /// N = Nc · Nr.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DvbT2BitInterleaver {
     config: InterleaverConfig,
     /// Forward permutation: `forward[i]` is the output index for input
@@ -186,6 +186,15 @@ pub struct DvbT2BitInterleaver {
     /// Inverse permutation: `inverse[j]` is the input index for output
     /// bit `j`.  Size = Nc × Nr.
     inverse: Vec<usize>,
+}
+
+impl std::fmt::Debug for DvbT2BitInterleaver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2BitInterleaver")
+            .field("config", &self.config)
+            .field("len", &self.forward.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl DvbT2BitInterleaver {

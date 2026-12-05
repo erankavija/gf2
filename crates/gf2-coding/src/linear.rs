@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 /// A binary linear [n, k] block code with generator matrix G (k × n) and an
 /// optional parity-check matrix H.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LinearBlockCode {
     /// Generator matrix G (k × n)
     g: BitMatrix,
@@ -18,6 +18,15 @@ pub struct LinearBlockCode {
     k: usize,
     n: usize,
     systematic_positions: Vec<usize>,
+}
+
+impl std::fmt::Debug for LinearBlockCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinearBlockCode")
+            .field("n", &self.n)
+            .field("k", &self.k)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LinearBlockCode {
@@ -354,11 +363,20 @@ impl block::ParityCheckMatrixAccess for LinearBlockCode {
 /// Hard-decision decoder that corrects single-bit errors through a
 /// syndrome-to-error-pattern table; a received word with any other syndrome
 /// is left uncorrected.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[allow(clippy::mutable_key_type)] // BitVec interior mutability doesn't affect Hash/Eq
 pub struct SyndromeTableDecoder {
     code: LinearBlockCode,
     syndrome_table: HashMap<BitVec, BitVec>,
+}
+
+impl std::fmt::Debug for SyndromeTableDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyndromeTableDecoder")
+            .field("code", &self.code)
+            .field("entries", &self.syndrome_table.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SyndromeTableDecoder {

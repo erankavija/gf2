@@ -29,6 +29,7 @@ pub struct SisoResult {
 
 /// Soft-Output GRAND (SOGRAND) decoder: an [`OrbGrand`] list decoder plus the
 /// per-bit APP and extrinsic LLR computation.
+#[derive(Debug)]
 pub struct SoGrand {
     decoder: OrbGrand,
 }

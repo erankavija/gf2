@@ -420,6 +420,20 @@ pub struct PatternEnumerator {
     cancellation_requested: bool,
 }
 
+impl std::fmt::Debug for PatternEnumerator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PatternEnumerator")
+            .field("dimension", &self.dimension)
+            .field("max_weight", &self.max_weight)
+            .field("theoretical_candidates", &self.theoretical_candidates)
+            .field("candidate_cap", &self.candidate_cap)
+            .field("generated", &self.generated)
+            .field("tested", &self.tested)
+            .field("termination", &self.termination)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PatternEnumerator {
     /// Creates a streaming source for an information set of `dimension` bits,
     /// or an error when the uncapped candidate bound overflows `usize`, with

@@ -74,6 +74,14 @@ pub struct DvbT2ConcatBatchDecoder {
     codewords: Vec<BitVec>,
 }
 
+impl std::fmt::Debug for DvbT2ConcatBatchDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2ConcatBatchDecoder")
+            .field("ldpc", &self.ldpc)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DvbT2ConcatBatchDecoder {
     /// Builds the batch decoder of `codec` with the decode selectors of the
     /// process-wide coding tuning section ([`tuning::active`]), read once

@@ -99,10 +99,18 @@ fn gpu_batch_or_cpu(
 ///
 /// Product decoding needs a borrowed parity-check matrix, so this adapter
 /// materializes the [`ParityCheckMatrixAccess`] result of [`Extended`] once.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExtendedBchComponent {
     code: Extended<BinaryBchCode>,
     parity_check: BitMatrix,
+}
+
+impl std::fmt::Debug for ExtendedBchComponent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtendedBchComponent")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ExtendedBchComponent {
@@ -672,6 +680,16 @@ pub struct TurboDecoder<C: ProductComponent> {
     config: TurboDecoderConfig,
     siso: SisoEngine,
     product_code: ProductCode<C>,
+}
+
+impl<C: ProductComponent> std::fmt::Debug for TurboDecoder<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurboDecoder")
+            .field("component_n", &self.product_code.comp_n)
+            .field("component_k", &self.product_code.comp_k)
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<C: ProductComponent + Clone> TurboDecoder<C> {

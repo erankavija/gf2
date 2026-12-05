@@ -70,6 +70,18 @@ pub struct PooledBatchDecoder<D> {
     task_frames: usize,
 }
 
+impl<D> std::fmt::Debug for PooledBatchDecoder<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PooledBatchDecoder")
+            .field("workers", &self.decoders.len())
+            .field("frame_len", &self.frame_len)
+            .field("decoded_len", &self.decoded_len)
+            .field("granularity", &self.granularity)
+            .field("task_frames", &self.task_frames)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<D: BatchSoftDecoder + Send> PooledBatchDecoder<D> {
     /// Builds the pool with the decode selectors of the process-wide coding
     /// tuning section; see [`with_selectors`](Self::with_selectors).

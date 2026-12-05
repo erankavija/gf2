@@ -124,6 +124,18 @@ pub struct DvbT2Concat {
     max_ldpc_iterations: usize,
 }
 
+impl std::fmt::Debug for DvbT2Concat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2Concat")
+            .field("k_bch", &self.k_bch)
+            .field("k_ldpc", &self.k_ldpc)
+            .field("n_ldpc", &self.n_ldpc)
+            .field("decoder_config", &self.decoder_config)
+            .field("max_ldpc_iterations", &self.max_ldpc_iterations)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DvbT2Concat {
     /// Construct a DVB-T2 concatenated codec.
     ///

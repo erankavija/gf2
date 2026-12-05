@@ -21,11 +21,22 @@ use super::{
 /// bound use the matrix rank, and the decoded bits are the preimage obtained
 /// by setting the unused reduced-row coefficients to zero before applying the
 /// elimination row transform.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GeneratorMatrixOsdDecoder<C> {
     code: C,
     generator: BitMatrix,
     config: OsdConfig,
+}
+
+impl<C: std::fmt::Debug> std::fmt::Debug for GeneratorMatrixOsdDecoder<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratorMatrixOsdDecoder")
+            .field("code", &self.code)
+            .field("rows", &self.generator.rows())
+            .field("cols", &self.generator.cols())
+            .field("config", &self.config)
+            .finish()
+    }
 }
 
 /// A generator-matrix OSD decision together with the shared engine outcome.

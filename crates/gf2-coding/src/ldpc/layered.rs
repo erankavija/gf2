@@ -573,6 +573,7 @@ impl Schedule {
 ///
 /// Its quality measure is frame error rate; its decisions are not those of
 /// the flooding [`super::LdpcDecoder`] frame for frame.
+#[derive(Clone)]
 pub struct LayeredDecoder {
     schedule: Schedule,
     config: LayeredConfig,
@@ -592,6 +593,18 @@ pub struct LayeredDecoder {
     hard: Vec<u8>,
     parity: Vec<u8>,
     last_iterations: usize,
+}
+
+impl std::fmt::Debug for LayeredDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayeredDecoder")
+            .field("n", &self.schedule.n)
+            .field("layers", &self.schedule.layers.len())
+            .field("config", &self.config)
+            .field("backend", &self.backend)
+            .field("last_iterations", &self.last_iterations)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LayeredDecoder {

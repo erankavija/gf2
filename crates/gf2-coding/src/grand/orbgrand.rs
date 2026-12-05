@@ -210,6 +210,17 @@ pub struct OrbGrand {
     config: OrbGrandConfig,
 }
 
+impl std::fmt::Debug for OrbGrand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrbGrand")
+            .field("n", &self.n)
+            .field("n_minus_k", &self.n_minus_k)
+            .field("edges", &self.h_sparse.nnz())
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
 impl OrbGrand {
     /// Creates a decoder from the `(n − k) × n` parity-check matrix `h`.
     ///

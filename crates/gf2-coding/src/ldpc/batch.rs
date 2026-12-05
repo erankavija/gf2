@@ -150,6 +150,19 @@ pub struct LdpcBatchDecoder {
     hard: Vec<u8>,
 }
 
+impl std::fmt::Debug for LdpcBatchDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LdpcBatchDecoder")
+            .field("single", &self.single)
+            .field("config", &self.config)
+            .field("max_iterations", &self.max_iterations)
+            .field("lane_backend", &self.lane_backend)
+            .field("qc", &self.qc)
+            .field("last_wave_route", &self.last_wave_route)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The decoder of the QC route when some wave can take it.
 fn select_qc(
     code: &LdpcCode,

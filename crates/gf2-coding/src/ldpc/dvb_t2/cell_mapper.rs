@@ -86,11 +86,20 @@ fn demux_row(modcod: DvbT2Modcod) -> &'static [u8] {
 /// consecutive cell words of `η_mod = Nsubstreams / 2` bits each. Cell words
 /// are stored flat: bit `y_{e,q}` sits at index `q · η_mod + e`, so `b_{e,do}`
 /// sits at `do · Nsubstreams + e`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DvbT2CellDemux {
     row: &'static [u8],
     frame_bits: usize,
     bits_per_cell: usize,
+}
+
+impl std::fmt::Debug for DvbT2CellDemux {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2CellDemux")
+            .field("frame_bits", &self.frame_bits)
+            .field("bits_per_cell", &self.bits_per_cell)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DvbT2CellDemux {
@@ -190,6 +199,14 @@ pub struct DvbT2CellMapper {
     label_src: Vec<u32>,
     mapper: GrayQamMapper<f32>,
     demapper: FastGrayQamDemapper<f32>,
+}
+
+impl std::fmt::Debug for DvbT2CellMapper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2CellMapper")
+            .field("demux", &self.demux)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DvbT2CellMapper {

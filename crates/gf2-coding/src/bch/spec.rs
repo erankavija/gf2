@@ -317,7 +317,7 @@ impl BchDistanceBound {
 /// A value of this type is always the result of a completed
 /// [`construct`](Self::construct), so its stored parameters are mutually
 /// consistent by construction; no accessor accepts a replacement value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BchCode<X, S, M>
 where
     X: FieldExtension,
@@ -342,6 +342,22 @@ where
     distance_bound: BchDistanceBound,
     correction_radius: usize,
     representation: PhantomData<fn() -> (S, M)>,
+}
+
+impl<X, S, M> std::fmt::Debug for BchCode<X, S, M>
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BchCode")
+            .field("length", &self.length)
+            .field("dimension", &self.dimension)
+            .field("distance_bound", &self.distance_bound)
+            .field("correction_radius", &self.correction_radius)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A BCH code in the field-generic reference representation.

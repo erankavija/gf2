@@ -291,7 +291,7 @@ pub enum ReprocessedColumns {
 ///
 /// Building one basis costs a single ordered elimination; reprocessing reuses
 /// it for every candidate.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct MostReliableBasis {
     elimination: OrderedEliminationResult,
     preference: ColumnPreference,
@@ -301,6 +301,17 @@ pub struct MostReliableBasis {
     consistent: bool,
     reference: BitVec,
     magnitudes: Vec<f32>,
+}
+
+impl std::fmt::Debug for MostReliableBasis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MostReliableBasis")
+            .field("preference", &self.preference)
+            .field("consistent", &self.consistent)
+            .field("free_cols", &self.free_cols.len())
+            .field("len", &self.preference_order.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MostReliableBasis {
