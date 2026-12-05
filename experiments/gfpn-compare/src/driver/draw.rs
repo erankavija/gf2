@@ -3,7 +3,7 @@ use crate::offgrid_config::FieldConfig;
 use crate::offgrid_modulus;
 use crate::Field;
 use gf2_core::bench_seed::{derive_seed, splitmix64};
-use gf2_core::field::{BaseValidationError, ModulusSelectionError};
+use gf2_core::field::{FieldError, RuntimePrime};
 
 #[derive(Clone, Copy, Serialize)]
 struct Stratum {
@@ -73,18 +73,15 @@ impl Stratum {
             if excluded.contains(&(p, degree)) || (self.tower && p % 6 != 1) {
                 continue;
             }
-            let modulus = match offgrid_modulus::select(p, if self.tower { 1 } else { degree }) {
-                Ok(modulus) => modulus,
-                Err(ModulusSelectionError::InvalidBase {
-                    reason: BaseValidationError::CompositeCharacteristic,
-                    ..
-                }) => continue,
+            let base = match RuntimePrime::new(p, 0) {
+                Ok(base) => base,
+                Err(FieldError::CompositeCharacteristic { .. }) => continue,
                 Err(error) => return Err(error.into()),
             };
             let modulus = if self.tower {
-                offgrid_modulus::tower(p)?.ok_or("no binomial for tower draw")?
+                offgrid_modulus::tower(base)?.ok_or("no binomial for tower draw")?
             } else {
-                modulus
+                offgrid_modulus::select(base, degree)?
             };
             return Ok(FieldConfig {
                 p,
@@ -140,6 +137,23 @@ fn direct_flint(arm: &ArmConfig) -> bool {
         .any(|args| args[0] == "--repr" && matches!(args[1].as_str(), "nmod" | "fq"))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum StratumCapability {
+    Guaranteed,
+    Unknown,
+}
+
+impl StratumCapability {
+    fn for_arm(arm: &ArmConfig) -> Self {
+        if direct_flint(arm) {
+            Self::Guaranteed
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
 struct Probe {
     scratch: verify::Scratch,
     cpus: String,
@@ -158,7 +172,7 @@ impl Probe {
         })
     }
 
-    fn field(&self, field: &FieldConfig, arms: &[ArmConfig]) -> Result<Vec<Check>> {
+    fn field(&self, field: &FieldConfig) -> Result<Vec<Check>> {
         use crate::protocol::write_words;
         let dir = &self.scratch.0;
         let out = dir.join("out");
@@ -185,14 +199,9 @@ impl Probe {
         });
         self.variants
             .iter()
-            .zip(arms)
-            .map(|(variant, arm)| {
+            .map(|variant| {
                 if let Some(reason) = &variant.unavailable {
-                    return Ok(if direct_flint(arm) {
-                        Check::Eligible
-                    } else {
-                        Check::ineligible(reason)
-                    });
+                    return Ok(Check::ineligible(reason));
                 }
                 let mut ineligible = Vec::new();
                 for (id, fixture) in &cases {
@@ -230,7 +239,7 @@ pub(super) fn main(args: &[String]) -> Result<()> {
     for (stratum, field) in candidates(seed)? {
         let checks = probe
             .as_ref()
-            .map(|probe| probe.field(&field, &arms))
+            .map(|probe| probe.field(&field))
             .transpose()?;
         if list {
             for (arm, outcome) in arms
@@ -241,7 +250,11 @@ pub(super) fn main(args: &[String]) -> Result<()> {
                 println!(
                     "{}",
                     serde_json::json!({
-                        "stratum": stratum, "field": field, "arm": arm.name, "outcome": outcome
+                        "stratum": stratum,
+                        "capability": StratumCapability::for_arm(arm),
+                        "field": field,
+                        "arm": arm.name,
+                        "outcome": outcome
                     })
                 );
             }

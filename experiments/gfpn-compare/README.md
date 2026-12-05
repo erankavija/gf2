@@ -254,8 +254,11 @@ each degree range per width. It also draws one field from each binary range
 and one byte-prime tower. The existing presentations are excluded. The
 limb-based FLINT arms support the full draw domain, so generating a
 configuration works without an installed reference. Add `--list` after the
-seed to check each reference on each stratum's drawn field using one-core
-order-one workloads and the same eligibility replies as `verify`.
+seed to list each reference's capability and sampled-field eligibility per
+stratum. A `guaranteed` capability covers every field in the stratum. The
+listing reports `unknown` when it lacks a stratum-wide guarantee. Sample
+eligibility uses one-core order-one workloads and the same eligibility replies
+as `verify`. Both report missing executables as `ineligible` with reason `absent`.
 
 ```sh
 target/release/gfpn-compare draw --seed "$CLOSURE_PIN" > "$TMPDIR/gfpn-held-out.json"

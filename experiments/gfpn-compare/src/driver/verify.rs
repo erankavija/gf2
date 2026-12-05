@@ -276,7 +276,7 @@ pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
             .collect();
         let gf2_ok = matches!(checks[0].outcome, Check::Eligible);
         for (index, variant) in variants.iter().enumerate() {
-            checks.push(if gf2_ok {
+            checks.push(if gf2_ok || variant.unavailable.is_some() {
                 reference_check(
                     variant,
                     cell,

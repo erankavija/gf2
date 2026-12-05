@@ -16,6 +16,7 @@ pub mod panel_gemm;
 pub mod ple;
 pub mod poly;
 pub mod poly_interpolate;
+mod runtime_prime;
 pub mod sparse_matrix;
 mod traits;
 pub mod triangular;
@@ -54,6 +55,7 @@ pub use poly_interpolate::{
     formal_derivative, interpolate, interpolate_auto, interpolate_fast, InterpolationError,
     INTERPOLATE_THRESHOLD,
 };
+pub use runtime_prime::RuntimePrime;
 pub use traits::{ConstField, FiniteField, FiniteFieldExt, PlePanelLane};
 pub use two_adic::TwoAdicField;
 pub use vec::{FieldVec, StridedIter};

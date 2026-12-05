@@ -1562,7 +1562,8 @@ impl Request {
 /// writes its report lines to `out`.
 /// `verify --order N [--arm NAME] [--grid frozen|offgrid]` checks scaled workloads without samples
 /// or log records. `draw --seed SEED [--list]` prints a held-out configuration or
-/// its per-arm eligibility. Indications use prebuilt sibling binaries. Window mode requires
+/// each arm's stratum capability and sampled-field eligibility. Indications use prebuilt
+/// sibling binaries. Window mode requires
 /// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
 ///
 /// # Errors

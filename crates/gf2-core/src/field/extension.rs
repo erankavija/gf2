@@ -58,6 +58,11 @@ pub enum FieldError {
         /// The rejected characteristic.
         characteristic: u64,
     },
+    /// A composite characteristic supplied to a checked prime-field constructor.
+    CompositeCharacteristic {
+        /// The rejected characteristic.
+        characteristic: u64,
+    },
     /// $[B : \mathbb{F}_p]$ does not divide $[E : \mathbb{F}_p]$, so no
     /// relative degree exists.
     DegreeNotDivisible {
@@ -174,6 +179,9 @@ impl fmt::Display for FieldError {
                 f,
                 "characteristic {characteristic} is outside the range 1 < p <= 2^63"
             ),
+            Self::CompositeCharacteristic { characteristic } => {
+                write!(f, "characteristic {characteristic} is composite")
+            }
             Self::DegreeNotDivisible {
                 base_degree,
                 ext_degree,
@@ -1534,7 +1542,7 @@ fn has_exact_order<F: FiniteField>(element: &F, order: u64, prime_factors: &[u64
 }
 
 /// Multiplies modulo `modulus` without overflowing a `u64` intermediate.
-fn modular_mul(lhs: u64, rhs: u64, modulus: u64) -> u64 {
+pub(super) fn modular_mul(lhs: u64, rhs: u64, modulus: u64) -> u64 {
     (u128::from(lhs) * u128::from(rhs) % u128::from(modulus)) as u64
 }
 
@@ -1544,7 +1552,7 @@ fn modular_add(lhs: u64, rhs: u64, modulus: u64) -> u64 {
 }
 
 /// Raises a `u64` to a power modulo `modulus`.
-fn modular_pow(mut base: u64, mut exponent: u64, modulus: u64) -> u64 {
+pub(super) fn modular_pow(mut base: u64, mut exponent: u64, modulus: u64) -> u64 {
     let mut result = 1u64 % modulus;
     base %= modulus;
     while exponent != 0 {
@@ -1576,7 +1584,7 @@ fn modular_pow_usize(mut base: u64, mut exponent: usize, modulus: u64) -> u64 {
 }
 
 /// Deterministic Miller–Rabin primality test for a `u64`.
-fn is_prime_u64(value: u64) -> bool {
+pub(super) fn is_prime_u64(value: u64) -> bool {
     if value < 2 {
         return false;
     }

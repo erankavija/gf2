@@ -722,6 +722,46 @@ pub fn fp_strategy<const P: u64>() -> BoxedStrategy<Fp<P>> {
 }
 
 #[test]
+fn runtime_prime_field_axioms() {
+    use crate::field::RuntimePrime;
+
+    for p in [
+        2,
+        3,
+        251,
+        65537,
+        4_611_686_018_427_387_847,
+        9_223_372_036_854_775_783,
+    ] {
+        let base = RuntimePrime::new(p, 0).unwrap();
+        let strategy = prop_oneof![Just(0), Just(p - 1), 0..p]
+            .prop_map(move |value| base.from_prime_coords(&[value]).unwrap())
+            .boxed();
+        test_field_axioms(strategy.clone(), p);
+        test_field_identity_laws(strategy);
+    }
+}
+
+#[test]
+fn runtime_prime_modulus_validation() {
+    use crate::field::RuntimePrime;
+
+    assert_eq!(
+        RuntimePrime::new(1 << 63, 0),
+        Err(FieldError::CompositeCharacteristic {
+            characteristic: 1 << 63,
+        })
+    );
+    assert_eq!(
+        RuntimePrime::new((1 << 63) + 1, 0),
+        Err(FieldError::CharacteristicOutOfRange {
+            characteristic: (1 << 63) + 1,
+        })
+    );
+    assert_eq!(RuntimePrime::new(251, 252).unwrap().value(), 1);
+}
+
+#[test]
 fn test_fp2_const_field_axioms() {
     test_const_field_axioms(fp_strategy::<2>(), 2);
 }

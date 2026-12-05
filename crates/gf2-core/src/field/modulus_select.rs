@@ -19,7 +19,7 @@
 use std::fmt;
 
 use crate::field::extension::{
-    BinaryPrimeExt, FieldError, FieldExtension, FieldId, FieldIdentity, ModulusId,
+    is_prime_u64, BinaryPrimeExt, FieldError, FieldExtension, FieldId, FieldIdentity, ModulusId,
 };
 use crate::field::irreducibility::prove_irreducible;
 use crate::field::{FieldPoly, FiniteField};
@@ -477,7 +477,7 @@ fn validate_base<F: FieldIdentity>(base: &F) -> Result<(FieldId, u128), ModulusS
             reason: BaseValidationError::DegreeMismatch,
         });
     }
-    if !is_prime(characteristic) {
+    if !is_prime_u64(characteristic) {
         return Err(ModulusSelectionError::InvalidBase {
             base: base_id,
             reason: BaseValidationError::CompositeCharacteristic,
@@ -619,60 +619,6 @@ fn modulus_id<F: FieldIdentity>(
         coordinates.extend_from_slice(&coefficient_coordinates);
     }
     ModulusId::new(base, coordinates)
-}
-
-fn is_prime(value: u64) -> bool {
-    if value < 2 {
-        return false;
-    }
-    for small in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
-        if value == small {
-            return true;
-        }
-        if value.is_multiple_of(small) {
-            return false;
-        }
-    }
-
-    let mut exponent = value - 1;
-    let trailing = exponent.trailing_zeros();
-    exponent >>= trailing;
-    for witness in [2u64, 325, 9_375, 28_178, 450_775, 9_780_504, 1_795_260_222] {
-        if witness % value == 0 {
-            continue;
-        }
-        let mut current = mod_pow_u128(u128::from(witness % value), exponent, value);
-        if current == 1 || current == u128::from(value - 1) {
-            continue;
-        }
-        let mut composite = true;
-        for _ in 1..trailing {
-            current = (current * current) % u128::from(value);
-            if current == u128::from(value - 1) {
-                composite = false;
-                break;
-            }
-        }
-        if composite {
-            return false;
-        }
-    }
-    true
-}
-
-fn mod_pow_u128(mut base: u128, mut exponent: u64, modulus: u64) -> u128 {
-    let modulus = u128::from(modulus);
-    let mut result = 1u128;
-    while exponent != 0 {
-        if exponent & 1 == 1 {
-            result = (result * base) % modulus;
-        }
-        exponent >>= 1;
-        if exponent != 0 {
-            base = (base * base) % modulus;
-        }
-    }
-    result
 }
 
 #[cfg(test)]
@@ -870,9 +816,9 @@ mod tests {
 
     #[test]
     fn primality_check_handles_large_u63_values() {
-        assert!(is_prime(2));
-        assert!(is_prime(2_305_843_009_213_693_951));
-        assert!(!is_prime(2_305_843_009_213_693_952));
+        assert!(is_prime_u64(2));
+        assert!(is_prime_u64(2_305_843_009_213_693_951));
+        assert!(!is_prime_u64(2_305_843_009_213_693_952));
     }
 
     #[test]
