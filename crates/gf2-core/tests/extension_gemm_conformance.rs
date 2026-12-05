@@ -154,6 +154,8 @@ fn byte_lane_row_major_product_covers_partial_tiles() {
     check::<251>();
 }
 
+const BYTE_PRODUCT_WIDTHS: [usize; 6] = [1, 8, 32, 63, 64, 65];
+
 fn prime_byte_lane_products<const P: u64>() {
     use gf2_core::gfp::simd_ops::try_canonical_byte_lane_gemm;
     #[cfg(feature = "simd")]
@@ -166,7 +168,7 @@ fn prime_byte_lane_products<const P: u64>() {
     let zero = Fp::<P>::zero();
     for m in [3, 5] {
         for k in [31, 32, 33, 63, 64, 65] {
-            for n in [1, 8, 32, 63, 64, 65] {
+            for n in BYTE_PRODUCT_WIDTHS {
                 let a = matrix(m, k, 11, &zero, &coordinate::<P>);
                 let b = matrix(k, n, 29, &zero, &coordinate::<P>);
                 let mut expected = FieldMatrix::new(m, n, zero);
@@ -461,6 +463,53 @@ fn gf251_gemm_ones_by_minus_ones() {
             last_executed_prime_gemm_route(),
             (route != PrimeGemmRoute::Deferred).then_some(route)
         );
+    }
+}
+
+fn gf251_forced_skinny_products() {
+    type F = Fp<251>;
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
+        route: SkinnyOutputRoute::ForceSkinny,
+        ..Default::default()
+    });
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    prime_byte_lane_products::<251>();
+
+    // Maximize both packed residues, including the Montgomery left word.
+    let radix = ((1u128 << 64) % 251) as u64;
+    let left = F::new((1..251).find(|a| a * radix % 251 == 250).unwrap());
+    let right = F::new(250);
+    let [_, k, _] = byte_lane_inner_dimensions::<251>();
+    let a = FieldMatrix::new(5, k, left);
+    for n in BYTE_PRODUCT_WIDTHS {
+        let b = FieldMatrix::new(k, n, right);
+        let expected = FieldMatrix::new(a.rows(), n, left * right * F::new(k as u64));
+        assert_eq!(gemm(&a, &b), expected, "shape 5×{k}×{n}");
+        #[cfg(feature = "simd")]
+        if gf2_kernels_simd::fp_small_panel::detect().is_some() {
+            use gf2_core::gfp::simd_ops::{last_executed_prime_gemm_route, PrimeGemmRoute};
+            assert_eq!(
+                last_executed_prime_gemm_route(),
+                Some(PrimeGemmRoute::U8Panel)
+            );
+        }
+    }
+
+    let (m, k, n) = (5, 65, 33);
+    let a = matrix(m, k, 11, &F::zero(), &coordinate::<251>);
+    let b = matrix(k, n, 29, &F::zero(), &coordinate::<251>);
+    let expected = prime_schoolbook(&a, &b);
+    let mut out = vec![F::one(); m * n];
+    let left: Vec<_> = (0..m).flat_map(|i| a.row(i)).copied().collect();
+    let transpose = b.transpose();
+    let bt: Vec<_> = (0..n).flat_map(|j| transpose.row(j)).copied().collect();
+    assert!(F::try_simd_gemm_classical(&left, &bt, m, k, n, &mut out));
+    for (i, row) in out.chunks_exact(n).enumerate() {
+        assert_eq!(row, expected.row(i));
     }
 }
 
@@ -2422,6 +2471,10 @@ support::fresh_tuning_test!(
     gf251_f32_cascade_product_conformance,
     {
         gf251_product_conformance(Gf251GemmRoute::F32Cascade);
+    },
+    gf251_forced_skinny_matches_canonical_and_schoolbook,
+    {
+        gf251_forced_skinny_products();
     },
     gf251_integer_panel_product_conformance,
     {
