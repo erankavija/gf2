@@ -1264,7 +1264,7 @@ impl<W: AddAssign, const R: usize> AddAssign for ConstQuotientWide<W, R> {
         for (slot, value) in self.low.iter_mut().zip(rhs.low) {
             *slot += value;
         }
-        for (slot, value) in self.high.iter_mut().zip(rhs.high) {
+        for (slot, value) in self.high[..R.saturating_sub(1)].iter_mut().zip(rhs.high) {
             *slot += value;
         }
     }
