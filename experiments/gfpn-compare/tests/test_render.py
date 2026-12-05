@@ -17,7 +17,8 @@ sys.modules["gfpn_render"] = MODULE
 SPEC.loader.exec_module(MODULE)
 GRID = ROOT / "experiments/gfpn-compare/tests/fixtures/render/grid.json"
 RENDERER = ROOT / "experiments/gfpn-compare/render.py"
-OUTPUTS = ("result-one-core.svg", "result-core-set.svg", "throughput.svg", "cells.md")
+OUTPUTS = ("result-one-core.svg", "result-core-set.svg", "series-gemm-one-core.svg", "series-ple-one-core.svg",
+           "series-charpoly-core-set.svg", "cells.md")
 DATES = ("2026-11-27", "2026-12-01")
 TORN = b'{"event":"unit","unit":{"complete":tr'
 GEMM = {"field": "7^2", "operation": "gemm", "rows": 64, "cols": 64, "regime": "dense-random"}
@@ -165,6 +166,39 @@ class RenderTests(unittest.TestCase):
             paths = write(root / "logs", logs())
             text = render(root / "out", paths, "--provisional")["result-one-core.svg"].decode()
             for expected in (*DATES, "host not recorded", "its own window", "the closure window has not run", "2 → 0"):
+                self.assertIn(expected, text)
+
+    def test_series_orders_and_three_values_per_point(self) -> None:
+        grid = json.loads(GRID.read_text())["cells"]
+        other = [{**c, "id": c["id"].replace("7^2", "31^2"), "workload": {**c["workload"], "field": "31^2"}} for c in grid]
+        timings = {"7^2/gemm/n64": (1000.0, 500.0, 250.0, 500.0), "7^2/gemm/n256": (4000.0, 500.0, 500.0, 500.0),
+                   "7^2/gemm/n512": (3000.0, 600.0, 200.0, 800.0)}
+        rows = {}
+        for index in (0, 1):
+            for cell in grid + other:
+                gf2_base, ref_base, gf2_now, ref_now = timings.get(cell["id"].replace("31^2", "7^2"), (1.0, 1.0, 1.0, 1.0))
+                gf2, ref = (gf2_base, ref_base) if index == 0 else (gf2_now, ref_now)
+                rows[(index, cell["id"], "one-core")] = {"status": "measured", "detail": "", "gf2_ns": gf2, "ref_ns": ref, "ref_arm": "r",
+                                                         "kind": "native", "ratio": gf2 / ref}
+        rows[(1, "31^2/gemm/n512", "one-core")]["ratio"] = None
+        data = MODULE.series_data(grid + other, "gemm", "dense-random", "one-core", rows, 1)
+        self.assertEqual(list(data["fields"]), ["7^2", "31^2"])
+        self.assertEqual(data["orders"], [64, 256, 512])
+        self.assertEqual([p["order"] for p in data["fields"]["7^2"]], [64, 256, 512])
+        self.assertEqual([p["order"] for p in data["fields"]["31^2"]], [64, 256])
+        self.assertEqual(data["omitted"], 1)
+        for point, expected in zip(data["fields"]["7^2"], ((0.5, 2.0), (0.125, 1.0), (0.2, 4.0))):
+            self.assertAlmostEqual(point["baseline"], expected[0])
+            self.assertAlmostEqual(point["now"], expected[1])
+            self.assertEqual(point["reference"], 1.0)
+        for operation, regime in (("rref", "full-rank"), ("ple", "full-rank")):
+            self.assertEqual(MODULE.series_data(grid, operation, regime, "one-core", rows, 1)["orders"], [])
+
+    def test_series_figures_state_the_scope_and_the_rref_exclusion(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            text = render(root / "out", write(root / "logs", logs()))["series-gemm-one-core.svg"].decode()
+            for expected in (*DATES, "its own window", "Row echelon form is left out", "7^2", "gf2 now", "Fastest reference"):
                 self.assertIn(expected, text)
 
 
