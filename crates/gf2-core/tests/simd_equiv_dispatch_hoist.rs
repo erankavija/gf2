@@ -153,15 +153,23 @@ fn hoisted_xor_sources_dispatch_matches_the_word_loop() {
 
 #[test]
 fn xor_sources_stops_at_the_shortest_slice() {
-    let short = [1u64; 5];
-    let long = [2u64; 12];
-    for words in [12, 40] {
-        let mut dst = vec![0u64; 12];
-        resolve_xor_sources(words)(&mut dst, &[&long, &short, &long]);
-        assert_eq!(
-            dst,
-            [vec![1u64; 5], vec![0u64; 7]].concat(),
-            "resolved for {words} words"
-        );
+    for &bits in WORD_BOUNDARY_LENGTHS {
+        let short_len = bits.div_ceil(64);
+        let short = vec![1u64; short_len];
+        let long = [2u64; 12];
+        for count in [1, 7, 8, 9, 17] {
+            let mut sources = vec![long.as_slice(); count];
+            sources[0] = &[4; 12];
+            sources[count - 1] = &short;
+            for words in [1, 40] {
+                let mut dst = [0u64; 12];
+                resolve_xor_sources(words)(&mut dst, &sources);
+                let mut expected = [0u64; 12];
+                for source in &sources {
+                    word_loop_xor(&mut expected[..short_len], source);
+                }
+                assert_eq!(dst, expected, "{bits} bits, {count} sources, {words} words");
+            }
+        }
     }
 }

@@ -71,14 +71,11 @@ pub(crate) fn default_block_size(cols: usize) -> usize {
 /// Pivot-stripe schedule of the blocked GF(2) elimination behind [`rref`]
 /// and [`crate::alg::gauss::invert`].
 ///
-/// Pivots are collected in stripes and split into tables of `table_bits`
-/// pivots, each table holding every combination of its pivot rows. Ascending
-/// column orders give a stripe as many tables as fit in `table_bytes`, at most
-/// eight, the sources of one multi-source XOR pass, and at most
-/// `⌊64 / table_bits⌋` with every stripe pivot inside one 64-column window;
-/// each row then receives all of a stripe's tables in one pass. A budget below two tables, and every
-/// other column order, gives one table per stripe. The schedule changes only
-/// the cost, never the result.
+/// A table holds the combinations of up to `table_bits` pivot rows. Ascending
+/// elimination can fuse several tables, each covering `table_bits` consecutive
+/// columns. A stripe fits in `table_bytes`, one 64-column window and the eight
+/// sources of a multi-source XOR pass. A budget below two tables, and every
+/// other column order, gives one table per stripe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableSchedule {
     /// Pivots per combination table, clamped to `1..=10`.
@@ -195,7 +192,6 @@ fn blocked_elimination<const ASCENDING: bool>(
     mut record_swap: impl FnMut(usize, usize),
 ) -> Vec<usize> {
     let block_size = block_size.clamp(1, 10);
-    let xor = crate::kernels::ops::resolve_xor_inplace(work.stride_words());
     let mut pivots = Vec::new();
     let mut next = 0;
     while pivots.len() < work.rows() && next < cols {
@@ -204,20 +200,8 @@ fn blocked_elimination<const ASCENDING: bool>(
             let col = column_at(next);
             next += 1;
             let row = pivots.len();
-            let block = &pivots[block_start..];
-            if let Some(src) = find_block_pivot::<ASCENDING>(work, block_start, row, col, block) {
-                if src != row {
-                    work.swap_rows(src, row);
-                    record_swap(src, row);
-                }
-                for (offset, &pivot) in block.iter().enumerate() {
-                    let earlier = block_start + offset;
-                    if work.get_unchecked(earlier, col) {
-                        work.row_xor_from(earlier, row, if ASCENDING { pivot / 64 } else { 0 });
-                    }
-                }
-                pivots.push(col);
-            } else if ASCENDING
+            if !collect_pivot::<ASCENDING>(work, block_start, col, &mut pivots, &mut record_swap)
+                && ASCENDING
                 && row <= work.rows().saturating_mul(3) / 4
                 && !tail_has_nonzero_from(work, row, next)
             {
@@ -231,20 +215,44 @@ fn blocked_elimination<const ASCENDING: bool>(
                 block_start,
                 block,
                 if ASCENDING { first / 64 } else { 0 },
-                xor,
             );
         }
     }
     pivots
 }
 
+/// Extends the identity on the stripe's pivot columns if `col` is independent.
+#[inline]
+fn collect_pivot<const ASCENDING: bool>(
+    work: &mut BitMatrix,
+    start: usize,
+    col: usize,
+    pivots: &mut Vec<usize>,
+    record_swap: &mut impl FnMut(usize, usize),
+) -> bool {
+    let row = pivots.len();
+    let block = &pivots[start..];
+    let Some(src) = find_block_pivot::<ASCENDING>(work, start, row, col, block) else {
+        return false;
+    };
+    if src != row {
+        work.swap_rows(src, row);
+        record_swap(src, row);
+    }
+    for (offset, &pivot) in block.iter().enumerate() {
+        let earlier = start + offset;
+        if work.get_unchecked(earlier, col) {
+            work.row_xor_from(earlier, row, if ASCENDING { pivot / 64 } else { 0 });
+        }
+    }
+    pivots.push(col);
+    true
+}
+
 /// Eliminates over the columns `0..cols` in ascending order with `schedule`.
 ///
-/// A multi-table stripe takes its pivots from one 64-column window,
-/// `[lo, lo + 64)`, and searches them on the rows' windows alone through a
-/// [`StripeBasis`]. Its tables then hold the combinations of the unreduced
-/// pivot rows, `table_bits` rows per table, and every row, the pivot rows
-/// included, receives at most one entry of each table in one pass.
+/// Reduced stripe rows give identity columns at the pivots. A window of
+/// destination bits therefore indexes all its tables directly.
 pub(super) fn ascending_elimination(
     work: &mut BitMatrix,
     cols: usize,
@@ -256,9 +264,7 @@ pub(super) fn ascending_elimination(
         return blocked_elimination::<true>(work, cols, |i| i, bits, record_swap);
     }
     let rows = work.rows();
-    let xor = crate::kernels::ops::resolve_xor_inplace(work.stride_words());
     let xor_sources = crate::kernels::ops::resolve_xor_sources(work.stride_words());
-    let mut basis = StripeBasis::default();
     let mut tables = Vec::new();
     let mut pivots = Vec::new();
     let mut next = 0;
@@ -268,86 +274,52 @@ pub(super) fn ascending_elimination(
         let first_word = lo / 64;
         let suffix = work.stride_words() - first_word;
         let capacity = bits * schedule.tables(suffix);
-        basis.clear();
-        let mut missed = false;
-        while pivots.len() < rows
-            && next < cols
-            && pivots.len() - start < capacity
-            && next - lo < 64
-        {
-            let col = next;
+        let end = cols.min(lo.saturating_add(capacity));
+        while pivots.len() < rows && next < end {
+            collect_pivot::<true>(work, start, next, &mut pivots, &mut record_swap);
             next += 1;
-            let bit = 1u64 << (col - lo);
-            let row = pivots.len();
-            let found =
-                (row..rows).find(|&r| basis.reduce(window(work.row_words(r), lo)) & bit != 0);
-            let Some(src) = found else {
-                missed = true;
-                continue;
-            };
-            if src != row {
-                work.swap_rows(src, row);
-                record_swap(src, row);
-            }
-            basis.push(window(work.row_words(row), lo), bit);
-            pivots.push(col);
         }
         let stripe = start..pivots.len();
         if !stripe.is_empty() {
             let entries = 1usize << bits;
-            let groups = stripe.len().div_ceil(bits);
-            if tables.len() < (groups << bits) * suffix {
-                tables.resize((groups << bits) * suffix, 0);
-            }
-            for group in 0..groups {
-                let group_start = start + group * bits;
-                let group_rows = bits.min(stripe.end - group_start);
-                let table = &mut tables[group * entries * suffix..][..entries * suffix];
+            let groups = (next - lo).div_ceil(bits);
+            let mask = entries - 1;
+            tables.resize((groups << bits) * suffix, 0);
+            for table in tables.chunks_exact_mut(entries * suffix) {
                 table[..suffix].fill(0);
-                for idx in 1..1usize << group_rows {
-                    let bit = idx.trailing_zeros() as usize;
-                    let (before, after) = table.split_at_mut(idx * suffix);
-                    let dst = &mut after[..suffix];
-                    dst.copy_from_slice(&before[(idx & (idx - 1)) * suffix..][..suffix]);
-                    xor(dst, &work.row_words(group_start + bit)[first_word..]);
-                }
             }
-            basis.index_bytes();
-            let mask = entries as u64 - 1;
-            for row in 0..rows {
+            let mut pivot_mask = 0;
+            for (row, &col) in stripe.clone().zip(&pivots[stripe.clone()]) {
+                let pos = col - lo;
+                pivot_mask |= 1u64 << pos;
+                let group = pos / bits;
+                let table = &mut tables[group * entries * suffix..][..entries * suffix];
+                extend_table(table, pos % bits, &work.row_words(row)[first_word..]);
+            }
+            let mut sources: [&[u64]; FUSED_SOURCES] = [&[]; FUSED_SOURCES];
+            for row in (0..start).chain(stripe.end..rows) {
                 if let Some(ahead) = work
                     .row_words(rows.min(row + PREFETCH_ROWS) - 1)
                     .get(first_word)
                 {
                     gf2_kernels_simd::prefetch_read_l1(core::ptr::from_ref(ahead).cast());
                 }
-                let combination = if stripe.contains(&row) {
-                    basis.combination[row - start] ^ 1 << (row - start)
-                } else {
-                    basis.combination_of(window(work.row_words(row), lo))
-                };
-                let dst = &mut work.row_words_mut(row)[first_word..];
-                let mut sources: [&[u64]; FUSED_SOURCES] = [&[]; FUSED_SOURCES];
-                let (mut count, mut rest, mut entry) = (0, combination, 0);
-                while rest != 0 {
-                    let idx = (rest & mask) as usize;
-                    if idx != 0 {
-                        sources[count] = &tables[(entry | idx) * suffix..][..suffix];
-                        count += 1;
-                        if count == FUSED_SOURCES {
-                            xor_sources(dst, &sources);
-                            count = 0;
-                        }
-                    }
-                    rest >>= bits;
-                    entry += entries;
+                let mut pattern = window(work.row_words(row), lo) & pivot_mask;
+                if pattern == 0 {
+                    continue;
                 }
-                if count > 0 {
-                    xor_sources(dst, &sources[..count]);
+                for (group, slot) in sources[..groups].iter_mut().enumerate() {
+                    let idx = pattern as usize & mask;
+                    *slot = &tables[((group << bits) | idx) * suffix..][..suffix];
+                    pattern >>= bits;
                 }
+                xor_sources(
+                    &mut work.row_words_mut(row)[first_word..],
+                    &sources[..groups],
+                );
             }
         }
-        if missed
+        if next - lo > stripe.len()
             && pivots.len() <= rows.saturating_mul(3) / 4
             && !tail_has_nonzero_from(work, pivots.len(), next)
         {
@@ -357,88 +329,15 @@ pub(super) fn ascending_elimination(
     pivots
 }
 
-/// The pivot rows of one stripe, as seen through their 64-bit windows.
-///
-/// Row `i` of the stripe has pivot bit `pivot_bits[i]`; `reduced[i]` is its
-/// window after reduction by the whole stripe, one on its own pivot and zero
-/// on the others, and `combination[i]` names, with bit `j`, the unreduced
-/// stripe rows whose sum gives that reduced row.
-#[derive(Default)]
-struct StripeBasis {
-    pivot_bits: Vec<u64>,
-    reduced: Vec<u64>,
-    combination: Vec<u64>,
-    /// `bytes[b][x]`: the combination that clears the pivots of window byte
-    /// `first_byte + b` from a row whose byte there is `x`.
-    bytes: Vec<[u64; 256]>,
-    first_byte: usize,
-}
-
-impl StripeBasis {
-    fn clear(&mut self) {
-        self.pivot_bits.clear();
-        self.reduced.clear();
-        self.combination.clear();
-    }
-
-    /// The window `w` after reduction by every stripe row.
-    fn reduce(&self, w: u64) -> u64 {
-        (self.pivot_bits.iter().zip(&self.reduced)).fold(w, |r, (&pivot, &reduced)| {
-            if w & pivot != 0 {
-                r ^ reduced
-            } else {
-                r
-            }
-        })
-    }
-
-    /// Adds the unreduced pivot row whose window is `w` and whose pivot is
-    /// `bit`, which `w` keeps after reduction.
-    fn push(&mut self, w: u64, bit: u64) {
-        let mut reduced = w;
-        let mut combination = 1 << self.pivot_bits.len();
-        for i in 0..self.pivot_bits.len() {
-            if w & self.pivot_bits[i] != 0 {
-                reduced ^= self.reduced[i];
-                combination ^= self.combination[i];
-            }
+/// Setting `bit` adds `pivot` to each combination of lower bits.
+#[inline]
+fn extend_table(table: &mut [u64], bit: usize, pivot: &[u64]) {
+    let words = pivot.len();
+    let (lower, upper) = table.split_at_mut((1 << bit) * words);
+    for (prev, dst) in lower.chunks_exact(words).zip(upper.chunks_exact_mut(words)) {
+        for i in 0..words {
+            dst[i] = prev[i] ^ pivot[i];
         }
-        for i in 0..self.pivot_bits.len() {
-            if self.reduced[i] & bit != 0 {
-                self.reduced[i] ^= reduced;
-                self.combination[i] ^= combination;
-            }
-        }
-        self.pivot_bits.push(bit);
-        self.reduced.push(reduced);
-        self.combination.push(combination);
-    }
-
-    /// Fills the byte lookups of [`Self::combination_of`].
-    fn index_bytes(&mut self) {
-        let mut by_position = [0u64; 64];
-        let mut pivots = 0;
-        for (&bit, &combination) in self.pivot_bits.iter().zip(&self.combination) {
-            by_position[bit.trailing_zeros() as usize] = combination;
-            pivots |= bit;
-        }
-        self.first_byte = pivots.trailing_zeros() as usize / 8;
-        let bytes = (63 - pivots.leading_zeros() as usize) / 8 + 1 - self.first_byte;
-        self.bytes.resize(bytes, [0; 256]);
-        for (b, lookup) in self.bytes.iter_mut().enumerate() {
-            let at = &by_position[(self.first_byte + b) * 8..][..8];
-            for x in 1..256usize {
-                lookup[x] = lookup[x & (x - 1)] ^ at[x.trailing_zeros() as usize];
-            }
-        }
-    }
-
-    /// The combination of unreduced stripe rows that clears every stripe
-    /// pivot from a row whose window is `w`.
-    fn combination_of(&self, w: u64) -> u64 {
-        (self.bytes.iter().enumerate()).fold(0, |c, (b, lookup)| {
-            c ^ lookup[(w >> (8 * (self.first_byte + b))) as usize & 0xff]
-        })
     }
 }
 
@@ -523,9 +422,8 @@ pub(super) fn eliminate_block(
     start: usize,
     pivots: &[usize],
     first_word: usize,
-    xor: crate::kernels::ops::XorInplaceFn,
 ) {
-    eliminate_block_with::<false>(work, start, pivots, first_word, xor, |_, _| {});
+    eliminate_block_with::<false>(work, start, pivots, first_word, |_, _| {});
 }
 
 /// Forward elimination preserves the echelon stripe and reports each trailing
@@ -535,7 +433,6 @@ pub(super) fn eliminate_block_with<const FORWARD_ONLY: bool>(
     block_row_start: usize,
     block_pivots: &[usize],
     first_word: usize,
-    xor: crate::kernels::ops::XorInplaceFn,
     mut record_multipliers: impl FnMut(usize, usize),
 ) {
     let block_rows = block_pivots.len();
@@ -546,17 +443,11 @@ pub(super) fn eliminate_block_with<const FORWARD_ONLY: bool>(
 
     let table_rows = 1usize << block_rows;
     let mut table = vec![0u64; table_rows * suffix_words];
-    for idx in 1..table_rows {
-        let bit = idx.trailing_zeros() as usize;
-        let prev = idx & !(1usize << bit);
-
-        let (before, after) = table.split_at_mut(idx * suffix_words);
-        let prev_slice = &before[prev * suffix_words..prev * suffix_words + suffix_words];
-        let dst = &mut after[..suffix_words];
-        dst.copy_from_slice(prev_slice);
-        xor(
-            dst,
-            &work.row_words(block_row_start + bit)[first_word..first_word + suffix_words],
+    for bit in 0..block_rows {
+        extend_table(
+            &mut table,
+            bit,
+            &work.row_words(block_row_start + bit)[first_word..],
         );
     }
 
@@ -1017,8 +908,8 @@ mod tests {
         );
     }
 
-    /// Dependent rows and zero columns leave misses inside a pivot stripe, and
-    /// the widths put stripes across word boundaries.
+    /// Missing pivots include both zero columns and copies of earlier columns
+    /// with set bits above the stripe.
     #[test]
     fn table_schedules_match_scalar_elimination() {
         use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -1030,8 +921,10 @@ mod tests {
                     for c in 0..cols {
                         let bit = if r % 5 == 4 {
                             input.get(r - 1, c) ^ input.get(r - 3, c)
+                        } else if c % 11 == 5 {
+                            c % 22 == 5 && input.get(r, c - 1)
                         } else {
-                            c % 11 != 5 && rng.gen()
+                            rng.gen()
                         };
                         input.set(r, c, bit);
                     }

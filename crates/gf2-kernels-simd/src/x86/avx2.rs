@@ -57,15 +57,14 @@ unsafe fn avx2_xor_into(dst: &mut [u64], src: &[u64]) {
 ///
 /// # Safety
 ///
-/// The caller must have passed runtime AVX2 detection, `sources` holds `N`
-/// slices, and each holds at least `dst.len()` words. Rust slice validity and
-/// exclusive `dst` borrowing cover pointer validity and mutable aliasing;
-/// every vector spans four words below `dst.len()`.
+/// The host supports AVX2 and `sources` holds at least `N` slices. Loads and
+/// stores stay inside the common prefix and `dst` is exclusively borrowed.
 #[target_feature(enable = "avx2")]
 unsafe fn avx2_xor_sources_into<const N: usize>(dst: &mut [u64], sources: &[&[u64]]) {
-    let len = dst.len();
+    let slices: [&[u64]; N] = core::array::from_fn(|k| *sources.get_unchecked(k));
+    let len = slices.iter().fold(dst.len(), |len, s| len.min(s.len()));
     let dst_ptr = dst.as_mut_ptr();
-    let src: [*const u64; N] = core::array::from_fn(|k| sources.get_unchecked(k).as_ptr());
+    let src = slices.map(<[u64]>::as_ptr);
     let mut i = 0usize;
     while i + 8 <= len {
         let mut lo = loadu(dst_ptr.add(i).cast());
@@ -908,22 +907,23 @@ pub(crate) fn fns() -> LogicalFns {
         unsafe { avx2_xor_into(dst, src) }
     }
     fn xor_sources_fn(dst: &mut [u64], sources: &[&[u64]]) {
-        let len = sources.iter().fold(dst.len(), |len, s| len.min(s.len()));
-        let dst = &mut dst[..len];
-        for chunk in sources.chunks(8) {
-            // SAFETY: `detect_x86` returns this bundle only after detecting
-            // AVX2, every source holds at least `len` words, and each arm
-            // passes a chunk of exactly its `N` sources.
-            unsafe {
-                match chunk.len() {
-                    1 => avx2_xor_sources_into::<1>(dst, chunk),
-                    2 => avx2_xor_sources_into::<2>(dst, chunk),
-                    3 => avx2_xor_sources_into::<3>(dst, chunk),
-                    4 => avx2_xor_sources_into::<4>(dst, chunk),
-                    5 => avx2_xor_sources_into::<5>(dst, chunk),
-                    6 => avx2_xor_sources_into::<6>(dst, chunk),
-                    7 => avx2_xor_sources_into::<7>(dst, chunk),
-                    _ => avx2_xor_sources_into::<8>(dst, chunk),
+        // SAFETY: the bundle requires AVX2 and each fixed-count arm has N slices.
+        unsafe {
+            match sources.len() {
+                0 => {}
+                1 => avx2_xor_sources_into::<1>(dst, sources),
+                2 => avx2_xor_sources_into::<2>(dst, sources),
+                3 => avx2_xor_sources_into::<3>(dst, sources),
+                4 => avx2_xor_sources_into::<4>(dst, sources),
+                5 => avx2_xor_sources_into::<5>(dst, sources),
+                6 => avx2_xor_sources_into::<6>(dst, sources),
+                7 => avx2_xor_sources_into::<7>(dst, sources),
+                8 => avx2_xor_sources_into::<8>(dst, sources),
+                _ => {
+                    let len = sources.iter().fold(dst.len(), |len, s| len.min(s.len()));
+                    for chunk in sources.chunks(8) {
+                        xor_sources_fn(&mut dst[..len], chunk);
+                    }
                 }
             }
         }
