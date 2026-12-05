@@ -116,6 +116,11 @@ pub enum CodeError {
         /// Requested size before conversion to an in-memory dimension.
         size: u128,
     },
+    /// An exact integer computation exceeded the 128-bit range of its counts.
+    CountOverflow,
+    /// A sequence is not the weight distribution of any binary code, so a
+    /// transform of it is not a non-negative integer.
+    NotAWeightDistribution,
     /// The requested operation is not a capability of this code value.
     CapabilityUnavailable {
         /// Capability the caller attempted to use.
@@ -169,6 +174,12 @@ impl fmt::Display for CodeError {
                 formatter,
                 "requested size {size} cannot be represented in memory"
             ),
+            Self::CountOverflow => {
+                formatter.write_str("exact count exceeds the 128-bit integer range")
+            }
+            Self::NotAWeightDistribution => {
+                formatter.write_str("sequence is not the weight distribution of a binary code")
+            }
             Self::CapabilityUnavailable { capability } => {
                 write!(formatter, "{capability} capability is unavailable")
             }
@@ -240,6 +251,8 @@ mod tests {
                 found: RepresentationId::of::<u16>(),
             },
             CodeError::UnsupportedSize { size: u128::MAX },
+            CodeError::CountOverflow,
+            CodeError::NotAWeightDistribution,
             CodeError::CapabilityUnavailable {
                 capability: CodeCapability::ParityCheckMatrix,
             },
