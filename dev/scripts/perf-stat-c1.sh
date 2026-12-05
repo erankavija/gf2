@@ -14,16 +14,34 @@ set -euo pipefail
 OUT="${OUT:-target/bench_results/2026-04-28-c1-perf-stat.txt}"
 mkdir -p "$(dirname "$OUT")"
 
-PATH="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH" \
-    cargo bench -p gf2-core --bench gf2m_mul_strategies --no-run 2>&1 | tail -3
+cargo_json=$(cargo bench -p gf2-core --bench gf2m_mul_strategies --no-run --message-format=json)
 
-# Resolve the bench binary (criterion compiles to target/release/deps/<bench>-<hash>).
-BIN=$(find target/release/deps -maxdepth 1 -name 'gf2m_mul_strategies-*' \
-    -executable -type f -printf '%T@ %p\n' \
-    | sort -nr | head -1 | awk '{print $2}')
+# Cargo reports the executable path in its compiler-artifact JSON message.
+if ! BIN=$(python3 -c '
+import json
+import sys
 
-if [[ -z "$BIN" ]]; then
-    echo "ERROR: could not find gf2m_mul_strategies binary under target/release/deps/" >&2
+matches = []
+for line in sys.stdin:
+    try:
+        message = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    target = message.get("target", {})
+    executable = message.get("executable")
+    if (
+        message.get("reason") == "compiler-artifact"
+        and target.get("name") == "gf2m_mul_strategies"
+        and "bench" in target.get("kind", [])
+        and executable
+    ):
+        matches.append(executable)
+
+if not matches:
+    sys.exit(1)
+print(matches[-1])
+' <<<"$cargo_json"); then
+    echo "ERROR: Cargo did not report the gf2m_mul_strategies bench executable" >&2
     exit 1
 fi
 

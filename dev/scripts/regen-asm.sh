@@ -191,8 +191,10 @@ emit_with_fallback() {
         #   error: Option 'out-dir' given more than once
         # Instead, redirect cargo's own output via `--target-dir "$tmp"`,
         # which isolates this asm dump from the caller's main `target/`
-        # without colliding with cargo's internal flag plumbing. Then locate
-        # the emitted `.s` file under "$tmp/release/deps/".
+        # without colliding with cargo's internal flag plumbing. Cargo 1.100
+        # places emitted `.s` files under
+        # "$tmp/release/build/<package>/<hash>/out/"; the recursive search
+        # below locates them without depending on Cargo's hashed path details.
         #
         # Only pass -C target-cpu when explicitly set; otherwise omit the
         # flag entirely so an empty value never reaches rustc.
