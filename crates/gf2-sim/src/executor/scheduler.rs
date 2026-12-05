@@ -478,16 +478,16 @@ pub(crate) fn run_point_chunks<S: ?Sized, E>(
     mut on_chunk: impl FnMut(&WorkerCounters, &S, bool) -> Result<(), E>,
     mut is_interrupted: impl FnMut() -> bool,
 ) -> Result<CheckpointedRun, E> {
-    let max_frames = usize::try_from(config.max_frames).unwrap_or(usize::MAX);
-    let mut completed = total.frames >= max_frames as u64;
+    let stop = config.stop_rule();
+    let max_frames = usize::try_from(stop.max_frames).unwrap_or(usize::MAX);
+    let mut completed = total.frames >= stop.max_frames;
     while !completed && !is_interrupted() {
         let start = total.frames as usize;
         let end = point_chunk(start, chunk, max_frames).end;
         let counters = run_range(start..end, state)?;
         total = WorkerCounters::reduce_in_worker_order(&[total, counters]);
         // An interrupted GPU round can leave a partly processed chunk.
-        completed = total.frames == end as u64
-            && (end == max_frames || config.reached_error_target(total.errors));
+        completed = total.frames == end as u64 && stop.is_met(&total);
         on_chunk(&total, state, completed)?;
     }
     Ok(CheckpointedRun {

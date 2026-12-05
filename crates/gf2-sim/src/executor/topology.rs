@@ -1439,6 +1439,7 @@ impl NrPoint {
             iterations,
             info_bits: self.message_bits as u64,
             bit_errors,
+            extra: (),
         })
     }
 }

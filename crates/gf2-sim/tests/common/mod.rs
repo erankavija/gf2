@@ -63,6 +63,7 @@ pub fn snr_point_to_counters(p: &SnrPointResult) -> WorkerCounters {
         total_iterations: p.total_iterations,
         total_bits: p.total_bits,
         total_bit_errors: p.total_bit_errors,
+        extra: (),
     }
 }
 

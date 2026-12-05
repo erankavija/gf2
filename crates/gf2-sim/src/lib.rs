@@ -5,7 +5,9 @@
 //! the builder order checked at compile time; [`graph::Chain`] wires an
 //! arbitrary DAG of [`Stage`]s. [`Pipeline::run`] drives DVB-T2 and 5G NR
 //! BICM SNR sweeps, and [`TopologyExecutor::run`] drives
-//! one batch through any built pipeline.
+//! one batch through any built pipeline. [`run_snr_point`] runs a
+//! caller-written frame closure over one SNR point until a [`StopRule`] is
+//! met.
 //!
 //! # Examples
 //!
@@ -82,8 +84,8 @@ pub use graph::Chain;
 #[doc(inline)]
 pub use parallel::{
     map_indices_in_order, run_snr_point, run_snr_point_range, run_snr_point_stateless,
-    worker_index_partition, worker_offset, FrameOutcome, SnrPointRangeOutcome, WorkerCounters,
-    WorkerCtx, FRAME_STRIDE, SNR_STRIDE, WORKER_STRIDE,
+    worker_index_partition, worker_offset, ExtraCounters, FrameOutcome, SnrPointRangeOutcome,
+    StopRule, WorkerCounters, WorkerCtx, FRAME_STRIDE, SNR_STRIDE, WORKER_STRIDE,
 };
 #[doc(inline)]
 pub use pipeline::{BatchHandle, Pipeline};

@@ -127,6 +127,7 @@ fn verdict(batch: &SymbolBatch) -> FrameOutcome {
         iterations: 1 + bit_errors,
         info_bits: SYMS_PER_FRAME as u64,
         bit_errors,
+        extra: (),
     }
 }
 
@@ -335,6 +336,7 @@ fn batch_decode_frame<'a>(
                         iterations,
                         info_bits: word.len() as u64,
                         bit_errors,
+                        extra: (),
                     },
                 ));
             }

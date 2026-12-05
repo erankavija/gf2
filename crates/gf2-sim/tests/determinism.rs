@@ -13,7 +13,7 @@ use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 
 use gf2_sim::frame_sim::DvbT2BicmFrameSim;
-use gf2_sim::parallel::{run_snr_point, WorkerCounters};
+use gf2_sim::parallel::{run_snr_point, StopRule, WorkerCounters};
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::snr_checkpoint::{
     clear_interrupt, config_hash, request_interrupt, run_snr_point_checkpointed, CheckpointReader,
@@ -137,7 +137,7 @@ fn run_worker_count(cfg: DetConfig, workers: usize) -> WorkerCounters {
     run_snr_point(
         SEED,
         cfg.snr_idx,
-        FRAMES,
+        StopRule::frames(FRAMES as u64),
         p,
         || frame_sim.clone(),
         |g, ctx, s| s.simulate_frame(g, ctx),

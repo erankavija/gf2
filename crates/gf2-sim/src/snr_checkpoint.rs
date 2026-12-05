@@ -579,8 +579,10 @@ pub struct CheckpointedRun {
 /// Runs one SNR point with heartbeat, SNR-boundary and interrupt
 /// checkpointing.
 ///
-/// The runner checks the error target at the same boundaries as
-/// [`Pipeline::run`]. It writes a [`CheckpointV2`] at each configured heartbeat,
+/// The runner decides completion through the config's
+/// [`StopRule`](crate::parallel::StopRule), at the same boundaries as
+/// [`Pipeline::run`] and, without a heartbeat, as
+/// [`run_snr_point`](crate::parallel::run_snr_point). It writes a [`CheckpointV2`] at each configured heartbeat,
 /// at completion, and when [`is_interrupted`] stops the run after new progress.
 /// Each checkpoint records the counters and cumulative per-worker frame counts.
 ///
@@ -813,7 +815,7 @@ pub struct SweepRun {
 ///             || (),
 ///             |_g: usize, ctx: &mut WorkerCtx, _s: &mut ()| {
 ///                 let x: u64 = ctx.rng_mut().random();
-///                 FrameOutcome { errored: x & 1 == 1, iterations: 1, info_bits: 8, bit_errors: x & 1 }
+///                 FrameOutcome { errored: x & 1 == 1, iterations: 1, info_bits: 8, bit_errors: x & 1, extra: () }
 ///             },
 ///         )
 ///     },
@@ -921,6 +923,7 @@ pub(crate) fn loaded_counters(ck: &CheckpointV2) -> WorkerCounters {
         total_iterations: ck.total_iterations,
         total_bits: ck.total_bits,
         total_bit_errors: ck.total_bit_errors,
+        extra: (),
     }
 }
 
@@ -1019,6 +1022,7 @@ mod tests {
             iterations: if errored { 5 } else { 1 },
             info_bits: 32,
             bit_errors: u64::from(errored),
+            extra: (),
         }
     }
 
@@ -1070,6 +1074,7 @@ mod tests {
             total_iterations: 40,
             total_bits: 448,
             total_bit_errors: 3,
+            extra: (),
         };
         // 8/6: the 2-worker, 2-chunk distribution of 14 frames.
         let per_worker_frames = [8u64, 6u64];
@@ -1396,6 +1401,50 @@ mod tests {
             "checkpoint resume must be byte-identical to the uninterrupted run"
         );
         assert!(resumed.completed);
+    }
+
+    #[test]
+    fn test_checkpointed_run_stops_where_the_in_memory_runner_stops() {
+        let _guard = interrupt_test_lock();
+        for heartbeat_every_frames in [0, 3] {
+            let cfg = PipelineConfig {
+                target_errors: 5,
+                max_frames: 1_000,
+                heartbeat_every_frames,
+                ..test_config(3)
+            };
+            let h = config_hash(&cfg);
+            let dir = tempdir();
+            let writer = CheckpointWriter::new(dir.path()).unwrap();
+            clear_interrupt();
+            let checkpointed = run_snr_point_checkpointed(
+                &cfg,
+                0,
+                6.25,
+                &writer,
+                &h,
+                None,
+                || (),
+                synth_frame,
+                |_, _| {},
+            )
+            .unwrap();
+            assert!(checkpointed.completed);
+            assert!(checkpointed.counters.frames < cfg.max_frames);
+            if heartbeat_every_frames == 0 {
+                let in_memory = crate::parallel::run_snr_point(
+                    cfg.seed,
+                    0,
+                    cfg.stop_rule(),
+                    cfg.parallelism,
+                    || (),
+                    synth_frame,
+                );
+                assert_eq!(checkpointed.counters, in_memory);
+            } else {
+                assert_eq!(checkpointed.counters.frames % heartbeat_every_frames, 0);
+            }
+        }
     }
 
     #[test]

@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use gf2_coding::simulation::SimulationConfig;
 
+use crate::parallel::StopRule;
+
 /// Configuration for a [`Pipeline`](crate::Pipeline) run.
 ///
 /// Converts from [`SimulationConfig`] through [`From`].
@@ -14,7 +16,8 @@ pub struct PipelineConfig {
     pub seed: u64,
     /// The Es/N0 points (in dB) to simulate.
     pub esn0_db_points: Vec<f64>,
-    /// Frame-error target per SNR point. Zero disables early stopping.
+    /// Frame-error target per SNR point, applied by [`StopRule`]. Zero
+    /// disables early stopping.
     pub target_errors: u64,
     /// Maximum number of frames to simulate per SNR point.
     pub max_frames: u64,
@@ -58,20 +61,17 @@ pub struct PipelineConfig {
 }
 
 impl PipelineConfig {
-    pub(crate) fn reached_error_target(&self, errors: u64) -> bool {
-        self.target_errors > 0 && errors >= self.target_errors
+    /// The [`StopRule`] of every SNR point: `max_frames` and `target_errors`.
+    #[must_use]
+    pub fn stop_rule(&self) -> StopRule {
+        StopRule {
+            max_frames: self.max_frames,
+            target_errors: self.target_errors,
+        }
     }
 
-    // Keep chunk boundaries independent of worker count. At most one error can
-    // occur per frame, so the target itself is the first useful check without
-    // a configured heartbeat cadence.
     pub(crate) fn sweep_chunk_frames(&self) -> usize {
-        let chunk = match (self.target_errors, self.heartbeat_every_frames) {
-            (0, _) => self.max_frames,
-            (target, 0) => target,
-            (_, heartbeat) => heartbeat,
-        };
-        usize::try_from(chunk.max(1)).unwrap_or(usize::MAX)
+        self.stop_rule().check_interval(self.heartbeat_every_frames)
     }
 
     pub(crate) fn checkpoint_chunk_frames(&self, alignment: usize) -> usize {

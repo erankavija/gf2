@@ -10,7 +10,7 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 use gf2_sim::frame_sim::DvbT2BicmFrameSim;
-use gf2_sim::parallel::{run_snr_point, WorkerCounters};
+use gf2_sim::parallel::{run_snr_point, StopRule, WorkerCounters};
 
 mod common;
 use common::assert_four_columns_byte_identical;
@@ -33,7 +33,7 @@ fn run_all_worker_counts(
             run_snr_point(
                 seed,
                 snr_idx,
-                FRAMES,
+                StopRule::frames(FRAMES as u64),
                 p,
                 || sim.clone(),
                 |g, ctx, s| s.simulate_frame(g, ctx),
