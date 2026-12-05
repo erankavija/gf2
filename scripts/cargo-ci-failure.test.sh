@@ -209,4 +209,78 @@ grep -Fq '✓ fmt: ok' <<<"$out" ||
 [ "$(cat "$SCCACHE_TMP/args")" = 'fmt --all -- --check' ] ||
   fail 'cargo-ci did not invoke the selected fmt step'
 
+# A successful server probe must use host-stable temp space. Simulate the
+# server retaining its startup TMPDIR, remove the caller's directory, then
+# compile through the wrapper after cargo-ci has exited.
+SCCACHE_STABLE_TMP="$TMP/sccache-stable"
+mkdir -p "$SCCACHE_STABLE_TMP/bin" "$SCCACHE_STABLE_TMP/caller-tmp" \
+  "$SCCACHE_STABLE_TMP/logs"
+cat >"$SCCACHE_STABLE_TMP/bin/cargo" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = --version ]; then
+  echo 'cargo 1.95.0 (fake self-test)'
+  exit 0
+fi
+if [ "${1:-}" = metadata ]; then
+  python3 -c 'import json, os; print(json.dumps(dict(workspace_root=os.getcwd(),
+    target_directory=os.environ["TMPDIR"], build_directory=os.environ["TMPDIR"],
+    workspace_members=[], packages=[])))'
+  exit 0
+fi
+printf '%s\n' "$RUSTC_WRAPPER" >"$CARGO_CAPTURE_WRAPPER"
+printf '%s\n' "$CARGO_CI_SYSTEM_TMPDIR" >"$CARGO_CAPTURE_SYSTEM_TMPDIR"
+SH
+cat >"$SCCACHE_STABLE_TMP/bin/sccache" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = --show-stats ]; then
+  printf '%s\n' "$TMPDIR" >"$SCCACHE_SERVER_TMPDIR_FILE"
+  exit 0
+fi
+server_tmp=$(cat "$SCCACHE_SERVER_TMPDIR_FILE")
+if [ "$TMPDIR" != "$server_tmp" ] || [ ! -d "$server_tmp" ]; then
+  echo "sccache: error: server temp directory is unavailable: $server_tmp" >&2
+  exit 1
+fi
+exec "$@"
+SH
+cat >"$SCCACHE_STABLE_TMP/bin/rustc" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >"$RUSTC_COMPILE_MARKER"
+SH
+chmod +x "$SCCACHE_STABLE_TMP/bin/cargo" "$SCCACHE_STABLE_TMP/bin/sccache" \
+  "$SCCACHE_STABLE_TMP/bin/rustc"
+
+if ! out=$(env -u CARGO_CI_NO_SCCACHE -u RUSTC_WRAPPER \
+  -u CARGO_CI_SYSTEM_TMPDIR \
+  PATH="$SCCACHE_STABLE_TMP/bin:$PATH" \
+  TMPDIR="$SCCACHE_STABLE_TMP/caller-tmp" \
+  CARGO_CI_STEPS='^fmt$' \
+  CARGO_CI_STEP_LOG_DIR="$SCCACHE_STABLE_TMP/logs" \
+  CARGO_CAPTURE_WRAPPER="$SCCACHE_STABLE_TMP/wrapper" \
+  CARGO_CAPTURE_SYSTEM_TMPDIR="$SCCACHE_STABLE_TMP/system-tmpdir" \
+  SCCACHE_SERVER_TMPDIR_FILE="$SCCACHE_STABLE_TMP/server-tmpdir" \
+  "$ROOT/scripts/cargo-ci.sh" 2>&1); then
+  printf '%s\n' "$out" >&2
+  fail 'cargo-ci run with a successful sccache probe failed'
+fi
+[ "$(cat "$SCCACHE_STABLE_TMP/server-tmpdir")" = /tmp ] ||
+  fail 'sccache server did not start in the host-stable /tmp directory'
+[ -x "$(cat "$SCCACHE_STABLE_TMP/wrapper")" ] ||
+  fail 'cargo-ci did not pass the sccache wrapper to the selected step'
+[ "$(cat "$SCCACHE_STABLE_TMP/system-tmpdir")" = /tmp ] ||
+  fail 'cargo-ci did not pass the host-stable temp directory to the wrapper'
+rm -rf "$SCCACHE_STABLE_TMP/caller-tmp"
+if ! env -u CARGO_MAKEFLAGS \
+  PATH="$SCCACHE_STABLE_TMP/bin:$PATH" \
+  TMPDIR="$SCCACHE_STABLE_TMP/caller-tmp" \
+  CARGO_CI_SYSTEM_TMPDIR="$(cat "$SCCACHE_STABLE_TMP/system-tmpdir")" \
+  SCCACHE_SERVER_TMPDIR_FILE="$SCCACHE_STABLE_TMP/server-tmpdir" \
+  RUSTC_COMPILE_MARKER="$SCCACHE_STABLE_TMP/compile.marker" \
+  "$(cat "$SCCACHE_STABLE_TMP/wrapper")" \
+  "$SCCACHE_STABLE_TMP/bin/rustc" --crate-name regression; then
+  fail 'compile through the sccache server failed after caller TMPDIR removal'
+fi
+grep -Fq -- '--crate-name regression' "$SCCACHE_STABLE_TMP/compile.marker" ||
+  fail 'sccache did not invoke the later compile'
+
 echo "cargo-ci-failure: ok"
