@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import random
 import subprocess
@@ -10,9 +11,14 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
+SPEC = importlib.util.spec_from_file_location("gfpn_render", ROOT / "experiments/gfpn-compare/render.py")
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules["gfpn_render"] = MODULE
+SPEC.loader.exec_module(MODULE)
 GRID = ROOT / "experiments/gfpn-compare/tests/fixtures/render/grid.json"
 RENDERER = ROOT / "experiments/gfpn-compare/render.py"
-OUTPUTS = ("ratio.svg", "throughput.svg", "progress.svg", "cells.md")
+OUTPUTS = ("result-one-core.svg", "result-core-set.svg", "throughput.svg", "cells.md")
+DATES = ("2026-11-27", "2026-12-01")
 TORN = b'{"event":"unit","unit":{"complete":tr'
 GEMM = {"field": "7^2", "operation": "gemm", "rows": 64, "cols": 64, "regime": "dense-random"}
 GEMM_256, GEMM_512 = {**GEMM, "rows": 256, "cols": 256}, {**GEMM, "rows": 512, "cols": 512}
@@ -80,8 +86,9 @@ def write(directory: Path, records_by_log: dict[str, list[Any]]) -> list[Path]:
     return paths
 
 
-def render(output: Path, paths: list[Path]) -> dict[str, bytes]:
-    subprocess.run([sys.executable, "-B", str(RENDERER), "--grid", str(GRID), "--out", str(output), *map(str, paths)],
+def render(output: Path, paths: list[Path], *flags: str) -> dict[str, bytes]:
+    subprocess.run([sys.executable, "-B", str(RENDERER), "--grid", str(GRID), "--out", str(output),
+                    "--baseline-date", DATES[0], "--now-date", DATES[1], *flags, *map(str, paths)],
                    cwd=ROOT, check=True, capture_output=True)
     return {name: (output / name).read_bytes() for name in OUTPUTS}
 
@@ -102,7 +109,6 @@ class RenderTests(unittest.TestCase):
             root = Path(temporary)
             outputs = render(root / "out", write(root / "logs", logs()))
             table = outputs["cells.md"].decode()
-            self.assertIn("0.10 fallback", outputs["ratio.svg"].decode())
             fields = [[f.strip() for f in line.strip("|").split("|")] for line in table.splitlines()[2:]]
             status = {(f[0], f[2], f[3]): f[4] for f in fields}
             self.assertEqual(len(status), 2 * 5 * 2)
@@ -114,6 +120,52 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(status[("2", "7^2/gemm/n512", "one-core")], "identity-conflict")
             self.assertEqual(status[("2", "7^2/rref/n256-r128", "core-set")], "missing")
             self.assertIn("| 20.0000 |", table)
+
+    def result_data(self, budget: str) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            paths = write(root / "logs", logs())
+            grid = json.loads(GRID.read_text())
+            by_workload = {MODULE.canonical(c["workload"]): c["id"] for c in grid["cells"]}
+            rows = {}
+            for index, path in enumerate(paths):
+                _, _, groups = MODULE.load(path, by_workload, [b["budget"] for b in grid["budgets"]])
+                for cell in grid["cells"]:
+                    status, detail, selected = MODULE.select(groups.get((cell["id"], budget), []))
+                    medians = selected["medians_ns"] if selected else {}
+                    arm = selected["denominator_arm"] if selected else None
+                    rows[(index, cell["id"], budget)] = {
+                        "status": status, "detail": detail, "gf2_ns": medians.get("gf2"), "ref_ns": medians.get(arm), "ref_arm": arm,
+                        "kind": selected["denominator_kind"] if selected else None,
+                        "ratio": selected["ratio"] if status in {"measured", "fallback"} else None}
+            return MODULE.result_data(grid["cells"], budget, rows, 1)
+
+    def test_result_cells_are_ordered_by_baseline_speed_ascending(self) -> None:
+        data = self.result_data("one-core")
+        self.assertEqual([c["id"] for c in data["cells"]], ["7^2/rref/n256-r128", "7^2/rref/m256-n512-full-rank", "7^2/gemm/n256"])
+        self.assertEqual(data["omitted"], 2)
+
+    def test_result_counts_and_medians_derive_from_the_plotted_rows(self) -> None:
+        stats = self.result_data("one-core")["stats"]
+        self.assertEqual((stats["baseline"]["behind"], stats["now"]["behind"]), (2, 0))
+        self.assertAlmostEqual(stats["baseline"]["median"], 1e6 / 1.1e6, places=9)
+        self.assertAlmostEqual(stats["now"]["median"], 4e6 / 3.6e6, places=9)
+        self.assertAlmostEqual(stats["baseline"]["slowest"], 1e6 / 1.2e6, places=9)
+        self.assertAlmostEqual(stats["now"]["slowest"], 1e6 / 9.5e5, places=9)
+
+    def test_result_counts_fallback_denominators_per_window(self) -> None:
+        data = self.result_data("core-set")
+        self.assertEqual([c["id"] for c in data["cells"]], ["7^2/gemm/n64"])
+        self.assertEqual(data["fallback"], [1, 0])
+        self.assertEqual(data["stats"]["baseline"]["behind"], 1)
+
+    def test_result_figure_states_windows_host_and_provisional_current(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            paths = write(root / "logs", logs())
+            text = render(root / "out", paths, "--provisional")["result-one-core.svg"].decode()
+            for expected in (*DATES, "host not recorded", "its own window", "the closure window has not run", "2 → 0"):
+                self.assertIn(expected, text)
 
 
 if __name__ == "__main__":
