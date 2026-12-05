@@ -6,11 +6,12 @@
 #![cfg(all(feature = "simd", not(gf2_tuning_baked)))]
 
 use gf2_core::bench_seed::fp_matrix_from_seed;
-use gf2_core::field::matrix::gemm;
+use gf2_core::field::{matrix::gemm, FiniteField};
 use gf2_core::gfp::simd_ops::{
     last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
     PrimeGemmRoute,
 };
+use gf2_core::gfp::Fp;
 use gf2_core::tuning::CoreTuning;
 use std::sync::Mutex;
 
@@ -64,6 +65,10 @@ fn gf251_below_the_column_bound_executes_the_reported_baseline() {
     let reported = prime_gemm_route::<251>(m, k, n);
     assert_eq!(executed_route::<251>(m, k, n), reported);
     assert_eq!(reported, byte_baseline());
+    assert_eq!(
+        Fp::<251>::gemm_capability(m, k, n).lane_width,
+        reported.lane_width()
+    );
 }
 
 #[test]

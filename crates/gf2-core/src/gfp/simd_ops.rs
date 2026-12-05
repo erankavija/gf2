@@ -2,8 +2,8 @@
 //! dispatch used by [`crate::field::FieldVec`] and
 //! [`crate::gfpn::BatchExtField`], and `Fp<P>` overrides its default-`None`
 //! hooks to route through AVX2 kernels in `gf2-kernels-simd`. When the `simd`
-//! feature is disabled or AVX2 is unavailable at runtime, byte GEMM uses
-//! the same packed operands with a scalar row kernel.
+//! feature is disabled or AVX2 is unavailable at runtime, byte GEMM defaults
+//! to packed scalar dots. The caller can select the Montgomery register block.
 
 use super::montgomery::MontConsts;
 #[cfg(feature = "simd")]
@@ -681,6 +681,10 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
         || k.checked_mul(n) != Some(b.len())
         || m.checked_mul(n) != Some(out.len())
     {
+        return false;
+    }
+    #[cfg(not(feature = "simd"))]
+    if !packed_scalar_byte_gemm() {
         return false;
     }
     #[cfg(feature = "simd")]
@@ -1462,7 +1466,9 @@ pub enum PrimeGemmRoute {
     U8Panel,
     /// Candidate C's byte-lane row-panel kernel, the small-prime baseline.
     ByteLaneBaseline,
-    /// Portable bounded dot products on the byte-lane packing.
+    /// Portable bounded dot products on the byte-lane packing, the default
+    /// without a vector byte kernel. See
+    /// [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
     ScalarByte,
     /// The u16 panel kernel, the medium-prime baseline.
     U16Panel,
@@ -1504,13 +1510,47 @@ impl PrimeGemmRoute {
     }
 }
 
+#[inline]
+fn packed_scalar_byte_gemm() -> bool {
+    !crate::tuning::active().gemm().byte_prime_register_block()
+}
+
+#[cfg(all(feature = "simd", test))]
+thread_local! {
+    static FORCE_SCALAR_BYTE_GEMM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "simd")]
+#[inline]
+fn byte_gemm_vectors_enabled() -> bool {
+    #[cfg(test)]
+    {
+        !FORCE_SCALAR_BYTE_GEMM.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+#[cfg(feature = "simd")]
+#[inline]
+fn scalar_byte_gemm_route() -> PrimeGemmRoute {
+    if packed_scalar_byte_gemm() {
+        PrimeGemmRoute::ScalarByte
+    } else {
+        PrimeGemmRoute::Deferred
+    }
+}
+
 /// Selects the prime-field GEMM arm for `Fp<P>` at output shape `m × n` with
 /// inner dimension `k`.
 ///
 /// For GF(251), resolve the installed [`Gf251GemmRoute`] preference after the
 /// nonempty shape check. The automatic f32 and f64 cascade windows use the
 /// baked `prime_route` bounds. An unavailable kernel falls through to the
-/// corresponding integer baseline. Byte primes always have a portable packed kernel.
+/// corresponding integer baseline. Byte primes without a vector byte kernel
+/// follow [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
 #[cfg(feature = "simd")]
 #[must_use]
 pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
@@ -1519,6 +1559,9 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
     }
 
     if fp_small_enabled::<P>() {
+        if !byte_gemm_vectors_enabled() {
+            return scalar_byte_gemm_route();
+        }
         let f32_selected = select_f32_path::<P>(m, k, n);
         if P == 251 {
             let route = crate::tuning::active().gemm().gf251_route();
@@ -1541,7 +1584,7 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
         return if crate::simd::maybe_fp_small().is_some() {
             PrimeGemmRoute::ByteLaneBaseline
         } else {
-            PrimeGemmRoute::ScalarByte
+            scalar_byte_gemm_route()
         };
     }
 
@@ -1565,7 +1608,7 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 /// | Prime band | Default route on a supported host |
 /// |---|---|
 /// | 2 | Bitwise field arithmetic (deferred) |
-/// | 3 through 251 | Byte lanes, f32 cascade on wide outputs at 251 |
+/// | 3 through 251 | Byte lanes, f32 cascade on wide outputs at 251, packed byte dots without vector kernels |
 /// | 252 through 65535 | u16 panel, f64 cascade on wide outputs |
 /// | Mersenne31 | Row-major strips or transposed dots |
 /// | Other canonical Mersenne and Proth primes | Canonical field arithmetic (deferred) |
@@ -1576,6 +1619,8 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 /// and `k · 2^(2s) ≤ 2^53`. One through four digits take one, three, six
 /// and ten exact products. AVX2/FMA, a full register tile and the private
 /// L2 footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
+/// Without a vector byte kernel, the register-block override defers to the
+/// portable integer block.
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
@@ -2644,24 +2689,22 @@ pub(crate) fn fp_chain_poly_arith_available<const P: u64>() -> bool {
 /// Non-allocating availability probe for
 /// [`fp_small_try_gemm_classical`] and [`fp_medium_try_gemm_panel`].
 ///
-/// Byte primes have a portable packed kernel. Medium primes require the
-/// detected u16 kernel.
-#[cfg(feature = "simd")]
+/// Byte primes use a detected vector kernel or the portable packed kernel
+/// when selected. Medium primes require the detected u16 kernel.
 #[inline]
 pub(crate) fn fp_small_gemm_classical_available<const P: u64>() -> bool {
     if fp_small_enabled::<P>() {
-        return true;
+        #[cfg(feature = "simd")]
+        if byte_gemm_vectors_enabled() && crate::simd::maybe_fp_small().is_some() {
+            return true;
+        }
+        return packed_scalar_byte_gemm();
     }
+    #[cfg(feature = "simd")]
     if fp_medium_eligible::<P>() {
         return crate::simd::maybe_fp_medium().is_some();
     }
     false
-}
-
-#[cfg(not(feature = "simd"))]
-#[inline]
-pub(crate) fn fp_small_gemm_classical_available<const P: u64>() -> bool {
-    fp_small_enabled::<P>()
 }
 
 /// Panelized PLE base-case fast path for `Fp<P>`. Medium primes
@@ -3074,6 +3117,45 @@ mod tests {
     use crate::kernels::backend::contract::{assert_each, Implementation};
 
     const WORD_BOUNDARY_LENS: &[usize] = &[0, 1, 63, 64, 65, 127, 128, 129, 255, 256, 257];
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn byte_primes_without_vector_kernels_execute_the_packed_product() {
+        use crate::bench_seed::fp_matrix_from_seed;
+        use crate::field::{matrix::gemm, FiniteField};
+
+        fn check<const P: u64>(n: usize) {
+            let (m, k) = (4, 65);
+            let a = fp_matrix_from_seed::<P>(m, k, 1);
+            let b = fp_matrix_from_seed::<P>(k, n, 2);
+            let native_product = gemm(&a, &b);
+            let mut packed_product = vec![Fp::<P>::new(0); m * n];
+            FORCE_SCALAR_BYTE_GEMM.with(|flag| flag.set(true));
+            let ran = Fp::<P>::try_simd_gemm_row_major(
+                a.as_data_slice(),
+                b.as_data_slice(),
+                m,
+                k,
+                n,
+                &mut packed_product,
+            );
+            let route = prime_gemm_route::<P>(m, k, n);
+            let capability = Fp::<P>::gemm_capability(m, k, n);
+            FORCE_SCALAR_BYTE_GEMM.with(|flag| flag.set(false));
+
+            assert!(ran);
+            assert_eq!(packed_product, native_product.as_data_slice());
+            assert_eq!(route, PrimeGemmRoute::ScalarByte);
+            assert!(capability.classical);
+            assert_eq!(
+                capability.lane_width,
+                PrimeGemmRoute::ScalarByte.lane_width()
+            );
+        }
+
+        check::<7>(63);
+        check::<251>(tuning::active().prime_route().f32_min_cols());
+    }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]
     #[test]

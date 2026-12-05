@@ -2427,6 +2427,22 @@ support::fresh_tuning_test!(
     {
         gf251_product_conformance(Gf251GemmRoute::IntegerPanel);
     },
+    byte_register_block_override_matches_schoolbook,
+    {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_byte_prime_register_block(true);
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        let capability = Fp::<7>::gemm_capability(64, 64, 64);
+        let vector = cfg!(feature = "simd") && gf2_kernels_simd::fp_small::detect().is_some();
+        assert_eq!(capability.classical, vector);
+        assert!(capability.lane_width > 1);
+        prime_gemm_boundaries::<7>();
+        prime_gemm_boundaries::<251>();
+        takes_route_by_default::<2, Gf49A>(coordinate::<7>);
+    },
     byte_pack_tile_override_matches_schoolbook,
     {
         let mut selectors = CoreSelectors::CONSERVATIVE;

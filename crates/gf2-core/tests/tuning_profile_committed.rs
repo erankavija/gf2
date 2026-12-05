@@ -48,12 +48,17 @@ fn codec_selector_fields() -> BTreeSet<String> {
     selectors.gemm = selectors
         .gemm
         .with_gf251_route(Gf251GemmRoute::IntegerPanel)
+        .with_byte_prime_register_block(true)
         .with_skinny_output(SkinnyOutputGemm {
             slab_bytes: NonZeroUsize::new(512),
             ..SkinnyOutputGemm::default()
         });
     let complete = CoreTuning::from_selectors(selectors);
     let encoded = CoreTuningCodec::encode_body(&complete).unwrap();
+    assert_eq!(
+        CoreTuningCodec::decode_body(encoded.clone()).unwrap(),
+        complete
+    );
     selector_fields(&serde_json::to_value(encoded).unwrap())
 }
 
@@ -71,6 +76,7 @@ fn committed_core_owner_envelope_is_strict_canonical_and_complete() {
         &CoreTuning::CONSERVATIVE
     );
     let section = prepared.section::<CoreTuning>().unwrap().unwrap().section;
+    assert!(!section.gemm().byte_prime_register_block());
     assert_eq!(section.gemm().panel_parallel_batch_cap(), None);
     assert_eq!(section.gemm().panel_parallel_min_vector_chunks(), None);
     assert!(section.gemm().panel_signed_owned_finish());
@@ -178,6 +184,7 @@ fn committed_measured_owner_is_canonical_and_states_the_declared_campaign() {
         "extension_field.log_table_bytes".to_owned(),
         "extension_field.max_panel_base_products".to_owned(),
         "gemm.panel_parallel_min_products".to_owned(),
+        "gemm.byte_prime_register_block".to_owned(),
         "gemm.gf251_route".to_owned(),
         "gemm.montgomery_route".to_owned(),
         "gemm.montgomery_tile".to_owned(),

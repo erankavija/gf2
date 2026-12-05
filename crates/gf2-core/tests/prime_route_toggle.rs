@@ -13,6 +13,7 @@ fn check_route(preference: Gf251GemmRoute) {
     let baseline = if gf2_kernels_simd::fp_small::detect().is_some() {
         PrimeGemmRoute::ByteLaneBaseline
     } else {
+        // The GF(251) preference leaves the default packed fallback in place.
         PrimeGemmRoute::ScalarByte
     };
     let f32_available = gf2_kernels_simd::fp_small_f32::detect().is_some();

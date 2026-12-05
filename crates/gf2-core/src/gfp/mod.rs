@@ -631,6 +631,9 @@ impl<const P: u64> FiniteField for Fp<P> {
     }
 
     /// Dispatches to the Mersenne31, byte-lane or medium-prime kernels first.
+    /// Byte primes without vector byte kernels use packed scalar dots by
+    /// default. [`crate::tuning::GemmSelectors::with_byte_prime_register_block`]
+    /// selects the portable integer block for these products.
     /// Other Montgomery products use exact binary64 digit products on
     /// eligible AVX2/FMA shapes, or the portable blocked integer product.
     /// [`crate::tuning::MontgomeryGemm`] controls wide-product selection.
@@ -659,9 +662,8 @@ impl<const P: u64> FiniteField for Fp<P> {
 
     /// Reports the whole-product arm of
     /// [`try_simd_gemm_classical`](Self::try_simd_gemm_classical). The lane
-    /// width is the arm's vector lanes, or the output cells of one register
-    /// block for Montgomery-stored primes no existing whole-product kernel
-    /// serves on this build and host. The scalar kernel's chunk length comes
+    /// width is the arm's vector lanes, one for packed scalar byte dots, or
+    /// the output cells of one register block. The block's chunk length comes
     /// from [`Self::max_unreduced_additions`]. The block width sets the extension
     /// panel route's structural threshold
     /// ([`crate::field::panel_gemm::structural_min_volume`]), overridable through
