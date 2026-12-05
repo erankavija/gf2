@@ -9,8 +9,9 @@
 //! `x^r + c_(r-1)x^(r-1) + ... + c_1x + c_0`, so the constant coefficient
 //! varies fastest.  Each coefficient's rank is its canonical index, whose
 //! prime-field digits are in the coordinate order defined by [`FieldId`].
-//! Ranks ascend from zero, and the first candidate for which
-//! [`prove_irreducible`] succeeds is returned.
+//! The search returns the first irreducible candidate in ascending rank.
+//! When the field order and degree rule out irreducible binomials, the
+//! search skips the initial block with only the constant coefficient varying.
 //!
 //! This order is part of the field identity contract: changing it changes
 //! the presentation selected for a serialized field.
@@ -117,8 +118,7 @@ pub enum ModulusSelectionError {
         /// Requested polynomial degree.
         degree: usize,
     },
-    /// The candidate range or the requested coefficients cannot be represented
-    /// by the deterministic implementation.
+    /// The requested coefficients or extension representation cannot be stored.
     UnsupportedSize {
         /// Identity of the coefficient field.
         base: FieldId,
@@ -166,7 +166,8 @@ pub enum ModulusSelectionError {
         base: FieldId,
         /// Requested polynomial degree.
         degree: usize,
-        /// Rank of the candidate in the specified search order.
+        /// Rank of the candidate in the specified search order, saturated at
+        /// `u128::MAX` if it is too large to report exactly.
         rank: u128,
         /// Error returned by the complete irreducibility decision.
         error: FieldError,
@@ -350,6 +351,8 @@ impl<V: UintExt> SelectExtension for BinaryPrimeExt<V> {
 /// In particular, if `base` is a non-prime tower field, all candidate
 /// coefficients are elements of that tower field and the result is a
 /// relative extension presentation.
+///
+/// See [`select_modulus_with_registry`] for search order, costs and errors.
 pub fn select_modulus<F: FieldIdentity>(
     base: &F,
     degree: usize,
@@ -364,15 +367,27 @@ pub fn select_modulus<F: FieldIdentity>(
 /// Selects a modulus with an explicitly supplied registry adapter.
 ///
 /// The adapter's Conway entries are tried first, followed by its other
-/// verified entries.  If neither method supplies an entry, candidates are
-/// enumerated by the complete rank order documented at the module level and
-/// accepted only after [`prove_irreducible`] succeeds.
+/// verified entries. The fallback orders monic polynomials by their coefficient
+/// indices, constant coefficient varying fastest, and accepts the first for
+/// which [`prove_irreducible`] succeeds. The number of candidates need not fit
+/// an integer type.
+///
+/// # Errors
+///
+/// Returns [`ModulusSelectionError`] for an invalid base, degree zero,
+/// an invalid registry entry, or a failure to construct or verify a candidate.
+///
+/// # Complexity
+///
+/// For degree `r` over a field of order `q` and absolute degree `d`,
+/// the search can visit up to `q^r` candidates. Each visit uses `O(rd)`
+/// coordinate work and one irreducibility test.
 pub fn select_modulus_with_registry<F: FieldIdentity, R: ModulusRegistry>(
     base: &F,
     degree: usize,
     registry: &R,
 ) -> Result<FieldPoly<F>, ModulusSelectionError> {
-    let base_id = validate_base(base)?;
+    let (base_id, order) = validate_base(base)?;
     if degree == 0 {
         return Err(ModulusSelectionError::NoCandidates {
             base: base_id,
@@ -387,23 +402,38 @@ pub fn select_modulus_with_registry<F: FieldIdentity, R: ModulusRegistry>(
         return materialize_registry_entry(base, &base_id, degree, entry);
     }
 
-    let candidate_count = candidate_count(&base_id, degree)?;
-    let mut rank = 0u128;
-    while rank < candidate_count {
-        let candidate = materialize_candidate(base, &base_id, degree, rank)?;
+    let mut indices = Vec::new();
+    indices
+        .try_reserve_exact(degree)
+        .map_err(|_| ModulusSelectionError::UnsupportedSize {
+            base: base_id.clone(),
+            degree,
+        })?;
+    indices.resize(degree, 0u128);
+    if degree > 1 && !admits_irreducible_binomial(order, degree) {
+        indices[1] = 1;
+    }
+
+    loop {
+        let candidate = materialize_candidate(base, &base_id, &indices)?;
         match prove_irreducible(&candidate, &base.zero_like()) {
             Ok(_) => return Ok(candidate),
             Err(FieldError::ReducibleModulus { .. }) => {}
             Err(error) => {
+                let rank = indices.iter().rev().fold(0u128, |rank, &index| {
+                    rank.saturating_mul(order).saturating_add(index)
+                });
                 return Err(ModulusSelectionError::Verification {
                     base: base_id,
                     degree,
                     rank,
                     error,
-                })
+                });
             }
         }
-        rank += 1;
+        if !advance_indices(&mut indices, order) {
+            break;
+        }
     }
 
     Err(ModulusSelectionError::NoCandidates {
@@ -432,7 +462,7 @@ pub fn select_modulus_id<F: FieldIdentity>(
     })
 }
 
-fn validate_base<F: FieldIdentity>(base: &F) -> Result<FieldId, ModulusSelectionError> {
+fn validate_base<F: FieldIdentity>(base: &F) -> Result<(FieldId, u128), ModulusSelectionError> {
     let base_id = base.field_id();
     let characteristic = base.characteristic();
     if base_id.characteristic() != characteristic {
@@ -453,38 +483,46 @@ fn validate_base<F: FieldIdentity>(base: &F) -> Result<FieldId, ModulusSelection
             reason: BaseValidationError::CompositeCharacteristic,
         });
     }
-    if base_id.order().is_none() {
+    let Some(order) = base_id.order() else {
         return Err(ModulusSelectionError::InvalidBase {
             base: base_id,
             reason: BaseValidationError::CardinalityUnavailable,
         });
-    }
-    Ok(base_id)
+    };
+    Ok((base_id, order))
 }
 
-fn candidate_count(base: &FieldId, degree: usize) -> Result<u128, ModulusSelectionError> {
-    let order = base
-        .order()
-        .ok_or_else(|| ModulusSelectionError::UnsupportedSize {
-            base: base.clone(),
-            degree,
-        })?;
-    let mut count = 1u128;
-    for _ in 0..degree {
-        count = count
-            .checked_mul(order)
-            .ok_or_else(|| ModulusSelectionError::UnsupportedSize {
-                base: base.clone(),
-                degree,
-            })?;
+fn advance_indices(indices: &mut [u128], order: u128) -> bool {
+    for index in indices {
+        *index += 1;
+        if *index < order {
+            return true;
+        }
+        *index = 0;
     }
-    if count == 0 {
-        return Err(ModulusSelectionError::NoCandidates {
-            base: base.clone(),
-            degree,
-        });
+    false
+}
+
+fn admits_irreducible_binomial(order: u128, degree: usize) -> bool {
+    // Every prime dividing the degree must divide q - 1. If 4 divides
+    // the degree, then x^4 - a must also be able to be irreducible.
+    if degree.is_multiple_of(4) && order % 4 != 1 {
+        return false;
     }
-    Ok(count)
+    let mut remainder = degree;
+    let mut factor = 2;
+    while factor <= remainder / factor {
+        if remainder.is_multiple_of(factor) {
+            if !(order - 1).is_multiple_of(factor as u128) {
+                return false;
+            }
+            while remainder.is_multiple_of(factor) {
+                remainder /= factor;
+            }
+        }
+        factor += 1;
+    }
+    (order - 1).is_multiple_of(remainder as u128)
 }
 
 fn materialize_registry_entry<F: FieldIdentity>(
@@ -530,15 +568,9 @@ fn materialize_registry_entry<F: FieldIdentity>(
 fn materialize_candidate<F: FieldIdentity>(
     base: &F,
     base_id: &FieldId,
-    degree: usize,
-    mut rank: u128,
+    indices: &[u128],
 ) -> Result<FieldPoly<F>, ModulusSelectionError> {
-    let order = base_id
-        .order()
-        .ok_or_else(|| ModulusSelectionError::UnsupportedSize {
-            base: base_id.clone(),
-            degree,
-        })?;
+    let degree = indices.len();
     let base_degree = base_id.degree();
     let characteristic = u128::from(base_id.characteristic());
     let coefficient_count =
@@ -548,27 +580,20 @@ fn materialize_candidate<F: FieldIdentity>(
                 base: base_id.clone(),
                 degree,
             })?;
-    let mut coefficients = Vec::with_capacity(coefficient_count);
+    let mut coefficients = Vec::new();
+    coefficients
+        .try_reserve_exact(coefficient_count)
+        .map_err(|_| ModulusSelectionError::UnsupportedSize {
+            base: base_id.clone(),
+            degree,
+        })?;
+    let mut coordinates = vec![0; base_degree];
 
-    for index in 0..degree {
-        let coefficient_index = rank % order;
-        rank /= order;
+    for (index, &coefficient_index) in indices.iter().enumerate() {
         let mut value = coefficient_index;
-        let mut coordinates = Vec::with_capacity(base_degree);
-        for _ in 0..base_degree {
-            coordinates.push((value % characteristic) as u64);
+        for coordinate in &mut coordinates {
+            *coordinate = (value % characteristic) as u64;
             value /= characteristic;
-        }
-        if value != 0 {
-            return Err(ModulusSelectionError::CandidateMaterialization {
-                base: base_id.clone(),
-                degree,
-                coefficient: index,
-                error: FieldError::UnsupportedSize {
-                    degree,
-                    characteristic: base_id.characteristic(),
-                },
-            });
         }
         coefficients.push(base.from_prime_coords(&coordinates).map_err(|error| {
             ModulusSelectionError::CandidateMaterialization {
@@ -683,6 +708,23 @@ mod tests {
     fn fallback_pins_prime_field_selection_order() {
         let selected = select_modulus_with_registry(&Fp::<3>::zero(), 2, &EmptyRegistry).unwrap();
         assert_eq!(coefficients(&selected), vec![vec![1], vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn prime_selections_keep_their_low_first_moduli() {
+        fn selected<const P: u64>(degree: usize) -> Vec<u64> {
+            select_modulus(&Fp::<P>::zero(), degree)
+                .unwrap()
+                .iter()
+                .map(|coefficient| coefficient.value())
+                .collect()
+        }
+
+        assert_eq!(selected::<65521>(2), [17, 0, 1]);
+        assert_eq!(selected::<4294967291>(2), [1, 0, 1]);
+        assert_eq!(selected::<251>(3), [4, 1, 0, 1]);
+        assert_eq!(selected::<7>(8), [3, 1, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(selected::<4611686018427387847>(3), [2, 0, 0, 1]);
     }
 
     struct Gf9Config;
@@ -812,12 +854,18 @@ mod tests {
             })
         ));
 
-        let binary = crate::gf2m::Gf2mField_::<u128>::new(127, (1u128 << 127) | 0b11);
-        let element = binary.element(0);
         assert!(matches!(
-            select_modulus_with_registry(&element, 2, &EmptyRegistry),
+            select_modulus_with_registry(&Fp::<2>::zero(), usize::MAX, &EmptyRegistry),
             Err(ModulusSelectionError::UnsupportedSize { .. })
         ));
+    }
+
+    #[test]
+    fn fallback_selects_over_a_base_with_large_coefficient_indices() {
+        let binary = crate::gf2m::Gf2mField_::<u128>::new(127, (1u128 << 127) | 0b11);
+        let element = binary.element(0);
+        let selected = select_modulus_with_registry(&element, 2, &EmptyRegistry).unwrap();
+        assert_eq!(selected, FieldPoly::new(vec![element.one_like(); 3]));
     }
 
     #[test]
