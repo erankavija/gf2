@@ -194,6 +194,37 @@ class RenderTests(unittest.TestCase):
         for operation, regime in (("rref", "full-rank"), ("ple", "full-rank")):
             self.assertEqual(MODULE.series_data(grid, operation, regime, "one-core", rows, 1)["orders"], [])
 
+    def test_series_cover_ple_and_charpoly_orders_and_values(self) -> None:
+        def cell(field: str, operation: str, order: int, regime: Any) -> dict[str, Any]:
+            return {"id": f"{field}/{operation}/n{order}/{regime}", "workload": {"field": field, "operation": operation, "rows": order,
+                                                                                  "cols": order, "regime": regime}}
+        grid = [cell(f, op, n, regime) for f in ("7^2", "3^5")
+                for op, regime, orders in (("ple", "full-rank", (64, 256)), ("ple", {"rank": 128}, (256,)), ("charpoly", "dense-random", (64, 256)))
+                for n in orders]
+        # (gf2 baseline, reference baseline, gf2 now, reference now) per order
+        timings = {64: (800.0, 400.0, 100.0, 300.0), 256: (9000.0, 3000.0, 1500.0, 2500.0)}
+        rows = {}
+        for index in (0, 1):
+            for c in grid:
+                gf2_base, ref_base, gf2_now, ref_now = timings[c["workload"]["rows"]]
+                gf2, ref = (gf2_base, ref_base) if index == 0 else (gf2_now, ref_now)
+                rows[(index, c["id"], "one-core")] = {"status": "measured", "detail": "", "gf2_ns": gf2, "ref_ns": ref, "ref_arm": "r",
+                                                      "kind": "native", "ratio": gf2 / ref}
+        expected = {64: (0.5, 3.0), 256: (1 / 3, 2500.0 / 1500.0)}
+        for operation, regime, cells in (("ple", "full-rank", 4), ("charpoly", "dense-random", 4)):
+            data = MODULE.series_data(grid, operation, regime, "one-core", rows, 1)
+            self.assertEqual(data["orders"], [64, 256], operation)
+            self.assertEqual(list(data["fields"]), ["7^2", "3^5"], operation)
+            self.assertEqual(sum(len(p) for p in data["fields"].values()), cells, operation)
+            self.assertEqual(data["omitted"], 0, operation)
+            for points in data["fields"].values():
+                self.assertEqual([p["order"] for p in points], [64, 256], operation)
+                for point in points:
+                    baseline, now = expected[point["order"]]
+                    self.assertAlmostEqual(point["baseline"], baseline, msg=operation)
+                    self.assertAlmostEqual(point["now"], now, msg=operation)
+                    self.assertEqual(point["reference"], 1.0, operation)
+
     def test_series_figures_state_the_scope_and_the_rref_exclusion(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
