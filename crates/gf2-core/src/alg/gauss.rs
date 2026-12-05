@@ -3,8 +3,8 @@
 //! ([`invert_scalar`]) and a blocked M4RI path ([`invert_m4ri`]), and
 //! [`invert_route`] reports the selected arm. [`solve`] reduces `[A | b]`.
 
-use crate::alg::rref::{default_block_size, eliminate_block, find_block_pivot, rref};
-use crate::kernels::ops::{resolve_xor_inplace, xor_inplace};
+use crate::alg::rref::{ascending_elimination, rref, TableSchedule};
+use crate::kernels::ops::xor_inplace;
 use crate::matrix::BitMatrix;
 use crate::{tuning, BitVec};
 
@@ -139,16 +139,28 @@ pub fn invert_scalar(m: &BitMatrix) -> Option<BitMatrix> {
     Some(inv)
 }
 
-/// Inverts a square matrix by Gauss–Jordan elimination on `[A | I]` in
-/// column blocks of width `k`. A table of pivot-row combinations clears the block
-/// in each row outside the pivot stripe with at most one suffix XOR.
+/// Inverts a square matrix by Gauss–Jordan elimination on `[A | I]` with
+/// the default [`TableSchedule`] for that `n × 2n` matrix. Tables of pivot-row
+/// combinations clear each pivot stripe from every other row with at most one
+/// suffix XOR per table.
 ///
 /// Returns `None` if the matrix is non-square or singular.
 ///
 /// # Complexity
 ///
-/// O(n³ / (64 · k)) word operations, with block width `k ∈ {4, 8}`.
+/// O(n³ / (64 · k)) word operations, with `k` pivots per table.
 pub fn invert_m4ri(m: &BitMatrix) -> Option<BitMatrix> {
+    invert_with_schedule(m, TableSchedule::for_shape(m.rows(), 2 * m.cols()))
+}
+
+/// Runs [`invert_m4ri`] with an explicit [`TableSchedule`].
+///
+/// Returns `None` if the matrix is non-square or singular.
+///
+/// # Complexity
+///
+/// O(n³ / 64) word operations, plus `2^table_bits` table-row XORs per table.
+pub fn invert_with_schedule(m: &BitMatrix, schedule: TableSchedule) -> Option<BitMatrix> {
     let n = m.rows();
     if n != m.cols() {
         return None;
@@ -172,30 +184,9 @@ pub fn invert_m4ri(m: &BitMatrix) -> Option<BitMatrix> {
         dst[word] |= mask;
     }
 
-    let xor = resolve_xor_inplace(aug.stride_words());
-
-    let block_size = default_block_size(n);
-    debug_assert!((1..=10).contains(&block_size));
-
-    for block_start in (0..n).step_by(block_size) {
-        let mut block_pivots = Vec::with_capacity(block_size);
-        for col in block_start..n.min(block_start + block_size) {
-            // An invertible matrix has a pivot in every left-half column.
-            let pivot_row =
-                find_block_pivot::<true>(&mut aug, block_start, col, col, &block_pivots)?;
-            if pivot_row != col {
-                aug.swap_rows(col, pivot_row);
-            }
-            for &prev_col in &block_pivots {
-                debug_assert!(!aug.get(col, prev_col));
-                if aug.get(prev_col, col) {
-                    aug.row_xor_from(prev_col, col, col / 64);
-                }
-            }
-            block_pivots.push(col);
-        }
-
-        eliminate_block(&mut aug, block_start, &block_pivots, block_start / 64, xor);
+    // An invertible matrix has a pivot in every left-half column.
+    if ascending_elimination(&mut aug, n, schedule, |_, _| {}).len() < n {
+        return None;
     }
 
     let mut inv = BitMatrix::zeros(n, n);

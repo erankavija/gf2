@@ -9,7 +9,8 @@ use crate::BitMatrix;
 /// `L` is unit lower-trapezoidal. Each of the `rank` rows of `E` has a
 /// leading one strictly to the right of the preceding row's pivot.
 ///
-/// The default uses the same block width as [`super::rref::rref`].
+/// The default block width is the one [`super::rref::rref`] takes for a
+/// square matrix of `n` columns within the L2 cache.
 ///
 /// # Complexity
 ///
