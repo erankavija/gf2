@@ -1160,7 +1160,8 @@ enum EarlyStop {
 /// complexity `L = deg q`, while `q(A) = 0` makes `q` a multiple of
 /// `minpoly(A)`; so `q = minpoly(A)`. A failed offer costs the certificate
 /// and the sequence runs to full length. [`EarlyStop::Abandon`] returns
-/// [`KrylovSequence::Abandoned`] at the offer.
+/// [`KrylovSequence::Abandoned`] at the offer, and also at `L = 0`, so a
+/// zero projection stops after `δ` terms.
 fn krylov_sequence<F: FiniteField>(
     driver: &MatvecDriver<'_, F>,
     u: FieldVec<F>,
@@ -1177,7 +1178,8 @@ fn krylov_sequence<F: FiniteField>(
     for k in 0..seq_len {
         bm.push(v.dot_product(&cur));
         let ell = bm.linear_complexity();
-        if !offered && ell > 0 && ell < n && bm.zero_run >= delta && 2 * ell + delta <= bm.len() {
+        let offer = ell > 0 || early == EarlyStop::Abandon;
+        if !offered && offer && ell < n && bm.zero_run >= delta && 2 * ell + delta <= bm.len() {
             if early == EarlyStop::Abandon {
                 return KrylovSequence::Abandoned;
             }
@@ -2103,6 +2105,16 @@ mod tests {
     use proptest::prelude::*;
 
     const MERSENNE_31: u64 = 2_147_483_647;
+
+    #[test]
+    fn abandon_stops_a_zero_projection_early() {
+        let a = random_fp::<MERSENNE_31>(64, 64, 3);
+        let zero = Fp::<MERSENNE_31>::new(0);
+        let u = seeded_projection_vector(&mut 1, 64, &zero);
+        let v = FieldVec::<Fp<MERSENNE_31>>::zeros_from(64, &zero);
+        let seq = krylov_sequence(&MatvecDriver::new(&a), u, &v, EarlyStop::Abandon, |_| {});
+        assert!(matches!(seq, KrylovSequence::Abandoned));
+    }
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
 
