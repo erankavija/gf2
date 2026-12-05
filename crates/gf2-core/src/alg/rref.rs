@@ -54,8 +54,7 @@ pub fn rref_with_block_size_for_test(
     rref_with_block_size(matrix, pivot_from_right, block_size)
 }
 
-/// Default block width shared by [`rref`] and
-/// `gauss::invert_m4ri`.
+/// Default block width for packed elimination.
 pub(crate) fn default_block_size(cols: usize) -> usize {
     match cols {
         0..=64 => 4,
@@ -178,16 +177,29 @@ fn tail_has_nonzero_from(work: &BitMatrix, start_row: usize, start_col: usize) -
 }
 
 /// Reduces candidate rows against earlier pivots before testing their column bit.
+#[inline(always)]
 pub(super) fn find_block_pivot<const ASCENDING: bool>(
+    work: &mut BitMatrix,
+    start: usize,
+    start_row: usize,
+    col: usize,
+    pivots: &[usize],
+) -> Option<usize> {
+    find_block_pivot_with::<ASCENDING>(work, start, start_row, col, pivots, |_, _| {})
+}
+
+pub(super) fn find_block_pivot_with<const ASCENDING: bool>(
     work: &mut BitMatrix,
     block_row_start: usize,
     start_row: usize,
     col: usize,
     block_pivots: &[usize],
+    mut record_multiplier: impl FnMut(usize, usize),
 ) -> Option<usize> {
     for row in start_row..work.rows() {
         for (offset, &pivot_col) in block_pivots.iter().enumerate() {
             if work.get_unchecked(row, pivot_col) {
+                record_multiplier(row, block_row_start + offset);
                 work.row_xor_from(
                     row,
                     block_row_start + offset,
@@ -203,12 +215,26 @@ pub(super) fn find_block_pivot<const ASCENDING: bool>(
 }
 
 /// Clears the pivot columns from every row outside the pivot stripe.
+#[inline(always)]
 pub(super) fn eliminate_block(
+    work: &mut BitMatrix,
+    start: usize,
+    pivots: &[usize],
+    first_word: usize,
+    xor: crate::kernels::ops::XorInplaceFn,
+) {
+    eliminate_block_with::<false>(work, start, pivots, first_word, xor, |_, _| {});
+}
+
+/// Forward elimination preserves the echelon stripe and reports each trailing
+/// row's combination of its pivots. Full reduction uses an identity stripe.
+pub(super) fn eliminate_block_with<const FORWARD_ONLY: bool>(
     work: &mut BitMatrix,
     block_row_start: usize,
     block_pivots: &[usize],
     first_word: usize,
     xor: crate::kernels::ops::XorInplaceFn,
+    mut record_multipliers: impl FnMut(usize, usize),
 ) {
     let block_rows = block_pivots.len();
     let suffix_words = work.stride_words() - first_word;
@@ -235,18 +261,51 @@ pub(super) fn eliminate_block(
     let first = block_pivots[0];
     let packed = first / 64 == block_pivots[block_rows - 1] / 64
         && block_pivots.windows(2).all(|cols| cols[1] == cols[0] + 1);
-    for row in 0..work.rows() {
-        if (block_row_start..block_row_start + block_rows).contains(&row) {
-            continue;
+    if !FORWARD_ONLY {
+        for row in 0..work.rows() {
+            if (block_row_start..block_row_start + block_rows).contains(&row) {
+                continue;
+            }
+            let table_idx = if packed {
+                (work.row_words(row)[first / 64] >> (first & 63)) as usize & (table_rows - 1)
+            } else {
+                block_pivots.iter().enumerate().fold(0, |bits, (i, &col)| {
+                    bits | ((work.get_unchecked(row, col) as usize) << i)
+                })
+            };
+            if table_idx != 0 {
+                let src_start = table_idx * suffix_words;
+                work.row_xor_slice_from(
+                    row,
+                    first_word,
+                    &table[src_start..src_start + suffix_words],
+                );
+            }
         }
-        let table_idx = if packed {
-            (work.row_words(row)[first / 64] >> (first & 63)) as usize & (table_rows - 1)
+        return;
+    }
+
+    let pattern = |suffix: &[u64]| {
+        if packed {
+            (suffix[first / 64 - first_word] >> (first & 63)) as usize & (table_rows - 1)
         } else {
             block_pivots.iter().enumerate().fold(0, |bits, (i, &col)| {
-                bits | ((work.get_unchecked(row, col) as usize) << i)
+                let bit = (suffix[col / 64 - first_word] >> (col & 63)) & 1;
+                bits | ((bit as usize) << i)
             })
-        };
-        if table_idx != 0 {
+        }
+    };
+    // On an echelon stripe the pivot submatrix is unit upper triangular.
+    // Every pivot-bit pattern therefore names exactly one row combination.
+    let mut coefficients = vec![0; table_rows];
+    for (index, combination) in table.chunks_exact(suffix_words).enumerate() {
+        coefficients[pattern(combination)] = index;
+    }
+    for row in block_row_start + block_rows..work.rows() {
+        let bits = pattern(&work.row_words(row)[first_word..]);
+        if bits != 0 {
+            let table_idx = coefficients[bits];
+            record_multipliers(row, table_idx);
             let src_start = table_idx * suffix_words;
             work.row_xor_slice_from(row, first_word, &table[src_start..src_start + suffix_words]);
         }

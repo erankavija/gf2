@@ -1557,7 +1557,15 @@ mod tests {
 
     /// Reconstructs `P · L · E` and compares to `a`. Returns the rank.
     fn check_ple<F: FiniteField>(a: &FieldMatrix<F>) -> usize {
-        let (p, l, e, r) = a.ple();
+        check_ple_factors(a, a.ple())
+    }
+
+    fn check_ple_factors<F: FiniteField>(
+        a: &FieldMatrix<F>,
+        (p, l, e, r): (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize),
+    ) -> usize {
+        assert_eq!(l.rows(), a.rows());
+        assert_eq!(e.cols(), a.cols());
         assert_eq!(l.cols(), r, "L cols ({}) != rank ({})", l.cols(), r);
         assert_eq!(e.rows(), r, "E rows ({}) != rank ({})", e.rows(), r);
         let le = if r == 0 {
@@ -1607,6 +1615,52 @@ mod tests {
             }
         }
         r
+    }
+
+    #[test]
+    fn packed_ple_satisfies_the_field_matrix_contract() {
+        use crate::alg::ple::{ple, ple_with_block_size};
+        use crate::alg::rref::rref;
+        use crate::BitMatrix;
+
+        fn unpack(a: &BitMatrix) -> FieldMatrix<Fp<2>> {
+            let mut field = FieldMatrix::zeros(a.rows(), a.cols());
+            for row in 0..a.rows() {
+                if !a.cols().is_multiple_of(64) {
+                    assert_eq!(a.row_words(row).last().unwrap() >> (a.cols() % 64), 0);
+                }
+                for col in 0..a.cols() {
+                    field.set(row, col, Fp::new(u64::from(a.get(row, col))));
+                }
+            }
+            field
+        }
+
+        let check = |a: &BitMatrix| {
+            let field = unpack(a);
+            let rank = ple_scalar_oracle(&field).3;
+            assert_eq!(rref(a, false).rank, rank);
+            for (p, l, e, r) in [ple(a), ple_with_block_size(a, 7)] {
+                assert_eq!(r, rank);
+                check_ple_factors(&field, (p, unpack(&l), unpack(&e), r));
+            }
+        };
+        for n in [0, 1, 63, 64, 65, 129] {
+            check(&BitMatrix::identity(n));
+            check(&BitMatrix::zeros(n, n));
+            check(&BitMatrix::random_seeded(n, n, 91));
+        }
+        for (m, n) in [(0, 65), (65, 0), (65, 65), (65, 131), (137, 65), (19, 513)] {
+            let mut a = BitMatrix::random_seeded(m, n, 17);
+            for row in 0..m {
+                for col in 0..n {
+                    if row.is_multiple_of(5) || col.is_multiple_of(3) {
+                        a.set(row, col, false);
+                    }
+                }
+            }
+            check(&a);
+        }
     }
 
     #[test]
