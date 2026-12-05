@@ -191,9 +191,9 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    # Kani ships its own (lagging) bundled rustc. After the MSRV bump to 1.95
-    # (2026-04-27) cargo hard-errors that Kani's toolchain is too old, and
-    # current cargo-kani has no `--ignore-rust-version` passthrough (its cargo
+    # Kani ships its own bundled rustc, older than the MSRV (`rust-version` in
+    # the crate manifests). Cargo hard-errors that Kani's toolchain is too old,
+    # and cargo-kani has no `--ignore-rust-version` passthrough (its cargo
     # arg set is a fixed allowlist). Relax `rust-version` for THIS CI job only
     # (the checkout is ephemeral; the committed MSRV is unchanged) so the
     # rust-version gate does not block the model-checking harnesses.

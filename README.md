@@ -64,7 +64,7 @@ the manifest form and
 the defaults. Constraints, each detailed in
 [supported configurations](docs/reference/supported-configurations.md):
 
-- Rust 1.95 or newer.
+- Rust at or above the MSRV, `rust-version` in the crate manifests.
 - `gf2-sim` builds on Unix targets only.
 - The `hip` features require ROCm `hipcc`, and the linked GPU kernels are
   compiled for gfx1030. `gf2-kernels-hip` is outside the default Cargo

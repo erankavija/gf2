@@ -72,7 +72,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    # Kani's bundled rustc lags the project MSRV (1.95); relax `rust-version`
+    # Kani's bundled rustc lags the project MSRV; relax `rust-version`
     # for this CI-only checkout so the rust-version gate does not block. See the
     # matching step in .github/workflows/ci.yml.
     - name: Relax MSRV for Kani's bundled toolchain (CI-only)

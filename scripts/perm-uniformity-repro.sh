@@ -11,7 +11,7 @@
 #   bash scripts/perm-uniformity-repro.sh
 #
 # Requirements:
-#   - Rust toolchain (1.95+) with cargo
+#   - Rust toolchain at or above the manifests' `rust-version`, with cargo
 #   - The full sweep should run on a quiesced host.
 #
 # Build invocation note (D5):

@@ -4,8 +4,8 @@
 
 | Component | Requirement | Source |
 |---|---|---|
-| Rust | 1.95 or newer, edition 2021 | the workspace toolchain contract in [`AGENTS.md`](../../AGENTS.md); `rust-version` in each library crate manifest under `crates/` |
-| CI compilers | stable Rust for the build, test, lint and doc battery; Rust 1.95.0 for the `gf2-sim` compile-fail guard | [`ci.yml`](../../.github/workflows/ci.yml) |
+| Rust | at or above the MSRV, edition 2021 | `rust-version` in each library crate manifest under `crates/`, for example [`crates/gf2-core/Cargo.toml`](../../crates/gf2-core/Cargo.toml) |
+| CI compilers | the toolchain [`rust-toolchain.toml`](../../rust-toolchain.toml) names for the build, test, lint and doc battery; the compiler the `gf2-sim` compile-fail snapshots target for that guard | [`rust-toolchain.toml`](../../rust-toolchain.toml), [`ci.yml`](../../.github/workflows/ci.yml) |
 | Lean proofs | the toolchain pinned in [`lean-toolchain`](../../proofs/lean-toolchain), installed through elan | [formal verification how-to](../how-to/formal-verification.md) |
 | Lean regeneration | the toolchain documented in the how-to | [formal verification how-to](../how-to/formal-verification.md#install-the-toolchain) |
 | GPU build | ROCm `hipcc`, located through `ROCM_PATH` (default `/opt/rocm`) with a fallback to `PATH`; relative paths resolve from the HIP crate root; the tested ROCm version is stated in the crate documentation | [ROCm compiler resolver](../../crates/gf2-kernels-hip/find-rocm.sh), [`gf2-kernels-hip` crate documentation](../../crates/gf2-kernels-hip/src/lib.rs) |
