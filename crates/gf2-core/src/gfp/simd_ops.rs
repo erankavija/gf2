@@ -841,6 +841,115 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
     }
 }
 
+/// Pack the two factors directly into the register kernel's k-major panels.
+/// Multiplying the raw right word by `−R⁻¹` makes every product a negated
+/// Montgomery residue, so the final sum can include the raw destination.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(super) fn fp_try_schur_update<const P: u64>(
+    a: &crate::field::matrix::MatView<'_, Fp<P>>,
+    b: &crate::field::matrix::MatView<'_, Fp<P>>,
+    out: &mut crate::field::matrix::MatViewMut<'_, Fp<P>>,
+) -> bool {
+    use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
+    use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
+
+    if !fp_small_enabled::<P>() && !fp_medium_eligible::<P>() {
+        return false;
+    }
+    let (m, k, n) = (a.rows(), a.cols(), b.cols());
+    // A byte-lane Schur update can consume row-major B even when ordinary
+    // GEMM prefers its integer dot. GF(251) has an explicit route selector.
+    let route = prime_gemm_select::<P>(m, k, n);
+    let byte_lane = P < 251 && route == PrimeGemmRoute::ByteLaneBaseline;
+    if !(byte_lane || route.is_f32_cascade() || route == PrimeGemmRoute::F64Cascade) {
+        return false;
+    }
+    if gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm {
+        return false;
+    }
+    let Some(kernel) = crate::simd::maybe_fp_small_f32() else {
+        return false;
+    };
+    assert_eq!(b.rows(), k);
+    assert_eq!((out.rows(), out.cols()), (m, n));
+
+    let cap = if P <= 251 {
+        f32_k_chunk_cap()
+    } else {
+        f64_k_chunk_cap()
+    };
+    let depth = k.min(cap).min(max_schur_depth(P as u16));
+    let panels = n.div_ceil(N_R);
+    let Some(right_words) = panels.checked_mul(depth).and_then(|v| v.checked_mul(N_R)) else {
+        return false;
+    };
+    let neg_scale = const { (P - Fp::<P>::from_raw_storage(1).value()) as u32 };
+
+    GEMM_SMALL_F32_A_SCRATCH.with_borrow_mut(|left| {
+        GEMM_SMALL_F32_BT_SCRATCH.with_borrow_mut(|right| {
+            if left
+                .try_reserve((depth * M_R).saturating_sub(left.len()))
+                .is_err()
+                || right
+                    .try_reserve(right_words.saturating_sub(right.len()))
+                    .is_err()
+            {
+                return false;
+            }
+            left.resize(depth * M_R, 0.0);
+            right.resize(right_words, 0.0);
+            let (left, _) = left.as_chunks_mut::<M_R>();
+            let (right, _) = right.as_chunks_mut::<N_R>();
+            let mut sums = [[0u64; N_R]; M_R];
+            for start in (0..k).step_by(depth) {
+                let live_k = depth.min(k - start);
+                let right = &mut right[..panels * live_k];
+                for (j, panel) in right.chunks_exact_mut(live_k).enumerate() {
+                    let col = j * N_R;
+                    let live_n = N_R.min(n - col);
+                    for (t, strip) in panel.iter_mut().enumerate() {
+                        let src = &b.row_slice(start + t)[col..col + live_n];
+                        let (live, padding) = strip.split_at_mut(live_n);
+                        padding.fill(0.0);
+                        for (dst, x) in live.iter_mut().zip(src) {
+                            *dst = (x.raw_storage() as u32 * neg_scale % P as u32) as f32;
+                        }
+                    }
+                }
+                let left = &mut left[..live_k];
+                for i in (0..m).step_by(M_R) {
+                    let live_m = M_R.min(m - i);
+                    // Repeating the last row fills the unused lanes of a ragged tile.
+                    let rows: [_; M_R] = std::array::from_fn(|r| {
+                        &a.row_slice(i + r.min(live_m - 1))[start..start + live_k]
+                    });
+                    for (t, step) in left.iter_mut().enumerate() {
+                        *step = rows.map(|row| f32::from(row[t].raw_storage() as u16));
+                    }
+
+                    for (j, panel) in right.chunks_exact(live_k).enumerate() {
+                        let col = j * N_R;
+                        let live_n = N_R.min(n - col);
+                        (kernel.schur_tile_unchecked_fn)(left, panel, P as u16, &mut sums);
+                        for (r, row) in sums[..live_m].iter().enumerate() {
+                            let dst = &mut out.row_slice_mut(i + r)[col..col + live_n];
+                            for (cell, &sum) in dst.iter_mut().zip(row) {
+                                let raw = if P <= 251 {
+                                    u64::from((sum as u32 + cell.raw_storage() as u32) % P as u32)
+                                } else {
+                                    (sum + cell.raw_storage()) % P
+                                };
+                                *cell = Fp::from_raw_storage(raw);
+                            }
+                        }
+                    }
+                }
+            }
+            true
+        })
+    })
+}
+
 /// The transposed whole-product hook and callers with a prepared word transpose.
 pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
     a: &[Fp<P>],

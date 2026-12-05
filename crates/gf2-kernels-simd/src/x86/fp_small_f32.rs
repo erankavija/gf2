@@ -2,6 +2,8 @@
 //! Inputs are canonical residues, one per `f32` lane; a `4 × 24`
 //! register-blocked micro-kernel accumulates exact integer sums in chunks of at
 //! most `floor(2^24 / (p-1)²)` k steps and writes canonical bytes.
+//! The Schur tile returns exact integer sums from k-major panels. For u16
+//! primes it widens the packed f32 operands to f64 before multiplying.
 //!
 //! # Safety
 //!
@@ -13,9 +15,7 @@
 
 use core::arch::x86_64::*;
 
-/// Inner `m × n` register-tile dimensions.
-const M_R: usize = 4;
-const N_R: usize = 24;
+use crate::fp_small_f32::{max_schur_depth, M_R, N_R};
 
 /// Outer-N panel grouping for the cache-blocked loop nest: the number of
 /// B panels that fit a 16 MB L3 budget, sharing one A-pack across every
@@ -66,7 +66,7 @@ pub unsafe fn fp_small_f32_gemm(
     c: &mut [u8],
 ) {
     assert!(k_chunk_cap > 0, "fp_small_f32_gemm: k_chunk_cap");
-    let k_chunk = compute_k_max(p).min(k_chunk_cap);
+    let k_chunk = max_schur_depth(u16::from(p)).min(k_chunk_cap);
     let reduce_every = integer_reduction_interval(p, k_chunk, i32::MAX as u32);
     fp_small_f32_gemm_chunked(a, bt, m, k, n, p, k_chunk, reduce_every, c);
 }
@@ -74,7 +74,7 @@ pub unsafe fn fp_small_f32_gemm(
 /// # Safety
 ///
 /// As [`fp_small_f32_gemm`]. The positive `k_chunk` is at most
-/// `compute_k_max(p)`. The positive `reduce_every` is a multiple of `k_chunk`
+/// the byte-prime [`max_schur_depth`]. The positive `reduce_every` is a multiple of `k_chunk`
 /// and no greater than the integer-stage bound for this kernel.
 #[target_feature(enable = "avx2,fma")]
 pub(crate) unsafe fn fp_small_f32_gemm_chunked(
@@ -239,7 +239,7 @@ pub unsafe fn fp_small_f32_gemm_route_a(
     c: &mut [u8],
 ) {
     assert!(k_chunk_cap > 0, "fp_small_f32_gemm_route_a: k_chunk_cap");
-    let k_chunk = compute_k_max(p).min(k_chunk_cap);
+    let k_chunk = max_schur_depth(u16::from(p)).min(k_chunk_cap);
     let reduce_every = integer_reduction_interval(p, k_chunk, u32::MAX);
     fp_small_f32_gemm_route_a_chunked(a, bt, m, k, n, p, k_chunk, reduce_every, c);
 }
@@ -247,7 +247,7 @@ pub unsafe fn fp_small_f32_gemm_route_a(
 /// # Safety
 ///
 /// As [`fp_small_f32_gemm_route_a`]. The positive `k_chunk` is at most
-/// `compute_k_max(p)`. The positive `reduce_every` is a multiple of `k_chunk`
+/// the byte-prime [`max_schur_depth`]. The positive `reduce_every` is a multiple of `k_chunk`
 /// and no greater than the integer-stage bound for this kernel.
 #[target_feature(enable = "avx2,fma")]
 pub(crate) unsafe fn fp_small_f32_gemm_route_a_chunked(
@@ -359,6 +359,97 @@ pub(crate) unsafe fn fp_small_f32_gemm_route_a_chunked(
     }
 }
 
+/// # Safety
+///
+/// AVX2 and FMA are available, `M_EFF <= M_R`, and the two panels cover
+/// every row of `steps` at strides `M_R` and `N_R` respectively.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn accumulate_chunk<const M_EFF: usize>(
+    a_pack_base: *const f32,
+    b_panel_base: *const f32,
+    steps: std::ops::Range<usize>,
+) -> [[__m256; 3]; M_R] {
+    let mut acc = [[_mm256_setzero_ps(); 3]; M_R];
+    const PREFETCH_DIST: usize = 4;
+    let prefetch_end = steps.end.saturating_sub(PREFETCH_DIST);
+
+    for t in steps {
+        let b_row_ptr = b_panel_base.add(t * N_R);
+        let a_row_ptr = a_pack_base.add(t * M_R);
+
+        if t < prefetch_end {
+            let pf_ptr = b_row_ptr.add(PREFETCH_DIST * N_R) as *const i8;
+            _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr);
+            _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr.add(64));
+        }
+
+        let bv = [
+            _mm256_loadu_ps(b_row_ptr),
+            _mm256_loadu_ps(b_row_ptr.add(8)),
+            _mm256_loadu_ps(b_row_ptr.add(16)),
+        ];
+        for (i, row) in acc[..M_EFF].iter_mut().enumerate() {
+            let av = _mm256_broadcast_ss(&*a_row_ptr.add(i));
+            for (sum, b) in row.iter_mut().zip(bv) {
+                *sum = _mm256_fmadd_ps(b, av, *sum);
+            }
+        }
+    }
+    acc
+}
+
+/// # Safety
+///
+/// AVX2 and FMA are available and the two panels have equal depths.
+/// The packed residues and their sum satisfy [`crate::fp_small_f32::SchurTileFn`].
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn schur_tile(
+    a: &[[f32; M_R]],
+    b: &[[f32; N_R]],
+    p: u16,
+    sums: &mut [[u64; N_R]; M_R],
+) {
+    if p <= 251 {
+        let acc = accumulate_chunk::<M_R>(a.as_ptr().cast(), b.as_ptr().cast(), 0..a.len());
+        for (row, dst) in acc.iter().zip(sums) {
+            for (&v, chunk) in row.iter().zip(dst.as_chunks_mut::<8>().0) {
+                let mut words = [0u32; 8];
+                _mm256_storeu_si256(words.as_mut_ptr().cast(), _mm256_cvttps_epi32(v));
+                for (slot, word) in chunk.iter_mut().zip(words) {
+                    *slot = u64::from(word);
+                }
+            }
+        }
+        return;
+    }
+
+    // Twelve f64 accumulators fit in registers. Two half-panels cover N_R.
+    for offset in [0, N_R / 2] {
+        let mut acc = [[_mm256_setzero_pd(); 3]; M_R];
+        for (left, right) in a.iter().zip(b) {
+            let bv: [__m256d; 3] = std::array::from_fn(|v| {
+                _mm256_cvtps_pd(_mm_loadu_ps(right.as_ptr().add(offset + 4 * v)))
+            });
+            for (row, &x) in acc.iter_mut().zip(left) {
+                let av = _mm256_set1_pd(f64::from(x));
+                for (sum, b) in row.iter_mut().zip(bv) {
+                    *sum = _mm256_fmadd_pd(av, b, *sum);
+                }
+            }
+        }
+        // Adding 2^52 puts each exact integer in the significand.
+        let bias = _mm256_set1_pd((1u64 << 52) as f64);
+        for (row, dst) in acc.iter().zip(&mut *sums) {
+            for (v, &sum) in row.iter().enumerate() {
+                let biased = _mm256_add_pd(bias, sum);
+                let words = _mm256_castpd_si256(_mm256_xor_pd(biased, bias));
+                _mm256_storeu_si256(dst.as_mut_ptr().add(offset + 4 * v).cast(), words);
+            }
+        }
+    }
+}
+
 /// Route-A panel runner. Mirrors [`run_one_panel`] exactly through the
 /// inner k-chunked FMA + i32-sum tower, then dispatches to
 /// [`store_and_reduce_tile_route_a`] for the vectorized output reduction
@@ -417,84 +508,31 @@ unsafe fn run_one_panel_route_a<const M_EFF: usize>(
             }
             let t_end = (t_blk + k_chunk).min(k);
 
-            let mut acc00 = _mm256_setzero_ps();
-            let mut acc01 = _mm256_setzero_ps();
-            let mut acc02 = _mm256_setzero_ps();
-            let mut acc10 = _mm256_setzero_ps();
-            let mut acc11 = _mm256_setzero_ps();
-            let mut acc12 = _mm256_setzero_ps();
-            let mut acc20 = _mm256_setzero_ps();
-            let mut acc21 = _mm256_setzero_ps();
-            let mut acc22 = _mm256_setzero_ps();
-            let mut acc30 = _mm256_setzero_ps();
-            let mut acc31 = _mm256_setzero_ps();
-            let mut acc32 = _mm256_setzero_ps();
-
-            let b_panel_base = b_packed.as_ptr().add(panel_off);
-            let a_pack_base = a_pack_f32.as_ptr();
-
-            const PREFETCH_DIST: usize = 4;
-            let prefetch_end = t_end.saturating_sub(PREFETCH_DIST);
-
-            for t in t_blk..t_end {
-                let b_row_ptr = b_panel_base.add(t * N_R);
-                let a_row_ptr = a_pack_base.add(t * M_R);
-
-                if t < prefetch_end {
-                    let pf_ptr = b_row_ptr.add(PREFETCH_DIST * N_R) as *const i8;
-                    _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr);
-                    _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr.add(64));
-                }
-
-                let b0 = _mm256_loadu_ps(b_row_ptr);
-                let b1 = _mm256_loadu_ps(b_row_ptr.add(8));
-                let b2 = _mm256_loadu_ps(b_row_ptr.add(16));
-
-                if M_EFF >= 1 {
-                    let a0 = _mm256_broadcast_ss(&*a_row_ptr);
-                    acc00 = _mm256_fmadd_ps(b0, a0, acc00);
-                    acc01 = _mm256_fmadd_ps(b1, a0, acc01);
-                    acc02 = _mm256_fmadd_ps(b2, a0, acc02);
-                }
-                if M_EFF >= 2 {
-                    let a1 = _mm256_broadcast_ss(&*a_row_ptr.add(1));
-                    acc10 = _mm256_fmadd_ps(b0, a1, acc10);
-                    acc11 = _mm256_fmadd_ps(b1, a1, acc11);
-                    acc12 = _mm256_fmadd_ps(b2, a1, acc12);
-                }
-                if M_EFF >= 3 {
-                    let a2 = _mm256_broadcast_ss(&*a_row_ptr.add(2));
-                    acc20 = _mm256_fmadd_ps(b0, a2, acc20);
-                    acc21 = _mm256_fmadd_ps(b1, a2, acc21);
-                    acc22 = _mm256_fmadd_ps(b2, a2, acc22);
-                }
-                if M_EFF >= 4 {
-                    let a3 = _mm256_broadcast_ss(&*a_row_ptr.add(3));
-                    acc30 = _mm256_fmadd_ps(b0, a3, acc30);
-                    acc31 = _mm256_fmadd_ps(b1, a3, acc31);
-                    acc32 = _mm256_fmadd_ps(b2, a3, acc32);
-                }
-            }
+            let acc = accumulate_chunk::<M_EFF>(
+                a_pack_f32.as_ptr(),
+                b_packed.as_ptr().add(panel_off),
+                t_blk..t_end,
+            );
 
             if M_EFF >= 1 {
-                sum00 = _mm256_add_epi32(sum00, round_ps_to_epi32(acc00));
-                sum01 = _mm256_add_epi32(sum01, round_ps_to_epi32(acc01));
-                sum02 = _mm256_add_epi32(sum02, round_ps_to_epi32(acc02));
+                sum00 = _mm256_add_epi32(sum00, round_ps_to_epi32(acc[0][0]));
+                sum01 = _mm256_add_epi32(sum01, round_ps_to_epi32(acc[0][1]));
+                sum02 = _mm256_add_epi32(sum02, round_ps_to_epi32(acc[0][2]));
             }
             if M_EFF >= 2 {
-                sum10 = _mm256_add_epi32(sum10, round_ps_to_epi32(acc10));
-                sum11 = _mm256_add_epi32(sum11, round_ps_to_epi32(acc11));
-                sum12 = _mm256_add_epi32(sum12, round_ps_to_epi32(acc12));
+                sum10 = _mm256_add_epi32(sum10, round_ps_to_epi32(acc[1][0]));
+                sum11 = _mm256_add_epi32(sum11, round_ps_to_epi32(acc[1][1]));
+                sum12 = _mm256_add_epi32(sum12, round_ps_to_epi32(acc[1][2]));
             }
             if M_EFF >= 3 {
-                sum20 = _mm256_add_epi32(sum20, round_ps_to_epi32(acc20));
-                sum21 = _mm256_add_epi32(sum21, round_ps_to_epi32(acc21));
-                sum22 = _mm256_add_epi32(sum22, round_ps_to_epi32(acc22));
+                sum20 = _mm256_add_epi32(sum20, round_ps_to_epi32(acc[2][0]));
+                sum21 = _mm256_add_epi32(sum21, round_ps_to_epi32(acc[2][1]));
+                sum22 = _mm256_add_epi32(sum22, round_ps_to_epi32(acc[2][2]));
             }
             if M_EFF >= 4 {
-                sum30 = _mm256_add_epi32(sum30, round_ps_to_epi32(acc30));
-                sum31 = _mm256_add_epi32(sum31, round_ps_to_epi32(acc31));
-                sum32 = _mm256_add_epi32(sum32, round_ps_to_epi32(acc32));
+                sum30 = _mm256_add_epi32(sum30, round_ps_to_epi32(acc[3][0]));
+                sum31 = _mm256_add_epi32(sum31, round_ps_to_epi32(acc[3][1]));
+                sum32 = _mm256_add_epi32(sum32, round_ps_to_epi32(acc[3][2]));
             }
 
             t_blk = t_end;
@@ -603,87 +641,31 @@ unsafe fn run_one_panel<const M_EFF: usize>(
             }
             let t_end = (t_blk + k_chunk).min(k);
 
-            let mut acc00 = _mm256_setzero_ps();
-            let mut acc01 = _mm256_setzero_ps();
-            let mut acc02 = _mm256_setzero_ps();
-            let mut acc10 = _mm256_setzero_ps();
-            let mut acc11 = _mm256_setzero_ps();
-            let mut acc12 = _mm256_setzero_ps();
-            let mut acc20 = _mm256_setzero_ps();
-            let mut acc21 = _mm256_setzero_ps();
-            let mut acc22 = _mm256_setzero_ps();
-            let mut acc30 = _mm256_setzero_ps();
-            let mut acc31 = _mm256_setzero_ps();
-            let mut acc32 = _mm256_setzero_ps();
-
-            let b_panel_base = b_packed.as_ptr().add(panel_off);
-            let a_pack_base = a_pack_f32.as_ptr();
-
-            // Prefetch distance: 4 rows ahead = 4 × 96 B = 384 B (6
-            // cache lines).
-            const PREFETCH_DIST: usize = 4;
-            let prefetch_end = t_end.saturating_sub(PREFETCH_DIST);
-
-            for t in t_blk..t_end {
-                let b_row_ptr = b_panel_base.add(t * N_R);
-                let a_row_ptr = a_pack_base.add(t * M_R);
-
-                if t < prefetch_end {
-                    let pf_ptr = b_row_ptr.add(PREFETCH_DIST * N_R) as *const i8;
-                    _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr);
-                    // 96 B = 1.5 cache lines: nudge the second line.
-                    _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr.add(64));
-                }
-
-                let b0 = _mm256_loadu_ps(b_row_ptr);
-                let b1 = _mm256_loadu_ps(b_row_ptr.add(8));
-                let b2 = _mm256_loadu_ps(b_row_ptr.add(16));
-
-                if M_EFF >= 1 {
-                    let a0 = _mm256_broadcast_ss(&*a_row_ptr);
-                    acc00 = _mm256_fmadd_ps(b0, a0, acc00);
-                    acc01 = _mm256_fmadd_ps(b1, a0, acc01);
-                    acc02 = _mm256_fmadd_ps(b2, a0, acc02);
-                }
-                if M_EFF >= 2 {
-                    let a1 = _mm256_broadcast_ss(&*a_row_ptr.add(1));
-                    acc10 = _mm256_fmadd_ps(b0, a1, acc10);
-                    acc11 = _mm256_fmadd_ps(b1, a1, acc11);
-                    acc12 = _mm256_fmadd_ps(b2, a1, acc12);
-                }
-                if M_EFF >= 3 {
-                    let a2 = _mm256_broadcast_ss(&*a_row_ptr.add(2));
-                    acc20 = _mm256_fmadd_ps(b0, a2, acc20);
-                    acc21 = _mm256_fmadd_ps(b1, a2, acc21);
-                    acc22 = _mm256_fmadd_ps(b2, a2, acc22);
-                }
-                if M_EFF >= 4 {
-                    let a3 = _mm256_broadcast_ss(&*a_row_ptr.add(3));
-                    acc30 = _mm256_fmadd_ps(b0, a3, acc30);
-                    acc31 = _mm256_fmadd_ps(b1, a3, acc31);
-                    acc32 = _mm256_fmadd_ps(b2, a3, acc32);
-                }
-            }
+            let acc = accumulate_chunk::<M_EFF>(
+                a_pack_f32.as_ptr(),
+                b_packed.as_ptr().add(panel_off),
+                t_blk..t_end,
+            );
 
             if M_EFF >= 1 {
-                sum00 = _mm256_add_epi32(sum00, round_ps_to_epi32(acc00));
-                sum01 = _mm256_add_epi32(sum01, round_ps_to_epi32(acc01));
-                sum02 = _mm256_add_epi32(sum02, round_ps_to_epi32(acc02));
+                sum00 = _mm256_add_epi32(sum00, round_ps_to_epi32(acc[0][0]));
+                sum01 = _mm256_add_epi32(sum01, round_ps_to_epi32(acc[0][1]));
+                sum02 = _mm256_add_epi32(sum02, round_ps_to_epi32(acc[0][2]));
             }
             if M_EFF >= 2 {
-                sum10 = _mm256_add_epi32(sum10, round_ps_to_epi32(acc10));
-                sum11 = _mm256_add_epi32(sum11, round_ps_to_epi32(acc11));
-                sum12 = _mm256_add_epi32(sum12, round_ps_to_epi32(acc12));
+                sum10 = _mm256_add_epi32(sum10, round_ps_to_epi32(acc[1][0]));
+                sum11 = _mm256_add_epi32(sum11, round_ps_to_epi32(acc[1][1]));
+                sum12 = _mm256_add_epi32(sum12, round_ps_to_epi32(acc[1][2]));
             }
             if M_EFF >= 3 {
-                sum20 = _mm256_add_epi32(sum20, round_ps_to_epi32(acc20));
-                sum21 = _mm256_add_epi32(sum21, round_ps_to_epi32(acc21));
-                sum22 = _mm256_add_epi32(sum22, round_ps_to_epi32(acc22));
+                sum20 = _mm256_add_epi32(sum20, round_ps_to_epi32(acc[2][0]));
+                sum21 = _mm256_add_epi32(sum21, round_ps_to_epi32(acc[2][1]));
+                sum22 = _mm256_add_epi32(sum22, round_ps_to_epi32(acc[2][2]));
             }
             if M_EFF >= 4 {
-                sum30 = _mm256_add_epi32(sum30, round_ps_to_epi32(acc30));
-                sum31 = _mm256_add_epi32(sum31, round_ps_to_epi32(acc31));
-                sum32 = _mm256_add_epi32(sum32, round_ps_to_epi32(acc32));
+                sum30 = _mm256_add_epi32(sum30, round_ps_to_epi32(acc[3][0]));
+                sum31 = _mm256_add_epi32(sum31, round_ps_to_epi32(acc[3][1]));
+                sum32 = _mm256_add_epi32(sum32, round_ps_to_epi32(acc[3][2]));
             }
 
             t_blk = t_end;
@@ -713,23 +695,6 @@ unsafe fn reduce_tile_accumulators<const ROWS: usize>(lanes: [&mut __m256i; M_R 
     for lane in lanes.into_iter().take(ROWS * 3) {
         *lane = super::fp_small::barrett_reduce_lane32(*lane, mu, modulus);
     }
-}
-
-/// Computes the per-prime k_max — the largest number of `(p-1)²`
-/// products an f32 accumulator can absorb without leaving the
-/// exact-integer range `[0, 2^24]`.
-#[inline]
-fn compute_k_max(p: u8) -> usize {
-    let p_minus_1 = (p as u32).saturating_sub(1);
-    if p_minus_1 == 0 {
-        return 1;
-    }
-    let max_product = (p_minus_1 as u64) * (p_minus_1 as u64);
-    if max_product == 0 {
-        return 1;
-    }
-    let k = (1u64 << 24) / max_product;
-    k.max(1) as usize
 }
 
 /// Round-to-nearest f32 → i32 SIMD cast. Inputs in `[0, 2^24]` produce
@@ -1065,7 +1030,7 @@ mod tests {
         for p in crate::prime_batch_tests::BYTE_LANE_BOUNDARY_PRIMES {
             let residue = u32::from(p - 1);
             let product = residue * residue;
-            let k_chunk = compute_k_max(p).min(K_CHUNK_CAP);
+            let k_chunk = max_schur_depth(u16::from(p)).min(K_CHUNK_CAP);
             for lane_max in [i32::MAX as u32, u32::MAX] {
                 let expected =
                     ((lane_max - residue) / (product * k_chunk as u32)) as usize * k_chunk;

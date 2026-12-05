@@ -3,7 +3,8 @@
 //! [`SmallPrimeF32Fns`], or `None` without AVX2 and FMA3. The two kernels
 //! differ in integer lane bounds and output reduction. `batch_gemm_fn` uses a
 //! scalar `% p` per cell. `batch_gemm_route_a_fn` uses 32-bit AVX2 Barrett
-//! reduction.
+//! reduction. The Schur tile accepts packed f32 panels for byte and u16 primes
+//! and returns unreduced sums for updating a strided destination.
 
 /// Whole-gemm fast path for canonical-residue `Fp<P>` operands with
 /// `P <= 251`, dispatched on AVX2 + FMA3 hosts.
@@ -29,6 +30,39 @@ pub type SmallPrimeF32GemmFn = fn(&[f32], &[f32], usize, usize, usize, u8, usize
 /// `floor(2^24 / (p-1)²) = 268` binds first.
 pub const K_CHUNK_CAP: usize = 1024;
 
+/// Rows of the packed left micro-panel.
+pub const M_R: usize = 4;
+/// Columns of the packed right micro-panel.
+pub const N_R: usize = 24;
+
+/// Maximum exact dot length of a packed Schur tile. Byte products accumulate
+/// in f32. Wider products accumulate in f64 with one significand bit reserved
+/// for conversion to integer words. The caller adds C in an integer lane.
+///
+/// # Panics
+///
+/// Panics if `p < 3`.
+pub fn max_schur_depth(p: u16) -> usize {
+    assert!(p >= 3);
+    if p <= 251 {
+        return crate::fp_small::dot_chunk_len(p as u8, 1 << f32::MANTISSA_DIGITS);
+    }
+    let limit = (1u64 << (f64::MANTISSA_DIGITS - 1)) - 1;
+    usize::try_from(limit / u64::from(p - 1).pow(2)).unwrap_or(usize::MAX)
+}
+
+/// Exact unsigned products of two k-major panels. Each step supplies four
+/// Montgomery left residues and 24 canonical negated right residues.
+/// The caller adds the destination residue before reducing each sum.
+///
+/// Each packed operand lane is an integer in `[0, p)` and the panel depth
+/// is at most [`max_schur_depth(p)`](max_schur_depth).
+///
+/// # Panics
+///
+/// Panics if the panels have different depths.
+pub type SchurTileFn = fn(&[[f32; M_R]], &[[f32; N_R]], u16, &mut [[u64; N_R]; M_R]);
+
 /// Bundle of small-prime f32-FMA SIMD batch operations.
 ///
 /// Populated at runtime by [`detect`] when both AVX2 and FMA3 are
@@ -41,6 +75,8 @@ pub struct SmallPrimeF32Fns {
     /// AVX2 32-bit-lane Barrett reduction instead of a per-cell scalar
     /// `% p`.
     pub batch_gemm_route_a_fn: SmallPrimeF32GemmFn,
+    /// Packed Schur product with unreduced output.
+    pub schur_tile_unchecked_fn: SchurTileFn,
 }
 
 /// Detect and return the best available small-prime f32-FMA SIMD
@@ -64,6 +100,11 @@ fn detect_x86() -> Option<SmallPrimeF32Fns> {
         Some(SmallPrimeF32Fns {
             batch_gemm_fn: batch_gemm_safe,
             batch_gemm_route_a_fn: batch_gemm_route_a_safe,
+            schur_tile_unchecked_fn: |a, b, p, sums| {
+                assert_eq!(a.len(), b.len(), "Schur panel depth mismatch");
+                // SAFETY: detection proves AVX2/FMA, and both panels cover every step.
+                unsafe { crate::x86::fp_small_f32::schur_tile(a, b, p, sums) }
+            },
         })
     } else {
         None
@@ -149,6 +190,32 @@ mod tests {
 
     fn u8_to_f32(xs: &[u8]) -> Vec<f32> {
         xs.iter().map(|&b| b as f32).collect()
+    }
+
+    #[test]
+    fn schur_panels_preserve_exact_integer_sums() {
+        let fns = crate::contract::require_detected("fp_small_f32::detect()", detect());
+        for (p, k) in [(7u16, 63), (31, 65), (251, 268), (65521, 269)] {
+            let top = usize::from(p) - 1;
+            let a: Vec<[f32; M_R]> = (0..k)
+                .map(|t| std::array::from_fn(|r| (top - (t % 2) * r) as f32))
+                .collect();
+            let b: Vec<[f32; N_R]> = (0..k)
+                .map(|t| std::array::from_fn(|j| (top - (t + j) % 3) as f32))
+                .collect();
+            let mut got = [[u64::MAX; N_R]; M_R];
+            (fns.schur_tile_unchecked_fn)(&a, &b, p, &mut got);
+            for (r, row) in got.iter().enumerate() {
+                for (j, &sum) in row.iter().enumerate() {
+                    let want: u64 = a
+                        .iter()
+                        .zip(&b)
+                        .map(|(x, y)| x[r] as u64 * y[j] as u64)
+                        .sum();
+                    assert_eq!(sum, want, "p={p} r={r} j={j}");
+                }
+            }
+        }
     }
 
     #[test]

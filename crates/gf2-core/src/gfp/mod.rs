@@ -630,6 +630,15 @@ impl<const P: u64> FiniteField for Fp<P> {
         simd_ops::fp_small_try_gemm(a, simd_ops::RightOperand::RowMajor(b), (m, k, n), out)
     }
 
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    fn try_simd_schur_update(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &crate::field::matrix::MatView<'_, Self>,
+        out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+    ) -> bool {
+        simd_ops::fp_try_schur_update(a, b, out)
+    }
+
     /// Dispatches to the Mersenne31, byte-lane or medium-prime kernels first.
     /// Byte primes without vector byte kernels use packed scalar dots by
     /// default. [`crate::tuning::GemmSelectors::with_byte_prime_register_block`]

@@ -2595,6 +2595,11 @@ pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
         return;
     }
     #[cfg(not(verify_lean))]
+    if F::try_simd_schur_update(a, b, &mut out) {
+        O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
+        return;
+    }
+    #[cfg(not(verify_lean))]
     if packed_sub_product(
         a,
         b,
@@ -4872,6 +4877,60 @@ mod tests {
                 assert_eq!(&got.row(i)[..2], &out0.row(i)[..2]);
             }
         }
+    }
+
+    fn check_schur_views<const P: u64>(m: usize, k: usize, n: usize) {
+        let a = random_fp_matrix::<P>(m + 2, k + 5, 113);
+        let b = random_fp_matrix::<P>(k + 2, n + 4, 223);
+        let c = random_fp_matrix::<P>(m + 3, n + 6, 331);
+        let a = a.submat(1..=m, 3..3 + k);
+        let b = b.submat(2.., 1..=n);
+        let mut expected = c.clone();
+        let one = Fp::<P>::new(1);
+        gemm_axpy_into_view(-one, &a, &b, one, expected.submat_mut(2..2 + m, 3..3 + n));
+        let mut actual = c.clone();
+        let used =
+            Fp::<P>::try_simd_schur_update(&a, &b, &mut actual.submat_mut(2..2 + m, 3..3 + n));
+        #[cfg(feature = "simd")]
+        {
+            use crate::gfp::simd_ops::{prime_gemm_select, PrimeGemmRoute};
+            let route = prime_gemm_select::<P>(m, k, n);
+            let cascade = route.is_f32_cascade()
+                || route == PrimeGemmRoute::F64Cascade
+                || (P < 251 && route == PrimeGemmRoute::ByteLaneBaseline);
+            let available = crate::simd::maybe_fp_small_f32().is_some();
+            assert_eq!(
+                used,
+                available && cascade && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+            );
+        }
+        #[cfg(not(feature = "simd"))]
+        assert!(!used);
+        assert_eq!(&actual, if used { &expected } else { &c });
+
+        let mut actual = c;
+        gemm_sub_into_view::<_, RecordObservations>(&a, &b, actual.submat_mut(2..2 + m, 3..3 + n));
+        assert_eq!(actual, expected, "P={P} m={m} k={k} n={n}");
+    }
+
+    #[test]
+    fn test_schur_update_strided_matches_existing_product() {
+        fn sweep<const P: u64>(lane: usize) {
+            for (m, k, n) in [(0, 7, 8), (9, 0, 3), (6, 8, 0), (1, 1, 1), (5, 269, 513)] {
+                check_schur_views::<P>(m, k, n);
+            }
+            for width in [lane, 2 * lane] {
+                for d in [0, 1, 63, 64, 65] {
+                    check_schur_views::<P>(7, 65, width + d);
+                }
+            }
+        }
+        let tuning = crate::tuning::active();
+        let ple = tuning.ple();
+        sweep::<7>(ple.panel_byte_lane_max_cols());
+        sweep::<31>(ple.panel_byte_lane_max_cols());
+        sweep::<251>(ple.panel_byte_lane_max_cols());
+        sweep::<65521>(ple.panel_u16_lane_max_cols());
     }
 
     #[test]

@@ -255,6 +255,29 @@ pub trait FiniteField:
         false
     }
 
+    /// Updates the strided Schur complement `out ← out − a · b` and returns
+    /// `true`. Returning `false` leaves `out` untouched for the caller's
+    /// fallback. The default declines.
+    ///
+    /// The views bound all accesses and give exclusive access to the output.
+    /// Implementations must check CPU support before calling a SIMD kernel.
+    ///
+    /// # Panics
+    ///
+    /// An implementation may panic unless `a` is `m × k`, `b` is `k × n`
+    /// and `out` is `m × n`.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn try_simd_schur_update(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &crate::field::matrix::MatView<'_, Self>,
+        out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+    ) -> bool {
+        let _ = (a, b, out);
+        false
+    }
+
     /// Whole-product hook on row-major operands: writes `a · b` into `out`
     /// and returns `true`, or declines with `false`, leaving `out` untouched.
     /// `a` is `m × k`, `b` `k × n` and `out` `m × n`, all row-major.
