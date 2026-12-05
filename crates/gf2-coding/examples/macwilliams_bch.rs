@@ -9,54 +9,10 @@
 
 use gf2_coding::bch::{BchDecodeOutcome, BinaryBchCode, BinaryBchDecoder, DesignedDistance};
 use gf2_coding::traits::block::{BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess};
-use gf2_core::{BitMatrix, BitVec};
+use gf2_coding::weight::{macwilliams, weight_distribution};
+use gf2_core::BitVec;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-/// Weight distribution of the row space of `basis`, by a Gray-code walk:
-/// each step adds one basis row, so every codeword costs one XOR.
-fn weight_distribution(basis: &BitMatrix) -> Vec<u128> {
-    let rows: Vec<BitVec> = (0..basis.rows()).map(|r| basis.row_as_bitvec(r)).collect();
-    let mut counts = vec![0u128; basis.cols() + 1];
-    let mut word = BitVec::zeros(basis.cols());
-    counts[0] = 1;
-    for step in 1u64..1 << rows.len() {
-        word.bit_xor_into(&rows[step.trailing_zeros() as usize]);
-        counts[word.count_ones()] += 1;
-    }
-    counts
-}
-
-fn binomial(n: i128, k: i128) -> i128 {
-    if k < 0 || k > n {
-        return 0;
-    }
-    (0..k).fold(1, |acc, i| acc * (n - i) / (i + 1))
-}
-
-/// The primal distribution from the dual's, exactly; `None` if a count is not
-/// a non-negative integer, which would falsify the identity.
-fn macwilliams(dual: &[u128]) -> Option<Vec<u128>> {
-    let n = dual.len() as i128 - 1;
-    let size: i128 = dual.iter().sum::<u128>() as i128;
-    (0..=n)
-        .map(|w| {
-            let sum: i128 = (0..=n)
-                .map(|u| {
-                    let k: i128 = (0..=w)
-                        .map(|i| {
-                            (if i % 2 == 0 { 1 } else { -1 })
-                                * binomial(u, i)
-                                * binomial(n - u, w - i)
-                        })
-                        .sum();
-                    dual[u as usize] as i128 * k
-                })
-                .sum();
-            (sum % size == 0 && sum >= 0).then(|| (sum / size) as u128)
-        })
-        .collect()
-}
 
 fn show(name: &str, dist: &[u128]) {
     let terms: Vec<String> = dist
@@ -76,7 +32,7 @@ pub fn main() -> Result<()> {
         )?;
         let (n, k) = (code.n(), code.k());
         let dual = weight_distribution(&code.parity_check_matrix()?);
-        let primal = macwilliams(&dual).ok_or("MacWilliams transform is not integral")?;
+        let primal = macwilliams(&dual)?;
         show(&format!("BCH({n}, {k})^⊥"), &dual);
         show(&format!("BCH({n}, {k}) by MacWilliams"), &primal);
         assert_eq!(primal.iter().sum::<u128>(), 1 << k);

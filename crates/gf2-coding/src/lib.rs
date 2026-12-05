@@ -36,6 +36,7 @@ pub mod test_support;
 pub mod traits;
 pub mod transform;
 pub mod tuning;
+pub mod weight;
 
 pub use bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
 pub use bch::CodeRate;
