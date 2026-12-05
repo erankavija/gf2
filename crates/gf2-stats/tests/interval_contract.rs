@@ -4,16 +4,21 @@ const LEVEL_95: f64 = 0.95;
 const ENDPOINT_TOLERANCE: f64 = 3e-12;
 
 #[test]
+fn z_95_is_the_full_precision_two_sided_critical_value() {
+    assert_eq!(Z_95, 1.959_963_984_540_054);
+}
+
+#[test]
 fn count_api_matches_a_hand_computed_zero_count() {
     let (lower, upper) = wilson_interval(0, 50, Z_95);
     assert_eq!(lower, 0.0);
-    assert!((upper - 0.07134760017861414).abs() <= 1e-12);
+    assert!((upper - 0.071_347_599_133_358_72).abs() <= 1e-12);
 }
 
 #[test]
 fn count_api_matches_a_hand_computed_all_success_count() {
     let (lower, upper) = wilson_interval(50, 50, Z_95);
-    assert!((lower - 0.9286523998213857).abs() <= 1e-12);
+    assert!((lower - 0.928_652_400_866_641_4).abs() <= 1e-12);
     assert_eq!(upper, 1.0);
 }
 

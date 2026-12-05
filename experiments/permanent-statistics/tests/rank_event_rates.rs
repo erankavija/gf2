@@ -10,14 +10,13 @@ use std::process::Command;
 use gf2_algebra::permanent::{permanental_rank_status_with_stats, PermanentalRank};
 use gf2_core::field::ConstField;
 use gf2_core::gfp::Fp;
-use gf2_stats::intervals::clopper_pearson_interval;
+use gf2_stats::intervals::{clopper_pearson_interval, Z_95};
 use permanent_statistics::sampler::{
     FieldOrder, MatrixAddress, MatrixSampler, StreamIndex, StreamPurpose,
 };
 
 const ROOT: u64 = 0xE025_1AF3_2026_0813;
 const INTERVAL_LEVEL: f64 = 0.95;
-const NORMAL_95_Z: f64 = 1.96;
 const RECEIPT_FILE: &str = "target/bench_results/e0251af3-rank-event-rates.md";
 
 /// Preregistered cells. Stream indices are unique within the `RareEvent`
@@ -118,7 +117,7 @@ fn run_cell<const Q: u64>(cell: Cell) -> ResultRow {
     let mean_permanent_evaluations = sum / samples;
     let sample_variance =
         (permanent_evaluations_sum_squares as f64 - sum * sum / samples) / (samples - 1.0);
-    let mean_interval_half_width = NORMAL_95_Z * (sample_variance / samples).sqrt();
+    let mean_interval_half_width = Z_95 * (sample_variance / samples).sqrt();
 
     ResultRow {
         cell,
@@ -182,7 +181,7 @@ fn make_receipt(rows: &[ResultRow]) -> String {
     writeln!(receipt).unwrap();
     writeln!(receipt, "Cell selection is fixed before drawing: $k = 1$ uses $(q,n) = (3,5), (5,4), (7,3)$, giving expected counts $10^4 q^{{-n}} \\approx 41$, $2\\cdot10^4 q^{{-n}} = 32$, and $10^4 q^{{-n}} \\approx 29$; $k = 2$ uses $(3,5)$ and $(5,4)$, giving heuristic counts $10^4(2q^{{-n}}) \\approx 82$ and $2\\cdot10^4(2q^{{-n}}) = 64$ [GGK2025]. These choices keep the expected events in the tens at modest sample sizes.").unwrap();
     writeln!(receipt).unwrap();
-    writeln!(receipt, "Mean permanent-evaluation intervals use the 95% normal interval $\\bar{{x}} \\pm 1.96\\sqrt{{s^2/n}}$, where $s^2$ is the per-matrix sample variance and $n$ is the cell's sample count. Each $n$ is in the tens of thousands, which justifies this normal approximation for the mean; the exact-interval requirement in REQ-03 applies to the binomial event rates, which use Clopper–Pearson above, not to these means.").unwrap();
+    writeln!(receipt, "Mean permanent-evaluation intervals use the 95% normal interval $\\bar{{x}} \\pm {Z_95:.15}\\sqrt{{s^2/n}}$, where $s^2$ is the per-matrix sample variance and $n$ is the cell's sample count. Each $n$ is in the tens of thousands, which justifies this normal approximation for the mean; the exact-interval requirement in REQ-03 applies to the binomial event rates, which use Clopper–Pearson above, not to these means.").unwrap();
     writeln!(receipt).unwrap();
     writeln!(receipt, "A disagreement with an exact value or heuristic is recorded as a pipeline finding, not a mathematical one; no observed result is reconciled by changing the preregistered sample sizes.").unwrap();
     writeln!(receipt).unwrap();

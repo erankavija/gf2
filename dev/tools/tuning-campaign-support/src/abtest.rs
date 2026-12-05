@@ -5,12 +5,10 @@
 //! deterministic given its seed so a repeated computation reproduces
 //! the same interval from the same raw samples.
 
+pub use gf2_stats::intervals::Z_95;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
-
-/// Two-sided 95% normal quantile used by the frozen Wilson quality interval.
-pub const Z_95: f64 = 1.959_963_984_540_054;
 
 /// Invalid statistical input.
 #[derive(Clone, Debug, PartialEq, Eq)]
