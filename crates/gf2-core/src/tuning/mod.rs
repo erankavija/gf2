@@ -5,6 +5,11 @@
 //! owner defaults. With the `tuning-profile` feature, an explicit
 //! `ProfileRegistry` strictly decodes or encodes canonical format-2 envelopes.
 //!
+//! Give each core selector its own presence bit in the decoder and encoder.
+//! Selectors that are encoded as a group share one bit. Declaring any member
+//! causes all members to be encoded with their resolved values. These masks
+//! are internal. Format-2 profiles record declarations as JSON keys.
+//!
 //! # Examples
 //!
 //! ```
@@ -1205,10 +1210,8 @@ pub enum SkinnyOutputRoute {
 }
 
 /// Overrides for skinny-output GEMM. A format-2 profile uses the integer
-/// `gemm.skinny_output_*` selectors, declared as one group under one presence
-/// bit. The route defaults to `Auto`, and a zero or absent limit means the
-/// field's structural bound. Re-encoding a profile that declares any member
-/// writes the whole group, with zero for each omitted member.
+/// `gemm.skinny_output_*` selectors as one encoding group. The route defaults
+/// to `Auto`, and a zero or absent limit means the field's structural bound.
 ///
 /// For an owned field matrix product, the row-major hook resolves admission once
 /// after the panel offer and carrier and backend checks, before packing or
@@ -2241,20 +2244,20 @@ pub fn host_caches() -> crate::compute::HostCaches {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CorePresence {
     families: u16,
-    fields: u64,
+    fields: u128,
 }
 
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
-    const FIXED_SPARSE_MATVEC_COORDINATES: u64 = 1 << 51;
-    const FIXED_SPARSE_MATMAT_DECODE: u64 = 1 << 52;
-    const SPARSE_MATMUL_ROUTE: u64 = 1 << 56;
-    const M4RM_PARALLEL_MIN_WORKER_BYTES: u64 = 1 << 58;
-    const SKINNY_OUTPUT: u64 = 1 << 59;
-    const GF251_ROUTE: u64 = 1 << 60;
-    const PANEL_WORKSPACE_RETENTION_BYTES: u64 = 1 << 61;
-    const TRANSPOSE_TILE_BYTES: u64 = 1 << 62;
-    const BYTE_PRIME_REGISTER_BLOCK: u64 = 1 << 63;
+    const FIXED_SPARSE_MATVEC_COORDINATES: u128 = 1 << 51;
+    const FIXED_SPARSE_MATMAT_DECODE: u128 = 1 << 52;
+    const SPARSE_MATMUL_ROUTE: u128 = 1 << 56;
+    const M4RM_PARALLEL_MIN_WORKER_BYTES: u128 = 1 << 58;
+    const SKINNY_OUTPUT: u128 = 1 << 59;
+    const GF251_ROUTE: u128 = 1 << 60;
+    const PANEL_WORKSPACE_RETENTION_BYTES: u128 = 1 << 61;
+    const TRANSPOSE_TILE_BYTES: u128 = 1 << 62;
+    const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -2268,10 +2271,10 @@ impl CorePresence {
         ..Self::CONSERVATIVE
     };
 
-    const PANEL_PARALLEL_BATCH_CAP: u64 = 1 << 53;
-    const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u64 = 1 << 54;
-    const PANEL_SIGNED_OWNED_FINISH: u64 = 1 << 55;
-    const PANEL_EVALUATION_MIN_OPERAND_BYTES: u64 = 1 << 57;
+    const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
+    const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u128 = 1 << 54;
+    const PANEL_SIGNED_OWNED_FINISH: u128 = 1 << 55;
+    const PANEL_EVALUATION_MIN_OPERAND_BYTES: u128 = 1 << 57;
 
     const fn programmatic(gemm: &GemmSelectors, m4rm: &M4rmSelectors) -> Self {
         // Preserve canonical bytes for profiles without optional overrides.
@@ -2313,8 +2316,29 @@ impl CorePresence {
         self.families & bit != 0
     }
 
-    const fn field(self, bit: u64) -> bool {
+    const fn field(self, bit: u128) -> bool {
         self.fields & bit != 0
+    }
+}
+
+#[cfg(all(test, feature = "tuning-profile"))]
+#[test]
+fn core_presence_tracks_fields_independently_across_the_word_boundary() {
+    let mut presence = CorePresence {
+        families: 0,
+        fields: 1,
+    };
+    let bits = [0, 1, 63, 64, 65].map(|index| {
+        presence
+            .fields
+            .checked_shl(index)
+            .unwrap_or_else(|| panic!("selector bit {index} does not fit"))
+    });
+    for bit in bits {
+        presence.fields = bit;
+        for candidate in bits {
+            assert_eq!(presence.field(candidate), bit == candidate);
+        }
     }
 }
 
