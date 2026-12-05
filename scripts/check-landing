@@ -6,8 +6,8 @@
 Reads the issue's required gates and the latest run of each through
 `jit ... --json` from PATH, with the caller's environment, and their
 definitions from the store's `gates.toml`; run it through
-`scripts/tracker-env` from a linked worktree. Git runs in the current
-checkout.
+`scripts/tracker-env` from a linked worktree, which refuses a run
+without `JIT_DATA_DIR` (exit 2). Git runs in the current checkout.
 
 A verdict counts for the revision under the counting rule of the landing
 flow in `dev/index.md`. An executed-command gate is judged by its latest run
@@ -62,6 +62,7 @@ from landing_gates import (
     parse_run_status,
     pin_verdict_commit,
     require_git_version,
+    require_store_entry,
     sweep_verdict_pins,
     verdict_counts,
 )
@@ -187,6 +188,7 @@ def main(argv):
         return EXIT_USAGE
     try:
         require_git_version()
+        require_store_entry()
         result = check(argv[0], argv[1])
         if result != EXIT_USAGE:
             sweep_verdict_pins(lambda message: print(f"check-landing: {message}", file=stderr))

@@ -33,6 +33,7 @@ def main():
         review_cases(Harness(os.path.join(tmp, "review"), SCRIPT))
         pin_cases(Harness(os.path.join(tmp, "pins"), SCRIPT))
         quoted_path_cases(Harness(os.path.join(tmp, "quoted"), SCRIPT))
+        worktree_cases(Harness(os.path.join(tmp, "worktree"), SCRIPT))
         lean = os.path.join(tmp, "lean")
         lean_cases(LeanRepository(Harness(lean, SCRIPT), lean))
     finally:
@@ -429,6 +430,25 @@ def quoted_path_cases(h):
     expect_status("review: hand edit in an issue file with a quoted name",
                   h.check(calls, short, hand_edit), 1, "rev: refused",
                   f"merge {hand_edit} resolves src/\u00e4 by hand", absent=(SUCCESS,))
+
+
+def worktree_cases(h):
+    """A linked worktree without JIT_DATA_DIR is refused, naming the entry point."""
+    os.makedirs(h.repo)
+    h.git("init", "-q", "--initial-branch=main")
+    base = h.commit({"src/a": "a\n"})
+    linked = os.path.join(os.path.dirname(h.repo), "linked")
+    h.git("worktree", "add", "-q", "--detach", linked, base)
+    env = {**h.env, "PATH": h.bin}
+    proc = subprocess.run([sys.executable, "-B", SCRIPT, ISSUE[:8], base], cwd=linked,
+                          env=env, capture_output=True, text=True)
+    expect_status("worktree: bare run is refused", (proc.returncode, proc.stdout, proc.stderr),
+                  2, "scripts/tracker-env", absent=(SUCCESS, "cannot read"))
+    h.check(fixture({}), ISSUE[:8], base)  # writes the stand-in's replies
+    proc = subprocess.run([sys.executable, "-B", SCRIPT, ISSUE[:8], base], cwd=linked,
+                          env={**env, "JIT_DATA_DIR": h.store}, capture_output=True, text=True)
+    expect_status("worktree: JIT_DATA_DIR names the store",
+                  (proc.returncode, proc.stdout, proc.stderr), 0, SUCCESS)
 
 
 def lean_cases(lean):

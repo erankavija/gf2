@@ -223,6 +223,23 @@ def require_git_version():
         raise GitError("requires git 2.40 or later for git merge-tree --write-tree --merge-base")
 
 
+def require_store_entry():
+    """Refuses a linked worktree whose store `JIT_DATA_DIR` does not name.
+
+    A linked worktree holds no `.jit`; `scripts/tracker-env` points jit and the
+    scripts at the primary checkout's store.
+    """
+    if os.environ.get("JIT_DATA_DIR"):
+        return
+    status, out, _ = git("rev-parse", "--absolute-git-dir", "--git-common-dir")
+    lines = out.split("\n")
+    if status == 0 and len(lines) >= 2 and os.path.realpath(lines[0]) != os.path.realpath(lines[1]):
+        raise JitUnavailable(
+            "a linked worktree has no tracker store; run through scripts/tracker-env,"
+            " e.g. scripts/tracker-env scripts/check-landing <issue> <revision>"
+        )
+
+
 def data_root():
     explicit = os.environ.get("JIT_DATA_DIR")
     if explicit:
