@@ -12,7 +12,7 @@ use gf2_coding::traits::block::{BatchEncoder, BlockCode, SymbolMatrix};
 use gf2_core::field::extension::{BinaryPrimeExt, FieldExtension, TrivialExt};
 use gf2_core::field::modulus_select::{select_modulus, SelectExtension};
 use gf2_core::field::{ConstField, FieldVec};
-use gf2_core::gf2m::{Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mElement, Gf2mField, Gf2mWide, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
@@ -139,14 +139,6 @@ fn call_site(trace: Option<String>) -> String {
         .unwrap_or_default()
 }
 
-/// GF(2^8) under x^8 + x^4 + x^3 + x^2 + 1 as a compile-time field.
-struct Gf256Cfg;
-
-impl Gf2mWideConfig<1> for Gf256Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1d];
-}
-
 /// GF(9) as GF(3)[x]/(x^2 + 1), a compile-time quotient.
 struct Gf9QuotientCfg;
 
@@ -230,9 +222,9 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
     });
 
     // Compile-time extension fields as symbol fields.
-    assert_const_rs::<Gf2mWide<1, Gf256Cfg>>(
+    assert_const_rs::<Gf2mWide<1, Poly11d>>(
         "Gf2mWide GF(2^8)",
-        || (0..256).map(Gf2mWide::<1, Gf256Cfg>::from_u64).collect(),
+        || (0..256).map(Gf2mWide::<1, Poly11d>::from_u64).collect(),
         17,
     );
     assert_const_rs::<ConstQuotient<2, Gf9QuotientCfg>>(

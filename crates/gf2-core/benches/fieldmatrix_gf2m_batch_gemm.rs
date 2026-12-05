@@ -4,16 +4,10 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::ConstField;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use rand::{Rng, SeedableRng};
 
-struct Gf2m8Cfg;
-impl Gf2mWideConfig<1> for Gf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "bench-gf2m8";
-}
-type Gf2m8 = Gf2mWide<1, Gf2m8Cfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 struct Gf2m16Cfg;
 impl Gf2mWideConfig<1> for Gf2m16Cfg {

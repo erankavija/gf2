@@ -5,7 +5,7 @@
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use gf2_core::alg::m4rm::multiply;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::matrix::BitMatrix;
 use gf2_core::tuning::{
     self, CompiledProfileProvenance, CoreSelectors, CoreTuning, Gf251GemmRoute, PreparedEnvelope,
@@ -21,14 +21,7 @@ const PRIME_P62: u64 = 4_611_686_018_427_387_847;
 const PRIME_P48: u64 = 281_474_976_710_597;
 const PRIME_P63: u64 = 9_223_372_036_854_775_783;
 
-/// GF(2^8) with the AES polynomial `x^8 + x^4 + x^3 + x + 1` (`@/citation/Nist2001`).
-struct GemmGf2m8Cfg;
-impl Gf2mWideConfig<1> for GemmGf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "GemmGf2m8Cfg";
-}
-type Gf2m8 = Gf2mWide<1, GemmGf2m8Cfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with the Conway polynomial `x^16 + x^5 + x^3 + x^2 + 1` (`@/citation/Lubeck2024`).
 struct GemmGf2m16Cfg;
@@ -207,14 +200,14 @@ fn bench_gemm_gf2m8(c: &mut Criterion) {
         "gemm/Gf2m8",
         "Gf2m8",
         SQUARE_SIZES,
-        gf2m_wide_1_matrix_from_seed::<GemmGf2m8Cfg>,
+        gf2m_wide_1_matrix_from_seed::<Poly11b>,
     );
     bench_rect::<Gf2m8, _>(
         c,
         "gemm_rect/Gf2m8",
         "Gf2m8",
         RECT_SHAPES,
-        gf2m_wide_1_matrix_from_seed::<GemmGf2m8Cfg>,
+        gf2m_wide_1_matrix_from_seed::<Poly11b>,
     );
 }
 

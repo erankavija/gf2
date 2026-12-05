@@ -6,19 +6,12 @@
 
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    last_gf256_table_lane, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, GF256_TABLE_LANE,
+    last_gf256_table_lane, Gf2mElement, Gf2mField, Gf2mWide, Poly11d, GF256_TABLE_LANE,
 };
 use thread_allocations::{count, CountingAllocator};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
-
-/// GF(2^8) under `x^8 + x^4 + x^3 + x^2 + 1` (0x11D).
-struct Gf256Poly11dCfg;
-impl Gf2mWideConfig<1> for Gf256Poly11dCfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1d];
-}
 
 /// The named shape: a 40 × 24 left operand by a 24 × 72 right operand.
 const SHAPE: (usize, usize, usize) = (40, 24, 72);
@@ -66,7 +59,7 @@ fn the_element_product_allocates_three_byte_buffers() {
 
 #[test]
 fn the_wide_product_allocates_three_byte_buffers() {
-    type Wide = Gf2mWide<1, Gf256Poly11dCfg>;
+    type Wide = Gf2mWide<1, Poly11d>;
     let (a, b_t, mut out) = operands(Wide::from_u64);
     let (m, k, n) = SHAPE;
 

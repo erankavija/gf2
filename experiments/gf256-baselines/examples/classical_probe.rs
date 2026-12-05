@@ -10,7 +10,8 @@ use gf2_core::field::triangular::{
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
     last_gf256_table_lane, take_last_gf256_gemm_route, with_gf256_classical_for_test,
-    Gf256GemmRoute, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, GF256_TABLE_LANE,
+    Gf256GemmRoute, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
+    GF256_TABLE_LANE,
 };
 use gf2_core::tuning;
 
@@ -27,20 +28,6 @@ const POLY_11B: u8 = 0x1b;
 const POLY_11D: u8 = 0x1d;
 
 const SWEEP_POLYNOMIALS: [u8; 2] = [POLY_11B, POLY_11D];
-
-/// GF(2^8) under `x^8 + x^4 + x^3 + x + 1` (0x11B).
-struct Gf256Poly11bCfg;
-impl Gf2mWideConfig<1> for Gf256Poly11bCfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [POLY_11B as u64];
-}
-
-/// GF(2^8) under `x^8 + x^4 + x^3 + x^2 + 1` (0x11D).
-struct Gf256Poly11dCfg;
-impl Gf2mWideConfig<1> for Gf256Poly11dCfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [POLY_11D as u64];
-}
 
 fn seeded_bytes(seed: u64, count: usize) -> Vec<u8> {
     let mut state = seed;
@@ -388,7 +375,7 @@ fn main() {
             POLY_11B,
             Carrier::Gf2mWide,
             host.as_deref(),
-            wide_matrix::<Gf256Poly11bCfg>,
+            wide_matrix::<Poly11b>,
         );
         check_probe_consumers(
             n,
@@ -396,7 +383,7 @@ fn main() {
             POLY_11D,
             Carrier::Gf2mWide,
             host.as_deref(),
-            wide_matrix::<Gf256Poly11dCfg>,
+            wide_matrix::<Poly11d>,
         );
     }
 }

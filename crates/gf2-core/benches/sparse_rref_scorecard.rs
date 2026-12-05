@@ -5,18 +5,11 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-/// GF(2^8) with the AES polynomial `x^8 + x^4 + x^3 + x + 1` (`@/citation/Nist2001`).
-struct ScorecardGf2m8Cfg;
-impl Gf2mWideConfig<1> for ScorecardGf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "ScorecardGf2m8Cfg";
-}
-type Gf2m8 = Gf2mWide<1, ScorecardGf2m8Cfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with `x^16 + x^5 + x^3 + x^2 + 1`.
 struct ScorecardGf2m16Cfg;

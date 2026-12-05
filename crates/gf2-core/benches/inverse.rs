@@ -9,31 +9,24 @@ use gf2_core::field::test_random_matrix::{
     random_gf2m_wide_1_invertible, random_gf2m_wide_1_vec,
 };
 use gf2_core::field::vec::FieldVec;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Poly11b};
 
 const MERSENNE_31: u64 = 2_147_483_647;
 
-/// GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-struct InvBenchGf2m8Cfg;
-impl Gf2mWideConfig<1> for InvBenchGf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "InvBenchGf2m8Cfg";
-}
-type Gf2m8 = Gf2mWide<1, InvBenchGf2m8Cfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 const SIZES: &[usize] = &[64, 256, 1024];
 
 fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-    random_gf2m_wide_1::<InvBenchGf2m8Cfg>(rows, cols, seed)
+    random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
 }
 
 fn random_gf2m8_invertible(n: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-    random_gf2m_wide_1_invertible::<InvBenchGf2m8Cfg>(n, seed)
+    random_gf2m_wide_1_invertible::<Poly11b>(n, seed)
 }
 
 fn random_gf2m8_vec(n: usize, seed: u64) -> FieldVec<Gf2m8> {
-    random_gf2m_wide_1_vec::<InvBenchGf2m8Cfg>(n, seed)
+    random_gf2m_wide_1_vec::<Poly11b>(n, seed)
 }
 
 fn bench_inv(c: &mut Criterion) {

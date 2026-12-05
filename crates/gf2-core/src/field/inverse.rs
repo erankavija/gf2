@@ -464,21 +464,14 @@ mod tests {
         random_fp, random_fp_invertible, random_fp_rank_deficient, random_gf2m_wide_1,
         random_gf2m_wide_1_invertible,
     };
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig};
+    use crate::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
     use serial_test::serial;
 
     const MERSENNE_31: u64 = 2_147_483_647;
 
-    /// GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-    struct InvGf2m8Cfg;
-    impl Gf2mWideConfig<1> for InvGf2m8Cfg {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1B];
-        const NAME: &'static str = "InvGf2m8Cfg";
-    }
-    type Gf2m8 = Gf2mWide<1, InvGf2m8Cfg>;
+    type Gf2m8 = Gf2mWide<1, Poly11b>;
 
     /// GF(2^16) with the Conway polynomial (`@/citation/Lubeck2024`).
     struct InvGf2m16Cfg;
@@ -490,10 +483,10 @@ mod tests {
     type Gf2m16 = Gf2mWide<1, InvGf2m16Cfg>;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-        random_gf2m_wide_1::<InvGf2m8Cfg>(rows, cols, seed)
+        random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
     }
     fn random_gf2m8_invertible(n: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-        random_gf2m_wide_1_invertible::<InvGf2m8Cfg>(n, seed)
+        random_gf2m_wide_1_invertible::<Poly11b>(n, seed)
     }
     fn random_gf2m16_invertible(n: usize, seed: u64) -> FieldMatrix<Gf2m16> {
         random_gf2m_wide_1_invertible::<InvGf2m16Cfg>(n, seed)

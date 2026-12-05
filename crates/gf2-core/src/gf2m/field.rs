@@ -557,7 +557,6 @@ impl Gf2mField_ {
                 if let Some(standard) = PrimitivePolynomialDatabase::standard(m) {
                     eprintln!("  Standard: {:#b}", standard);
                     let source = match m {
-                        8 => " (AES)",
                         14 | 16 => " (DVB-T2)",
                         _ => "",
                     };
@@ -573,16 +572,21 @@ impl Gf2mField_ {
         Self::new(m, primitive_poly)
     }
 
-    /// Creates a GF(2^8) field with primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D).
+    /// Creates the GF(2^8) field of [`Poly11d`](crate::gf2m::Poly11d), with
+    /// primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D).
     ///
-    /// This is not the AES polynomial 0x11B (`@/citation/Nist2001` Section 4.2).
+    /// This is not the AES polynomial 0x11B (`@/citation/Nist2001` Section 4.2)
+    /// of [`Poly11b`](crate::gf2m::Poly11b).
     pub fn gf256() -> Self {
-        Gf2mField::new(8, 0b100011101)
+        Gf2mField::new(8, crate::gf2m::POLY_11D)
     }
 
-    /// Creates a GF(2^16) field with standard primitive polynomial x^16 + x^12 + x^3 + x + 1.
+    /// Creates the GF(2^16) field of the DVB-T2 BCH code
+    /// (`@/citation/Etsi2015`), with primitive polynomial
+    /// x^16 + x^5 + x^3 + x^2 + 1, the degree-16 entry of
+    /// [`PrimitivePolynomialDatabase::standard`](crate::primitive_polys::PrimitivePolynomialDatabase::standard).
     pub fn gf65536() -> Self {
-        Gf2mField::new(16, 0b10001000000001011)
+        Gf2mField::new(16, crate::gf2m::POLY_DVB_T2_16)
     }
 
     /// `y[i] += c · x[i]` over byte-coded elements of this GF(2^8) field, as
@@ -1497,6 +1501,10 @@ mod tests {
         let field = Gf2mField::gf256();
         assert_eq!(field.degree(), 8);
         assert_eq!(field.order(), 256);
+        assert_eq!(
+            Some(field.primitive_polynomial()),
+            crate::primitive_polys::PrimitivePolynomialDatabase::standard(8)
+        );
     }
 
     #[test]
@@ -1504,6 +1512,10 @@ mod tests {
         let field = Gf2mField::gf65536();
         assert_eq!(field.degree(), 16);
         assert_eq!(field.order(), 65536);
+        assert_eq!(
+            Some(field.primitive_polynomial()),
+            crate::primitive_polys::PrimitivePolynomialDatabase::standard(16)
+        );
     }
 
     #[test]

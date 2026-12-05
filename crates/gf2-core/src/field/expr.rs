@@ -1973,7 +1973,7 @@ impl<M> Neg for NegProxy<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig};
+    use crate::gf2m::{Gf2mWide, Poly11b};
     use crate::gfp::Fp;
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
@@ -1981,14 +1981,7 @@ mod tests {
     const MERSENNE_31: u64 = 2_147_483_647;
     type M31 = Fp<MERSENNE_31>;
 
-    // GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-    struct Gf2m8AesCfg;
-    impl Gf2mWideConfig<1> for Gf2m8AesCfg {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1B];
-        const NAME: &'static str = "Gf2m8AesCfg";
-    }
-    type Gf2m8 = Gf2mWide<1, Gf2m8AesCfg>;
+    type Gf2m8 = Gf2mWide<1, Poly11b>;
 
     fn rand_m31(rows: usize, cols: usize, seed: u64) -> FieldMatrix<M31> {
         let mut rng = StdRng::seed_from_u64(seed);

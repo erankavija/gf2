@@ -2021,20 +2021,13 @@ mod tests {
     use super::*;
     use crate::field::matrix::gemm;
     use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig};
+    use crate::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
 
     const MERSENNE_31: u64 = 2_147_483_647;
 
-    /// GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-    struct CpGf2m8Cfg;
-    impl Gf2mWideConfig<1> for CpGf2m8Cfg {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1B];
-        const NAME: &'static str = "CpGf2m8Cfg";
-    }
-    type Gf2m8 = Gf2mWide<1, CpGf2m8Cfg>;
+    type Gf2m8 = Gf2mWide<1, Poly11b>;
 
     /// Conway-irreducible Gf2mWide<16> (`@/citation/Lubeck2024`).
     struct CpGf2m16Cfg;
@@ -2046,7 +2039,7 @@ mod tests {
     type Gf2m16 = Gf2mWide<1, CpGf2m16Cfg>;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
-        random_gf2m_wide_1::<CpGf2m8Cfg>(rows, cols, seed)
+        random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
     }
     fn random_gf2m16(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m16> {
         random_gf2m_wide_1::<CpGf2m16Cfg>(rows, cols, seed)
@@ -2744,7 +2737,7 @@ mod tests {
             check_interpolation_charpoly_generic(
                 &a,
                 seed.wrapping_add(0xA4),
-                sample_gf2m_wide_1::<CpGf2m8Cfg>,
+                sample_gf2m_wide_1::<Poly11b>,
             );
         }
     }

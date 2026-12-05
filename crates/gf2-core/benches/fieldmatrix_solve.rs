@@ -7,7 +7,7 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 
 #[path = "common/seed.rs"]
 mod seed;
@@ -24,14 +24,7 @@ const PRIME_251: u64 = 251;
 const PRIME_65521: u64 = 65521;
 const MERSENNE_31: u64 = 2_147_483_647;
 
-/// GF(2^8) with the AES polynomial (`@/citation/Nist2001`).
-struct SolveGf2m8Cfg;
-impl Gf2mWideConfig<1> for SolveGf2m8Cfg {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1B];
-    const NAME: &'static str = "SolveGf2m8Cfg";
-}
-type Gf2m8 = Gf2mWide<1, SolveGf2m8Cfg>;
+type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with the Conway polynomial (`@/citation/Lubeck2024`).
 struct SolveGf2m16Cfg;
@@ -223,9 +216,9 @@ fn bench_gf2m8(c: &mut Criterion) {
         c,
         "Gf2m8",
         bench_sizes(),
-        gf2m_wide_1_matrix_from_seed::<SolveGf2m8Cfg>,
-        gf2m_wide_1_rank_deficient_from_seed::<SolveGf2m8Cfg>,
-        gf2m_wide_1_vec_from_seed::<SolveGf2m8Cfg>,
+        gf2m_wide_1_matrix_from_seed::<Poly11b>,
+        gf2m_wide_1_rank_deficient_from_seed::<Poly11b>,
+        gf2m_wide_1_vec_from_seed::<Poly11b>,
     );
 }
 

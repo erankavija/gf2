@@ -1,27 +1,16 @@
 //! The one-byte GF(2^8) element `Gf256<Cfg>` on the shared field-law suite,
-//! and the generic `FieldVec` and `FieldMatrix` API over it against the same
-//! operations over `Gf2mWide<1, Cfg>` and against the byte-region API, under
-//! the 0x11B and 0x11D moduli.
+//! its products under the provided configs against the runtime `Gf2mField` of
+//! each modulus, and the generic `FieldVec` and `FieldMatrix` API over it
+//! against the same operations over `Gf2mWide<1, Cfg>` and against the
+//! byte-region API, under the 0x11B and 0x11D moduli.
 
 #![cfg(feature = "test-support")]
 
 use gf2_core::field::axiom_tests::test_const_field_axioms;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FieldVec;
-use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
 use proptest::prelude::*;
-
-struct Poly11b;
-impl Gf2mWideConfig<1> for Poly11b {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1b];
-}
-
-struct Poly11d;
-impl Gf2mWideConfig<1> for Poly11d {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1d];
-}
 
 fn lcg(state: &mut u64) -> u8 {
     *state = state
@@ -72,6 +61,25 @@ fn the_element_is_one_byte_and_passes_the_field_laws() {
     assert_eq!(core::mem::size_of::<Gf256<Poly11d>>(), 1);
     test_const_field_axioms(any::<u8>().prop_map(Gf256::<Poly11b>::new).boxed(), 2);
     test_const_field_axioms(any::<u8>().prop_map(Gf256::<Poly11d>::new).boxed(), 2);
+}
+
+fn every_product_matches<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField) {
+    for a in 0..=255u8 {
+        let (narrow, runtime) = (Gf256::<Cfg>::new(a), field.element(a.into()));
+        for b in 0..=255u8 {
+            assert_eq!(
+                u64::from((narrow * Gf256::new(b)).value()),
+                (&runtime * &field.element(b.into())).value(),
+                "{a:#04x} * {b:#04x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_provided_configs_multiply_as_the_runtime_field_of_their_modulus() {
+    every_product_matches::<Poly11d>(&Gf2mField::gf256());
+    every_product_matches::<Poly11b>(&Gf2mField::new(8, 0x11b));
 }
 
 fn vector_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64) {

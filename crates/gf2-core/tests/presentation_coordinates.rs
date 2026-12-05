@@ -3,7 +3,7 @@
 mod common;
 
 use gf2_core::field::{ConstField, FieldIdentity, FiniteField, PresentationCoordinates};
-use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::{specialized::GoldilocksFp, Fp};
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
 
@@ -12,12 +12,6 @@ use gf2_core::{gfp, gfpn};
 #[allow(dead_code)]
 mod test_fields;
 type Quotient = ConstQuotient<3, test_fields::Gf125QuotientConfig>;
-
-struct Binary8;
-impl Gf2mWideConfig<1> for Binary8 {
-    const M: usize = 8;
-    const MODULUS: [u64; 1] = [0x1d];
-}
 
 struct Binary128;
 impl Gf2mWideConfig<2> for Binary128 {
@@ -63,8 +57,8 @@ fn carrier_answers() {
     answers(common::Fq4Large::one());
     answers(common::Fq6Small::one());
     answers(Gf2mField::gf256().one());
-    answers(Gf2mWide::<1, Binary8>::one());
-    answers(Gf256::<Binary8>::one());
+    answers(Gf2mWide::<1, Poly11d>::one());
+    answers(Gf256::<Poly11d>::one());
     answers(Gf2mWide::<2, Binary128>::one());
     declines(GoldilocksFp::one());
     declines(QuadraticExt::<GoldilocksBase>::one());

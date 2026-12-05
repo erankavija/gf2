@@ -1290,6 +1290,7 @@ pub fn clmul_wide_slice_portable<const N: usize>(a: &[u64; N], b: &[u64; N], out
 #[allow(clippy::op_ref)]
 mod tests {
     use super::*;
+    use crate::gf2m::Poly11b;
 
     #[test]
     fn gf256_skinny_output_auto_admission_inventory() {
@@ -1359,12 +1360,6 @@ mod tests {
         // GF(2^128): x^128 + x^7 + x^2 + x + 1 (low bits only; implicit high bit).
         const M: usize = 128;
         const MODULUS: [u64; 2] = [0x87, 0];
-    }
-
-    struct ScalarFallbackGf2m8Cfg;
-    impl Gf2mWideConfig<1> for ScalarFallbackGf2m8Cfg {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1B];
     }
 
     struct ScalarFallbackGf2m16Cfg;
@@ -1465,7 +1460,7 @@ mod tests {
             println!("implementation: {}", fns.name);
         }
         let check = |shape, left: &[u32], right: &[u32]| {
-            check_panelized_product::<ScalarFallbackGf2m8Cfg>(shape, simd, left, right);
+            check_panelized_product::<Poly11b>(shape, simd, left, right);
             check_panelized_product::<ScalarFallbackGf2m16Cfg>(shape, simd, left, right);
             check_panelized_product::<ScalarFallbackGf2m32Cfg>(shape, simd, left, right);
         };
@@ -1489,7 +1484,7 @@ mod tests {
 
     #[test]
     fn test_scalar_panelized_gemm_fallback_zero_input_zero_output() {
-        type Cfg = ScalarFallbackGf2m8Cfg;
+        type Cfg = Poly11b;
         let m = 4;
         let k = 4;
         let n = 4;

@@ -18,6 +18,8 @@ use crate::field::extension::{
 use crate::field::extension::{BinaryPrimeExt, ConstExt, TrivialExt};
 use crate::field::{ConstField, FiniteField, FiniteFieldExt};
 use crate::gf2m::{Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig};
+#[cfg(test)]
+use crate::gf2m::{Poly11b, Poly11d};
 use crate::gfp::Fp;
 #[cfg(test)]
 use crate::gfpn::quotient::{
@@ -860,42 +862,18 @@ fn test_axioms_gf2m_wide_256_stress() {
     test_const_field_axioms(gf2m_wide_strategy::<4, Gf2m256TestConfig>(), 2);
 }
 
-/// GF(2^8) over `x^8 + x^4 + x^3 + x + 1`; low-order bits `0x1b`.
-#[cfg(test)]
-struct Gf256Poly11bTestConfig;
-
-#[cfg(test)]
-impl Gf2mWideConfig<1> for Gf256Poly11bTestConfig {
-    const M: usize = 8;
-    /// `x^4 + x^3 + x + 1 = 0x1b`; the high bit at position 8 is implicit.
-    const MODULUS: [u64; 1] = [0x1b];
-    const NAME: &'static str = "Gf256Poly11bTestConfig";
-}
-
-/// GF(2^8) over `x^8 + x^4 + x^3 + x^2 + 1`; low-order bits `0x1d`.
-#[cfg(test)]
-struct Gf256Poly11dTestConfig;
-
-#[cfg(test)]
-impl Gf2mWideConfig<1> for Gf256Poly11dTestConfig {
-    const M: usize = 8;
-    /// `x^4 + x^3 + x^2 + 1 = 0x1d`; the high bit at position 8 is implicit.
-    const MODULUS: [u64; 1] = [0x1d];
-    const NAME: &'static str = "Gf256Poly11dTestConfig";
-}
-
 /// The single-word wide GF(2^8) representation over the 0x11B modulus, the
 /// companion of [`test_gf2_8_poly_11b_field_axioms`] on the other
 /// representation of the same field.
 #[test]
 fn test_axioms_gf2m_wide_gf256_poly_11b() {
-    test_const_field_axioms(gf2m_wide_strategy::<1, Gf256Poly11bTestConfig>(), 2);
+    test_const_field_axioms(gf2m_wide_strategy::<1, Poly11b>(), 2);
 }
 
 /// The single-word wide GF(2^8) representation over the 0x11D modulus.
 #[test]
 fn test_axioms_gf2m_wide_gf256_poly_11d() {
-    test_const_field_axioms(gf2m_wide_strategy::<1, Gf256Poly11dTestConfig>(), 2);
+    test_const_field_axioms(gf2m_wide_strategy::<1, Poly11d>(), 2);
 }
 
 /// Strategy that generates uniformly random [`QuadraticExt<C>`] values from a
