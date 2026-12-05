@@ -131,6 +131,29 @@ fn byte_lane_conversion_matches_scalar() {
     prime_gemm_boundaries::<7>();
 }
 
+#[test]
+fn byte_lane_row_major_product_covers_partial_tiles() {
+    fn check<const P: u64>() {
+        for (k, n) in [(1, 65), (65, 1), (63, 64), (64, 65), (65, 63)] {
+            let a = matrix(3, k, 17, &Fp::zero(), &coordinate::<P>);
+            let b = matrix(k, n, 41, &Fp::zero(), &coordinate::<P>);
+            let expected = prime_schoolbook(&a, &b);
+            assert_eq!(gemm(&a, &b), expected);
+            let left: Vec<_> = (0..3).flat_map(|r| a.row(r)).copied().collect();
+            let right: Vec<_> = (0..k).flat_map(|r| b.row(r)).copied().collect();
+            let mut out = vec![Fp::one(); 3 * n];
+            assert!(Fp::try_simd_gemm_row_major(
+                &left, &right, 3, k, n, &mut out
+            ));
+            for (r, row) in out.chunks_exact(n).enumerate() {
+                assert_eq!(row, expected.row(r));
+            }
+        }
+    }
+    check::<17>(); // Montgomery radix one
+    check::<251>();
+}
+
 fn prime_byte_lane_products<const P: u64>() {
     use gf2_core::gfp::simd_ops::try_canonical_byte_lane_gemm;
     #[cfg(feature = "simd")]
@@ -172,7 +195,11 @@ fn prime_byte_lane_products<const P: u64>() {
                     let expected_route = if P == 251 {
                         (route != PrimeGemmRoute::Deferred).then_some(route)
                     } else {
-                        byte_lane.then_some(PrimeGemmRoute::ByteLaneBaseline)
+                        Some(if byte_lane {
+                            PrimeGemmRoute::ByteLaneBaseline
+                        } else {
+                            PrimeGemmRoute::ScalarByte
+                        })
                     };
                     assert_eq!(
                         last_executed_prime_gemm_route(),
@@ -2399,6 +2426,16 @@ support::fresh_tuning_test!(
     gf251_integer_panel_product_conformance,
     {
         gf251_product_conformance(Gf251GemmRoute::IntegerPanel);
+    },
+    byte_pack_tile_override_matches_schoolbook,
+    {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_transpose_tile_bytes(Some(7));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        byte_lane_row_major_product_covers_partial_tiles();
     },
     gf251_byte_lane_product_conformance,
     {

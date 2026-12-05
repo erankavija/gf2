@@ -145,6 +145,7 @@ unsafe fn m31_gemm_pair(
         let mut group = [zero; 4];
         for i in 0..M31_GEMM_FOLD_GROUP {
             m31_gemm_term(a0[i], a1[i], &b[i], &mut group);
+            hold_in_registers(&mut group);
         }
         for (sum, group) in sums.iter_mut().zip(group) {
             *sum = _mm256_add_epi64(*sum, fold_m31(group, mask));
@@ -184,6 +185,33 @@ unsafe fn m31_gemm_pair(
 #[target_feature(enable = "avx2")]
 fn fold_m31(value: __m256i, mask: __m256i) -> __m256i {
     _mm256_add_epi64(_mm256_and_si256(value, mask), _mm256_srli_epi64(value, 31))
+}
+
+/// Emits no instruction, but makes each term's sums opaque to the optimizer.
+/// Without it LLVM reassociates a group's sixteen products into an addition
+/// tree whose live values, beside the four hoisted right rows, exceed the
+/// sixteen ymm registers and spill an accumulator inside the group loop.
+///
+/// # Safety
+///
+/// The host supports AVX2.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn hold_in_registers(sums: &mut [__m256i; 4]) {
+    let [mut s0, mut s1, mut s2, mut s3] = *sums;
+    // SAFETY: the template is a comment; it reads and writes only the four
+    // named registers and touches no memory, stack or flags.
+    unsafe {
+        core::arch::asm!(
+            "/* {0} {1} {2} {3} */",
+            inout(ymm_reg) s0,
+            inout(ymm_reg) s1,
+            inout(ymm_reg) s2,
+            inout(ymm_reg) s3,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    *sums = [s0, s1, s2, s3];
 }
 
 /// # Safety

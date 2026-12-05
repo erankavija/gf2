@@ -47,13 +47,52 @@ pub type SmallPrimeBatchDotFn = fn(&[u8], &[u8], u8) -> u8;
 ///
 /// Computes `out[j] = (∑_t a[t] * bt[j*k + t]) mod p` for `j ∈ [0, n)`,
 /// where `a` is one length-`k` row and `bt` is the `n × k` row-major
-/// transpose of the right operand. Each chunk reduces after at most
+/// transpose of the right operand. Both inputs contain residues below `p`.
+/// Each chunk reduces after at most
 /// `floor(u32::MAX / (p - 1)²)` products per output.
 ///
 /// # Panics
 ///
 /// Panics unless `a.len() == k`, `bt.len() == n * k` and `out.len() == n`.
 pub type SmallPrimeGemmRowPanelFn = fn(&[u8], &[u8], usize, usize, u8, &mut [u8]);
+
+/// Maximum number of canonical byte products whose sum fits in the available
+/// accumulator range.
+pub(crate) fn dot_chunk_len(p: u8, accumulator_max: u32) -> usize {
+    let max_product = (u32::from(p) - 1).pow(2);
+    (accumulator_max / max_product) as usize
+}
+
+/// Portable implementation of [`SmallPrimeGemmRowPanelFn`]. Takes `O(n k)`
+/// byte products and constant scratch, with one reduction per bounded chunk.
+///
+/// # Panics
+///
+/// Panics for incompatible shapes or a modulus outside `3..=251`.
+pub fn gemm_row_panel_scalar(a: &[u8], bt: &[u8], k: usize, n: usize, p: u8, out: &mut [u8]) {
+    assert!((3..=251).contains(&p));
+    assert_eq!(a.len(), k);
+    assert_eq!(n.checked_mul(k), Some(bt.len()));
+    assert_eq!(out.len(), n);
+    if k == 0 {
+        out.fill(0);
+        return;
+    }
+    // Leave room for the previous chunk's residue.
+    let cap = dot_chunk_len(p, u32::MAX - u32::from(p - 1));
+    for (slot, col) in out.iter_mut().zip(bt.chunks_exact(k)) {
+        let mut residue = 0;
+        for (left, right) in a.chunks(cap).zip(col.chunks(cap)) {
+            let sum: u32 = left
+                .iter()
+                .zip(right)
+                .map(|(&x, &y)| u32::from(x) * u32::from(y))
+                .sum();
+            residue = (residue + sum) % u32::from(p);
+        }
+        *slot = residue as u8;
+    }
+}
 
 /// Sparse-times-dense row kernel without the column check, the kernel
 /// [`SmallPrimeSpmmFn`] sweeps.
@@ -186,7 +225,7 @@ fn batch_dot_safe(a: &[u8], b: &[u8], p: u8) -> u8 {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn gemm_row_panel_safe(a: &[u8], bt: &[u8], k: usize, n: usize, p: u8, out: &mut [u8]) {
-    let cap = crate::x86::fp_small::dot_chunk_len(p, u32::MAX);
+    let cap = dot_chunk_len(p, u32::MAX);
     gemm_row_panel_chunked(a, bt, k, n, p, cap, out);
 }
 

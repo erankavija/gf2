@@ -1116,18 +1116,20 @@ fn panel_gemm_selectors_round_trip_independently() {
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
 
-    let mut selectors = CoreTuning::CONSERVATIVE.selectors().clone();
-    selectors.gemm = selectors
-        .gemm
-        .with_panel_parallel_batch_cap(NonZeroUsize::new(4))
-        .with_panel_parallel_min_vector_chunks(Some(0))
-        .with_panel_evaluation_min_operand_bytes(Some(65))
-        .with_panel_workspace_retention_bytes(Some(4096))
-        .with_transpose_tile_bytes(Some(16))
-        .with_panel_signed_owned_finish(false);
-    let section = CoreTuning::from_selectors(selectors);
-    let body = CoreTuningCodec::encode_body(&section).unwrap();
-    assert_eq!(CoreTuningCodec::decode_body(body).unwrap(), section);
+    for bytes in [1, 7, usize::MAX] {
+        let mut selectors = CoreTuning::CONSERVATIVE.selectors().clone();
+        selectors.gemm = selectors
+            .gemm
+            .with_panel_parallel_batch_cap(NonZeroUsize::new(4))
+            .with_panel_parallel_min_vector_chunks(Some(0))
+            .with_panel_evaluation_min_operand_bytes(Some(65))
+            .with_panel_workspace_retention_bytes(Some(4096))
+            .with_transpose_tile_bytes(Some(bytes))
+            .with_panel_signed_owned_finish(false);
+        let section = CoreTuning::from_selectors(selectors);
+        let body = CoreTuningCodec::encode_body(&section).unwrap();
+        assert_eq!(CoreTuningCodec::decode_body(body).unwrap(), section);
+    }
 
     let zero_cap = serde_json::from_str(r#"{"gemm":{"panel_parallel_batch_cap":0}}"#).unwrap();
     assert!(matches!(

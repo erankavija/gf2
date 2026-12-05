@@ -9,6 +9,7 @@
 //! All public functions are `unsafe`: callers must ensure AVX2 is available
 //! at runtime. `crate::fp_small::detect` returns the safe dispatched table.
 
+use crate::fp_small::dot_chunk_len;
 use core::arch::asm;
 use core::arch::x86_64::*;
 
@@ -329,13 +330,6 @@ pub unsafe fn fp_small_batch_dot(a: &[u8], b: &[u8], p: u8) -> u8 {
     }
 
     total as u8
-}
-
-/// Maximum number of canonical byte products whose sum fits in the available
-/// accumulator range.
-pub(crate) fn dot_chunk_len(p: u8, accumulator_max: u32) -> usize {
-    let max_product = (u32::from(p) - 1).pow(2);
-    (accumulator_max / max_product) as usize
 }
 
 /// One inner chunk of a row GEMM. Computes `sum_t a[t] * bt[j * stride + t]`

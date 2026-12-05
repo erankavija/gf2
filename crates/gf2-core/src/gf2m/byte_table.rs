@@ -426,18 +426,8 @@ pub(crate) fn untranspose<T>(
     tile: usize,
     byte_of: impl Fn(&T) -> u8,
 ) -> Vec<u8> {
-    debug_assert_eq!(b_t.len(), n * k);
-    let tile = tile.max(1);
     let mut right = vec![0u8; k * n];
-    for j0 in (0..n).step_by(tile) {
-        for p0 in (0..k).step_by(tile) {
-            for j in j0..(j0 + tile).min(n) {
-                for p in p0..(p0 + tile).min(k) {
-                    right[p * n + j] = byte_of(&b_t[j * k + p]);
-                }
-            }
-        }
-    }
+    crate::matrix_like::pack_transposed_bytes(b_t, (n, k), &mut right, tile.max(1), byte_of);
     right
 }
 

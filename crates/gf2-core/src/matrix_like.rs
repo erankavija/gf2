@@ -3,6 +3,34 @@
 //! reads and [`MatrixLikeMut`] for writes, so that an immutable view
 //! implements the read half only.
 
+/// Converts a row-major matrix to transposed bytes, visiting one square tile
+/// at a time. Both slices contain `rows * cols` elements.
+pub(crate) fn pack_transposed_bytes<T>(
+    source: &[T],
+    (rows, cols): (usize, usize),
+    dest: &mut [u8],
+    tile: usize,
+    byte_of: impl Fn(&T) -> u8,
+) {
+    assert_eq!(rows.checked_mul(cols), Some(source.len()));
+    assert_eq!(source.len(), dest.len());
+    if source.is_empty() {
+        return;
+    }
+    for r0 in (0..rows).step_by(tile) {
+        let r1 = r0 + tile.min(rows - r0);
+        for c0 in (0..cols).step_by(tile) {
+            let c1 = c0 + tile.min(cols - c0);
+            for r in r0..r1 {
+                let row = &source[r * cols + c0..r * cols + c1];
+                for (c, value) in (c0..c1).zip(row) {
+                    dest[c * rows + r] = byte_of(value);
+                }
+            }
+        }
+    }
+}
+
 /// Shared read-only matrix surface.
 ///
 /// Every matrix-shaped type in `gf2-core` that exposes a *row-major* 2-D

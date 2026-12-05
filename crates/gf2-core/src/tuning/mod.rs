@@ -1545,8 +1545,10 @@ impl GemmSelectors {
         })
     }
 
-    /// Sets the width of a transpose tile in bytes. `None` uses the detected
-    /// cache line size. Zero is treated as one byte when transposing.
+    /// Sets the transpose tile width in destination bytes. By default, matrix
+    /// transposes use one cache line. Prime-field byte packing fits the source
+    /// words and destination bytes of a square tile in L1, rounding its side
+    /// down to whole kernel vectors when possible. Zero selects one byte.
     #[must_use]
     pub fn with_transpose_tile_bytes(mut self, bytes: Option<usize>) -> Self {
         self.transpose_tile_bytes = bytes;
@@ -1564,15 +1566,15 @@ impl GemmSelectors {
             .max(1)
     }
 
-    /// Writes owned Karatsuba results directly and reduces signed moduli by
-    /// sums and differences. Disabling it uses the generic panel finish.
+    /// Enables reduction by sums and differences for owned Karatsuba products
+    /// whose modulus has lower coefficients in `{0, ±1}`.
     #[must_use]
     pub fn with_panel_signed_owned_finish(mut self, enabled: bool) -> Self {
         self.panel_signed_owned_finish = enabled;
         self
     }
 
-    /// Returns whether eligible owned Karatsuba products use the direct finish.
+    /// Returns whether eligible owned Karatsuba products use the signed modulus fold.
     pub fn panel_signed_owned_finish(&self) -> bool {
         self.panel_signed_owned_finish
     }

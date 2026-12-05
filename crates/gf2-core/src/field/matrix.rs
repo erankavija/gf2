@@ -1144,6 +1144,13 @@ impl<'a, F: FiniteField> MatViewMut<'a, F> {
         self.data[idx] = v;
     }
 
+    #[cfg(not(verify_lean))]
+    pub(crate) fn row_slice_mut(&mut self, r: usize) -> &mut [F] {
+        assert!(r < self.rows);
+        let start = (self.row_offset + r) * self.parent_cols + self.col_offset;
+        &mut self.data[start..start + self.cols]
+    }
+
     /// Fills every cell of the view with `value`.
     pub fn fill(&mut self, value: F) {
         for r in 0..self.rows {
@@ -1868,8 +1875,8 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// ([`crate::field::panel_gemm::PanelCarrier`]) whose product reaches
 /// [`crate::field::panel_gemm::structural_min_volume`] runs it as
 /// base-field `gemm` calls on coefficient panels, with the algorithm and count
-/// reported by [`crate::field::panel_gemm::panel_route`]. Karatsuba products
-/// write reconstructed elements directly and reduce signed moduli with
+/// reported by [`crate::field::panel_gemm::panel_route`]. Both algorithms write
+/// reconstructed elements directly. Owned Karatsuba products reduce signed moduli with
 /// base-field sums and differences when
 /// [`crate::tuning::GemmSelectors::panel_signed_owned_finish`] is enabled.
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
@@ -1885,8 +1892,8 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 ///
 /// # Complexity
 ///
-/// `O(m · k · n)` field multiplications and additions, plus one transposed
-/// copy of `B`.
+/// The classical fallback takes `O(m · k · n)` field operations and stores one
+/// transpose of `B`. Byte-lane base products pack `B` directly into transposed bytes.
 pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
     gemm_with_panel_threshold(a, b, PanelThreshold::Structural)
 }
@@ -2286,8 +2293,8 @@ fn gemm_into_view_threshold_tiled<
     }
     let zero: F = a.get(0, 0).zero_like();
     if F::gemm_capability(m, k, n).panels && threshold != PanelThreshold::Generic {
-        // The fused hook checks beta * out even when beta is zero. Initialise
-        // the overwrite destination without reading its previous contents.
+        // The fused hook checks the destination's field even at beta = 0.
+        // An overwrite view may initially contain elements of another field.
         out.fill(zero.clone());
         if offer_fused_panel(
             (&zero.one_like(), &zero),
@@ -2438,13 +2445,9 @@ fn packed_sub_product_with<F: FiniteField>(
         return None;
     }
     for (i, row) in left.chunks_exact(k).enumerate() {
-        for (j, col) in right.chunks_exact(k).enumerate() {
+        for (slot, col) in out.row_slice_mut(i).iter_mut().zip(right.chunks_exact(k)) {
             let sum = tables.dot(0, row, col);
-            out.set(
-                i,
-                j,
-                out.get(i, j) - codec.element(&tables, sum, tables.lanes),
-            );
+            *slot = slot.clone() - codec.element(&tables, sum, tables.lanes);
         }
     }
     *logs = [left, right];
