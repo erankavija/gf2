@@ -130,7 +130,8 @@ fn hoisted_xor_sources_dispatch_matches_the_word_loop() {
                     .map(|k| {
                         (0..words as u64 + k)
                             .map(|i| {
-                                (0x9e37_79b9_7f4a_7c15 * (k + 1)) ^ i.rotate_left(k as u32 + 3)
+                                0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(k + 1)
+                                    ^ i.rotate_left(k as u32 + 3)
                             })
                             .collect()
                     })
