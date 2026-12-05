@@ -9,8 +9,8 @@ use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
 /// x^8 + x^4 + x^3 + x^2 + 1.
 const POLY_8: u64 = 0b1_0001_1101;
 
-/// x^16 + x^12 + x^3 + x + 1.
-const POLY_16: u64 = 0b1_0001_0000_0000_1011;
+/// x^16 + x^5 + x^3 + x^2 + 1, the modulus of `Gf2mField::gf65536()`.
+const POLY_16: u64 = 0b1_0000_0000_0010_1101;
 
 /// Low 64 bits of x^64 + x^4 + x^3 + x + 1; the x^64 term is implicit.
 const POLY_64_REDUCE: u64 = 0b11011; // x^4 + x^3 + x + 1

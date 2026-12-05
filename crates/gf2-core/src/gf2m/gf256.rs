@@ -15,12 +15,39 @@ use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAss
 /// coefficients of its polynomial-basis representative, bit `i` for `x^i`.
 ///
 /// `Cfg` is a [`Gf2mWideConfig<1>`] with `M = 8`; `MODULUS[0]` holds the
-/// modulus's low eight bits. Every constructor rejects another degree at
-/// compile time. Products run through the 8 KiB split tables of the modulus,
-/// built once per process. [`crate::field::FieldVec::axpy`] and the dense
-/// product of [`crate::field::matrix::FieldMatrix`] run the byte-region kernels
+/// modulus's low eight bits. [`Poly11d`](super::Poly11d) and
+/// [`Poly11b`](super::Poly11b) are provided. Every constructor rejects
+/// another degree at compile time. Products run through the 8 KiB split
+/// tables of the modulus, built once per process.
+/// [`crate::field::FieldVec::axpy`] and the dense product of
+/// [`crate::field::matrix::FieldMatrix`] run the byte-region kernels
 /// `Gf2mField::gf256_axpy` and `Gf2mField::gf256_gemm` use, directly on the
 /// element storage.
+///
+/// # Examples
+///
+/// Systematic erasure coding with a Cauchy matrix: four data symbols give
+/// four parity symbols, and the parity alone recovers the data.
+///
+/// ```
+/// use gf2_core::field::matrix::FieldMatrix;
+/// use gf2_core::field::FieldVec;
+/// use gf2_core::gf2m::{Gf256, Poly11d};
+///
+/// // Entry (i, j) is 1 / (x_i + y_j) with x = 0..4 and y = 4..8.
+/// let cauchy = FieldMatrix::<Gf256<Poly11d>>::from_rows(
+///     (0..4u8)
+///         .map(|i| {
+///             (4..8u8)
+///                 .map(|j| (Gf256::new(i) + Gf256::new(j)).inverse().unwrap())
+///                 .collect()
+///         })
+///         .collect(),
+/// );
+/// let data: FieldVec<_> = [0x12, 0x34, 0x56, 0x78].map(Gf256::new).into_iter().collect();
+/// let parity = cauchy.matvec(&data);
+/// assert_eq!(cauchy.solve(&parity), Some(data));
+/// ```
 #[repr(transparent)]
 pub struct Gf256<Cfg: Gf2mWideConfig<1>> {
     value: u8,
@@ -342,12 +369,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::ConstField for Gf256<Cfg> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Poly11d;
-    impl Gf2mWideConfig<1> for Poly11d {
-        const M: usize = 8;
-        const MODULUS: [u64; 1] = [0x1d];
-    }
+    use crate::gf2m::Poly11d;
 
     #[test]
     fn an_element_is_one_byte() {

@@ -56,9 +56,10 @@ of two separately constructed fields do not combine even when $m$ and the
 polynomial are equal: clone one `Gf2mField` and create every element from
 it.
 
-`Gf2mField::gf256()` uses `0b100011101`
-($x^8 + x^4 + x^3 + x^2 + 1$) and `Gf2mField::gf65536()` uses
-`0b10001000000001011` ($x^{16} + x^{12} + x^3 + x + 1$).
+`Gf2mField::gf256()` uses $x^8 + x^4 + x^3 + x^2 + 1$ (0x11D) and
+`Gf2mField::gf65536()` the DVB-T2 polynomial
+$x^{16} + x^5 + x^3 + x^2 + 1$; both are the degree's entry of
+`PrimitivePolynomialDatabase::standard`.
 
 ### Multi-word compile-time fields
 
@@ -72,7 +73,10 @@ does not check it.
 
 `Gf256<Cfg>` is the compile-time $\mathrm{GF}(2^8)$ type: one byte per
 element under the degree-8 modulus of a `Gf2mWideConfig<1>`, so
-`FieldVec` and `FieldMatrix` over it hold one byte per element. Its
+`FieldVec` and `FieldMatrix` over it hold one byte per element.
+`gf2m::Poly11d` (0x11D, the field of `Gf2mField::gf256()`) and
+`gf2m::Poly11b` (0x11B, AES) are provided, so `FieldMatrix<Gf256<Poly11d>>`
+names a matrix over that field. Its
 products read the split tables of the byte-region kernels, and its axpy and
 dense product run those kernels on the element storage itself, through the
 byte views of
