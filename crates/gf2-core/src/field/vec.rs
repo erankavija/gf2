@@ -138,6 +138,10 @@ impl<F: FiniteField> FieldVec<F> {
         self.data.push(val);
     }
 
+    pub(super) fn backing_mut(&mut self) -> &mut Vec<F> {
+        &mut self.data
+    }
+
     /// Returns the elements as a slice.
     pub fn as_slice(&self) -> &[F] {
         &self.data

@@ -121,7 +121,7 @@ field names.
 |---|---|---|
 | Minimum independent products for a parallel panel batch | `GemmSelectors::with_panel_parallel_min_products` | `gemm.panel_parallel_min_products` |
 | Product cap and minimum vector chunks for recursive Karatsuba batches | `GemmSelectors::with_panel_parallel_batch_cap`, `with_panel_parallel_min_vector_chunks` | `gemm.panel_parallel_batch_cap`, `gemm.panel_parallel_min_vector_chunks` |
-| Direct owned Karatsuba finish for signed moduli | `GemmSelectors::with_panel_signed_owned_finish` | `gemm.panel_signed_owned_finish` |
+| Direct owned Karatsuba finish, with signed reduction where applicable | `GemmSelectors::with_panel_signed_owned_finish` | `gemm.panel_signed_owned_finish` |
 | Base-field Montgomery kernel and packing | `GemmSelectors::with_montgomery` with `MontgomeryGemm` | `gemm.montgomery_route`, `gemm.montgomery_min_operand_bytes`, `gemm.montgomery_tile`, `gemm.montgomery_panel_group`, `gemm.montgomery_digit_width` |
 | Packed log-table capacity and the panel product limit for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes`, `with_max_panel_base_products` | `extension_field.log_table_bytes`, `extension_field.max_panel_base_products` |
 | Fixed-coordinate encoding for sparse matvec and fixed decoding for sparse matmat | `ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates`, `with_fixed_sparse_matmat_decode` | `extension_field.fixed_sparse_matvec_coordinates`, `extension_field.fixed_sparse_matmat_decode` |

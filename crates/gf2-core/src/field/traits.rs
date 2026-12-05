@@ -348,6 +348,26 @@ pub trait FiniteField:
         )
     }
 
+    crate::field::panel_gemm::elimination_panel_hook!(default);
+
+    /// Supplies scratch for a panel product over this immediate base field.
+    /// The default shares the calling thread's retained scratch with elimination.
+    /// Nested products over other bases reuse their own panel buffers.
+    /// See [`crate::field::panel_gemm::release_thread_scratch`] for the
+    /// capacity rule, tuning override, and idle memory bounds.
+    #[cfg(not(verify_lean))]
+    fn with_panel_workspace<R>(
+        product: impl FnOnce(&mut crate::field::panel_gemm::PanelWorkspace<Self>) -> R,
+    ) -> R {
+        use crate::field::panel_gemm::{with_retained_panels, PanelWorkspace};
+
+        let bound = crate::tuning::active().gemm().panel_workspace_limit();
+        with_retained_panels(bound, |workspace: &mut PanelWorkspace<Self>| {
+            workspace.set_algorithm(None);
+            product(workspace)
+        })
+    }
+
     /// Runs independent matrix products over this base field in the caller's
     /// Rayon pool. Thread-shareable fields can select the panel batch kernel.
     #[doc(hidden)]

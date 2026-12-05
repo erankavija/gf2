@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::{MatrixLike, MatrixLikeMut};
 
-use crate::field::panel_gemm::PanelThreshold;
 #[cfg(not(verify_lean))]
 use crate::field::panel_gemm::{fused_panel_route, PanelCarrier, PanelRoute};
+use crate::field::panel_gemm::{PanelThreshold, WorkspacePart};
 pub use crate::field::ple::Permutation;
 
 /// Basis of column vectors for the `cyclic_decomposition` reduce loop, held
@@ -130,9 +130,8 @@ thread_local! {
     static FIELDMATRIX_NEW_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Test-only: count of owned [`FieldMatrix`] constructions (`new`,
-/// `transpose`, view `to_owned`) on this thread since the last
-/// [`reset_fieldmatrix_new_count`].
+/// Matrix constructions (`new`, `transpose`, view `to_owned`) and scratch
+/// buffer growths on this thread since [`reset_fieldmatrix_new_count`].
 #[cfg(test)]
 pub(crate) fn fieldmatrix_new_count() -> u64 {
     FIELDMATRIX_NEW_COUNT.with(|c| c.get())
@@ -208,6 +207,95 @@ impl<F: FiniteField> FieldMatrix<F> {
     #[doc(hidden)]
     pub(crate) fn as_data_mut_slice(&mut self) -> &mut [F] {
         self.data.as_mut_slice()
+    }
+
+    pub(super) fn empty_scratch() -> Self {
+        Self::from_raw_parts(0, 0, FieldVec::new())
+    }
+
+    /// Reuses the backing allocation for cells drawn from the current input field.
+    fn scratch_cells(&mut self, rows: usize, cols: usize) -> &mut Vec<F> {
+        self.rows = rows;
+        self.cols = cols;
+        let data = self.data.backing_mut();
+        data.clear();
+        #[cfg(test)]
+        if data.capacity() < rows * cols {
+            FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
+        }
+        data.reserve_exact(rows * cols);
+        data
+    }
+
+    pub(super) fn refill(&mut self, rows: usize, cols: usize, fill: F) {
+        if self.shape() == (rows, cols) {
+            self.as_data_mut_slice().fill(fill);
+        } else if self.data.backing_mut().capacity() < rows * cols {
+            // A fresh collected zero fill compiles to `calloc`, whose large
+            // pages arrive zeroed and are first touched by the consumer,
+            // possibly a pool worker, instead of by a serial fill here.
+            self.data = FieldVec::new();
+            *self = Self::new(rows, cols, fill);
+        } else {
+            self.scratch_cells(rows, cols).resize(rows * cols, fill);
+        }
+    }
+
+    pub(super) fn copy_from_matrix(&mut self, source: &Self) {
+        self.scratch_cells(source.rows, source.cols)
+            .extend_from_slice(source.as_data_slice());
+    }
+
+    fn transpose_from<M: MatrixLike<F> + ?Sized>(&mut self, source: &M) {
+        let (rows, cols) = source.shape();
+        #[cfg(test)]
+        if self.data.backing_mut().capacity() < rows * cols {
+            FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
+        }
+        let dst = self.overwrite_cells(cols, rows, || source.get(0, 0));
+        let tile_bytes = crate::tuning::active().gemm().transpose_tile_width_bytes();
+        transpose_blocked(rows, cols, tile_bytes, dst, |col, top, out| {
+            for (cell, row) in out.iter_mut().zip(top..) {
+                *cell = source.get(row, col);
+            }
+        });
+    }
+
+    /// Shapes the cells for a full overwrite. Stale cells stay in place, so
+    /// only cells beyond the previous length are filled first.
+    fn overwrite_cells(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        filler: impl FnOnce() -> F,
+    ) -> &mut [F] {
+        self.rows = rows;
+        self.cols = cols;
+        let data = self.data.backing_mut();
+        let len = rows * cols;
+        if data.len() >= len {
+            data.truncate(len);
+        } else {
+            data.reserve_exact(len - data.len());
+            data.resize(len, filler());
+        }
+        data
+    }
+
+    #[cfg(not(verify_lean))]
+    pub(super) fn allocated_bytes(&mut self) -> usize {
+        self.data.backing_mut().capacity() * size_of::<F>()
+    }
+
+    /// Release any allocations owned by the cells before charging idle capacity.
+    #[cfg(not(verify_lean))]
+    pub(super) fn idle_bytes(&mut self) -> usize {
+        if std::mem::needs_drop::<F>() {
+            self.data.backing_mut().clear();
+            self.rows = 0;
+            self.cols = 0;
+        }
+        self.allocated_bytes()
     }
 
     /// Constructs a matrix from a `Vec` of row vectors, one [`FieldVec<F>`] per row.
@@ -663,26 +751,27 @@ impl<F: FiniteField> FieldMatrix<F> {
 impl<F: FiniteField> FieldMatrix<F> {
     /// Returns an owned transpose.
     pub fn transpose(&self) -> Self {
+        self.transpose_reusing(None)
+    }
+
+    fn transpose_reusing(&self, previous: Option<Self>) -> Self {
         #[cfg(test)]
-        FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
-        if self.is_empty() {
-            return Self {
-                rows: self.cols,
-                cols: self.rows,
-                data: FieldVec::new(),
-            };
+        if previous.is_none() {
+            FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         }
-        let mut data = FieldVec::with_capacity(self.rows * self.cols);
-        for c in 0..self.cols {
-            for r in 0..self.rows {
-                data.push(self.data.get(r * self.cols + c).clone());
+        let mut out = previous.unwrap_or_else(Self::empty_scratch);
+        let (rows, cols) = self.shape();
+        let source = self.data.as_slice();
+        let dst = out.overwrite_cells(cols, rows, || source[0].clone());
+        let tile_bytes = crate::tuning::active().gemm().transpose_tile_width_bytes();
+        transpose_blocked(rows, cols, tile_bytes, dst, |col, top, out| {
+            let mut at = top * cols + col;
+            for cell in out {
+                cell.clone_from(&source[at]);
+                at += cols;
             }
-        }
-        Self {
-            rows: self.cols,
-            cols: self.rows,
-            data,
-        }
+        });
+        out
     }
 
     /// Converts this dense matrix into a [`SparseFieldMatrix<F>`](crate::field::sparse_matrix::SparseFieldMatrix),
@@ -1780,11 +1869,12 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// [`crate::field::panel_gemm::structural_min_volume`] runs it as
 /// base-field `gemm` calls on coefficient panels, with the algorithm and count
 /// reported by [`crate::field::panel_gemm::panel_route`]. Karatsuba products
-/// reduce signed moduli with base-field sums and differences and write the
-/// reconstructed elements directly when
+/// write reconstructed elements directly and reduce signed moduli with
+/// base-field sums and differences when
 /// [`crate::tuning::GemmSelectors::panel_signed_owned_finish`] is enabled.
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
-/// per-cell route.
+/// per-cell route. Automatic panel products obtain their scratch through
+/// [`FiniteField::with_panel_workspace`], which bounds idle storage per thread.
 ///
 /// # Panics
 ///
@@ -1886,6 +1976,24 @@ pub(crate) fn gemm_tiled_with<
         return out;
     }
 
+    gemm_nonempty_into::<F, ROW_TILE, COL_TILE, O>(a, b, &zero, &mut out, &mut None, threshold);
+    out
+}
+
+/// The owned GEMM dispatch for conforming nonempty operands and a zeroed destination.
+pub(super) fn gemm_nonempty_into<
+    F: FiniteField,
+    const ROW_TILE: usize,
+    const COL_TILE: usize,
+    O: ObservationPolicy,
+>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    zero: &F,
+    out: &mut FieldMatrix<F>,
+    transpose: &mut Option<FieldMatrix<F>>,
+    threshold: PanelThreshold,
+) {
     // `dot_product_slices` chunks by `kmax`, so the `Wide` accumulator does
     // not overflow for any inner dimension.
     let kmax = F::max_unreduced_additions();
@@ -1901,29 +2009,30 @@ pub(crate) fn gemm_tiled_with<
     if F::try_panel_gemm_owned(
         &a.submat(.., ..),
         &b.submat(.., ..),
-        &zero,
+        zero,
         &mut out.submat_mut(.., ..),
         threshold,
         O::ENABLED,
     ) {
-        return out;
+        return;
     }
     #[cfg(verify_lean)]
     if F::try_panel_gemm(
         &zero.one_like(),
         &a.submat(.., ..),
         &b.submat(.., ..),
-        &zero,
+        zero,
         &mut out.submat_mut(.., ..),
         threshold,
         O::ENABLED,
     ) {
-        return out;
+        return;
     }
 
-    let Err(b_t) = try_whole_gemm(a, b, &mut out) else {
-        return out;
-    };
+    if try_whole_gemm_with(a, b, out, transpose) {
+        return;
+    }
+    let b_t = transpose.as_ref().expect("declining kernel transposed b");
 
     let mut scratch_a = Vec::<u64>::new();
     let mut scratch_b = Vec::<u64>::new();
@@ -1951,7 +2060,7 @@ pub(crate) fn gemm_tiled_with<
                     if let Some(value) = F::try_gf2m_u64_batch_dot_product(
                         a_row,
                         b_col,
-                        &zero,
+                        zero,
                         &mut scratch_a,
                         &mut scratch_b,
                         &mut scratch_products,
@@ -1964,16 +2073,15 @@ pub(crate) fn gemm_tiled_with<
                             *out_cell = value;
                             continue;
                         }
-                        *out_cell = crate::field::vec::dot_product_slices(a_row, b_col, &zero);
+                        *out_cell = crate::field::vec::dot_product_slices(a_row, b_col, zero);
                     } else {
-                        *out_cell = crate::field::vec::dot_product_slices(a_row, b_col, &zero);
+                        *out_cell = crate::field::vec::dot_product_slices(a_row, b_col, zero);
                     }
                 }
             }
         }
     }
     O::gemm_tiles(GemmTileSite::MatrixGemm, ROW_TILE, COL_TILE);
-    out
 }
 
 /// Tries the whole-product hooks on validated, nonempty shapes. On decline,
@@ -1983,18 +2091,57 @@ pub(super) fn try_whole_gemm<F: FiniteField>(
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) -> Result<(), FieldMatrix<F>> {
+    let mut transpose = None;
+    if try_whole_gemm_with(a, b, out, &mut transpose) {
+        Ok(())
+    } else {
+        Err(transpose.expect("declining kernel transposed b"))
+    }
+}
+
+fn try_whole_gemm_with<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    out: &mut FieldMatrix<F>,
+    transpose: &mut Option<FieldMatrix<F>>,
+) -> bool {
     let (m, k, n) = (a.rows, a.cols, b.cols);
     let left = a.data.as_slice();
     let dest = out.data.as_mut_slice();
     if F::try_simd_gemm_row_major(left, b.data.as_slice(), m, k, n, dest) {
-        return Ok(());
+        return true;
     }
 
-    let b_t = b.transpose();
-    if F::try_simd_gemm_classical(left, b_t.data.as_slice(), m, k, n, dest) {
-        Ok(())
+    let b_t = b.transpose_reusing(transpose.take());
+    let b_t = transpose.insert(b_t);
+    F::try_simd_gemm_classical(left, b_t.data.as_slice(), m, k, n, dest)
+}
+
+/// Writes the transpose of a `rows × cols` source into `dst`. Tile width is
+/// `tile_bytes` (the cache line size by default) divided by the element size,
+/// with a minimum of one byte per element and one element per tile. Tiles one
+/// element wide span the whole column. Wider tiles are twice as tall as they are wide.
+/// `column(col, top, out)` fills `out` with source column `col` from row `top`.
+fn transpose_blocked<F>(
+    rows: usize,
+    cols: usize,
+    tile_bytes: usize,
+    dst: &mut [F],
+    mut column: impl FnMut(usize, usize, &mut [F]),
+) {
+    let side = (tile_bytes / size_of::<F>().max(1)).max(1);
+    let height = if side == 1 {
+        rows.max(1)
     } else {
-        Err(b_t)
+        side.saturating_mul(2)
+    };
+    for first in (0..cols).step_by(side) {
+        for top in (0..rows).step_by(height) {
+            let bottom = top.saturating_add(height).min(rows);
+            for col in first..first.saturating_add(side).min(cols) {
+                column(col, top, &mut dst[col * rows + top..col * rows + bottom]);
+            }
+        }
     }
 }
 
@@ -2036,7 +2183,26 @@ where
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
-    gemm_into_view_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(a, b, out);
+    gemm_into_view_with_workspace(a, b, out, None);
+}
+
+pub(super) fn gemm_into_view_with_workspace<
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+>(
+    a: &A,
+    b: &B,
+    out: MatViewMut<'_, F>,
+    work: Option<&mut UpdateWorkspace<'_, F>>,
+) {
+    gemm_into_view_threshold_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+        a,
+        b,
+        out,
+        PanelThreshold::Structural,
+        work,
+    );
 }
 
 /// Computes `out ← a · b` with a caller-selected panel threshold. Under
@@ -2064,35 +2230,11 @@ pub fn gemm_into_view_with_panel_threshold<F, A, B>(
     B: MatrixLike<F> + ?Sized,
 {
     gemm_into_view_threshold_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        a, b, out, threshold,
+        a, b, out, threshold, None,
     );
 }
 
-pub(crate) fn gemm_into_view_tiled<
-    F,
-    A,
-    B,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
-    a: &A,
-    b: &B,
-    out: MatViewMut<'_, F>,
-) where
-    F: FiniteField,
-    A: MatrixLike<F> + ?Sized,
-    B: MatrixLike<F> + ?Sized,
-{
-    gemm_into_view_threshold_tiled::<F, A, B, ROW_TILE, COL_TILE, O>(
-        a,
-        b,
-        out,
-        PanelThreshold::Structural,
-    );
-}
-
-pub(crate) fn gemm_into_view_threshold_tiled<
+fn gemm_into_view_threshold_tiled<
     F,
     A,
     B,
@@ -2104,6 +2246,7 @@ pub(crate) fn gemm_into_view_threshold_tiled<
     b: &B,
     mut out: MatViewMut<'_, F>,
     threshold: PanelThreshold,
+    mut work: Option<&mut UpdateWorkspace<'_, F>>,
 ) where
     F: FiniteField,
     A: MatrixLike<F> + ?Sized,
@@ -2146,20 +2289,43 @@ pub(crate) fn gemm_into_view_threshold_tiled<
         // The fused hook checks beta * out even when beta is zero. Initialise
         // the overwrite destination without reading its previous contents.
         out.fill(zero.clone());
-        if F::try_panel_gemm(
-            &zero.one_like(),
+        if offer_fused_panel(
+            (&zero.one_like(), &zero),
             a,
             b,
-            &zero,
             &mut out,
             threshold.for_fused_entry(),
             O::ENABLED,
+            work.as_deref_mut().map(|w| &mut *w.panels),
         ) {
             O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
             return;
         }
     }
-    let b_t = b.transpose();
+    if let Some(w) = work {
+        let transpose = &mut w.buffers.transpose;
+        transpose.transpose_from(b);
+        gemm_transposed_into::<F, A, _, ROW_TILE, COL_TILE>(a, transpose, out, zero);
+    } else {
+        gemm_transposed_into::<F, A, _, ROW_TILE, COL_TILE>(a, &b.transpose(), out, zero);
+    }
+    O::gemm_axpy_route(GemmAxpyRoute::PerCell);
+    O::gemm_tiles(GemmTileSite::MatrixGemmIntoView, ROW_TILE, COL_TILE);
+}
+
+fn gemm_transposed_into<
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    T: MatrixLike<F>,
+    const ROW_TILE: usize,
+    const COL_TILE: usize,
+>(
+    a: &A,
+    b_t: &T,
+    mut out: MatViewMut<'_, F>,
+    zero: F,
+) {
+    let (m, k, n) = (a.rows(), a.cols(), b_t.rows());
     for i_blk in (0..m).step_by(ROW_TILE) {
         let i_end = (i_blk + ROW_TILE).min(m);
         for j_blk in (0..n).step_by(COL_TILE) {
@@ -2175,8 +2341,6 @@ pub(crate) fn gemm_into_view_threshold_tiled<
             }
         }
     }
-    O::gemm_axpy_route(GemmAxpyRoute::PerCell);
-    O::gemm_tiles(GemmTileSite::MatrixGemmIntoView, ROW_TILE, COL_TILE);
 }
 
 /// Function-pointer type for the view-writing GEMM candidate adapter.
@@ -2189,10 +2353,12 @@ fn gemm_into_view_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TIL
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
 ) {
-    gemm_into_view_tiled::<F, _, _, ROW_TILE, COL_TILE, RecordObservations>(
+    gemm_into_view_threshold_tiled::<F, _, _, ROW_TILE, COL_TILE, RecordObservations>(
         a,
         b,
         out.submat_mut(.., ..),
+        PanelThreshold::Structural,
+        None,
     );
 }
 
@@ -2221,12 +2387,13 @@ fn packed_sub_product<F: FiniteField>(
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
+    logs: &mut [Vec<u32>; 2],
 ) -> Option<()> {
     use super::packed_powers::{coordinates, with_coordinates};
 
     let sample = &a.row_slice(0)[0];
     with_coordinates!(coordinates(sample)?, |codec| packed_sub_product_with(
-        a, b, out, codec
+        a, b, out, logs, codec
     ))
 }
 
@@ -2235,6 +2402,7 @@ fn packed_sub_product_with<F: FiniteField>(
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
+    logs: &mut [Vec<u32>; 2],
     codec: impl super::packed_powers::PowerCoordinates<F>,
 ) -> Option<()> {
     let sample = &a.row_slice(0)[0];
@@ -2247,17 +2415,27 @@ fn packed_sub_product_with<F: FiniteField>(
     ) {
         return None;
     }
-    let mut left = Vec::with_capacity(a.rows() * k);
-    for row in 0..a.rows() {
-        for x in a.row_slice(row) {
-            left.push(codec.log(&tables, x)?);
+    // Local vectors keep their lengths in registers across the pushes.
+    let [mut left, mut right] = std::mem::take(logs);
+    let logged = (|| {
+        left.clear();
+        left.reserve(a.rows() * k);
+        for row in 0..a.rows() {
+            for x in a.row_slice(row) {
+                left.push(codec.log(&tables, x)?);
+            }
         }
-    }
-    let mut right = vec![0; b.cols() * k];
-    for row in 0..k {
-        for (col, x) in b.row_slice(row).iter().enumerate() {
-            right[col * k + row] = codec.log(&tables, x)?;
+        right.resize(b.cols() * k, 0);
+        for row in 0..k {
+            for (col, x) in b.row_slice(row).iter().enumerate() {
+                right[col * k + row] = codec.log(&tables, x)?;
+            }
         }
+        Some(())
+    })();
+    if logged.is_none() {
+        *logs = [left, right];
+        return None;
     }
     for (i, row) in left.chunks_exact(k).enumerate() {
         for (j, col) in right.chunks_exact(k).enumerate() {
@@ -2269,7 +2447,65 @@ fn packed_sub_product_with<F: FiniteField>(
             );
         }
     }
+    *logs = [left, right];
     Some(())
+}
+
+fn offer_fused_panel<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
+    scalars: (&F, &F),
+    a: &A,
+    b: &B,
+    out: &mut MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+    observe: bool,
+    _panels: Option<&mut WorkspacePart>,
+) -> bool {
+    #[cfg(not(verify_lean))]
+    if let Some(panels) = _panels {
+        return F::try_panel_gemm_with_workspace(scalars, a, b, out, threshold, observe, panels);
+    }
+    F::try_panel_gemm(scalars.0, a, b, scalars.1, out, threshold, observe)
+}
+
+/// Operand storage for fused updates after panel dispatch declines.
+pub(super) struct UpdateBuffers<F: FiniteField> {
+    transpose: FieldMatrix<F>,
+    left: Vec<F>,
+    product: Vec<F>,
+    packed: [Vec<u16>; 2],
+    #[cfg(not(verify_lean))]
+    logs: [Vec<u32>; 2],
+}
+
+impl<F: FiniteField> Default for UpdateBuffers<F> {
+    fn default() -> Self {
+        Self {
+            transpose: FieldMatrix::empty_scratch(),
+            left: Vec::new(),
+            product: Vec::new(),
+            packed: Default::default(),
+            #[cfg(not(verify_lean))]
+            logs: Default::default(),
+        }
+    }
+}
+
+impl<F: FiniteField> UpdateBuffers<F> {
+    #[cfg(not(verify_lean))]
+    pub(super) fn idle_bytes(&mut self) -> usize {
+        self.left.clear();
+        self.product.clear();
+        self.transpose.idle_bytes()
+            + self.left.capacity() * size_of::<F>()
+            + self.product.capacity() * size_of::<F>()
+            + self.packed.iter().map(Vec::capacity).sum::<usize>() * size_of::<u16>()
+            + self.logs.iter().map(Vec::capacity).sum::<usize>() * size_of::<u32>()
+    }
+}
+
+pub(super) struct UpdateWorkspace<'a, F: FiniteField> {
+    pub(super) buffers: &'a mut UpdateBuffers<F>,
+    pub(super) panels: &'a mut WorkspacePart,
 }
 
 /// Product used for the wide trailing updates during a pivoted factorization.
@@ -2285,6 +2521,7 @@ impl SchurProduct {
         a: &MatView<'_, F>,
         b: &MatView<'_, F>,
         mut out: MatViewMut<'_, F>,
+        work: Option<&mut UpdateWorkspace<'_, F>>,
     ) {
         use super::winograd::{
             gemm_winograd_with_threshold, winograd_takes_base_case, within_winograd_headroom,
@@ -2296,7 +2533,7 @@ impl SchurProduct {
             {
                 min_dim
             }
-            _ => return gemm_sub_into_view::<F, O>(a, b, out),
+            _ => return gemm_sub_with_workspace::<F, O>(a, b, out, work),
         };
         let product = gemm_winograd_with_threshold(&a.to_owned(), &b.to_owned(), min_dim);
         for i in 0..out.rows() {
@@ -2315,8 +2552,19 @@ impl SchurProduct {
 pub(super) fn gemm_sub_into_view<F: FiniteField, O: ObservationPolicy>(
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
-    mut out: MatViewMut<'_, F>,
+    out: MatViewMut<'_, F>,
 ) {
+    gemm_sub_with_workspace::<F, O>(a, b, out, None);
+}
+
+pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    out: MatViewMut<'_, F>,
+    work: Option<&mut UpdateWorkspace<'_, F>>,
+) {
+    #[cfg(not(verify_lean))]
+    let (mut out, mut work) = (out, work);
     assert_eq!(a.cols(), b.rows());
     assert_eq!((out.rows(), out.cols()), (a.rows(), b.cols()));
     if a.rows() == 0 || a.cols() == 0 || b.cols() == 0 {
@@ -2324,12 +2572,20 @@ pub(super) fn gemm_sub_into_view<F: FiniteField, O: ObservationPolicy>(
         return;
     }
     #[cfg(not(verify_lean))]
-    if packed_sub_product(a, b, &mut out).is_some() {
+    if packed_sub_product(
+        a,
+        b,
+        &mut out,
+        work.as_deref_mut()
+            .map_or(&mut Default::default(), |w| &mut w.buffers.logs),
+    )
+    .is_some()
+    {
         O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
     }
     let one = a.row_slice(0)[0].one_like();
-    gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(-one.clone(), a, b, one, out);
+    gemm_axpy_with_workspace::<F, O>(-one.clone(), a, b, one, out, work);
 }
 
 /// Fused kernel `out ← α · A · B + β · out`.
@@ -2365,8 +2621,25 @@ pub(crate) fn gemm_axpy_into_view<F>(
 ) where
     F: FiniteField,
 {
-    gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        alpha, a, b, beta, out,
+    gemm_axpy_with_workspace::<F, RecordObservations>(alpha, a, b, beta, out, None);
+}
+
+pub(super) fn gemm_axpy_with_workspace<F: FiniteField, O: ObservationPolicy>(
+    alpha: F,
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    beta: F,
+    out: MatViewMut<'_, F>,
+    work: Option<&mut UpdateWorkspace<'_, F>>,
+) {
+    gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
+        alpha,
+        a,
+        b,
+        beta,
+        out,
+        PanelThreshold::Structural,
+        work,
     );
 }
 
@@ -2393,35 +2666,11 @@ pub fn gemm_axpy_into_view_with_panel_threshold<F>(
     F: FiniteField,
 {
     gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        alpha, a, b, beta, out, threshold,
+        alpha, a, b, beta, out, threshold, None,
     );
 }
 
-pub(crate) fn gemm_axpy_into_view_tiled<
-    F,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
-    alpha: F,
-    a: &MatView<'_, F>,
-    b: &MatView<'_, F>,
-    beta: F,
-    out: MatViewMut<'_, F>,
-) where
-    F: FiniteField,
-{
-    gemm_axpy_into_view_threshold_tiled::<F, ROW_TILE, COL_TILE, O>(
-        alpha,
-        a,
-        b,
-        beta,
-        out,
-        PanelThreshold::Structural,
-    );
-}
-
-pub(crate) fn gemm_axpy_into_view_threshold_tiled<
+fn gemm_axpy_into_view_threshold_tiled<
     F,
     const ROW_TILE: usize,
     const COL_TILE: usize,
@@ -2433,6 +2682,7 @@ pub(crate) fn gemm_axpy_into_view_threshold_tiled<
     beta: F,
     mut out: MatViewMut<'_, F>,
     threshold: PanelThreshold,
+    mut work: Option<&mut UpdateWorkspace<'_, F>>,
 ) where
     F: FiniteField,
 {
@@ -2472,32 +2722,44 @@ pub(crate) fn gemm_axpy_into_view_threshold_tiled<
     let zero = sample.zero_like();
     let capability = sample.gemm_capability_for(m, k, n);
     if capability.panels
-        && F::try_panel_gemm(
-            &alpha,
+        && offer_fused_panel(
+            (&alpha, &beta),
             a,
             b,
-            &beta,
             &mut out,
             threshold.for_fused_entry(),
             O::ENABLED,
+            work.as_deref_mut().map(|w| &mut *w.panels),
         )
     {
         O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
         return;
     }
     // The owned transpose gives every kernel below a contiguous `B^T`.
-    let b_t = b.transpose();
+    let mut local = UpdateBuffers::default();
+    let buffers = if let Some(w) = work {
+        w.buffers.transpose.transpose_from(b);
+        &mut *w.buffers
+    } else {
+        local.transpose = b.transpose();
+        &mut local
+    };
+    let b_t = &buffers.transpose;
+    let a_flat = &mut buffers.left;
 
     // `gemm_capability` is a non-allocating probe, so `a_flat` and
     // `scratch` are allocated only when the kernel can run.
     if capability.classical && route == GemmAxpyRoute::WholeGemm {
         // `A` may be a strided sub-view; the kernel takes it contiguous.
-        let mut a_flat: Vec<F> = Vec::with_capacity(m * k);
+        a_flat.clear();
+        a_flat.reserve(m * k);
         for i in 0..m {
             a_flat.extend_from_slice(a.row_slice(i));
         }
-        let mut scratch: Vec<F> = vec![zero.clone(); m * n];
-        if F::try_simd_gemm_classical(&a_flat, b_t.data.as_slice(), m, k, n, &mut scratch) {
+        let scratch = &mut buffers.product;
+        scratch.clear();
+        scratch.resize(m * n, zero.clone());
+        if F::try_simd_gemm_classical(a_flat, b_t.data.as_slice(), m, k, n, scratch) {
             for i in 0..m {
                 let row_start = i * n;
                 for j in 0..n {
@@ -2515,18 +2777,19 @@ pub(crate) fn gemm_axpy_into_view_threshold_tiled<
     // The packed per-cell path has no volume gate: `dot_product_slices`
     // fills fresh `u16` scratch vectors on every call, which packing once
     // per call avoids at any size.
-    let mut a_contig_for_medium: Vec<F> = Vec::new();
-    let mut a_pack_buf: Vec<u16> = Vec::new();
-    let mut b_pack_buf: Vec<u16> = Vec::new();
+    let [a_pack_buf, b_pack_buf] = &mut buffers.packed;
+    a_pack_buf.clear();
+    b_pack_buf.clear();
     let medium_pack_ok = {
         // `B^T` is already contiguous, so packing it doubles as the
         // eligibility probe; `A` is copied and packed only when it accepts.
-        if F::try_pack_fp_medium_u16(b_t.data.as_slice(), &mut b_pack_buf).is_some() {
-            a_contig_for_medium.reserve(m * k);
+        if F::try_pack_fp_medium_u16(b_t.data.as_slice(), b_pack_buf).is_some() {
+            a_flat.clear();
+            a_flat.reserve(m * k);
             for i in 0..m {
-                a_contig_for_medium.extend_from_slice(a.row_slice(i));
+                a_flat.extend_from_slice(a.row_slice(i));
             }
-            F::try_pack_fp_medium_u16(a_contig_for_medium.as_slice(), &mut a_pack_buf).is_some()
+            F::try_pack_fp_medium_u16(a_flat, a_pack_buf).is_some()
         } else {
             false
         }
@@ -2605,8 +2868,14 @@ fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
     let a_view = a.submat(.., ..);
     let b_view = b.submat(.., ..);
     let out_view = out.submat_mut(.., ..);
-    gemm_axpy_into_view_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
-        one, &a_view, &b_view, zero, out_view,
+    gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
+        one,
+        &a_view,
+        &b_view,
+        zero,
+        out_view,
+        PanelThreshold::Structural,
+        None,
     );
 }
 
@@ -2622,12 +2891,14 @@ fn gemm_axpy_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: us
     beta: F,
     out: &mut FieldMatrix<F>,
 ) {
-    gemm_axpy_into_view_tiled::<F, ROW_TILE, COL_TILE, RecordObservations>(
+    gemm_axpy_into_view_threshold_tiled::<F, ROW_TILE, COL_TILE, RecordObservations>(
         alpha,
         &a.submat(.., ..),
         &b.submat(.., ..),
         beta,
         out.submat_mut(.., ..),
+        PanelThreshold::Structural,
+        None,
     );
 }
 
@@ -2705,7 +2976,8 @@ impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'
 ///
 /// Coefficient panels when admitted; otherwise `O(m · k · n)` field
 /// operations through `MatrixLike::get`, with no transposed copy of `b`.
-pub(crate) fn gemm_axpy_into_view_diag<F, A, B>(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn gemm_axpy_into_view_diag<F, A, B>(
     diag_a: UnitDiag,
     alpha: F,
     a: &A,
@@ -2713,13 +2985,29 @@ pub(crate) fn gemm_axpy_into_view_diag<F, A, B>(
     b: &B,
     beta: F,
     out: MatViewMut<'_, F>,
+    work: Option<&mut UpdateWorkspace<'_, F>>,
 ) where
     F: FiniteField,
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
-    gemm_axpy_into_view_diag_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        diag_a, alpha, a, diag_b, b, beta, out,
+    gemm_axpy_into_view_diag_threshold_tiled::<
+        F,
+        A,
+        B,
+        GEMM_ROW_TILE,
+        GEMM_COL_TILE,
+        RecordObservations,
+    >(
+        diag_a,
+        alpha,
+        a,
+        diag_b,
+        b,
+        beta,
+        out,
+        PanelThreshold::Structural,
+        work,
     );
 }
 
@@ -2758,43 +3046,11 @@ pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
         GEMM_ROW_TILE,
         GEMM_COL_TILE,
         RecordObservations,
-    >(diag_a, alpha, a, diag_b, b, beta, out, threshold);
-}
-
-pub(crate) fn gemm_axpy_into_view_diag_tiled<
-    F,
-    A,
-    B,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
-    diag_a: UnitDiag,
-    alpha: F,
-    a: &A,
-    diag_b: UnitDiag,
-    b: &B,
-    beta: F,
-    out: MatViewMut<'_, F>,
-) where
-    F: FiniteField,
-    A: MatrixLike<F> + ?Sized,
-    B: MatrixLike<F> + ?Sized,
-{
-    gemm_axpy_into_view_diag_threshold_tiled::<F, A, B, ROW_TILE, COL_TILE, O>(
-        diag_a,
-        alpha,
-        a,
-        diag_b,
-        b,
-        beta,
-        out,
-        PanelThreshold::Structural,
-    );
+    >(diag_a, alpha, a, diag_b, b, beta, out, threshold, None);
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn gemm_axpy_into_view_diag_threshold_tiled<
+fn gemm_axpy_into_view_diag_threshold_tiled<
     F,
     A,
     B,
@@ -2810,6 +3066,7 @@ pub(crate) fn gemm_axpy_into_view_diag_threshold_tiled<
     beta: F,
     mut out: MatViewMut<'_, F>,
     threshold: PanelThreshold,
+    work: Option<&mut UpdateWorkspace<'_, F>>,
 ) where
     F: FiniteField,
     A: MatrixLike<F> + ?Sized,
@@ -2859,14 +3116,14 @@ pub(crate) fn gemm_axpy_into_view_diag_threshold_tiled<
             one: one.clone(),
             diag: diag_b,
         };
-        if F::try_panel_gemm(
-            &alpha,
+        if offer_fused_panel(
+            (&alpha, &beta),
             &a_unit,
             &b_unit,
-            &beta,
             &mut out,
             threshold.for_fused_entry(),
             O::ENABLED,
+            work.map(|w| &mut *w.panels),
         ) {
             O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
             return;
@@ -2916,7 +3173,7 @@ fn gemm_diag_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: us
     beta: F,
     out: &mut FieldMatrix<F>,
 ) {
-    gemm_axpy_into_view_diag_tiled::<F, _, _, ROW_TILE, COL_TILE, RecordObservations>(
+    gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, ROW_TILE, COL_TILE, RecordObservations>(
         UnitDiag::Implicit,
         alpha,
         a,
@@ -2924,6 +3181,8 @@ fn gemm_diag_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: us
         b,
         beta,
         out.submat_mut(.., ..),
+        PanelThreshold::Structural,
+        None,
     );
 }
 
@@ -2995,6 +3254,127 @@ mod tests {
             .collect();
         FieldMatrix::from_rows(rows)
     }
+
+    #[test]
+    fn tiled_transposes_match_the_definition() {
+        use crate::tuning::{host_caches, CoreSelectors};
+
+        assert_eq!(
+            CoreSelectors::CONSERVATIVE
+                .gemm
+                .transpose_tile_width_bytes(),
+            host_caches().line.max(1)
+        );
+        check_tiled_transposes();
+    }
+
+    /// The shapes exercise partial tiles and destinations reused across shapes.
+    fn check_tiled_transposes() {
+        use crate::gf2m::{Gf256, Gf2mWideConfig};
+
+        struct Poly11d;
+        impl Gf2mWideConfig<1> for Poly11d {
+            const M: usize = 8;
+            const MODULUS: [u64; 1] = [0x1d];
+        }
+
+        struct Wide;
+        impl crate::gfpn::ConstQuotientConfig<6> for Wide {
+            type BaseField = Fp<11>;
+            const MODULUS: [Fp<11>; 6] = [Fp::new(2); 6];
+        }
+        fn check<E: FiniteField>(element: impl Fn(u64) -> E) {
+            const SIDES: [usize; 8] = [0, 1, 4, 7, 8, 9, 17, 33];
+            let mut owned = FieldMatrix::<E>::empty_scratch();
+            let mut viewed = FieldMatrix::<E>::empty_scratch();
+            for &rows in &SIDES {
+                for &cols in &SIDES {
+                    let mut a = FieldMatrix::new(rows, cols, element(0));
+                    for r in 0..rows {
+                        for c in 0..cols {
+                            a.set(r, c, element((r * 31 + c * 7 + 1) as u64));
+                        }
+                    }
+                    owned = a.transpose_reusing(Some(owned));
+                    viewed.transpose_from(&a.submat(.., ..));
+                    for t in [&a.transpose(), &owned, &viewed] {
+                        assert_eq!(t.shape(), (cols, rows));
+                        for r in 0..rows {
+                            for c in 0..cols {
+                                assert!(t.get(c, r) == a.get(r, c), "{rows}x{cols} at ({r}, {c})");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        check(|v| Gf256::<Poly11d>::new(v as u8));
+        check(f);
+        let field = gf16();
+        check(|v| field.element(v % 16));
+        check(|v| {
+            crate::gfpn::ConstQuotient::<6, Wide>::new([
+                Fp::new(v),
+                Fp::new(v + 1),
+                Fp::new(0),
+                Fp::new(3),
+                Fp::new(v * 5),
+                Fp::new(1),
+            ])
+        });
+    }
+
+    mod support {
+        use crate as gf2_core;
+        include!("../../tests/support/core_tuning.rs");
+    }
+
+    fn check_transpose_tile_override(bytes: usize) {
+        use crate::tuning::{self, CoreSelectors, CoreTuning};
+
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_transpose_tile_bytes(Some(bytes));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        assert_eq!(
+            tuning::active().gemm().transpose_tile_width_bytes(),
+            bytes.max(1)
+        );
+        check_tiled_transposes();
+    }
+
+    support::fresh_tuning_test!(
+        transpose_tile_zero,
+        {
+            check_transpose_tile_override(0);
+        },
+        transpose_tile_one_byte,
+        {
+            check_transpose_tile_override(1);
+        },
+        transpose_tile_three_bytes,
+        {
+            check_transpose_tile_override(3);
+        },
+        transpose_tile_sixteen_bytes,
+        {
+            check_transpose_tile_override(16);
+        },
+        transpose_tile_sixty_four_bytes,
+        {
+            check_transpose_tile_override(64);
+        },
+        transpose_tile_four_kib,
+        {
+            check_transpose_tile_override(4096);
+        },
+        transpose_tile_max_bytes,
+        {
+            check_transpose_tile_override(usize::MAX);
+        }
+    );
 
     #[test]
     fn test_zeros_and_identity_construct_correctly() {
@@ -4416,7 +4796,16 @@ mod tests {
             }
         }
         let mut got = out0.clone();
-        gemm_axpy_into_view_diag(diag_a, alpha, &a, diag_b, &b, beta, got.submat_mut(.., ..));
+        gemm_axpy_into_view_diag(
+            diag_a,
+            alpha,
+            &a,
+            diag_b,
+            &b,
+            beta,
+            got.submat_mut(.., ..),
+            None,
+        );
         let a_ref = if diag_a == UnitDiag::Implicit {
             materialise_unit_diag(&a)
         } else {
@@ -4542,6 +4931,7 @@ mod tests {
                 &b,
                 beta,
                 got.submat_mut(.., ..),
+                None,
             );
             let b_ref = materialise_unit_diag(&b);
             let want = axpy_reference(alpha, &a, &b_ref, beta, &out0);
@@ -4622,6 +5012,7 @@ mod tests {
             &b,
             beta,
             got.submat_mut(.., ..),
+            None,
         );
         let mut want = out0.clone();
         for r in 0..m {
@@ -4645,6 +5036,7 @@ mod tests {
             &b,
             f(1),
             out.submat_mut(.., ..),
+            None,
         );
         assert_eq!(out.shape(), (0, 4));
     }

@@ -1126,6 +1126,186 @@ fn recursive_karatsuba_degree_matches_generic() {
     );
 }
 
+fn cold_warm_karatsuba<F: PanelCarrier>(
+    zero: F,
+    element: impl Fn(u64) -> F,
+    (m, k, n): (usize, usize, usize),
+) -> FieldMatrix<F> {
+    let a = matrix(m, k, 1, &zero, &element);
+    let b = matrix(k, n, 2, &zero, &element);
+    let cold = gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba);
+    let other_a = matrix(m + 2, k - 1, 3, &zero, &element);
+    let other_b = matrix(k - 1, n + 1, 4, &zero, &element);
+    assert_eq!(
+        gemm_with_panel_threshold(&other_a, &other_b, PanelThreshold::Karatsuba),
+        gemm_with_panel_threshold(&other_a, &other_b, PanelThreshold::Generic)
+    );
+    assert_eq!(
+        cold,
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba)
+    );
+    assert_eq!(
+        cold,
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+    );
+    cold
+}
+
+#[test]
+fn cold_warm_recursive_karatsuba() {
+    cold_warm_karatsuba(
+        ConstQuotient::<5, Gf243>::zero(),
+        const_quotient(coordinate::<3>),
+        (19, 17, 15),
+    );
+}
+
+#[test]
+fn cold_warm_nested_panel_products() {
+    let fq2 = |s: u64| Fq2Small::new(coordinate(s), coordinate(s + 1));
+    let mut n = 16;
+    while panel_route(&Fq2Small::zero(), n, n, n, PanelThreshold::Structural) == PanelRoute::Generic
+    {
+        n *= 2;
+    }
+    cold_warm_karatsuba(
+        Fq6Small::zero(),
+        |s| Fq6Small::new(fq2(s), fq2(s + 2), fq2(s + 4)),
+        (n, n, n),
+    );
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn cold_warm_parallel_panel_products() {
+    let serial = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let runtime = runtime_field(vec![Fp::<7>::new(3), Fp::one(), Fp::one()]);
+    let fq2 = |s| Fq2Small::new(coordinate(s), coordinate(s + 1));
+    panel_products::each_pool(|| {
+        for n in SHAPES {
+            check_reused_elimination_and_product(
+                &serial,
+                n,
+                PanelThreshold::Karatsuba,
+                Gf49Tower::zero(),
+                |s| Gf49Tower::new(coordinate(s), coordinate(s + 1)),
+            );
+            check_reused_elimination_and_product(
+                &serial,
+                n,
+                PanelThreshold::EvaluationInterpolation,
+                runtime.element(vec![]).unwrap(),
+                runtime_element(&runtime, 2),
+            );
+            check_reused_elimination_and_product(
+                &serial,
+                n,
+                PanelThreshold::EvaluationInterpolation,
+                Fq3Fp31Beta11::zero(),
+                |s| Fq3Fp31Beta11::new(coordinate(s), coordinate(s + 1), coordinate(s + 2)),
+            );
+            check_reused_elimination_and_product(
+                &serial,
+                n,
+                PanelThreshold::Karatsuba,
+                ConstQuotient::<5, Gf243>::zero(),
+                const_quotient(coordinate::<3>),
+            );
+            check_reused_elimination_and_product(
+                &serial,
+                n,
+                PanelThreshold::Karatsuba,
+                Fq6Small::zero(),
+                |s| Fq6Small::new(fq2(s), fq2(s + 2), fq2(s + 4)),
+            );
+        }
+    });
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn quartic_evaluation_batch_matches_serial_at_order_256() {
+    let serial = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(6)
+        .build()
+        .unwrap()
+        .install(|| {
+            check_reused_product(
+                &serial,
+                256,
+                PanelThreshold::EvaluationInterpolation,
+                ConstQuotient::<4, P62Fourth>::zero(),
+                const_quotient(coordinate::<P62>),
+            );
+        });
+}
+
+#[cfg(feature = "parallel")]
+fn check_reused_elimination_and_product<F: PanelCarrier + Send + Sync>(
+    serial: &rayon::ThreadPool,
+    n: usize,
+    threshold: PanelThreshold,
+    zero: F,
+    element: impl Fn(u64) -> F,
+) {
+    fn check<R: Send + Eq + std::fmt::Debug>(
+        serial: &rayon::ThreadPool,
+        call: impl Fn() -> R + Sync,
+    ) {
+        let cold = serial.install(|| {
+            gf2_core::field::panel_gemm::release_thread_scratch();
+            call()
+        });
+        assert_eq!(call(), cold);
+        assert_eq!(call(), cold);
+    }
+    // A non-leading pivot with free entries exercises the gather in RREF.
+    let mut a = FieldMatrix::new(n, n, zero.clone());
+    if n > 0 {
+        a.set(n - 1, n / 2, zero.one_like());
+        for j in n / 2 + 1..n {
+            a.set(n - 1, j, element(j as u64));
+        }
+    }
+    check(serial, || a.ple());
+    check_reused_product(serial, n, threshold, zero.clone(), &element);
+    check(serial, || a.rref());
+    // Cyclically permuting the rows changes the RHS order during the solve.
+    for i in 0..n {
+        a.row_mut(i).fill(zero.clone());
+        a.set(i, (i + 1) % n, zero.one_like());
+    }
+    let rhs = (0..n).map(|i| element(i as u64)).collect();
+    check(serial, || a.solve(&rhs).unwrap());
+    check(serial, || a.inv().unwrap());
+}
+
+#[cfg(feature = "parallel")]
+fn check_reused_product<F: PanelCarrier + Send + Sync>(
+    serial: &rayon::ThreadPool,
+    n: usize,
+    threshold: PanelThreshold,
+    zero: F,
+    element: impl Fn(u64) -> F,
+) {
+    let a = matrix(n, n, 17, &zero, &element);
+    let b = matrix(n, n, 31, &zero, &element);
+    let product = || gemm_with_panel_threshold(&a, &b, threshold);
+    let cold = serial.install(|| {
+        gf2_core::field::panel_gemm::release_thread_scratch();
+        product()
+    });
+    assert_eq!(product(), cold, "after field or shape switch, order {n}");
+    assert_eq!(product(), cold, "warm, order {n}");
+}
+
 #[test]
 fn quotient_over_extension_base_matches_generic() {
     let gf9 = |s: u64| Gf9::new(coordinate(s), coordinate(s + 1));
@@ -2198,6 +2378,16 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
 }
 
 support::fresh_tuning_test!(
+    zero_retention_matches_generic,
+    {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_panel_workspace_retention_bytes(Some(0));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        cold_warm_recursive_karatsuba();
+    },
     gf251_auto_product_conformance,
     {
         gf251_product_conformance(Gf251GemmRoute::Auto);

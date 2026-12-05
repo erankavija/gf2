@@ -1380,6 +1380,8 @@ pub struct GemmSelectors {
     panel_parallel_batch_cap: Option<NonZeroUsize>,
     panel_parallel_min_vector_chunks: Option<usize>,
     panel_evaluation_min_operand_bytes: Option<usize>,
+    panel_workspace_retention_bytes: Option<usize>,
+    transpose_tile_bytes: Option<usize>,
     panel_signed_owned_finish: bool,
 }
 
@@ -1470,8 +1472,8 @@ impl GemmSelectors {
         self.skinny_output
     }
 
-    /// Caps each recursive Karatsuba batch at this many pairs and at the
-    /// available worker count. One disables batching. `None` uses the worker count.
+    /// Caps the staged pairs per recursive Karatsuba batch. One disables
+    /// batching. `None` submits the whole terminal group together.
     #[must_use]
     pub fn with_panel_parallel_batch_cap(mut self, cap: Option<NonZeroUsize>) -> Self {
         self.panel_parallel_batch_cap = cap;
@@ -1511,8 +1513,59 @@ impl GemmSelectors {
         self.panel_evaluation_min_operand_bytes
     }
 
-    /// Selects the direct owned Karatsuba finish for signed moduli when enabled.
-    /// Disabling it uses the generic panel finish.
+    /// Sets the per-thread idle byte limit for panel products and elimination.
+    /// `None` divides the last-level cache by the pool width, or by the global
+    /// pool width outside a pool (the per-core share without `parallel`).
+    /// Unknown cache budgets use private L2.
+    /// Zero limits reuse to a single call.
+    #[must_use]
+    pub fn with_panel_workspace_retention_bytes(mut self, bytes: Option<usize>) -> Self {
+        self.panel_workspace_retention_bytes = bytes;
+        self
+    }
+
+    /// Returns the caller's override of the shared per-thread workspace limit.
+    pub fn panel_workspace_retention_bytes(&self) -> Option<usize> {
+        self.panel_workspace_retention_bytes
+    }
+
+    #[cfg(not(verify_lean))]
+    pub(crate) fn panel_workspace_limit(&self) -> usize {
+        self.panel_workspace_retention_bytes.unwrap_or_else(|| {
+            let caches = host_caches();
+            // Outside a pool this reads, and so initialises, the global pool.
+            #[cfg(feature = "parallel")]
+            if caches.last_level_size() != 0 {
+                return (caches.last_level_size() / rayon::current_num_threads()).max(1);
+            }
+            match caches.last_level_per_core() {
+                0 => caches.l2,
+                share => share,
+            }
+        })
+    }
+
+    /// Sets the width of a transpose tile in bytes. `None` uses the detected
+    /// cache line size. Zero is treated as one byte when transposing.
+    #[must_use]
+    pub fn with_transpose_tile_bytes(mut self, bytes: Option<usize>) -> Self {
+        self.transpose_tile_bytes = bytes;
+        self
+    }
+
+    /// Returns the caller's override of the transpose tile width in bytes.
+    pub fn transpose_tile_bytes(&self) -> Option<usize> {
+        self.transpose_tile_bytes
+    }
+
+    pub(crate) fn transpose_tile_width_bytes(&self) -> usize {
+        self.transpose_tile_bytes
+            .unwrap_or_else(|| host_caches().line)
+            .max(1)
+    }
+
+    /// Writes owned Karatsuba results directly and reduces signed moduli by
+    /// sums and differences. Disabling it uses the generic panel finish.
     #[must_use]
     pub fn with_panel_signed_owned_finish(mut self, enabled: bool) -> Self {
         self.panel_signed_owned_finish = enabled;
@@ -1960,6 +2013,8 @@ impl CoreSelectors {
             panel_parallel_batch_cap: None,
             panel_parallel_min_vector_chunks: None,
             panel_evaluation_min_operand_bytes: None,
+            panel_workspace_retention_bytes: None,
+            transpose_tile_bytes: None,
             panel_signed_owned_finish: true,
         },
         field_vec: FieldVecSelectors {
@@ -2170,6 +2225,8 @@ impl CorePresence {
     const M4RM_PARALLEL_MIN_WORKER_BYTES: u64 = 1 << 58;
     const SKINNY_OUTPUT: u64 = 1 << 59;
     const GF251_ROUTE: u64 = 1 << 60;
+    const PANEL_WORKSPACE_RETENTION_BYTES: u64 = 1 << 61;
+    const TRANSPOSE_TILE_BYTES: u64 = 1 << 62;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -2202,6 +2259,12 @@ impl CorePresence {
         }
         if gemm.panel_evaluation_min_operand_bytes.is_some() {
             presence.fields |= Self::PANEL_EVALUATION_MIN_OPERAND_BYTES;
+        }
+        if gemm.panel_workspace_retention_bytes.is_some() {
+            presence.fields |= Self::PANEL_WORKSPACE_RETENTION_BYTES;
+        }
+        if gemm.transpose_tile_bytes.is_some() {
+            presence.fields |= Self::TRANSPOSE_TILE_BYTES;
         }
         if !gemm.skinny_output.is_structural() {
             presence.fields |= Self::SKINNY_OUTPUT;
@@ -2597,6 +2660,10 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         .with_panel_evaluation_min_operand_bytes(section_optional(
             gemm.panel_evaluation_min_operand_bytes,
         )?)
+        .with_panel_workspace_retention_bytes(section_optional(
+            gemm.panel_workspace_retention_bytes,
+        )?)
+        .with_transpose_tile_bytes(section_optional(gemm.transpose_tile_bytes)?)
         .with_panel_signed_owned_finish(
             section_optional(gemm.panel_signed_owned_finish)?
                 .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.panel_signed_owned_finish),
@@ -2915,6 +2982,8 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
             panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
             panel_evaluation_min_operand_bytes => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES,
+            panel_workspace_retention_bytes => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES,
+            transpose_tile_bytes => CorePresence::TRANSPOSE_TILE_BYTES,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
             gf251_route => CorePresence::GF251_ROUTE,
             skinny_output_route => CorePresence::SKINNY_OUTPUT,
@@ -3079,6 +3148,8 @@ fn encode_core_body(
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
             "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
             "panel_evaluation_min_operand_bytes" => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES => selectors.gemm.panel_evaluation_min_operand_bytes.expect("declared operand size"),
+            "panel_workspace_retention_bytes" => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES => selectors.gemm.panel_workspace_retention_bytes.expect("declared retention limit"),
+            "transpose_tile_bytes" => CorePresence::TRANSPOSE_TILE_BYTES => selectors.gemm.transpose_tile_bytes.expect("declared transpose tile width"),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
             "gf251_route" => CorePresence::GF251_ROUTE => selectors.gemm.gf251_route as usize,
             "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
@@ -3378,6 +3449,8 @@ struct JsonGemm {
     panel_parallel_batch_cap: Present<usize>,
     panel_parallel_min_vector_chunks: Present<usize>,
     panel_evaluation_min_operand_bytes: Present<usize>,
+    panel_workspace_retention_bytes: Present<usize>,
+    transpose_tile_bytes: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
     gf251_route: Present<u64>,
     skinny_output_route: Present<u64>,

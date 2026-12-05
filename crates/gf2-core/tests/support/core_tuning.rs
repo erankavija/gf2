@@ -66,6 +66,16 @@ pub fn install_gf251_route(route: gf2_core::tuning::Gf251GemmRoute) {
 }
 
 pub(crate) fn fresh_tuning_process(case: FreshProcessCase, module: &str) -> Result<(), String> {
+    fresh_tuning_process_with_env(case, module, &[])
+}
+
+/// [`fresh_tuning_process`] with extra environment variables for the child.
+#[allow(dead_code)]
+pub(crate) fn fresh_tuning_process_with_env(
+    case: FreshProcessCase,
+    module: &str,
+    env: &[(&str, String)],
+) -> Result<(), String> {
     let executable =
         std::env::current_exe().map_err(|error| format!("test binary has no path: {error}"))?;
     let child_name = module.split_once("::").map_or_else(
@@ -75,6 +85,7 @@ pub(crate) fn fresh_tuning_process(case: FreshProcessCase, module: &str) -> Resu
     let mut child = Command::new(&executable)
         .args(["--exact", &child_name, "--nocapture"])
         .env(SENTINEL, SENTINEL_VALUE)
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
