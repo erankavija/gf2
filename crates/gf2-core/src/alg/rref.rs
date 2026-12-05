@@ -177,6 +177,7 @@ fn tail_has_nonzero_from(work: &BitMatrix, start_row: usize, start_col: usize) -
 }
 
 /// Reduces candidate rows against earlier pivots before testing their column bit.
+#[inline(always)]
 pub(super) fn find_block_pivot<const ASCENDING: bool>(
     work: &mut BitMatrix,
     start: usize,
@@ -214,6 +215,7 @@ pub(super) fn find_block_pivot_with<const ASCENDING: bool>(
 }
 
 /// Clears the pivot columns from every row outside the pivot stripe.
+#[inline(always)]
 pub(super) fn eliminate_block(
     work: &mut BitMatrix,
     start: usize,
@@ -259,6 +261,30 @@ pub(super) fn eliminate_block_with<const FORWARD_ONLY: bool>(
     let first = block_pivots[0];
     let packed = first / 64 == block_pivots[block_rows - 1] / 64
         && block_pivots.windows(2).all(|cols| cols[1] == cols[0] + 1);
+    if !FORWARD_ONLY {
+        for row in 0..work.rows() {
+            if (block_row_start..block_row_start + block_rows).contains(&row) {
+                continue;
+            }
+            let table_idx = if packed {
+                (work.row_words(row)[first / 64] >> (first & 63)) as usize & (table_rows - 1)
+            } else {
+                block_pivots.iter().enumerate().fold(0, |bits, (i, &col)| {
+                    bits | ((work.get_unchecked(row, col) as usize) << i)
+                })
+            };
+            if table_idx != 0 {
+                let src_start = table_idx * suffix_words;
+                work.row_xor_slice_from(
+                    row,
+                    first_word,
+                    &table[src_start..src_start + suffix_words],
+                );
+            }
+        }
+        return;
+    }
+
     let pattern = |suffix: &[u64]| {
         if packed {
             (suffix[first / 64 - first_word] >> (first & 63)) as usize & (table_rows - 1)
@@ -271,24 +297,14 @@ pub(super) fn eliminate_block_with<const FORWARD_ONLY: bool>(
     };
     // On an echelon stripe the pivot submatrix is unit upper triangular.
     // Every pivot-bit pattern therefore names exactly one row combination.
-    let coefficients = if FORWARD_ONLY {
-        let mut coefficients = vec![0; table_rows];
-        for (index, combination) in table.chunks_exact(suffix_words).enumerate() {
-            coefficients[pattern(combination)] = index;
-        }
-        coefficients
-    } else {
-        Vec::new()
-    };
-    let above = if FORWARD_ONLY { 0 } else { block_row_start };
-    for row in (0..above).chain(block_row_start + block_rows..work.rows()) {
+    let mut coefficients = vec![0; table_rows];
+    for (index, combination) in table.chunks_exact(suffix_words).enumerate() {
+        coefficients[pattern(combination)] = index;
+    }
+    for row in block_row_start + block_rows..work.rows() {
         let bits = pattern(&work.row_words(row)[first_word..]);
         if bits != 0 {
-            let table_idx = if FORWARD_ONLY {
-                coefficients[bits]
-            } else {
-                bits
-            };
+            let table_idx = coefficients[bits];
             record_multipliers(row, table_idx);
             let src_start = table_idx * suffix_words;
             work.row_xor_slice_from(row, first_word, &table[src_start..src_start + suffix_words]);
