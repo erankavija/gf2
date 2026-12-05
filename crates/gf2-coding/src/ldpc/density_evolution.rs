@@ -136,7 +136,7 @@ pub enum DeStoppingRule {
 ///
 /// There is no implicit configuration. The named constructors supply only the
 /// fixed `de-configuration` values of @/issue/3461a52a; every field is overridable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DeConfig {
     /// Seed for independent `rand` 0.8 `StdRng` sample-block streams, keyed by
     /// SNR, iteration, edge (or APP variable) type, phase and block index.
@@ -159,6 +159,24 @@ pub struct DeConfig {
     /// weighted APP error divided by the total Gaussian and erased node mass.
     /// Punctured nodes contribute to this population; known nodes do not.
     pub target_bit_error_probability: f64,
+}
+
+impl std::fmt::Debug for DeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeConfig")
+            .field("seed", &self.seed)
+            .field("sample_count", &self.sample_count)
+            .field("factors", &self.factor_grid.len())
+            .field("threshold_precision_db", &self.threshold_precision_db)
+            .field("threshold_bracket_db", &self.threshold_bracket_db)
+            .field("stopping_rule", &self.stopping_rule)
+            .field("iteration_cap", &self.iteration_cap)
+            .field(
+                "target_bit_error_probability",
+                &self.target_bit_error_probability,
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl DeConfig {
@@ -270,7 +288,7 @@ impl fmt::Display for DeError {
 impl std::error::Error for DeError {}
 
 /// Final densities and non-known-node bit error probability at one SNR.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DeEvolution {
     /// Error probability after the final iteration over non-known nodes,
     /// including punctured nodes; zero LLR contributes 1/2.
@@ -287,6 +305,17 @@ pub struct DeEvolution {
     pub variable_to_check: Vec<Vec<f64>>,
     /// Final check-to-variable LLR populations, indexed by edge type.
     pub check_to_variable: Vec<Vec<f64>>,
+}
+
+impl std::fmt::Debug for DeEvolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeEvolution")
+            .field("bit_error_probability", &self.bit_error_probability)
+            .field("reached_target", &self.reached_target)
+            .field("iterations", &self.error_history.len())
+            .field("edge_types", &self.variable_to_check.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Threshold estimate at a factor, bounded by a failing and a passing SNR.

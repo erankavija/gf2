@@ -137,7 +137,7 @@ pub enum RootSelection<E> {
 ///
 /// The primitive variants derive their length as $|E^{*}|$ and their root as
 /// the canonical element of that exact order, so neither is an input.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum BchSpec<X>
 where
     X: FieldExtension,
@@ -264,6 +264,49 @@ where
         /// Candidate generator in the splitting-field carrier.
         generator: FieldPoly<X::Ext>,
     },
+}
+
+impl<X: FieldExtension> std::fmt::Debug for BchSpec<X> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The extension witness holds log and antilog tables, so it is not printed.
+        match self {
+            Self::PrimitiveNarrowSense {
+                designed_distance, ..
+            } => f
+                .debug_struct("PrimitiveNarrowSense")
+                .field("designed_distance", designed_distance)
+                .finish_non_exhaustive(),
+            Self::PrimitiveFirstRoot {
+                first_root,
+                designed_distance,
+                ..
+            } => f
+                .debug_struct("PrimitiveFirstRoot")
+                .field("first_root", first_root)
+                .field("designed_distance", designed_distance)
+                .finish_non_exhaustive(),
+            Self::NonPrimitiveConsecutive {
+                length,
+                first_root,
+                designed_distance,
+                ..
+            } => f
+                .debug_struct("NonPrimitiveConsecutive")
+                .field("length", length)
+                .field("first_root", first_root)
+                .field("designed_distance", designed_distance)
+                .finish_non_exhaustive(),
+            Self::GeneratorPolynomial { length, .. } => f
+                .debug_struct("GeneratorPolynomial")
+                .field("length", length)
+                .finish_non_exhaustive(),
+            Self::RootSeeds { length, seeds, .. } => f
+                .debug_struct("RootSeeds")
+                .field("length", length)
+                .field("seeds", &seeds.len())
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// A witnessed classical lower bound on the minimum distance.

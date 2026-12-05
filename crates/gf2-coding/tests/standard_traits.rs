@@ -135,3 +135,30 @@ fn debug_of_nested_tables_omits_contents() {
     }
     assert!(texts[0].contains("4000"));
 }
+
+#[test]
+fn debug_of_schedules_and_constellations_omits_contents() {
+    use gf2_coding::modem::ModemSpec;
+    use gf2_coding::product::chase_pyndiah::{ChasePyndiahConfig, ChasePyndiahDecoder};
+    use gf2_coding::product::ExtendedBchComponent;
+
+    let config = ChasePyndiahConfig {
+        max_iterations: 500,
+        p: 4,
+        alpha: vec![0.123456; 1000],
+        beta: vec![0.654321; 1000],
+    };
+    let config_text = format!("{config:?}");
+    assert!(config_text.len() < 300, "{config_text}");
+    assert!(config_text.contains("1000"));
+    let decoder = ChasePyndiahDecoder::new(ExtendedBchComponent::ebch_16_11(), config);
+    let decoder_text = format!("{decoder:?}");
+    assert!(decoder_text.len() < 400, "{decoder_text}");
+    assert!(!decoder_text.contains("0.123456"));
+
+    let spec = ModemSpec::<f32>::gray_square_qam(256);
+    let view_text = format!("{:?}", spec.view());
+    assert!(view_text.len() < 400, "{view_text}");
+    assert!(view_text.contains("256"));
+    assert!(format!("{spec:?}").len() < 400);
+}

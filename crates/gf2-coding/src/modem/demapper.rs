@@ -8,7 +8,7 @@ use super::{DemapMethod, ModemScalar, ModemView};
 ///
 /// `rx_i` defines `num_symbols`; every other slice has that length.
 /// `gain_i` and `gain_q` are both `Some` or both `None`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct DemapInput<'a, S: ModemScalar> {
     /// In-phase component of each received symbol. Length `num_symbols`.
     pub rx_i: &'a [S],
@@ -25,6 +25,15 @@ pub struct DemapInput<'a, S: ModemScalar> {
     pub noise_var: &'a [S],
     /// Which demap semantics to use.
     pub method: DemapMethod,
+}
+
+impl<S: ModemScalar> std::fmt::Debug for DemapInput<'_, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DemapInput")
+            .field("num_symbols", &self.rx_i.len())
+            .field("has_gains", &self.gain_i.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Per-bit log-MAP or max-log LLR from per-label noise-weighted squared

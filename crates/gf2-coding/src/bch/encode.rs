@@ -124,7 +124,7 @@ pub enum SystematicLayout {
 /// [`BchCode::systematic_plan`]. Evaluating the layout mapping through a plan
 /// is arithmetic on `usize`, which is what makes layout selection free at the
 /// call site.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SystematicPlan<'a, F: FiniteField> {
     generator: &'a FieldPoly<F>,
     /// [`packed_low_words`] of `generator`.
@@ -133,6 +133,16 @@ pub struct SystematicPlan<'a, F: FiniteField> {
     length: usize,
     dimension: usize,
     layout: SystematicLayout,
+}
+
+impl<F: FiniteField> std::fmt::Debug for SystematicPlan<'_, F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystematicPlan")
+            .field("length", &self.length)
+            .field("dimension", &self.dimension)
+            .field("layout", &self.layout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a, F: FiniteField> SystematicPlan<'a, F> {
