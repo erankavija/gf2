@@ -139,46 +139,48 @@ pub fn macwilliams(distribution: &[u128]) -> Result<Vec<u128>, CodeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gf2_core::alg::rref::rref;
     use proptest::prelude::*;
 
-    /// Row-reduces `g` to an independent basis of its row space and returns
-    /// it with a basis of the dual (the null space of `g`).
+    /// Basis of the row space of `g` and of its dual (the null space of `g`),
+    /// both read off the reduced row echelon form.
     fn basis_and_dual(g: &BitMatrix) -> (BitMatrix, BitMatrix) {
         let n = g.cols();
-        let mut rows: Vec<BitVec> = (0..g.rows()).map(|r| g.row_as_bitvec(r)).collect();
-        let mut pivots = Vec::new();
-        let mut rank = 0;
-        for col in 0..n {
-            let Some(p) = (rank..rows.len()).find(|&r| rows[r].get(col)) else {
-                continue;
-            };
-            rows.swap(rank, p);
-            for r in 0..rows.len() {
-                if r != rank && rows[r].get(col) {
-                    let pivot_row = rows[rank].clone();
-                    rows[r].bit_xor_into(&pivot_row);
-                }
-            }
-            pivots.push(col);
-            rank += 1;
-        }
-        let mut basis = BitMatrix::zeros(rank, n);
-        for (r, row) in rows.iter().take(rank).enumerate() {
-            for c in (0..n).filter(|&c| row.get(c)) {
+        let reduced = rref(g, false);
+        let mut basis = BitMatrix::zeros(reduced.rank, n);
+        for r in 0..reduced.rank {
+            for c in (0..n).filter(|&c| reduced.reduced.get(r, c)) {
                 basis.set(r, c, true);
             }
         }
-        let free: Vec<usize> = (0..n).filter(|c| !pivots.contains(c)).collect();
+        let free: Vec<usize> = (0..n).filter(|c| !reduced.pivot_cols.contains(c)).collect();
         let mut dual = BitMatrix::zeros(free.len(), n);
         for (d, &f) in free.iter().enumerate() {
             dual.set(d, f, true);
-            for (r, &p) in pivots.iter().enumerate() {
-                if rows[r].get(f) {
+            for (r, &p) in reduced.pivot_cols.iter().enumerate() {
+                if reduced.reduced.get(r, f) {
                     dual.set(d, p, true);
                 }
             }
         }
         (basis, dual)
+    }
+
+    /// Direct enumeration of both a code and its dual at the word-boundary
+    /// lengths, with dimensions `⌊n/2⌋` and `⌈n/2⌉`.
+    #[test]
+    #[ignore = "slow: enumerates 2^32-word codes at lengths 63 to 65"]
+    fn transform_matches_enumeration_of_both_sides_at_word_boundary_lengths() {
+        for (n, seed) in [(63usize, 63u64), (64, 64), (65, 65)] {
+            let g = BitMatrix::random_seeded(n / 2, n, seed);
+            let (basis, dual) = basis_and_dual(&g);
+            assert_eq!(basis.rows(), n / 2, "seeded matrix is full rank");
+            assert_eq!(dual.rows(), n - n / 2);
+            let a = weight_distribution(&basis);
+            let b = weight_distribution(&dual);
+            assert_eq!(macwilliams(&a).unwrap(), b, "n = {n}");
+            assert_eq!(macwilliams(&b).unwrap(), a, "n = {n}");
+        }
     }
 
     #[test]
@@ -246,10 +248,11 @@ mod tests {
             prop_assert_eq!(macwilliams(&b).unwrap(), a);
         }
 
-        /// At word-boundary lengths only one side of the pair is enumerable,
-        /// so the transformed distribution is checked against its sum, the
-        /// involution, and the weight-1 and weight-2 dual counts read off
-        /// the columns of the basis.
+        /// Fast-tier check at word-boundary lengths, where only the low-dimension
+        /// side is enumerated: the transformed distribution is checked against
+        /// its sum, the involution, and the weight-1 and weight-2 dual counts
+        /// read off the columns of the basis. The full enumeration of both
+        /// sides is the ignored test above.
         #[test]
         fn transform_is_consistent_at_word_boundary_lengths(
             n in prop_oneof![Just(63usize), Just(64), Just(65)],
