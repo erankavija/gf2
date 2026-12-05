@@ -195,9 +195,6 @@ impl Cell<'_> {
     }
 
     fn binary(&self) -> ExitCode {
-        if matches!(self.operation, Operation::Solve) {
-            return self.prime::<2>("GF(2)");
-        }
         let mut matrix = BitMatrix::zeros(self.order, self.order);
         let mut state = self.seed;
         for row in 0..self.order {
@@ -223,6 +220,20 @@ impl Cell<'_> {
                 },
             ),
             Operation::Invert => self.measure("GF(2)", || invert(&matrix), dump_bits),
+            Operation::Solve => {
+                use gf2_core::{alg::gauss::solve, BitVec};
+
+                let mut state = self.seed ^ RHS_SALT;
+                let mut rhs = BitVec::with_capacity(self.order);
+                for _ in 0..self.order {
+                    rhs.push_bit(splitmix64(&mut state) & 1 != 0);
+                }
+                let dump_vector = |v: &BitVec| dump((0..v.len()).map(|i| u64::from(v.get(i))));
+                if self.smoke {
+                    dump_vector(&rhs);
+                }
+                self.measure("GF(2)", || solve(&matrix, &rhs), dump_vector)
+            }
             _ => usage(),
         }
     }
