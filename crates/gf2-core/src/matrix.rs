@@ -2,7 +2,7 @@
 
 use crate::tuning;
 use std::fmt;
-use std::ops::Mul;
+use std::ops::{Mul, RangeBounds};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -469,6 +469,14 @@ impl BitMatrix {
         self.cols
     }
 
+    /// Keeps at most `max_rows` leading rows and retains the matrix's allocation.
+    ///
+    /// Runs in constant time.
+    pub fn truncate_rows(&mut self, max_rows: usize) {
+        self.rows = self.rows.min(max_rows);
+        self.data.truncate(self.rows * self.stride_words);
+    }
+
     /// Number of `u64` words per row.
     #[inline]
     pub fn stride_words(&self) -> usize {
@@ -561,6 +569,22 @@ impl BitMatrix {
         );
         let start = row * self.stride_words;
         &self.data[start..start + self.stride_words]
+    }
+
+    /// Counts set bits in the given column range of `row`, in time
+    /// proportional to the number of words touched.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `row` is out of bounds, or the column range is reversed or
+    /// extends beyond the number of columns.
+    pub fn row_count_ones_range(&self, row: usize, cols: impl RangeBounds<usize>) -> usize {
+        crate::BitSlice {
+            words: self.row_words(row),
+            offset: 0,
+            len_bits: self.cols,
+        }
+        .count_ones_range(cols)
     }
 
     /// Returns a mutable slice of the u64 words for the given row.
@@ -691,6 +715,37 @@ impl BitMatrix {
 
         for i in 0..self.stride_words {
             self.data.swap(start1 + i, start2 + i);
+        }
+    }
+
+    /// Swaps two columns over the given row range in time proportional to the
+    /// number of rows selected.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either column is out of bounds, or the row range is reversed
+    /// or extends beyond the number of rows.
+    pub fn swap_cols(&mut self, col1: usize, col2: usize, rows: impl RangeBounds<usize>) {
+        assert!(
+            col1 < self.cols && col2 < self.cols,
+            "column index out of bounds"
+        );
+        let rows = crate::bitslice::resolve_range(rows, self.rows);
+        if col1 == col2 {
+            return;
+        }
+
+        let word1 = col1 / 64;
+        let word2 = col2 / 64;
+        let mask1 = 1u64 << (col1 % 64);
+        let mask2 = 1u64 << (col2 % 64);
+        let stride = self.stride_words;
+        for row in self.data[rows.start * stride..rows.end * stride].chunks_exact_mut(stride) {
+            let bit1 = row[word1] & mask1 != 0;
+            let bit2 = row[word2] & mask2 != 0;
+            let flip = 0u64.wrapping_sub(u64::from(bit1 ^ bit2));
+            row[word1] ^= flip & mask1;
+            row[word2] ^= flip & mask2;
         }
     }
 
@@ -1470,6 +1525,103 @@ mod tests {
 
         m.set(0, 1, false);
         assert!(!m.get(0, 1));
+    }
+
+    #[test]
+    fn swap_cols_matches_bitwise_swap() {
+        let mut matrix = BitMatrix::zeros(9, 66);
+        for row in 0..matrix.rows() {
+            for col in 0..matrix.cols() {
+                let bit = (col >> (row % 7)) & 1 != 0;
+                matrix.set(row, col, bit ^ row.is_multiple_of(2));
+            }
+        }
+
+        let columns = [0, 1, 63, 64, 65];
+        for col1 in columns {
+            for col2 in columns {
+                for rows in [0..0, 3..4, 1..8, 0..9, 9..9] {
+                    let mut expected = matrix.clone();
+                    for row in rows.clone() {
+                        expected.set(row, col1, matrix.get(row, col2));
+                        expected.set(row, col2, matrix.get(row, col1));
+                    }
+                    let mut swapped = matrix.clone();
+                    swapped.swap_cols(col1, col2, rows.clone());
+                    assert_eq!(swapped, expected, "columns {col1}, {col2}, rows {rows:?}");
+                }
+            }
+        }
+
+        let mut empty = BitMatrix::zeros(0, matrix.cols());
+        empty.swap_cols(0, 65, ..);
+        assert_eq!(empty, BitMatrix::zeros(0, matrix.cols()));
+    }
+
+    #[test]
+    fn count_ones_range_matches_bitwise_count() {
+        let ends = [0, 1, 63, 64, 65, 66, 127, 128, 129, 4095, 4096, 4097];
+        let len = 4097;
+        let patterns = [
+            crate::BitVec::ones(len),
+            crate::BitVec::from_words(
+                (0..len.div_ceil(64))
+                    .map(|word| 0xA1B2_C3D4_E5F6_0789u64.rotate_left(word as u32))
+                    .collect(),
+                len,
+            ),
+        ];
+        for bits in patterns {
+            let original_words = bits.words().to_vec();
+            let mut matrix = BitMatrix::zeros(2, len);
+            matrix.row_words_mut(1).copy_from_slice(bits.words());
+            for offset in [0, 1, 63, 64, 65, len] {
+                let slice = bits.bit_slice(offset..);
+                for start in ends.into_iter().filter(|&start| start <= slice.len()) {
+                    for end in ends
+                        .into_iter()
+                        .filter(|&end| (start..=slice.len()).contains(&end))
+                    {
+                        let range = offset + start..offset + end;
+                        let expected = range.clone().filter(|&bit| bits.get(bit)).count();
+                        assert_eq!(bits.count_ones_range(range.clone()), expected);
+                        assert_eq!(slice.count_ones_range(start..end), expected);
+                        assert_eq!(matrix.row_count_ones_range(1, range), expected);
+                    }
+                }
+            }
+            assert_eq!(
+                bits.count_ones_range(63..=65),
+                (63..66).filter(|&i| bits.get(i)).count()
+            );
+            assert_eq!(bits.words(), original_words);
+            assert_eq!(matrix.row_words(1), original_words);
+        }
+        assert_eq!(crate::BitVec::new().count_ones_range(..), 0);
+        assert_eq!(BitMatrix::zeros(1, 0).row_count_ones_range(0, ..), 0);
+    }
+
+    #[test]
+    fn truncate_rows_keeps_the_prefix_and_allocation() {
+        for cols in [0, 1, 63, 64, 65] {
+            let mut original = BitMatrix::ones(5, cols);
+            for row in 0..original.rows().min(cols) {
+                original.set(row, row, false);
+            }
+            let mut matrix = original.clone();
+            let ptr = matrix.data.as_ptr();
+            let capacity = matrix.data.capacity();
+
+            for limit in [6, 5, 3, 1, 0] {
+                let rows = limit.min(original.rows());
+                matrix.truncate_rows(limit);
+                assert_eq!((matrix.rows(), matrix.cols()), (rows, cols));
+                assert_eq!(matrix.stride_words(), original.stride_words());
+                assert_eq!(matrix.data, original.data[..rows * matrix.stride_words()]);
+                assert_eq!(matrix.data.as_ptr(), ptr);
+                assert_eq!(matrix.data.capacity(), capacity);
+            }
+        }
     }
 
     #[test]
