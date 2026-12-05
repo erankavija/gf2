@@ -1209,8 +1209,8 @@ impl BitMatrix {
     }
 
     /// Nonempty conformable operands. Each output word collects up to 64
-    /// columns of the transpose. Complete SIMD groups share a left-word
-    /// broadcast. The scalar fold reads the remaining columns in row order.
+    /// columns of the transpose. The SIMD kernel reads them in its grouped
+    /// layout. The scalar fold reads them in row order.
     pub(crate) fn mul_batched_parity(
         &self,
         rhs: &Self,
@@ -1220,28 +1220,40 @@ impl BitMatrix {
         let columns = rhs.transpose_blocked(Self::resolved_block_kernel(), selectors);
         let mut out = Self::zeros(self.rows, rhs.cols);
         let depth = self.stride_words;
-        let mut groups = Vec::new();
-        for word in 0..out.stride_words {
-            let start = 64 * word;
-            let width = (rhs.cols - start).min(64);
-            let full_cols = if kernel.is_some() { width / 4 * 4 } else { 0 };
-            groups.clear();
-            groups.reserve(full_cols / 4 * depth);
-            for col in (start..start + full_cols).step_by(4) {
-                let rows: [&[u64]; 4] = std::array::from_fn(|i| columns.row_words(col + i));
-                groups.extend((0..depth).map(|p| [rows[0][p], rows[1][p], rows[2][p], rows[3][p]]));
-            }
-            let tail = &columns.data[(start + full_cols) * depth..(start + width) * depth];
+        let Some(batched) = kernel else {
             for (left, output) in self
                 .data
                 .chunks_exact(depth)
                 .zip(out.data.chunks_exact_mut(out.stride_words))
             {
-                let mut bits = kernel.map_or(0, |batched| batched(left, &groups));
-                for (i, col) in tail.chunks_exact(depth).enumerate() {
-                    bits |= u64::from(Self::row_dot_parity_scalar(left, col)) << (full_cols + i);
+                for (col, right) in columns.data.chunks_exact(depth).enumerate() {
+                    output[col / 64] |=
+                        u64::from(Self::row_dot_parity_scalar(left, right)) << (col % 64);
                 }
-                output[word] = bits;
+            }
+            return out;
+        };
+        let mut groups = Vec::new();
+        let mut words = if out.stride_words > 1 {
+            vec![0; self.rows]
+        } else {
+            Vec::new()
+        };
+        for word in 0..out.stride_words {
+            let start = 64 * word;
+            let end = rhs.cols.min(start + 64);
+            gf2_kernels_simd::batched_parity_groups(
+                &columns.data[start * depth..end * depth],
+                depth,
+                &mut groups,
+            );
+            if out.stride_words == 1 {
+                batched(&self.data, depth, &groups, &mut out.data);
+            } else {
+                batched(&self.data, depth, &groups, &mut words);
+                for (output, &bits) in out.data.chunks_exact_mut(out.stride_words).zip(&words) {
+                    output[word] = bits;
+                }
             }
         }
         out

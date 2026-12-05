@@ -565,15 +565,36 @@ fn pam_distance_kernels_reject_output_shape() {
 #[test]
 fn batched_parity_checks_the_output_word_and_group_depth() {
     let kernel = detected!(gf2_kernels_simd::detect()).batched_parity_fn;
-    assert_eq!(kernel(&[1], &[]), 0);
-    assert_eq!(kernel(&[1], &[[1; 4]; 16]), u64::MAX);
+    let mut out = [7; 2];
+    kernel(&[1, 1], 1, &[], &mut out);
+    assert_eq!(out, [0; 2]);
+    kernel(&[1, 0], 1, &[[1; 4]; 16], &mut out);
+    assert_eq!(out, [u64::MAX, 0]);
+    let mut groups = Vec::new();
+    gf2_kernels_simd::batched_parity_groups(&[1; 64], 1, &mut groups);
+    assert_eq!(groups, [[1; 4]; 16]);
+    gf2_kernels_simd::batched_parity_groups(&[1; 5], 1, &mut groups);
+    kernel(&[1], 1, &groups, &mut out[..1]);
+    assert_eq!(out[0], 0b11111);
     rejects("batched_parity", "depth", || {
-        kernel(&[], &[[0; 4]]);
+        kernel(&[], 0, &[[0; 4]], &mut []);
     });
     rejects("batched_parity", "depth", || {
-        kernel(&[0; 2], &[[0; 4]; 3]);
+        kernel(&[0; 2], 2, &[[0; 4]; 3], &mut [0]);
+    });
+    rejects("batched_parity", "depth", || {
+        kernel(&[0; 3], 2, &[[0; 4]; 2], &mut [0; 2]);
     });
     rejects("batched_parity", "64", || {
-        kernel(&[0], &[[0; 4]; 17]);
+        kernel(&[0], 1, &[[0; 4]; 17], &mut [0]);
+    });
+    rejects("batched_parity", "output", || {
+        kernel(&[0; 2], 1, &[[0; 4]], &mut [0]);
+    });
+    rejects("batched_parity_groups", "depth", || {
+        gf2_kernels_simd::batched_parity_groups(&[0; 3], 2, &mut groups);
+    });
+    rejects("batched_parity_groups", "64", || {
+        gf2_kernels_simd::batched_parity_groups(&[0; 65], 1, &mut groups);
     });
 }

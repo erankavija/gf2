@@ -668,51 +668,177 @@ unsafe fn avx2_shift_right_words(buf: &mut [u64], word_shift: usize) {
         .for_each(|x| *x = 0);
 }
 
+/// Folds `x` into the low and `y` into the high 32 bits of each lane,
+/// preserving the parity of every 64-bit lane.
+///
 /// # Safety
 ///
-/// The host must support AVX2. Every vector load and store spans one
-/// four-word array supplied by the slices or by the local lane buffer.
+/// The host must support AVX2.
 #[target_feature(enable = "avx2")]
-unsafe fn avx2_batched_parity(row: &[u64], groups: &[[u64; 4]]) -> u64 {
+#[inline]
+unsafe fn parity_merge32(x: __m256i, y: __m256i) -> __m256i {
+    _mm256_blend_epi32::<0b1010_1010>(
+        _mm256_xor_si256(x, _mm256_srli_epi64::<32>(x)),
+        _mm256_xor_si256(y, _mm256_slli_epi64::<32>(y)),
+    )
+}
+
+/// As [`parity_merge32`] for 32-bit fields into 16-bit halves.
+///
+/// # Safety
+///
+/// The host must support AVX2.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn parity_merge16(x: __m256i, y: __m256i) -> __m256i {
+    _mm256_blend_epi16::<0b1010_1010>(
+        _mm256_xor_si256(x, _mm256_srli_epi32::<16>(x)),
+        _mm256_xor_si256(y, _mm256_slli_epi32::<16>(y)),
+    )
+}
+
+/// As [`parity_merge32`] for 16-bit fields into bytes.
+///
+/// # Safety
+///
+/// The host must support AVX2.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn parity_merge8(x: __m256i, y: __m256i) -> __m256i {
+    _mm256_blendv_epi8(
+        _mm256_xor_si256(x, _mm256_srli_epi16::<8>(x)),
+        _mm256_xor_si256(y, _mm256_slli_epi16::<8>(y)),
+        _mm256_set1_epi16(0xff00_u16 as i16),
+    )
+}
+
+/// Parities of `row` against one block of `G` four-column groups, bit
+/// `G * l + g` for lane `l` of group `g`. The left word is broadcast once
+/// for all groups, and one reduction tree folds the group sums.
+///
+/// # Safety
+///
+/// The host must support AVX2. `G` is 1, 2, 4 or 8.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn avx2_parity_block<const G: usize>(row: &[u64], block: &[[u64; 4]]) -> u64 {
+    let mut acc = [_mm256_setzero_si256(); G];
+    for (&word, run) in row.iter().zip(block.as_chunks::<G>().0) {
+        let lhs = _mm256_set1_epi64x(word as i64);
+        for (sum, columns) in acc.iter_mut().zip(run) {
+            // Each array is exactly one unaligned YMM load.
+            let columns = loadu(columns.as_ptr().cast());
+            *sum = _mm256_xor_si256(*sum, _mm256_and_si256(lhs, columns));
+        }
+    }
+    let acc = &acc[..];
+    // Each step folds every field into its top bit, and one move-mask
+    // collects the fields in column order.
+    match G {
+        8 => {
+            let words = [
+                parity_merge16(
+                    parity_merge32(acc[0], acc[4]),
+                    parity_merge32(acc[2], acc[6]),
+                ),
+                parity_merge16(
+                    parity_merge32(acc[1], acc[5]),
+                    parity_merge32(acc[3], acc[7]),
+                ),
+            ];
+            let mut v = parity_merge8(words[0], words[1]);
+            v = _mm256_xor_si256(v, _mm256_slli_epi16::<4>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi16::<2>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi16::<1>(v));
+            u64::from(_mm256_movemask_epi8(v) as u32)
+        }
+        4 => {
+            let mut v = parity_merge16(
+                parity_merge32(acc[0], acc[2]),
+                parity_merge32(acc[1], acc[3]),
+            );
+            v = _mm256_xor_si256(v, _mm256_slli_epi16::<8>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi16::<4>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi16::<2>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi16::<1>(v));
+            // Signed saturation keeps each word's sign in its byte.
+            let mask = _mm256_movemask_epi8(_mm256_packs_epi16(v, v)) as u32;
+            u64::from((mask & 0xff) | ((mask >> 8) & 0xff00))
+        }
+        2 => {
+            let mut v = parity_merge32(acc[0], acc[1]);
+            v = _mm256_xor_si256(v, _mm256_slli_epi32::<16>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi32::<8>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi32::<4>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi32::<2>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi32::<1>(v));
+            u64::from(_mm256_movemask_ps(_mm256_castsi256_ps(v)) as u32)
+        }
+        _ => {
+            let mut v = acc[0];
+            v = _mm256_xor_si256(v, _mm256_slli_epi64::<32>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi64::<16>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi64::<8>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi64::<4>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi64::<2>(v));
+            v = _mm256_xor_si256(v, _mm256_slli_epi64::<1>(v));
+            u64::from(_mm256_movemask_pd(_mm256_castsi256_pd(v)) as u32)
+        }
+    }
+}
+
+/// ORs each row's block parities, shifted to the block's first column, into
+/// its output word.
+///
+/// # Safety
+///
+/// The host must support AVX2. `G` is 1, 2, 4 or 8, and `block` holds
+/// `depth` runs of `G` groups.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn avx2_parity_rows<const G: usize>(
+    left: &[u64],
+    depth: usize,
+    block: &[[u64; 4]],
+    shift: usize,
+    out: &mut [u64],
+) {
+    for (row, word) in left.chunks_exact(depth).zip(out) {
+        *word |= avx2_parity_block::<G>(row, block) << shift;
+    }
+}
+
+/// # Safety
+///
+/// The host must support AVX2. Every vector load spans one four-word array
+/// supplied by `groups`.
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_batched_parity(left: &[u64], depth: usize, groups: &[[u64; 4]], out: &mut [u64]) {
     assert!(
-        !row.is_empty() && groups.len().is_multiple_of(row.len()),
+        depth > 0 && left.len().is_multiple_of(depth) && groups.len().is_multiple_of(depth),
         "batched_parity: invalid group depth"
     );
-    assert!(
-        groups.len() / row.len() <= 16,
-        "batched_parity: more than 64 columns"
-    );
-    let (left, left_tail) = row.as_chunks::<4>();
-    let mut bits = 0;
-    for (group_index, group) in groups.chunks_exact(row.len()).enumerate() {
-        let (right, right_tail) = group.as_chunks::<4>();
-        let mut acc = [_mm256_setzero_si256(); 4];
-        for (a, b) in left.iter().zip(right) {
-            for i in 0..4 {
-                // Each array contains exactly one unaligned YMM load.
-                let cols = _mm256_loadu_si256(b[i].as_ptr().cast());
-                let lhs = _mm256_set1_epi64x(a[i] as i64);
-                acc[i] = _mm256_xor_si256(acc[i], _mm256_and_si256(lhs, cols));
-            }
+    let mut remaining = groups.len() / depth;
+    assert!(remaining <= 16, "batched_parity: more than 64 columns");
+    let rows = left.len() / depth;
+    assert!(out.len() >= rows, "batched_parity: short output");
+    let out = &mut out[..rows];
+    out.fill(0);
+    let mut rest = groups;
+    let mut shift = 0;
+    while remaining > 0 {
+        let block = crate::batched_parity_block(remaining);
+        let (head, tail) = rest.split_at(block * depth);
+        match block {
+            8 => avx2_parity_rows::<8>(left, depth, head, shift, out),
+            4 => avx2_parity_rows::<4>(left, depth, head, shift, out),
+            2 => avx2_parity_rows::<2>(left, depth, head, shift, out),
+            _ => avx2_parity_rows::<1>(left, depth, head, shift, out),
         }
-        let mut fold = _mm256_xor_si256(
-            _mm256_xor_si256(acc[0], acc[1]),
-            _mm256_xor_si256(acc[2], acc[3]),
-        );
-        for (&a, b) in left_tail.iter().zip(right_tail) {
-            let cols = _mm256_loadu_si256(b.as_ptr().cast());
-            fold = _mm256_xor_si256(fold, _mm256_and_si256(_mm256_set1_epi64x(a as i64), cols));
-        }
-
-        let mut lanes = [0u64; 4];
-        _mm256_storeu_si256(lanes.as_mut_ptr().cast(), fold);
-        let mut quartet = 0;
-        for (i, lane) in lanes.into_iter().enumerate() {
-            quartet |= u64::from(lane.count_ones() & 1) << i;
-        }
-        bits |= quartet << (4 * group_index);
+        remaining -= block;
+        shift += 4 * block;
+        rest = tail;
     }
-    bits
 }
 
 pub(crate) fn fns() -> LogicalFns {
@@ -858,9 +984,9 @@ pub(crate) fn fns() -> LogicalFns {
         // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
         unsafe { avx2_and_popcnt(lhs, rhs) }
     }
-    fn batched_parity_fn(row: &[u64], groups: &[[u64; 4]]) -> u64 {
+    fn batched_parity_fn(left: &[u64], depth: usize, groups: &[[u64; 4]], out: &mut [u64]) {
         // SAFETY: detection gates this bundle on AVX2.
-        unsafe { avx2_batched_parity(row, groups) }
+        unsafe { avx2_batched_parity(left, depth, groups, out) }
     }
 
     fn and_parity_fn(lhs: &[u64], rhs: &[u64]) -> bool {
