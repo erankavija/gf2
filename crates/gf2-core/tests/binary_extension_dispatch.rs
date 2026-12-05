@@ -1,0 +1,157 @@
+use gf2_core::bench_seed::{field_matrix_with_rank_from_seed, gf2m_wide_1_matrix_from_seed};
+use gf2_core::field::axiom_tests::test_const_field_axioms;
+use gf2_core::field::matrix::{
+    gemm, gemm_axpy_into_view_with_panel_threshold, gemm_axpy_route, last_gemm_axpy_dispatch_route,
+    FieldMatrix, GemmAxpyRoute,
+};
+use gf2_core::field::panel_gemm::PanelThreshold;
+use gf2_core::field::FiniteField;
+use gf2_core::gf2m::{Gf2mElement_, Gf2mField_, Gf2mWide, Gf2mWideConfig};
+use proptest::prelude::*;
+
+struct BinaryModulus<const DEGREE: usize, const LOW: u64>;
+
+impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for BinaryModulus<DEGREE, LOW> {
+    const M: usize = DEGREE;
+    const MODULUS: [u64; 1] = [LOW];
+}
+
+type Degree4 = BinaryModulus<4, 0x3>;
+type Degree16 = BinaryModulus<16, 0x2d>;
+type Degree32 = BinaryModulus<32, 0x8299>;
+type Scalar = Gf2mElement_<u128>;
+
+// The u128 runtime carrier uses schoolbook arithmetic and has no whole-GEMM hook here.
+fn scalar_field<C: Gf2mWideConfig<1>>() -> Gf2mField_<u128> {
+    Gf2mField_::new(C::M, (1 << C::M) | u128::from(C::MODULUS[0]))
+}
+
+#[test]
+fn field_laws_and_products_match_scalar() {
+    fn check<C: Gf2mWideConfig<1>>() {
+        let order = 1u64 << C::M;
+        test_const_field_axioms((0..order).prop_map(Gf2mWide::<1, C>::from_u64).boxed(), 2);
+        let field = scalar_field::<C>();
+        let values: Vec<_> = if C::M == 4 {
+            (0..order).collect()
+        } else {
+            [0, order - 1]
+                .into_iter()
+                .chain((0..C::M).map(|i| 1 << i))
+                .collect()
+        };
+        for &a in &values {
+            for &b in &values {
+                let expected = field.element(a.into()) * field.element(b.into());
+                let product = Gf2mWide::<1, C>::from_u64(a).mul_ref(&Gf2mWide::from_u64(b));
+                assert_eq!(
+                    u128::from(product.words()[0]),
+                    expected.value(),
+                    "degree {}, {a:#x} × {b:#x}",
+                    C::M
+                );
+            }
+        }
+    }
+
+    check::<Degree4>();
+    check::<Degree16>();
+    check::<Degree32>();
+}
+
+fn map_matrix<F: FiniteField, G: FiniteField>(
+    a: &FieldMatrix<F>,
+    zero: G,
+    map: impl Fn(&F) -> G,
+) -> FieldMatrix<G> {
+    let mut out = FieldMatrix::new(a.rows(), a.cols(), zero);
+    for i in 0..a.rows() {
+        for (dst, src) in out.row_mut(i).iter_mut().zip(a.row(i)) {
+            *dst = map(src);
+        }
+    }
+    out
+}
+
+fn check_matrices<C: Gf2mWideConfig<1>>() {
+    let field = scalar_field::<C>();
+    let to_scalar = |a: &FieldMatrix<Gf2mWide<1, C>>| {
+        map_matrix(a, field.element(0), |x| field.element(x.words()[0].into()))
+    };
+    let to_wide = |a: &FieldMatrix<Scalar>| {
+        map_matrix(
+            a,
+            Gf2mWide::zero(),
+            |x| Gf2mWide::from_u64(x.value() as u64),
+        )
+    };
+    let classical = cfg!(feature = "simd")
+        && matches!(C::M, 16 | 32)
+        && gf2_kernels_simd::gf2m_gemm::detect().is_some();
+
+    for n in [0usize, 1, 63, 64, 65] {
+        let a = gf2m_wide_1_matrix_from_seed::<C>(n, n, 0xc0ffee);
+        let b = gf2m_wide_1_matrix_from_seed::<C>(n, n, 0xc0ffee + 1);
+        let product = gemm(&to_scalar(&a), &to_scalar(&b));
+        assert_eq!(
+            to_scalar(&gemm(&a, &b)),
+            product,
+            "degree {}, order {n}",
+            C::M
+        );
+
+        let one = Gf2mWide::one();
+        let mut trailing = b.clone();
+        gemm_axpy_into_view_with_panel_threshold(
+            one,
+            &a.submat(.., ..),
+            &b.submat(.., ..),
+            one,
+            trailing.submat_mut(.., ..),
+            PanelThreshold::Structural,
+        );
+        let route = if classical && gemm_axpy_route(n, n, n) == GemmAxpyRoute::WholeGemm {
+            GemmAxpyRoute::WholeGemm
+        } else {
+            GemmAxpyRoute::PerCell
+        };
+        assert_eq!(
+            last_gemm_axpy_dispatch_route(),
+            Some(route),
+            "degree {}, order {n}",
+            C::M
+        );
+        assert_eq!(to_scalar(&trailing), product + to_scalar(&b));
+
+        for rank in [n, n.saturating_sub(1)] {
+            let scalar = field_matrix_with_rank_from_seed(&field.element(0), n, n, rank, 0xbeef);
+            let wide = to_wide(&scalar);
+            let (p, l, e, r) = scalar.ple();
+            let (wp, wl, we, wr) = wide.ple();
+            assert_eq!(r, rank);
+            assert_eq!((wp, to_scalar(&wl), to_scalar(&we), wr), (p, l, e, r));
+            let (reduced, r) = wide.rref();
+            assert_eq!((to_scalar(&reduced), r), scalar.rref());
+            assert_eq!(wide.inv().as_ref().map(to_scalar), scalar.inv());
+        }
+    }
+}
+
+#[test]
+fn matrix_products_and_elimination_match_scalar_across_worker_counts() {
+    let check = || {
+        check_matrices::<Degree4>();
+        check_matrices::<Degree16>();
+        check_matrices::<Degree32>();
+    };
+    #[cfg(feature = "parallel")]
+    for workers in [1, 2] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(check);
+    }
+    #[cfg(not(feature = "parallel"))]
+    check();
+}
