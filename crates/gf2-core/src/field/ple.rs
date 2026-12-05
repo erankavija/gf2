@@ -1056,6 +1056,47 @@ impl<F: FiniteField> FieldMatrix<F> {
         (scatter_transform(x, &p), e)
     }
 
+    /// Row-echelon form and rank without a transform: returns `(E, r)` with
+    /// `E` the `m × n` echelon matrix of [`row_echelon`](Self::row_echelon)
+    /// and `r = rank(self)`.
+    ///
+    /// The `r` nonzero rows of `E` are the PLE factor `E` read from the
+    /// compact factorization, and rows `r..m` are zero. Empty inputs retain
+    /// their shape and have rank zero.
+    ///
+    /// # Complexity
+    ///
+    /// One [`ple`](Self::ple) factorization and `O(m · n)` further work;
+    /// [`row_echelon`](Self::row_echelon) adds a triangular solve for its
+    /// `m × m` transform.
+    pub fn echelon_form(&self) -> (FieldMatrix<F>, usize) {
+        let (m, n) = self.shape();
+        if m == 0 || n == 0 {
+            return (self.clone(), 0);
+        }
+
+        EliminationWorkspace::<F>::with(|w, updates| {
+            let mut working = self.clone();
+            let rank = ple_in_place::<F, RecordObservations>(
+                &mut working,
+                &mut w.perm,
+                &mut w.pivots,
+                &mut w.block,
+                updates,
+                SchurProduct::Fused,
+            );
+            // Compact storage keeps `L` multipliers left of each pivot and in
+            // the rows below the rank.
+            let zero = self.get(0, 0).zero_like();
+            let (top, bottom) = working.as_data_mut_slice().split_at_mut(rank * n);
+            bottom.fill(zero.clone());
+            for (row, &pivot) in top.chunks_exact_mut(n).zip(&w.pivots) {
+                row[..pivot].fill(zero.clone());
+            }
+            (working, rank)
+        })
+    }
+
     /// For `0 < r < m`, only the first `r` columns of `L_full⁻¹` need a solve.
     /// The remaining columns are the last `m − r` columns of the identity.
     fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
@@ -3497,11 +3538,17 @@ mod tests {
                         ))
                         .is_err());
                         assert_eq!(a.rref(), (a.clone(), 0), "empty RREF: {context}");
+                        assert_eq!(a.echelon_form(), (a.clone(), 0), "empty REF: {context}");
                         assert!(a.nullspace().is_empty());
                         continue;
                     }
                     let echelon = row_echelon_oracle(&a, factors);
                     assert_eq!(a.row_echelon(), echelon, "echelon: {context}");
+                    assert_eq!(
+                        a.echelon_form(),
+                        (echelon.1.clone(), rank),
+                        "transform-free echelon: {context}"
+                    );
                     let transform = a.rref_with_transform();
                     assert_eq!(
                         transform,
@@ -3560,6 +3607,7 @@ mod tests {
             assert_eq!(a.ple(), expected);
             let echelon = row_echelon_oracle(&a, expected);
             assert_eq!(a.row_echelon(), echelon);
+            assert_eq!(a.echelon_form(), (echelon.1.clone(), 3));
             let reduced = scalar_back_sub_oracle(echelon);
             assert_eq!(a.rref_with_transform(), reduced);
             assert_eq!(a.rref(), (reduced.1.clone(), 3));

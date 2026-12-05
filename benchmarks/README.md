@@ -242,7 +242,7 @@ Order-4096 dense cells time one call and distinguish REF from RREF.
 The host-side `fieldmatrix_dense` benchmark uses the same one-worker
 environment, affinity and monotonic wall clock as the native drivers.
 It prepares the seeded inputs before starting the timer. The REF cell times
-`FieldMatrix::row_echelon`, which returns `(X, E)` with $XA = E$.
+`FieldMatrix::echelon_form`, which returns `(E, rank)` without a transform.
 The RREF cell times `FieldMatrix::rref`, which returns `(R, rank)`.
 The dense driver also accepts `rref-with-transform` to time
 `FieldMatrix::rref_with_transform`, which returns `(X, R)` with $XA = R$.
