@@ -455,7 +455,7 @@ fn dvb_t2_short(set: fn(&LdpcCode, f64) -> FrameSet) -> Case {
 }
 
 fn nr_mother(base_graph: u8, lifting_size: usize, sigma: f64, special_values: bool) -> Case {
-    let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, lifting_size));
+    let code = LdpcCode::nr_5g(base_graph, lifting_size);
     case(code, CAP, sigma, special_values)
 }
 

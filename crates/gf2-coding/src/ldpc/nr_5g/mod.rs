@@ -1,6 +1,7 @@
 //! 5G NR LDPC code construction from `@/citation/ThreeGpp2017` Section 5.3.2:
-//! base graphs BG1 and BG2 expanded by a lifting size Z from Table 5.3.2-1
-//! ([`QuasiCyclicLdpc::nr_5g`]), and rate matching ([`Nr5gRateMatchedCode`]).
+//! base graphs BG1 and BG2 expanded by a lifting size Z from Table 5.3.2-1.
+//! Use [`LdpcCode::nr_5g`] for the mother code, [`QuasiCyclicLdpc::nr_5g`]
+//! for its quasi-cyclic description, and [`Nr5gRateMatchedCode`] for rate matching.
 
 mod batch;
 pub(crate) mod bg1;
@@ -342,10 +343,12 @@ impl QuasiCyclicLdpc {
             nb,
         };
 
-        let qc = Self::nr_5g(base_graph, z);
-        let base = qc.base_matrix().expect("an NR code keeps its base matrix");
+        let mut mother_code = LdpcCode::nr_5g(base_graph, z);
+        let base = mother_code
+            .quasi_cyclic()
+            .and_then(QuasiCyclicLdpc::base_matrix)
+            .expect("an NR code keeps its base matrix");
         let encoder = encode::NrQcEncoder::new(&base, kb, z, target_k, num_punct_sys, parity_kept);
-        let mut mother_code = LdpcCode::from_quasi_cyclic(&qc);
         mother_code.flooding_profile =
             Some(FloodingProfile::Nr5g(NrFloodingProfile::rate_matched(
                 NrBaseGraph::from_number(base_graph),
@@ -845,8 +848,7 @@ mod tests {
 
     #[test]
     fn test_nr_5g_bg2_z2_valid_code() {
-        let qc = QuasiCyclicLdpc::nr_5g(2, 2);
-        let code = LdpcCode::from_quasi_cyclic(&qc);
+        let code = LdpcCode::nr_5g(2, 2);
         assert_eq!(code.n(), 104);
         assert_eq!(code.m(), 84);
         assert_eq!(code.k(), 20);
@@ -854,8 +856,7 @@ mod tests {
 
     #[test]
     fn test_nr_5g_bg2_z52_valid_code() {
-        let qc = QuasiCyclicLdpc::nr_5g(2, 52);
-        let code = LdpcCode::from_quasi_cyclic(&qc);
+        let code = LdpcCode::nr_5g(2, 52);
         assert_eq!(code.n(), 52 * 52);
         assert_eq!(code.m(), 42 * 52);
         assert_eq!(code.k(), 10 * 52);
@@ -863,32 +864,28 @@ mod tests {
 
     #[test]
     fn test_nr_5g_bg2_zero_codeword_is_valid() {
-        let qc = QuasiCyclicLdpc::nr_5g(2, 2);
-        let code = LdpcCode::from_quasi_cyclic(&qc);
+        let code = LdpcCode::nr_5g(2, 2);
         let zero = gf2_core::BitVec::zeros(code.n());
         assert!(code.is_valid_codeword(&zero));
     }
 
     #[test]
     fn test_nr_5g_bg1_zero_codeword_is_valid() {
-        let qc = QuasiCyclicLdpc::nr_5g(1, 2);
-        let code = LdpcCode::from_quasi_cyclic(&qc);
+        let code = LdpcCode::nr_5g(1, 2);
         let zero = gf2_core::BitVec::zeros(code.n());
         assert!(code.is_valid_codeword(&zero));
     }
 
     #[test]
     fn test_nr_5g_bg2_z7_zero_codeword() {
-        let qc = QuasiCyclicLdpc::nr_5g(2, 7);
-        let code = LdpcCode::from_quasi_cyclic(&qc);
+        let code = LdpcCode::nr_5g(2, 7);
         let zero = gf2_core::BitVec::zeros(code.n());
         assert!(code.is_valid_codeword(&zero));
     }
 
     #[test]
     fn test_nr_5g_bg1_z7_zero_codeword() {
-        let qc = QuasiCyclicLdpc::nr_5g(1, 7);
-        let code = LdpcCode::from_quasi_cyclic(&qc);
+        let code = LdpcCode::nr_5g(1, 7);
         let zero = gf2_core::BitVec::zeros(code.n());
         assert!(code.is_valid_codeword(&zero));
     }

@@ -2,6 +2,7 @@
 //! no variable, updated at once with one SIMD lane per check; the rules are
 //! in `docs/reference/ldpc-decoder-numerical-contract.md`.
 
+use super::flooding_profile::FloodingProfile;
 use super::nr_5g::FILLER_LLR;
 use super::{DecodeOutcome, LaneBackend, LdpcCode};
 use crate::llr::Llr;
@@ -153,6 +154,42 @@ impl LayeredConfig {
     #[must_use]
     pub fn dvb_t2() -> Self {
         Self::new(LayeredRule::Normalized { eighths: 7 }, 4.0, 31, 40, true)
+    }
+
+    /// Selects the [5G NR](Self::nr_5g) or [DVB-T2](Self::dvb_t2) preset
+    /// using the code's [standard identity](LdpcCode::flooding_profile).
+    ///
+    /// For other codes, starts with the DVB-T2 preset and divides the
+    /// available belief range (`127 - channel_limit`) by the maximum column
+    /// degree of H, with a divisor of at least one. Rounds down and clamps
+    /// the message limit to `1..=dvb_t2().message_limit()`. This reserves
+    /// room for the channel LLR and each incoming message where the range
+    /// permits. Finding the maximum degree takes O(n) time.
+    ///
+    /// Override the quantization and update parameters with [`Self::new`],
+    /// and the input scale and cap guard with [`Self::with_llr_scale`],
+    /// [`Self::with_guard_multiple`] and [`Self::with_fixed_scale`].
+    #[must_use]
+    pub fn for_code(code: &LdpcCode) -> Self {
+        match code.flooding_profile() {
+            Some(FloodingProfile::Nr5g(_)) => Self::nr_5g(),
+            Some(FloodingProfile::DvbT2 { .. }) => Self::dvb_t2(),
+            None => {
+                let config = Self::dvb_t2();
+                let h = code.parity_check_matrix();
+                let degree = (0..h.cols())
+                    .map(|col| h.col_iter(col).len())
+                    .max()
+                    .unwrap_or(0);
+                let headroom = LAYER_SATURATION as usize - usize::from(config.channel_limit());
+                let limit =
+                    (headroom / degree.max(1)).clamp(1, usize::from(config.message_limit()));
+                Self {
+                    params: LayerParams::new(config.rule(), limit as u8),
+                    ..config
+                }
+            }
+        }
     }
 
     /// The check rule.

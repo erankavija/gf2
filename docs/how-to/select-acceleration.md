@@ -219,7 +219,8 @@ kernels, three vectors of eight `f32` lanes on AVX2 and three positions on the
 portable kernels. `DecodeSelectors::with_qc_route` sets other bounds, such as
 `QcRouteBounds::OPEN`, which gives every such wave `Qc`, or
 `QcRouteBounds::CLOSED`.
-`LdpcCode::from_quasi_cyclic` retains the structure;
+`LdpcCode::nr_5g`, the DVB-T2 constructors and `LdpcCode::from_quasi_cyclic` retain
+the structure.
 `LdpcCode::attach_quasi_cyclic` retains it on a code read from elsewhere when
 the lifted parity-check matrix equals the code's exactly.
 

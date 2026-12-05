@@ -4,7 +4,7 @@
 
 use gf2_coding::ldpc::{
     BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LaneBackend,
-    LdpcBatchDecoder, LdpcCode, LdpcDecoder, QcRouteBounds, QuasiCyclicLdpc,
+    LdpcBatchDecoder, LdpcCode, LdpcDecoder, QcRouteBounds,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{
@@ -179,7 +179,7 @@ fn lane_selectors() -> DecodeSelectors {
 fn qc_codes() -> Vec<LdpcCode> {
     let codes: Vec<LdpcCode> = [(1, 384), (2, 384), (1, 13), (2, 6)]
         .into_iter()
-        .map(|(graph, z)| LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(graph, z)))
+        .map(|(graph, z)| LdpcCode::nr_5g(graph, z))
         .chain(std::iter::once(ldpc_batch_code()))
         .chain(ldpc_dvb_t2_codes().map(|(_, _, code)| code))
         .collect();
@@ -241,12 +241,7 @@ fn every_min_sum_wave_of_a_qc_code_takes_the_qc_route_unless_lanes_claim_it() {
         }
     }
 
-    let description = QuasiCyclicLdpc::nr_5g(1, 384);
-    let unstructured = LdpcCode::from_edges(
-        description.expanded_rows(),
-        description.expanded_cols(),
-        &description.to_edges(),
-    );
+    let unstructured = nr_bg1_z384().without_quasi_cyclic();
     for algorithm in MIN_SUM {
         let open = decoder(&unstructured, algorithm, lane_selectors());
         let closed = without_qc(&unstructured, algorithm, &lane_selectors());
@@ -311,7 +306,7 @@ fn each_qc_bound_moves_its_region_to_the_route_without_qc() {
 }
 
 fn nr_bg1_z384() -> LdpcCode {
-    LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 384))
+    LdpcCode::nr_5g(1, 384)
 }
 
 #[test]

@@ -13,7 +13,7 @@ use std::path::Path;
 use gf2_coding::ldpc::QcRouteBounds;
 use gf2_coding::ldpc::{
     decide_batch_route, BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout,
-    LaneBackend, LaneCapability, LdpcBatchDecoder, LdpcCode, QcCapability, QuasiCyclicLdpc,
+    LaneBackend, LaneCapability, LdpcBatchDecoder, LdpcCode, QcCapability,
 };
 use gf2_coding::test_support;
 use gf2_coding::tuning::{CodingTuning, CodingTuningCodec, DecodeSelectors};
@@ -303,7 +303,7 @@ fn the_committed_envelope_leaves_the_qc_route_to_its_structural_bounds() {
         // NR lifting sizes on both sides of the AVX2 and portable ceilings.
         for z in [2, 3, 4, 6, 24, 32, 384] {
             let decoder = LdpcBatchDecoder::with_selectors(
-                LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, z)),
+                LdpcCode::nr_5g(base_graph, z),
                 DecoderConfig::default(),
                 1,
                 DecodedWord::Codeword,
@@ -379,7 +379,7 @@ fn the_installed_envelope_routes_each_qc_call_as_its_bounds_document() {
     assert_eq!(result["decode"], fresh::decode_report(&decode));
     assert_eq!(result["resolution"], "installed");
 
-    let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 384));
+    let code = LdpcCode::nr_5g(1, 384);
     let edges = EdgeLayout::from_parity_check(code.parity_check_matrix()).edges();
     let reports = result["routes"].as_array().expect("a route list");
     assert_eq!(reports.len(), 2 * 2 * fresh::QC_CALLS.len());

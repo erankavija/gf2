@@ -18,7 +18,7 @@ mod common;
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::{
     DecoderAlgorithm, DecoderConfig, LayeredConfig, LayeredDecoder, LayeredRule, LdpcCode,
-    LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
+    LdpcDecoder, LdpcEncoder,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::BlockEncoder;
@@ -231,7 +231,7 @@ fn nr_bg1_z384_layered_is_within_a_tenth_of_a_db_of_flooding() {
         "nr_bg1_z384_layered_is_within_a_tenth_of_a_db_of_flooding",
         "FER curves to 1e-3 take hours"
     );
-    let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 384));
+    let code = LdpcCode::nr_5g(1, 384);
     let layered = LayeredConfig::nr_5g();
     let grid: Vec<f64> = (0..16).map(|i| 0.1 * f64::from(i)).collect();
     compare("nr bg1 z384", &code, layered, &grid);

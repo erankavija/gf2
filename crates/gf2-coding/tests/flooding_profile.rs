@@ -33,7 +33,7 @@ fn constructors_attach_profiles_without_inferring_raw_matrices() {
     let qc = QuasiCyclicLdpc::new(vec![vec![0, 0]], 2);
     assert_eq!(LdpcCode::from_quasi_cyclic(&qc).flooding_profile(), None);
     for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
-        let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(bg.number(), 2));
+        let code = LdpcCode::nr_5g(bg.number(), 2);
         let p = nr(profile(&code));
         assert_eq!(p.base_graph(), bg);
         assert_eq!(p.punctured_systematic_columns(), 0);
@@ -169,10 +169,7 @@ fn build(witness: FloodingWitness) -> LdpcCode {
         FloodingWitness::Nr5gMother {
             base_graph,
             lifting_factor,
-        } => LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(
-            base_graph.number(),
-            lifting_factor,
-        )),
+        } => LdpcCode::nr_5g(base_graph.number(), lifting_factor),
         FloodingWitness::Nr5gRateMatched { base_graph, n, k } => {
             QuasiCyclicLdpc::nr_5g_rate_matched(base_graph.number(), n, k)
                 .mother_code()
@@ -229,7 +226,7 @@ fn qc_constructor_provenance_transfers_to_code() {
         None
     );
 
-    let mut code = LdpcCode::from_quasi_cyclic(&qc);
+    let mut code = LdpcCode::nr_5g(1, 2);
     assert!(code.attach_quasi_cyclic(&qc));
     let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
     for code in [&code, rm.mother_code()] {
@@ -298,8 +295,7 @@ fn universe_witnesses_are_accepted_and_reproduce_keys() {
     }
     for bg in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
         for z in all_lifting_sizes() {
-            let code =
-                LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(bg.number(), z as usize));
+            let code = LdpcCode::nr_5g(bg.number(), z as usize);
             assert!(keys.contains(&profile(&code).table_key()));
         }
     }

@@ -211,7 +211,7 @@ impl LdpcBatchDecoder {
     ) -> Self {
         let message_cols = match word {
             DecodedWord::Codeword => None,
-            DecodedWord::Message => Some(code.systematic_cols().to_vec()),
+            DecodedWord::Message => Some(code.systematic_positions().to_vec()),
         };
         let qc = select_qc(&code, config, &selectors);
         let single = LdpcDecoder::with_config(code, config);

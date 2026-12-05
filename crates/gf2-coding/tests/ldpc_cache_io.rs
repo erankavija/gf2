@@ -5,7 +5,7 @@
 mod common;
 
 use gf2_coding::ldpc::encoding::{CacheKey, EncodingCache, RuEncodingMatrices};
-use gf2_coding::ldpc::{LdpcCode, QuasiCyclicLdpc};
+use gf2_coding::ldpc::LdpcCode;
 use gf2_coding::test_support::{ldpc_batch_code, ldpc_dvb_t2_codes};
 use gf2_coding::CodeRate;
 use gf2_core::sparse::SpBitMatrixDual;
@@ -222,7 +222,7 @@ fn test_reload_encoding_quasi_cyclic_code() {
 #[test]
 fn test_reload_encoding_nr_5g_codes() {
     for (base_graph, z) in [(1, 2), (2, 2), (2, 3)] {
-        let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, z));
+        let code = LdpcCode::nr_5g(base_graph, z);
         assert_reload_encodes_like_a_fresh_build(
             &format!("NR BG{base_graph} Z={z}"),
             code.parity_check_matrix(),
