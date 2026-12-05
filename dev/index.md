@@ -85,7 +85,9 @@ alone or joins a batch.
 
 1. The issue's gates other than `landed` pass at the branch tip, evaluated
    through `scripts/tracker-env` in the branch's worktree.
-2. `scripts/check-landing <issue> <tip>` verifies that every verdict counts
+2. `scripts/check-landing <issue> <tip>` (from a linked worktree,
+   `scripts/tracker-env scripts/check-landing <issue> <tip>`, since the script
+   refuses a linked worktree without `JIT_DATA_DIR`) verifies that every verdict counts
    for the tip and refuses a merge of `main`: any merge the tip reaches and
    `main` does not, through any parent, with a non-first parent reachable
    from `main`. Reviews run concurrently and
