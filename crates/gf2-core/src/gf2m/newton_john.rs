@@ -113,6 +113,42 @@ impl Packing {
             }
         }
     }
+
+    /// One packed 32-bit result per lookup, indexed directly by the wide left residue.
+    fn quartic_u32_gemm<const N: usize, Cfg: Gf2mWideConfig<N>>(
+        &self,
+        a: &[Gf2mWide<N, Cfg>],
+        b: &[Gf2mWide<N, Cfg>],
+        shape: &GemmShape,
+        word_group_depth: usize,
+        out: &mut [Gf2mWide<N, Cfg>],
+    ) {
+        let GemmShape { m, k, n } = *shape;
+        // Two 16-entry u32 tables fit in the planned space of one u64 table.
+        let depth = k.min(word_group_depth.saturating_mul(2));
+        let mut storage = vec![[0u32; 16]; depth];
+        let mut sums = vec![0u32; m];
+        for (slab, right) in b.chunks(depth * n).enumerate() {
+            let tables = &mut storage[..right.len() / n];
+            for (row, table) in right.chunks_exact(n).zip(tables.iter_mut()) {
+                let mut wide = [0; 16];
+                self.table(row, &mut wide, 1);
+                *table = wide.map(|entry| entry as u32);
+            }
+
+            let start = slab * depth;
+            for (left, sum) in a.chunks_exact(k).zip(&mut sums) {
+                let mut acc = *sum;
+                for (coefficient, table) in left[start..].iter().zip(tables.iter()) {
+                    acc ^= table[(coefficient.words()[0] & 0xf) as usize];
+                }
+                *sum = acc;
+            }
+        }
+        for (sum, row) in sums.into_iter().zip(out.chunks_exact_mut(n)) {
+            self.widen(&[u64::from(sum)], row);
+        }
+    }
 }
 
 struct Workspace {
@@ -220,6 +256,10 @@ pub(super) fn try_gemm<const N: usize, Cfg: Gf2mWideConfig<N>>(
     let Some(workspace) = Workspace::plan(&shape, &packing, [a.len(), b.len(), out.len()]) else {
         return false;
     };
+    if Cfg::M == 4 && shape.n <= u32::BITS as usize / packing.slot_bits {
+        packing.quartic_u32_gemm(a, b, &shape, workspace.group_depth, out);
+        return true;
+    }
 
     let a: Vec<_> = a.iter().map(|value| value.words()[0] as u8).collect();
     let mut table_storage = vec![0; workspace.table_words];
