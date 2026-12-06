@@ -3148,12 +3148,41 @@ pub(crate) fn fp_ple_panel_lane<const P: u64>() -> Option<PlePanelLane> {
     None
 }
 
+#[cfg(all(test, feature = "simd"))]
+static MEDIUM_PRIME_INV_TABLE_LEAKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<u64, usize>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(all(test, feature = "simd"))]
+fn record_medium_prime_inv_table_leak(prime: u64) {
+    let counts = MEDIUM_PRIME_INV_TABLE_LEAKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    *counts
+        .lock()
+        .expect("medium inv-table leak-count mutex poisoned")
+        .entry(prime)
+        .or_default() += 1;
+}
+
+#[cfg(all(test, feature = "simd"))]
+fn medium_prime_inv_table_leak_count(prime: u64) -> usize {
+    MEDIUM_PRIME_INV_TABLE_LEAKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .expect("medium inv-table leak-count mutex poisoned")
+        .get(&prime)
+        .copied()
+        .unwrap_or(0)
+}
+
 /// Per-prime u16 inverse table for medium primes `Fp<P>` (`P ∈ (251,
 /// 65536)`). `inv_table[v]` is the modular inverse of `v` for `v ∈
 /// [1, P)`; `inv_table[0]` is unused (kept 0).
 ///
-/// Built once per prime per process, cached in a global mutex-guarded map
-/// and leaked for the process lifetime (65521 × 2 bytes at most per prime).
+/// One table per prime is retained in a global mutex-guarded map and leaked
+/// for the process lifetime (65521 × 2 bytes at most per prime). Concurrent
+/// first uses may build duplicate candidates outside the lock; only the winner
+/// is leaked.
 #[cfg(feature = "simd")]
 #[allow(clippy::explicit_auto_deref)]
 fn build_medium_prime_inv_table<const P: u64>() -> &'static [u16] {
@@ -3189,13 +3218,12 @@ fn build_medium_prime_inv_table<const P: u64>() -> &'static [u16] {
         }
         table[v as usize] = result as u16;
     }
-    let leaked: &'static [u16] = Box::leak(table.into_boxed_slice());
-
     let mut guard = map.lock().expect("medium inv-table mutex poisoned");
-    // A racing thread may have inserted first; its table wins and ours
-    // stays leaked. The explicit `*` copies the `&'static [u16]` out of the
-    // `&mut` that `or_insert` returns, hence the `explicit_auto_deref` allow.
-    *guard.entry(P).or_insert(leaked)
+    *guard.entry(P).or_insert_with(|| {
+        #[cfg(test)]
+        record_medium_prime_inv_table_leak(P);
+        Box::leak(table.into_boxed_slice())
+    })
 }
 
 /// Medium-prime PLE base-case dispatch helper.
@@ -3411,6 +3439,32 @@ mod tests {
     use crate::kernels::backend::contract::{assert_each, Implementation};
 
     const WORD_BOUNDARY_LENS: &[usize] = &[0, 1, 63, 64, 65, 127, 128, 129, 255, 256, 257];
+
+    #[test]
+    #[cfg(feature = "simd")]
+    fn medium_prime_inv_table_concurrent_first_use_leaks_one_table() {
+        use std::sync::{Arc, Barrier};
+
+        const P: u64 = 65_497;
+        const THREADS: usize = 12;
+        let start = Arc::new(Barrier::new(THREADS));
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    build_medium_prime_inv_table::<P>()
+                })
+            })
+            .collect();
+        let tables: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("inverse-table builder panicked"))
+            .collect();
+
+        assert!(tables.iter().all(|table| std::ptr::eq(*table, tables[0])));
+        assert_eq!(medium_prime_inv_table_leak_count(P), 1);
+    }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]
     #[test]
