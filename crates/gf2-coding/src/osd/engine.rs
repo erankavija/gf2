@@ -306,6 +306,9 @@ pub struct MostReliableBasis {
 impl std::fmt::Debug for MostReliableBasis {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MostReliableBasis")
+            .field("rows", &self.elimination.reduced.rows())
+            .field("cols", &self.elimination.reduced.cols())
+            .field("rank", &self.elimination.rank)
             .field("preference", &self.preference)
             .field("consistent", &self.consistent)
             .field("free_cols", &self.free_cols.len())

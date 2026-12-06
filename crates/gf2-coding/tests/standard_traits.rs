@@ -542,6 +542,10 @@ fn debug_of_osd_types_is_bounded() {
     )
     .unwrap();
     assert_bounded(&basis, Some(2047));
+    let text = format!("{basis:?}");
+    for field in ["rows: 11", "cols: 2047"] {
+        assert!(text.contains(field), "omits {field}: {text}");
+    }
     let segmented = basis
         .reprocess_segmented(&RowSpaceSemantics, OsdConfig::new(1))
         .unwrap();
