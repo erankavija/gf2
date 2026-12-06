@@ -454,18 +454,11 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
             }
         }
 
-        // `[u64; 2 * N]` is not expressible on stable Rust; two N-word rows
-        // flatten to the 2N-word product.
-        let mut product = [[0u64; N]; 2];
-        clmul_wide_dispatch::<N>(
+        Gf2mWide::from_words(mul_with_wide_reducer(
+            &Self::REDUCER,
             &self.words,
             &rhs.words,
-            product.as_flattened_mut(),
-            ProductWrite::Overwrite,
-        );
-
-        // The reducer guarantees tail-masking, so `from_words` is safe.
-        Gf2mWide::from_words(Self::REDUCER.reduce_slice(product.as_flattened()))
+        ))
     }
 
     /// Computes the multiplicative inverse of `self` as `self^(2^M - 2)`
@@ -523,6 +516,18 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
 
         Some(result)
     }
+}
+
+#[inline]
+pub(crate) fn mul_with_wide_reducer<const N: usize>(
+    reducer: &BarrettReducerWide<N>,
+    a: &[u64; N],
+    b: &[u64; N],
+) -> [u64; N] {
+    // Two rows flatten to the 2N-word product on stable Rust.
+    let mut product = [[0u64; N]; 2];
+    clmul_wide_dispatch(a, b, product.as_flattened_mut(), ProductWrite::Overwrite);
+    reducer.reduce_slice(product.as_flattened())
 }
 
 impl<const N: usize, Cfg: Gf2mWideConfig<N>> Mul for &Gf2mWide<N, Cfg> {

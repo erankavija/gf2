@@ -48,7 +48,7 @@ fn gf2m_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
 }
 
 /// Strategy that generates uniformly random `Gf2mElement_<u128>` values
-/// (including zero) for fields with extension degree up to 127.
+/// (including zero) for fields with extension degree up to 128.
 fn gf2m_u128_strategy(field: &Gf2mField_<u128>) -> BoxedStrategy<Gf2mElement_<u128>> {
     let field_clone = field.clone();
     let m = field.degree();
@@ -707,6 +707,46 @@ fn test_gf2_100_u128_field_axioms() {
 fn test_gf2_127_u128_field_axioms() {
     let field = gf2m_u128_field_from_standard(127);
     test_field_axioms(gf2m_u128_strategy(&field), 2);
+}
+
+#[test]
+fn runtime_binary_word_boundaries() {
+    use crate::field::modulus_select::{select_modulus, SelectExtension};
+    use crate::gf2m::UintExt;
+
+    let base = Fp::<2>::new(0);
+    assert!(BinaryPrimeExt::<u128>::select(base, 0).is_err());
+    assert!(BinaryPrimeExt::<u128>::select(base, 129).is_err());
+    for degree in [1, 63, 64, 65, 127, 128] {
+        let extension = BinaryPrimeExt::<u128>::select(base, degree).unwrap();
+        let field = extension.field();
+        let modulus = select_modulus(&base, degree).unwrap();
+        let tail = modulus
+            .iter()
+            .take(degree)
+            .enumerate()
+            .fold(0, |bits, (i, coefficient)| {
+                bits | (u128::from(coefficient.value()) << i)
+            });
+        let from_tail = Gf2mField_::<u128>::from_modulus_tail(degree, tail);
+        assert_eq!(field, &from_tail);
+        assert_eq!(field.modulus_tail(), tail);
+        assert_eq!(extension.ext_order(), 1u128.checked_shl(degree as u32));
+        assert_eq!(
+            extension.ext_unit_group_order(),
+            Some(u128::low_mask(degree as u32))
+        );
+        if degree > 1 {
+            let top = field.element(1 << (degree - 1));
+            assert_eq!((&top * &from_tail.element(2)).value(), tail);
+            let mut coords = Vec::new();
+            top.write_prime_coords(&mut coords);
+            assert_eq!(coords[degree - 1], 1);
+        }
+        let strategy = gf2m_u128_strategy(field);
+        test_field_identity_laws(strategy.clone());
+        test_field_axioms_with_cases(strategy, 2, 128);
+    }
 }
 
 /// A degree that fits in `u64`, carried in `u128` storage.

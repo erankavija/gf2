@@ -235,8 +235,8 @@ The gf2 arm uses `ConstQuotient` over `Fp<P>` for odd primes and `Gf2mWide`
 for characteristic two, including the default fields GF(2^16) and GF(2^128).
 Both carriers call the library's matrix operations directly. `gf2-runtime`
 uses `QuotientElement<Fp<P>>` for odd primes and `Gf2mField_` for characteristic
-two. The latter requires a backing integer wider than the modulus degree.
-Degrees at or above 128 appear as run-time carrier gaps. The driver reports
+two, including GF(2^128) with a `u128` backing integer.
+Binary degrees above 128 appear as run-time carrier gaps. The driver reports
 the run-time median divided by the const median as `runtime_over_const` for
 each cell and budget with both medians. `render.py` includes the ratio and
 carrier gaps in `cells.md`. The run-time ratio is informational.

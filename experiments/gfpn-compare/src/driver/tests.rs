@@ -459,7 +459,7 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
             let spec = cell.field.spec();
             assert_eq!(
                 runtime.unavailable.is_some(),
-                spec.p == 2 && spec.degree >= 128
+                spec.p == 2 && spec.degree > 128
             );
             assert!(gf2.iter().all(|variant| variant.reference.is_none()
                 && variant.workers == (budget == Budget::OneCore).then_some(1)));

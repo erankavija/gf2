@@ -569,7 +569,10 @@ impl FieldId {
 
     /// Returns $|F^{*}| = |F| - 1$, or `None` when it exceeds `u128::MAX`.
     pub fn unit_group_order(&self) -> Option<u128> {
-        self.order().map(|order| order - 1)
+        self.order().map(|order| order - 1).or_else(|| {
+            (self.characteristic() == 2 && self.degree() == u128::BITS as usize)
+                .then_some(u128::MAX)
+        })
     }
 
     /// Returns the base of this presentation, or `None` for a prime field.
@@ -921,11 +924,13 @@ pub(crate) fn gf2m_field_id<V: UintExt>(field: &Gf2mField_<V>) -> Result<FieldId
 /// `field.degree()`, which violates the contract of [`Gf2mField_::new`].
 fn gf2m_modulus_id<V: UintExt>(field: &Gf2mField_<V>) -> Result<ModulusId, FieldError> {
     let degree = field.degree();
-    let polynomial = field.primitive_polynomial();
+    let tail = field.modulus_tail();
     let mut coefficients = Vec::with_capacity(degree + 1);
-    for i in 0..=degree {
-        coefficients.push(u64::from(polynomial.bit(i as u32)));
+    for i in 0..degree {
+        coefficients.push(u64::from(tail.bit(i as u32)));
     }
+    let monic = degree == V::BITS as usize || field.primitive_polynomial().bit(degree as u32);
+    coefficients.push(u64::from(monic));
     ModulusId::new(&FieldId::prime(2)?, coefficients)
 }
 

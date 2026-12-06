@@ -320,10 +320,10 @@ impl<F: FieldIdentity> SelectExtension for QuotientField<F> {
 
 impl<V: UintExt> SelectExtension for BinaryPrimeExt<V> {
     /// Returns [`ModulusSelectionError::UnsupportedSize`] when
-    /// `degree >= V::BITS`.
+    /// `degree` exceeds [`Gf2mField_::<V>::MAX_DEGREE`].
     fn select(base: Fp<2>, degree: usize) -> Result<Self, ModulusSelectionError> {
         let base_id = base.field_id();
-        if degree >= V::BITS as usize {
+        if degree > Gf2mField_::<V>::MAX_DEGREE {
             return Err(ModulusSelectionError::UnsupportedSize {
                 base: base_id,
                 degree,
@@ -331,17 +331,17 @@ impl<V: UintExt> SelectExtension for BinaryPrimeExt<V> {
         }
 
         let modulus = select_modulus(&base, degree)?;
-        let packed = modulus
-            .iter()
-            .enumerate()
-            .fold(V::ZERO, |packed, (index, coefficient)| {
+        let tail = modulus.iter().take(degree).enumerate().fold(
+            V::ZERO,
+            |packed, (index, coefficient)| {
                 if coefficient.is_one() {
                     packed | (V::ONE << index as u32)
                 } else {
                     packed
                 }
-            });
-        let field = Gf2mField_::<V>::new(degree, packed);
+            },
+        );
+        let field = Gf2mField_::<V>::from_modulus_tail(degree, tail);
         Self::new(field).map_err(|error| ModulusSelectionError::ExtensionConstruction {
             base: base_id,
             degree,

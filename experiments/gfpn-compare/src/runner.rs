@@ -11,6 +11,7 @@ use gf2_core::field::panel_gemm::{
 use gf2_core::field::{
     BinaryPrimeExt, ConstField, FieldIdentity, Permutation, PresentationCoordinates,
 };
+use gf2_core::gf2m::Gf2mField_;
 use gf2_core::gfp::Fp;
 use serde::{Deserialize, Serialize};
 
@@ -131,8 +132,8 @@ impl Carrier {
             return None;
         }
         let spec = cell.field.spec();
-        (spec.p == 2 && spec.degree >= u128::BITS as usize)
-            .then_some("gf2 gap: Gf2mField_ needs a backing type wider than the modulus degree")
+        (spec.p == 2 && spec.degree > Gf2mField_::<u128>::MAX_DEGREE)
+            .then_some("gf2 gap: binary extension degree exceeds the run-time carrier limit")
     }
 }
 
@@ -381,7 +382,7 @@ pub(crate) fn run_cell_variant(
                 let spec = cell.field.spec();
                 if spec.p != 2 {
                     dispatch_runtime_quotient(cell.field, task)
-                } else if spec.degree < u64::BITS as usize {
+                } else if spec.degree <= Gf2mField_::<u64>::MAX_DEGREE {
                     task.run_with(
                         BinaryPrimeExt::<u64>::select(Fp::new(0), spec.degree)?
                             .field()

@@ -347,7 +347,7 @@ mod tests {
                 Some(&expected),
             );
             let spec = cell.field.spec();
-            if spec.p == 2 && spec.degree >= u128::BITS as usize {
+            if spec.p == 2 && spec.degree > u128::BITS as usize {
                 assert!(matches!(checked.outcome, Check::Ineligible { .. }));
             } else {
                 assert_eq!(checked.outcome, Check::Eligible, "{}", source.id());

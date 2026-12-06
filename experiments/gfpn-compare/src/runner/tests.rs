@@ -442,30 +442,35 @@ fn runtime_coordinate_payloads_round_trip_at_word_boundaries() -> Result<()> {
     use gf2_core::field::BinaryPrimeExt;
     use gf2_core::gfp::Fp;
 
-    let extension = BinaryPrimeExt::<u64>::select(Fp::new(0), 16)?;
-    let field = extension.field();
-    let scratch = tempfile::tempdir()?;
-    for n in [0, 1, 63, 64, 65] {
-        let dense = FieldMatrix::new(n, n, field.element(0x8001));
-        let sparse =
-            SparseFieldMatrix::from_triplets(n, n, (0..n).map(|i| (i, i, field.element(0x8001))));
-        for data in [Data::Dense(dense.clone()), Data::Sparse(sparse.clone())] {
-            let record = write_data(scratch.path(), "A", &data, None)?;
-            let result = read_data(
-                scratch.path(),
-                &record,
-                false,
-                CoordinateOrder::Power,
-                &field.zero(),
-            )?;
-            match result {
-                Data::Dense(a) => assert_eq!(a, dense),
-                Data::Sparse(a) => assert_eq!(a, sparse),
-                Data::Vector(_) => unreachable!(),
+    fn check<F: FieldIdentity>(element: F) -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        for n in [0, 1, 63, 64, 65] {
+            let dense = FieldMatrix::new(n, n, element.clone());
+            let sparse =
+                SparseFieldMatrix::from_triplets(n, n, (0..n).map(|i| (i, i, element.clone())));
+            for data in [Data::Dense(dense.clone()), Data::Sparse(sparse.clone())] {
+                let record = write_data(scratch.path(), "A", &data, None)?;
+                let result = read_data(
+                    scratch.path(),
+                    &record,
+                    false,
+                    CoordinateOrder::Power,
+                    &element.zero_like(),
+                )?;
+                match result {
+                    Data::Dense(a) => assert_eq!(a, dense),
+                    Data::Sparse(a) => assert_eq!(a, sparse),
+                    Data::Vector(_) => unreachable!(),
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    let narrow = BinaryPrimeExt::<u64>::select(Fp::new(0), 16)?;
+    check(narrow.field().element(0x8001))?;
+    let wide = BinaryPrimeExt::<u128>::select(Fp::new(0), 128)?;
+    check(wide.field().element((1 << 127) | (1 << 64) | 1))
 }
 
 struct PermutationCheck;

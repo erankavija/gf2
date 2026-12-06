@@ -14,8 +14,9 @@ use std::sync::{Arc, OnceLock};
 #[cfg(feature = "simd")]
 use gf2_kernels_simd::gf2m as simd_gf2m;
 
-use super::barrett::BarrettReducer;
+use super::barrett::{BarrettReducer, BarrettReducerWide};
 use super::uint_ext::UintExt;
+use super::wide::mul_with_wide_reducer;
 use crate::field::extension::FieldId;
 
 /// Builds inverse discrete-log and generator-power maps for a dense encoding
@@ -62,7 +63,8 @@ pub(crate) fn small_field_log_tables<F>(
 /// catalog accessors guarantee irreducibility and which primitivity.
 ///
 /// `V` is the integer representation of field elements; [`Gf2mField`] is the
-/// `u64` case. Elements are created via [`Gf2mField::element`].
+/// `u64` case. Use [`Self::from_modulus_tail`] with `u128` for degree 128.
+/// Elements are created via [`Self::element`].
 ///
 /// `Debug` reports the degree and defining polynomial without formatting any
 /// precomputed lookup tables.
@@ -76,10 +78,7 @@ pub type Gf2mField = Gf2mField_<u64>;
 
 impl<V: UintExt> fmt::Debug for Gf2mField_<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Gf2mField")
-            .field("m", &self.params.m)
-            .field("primitive_poly", &self.params.primitive_poly)
-            .finish()
+        self.params.fmt_named(f, "Gf2mField")
     }
 }
 
@@ -94,6 +93,7 @@ impl<V: UintExt> Eq for Gf2mField_<V> {}
 
 struct FieldParams_<V: UintExt = u64> {
     m: usize,
+    // At full width the monic term is implicit.
     primitive_poly: V,
     // Log/antilog tables (m ≤ 16)
     log_table: Option<Vec<u16>>, // log_table[α^i] = i
@@ -110,6 +110,7 @@ struct FieldParams_<V: UintExt = u64> {
     #[cfg(feature = "simd")]
     clmul_barrett_fn: Option<simd_gf2m::ClmulBarrettFn>,
     barrett_reducer: Option<BarrettReducer>,
+    wide_reducer: Option<BarrettReducerWide<2>>,
     /// The field's [`FieldId`], built when the descriptor is constructed so
     /// no identity lookup allocates. It stays empty only for a defining
     /// polynomial without its degree-`m` term, whose lookup then panics.
@@ -118,9 +119,20 @@ struct FieldParams_<V: UintExt = u64> {
 
 impl<V: UintExt> fmt::Debug for FieldParams_<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FieldParams")
+        self.fmt_named(f, "FieldParams")
+    }
+}
+
+impl<V: UintExt> FieldParams_<V> {
+    fn fmt_named(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
+        let polynomial = if self.m == V::BITS as usize {
+            "modulus_tail"
+        } else {
+            "primitive_poly"
+        };
+        f.debug_struct(name)
             .field("m", &self.m)
-            .field("primitive_poly", &self.primitive_poly)
+            .field(polynomial, &self.primitive_poly)
             .finish()
     }
 }
@@ -156,6 +168,13 @@ fn same_params<V: UintExt>(left: &FieldParams_<V>, right: &FieldParams_<V>) -> b
 }
 
 impl<V: UintExt> Gf2mField_<V> {
+    /// Largest extension degree supported by [`Self::from_modulus_tail`].
+    pub const MAX_DEGREE: usize = if V::BITS == u128::BITS {
+        u128::BITS as usize
+    } else {
+        (V::BITS - 1) as usize
+    };
+
     /// Creates a new GF(2^m) field with the specified defining polynomial.
     ///
     /// `primitive_poly` is the defining polynomial of degree `m`, with its
@@ -170,12 +189,40 @@ impl<V: UintExt> Gf2mField_<V> {
     pub fn new(m: usize, primitive_poly: V) -> Self {
         assert!(m > 0, "Extension degree m must be positive");
         assert!(
-            (m as u32) < V::BITS,
+            m < V::BITS as usize,
             "Extension degree m={} must be strictly less than {} bits for this integer type",
             m,
             V::BITS
         );
 
+        Self::from_modulus_repr(m, primitive_poly)
+    }
+
+    /// Constructs GF(2^m) with the irreducible modulus `x^m + tail`.
+    ///
+    /// Bit `i` of `tail` is the coefficient of `x^i`. The monic coefficient
+    /// is implicit, so `u128` supports degree 128.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `m` is outside `1..=MAX_DEGREE` or `tail` has bits at or
+    /// above `m`. Irreducibility is the caller's contract, as in [`Self::new`].
+    pub fn from_modulus_tail(m: usize, tail: V) -> Self {
+        assert!(
+            (1..=Self::MAX_DEGREE).contains(&m),
+            "Unsupported degree {m}"
+        );
+        if m == V::BITS as usize {
+            return Self::from_modulus_repr(m, tail);
+        }
+        assert!(
+            (tail >> m as u32).is_zero(),
+            "Modulus tail exceeds degree {m}"
+        );
+        Self::from_modulus_repr(m, (V::ONE << m as u32) | tail)
+    }
+
+    fn from_modulus_repr(m: usize, primitive_poly: V) -> Self {
         #[cfg(feature = "simd")]
         let (simd_mul_fn, clmul_fn, clmul_barrett_fn) = if V::IS_U64 {
             let fns = crate::simd::maybe_gf2m();
@@ -208,6 +255,15 @@ impl<V: UintExt> Gf2mField_<V> {
         #[cfg(not(feature = "simd"))]
         let barrett_reducer = None;
 
+        let wide_reducer = if m > u64::BITS as usize
+            && (m == V::BITS as usize || (primitive_poly >> m as u32) == V::ONE)
+        {
+            let tail = primitive_poly & V::low_mask(m as u32);
+            Some(BarrettReducerWide::new(wide_words(tail), m as u32))
+        } else {
+            None
+        };
+
         Gf2mField_ {
             params: Arc::new(FieldParams_ {
                 m,
@@ -221,6 +277,7 @@ impl<V: UintExt> Gf2mField_<V> {
                 #[cfg(feature = "simd")]
                 clmul_barrett_fn,
                 barrett_reducer,
+                wide_reducer,
                 field_id: OnceLock::new(),
             }),
         }
@@ -241,15 +298,36 @@ impl<V: UintExt> Gf2mField_<V> {
 
     /// Returns the field order 2^m as `V`.
     ///
-    /// Unlike `order()` (available only on `Gf2mField`), this works for any backing type.
+    /// # Panics
+    ///
+    /// Panics when the degree equals the backing width and the order cannot
+    /// be represented in `V`.
     pub fn order_v(&self) -> V {
+        assert!(
+            self.params.m < V::BITS as usize,
+            "Field order exceeds backing width"
+        );
         V::ONE << (self.params.m as u32)
     }
 
     /// Returns the defining polynomial of the field. Despite the name, the
     /// polynomial is only required to be irreducible.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the degree equals the backing width. Use
+    /// [`Self::modulus_tail`] and [`Self::degree`] in that case.
     pub fn primitive_polynomial(&self) -> V {
+        assert!(
+            self.params.m < V::BITS as usize,
+            "Monic term exceeds backing width"
+        );
         self.params.primitive_poly
+    }
+
+    /// Returns the packed coefficients of the defining polynomial below degree `m`.
+    pub fn modulus_tail(&self) -> V {
+        self.params.primitive_poly & V::low_mask(self.params.m as u32)
     }
 
     /// Creates a field element from a binary representation: bit i of `value` is
@@ -260,7 +338,7 @@ impl<V: UintExt> Gf2mField_<V> {
     /// Panics if value has bits set beyond degree m-1.
     pub fn element(&self, value: V) -> Gf2mElement_<V> {
         assert!(
-            (value >> (self.params.m as u32)).is_zero(),
+            self.params.m == V::BITS as usize || (value >> (self.params.m as u32)).is_zero(),
             "Element value exceeds field size"
         );
         Gf2mElement_ {
@@ -321,6 +399,7 @@ impl<V: UintExt> Gf2mField_<V> {
                 #[cfg(feature = "simd")]
                 clmul_barrett_fn,
                 barrett_reducer,
+                wide_reducer: None,
                 field_id: self.params.field_id.clone(),
             }),
         }
@@ -1029,17 +1108,37 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
             };
         }
 
-        // Priority 4: Fallback to schoolbook multiplication
-        let m = self.params.m;
-        let primitive_poly = self.params.primitive_poly;
-
-        let result = Gf2mField_::<V>::mul_raw(self.value, rhs.value, m, primitive_poly);
+        let wide_reducer = self
+            .params
+            .wide_reducer
+            .as_ref()
+            .filter(|_| V::BITS == u128::BITS);
+        let result = if let Some(reducer) = wide_reducer {
+            let [lo, hi] =
+                mul_with_wide_reducer(reducer, &wide_words(self.value), &wide_words(rhs.value));
+            V::from_u64(lo) | (V::from_u64(hi) << u64::BITS)
+        } else {
+            Gf2mField_::<V>::mul_raw(
+                self.value,
+                rhs.value,
+                self.params.m,
+                self.params.primitive_poly,
+            )
+        };
 
         Gf2mElement_ {
             value: result,
             params: Arc::clone(&self.params),
         }
     }
+}
+
+#[inline]
+fn wide_words<V: UintExt>(value: V) -> [u64; 2] {
+    [
+        value.as_u64_truncated(),
+        (value >> u64::BITS).as_u64_truncated(),
+    ]
 }
 
 impl<V: UintExt> Mul for Gf2mElement_<V> {
