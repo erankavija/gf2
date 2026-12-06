@@ -7,6 +7,7 @@ jit itself never runs.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -327,6 +328,8 @@ class LeanRepository:
     """A scratch repository whose committed extraction the real
     `scripts/verify-lean.sh` checks with stand-in Charon and Aeneas.
 
+    The extracted crates and the scripts the check runs are those the
+    `*_MANIFEST` and `scripts/` assignments of `verify-lean.sh` name.
     gf2-core depends on gf2-kernels-simd, which the extraction script names
     nowhere, and gf2-algebra on gf2-core. `other/` lies outside every input.
     """
@@ -347,23 +350,24 @@ class LeanRepository:
         h.git("init", "-q", "--initial-branch=main")
         with open(VERIFY_LEAN) as f:
             verify = f.read()
-        h.commit({
+        files = {
             "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
             ".gitignore": "/target/\n",
             "crates/gf2-kernels-simd/Cargo.toml": manifest("gf2-kernels-simd"),
             "crates/gf2-kernels-simd/src/lib.rs": "// kernels\n",
-            "crates/gf2-core/Cargo.toml": manifest("gf2-core", "gf2-kernels-simd"),
-            "crates/gf2-core/src/lib.rs": "// core\n",
-            "crates/gf2-algebra/Cargo.toml": manifest("gf2-algebra", "gf2-core"),
-            "crates/gf2-algebra/src/lib.rs": "// algebra\n",
             "scripts/verify-lean.sh": verify,
-            "scripts/fix-aeneas-dupes.py": "",
-            "scripts/fix-aeneas-gf2algebra.py": "",
-            "scripts/lake-build-strict.sh": "#!/bin/sh\necho 'stand-in lake build'\n",
             "proofs/Gf2Core/FunsExternal.lean": "-- hand-maintained\n",
             "proofs/Gf2Algebra/FunsExternal.lean": "",
             "other/x": "x\n",
-        })
+        }
+        dependencies = {"gf2-core": ("gf2-kernels-simd",), "gf2-algebra": ("gf2-core",)}
+        for crate in re.findall(r'^[A-Z_]+_MANIFEST="crates/([^/"]+)/Cargo.toml"$', verify, re.M):
+            files[f"crates/{crate}/Cargo.toml"] = manifest(crate, *dependencies.get(crate, ()))
+            files[f"crates/{crate}/src/lib.rs"] = f"// {crate}\n"
+        for script in re.findall(r'^[A-Z_]+="(scripts/[^"]+)"$', verify, re.M):
+            files[script] = ""
+        files["scripts/lake-build-strict.sh"] = "#!/bin/sh\necho 'stand-in lake build'\n"
+        h.commit(files)
         for script in ("verify-lean.sh", "lake-build-strict.sh"):
             os.chmod(os.path.join(h.repo, "scripts", script), 0o755)
         self.regenerate()
