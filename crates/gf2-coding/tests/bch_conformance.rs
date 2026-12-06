@@ -203,6 +203,9 @@ where
         Punctured::new(mother.clone(), removed.iter().copied()).expect("a valid coordinate set");
     let punctured_messages = basis_messages(&punctured);
     encoder_and_generator_cases(&punctured, &punctured_messages);
+    conformance::parity_check_matrix_contract(&punctured);
+    conformance::generator_parity_orthogonality(&punctured);
+    parity_check_has_full_row_rank(&punctured);
 
     let extended = Extended::new(mother.clone()).expect("a mother code extends");
     encoder_and_generator_cases(&extended, messages);
@@ -741,6 +744,9 @@ fn packed_binary_codes_hold_the_word_boundary_layout() {
             .expect("a valid coordinate set");
         assert_eq!(punctured.n(), length, "puncturing reaches length {length}");
         assert_packed_layout(&punctured, &mut rng);
+        conformance::parity_check_matrix_contract(&punctured);
+        conformance::generator_parity_orthogonality(&punctured);
+        parity_check_has_full_row_rank(&punctured);
 
         // The extension of a length `length - 1` code is a length `length`
         // packed code built by the third transformation.

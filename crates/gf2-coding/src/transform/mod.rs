@@ -1273,23 +1273,7 @@ where
 
         match &self.data {
             ShortenedData::RankDerived { generator } => {
-                let zero = self.symbol_zero();
-                let one = zero.one_like();
-                let free_columns = (0..self.n())
-                    .filter(|column| self.information_set.binary_search(column).is_err());
-                for (row, free_column) in free_columns.enumerate() {
-                    for column in 0..self.n() {
-                        let value = if column == free_column {
-                            one.clone()
-                        } else {
-                            match self.information_set.binary_search(&column) {
-                                Ok(pivot) => -generator.get(pivot, free_column),
-                                Err(_) => zero.zero_like(),
-                            }
-                        };
-                        out.set(row, column, value)?;
-                    }
-                }
+                write_rref_dual(generator, &self.information_set, &self.symbol_zero(), out)?;
             }
             ShortenedData::SystematicRestriction { .. } => {
                 let mut mother_check = Self::ParityCheckMatrix::zeroed(
@@ -1615,6 +1599,51 @@ where
     }
 }
 
+/// Provides a full-row-rank parity-check matrix for the punctured code.
+///
+/// Each non-pivot column of the stored RREF generator contributes one row,
+/// with a one at that column and the negated generator entries at the pivot
+/// columns. The resulting matrix spans the dual of the punctured code.
+impl<C> ParityCheckMatrixAccess for Punctured<C>
+where
+    C: BlockCode + GeneratorMatrixAccess,
+{
+    type ParityCheckMatrix = C::GeneratorMatrix;
+
+    fn parity_check_rows(&self) -> usize {
+        self.redundancy()
+    }
+
+    /// Writes the `parity_check_rows() × n()` check matrix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodeError::ShapeMismatch`] when `out` has the wrong shape,
+    /// and propagates errors from writing matrix cells.
+    ///
+    /// # Complexity
+    ///
+    /// O((`n - k`) `· n`) matrix writes.
+    fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
+        let rows = self.parity_check_rows();
+        if out.rows() != rows || out.cols() != self.n() {
+            return Err(CodeError::ShapeMismatch {
+                expected_rows: rows,
+                expected_cols: self.n(),
+                actual_rows: out.rows(),
+                actual_cols: out.cols(),
+            });
+        }
+
+        write_rref_dual(
+            &self.generator,
+            &self.information_set,
+            &self.symbol_zero(),
+            out,
+        )
+    }
+}
+
 /// Builds a shortened code, selecting its [`ShortenedDerivation`].
 ///
 /// The selection reads the mother's parameters and systematic reports only,
@@ -1861,6 +1890,46 @@ where
     }
 
     reduce_to_rref_basis(candidate, zero)
+}
+
+/// Writes the dual basis of an RREF generator into a caller-shaped matrix.
+fn write_rref_dual<F, M>(
+    generator: &FieldMatrix<F>,
+    information_set: &[usize],
+    zero: &F,
+    out: &mut M,
+) -> Result<(), CodeError>
+where
+    F: FieldIdentity + FiniteField,
+    M: SymbolMatrix<F>,
+{
+    let one = zero.one_like();
+    let zero = zero.zero_like();
+    let mut row = 0;
+    let mut pivot_cursor = 0;
+
+    for free_column in 0..generator.cols() {
+        if information_set.get(pivot_cursor) == Some(&free_column) {
+            pivot_cursor += 1;
+            continue;
+        }
+
+        let mut row_pivot_cursor = 0;
+        for column in 0..generator.cols() {
+            let value = if column == free_column {
+                one.clone()
+            } else if information_set.get(row_pivot_cursor) == Some(&column) {
+                let value = -generator.get(row_pivot_cursor, free_column);
+                row_pivot_cursor += 1;
+                value
+            } else {
+                zero.zero_like()
+            };
+            out.set(row, column, value)?;
+        }
+        row += 1;
+    }
+    Ok(())
 }
 
 fn identity_basis<F>(dimension: usize, zero: &F) -> Vec<FieldVec<F>>
