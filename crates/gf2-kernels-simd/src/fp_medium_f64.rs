@@ -197,13 +197,73 @@ pub fn max_exact_digit_width(k: usize) -> Option<u32> {
     (width > 0).then_some(width)
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PackedGemm {
+    shape: [usize; 3],
+    tile: ExactTile,
+    group: usize,
+}
+
+impl PackedGemm {
+    fn detect(shape: [usize; 3], tile: ExactTile, group: usize, channels: usize) -> Option<Self> {
+        let [m, k, n] = shape;
+        if shape.contains(&0) || group == 0 {
+            return None;
+        }
+        let (mr, nr) = tile.shape();
+        for (rows, lanes, forms) in [(m, mr, 1), (n, nr, channels)] {
+            let packed = rows
+                .checked_next_multiple_of(lanes)?
+                .checked_mul(k)?
+                .checked_mul(forms)?;
+            std::alloc::Layout::array::<f64>(packed).ok()?;
+        }
+        std::alloc::Layout::array::<f64>(m.checked_mul(n)?).ok()?;
+        detect()?;
+        Some(Self {
+            shape,
+            tile,
+            group: group.min(n.div_ceil(nr)),
+        })
+    }
+
+    fn check_lengths(self, a: usize, bt: usize, out: usize) {
+        let [m, k, n] = self.shape;
+        assert_eq!(a, m * k, "exact_gemm: a shape");
+        assert_eq!(bt, n * k, "exact_gemm: bt shape");
+        assert_eq!(out, m * n, "exact_gemm: out shape");
+    }
+}
+
+/// Each panel holds one k-major slice per projected form, including zero edge lanes.
+fn pack<T, const FORMS: usize>(
+    src: &[T],
+    k: usize,
+    lanes: usize,
+    project: impl Fn(&T) -> [f64; FORMS],
+) -> Vec<f64> {
+    let stride = lanes * k;
+    let mut packed = vec![0.; src.len().div_ceil(stride) * stride * FORMS];
+    for (panel, dst) in src
+        .chunks(stride)
+        .zip(packed.chunks_exact_mut(stride * FORMS))
+    {
+        for (j, row) in panel.chunks_exact(k).enumerate() {
+            for (t, x) in row.iter().enumerate() {
+                for (d, value) in project(x).into_iter().enumerate() {
+                    dst[d * stride + t * lanes + j] = value;
+                }
+            }
+        }
+    }
+    packed
+}
+
 /// A detected single-threaded kernel for a bounded signed matrix product.
 #[derive(Clone, Copy, Debug)]
 pub struct ExactGemm {
-    shape: [usize; 3],
+    packed: PackedGemm,
     width: u32,
-    tile: ExactTile,
-    group: usize,
 }
 
 impl ExactGemm {
@@ -211,22 +271,12 @@ impl ExactGemm {
     /// for unavailable AVX2/FMA, unrepresentable extents, a zero panel group,
     /// or a width outside the exact region of [`max_exact_digit_width`].
     pub fn detect(shape: [usize; 3], width: u32, tile: ExactTile, group: usize) -> Option<Self> {
-        let [m, k, n] = shape;
-        if m == 0 || n == 0 || group == 0 || !(1..=max_exact_digit_width(k)?).contains(&width) {
+        if !(1..=max_exact_digit_width(shape[1])?).contains(&width) {
             return None;
         }
-        let (mr, nr) = tile.shape();
-        for (rows, lanes) in [(m, mr), (n, nr)] {
-            let packed = rows.checked_next_multiple_of(lanes)?.checked_mul(k)?;
-            std::alloc::Layout::array::<f64>(packed).ok()?;
-        }
-        std::alloc::Layout::array::<f64>(m.checked_mul(n)?).ok()?;
-        detect()?;
         Some(Self {
-            shape,
+            packed: PackedGemm::detect(shape, tile, group, 1)?,
             width,
-            tile,
-            group: group.min(n.div_ceil(nr)),
         })
     }
 
@@ -243,50 +293,107 @@ impl ExactGemm {
     ///
     /// Panics for mismatched slice lengths or a form of magnitude above 2^s.
     pub fn product<T>(self, a: &[T], bt: &[T], form: impl Fn(&T) -> i32, out: &mut [f64]) {
-        let [m, k, n] = self.shape;
-        assert_eq!(a.len(), m * k, "exact_gemm: a shape");
-        assert_eq!(bt.len(), n * k, "exact_gemm: bt shape");
-        assert_eq!(out.len(), m * n, "exact_gemm: out shape");
-        let (mr, nr) = self.tile.shape();
-        let pack = |src: &[T], lanes: usize| {
-            let stride = lanes * k;
-            let mut packed = vec![0.; src.len().div_ceil(stride) * stride];
-            for (panel, dst) in src.chunks(stride).zip(packed.chunks_exact_mut(stride)) {
-                for (j, row) in panel.chunks_exact(k).enumerate() {
-                    for (x, step) in row.iter().zip(dst.chunks_exact_mut(lanes)) {
-                        let value = form(x);
-                        assert!(
-                            value.unsigned_abs() <= 1 << self.width,
-                            "exact_gemm: digit magnitude"
-                        );
-                        step[j] = f64::from(value);
-                    }
-                }
-            }
-            packed
+        let packed = self.packed;
+        packed.check_lengths(a.len(), bt.len(), out.len());
+        let k = packed.shape[1];
+        let (mr, nr) = packed.tile.shape();
+        let project = |x: &T| {
+            let value = form(x);
+            assert!(
+                value.unsigned_abs() <= 1 << self.width,
+                "exact_gemm: digit magnitude"
+            );
+            [f64::from(value)]
         };
-        let a = pack(a, mr);
-        let bt = pack(bt, nr);
+        let a = pack(a, k, mr, project);
+        let bt = pack(bt, k, nr, project);
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         // SAFETY: detect checked the ISA and padded extents. Each allocation
         // holds all interleaved panels including the ragged edges. The shape
         // check bounds every live output store.
         unsafe {
             use crate::x86::fp_medium_f64::signed_product;
-            match self.tile {
+            match packed.tile {
                 ExactTile::FourByTwelve => {
-                    signed_product::<4, 3>(&a, &bt, self.shape, self.group, out)
+                    signed_product::<4, 3>(&a, &bt, packed.shape, packed.group, out)
                 }
                 ExactTile::OneByFour => {
-                    signed_product::<1, 1>(&a, &bt, self.shape, self.group, out)
+                    signed_product::<1, 1>(&a, &bt, packed.shape, packed.group, out)
                 }
             }
         }
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         unreachable!(
             "exact GEMM requires AVX2 and FMA: {:?}",
-            (a.len(), bt.len(), self.group)
+            (a.len(), bt.len(), packed.group)
         );
+    }
+}
+
+/// Packed exact i32 GEMM with two balanced base-2^16 digits on the right.
+#[derive(Clone, Copy, Debug)]
+pub struct SplitI32Gemm(PackedGemm);
+
+impl SplitI32Gemm {
+    // |a| ≤ 2^31 and |digit| ≤ 2^15, so each product has at most this magnitude.
+    const PRODUCT_BITS: u32 = i32::BITS - 1 + i16::BITS - 1;
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub(crate) const DEPTH: usize = 1 << (f64::MANTISSA_DIGITS - Self::PRODUCT_BITS);
+
+    /// Selects AVX2/FMA for nonempty, representable packed extents and a positive
+    /// panel group when both signed digit sums fit in i64 (`k · 2^46 < 2^63`).
+    pub fn detect(shape: [usize; 3], tile: ExactTile, group: usize) -> Option<Self> {
+        if shape[1] as u128 > (i64::MAX as u128 >> Self::PRODUCT_BITS) {
+            return None;
+        }
+        PackedGemm::detect(shape, tile, group, 2).map(Self)
+    }
+
+    /// Multiplies projected i32 words in row-major A and transposed B. Calls
+    /// `finish` on each exact signed dot and writes its result into row-major output.
+    /// Each operand is packed once, with O(k(m+n)) scratch and O(mkn) work.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a slice length disagrees with the detected shape.
+    pub fn product<T, U>(
+        self,
+        a: &[T],
+        bt: &[T],
+        word: impl Fn(&T) -> i32,
+        finish: impl Fn(i128) -> U,
+        out: &mut [U],
+    ) {
+        let packed = self.0;
+        packed.check_lengths(a.len(), bt.len(), out.len());
+        let k = packed.shape[1];
+        let (mr, nr) = packed.tile.shape();
+        let left = pack(a, k, mr, |x| [f64::from(word(x))]);
+        let right = pack(bt, k, nr, |x| {
+            let w = word(x);
+            let lo = w as i16;
+            let hi = (i64::from(w) - i64::from(lo)) >> i16::BITS;
+            [f64::from(lo), hi as f64]
+        });
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        // SAFETY: detection checks AVX2/FMA and the packed extents for both
+        // B channels. Packing pads every tile and check_lengths bounds the output.
+        unsafe {
+            use crate::x86::fp_medium_f64::split_product;
+            match packed.tile {
+                ExactTile::FourByTwelve => {
+                    split_product::<4, 3, _>(&left, &right, packed.shape, packed.group, finish, out)
+                }
+                ExactTile::OneByFour => {
+                    split_product::<1, 1, _>(&left, &right, packed.shape, packed.group, finish, out)
+                }
+            }
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            let _ = (left, right, finish);
+            unreachable!("split GEMM requires AVX2 and FMA");
+        }
     }
 }
 
@@ -355,6 +462,37 @@ mod tests {
                                 } as f64
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn split_tiles_match_integer_dots_at_chunk_and_panel_edges() {
+        let words = [i32::MIN, i32::MAX, -32769, -32768, 32767, 32768, 0];
+        for tile in [ExactTile::FourByTwelve, ExactTile::OneByFour] {
+            let (mr, nr) = tile.shape();
+            for k in [1, 63, 64, 65, 127, 128, 129, 256, 257] {
+                let [m, n] = [mr + 1, 2 * nr + 1];
+                let Some(plan) = SplitI32Gemm::detect([m, k, n], tile, 2) else {
+                    assert!(detect().is_none());
+                    continue;
+                };
+                let a: Vec<_> = (0..m * k).map(|i| words[i / k % words.len()]).collect();
+                let b: Vec<_> = (0..n * k)
+                    .map(|i| words[(i / k + i % k) % words.len()])
+                    .collect();
+                let mut out = vec![0i128; m * n];
+                plan.product(&a, &b, |&x| x, |x| x, &mut out);
+                for (i, row) in out.chunks_exact(n).enumerate() {
+                    for (j, &dot) in row.iter().enumerate() {
+                        assert_eq!(
+                            dot,
+                            (0..k)
+                                .map(|t| i128::from(a[i * k + t]) * i128::from(b[j * k + t]))
+                                .sum::<i128>()
+                        );
                     }
                 }
             }

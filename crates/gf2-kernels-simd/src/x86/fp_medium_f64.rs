@@ -365,6 +365,68 @@ pub(crate) unsafe fn signed_product<const ROWS: usize, const VECS: usize>(
     }
 }
 
+/// # Safety
+///
+/// Requires AVX2/FMA, ROWS ≤ 4, a positive group, and complete k-major
+/// padded panels of ROWS and 4·VECS lanes. Each B panel stores both digit
+/// channels consecutively. Packed A contains i32 words and B contains exact
+/// integer digits of magnitude ≤ 2^15, with k·2^46 ≤ i64::MAX.
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn split_product<const ROWS: usize, const VECS: usize, T>(
+    a: &[f64],
+    b: &[f64],
+    [m, k, n]: [usize; 3],
+    group: usize,
+    finish: impl Fn(i128) -> T,
+    out: &mut [T],
+) {
+    use crate::fp_medium_f64::SplitI32Gemm;
+    let cols = 4 * VECS;
+    let stride = k * cols;
+    let panels = n.div_ceil(cols);
+    for start in (0..panels).step_by(group) {
+        for (i, left) in a.chunks_exact(k * ROWS).enumerate() {
+            for j in start..start.saturating_add(group).min(panels) {
+                let mut sums = [[[[0i64; 4]; VECS]; ROWS]; 2];
+                let panel = &b[j * 2 * stride..][..2 * stride];
+                for (sum, right) in sums.iter_mut().zip(panel.chunks_exact(stride)) {
+                    for t in (0..k).step_by(SplitI32Gemm::DEPTH) {
+                        let mut acc = [[_mm256_setzero_pd(); VECS]; M_R];
+                        accumulate::<ROWS, ROWS, VECS>(
+                            left,
+                            right,
+                            t..(t + SplitI32Gemm::DEPTH).min(k),
+                            &mut acc,
+                        );
+                        for (row, dots) in sum.iter_mut().zip(acc) {
+                            for (lanes, dot) in row.iter_mut().zip(dots) {
+                                let mut values = [0.; 4];
+                                _mm256_storeu_pd(values.as_mut_ptr(), dot);
+                                for (dst, x) in lanes.iter_mut().zip(values) {
+                                    // Each partial is an exact integer of magnitude ≤ 2^53.
+                                    *dst += x.to_int_unchecked::<i64>();
+                                }
+                            }
+                        }
+                    }
+                }
+                let [low, high] = &sums;
+                for r in 0..(m - i * ROWS).min(ROWS) {
+                    let offset = (i * ROWS + r) * n + j * cols;
+                    let live = (n - j * cols).min(cols);
+                    for ((dst, &lo), &hi) in out[offset..offset + live]
+                        .iter_mut()
+                        .zip(low[r].as_flattened())
+                        .zip(high[r].as_flattened())
+                    {
+                        *dst = finish(i128::from(lo) + (i128::from(hi) << i16::BITS));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Vectorised f64 Barrett reduction on a single 4-lane ymm.
 ///
 /// Computes `r = x - p · round(x · (1/p))` followed by a single

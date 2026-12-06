@@ -2145,7 +2145,8 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 /// `GoldilocksFp` has its own canonical carrier. The small and medium windows
 /// use compile-time bounds. For full-length Montgomery digit products, `D = ceil(bit_length(P−1)/s)`
 /// and `k · 2^(2s) ≤ 2^53`. One through four digits take one, three, six
-/// and ten exact products. Centered inner chunks report `Digits(1)`.
+/// and ten exact products. Centered inner chunks report `Digits(1)`. Splitting only
+/// the right operand reports `Digits(2)` for its two channels.
 /// AVX2/FMA, a full register tile and the private
 /// L2 footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
 /// Without a vector byte kernel, the register-block override defers to the
