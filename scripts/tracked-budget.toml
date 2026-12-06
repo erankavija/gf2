@@ -112,6 +112,10 @@ reason = "expected compiler diagnostics of the trybuild tests"
 path = "experiments/aff3ct-ldpc-gaps/tuning-profiles/gf2-c62356d2-20261109t233411z-3067230.json"
 reason = "measured coding profile the tuned arm installs; owner ruling 2026-11-14 keeps it as gf2's counterpart to the reference's fastest configuration"
 
+[[exception]]
+path = "experiments/aff3ct-ldpc-gaps/tuning-profiles/qc-route-candidate.json"
+reason = "candidate selectors measured in the c62356d2 campaign that the candidate arm installs; owner ruling 2026-11-17 keeps it with the tuned arm"
+
 # Frozen protocol addenda of the tuning campaigns state the resolution values
 # their pre-registered decision rules use; tests pin each by digest. Decision
 # records under committed-evidence-budget; steward ruling 2026-11-12.
