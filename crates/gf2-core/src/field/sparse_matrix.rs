@@ -446,8 +446,9 @@ pub(crate) mod log_products {
             {
                 let witness = &self.values[0];
                 let lanes = PackedLanes::new(witness.extension_degree());
-                let presentation = codec.presentation();
-                if presentation.layout() == CoordinateLayout::FixedPrimeQuotient {
+                if F::zero_hint().is_some()
+                    || codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient
+                {
                     let decode = |sum| codec.fixed_element(sum, lanes);
                     #[cfg(test)]
                     MATVEC_COORDINATES.set(Some(MatvecCoordinates::Fixed));
@@ -855,8 +856,8 @@ pub(crate) mod log_products {
             {
                 install_selectors(usize::MAX, true, true);
                 assert_route(ConstGf125::one(), Some(Fixed));
-                assert_route(ConstGf81::one(), Some(General));
-                assert_route(Gf9::one(), Some(General));
+                assert_route(ConstGf81::one(), Some(Fixed));
+                assert_route(Gf9::one(), Some(Fixed));
                 assert_route(Fp::<3>::one(), None);
                 let binary = crate::gf2m::Gf2mField::gf256();
                 assert_route(binary.one(), None);
@@ -1372,7 +1373,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// O(nnz) multiply-adds. Eligible small extensions cache one log per
     /// stored entry on the first product and encode the input on each call.
-    /// Static prime-base quotients can use fixed coordinates, controlled by
+    /// Fields whose type fixes their presentation can use fixed coordinates, controlled by
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates).
     /// The cache holds one `u16` per stored entry (2·nnz bytes) and shares,
     /// per field of order q, a `u16` log table and a doubled `u64` power
@@ -1397,7 +1398,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             self.cols
         );
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::sparse(
+        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
             self.nnz(),
             self.nnz().saturating_add(self.rows).saturating_add(x.len()),
         )) {
@@ -1502,7 +1503,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::sparse(
+        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
             self.nnz().saturating_mul(b.cols()),
             self.nnz()
                 .saturating_add(b.rows().saturating_add(self.rows).saturating_mul(b.cols())),
@@ -1642,7 +1643,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_sparse_matmul_route).
     pub fn matmul(&self, other: &Self) -> Self {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::sparse(
+        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
             self.nnz().saturating_mul(other.nnz()) / other.rows.max(1),
             self.nnz().saturating_add(other.nnz()),
         )) {
@@ -1771,7 +1772,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// Worst-case `O(rows · cols · min(rows, cols))` field operations.
     pub fn rref(&self) -> Self {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::sparse(
+        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
             self.nnz().saturating_mul(self.rows.min(self.cols)),
             self.nnz().saturating_mul(2),
         )) {

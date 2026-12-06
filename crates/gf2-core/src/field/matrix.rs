@@ -2024,7 +2024,9 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// transpose of `B`. Byte-lane base products pack `B` directly into transposed bytes.
 pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
     #[cfg(not(verify_lean))]
-    if let Some(plan) = F::flat_presentation(FlatShape::gemm(a.rows(), a.cols(), b.cols())) {
+    if let Some(FlatPresentation(plan)) =
+        F::flat_presentation(FlatShape::gemm(a.rows(), a.cols(), b.cols()))
+    {
         let a = a.map_entries(|v| plan.enter(v));
         let b = b.map_entries(|v| plan.enter(v));
         return gemm_native(&a, &b).map_entries(|v| plan.leave(v));

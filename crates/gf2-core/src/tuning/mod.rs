@@ -1878,7 +1878,7 @@ pub struct ExtensionFieldSelectors {
     fixed_sparse_matvec_coordinates: bool,
     fixed_sparse_matmat_decode: bool,
     sparse_convolution: bool,
-    tower_flat_route: TowerFlatRoute,
+    pub(crate) tower_flat_route: TowerFlatRoute,
     sparse_matmul_route: SparseMatmulRoute,
 }
 
@@ -1888,11 +1888,6 @@ impl ExtensionFieldSelectors {
     pub fn with_tower_flat_route(mut self, route: TowerFlatRoute) -> Self {
         self.tower_flat_route = route;
         self
-    }
-
-    /// The tower presentation policy.
-    pub fn tower_flat_route(&self) -> TowerFlatRoute {
-        self.tower_flat_route
     }
 
     /// Enables automatic fixed-coordinate conversion in forward sparse

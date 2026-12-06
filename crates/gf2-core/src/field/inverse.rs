@@ -3,7 +3,7 @@
 //! triangular kernels (`@/citation/DumasPernet2012` §2.3, Table 2).
 
 #[cfg(not(verify_lean))]
-use super::{FlatPresentation, FlatShape};
+use super::FlatPresentation;
 #[cfg(any(test, feature = "test-support"))]
 use crate::field::matrix::QuietObservations;
 use crate::field::matrix::{FieldMatrix, SchurProduct, UnitDiag, UpdateWorkspace};
@@ -118,11 +118,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Panics if the matrix is not square.
     pub fn inv(&self) -> Option<Self> {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::elimination(
-            self.rows(),
-            self.cols(),
-            self.rows().saturating_mul(self.cols()),
-        )) {
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.as_data_slice().len()) {
             return self
                 .map_entries(|v| plan.enter(v))
                 .inv_native()
@@ -143,11 +139,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Panics if the matrix is not square or `b.len() != self.rows()`.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::elimination(
-            self.rows(),
-            self.cols(),
-            b.len().saturating_add(self.cols()),
-        )) {
+        if let Some(FlatPresentation(plan)) =
+            self.flat_elimination(b.len().saturating_add(self.cols()))
+        {
             return self
                 .map_entries(|v| plan.enter(v))
                 .solve_with_product(&plan.enter(b.as_slice()).into(), SchurProduct::Fused)

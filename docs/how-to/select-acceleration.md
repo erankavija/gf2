@@ -131,8 +131,14 @@ field names.
 | Packed log-table capacity and the panel product limit for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes`, `with_max_panel_base_products` | `extension_field.log_table_bytes`, `extension_field.max_panel_base_products` |
 | Packed polynomial convolution for forward sparse matvec and matmat | `ExtensionFieldSelectors::with_sparse_convolution` | `extension_field.sparse_convolution` |
 | Fixed-coordinate encoding for sparse matvec and fixed decoding for sparse matmat | `ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates`, `with_fixed_sparse_matmat_decode` | `extension_field.fixed_sparse_matvec_coordinates`, `extension_field.fixed_sparse_matmat_decode` |
+| Tower matrix presentation | `ExtensionFieldSelectors::with_tower_flat_route` | `extension_field.tower_flat_route` |
 | Sparse-times-sparse product route | `ExtensionFieldSelectors::with_sparse_matmul_route` | `extension_field.sparse_matmul_route` |
 | Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
+
+A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
+`TowerFlatRoute::Auto` (0) weighs the basis change against panel work at the
+prime kernel’s lane width or sparse products at the available table budget.
+`Native` (1) and `Flat` (2) override that choice for configured towers.
 
 Set `log_table_bytes` to one byte to disable log-table admission, or to
 zero to use private L2. Set `max_panel_base_products` to zero to prefer a

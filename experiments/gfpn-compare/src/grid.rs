@@ -3,7 +3,10 @@
 use std::sync::LazyLock;
 
 use gf2_core::field::panel_gemm::PanelCarrier;
-use gf2_core::field::{prove_irreducible, ConstExt, ConstField, FieldIdentity, FieldPoly};
+use gf2_core::field::{
+    prove_irreducible, ConstExt, ConstField, FieldIdentity, FieldPoly, FiniteField,
+    FlatPresentation, FlatShape,
+};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
 use serde::{Deserialize, Serialize};
@@ -132,8 +135,8 @@ impl<const P: u64, const A: u64, C: ConstQuotientConfig<6, BaseField = Fp<P>>> E
     for TowerQuadratic<P, A, C>
 {
     fn quadratic_flat(
-        shape: gf2_core::field::FlatShape,
-    ) -> Option<impl gf2_core::field::FlatPresentation<QuadraticExt<Self>>> {
+        shape: FlatShape,
+    ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
         ConstQuotient::<6, C>::for_tower(
             shape,
             QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one()),

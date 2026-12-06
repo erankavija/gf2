@@ -61,7 +61,7 @@ use crate::field::extension::{
 };
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
 #[cfg(not(verify_lean))]
-use crate::field::panel_gemm::PanelCarrier;
+use crate::field::{panel_gemm::PanelCarrier, FlatPresentation, FlatShape};
 use crate::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
 
 struct QuotientParams<F: FieldIdentity> {
@@ -1207,17 +1207,15 @@ pub trait ConstQuotientConfig<const R: usize>: 'static {
     /// The base field $B$, itself a compile-time carrier with an identity.
     type BaseField: ConstField + FieldIdentity;
 
-    /// Names this tower's compiled carrier by forwarding the shape and its
-    /// power-basis generator to [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
-    /// The default keeps matrix operations in tower coordinates.
+    /// Supplies a compiled presentation via [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
     #[cfg(not(verify_lean))]
     fn quotient_flat(
-        _: crate::field::FlatShape,
-    ) -> Option<impl crate::field::FlatPresentation<crate::gfpn::ConstQuotient<R, Self>>>
+        _: FlatShape,
+    ) -> Option<FlatPresentation<ConstQuotient<R, Self>, impl FiniteField>>
     where
         Self: Sized,
     {
-        None::<std::convert::Infallible>
+        None::<FlatPresentation<_, Self::BaseField>>
     }
 
     /// The low modulus coefficients $f_0, \ldots, f_{R-1}$, constant first.
@@ -1793,11 +1791,8 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     type Characteristic = u64;
     type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
 
-    /// Selects a compiled flat presentation for a matrix operation on this carrier.
     #[cfg(not(verify_lean))]
-    fn flat_presentation(
-        shape: crate::field::FlatShape,
-    ) -> Option<impl crate::field::FlatPresentation<Self>> {
+    fn flat_presentation(shape: FlatShape) -> Option<FlatPresentation<Self, impl FiniteField>> {
         C::quotient_flat(shape)
     }
 

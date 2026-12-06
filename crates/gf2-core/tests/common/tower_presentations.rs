@@ -1,10 +1,16 @@
 use super::{ConstQuotientConfig, CubicExt, ExtConfig, Fp, QuadraticExt};
-use gf2_core::field::{ConstField, FlatPresentation, FlatShape};
+use gf2_core::field::{ConstField, FiniteField, FlatPresentation, FlatShape};
 use gf2_core::gfpn::ConstQuotient;
 
 #[cfg(test)]
 thread_local! {
     pub(super) static SELECTIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) };
+}
+
+#[cfg(test)]
+fn record_selection(flat: bool) {
+    let (calls, selected) = SELECTIONS.get();
+    SELECTIONS.set((calls + 1, selected + usize::from(flat)));
 }
 
 pub(super) struct CubicBase<const P: u64, const A: u64>;
@@ -14,14 +20,13 @@ impl<const P: u64, const A: u64> ExtConfig for CubicBase<P, A> {
 }
 pub(super) struct QuadraticOverCubic<const P: u64, const A: u64>;
 impl<const P: u64, const A: u64> ExtConfig for QuadraticOverCubic<P, A> {
-    fn quadratic_flat(shape: FlatShape) -> Option<impl FlatPresentation<QuadraticExt<Self>>> {
+    fn quadratic_flat(
+        shape: FlatShape,
+    ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
         let generator = QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one());
         let plan = ConstQuotient::<6, Flat6<P, A>>::for_tower(shape, generator);
         #[cfg(test)]
-        SELECTIONS.with(|count| {
-            let (calls, flat) = count.get();
-            count.set((calls + 1, flat + usize::from(plan.is_some())));
-        });
+        record_selection(plan.is_some());
         plan
     }
     type BaseField = CubicExt<CubicBase<P, A>>;
@@ -46,8 +51,13 @@ impl ExtConfig for Base5 {
 pub(super) type Y = QuadraticExt<Base5>;
 pub(super) struct Outer5;
 impl ConstQuotientConfig<2> for Outer5 {
-    fn quotient_flat(shape: FlatShape) -> Option<impl FlatPresentation<ConstQuotient<2, Self>>> {
-        ConstQuotient::<4, Flat5>::for_tower(shape, ConstQuotient::indeterminate())
+    fn quotient_flat(
+        shape: FlatShape,
+    ) -> Option<FlatPresentation<ConstQuotient<2, Self>, impl FiniteField>> {
+        let plan = ConstQuotient::<4, Flat5>::for_tower(shape, ConstQuotient::indeterminate());
+        #[cfg(test)]
+        record_selection(plan.is_some());
+        plan
     }
     type BaseField = Y;
     const MODULUS: [Y; 2] = [

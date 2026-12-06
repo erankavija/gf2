@@ -6,7 +6,7 @@ use super::matrix::{SchurProduct, UpdateBuffers, UpdateWorkspace};
 use super::panel_gemm::WorkspacePart;
 use crate::alg::rref::Rref;
 #[cfg(not(verify_lean))]
-use super::{FlatPresentation, FlatShape};
+use super::FlatPresentation;
 use crate::field::matrix::{
     gemm_sub_into_view, FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations,
 };
@@ -1026,13 +1026,11 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Costs `O(m · n · min(m, n))` field operations for an `m × n` matrix.
     pub fn ple(self) -> Ple<Self> {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::elimination(
-            self.rows(),
-            self.cols(),
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(
             self.rows()
                 .saturating_add(self.cols())
                 .saturating_mul(self.rows().min(self.cols())),
-        )) {
+        ) {
             let flat = self
                 .map_entries(|v| plan.enter(v))
                 .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
@@ -1221,11 +1219,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// triangular solve, where `r = rank(self)`.
     pub fn rref(&self) -> (Self, usize) {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::elimination(
-            self.rows(),
-            self.cols(),
-            self.rows().saturating_mul(self.cols()),
-        )) {
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.as_data_slice().len()) {
             let (r, rank) = self.map_entries(|v| plan.enter(v)).rref_native();
             return (r.map_entries(|v| plan.leave(v)), rank);
         }
@@ -1373,13 +1367,11 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// `r = rank(self)`.
     pub fn rref_with_transform(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::elimination(
-            self.rows(),
-            self.cols(),
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(
             self.rows()
                 .saturating_mul(self.rows())
-                .saturating_add(self.rows().saturating_mul(self.cols())),
-        )) {
+                .saturating_add(self.as_data_slice().len()),
+        ) {
             let (x, r) = self.map_entries(|v| plan.enter(v)).rref_transform_native();
             return (
                 x.map_entries(|v| plan.leave(v)),

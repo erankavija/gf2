@@ -2,6 +2,8 @@
 //! extensions `x² − β` (`QuadraticExt<C>`) and `x³ − β` (`CubicExt<C>`).
 
 use crate::field::ConstField;
+#[cfg(not(verify_lean))]
+use crate::field::{FiniteField, FlatPresentation, FlatShape};
 
 /// Configuration specifying the irreducible polynomial for a field extension.
 ///
@@ -20,30 +22,24 @@ use crate::field::ConstField;
 ///
 /// [`FiniteField`]: crate::field::FiniteField
 pub trait ExtConfig: 'static {
-    /// Names this tower's compiled carrier by forwarding the shape and its
-    /// power-basis generator to [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
-    /// The default keeps matrix operations in tower coordinates.
+    /// Supplies a compiled presentation via [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
     #[cfg(not(verify_lean))]
     fn quadratic_flat(
-        _: crate::field::FlatShape,
-    ) -> Option<impl crate::field::FlatPresentation<crate::gfpn::QuadraticExt<Self>>>
+        _: FlatShape,
+    ) -> Option<FlatPresentation<super::QuadraticExt<Self>, impl FiniteField>>
     where
         Self: Sized,
     {
-        None::<std::convert::Infallible>
+        None::<FlatPresentation<_, Self::BaseField>>
     }
 
-    /// Names this tower's compiled carrier by forwarding the shape and its
-    /// power-basis generator to [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
-    /// The default keeps matrix operations in tower coordinates.
+    /// Supplies a compiled presentation via [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
     #[cfg(not(verify_lean))]
-    fn cubic_flat(
-        _: crate::field::FlatShape,
-    ) -> Option<impl crate::field::FlatPresentation<crate::gfpn::CubicExt<Self>>>
+    fn cubic_flat(_: FlatShape) -> Option<FlatPresentation<super::CubicExt<Self>, impl FiniteField>>
     where
         Self: Sized,
     {
-        None::<std::convert::Infallible>
+        None::<FlatPresentation<_, Self::BaseField>>
     }
 
     /// The base field being extended.

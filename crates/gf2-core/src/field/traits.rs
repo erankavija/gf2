@@ -1,5 +1,7 @@
 //! Trait hierarchy for finite field arithmetic.
 
+#[cfg(not(verify_lean))]
+use super::{FlatPresentation, FlatShape};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
@@ -100,10 +102,8 @@ pub trait FiniteField:
 
     /// Selects a compiled flat presentation for a matrix operation on this carrier.
     #[cfg(not(verify_lean))]
-    fn flat_presentation(
-        _: crate::field::FlatShape,
-    ) -> Option<impl crate::field::FlatPresentation<Self>> {
-        None::<std::convert::Infallible>
+    fn flat_presentation(_: FlatShape) -> Option<FlatPresentation<Self, impl FiniteField>> {
+        None::<FlatPresentation<_, Self>>
     }
 
     /// Resolves the presentation identity and its constant-coefficient-first

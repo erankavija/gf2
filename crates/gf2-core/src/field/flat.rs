@@ -1,7 +1,10 @@
 //! Whole-operation change of basis for compile-time towers.
 
 use super::matrix::FieldMatrix;
-use super::packed_powers::PackedLanes;
+use super::packed_powers::{PackedLanes, PackedPowers};
+use super::panel_gemm::{
+    base_product_count, panel_route, PanelCarrier, PanelRoute, PanelThreshold,
+};
 use super::sparse_matrix::{csr_matvec, SparseFieldMatrix};
 use super::FieldVec;
 use super::{ConstField, FieldId, FiniteField, PresentationCoordinates};
@@ -15,97 +18,108 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 /// Work and conversion volume at a tower operation's outer boundary.
 #[derive(Clone, Copy)]
 pub struct FlatShape {
-    products: usize,
+    work: ProductWork,
     elements: usize,
-    sparse: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ProductWork {
+    Gemm(usize, usize, usize),
+    Elimination(usize),
+    Sparse(usize),
 }
 
 impl FlatShape {
-    pub(crate) fn gemm(m: usize, k: usize, n: usize) -> Self {
+    pub(super) fn gemm(m: usize, k: usize, n: usize) -> Self {
         Self {
-            products: m.saturating_mul(k).saturating_mul(n),
+            work: ProductWork::Gemm(m, k, n),
             elements: m
                 .saturating_mul(k)
                 .saturating_add(k.saturating_mul(n))
                 .saturating_add(m.saturating_mul(n)),
-            sparse: false,
         }
     }
 
-    pub(crate) fn elimination(m: usize, n: usize, output: usize) -> Self {
+    pub(super) fn sparse(products: usize, elements: usize) -> Self {
         Self {
-            products: m.saturating_mul(n).saturating_mul(m.min(n)),
-            elements: m.saturating_mul(n).saturating_add(output),
-            sparse: false,
-        }
-    }
-
-    pub(crate) fn sparse(products: usize, elements: usize) -> Self {
-        Self {
-            products,
+            work: ProductWork::Sparse(products),
             elements,
-            sparse: true,
         }
     }
 
-    fn admits(self, degree: usize, permutation: bool) -> bool {
-        // Panel products amortize maps over the contraction dimension. CSR
-        // scalar products save a degree's worth of recursive coefficient work.
-        let cost = if self.sparse { 1 } else { degree };
-        let cost = if permutation {
-            cost
-        } else {
-            cost.saturating_mul(degree)
+    fn conversion_budget<T: PanelCarrier, F: PanelCarrier>(
+        self,
+        tower: &T,
+        flat: &F,
+        small_order: Option<u32>,
+    ) -> usize {
+        let degree = flat.relative_degree();
+        let square = degree.saturating_mul(degree);
+        let work = match self.work {
+            ProductWork::Gemm(m, k, n) => {
+                let PanelRoute::Panels {
+                    base_products,
+                    concurrent,
+                    ..
+                } = panel_route(flat, m, k, n, PanelThreshold::Structural)
+                else {
+                    return 0;
+                };
+                let volume = m.saturating_mul(k).saturating_mul(n);
+                let lanes = F::Base::gemm_capability(m, k, n).lane_width.max(1);
+                let kernel_work = volume.saturating_mul(base_products) / lanes;
+                if let (
+                    false,
+                    PanelRoute::Panels {
+                        relative_degree,
+                        base_products: outer,
+                        ..
+                    },
+                ) = (
+                    concurrent,
+                    panel_route(tower, m, k, n, PanelThreshold::Structural),
+                ) {
+                    // Serial flattening saves intermediate coefficient gathers and
+                    // only the base GEMMs eliminated by changing the factorization.
+                    let inner = degree / relative_degree;
+                    let saved = outer
+                        .saturating_mul(base_product_count(inner))
+                        .saturating_sub(base_products);
+                    let gather = self.elements.saturating_mul(outer.saturating_mul(inner));
+                    kernel_work.min(gather.saturating_add(volume.saturating_mul(saved) / lanes))
+                } else {
+                    kernel_work
+                }
+            }
+            ProductWork::Elimination(products) => products,
+            ProductWork::Sparse(products)
+                if small_order.is_some_and(|q| {
+                    PackedPowers::bytes(q as usize)
+                        <= tuning::active().extension_field().log_table_bytes()
+                }) =>
+            {
+                products
+            }
+            ProductWork::Sparse(products) => products.saturating_mul(square),
         };
-        let work = if self.sparse {
-            self.products.saturating_mul(degree)
-        } else {
-            self.products
-        };
-        work > self
-            .elements
-            .saturating_mul(cost)
-            .saturating_add(degree.saturating_mul(degree))
+        work.saturating_sub(square) / self.elements.max(1)
     }
 }
 
 /// Cached linear isomorphism between a tower and its compiled power basis.
 /// A permutation costs O(d) coefficient moves per element. A general map
 /// costs O(d²) prime operations at absolute degree d.
-pub trait FlatPresentation<T: FiniteField> {
-    /// Compiled prime-base carrier.
-    type Flat: FiniteField;
-    /// Converts a contiguous batch to flat coefficients.
-    fn enter(&self, values: &[T]) -> Vec<Self::Flat>;
-    /// Converts a contiguous batch to tower coordinates.
-    fn leave(&self, values: &[Self::Flat]) -> Vec<T>;
+pub struct FlatPresentation<T: FiniteField, F: FiniteField>(
+    pub(super) Arc<dyn BasisConversion<T, F>>,
+);
 
-    /// Multiplies CSR rows by a flat RHS, mapping nonzeros in the row reduction.
-    #[doc(hidden)]
-    fn csr_product(
-        &self,
-        matrix: &SparseFieldMatrix<T>,
-        rhs: &[Self::Flat],
-        zero: &Self::Flat,
-    ) -> FieldVec<Self::Flat> {
-        let (rows, cols, values) = matrix.as_raw_parts();
-        csr_matvec(rows, cols, &self.enter(values), rhs, zero, |v| v)
-    }
-}
-
-impl<T: FiniteField> FlatPresentation<T> for std::convert::Infallible {
-    type Flat = T;
-    fn enter(&self, _: &[T]) -> Vec<T> {
-        match *self {}
-    }
-    fn leave(&self, _: &[T]) -> Vec<T> {
-        match *self {}
-    }
+pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
+    fn enter(&self, values: &[T]) -> Vec<F>;
+    fn leave(&self, values: &[F]) -> Vec<T>;
+    fn csr_product(&self, matrix: &SparseFieldMatrix<T>, rhs: &[F], zero: &F) -> FieldVec<F>;
 }
 
 enum LinearMap<const P: u64, const D: usize> {
-    Interleave,
-    Deinterleave,
     Permutation([usize; D]),
     Packed([u64; D]),
     Dense(FieldMatrix<Fp<P>>),
@@ -125,13 +139,7 @@ impl<const P: u64, const D: usize> LinearMap<P, D> {
             .enumerate()
             .all(|(r, &i)| i < D && matrix.row(r).iter().filter(|x| !x.is_zero()).count() == 1)
         {
-            if D.is_multiple_of(2) && indices == std::array::from_fn(Self::interleaved) {
-                Self::Interleave
-            } else if D.is_multiple_of(2) && indices == std::array::from_fn(Self::deinterleaved) {
-                Self::Deinterleave
-            } else {
-                Self::Permutation(indices)
-            }
+            Self::Permutation(indices)
         } else if (2..=64).contains(&D)
             && PackedLanes::new(D).fits(u128::from(P - 1).pow(2).saturating_mul(D as u128))
         {
@@ -142,15 +150,6 @@ impl<const P: u64, const D: usize> LinearMap<P, D> {
         } else {
             Self::Dense(matrix)
         }
-    }
-
-    #[inline]
-    fn interleaved(i: usize) -> usize {
-        (i % 2) * (D / 2) + i / 2
-    }
-
-    fn deinterleaved(i: usize) -> usize {
-        (i % (D / 2)) * 2 + i / (D / 2)
     }
 
     fn packed(cols: &[u64; D], digits: &[Fp<P>; D]) -> [Fp<P>; D] {
@@ -172,20 +171,6 @@ impl<const P: u64, const D: usize> LinearMap<P, D> {
         write: impl Fn([Fp<P>; D]) -> B,
     ) -> Vec<B> {
         match self {
-            Self::Interleave => values
-                .iter()
-                .map(|v| {
-                    let a = read(v);
-                    write(std::array::from_fn(|i| a[Self::interleaved(i)]))
-                })
-                .collect(),
-            Self::Deinterleave => values
-                .iter()
-                .map(|v| {
-                    let a = read(v);
-                    write(std::array::from_fn(|i| a[Self::deinterleaved(i)]))
-                })
-                .collect(),
             Self::Permutation(order) => values
                 .iter()
                 .map(|v| {
@@ -260,20 +245,9 @@ impl<const P: u64, const D: usize> Basis<P, D> {
             modulus: std::array::from_fn(|i| -relation[i]),
         }
     }
-}
 
-struct PowerBasis<T, C, const P: u64, const D: usize> {
-    generator: T,
-    basis: Arc<Basis<P, D>>,
-    carrier: std::marker::PhantomData<C>,
-}
-
-impl<T: ConstField, C, const P: u64, const D: usize> PowerBasis<T, C, P, D> {
-    fn digits(&self) -> impl Fn(&T) -> [Fp<P>; D] + '_ {
-        let codec = self
-            .generator
-            .presentation_coordinates()
-            .expect("eligible tower");
+    fn digits<T: ConstField>(witness: &T) -> impl Fn(&T) -> [Fp<P>; D] + '_ {
+        let codec = witness.presentation_coordinates().expect("eligible tower");
         move |v| {
             let mut digits = [Fp::zero(); D];
             codec
@@ -285,22 +259,17 @@ impl<T: ConstField, C, const P: u64, const D: usize> PowerBasis<T, C, P, D> {
 }
 
 impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, const D: usize>
-    FlatPresentation<T> for PowerBasis<T, C, P, D>
+    BasisConversion<T, ConstQuotient<D, C>> for Basis<P, D>
 {
-    type Flat = ConstQuotient<D, C>;
-
-    fn enter(&self, values: &[T]) -> Vec<Self::Flat> {
-        self.basis
-            .enter
-            .collect(values, self.digits(), ConstQuotient::new)
+    fn enter(&self, values: &[T]) -> Vec<ConstQuotient<D, C>> {
+        self.enter
+            .collect(values, Self::digits(&T::zero()), ConstQuotient::new)
     }
 
-    fn leave(&self, values: &[Self::Flat]) -> Vec<T> {
-        let writer = self
-            .generator
-            .presentation_coordinates()
-            .expect("eligible tower");
-        self.basis.leave.collect(
+    fn leave(&self, values: &[ConstQuotient<D, C>]) -> Vec<T> {
+        let zero = T::zero();
+        let writer = zero.presentation_coordinates().expect("eligible tower");
+        self.leave.collect(
             values,
             |v| *v.coefficients(),
             |digits| {
@@ -314,26 +283,13 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
     fn csr_product(
         &self,
         matrix: &SparseFieldMatrix<T>,
-        rhs: &[Self::Flat],
-        zero: &Self::Flat,
-    ) -> FieldVec<Self::Flat> {
+        rhs: &[ConstQuotient<D, C>],
+        zero: &ConstQuotient<D, C>,
+    ) -> FieldVec<ConstQuotient<D, C>> {
         let (rows, cols, values) = matrix.as_raw_parts();
-        let reader = self.digits();
-        // Select the value reader before the row loop so fixed coefficient
-        // offsets fuse with the wide product.
-        match &self.basis.enter {
-            LinearMap::Interleave => csr_matvec(rows, cols, values, rhs, zero, |v| {
-                let a = reader(v);
-                ConstQuotient::new(std::array::from_fn(|i| {
-                    a[LinearMap::<P, D>::interleaved(i)]
-                }))
-            }),
-            LinearMap::Deinterleave => csr_matvec(rows, cols, values, rhs, zero, |v| {
-                let a = reader(v);
-                ConstQuotient::new(std::array::from_fn(|i| {
-                    a[LinearMap::<P, D>::deinterleaved(i)]
-                }))
-            }),
+        let witness = T::zero();
+        let reader = Self::digits(&witness);
+        match &self.enter {
             LinearMap::Permutation(order) => csr_matvec(rows, cols, values, rhs, zero, |v| {
                 let a = reader(v);
                 ConstQuotient::new(order.map(|i| a[i]))
@@ -359,17 +315,23 @@ where
     /// # Panics
     /// Panics if the generator does not span the tower or its minimal polynomial
     /// differs from this carrier's modulus.
-    pub fn for_tower<T: ConstField>(
+    pub fn for_tower<T: ConstField + PanelCarrier>(
         shape: FlatShape,
         generator: T,
-    ) -> Option<impl FlatPresentation<T, Flat = Self>> {
-        let policy = tuning::active().extension_field().tower_flat_route();
-        if policy == TowerFlatRoute::Native
-            || (policy == TowerFlatRoute::Auto && !shape.admits(D, true))
-        {
+    ) -> Option<FlatPresentation<T, Self>> {
+        let policy = tuning::active().extension_field().tower_flat_route;
+        if policy == TowerFlatRoute::Native {
             return None;
         }
         let codec = generator.presentation_coordinates()?;
+        let budget = if policy == TowerFlatRoute::Auto {
+            shape.conversion_budget(&generator, &Self::zero(), codec.small_order())
+        } else {
+            usize::MAX
+        };
+        if budget < D {
+            return None;
+        }
         assert_eq!((codec.characteristic(), codec.degree()), (P, D));
         let basis = Basis::<P, D>::cached(generator, &codec);
         assert_eq!(
@@ -377,26 +339,25 @@ where
             C::MODULUS,
             "compiled flat modulus differs from the generator's minimal polynomial"
         );
-        if policy == TowerFlatRoute::Auto
-            && !shape.admits(
-                D,
-                matches!(
-                    basis.enter,
-                    LinearMap::Interleave | LinearMap::Deinterleave | LinearMap::Permutation(_)
-                ),
-            )
-        {
+        if budget < D.saturating_mul(D) && !matches!(basis.enter, LinearMap::Permutation(_)) {
             return None;
         }
-        Some(PowerBasis::<T, C, P, D> {
-            generator,
-            basis,
-            carrier: std::marker::PhantomData,
-        })
+        Some(FlatPresentation(basis))
     }
 }
 
 impl<F: FiniteField> FieldMatrix<F> {
+    pub(super) fn flat_elimination(
+        &self,
+        output: usize,
+    ) -> Option<FlatPresentation<F, impl FiniteField>> {
+        let entries = self.as_data_slice().len();
+        F::flat_presentation(FlatShape {
+            work: ProductWork::Elimination(entries.saturating_mul(self.rows().min(self.cols()))),
+            elements: entries.saturating_add(output),
+        })
+    }
+
     pub(super) fn map_entries<G: FiniteField>(
         &self,
         map: impl FnOnce(&[F]) -> Vec<G>,

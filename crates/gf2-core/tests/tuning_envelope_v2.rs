@@ -871,7 +871,12 @@ fn tower_presentation_profile_round_trip() {
         let json = serde_json::json!({"extension_field":{"tower_flat_route":route as u64}});
         let body: CanonicalValue = serde_json::from_value(json).unwrap();
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-        assert_eq!(section.extension_field().tower_flat_route(), route);
+        assert_eq!(
+            section.extension_field(),
+            &CoreSelectors::CONSERVATIVE
+                .extension_field
+                .with_tower_flat_route(route)
+        );
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
     let invalid = serde_json::json!({"extension_field":{"tower_flat_route":3}});

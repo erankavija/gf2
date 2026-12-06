@@ -3,7 +3,9 @@
 use gf2_core::bench_seed::{field_matrix_from_seed, field_matrix_with_rank_from_seed};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
-use gf2_core::field::{ConstField, FieldIdentity, FieldPoly, FieldVec};
+use gf2_core::field::{
+    ConstField, FieldIdentity, FieldPoly, FieldVec, FiniteField, FlatPresentation, FlatShape,
+};
 use gf2_core::gfp::specialized::GoldilocksFp;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
@@ -105,14 +107,6 @@ fn compare_quadratic_over_cubic<const P: u64, const A: u64>() {
     });
 }
 
-fn permutation_basis_over_13() {
-    compare_quadratic_over_cubic::<13, 2>();
-}
-
-fn permutation_basis_over_31() {
-    compare_quadratic_over_cubic::<31, 3>();
-}
-
 fn non_binomial_quadratic_over_quadratic() {
     type T = ConstQuotient<2, Outer5>;
     type F = ConstQuotient<4, Flat5>;
@@ -145,9 +139,7 @@ struct CubicOuter;
 impl ExtConfig for CubicOuter {
     type BaseField = common::Fq2Small;
     const NON_RESIDUE: Self::BaseField = common::Fp7Ext6::NON_RESIDUE;
-    fn cubic_flat(
-        shape: gf2_core::field::FlatShape,
-    ) -> Option<impl gf2_core::field::FlatPresentation<CubicExt<Self>>> {
+    fn cubic_flat(shape: FlatShape) -> Option<FlatPresentation<CubicExt<Self>, impl FiniteField>> {
         ConstQuotient::<6, Flat6<7, 3>>::for_tower(
             shape,
             CubicExt::new(
@@ -175,8 +167,8 @@ impl ExtConfig for DepthThree {
     type BaseField = Fq6Small;
     const NON_RESIDUE: Fq6Small = common::Fp7Ext12::NON_RESIDUE;
     fn quadratic_flat(
-        shape: gf2_core::field::FlatShape,
-    ) -> Option<impl gf2_core::field::FlatPresentation<QuadraticExt<Self>>> {
+        shape: FlatShape,
+    ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
         ConstQuotient::<12, Flat7>::for_tower(
             shape,
             QuadraticExt::new(Fq6Small::zero(), Fq6Small::one()),
@@ -262,6 +254,25 @@ fn structural_tower_dispatch() {
     assert_eq!(SELECTIONS.get(), (1, 1));
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn serial_quadratic_panels_keep_the_dense_tower_basis() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let a = FieldMatrix::<ConstQuotient<2, Outer5>>::identity(256);
+        SELECTIONS.set((0, 0));
+        assert_eq!(gemm(&a, &a), a);
+        assert_eq!(SELECTIONS.get(), (1, 0));
+        SELECTIONS.set((0, 0));
+        let x = FieldVec::from(vec![ConstQuotient::one(); a.rows()]);
+        assert_eq!(a.to_sparse().matvec(&x), x);
+        assert_eq!(SELECTIONS.get(), (1, 0));
+    });
+}
+
 fn suite(route: TowerFlatRoute) {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     let ple = &selectors.ple;
@@ -280,8 +291,8 @@ fn suite(route: TowerFlatRoute) {
     )))
     .unwrap();
     check_entries(65, route == TowerFlatRoute::Flat);
-    permutation_basis_over_13();
-    permutation_basis_over_31();
+    compare_quadratic_over_cubic::<13, 2>();
+    compare_quadratic_over_cubic::<31, 3>();
     non_binomial_quadratic_over_quadratic();
     cubic_over_quadratic();
     depth_three_binomial_tower();

@@ -3,7 +3,7 @@
 //! Singular inputs are accepted.
 
 #[cfg(not(verify_lean))]
-use super::{FlatPresentation, FlatShape};
+use super::FlatPresentation;
 use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{BasisReducer, ChainPolyArith, FieldMatrix, PackedMatvec};
 use crate::field::poly::FieldPoly;
@@ -1841,11 +1841,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// bypasses both projections.
     pub fn charpoly(&self) -> FieldPoly<F> {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::elimination(
-            self.rows(),
-            self.cols(),
-            self.cols().saturating_add(1),
-        )) {
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.cols().saturating_add(1)) {
             let a = self.map_entries(|v| plan.enter(v));
             return FieldPoly::new(plan.leave(charpoly_dispatch(&a).coefficients()));
         }
@@ -1998,11 +1994,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// has `n / d` cyclic blocks of degree `d`.
     pub fn minpoly(&self) -> FieldPoly<F> {
         #[cfg(not(verify_lean))]
-        if let Some(plan) = F::flat_presentation(FlatShape::elimination(
-            self.rows(),
-            self.cols(),
-            self.cols().saturating_add(1),
-        )) {
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.cols().saturating_add(1)) {
             let a = self.map_entries(|v| plan.enter(v));
             return FieldPoly::new(plan.leave(a.minpoly_native().coefficients()));
         }
