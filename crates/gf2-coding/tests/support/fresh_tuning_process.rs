@@ -650,6 +650,9 @@ fn execute_allocation_child(
 ) -> serde_json::Value {
     gf2_core::tuning::install(compiled_envelope(selectors)).unwrap();
     let code = test_support::force_scalar_encode_kernels(corpus_row_b3(), scalar);
+    if scalar {
+        assert_eq!(test_support::encode_kernel_of(&code), "scalar");
+    }
     let layout = SystematicLayout::default();
     assert_eq!(
         gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)

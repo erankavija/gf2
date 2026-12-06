@@ -163,6 +163,17 @@ pub fn bch_encode_tile_capacity(
     )
 }
 
+/// The name of the kernel bundle `code`'s encodes run, `"avx2-pclmul"` or
+/// `"scalar"`.
+pub fn encode_kernel_of<X, S, M>(code: &BchCode<X, S, M>) -> &'static str
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    crate::bch::encode::code_encode_kernels(code)
+}
+
 /// The name of the kernel bundle runtime detection selects,
 /// `"avx2-pclmul"` or `"scalar"`.
 pub fn selected_encode_kernel() -> &'static str {

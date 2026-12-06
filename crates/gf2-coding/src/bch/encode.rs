@@ -120,8 +120,9 @@ pub enum SystematicLayout {
 ///
 /// A plan borrows a constructed code's generator and copies its dimensions
 /// and symbol-field witness, so its parameters are consistent by
-/// construction: $k \le n$ and $\deg g = n - k$. Build one with
-/// [`BchCode::systematic_plan`]. Evaluating the layout mapping through a plan
+/// construction: $k \le n$ and $\deg g = n - k$. It also carries the kernel
+/// bundle resolved for the call, which every batch partition reads. Build one
+/// with [`BchCode::systematic_plan`]. Evaluating the layout mapping through a plan
 /// is arithmetic on `usize`, which is what makes layout selection free at the
 /// call site.
 #[derive(Clone, PartialEq, Eq)]
@@ -133,11 +134,23 @@ pub struct SystematicPlan<'a, F: FiniteField> {
     length: usize,
     dimension: usize,
     layout: SystematicLayout,
-    /// Holds this plan's encodes, on every worker, on the portable kernel
-    /// bundle.
-    #[cfg(any(test, feature = "test-support"))]
-    scalar_kernels: bool,
+    /// The kernel bundle this plan's encodes run on every worker, resolved
+    /// once when the plan is built.
+    kernels: PlanKernels,
 }
+
+/// A resolved kernel bundle, compared by name: a plan's equality carries
+/// which bundle it runs.
+#[derive(Clone, Copy)]
+struct PlanKernels(BchEncodeFns);
+
+impl PartialEq for PlanKernels {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.name == other.0.name
+    }
+}
+
+impl Eq for PlanKernels {}
 
 impl<F: FiniteField> std::fmt::Debug for SystematicPlan<'_, F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2750,18 +2763,29 @@ fn reversed_parity_window(parity: &[u64], redundancy: usize, placed: usize) -> u
     packed_window(parity, redundancy - placed - count).reverse_bits() >> (64 - count)
 }
 
-/// The kernel bundle `plan`'s encodes run.
+/// The kernel bundle `code`'s encodes run: the host's detected bundle unless
+/// a test holds the code on the portable one.
 ///
-/// The host's detected bundle is one process-wide decision rather than a
-/// per-batch one: the host's feature set does not change, and the two bundles
-/// compute the same words, so which one runs is a question of speed alone.
-fn encode_kernels<F: FiniteField>(plan: &SystematicPlan<'_, F>) -> BchEncodeFns {
+/// Detection is one process-wide decision rather than a per-batch one: the
+/// host's feature set does not change, and the two bundles compute the same
+/// words, so which one runs is a question of speed alone.
+fn code_kernels<X, S, M>(code: &BchCode<X, S, M>) -> PlanKernels
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
     #[cfg(any(test, feature = "test-support"))]
-    if plan.scalar_kernels {
-        return bch_encode::scalar();
+    if code.scalar_encode_kernels {
+        return PlanKernels(bch_encode::scalar());
     }
-    let _ = plan;
-    detected_encode_kernels()
+    let _ = code;
+    PlanKernels(detected_encode_kernels())
+}
+
+/// The kernel bundle `plan`'s encodes run.
+fn encode_kernels<F: FiniteField>(plan: &SystematicPlan<'_, F>) -> BchEncodeFns {
+    plan.kernels.0
 }
 
 fn detected_encode_kernels() -> BchEncodeFns {
@@ -2769,15 +2793,22 @@ fn detected_encode_kernels() -> BchEncodeFns {
     *DETECTED.get_or_init(|| bch_encode::detect().unwrap_or_else(bch_encode::scalar))
 }
 
-/// Whether [`encode_kernels`] runs the accelerated bundle for `plan`.
+/// Whether `plan`'s encodes run the accelerated bundle.
 fn encode_kernels_accelerated<F: FiniteField>(plan: &SystematicPlan<'_, F>) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if plan.scalar_kernels {
-        return false;
-    }
-    let _ = plan;
-    static ACCELERATED: OnceLock<bool> = OnceLock::new();
-    *ACCELERATED.get_or_init(|| bch_encode::detect().is_some())
+    plan.kernels.0.name != bch_encode::scalar().name
+}
+
+/// The name of the kernel bundle `code`'s encodes run.
+///
+/// Exposed to tests through [`crate::test_support`].
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn code_encode_kernels<X, S, M>(code: &BchCode<X, S, M>) -> &'static str
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    code_kernels(code).0.name
 }
 
 /// The name of the kernel bundle the host's detection selects.
@@ -2902,8 +2933,7 @@ where
             length: self.n(),
             dimension: self.k(),
             layout,
-            #[cfg(any(test, feature = "test-support"))]
-            scalar_kernels: self.scalar_encode_kernels,
+            kernels: code_kernels(self),
         }
     }
 
@@ -3458,8 +3488,7 @@ where
             length: self.code.n(),
             dimension: self.code.k(),
             layout: self.layout,
-            #[cfg(any(test, feature = "test-support"))]
-            scalar_kernels: self.code.scalar_encode_kernels,
+            kernels: code_kernels(&self.code),
         }
     }
 
@@ -4828,7 +4857,7 @@ mod tests {
                         length: dimension + redundancy,
                         dimension,
                         layout,
-                        scalar_kernels: false,
+                        kernels: PlanKernels(detected_encode_kernels()),
                     };
                     let seed = (dimension * 1000 + redundancy) as u64;
                     let message = seeded_bits(dimension, seed);
@@ -5399,7 +5428,7 @@ mod tests {
                         length: dimension + redundancy,
                         dimension,
                         layout: SystematicLayout::MessageParityDescending,
-                        scalar_kernels: forced,
+                        kernels: PlanKernels(kernels),
                     };
                     let messages = boundary_messages(dimension, (dimension * redundancy) as u64);
                     let expected = bit_serial_codewords(&plan, &messages);
@@ -5487,7 +5516,9 @@ mod tests {
             for code in &codes {
                 for &layout in LAYOUTS {
                     let mut plan = code.systematic_plan(layout);
-                    plan.scalar_kernels = forced;
+                    if forced {
+                        plan.kernels = PlanKernels(bch_encode::scalar());
+                    }
                     let chunk = plan_chunk(&plan)
                         .expect("the chunk fold unrolls this width")
                         .get();
@@ -5533,7 +5564,9 @@ mod tests {
             for code in [&short, &multi_block] {
                 for &layout in LAYOUTS {
                     let mut plan = code.systematic_plan(layout);
-                    plan.scalar_kernels = forced;
+                    if forced {
+                        plan.kernels = PlanKernels(bch_encode::scalar());
+                    }
                     let messages = seeded_bit_batch(code.k(), 65, 17);
                     let expected = bit_serial_batch(code, &messages, layout);
                     for group in [1, 3, 17, 64, 65] {
