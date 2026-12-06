@@ -111,7 +111,8 @@ pub fn fixture_main(mut out: &mut dyn Write) -> Result<()> {
 /// Runs the gf2 arm CLI, returning argument, fixture or execution errors.
 /// Requires `--cell ID --fixture DIR --out DIR`; accepts positive `--workers N`
 /// and `--min-sample-ms MS` (default zero). Writes exactly one timing JSON line to `out`.
-/// `--carrier tower` selects the alternative carrier for the degree-six cell.
+/// `--carrier tower` selects the configured tower, and `--carrier runtime`
+/// selects the run-time field carrier for off-grid cells.
 /// `--rref-with-transform` times the transform form for a dense RREF cell.
 pub fn gf2_arm_main(mut out: &mut dyn Write) -> Result<()> {
     let args = arguments(&[
@@ -129,8 +130,10 @@ pub fn gf2_arm_main(mut out: &mut dyn Write) -> Result<()> {
     let minimum = Duration::from_millis(number(&args, "--min-sample-ms")?.unwrap_or(0));
     let carrier = match args.get("--carrier") {
         None => Carrier::Quotient,
-        Some(value) if value == Carrier::TOWER_NAME => Carrier::Tower,
-        _ => return Err("expected --carrier tower".into()),
+        Some(value) => Carrier::ALL
+            .into_iter()
+            .find(|carrier| carrier.option().is_some_and(|option| value == option))
+            .ok_or("expected --carrier tower|runtime")?,
     };
     let rref_mode = if args.contains_key(RrefMode::TRANSFORM_FLAG) {
         RrefMode::WithTransform

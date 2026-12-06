@@ -2,6 +2,7 @@ use super::*;
 use crate::fixture::{generate, operand_seed};
 use crate::grid::{certify, Field, Regime};
 use crate::protocol::{read_data, write_data, Payload, Storage};
+use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::FieldPoly;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::ConstQuotientConfig;
@@ -159,7 +160,7 @@ impl FieldTask for OutputChecks {
             let fixture = root.path().join("fixture");
             let out = root.path().join("out");
             crate::write_fixture(cell, &fixture)?;
-            let inputs = load::<F>(cell, &fixture, CoordinateOrder::Power)?;
+            let inputs = load(cell, &fixture, CoordinateOrder::Power, &F::zero())?;
             let timing = run_cell(cell, &fixture, &out, Some(1), Duration::ZERO)?;
             assert_eq!(timing.cell, cell.id());
             assert_eq!(timing.calls, 1);
@@ -414,7 +415,14 @@ impl FieldTask for EncodingCheck {
         let record = write_data(root.path(), "A", &Data::Dense(matrix.clone()), None)?;
         assert_eq!(fs::read(root.path().join("A.bin"))?, expected);
         assert_eq!(
-            *read_data::<F>(root.path(), &record, false, CoordinateOrder::Power)?.dense(),
+            *read_data(
+                root.path(),
+                &record,
+                false,
+                CoordinateOrder::Power,
+                &witness
+            )?
+            .dense(),
             matrix
         );
         Ok(())
@@ -423,9 +431,41 @@ impl FieldTask for EncodingCheck {
 
 #[test]
 fn canonical_coordinate_bytes_for_every_field() {
-    for &field in Field::ALL {
+    for &field in Field::ALL.iter().chain(Field::OFF_GRID) {
         dispatch(field, EncodingCheck).unwrap();
     }
+}
+
+#[test]
+fn runtime_coordinate_payloads_round_trip_at_word_boundaries() -> Result<()> {
+    use gf2_core::field::modulus_select::SelectExtension;
+    use gf2_core::field::BinaryPrimeExt;
+    use gf2_core::gfp::Fp;
+
+    let extension = BinaryPrimeExt::<u64>::select(Fp::new(0), 16)?;
+    let field = extension.field();
+    let scratch = tempfile::tempdir()?;
+    for n in [0, 1, 63, 64, 65] {
+        let dense = FieldMatrix::new(n, n, field.element(0x8001));
+        let sparse =
+            SparseFieldMatrix::from_triplets(n, n, (0..n).map(|i| (i, i, field.element(0x8001))));
+        for data in [Data::Dense(dense.clone()), Data::Sparse(sparse.clone())] {
+            let record = write_data(scratch.path(), "A", &data, None)?;
+            let result = read_data(
+                scratch.path(),
+                &record,
+                false,
+                CoordinateOrder::Power,
+                &field.zero(),
+            )?;
+            match result {
+                Data::Dense(a) => assert_eq!(a, dense),
+                Data::Sparse(a) => assert_eq!(a, sparse),
+                Data::Vector(_) => unreachable!(),
+            }
+        }
+    }
+    Ok(())
 }
 
 struct PermutationCheck;

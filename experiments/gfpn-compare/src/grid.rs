@@ -23,6 +23,11 @@ pub(crate) trait FieldTask {
     }
 }
 
+pub(crate) trait RuntimeFieldTask {
+    type Output;
+    fn run_with<F: FieldIdentity>(self, witness: F) -> Result<Self::Output>;
+}
+
 macro_rules! fields {
     ($($group:ident { $( $variant:ident, $config:ident, $name:literal, $p:literal, $d:literal, [$($c:expr),+]; )+ })+) => {
         /// Field presentations in the comparison.

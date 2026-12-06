@@ -447,12 +447,20 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
     for cell in Grid::OffGrid.cells() {
         for &budget in Budget::ALL {
             let variants = variants(Path::new("gf2"), &arms, &h.identity, budget, &cpus, cell);
-            let (gf2, references) = variants.split_at(if cell.field.has_tower() { 2 } else { 1 });
+            let (gf2, references) = variants.split_at(if cell.field.has_tower() { 3 } else { 2 });
             assert_eq!(gf2[0].name.0, "gf2");
             if cell.field.has_tower() {
                 assert_eq!(gf2[1].name.0, "gf2-tower");
                 assert_eq!(gf2[1].command[1..], ["--carrier", "tower"]);
             }
+            let runtime = gf2.last().unwrap();
+            assert_eq!(runtime.name.0, "gf2-runtime");
+            assert_eq!(runtime.command[1..], ["--carrier", "runtime"]);
+            let spec = cell.field.spec();
+            assert_eq!(
+                runtime.unavailable.is_some(),
+                spec.p == 2 && spec.degree >= 128
+            );
             assert!(gf2.iter().all(|variant| variant.reference.is_none()
                 && variant.workers == (budget == Budget::OneCore).then_some(1)));
 
@@ -473,16 +481,20 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
 }
 
 #[test]
-fn off_grid_tower_shares_reference_selection_and_denominator() {
+fn off_grid_carriers_share_reference_selection_and_denominator() {
     let mut h = Harness::for_field(Operation::Gemm, tower_field());
     let quotient = h.stub("gf2", "good", &[1, 10]);
     let mut tower = h.stub("gf2-tower", "good", &[1, 5]);
     tower.reference = None;
+    let mut runtime = h.stub("gf2-runtime", "good", &[1, 40]);
+    runtime.reference = None;
     let reference = h.stub("reference", "good", &[11_000_000_000, 20]);
     let mut variants = h.configured_variants(quotient, reference, Some(vec![]));
     assert_eq!(variants[1].command[1..], ["--carrier", "tower"]);
+    assert_eq!(variants[2].command[1..], ["--carrier", "runtime"]);
     assert_eq!(variants[2].unavailable, None);
     variants[1] = tower;
+    variants[2] = runtime;
     let unit = h.measure(variants);
     assert!(unit.complete, "{unit:?}");
     assert_eq!(completed_rounds(&unit), 5);
@@ -492,6 +504,10 @@ fn off_grid_tower_shares_reference_selection_and_denominator() {
     );
     assert_eq!(unit.ratio, Some(0.5));
     assert_eq!(unit.ratio_for(&ArmName("gf2-tower".into())), Some(0.25));
+    assert_eq!(
+        unit.ratio_between(&ArmName("gf2-runtime".into()), &ArmName("gf2".into())),
+        Some(4.)
+    );
 }
 
 fn check_elapsed(record: &serde_json::Value) -> Duration {

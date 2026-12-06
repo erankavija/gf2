@@ -144,26 +144,30 @@ fn check_gf2(
     out: &Path,
     expected: Option<&Path>,
 ) -> CheckedArm {
-    let (outcome, workers, routes) = match run_cell_variant(
-        cell,
-        fixture,
-        out,
-        Some(1),
-        Duration::ZERO,
-        carrier,
-        RrefMode::Reduced,
-    ) {
-        Ok(time) => {
-            let outcome = Check::from_validation(check::validate(cell, fixture, out, expected));
-            (outcome, Some(time.workers), time.routes)
+    let (outcome, workers, routes) = if let Some(reason) = carrier.gap(cell) {
+        (Check::ineligible(reason), None, None)
+    } else {
+        match run_cell_variant(
+            cell,
+            fixture,
+            out,
+            Some(1),
+            Duration::ZERO,
+            carrier,
+            RrefMode::Reduced,
+        ) {
+            Ok(time) => {
+                let outcome = Check::from_validation(check::validate(cell, fixture, out, expected));
+                (outcome, Some(time.workers), time.routes)
+            }
+            Err(error) => (
+                Check::Failed {
+                    reason: error.to_string(),
+                },
+                None,
+                None,
+            ),
         }
-        Err(error) => (
-            Check::Failed {
-                reason: error.to_string(),
-            },
-            None,
-            None,
-        ),
     };
     CheckedArm {
         arm: ArmName(carrier.arm_name().into()),
@@ -276,7 +280,7 @@ pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
             .map(|&carrier| {
                 let (out, compare) = match carrier {
                     Carrier::Quotient => (expected.clone(), None),
-                    Carrier::Tower => {
+                    Carrier::Tower | Carrier::Runtime => {
                         (workspace.join(carrier.arm_name()), Some(expected.as_path()))
                     }
                 };
@@ -316,6 +320,41 @@ pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
 mod tests {
     use super::*;
     use crate::run_cell;
+
+    #[test]
+    fn runtime_matches_const_contract_on_every_scaled_workload() -> Result<()> {
+        for (source, cell) in small_cells(16, Grid::OffGrid)? {
+            let runtime = Carrier::for_cell(cell)
+                .iter()
+                .copied()
+                .find(|carrier| carrier.arm_name() == "gf2-runtime")
+                .unwrap_or_else(|| panic!("missing runtime arm on {}", source.id()));
+            let scratch = tempfile::tempdir()?;
+            let fixture = scratch.path().join("fixture");
+            let expected = scratch.path().join("gf2");
+            write_fixture(cell, &fixture)?;
+            assert_eq!(
+                check_gf2(Carrier::Quotient, cell, &fixture, &expected, None).outcome,
+                Check::Eligible,
+                "{}",
+                source.id()
+            );
+            let checked = check_gf2(
+                runtime,
+                cell,
+                &fixture,
+                &scratch.path().join("runtime"),
+                Some(&expected),
+            );
+            let spec = cell.field.spec();
+            if spec.p == 2 && spec.degree >= u128::BITS as usize {
+                assert!(matches!(checked.outcome, Check::Ineligible { .. }));
+            } else {
+                assert_eq!(checked.outcome, Check::Eligible, "{}", source.id());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn tower_matches_quotient_contract_on_every_scaled_workload() -> Result<()> {
@@ -457,7 +496,7 @@ mod tests {
             "",
         );
         let mut output = Vec::new();
-        draw::run("gfpn-d34-test", true, &bytes, &mut output)?;
+        draw::run(Some("gfpn-d34-test"), true, &bytes, &mut output)?;
         let rows: Vec<serde_json::Value> = std::str::from_utf8(&output)?
             .lines()
             .map(serde_json::from_str)

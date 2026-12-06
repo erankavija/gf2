@@ -74,7 +74,7 @@ pub(crate) fn generate<F: ConstField + FieldIdentity>(cell: Cell) -> Result<Vec<
                 field_matrix_from_seed(&F::zero(), spec.rows, spec.cols, seed)
             };
             Ok(if spec.kind == InputKind::Vector {
-                Data::Vector(matrix_values(&a).collect())
+                Data::Vector(matrix_values(&a).copied().collect())
             } else {
                 Data::Dense(a)
             })
@@ -120,10 +120,11 @@ pub fn write_fixture(cell: Cell, dir: &Path) -> Result<Manifest> {
     dispatch(cell.field, WriteFixture { cell, dir })
 }
 
-pub(crate) fn load<F: ConstField + FieldIdentity>(
+pub(crate) fn load<F: FieldIdentity>(
     cell: Cell,
     dir: &Path,
     order: CoordinateOrder,
+    witness: &F,
 ) -> Result<Vec<Data<F>>> {
     cell.validate()?;
     let manifest = Manifest::read(&dir.join("fixture.json"))?;
@@ -167,7 +168,7 @@ pub(crate) fn load<F: ConstField + FieldIdentity>(
             {
                 return Err(format!("operand metadata mismatch: {}", spec.name).into());
             }
-            read_data(dir, record, spec.kind == InputKind::Vector, order)
+            read_data(dir, record, spec.kind == InputKind::Vector, order, witness)
         })
         .collect()
 }
@@ -179,6 +180,36 @@ mod tests {
     use crate::Field;
     use gf2_core::gfp::Fp;
     use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
+
+    #[test]
+    fn binary_working_fields_use_the_library_selection_and_all_workloads() -> Result<()> {
+        if OFF_GRID_BYTES != include_bytes!("../offgrid.json") {
+            return Ok(());
+        }
+        for degree in [16, 128] {
+            let field = Field::OFF_GRID
+                .iter()
+                .copied()
+                .find(|field| field.spec().p == 2 && field.spec().degree == degree)
+                .unwrap_or_else(|| panic!("missing GF(2^{degree})"));
+            assert_eq!(
+                field.spec().modulus,
+                gf2_core::field::select_modulus_for_prime(2, degree)?
+            );
+            assert_eq!(
+                off_grid_cells()
+                    .iter()
+                    .filter(|cell| cell.field == field)
+                    .count(),
+                crate::cells()
+                    .iter()
+                    .filter(|cell| cell.field == Field::ALL[0])
+                    .count()
+                    + 1
+            );
+        }
+        Ok(())
+    }
 
     fn compare_fixtures<
         const D: usize,
@@ -234,8 +265,8 @@ mod tests {
         if OFF_GRID_BYTES != include_bytes!("../offgrid.json") {
             return Ok(());
         }
-        let [a, b, c, d, e] = Field::OFF_GRID else {
-            panic!("expected the five working fields");
+        let [a, b, c, d, e, ..] = Field::OFF_GRID else {
+            panic!("missing an odd-characteristic working field");
         };
         assert_eq!(
             [a, b, c, d, e].map(|field| field.spec().name),

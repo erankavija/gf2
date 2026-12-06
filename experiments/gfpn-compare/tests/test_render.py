@@ -122,6 +122,31 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(status[("2", "7^2/rref/n256-r128", "core-set")], "missing")
             self.assertIn("| 20.0000 |", table)
 
+    def test_cells_report_runtime_ratio_without_a_reference_and_carrier_gap(self) -> None:
+        records = logs()
+        runtime = next(r["unit"] for r in records["closure"] if isinstance(r, dict)
+                       and r.get("event") == "unit" and r["unit"]["cell"] == GEMM_256
+                       and r["unit"]["budget"] == "core-set")
+        runtime["medians_ns"]["gf2-runtime"] = 44000.0
+        gap = next(r["unit"] for r in records["closure"] if isinstance(r, dict)
+                   and r.get("event") == "unit" and r["unit"]["cell"] == GEMM
+                   and r["unit"]["budget"] == "core-set")
+        gap["checks"].append({"arm": "gf2-runtime", "outcome": {
+            "status": "ineligible", "reason": "gf2 gap: unsupported run-time field"}})
+        gap["pruning"] = {
+            "tie_margin": 0.01, "margin_source": "floor", "margin_floor": 0.01,
+            "fastest_check": {"secs": 0, "nanos": 100}, "tie_limit": {"secs": 0, "nanos": 101},
+            "repeated": [], "pruned": [],
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            table = render(root / "out", write(root / "logs", records))["cells.md"].decode()
+            header = table.splitlines()[0].split(" | ")
+            row = next(line for line in table.splitlines()
+                       if line.startswith("| 2 | closure | 7^2/gemm/n256 | core-set | no-reference |"))
+            self.assertEqual(row.split(" | ")[header.index("Runtime / const")], "2.0000")
+            self.assertIn("gf2-runtime gf2 gap: unsupported run-time field", table)
+
     def result_data(self, budget: str) -> dict[str, Any]:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

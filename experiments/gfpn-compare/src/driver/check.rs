@@ -113,7 +113,8 @@ impl FieldTask for Validate<'_> {
             }
             previous = Some(pivot);
         }
-        let inputs = crate::fixture::load::<F>(self.cell, self.fixture, CoordinateOrder::Power)?;
+        let inputs =
+            crate::fixture::load(self.cell, self.fixture, CoordinateOrder::Power, &F::zero())?;
         let p = Permutation::from_indices(indices.into_iter().map(|i| i as usize).collect());
         let reconstructed = p.apply(&gemm(l, e));
         if reconstructed != *inputs[0].dense() {

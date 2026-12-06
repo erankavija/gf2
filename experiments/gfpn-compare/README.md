@@ -225,26 +225,36 @@ The off-grid presentations come from @/issue/1ad745b2. The workload set
 implements @/issue/c86144aa. [`offgrid.json`](offgrid.json) supplies the
 default fields for @/issue/40a15e4b. Each record has a prime characteristic
 `p` and the modulus coefficients in low-first order, including the leading
-one. The build checks the modulus against gf2-core's `select_modulus` and
+one. The build checks flat moduli against gf2-core's `select_modulus_for_prime` and
 generates const carriers in Cargo's output directory. The binaries read the
 same configuration bytes at run time, and their SHA-256 enters the off-grid
 run identity. `gfpn-fixture --list-json --grid offgrid` lists the active
 presentations, workloads and budgets.
 
 The gf2 arm uses `ConstQuotient` over `Fp<P>` for odd primes and `Gf2mWide`
-for characteristic two. A record with `"tower": true` selects $z^6 - \alpha$
+for characteristic two, including the default fields GF(2^16) and GF(2^128).
+Both carriers call the library's matrix operations directly. `gf2-runtime`
+uses `QuotientElement<Fp<P>>` for odd primes and `Gf2mField_` for characteristic
+two. The latter requires a backing integer wider than the modulus degree.
+Degrees at or above 128 appear as run-time carrier gaps. The driver reports
+the run-time median divided by the const median as `runtime_over_const` for
+each cell and budget with both medians. `render.py` includes the ratio and
+carrier gaps in `cells.md`. The run-time ratio is informational.
+
+A record with `"tower": true` selects $z^6 - \alpha$
 with the first positive $\alpha$ that makes it irreducible. The additional
 `gf2-tower` arm uses $x^2 = y$ and $y^3 = \alpha$. It imports and exports the
 same power-basis coordinates as the flat arm, placing $x^i y^j$ in the slot
 for $z^{2j+i}$.
 
 Each field uses the workload shapes in the frozen grid above plus
-`rref/n256-full-rank`, in both the one-core and core-set budgets. Both degree-six
-carriers run on every shape and budget with the same fixtures and references.
+`rref/n256-full-rank`, in both the one-core and core-set budgets. All carriers
+for a cell share the same fixtures and references.
 
 ```sh
 experiments/gfpn-compare/run.sh indicate '31^6/gemm/n64'
 experiments/gfpn-compare/run.sh window generality --grid offgrid --deadline-s 28800
+target/release/gfpn-compare draw --grid offgrid --list
 target/release/gfpn-compare verify --grid offgrid --order 16
 ```
 
@@ -263,7 +273,8 @@ client check. An ineligible sample describes that field alone. The arm rules
 in `arms.json` supply the same rejection reasons to the listing and `verify`
 before either launches a client. A probe that needs a missing executable
 reports `ineligible` with reason `absent`. The draw skips strata excluded
-by every configured arm.
+by every configured arm. `draw --grid offgrid --list` applies the same
+capability and eligibility checks to each active working field.
 
 ```sh
 target/release/gfpn-compare draw --seed "$CLOSURE_PIN" > "$TMPDIR/gfpn-held-out.json"
@@ -290,8 +301,8 @@ The clients report `ineligible` with a reason when the operation or field
 presentation is outside their support. See [dense reference builds](#dense-reference-builds-and-verification),
 [LinBox, Givaro and FFLAS dense arms](#linbox-givaro-and-fflas-dense-arms),
 and [sparse reference arms](#sparse-reference-arms) for the representation and
-table limits. A gf2 carrier failure appears in the unit's check record and
-causes `verify` to exit nonzero.
+table limits. Verification failures cause `verify` to exit nonzero. A carrier
+gap appears in its check record as `ineligible` with the library limit.
 
 The driver applies D-12 of @/issue/47c1538f per off-grid unit, which has one
 shape. The frozen grid's `pairs` apply the rule across shapes and keep a
@@ -299,8 +310,8 @@ configuration for an operation and field when it qualifies at the smallest or
 largest shape. Each off-grid unit ranks configurations at its own shape.
 
 Before a reference passes its check, each reference has a provisional wall-time
-bound of the larger of 3 s and five times the completed gf2 check time, using
-the faster check when two gf2 carriers run. A provisional stop is logged as
+bound of the larger of 3 s and five times the faster of the completed const
+and tower checks, where a tower is configured. A provisional stop is logged as
 `deferred` with its pass count and elapsed time. If no reference passes in a
 pass, the driver doubles the bound and retries the deferred arms. Once a
 reference passes, remaining and deferred arms run under the D-12 bound of the
@@ -732,10 +743,11 @@ sparse-times-sparse cell is outside the grid's square-product shape contract.
 
 ## Deterministic comparison figures
 
-`render.py` (matplotlib) turns snapshot logs, in snapshot order, and the frozen
+`render.py` (matplotlib) turns snapshot logs, in snapshot order, and the matching
 `--list-json` grid into one result figure per budget (`result-<budget>.svg`), one series figure
-per operation and budget (`series-<operation>-<budget>.svg`) and the per-cell Markdown table `cells.md`. Keep the grid, logs and outputs outside the
-tracked tree:
+per operation and budget (`series-<operation>-<budget>.svg`) and the per-cell Markdown table `cells.md`.
+For off-grid snapshots, pass `--grid offgrid` to `gfpn-fixture`. Keep the grid,
+logs and outputs outside the tracked tree:
 
 ```sh
 target/release/gfpn-fixture --list-json > "$TMPDIR/gfpn-grid.json"

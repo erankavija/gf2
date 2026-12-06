@@ -4,14 +4,20 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::modulus_select::SelectExtension;
 use gf2_core::field::panel_gemm::{
     panel_route, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
 };
-use gf2_core::field::{ConstField, FieldIdentity, Permutation, PresentationCoordinates};
+use gf2_core::field::{
+    BinaryPrimeExt, ConstField, FieldIdentity, Permutation, PresentationCoordinates,
+};
+use gf2_core::gfp::Fp;
 use serde::{Deserialize, Serialize};
 
 use crate::fixture::load;
-use crate::grid::{dispatch, dispatch_tower, FieldTask, Grid};
+use crate::grid::{
+    dispatch, dispatch_runtime_quotient, dispatch_tower, FieldTask, Grid, RuntimeFieldTask,
+};
 use crate::protocol::{write_payload, write_permutation, CoordinateOrder, Data};
 use crate::{Cell, Operation, Result};
 
@@ -88,16 +94,27 @@ impl Routes {
 pub(crate) enum Carrier {
     Quotient,
     Tower,
+    Runtime,
 }
 
 impl Carrier {
-    pub(crate) const TOWER_NAME: &'static str = "tower";
+    pub(crate) const ALL: [Self; 3] = [Self::Quotient, Self::Tower, Self::Runtime];
 
     pub(crate) fn for_cell(cell: Cell) -> &'static [Self] {
-        if cell.field.has_tower() {
-            &[Self::Quotient, Self::Tower]
-        } else {
-            &[Self::Quotient]
+        match Grid::for_field(cell.field) {
+            Grid::Frozen => &[Self::Quotient],
+            Grid::OffGrid if cell.field.has_tower() => {
+                &[Self::Quotient, Self::Tower, Self::Runtime]
+            }
+            Grid::OffGrid => &[Self::Quotient, Self::Runtime],
+        }
+    }
+
+    pub(crate) fn option(self) -> Option<&'static str> {
+        match self {
+            Self::Quotient => None,
+            Self::Tower => Some("tower"),
+            Self::Runtime => Some("runtime"),
         }
     }
 
@@ -105,7 +122,17 @@ impl Carrier {
         match self {
             Self::Quotient => "gf2",
             Self::Tower => "gf2-tower",
+            Self::Runtime => "gf2-runtime",
         }
+    }
+
+    pub(crate) fn gap(self, cell: Cell) -> Option<&'static str> {
+        if self != Self::Runtime {
+            return None;
+        }
+        let spec = cell.field.spec();
+        (spec.p == 2 && spec.degree >= u128::BITS as usize)
+            .then_some("gf2 gap: Gf2mField_ needs a backing type wider than the modulus degree")
     }
 }
 
@@ -120,7 +147,7 @@ impl RrefMode {
     pub(crate) const TRANSFORM_FLAG: &'static str = "--rref-with-transform";
 }
 
-enum Output<F: ConstField + FieldIdentity> {
+enum Output<F: FieldIdentity> {
     Data(&'static str, Data<F>),
     Rref(FieldMatrix<F>, usize),
     Ple(Permutation, FieldMatrix<F>, FieldMatrix<F>, usize),
@@ -134,7 +161,7 @@ fn measure<T>(call: impl FnOnce() -> T) -> (T, Duration) {
     (value, elapsed)
 }
 
-fn call<F: ConstField + FieldIdentity>(
+fn call<F: FieldIdentity>(
     op: Operation,
     inputs: &[Data<F>],
     rref_mode: RrefMode,
@@ -188,7 +215,7 @@ fn call<F: ConstField + FieldIdentity>(
                 _ => measure(|| a.minpoly()),
             };
             (
-                Output::Data("coefficients", Data::Vector(poly.iter().copied().collect())),
+                Output::Data("coefficients", Data::Vector(poly.iter().cloned().collect())),
                 time,
             )
         }
@@ -216,7 +243,7 @@ fn call<F: ConstField + FieldIdentity>(
     Ok(result)
 }
 
-fn write_output<F: ConstField + FieldIdentity>(
+fn write_output<F: FieldIdentity>(
     dir: &Path,
     output: Output<F>,
     order: CoordinateOrder,
@@ -251,7 +278,23 @@ struct Run<'a> {
 impl FieldTask for Run<'_> {
     type Output = Timing;
     fn run<F: ConstField + FieldIdentity>(self) -> Result<Timing> {
-        let inputs = load::<F>(self.cell, self.fixture, self.order)?;
+        self.run_with(F::zero())
+    }
+
+    fn run_panel<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Timing> {
+        let cell = self.cell;
+        let mut timing = self.run::<F>()?;
+        if Grid::for_field(cell.field) == Grid::OffGrid {
+            timing.routes = Some(Routes::for_cell::<F>(cell));
+        }
+        Ok(timing)
+    }
+}
+
+impl RuntimeFieldTask for Run<'_> {
+    type Output = Timing;
+    fn run_with<F: FieldIdentity>(self, witness: F) -> Result<Timing> {
+        let inputs = load(self.cell, self.fixture, self.order, &witness)?;
         let (output, mut total) = call(self.cell.operation, &inputs, self.rref_mode)?;
         write_output(self.out, output, self.order)?;
         let mut calls = 1;
@@ -269,15 +312,6 @@ impl FieldTask for Run<'_> {
             ns_per_call: total.as_nanos() as f64 / calls as f64,
             routes: None,
         })
-    }
-
-    fn run_panel<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Timing> {
-        let cell = self.cell;
-        let mut timing = self.run::<F>()?;
-        if Grid::for_field(cell.field) == Grid::OffGrid {
-            timing.routes = Some(Routes::for_cell::<F>(cell));
-        }
-        Ok(timing)
     }
 }
 
@@ -320,7 +354,10 @@ pub(crate) fn run_cell_variant(
     rref_mode: RrefMode,
 ) -> Result<Timing> {
     if !Carrier::for_cell(cell).contains(&carrier) {
-        return Err("tower carrier is available for 31^6".into());
+        return Err(format!("{} is unavailable on {}", carrier.arm_name(), cell.id()).into());
+    }
+    if let Some(reason) = carrier.gap(cell) {
+        return Err(reason.into());
     }
     if rref_mode == RrefMode::WithTransform && cell.operation != Operation::Rref {
         return Err("the RREF transform arm requires a dense RREF cell".into());
@@ -333,13 +370,31 @@ pub(crate) fn run_cell_variant(
             minimum,
             rref_mode,
             order: match carrier {
-                Carrier::Quotient => CoordinateOrder::Power,
                 Carrier::Tower => CoordinateOrder::Tower,
+                Carrier::Quotient | Carrier::Runtime => CoordinateOrder::Power,
             },
         };
         match carrier {
             Carrier::Quotient => dispatch(cell.field, task),
             Carrier::Tower => dispatch_tower(cell.field, task),
+            Carrier::Runtime => {
+                let spec = cell.field.spec();
+                if spec.p != 2 {
+                    dispatch_runtime_quotient(cell.field, task)
+                } else if spec.degree < u64::BITS as usize {
+                    task.run_with(
+                        BinaryPrimeExt::<u64>::select(Fp::new(0), spec.degree)?
+                            .field()
+                            .zero(),
+                    )
+                } else {
+                    task.run_with(
+                        BinaryPrimeExt::<u128>::select(Fp::new(0), spec.degree)?
+                            .field()
+                            .zero(),
+                    )
+                }
+            }
         }
     };
     match workers {

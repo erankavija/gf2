@@ -5,7 +5,7 @@ use std::path::Path;
 use experiments_common::Sha256Digest;
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
-use gf2_core::field::{ConstField, FieldIdentity, FieldVec};
+use gf2_core::field::{ConstField, FieldIdentity, FieldVec, FiniteField};
 use serde::{Deserialize, Serialize};
 
 use crate::grid::SPARSE_DENSE_COLS;
@@ -154,24 +154,24 @@ impl Payload {
     ) -> Result<Data<F>> {
         let files = self.files();
         read_data_with(
-            self.rows,
-            self.cols,
+            (self.rows, self.cols),
             self.storage,
             None,
             vector,
             CoordinateOrder::Power,
+            &F::zero(),
             |i| read_payload_words(dir, &files[i]),
         )
     }
 }
 
-pub(crate) enum Data<F: ConstField + FieldIdentity> {
+pub(crate) enum Data<F: FieldIdentity> {
     Dense(FieldMatrix<F>),
     Vector(FieldVec<F>),
     Sparse(SparseFieldMatrix<F>),
 }
 
-impl<F: ConstField + FieldIdentity> Data<F> {
+impl<F: FieldIdentity> Data<F> {
     pub(crate) fn dense(&self) -> &FieldMatrix<F> {
         match self {
             Self::Dense(a) => a,
@@ -236,8 +236,8 @@ impl CoordinateOrder {
     }
 }
 
-fn coordinates<F: FieldIdentity>(
-    values: impl IntoIterator<Item = F>,
+fn coordinates<'a, F: FieldIdentity + 'a>(
+    values: impl IntoIterator<Item = &'a F>,
     order: CoordinateOrder,
 ) -> Vec<u64> {
     let mut words = Vec::new();
@@ -249,11 +249,11 @@ fn coordinates<F: FieldIdentity>(
     words
 }
 
-pub(crate) fn matrix_values<F: ConstField>(a: &FieldMatrix<F>) -> impl Iterator<Item = F> + '_ {
-    (0..a.rows()).flat_map(move |i| (0..a.cols()).map(move |j| a.get(i, j)))
+pub(crate) fn matrix_values<F: FiniteField>(a: &FieldMatrix<F>) -> impl Iterator<Item = &F> + '_ {
+    (0..a.rows()).flat_map(move |i| a.row(i))
 }
 
-pub(crate) fn write_payload<F: ConstField + FieldIdentity>(
+pub(crate) fn write_payload<F: FieldIdentity>(
     dir: &Path,
     name: &str,
     data: &Data<F>,
@@ -269,11 +269,7 @@ pub(crate) fn write_payload<F: ConstField + FieldIdentity>(
             (a.rows(), a.cols(), Storage::Dense)
         }
         Data::Vector(a) => {
-            write_words(
-                dir,
-                &format!("{name}.bin"),
-                coordinates(a.iter().copied(), order),
-            )?;
+            write_words(dir, &format!("{name}.bin"), coordinates(a.iter(), order))?;
             (a.len(), 1, Storage::Dense)
         }
         Data::Sparse(a) => {
@@ -288,11 +284,7 @@ pub(crate) fn write_payload<F: ConstField + FieldIdentity>(
                 &format!("{name}.cols.bin"),
                 cols.iter().map(|&i| i as u64),
             )?;
-            write_words(
-                dir,
-                &format!("{name}.vals.bin"),
-                coordinates(vals.iter().copied(), order),
-            )?;
+            write_words(dir, &format!("{name}.vals.bin"), coordinates(vals, order))?;
             (a.rows(), a.cols(), Storage::Csr)
         }
     };
@@ -304,7 +296,7 @@ pub(crate) fn write_payload<F: ConstField + FieldIdentity>(
     })
 }
 
-pub(crate) fn write_data<F: ConstField + FieldIdentity>(
+pub(crate) fn write_data<F: FieldIdentity>(
     dir: &Path,
     name: &str,
     data: &Data<F>,
@@ -361,26 +353,27 @@ fn read_words(dir: &Path, record: &FileRecord) -> Result<Vec<u64>> {
     decode_words(&bytes)
 }
 
-fn elements<F: ConstField + FieldIdentity>(
+fn elements<F: FieldIdentity>(
     words: &[u64],
     order: CoordinateOrder,
+    witness: &F,
 ) -> Result<Vec<F>> {
-    let witness = F::zero();
     let degree = witness.field_id().degree();
     if !words.len().is_multiple_of(degree) {
         return Err("truncated field element".into());
     }
     words
         .chunks_exact(degree)
-        .map(|coords| order.import(&witness, coords))
+        .map(|coords| order.import(witness, coords))
         .collect()
 }
 
-pub(crate) fn read_data<F: ConstField + FieldIdentity>(
+pub(crate) fn read_data<F: FieldIdentity>(
     dir: &Path,
     record: &OperandRecord,
     vector: bool,
     order: CoordinateOrder,
+    witness: &F,
 ) -> Result<Data<F>> {
     let count = match record.storage {
         Storage::Dense => 1,
@@ -391,45 +384,45 @@ pub(crate) fn read_data<F: ConstField + FieldIdentity>(
         return Err("operand files/nnz mismatch".into());
     }
     read_data_with(
-        record.rows,
-        record.cols,
+        (record.rows, record.cols),
         record.storage,
         record.nnz,
         vector,
         order,
+        witness,
         |i| read_words(dir, &record.files[i]),
     )
 }
 
-fn read_data_with<F: ConstField + FieldIdentity>(
-    rows: usize,
-    columns: usize,
+fn read_data_with<F: FieldIdentity>(
+    (rows, columns): (usize, usize),
     storage: Storage,
     nnz: Option<usize>,
     vector: bool,
     order: CoordinateOrder,
+    witness: &F,
     mut read: impl FnMut(usize) -> Result<Vec<u64>>,
 ) -> Result<Data<F>> {
     if storage == Storage::Dense {
-        let vals = elements::<F>(&read(0)?, order)?;
-        if vals.len() != rows * columns {
+        let vals = elements(&read(0)?, order, witness)?;
+        if Some(vals.len()) != rows.checked_mul(columns) {
             return Err("dense shape mismatch".into());
         }
         if vector {
-            return Ok(Data::Vector(vals.into_iter().collect()));
+            return Ok(Data::Vector(vals.into()));
         }
-        let mut a = FieldMatrix::zeros(rows, columns);
-        for (i, value) in vals.into_iter().enumerate() {
-            a.set(i / columns, i % columns, value);
-        }
-        return Ok(Data::Dense(a));
+        return Ok(Data::Dense(FieldMatrix::from_row_major(
+            rows,
+            columns,
+            vals.into(),
+        )));
     }
     if storage != Storage::Csr {
         return Err("sparse operand needs offsets/cols/vals files".into());
     }
     let offsets = read(0)?;
     let cols = read(1)?;
-    let vals = elements::<F>(&read(2)?, order)?;
+    let vals = elements(&read(2)?, order, witness)?;
     if offsets.len() != rows + 1
         || offsets.first() != Some(&0)
         || offsets.last() != Some(&(vals.len() as u64))
@@ -440,6 +433,7 @@ fn read_data_with<F: ConstField + FieldIdentity>(
         return Err("CSR shape/offset/nnz mismatch".into());
     }
     let mut triplets = Vec::with_capacity(vals.len());
+    let mut vals = vals.into_iter();
     for row in 0..rows {
         let range = offsets[row] as usize..offsets[row + 1] as usize;
         let row_cols = &cols[range.clone()];
@@ -448,11 +442,11 @@ fn read_data_with<F: ConstField + FieldIdentity>(
         {
             return Err("CSR columns must be sorted, unique and in bounds".into());
         }
-        for i in range {
-            if vals[i].is_zero() {
+        for (&column, value) in row_cols.iter().zip(vals.by_ref()) {
+            if value.is_zero() {
                 return Err("CSR stores a zero value".into());
             }
-            triplets.push((row, cols[i] as usize, vals[i]));
+            triplets.push((row, column as usize, value));
         }
     }
     Ok(Data::Sparse(SparseFieldMatrix::from_triplets(

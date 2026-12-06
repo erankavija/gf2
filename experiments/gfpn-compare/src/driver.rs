@@ -338,7 +338,10 @@ struct PrunedArm {
 
 impl Unit {
     fn ratio_for(&self, arm: &ArmName) -> Option<f64> {
-        let denominator = self.denominator_arm.as_ref()?;
+        self.ratio_between(arm, self.denominator_arm.as_ref()?)
+    }
+
+    fn ratio_between(&self, arm: &ArmName, denominator: &ArmName) -> Option<f64> {
         Some(self.medians_ns.get(arm)? / self.medians_ns.get(denominator)?)
     }
 }
@@ -554,7 +557,7 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
     for arm in &mut arms {
         if arm.name.0.is_empty()
             || arm.name.0 == RrefMode::TRANSFORM_ARM
-            || [Carrier::Quotient, Carrier::Tower]
+            || Carrier::ALL
                 .iter()
                 .any(|carrier| arm.name.0 == carrier.arm_name())
             || !arm
@@ -602,8 +605,8 @@ fn variants(
         .iter()
         .map(|&carrier| {
             let mut command = vec![gf2.to_string_lossy().into_owned()];
-            if carrier == Carrier::Tower {
-                command.extend(["--carrier".into(), Carrier::TOWER_NAME.into()]);
+            if let Some(option) = carrier.option() {
+                command.extend(["--carrier".into(), option.into()]);
             }
             Variant {
                 name: ArmName(carrier.arm_name().into()),
@@ -611,7 +614,7 @@ fn variants(
                 command,
                 workers: (budget == Budget::OneCore).then_some(1),
                 denominator: DenominatorKind::None,
-                unavailable: None,
+                unavailable: carrier.gap(cell).map(str::to_owned),
             }
         })
         .collect();
@@ -1276,7 +1279,10 @@ impl Engine<'_> {
                     if outcome == Check::Eligible {
                         completed_references.insert((elapsed, index));
                     }
-                } else if grid == Grid::OffGrid && outcome == Check::Eligible {
+                } else if grid == Grid::OffGrid
+                    && variant.name.0 != Carrier::Runtime.arm_name()
+                    && outcome == Check::Eligible
+                {
                     provisional_bound = provisional_bound.min(D12.provisional_bound(elapsed));
                 }
                 if let (Check::Mismatch { .. }, Some(reference)) = (&outcome, &variant.reference) {
@@ -1289,7 +1295,10 @@ impl Engine<'_> {
                 }
                 outcome
             };
-            if variant.reference.is_none() && !matches!(outcome, Check::Eligible) {
+            if variant.reference.is_none()
+                && variant.unavailable.is_none()
+                && outcome != Check::Eligible
+            {
                 unit.failure
                     .get_or_insert_with(|| format!("{} failed its check", variant.name.0));
             }
@@ -1662,7 +1671,8 @@ impl Request {
 /// writes its report lines to `out`.
 /// `verify --order N [--arm NAME] [--grid frozen|offgrid]` checks scaled workloads without samples
 /// or log records. `draw --seed SEED [--list]` prints a held-out configuration or
-/// each arm's stratum capability and sampled-field eligibility. Indications use prebuilt
+/// each arm's stratum capability and sampled-field eligibility. `draw --grid offgrid --list`
+/// lists capability and eligibility on the configured fields. Indications use prebuilt
 /// sibling binaries. Window mode requires
 /// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
 ///
@@ -1895,9 +1905,22 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                         .transpose()?
                         .map(|json| format!(" routes={json}"))
                         .unwrap_or_default();
+                    let carrier_comparison = if carrier == Carrier::Runtime {
+                        let const_arm = ArmName(Carrier::Quotient.arm_name().into());
+                        let ratio = unit
+                            .ratio_between(&arm, &const_arm)
+                            .map(|ratio| format!("{ratio:.6}"))
+                            .unwrap_or_else(|| "none".into());
+                        format!(" runtime_over_const={ratio}")
+                    } else {
+                        String::new()
+                    };
+                    let gap = carrier
+                        .gap(cell)
+                        .map_or(String::new(), |reason| format!(" {reason}"));
                     writeln!(
                         out,
-                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{reference_status}{failure}",
+                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{carrier_comparison}{gap}{reference_status}{failure}",
                         cell.id(),
                         serde_json::to_string(&budget)?,
                         arm.0,

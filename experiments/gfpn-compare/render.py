@@ -100,7 +100,7 @@ def load(path: Path, cells: dict[str, str], budgets: list[str]) -> tuple[str, st
             hosts.add(host_model(record))
             continue
         unit = record["unit"] if event == "unit" else record
-        if event == "unit" and (set(unit) != UNIT_FIELDS or unit["denominator_kind"] not in {"native", "fallback", "none"}):
+        if event == "unit" and (set(unit) - {"pruning"} != UNIT_FIELDS or unit["denominator_kind"] not in {"native", "fallback", "none"}):
             raise RenderError(f"{path}: unsupported unit record {canonical(unit)[:160]}")
         key = (cells.get(canonical(unit["cell"])), unit["budget"])
         if key[0] is None or key[1] not in budgets:
@@ -276,13 +276,14 @@ def series_figure(data: dict[str, Any], windows: list[tuple[str, str, str]], pro
 
 def table(grid: list[dict[str, Any]], budgets: list[str], rows: dict, labels: list[str]) -> str:
     lines = [
-        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Detail |",
-        "|---:|---|---|---|---|---:|---:|---:|---|---|---|",
+        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Runtime / const | Detail |",
+        "|---:|---|---|---|---|---:|---:|---:|---|---|---:|---|",
     ]
     fixed = lambda value, places: "—" if value is None else f"{value:.{places}f}"
     for (index, cell, budget), row in rows.items():
         values = (str(index + 1), labels[index], cell, budget, row["status"], fixed(row["gf2_ns"], 3), fixed(row["ref_ns"], 3),
-                  fixed(row["ratio"], 4), row["ref_arm"] or "—", row["kind"] or "—", row["detail"] or "—")
+                  fixed(row["ratio"], 4), row["ref_arm"] or "—", row["kind"] or "—",
+                  fixed(row["runtime_over_const"], 4), row["detail"] or "—")
         lines.append("| " + " | ".join(v.replace("|", "\\|") for v in values) + " |")
     return "\n".join(lines) + "\n"
 
@@ -303,10 +304,18 @@ def render(grid_path: Path, log_paths: list[Path], output: Path, dates: tuple[st
                 status, detail, unit = select(groups.get((cell["id"], budget), []))
                 medians = unit["medians_ns"] if unit else {}
                 arm = unit["denominator_arm"] if unit else None
+                gf2_ns = medians.get("gf2")
+                runtime_ns = medians.get("gf2-runtime")
+                details = [detail] if detail else []
+                for check in unit["checks"] if unit else []:
+                    outcome = check["outcome"]
+                    if check["arm"] in {"gf2", "gf2-runtime"} and outcome["status"] == "ineligible":
+                        details.append(f"{check['arm']} {outcome['reason']}")
                 rows[(index, cell["id"], budget)] = {
-                    "status": status, "detail": detail, "gf2_ns": medians.get("gf2"), "ref_ns": medians.get(arm),
+                    "status": status, "detail": ", ".join(details), "gf2_ns": gf2_ns, "ref_ns": medians.get(arm),
                     "ref_arm": arm, "kind": unit["denominator_kind"] if unit else None,
                     "ratio": unit["ratio"] if status in {"measured", "fallback"} else None,
+                    "runtime_over_const": runtime_ns / gf2_ns if runtime_ns is not None and gf2_ns else None,
                 }
     output.mkdir(parents=True, exist_ok=True)
     windows = [(labels[0], dates[0], hosts[0]), (labels[-1], dates[1], hosts[-1])]

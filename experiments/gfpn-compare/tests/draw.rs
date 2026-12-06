@@ -80,3 +80,30 @@ fn draw_and_verify_mark_absent_flint_ineligible() {
     assert_eq!(verified["check"]["outcome"]["reason"], "absent");
     assert_eq!(listed["outcome"], verified["check"]["outcome"]);
 }
+
+#[test]
+fn working_binary_listing_includes_every_reference_arm() {
+    if option_env!("GFPN_OFFGRID_CONFIG").is_some() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let arms: Vec<Value> = serde_json::from_str(include_str!("../arms.json")).unwrap();
+    let listing = rows(root.path(), &["draw", "--grid", "offgrid", "--list"]);
+    let (flint, _) = flint_arm();
+    for degree in [16, 128] {
+        let rows: Vec<_> = listing
+            .iter()
+            .filter(|row| row["field"]["p"] == 2 && row["stratum"]["min_degree"] == degree)
+            .collect();
+        assert_eq!(rows.len(), arms.len());
+        for arm in &arms {
+            assert_eq!(
+                rows.iter().filter(|row| row["arm"] == arm["name"]).count(),
+                1
+            );
+        }
+        let row = rows.iter().find(|row| row["arm"] == flint).unwrap();
+        assert_eq!(row["capability"], "guaranteed");
+        assert_eq!(row["outcome"]["reason"], "absent");
+    }
+}

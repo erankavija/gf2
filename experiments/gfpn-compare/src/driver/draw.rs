@@ -166,14 +166,14 @@ enum StratumCapability {
 }
 
 impl StratumCapability {
-    fn for_arm(arm: &ArmConfig, stratum: Stratum) -> Self {
+    fn for_arm(arm: &ArmConfig, stratum: Stratum, prime_bounds: (u64, u64)) -> Self {
         let mut capability = if arm.rules.is_empty() && !direct_flint(arm) {
             Self::Probed
         } else {
             Self::Guaranteed
         };
         for rule in &arm.rules {
-            match Self::for_rule(rule, stratum) {
+            match Self::for_rule(rule, stratum, prime_bounds) {
                 Self::Excluded => return Self::Excluded,
                 Self::Probed => capability = Self::Probed,
                 Self::Guaranteed => {}
@@ -182,8 +182,7 @@ impl StratumCapability {
         capability
     }
 
-    fn for_rule(rule: &ArmRule, stratum: Stratum) -> Self {
-        let (min_p, max_p) = stratum.prime_bounds();
+    fn for_rule(rule: &ArmRule, stratum: Stratum, (min_p, max_p): (u64, u64)) -> Self {
         if matches!(rule, ArmRule::Binomial {}) && min_p != max_p {
             // Odd primes vary modulo the binomial condition. The tower draw
             // restricts p to 1 mod 6, which also supplies its degree-6 binomial.
@@ -290,28 +289,57 @@ impl Probe {
 
 pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
     let (seed, list) = match args {
-        [option, seed] if option == "--seed" => (seed, false),
-        [option, seed, list] if option == "--seed" && list == "--list" => (seed, true),
-        _ => return Err("draw expects --seed SEED [--list]".into()),
+        [option, seed] if option == "--seed" => (Some(seed.as_str()), false),
+        [option, seed, list] if option == "--seed" && list == "--list" => {
+            (Some(seed.as_str()), true)
+        }
+        [option, grid, list] if option == "--grid" && grid == "offgrid" && list == "--list" => {
+            (None, true)
+        }
+        _ => return Err("draw expects --seed SEED [--list] or --grid offgrid --list".into()),
     };
     let bytes = verify::read_arms()?;
     run(seed, list, &bytes, out)
 }
 
-pub(super) fn run(seed: &str, list: bool, bytes: &[u8], out: &mut dyn Write) -> Result<()> {
+pub(super) fn run(seed: Option<&str>, list: bool, bytes: &[u8], out: &mut dyn Write) -> Result<()> {
     let arms: Vec<ArmConfig> = serde_json::from_slice(bytes)?;
     let mut probe = None;
     let mut fields = Vec::new();
     let mut failures = false;
     let include = |stratum| {
-        list || arms
-            .iter()
-            .any(|arm| StratumCapability::for_arm(arm, stratum) != StratumCapability::Excluded)
+        list || arms.iter().any(|arm| {
+            StratumCapability::for_arm(arm, stratum, stratum.prime_bounds())
+                != StratumCapability::Excluded
+        })
     };
-    for (stratum, field) in candidates(seed, include)? {
+    let candidates = if let Some(seed) = seed {
+        candidates(seed, include)?
+    } else {
+        let configured: Vec<FieldConfig> = serde_json::from_slice(crate::grid::OFF_GRID_BYTES)?;
+        configured
+            .into_iter()
+            .map(|field| {
+                let degree = field.degree();
+                let stratum = Stratum {
+                    prime_bits: field.p.ilog2() + 1,
+                    min_degree: degree,
+                    max_degree: degree,
+                    tower: field.tower,
+                };
+                (stratum, field)
+            })
+            .collect()
+    };
+    for (stratum, field) in candidates {
+        let prime_bounds = if seed.is_some() {
+            stratum.prime_bounds()
+        } else {
+            (field.p, field.p)
+        };
         let capabilities: Vec<_> = arms
             .iter()
-            .map(|arm| StratumCapability::for_arm(arm, stratum))
+            .map(|arm| StratumCapability::for_arm(arm, stratum, prime_bounds))
             .collect();
         if !list && capabilities.contains(&StratumCapability::Guaranteed) {
             fields.push(field);
@@ -375,7 +403,7 @@ mod tests {
         arms.retain(|arm| names.iter().any(|name| arm["name"] == *name));
         let mut output = Vec::new();
         run(
-            "gfpn-d34-test",
+            Some("gfpn-d34-test"),
             true,
             &serde_json::to_vec(&arms)?,
             &mut output,
@@ -421,7 +449,7 @@ mod tests {
             "rules": [{"rule":"field-tables", "max_order":256, "bytes_per_entry":1, "max_bytes":512}]
         }]"#;
         let mut output = Vec::new();
-        run("gfpn-d34-test", false, arms, &mut output)?;
+        run(Some("gfpn-d34-test"), false, arms, &mut output)?;
         assert!(serde_json::from_slice::<Vec<FieldConfig>>(&output)?.is_empty());
         Ok(())
     }
@@ -439,7 +467,7 @@ mod tests {
         let digest = Sha256Digest::of(&serde_json::to_vec(&config)?);
         assert_eq!(
             digest.to_string(),
-            "7c54b50e930481c8bae00a22ba7e23e61083f151f77ea9ee1ed2622bf944834b"
+            "c7bb6609a7f3635689c57310c3ef31639b2b89404cd44b676a7a8e08fd46aed9"
         );
         Ok(())
     }

@@ -37,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bindings = String::new();
     let mut configured_fields = String::new();
     let mut flat = String::new();
+    let mut runtime = String::new();
     let mut towers = String::new();
     let mut names = BTreeSet::new();
     for (index, field) in fields.iter().enumerate() {
@@ -100,6 +101,12 @@ impl ConstQuotientConfig<{degree}> for Config{index} {{
             task.run_panel::<ConstQuotient<{degree}, Config{index}>>()
         }},"
             )?;
+            writeln!(
+                runtime,
+                "        Field::OffGrid(OffGridField({index})) => task.run_with(
+            gf2_core::field::FieldExtension::ext_zero(&ConstQuotient::<{degree}, Config{index}>::runtime_field()?),
+        ),"
+            )?;
         }
         if field.tower {
             let alpha = p - field.modulus[0];
@@ -119,6 +126,15 @@ impl ConstQuotientConfig<{degree}> for Config{index} {{
         "fn dispatch_configured<T: FieldTask>(field: OffGridField, task: T) -> Result<T::Output> {{
     match field.0 {{
 {flat}        _ => unreachable!(\"configured field index\"),
+    }}
+}}"
+    )?;
+    let task = if runtime.is_empty() { "_task" } else { "task" };
+    writeln!(
+        bindings,
+        "pub(crate) fn dispatch_runtime_quotient<T: RuntimeFieldTask>(field: Field, {task}: T) -> Result<T::Output> {{
+    match field {{
+{runtime}        _ => unreachable!(\"configured odd-characteristic field\"),
     }}
 }}"
     )?;
