@@ -157,6 +157,12 @@ the store edit and the merge, the documentation check and repository
 validation in the primary checkout read `main`'s copy as stale, and nobody
 repairs it there in that window, with `jit validate --fix` or otherwise.
 
+The snapshot judges the store against the checkout it runs from. An entry that
+names a file its branch adds takes the same order, with the store edit and
+`scripts/tracker-snapshot` run from the branch's worktree, where the file
+exists; run from the primary checkout before the merge, the snapshot refuses
+it. The stale window is the same, from the store edit to the merge.
+
 ## Test budgets
 
 Task-level `scripts/cargo-ci.sh` runs nextest's `ci` profile, which reports slow
