@@ -112,7 +112,10 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
 
 impl<F: FiniteField> FieldMatrix<F> {
     /// Returns the inverse, or `None` if singular, using one PLE and its
-    /// triangular factors in `O(n³)` field operations.
+    /// triangular factors in `O(n³)` field operations. On the blocked
+    /// [`inv_route`], medium primes can keep the factors in f64 panels and
+    /// skip the zero prefix of each unit-lower inverse strip group, subject to
+    /// the [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols).
     ///
     /// # Panics
     /// Panics if the matrix is not square.
@@ -129,6 +132,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     fn inv_native(&self) -> Option<Self> {
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if self.rows() == self.cols() && inv_route(self.rows()) == InvRoute::BlockedPanelized {
+            if let Some(factors) = super::prime_panels::factor(self) {
+                return factors.inverse();
+            }
+        }
         let matrix = self.clone();
         EliminationWorkspace::<F>::with(|w, updates| {
             let held = matrix.ple_for_solve::<RecordObservations>(&mut w.block, updates);
@@ -151,6 +160,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     /// Solves `A · x = b` using one PLE. Returns `None` if singular.
+    /// Eligible medium primes keep the factors in f64 panels through both
+    /// triangular solves, subject to the
+    /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols).
     ///
     /// # Panics
     /// Panics if the matrix is not square or `b.len() != self.rows()`.
@@ -173,6 +185,12 @@ impl<F: FiniteField> FieldMatrix<F> {
         b: &FieldVec<F>,
         product: SchurProduct,
     ) -> Option<FieldVec<F>> {
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if product == SchurProduct::Fused && self.rows() == self.cols() && b.len() == self.rows() {
+            if let Some(factors) = super::prime_panels::factor(self) {
+                return factors.solve(b);
+            }
+        }
         if self.is_empty() {
             return self
                 .clone()

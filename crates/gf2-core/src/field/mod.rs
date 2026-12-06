@@ -20,6 +20,8 @@ pub mod panel_gemm;
 pub mod ple;
 pub mod poly;
 pub mod poly_interpolate;
+#[cfg(all(feature = "simd", not(verify_lean)))]
+mod prime_panels;
 mod runtime_prime;
 pub mod sparse_matrix;
 mod traits;

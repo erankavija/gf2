@@ -1863,7 +1863,9 @@ impl PrimeRouteSelectors {
         self.f32_min_cols
     }
 
-    /// Returns the minimum F64 route column count.
+    /// Minimum f64 product width and resident prime elimination order.
+    /// RREF, single-RHS solve and blocked inverse compare the smaller matrix
+    /// dimension with this bound. `usize::MAX` selects word elimination.
     pub fn f64_min_cols(&self) -> usize {
         self.f64_min_cols
     }

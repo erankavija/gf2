@@ -1306,6 +1306,10 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Uses the blocked PLE route of [`ple`](Self::ple). The compact copy becomes
     /// the reduced matrix. The thread can reuse pivot, permutation, upper-block
     /// and free-column storage. Empty inputs retain their shape and have rank zero.
+    /// Medium primes can keep the compact factors in f64 panels through back
+    /// substitution, subject to the
+    /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols)
+    /// and exact integer accumulation bound.
     ///
     /// # Complexity
     ///
@@ -1325,6 +1329,11 @@ impl<F: FiniteField> FieldMatrix<F> {
         if self.is_empty() {
             return (self.clone(), 0);
         }
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if let Some(factors) = super::prime_panels::factor(self) {
+            return factors.rref();
+        }
+
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
             let rank = ple_in_place::<F, RecordObservations>(

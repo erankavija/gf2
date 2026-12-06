@@ -1959,8 +1959,9 @@ pub(crate) fn fp_medium_try_dot_packed<const P: u64>(
 
 /// Conservative default for the tuning profile's `prime_route.f64_min_cols`
 /// field: the minimum output width, in columns, at which `select_f64_path`
-/// prefers the f64-FMA cascade.
-pub(crate) const F64_MIN_COLS: usize = 512;
+/// prefers the f64-FMA cascade. Four u16 pivot-panel widths give resident
+/// elimination two levels of binary splits above the leaf.
+pub(crate) const F64_MIN_COLS: usize = 4 * gf2_kernels_simd::fp_medium_ple::KC_U16;
 
 /// Per-(P, m, k, n) f64-cascade selector for medium primes.
 ///
@@ -3542,7 +3543,7 @@ fn medium_prime_inv_table_leak_count(prime: u64) -> usize {
 /// is leaked.
 #[cfg(feature = "simd")]
 #[allow(clippy::explicit_auto_deref)]
-fn build_medium_prime_inv_table<const P: u64>() -> &'static [u16] {
+pub(crate) fn build_medium_prime_inv_table(p_u64: u64) -> &'static [u16] {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::OnceLock;
@@ -3552,13 +3553,12 @@ fn build_medium_prime_inv_table<const P: u64>() -> &'static [u16] {
 
     {
         let guard = map.lock().expect("medium inv-table mutex poisoned");
-        if let Some(slot) = guard.get(&P) {
+        if let Some(slot) = guard.get(&p_u64) {
             return slot;
         }
     }
 
     // Computed outside the lock: `P − 1` Fermat exponentiations.
-    let p_u64 = P;
     let mut table = vec![0u16; p_u64 as usize];
     for v in 1..p_u64 {
         let mut result: u64 = 1;
@@ -3576,9 +3576,9 @@ fn build_medium_prime_inv_table<const P: u64>() -> &'static [u16] {
         table[v as usize] = result as u16;
     }
     let mut guard = map.lock().expect("medium inv-table mutex poisoned");
-    *guard.entry(P).or_insert_with(|| {
+    *guard.entry(p_u64).or_insert_with(|| {
         #[cfg(test)]
-        record_medium_prime_inv_table_leak(P);
+        record_medium_prime_inv_table_leak(p_u64);
         Box::leak(table.into_boxed_slice())
     })
 }
@@ -3629,7 +3629,7 @@ fn fp_try_ple_panel_base_medium<const P: u64>(
     }
 
     let p_u16 = P as u16;
-    let inv_table = build_medium_prime_inv_table::<P>();
+    let inv_table = build_medium_prime_inv_table(P);
 
     // A local Vec until the write-back, as in the small-prime panel base.
     let mut window = std::mem::take(&mut scratch.words);
@@ -3844,7 +3844,7 @@ mod tests {
                 let start = Arc::clone(&start);
                 std::thread::spawn(move || {
                     start.wait();
-                    build_medium_prime_inv_table::<P>()
+                    build_medium_prime_inv_table(P)
                 })
             })
             .collect();

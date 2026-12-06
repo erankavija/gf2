@@ -945,6 +945,27 @@ unsafe fn reduce_row_pd(row: &mut [f64], p_f64: f64, p_inv_f64: f64) {
     }
 }
 
+/// Adds a packed product to resident rows.
+///
+/// # Safety
+/// The host supports AVX2 and FMA. Both packed slices have the same depth
+/// and the destination has at most four rows.
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn panel_add(a: &[[f64; 4]], b: &[[f64; 12]], c: &mut [[f64; 12]]) {
+    let mut acc = [[_mm256_setzero_pd(); 3]; 4];
+    for (row, dst) in acc.iter_mut().zip(c.iter()) {
+        for (v, chunk) in row.iter_mut().zip(dst.as_chunks::<4>().0) {
+            *v = _mm256_loadu_pd(chunk.as_ptr());
+        }
+    }
+    accumulate::<4, 4, 3>(a.as_flattened(), b.as_flattened(), 0..a.len(), &mut acc);
+    for (row, dst) in acc.iter().zip(c) {
+        for (v, chunk) in row.iter().zip(dst.as_chunks_mut::<4>().0) {
+            _mm256_storeu_pd(chunk.as_mut_ptr(), *v);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
