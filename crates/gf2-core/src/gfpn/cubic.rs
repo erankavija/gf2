@@ -466,6 +466,14 @@ impl<C: ExtConfig> FiniteField for CubicExt<C> {
     type Characteristic = <C::BaseField as FiniteField>::Characteristic;
     type Wide = CubicExtWide<<C::BaseField as FiniteField>::Wide>;
 
+    /// Selects a compiled flat presentation for a matrix operation on this carrier.
+    #[cfg(not(verify_lean))]
+    fn flat_presentation(
+        shape: crate::field::FlatShape,
+    ) -> Option<impl crate::field::FlatPresentation<Self>> {
+        C::cubic_flat(shape)
+    }
+
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(
         &self,

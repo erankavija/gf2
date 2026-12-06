@@ -1,0 +1,295 @@
+//! Transport matrix results between independently declared presentations of a tower.
+
+use gf2_core::bench_seed::{field_matrix_from_seed, field_matrix_with_rank_from_seed};
+use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::{ConstField, FieldIdentity, FieldPoly, FieldVec};
+use gf2_core::gfp::specialized::GoldilocksFp;
+use gf2_core::gfp::Fp;
+use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
+
+mod common;
+#[path = "common/tower_presentations.rs"]
+mod tower_presentations;
+use common::Fq6Small;
+use tower_presentations::*;
+
+fn matrix<F: ConstField>(
+    rows: usize,
+    cols: usize,
+    entry: impl Fn(usize, usize) -> F,
+) -> FieldMatrix<F> {
+    let mut result = FieldMatrix::new(rows, cols, F::zero());
+    for i in 0..rows {
+        for j in 0..cols {
+            result.set(i, j, entry(i, j));
+        }
+    }
+    result
+}
+
+fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T) {
+    let mapped = |m: &FieldMatrix<F>| matrix(m.rows(), m.cols(), |i, j| embed(m.get(i, j)));
+    let polynomial = |f: FieldPoly<F>| FieldPoly::new(f.iter().map(|&x| embed(x)).collect());
+    const SIZES: [usize; 5] = [0, 1, 63, 64, 65];
+    for n in SIZES {
+        let a = field_matrix_from_seed(&F::zero(), 3, n, 17);
+        let b = field_matrix_from_seed(&F::zero(), n, 2, 41);
+        let (ta, tb) = (mapped(&a), mapped(&b));
+        assert_eq!(gemm(&ta, &tb), mapped(&gemm(&a, &b)));
+        let (s, ts) = (
+            SparseFieldMatrix::from_dense(&a),
+            SparseFieldMatrix::from_dense(&ta),
+        );
+        let x = FieldVec::from((0..n).map(|i| b.get(i, 0)).collect::<Vec<_>>());
+        assert_eq!(
+            ts.matvec(&x.map(|&v| embed(v))),
+            s.matvec(&x).map(|&v| embed(v))
+        );
+        assert_eq!(ts.matmat(&tb), mapped(&s.matmat(&b)));
+        assert_eq!(
+            ts.matmul(&SparseFieldMatrix::from_dense(&tb)),
+            mapped(&s.matmul(&SparseFieldMatrix::from_dense(&b)).to_dense()).to_sparse()
+        );
+        assert_eq!(ts.rref(), mapped(&s.rref().to_dense()).to_sparse());
+        let (p, l, e, rank) = a.ple();
+        let (tp, tl, te, tr) = ta.ple();
+        assert_eq!(tp.apply(&gemm(&tl, &te)), ta);
+        assert_eq!((tp, tl, te, tr), (p, mapped(&l), mapped(&e), rank));
+        let (r, rank) = a.rref();
+        assert_eq!(ta.rref(), (mapped(&r), rank));
+        let (transform, r) = a.rref_with_transform();
+        let (tx, tr) = ta.rref_with_transform();
+        assert_eq!(gemm(&tx, &ta), tr);
+        assert_eq!((tx, tr), (mapped(&transform), mapped(&r)));
+    }
+
+    for n in SIZES {
+        let a = FieldMatrix::<F>::identity(n);
+        let ta = mapped(&a);
+        let x = FieldVec::from(vec![F::one(); n]);
+        assert_eq!(ta.inv(), a.inv().as_ref().map(&mapped));
+        assert_eq!(
+            ta.solve(&x.map(|&v| embed(v))),
+            a.solve(&x).map(|v| v.map(|&v| embed(v)))
+        );
+        assert_eq!(ta.charpoly(), polynomial(a.charpoly()));
+        assert_eq!(ta.minpoly(), polynomial(a.minpoly()));
+    }
+    let a = SparseFieldMatrix::from_triplets(1, 2, [(0, 0, T::one()), (0, 1, T::one())]);
+    let b = SparseFieldMatrix::from_triplets(2, 1, [(0, 0, T::one()), (1, 0, -T::one())]);
+    assert_eq!(a.matmul(&b), SparseFieldMatrix::zeros(1, 1));
+
+    for rank in [2, 3] {
+        let a = field_matrix_with_rank_from_seed(&F::zero(), 3, 3, rank, 23);
+        let ta = mapped(&a);
+        let x = FieldVec::from(a.row(1).to_vec());
+        assert_eq!(ta.inv(), a.inv().as_ref().map(&mapped));
+        assert_eq!(
+            ta.solve(&x.map(|&v| embed(v))),
+            a.solve(&x).map(|y| y.map(|&v| embed(v)))
+        );
+        assert_eq!(ta.charpoly(), polynomial(a.charpoly()));
+        assert_eq!(ta.minpoly(), polynomial(a.minpoly()));
+    }
+}
+
+// z² = y and y³ = A give the power basis 1, z, y, zy, y², zy².
+fn compare_quadratic_over_cubic<const P: u64, const A: u64>() {
+    compare(|x: ConstQuotient<6, Flat6<P, A>>| {
+        let [a, b, c, d, e, f] = *x.coefficients();
+        QuadraticExt::<QuadraticOverCubic<P, A>>::new(
+            CubicExt::new(a, c, e),
+            CubicExt::new(b, d, f),
+        )
+    });
+}
+
+fn permutation_basis_over_13() {
+    compare_quadratic_over_cubic::<13, 2>();
+}
+
+fn permutation_basis_over_31() {
+    compare_quadratic_over_cubic::<31, 3>();
+}
+
+fn non_binomial_quadratic_over_quadratic() {
+    type T = ConstQuotient<2, Outer5>;
+    type F = ConstQuotient<4, Flat5>;
+    let z = T::indeterminate();
+    compare(|a: F| {
+        a.coefficients().iter().rev().fold(T::zero(), |v, &c| {
+            v * z + T::new([Y::new(c, Fp::zero()), Y::zero()])
+        })
+    });
+}
+
+// In Fq12Small, (z² - 1)⁶ = 3. Modulo 7 the expanded monic
+// polynomial has coefficient 1 at every positive even power.
+struct Flat7;
+impl ConstQuotientConfig<12> for Flat7 {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 12] = {
+        let mut c = [Fp::new(0); 12];
+        c[0] = Fp::new(5);
+        let mut i = 2;
+        while i < 12 {
+            c[i] = Fp::new(1);
+            i += 2;
+        }
+        c
+    };
+}
+
+struct CubicOuter;
+impl ExtConfig for CubicOuter {
+    type BaseField = common::Fq2Small;
+    const NON_RESIDUE: Self::BaseField = common::Fp7Ext6::NON_RESIDUE;
+    fn cubic_flat(
+        shape: gf2_core::field::FlatShape,
+    ) -> Option<impl gf2_core::field::FlatPresentation<CubicExt<Self>>> {
+        ConstQuotient::<6, Flat6<7, 3>>::for_tower(
+            shape,
+            CubicExt::new(
+                Self::BaseField::zero(),
+                Self::BaseField::one(),
+                Self::BaseField::zero(),
+            ),
+        )
+    }
+}
+
+fn cubic_over_quadratic() {
+    compare(|x: ConstQuotient<6, Flat6<7, 3>>| {
+        let [a, b, c, d, e, f] = *x.coefficients();
+        CubicExt::<CubicOuter>::new(
+            QuadraticExt::new(a, d),
+            QuadraticExt::new(b, e),
+            QuadraticExt::new(c, f),
+        )
+    });
+}
+
+struct DepthThree;
+impl ExtConfig for DepthThree {
+    type BaseField = Fq6Small;
+    const NON_RESIDUE: Fq6Small = common::Fp7Ext12::NON_RESIDUE;
+    fn quadratic_flat(
+        shape: gf2_core::field::FlatShape,
+    ) -> Option<impl gf2_core::field::FlatPresentation<QuadraticExt<Self>>> {
+        ConstQuotient::<12, Flat7>::for_tower(
+            shape,
+            QuadraticExt::new(Fq6Small::zero(), Fq6Small::one()),
+        )
+    }
+}
+
+fn depth_three_binomial_tower() {
+    type Fq12Small = QuadraticExt<DepthThree>;
+    type F = ConstQuotient<12, Flat7>;
+    let z = Fq12Small::new(Fq6Small::zero(), Fq6Small::one());
+    compare(|a: F| {
+        a.coefficients()
+            .iter()
+            .rev()
+            .fold(Fq12Small::zero(), |v, c| {
+                let digit = (0..c.value()).fold(Fq12Small::zero(), |s, _| s + Fq12Small::one());
+                v * z + digit
+            })
+    });
+}
+
+struct GoldBase;
+impl ExtConfig for GoldBase {
+    type BaseField = GoldilocksFp;
+    const NON_RESIDUE: GoldilocksFp = GoldilocksFp::new(7);
+}
+type GoldY = QuadraticExt<GoldBase>;
+struct GoldOuter;
+impl ExtConfig for GoldOuter {
+    type BaseField = GoldY;
+    const NON_RESIDUE: GoldY = GoldY::new(GoldilocksFp::new(0), GoldilocksFp::new(1));
+}
+
+fn goldilocks_tower_without_field_identity() {
+    type T = QuadraticExt<GoldOuter>;
+    let z = T::new(GoldY::zero(), GoldY::one());
+    let a = matrix(1, 65, |_, j| if j % 2 == 0 { z } else { T::one() });
+    let b = FieldMatrix::new(65, 1, z);
+    let expected = (0..65).fold(T::zero(), |s, j| s + a.get(0, j) * z);
+    assert_eq!(gemm(&a, &b).get(0, 0), expected);
+    let sparse = SparseFieldMatrix::from_dense(&a);
+    assert_eq!(sparse.matvec(&FieldVec::from(vec![z; 65]))[0], expected);
+}
+
+#[path = "support/core_tuning.rs"]
+mod support;
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning, TowerFlatRoute};
+
+fn check_entries(n: usize, flat: bool) {
+    type T = QuadraticExt<QuadraticOverCubic<31, 3>>;
+    let a = FieldMatrix::<T>::identity(n);
+    let b = FieldVec::from(vec![T::one(); n]);
+    let csr = a.to_sparse();
+    let expected = (1, usize::from(flat));
+    macro_rules! once {
+        ($op:expr) => {{
+            SELECTIONS.set((0, 0));
+            let _value = $op;
+            assert_eq!(SELECTIONS.get(), expected, "{}", stringify!($op));
+        }};
+    }
+    once!(gemm(&a, &a));
+    once!(a.ple());
+    once!(a.rref());
+    once!(a.rref_with_transform());
+    once!(a.inv());
+    once!(a.solve(&b));
+    once!(a.charpoly());
+    once!(a.minpoly());
+    once!(csr.matvec(&b));
+    once!(csr.matmat(&a));
+    once!(csr.matmul(&csr));
+    once!(csr.rref());
+}
+
+#[test]
+fn structural_tower_dispatch() {
+    check_entries(1, false);
+    let a = FieldMatrix::<QuadraticExt<QuadraticOverCubic<31, 3>>>::identity(64);
+    SELECTIONS.set((0, 0));
+    let _ = gemm(&a, &a);
+    assert_eq!(SELECTIONS.get(), (1, 1));
+}
+
+fn suite(route: TowerFlatRoute) {
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    let ple = &selectors.ple;
+    // Force recursive panels inside the 63-, 64- and 65-column cases.
+    selectors.ple = tuning::PleSelectors::try_new(
+        8,
+        ple.blocked_back_sub_min_dim(),
+        ple.scalar_base_max_cols(),
+        ple.panel_byte_lane_max_cols(),
+        ple.panel_u16_lane_max_cols(),
+    )
+    .unwrap();
+    selectors.extension_field = selectors.extension_field.with_tower_flat_route(route);
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    check_entries(65, route == TowerFlatRoute::Flat);
+    permutation_basis_over_13();
+    permutation_basis_over_31();
+    non_binomial_quadratic_over_quadratic();
+    cubic_over_quadratic();
+    depth_three_binomial_tower();
+    goldilocks_tower_without_field_identity();
+}
+support::fresh_tuning_test!(
+    forced_flat,
+    { suite(TowerFlatRoute::Flat) },
+    forced_native,
+    { suite(TowerFlatRoute::Native) }
+);

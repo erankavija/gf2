@@ -6,6 +6,8 @@
 //! duplicate triplets sum where the GF(2) type cancels them. Rows and
 //! columns stay in natural order.
 
+#[cfg(not(verify_lean))]
+use super::{FlatPresentation, FlatShape};
 use crate::field::matrix::FieldMatrix;
 use crate::field::vec::FieldVec;
 use crate::field::{ConstField, FiniteField};
@@ -92,6 +94,38 @@ pub struct SparseFieldMatrixCsc<F: FiniteField> {
     values: Vec<F>,
 }
 
+pub(super) fn csr_matvec<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
+    row_ptr: &[usize],
+    col_idx: &[usize],
+    values: &'a [V],
+    xs: &[F],
+    zero: &F,
+    value: impl Fn(&'a V) -> B,
+) -> FieldVec<F> {
+    let mut y: FieldVec<F> = FieldVec::zeros_from(row_ptr.len() - 1, zero);
+    // Per-row delayed-reduction dot product over the CSR slices, with
+    // no gather buffer: products accumulate in `F::Wide` and are reduced
+    // once per chunk of at most `max_unreduced_additions()` terms.
+    let kmax = F::max_unreduced_additions();
+    for r in 0..row_ptr.len() - 1 {
+        let start = row_ptr[r];
+        let end = row_ptr[r + 1];
+        if start == end {
+            continue;
+        }
+        let dot = native_row_dot(
+            &values[start..end],
+            &col_idx[start..end],
+            zero,
+            kmax,
+            &value,
+            |c| &xs[c],
+        );
+        y.set(r, dot);
+    }
+    y
+}
+
 /// Returns a field zero from the first element of `from_values`, else from
 /// [`FiniteField::zero_hint`]. Panics when neither exists.
 fn zero_witness<F: FiniteField>(from_values: &[F]) -> F {
@@ -125,27 +159,29 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
 
 // The CSR row is nonempty and the gather maps its columns into one RHS lane.
 #[inline(always)]
-fn native_row_dot<'a, F: FiniteField>(
-    values_row: &[F],
+fn native_row_dot<'a, 'v, F: FiniteField, V, B: std::borrow::Borrow<F>>(
+    values_row: &'v [V],
     cols_row: &[usize],
     zero: &F,
     kmax: usize,
+    value: impl Fn(&'v V) -> B,
     rhs: impl Fn(usize) -> &'a F,
 ) -> F {
     let n = values_row.len();
+    let at = |i: usize| value(&values_row[i]);
 
     if kmax == usize::MAX {
         // No overflow is possible (e.g. GF(2^m), `Wide = Self`).
-        let mut acc = values_row[0].mul_product_sum_wide(rhs(cols_row[0]));
+        let mut acc = at(0).borrow().mul_product_sum_wide(rhs(cols_row[0]));
         for i in 1..n {
-            acc += values_row[i].mul_product_sum_wide(rhs(cols_row[i]));
+            acc += at(i).borrow().mul_product_sum_wide(rhs(cols_row[i]));
         }
         F::reduce_product_sum_wide(&acc)
     } else if kmax == 0 {
         // Degenerate: reduce after every multiply.
-        let mut acc = values_row[0].clone() * rhs(cols_row[0]).clone();
+        let mut acc = at(0).borrow().clone() * rhs(cols_row[0]).clone();
         for i in 1..n {
-            acc += &(values_row[i].clone() * rhs(cols_row[i]).clone());
+            acc += &(at(i).borrow().clone() * rhs(cols_row[i]).clone());
         }
         acc
     } else {
@@ -153,9 +189,9 @@ fn native_row_dot<'a, F: FiniteField>(
         let mut offset = 0usize;
         while offset < n {
             let chunk_size = (n - offset).min(kmax);
-            let mut acc = values_row[offset].mul_product_sum_wide(rhs(cols_row[offset]));
+            let mut acc = at(offset).borrow().mul_product_sum_wide(rhs(cols_row[offset]));
             for i in 1..chunk_size {
-                acc += values_row[offset + i].mul_product_sum_wide(rhs(cols_row[offset + i]));
+                acc += at(offset + i).borrow().mul_product_sum_wide(rhs(cols_row[offset + i]));
             }
             result += &F::reduce_product_sum_wide(&acc);
             offset += chunk_size;
@@ -1298,6 +1334,33 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         (SparseProductPacking::Native, 0)
     }
 
+    #[cfg(not(verify_lean))]
+    fn map_values<G: FiniteField>(&self, map: impl FnOnce(&[F]) -> Vec<G>) -> SparseFieldMatrix<G> {
+        SparseFieldMatrix {
+            rows: self.rows,
+            cols: self.cols,
+            row_ptr: self.row_ptr.clone(),
+            col_idx: self.col_idx.clone(),
+            values: map(&self.values),
+            products: Default::default(),
+        }
+    }
+
+    #[cfg(not(verify_lean))]
+    fn into_mapped_values<G: FiniteField>(
+        self,
+        map: impl FnOnce(&[F]) -> Vec<G>,
+    ) -> SparseFieldMatrix<G> {
+        SparseFieldMatrix {
+            rows: self.rows,
+            cols: self.cols,
+            row_ptr: self.row_ptr,
+            col_idx: self.col_idx,
+            values: map(&self.values),
+            products: Default::default(),
+        }
+    }
+
     /// Computes `y = A · x` using CSR row iteration.
     ///
     /// # Panics
@@ -1333,6 +1396,18 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             x.len(),
             self.cols
         );
+        #[cfg(not(verify_lean))]
+        if let Some(plan) = F::flat_presentation(FlatShape::sparse(
+            self.nnz(),
+            self.nnz().saturating_add(self.rows).saturating_add(x.len()),
+        )) {
+            let x = plan.enter(x.as_slice());
+            let zero = zero_witness(x.as_slice());
+            return plan
+                .leave(plan.csr_product(self, &x, &zero).as_slice())
+                .into();
+        }
+
         if self.rows == 0 {
             return FieldVec::new();
         }
@@ -1345,24 +1420,14 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
-        let mut y: FieldVec<F> = FieldVec::zeros_from(self.rows, &zero);
-        let xs = x.as_slice();
-        // Per-row delayed-reduction dot product over the CSR slices, with
-        // no gather buffer: products accumulate in `F::Wide` and are reduced
-        // once per chunk of at most `max_unreduced_additions()` terms.
-        let kmax = F::max_unreduced_additions();
-        for r in 0..self.rows {
-            let start = self.row_ptr[r];
-            let end = self.row_ptr[r + 1];
-            if start == end {
-                continue;
-            }
-            let values_row = &self.values[start..end];
-            let cols_row = &self.col_idx[start..end];
-            let dot = native_row_dot(values_row, cols_row, &zero, kmax, |c| &xs[c]);
-            y.set(r, dot);
-        }
-        y
+        csr_matvec(
+            &self.row_ptr,
+            &self.col_idx,
+            &self.values,
+            x.as_slice(),
+            &zero,
+            |v| v,
+        )
     }
 
     /// Computes `y = Aᵀ · x`, with `x.len() == self.rows()` and
@@ -1436,6 +1501,23 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matmat_decode).
     /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+        #[cfg(not(verify_lean))]
+        if let Some(plan) = F::flat_presentation(FlatShape::sparse(
+            self.nnz().saturating_mul(b.cols()),
+            self.nnz()
+                .saturating_add(b.rows().saturating_add(self.rows).saturating_mul(b.cols())),
+        )) {
+            let b = b.map_entries(|v| plan.enter(v));
+            return self
+                .map_values(|v| plan.enter(v))
+                .matmat_native(&b)
+                .map_entries(|v| plan.leave(v));
+        }
+
+        self.matmat_native(b)
+    }
+
+    fn matmat_native(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         assert_eq!(
             self.cols,
             b.rows(),
@@ -1559,6 +1641,22 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// logs plus q − 1, set through
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_sparse_matmul_route).
     pub fn matmul(&self, other: &Self) -> Self {
+        #[cfg(not(verify_lean))]
+        if let Some(plan) = F::flat_presentation(FlatShape::sparse(
+            self.nnz().saturating_mul(other.nnz()) / other.rows.max(1),
+            self.nnz().saturating_add(other.nnz()),
+        )) {
+            let b = other.map_values(|v| plan.enter(v));
+            return self
+                .map_values(|v| plan.enter(v))
+                .matmul_native(&b)
+                .into_mapped_values(|v| plan.leave(v));
+        }
+
+        self.matmul_native(other)
+    }
+
+    fn matmul_native(&self, other: &Self) -> Self {
         assert_eq!(
             self.cols, other.rows,
             "SparseFieldMatrix::matmul: A.cols ({}) != B.rows ({})",
@@ -1672,6 +1770,21 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// Worst-case `O(rows · cols · min(rows, cols))` field operations.
     pub fn rref(&self) -> Self {
+        #[cfg(not(verify_lean))]
+        if let Some(plan) = F::flat_presentation(FlatShape::sparse(
+            self.nnz().saturating_mul(self.rows.min(self.cols)),
+            self.nnz().saturating_mul(2),
+        )) {
+            return self
+                .map_values(|v| plan.enter(v))
+                .rref_native()
+                .into_mapped_values(|v| plan.leave(v));
+        }
+
+        self.rref_native()
+    }
+
+    fn rref_native(&self) -> Self {
         let m = self.rows;
         let n = self.cols;
 

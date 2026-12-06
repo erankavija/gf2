@@ -114,7 +114,7 @@ impl ConstQuotientConfig<{degree}> for Config{index} {{
             let alpha = p - field.modulus[0];
             writeln!(
                 towers,
-                "        Field::OffGrid(OffGridField({index})) => run_tower::<{p}, {alpha}, T>(task),"
+                "        Field::OffGrid(OffGridField({index})) => run_tower::<{p}, {alpha}, Config{index}, T>(task),"
             )?;
         }
     }

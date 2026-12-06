@@ -1207,6 +1207,19 @@ pub trait ConstQuotientConfig<const R: usize>: 'static {
     /// The base field $B$, itself a compile-time carrier with an identity.
     type BaseField: ConstField + FieldIdentity;
 
+    /// Names this tower's compiled carrier by forwarding the shape and its
+    /// power-basis generator to [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    /// The default keeps matrix operations in tower coordinates.
+    #[cfg(not(verify_lean))]
+    fn quotient_flat(
+        _: crate::field::FlatShape,
+    ) -> Option<impl crate::field::FlatPresentation<crate::gfpn::ConstQuotient<R, Self>>>
+    where
+        Self: Sized,
+    {
+        None::<std::convert::Infallible>
+    }
+
     /// The low modulus coefficients $f_0, \ldots, f_{R-1}$, constant first.
     ///
     /// The leading coefficient $f_R = 1$ is implicit, so the declared modulus
@@ -1779,6 +1792,14 @@ impl<const R: usize, C: ConstQuotientConfig<R>> Neg for &ConstQuotient<R, C> {
 impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R, C> {
     type Characteristic = u64;
     type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
+
+    /// Selects a compiled flat presentation for a matrix operation on this carrier.
+    #[cfg(not(verify_lean))]
+    fn flat_presentation(
+        shape: crate::field::FlatShape,
+    ) -> Option<impl crate::field::FlatPresentation<Self>> {
+        C::quotient_flat(shape)
+    }
 
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(

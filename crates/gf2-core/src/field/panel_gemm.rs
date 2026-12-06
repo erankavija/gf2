@@ -2103,7 +2103,7 @@ fn multiply_base<B: FiniteField>(
 ) -> FieldMatrix<B> {
     assert_eq!(x.cols(), y.rows());
     if x.is_empty() || y.is_empty() {
-        return crate::field::matrix::gemm(x, y);
+        return crate::field::matrix::gemm_native(x, y);
     }
     let zero = x.as_data_slice()[0].zero_like();
     let mut out = if let Some(mut out) = out {

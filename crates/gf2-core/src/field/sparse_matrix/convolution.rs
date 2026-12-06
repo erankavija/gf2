@@ -177,6 +177,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 &columns[range],
                 witness,
                 F::max_unreduced_additions(),
+                |v| v,
                 |col| &rhs[col * width + lane],
             )
         };

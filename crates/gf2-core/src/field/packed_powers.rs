@@ -77,6 +77,17 @@ impl PackedLanes {
         }
     }
 
+    pub(super) fn pack(self, digits: impl DoubleEndedIterator<Item = u64>) -> u64 {
+        digits
+            .rev()
+            .fold(0, |acc, digit| (acc << self.bits) | digit)
+    }
+
+    #[cfg(not(verify_lean))]
+    pub(super) fn fits(self, sum: u128) -> bool {
+        sum <= u128::from(self.mask)
+    }
+
     #[cfg(not(verify_lean))]
     #[inline]
     pub(super) fn lane_sum(self, packed: u64, index: usize) -> u32 {
@@ -138,12 +149,11 @@ impl PackedPowers {
         // Zero's log is the last power slot, 2·period − 1, when it fits u16.
         logs[0] = u16::try_from(2 * period - 1).unwrap_or(u16::MAX);
         let mut powers = Vec::with_capacity(2 * period);
-        powers.extend(exponents.into_iter().map(|code| {
-            digits(code)[..degree]
-                .iter()
-                .rev()
-                .fold(0, |acc, digit| (acc << lanes.bits) | digit)
-        }));
+        powers.extend(
+            exponents
+                .into_iter()
+                .map(|code| lanes.pack(digits(code)[..degree].iter().copied())),
+        );
         powers.extend_from_within(..period - 1);
         powers.push(0);
         let table = Self {
@@ -184,10 +194,7 @@ impl PackedPowers {
     pub(super) fn reduce(&self, packed: u64) -> u64 {
         let mut digits = [0; 16];
         self.unpack(packed, self.lanes, &mut digits[..self.lanes.degree]);
-        digits[..self.lanes.degree]
-            .iter()
-            .rev()
-            .fold(0, |acc, digit| (acc << self.lanes.bits) | digit)
+        self.lanes.pack(digits[..self.lanes.degree].iter().copied())
     }
 
     pub(super) fn table_bytes(&self) -> usize {

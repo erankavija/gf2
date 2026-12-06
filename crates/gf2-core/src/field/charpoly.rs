@@ -2,6 +2,8 @@
 //! form of a square [`FieldMatrix`] over an arbitrary [`FiniteField`].
 //! Singular inputs are accepted.
 
+#[cfg(not(verify_lean))]
+use super::{FlatPresentation, FlatShape};
 use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{BasisReducer, ChainPolyArith, FieldMatrix, PackedMatvec};
 use crate::field::poly::FieldPoly;
@@ -970,7 +972,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
         k_mat = new_k;
         cols = new_cols;
         if cols < n {
-            b = crate::field::matrix::gemm(&b, &b);
+            b = crate::field::matrix::gemm_native(&b, &b);
         }
     }
     debug_assert_eq!(k_mat.cols(), n);
@@ -1838,6 +1840,16 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// known derogatory inputs [`charpoly_cubic`](Self::charpoly_cubic)
     /// bypasses both projections.
     pub fn charpoly(&self) -> FieldPoly<F> {
+        #[cfg(not(verify_lean))]
+        if let Some(plan) = F::flat_presentation(FlatShape::elimination(
+            self.rows(),
+            self.cols(),
+            self.cols().saturating_add(1),
+        )) {
+            let a = self.map_entries(|v| plan.enter(v));
+            return FieldPoly::new(plan.leave(charpoly_dispatch(&a).coefficients()));
+        }
+
         charpoly_dispatch(self)
     }
 
@@ -1985,6 +1997,20 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// each verification of a candidate of degree `d < n`, `O(n³)` when `A`
     /// has `n / d` cyclic blocks of degree `d`.
     pub fn minpoly(&self) -> FieldPoly<F> {
+        #[cfg(not(verify_lean))]
+        if let Some(plan) = F::flat_presentation(FlatShape::elimination(
+            self.rows(),
+            self.cols(),
+            self.cols().saturating_add(1),
+        )) {
+            let a = self.map_entries(|v| plan.enter(v));
+            return FieldPoly::new(plan.leave(a.minpoly_native().coefficients()));
+        }
+
+        self.minpoly_native()
+    }
+
+    fn minpoly_native(&self) -> FieldPoly<F> {
         let (m, n) = self.shape();
         assert_eq!(
             m, n,

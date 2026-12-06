@@ -98,6 +98,14 @@ pub trait FiniteField:
         None
     }
 
+    /// Selects a compiled flat presentation for a matrix operation on this carrier.
+    #[cfg(not(verify_lean))]
+    fn flat_presentation(
+        _: crate::field::FlatShape,
+    ) -> Option<impl crate::field::FlatPresentation<Self>> {
+        None::<std::convert::Infallible>
+    }
+
     /// Resolves the presentation identity and its constant-coefficient-first
     /// prime coordinates for this field witness. The answer depends only on
     /// the presentation, independently of the host, instruction set and tuning.

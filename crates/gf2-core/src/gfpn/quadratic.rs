@@ -407,6 +407,14 @@ impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
     type Characteristic = <C::BaseField as FiniteField>::Characteristic;
     type Wide = QuadraticExtWide<<C::BaseField as FiniteField>::Wide>;
 
+    /// Selects a compiled flat presentation for a matrix operation on this carrier.
+    #[cfg(not(verify_lean))]
+    fn flat_presentation(
+        shape: crate::field::FlatShape,
+    ) -> Option<impl crate::field::FlatPresentation<Self>> {
+        C::quadratic_flat(shape)
+    }
+
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(
         &self,
