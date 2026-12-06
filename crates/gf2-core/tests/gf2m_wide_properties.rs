@@ -3,7 +3,7 @@
 mod tests {
     use gf2_core::gf2m::wide::clmul_wide_slice_portable;
     #[cfg(feature = "test-support")]
-    use gf2_core::gf2m::wide::force_scalar_clmul_wide;
+    use gf2_core::gf2m::ScalarDispatch;
     use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
     use proptest::prelude::*;
 
@@ -387,7 +387,8 @@ mod tests {
 
     /// Products at the degrees beside every word boundary the type supports
     /// equal the portable schoolbook reduced by shift-and-XOR, on the
-    /// dispatched lanes and on the forced portable one. Barrett reduction is
+    /// dispatched lanes and on the portable one of a [`ScalarDispatch`]
+    /// configuration. Barrett reduction is
     /// exact for any modulus of degree `m`, so the moduli need not be
     /// irreducible.
     #[cfg(feature = "test-support")]
@@ -416,7 +417,6 @@ mod tests {
                     operands.push(Gf2mWide::<$n, Cfg>::new(std::array::from_fn(|_| word())));
                 }
                 for forced in [false, true] {
-                    let restore = force_scalar_clmul_wide(forced);
                     for a in &operands {
                         for b in &operands {
                             let mut product = [0u64; 2 * $n];
@@ -426,15 +426,17 @@ mod tests {
                                 &Cfg::MODULUS,
                                 $m,
                             );
-                            assert_eq!(
-                                a * b,
-                                Gf2mWide::from_words(expected),
-                                "m = {}, forced portable = {forced}",
-                                $m
-                            );
+                            let got = if forced {
+                                let scalar = |x: &Gf2mWide<$n, Cfg>| {
+                                    Gf2mWide::<$n, ScalarDispatch<Cfg>>::new(*x.words())
+                                };
+                                *(scalar(a) * scalar(b)).words()
+                            } else {
+                                *(a * b).words()
+                            };
+                            assert_eq!(got, expected, "m = {}, forced portable = {forced}", $m);
                         }
                     }
-                    force_scalar_clmul_wide(restore);
                 }
             }};
         }

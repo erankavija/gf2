@@ -1,9 +1,7 @@
 //! Packed arithmetic against coefficient-wise GF(2)[x].
 
 use gf2_core::field::FieldPoly;
-use gf2_core::gf2m::wide::{
-    clmul_slice_overwrite, force_scalar_clmul_wide, last_clmul_wide_lane, PORTABLE_LANE,
-};
+use gf2_core::gf2m::wide::{clmul_slice_overwrite, last_clmul_wide_lane, PORTABLE_LANE};
 use gf2_core::gfp::Fp;
 use gf2_core::rng::splitmix64;
 use gf2_core::{BitPoly, BitPolyThresholds, BitVec};
@@ -102,11 +100,8 @@ fn product_matches_field_and_dispatched_lane() {
     assert_eq!(last_clmul_wide_lane(), expected_lane);
     assert_eq!(Poly::from(&product), expected);
 
-    let restore = force_scalar_clmul_wide(true);
-    let product = &a * &b;
-    let lane = last_clmul_wide_lane();
-    force_scalar_clmul_wide(restore);
-    assert_eq!(lane, PORTABLE_LANE);
+    let product = a.mul_with_choice(&b, true);
+    assert_eq!(last_clmul_wide_lane(), PORTABLE_LANE);
     assert_eq!(Poly::from(&product), expected);
 }
 

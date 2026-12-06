@@ -39,7 +39,7 @@ pub(super) fn classical_capability(eligible: bool) -> crate::field::panel_gemm::
     #[cfg(feature = "test-support")]
     let enabled = CLASSICAL.get().unwrap_or(enabled);
     GemmCapability {
-        classical: eligible && enabled && gf256_table_lane_enabled(),
+        classical: eligible && enabled,
         ..GemmCapability::PER_CELL
     }
 }
@@ -445,13 +445,14 @@ pub const GF256_SCALAR_LANE: &str = "gf256-table-declined";
 ///    semantics; the compile-time-configured wide value carries its field in
 ///    its type and passes a constant `true`. It is evaluated only after the
 ///    two cheap guards above pass, so a declined call pays nothing for it.
-/// 4. The test-only force switch is clear. [`force_scalar_gf256_table`] sets
-///    it, and outside `test` and `test-support` builds it does not exist.
+/// 4. `scalar_only` is clear. Only a test build's field sets it: a
+///    `Gf2mWideConfig::SCALAR_DISPATCH` configuration or a field from
+///    `Gf2mField_::with_scalar_dispatch`.
 ///
 /// Table eligibility is independent of SIMD. The byte product dispatches its
 /// blocks to the host vector kernel or the portable scalar kernel. Other
 /// degrees or backing widths, multi-word values, mixed field contexts and
-/// the force switch leave the consumer on its ordinary path.
+/// `scalar_only` leave the consumer on its ordinary path.
 ///
 /// Either lane records itself through the witness
 /// [`last_gf256_table_lane`] reads.
@@ -459,9 +460,10 @@ pub(crate) fn gf256_table_dispatch(
     degree: usize,
     single_u64_word: bool,
     reduction_low: u8,
+    scalar_only: bool,
     shared_field_context: impl FnOnce() -> bool,
 ) -> Option<&'static Gf256SplitTables> {
-    if degree == 8 && single_u64_word && gf256_table_lane_enabled() && shared_field_context() {
+    if degree == 8 && single_u64_word && !scalar_only && shared_field_context() {
         record_gf256_table_lane(GF256_TABLE_LANE);
         Some(split_tables(reduction_low))
     } else {
@@ -524,35 +526,6 @@ pub fn last_gf256_table_lane() -> &'static str {
     LAST_GF256_TABLE_LANE
         .with(std::cell::Cell::get)
         .unwrap_or(GF256_SCALAR_LANE)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static FORCE_SCALAR_GF256_TABLE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Holds every GF(2^8) caller on its own scalar path, or releases it back to
-/// `gf256_table_dispatch`, and reports the previous setting.
-///
-/// One switch covers every caller of that dispatch, so the scalar fallback
-/// stays reachable under test on a host where the table lane would run. Both
-/// lanes compute the same bytes, so a concurrent call that observes the switch
-/// writes the same values either way.
-#[cfg(any(test, feature = "test-support"))]
-pub fn force_scalar_gf256_table(forced: bool) -> bool {
-    FORCE_SCALAR_GF256_TABLE.swap(forced, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Whether [`gf256_table_dispatch`] is free to select the table lane.
-#[cfg(any(test, feature = "test-support"))]
-#[inline]
-fn gf256_table_lane_enabled() -> bool {
-    !FORCE_SCALAR_GF256_TABLE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-#[inline(always)]
-fn gf256_table_lane_enabled() -> bool {
-    true
 }
 
 #[cfg(test)]
@@ -804,16 +777,19 @@ mod tests {
 
     #[test]
     fn the_dispatch_declines_every_configuration_outside_single_word_gf256() {
-        assert!(gf256_table_dispatch(8, true, 0x1d, || true).is_some());
+        assert!(gf256_table_dispatch(8, true, 0x1d, false, || true).is_some());
         assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
 
-        for (degree, single_word, shared) in [
-            (4usize, true, true),
-            (16, true, true),
-            (8, false, true),
-            (8, true, false),
+        for (degree, single_word, scalar_only, shared) in [
+            (4usize, true, false, true),
+            (16, true, false, true),
+            (8, false, false, true),
+            (8, true, true, true),
+            (8, true, false, false),
         ] {
-            assert!(gf256_table_dispatch(degree, single_word, 0x1d, || shared).is_none());
+            assert!(
+                gf256_table_dispatch(degree, single_word, 0x1d, scalar_only, || shared).is_none()
+            );
             assert_eq!(last_gf256_table_lane(), GF256_SCALAR_LANE);
         }
     }
@@ -821,7 +797,7 @@ mod tests {
     #[test]
     fn the_field_context_check_runs_only_after_the_cheap_guards_pass() {
         let mut evaluated = false;
-        assert!(gf256_table_dispatch(16, true, 0x1d, || {
+        assert!(gf256_table_dispatch(16, true, 0x1d, false, || {
             evaluated = true;
             true
         })

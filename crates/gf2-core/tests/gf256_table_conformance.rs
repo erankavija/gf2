@@ -1,24 +1,18 @@
 //! Shared conformance suite for the GF(2^8) split-table axpy lane: through
 //! the public [`FieldVec::axpy`], the split-table lane for
 //! `Gf2mElement` and single-word `Gf2mWide<1, Cfg>` must agree with the scalar
-//! element loop reached through [`force_scalar_gf256_table`].
+//! element loop a field holds its calls on through
+//! [`Gf2mField::with_scalar_dispatch`] or [`ScalarDispatch`].
 
 #![cfg(feature = "test-support")]
 
 use std::panic::AssertUnwindSafe;
-use std::sync::Mutex;
 
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{
-    force_scalar_gf256_table, last_gf256_table_lane, Gf2mField, Gf2mField_, Gf2mWide,
-    Gf2mWideConfig, Poly11b, Poly11d, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    last_gf256_table_lane, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
+    ScalarDispatch, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
-
-/// Serialises `force_scalar_gf256_table` toggle-and-observe sections: the
-/// override is process-wide, so a test asserting which lane
-/// [`last_gf256_table_lane`] reports could otherwise observe another thread's
-/// toggle.
-static DISPATCH_LANE_MUTEX: Mutex<()> = Mutex::new(());
 
 /// The reduction polynomial `x^8 + x^4 + x^3 + x + 1`, low eight bits.
 const POLY_11B: u8 = 0x1b;
@@ -126,20 +120,16 @@ fn wide_axpy<Cfg: Gf2mWideConfig<1>>(
 #[test]
 fn element_axpy_agrees_with_the_scalar_lane_for_every_coefficient() {
     let lengths = conformance_lengths();
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     for reduction_low in SWEEP_POLYNOMIALS {
         let field = element_field(reduction_low);
+        let scalar_field = field.clone().with_scalar_dispatch(true);
         for &length in &lengths {
             let destination = seeded_bytes(0x5eed_0001 ^ u64::from(reduction_low), length);
             let source = seeded_bytes(0x5eed_0002 ^ u64::from(reduction_low), length);
             for coefficient in 0..=255u8 {
-                let restore = force_scalar_gf256_table(true);
                 let (scalar, scalar_lane) =
-                    element_axpy(&field, coefficient, &destination, &source);
-                force_scalar_gf256_table(restore);
+                    element_axpy(&scalar_field, coefficient, &destination, &source);
                 let (table, table_lane) = element_axpy(&field, coefficient, &destination, &source);
 
                 assert_eq!(scalar_lane, GF256_SCALAR_LANE);
@@ -151,27 +141,20 @@ fn element_axpy_agrees_with_the_scalar_lane_for_every_coefficient() {
             }
         }
     }
-
-    drop(guard);
 }
 
 #[test]
 fn wide_axpy_agrees_with_the_scalar_lane_for_every_coefficient() {
     let lengths = conformance_lengths();
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     for &length in &lengths {
         let destination = seeded_bytes(0x5eed_0003, length);
         let source = seeded_bytes(0x5eed_0004, length);
         for coefficient in 0..=255u8 {
-            let restore = force_scalar_gf256_table(true);
             let (scalar_b, scalar_b_lane) =
-                wide_axpy::<Poly11b>(coefficient, &destination, &source);
+                wide_axpy::<ScalarDispatch<Poly11b>>(coefficient, &destination, &source);
             let (scalar_d, scalar_d_lane) =
-                wide_axpy::<Poly11d>(coefficient, &destination, &source);
-            force_scalar_gf256_table(restore);
+                wide_axpy::<ScalarDispatch<Poly11d>>(coefficient, &destination, &source);
             let (table_b, table_b_lane) = wide_axpy::<Poly11b>(coefficient, &destination, &source);
             let (table_d, table_d_lane) = wide_axpy::<Poly11d>(coefficient, &destination, &source);
 
@@ -189,8 +172,6 @@ fn wide_axpy_agrees_with_the_scalar_lane_for_every_coefficient() {
             );
         }
     }
-
-    drop(guard);
 }
 
 #[test]
@@ -253,9 +234,6 @@ fn a_one_coefficient_reduces_the_operation_to_xor() {
 fn every_irreducible_degree_8_modulus_agrees_across_lanes() {
     let destination = seeded_bytes(0x5eed_000b, 65);
     let source = seeded_bytes(0x5eed_000c, 65);
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let mut irreducible = 0usize;
     for low in 0..=255u8 {
@@ -273,9 +251,8 @@ fn every_irreducible_degree_8_modulus_agrees_across_lanes() {
         };
         for field in fields {
             for coefficient in [0u8, 1, 2, 0x53, 0xff] {
-                let restore = force_scalar_gf256_table(true);
-                let (scalar, _) = element_axpy(&field, coefficient, &destination, &source);
-                force_scalar_gf256_table(restore);
+                let scalar_field = field.clone().with_scalar_dispatch(true);
+                let (scalar, _) = element_axpy(&scalar_field, coefficient, &destination, &source);
                 let (table, lane) = element_axpy(&field, coefficient, &destination, &source);
                 assert_eq!(lane, GF256_TABLE_LANE);
                 assert_eq!(
@@ -285,8 +262,6 @@ fn every_irreducible_degree_8_modulus_agrees_across_lanes() {
             }
         }
     }
-
-    drop(guard);
     // Monic irreducible polynomials of degree 8 over GF(2): Mobius inversion
     // of 2^n = sum over d | n of d * N(d) gives (2^8 - 2^4) / 8.
     assert_eq!(irreducible, (256 - 16) / 8);
@@ -428,9 +403,6 @@ fn a_single_word_configuration_of_another_degree_declines_and_keeps_its_result()
 
 #[test]
 fn a_second_handle_of_the_field_declines_to_the_scalar_path_with_the_same_result() {
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let home = Gf2mField::gf256();
     let other = Gf2mField::gf256();
     let source =
@@ -442,7 +414,6 @@ fn a_second_handle_of_the_field_declines_to_the_scalar_path_with_the_same_result
     let mut mixed = source(&home);
     mixed.axpy(&coefficient, &source(&other));
     let mixed_witness = last_gf256_table_lane();
-    drop(guard);
 
     assert_eq!(mixed, matched);
     assert_eq!(mixed_witness, GF256_SCALAR_LANE);
@@ -452,10 +423,11 @@ fn a_second_handle_of_the_field_declines_to_the_scalar_path_with_the_same_result
 fn a_different_field_declines_and_panics_exactly_as_the_scalar_path_does() {
     /// Runs an axpy whose source elements come from GF(2^8) under another
     /// defining polynomial and returns the panic message together with the
-    /// lane the call selected.
-    fn mixed_field_axpy() -> (String, &'static str) {
-        let home = Gf2mField::gf256();
-        let other = Gf2mField::new(8, 0x11b);
+    /// lane the call selected, both fields held on the scalar lane when
+    /// `scalar_only`.
+    fn mixed_field_axpy(scalar_only: bool) -> (String, &'static str) {
+        let home = Gf2mField::gf256().with_scalar_dispatch(scalar_only);
+        let other = Gf2mField::new(8, 0x11b).with_scalar_dispatch(scalar_only);
         let mut y = FieldVec::from((0..8u64).map(|v| home.element(v)).collect::<Vec<_>>());
         let x = FieldVec::from((0..8u64).map(|v| other.element(v)).collect::<Vec<_>>());
         let coefficient = home.element(0x53);
@@ -472,15 +444,8 @@ fn a_different_field_declines_and_panics_exactly_as_the_scalar_path_does() {
         (message, last_gf256_table_lane())
     }
 
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let restore = force_scalar_gf256_table(true);
-    let (without_lane, without_lane_witness) = mixed_field_axpy();
-    force_scalar_gf256_table(restore);
-    let (with_lane, with_lane_witness) = mixed_field_axpy();
-
-    drop(guard);
+    let (without_lane, without_lane_witness) = mixed_field_axpy(true);
+    let (with_lane, with_lane_witness) = mixed_field_axpy(false);
 
     assert!(
         with_lane.contains("Cannot multiply elements from different fields"),
@@ -492,34 +457,28 @@ fn a_different_field_declines_and_panics_exactly_as_the_scalar_path_does() {
 }
 
 #[test]
-fn the_force_switch_holds_every_caller_on_the_scalar_lane() {
+fn the_scalar_choice_holds_every_caller_on_the_scalar_lane() {
     let destination = seeded_bytes(0x5eed_000f, 137);
     let source = seeded_bytes(0x5eed_0010, 137);
-
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let (table_element, table_element_lane) =
         element_axpy(&element_field(POLY_11D), 0x53, &destination, &source);
     let (table_wide, table_wide_lane) = wide_axpy::<Poly11d>(0x53, &destination, &source);
 
-    let restore = force_scalar_gf256_table(true);
+    let scalar_field = element_field(POLY_11D).with_scalar_dispatch(true);
     let (scalar_element, scalar_element_lane) =
-        element_axpy(&element_field(POLY_11D), 0x53, &destination, &source);
-    let (scalar_wide, scalar_wide_lane) = wide_axpy::<Poly11d>(0x53, &destination, &source);
-    let was_forced = force_scalar_gf256_table(restore);
+        element_axpy(&scalar_field, 0x53, &destination, &source);
+    let (scalar_wide, scalar_wide_lane) =
+        wide_axpy::<ScalarDispatch<Poly11d>>(0x53, &destination, &source);
 
+    // The choice stays with the field that carries it.
     let (released_element, released_element_lane) =
         element_axpy(&element_field(POLY_11D), 0x53, &destination, &source);
-
-    drop(guard);
 
     assert_eq!(table_element_lane, GF256_TABLE_LANE);
     assert_eq!(table_wide_lane, GF256_TABLE_LANE);
     assert_eq!(scalar_element_lane, GF256_SCALAR_LANE);
     assert_eq!(scalar_wide_lane, GF256_SCALAR_LANE);
-    assert!(was_forced, "the switch reports the setting it replaced");
     assert_eq!(released_element_lane, GF256_TABLE_LANE);
 
     assert_eq!(scalar_element, table_element);

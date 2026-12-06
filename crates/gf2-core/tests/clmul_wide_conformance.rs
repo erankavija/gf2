@@ -1,22 +1,15 @@
 //! Shared conformance suite for the wide carry-less product: the public
 //! [`clmul_wide`] and [`clmul_wide_slice`] API, the capability dispatch and the
-//! forced portable fallback are compared, over the complete double-width
+//! portable fallback a call is held on by its scalar choice are compared, over the complete double-width
 //! output, against the independent shift-and-XOR oracle [`bitwise_product`].
 
 #![cfg(feature = "test-support")]
 
 use gf2_core::gf2m::wide::{
-    clmul_wide, clmul_wide_slice, clmul_wide_slice_portable, force_scalar_clmul_wide,
+    clmul_wide, clmul_wide_slice, clmul_wide_slice_portable, clmul_wide_slice_with_choice,
     last_clmul_wide_lane, PORTABLE_LANE,
 };
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
-use std::sync::Mutex;
-
-/// Serialises `force_scalar_clmul_wide` toggle-and-observe sections: the
-/// override is process-wide, so a test asserting which lane
-/// [`last_clmul_wide_lane`] reports could otherwise observe another thread's
-/// toggle.
-static DISPATCH_LANE_MUTEX: Mutex<()> = Mutex::new(());
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
 
 const RANDOM_PAIRS: usize = 48;
 
@@ -218,12 +211,9 @@ fn expected_lane<const N: usize>() -> &'static str {
 }
 
 /// Asserts that both public entry points run on the dispatched lane of width
-/// `N`, and that forcing the portable fallback moves them onto it without
-/// changing a single output word.
+/// `N`, and that the scalar choice holds the same calls on the portable
+/// fallback without changing a single output word.
 fn check_public_dispatch<const N: usize, const M: usize>(seed: u64) {
-    let _guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     let lane = expected_lane::<N>();
     eprintln!("dispatch-lane-witness N={N} lane={lane}");
     let (a, b) = pairs::<N>(seed)[0];
@@ -242,21 +232,20 @@ fn check_public_dispatch<const N: usize, const M: usize>(seed: u64) {
         "clmul_wide_slice::<{N}> did not reach the capability dispatch"
     );
 
-    let restore = force_scalar_clmul_wide(true);
-    let portable_owned = clmul_wide::<N, M>(&a, &b);
+    let mut portable_owned = vec![u64::MAX; M];
+    clmul_wide_slice_with_choice::<N>(&a, &b, &mut portable_owned, false, true);
     assert_eq!(
         last_clmul_wide_lane(),
         PORTABLE_LANE,
-        "clmul_wide::<{N}, {M}> ignored the forced portable fallback"
+        "clmul_wide::<{N}, {M}> ignored the scalar choice"
     );
     let mut portable_slice = vec![0u64; M];
-    clmul_wide_slice::<N>(&a, &b, &mut portable_slice);
+    clmul_wide_slice_with_choice::<N>(&a, &b, &mut portable_slice, true, true);
     assert_eq!(
         last_clmul_wide_lane(),
         PORTABLE_LANE,
-        "clmul_wide_slice::<{N}> ignored the forced portable fallback"
+        "clmul_wide_slice::<{N}> ignored the scalar choice"
     );
-    force_scalar_clmul_wide(restore);
 
     assert_eq!(
         dispatched_owned.as_slice(),
@@ -269,17 +258,15 @@ fn check_public_dispatch<const N: usize, const M: usize>(seed: u64) {
     );
 }
 
-/// Asserts the forced portable fallback produces the oracle's words at width
-/// `N` for every operand pair, which is the coverage a host outside
-/// `clmul_wide_dispatch`'s dispatch predicate gets from its own dispatch.
+/// Asserts the portable fallback the scalar choice holds a call on produces
+/// the oracle's words at width `N` for every operand pair, which is the
+/// coverage a host outside `clmul_wide_dispatch`'s dispatch predicate gets
+/// from its own dispatch.
 fn check_portable_fallback<const N: usize, const M: usize>(seed: u64) {
-    let _guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let restore = force_scalar_clmul_wide(true);
     for (a, b) in pairs::<N>(seed) {
         let expected = bitwise_product::<N>(&a, &b);
-        let owned = clmul_wide::<N, M>(&a, &b);
+        let mut owned = vec![u64::MAX; M];
+        clmul_wide_slice_with_choice::<N>(&a, &b, &mut owned, false, true);
         assert_eq!(
             owned.as_slice(),
             expected.as_slice(),
@@ -287,14 +274,13 @@ fn check_portable_fallback<const N: usize, const M: usize>(seed: u64) {
         );
         assert_eq!(last_clmul_wide_lane(), PORTABLE_LANE);
         let mut slice = vec![0u64; M];
-        clmul_wide_slice::<N>(&a, &b, &mut slice);
+        clmul_wide_slice_with_choice::<N>(&a, &b, &mut slice, true, true);
         assert_eq!(
             slice.as_slice(),
             expected.as_slice(),
             "the portable fallback of clmul_wide_slice::<{N}> disagrees with the oracle"
         );
     }
-    force_scalar_clmul_wide(restore);
 }
 
 /// GF(2^256) with the `@/citation/Seroussi1998` Table 1 pentanomial for m = 256.
@@ -332,9 +318,6 @@ fn public_product_matches_the_oracle_at_every_width() {
     let implementations = vec![(PORTABLE_LANE, true)];
     gf2_kernels_simd::contract::require(&implementations);
 
-    let _guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     check_public_product::<1, 2>();
     check_public_product::<2, 4>();
     check_public_product::<3, 6>();
@@ -363,15 +346,12 @@ fn public_product_reaches_capability_dispatch() {
     check_public_dispatch::<16, 32>(0x1C60_2857_0210);
 }
 
-/// One switch covers every caller of the canonical dispatch, so `Gf2mWide`
-/// multiplication — which reaches it for its product and twice more inside
-/// Barrett reduction — moves onto the portable lane with the public API and
-/// returns the same field element.
+/// `Gf2mWide` multiplication reaches the canonical dispatch for its product
+/// and twice more inside Barrett reduction, so a configuration with the
+/// scalar choice moves all three onto the portable lane and returns the same
+/// field element.
 #[test]
 fn field_multiplication_shares_the_canonical_dispatch() {
-    let _guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     let a = Gf2mWide::<4, Gf2m256Config>::new([
         0xDEAD_BEEF_CAFE_BABE,
         0x0123_4567_89AB_CDEF,
@@ -388,10 +368,11 @@ fn field_multiplication_shares_the_canonical_dispatch() {
     let dispatched = a * b;
     assert_eq!(last_clmul_wide_lane(), expected_lane::<4>());
 
-    let restore = force_scalar_clmul_wide(true);
-    let portable = a * b;
+    let scalar = |x: Gf2mWide<4, Gf2m256Config>| {
+        Gf2mWide::<4, ScalarDispatch<Gf2m256Config>>::new(*x.words())
+    };
+    let portable = scalar(a) * scalar(b);
     assert_eq!(last_clmul_wide_lane(), PORTABLE_LANE);
-    force_scalar_clmul_wide(restore);
 
-    assert_eq!(dispatched, portable);
+    assert_eq!(dispatched.words(), portable.words());
 }

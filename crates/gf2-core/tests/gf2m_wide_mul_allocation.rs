@@ -8,8 +8,7 @@
 #![allow(clippy::op_ref, clippy::assign_op_pattern)]
 
 use gf2_core::field::{ConstField, FiniteField};
-use gf2_core::gf2m::wide::force_scalar_clmul_wide;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
 use thread_allocations::{count, CountingAllocator};
 
 #[global_allocator]
@@ -72,32 +71,37 @@ fn assert_arithmetic_allocates_nothing<const N: usize, Cfg: Gf2mWideConfig<N>>(l
     assert!(counts.is_zero(), "{label}: {counts:?}");
 }
 
-fn assert_every_degree_allocates_nothing(lane: &str) {
-    assert_arithmetic_allocates_nothing::<1, Deg1>(&format!("{lane} m=1"));
-    assert_arithmetic_allocates_nothing::<1, Deg8>(&format!("{lane} m=8"));
-    assert_arithmetic_allocates_nothing::<1, Deg63>(&format!("{lane} m=63"));
-    assert_arithmetic_allocates_nothing::<1, Deg64>(&format!("{lane} m=64"));
-    assert_arithmetic_allocates_nothing::<2, Deg65>(&format!("{lane} m=65"));
-    assert_arithmetic_allocates_nothing::<2, Deg128>(&format!("{lane} m=128"));
-    assert_arithmetic_allocates_nothing::<3, Deg192>(&format!("{lane} m=192"));
-    assert_arithmetic_allocates_nothing::<4, Deg256>(&format!("{lane} m=256"));
-    assert_arithmetic_allocates_nothing::<9, Deg571>(&format!("{lane} m=571"));
-    assert_arithmetic_allocates_nothing::<16, Deg1024>(&format!("{lane} m=1024"));
+/// `Cfg` itself, on the dispatched lanes.
+type Dispatched<Cfg> = Cfg;
+
+/// Runs [`assert_arithmetic_allocates_nothing`] at every degree, each
+/// configuration wrapped in `$lane`.
+macro_rules! assert_every_degree_allocates_nothing {
+    ($lane:ident) => {{
+        let lane = stringify!($lane);
+        assert_arithmetic_allocates_nothing::<1, $lane<Deg1>>(&format!("{lane} m=1"));
+        assert_arithmetic_allocates_nothing::<1, $lane<Deg8>>(&format!("{lane} m=8"));
+        assert_arithmetic_allocates_nothing::<1, $lane<Deg63>>(&format!("{lane} m=63"));
+        assert_arithmetic_allocates_nothing::<1, $lane<Deg64>>(&format!("{lane} m=64"));
+        assert_arithmetic_allocates_nothing::<2, $lane<Deg65>>(&format!("{lane} m=65"));
+        assert_arithmetic_allocates_nothing::<2, $lane<Deg128>>(&format!("{lane} m=128"));
+        assert_arithmetic_allocates_nothing::<3, $lane<Deg192>>(&format!("{lane} m=192"));
+        assert_arithmetic_allocates_nothing::<4, $lane<Deg256>>(&format!("{lane} m=256"));
+        assert_arithmetic_allocates_nothing::<9, $lane<Deg571>>(&format!("{lane} m=571"));
+        assert_arithmetic_allocates_nothing::<16, $lane<Deg1024>>(&format!("{lane} m=1024"));
+    }};
 }
 
 /// Each test runs on its own thread, so every product counted is that
 /// thread's first of its type.
 #[test]
 fn dispatched_products_allocate_nothing() {
-    assert_every_degree_allocates_nothing("dispatched");
+    assert_every_degree_allocates_nothing!(Dispatched);
 }
 
 #[test]
 fn portable_products_allocate_nothing() {
-    // nextest runs each test in its own process, and the switch only moves
-    // products between lanes that compute the same words.
-    force_scalar_clmul_wide(true);
-    assert_every_degree_allocates_nothing("portable");
+    assert_every_degree_allocates_nothing!(ScalarDispatch);
 }
 
 /// Inversion is `M - 1` squarings and `M - 2` products.

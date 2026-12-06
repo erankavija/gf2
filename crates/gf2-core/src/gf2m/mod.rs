@@ -25,8 +25,8 @@ pub use byte_table::with_gf256_classical_for_test;
 pub use byte_table::Gf256GemmBlocking;
 #[cfg(any(test, feature = "test-support"))]
 pub use byte_table::{
-    force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route, Gf256GemmRoute,
-    GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    last_gf256_table_lane, take_last_gf256_gemm_route, Gf256GemmRoute, GF256_SCALAR_LANE,
+    GF256_TABLE_LANE,
 };
 pub use field::*;
 pub use gf256::Gf256;
@@ -37,3 +37,5 @@ pub(crate) use presets::{POLY_11D, POLY_DVB_T2_16};
 pub use uint_ext::UintExt;
 pub use wide::Gf2mWide;
 pub use wide_config::Gf2mWideConfig;
+#[cfg(any(test, feature = "test-support"))]
+pub use wide_config::ScalarDispatch;

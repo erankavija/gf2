@@ -115,6 +115,11 @@ struct FieldParams_<V: UintExt = u64> {
     /// no identity lookup allocates. It stays empty only for a defining
     /// polynomial without its degree-`m` term, whose lookup then panics.
     field_id: OnceLock<FieldId>,
+    /// Holds this field's arithmetic off the GF(2^8) table lane and on the
+    /// portable wide carry-less lanes; set by
+    /// [`Gf2mField_::with_scalar_dispatch`].
+    #[cfg(any(test, feature = "test-support"))]
+    scalar_dispatch: bool,
 }
 
 impl<V: UintExt> fmt::Debug for FieldParams_<V> {
@@ -124,6 +129,19 @@ impl<V: UintExt> fmt::Debug for FieldParams_<V> {
 }
 
 impl<V: UintExt> FieldParams_<V> {
+    /// Whether calls over this field keep to the scalar side of the gf2m
+    /// dispatches; `false` outside test builds.
+    fn scalar_dispatch(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.scalar_dispatch
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            false
+        }
+    }
+
     fn fmt_named(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
         let polynomial = if self.m == V::BITS as usize {
             "modulus_tail"
@@ -279,9 +297,33 @@ impl<V: UintExt> Gf2mField_<V> {
                 barrett_reducer,
                 wide_reducer,
                 field_id: OnceLock::new(),
+                #[cfg(any(test, feature = "test-support"))]
+                scalar_dispatch: false,
             }),
         }
         .with_cached_field_id()
+    }
+
+    /// This field with every call over its elements held off the GF(2^8)
+    /// split-table lane and on the portable wide carry-less lanes when
+    /// `scalar_only`, or on the dispatched lanes otherwise. Its elements carry
+    /// the choice, so each call reads it from its operands, on whichever
+    /// thread runs it; elements of another field keep their own.
+    ///
+    /// The returned field has new parameters, so its elements fail the
+    /// pointer comparison the table lane makes against elements of `self`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_scalar_dispatch(self, scalar_only: bool) -> Self {
+        let tables = self.has_tables();
+        let mut field = Self::from_modulus_repr(self.params.m, self.params.primitive_poly);
+        if tables {
+            field = field.with_tables();
+        }
+        Arc::get_mut(&mut field.params)
+            .expect("a field built here holds its only parameter handle")
+            .scalar_dispatch = scalar_only;
+        field
     }
 
     fn with_cached_field_id(self) -> Self {
@@ -383,6 +425,8 @@ impl<V: UintExt> Gf2mField_<V> {
                 barrett_reducer,
                 wide_reducer: None,
                 field_id: self.params.field_id.clone(),
+                #[cfg(any(test, feature = "test-support"))]
+                scalar_dispatch: self.params.scalar_dispatch,
             }),
         }
     }
@@ -1096,8 +1140,12 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
             .as_ref()
             .filter(|_| V::BITS == u128::BITS);
         let result = if let Some(reducer) = wide_reducer {
-            let [lo, hi] =
-                mul_with_wide_reducer(reducer, &wide_words(self.value), &wide_words(rhs.value));
+            let [lo, hi] = mul_with_wide_reducer(
+                reducer,
+                &wide_words(self.value),
+                &wide_words(rhs.value),
+                self.params.scalar_dispatch(),
+            );
             V::from_u64(lo) | (V::from_u64(hi) << u64::BITS)
         } else {
             Gf2mField_::<V>::mul_raw(
@@ -1358,6 +1406,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             a.params.m,
             V::IS_U64,
             (a.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
+            a.params.scalar_dispatch(),
             || {
                 y.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
                     && x.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
@@ -1385,7 +1434,9 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         _k: usize,
         _n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
-        super::byte_table::classical_capability(V::IS_U64 && self.params.m == 8)
+        super::byte_table::classical_capability(
+            V::IS_U64 && self.params.m == 8 && !self.params.scalar_dispatch(),
+        )
     }
 
     fn trsm_blocked_min_rhs(&self) -> usize {
@@ -1419,6 +1470,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             context.params.m,
             V::IS_U64,
             (context.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
+            context.params.scalar_dispatch(),
             || {
                 a.iter()
                     .chain(b_t.iter())

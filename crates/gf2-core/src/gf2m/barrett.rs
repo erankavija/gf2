@@ -367,6 +367,12 @@ impl<const N: usize> BarrettReducerWide<N> {
     /// O(N²) word-level operations, matching [`BarrettReducerWide::reduce`],
     /// on a `2N`-word stack scratch; no heap allocation.
     pub fn reduce_slice(&self, product: &[u64]) -> [u64; N] {
+        self.reduce_slice_routed(product, false)
+    }
+
+    /// [`BarrettReducerWide::reduce_slice`] with its two carry-less products
+    /// held on the portable lanes when `scalar_only`.
+    pub(crate) fn reduce_slice_routed(&self, product: &[u64], scalar_only: bool) -> [u64; N] {
         assert_eq!(
             product.len(),
             2 * N,
@@ -389,13 +395,13 @@ impl<const N: usize> BarrettReducerWide<N> {
         let scratch = scratch.as_flattened_mut();
 
         // Step 2: q2 = q1 * mu (with implicit leading bit of mu at position m).
-        slice_clmul_wide_with_implicit_high::<N>(&q1, &self.mu, m, scratch);
+        slice_clmul_wide_with_implicit_high::<N>(&q1, &self.mu, m, scratch, scalar_only);
 
         // Step 3: q3 = q2 >> (m + 1).
         let q3: [u64; N] = slice_wide_shr_2n_to_n::<N>(scratch, m + 1);
 
         // Step 4: r = product XOR (q3 * modulus).
-        slice_clmul_wide_with_implicit_high::<N>(&q3, &self.modulus, m, scratch);
+        slice_clmul_wide_with_implicit_high::<N>(&q3, &self.modulus, m, scratch, scalar_only);
         let q3p = scratch;
 
         let mut r = [0u64; N];
@@ -507,10 +513,17 @@ fn slice_clmul_wide_with_implicit_high<const N: usize>(
     b_stored: &[u64; N],
     b_implicit_bit: u32,
     out: &mut [u64],
+    scalar_only: bool,
 ) {
     debug_assert_eq!(out.len(), 2 * N);
     // Main product a * b_stored through the dispatch shared with the wide field product.
-    super::wide::clmul_wide_dispatch::<N>(a, b_stored, out, super::wide::ProductWrite::Overwrite);
+    super::wide::clmul_wide_dispatch::<N>(
+        a,
+        b_stored,
+        out,
+        super::wide::ProductWrite::Overwrite,
+        scalar_only,
+    );
     // Add contribution from implicit leading bit: a * x^b_implicit_bit.
     let word_shift = (b_implicit_bit / 64) as usize;
     let bit_shift = b_implicit_bit % 64;

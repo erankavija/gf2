@@ -8,7 +8,7 @@ mod gcd;
 use std::ops::{Add, Mul};
 
 use crate::field::FieldPoly;
-use crate::gf2m::wide::{clmul_slice_overwrite, ClmulSplit};
+use crate::gf2m::wide::{clmul_slice_overwrite_with, ClmulSplit};
 use crate::gfp::Fp;
 use crate::kernels::ops::xor_inplace;
 use crate::{packed_window, BitVec};
@@ -115,6 +115,17 @@ impl BitPoly {
     /// Multiplies with the dispatched carry-less product in O(M(n)) word
     /// operations. Unequal widths use blocks of the shorter operand's width.
     pub fn mul(&self, rhs: &Self) -> Self {
+        self.mul_split(rhs, ClmulSplit::structural())
+    }
+
+    /// [`BitPoly::mul`] with its products held on the portable lane when
+    /// `scalar_only`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mul_with_choice(&self, rhs: &Self, scalar_only: bool) -> Self {
+        self.mul_split(rhs, ClmulSplit::structural_for(scalar_only))
+    }
+
+    fn mul_split(&self, rhs: &Self, split: ClmulSplit) -> Self {
         let (short, long) = if self.words.len() <= rhs.words.len() {
             (self, rhs)
         } else {
@@ -126,7 +137,7 @@ impl BitPoly {
         }
         if n == long.words.len() {
             let mut out = vec![0; 2 * n];
-            clmul_slice_overwrite(&short.words, &long.words, &mut out);
+            clmul_slice_overwrite_with(&short.words, &long.words, &mut out, split);
             return BitPoly::from_words(out);
         }
 
@@ -135,11 +146,11 @@ impl BitPoly {
         let mut product = vec![0; 2 * n];
         for (i, chunk) in long.words.chunks(n).enumerate() {
             if chunk.len() == n {
-                clmul_slice_overwrite(&short.words, chunk, &mut product);
+                clmul_slice_overwrite_with(&short.words, chunk, &mut product, split);
             } else {
                 let mut padded = vec![0; n];
                 padded[..chunk.len()].copy_from_slice(chunk);
-                clmul_slice_overwrite(&short.words, &padded, &mut product);
+                clmul_slice_overwrite_with(&short.words, &padded, &mut product, split);
             }
             let len = n + chunk.len();
             xor_inplace(&mut out[i * n..i * n + len], &product[..len]);
