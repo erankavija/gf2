@@ -35,8 +35,8 @@
 //
 // LUT placement:
 //   - d_MUL_LUT: __constant__ memory (64 KiB — fills the entire constant
-//     cache on gfx1030). Populated once per process via hipMemcpyToSymbol
-//     from the Rust shim's `init_permanent_gf7` call.
+//     cache on gfx1030). Populated once per device via hipMemcpyToSymbol
+//     by the Rust shim before the first F_7 launch on that device.
 //   - d_ADD_LUT, d_SUB_LUT: __device__ global memory (64 KiB each).
 //     Populated by the same init call. Accesses go through L1/L2.
 //
@@ -259,10 +259,10 @@ __global__ void permanent_bipedal7_lut_checksum_kernel(unsigned long long* __res
 // ---------------------------------------------------------------------------
 // Init entry point
 //
-// Copies the three host LUTs into GPU memory. Safe to call multiple times
-// (idempotent). The Rust shim memoises this function's return code in
-// `GF7_INIT_RC` so a failure here propagates to subsequent compute-batch
-// callers instead of silently producing wrong results.
+// Copies the three host LUTs into the current device's symbols. Safe to call
+// multiple times (idempotent). The Rust shim records this function's return
+// code per device and refuses an F_7 launch on a device whose upload has not
+// succeeded instead of silently producing wrong results.
 //
 // Parameters:
 //   host_add_lut — host pointer to 65536 bytes (ADD_LUT from gf2-algebra).

@@ -5,9 +5,6 @@
 //! matrix. The module exists only under the `hip` Cargo feature; the processor
 //! equivalent is `permanent_bipedal{3,5,7}` per matrix.
 
-#[cfg(feature = "f7")]
-use std::sync::OnceLock;
-
 use gf2_core::gfp::Fp;
 
 use crate::packed::bipedal3::Bipedal3Matrix;
@@ -43,36 +40,51 @@ use gf2_kernels_hip::permanent::permanent_gf5_batch_dispatch;
 #[cfg(feature = "f7")]
 use gf2_kernels_hip::permanent::{init_permanent_gf7_from_slices, permanent_gf7_batch_dispatch};
 
-/// HIP return code of the one-time F_7 device LUT upload (0 on success). A
-/// failure is memoised and returned by every [`permanent_batch_bipedal7`]
-/// call.
-#[cfg(feature = "f7")]
-static GF7_ONCE: OnceLock<i32> = OnceLock::new();
-
-/// Initialise the canonical F_7 permanent LUTs once for a custom launch.
+/// Upload the canonical F_7 permanent LUTs for a custom launch.
 ///
 /// Ordinary [`permanent_batch_bipedal7`] calls this automatically. This is for
 /// a caller that uses the lower-level, stream-owned permanent launch boundary
 /// and must establish its F_7 precondition itself.
 ///
+/// The LUTs live per device. The call registers them with
+/// `gf2_kernels_hip::permanent` and uploads them to the calling thread's
+/// current device unless it already holds them; an F_7 launch on any other
+/// device uploads them there before its first launch.
+///
 /// # Errors
 ///
-/// Returns the non-zero HIP status from the one-time LUT upload. A failed
-/// upload is memoised for the process, so later calls return the same status.
+/// Returns the non-zero HIP status of the upload; the next call retries a
+/// failed upload.
 #[cfg(feature = "f7")]
 pub fn initialise_permanent_gf7_luts() -> Result<(), i32> {
-    let rc = *GF7_ONCE.get_or_init(init_gf7_luts_safe);
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(rc)
+    let upload = || init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT);
+    #[cfg(test)]
+    let upload = || upload_seam::next().unwrap_or_else(upload);
+    match upload() {
+        0 => Ok(()),
+        rc => Err(rc),
     }
 }
 
-/// Upload the F_7 LUTs to device memory and return the HIP rc.
-#[cfg(feature = "f7")]
-fn init_gf7_luts_safe() -> i32 {
-    init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT)
+/// Unit-test seam: scripted statuses stand in for the next LUT uploads on the
+/// calling thread.
+#[cfg(all(test, feature = "f7"))]
+mod upload_seam {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SCRIPT: Cell<&'static [i32]> = const { Cell::new(&[]) };
+    }
+
+    pub(super) fn script(statuses: &'static [i32]) {
+        SCRIPT.set(statuses);
+    }
+
+    pub(super) fn next() -> Option<i32> {
+        let (first, rest) = SCRIPT.get().split_first()?;
+        SCRIPT.set(rest);
+        Some(*first)
+    }
 }
 
 fn check_gpu_order(first: Option<usize>) {
@@ -282,7 +294,7 @@ pub fn permanent_batch_bipedal5(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>
 
 /// Compute permanents for a batch of `n × n` matrices over **F_7** on the GPU.
 ///
-/// Initialises the F_7 device LUTs once per process, launches
+/// Uploads the F_7 LUTs to each device before its first F_7 launch, launches
 /// `gf2_kernels_hip::permanent::compute_permanent_gf7_batch`, a
 /// Ryser/Gray-code walk with LUT-based F_7 column-sum arithmetic, with one
 /// block per matrix, and returns a `Vec<Fp<7>>` of length `M`.
@@ -292,8 +304,8 @@ pub fn permanent_batch_bipedal5(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>
 ///
 /// # Errors
 ///
-/// As for [`permanent_batch_bipedal3`], and the memoised error of
-/// [`initialise_permanent_gf7_luts`] when the LUT upload failed.
+/// As for [`permanent_batch_bipedal3`], and the error of
+/// [`initialise_permanent_gf7_luts`] when the LUT upload fails.
 ///
 /// # Panics
 ///
@@ -302,7 +314,8 @@ pub fn permanent_batch_bipedal5(matrices: &[Packed5Matrix]) -> Result<Vec<Fp<5>>
 /// # Complexity
 ///
 /// `O(n · 2^n)` GPU work per matrix. Host overhead: `O(M · n^2)` bytes
-/// transferred, plus a one-time 3 × 64 KiB LUT upload.
+/// transferred, plus a 3 × 64 KiB LUT upload per device on its first F_7
+/// launch.
 #[cfg(feature = "f7")]
 pub fn permanent_batch_bipedal7(matrices: &[Packed7Matrix]) -> Result<Vec<Fp<7>>, HipError> {
     check_gpu_order(matrices.first().map(Packed7Matrix::cols));
@@ -346,6 +359,16 @@ mod tests {
             code: 700,
             context: "hipDeviceSynchronize",
         })
+    }
+
+    /// A recoverable upload failure (`hipErrorOutOfMemory`) is retried by
+    /// the next call instead of being returned for the life of the process.
+    #[cfg(feature = "f7")]
+    #[test]
+    fn a_failed_lut_upload_is_retried_by_the_next_call() {
+        upload_seam::script(&[2, 0]);
+        assert_eq!(initialise_permanent_gf7_luts(), Err(2));
+        assert_eq!(initialise_permanent_gf7_luts(), Ok(()));
     }
 
     #[test]
