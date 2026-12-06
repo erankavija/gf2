@@ -741,7 +741,7 @@ fn bounded_stops_a_check_at_its_deadline() {
 
 #[test]
 fn bounded_kills_a_descendant_that_outlives_its_parent() {
-    let h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let h = Harness::for_field(Operation::Gemm, Field::F7D2);
     let cpus = h.cpus.affinity(Budget::OneCore);
     let pid_file = h.root.path().join("descendant");
     // The background sleep inherits stdout and survives the death of its parent.
@@ -794,7 +794,7 @@ fn bounded_kills_a_descendant_that_outlives_its_parent() {
 
 #[test]
 fn bounded_stops_a_command_that_closes_its_output_early() {
-    let h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let h = Harness::for_field(Operation::Gemm, Field::F7D2);
     let cpus = h.cpus.affinity(Budget::OneCore);
     let command = [
         "sh".to_owned(),
