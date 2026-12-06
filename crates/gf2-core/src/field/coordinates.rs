@@ -200,6 +200,7 @@ impl<F: PanelCarrier> ExtensionIdentity<F> for BinomialIdentity<F::Base>
 where
     F::Base: super::ConstField,
 {
+    #[inline(never)]
     fn field_id(&self, witness: &F, base: &impl PresentationCoordinates<F::Base>) -> FieldId {
         super::extension::binomial_presentation(base, self.0, witness.relative_degree())
     }

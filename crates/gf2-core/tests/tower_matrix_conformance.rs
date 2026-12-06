@@ -301,16 +301,17 @@ fn serial_quadratic_panels_keep_the_dense_tower_basis() {
         .num_threads(1)
         .build()
         .unwrap();
-    pool.install(|| {
+    let (gemm_selection, matvec_selection) = pool.install(|| {
         let a = FieldMatrix::<ConstQuotient<2, Outer5>>::identity(256);
         SELECTIONS.set((0, 0));
         assert_eq!(gemm(&a, &a), a);
-        assert_eq!(SELECTIONS.get(), (1, 0));
-        SELECTIONS.set((0, 0));
+        let gemm_selection = SELECTIONS.replace((0, 0));
         let x = FieldVec::from(vec![ConstQuotient::one(); a.rows()]);
         assert_eq!(a.to_sparse().matvec(&x), x);
-        assert_eq!(SELECTIONS.get(), (1, 0));
+        (gemm_selection, SELECTIONS.replace((0, 0)))
     });
+    assert_eq!(gemm_selection, (1, 0));
+    assert_eq!(matvec_selection, (1, 0));
 }
 
 fn suite(route: TowerFlatRoute) {

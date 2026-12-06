@@ -7,13 +7,11 @@ use super::panel_gemm::{
 };
 use super::sparse_matrix::{csr_matvec, SparseFieldMatrix};
 use super::FieldVec;
-use super::{ConstField, FieldId, FiniteField, PresentationCoordinates};
+use super::{ConstField, FiniteField, PresentationCoordinates};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
 use crate::tuning::{self, TowerFlatRoute};
-use std::any::Any;
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::Arc;
 
 /// Work and conversion volume at a tower operation's outer boundary.
 #[derive(Clone, Copy)]
@@ -115,7 +113,7 @@ impl FlatShape {
     }
 }
 
-/// Cached linear isomorphism between a tower and its compiled power basis.
+/// Operation-owned linear isomorphism between a tower and its compiled power basis.
 /// A permutation costs O(d) coefficient moves per element. A general map
 /// costs O(d²) prime operations at absolute degree d.
 pub struct FlatPresentation<T: FiniteField, F: FiniteField>(
@@ -215,19 +213,45 @@ struct Basis<const P: u64, const D: usize> {
 }
 
 impl<const P: u64, const D: usize> Basis<P, D> {
-    fn cached<T: ConstField>(generator: T, codec: &impl PresentationCoordinates<T>) -> Arc<Self> {
-        type Plans = HashMap<(FieldId, Vec<u64>), Arc<OnceLock<Arc<dyn Any + Send + Sync>>>>;
-        static PLANS: LazyLock<Mutex<Plans>> = LazyLock::new(Default::default);
-        let mut digits = vec![0; D];
-        codec
-            .encode(&generator, &mut digits)
-            .expect("same presentation");
-        let key = (codec.field_id(), digits);
-        let slot = PLANS.lock().unwrap().entry(key).or_default().clone();
-        slot.get_or_init(|| Arc::new(Self::build(generator, codec)))
-            .clone()
-            .downcast::<Self>()
-            .expect("field identity fixes prime and degree")
+    // In B[z]/(z^r - y), with B = Fp[y]/f, the polynomial for z is
+    // f(z^r) and z^(ri+j) is the tower coordinate y^i z^j.
+    fn interleaved<T: ConstField + PanelCarrier>(generator: T) -> Option<Self> {
+        let r = generator.relative_degree();
+        if r < 2
+            || !generator.coefficient(1).is_one()
+            || (0..r).any(|i| i != 1 && !generator.coefficient(i).is_zero())
+            || (1..r).any(|i| !generator.modulus_coefficient(i).is_zero())
+        {
+            return None;
+        }
+        let y = -generator.modulus_coefficient(0);
+        let codec = y.presentation_coordinates()?;
+        let n = codec.degree();
+        if n < 2 || n.checked_mul(r) != Some(D) {
+            return None;
+        }
+        let mut power = y.clone();
+        let mut unit = y.zero_like();
+        for i in 1..n {
+            codec.decode_residues(&mut unit, |j| u64::from(j == i));
+            if power != unit {
+                return None;
+            }
+            power = power * y.clone();
+        }
+        let mut relation = [Fp::<P>::zero(); D];
+        codec.encode_prime::<P, D>(&power, &mut relation[..n])?;
+        Some(Self {
+            enter: LinearMap::Permutation(std::array::from_fn(|k| k % r * n + k / r)),
+            leave: LinearMap::Permutation(std::array::from_fn(|k| k % n * r + k / n)),
+            modulus: std::array::from_fn(|k| {
+                if k % r == 0 {
+                    -relation[k / r]
+                } else {
+                    Fp::zero()
+                }
+            }),
+        })
     }
 
     fn build<T: ConstField>(generator: T, codec: &impl PresentationCoordinates<T>) -> Self {
@@ -319,7 +343,7 @@ where
 {
     /// Selects this compiled flat carrier in a tower configuration's presentation hook.
     /// `generator` is the tower element corresponding to the flat indeterminate.
-    /// Its power basis and inverse are computed once per presentation and generator.
+    /// The selected operation owns its power basis and inverse.
     ///
     /// # Panics
     /// Panics if the generator does not span the tower or its minimal polynomial
@@ -329,9 +353,7 @@ where
         shape: FlatShape,
         generator: T,
     ) -> Option<FlatPresentation<T, Self>> {
-        static POLICY: LazyLock<TowerFlatRoute> =
-            LazyLock::new(|| tuning::active().extension_field().tower_flat_route);
-        let policy = *POLICY;
+        let policy = tuning::active().extension_field().tower_flat_route;
         let square = D.saturating_mul(D);
         if policy == TowerFlatRoute::Native {
             return None;
@@ -372,7 +394,8 @@ where
         }
         let codec = generator.presentation_coordinates()?;
         assert_eq!((codec.characteristic(), codec.degree()), (P, D));
-        let basis = Basis::<P, D>::cached(generator, &codec);
+        let basis = Basis::<P, D>::interleaved(generator)
+            .unwrap_or_else(|| Basis::build(generator, &codec));
         assert_eq!(
             basis.modulus,
             C::MODULUS,
@@ -381,7 +404,7 @@ where
         if budget < D.saturating_mul(D) && !matches!(basis.enter, LinearMap::Permutation(_)) {
             return None;
         }
-        Some(FlatPresentation(basis))
+        Some(FlatPresentation(Arc::new(basis)))
     }
 }
 
@@ -416,17 +439,21 @@ mod tests {
         const NON_RESIDUE: Fp<7> = Fp::new(A);
     }
 
-    fn basis<const A: u64>(sign: u64) -> Arc<Basis<7, 2>> {
+    fn basis<const A: u64>(sign: u64) -> Basis<7, 2> {
         let generator = QuadraticExt::<Quadratic<A>>::new(Fp::zero(), Fp::new(sign));
         let codec = generator.presentation_coordinates().unwrap();
-        Basis::cached(generator, &codec)
+        Basis::build(generator, &codec)
     }
 
     #[test]
-    fn cache_separates_presentations_and_generators() {
+    fn basis_depends_on_presentation_and_generator() {
         let a = basis::<3>(1);
-        assert!(Arc::ptr_eq(&a, &basis::<3>(1)));
-        assert!(!Arc::ptr_eq(&a, &basis::<3>(6)));
+        let digit = [Fp::zero(), Fp::one()];
+        assert_eq!(a.enter.collect(&[digit], |a| *a, |a| a), [digit]);
+        assert_eq!(
+            basis::<3>(6).enter.collect(&[digit], |a| *a, |a| a),
+            [[Fp::zero(), -Fp::one()]]
+        );
         assert_ne!(a.modulus, basis::<5>(1).modulus);
     }
 
