@@ -209,4 +209,90 @@ grep -Fq '✓ fmt: ok' <<<"$out" ||
 [ "$(cat "$SCCACHE_TMP/args")" = 'fmt --all -- --check' ] ||
   fail 'cargo-ci did not invoke the selected fmt step'
 
+# A successful server probe must use host-stable temp space: a fake sccache
+# records the TMPDIR it was started with.
+SCCACHE_STABLE_TMP="$TMP/sccache-stable"
+mkdir -p "$SCCACHE_STABLE_TMP/bin" "$SCCACHE_STABLE_TMP/caller-tmp" \
+  "$SCCACHE_STABLE_TMP/logs"
+cat >"$SCCACHE_STABLE_TMP/bin/cargo" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = --version ]; then
+  echo 'cargo 1.95.0 (fake self-test)'
+  exit 0
+fi
+if [ "${1:-}" = metadata ]; then
+  python3 -c 'import json, os; print(json.dumps(dict(workspace_root=os.getcwd(),
+    target_directory=os.environ["TMPDIR"], build_directory=os.environ["TMPDIR"],
+    workspace_members=[], packages=[])))'
+  exit 0
+fi
+printf '%s\n' "$RUSTC_WRAPPER" >"$CARGO_CAPTURE_WRAPPER"
+printf '%s\n' "$CARGO_CI_SYSTEM_TMPDIR" >"$CARGO_CAPTURE_SYSTEM_TMPDIR"
+SH
+cat >"$SCCACHE_STABLE_TMP/bin/sccache" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = --show-stats ]; then
+  printf '%s\n' "$TMPDIR" >"$SCCACHE_SERVER_TMPDIR_FILE"
+  exit 0
+fi
+server_tmp=$(cat "$SCCACHE_SERVER_TMPDIR_FILE")
+if [ "$TMPDIR" != "$server_tmp" ] || [ ! -d "$server_tmp" ]; then
+  echo "sccache: error: server temp directory is unavailable: $server_tmp" >&2
+  exit 1
+fi
+exec "$@"
+SH
+chmod +x "$SCCACHE_STABLE_TMP/bin/cargo" "$SCCACHE_STABLE_TMP/bin/sccache"
+
+if ! out=$(env -u CARGO_CI_NO_SCCACHE -u RUSTC_WRAPPER \
+  -u CARGO_CI_SYSTEM_TMPDIR \
+  PATH="$SCCACHE_STABLE_TMP/bin:$PATH" \
+  TMPDIR="$SCCACHE_STABLE_TMP/caller-tmp" \
+  CARGO_CI_STEPS='^fmt$' \
+  CARGO_CI_STEP_LOG_DIR="$SCCACHE_STABLE_TMP/logs" \
+  CARGO_CAPTURE_WRAPPER="$SCCACHE_STABLE_TMP/wrapper" \
+  CARGO_CAPTURE_SYSTEM_TMPDIR="$SCCACHE_STABLE_TMP/system-tmpdir" \
+  SCCACHE_SERVER_TMPDIR_FILE="$SCCACHE_STABLE_TMP/server-tmpdir" \
+  "$ROOT/scripts/cargo-ci.sh" 2>&1); then
+  printf '%s\n' "$out" >&2
+  fail 'cargo-ci run with a successful sccache probe failed'
+fi
+[ "$(cat "$SCCACHE_STABLE_TMP/server-tmpdir")" = /tmp ] ||
+  fail 'sccache server did not start in the host-stable /tmp directory'
+[ -x "$(cat "$SCCACHE_STABLE_TMP/wrapper")" ] ||
+  fail 'cargo-ci did not pass the sccache wrapper to the selected step'
+[ "$(cat "$SCCACHE_STABLE_TMP/system-tmpdir")" = /tmp ] ||
+  fail 'cargo-ci did not pass the host-stable temp directory to the wrapper'
+# Real server: start it through the wrapper under a caller TMPDIR, delete that
+# directory, then compile through the same server. A private port, cache dir
+# and system tmp keep the host's shared server untouched.
+if ! command -v sccache >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+  echo "SKIP: real sccache regression: sccache or rustc is not installed"
+else
+  REAL="$TMP/sccache-real"
+  mkdir -p "$REAL/caller-tmp" "$REAL/system-tmp" "$REAL/out"
+  printf 'pub fn f() -> u32 { 1 }\n' >"$REAL/lib.rs"
+  real_port=$((20000 + $$ % 20000))
+  real_env=(env -u CARGO_MAKEFLAGS -u RUSTC_WRAPPER
+    TMPDIR="$REAL/caller-tmp" CARGO_CI_SYSTEM_TMPDIR="$REAL/system-tmp"
+    SCCACHE_DIR="$REAL/cache" SCCACHE_SERVER_PORT="$real_port"
+    SCCACHE_ERROR_LOG="$REAL/error.log")
+  stop_real() {
+    "${real_env[@]}" sccache --stop-server >/dev/null 2>&1 || true
+  }
+  trap 'stop_real; rm -rf "$TMP"' EXIT
+  "${real_env[@]}" "$ROOT/scripts/sccache-system-tmp.sh" --start-server >/dev/null 2>&1 ||
+    fail 'real sccache server did not start through the wrapper'
+  rm -rf "$REAL/caller-tmp"
+  "${real_env[@]}" "$ROOT/scripts/sccache-system-tmp.sh" "$(command -v rustc)" \
+    --crate-type lib --crate-name regression --edition 2021 \
+    --out-dir "$REAL/out" "$REAL/lib.rs" ||
+    fail 'compile through the real sccache server failed after caller TMPDIR removal'
+  ls "$REAL"/out/libregression* >/dev/null 2>&1 ||
+    fail 'real compile produced no library'
+  "${real_env[@]}" sccache --show-stats 2>&1 | grep -Eq 'Compile requests +[1-9]' ||
+    fail 'real server did not see the compile request'
+  stop_real
+fi
+
 echo "cargo-ci-failure: ok"

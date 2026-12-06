@@ -81,9 +81,12 @@ ensure_real_cargo() {
 
 ensure_real_cargo
 
-# Each run has private scratch space, cleaned on exit. Campaigns can retain
-# raw step output by supplying a dedicated directory for this invocation.
+# Each run has private scratch space, cleaned on exit. Campaigns can retain raw
+# step output by supplying a dedicated directory for this invocation.
 SYSTEM_TMPDIR=${TMPDIR:-/tmp}
+# A shared server can outlive its caller; host-wide /tmp survives worker
+# reclaim, which may remove the caller's TMPDIR.
+SCCACHE_SYSTEM_TMPDIR=/tmp
 RUN_ROOT=$(mktemp -d)
 trap 'rm -rf "$RUN_ROOT"' EXIT
 LOGDIR="${CARGO_CI_STEP_LOG_DIR:-$RUN_ROOT/logs}"
@@ -96,8 +99,8 @@ mkdir -p "$LOGDIR" "$SCRATCH"
 export TMPDIR="$SCRATCH"
 if [ -z "${CARGO_CI_NO_SCCACHE:-}" ] && [ -z "${RUSTC_WRAPPER:-}" ] &&
    command -v sccache >/dev/null 2>&1; then
-  if probe_error=$(TMPDIR="$SYSTEM_TMPDIR" sccache --show-stats 2>&1); then
-    export CARGO_CI_SYSTEM_TMPDIR="$SYSTEM_TMPDIR"
+  if probe_error=$(TMPDIR="$SCCACHE_SYSTEM_TMPDIR" sccache --show-stats 2>&1); then
+    export CARGO_CI_SYSTEM_TMPDIR="$SCCACHE_SYSTEM_TMPDIR"
     RUSTC_WRAPPER="$(cd "$(dirname "$0")" && pwd)/sccache-system-tmp.sh"
     export RUSTC_WRAPPER
   else

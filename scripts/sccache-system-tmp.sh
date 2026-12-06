@@ -1,6 +1,6 @@
 #!/bin/sh
-# RUSTC_WRAPPER for cargo-ci.sh: the sccache daemon a compile may spawn outlives
-# the run, so it must not inherit the run's private TMPDIR, which the run deletes.
+# RUSTC_WRAPPER for cargo-ci.sh: the shared sccache server uses host-wide /tmp.
+# It must not inherit a caller TMPDIR that a run or worker reclaim can remove.
 #
 # sccache starts each rustc, in its daemon or (for a non-cacheable compile) in
 # the client, without cargo's CARGO_MAKEFLAGS and with a jobserver of its own,
