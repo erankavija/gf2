@@ -1029,6 +1029,22 @@ fn gf251_gemm_route_round_trips_as_an_optional_selector() {
 }
 
 #[test]
+fn byte_prime_register_block_preserves_explicit_and_omitted_values() {
+    for (json, enabled) in [
+        (r#"{"gemm":{}}"#, false),
+        (r#"{"gemm":{"byte_prime_register_block":false}}"#, false),
+        (r#"{"gemm":{"byte_prime_register_block":true}}"#, true),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        let mut expected = CoreSelectors::CONSERVATIVE;
+        expected.gemm = expected.gemm.with_byte_prime_register_block(enabled);
+        assert_eq!(section.selectors(), &expected);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
+}
+
+#[test]
 fn panel_gemm_selectors_round_trip_independently() {
     use std::num::NonZeroUsize;
 

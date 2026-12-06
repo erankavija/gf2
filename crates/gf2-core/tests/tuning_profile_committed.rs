@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 
 use gf2_core::tuning::{
     CoreSelectors, CoreTuning, CoreTuningCodec, Gf251GemmRoute, MeasurementProvenance,
-    ProfileRegistryBuilder, SectionCodec, SkinnyOutputGemm, TuningSection,
+    ProfileError, ProfileRegistryBuilder, SectionCodec, SkinnyOutputGemm, TuningSection,
 };
 
 const CONSERVATIVE_OWNER: &str = include_str!("../data/tuning-profiles/conservative.json");
@@ -281,13 +281,17 @@ fn committed_owners_resolve_the_converged_selectors_to_their_conservative_values
                 "{name} and {selector}"
             );
         }
-        // The codec refuses an owner of an earlier harness schema whole; the
-        // owners it reopens carry the conservative values for what they omit.
-        if let Ok(prepared) = registry.from_json(text) {
-            let section = prepared.section::<CoreTuning>().unwrap().unwrap().section;
-            assert_eq!(converged_values(section), expected, "{name}");
-            reopened.insert(name);
-        }
+        let prepared = match registry.from_json(text) {
+            Ok(prepared) => prepared,
+            Err(ProfileError::UnsupportedHarnessSchema { .. }) => continue,
+            Err(error) => panic!("{name}: {error}"),
+        };
+        let section = prepared.section::<CoreTuning>().unwrap().unwrap().section;
+        assert_eq!(converged_values(section), expected, "{name}");
+        let assembly = &prepared.verified_assembly().unwrap().provenance;
+        let encoded = registry.to_json(&prepared, assembly).unwrap();
+        assert_eq!(encoded, text, "{name}");
+        reopened.insert(name);
     }
     assert!(reopened.contains("conservative"));
     assert!(reopened.contains("gf2-63bad95d-20261006t230547z-2073085"));
