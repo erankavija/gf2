@@ -558,8 +558,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Releases the calling thread's idle elimination and panel buffers. After
-/// release, the next elimination or serial panel product starts cold.
+/// Releases the calling thread's idle elimination and panel buffers and its
+/// retained packed-power table. After release, the next elimination or serial
+/// panel product starts cold.
 /// A call with no idle workspace does nothing.
 ///
 /// A cold call or a growing shape allocates its live scratch on demand.
@@ -573,7 +574,9 @@ thread_local! {
 /// evaluation plan and storage for the parts themselves. Repeated compatible
 /// calls reuse the large temporaries of every kept part. Elimination drops
 /// heap-owning cells before keeping their backing arrays. Returned outputs
-/// belong to the caller.
+/// belong to the caller. Each packed-power table lookup of an extension field
+/// keeps that table as a part of its own, charged at the table's bytes, so
+/// later calls on the field reuse it while it stays within `B`.
 ///
 /// With last-level cache size `C`, a thread in a Rayon pool of width `W`
 /// defaults to `B = floor(C / W)`, for at most `C` idle bytes across the
