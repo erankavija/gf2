@@ -1,4 +1,4 @@
-use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc};
+use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
 use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
 use gf2_core::BitVec;
@@ -7,8 +7,7 @@ use rand::SeedableRng;
 
 #[test]
 fn diag_bler_simulation_mother_code() {
-    let qc = QuasiCyclicLdpc::nr_5g(2, 13);
-    let code = LdpcCode::from_quasi_cyclic(&qc);
+    let code = LdpcCode::nr_5g(2, 13);
     let encoder = LdpcEncoder::new(code.clone());
 
     let n = code.n();

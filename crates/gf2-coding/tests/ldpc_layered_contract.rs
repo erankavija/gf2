@@ -6,6 +6,7 @@ use gf2_coding::ldpc::{
     QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
+use gf2_coding::test_support::ldpc_dvb_t2_codes;
 use gf2_coding::traits::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
@@ -44,7 +45,7 @@ impl Case {
 fn nr(base_graph: u8, z: usize, sigma: f64) -> Case {
     Case {
         name: format!("nr bg{base_graph} z{z}"),
-        code: LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, z)),
+        code: LdpcCode::nr_5g(base_graph, z),
         layers: None,
         sigma,
     }
@@ -375,10 +376,7 @@ fn the_default_guard_multiple_reproduces_the_multiple_two_scale() {
             LayeredConfig::dvb_t2(),
             LdpcCode::dvb_t2_short(CodeRate::Rate1_2),
         ),
-        (
-            LayeredConfig::nr_5g(),
-            LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 384)),
-        ),
+        (LayeredConfig::nr_5g(), LdpcCode::nr_5g(1, 384)),
     ];
     for (config, code) in cases {
         assert_eq!(config.guard_multiple(), 2.0);
@@ -650,16 +648,60 @@ fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, 
 }
 
 #[test]
-fn every_dvb_t2_code_decodes_on_every_backend() {
-    use CodeRate::*;
-    for rate in [Rate1_2, Rate3_5, Rate2_3, Rate3_4, Rate4_5, Rate5_6] {
-        for (size, code) in [
-            ("short", LdpcCode::dvb_t2_short(rate)),
-            ("normal", LdpcCode::dvb_t2_normal(rate)),
-        ] {
-            let name = format!("dvb-t2 {size} {rate:?}");
-            decodes_random_codewords(&name, &code, LayeredConfig::dvb_t2(), 0xd7b);
+fn nr_constructor_matches_qc_expansion_and_layered_preset() {
+    for base_graph in [1, 2] {
+        for z in all_lifting_sizes().into_iter().map(usize::from) {
+            let code = LdpcCode::nr_5g(base_graph, z);
+            let expected = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, z));
+            assert_eq!(
+                code.parity_check_matrix(),
+                expected.parity_check_matrix(),
+                "NR BG{base_graph} Z={z}"
+            );
+            assert_eq!(
+                code.quasi_cyclic()
+                    .expect("NR code retains its QC structure"),
+                expected.quasi_cyclic().unwrap(),
+                "NR BG{base_graph} Z={z}"
+            );
+            assert_eq!(
+                LayeredConfig::for_code(&code),
+                LayeredConfig::nr_5g(),
+                "NR BG{base_graph} Z={z}"
+            );
         }
+    }
+}
+
+#[test]
+fn layered_config_reserves_belief_range_for_the_maximum_column_degree() {
+    let preset = LayeredConfig::dvb_t2();
+    let empty = LdpcCode::from_edges(0, 0, &[]);
+    assert_eq!(LayeredConfig::for_code(&empty), preset);
+
+    for (degree, expected_limit) in [(1, preset.message_limit()), (3, 32), (7, 13), (129, 1)] {
+        let edges: Vec<_> = (0..degree)
+            .flat_map(|row| [(row, 0), (row, row + 1)])
+            .collect();
+        let code = LdpcCode::from_edges(degree, degree + 1, &edges);
+        let expected = LayeredConfig::new(
+            preset.rule(),
+            preset.channel_scale(),
+            preset.channel_limit(),
+            expected_limit,
+            preset.early_termination(),
+        );
+        assert_eq!(LayeredConfig::for_code(&code), expected, "degree {degree}");
+    }
+}
+
+#[test]
+fn every_dvb_t2_code_decodes_on_every_backend() {
+    for (size, rate, code) in ldpc_dvb_t2_codes() {
+        let name = format!("dvb-t2 {size:?} {rate:?}");
+        let config = LayeredConfig::for_code(&code);
+        assert_eq!(config, LayeredConfig::dvb_t2(), "{name}");
+        decodes_random_codewords(&name, &code, config, 0xd7b);
     }
 }
 
@@ -667,9 +709,9 @@ fn every_dvb_t2_code_decodes_on_every_backend() {
 fn every_nr_lifting_size_off_the_lane_grid_decodes_on_every_backend() {
     for base_graph in [1, 2] {
         for z in all_lifting_sizes().into_iter().filter(|z| z % 32 != 0) {
-            let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, z.into()));
+            let code = LdpcCode::nr_5g(base_graph, z.into());
             let name = format!("nr bg{base_graph} z{z}");
-            decodes_random_codewords(&name, &code, standard(), u64::from(z));
+            decodes_random_codewords(&name, &code, LayeredConfig::for_code(&code), u64::from(z));
         }
     }
 }

@@ -58,7 +58,7 @@ fn timed_calls_allocate_nothing_after_the_first() {
         });
     }
 
-    let nr = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 384));
+    let nr = LdpcCode::nr_5g(1, 384);
     let input = llrs(&nr, 2);
     let mut worker = layered_worker(&nr, "nr-bg1-r12", 2, false).expect("layered");
     assert_second_call_allocates_nothing("layered", || worker.decode_batch(&input));

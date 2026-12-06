@@ -79,7 +79,7 @@ DVB_TEST_VECTORS_PATH=/path/to/streams \
 
 | Entry point | Supported configurations |
 |---|---|
-| `QuasiCyclicLdpc::nr_5g(base_graph, z)` | BG1 and BG2 mother codes at every lifting size of TS 38.212 Table 5.3.2-1 (`nr_5g::all_lifting_sizes`) |
+| `LdpcCode::nr_5g(base_graph, z)`, `QuasiCyclicLdpc::nr_5g(base_graph, z)` | BG1 and BG2 mother codes and their quasi-cyclic descriptions at every lifting size of TS 38.212 Table 5.3.2-1 (`nr_5g::all_lifting_sizes`) |
 | `QuasiCyclicLdpc::nr_5g_rate_matched(base_graph, target_n, target_k)`, `Nr5gRateMatchedDecoder`, `Nr5gRateMatchedBatchDecoder` | shortened and punctured codes over either base graph; lifting size selected per §5.2.2 (`kb_for_z_selection`, `max_payload_for_lifting`) |
 | `nr_5g::interleaver::{output_interleaver, interleave_bits, deinterleave_llrs}` | the §5.4.2.2 rate-matching bit interleaver for any `Q_m` dividing `E` |
 

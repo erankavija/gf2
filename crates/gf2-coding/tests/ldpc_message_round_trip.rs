@@ -168,7 +168,7 @@ fn nr_5g_mother_codes_decode_the_encoded_message() {
         for lifting in [2, 3, 5, 7, 16] {
             assert_code_decodes_the_encoded_message(
                 &format!("nr bg{base_graph} z = {lifting}"),
-                LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, lifting)),
+                LdpcCode::nr_5g(base_graph, lifting),
                 4,
             );
         }
@@ -190,15 +190,36 @@ fn nr_5g_rate_matched_codes_decode_the_encoded_message() {
 }
 
 #[test]
+fn systematic_positions_preserve_each_message_bit_across_word_boundaries() {
+    for k in [0, 1, 63, 64, 65] {
+        // The only parity-check pivot is in column zero.
+        let code = LdpcCode::from_edges(1, k + 1, &[(0, 0)]);
+        let encoder = LdpcEncoder::new(code.clone());
+        let positions = code.systematic_positions();
+        assert_eq!(positions, (1..=k).collect::<Vec<_>>());
+        assert_eq!(encoder.encode(&BitVec::zeros(k)), BitVec::zeros(k + 1));
+        for i in 0..k {
+            let mut message = BitVec::zeros(k);
+            message.set(i, true);
+            let codeword = encoder.encode(&message);
+            for (j, &position) in positions.iter().enumerate() {
+                assert_eq!(
+                    codeword.get(position),
+                    message.get(j),
+                    "k={k}, i={i}, j={j}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn generator_matrix_rows_are_the_encoded_unit_messages() {
     let codes = [
         ("qc (96, 48)", quasi_cyclic_96_48()),
         ("regular (3, 6)", regular_3_6(24)),
         ("random column weight 3", random_column_weight_3(20, 48)),
-        (
-            "nr bg2 z = 2",
-            LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(2, 2)),
-        ),
+        ("nr bg2 z = 2", LdpcCode::nr_5g(2, 2)),
     ];
     for (label, code) in codes {
         let generator = code.generator_matrix();

@@ -187,7 +187,7 @@ fn equal_reduced_boundaries_give_identical_search_results() {
 fn unpunctured_mother_profiles_have_reproducible_thresholds() {
     let config = config();
     for base_graph in [NrBaseGraph::Bg1, NrBaseGraph::Bg2] {
-        let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph.number(), 2));
+        let code = LdpcCode::nr_5g(base_graph.number(), 2);
         let ensemble = ensemble(nr_profile(&code)).unwrap();
         let grid = ensemble.optimal_factor(&config).unwrap();
         let threshold = ensemble.threshold(&config, grid.optimal.factor).unwrap();

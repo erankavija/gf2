@@ -204,7 +204,7 @@ fn empty_graphs_and_isolated_variables_follow_canonical() {
 fn assert_nr_contract(lifting_sizes: &[usize]) {
     for graph in [1, 2] {
         for &z in lifting_sizes {
-            let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(graph, z));
+            let code = LdpcCode::nr_5g(graph, z);
             assert_eq!(code.quasi_cyclic().unwrap().expansion_factor(), z);
             assert_contract(&code);
         }

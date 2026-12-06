@@ -15,7 +15,7 @@ use bch_workloads::{binary_messages, build, BINARY_ROWS};
 use gf2_coding::bch::encode::{EncodeFamily, SystematicKernel};
 use gf2_coding::ldpc::{
     BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode,
-    LdpcDecoder, QcRouteBounds, QuasiCyclicLdpc,
+    LdpcDecoder, QcRouteBounds,
 };
 use gf2_coding::traits::{block::BatchEncoder, BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::tuning::DecodeSelectors;
@@ -126,10 +126,7 @@ fn ldpc(check: bool) {
         .unwrap()
         .with_qc_route(QcRouteBounds::CLOSED);
     for (name, code) in [
-        (
-            "nr-bg2-z16",
-            LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(2, 16)),
-        ),
+        ("nr-bg2-z16", LdpcCode::nr_5g(2, 16)),
         (
             "dvb-t2-short-r12",
             LdpcCode::dvb_t2_short(CodeRate::Rate1_2),

@@ -18,6 +18,32 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
 /// An LDPC code defined by its sparse m × n parity-check matrix.
+///
+/// # Examples
+///
+/// Decode a 5G NR mother-code frame from channel log-likelihood ratios.
+///
+/// ```
+/// use gf2_coding::ldpc::{LayeredConfig, LayeredDecoder, LdpcCode, LdpcEncoder};
+/// use gf2_coding::llr::Llr;
+/// use gf2_coding::traits::BlockEncoder;
+/// use gf2_core::BitVec;
+///
+/// let code = LdpcCode::nr_5g(2, 8);
+/// let mut decoder = LayeredDecoder::new(&code, LayeredConfig::for_code(&code)).unwrap();
+/// let encoder = LdpcEncoder::new(code.clone());
+/// let mut message = BitVec::zeros(code.k());
+/// message.set(0, true);
+/// let sent = encoder.encode(&message);
+/// let llrs: Vec<_> = (0..code.n())
+///     .map(|i| Llr::new(if sent.get(i) { -5.0 } else { 5.0 }))
+///     .collect();
+///
+/// let mut decoded = BitVec::zeros(code.n());
+/// let outcome = decoder.decode_codeword_into(&llrs, 20, &mut decoded);
+/// assert!(outcome.converged);
+/// assert_eq!(decoded, sent);
+/// ```
 #[derive(Debug, Clone)]
 pub struct LdpcCode {
     /// Sparse parity-check matrix in dual representation
@@ -122,8 +148,8 @@ impl LdpcCode {
         code
     }
 
-    /// The QC description retained by [`Self::from_quasi_cyclic`],
-    /// [`Self::attach_quasi_cyclic`] or the DVB-T2 constructors.
+    /// The QC description retained by the standard constructors,
+    /// [`Self::from_quasi_cyclic`] or [`Self::attach_quasi_cyclic`].
     ///
     /// [`Self::flooding_profile`] is authoritative. Constructor provenance is
     /// cleared from this structure, so rebuilding it with [`Self::from_quasi_cyclic`]
@@ -165,6 +191,19 @@ impl LdpcCode {
             self.qc = Some(std::sync::Arc::new(structure));
         }
         equal
+    }
+
+    /// Creates a 5G NR mother code and retains its quasi-cyclic structure
+    /// for decoding. See [`QuasiCyclicLdpc::nr_5g`] for the lifting rule.
+    /// Construction takes O(`lifting_factor`) time and space for either
+    /// fixed base graph.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `base_graph` is neither 1 nor 2 or `lifting_factor` is
+    /// outside the [5G NR lifting sizes](super::nr_5g::all_lifting_sizes).
+    pub fn nr_5g(base_graph: u8, lifting_factor: usize) -> Self {
+        Self::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, lifting_factor))
     }
 
     /// Creates a DVB-T2 short frame LDPC code (n=16200) from the
@@ -243,18 +282,18 @@ impl LdpcCode {
         Some(g)
     }
 
-    /// Returns the codeword positions of the message bits, cached after the
-    /// first call: [`LdpcEncoder`] places message bit `i` at
-    /// `systematic_cols[i]`.
+    /// Returns the codeword positions, in message order, that
+    /// [`LdpcEncoder`] uses. Entry `i` gives the position of message bit `i`.
     ///
     /// # Panics
     ///
-    /// Panics if H is rank deficient.
+    /// Panics if `k > 0` and H is rank deficient.
     ///
     /// # Complexity
     ///
-    /// First call: that of [`message_cols`](crate::ldpc::encoding::message_cols).
-    pub(crate) fn systematic_cols(&self) -> &[usize] {
+    /// The first call costs O(nnz(H) + k) for a dual-diagonal parity part or
+    /// O(k + m·n·min(m, n)) for row reduction. Later calls take O(1).
+    pub fn systematic_positions(&self) -> &[usize] {
         self.cached_systematic_cols.get_or_init(|| {
             crate::ldpc::encoding::message_cols(&self.h)
                 .expect("LDPC parity-check matrix is not full rank")
@@ -262,7 +301,7 @@ impl LdpcCode {
     }
 
     fn message_from_codeword(&self, decoded: &BitVec) -> BitVec {
-        let cols = self.systematic_cols();
+        let cols = self.systematic_positions();
         let mut message = BitVec::with_capacity(cols.len());
         for &col in cols {
             message.push_bit(decoded.get(col));
@@ -302,10 +341,9 @@ impl crate::traits::GeneratorMatrixAccess for LdpcCode {
     ///
     /// # Complexity
     ///
-    /// First call: O(nnz + k) for a dual-diagonal parity part, else
-    /// O(k + m·n·min(m, n)) for the m × n matrix H; later calls O(k).
+    /// Calls [`Self::systematic_positions`] and scans at most `k` positions.
     fn is_systematic(&self) -> bool {
-        self.systematic_cols()
+        self.systematic_positions()
             .iter()
             .enumerate()
             .all(|(i, &col)| i == col)
@@ -1435,8 +1473,9 @@ impl BatchEncoder for LdpcCode {
 ///
 /// The codeword carries the message, in order, at the columns that
 /// right-to-left pivoting of H leaves without a pivot: columns `0..k` when the
-/// last `m` columns of H are linearly independent. [`LdpcDecoder`]'s
-/// `decode_iterative` returns the bits at those columns.
+/// last `m` columns of H are linearly independent.
+/// [`LdpcCode::systematic_positions`] gives those positions, and
+/// [`LdpcDecoder`]'s `decode_iterative` returns the bits at them.
 ///
 /// The encoder seeds its code's shared preparation, so batch encoding through
 /// [`BatchEncoder`] on the encoder or any clone of its code reuses it.
@@ -1985,7 +2024,7 @@ mod tests {
     fn test_is_systematic_false_when_message_bits_are_displaced() {
         // Column 3 of H carries no parity, so message bit 1 sits at position 3.
         let code = LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 1), (1, 2)]);
-        assert_eq!(code.systematic_cols(), vec![0, 3]);
+        assert_eq!(code.systematic_positions(), &[0, 3]);
         assert!(!GeneratorMatrixAccess::is_systematic(&code));
         assert!(!first_k_columns_are_identity(&code));
     }

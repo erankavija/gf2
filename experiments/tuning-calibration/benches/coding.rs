@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use gf2_coding::channel::AwgnChannel;
 use gf2_coding::ldpc::{
     decide_batch_route, BatchRoute, DecodedWord, DecoderConfig, LaneBackend, LaneCapability,
-    LdpcBatchDecoder, LdpcCode, LdpcDecoder, QcCapability, QuasiCyclicLdpc,
+    LdpcBatchDecoder, LdpcCode, LdpcDecoder, QcCapability,
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
@@ -98,7 +98,7 @@ struct CodeSpec {
 const CODES: [CodeSpec; 3] = [
     CodeSpec {
         name: "nr5g-bg2-z16",
-        build: || LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(2, 16)),
+        build: || LdpcCode::nr_5g(2, 16),
         noise_sigma_milli: 1200,
     },
     CodeSpec {

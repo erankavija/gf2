@@ -890,18 +890,12 @@ pub const QC_CALLS: &[(usize, usize)] = &[
 /// against the single-frame decoder on both lane backends.
 #[cfg(feature = "tuning-profile")]
 fn execute_measured_qc_child() -> serde_json::Value {
-    use gf2_coding::ldpc::QuasiCyclicLdpc;
     use gf2_coding::llr::Llr;
     use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 
     let decode = install_measured_owner();
-    let structure = QuasiCyclicLdpc::nr_5g(1, 384);
-    let attached = LdpcCode::from_quasi_cyclic(&structure);
-    let unattached = LdpcCode::from_edges(
-        structure.expanded_rows(),
-        structure.expanded_cols(),
-        &structure.to_edges(),
-    );
+    let attached = LdpcCode::nr_5g(1, 384);
+    let unattached = attached.clone().without_quasi_cyclic();
     let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
     let cap = 2;
     let mut single = LdpcDecoder::with_config(attached.clone(), config);

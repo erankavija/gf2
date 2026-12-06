@@ -353,8 +353,7 @@ mod tests {
     }
 
     fn nr_corpus_code() -> LdpcCode {
-        let qc = QuasiCyclicLdpc::nr_5g(1, 384);
-        LdpcCode::from_edges(qc.expanded_rows(), qc.expanded_cols(), &qc.to_edges())
+        LdpcCode::nr_5g(1, 384).without_quasi_cyclic()
     }
 
     fn committed_decoder(code: LdpcCode, config: DecoderConfig, cap: usize) -> LdpcBatchDecoder {
@@ -569,7 +568,7 @@ mod tests {
     #[test]
     fn the_qc_route_satisfies_the_batch_contract_under_the_installed_envelope() {
         install_envelope(ENVELOPE).expect("install");
-        let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 384));
+        let code = LdpcCode::nr_5g(1, 384);
         let nms = config(0.75, true);
         let mut single = LdpcDecoder::with_config(code.clone(), nms);
         let frames = nr_frames(&code, LANES);

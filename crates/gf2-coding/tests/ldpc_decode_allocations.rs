@@ -60,10 +60,7 @@ fn codes() -> Vec<(&'static str, LdpcCode)> {
             "dvb-t2-short-r12",
             LdpcCode::dvb_t2_short(gf2_coding::CodeRate::Rate1_2),
         ),
-        (
-            "nr-bg1-z8",
-            LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(1, 8)),
-        ),
+        ("nr-bg1-z8", LdpcCode::nr_5g(1, 8)),
     ]
 }
 
@@ -145,7 +142,7 @@ fn construction_and_workspace_growth_are_counted_separately() {
 
 #[test]
 fn decoding_after_reset_allocates_nothing() {
-    let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(2, 8));
+    let code = LdpcCode::nr_5g(2, 8);
     let llrs = channel_llrs(code.n(), 29);
     let config = DecoderConfig::new(DecoderAlgorithm::MinSum, true);
     let mut decoder = LdpcDecoder::with_config(code.clone(), config);
@@ -333,7 +330,7 @@ fn owning_entry_points_allocate_what_they_return() {
 
 #[test]
 fn the_qc_route_allocates_nothing_after_a_first_decode() {
-    let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(2, 6));
+    let code = LdpcCode::nr_5g(2, 6);
     let frames: Vec<Vec<Llr>> = (0..4u64).map(|f| channel_llrs(code.n(), 41 + f)).collect();
     let views: Vec<&[Llr]> = frames.iter().map(Vec::as_slice).collect();
     let selectors = DecodeSelectors::CONSERVATIVE;

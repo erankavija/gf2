@@ -138,7 +138,7 @@ pub fn build_code(name: &str) -> Result<LdpcCode, String> {
                     .then_some((graph, usize::from(z)))
             });
             let (graph, z) = parsed.ok_or_else(|| format!("unknown sweep code {name}"))?;
-            LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(graph, z))
+            LdpcCode::nr_5g(graph, z)
         }
     };
     if code.quasi_cyclic().is_none() {

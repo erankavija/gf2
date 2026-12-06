@@ -790,10 +790,7 @@ mod tests {
     }
 
     fn attached_nr_bg1_z384() -> LdpcCode {
-        let qc = QuasiCyclicLdpc::nr_5g(1, 384);
-        let mut code = LdpcCode::from_edges(qc.expanded_rows(), qc.expanded_cols(), &qc.to_edges());
-        assert!(code.attach_quasi_cyclic(&qc));
-        code
+        LdpcCode::nr_5g(1, 384)
     }
 
     /// Recorded-style f32 LLRs of `frames` noisy codewords; the noise grows
@@ -940,9 +937,7 @@ mod tests {
             }
         }
 
-        let qc = QuasiCyclicLdpc::nr_5g(1, 384);
-        let unattached =
-            LdpcCode::from_edges(qc.expanded_rows(), qc.expanded_cols(), &qc.to_edges());
+        let unattached = code.without_quasi_cyclic();
         let refused = BatchWorker::new(&unattached, config(0.75, true), CAP, 1, route)
             .err()
             .expect("a code without QC structure takes no QC wave");
