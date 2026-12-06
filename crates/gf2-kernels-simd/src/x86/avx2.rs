@@ -68,10 +68,10 @@ unsafe fn avx2_xor_sources_into<const N: usize>(dst: &mut [u64], sources: &[&[u6
 
 /// # Safety
 ///
-/// The host supports AVX2. `dst` and every source are aligned to `u64`;
-/// `dst` is valid for reads and writes of `len` words that nothing else
-/// accesses during the call, and each source is valid for reads of `len`
-/// words.
+/// The host supports AVX2. `dst` and every source are aligned to `u64`, and
+/// all their `len` words are initialized; `dst` is valid for reads and writes
+/// of `len` words that nothing else accesses during the call, and each source
+/// is valid for reads of `len` words.
 #[target_feature(enable = "avx2")]
 #[inline]
 unsafe fn xor_sources_raw<const N: usize>(dst_ptr: *mut u64, src: [*const u64; N], len: usize) {
