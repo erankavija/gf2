@@ -350,6 +350,7 @@ if [ "$mode" = regenerate ]; then
   # Publish only after every translation and post-processing have succeeded.
   cp "$LEAN_DIR/"*.lean "$PROOFS_DIR/Gf2Core/"
   cp "$LEAN_DIR_ALGEBRA/"*.lean "$PROOFS_DIR/Gf2Algebra/"
+  mkdir -p "$PROOFS_DIR/Gf2Coding"
   cp "$LEAN_DIR_CODING/"*.lean "$PROOFS_DIR/Gf2Coding/"
 else
   stale=()
