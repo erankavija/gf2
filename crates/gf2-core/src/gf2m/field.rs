@@ -63,8 +63,8 @@ pub(crate) fn small_field_log_tables<F>(
 /// catalog accessors guarantee irreducibility and which primitivity.
 ///
 /// `V` is the integer representation of field elements; [`Gf2mField`] is the
-/// `u64` case. Use [`Self::from_modulus_tail`] with `u128` for degree 128.
-/// Elements are created via [`Self::element`].
+/// `u64` case. A `u128`-backed field can carry degree 128. Elements are
+/// created via [`Self::element`].
 ///
 /// `Debug` reports the degree and defining polynomial without formatting any
 /// precomputed lookup tables.
@@ -168,7 +168,7 @@ fn same_params<V: UintExt>(left: &FieldParams_<V>, right: &FieldParams_<V>) -> b
 }
 
 impl<V: UintExt> Gf2mField_<V> {
-    /// Largest extension degree supported by [`Self::from_modulus_tail`].
+    /// Largest extension degree supported by this run-time field carrier.
     pub const MAX_DEGREE: usize = if V::BITS == u128::BITS {
         u128::BITS as usize
     } else {
@@ -207,7 +207,7 @@ impl<V: UintExt> Gf2mField_<V> {
     ///
     /// Panics if `m` is outside `1..=MAX_DEGREE` or `tail` has bits at or
     /// above `m`. Irreducibility is the caller's contract, as in [`Self::new`].
-    pub fn from_modulus_tail(m: usize, tail: V) -> Self {
+    pub(crate) fn from_modulus_tail(m: usize, tail: V) -> Self {
         assert!(
             (1..=Self::MAX_DEGREE).contains(&m),
             "Unsupported degree {m}"
@@ -301,7 +301,7 @@ impl<V: UintExt> Gf2mField_<V> {
     /// # Panics
     ///
     /// Panics when the degree equals the backing width and the order cannot
-    /// be represented in `V`.
+    /// be represented in `V` (`@/issue/ed92a079`).
     pub fn order_v(&self) -> V {
         assert!(
             self.params.m < V::BITS as usize,
@@ -315,8 +315,8 @@ impl<V: UintExt> Gf2mField_<V> {
     ///
     /// # Panics
     ///
-    /// Panics when the degree equals the backing width. Use
-    /// [`Self::modulus_tail`] and [`Self::degree`] in that case.
+    /// Panics when the degree equals the backing width, because the explicit
+    /// monic coefficient has no representable bit (`@/issue/ed92a079`).
     pub fn primitive_polynomial(&self) -> V {
         assert!(
             self.params.m < V::BITS as usize,
@@ -326,7 +326,7 @@ impl<V: UintExt> Gf2mField_<V> {
     }
 
     /// Returns the packed coefficients of the defining polynomial below degree `m`.
-    pub fn modulus_tail(&self) -> V {
+    pub(crate) fn modulus_tail(&self) -> V {
         self.params.primitive_poly & V::low_mask(self.params.m as u32)
     }
 
