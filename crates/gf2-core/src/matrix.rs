@@ -612,21 +612,19 @@ impl BitMatrix {
     #[cfg(feature = "simd")]
     #[inline]
     pub(crate) fn row_words_block(&self, row_start: usize, row_count: usize) -> &[u64] {
-        assert!(
-            row_start <= self.rows && row_count <= self.rows - row_start,
-            "row block {}..{} out of bounds (rows={})",
-            row_start,
-            row_start + row_count,
-            self.rows
-        );
-        let start = row_start * self.stride_words;
-        &self.data[start..start + row_count * self.stride_words]
+        &self.data[self.row_block_words(row_start, row_count)]
     }
 
-    /// Returns the `row_count` rows from `row_start` as one mutable slice in
-    /// row-major (`stride_words`-strided) layout.
+    /// The mutable form of [`Self::row_words_block`].
     #[inline]
     pub(crate) fn row_words_block_mut(&mut self, row_start: usize, row_count: usize) -> &mut [u64] {
+        let words = self.row_block_words(row_start, row_count);
+        &mut self.data[words]
+    }
+
+    /// Word range of `row_count` rows from `row_start`, checked against the
+    /// row count so that a zero-word stride still bounds the rows.
+    fn row_block_words(&self, row_start: usize, row_count: usize) -> core::ops::Range<usize> {
         assert!(
             row_start <= self.rows && row_count <= self.rows - row_start,
             "row block {}..{} out of bounds (rows={})",
@@ -634,8 +632,7 @@ impl BitMatrix {
             row_start + row_count,
             self.rows
         );
-        let start = row_start * self.stride_words;
-        &mut self.data[start..start + row_count * self.stride_words]
+        row_start * self.stride_words..(row_start + row_count) * self.stride_words
     }
 
     /// Extracts a row as a BitVec.
