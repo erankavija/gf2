@@ -4860,9 +4860,17 @@ mod tests {
             let mut got = out0.clone();
             reset_last_gemm_axpy_dispatch_route();
             gemm_axpy_into_view(alpha, &a_view, &b_view, beta, got.submat_mut(1.., 2..));
+            // Without SIMD, GF(65521)'s whole-product hook declines to the
+            // scalar per-cell fallback; the other tested fields retain a
+            // whole-product route.
+            let expected_route = if !cfg!(feature = "simd") && P == 65_521 {
+                GemmAxpyRoute::PerCell
+            } else {
+                GemmAxpyRoute::WholeGemm
+            };
             assert_eq!(
                 last_gemm_axpy_dispatch_route(),
-                Some(GemmAxpyRoute::WholeGemm),
+                Some(expected_route),
                 "P={P} m={m} k={k} n={n}"
             );
             let window = out0.submat(1.., 2..).to_owned();
@@ -4934,7 +4942,7 @@ mod tests {
     }
 
     #[test]
-    fn test_gemm_axpy_into_view_whole_gemm_subtract_and_general_coefficients() {
+    fn test_gemm_axpy_into_view_whole_gemm_write_back_subtract_and_general_coefficients() {
         for &(m, k, n) in &[(1usize, 64, 65), (63, 64, 65), (65, 63, 64), (64, 65, 63)] {
             check_whole_gemm_axpy_strided::<7>(m, k, n, 0x5B00 + (m * k + n) as u64);
             check_whole_gemm_axpy_strided::<65521>(m, k, n, 0x5B01 + (m * k + n) as u64);
