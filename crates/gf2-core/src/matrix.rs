@@ -198,12 +198,24 @@ fn transpose_route_resolved(
 /// - Bit at position `(r, c)` is stored at:
 ///   - Word index: `r * stride_words + (c / 64)`
 ///   - Bit offset: `c % 64`
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` reports the dimensions without formatting matrix entries. Use
+/// `Display` (`format!("{matrix}")`) when the full contents are needed.
+#[derive(Clone, PartialEq, Eq)]
 pub struct BitMatrix {
     data: Vec<u64>,
     rows: usize,
     cols: usize,
     stride_words: usize,
+}
+
+impl fmt::Debug for BitMatrix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BitMatrix")
+            .field("rows", &self.rows)
+            .field("cols", &self.cols)
+            .finish()
+    }
 }
 
 impl BitMatrix {
@@ -1514,6 +1526,21 @@ mod tests {
         let m = BitMatrix::ones(0, 0);
         assert_eq!(m.rows(), 0);
         assert_eq!(m.cols(), 0);
+    }
+
+    #[test]
+    fn debug_reports_dimensions_without_matrix_contents() {
+        const DEBUG_LIMIT: usize = 128;
+        let rows = 32;
+
+        for cols in [63, 64, 65] {
+            let matrix = BitMatrix::ones(rows, cols);
+            let debug = format!("{matrix:?}");
+
+            assert!(debug.len() <= DEBUG_LIMIT, "{debug}");
+            assert_eq!(debug, format!("BitMatrix {{ rows: {rows}, cols: {cols} }}"));
+            assert!(format!("{matrix}").len() > DEBUG_LIMIT);
+        }
     }
 
     #[test]

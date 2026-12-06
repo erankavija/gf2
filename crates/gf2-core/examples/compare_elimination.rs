@@ -1,17 +1,22 @@
 //! Fixed-input workload for the cross-revision elimination comparison.
 
-use gf2_core::alg::rref::{ordered_column_elimination, rref};
+use gf2_core::alg::rref::{ordered_column_elimination, rref, OrderedEliminationResult, RrefResult};
 use gf2_core::BitMatrix;
 use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use sha2::{Digest, Sha256};
-use std::{fmt::Debug, hint::black_box, time::Instant};
+use std::{hint::black_box, time::Instant};
 
-fn cell<T: Debug>(n: usize, route: &str, check: bool, inputs: impl Debug, run: impl Fn() -> T) {
+fn cell<T>(
+    n: usize,
+    route: &str,
+    check: bool,
+    inputs: impl Fn() -> String,
+    render_result: impl Fn(&T) -> String,
+    run: impl Fn() -> T,
+) {
     let result = run();
     if check {
-        // The derived Debug includes the reduced matrix, pivot order, rank,
-        // and the row permutation or transform, including matrix dimensions.
-        let digest = Sha256::digest(format!("{inputs:?}\n{result:?}").as_bytes());
+        let digest = Sha256::digest(format!("{}\n{}", inputs(), render_result(&result)).as_bytes());
         println!("{n}\t{route}\t{digest:x}");
     } else {
         drop(black_box(result));
@@ -25,6 +30,20 @@ fn cell<T: Debug>(n: usize, route: &str, check: bool, inputs: impl Debug, run: i
     }
 }
 
+fn render_rref_result(result: &RrefResult) -> String {
+    format!(
+        "reduced:\n{}\npivot_cols: {:?}\nrow_perm: {:?}\nrank: {}",
+        result.reduced, result.pivot_cols, result.row_perm, result.rank
+    )
+}
+
+fn render_ordered_result(result: &OrderedEliminationResult) -> String {
+    format!(
+        "reduced:\n{}\nselected_cols: {:?}\nrank: {}\ntransform:\n{}",
+        result.reduced, result.selected_cols, result.rank, result.transform
+    )
+}
+
 fn main() {
     let check = match std::env::args().nth(1).as_deref() {
         Some("check") => true,
@@ -35,7 +54,14 @@ fn main() {
         let seed = 0xc0bb_2ab1 + n as u64;
         let matrix = BitMatrix::random_seeded(n, n, seed);
         for (name, right) in [("rref-left", false), ("rref-right", true)] {
-            cell(n, name, check, &matrix, || rref(black_box(&matrix), right));
+            cell(
+                n,
+                name,
+                check,
+                || format!("{matrix}"),
+                render_rref_result,
+                || rref(black_box(&matrix), right),
+            );
         }
         let natural: Vec<_> = (0..n).collect();
         let reversed = natural.iter().rev().copied().collect();
@@ -46,9 +72,14 @@ fn main() {
             ("ordered-reversed", reversed),
             ("ordered-random", random),
         ] {
-            cell(n, name, check, (&matrix, &order), || {
-                ordered_column_elimination(black_box(&matrix), black_box(&order)).unwrap()
-            });
+            cell(
+                n,
+                name,
+                check,
+                || format!("{}\ncolumn_order: {order:?}", matrix),
+                render_ordered_result,
+                || ordered_column_elimination(black_box(&matrix), black_box(&order)).unwrap(),
+            );
         }
     }
 }

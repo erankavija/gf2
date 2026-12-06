@@ -19,12 +19,26 @@ const DEFAULT_PREFETCH_DISTANCE: usize = 0;
 ///
 /// - `indptr`: Array of length `rows + 1`. Row r spans `indices[indptr[r]..indptr[r+1]]`.
 /// - `indices`: Packed array of column indices for nonzero entries (sorted per row).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` reports the dimensions and entry count without formatting matrix
+/// entries. Use `Display` (`format!("{matrix}")`) when the full contents are
+/// needed.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SpBitMatrix {
     rows: usize,
     cols: usize,
     indptr: Vec<usize>,
     indices: Vec<usize>,
+}
+
+impl fmt::Debug for SpBitMatrix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SpBitMatrix")
+            .field("rows", &self.rows)
+            .field("cols", &self.cols)
+            .field("nnz", &self.indices.len())
+            .finish()
+    }
 }
 
 /// Descriptive alias for [`SpBitMatrix`].
@@ -1454,6 +1468,25 @@ mod tests {
         let x_rcm = permutation.apply_cols(x);
         let y_rcm = reordered.matvec(&x_rcm);
         assert_eq!(permutation.unapply_rows(&y_rcm), y);
+    }
+
+    #[test]
+    fn debug_reports_dimensions_and_entry_count_without_contents() {
+        const DEBUG_LIMIT: usize = 128;
+        let rows = 32;
+
+        for cols in [63, 64, 65] {
+            let entries: Vec<_> = (0..rows).map(|row| (row, row % cols)).collect();
+            let matrix = SpBitMatrix::from_coo(rows, cols, &entries);
+            let debug = format!("{matrix:?}");
+
+            assert!(debug.len() <= DEBUG_LIMIT, "{debug}");
+            assert_eq!(
+                debug,
+                format!("SpBitMatrix {{ rows: {rows}, cols: {cols}, nnz: {rows} }}")
+            );
+            assert!(format!("{matrix}").len() > DEBUG_LIMIT);
+        }
     }
 
     #[test]
