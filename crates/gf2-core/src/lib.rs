@@ -41,7 +41,7 @@ pub mod bench_seed;
 #[cfg(feature = "test-support")]
 pub mod dispatch_contract;
 
-#[cfg(feature = "test-support")]
+#[cfg(feature = "test-scratch")]
 pub mod test_scratch;
 
 pub use bitpoly::{BitPoly, BitPolyThresholds};

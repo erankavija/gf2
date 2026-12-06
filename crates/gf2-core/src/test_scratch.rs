@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 use tempfile::{Builder, TempDir};
 
+#[cfg(unix)]
+mod run_root;
+
 /// Set to a non-empty value to keep every scratch tree after its test ends.
 pub const KEEP_VAR: &str = "GF2_KEEP_TEST_SCRATCH";
 
@@ -46,7 +49,9 @@ impl std::fmt::Debug for Scratch {
     }
 }
 
-/// Creates an empty `<prefix>-<random>` directory under `std::env::temp_dir()`.
+/// Creates an empty directory with the filename prefix `prefix` on the temporary
+/// filesystem. On Unix the next creation in the same base sweeps unretained
+/// trees whose owner has exited.
 ///
 /// # Panics
 ///
@@ -62,13 +67,7 @@ pub fn scratch(prefix: &str) -> Scratch {
 ///
 /// Panics if the directory cannot be created.
 pub fn scratch_with(prefix: &str, keep: bool) -> Scratch {
-    Scratch(
-        Builder::new()
-            .prefix(&format!("{prefix}-"))
-            .disable_cleanup(keep)
-            .tempdir()
-            .expect("create scratch directory"),
-    )
+    create(&std::env::temp_dir(), prefix, keep)
 }
 
 /// [`scratch`] rooted at `parent`, for work needing a real on-disk filesystem
@@ -79,10 +78,16 @@ pub fn scratch_with(prefix: &str, keep: bool) -> Scratch {
 /// Panics if the directory cannot be created.
 pub fn scratch_in(parent: &Path, prefix: &str) -> Scratch {
     std::fs::create_dir_all(parent).expect("create scratch parent");
+    create(parent, prefix, keep_scratch())
+}
+
+fn create(parent: &Path, prefix: &str, keep: bool) -> Scratch {
+    #[cfg(unix)]
+    let parent = run_root::directory(parent, keep).expect("prepare scratch directory");
     Scratch(
         Builder::new()
             .prefix(&format!("{prefix}-"))
-            .disable_cleanup(keep_scratch())
+            .disable_cleanup(keep)
             .tempdir_in(parent)
             .expect("create scratch directory"),
     )
