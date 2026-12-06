@@ -1371,6 +1371,7 @@ where
 pub struct ErasedSymbols {
     field_id: FieldId,
     representation: RepresentationId,
+    len: usize,
     value: Arc<dyn Any + Send + Sync>,
 }
 
@@ -1380,6 +1381,7 @@ impl fmt::Debug for ErasedSymbols {
             .debug_struct("ErasedSymbols")
             .field("field_id", &self.field_id)
             .field("representation", &self.representation)
+            .field("len", &self.len)
             .finish_non_exhaustive()
     }
 }
@@ -1398,6 +1400,7 @@ impl ErasedSymbols {
         Self {
             field_id: code.symbol_field_id(),
             representation: RepresentationId::of::<C::Symbols>(),
+            len: block::SymbolSequence::len(&value),
             value: Arc::new(value),
         }
     }
@@ -1510,6 +1513,8 @@ impl ErasedSymbols {
 pub struct ErasedMatrix {
     field_id: FieldId,
     representation: RepresentationId,
+    rows: usize,
+    cols: usize,
     value: Arc<dyn Any + Send + Sync>,
 }
 
@@ -1519,6 +1524,8 @@ impl fmt::Debug for ErasedMatrix {
             .debug_struct("ErasedMatrix")
             .field("field_id", &self.field_id)
             .field("representation", &self.representation)
+            .field("rows", &self.rows)
+            .field("cols", &self.cols)
             .finish_non_exhaustive()
     }
 }
@@ -1534,6 +1541,8 @@ impl ErasedMatrix {
         Self {
             field_id: code.symbol_field_id(),
             representation: RepresentationId::of::<M>(),
+            rows: value.rows(),
+            cols: value.cols(),
             value: Arc::new(value),
         }
     }
@@ -1665,6 +1674,17 @@ pub struct ErasedBlockCode {
     inner: Arc<dyn ErasedCodeVtable>,
 }
 
+impl fmt::Debug for ErasedBlockCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedBlockCode")
+            .field("field_id", self.field_id())
+            .field("representation", &self.symbol_representation())
+            .field("k", &self.k())
+            .field("n", &self.n())
+            .finish_non_exhaustive()
+    }
+}
+
 impl ErasedBlockCode {
     /// Wraps a fully constructed static block code.
     pub fn new<C>(code: C) -> Self
@@ -1737,6 +1757,14 @@ pub struct ErasedBlockEncoder {
     inner: Arc<dyn ErasedEncoderVtable>,
 }
 
+impl fmt::Debug for ErasedBlockEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedBlockEncoder")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ErasedBlockEncoder {
     /// Wraps a fully constructed static encoder.
     pub fn new<C>(encoder: C) -> Self
@@ -1799,6 +1827,14 @@ where
 pub struct ErasedGeneratorMatrixAccess {
     code: ErasedBlockCode,
     inner: Arc<dyn ErasedGeneratorVtable>,
+}
+
+impl fmt::Debug for ErasedGeneratorMatrixAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedGeneratorMatrixAccess")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ErasedGeneratorMatrixAccess {
@@ -1864,6 +1900,14 @@ where
 pub struct ErasedParityCheckMatrixAccess {
     code: ErasedBlockCode,
     inner: Arc<dyn ErasedParityVtable>,
+}
+
+impl fmt::Debug for ErasedParityCheckMatrixAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedParityCheckMatrixAccess")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ErasedParityCheckMatrixAccess {
@@ -2045,7 +2089,7 @@ where
 }
 
 /// Result of a soft-decision decoding operation.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DecoderResult {
     /// Estimated message or codeword bits, according to the decoder's output contract.
     pub decoded_bits: BitVec,
@@ -2062,6 +2106,18 @@ pub struct DecoderResult {
     /// Number of parity-check queries performed during decoding, when the
     /// decoder counts them.
     pub queries: Option<usize>,
+}
+
+impl std::fmt::Debug for DecoderResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecoderResult")
+            .field("decoded_bits_len", &self.decoded_bits.len())
+            .field("iterations", &self.iterations)
+            .field("converged", &self.converged)
+            .field("syndrome_check_passed", &self.syndrome_check_passed)
+            .field("queries", &self.queries)
+            .finish()
+    }
 }
 
 impl DecoderResult {

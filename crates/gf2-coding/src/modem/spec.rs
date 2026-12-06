@@ -13,7 +13,7 @@ use super::view::ModemView;
 ///
 /// Construction goes through the presets or [`super::ModemSpecBuilder`],
 /// which establish the invariants once.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ModemSpec<S: ModemScalar> {
     points: Vec<SymbolPoint<S>>,
     labels: Vec<LabelWord>,
@@ -22,6 +22,17 @@ pub struct ModemSpec<S: ModemScalar> {
     normalization: Normalization<S>,
     normalization_scale: S,
     capabilities: ModemCapabilities,
+}
+
+impl<S: ModemScalar> std::fmt::Debug for ModemSpec<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModemSpec")
+            .field("bits_per_symbol", &self.bits_per_symbol)
+            .field("num_symbols", &self.points.len())
+            .field("normalization", &self.normalization)
+            .field("capabilities", &self.capabilities)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Raw (unvalidated) field bundle used by the crate-internal constructor.

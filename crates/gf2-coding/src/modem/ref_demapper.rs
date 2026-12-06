@@ -44,6 +44,14 @@ pub struct ReferenceSoftDemapper<S: ModemScalar> {
     spec: ModemSpec<S>,
 }
 
+impl<S: ModemScalar> std::fmt::Debug for ReferenceSoftDemapper<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReferenceSoftDemapper")
+            .field("spec", &self.spec)
+            .finish()
+    }
+}
+
 impl<S: ModemScalar> ReferenceSoftDemapper<S> {
     /// Takes ownership of a validated [`ModemSpec`] for use as the
     /// constellation table.

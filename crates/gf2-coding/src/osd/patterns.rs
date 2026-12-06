@@ -116,13 +116,25 @@ impl PatternSegment {
 /// There is one descriptor for each weight from zero through
 /// `min(order, dimension)`.  The descriptors are ordered by increasing weight,
 /// and each descriptor's generated range is a prefix of its theoretical range.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PatternSegmentation {
     dimension: usize,
     max_weight: usize,
     theoretical_candidates: usize,
     candidate_cap: Option<usize>,
     segments: Vec<PatternSegment>,
+}
+
+impl std::fmt::Debug for PatternSegmentation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PatternSegmentation")
+            .field("dimension", &self.dimension)
+            .field("max_weight", &self.max_weight)
+            .field("theoretical_candidates", &self.theoretical_candidates)
+            .field("candidate_cap", &self.candidate_cap)
+            .field("segments", &self.segments.len())
+            .finish()
+    }
 }
 
 impl PatternSegmentation {
@@ -327,7 +339,7 @@ impl PatternSegmentReport {
 }
 
 /// Counters and termination metadata for a segmented pattern run.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PatternSegmentEnumerationReport {
     theoretical_candidates: usize,
     generated: usize,
@@ -335,6 +347,18 @@ pub struct PatternSegmentEnumerationReport {
     segments: usize,
     termination: OsdTermination,
     segment_reports: Vec<PatternSegmentReport>,
+}
+
+impl std::fmt::Debug for PatternSegmentEnumerationReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PatternSegmentEnumerationReport")
+            .field("theoretical_candidates", &self.theoretical_candidates)
+            .field("generated", &self.generated)
+            .field("tested", &self.tested)
+            .field("segments", &self.segments)
+            .field("termination", &self.termination)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PatternSegmentEnumerationReport {
@@ -418,6 +442,20 @@ pub struct PatternEnumerator {
     tested: usize,
     termination: Option<OsdTermination>,
     cancellation_requested: bool,
+}
+
+impl std::fmt::Debug for PatternEnumerator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PatternEnumerator")
+            .field("dimension", &self.dimension)
+            .field("max_weight", &self.max_weight)
+            .field("theoretical_candidates", &self.theoretical_candidates)
+            .field("candidate_cap", &self.candidate_cap)
+            .field("generated", &self.generated)
+            .field("tested", &self.tested)
+            .field("termination", &self.termination)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PatternEnumerator {

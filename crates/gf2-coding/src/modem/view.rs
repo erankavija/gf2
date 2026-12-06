@@ -7,7 +7,7 @@ use super::types::{
 };
 
 /// Borrowed read-only view over a [`super::ModemSpec`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ModemView<'a, S: ModemScalar> {
     points: &'a [SymbolPoint<S>],
     labels: &'a [LabelWord],
@@ -16,6 +16,17 @@ pub struct ModemView<'a, S: ModemScalar> {
     normalization: Normalization<S>,
     normalization_scale: S,
     capabilities: ModemCapabilities,
+}
+
+impl<S: ModemScalar> std::fmt::Debug for ModemView<'_, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModemView")
+            .field("bits_per_symbol", &self.bits_per_symbol)
+            .field("num_symbols", &self.points.len())
+            .field("normalization", &self.normalization)
+            .field("capabilities", &self.capabilities)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a, S: ModemScalar> ModemView<'a, S> {

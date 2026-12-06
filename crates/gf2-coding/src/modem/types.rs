@@ -171,7 +171,7 @@ pub struct BitChannelAnalysis {
 /// - `analysis.len() == bits_per_symbol()` — one entry per bit position,
 ///   indexed MSB-first to match [`super::BitChannelSemantics`] and
 ///   [`super::BitChannelId`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModemCapabilities {
     /// Whether the spec supports the exact log-MAP demapper path.
     pub supports_exact_log_map: bool,
@@ -182,6 +182,16 @@ pub struct ModemCapabilities {
     /// (MSB-first within a symbol). `&'static` so presets ship as
     /// compile-time constants.
     pub analysis: &'static [BitChannelAnalysis],
+}
+
+impl std::fmt::Debug for ModemCapabilities {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModemCapabilities")
+            .field("supports_exact_log_map", &self.supports_exact_log_map)
+            .field("supports_max_log", &self.supports_max_log)
+            .field("analysis", &self.analysis.len())
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]

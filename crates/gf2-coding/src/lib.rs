@@ -8,6 +8,7 @@
 //! decoders; modems, channels, and Monte Carlo simulation.
 
 #![deny(unsafe_code)]
+#![deny(missing_debug_implementations)]
 
 pub mod bch;
 pub mod bcjr;

@@ -95,7 +95,7 @@ impl StreamingEncoder for ConvolutionalEncoder {
 /// from state 0, so the encoded stream must be terminated with K - 1 zero
 /// bits. Each step tests every state pair: O(4^K * n) per input bit for `n`
 /// generators.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConvolutionalDecoder {
     constraint_length: usize,
     generators: Vec<u32>,
@@ -104,6 +104,16 @@ pub struct ConvolutionalDecoder {
     prev_metrics: Vec<u32>,
     /// Survivor paths: `decisions[time * num_states + state] = (input_bit, prev_state)`
     decisions: Vec<(bool, usize)>,
+}
+
+impl std::fmt::Debug for ConvolutionalDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConvolutionalDecoder")
+            .field("constraint_length", &self.constraint_length)
+            .field("generators", &self.generators)
+            .field("num_states", &self.num_states)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ConvolutionalDecoder {

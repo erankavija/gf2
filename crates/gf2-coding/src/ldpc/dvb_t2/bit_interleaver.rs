@@ -66,7 +66,7 @@ impl DvbT2Modcod {
 
 /// Interleaver configuration from `@/citation/Etsi2015` §6.1.3, Tables 9
 /// and 10.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct InterleaverConfig {
     /// Number of columns (Nc from Table 9 — NOT equal to η_mod).
     nc: usize,
@@ -80,6 +80,17 @@ struct InterleaverConfig {
     /// Q_ldpc = (N_ldpc − K_ldpc) / 360.
     /// Zero for QPSK (no parity interleaving).
     q_ldpc: usize,
+}
+
+impl std::fmt::Debug for InterleaverConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InterleaverConfig")
+            .field("nc", &self.nc)
+            .field("nr", &self.nr)
+            .field("k_ldpc", &self.k_ldpc)
+            .field("q_ldpc", &self.q_ldpc)
+            .finish_non_exhaustive()
+    }
 }
 
 impl InterleaverConfig {
@@ -177,7 +188,7 @@ impl InterleaverConfig {
 /// Both stages are composed into one precomputed permutation table, so
 /// `interleave`, `deinterleave` and `deinterleave_llrs` run in O(N) with
 /// N = Nc · Nr.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DvbT2BitInterleaver {
     config: InterleaverConfig,
     /// Forward permutation: `forward[i]` is the output index for input
@@ -186,6 +197,15 @@ pub struct DvbT2BitInterleaver {
     /// Inverse permutation: `inverse[j]` is the input index for output
     /// bit `j`.  Size = Nc × Nr.
     inverse: Vec<usize>,
+}
+
+impl std::fmt::Debug for DvbT2BitInterleaver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbT2BitInterleaver")
+            .field("config", &self.config)
+            .field("len", &self.forward.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl DvbT2BitInterleaver {

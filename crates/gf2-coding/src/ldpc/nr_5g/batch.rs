@@ -82,6 +82,15 @@ pub struct Nr5gRateMatchedBatchDecoder {
     codewords: Vec<BitVec>,
 }
 
+impl std::fmt::Debug for Nr5gRateMatchedBatchDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nr5gRateMatchedBatchDecoder")
+            .field("rm_code", &self.rm_code)
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Nr5gRateMatchedBatchDecoder {
     /// Builds the decoder with the decode selectors of the process-wide
     /// coding tuning section ([`tuning::active`]), read once here.

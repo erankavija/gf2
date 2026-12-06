@@ -34,10 +34,20 @@ use super::{
 /// [`super::OsdTermination::InconsistentTransform`], and a zero candidate cap.
 /// A rank-deficient `H` with a consistent syndrome stays searchable: rank `r`
 /// leaves `n - r` free coordinates, which carry the whole coset search.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SyndromeOsdCorrector {
     parity_check: BitMatrix,
     config: OsdConfig,
+}
+
+impl std::fmt::Debug for SyndromeOsdCorrector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyndromeOsdCorrector")
+            .field("rows", &self.parity_check.rows())
+            .field("cols", &self.parity_check.cols())
+            .field("config", &self.config)
+            .finish()
+    }
 }
 
 impl SyndromeOsdCorrector {
@@ -158,11 +168,24 @@ impl SyndromeOsdCorrector {
 ///
 /// The decision is absent exactly in the two runs [`SyndromeOsdCorrector`]
 /// describes: an inconsistent transform and a zero candidate cap.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SyndromeOsdResult {
     corrected_word: Option<BitVec>,
     syndrome: BitVec,
     outcome: OsdOutcome,
+}
+
+impl std::fmt::Debug for SyndromeOsdResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyndromeOsdResult")
+            .field(
+                "corrected_word_len",
+                &self.corrected_word.as_ref().map(BitVec::len),
+            )
+            .field("syndrome_len", &self.syndrome.len())
+            .field("outcome", &self.outcome)
+            .finish()
+    }
 }
 
 impl SyndromeOsdResult {

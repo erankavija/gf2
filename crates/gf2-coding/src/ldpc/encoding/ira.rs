@@ -17,7 +17,7 @@ use gf2_core::BitVec;
 ///
 /// [`IraEncoder::new`] checks only `m + k == n`; the dual-diagonal parity part
 /// ([`has_dual_diagonal_parity`]) is the caller's precondition.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IraEncoder {
     /// Codeword length n.
     n: usize,
@@ -28,6 +28,15 @@ pub struct IraEncoder {
     /// `check_info_vars[p]`: the information columns (`< k`) of check row `p`,
     /// whose XOR over `info` is `s[p]`.
     check_info_vars: Vec<Vec<usize>>,
+}
+
+impl std::fmt::Debug for IraEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IraEncoder")
+            .field("n", &self.n)
+            .field("k", &self.k)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether the parity part of `h`, its columns from `k` on, is dual-diagonal:

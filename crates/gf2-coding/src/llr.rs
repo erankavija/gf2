@@ -30,10 +30,18 @@ pub struct Llr(f32);
 /// assert_eq!(order.ascending(), &[1, 0, 2]);
 /// assert_eq!(order.descending(), &[0, 2, 1]);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReliabilityPermutation {
     ascending: Vec<usize>,
     descending: Vec<usize>,
+}
+
+impl std::fmt::Debug for ReliabilityPermutation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReliabilityPermutation")
+            .field("len", &self.ascending.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ReliabilityPermutation {

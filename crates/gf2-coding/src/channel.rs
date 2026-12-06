@@ -6,6 +6,7 @@ use rand::Rng;
 use rand_distr::{Distribution, Normal};
 
 /// Sampler of per-component real noise `n ~ N(0, sigma^2)`.
+#[derive(Debug)]
 pub struct AwgnChannel {
     sigma_squared: f64,
     noise_dist: Normal<f64>,

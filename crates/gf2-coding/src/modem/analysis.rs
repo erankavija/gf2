@@ -110,7 +110,7 @@ impl Default for RunningStats {
 /// `[min + i * width, min + (i + 1) * width)` with `width =
 /// (max - min) / num_bins`; the last bin includes its right edge so
 /// that `sample == max` still lands in `bins[num_bins - 1]`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Histogram {
     min: f64,
     max: f64,
@@ -118,6 +118,18 @@ pub struct Histogram {
     bins: Vec<u64>,
     underflow: u64,
     overflow: u64,
+}
+
+impl std::fmt::Debug for Histogram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Histogram")
+            .field("min", &self.min)
+            .field("max", &self.max)
+            .field("num_bins", &self.bins.len())
+            .field("underflow", &self.underflow)
+            .field("overflow", &self.overflow)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Histogram {
@@ -514,7 +526,7 @@ pub fn gmi_bits(stats: &[PerBitChannelStats], method: GmiMethod) -> f64 {
 /// assert_eq!(report.len(), 4);
 /// assert_eq!(report[0].bit_index, 0);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PerBitLlrStats {
     bits_per_symbol: u8,
     /// Demap method of the consumed LLRs; `None` until stamped.
@@ -525,6 +537,16 @@ pub struct PerBitLlrStats {
     hist_cfg: Option<HistogramConfig>,
     hist_bit0: Vec<Option<Histogram>>,
     hist_bit1: Vec<Option<Histogram>>,
+}
+
+impl std::fmt::Debug for PerBitLlrStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PerBitLlrStats")
+            .field("bits_per_symbol", &self.bits_per_symbol)
+            .field("demap_method", &self.demap_method)
+            .field("hist_cfg", &self.hist_cfg)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PerBitLlrStats {

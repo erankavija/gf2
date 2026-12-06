@@ -99,6 +99,7 @@ impl RicianConfig {
 /// H_Ri = sqrt(K/(K+1)) + sqrt(1/(K+1)) · (X + jY)
 /// ```
 /// where `X, Y ~ N(0, 0.5)` i.i.d., so `E[|H_Ri|²] = 1`.
+#[derive(Debug)]
 pub struct RicianChannel {
     config: RicianConfig,
     /// sqrt(K / (K+1))
@@ -220,6 +221,14 @@ pub struct BitInterleaver {
     perm: Vec<usize>,
     /// Inverse permutation: `inv_perm[j]` is where bit `j` came from.
     inv_perm: Vec<usize>,
+}
+
+impl std::fmt::Debug for BitInterleaver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitInterleaver")
+            .field("length", &self.perm.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl BitInterleaver {
@@ -671,6 +680,7 @@ use crate::simulation::ChannelModel;
 /// [`ChannelModel::transmit_and_demodulate`] panics if the codeword length is
 /// zero, odd or above `config.frame_bits()`, if `code_rate` is outside
 /// `(0, 1]`, or if [`RicianChannel::new`] rejects the configuration.
+#[derive(Debug)]
 pub struct QpskRicianChannelModel {
     config: RicianConfig,
 }

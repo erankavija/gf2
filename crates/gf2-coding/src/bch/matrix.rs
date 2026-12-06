@@ -764,6 +764,14 @@ pub struct CachedMatrices<C> {
     parity_check: Mutex<Option<Box<dyn Any + Send + Sync>>>,
 }
 
+impl<C: std::fmt::Debug> std::fmt::Debug for CachedMatrices<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedMatrices")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<C> CachedMatrices<C> {
     /// Wraps `code` with initially empty generator and parity-check caches.
     pub fn new(code: C) -> Self {

@@ -477,6 +477,15 @@ pub struct Nr5gRateMatchedCode {
     params: NrRateMatchParams,
 }
 
+impl std::fmt::Debug for Nr5gRateMatchedCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nr5gRateMatchedCode")
+            .field("mother_code", &self.mother_code)
+            .field("params", &self.params)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Nr5gRateMatchedCode {
     /// Returns the target codeword length (transmitted bits).
     pub fn n(&self) -> usize {
@@ -681,6 +690,15 @@ pub struct Nr5gRateMatchedDecoder {
     rm_code: Nr5gRateMatchedCode,
     /// Inner LDPC decoder operating on the full mother code.
     inner: LdpcDecoder,
+}
+
+impl std::fmt::Debug for Nr5gRateMatchedDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nr5gRateMatchedDecoder")
+            .field("rm_code", &self.rm_code)
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Nr5gRateMatchedDecoder {

@@ -463,6 +463,7 @@ const CODING_HARNESS_SCHEMA: &str = "coding-tuning-calibration-v1";
 
 /// Format-2 owner codec for [`CodingTuning`].
 #[cfg(feature = "tuning-profile")]
+#[derive(Debug)]
 pub struct CodingTuningCodec;
 
 #[cfg(feature = "tuning-profile")]

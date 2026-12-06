@@ -348,7 +348,7 @@ pub enum ShortenedDerivation {
     RankDerived,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum ShortenedData<F: FiniteField> {
     /// The RREF generator of the derived code.
     RankDerived { generator: FieldMatrix<F> },
@@ -478,10 +478,9 @@ where
             .debug_struct("Shortened")
             .field("mother", &self.mother)
             .field("map", &self.map)
-            .field("removed", &self.removed)
-            .field("information_set", &self.information_set)
-            .field("data", &self.data)
-            .finish()
+            .field("removed", &self.removed.len())
+            .field("information_set", &self.information_set.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -810,6 +809,15 @@ pub struct ShortenedEncodeWorkspace<C: BatchEncoder> {
     mother_n: usize,
     zero: C::Symbol,
     staging: ShortenedStaging<C>,
+}
+
+impl<C: BatchEncoder> fmt::Debug for ShortenedEncodeWorkspace<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShortenedEncodeWorkspace")
+            .field("mother_k", &self.mother_k)
+            .field("mother_n", &self.mother_n)
+            .finish_non_exhaustive()
+    }
 }
 
 enum ShortenedStaging<C: BatchEncoder> {
@@ -1360,10 +1368,11 @@ where
             .debug_struct("Punctured")
             .field("mother", &self.mother)
             .field("map", &self.map)
-            .field("removed", &self.removed)
-            .field("generator", &self.generator)
-            .field("information_set", &self.information_set)
-            .finish()
+            .field("removed", &self.removed.len())
+            .field("generator_rows", &self.generator.rows())
+            .field("generator_cols", &self.generator.cols())
+            .field("information_set", &self.information_set.len())
+            .finish_non_exhaustive()
     }
 }
 

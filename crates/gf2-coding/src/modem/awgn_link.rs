@@ -76,6 +76,22 @@ pub struct ModemAwgnChannel<S: ModemScalar, M: BatchMapper<S>, D: BatchSoftDemap
     _scalar: core::marker::PhantomData<S>,
 }
 
+impl<S: ModemScalar, M: BatchMapper<S>, D: BatchSoftDemapper<S>> std::fmt::Debug
+    for ModemAwgnChannel<S, M, D>
+where
+    M: std::fmt::Debug,
+    D: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModemAwgnChannel")
+            .field("mapper", &self.mapper)
+            .field("demapper", &self.demapper)
+            .field("channel", &self.channel)
+            .field("method", &self.method)
+            .finish()
+    }
+}
+
 impl<S: ModemScalar, M: BatchMapper<S>, D: BatchSoftDemapper<S>> ModemAwgnChannel<S, M, D> {
     /// Constructs an AWGN link from an already-built mapper, demapper, and
     /// channel.
@@ -216,6 +232,20 @@ where
     mapper: M,
     demapper: D,
     method: DemapMethod,
+}
+
+impl<M, D> std::fmt::Debug for ModemChannelAdapter<M, D>
+where
+    M: BatchMapper<f32> + std::fmt::Debug,
+    D: BatchSoftDemapper<f32> + std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModemChannelAdapter")
+            .field("mapper", &self.mapper)
+            .field("demapper", &self.demapper)
+            .field("method", &self.method)
+            .finish()
+    }
 }
 
 impl<M, D> ModemChannelAdapter<M, D>

@@ -119,13 +119,27 @@ impl From<u64> for RootExponent {
 }
 
 /// How a construction obtains the element whose exact order is the length.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum RootSelection<E> {
     /// Derive the reproducible element of exact multiplicative order $n$.
     Canonical,
     /// Validate this supplied element as an element of the splitting field
     /// with exact multiplicative order $n$.
     Explicit(E),
+}
+
+// An extension element can carry its field's tables, so only the field it
+// belongs to is printed.
+impl<E: FieldIdentity> std::fmt::Debug for RootSelection<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Canonical => f.write_str("Canonical"),
+            Self::Explicit(root) => f
+                .debug_struct("Explicit")
+                .field("field_id", &root.field_id())
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Independent inputs for one BCH construction over `X::Base`.
@@ -137,7 +151,7 @@ pub enum RootSelection<E> {
 ///
 /// The primitive variants derive their length as $|E^{*}|$ and their root as
 /// the canonical element of that exact order, so neither is an input.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum BchSpec<X>
 where
     X: FieldExtension,
@@ -266,6 +280,58 @@ where
     },
 }
 
+impl<X: FieldExtension> std::fmt::Debug for BchSpec<X> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The extension witness holds log and antilog tables, so only its
+        // degree, defining-field identity and unit-group order are printed.
+        let (name, extension) = match self {
+            Self::PrimitiveNarrowSense { extension, .. } => ("PrimitiveNarrowSense", extension),
+            Self::PrimitiveFirstRoot { extension, .. } => ("PrimitiveFirstRoot", extension),
+            Self::NonPrimitiveConsecutive { extension, .. } => {
+                ("NonPrimitiveConsecutive", extension)
+            }
+            Self::GeneratorPolynomial { extension, .. } => ("GeneratorPolynomial", extension),
+            Self::RootSeeds { extension, .. } => ("RootSeeds", extension),
+        };
+        let mut out = f.debug_struct(name);
+        out.field("ext_degree", &extension.ext_degree())
+            .field("ext_id", extension.ext_id())
+            .field("ext_unit_group_order", &extension.ext_unit_group_order());
+        match self {
+            Self::PrimitiveNarrowSense {
+                designed_distance, ..
+            } => {
+                out.field("designed_distance", designed_distance);
+            }
+            Self::PrimitiveFirstRoot {
+                first_root,
+                designed_distance,
+                ..
+            } => {
+                out.field("first_root", first_root)
+                    .field("designed_distance", designed_distance);
+            }
+            Self::NonPrimitiveConsecutive {
+                length,
+                first_root,
+                designed_distance,
+                ..
+            } => {
+                out.field("length", length)
+                    .field("first_root", first_root)
+                    .field("designed_distance", designed_distance);
+            }
+            Self::GeneratorPolynomial { length, .. } => {
+                out.field("length", length);
+            }
+            Self::RootSeeds { length, seeds, .. } => {
+                out.field("length", length).field("seeds", &seeds.len());
+            }
+        }
+        out.finish_non_exhaustive()
+    }
+}
+
 /// A witnessed classical lower bound on the minimum distance.
 ///
 /// The witness is the canonical longest cyclic run of consecutive exponents in
@@ -317,7 +383,7 @@ impl BchDistanceBound {
 /// A value of this type is always the result of a completed
 /// [`construct`](Self::construct), so its stored parameters are mutually
 /// consistent by construction; no accessor accepts a replacement value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BchCode<X, S, M>
 where
     X: FieldExtension,
@@ -342,6 +408,23 @@ where
     distance_bound: BchDistanceBound,
     correction_radius: usize,
     representation: PhantomData<fn() -> (S, M)>,
+}
+
+impl<X, S, M> std::fmt::Debug for BchCode<X, S, M>
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BchCode")
+            .field("ext_id", self.extension.ext_id())
+            .field("length", &self.length)
+            .field("dimension", &self.dimension)
+            .field("distance_bound", &self.distance_bound)
+            .field("correction_radius", &self.correction_radius)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A BCH code in the field-generic reference representation.

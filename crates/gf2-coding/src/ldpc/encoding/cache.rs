@@ -102,6 +102,14 @@ pub struct EncodingCache {
     cache: RwLock<HashMap<CacheKey, Arc<RuEncodingMatrices>>>,
 }
 
+impl std::fmt::Debug for EncodingCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncodingCache")
+            .field("entries", &self.cache.read().map(|cache| cache.len()).ok())
+            .finish_non_exhaustive()
+    }
+}
+
 impl EncodingCache {
     /// Creates an empty cache.
     pub fn new() -> Self {

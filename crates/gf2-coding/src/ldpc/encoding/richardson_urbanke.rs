@@ -82,7 +82,7 @@ impl SystematicReduction {
 ///
 /// For G = [I_k | P] only the parity part P is stored, as a dense
 /// [`BitMatrix`]; `generator()` reconstructs G by adjoining the identity.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RuEncodingMatrices {
     /// Message dimension k
     k: usize,
@@ -102,6 +102,16 @@ pub struct RuEncodingMatrices {
     is_systematic: bool,
     /// Content fingerprint over the dimensions, `P` and both column maps.
     fingerprint: CodeFingerprint,
+}
+
+impl std::fmt::Debug for RuEncodingMatrices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuEncodingMatrices")
+            .field("n", &self.n)
+            .field("k", &self.k)
+            .field("is_systematic", &self.is_systematic)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RuEncodingMatrices {

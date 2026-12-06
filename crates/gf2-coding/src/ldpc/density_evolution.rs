@@ -136,7 +136,7 @@ pub enum DeStoppingRule {
 ///
 /// There is no implicit configuration. The named constructors supply only the
 /// fixed `de-configuration` values of @/issue/3461a52a; every field is overridable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DeConfig {
     /// Seed for independent `rand` 0.8 `StdRng` sample-block streams, keyed by
     /// SNR, iteration, edge (or APP variable) type, phase and block index.
@@ -270,7 +270,7 @@ impl fmt::Display for DeError {
 impl std::error::Error for DeError {}
 
 /// Final densities and non-known-node bit error probability at one SNR.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DeEvolution {
     /// Error probability after the final iteration over non-known nodes,
     /// including punctured nodes; zero LLR contributes 1/2.
@@ -289,6 +289,25 @@ pub struct DeEvolution {
     pub check_to_variable: Vec<Vec<f64>>,
 }
 
+impl std::fmt::Debug for DeEvolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeEvolution")
+            .field("bit_error_probability", &self.bit_error_probability)
+            .field("reached_target", &self.reached_target)
+            .field("iterations", &self.error_history.len())
+            .field(
+                "variable_types",
+                &self.variable_bit_error_probabilities.len(),
+            )
+            .field("edge_types", &self.variable_to_check.len())
+            .field(
+                "population_width",
+                &self.variable_to_check.first().map_or(0, Vec::len),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 /// Threshold estimate at a factor, bounded by a failing and a passing SNR.
 ///
 /// The passing endpoint is the reported threshold; their difference is at
@@ -304,7 +323,7 @@ pub struct DeThreshold {
 }
 
 /// Grid search result, including every factor's threshold.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DeOptimum {
     /// Smallest passing threshold; equal thresholds prefer the smaller factor.
     pub optimal: DeThreshold,
@@ -312,14 +331,23 @@ pub struct DeOptimum {
     pub per_factor: Vec<DeThreshold>,
 }
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for DeOptimum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeOptimum")
+            .field("optimal", &self.optimal)
+            .field("factors", &self.per_factor.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
 struct Route {
     cumulative: f64,
     sockets: Vec<EdgeType>,
     channel: ChannelMix,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Routes(Vec<Route>);
 
 impl Routes {
@@ -361,13 +389,23 @@ impl Routes {
 /// edge-type fractions must agree. The effective AWGN rate is supplied
 /// explicitly to cover puncturing and shortening; it need not be the mother
 /// graph's design rate. All arithmetic is `f64`, without quantization or clipping.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Ensemble {
     rate: f64,
     non_known_mass: f64,
     variables: Vec<VariableType>,
     variable_routes: Vec<Routes>,
     check_routes: Vec<Routes>,
+}
+
+impl std::fmt::Debug for Ensemble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ensemble")
+            .field("rate", &self.rate)
+            .field("variable_types", &self.variables.len())
+            .field("edge_types", &self.variable_routes.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Ensemble {

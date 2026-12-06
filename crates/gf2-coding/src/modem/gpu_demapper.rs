@@ -25,6 +25,14 @@ pub struct GpuGrayQamSoftDemapper {
     gpu: GpuGrayQamDemapper,
 }
 
+impl std::fmt::Debug for GpuGrayQamSoftDemapper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuGrayQamSoftDemapper")
+            .field("spec", &self.gpu_spec)
+            .finish_non_exhaustive()
+    }
+}
+
 impl GpuGrayQamSoftDemapper {
     /// Constructs a GPU demapper and pre-allocates device buffers for up to
     /// `max_batch` symbols per [`Self::demap_llrs`] call.

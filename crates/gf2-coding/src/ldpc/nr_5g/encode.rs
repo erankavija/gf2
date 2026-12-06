@@ -22,7 +22,7 @@ struct Edge {
 /// One back-substitution step of the core solve: base row `row` determines
 /// core parity block `col`, which it reaches through a circulant of shift
 /// `shift`; `known` are the row's circulants on core blocks already solved.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct CoreStep {
     row: usize,
     col: usize,
@@ -32,7 +32,7 @@ struct CoreStep {
 
 /// Encoding plan of one rate-matched NR code: circulant lists per base row
 /// and the core-solve schedule, both derived from the base matrix.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct NrQcEncoder {
     z: usize,
     kb: usize,

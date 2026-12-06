@@ -44,7 +44,7 @@ use std::sync::{Arc, OnceLock};
 /// assert!(outcome.converged);
 /// assert_eq!(decoded, sent);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LdpcCode {
     /// Sparse parity-check matrix in dual representation
     h: SpBitMatrixDual,
@@ -65,6 +65,17 @@ pub struct LdpcCode {
     /// Fingerprint of H, computed at construction so workspace checks
     /// never prepare or allocate.
     fingerprint: CodeFingerprint,
+}
+
+impl std::fmt::Debug for LdpcCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LdpcCode")
+            .field("n", &self.n)
+            .field("m", &self.m)
+            .field("edges", &self.h.nnz())
+            .field("quasi_cyclic", &self.qc.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl LdpcCode {
@@ -399,12 +410,23 @@ impl CirculantMatrix {
 /// Lifted row `i` of block (`row_block`, `col_block`) joins lifted column
 /// `(i + shift) mod Z` of that block, except at the masked rows, which have no
 /// entry in this circulant.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct QcCirculant {
     row_block: usize,
     col_block: usize,
     shift: usize,
     masked_rows: Vec<usize>,
+}
+
+impl std::fmt::Debug for QcCirculant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QcCirculant")
+            .field("row_block", &self.row_block)
+            .field("col_block", &self.col_block)
+            .field("shift", &self.shift)
+            .field("masked_rows", &self.masked_rows.len())
+            .finish()
+    }
 }
 
 impl QcCirculant {
@@ -461,7 +483,7 @@ impl QcCirculant {
 /// non-overlapping. Lifted row `r` is parity check [`Self::row_order`]`[r]` and
 /// lifted column `c` is variable [`Self::col_order`]`[c]` of the code; both
 /// orders are the identity unless set by [`Self::with_orders`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct QuasiCyclicLdpc {
     base_rows: usize,
     base_cols: usize,
@@ -473,6 +495,17 @@ pub struct QuasiCyclicLdpc {
     col_order: Option<Vec<usize>>,
     // Transferred to LdpcCode during construction; equality compares structure.
     pub(super) constructor_profile: Option<FloodingProfile>,
+}
+
+impl std::fmt::Debug for QuasiCyclicLdpc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuasiCyclicLdpc")
+            .field("base_rows", &self.base_rows)
+            .field("base_cols", &self.base_cols)
+            .field("expansion_factor", &self.expansion_factor)
+            .field("circulants", &self.circulants.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PartialEq for QuasiCyclicLdpc {
@@ -820,7 +853,6 @@ impl Default for DecoderConfig {
 /// $$
 ///
 /// where $L_n$ is the channel LLR for variable node $n$.
-#[derive(Debug)]
 pub struct LdpcDecoder {
     code: LdpcCode,
     /// The canonical edge indexing both node updates and the syndrome read.
@@ -839,6 +871,16 @@ pub struct LdpcDecoder {
     /// Number of iterations in last decode
     last_iterations: usize,
     config: DecoderConfig,
+}
+
+impl std::fmt::Debug for LdpcDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LdpcDecoder")
+            .field("code", &self.code)
+            .field("config", &self.config)
+            .field("last_iterations", &self.last_iterations)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LdpcDecoder {
@@ -1499,6 +1541,7 @@ impl BatchEncoder for LdpcCode {
 /// assert!(codewords.iter().all(|codeword| code.is_valid_codeword(codeword)));
 /// # Ok::<(), gf2_coding::ldpc::LdpcEncodeError>(())
 /// ```
+#[derive(Clone, Debug)]
 pub struct LdpcEncoder {
     code: LdpcCode,
     impl_: EncoderImpl,

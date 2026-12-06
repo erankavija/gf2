@@ -124,7 +124,7 @@ pub enum SystematicLayout {
 /// [`BchCode::systematic_plan`]. Evaluating the layout mapping through a plan
 /// is arithmetic on `usize`, which is what makes layout selection free at the
 /// call site.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SystematicPlan<'a, F: FiniteField> {
     generator: &'a FieldPoly<F>,
     /// [`packed_low_words`] of `generator`.
@@ -133,6 +133,16 @@ pub struct SystematicPlan<'a, F: FiniteField> {
     length: usize,
     dimension: usize,
     layout: SystematicLayout,
+}
+
+impl<F: FiniteField> std::fmt::Debug for SystematicPlan<'_, F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystematicPlan")
+            .field("length", &self.length)
+            .field("dimension", &self.dimension)
+            .field("layout", &self.layout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a, F: FiniteField> SystematicPlan<'a, F> {
@@ -625,7 +635,7 @@ const STRUCTURAL_SELECTORS: &EncodeSelectors = &crate::tuning::CodingSelectors::
 /// the fingerprint of the code they were derived from;
 /// [`SystematicKernel::registers`] is the representation-specific half a
 /// kernel supplies.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EncodeRegisters<W> {
     /// The shift register, holding the running remainder.
     ///
@@ -684,6 +694,19 @@ pub struct EncodeRegisters<W> {
     /// reading, so a caller never initializes it. The
     /// packed binary representation leaves it empty.
     pub scratch: Vec<W>,
+}
+
+impl<W> std::fmt::Debug for EncodeRegisters<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncodeRegisters")
+            .field("register", &self.register.len())
+            .field("low", &self.low.len())
+            .field("tables", &self.tables.len())
+            .field("lanes", &self.lanes.len())
+            .field("fold", &self.fold.len())
+            .field("scratch", &self.scratch.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The reusable scratch one code's systematic encoding needs.
@@ -3369,7 +3392,7 @@ where
 /// }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LayoutView<X, S, M>
 where
     X: FieldExtension,
@@ -3378,6 +3401,20 @@ where
 {
     code: BchCode<X, S, M>,
     layout: SystematicLayout,
+}
+
+impl<X, S, M> std::fmt::Debug for LayoutView<X, S, M>
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayoutView")
+            .field("code", &self.code)
+            .field("layout", &self.layout)
+            .finish()
+    }
 }
 
 impl<X, S, M> LayoutView<X, S, M>

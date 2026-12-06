@@ -248,6 +248,19 @@ pub struct QcDecoder {
     last_iterations: usize,
 }
 
+impl std::fmt::Debug for QcDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QcDecoder")
+            .field("lifting_size", &self.layout.z)
+            .field("row_blocks", &self.layout.row_blocks)
+            .field("col_blocks", &self.layout.col_blocks)
+            .field("config", &self.config)
+            .field("backend", &self.backend)
+            .field("last_iterations", &self.last_iterations)
+            .finish_non_exhaustive()
+    }
+}
+
 impl QcDecoder {
     /// Prepares flooding min-sum decoding from the code's retained QC structure.
     ///

@@ -9,7 +9,7 @@ use gf2_core::BitMatrix;
 /// BCJR SISO decoder on the syndrome trellis of a parity-check matrix H: the
 /// state at boundary `i` is the partial syndrome of bits `0..i`, and bit `i`
 /// set XORs column `i` of H into it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BcjrDecoder {
     /// Column bitmasks of H: h_cols[i] is the i-th column as a u32.
     h_cols: Vec<u32>,
@@ -17,6 +17,16 @@ pub struct BcjrDecoder {
     num_states: usize,
     n: usize,
     k: usize,
+}
+
+impl std::fmt::Debug for BcjrDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BcjrDecoder")
+            .field("n", &self.n)
+            .field("k", &self.k)
+            .field("num_states", &self.num_states)
+            .finish()
+    }
 }
 
 impl BcjrDecoder {

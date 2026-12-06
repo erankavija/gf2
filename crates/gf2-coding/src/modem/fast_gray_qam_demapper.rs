@@ -42,6 +42,15 @@ pub struct FastGrayQamDemapper<S: ModemScalar> {
     pam_levels: Vec<f64>,
 }
 
+impl<S: ModemScalar> std::fmt::Debug for FastGrayQamDemapper<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FastGrayQamDemapper")
+            .field("spec", &self.spec)
+            .field("is_bpsk", &self.is_bpsk)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S: ModemScalar> FastGrayQamDemapper<S> {
     /// Constructs the demapper with the runtime-detected distance kernel.
     ///
