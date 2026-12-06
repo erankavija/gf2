@@ -2143,9 +2143,10 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 /// | Other Montgomery primes above 65536 | `Digits(D)` on admitted shapes, otherwise the portable integer block (deferred) |
 ///
 /// `GoldilocksFp` has its own canonical carrier. The small and medium windows
-/// use compile-time bounds. For the Montgomery route, `D = ceil(bit_length(P−1)/s)`
+/// use compile-time bounds. For full-length Montgomery digit products, `D = ceil(bit_length(P−1)/s)`
 /// and `k · 2^(2s) ≤ 2^53`. One through four digits take one, three, six
-/// and ten exact products. AVX2/FMA, a full register tile and the private
+/// and ten exact products. Centered inner chunks report `Digits(1)`.
+/// AVX2/FMA, a full register tile and the private
 /// L2 footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
 /// Without a vector byte kernel, the register-block override defers to the
 /// portable integer block.

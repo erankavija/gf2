@@ -864,6 +864,7 @@ fn exact_digit_montgomery_const_field_axioms() {
         test_const_field_axioms(fp_strategy::<P>(), P);
     }
     check::<16_777_213>();
+    check::<4_294_967_279>();
     check::<2_147_483_629>();
     check::<4_294_967_291>();
     check::<9_223_372_036_854_775_783>();

@@ -1124,7 +1124,13 @@ pub use gf2_kernels_simd::fp_medium_f64::ExactTile;
 ///
 /// `gemm.montgomery_min_operand_bytes` is the inclusive Auto cutoff when
 /// nonzero. Zero or omission selects the L2 rule of [`Self::min_operand_bytes`].
-/// `Integer` forces the integer block and `Digits` bypasses the Auto cutoff.
+/// When the full dot requires several digits, Auto can use one centered word
+/// per operand in chunks of at most `h = floor(2^53 / M²)`, with `M` the
+/// next power of two at or above `floor(P/2)`. For an `mr × nr` tile this
+/// requires `h(mr+nr) ≥ 4·mr·nr` to cover partial-sum traffic and a full
+/// signed dot bounded by the largest multiple of P at or below 2^63.
+/// An explicit digit width or `Digits` selects the full-length decomposition.
+/// `Digits` also bypasses the Auto cutoff. `Integer` forces the integer block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MontgomeryGemm {
     /// Backend preference after specialised prime kernels.
@@ -1141,7 +1147,7 @@ pub struct MontgomeryGemm {
     pub tile: ExactTile,
     /// B micropanels traversed per A micropanel. For an `mr × nr` tile and
     /// inner dimension `k`, the default fits `k*mr + g*nr*(k+mr)` binary64
-    /// words in L2, streaming one panel if even a single group exceeds L2.
+    /// words in L2, using the chunk depth for `k` on a chunked product.
     pub panel_group: Option<std::num::NonZeroUsize>,
     /// Signed radix exponent. The default is the largest `s` with
     /// `k * 2^(2s) ≤ 2^53`. The product uses `ceil(bit_length(P−1)/s)` digits.
