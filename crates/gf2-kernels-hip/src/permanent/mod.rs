@@ -255,16 +255,6 @@ fn gf7_luts_ready(luts: &mut Gf7Luts, device: i32) -> c_int {
     })
 }
 
-/// The calling thread's current HIP device, or the failed `hipGetDevice` code.
-fn current_device() -> Result<i32, c_int> {
-    let mut device = 0;
-    // SAFETY: HIP writes the current device index to a valid out-pointer.
-    match unsafe { crate::ffi::hip_get_device(&mut device) } {
-        0 => Ok(device),
-        rc => Err(rc),
-    }
-}
-
 /// Computes the F_3 permanent of a single n×n matrix on the GPU and returns
 /// the HIP status code (`0` = `hipSuccess`).
 ///
@@ -512,9 +502,9 @@ pub unsafe fn init_permanent_gf7(
     host_sub_lut: *const u8,
     host_mul_lut: *const u8,
 ) -> c_int {
-    let device = match current_device() {
+    let device = match crate::host::alloc::current_device() {
         Ok(device) => device,
-        Err(rc) => return rc,
+        Err(error) => return error.code(),
     };
     // SAFETY: preconditions forwarded verbatim from the caller (see doc comment).
     let rc = unsafe { permanent_bipedal7_hip_init(host_add_lut, host_sub_lut, host_mul_lut) };
@@ -594,9 +584,9 @@ pub unsafe fn compute_permanent_gf7_batch_on_stream(
     stream: *mut c_void,
 ) -> c_int {
     // The contract places `stream` in the current device's context.
-    let device = match current_device() {
+    let device = match crate::host::alloc::current_device() {
         Ok(device) => device,
-        Err(rc) => return rc,
+        Err(error) => return error.code(),
     };
     // SAFETY: all device-pointer, dimension, and stream-lifetime preconditions
     // are forwarded from this unsafe function's contract.
@@ -687,9 +677,9 @@ pub fn init_permanent_gf7_from_slices(
     sub_lut: &'static [u8; 65536],
     mul_lut: &'static [u8; 65536],
 ) -> i32 {
-    let device = match current_device() {
+    let device = match crate::host::alloc::current_device() {
         Ok(device) => device,
-        Err(rc) => return rc,
+        Err(error) => return error.code(),
     };
     let mut luts = gf7_luts();
     luts.source = Some([add_lut, sub_lut, mul_lut]);

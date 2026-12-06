@@ -35,7 +35,7 @@ pub fn device_mem_info() -> Result<(usize, usize), HipError> {
 }
 
 /// Returns the calling host thread's current HIP device index.
-pub(super) fn current_device() -> Result<i32, HipError> {
+pub(crate) fn current_device() -> Result<i32, HipError> {
     let mut current = 0;
     // SAFETY: HIP writes the current device index to a valid out-pointer.
     crate::check_hip(unsafe { ffi::hip_get_device(&mut current) }, "hipGetDevice")?;
