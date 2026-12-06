@@ -107,9 +107,10 @@ reason = "synthetic dataset member the schema-3 verifier requires; pools the see
 [[exception]]
 path = "crates/*/tests/compile_fail/*.stderr"
 reason = "expected compiler diagnostics of the trybuild tests"
+
 [[exception]]
-path = "experiments/*/tuning-profiles/*.json"
-reason = "tuning profiles an experiment arm installs"
+path = "experiments/aff3ct-ldpc-gaps/tuning-profiles/gf2-c62356d2-20261109t233411z-3067230.json"
+reason = "measured coding profile the tuned arm installs; owner ruling 2026-11-14 keeps it as gf2's counterpart to the reference's fastest configuration"
 
 # Frozen protocol addenda of the tuning campaigns state the resolution values
 # their pre-registered decision rules use; tests pin each by digest. Decision
