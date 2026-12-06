@@ -268,44 +268,53 @@ where
 
 impl<X: FieldExtension> std::fmt::Debug for BchSpec<X> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The extension witness holds log and antilog tables, so it is not printed.
+        // The extension witness holds log and antilog tables, so only its
+        // degree, defining-field identity and unit-group order are printed.
+        let (name, extension) = match self {
+            Self::PrimitiveNarrowSense { extension, .. } => ("PrimitiveNarrowSense", extension),
+            Self::PrimitiveFirstRoot { extension, .. } => ("PrimitiveFirstRoot", extension),
+            Self::NonPrimitiveConsecutive { extension, .. } => {
+                ("NonPrimitiveConsecutive", extension)
+            }
+            Self::GeneratorPolynomial { extension, .. } => ("GeneratorPolynomial", extension),
+            Self::RootSeeds { extension, .. } => ("RootSeeds", extension),
+        };
+        let mut out = f.debug_struct(name);
+        out.field("ext_degree", &extension.ext_degree())
+            .field("ext_id", extension.ext_id())
+            .field("ext_unit_group_order", &extension.ext_unit_group_order());
         match self {
             Self::PrimitiveNarrowSense {
                 designed_distance, ..
-            } => f
-                .debug_struct("PrimitiveNarrowSense")
-                .field("designed_distance", designed_distance)
-                .finish_non_exhaustive(),
+            } => {
+                out.field("designed_distance", designed_distance);
+            }
             Self::PrimitiveFirstRoot {
                 first_root,
                 designed_distance,
                 ..
-            } => f
-                .debug_struct("PrimitiveFirstRoot")
-                .field("first_root", first_root)
-                .field("designed_distance", designed_distance)
-                .finish_non_exhaustive(),
+            } => {
+                out.field("first_root", first_root)
+                    .field("designed_distance", designed_distance);
+            }
             Self::NonPrimitiveConsecutive {
                 length,
                 first_root,
                 designed_distance,
                 ..
-            } => f
-                .debug_struct("NonPrimitiveConsecutive")
-                .field("length", length)
-                .field("first_root", first_root)
-                .field("designed_distance", designed_distance)
-                .finish_non_exhaustive(),
-            Self::GeneratorPolynomial { length, .. } => f
-                .debug_struct("GeneratorPolynomial")
-                .field("length", length)
-                .finish_non_exhaustive(),
-            Self::RootSeeds { length, seeds, .. } => f
-                .debug_struct("RootSeeds")
-                .field("length", length)
-                .field("seeds", &seeds.len())
-                .finish_non_exhaustive(),
+            } => {
+                out.field("length", length)
+                    .field("first_root", first_root)
+                    .field("designed_distance", designed_distance);
+            }
+            Self::GeneratorPolynomial { length, .. } => {
+                out.field("length", length);
+            }
+            Self::RootSeeds { length, seeds, .. } => {
+                out.field("length", length).field("seeds", &seeds.len());
+            }
         }
+        out.finish_non_exhaustive()
     }
 }
 
@@ -395,6 +404,7 @@ where
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BchCode")
+            .field("ext_id", self.extension.ext_id())
             .field("length", &self.length)
             .field("dimension", &self.dimension)
             .field("distance_bound", &self.distance_bound)

@@ -478,10 +478,9 @@ where
             .debug_struct("Shortened")
             .field("mother", &self.mother)
             .field("map", &self.map)
-            .field("removed", &self.removed)
-            .field("information_set", &self.information_set)
-            .field("data", &self.data)
-            .finish()
+            .field("removed", &self.removed.len())
+            .field("information_set", &self.information_set.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -1369,10 +1368,11 @@ where
             .debug_struct("Punctured")
             .field("mother", &self.mother)
             .field("map", &self.map)
-            .field("removed", &self.removed)
-            .field("generator", &self.generator)
-            .field("information_set", &self.information_set)
-            .finish()
+            .field("removed", &self.removed.len())
+            .field("generator_rows", &self.generator.rows())
+            .field("generator_cols", &self.generator.cols())
+            .field("information_set", &self.information_set.len())
+            .finish_non_exhaustive()
     }
 }
 

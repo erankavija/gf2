@@ -162,3 +162,46 @@ fn debug_of_schedules_and_constellations_omits_contents() {
     assert!(view_text.contains("256"));
     assert!(format!("{spec:?}").len() < 400);
 }
+
+fn bch_spec(
+    m: usize,
+    polynomial: u64,
+) -> gf2_coding::BchSpec<gf2_core::field::extension::BinaryPrimeExt> {
+    use gf2_coding::DesignedDistance;
+    use gf2_core::field::extension::BinaryPrimeExt;
+    use gf2_core::gf2m::Gf2mField;
+    let extension = BinaryPrimeExt::new(Gf2mField::new(m, polynomial).with_tables())
+        .expect("a valid binary BCH extension");
+    gf2_coding::BchSpec::PrimitiveNarrowSense {
+        extension,
+        designed_distance: DesignedDistance::try_from(9).unwrap(),
+    }
+}
+
+#[test]
+fn debug_of_transforms_and_bch_omits_contents_and_names_sizes() {
+    use gf2_coding::transform::{Punctured, Shortened};
+    use gf2_coding::{BinaryBchCode, LinearBlockCode};
+
+    let mother = LinearBlockCode::hamming(10);
+    let shortened = Shortened::shorten_first(mother.clone(), 500).unwrap();
+    let punctured = Punctured::new(mother, 0..300).unwrap();
+    let small = format!("{:?}", bch_spec(8, 0x11D));
+    let large = format!("{:?}", bch_spec(10, 0x409));
+    let code = format!(
+        "{:?}",
+        BinaryBchCode::construct(bch_spec(10, 0x409)).unwrap()
+    );
+    for text in [
+        format!("{shortened:?}"),
+        format!("{punctured:?}"),
+        small.clone(),
+        large.clone(),
+        code,
+    ] {
+        assert!(text.len() < 500, "{} bytes: {text}", text.len());
+    }
+    assert_ne!(small, large);
+    assert!(large.contains("1023"), "{large}");
+    assert!(format!("{punctured:?}").contains("generator_rows"));
+}
