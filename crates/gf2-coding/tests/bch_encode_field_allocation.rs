@@ -280,7 +280,7 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
     // and from a separately constructed one whose identity nothing queried.
     let gf256 = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 8)
         .expect("a GF(2^8) selection");
-    let poly = gf256.field().primitive_polynomial();
+    let poly = (1 << 8) | gf256.field().modulus_tail();
     let rs = DenseBchCode::<TrivialExt<Gf2mElement>>::primitive_narrow_sense(
         TrivialExt::new(gf256.field().zero()),
         distance(17),

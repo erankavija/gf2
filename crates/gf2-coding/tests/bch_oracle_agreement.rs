@@ -923,9 +923,10 @@ fn the_registry_selects_the_etsi_normal_frame_field_polynomial() {
     let params = dvb_normal_params();
     let selected = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), params.field_m)
         .expect("a degree-16 selection");
+    assert_eq!(selected.field().degree(), params.field_m);
     assert_eq!(
-        selected.field().primitive_polynomial(),
-        params.primitive_poly,
+        selected.field().modulus_tail(),
+        params.primitive_poly ^ (1 << params.field_m),
         "the deterministic registry selection is the ETSI normal-frame polynomial"
     );
 }

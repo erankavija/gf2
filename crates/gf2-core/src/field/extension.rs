@@ -929,7 +929,7 @@ fn gf2m_modulus_id<V: UintExt>(field: &Gf2mField_<V>) -> Result<ModulusId, Field
     for i in 0..degree {
         coefficients.push(u64::from(tail.bit(i as u32)));
     }
-    let monic = degree == V::BITS as usize || field.primitive_polynomial().bit(degree as u32);
+    let monic = degree == V::BITS as usize || field.modulus_repr().bit(degree as u32);
     coefficients.push(u64::from(monic));
     ModulusId::new(&FieldId::prime(2)?, coefficients)
 }

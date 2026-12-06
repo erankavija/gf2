@@ -21,7 +21,7 @@ use crate::gf2m::Gf2mField;
 /// `a.len()` field multiplications; each is `O(m)` shift-XOR steps on the
 /// scalar path and a Barrett-reduced carry-less product in the SIMD kernel.
 pub fn batch_mul(field: &Gf2mField, a: &[u64], b: &[u64], out: &mut [u64]) {
-    batch_mul_raw(field.degree(), field.primitive_polynomial(), a, b, out);
+    batch_mul_raw(field.degree(), field.modulus_repr(), a, b, out);
 }
 
 /// Crate-internal raw counterpart to [`batch_mul`].
@@ -87,7 +87,7 @@ pub fn batch_square(field: &Gf2mField, a: &[u64], out: &mut [u64]) {
         let m = field.degree() as u32;
         if matches!(m, 8 | 16 | 32) {
             if let Some(fns) = crate::simd::maybe_gf2m_batch() {
-                let reducer = BarrettReducer::new(field.primitive_polynomial() as u128, m);
+                let reducer = BarrettReducer::new(field.modulus_repr() as u128, m);
                 (fns.square_fn)(
                     a,
                     out,

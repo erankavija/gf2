@@ -296,38 +296,20 @@ impl<V: UintExt> Gf2mField_<V> {
         self.params.m
     }
 
-    /// Returns the field order 2^m as `V`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the degree equals the backing width and the order cannot
-    /// be represented in `V` (`@/issue/ed92a079`).
-    pub fn order_v(&self) -> V {
-        assert!(
-            self.params.m < V::BITS as usize,
-            "Field order exceeds backing width"
-        );
-        V::ONE << (self.params.m as u32)
+    /// Returns the number of nonzero elements, `2^m - 1`.
+    pub fn unit_group_order(&self) -> V {
+        V::low_mask(self.degree() as u32)
     }
 
-    /// Returns the defining polynomial of the field. Despite the name, the
-    /// polynomial is only required to be irreducible.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the degree equals the backing width, because the explicit
-    /// monic coefficient has no representable bit (`@/issue/ed92a079`).
-    pub fn primitive_polynomial(&self) -> V {
-        assert!(
-            self.params.m < V::BITS as usize,
-            "Monic term exceeds backing width"
-        );
+    /// Returns the tail of the defining polynomial `x^m + tail(x)`.
+    /// Bit `i` represents the coefficient of `x^i`, with the monic term implicit.
+    pub fn modulus_tail(&self) -> V {
+        self.modulus_repr() & self.unit_group_order()
+    }
+
+    /// Returns the stored polynomial, whose monic term is implicit at full width.
+    pub(crate) fn modulus_repr(&self) -> V {
         self.params.primitive_poly
-    }
-
-    /// Returns the packed coefficients of the defining polynomial below degree `m`.
-    pub(crate) fn modulus_tail(&self) -> V {
-        self.params.primitive_poly & V::low_mask(self.params.m as u32)
     }
 
     /// Creates a field element from a binary representation: bit i of `value` is
@@ -1519,10 +1501,7 @@ mod tests {
         assert!(debug.len() <= DEBUG_LIMIT, "{debug}");
         assert!(debug.contains("m: 8"), "{debug}");
         assert!(
-            debug.contains(&format!(
-                "primitive_poly: {:?}",
-                field.primitive_polynomial()
-            )),
+            debug.contains(&format!("primitive_poly: {:?}", crate::gf2m::POLY_11D)),
             "{debug}"
         );
         assert!(!debug.contains("log_table"), "{debug}");
@@ -1615,7 +1594,7 @@ mod tests {
         let field = Gf2mField::new(4, 0b10011);
         assert_eq!(field.degree(), 4);
         assert_eq!(field.order(), 16);
-        assert_eq!(field.primitive_polynomial(), 0b10011);
+        assert_eq!(field.modulus_tail(), 0b0011);
     }
 
     #[test]
@@ -1624,8 +1603,9 @@ mod tests {
         assert_eq!(field.degree(), 8);
         assert_eq!(field.order(), 256);
         assert_eq!(
-            Some(field.primitive_polynomial()),
+            Some(field.modulus_tail()),
             crate::primitive_polys::PrimitivePolynomialDatabase::standard(8)
+                .map(|poly| poly ^ (1 << 8))
         );
     }
 
@@ -1635,8 +1615,9 @@ mod tests {
         assert_eq!(field.degree(), 16);
         assert_eq!(field.order(), 65536);
         assert_eq!(
-            Some(field.primitive_polynomial()),
+            Some(field.modulus_tail()),
             crate::primitive_polys::PrimitivePolynomialDatabase::standard(16)
+                .map(|poly| poly ^ (1 << 16))
         );
     }
 
@@ -3612,12 +3593,27 @@ mod generic_width_tests {
     }
 
     #[test]
-    fn test_order_v() {
-        let f8 = Gf2mField_::<u8>::new(4, 0b10011);
-        assert_eq!(f8.order_v(), 16u8);
+    fn max_degree_order_and_modulus_fit_each_carrier() {
+        use crate::field::extension::BinaryPrimeExt;
+        use crate::field::modulus_select::SelectExtension;
+        use crate::gfp::Fp;
 
-        let f128 = Gf2mField_::<u128>::new(4, 0b10011);
-        assert_eq!(f128.order_v(), 16u128);
+        fn check<V: UintExt>(degree: usize, order: V) {
+            assert_eq!(Gf2mField_::<V>::MAX_DEGREE, degree);
+            let extension = BinaryPrimeExt::<V>::select(Fp::<2>::new(0), degree).unwrap();
+            let field = extension.field();
+            assert_eq!(field.unit_group_order(), order);
+
+            let top = field.element(V::ONE << (degree - 1) as u32);
+            let x = field.element(V::ONE << 1);
+            assert_eq!(field.modulus_tail(), (top * x).value());
+        }
+
+        check(7, u8::MAX >> 1);
+        check(15, u16::MAX >> 1);
+        check(31, u32::MAX >> 1);
+        check(63, u64::MAX >> 1);
+        check(128, u128::MAX);
     }
 
     #[test]
