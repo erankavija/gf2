@@ -17,10 +17,10 @@ use gf2_sim::frame_sim::DvbT2BicmFrameSim;
 use gf2_sim::parallel::{run_snr_point, StopRule, WorkerCounters};
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::snr_checkpoint::{
-    clear_interrupt, config_hash, request_interrupt, run_snr_point_checkpointed, CheckpointReader,
-    CheckpointWriter,
+    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointWriter,
 };
 use gf2_sim::{Pipeline, PipelineConfig};
+use std::sync::atomic::Ordering;
 
 mod common;
 use common::assert_four_columns_byte_identical;
@@ -36,10 +36,6 @@ const FRAMES: usize = 200;
 const INTERRUPT_AT_FRAME: usize = 100;
 
 const SEED: u64 = 0xC0DE_F00D;
-
-/// Serializes the resume-parity tests, which set and clear the process-wide
-/// checkpoint interrupt flag and may share one process.
-static RESUME_PARITY_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, Copy)]
 struct DetConfig {
@@ -186,7 +182,6 @@ fn run_uninterrupted(cfg: DetConfig, parallelism: NonZeroUsize) -> WorkerCounter
     let config = checkpoint_config(parallelism, FRAMES, dir.path(), cfg.es_n0_db);
     let hash = config_hash(&config);
     let writer = CheckpointWriter::new(dir.path()).expect("create checkpoint dir");
-    clear_interrupt();
     let run = run_snr_point_checkpointed(
         &config,
         cfg.snr_idx,
@@ -204,11 +199,6 @@ fn run_uninterrupted(cfg: DetConfig, parallelism: NonZeroUsize) -> WorkerCounter
 }
 
 fn assert_resume_parity(cfg: DetConfig) {
-    let _guard = RESUME_PARITY_GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_interrupt();
-
     let label = cfg.label();
     // Two workers exercise multi-worker striding on resume.
     let parallelism = NonZeroUsize::new(2).expect("2 is non-zero");
@@ -226,7 +216,6 @@ fn assert_resume_parity(cfg: DetConfig) {
     let config = checkpoint_config(parallelism, FRAMES, dir.path(), cfg.es_n0_db);
     let hash = config_hash(&config);
 
-    clear_interrupt();
     let interrupted = run_snr_point_checkpointed(
         &config,
         cfg.snr_idx,
@@ -242,7 +231,7 @@ fn assert_resume_parity(cfg: DetConfig) {
                 frames_completed, INTERRUPT_AT_FRAME as u64,
                 "{label}: heartbeat flush fires at the interrupt boundary"
             );
-            request_interrupt();
+            config.interrupt.store(true, Ordering::SeqCst);
         },
     )
     .expect("interrupted checkpointed run");
@@ -260,7 +249,7 @@ fn assert_resume_parity(cfg: DetConfig) {
     );
 
     // Clear first, or the resume's first chunk-boundary check stops again.
-    clear_interrupt();
+    config.interrupt.store(false, Ordering::SeqCst);
     let reader = CheckpointReader::new(dir.path(), hash.clone());
     let loaded = reader
         .load(cfg.snr_idx)
@@ -321,6 +310,7 @@ fn checkpoint_config(
         strict_gpu: false,
         diagnostic_dump_dir: None,
         inject_gpu_oom_modulus: None,
+        interrupt: Default::default(),
     }
 }
 

@@ -114,8 +114,8 @@ impl Pipeline {
     /// [`run`](Self::run).
     ///
     /// Every SNR point checkpoints to `config.checkpoint_dir` at the
-    /// `heartbeat_every_frames` cadence, at the SNR boundary, and on
-    /// SIGINT. With GPU offload and no error target, heartbeats round up to
+    /// `heartbeat_every_frames` cadence, at the SNR boundary, and when
+    /// [`PipelineConfig::interrupt`](crate::PipelineConfig::interrupt) is set. With GPU offload and no error target, heartbeats round up to
     /// whole per-worker batches. On the hybrid CPU+GPU path the in-flight GPU batches
     /// are drained per stream
     /// ([`Scheduler::drain_for_checkpoint`](crate::Scheduler::drain_for_checkpoint))
@@ -157,6 +157,9 @@ impl Pipeline {
     ///     .build()
     ///     .unwrap();
     /// pipeline.config_mut().heartbeat_every_frames = 64;
+    /// let interrupt = std::sync::Arc::clone(&pipeline.config().interrupt);
+    /// ctrlc::set_handler(move || interrupt.store(true, std::sync::atomic::Ordering::SeqCst))
+    ///     .unwrap();
     /// let sweep = pipeline.run_checkpointed(false).unwrap();
     /// if sweep.interrupted {
     ///     // SIGINT flushed a resumable checkpoint; continue later with:

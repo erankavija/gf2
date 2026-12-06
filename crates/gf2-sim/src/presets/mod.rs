@@ -41,6 +41,7 @@ fn default_run_config(es_n0_db: EsN0Db) -> PipelineConfig {
         strict_gpu: false,
         diagnostic_dump_dir: None,
         inject_gpu_oom_modulus: None,
+        interrupt: Default::default(),
     }
 }
 

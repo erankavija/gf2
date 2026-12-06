@@ -64,7 +64,8 @@ hip = ["dep:gf2-kernels-hip", "gf2-kernels-hip/hip"]
 # Seeded external-oracle fixtures use `gf2-core::bench_seed`.
 bench-csv = ["gf2-core/test-support"]
 # Observability and resume support for long-running campaigns.
-# Enables: per-SNR JSON checkpoints, SIGINT handling via `ctrlc`,
+# Enables: per-SNR JSON checkpoints, the SIGINT handler of the bundled
+# binaries via `ctrlc`, an interrupt token per sweep,
 # JSON-lines tracing output, and deterministic ChaCha20 RNG seek.
 # Default-on so the existing CI surface keeps working. Embedded users
 # who need the smallest possible binary can opt out with

@@ -7,6 +7,8 @@ use gf2_coding::{EbN0Db, EsN0Db};
 use serde::Deserialize;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use gf2_coding::crc::CrcCode;
 use gf2_coding::drm::DrmCode;
@@ -385,6 +387,7 @@ fn build_sim_config(curve: &CurveConfig, output_dir: &str, seed: u64) -> Simulat
             .map(|root| root.join(&curve.name)),
         tracing_log_path: None,
         heartbeat_every_frames: None,
+        interrupt: Default::default(),
     }
 }
 
@@ -393,12 +396,16 @@ fn run_curve(
     output_dir: &str,
     parallel: bool,
     seed: u64,
+    interrupt: &Arc<AtomicBool>,
 ) -> Result<SimulationResults, String> {
     #[cfg(not(feature = "sim-observability"))]
     if curve.checkpoint_dir.is_some() {
         return Err("checkpoint_dir requires sim-observability".into());
     }
-    let config = build_sim_config(curve, output_dir, seed);
+    let config = SimulationConfig {
+        interrupt: Arc::clone(interrupt),
+        ..build_sim_config(curve, output_dir, seed)
+    };
     let channel = build_channel(curve.channel.as_ref())?;
 
     let results = match curve.curve_type {
@@ -943,8 +950,18 @@ fn main() {
         )
     });
 
+    // In-flight points finish and the runner exits with status 1 at their boundary.
+    let interrupt = Arc::new(AtomicBool::new(false));
     #[cfg(feature = "sim-observability")]
-    SimulationRunner::finish_points_on_interrupt();
+    {
+        let interrupt = Arc::clone(&interrupt);
+        if let Err(e) = ctrlc::set_handler(move || {
+            interrupt.store(true, std::sync::atomic::Ordering::SeqCst);
+        }) {
+            eprintln!("Error: cannot install the SIGINT handler: {e}");
+            std::process::exit(1);
+        }
+    }
 
     let total = selected.len();
     for (i, curve) in selected.iter().enumerate() {
@@ -979,6 +996,7 @@ fn main() {
             &campaign.campaign.output_dir,
             args.parallel,
             args.seed,
+            &interrupt,
         ) {
             Ok(r) => r,
             Err(e) => {
@@ -1268,8 +1286,14 @@ max_frames = 1
 
         let output_dir = scratch("gf2-sim-runner-crc");
 
-        let results =
-            run_curve(&config.curve[0], output_dir.to_str().unwrap(), false, 123).unwrap();
+        let results = run_curve(
+            &config.curve[0],
+            output_dir.to_str().unwrap(),
+            false,
+            123,
+            &Default::default(),
+        )
+        .unwrap();
 
         assert_eq!(results.points.len(), 1);
         assert!(results.points[0].ber.is_finite());
@@ -1301,7 +1325,14 @@ max_frames = 30
 
         let output_dir = scratch("gf2-sim-runner-rician");
 
-        let results = run_curve(&config.curve[0], output_dir.to_str().unwrap(), false, 42).unwrap();
+        let results = run_curve(
+            &config.curve[0],
+            output_dir.to_str().unwrap(),
+            false,
+            42,
+            &Default::default(),
+        )
+        .unwrap();
 
         assert_eq!(results.points.len(), 3);
 
@@ -1420,6 +1451,7 @@ taps = 4
             checkpoint_dir: None,
             tracing_log_path: None,
             heartbeat_every_frames: None,
+            interrupt: Default::default(),
         };
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)

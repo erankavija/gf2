@@ -63,6 +63,8 @@ pub(crate) struct HybridDecode<'a> {
     pub(super) gpu_stage: &'a crate::gpu::ldpc_bp::GpuLdpcBp,
     pub(super) policy: crate::executor::failure::FailurePolicy<'a>,
     pub(super) tally: Option<&'a crate::executor::StreamInFlight>,
+    /// The campaign's interrupt token, read after each batch.
+    pub(super) interrupt: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 impl HybridDecode<'_> {
@@ -172,7 +174,7 @@ impl HybridDecode<'_> {
 /// # Returns
 ///
 /// The worker's `(WorkerCounters, frames_completed)`. `frames_completed` is a
-/// whole number of batches except the partition tail (or fewer on a SIGINT
+/// whole number of batches except the partition tail (or fewer on an interrupt
 /// stop) — the checkpointed loop advances its per-worker progress by it.
 ///
 /// # Errors
@@ -267,7 +269,10 @@ where
         });
         frames_done += cur_preps.len() as u64;
 
-        if decode.tally.is_some() && crate::snr_checkpoint::is_interrupted() {
+        if decode
+            .interrupt
+            .is_some_and(|interrupt| interrupt.load(std::sync::atomic::Ordering::SeqCst))
+        {
             break;
         }
     }

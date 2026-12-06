@@ -13,21 +13,11 @@ use gf2_coding::CodeRate;
 use gf2_sim::error::{BuildError, FatalError};
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::snr_checkpoint::{
-    checkpoint_path, clear_interrupt, pipeline_config_hash, request_interrupt, CheckpointReader,
-    CheckpointWriter, SweepError,
+    checkpoint_path, pipeline_config_hash, CheckpointReader, CheckpointWriter, SweepError,
 };
 use gf2_sim::{Pipeline, Scheduler};
-
-/// Serializes the tests that run a sweep: the interrupt flag is process-wide.
-static SWEEP_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn sweep_lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = SWEEP_GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_interrupt();
-    guard
-}
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 struct Link {
@@ -190,7 +180,6 @@ fn checkpoint_bytes(dir: &Path) -> Vec<u8> {
 
 #[test]
 fn resume_under_a_different_identity_reuses_no_checkpoint() {
-    let _guard = sweep_lock();
     let dir = gf2_core::test_scratch::scratch("gf2sim-ck-identity-mismatch");
 
     let mut written = Link::base().pipeline(Some(dir.path().to_path_buf()));
@@ -245,8 +234,6 @@ fn resume_under_a_different_identity_reuses_no_checkpoint() {
 
 #[test]
 fn resumed_sweep_equals_uninterrupted_sweep() {
-    let _guard = sweep_lock();
-
     let reference_dir = gf2_core::test_scratch::scratch("gf2sim-ck-identity-reference");
     let reference = Link::base().pipeline(Some(reference_dir.path().to_path_buf()));
     let uninterrupted = Scheduler::from_pipeline(&reference)
@@ -257,14 +244,15 @@ fn resumed_sweep_equals_uninterrupted_sweep() {
     let dir = gf2_core::test_scratch::scratch("gf2sim-ck-identity-resume");
     let pipeline = Link::base().pipeline(Some(dir.path().to_path_buf()));
     let scheduler = Scheduler::from_pipeline(&pipeline);
+    let interrupt = Arc::clone(&pipeline.config().interrupt);
     let first = scheduler
         .run_sweep_checkpointed(&pipeline, false, &|_, g| {
             if g == 0 {
-                request_interrupt();
+                interrupt.store(true, Ordering::SeqCst);
             }
         })
         .expect("the interrupted sweep flushes a checkpoint");
-    clear_interrupt();
+    interrupt.store(false, Ordering::SeqCst);
     assert!(first.interrupted);
     assert_eq!(
         first.results.per_point[0].frames, HEARTBEAT,
@@ -281,7 +269,6 @@ fn resumed_sweep_equals_uninterrupted_sweep() {
 
 #[test]
 fn fallback_schedule_and_legacy_v2_are_checked_before_resume() {
-    let _guard = sweep_lock();
     let dir = gf2_core::test_scratch::scratch("gf2sim-fallback-identity");
     let mut pipeline = Link::base().pipeline(Some(dir.path().to_path_buf()));
     let off = pipeline_config_hash(&pipeline);

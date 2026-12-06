@@ -15,7 +15,6 @@ use gf2_coding::simulation::count_bit_errors;
 use gf2_core::BitVec;
 use gf2_sim::channels::{es_n0_db_to_n0, Awgn};
 use gf2_sim::presets::nr_5g::{BaseGraph, Channel, Nr5gDecoderConfig, Nr5gRate, NrModulation};
-use gf2_sim::snr_checkpoint::{clear_interrupt, request_interrupt};
 use gf2_sim::stages::batch_decode::BatchDecodeScratch;
 use gf2_sim::stages::nr_5g::Nr5gDecode;
 use gf2_sim::EsN0Db;
@@ -151,17 +150,16 @@ fn nr_sweep_matches_direct_frames_and_resumes_at_a_heartbeat() {
     let dir = gf2_core::test_scratch::scratch("gf2sim-nr-resume");
     let with_checkpoint = || pipeline(EsN0Db(0.0), 3, Some(dir.path().to_path_buf()));
     let interrupted = with_checkpoint();
-    clear_interrupt();
+    let interrupt = std::sync::Arc::clone(&interrupted.config().interrupt);
     let partial = Scheduler::from_pipeline(&interrupted).run_sweep_checkpointed(
         &interrupted,
         false,
         &|point, frame| {
             if (point, frame) == (0, 0) {
-                request_interrupt();
+                interrupt.store(true, Ordering::SeqCst);
             }
         },
     );
-    clear_interrupt();
     let partial = partial.unwrap();
     assert!(partial.interrupted);
     assert_eq!(partial.results.per_point[0].frames, 2);

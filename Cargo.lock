@@ -374,6 +374,7 @@ dependencies = [
 name = "dvb-t2-awgn"
 version = "0.1.0"
 dependencies = [
+ "ctrlc",
  "gf2-coding",
  "gf2-core",
  "gf2-sim",

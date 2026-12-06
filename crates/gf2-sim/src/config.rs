@@ -2,6 +2,8 @@
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use gf2_coding::simulation::SimulationConfig;
 
@@ -58,6 +60,14 @@ pub struct PipelineConfig {
     /// fatal error under `strict_gpu`. The effective modulus is part of the
     /// checkpoint identity. Zero and `None` both disable injection.
     pub inject_gpu_oom_modulus: Option<u64>,
+    /// Caller-owned interrupt request, read at chunk and GPU-batch boundaries.
+    ///
+    /// Once it is `true`, the checkpointed runners flush a resumable
+    /// checkpoint and return with `interrupted = true`. The runners never
+    /// clear it. A binary that handles SIGINT sets it from its handler; the
+    /// library installs no signal handler. Clones of a configuration share
+    /// the token, and it is not part of the checkpoint identity.
+    pub interrupt: Arc<AtomicBool>,
 }
 
 impl PipelineConfig {
@@ -90,7 +100,8 @@ impl PipelineConfig {
     /// Builds a pipeline configuration from an information-bit SNR sweep.
     ///
     /// Converts its points with the code rate and coded bits per symbol.
-    /// A missing RNG seed maps to seed zero.
+    /// A missing RNG seed maps to seed zero. The configuration shares the
+    /// sweep's [`interrupt`](SimulationConfig::interrupt) token.
     pub fn from_simulation_config(
         c: &SimulationConfig,
         code_rate: f64,
@@ -113,6 +124,7 @@ impl PipelineConfig {
             strict_gpu: false,
             diagnostic_dump_dir: None,
             inject_gpu_oom_modulus: None,
+            interrupt: Arc::clone(&c.interrupt),
         }
     }
 }
@@ -136,6 +148,7 @@ mod tests {
             checkpoint_dir: Some(PathBuf::from("/tmp/cp")),
             tracing_log_path: Some(PathBuf::from("/tmp/trace.json")),
             output_path: None,
+            interrupt: Default::default(),
         };
         let pc = PipelineConfig::from_simulation_config(&sc, 0.5, 4);
         assert_eq!(pc.seed, 42);
@@ -167,6 +180,7 @@ mod tests {
             checkpoint_dir: None,
             tracing_log_path: None,
             output_path: None,
+            interrupt: Default::default(),
         };
         let pc = PipelineConfig::from_simulation_config(&sc, 0.5, 4);
         assert_eq!(pc.seed, 0);

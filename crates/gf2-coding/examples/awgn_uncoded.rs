@@ -30,6 +30,7 @@ fn main() {
         checkpoint_dir: None,
         tracing_log_path: None,
         heartbeat_every_frames: None,
+        interrupt: Default::default(),
     };
 
     println!(

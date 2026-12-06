@@ -347,6 +347,7 @@ fn graph_chain_config(seed: u64, parallelism: std::num::NonZeroUsize) -> gf2_sim
         strict_gpu: false,
         diagnostic_dump_dir: None,
         inject_gpu_oom_modulus: None,
+        interrupt: Default::default(),
     }
 }
 

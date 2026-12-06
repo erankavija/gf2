@@ -72,7 +72,11 @@ fn main() {
             checkpoint_dir: Some(ckpt_dir.clone()),
             tracing_log_path: None,
             heartbeat_every_frames: Some(5),
+            interrupt: Default::default(),
         };
+        let interrupt = std::sync::Arc::clone(&config.interrupt);
+        ctrlc::set_handler(move || interrupt.store(true, std::sync::atomic::Ordering::SeqCst))
+            .expect("install the SIGINT handler");
 
         SimulationRunner::run_coded(&code, &decoder, &channel, &config);
     }

@@ -217,7 +217,7 @@ impl Scheduler {
     }
 
     /// Runs `pipeline`'s configured SNR sweep with heartbeat + SNR-boundary +
-    /// SIGINT checkpointing and resume support.
+    /// interrupt checkpointing and resume support.
     ///
     /// A recoverable GPU dispatch retries the same prepared batch through the
     /// registered CPU decoder. Strict GPU mode promotes an OOM to a fatal error.
@@ -242,7 +242,7 @@ impl Scheduler {
     /// seed and worker count because every frame's outcome is a pure function
     /// of its global frame index.
     ///
-    /// On SIGINT (or [`request_interrupt`](crate::snr_checkpoint::request_interrupt))
+    /// Once [`PipelineConfig::interrupt`](crate::PipelineConfig::interrupt) is set,
     /// the in-flight GPU batches complete, the streams are drained, a resumable
     /// checkpoint is flushed, and the sweep returns with `interrupted = true`.
     ///
@@ -259,9 +259,8 @@ impl Scheduler {
     ///   while the point is simulating (hybrid path: after the frame's CPU
     ///   prep, from either the main worker thread or the double-buffer helper
     ///   thread; CPU path: after the frame completes). Campaigns can emit
-    ///   progress from it; tests use it to land a deterministic
-    ///   [`request_interrupt`](crate::snr_checkpoint::request_interrupt)
-    ///   mid-flight. Pass `&|_, _| {}` if unused.
+    ///   progress from it; tests use it to set the interrupt token
+    ///   deterministically mid-flight. Pass `&|_, _| {}` if unused.
     ///   **Caveat (hybrid path):** frames prepped into the discarded next batch
     ///   at an interrupt point are *observed* by this callback but are not
     ///   recorded; they are re-observed (and recorded) on the subsequent resume
@@ -516,8 +515,8 @@ mod hybrid_checkpoint {
         /// Within a round each worker runs the
         /// double-buffer (CPU prep of batch `N+1` ∥ stream-ordered GPU decode
         /// of batch `N` on its owned stream), checking
-        /// [`is_interrupted`](crate::snr_checkpoint::is_interrupted) at each batch
-        /// boundary: on SIGINT the in-flight batch completes and is recorded,
+        /// [`PipelineConfig::interrupt`](crate::PipelineConfig::interrupt) at each batch
+        /// boundary: once it is set, the in-flight batch completes and is recorded,
         /// no further batch is enqueued, and the already-prepped next batch is
         /// discarded (its frames were never recorded; resume re-preps them
         /// byte-identically from the global-frame-keyed RNG).
@@ -601,6 +600,7 @@ mod hybrid_checkpoint {
                     inject_gpu_oom_modulus: config.inject_gpu_oom_modulus,
                 },
                 tally: Some(&tally),
+                interrupt: Some(&config.interrupt),
             };
 
             let run_start = Instant::now();
@@ -881,6 +881,7 @@ mod tests {
             strict_gpu: false,
             diagnostic_dump_dir: None,
             inject_gpu_oom_modulus: None,
+            interrupt: Default::default(),
         };
         let pipeline =
             Pipeline::from_parts(vec![], vec![], std::collections::HashMap::new(), config);

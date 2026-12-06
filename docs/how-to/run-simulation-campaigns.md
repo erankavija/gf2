@@ -87,6 +87,10 @@ or worker count preserves seeded results.
 With the default `sim-observability` feature, SIGINT stops the campaign
 after in-flight SNR points finish. The runner persists their rows and exits
 with status 1. SIGTERM ends the process without requesting a flush.
+The runner's SIGINT handler sets the `interrupt` token of each curve's
+`SimulationConfig`. Library sweeps install no signal handler, so a program
+that runs them handles SIGINT by setting that token, or the
+`PipelineConfig::interrupt` token of a gf2-sim campaign.
 
 The CSV is the default resume record. Rerunning the same command reuses
 rows whose frame-error count reached `min_errors`. Parallel product curves

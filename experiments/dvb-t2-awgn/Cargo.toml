@@ -10,6 +10,7 @@ description = "DVB-T2 BICM AWGN calibration and error-rate campaign"
 hip = ["gf2-sim/hip"]
 
 [dependencies]
+ctrlc = "3"
 gf2-coding = { path = "../../crates/gf2-coding" }
 gf2-sim = { path = "../../crates/gf2-sim" }
 tracing = "0.1"
