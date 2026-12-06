@@ -34,7 +34,7 @@
 //! or element-representation version.
 
 use std::convert::TryFrom;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -438,19 +438,28 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             "FieldMatrix path must name a file",
         ))
     })?;
-    let temporary = parent.join(format!(
-        "{}.{}.tmp",
-        stem.to_string_lossy(),
-        std::process::id()
-    ));
-    let mut guard = TemporaryFileGuard::new(temporary.clone());
+    let prefix = stem.to_string_lossy();
+    // `create_new` makes each staging name exclusive to one call; a name
+    // another save holds only moves this call to the next suffix.
+    let mut suffix = 0u64;
+    let (temporary, mut file) = loop {
+        let temporary = parent.join(format!("{prefix}.{}.{suffix}.tmp", std::process::id()));
+        suffix += 1;
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let mut guard = TemporaryFileGuard::new(temporary);
 
-    {
-        let mut file = File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    fs::rename(&temporary, path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&guard.path, path)?;
     guard.keep();
     File::open(parent)?.sync_all()?;
     Ok(())
@@ -709,10 +718,63 @@ mod tests {
             first.save_to_file(&destination_directory),
             Err(IoError::Io(_))
         ));
-        let temporary = directory
-            .path()
-            .join(format!("blocked.{}.tmp", std::process::id()));
-        assert!(!temporary.exists());
+        let temporary_prefix = format!("blocked.{}.", std::process::id());
+        assert!(fs::read_dir(directory.path()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&temporary_prefix)
+        }));
+    }
+
+    #[test]
+    fn concurrent_saves_to_one_path_publish_complete_matrices() {
+        use std::sync::{Arc, Barrier};
+
+        let directory = tempdir("concurrent-atomic");
+        let path = directory.path().join("matrix.fm");
+        let first = FieldMatrix::new(512, 512, Fp::<7>::new(1));
+        let second = FieldMatrix::new(512, 512, Fp::<7>::new(2));
+        let iterations = 64;
+        let barrier = Arc::new(Barrier::new(3));
+
+        let save_repeatedly = |matrix: FieldMatrix<Fp<7>>| {
+            let barrier = Arc::clone(&barrier);
+            let path = path.clone();
+            std::thread::spawn(move || {
+                (0..iterations)
+                    .map(|_| {
+                        barrier.wait();
+                        let result = matrix.save_to_file(&path);
+                        barrier.wait();
+                        result
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let first_saves = save_repeatedly(first.clone());
+        let second_saves = save_repeatedly(second.clone());
+        let mut published = Vec::with_capacity(iterations);
+
+        for _ in 0..iterations {
+            barrier.wait();
+            barrier.wait();
+            published.push(FieldMatrix::load_from_file(&path, &Fp::<7>::new(0)));
+        }
+
+        for result in first_saves
+            .join()
+            .unwrap()
+            .into_iter()
+            .chain(second_saves.join().unwrap())
+        {
+            assert!(result.is_ok(), "concurrent save failed: {result:?}");
+        }
+        for result in published {
+            let loaded = result.expect("published matrix has a valid checksum");
+            assert!(loaded == first || loaded == second);
+        }
     }
 
     #[test]
