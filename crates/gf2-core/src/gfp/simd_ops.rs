@@ -804,18 +804,13 @@ pub(crate) const N_THRESH_PRIME: u64 = 251;
 /// prefers the f32-FMA cascade.
 pub(crate) const F32_MIN_COLS: usize = 512;
 
-/// Per-(P, m, k, n) automatic f32 cascade selector.
-///
-/// Returns `true` when the f32 cascade is the default arm for this
-/// (prime, size) cell. The two bounds come from the tuning profile's
-/// `prime_route.f32_min_prime` and `prime_route.f32_min_cols` fields through
-/// [`N_THRESH_PRIME`] and [`F32_MIN_COLS`]; at their
-/// conservative defaults (251 and 512) only the cell `P == 251 && n >= 512`
-/// qualifies.
+/// Automatic f32 cascade window for the selected product layout. The prime
+/// bound is `prime_route.f32_min_prime` through [`N_THRESH_PRIME`]; the
+/// caller supplies the column bound, ordinarily [`F32_MIN_COLS`].
 #[cfg(feature = "simd")]
 #[inline]
-const fn select_f32_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
-    P >= N_THRESH_PRIME && P <= 251 && n >= F32_MIN_COLS
+const fn select_f32_path<const P: u64>(n: usize, min_cols: usize) -> bool {
+    P >= N_THRESH_PRIME && P <= 251 && n >= min_cols
 }
 
 #[derive(Clone, Copy)]
@@ -869,6 +864,9 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
 /// Pack the two factors directly into the register kernel's k-major panels.
 /// Multiplying the raw right word by `−R⁻¹` makes every product a negated
 /// Montgomery residue, so the final sum can include the raw destination.
+/// In automatic f32 selection, one full column tile suffices when at least
+/// two complete row tiles reuse its packed right panel. The ordinary width
+/// threshold applies to shorter updates. Explicit GF(251) routes take precedence.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(super) fn fp_try_schur_update<const P: u64>(
     a: &crate::field::matrix::MatView<'_, Fp<P>>,
@@ -885,7 +883,12 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     // A byte-lane Schur update can consume row-major B even when ordinary
     // GEMM prefers its integer dot. GF(251) has an explicit route selector.
-    let route = prime_gemm_select::<P>(m, k, n);
+    let min_cols = if m >= 2 * M_R {
+        F32_MIN_COLS.min(N_R)
+    } else {
+        F32_MIN_COLS
+    };
+    let route = prime_gemm_select_with_f32_width::<P>(m, k, n, min_cols);
     let byte_lane = P < 251 && route == PrimeGemmRoute::ByteLaneBaseline;
     if !(byte_lane || route.is_f32_cascade() || route == PrimeGemmRoute::F64Cascade) {
         return false;
@@ -2077,6 +2080,16 @@ fn scalar_byte_gemm_route() -> PrimeGemmRoute {
 #[cfg(feature = "simd")]
 #[must_use]
 pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
+    prime_gemm_select_with_f32_width::<P>(m, k, n, F32_MIN_COLS)
+}
+
+#[cfg(feature = "simd")]
+fn prime_gemm_select_with_f32_width<const P: u64>(
+    m: usize,
+    k: usize,
+    n: usize,
+    min_cols: usize,
+) -> PrimeGemmRoute {
     if m == 0 || k == 0 || n == 0 {
         return PrimeGemmRoute::Deferred;
     }
@@ -2085,7 +2098,7 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
         if !byte_gemm_vectors_enabled() {
             return scalar_byte_gemm_route();
         }
-        let f32_selected = select_f32_path::<P>(m, k, n);
+        let f32_selected = select_f32_path::<P>(n, min_cols);
         if P == 251 {
             let active = crate::tuning::active();
             let gemm = active.gemm();

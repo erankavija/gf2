@@ -1186,6 +1186,8 @@ pub enum Gf251GemmRoute {
     /// Use the f32 cascade within its compile-time window, the AVX2 integer panel
     /// on admitted skinny shapes, and otherwise the byte baseline.
     /// [`SkinnyOutputRoute::ForceSkinny`] gives the panel first preference.
+    /// For a fused Schur update, one full column tile also qualifies once two
+    /// complete row tiles can reuse the packed right panel.
     #[default]
     Auto = 0,
     /// Use the tabled f32/FMA cascade at any eligible shape (route A).

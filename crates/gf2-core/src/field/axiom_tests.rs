@@ -838,7 +838,9 @@ fn test_fp7_const_field_axioms() {
 }
 
 #[test]
-fn test_fp65521_const_field_axioms() {
+fn test_fp_elimination_primes_const_field_axioms() {
+    test_const_field_axioms(fp_strategy::<31>(), 31);
+    test_const_field_axioms(fp_strategy::<251>(), 251);
     test_const_field_axioms(fp_strategy::<65521>(), 65521);
 }
 
