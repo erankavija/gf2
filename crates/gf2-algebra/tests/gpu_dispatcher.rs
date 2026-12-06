@@ -22,6 +22,15 @@ use gf2_algebra::permanent::ryser::permanent_ryser;
 const N: usize = 24;
 const M: usize = 1_000;
 const SEED: u64 = 0xDEAD_BEEF_u64;
+/// Matrices of the n = 24 batch compared with a CPU permanent for F_5 and F_7.
+/// The device computes all `M`; the F_5 and F_7 scalar CPU permanents at n = 24
+/// cost about a second each, so `M` of them alone exceed the 600 s slow-tier
+/// budget (`@/issue/370f0d33`). Kept coverage at n = 24: full-batch device
+/// execution and length checks, plus CPU-checked values for the first
+/// `M_CPU_REF` matrices. The n = 16 smoke tests CPU-check `M_SMOKE` values each.
+/// F_3 compares all `M`.
+#[cfg(any(feature = "f5", feature = "f7"))]
+const M_CPU_REF: usize = 8;
 
 const N_SMOKE: usize = 16;
 const M_SMOKE: usize = 100;
@@ -66,14 +75,16 @@ fn test_permanent_batch_bipedal3_matches_cpu_n24() {
 #[ignore = "external: gfx1030 device required"]
 fn test_permanent_batch_bipedal5_matches_cpu_n24() {
     let mut gpu_inputs: Vec<Packed5Matrix> = Vec::with_capacity(M);
-    let mut cpu_results: Vec<Fp<5>> = Vec::with_capacity(M);
+    let mut cpu_results: Vec<Fp<5>> = Vec::with_capacity(M_CPU_REF);
 
     for trial in 0..M {
         let seed = SEED.wrapping_add((trial as u64).wrapping_mul(1_000_003));
         let row_major = random_matrix::<5>(N, seed);
         let mat = Packed5Matrix::from_row_major(&row_major, N, N);
-        cpu_results.push(permanent_bipedal5(&mat));
-        gpu_inputs.push(Packed5Matrix::from_row_major(&row_major, N, N));
+        if trial < M_CPU_REF {
+            cpu_results.push(permanent_bipedal5(&mat));
+        }
+        gpu_inputs.push(mat);
     }
 
     let gpu_results =
@@ -85,7 +96,7 @@ fn test_permanent_batch_bipedal5_matches_cpu_n24() {
         gpu_results.len()
     );
 
-    for i in 0..M {
+    for i in 0..M_CPU_REF {
         assert_eq!(
             gpu_results[i],
             cpu_results[i],
@@ -103,12 +114,14 @@ fn test_permanent_batch_bipedal5_matches_cpu_n24() {
 #[ignore = "external: gfx1030 device required"]
 fn test_permanent_batch_bipedal7_matches_cpu_n24() {
     let mut gpu_inputs: Vec<Packed7Matrix> = Vec::with_capacity(M);
-    let mut cpu_results: Vec<Fp<7>> = Vec::with_capacity(M);
+    let mut cpu_results: Vec<Fp<7>> = Vec::with_capacity(M_CPU_REF);
 
     for trial in 0..M {
         let seed = SEED.wrapping_add((trial as u64).wrapping_mul(1_000_003));
         let row_major = random_matrix::<7>(N, seed);
-        cpu_results.push(permanent_ryser::<Fp<7>>(&row_major, N));
+        if trial < M_CPU_REF {
+            cpu_results.push(permanent_ryser::<Fp<7>>(&row_major, N));
+        }
         let mat = Packed7Matrix::from_row_major(&row_major, N, N);
         gpu_inputs.push(mat);
     }
@@ -122,7 +135,7 @@ fn test_permanent_batch_bipedal7_matches_cpu_n24() {
         gpu_results.len()
     );
 
-    for i in 0..M {
+    for i in 0..M_CPU_REF {
         assert_eq!(
             gpu_results[i],
             cpu_results[i],
