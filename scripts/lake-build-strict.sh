@@ -10,6 +10,7 @@
 # This wrapper enforces the narrow contract:
 #   * sorry in any hand-written file under proofs/Gf2Core/Proofs/  → FAIL
 #   * sorry in any hand-written file under proofs/Gf2Algebra/Proofs/ → FAIL
+#   * sorry in any hand-written file under proofs/Gf2Coding/Proofs/  → FAIL
 #   * sorry anywhere else (Aeneas-generated `Funs.lean`, `FunsExternal.lean`,
 #     `Types.lean`, `TypesExternal.lean`, etc.) → tolerated (extraction
 #     artefacts, not proof debt)
@@ -42,10 +43,10 @@ fi
 # `lake build` returned 0; check for sorry warnings in hand-written files.
 # The Lean warning is exactly:
 #   warning: <path>:<line>:<col>: declaration uses `sorry`
-# We grep for that substring, then filter the path component to the two
+# We grep for that substring, then filter the path component to the
 # hand-written `Proofs/` directories.
 HITS="$(grep -E "^warning: [^:]*:[0-9]+:[0-9]+: declaration uses .sorry." "$LOG" \
-        | grep -E "^warning: (Gf2Core|Gf2Algebra)/Proofs/" || true)"
+        | grep -E "^warning: (Gf2Core|Gf2Algebra|Gf2Coding)/Proofs/" || true)"
 
 if [ -n "$HITS" ]; then
   echo ""

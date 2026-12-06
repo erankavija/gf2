@@ -123,6 +123,7 @@ class FreshExtractionTests(unittest.TestCase):
             result = verify("--regenerate")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(stale.read_text(), "fresh")
+            self.assertEqual((root / "proofs/Gf2Coding/Funs.lean").read_text(), "fresh")
             self.assertNotEqual(verify().returncode, 0)
             commit()
             result = verify()

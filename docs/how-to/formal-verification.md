@@ -1,11 +1,11 @@
 # Run and extend the Lean 4 proofs
 
-`scripts/verify-lean.sh` translates selected `gf2-core` and `gf2-algebra`
-functions into Lean 4 with Charon and Aeneas (`@/citation/HoProtzenko2022`; the
+`scripts/verify-lean.sh` translates selected `gf2-core`, `gf2-algebra` and
+`gf2-coding` functions into Lean 4 with Charon and Aeneas (`@/citation/HoProtzenko2022`; the
 pinned pair is `@/citation/AeneasVerif2026`). Hand-written theorems under
 `proofs/` state specifications over the translated definitions. The extraction
-scope is the `--start-from` and `--opaque` flag list of the script's two Charon
-invocations.
+scope is the `--start-from` and `--opaque` flag list of the script's Charon
+invocations, one per translated crate.
 
 ## Trust base
 
@@ -60,10 +60,11 @@ cd proofs && lake build
 ```
 
 The `lake-build` quality gate runs `./scripts/lake-build-strict.sh`, which also
-fails on a `declaration uses 'sorry'` warning in `proofs/Gf2Core/Proofs/` or
-`proofs/Gf2Algebra/Proofs/`. The default targets are the `Gf2Core` and `Gf2Algebra` libraries,
-so a proof module is checked only when `proofs/Gf2Core.lean` or
-`proofs/Gf2Algebra.lean` imports it.
+fails on a `declaration uses 'sorry'` warning in `proofs/Gf2Core/Proofs/`,
+`proofs/Gf2Algebra/Proofs/` or `proofs/Gf2Coding/Proofs/`. The default targets are the
+`Gf2Core`, `Gf2Algebra` and `Gf2Coding` libraries, so a proof module is checked only when
+its library root (`proofs/Gf2Core.lean`, `proofs/Gf2Algebra.lean` or
+`proofs/Gf2Coding.lean`) imports it.
 
 ## Regenerate the extraction
 
@@ -71,18 +72,20 @@ Run the pipeline after changing Rust code that extraction reaches:
 
 ```bash
 ./scripts/verify-lean.sh --regenerate
-git add proofs/Gf2Core/ proofs/Gf2Algebra/
+git add proofs/Gf2Core/ proofs/Gf2Algebra/ proofs/Gf2Coding/
 ```
 
 The script runs Charon into `target/charon/` and Aeneas into fresh temporary
 directories, applies `scripts/fix-aeneas-dupes.py` and
 `scripts/fix-aeneas-gf2algebra.py`, then publishes the generated files to
-`proofs/Gf2Core/` and `proofs/Gf2Algebra/` and runs the strict Lake build.
+`proofs/Gf2Core/`, `proofs/Gf2Algebra/` and `proofs/Gf2Coding/` and runs the strict Lake
+build.
 Missing extraction output fails the run instead of reusing committed files. [`proofs/WORKAROUNDS.md`](../../proofs/WORKAROUNDS.md) and the
-scripts' docstrings state why each pass exists. Charon compiles with `--cfg verify_lean`, so items under
-`#[cfg(not(verify_lean))]` are absent from the extraction.
+scripts' docstrings state why each pass exists. The `gf2-core` and `gf2-algebra` runs compile
+with `--cfg verify_lean`, so items under `#[cfg(not(verify_lean))]` are absent from their
+extraction; the `gf2-coding` run reaches no such item and compiles without it.
 
-| File in `proofs/Gf2Core/`, `proofs/Gf2Algebra/` | Owner |
+| File in `proofs/Gf2Core/`, `proofs/Gf2Algebra/`, `proofs/Gf2Coding/` | Owner |
 |---|---|
 | `proofs/<translated-crate>/Types.lean`, `proofs/<translated-crate>/Funs.lean`, `*_Template.lean`, `proofs/<translated-crate>/TypesExternal.lean` | Regenerated on every run |
 | `proofs/Gf2Algebra/FunsExternal.lean` | Copied from its template on every run |
@@ -102,7 +105,7 @@ build. Hosted CI uses the same command.
    `gf2_core::gf2m::mul_raw` translated.
 2. Regenerate and find the definition in `proofs/<translated-crate>/Funs.lean`. Its doc comment names the
    Rust path; its Lean name is the crate-relative module path inside namespace
-   `gf2_core` or `gf2_algebra`, and it returns `Result`, with a panic mapped to
+   `gf2_core`, `gf2_algebra` or `gf2_coding`, and it returns `Result`, with a panic mapped to
    `fail`. `gf2_core::gf2m::mul_raw::gf2m_add_raw` translates to:
 
    ```lean
@@ -128,7 +131,8 @@ build. Hosted CI uses the same command.
    `../../proofs/Gf2Core/Proofs/Progress.lean`, `../../proofs/Gf2Core/Proofs/ExtProgress.lean` and `../../proofs/Gf2Core/Proofs/Gf2mProgress.lean`. A translated
    loop is proved with a termination measure and an invariant, as
    `gf2m_mul_raw_loop_progress` in `../../proofs/Gf2Core/Proofs/Gf2mProgress.lean` does.
-4. Import the module from `proofs/Gf2Core.lean` or `proofs/Gf2Algebra.lean`.
+4. Import the module from its library root: `proofs/Gf2Core.lean`, `proofs/Gf2Algebra.lean`
+   or `proofs/Gf2Coding.lean`.
 5. A standard-library call that Aeneas cannot translate appears as an `axiom`
    in `../../proofs/Gf2Core/FunsExternal.lean`, and the proof trusts it. To prove through the call,
    replace the axiom with a definition in `proofs/Gf2Core/FunsExternal.lean`;
@@ -147,6 +151,7 @@ Each module's header states its binding mode and axiom footprint.
 | Module | Coverage | Binding mode |
 |---|---|---|
 | `../../proofs/Gf2Core/Proofs/PanelProduct.lean` | The panel product of `gf2_core::field::panel_gemm`: Karatsuba recombination at every relative degree, evaluation and interpolation at `2d - 2` distinct points and infinity, the fold by a monic modulus, `ConstQuotient` delayed reduction and chunking, and the matrix cell identity | Model plus refinement over the `QuotientReduction` model, for any field and monic modulus |
+| `../../proofs/Gf2Core/Proofs/BchDistanceBound.lean`, `../../proofs/Gf2Coding/Proofs/BchWitnessRun.lean` | The classical BCH bound: every nonzero multiple of the generator of degree below `n` has weight at least the reported bound of `BchDistanceBound::minimum_distance_lower_bound`, also on the systematic encoder's user words | Model plus refinement over the BCH generator and encoder models, with direct extraction of `witness_longest_run`, the function that computes the bound |
 | `../../proofs/Gf2Core/Proofs/ProductSumReduction.lean` | `Fp::reduce_product_sum_wide` in Montgomery and canonical storage, and the portable integer kernel’s per-cell reduction in `gf2_core::gfp::block_gemm` | Direct extraction for `reduce_product_sum_wide` and a ℕ-level model over the extracted `redc` for the integer kernel |
 
 Route selection, data movement over strided views and machine accumulator

@@ -47,7 +47,7 @@ words and never project the opaque operator wrappers.
 
 ## Extraction scope
 
-The two Charon invocations in `scripts/verify-lean.sh` define the authoritative
+The Charon invocations in `scripts/verify-lean.sh` define the authoritative
 `--start-from` and `--opaque` sets. The core targets include scalar prime and
 extension-field arithmetic and the free `gf2m::mul_raw` functions. Runtime
 field containers, SIMD dispatch, and unrelated modules stay opaque.
@@ -64,6 +64,15 @@ the exhaustive Rust LUT contract tests (@/issue/30e98ef1). Their initializers
 are outside extraction. The bipedal proof covers `neg`, rather than the
 original sketch's `div`, because the production `PackedField` interface
 provides `neg` and has no division method (@/issue/f05ffbe1).
+
+The coding extraction starts from the private `witness_longest_run` of
+`gf2_coding::bch::spec`, whose closure stays inside that module, `core` and
+`alloc`, so it needs no `--opaque` list, no `verify_lean` cfg and no
+post-processing, and Aeneas writes no external templates for it. `--lib` keeps
+Charon off the crate's binaries, whose crate root does not resolve the
+`gf2_coding::` start path. Charon's `--start-from` does not resolve inherent
+`impl` items, so the `BchDistanceBound` accessors stay outside the extraction
+(@/issue/501cf341).
 
 ## Proof API
 

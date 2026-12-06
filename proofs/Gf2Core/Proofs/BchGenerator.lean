@@ -4,9 +4,10 @@
   `.jit/docs/64fd3afd/proof-sketch.md`: generator base-field membership
   and root correctness.
 
-  Binding mode: abstract model plus refinement, with no extraction anchor.
-  `gf2-coding` appears in no Charon invocation of `scripts/verify-lean.sh`, so
-  no lemma here is a statement about extracted code. The model is stated over
+  Binding mode: abstract model plus refinement. No lemma here is a statement
+  about extracted code; `Gf2Coding.Proofs.BchWitnessRun` proves that the
+  extracted `witness_longest_run` returns `witnessedRun`, `witnessedStart` and
+  `reportedBound`. The model is stated over
   Mathlib: fields `B ⊆ E` with `E` finite, a root `α : E` of exact
   multiplicative order `n`, the base cardinality `q = Nat.card B` coprime to
   `n`, and a `μ_q`-closed defining set `T : Finset (ZMod n)`. The embedding, the
@@ -47,10 +48,10 @@
   re-decides the bound and radius on every constructed code.
 
   Scope: L4.7 and L4.8 characterise the witnessed run, a combinatorial property
-  of `T`. The step from a run of `δ - 1` consecutive exponents to a
-  minimum-distance claim is the classical Vandermonde argument, out of scope by
-  row A-09 of the assumptions register and risk R-02 in
-  `.jit/docs/64fd3afd/proof-sketch.md`. `α` having exact order `n` is a
+  of `T`. The step from the witnessed run to a minimum-distance claim is the
+  classical Vandermonde argument of `Gf2Core.Proofs.BchDistanceBound`
+  (obligation O-6, which discharges row A-09 of the assumptions register in
+  `.jit/docs/64fd3afd/proof-sketch.md`). `α` having exact order `n` is a
   hypothesis of the model (row A-07 of that register), discharged in production by
   `validate_length_divides_unit_group`
   (`crates/gf2-coding/src/bch/spec.rs`), `resolve_root`,
@@ -1120,9 +1121,8 @@ theorem witnessedStart_le {m : ℕ} (hm : witnessedStart T = some m) {m' : ℕ}
 /-- **L4.7 (bound and radius agree).** The reported radius is the one the
 reported bound supports: correcting `t` errors needs a distance of at least
 `2t + 1`, and the witnessed pair satisfies exactly that. This is a statement
-about the witnessed run alone; the step from it to the code's true minimum
-distance is the Vandermonde argument that row A-09 of the assumptions register in
-`.jit/docs/64fd3afd/proof-sketch.md` places out of scope.
+about the witnessed run alone; `BchDistanceBound.two_mul_correctionRadius_add_one_le_weight`
+carries it to the weight of every nonzero codeword.
 
 Refinement anchor: `assert_witnessed_run_is_maximal`
 (`crates/gf2-coding/src/bch/spec.rs`), which recomputes both fields
