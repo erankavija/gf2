@@ -27,9 +27,7 @@ models. It excludes:
   `FunsExternal.lean`;
 - the correctness of the compiler, the hardware and Lean itself.
 
-Generated Lean contains no `sorry`. `./scripts/lake-build-strict.sh` fails on a
-`sorry` in any hand-written file under `proofs/Gf2Core/Proofs/` or
-`proofs/Gf2Algebra/Proofs/`, so a proof is complete or does not build.
+Generated Lean contains no `sorry`.
 
 ## Install the toolchain
 
