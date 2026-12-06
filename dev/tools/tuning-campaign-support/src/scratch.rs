@@ -97,8 +97,7 @@ impl ScratchPath {
         let temp_dir = std::env::temp_dir();
         let marker = (!path.starts_with(&temp_dir)).then(|| {
             Builder::new()
-                .prefix(&format!("tuning-campaign-support-stage-{name}"))
-                .rand_bytes(0)
+                .prefix(&format!("tuning-campaign-support-stage-{name}-"))
                 .tempdir_in(temp_dir)
                 .expect("create named scratch directory marker")
         });

@@ -82,23 +82,79 @@ fn write_declaration(repo: &Path, directory: &str, content: &str) {
     fs::write(repo.join(directory).join(DECLARATION_FILE), content).unwrap();
 }
 
+fn external_test_root() -> tempfile::TempDir {
+    let system_temp = std::env::temp_dir();
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let candidates = [
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
+        manifest_dir.join("target"),
+        manifest_dir,
+    ];
+    let root = candidates
+        .into_iter()
+        .filter(|candidate| candidate.is_dir() && !candidate.starts_with(&system_temp))
+        .find_map(|candidate| tempfile::tempdir_in(candidate).ok())
+        .expect("find a writable parent outside the process temp directory");
+    assert!(!root.path().starts_with(&system_temp));
+    root
+}
+
+fn stage_markers(name: &str) -> Vec<PathBuf> {
+    let prefix = format!("tuning-campaign-support-stage-{name}-");
+    fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&prefix)
+        })
+        .collect()
+}
+
 const STAND_IN_DECLARATION: &str =
     "{\"schema\":\"tuning-campaign-declaration-v1\",\"issue\":\"0badbeef\"}";
 
 #[test]
 fn external_scratch_stage_keeps_its_marker_until_drop() {
-    let parent = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = external_test_root();
+    let parent = tempfile::tempdir_in(root.path()).unwrap();
+    assert!(!parent.path().starts_with(std::env::temp_dir()));
     let name = parent.path().file_name().unwrap().to_str().unwrap();
-    let marker = std::env::temp_dir().join(format!("tuning-campaign-support-stage-{name}"));
 
     let stage = ScratchPath::create(parent.path(), name);
     let path = stage.to_path_buf();
     assert!(path.is_dir());
-    assert!(marker.is_dir());
+    let markers = stage_markers(name);
+    assert_eq!(markers.len(), 1);
+    assert!(markers[0].is_dir());
 
     drop(stage);
     assert!(!path.try_exists().unwrap());
-    assert!(!marker.try_exists().unwrap());
+    assert!(stage_markers(name).is_empty());
+}
+
+#[test]
+fn same_named_external_scratch_stages_have_distinct_markers() {
+    let root = external_test_root();
+    let first_parent = tempfile::tempdir_in(root.path()).unwrap();
+    let second_parent = tempfile::tempdir_in(root.path()).unwrap();
+    assert_ne!(first_parent.path(), second_parent.path());
+    assert!(!first_parent.path().starts_with(std::env::temp_dir()));
+    assert!(!second_parent.path().starts_with(std::env::temp_dir()));
+
+    let name = format!("same-basename-{}", std::process::id());
+    let first = ScratchPath::create(first_parent.path(), &name);
+    let second = ScratchPath::create(second_parent.path(), &name);
+    assert!(first.is_dir());
+    assert!(second.is_dir());
+    assert_ne!(first.path(), second.path());
+    assert_eq!(stage_markers(&name).len(), 2);
+
+    drop(first);
+    drop(second);
+    assert!(stage_markers(&name).is_empty());
 }
 
 #[test]
