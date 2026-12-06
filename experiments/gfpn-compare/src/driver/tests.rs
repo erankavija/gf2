@@ -776,6 +776,37 @@ fn bounded_kills_a_descendant_that_outlives_its_parent() {
 }
 
 #[test]
+fn bounded_stops_a_command_that_closes_its_output_early() {
+    let h = Harness::for_field(Operation::Gemm, Field::F65521D2);
+    let cpus = h.cpus.affinity(Budget::OneCore);
+    let command = [
+        "sh".to_owned(),
+        "-c".to_owned(),
+        "exec >&- 2>&-; exec sleep 1000".to_owned(),
+    ];
+    for off_grid in [false, true] {
+        let end = Instant::now() + Duration::from_millis(200);
+        let deadline = if off_grid {
+            ChildDeadline::OffGridCheck(end)
+        } else {
+            ChildDeadline::Wall(end)
+        };
+        let error = bounded(&command, &cpus, deadline).unwrap_err();
+        if off_grid {
+            assert!(
+                matches!(
+                    error.downcast_ref::<CheckTimeout>(),
+                    Some(CheckTimeout::Running | CheckTimeout::BeforeLaunch)
+                ),
+                "{error}"
+            );
+        } else {
+            assert_eq!(error.to_string(), "deadline exceeded");
+        }
+    }
+}
+
+#[test]
 fn off_grid_timing_prunes_checks_beyond_twice_the_fastest() {
     let mut h = Harness::for_field(Operation::Gemm, Field::F65521D2);
     let arms = vec![

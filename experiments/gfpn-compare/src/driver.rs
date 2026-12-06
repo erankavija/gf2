@@ -627,10 +627,12 @@ fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Ou
         .stderr(Stdio::piped())
         .spawn()?;
     let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
-    // The unreaped leader keeps the group id valid until the watchdog is joined.
+    // The watchdog stays armed until the leader is reaped, so a command that closes
+    // its output pipes early still meets its deadline. Reaping happens only after
+    // both pipes reach EOF, so the group id stays valid while any member holds them.
     let group = format!("-{}", child.id());
     let (stop, stopped) = mpsc::channel::<()>();
-    let (killed, stdout, stderr) = thread::scope(|scope| {
+    let (killed, status, stdout, stderr) = thread::scope(|scope| {
         let watchdog = scope.spawn(move || {
             end.is_some_and(|end| {
                 let remaining = end.saturating_duration_since(Instant::now());
@@ -644,12 +646,13 @@ fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Ou
         let errors = scope.spawn(move || read_all(stderr.as_mut()));
         let output = read_all(stdout.as_mut());
         let errors = errors.join();
+        let status = child.wait();
         drop(stop);
-        (watchdog.join(), output, errors)
+        (watchdog.join(), status, output, errors)
     });
     let killed = killed.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     let output = Output {
-        status: child.wait()?,
+        status: status?,
         stdout: stdout?,
         stderr: stderr.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
     };
