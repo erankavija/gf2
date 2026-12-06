@@ -49,7 +49,7 @@ pub mod prefetch;
 #[cfg(test)]
 mod prime_batch_tests;
 pub mod shift_funnel;
-pub mod table_rows;
+mod table_rows;
 pub mod transpose;
 
 pub use clmul_scalar::clmul_u64_scalar;
