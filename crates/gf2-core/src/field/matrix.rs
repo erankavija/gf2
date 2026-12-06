@@ -183,6 +183,26 @@ impl<F: FiniteField> FieldMatrix<F> {
         Self { rows, cols, data }
     }
 
+    /// Takes `data` as the row-major storage of a `rows × cols` matrix,
+    /// entry `(r, c)` at index `r * cols + c`, without copying.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `data.len() != rows * cols`.
+    pub fn from_row_major(rows: usize, cols: usize, data: FieldVec<F>) -> Self {
+        assert_eq!(
+            Some(data.len()),
+            rows.checked_mul(cols),
+            "FieldMatrix::from_row_major: data length does not match shape ({rows}, {cols})"
+        );
+        Self { rows, cols, data }
+    }
+
+    /// Returns the row-major storage, the inverse of [`Self::from_row_major`].
+    pub fn into_row_major(self) -> FieldVec<F> {
+        self.data
+    }
+
     /// Builds a matrix from a pre-sized payload. The caller guarantees
     /// `data.len() == rows * cols`, or an empty `data` when either dimension
     /// is zero; debug builds assert it.

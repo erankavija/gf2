@@ -160,6 +160,45 @@ impl BitVec {
         bv
     }
 
+    /// Packs one bit per `bool`, bit `i` set when `bits[i]` is `true`.
+    ///
+    /// # Complexity
+    ///
+    /// One pass that assembles each 64-bit word before storing it.
+    pub fn from_bools(bits: &[bool]) -> Self {
+        Self::pack_words(bits, |bit| bit)
+    }
+
+    /// Packs one bit per byte, bit `i` set when `bits[i]` is nonzero, the
+    /// form of hard decisions held one per byte.
+    ///
+    /// # Complexity
+    ///
+    /// One pass that assembles each 64-bit word before storing it.
+    pub fn from_bit_bytes(bits: &[u8]) -> Self {
+        Self::pack_words(bits, |bit| bit != 0)
+    }
+
+    fn pack_words<T: Copy>(bits: &[T], is_one: impl Fn(T) -> bool) -> Self {
+        let pack = |chunk: &[T]| {
+            chunk
+                .iter()
+                .enumerate()
+                .fold(0u64, |word, (j, &bit)| word | (u64::from(is_one(bit)) << j))
+        };
+        let (words, tail) = bits.as_chunks::<64>();
+        let mut data = Vec::with_capacity(bits.len().div_ceil(64));
+        data.extend(words.iter().map(|word| pack(word)));
+        if !tail.is_empty() {
+            data.push(pack(tail));
+        }
+        Self {
+            data,
+            len_bits: bits.len(),
+            rank_select_index: Mutex::new(None),
+        }
+    }
+
     /// Underlying word storage.
     #[inline]
     pub fn words(&self) -> &[u64] {
@@ -1160,6 +1199,46 @@ impl fmt::Display for BitVec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_bit_construction_matches_push_bit_at_the_word_boundaries() {
+        const BYTES: [u8; 7] = [0, 1, 0xff, 0, 2, 0x80, 1];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for len in [0usize, 1, 63, 64, 65, 127, 128, 129, 200] {
+            // A seeded position-dependent pattern, so a misplaced bit shows.
+            let bytes: Vec<u8> = (0..len)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    BYTES[(state >> 33) as usize % BYTES.len()]
+                })
+                .collect();
+            let bools: Vec<bool> = bytes.iter().map(|&b| b != 0).collect();
+            let mut expected = BitVec::new();
+            for &bit in &bools {
+                expected.push_bit(bit);
+            }
+            let from_bools = BitVec::from_bools(&bools);
+            let from_bytes = BitVec::from_bit_bytes(&bytes);
+            for (name, built) in [("from_bools", &from_bools), ("from_bit_bytes", &from_bytes)] {
+                assert_eq!(built.len(), len, "{name}, len {len}");
+                assert_eq!(built.words().len(), len.div_ceil(64), "{name}, len {len}");
+                for (i, &bit) in bools.iter().enumerate() {
+                    assert_eq!(built.get(i), bit, "{name}, len {len}, bit {i}");
+                }
+                if len % 64 != 0 {
+                    let tail = built.words()[len / 64] >> (len % 64);
+                    assert_eq!(tail, 0, "{name}, len {len}: tail padding");
+                }
+                assert_eq!(*built, expected, "{name}, len {len}");
+            }
+            if len >= 2 {
+                assert!(bools.contains(&true) && bools.contains(&false), "len {len}");
+            }
+        }
+        assert_eq!(BitVec::from_bools(&[true; 65]), BitVec::ones(65));
+    }
 
     #[test]
     fn write_bits_matches_bit_serial_writes_at_the_word_boundaries() {

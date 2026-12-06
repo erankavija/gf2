@@ -81,7 +81,11 @@ products read the split tables of the byte-region kernels, and its axpy and
 dense product run those kernels on the element storage itself, through the
 byte views of
 [`gf256_bytes.rs`](../../crates/gf2-core/src/gf2m/gf256_bytes.rs), the one
-module of `gf2-core` that contains `unsafe`. A `Gf2mWide<1, Cfg>` element of
+module of `gf2-core` that contains `unsafe`. Its public views, the slice
+views `Gf256::from_byte_slice` and `Gf256::as_byte_slice` with their mutable
+forms and the `Vec` views `Gf256::from_byte_vec` and `Gf256::into_byte_vec`,
+let a caller's byte buffer serve as element storage without a copy, including
+as the row-major storage `FieldMatrix::from_row_major` takes. A `Gf2mWide<1, Cfg>` element of
 the same field takes 8 bytes and a `Gf2mElement` 16, so the generic API over them moves 8 and 16 times the
 memory per element and its region operations make one table lookup per
 element instead of running the byte kernel.

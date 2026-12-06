@@ -3,9 +3,15 @@
 
 #![allow(dead_code)]
 
+mod f32_view;
+
 /// Log-likelihood ratio as `f32`: positive favours bit 0, negative bit 1,
 /// and the magnitude is the confidence.
+///
+/// It has the layout of `f32`; [`Llr::from_f32_slice`] views an `f32` buffer
+/// as LLRs without a copy.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(transparent)]
 pub struct Llr(f32);
 
 /// Deterministic index orders for a slice of reliability magnitudes.
@@ -332,6 +338,56 @@ impl Llr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_f32_views_alias_the_caller_buffer() {
+        let mut values = vec![1.5f32, -0.0, f32::INFINITY, -2.25, f32::NAN];
+        let address = values.as_ptr();
+        let llrs = Llr::from_f32_slice(&values);
+        assert_eq!(llrs.as_ptr().cast::<f32>(), address);
+        for (llr, value) in llrs.iter().zip(&values) {
+            assert_eq!(llr.value().to_bits(), value.to_bits());
+        }
+
+        let llrs = Llr::from_f32_slice_mut(&mut values);
+        llrs[1] = Llr::new(-7.0);
+        assert_eq!(values[1], -7.0);
+        assert!(Llr::from_f32_slice(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_decoder_fed_through_the_view_matches_a_copied_buffer() {
+        use crate::ldpc::{LdpcCode, LdpcDecoder};
+        use crate::traits::{IterativeSoftDecoder, SoftDecoder};
+        use crate::CodeRate;
+
+        let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
+        let mut state = 7u64;
+        let channel: Vec<f32> = (0..code.n())
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                // Mostly reliable zeros with a sprinkling of wrong signs.
+                ((state >> 40) as f32 / (1u64 << 24) as f32) * 4.0 - 0.6
+            })
+            .collect();
+        let copied: Vec<Llr> = channel.iter().map(|&v| Llr::new(v)).collect();
+        let viewed = Llr::from_f32_slice(&channel);
+
+        let decoder = LdpcDecoder::new(code.clone());
+        assert_eq!(
+            decoder.decode_soft_with_result(viewed),
+            decoder.decode_soft_with_result(&copied)
+        );
+        let mut through_view = LdpcDecoder::new(code.clone());
+        let mut through_copy = LdpcDecoder::new(code);
+        assert_eq!(
+            through_view.decode_iterative(viewed, 3),
+            through_copy.decode_iterative(&copied, 3)
+        );
+        assert_eq!(through_view.posterior_llrs(), through_copy.posterior_llrs());
+    }
 
     #[test]
     fn test_new_llr() {
