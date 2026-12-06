@@ -623,6 +623,21 @@ impl BitMatrix {
         &self.data[start..start + row_count * self.stride_words]
     }
 
+    /// Returns the `row_count` rows from `row_start` as one mutable slice in
+    /// row-major (`stride_words`-strided) layout.
+    #[inline]
+    pub(crate) fn row_words_block_mut(&mut self, row_start: usize, row_count: usize) -> &mut [u64] {
+        assert!(
+            row_start <= self.rows && row_count <= self.rows - row_start,
+            "row block {}..{} out of bounds (rows={})",
+            row_start,
+            row_start + row_count,
+            self.rows
+        );
+        let start = row_start * self.stride_words;
+        &mut self.data[start..start + row_count * self.stride_words]
+    }
+
     /// Extracts a row as a BitVec.
     ///
     /// # Panics

@@ -74,7 +74,7 @@ pub(crate) fn default_block_size(cols: usize) -> usize {
 /// A table holds the combinations of up to `table_bits` pivot rows. Ascending
 /// elimination can fuse several tables, each covering `table_bits` consecutive
 /// columns. A stripe fits in `table_bytes`, one 64-column window and the eight
-/// sources of a multi-source XOR pass. A budget below two tables, and every
+/// tables of one row update. A budget below two tables, and every
 /// other column order, gives one table per stripe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableSchedule {
@@ -264,7 +264,8 @@ pub(super) fn ascending_elimination(
         return blocked_elimination::<true>(work, cols, |i| i, bits, record_swap);
     }
     let rows = work.rows();
-    let xor_sources = crate::kernels::ops::resolve_xor_sources(work.stride_words());
+    let stride = work.stride_words();
+    let xor_table_rows = crate::kernels::ops::resolve_xor_table_rows(stride);
     let mut tables = Vec::new();
     let mut pivots = Vec::new();
     let mut next = 0;
@@ -272,7 +273,7 @@ pub(super) fn ascending_elimination(
         let start = pivots.len();
         let lo = next;
         let first_word = lo / 64;
-        let suffix = work.stride_words() - first_word;
+        let suffix = stride - first_word;
         let capacity = bits * schedule.tables(suffix);
         let end = cols.min(lo.saturating_add(capacity));
         while pivots.len() < rows && next < end {
@@ -283,7 +284,6 @@ pub(super) fn ascending_elimination(
         if !stripe.is_empty() {
             let entries = 1usize << bits;
             let groups = (next - lo).div_ceil(bits);
-            let mask = entries - 1;
             tables.resize((groups << bits) * suffix, 0);
             for table in tables.chunks_exact_mut(entries * suffix) {
                 table[..suffix].fill(0);
@@ -296,26 +296,15 @@ pub(super) fn ascending_elimination(
                 let table = &mut tables[group * entries * suffix..][..entries * suffix];
                 extend_table(table, pos % bits, &work.row_words(row)[first_word..]);
             }
-            let mut sources: [&[u64]; FUSED_SOURCES] = [&[]; FUSED_SOURCES];
-            for row in (0..start).chain(stripe.end..rows) {
-                if let Some(ahead) = work
-                    .row_words(rows.min(row + PREFETCH_ROWS) - 1)
-                    .get(first_word)
-                {
-                    gf2_kernels_simd::prefetch_read_l1(core::ptr::from_ref(ahead).cast());
-                }
-                let mut pattern = window(work.row_words(row), lo) & pivot_mask;
-                if pattern == 0 {
-                    continue;
-                }
-                for (group, slot) in sources[..groups].iter_mut().enumerate() {
-                    let idx = pattern as usize & mask;
-                    *slot = &tables[((group << bits) | idx) * suffix..][..suffix];
-                    pattern >>= bits;
-                }
-                xor_sources(
-                    &mut work.row_words_mut(row)[first_word..],
-                    &sources[..groups],
+            for block in [0..start, stripe.end..rows] {
+                xor_table_rows(
+                    work.row_words_block_mut(block.start, block.len()),
+                    stride,
+                    lo,
+                    pivot_mask,
+                    &tables,
+                    bits,
+                    groups,
                 );
             }
         }
@@ -338,16 +327,6 @@ fn extend_table(table: &mut [u64], bit: usize, pivot: &[u64]) {
         for i in 0..words {
             dst[i] = prev[i] ^ pivot[i];
         }
-    }
-}
-
-/// The 64 bits of a row starting at column `lo`, zero past the row's end.
-fn window(words: &[u64], lo: usize) -> u64 {
-    let (word, shift) = (lo / 64, lo % 64);
-    let low = words[word] >> shift;
-    match words.get(word + 1) {
-        Some(&high) if shift != 0 => low | high << (64 - shift),
-        _ => low,
     }
 }
 
@@ -408,12 +387,9 @@ pub(super) fn find_block_pivot_with<const ASCENDING: bool>(
     None
 }
 
-/// Table rows one pass of the multi-source XOR reads.
+/// Tables one stripe update reads, the bound of
+/// [`gf2_kernels_simd::XorTableRowsFn`].
 const FUSED_SOURCES: usize = 8;
-
-/// How far ahead of its update a row's first word is prefetched, so that a
-/// matrix beyond L2 arrives while earlier rows are updated.
-const PREFETCH_ROWS: usize = 4;
 
 /// Clears the pivot columns from every row outside the pivot stripe.
 #[inline(always)]

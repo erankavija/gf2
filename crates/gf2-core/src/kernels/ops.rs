@@ -77,6 +77,25 @@ pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
     }
 }
 
+/// Returns the equal-width table update of the fused elimination stripe for
+/// `word_len`-word rows: the detected SIMD `LogicalFns::xor_table_rows_fn`
+/// under the backend selection of [`resolve_xor_inplace`], otherwise
+/// [`gf2_kernels_simd::xor_table_rows_scalar`]. Their contract is
+/// [`gf2_kernels_simd::XorTableRowsFn`].
+#[inline]
+pub fn resolve_xor_table_rows(word_len: usize) -> gf2_kernels_simd::XorTableRowsFn {
+    use crate::kernels::backend::select_backend_for_size;
+    use gf2_kernels_simd::xor_table_rows_scalar;
+
+    match select_backend_for_size(word_len) {
+        #[cfg(feature = "simd")]
+        crate::kernels::backend::SelectedBackend::Simd => crate::simd::maybe_simd()
+            .map(|backend| backend.xor_table_rows_fn)
+            .unwrap_or(xor_table_rows_scalar),
+        crate::kernels::backend::SelectedBackend::Scalar => xor_table_rows_scalar,
+    }
+}
+
 /// Performs bitwise XOR: dst\[i\] ^= src\[i\] for all i.
 ///
 /// # Panics
