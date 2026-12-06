@@ -575,7 +575,7 @@ thread_local! {
 /// calls reuse the large temporaries of every kept part. Elimination drops
 /// heap-owning cells before keeping their backing arrays. Returned outputs
 /// belong to the caller. Each packed-power table lookup of an extension field
-/// keeps that table as a part of its own, charged at the table's bytes, so
+/// keeps that table as a part of its own, charged at its whole allocation, so
 /// later calls on the field reuse it while it stays within `B`.
 ///
 /// With last-level cache size `C`, a thread in a Rayon pool of width `W`
@@ -2983,6 +2983,42 @@ mod tests {
     use crate::field::FieldPoly;
     use crate::gfp::Fp;
     use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
+
+    #[test]
+    fn a_retained_table_is_charged_its_whole_allocation() {
+        use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers};
+        use crate::field::PresentationCoordinates as _;
+        use crate::gfpn::QuotientField;
+        use std::sync::Arc;
+        // x² + x + 3 over GF(7): q = 49, a base-prime modulus of three words.
+        let modulus = FieldPoly::new([3, 1, 1].map(Fp::<7>::new).to_vec());
+        let one = QuotientField::new(Fp::new(0), modulus)
+            .unwrap()
+            .indeterminate()
+            .one_like();
+        let table = with_coordinates!(coordinates(&one).unwrap(), |codec| codec.tables()).unwrap();
+        let (q, counters) = (49, 2 * size_of::<usize>());
+        let footprint = size_of::<StoredPart<Option<Arc<PackedPowers>>>>()
+            + counters
+            + size_of::<PackedPowers>()
+            + q * size_of::<u16>()
+            + 2 * (q - 1) * size_of::<u64>()
+            + one
+                .presentation_coordinates()
+                .unwrap()
+                .field_id()
+                .heap_bytes();
+        for (bound, kept) in [(footprint - 1, false), (footprint, true)] {
+            release_thread_scratch();
+            with_retained_panels(bound, |held: &mut Option<Arc<PackedPowers>>| {
+                *held = Some(Arc::clone(&table));
+            });
+            assert_eq!(
+                retained_thread_scratch_bytes(),
+                if kept { footprint } else { 0 }
+            );
+        }
+    }
 
     /// $p_{62} = 2^{62} - 57$, stored in Montgomery form.
     const P62: u64 = 4_611_686_018_427_387_847;

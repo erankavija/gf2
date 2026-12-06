@@ -333,7 +333,14 @@ pub(super) use with_coordinates;
 #[cfg(not(verify_lean))]
 impl crate::field::panel_gemm::RetainedWorkspace for Option<Arc<PackedPowers>> {
     fn idle_buffer_bytes(&mut self) -> usize {
-        self.as_ref().map_or(0, |tables| tables.table_bytes())
+        self.as_ref().map_or(0, |tables| {
+            // The `Arc` allocation holds two counters beside the table.
+            2 * size_of::<usize>()
+                + size_of::<PackedPowers>()
+                + tables.logs.capacity() * size_of::<u16>()
+                + tables.powers.capacity() * size_of::<u64>()
+                + tables.id.heap_bytes()
+        })
     }
 }
 
