@@ -2,6 +2,16 @@
 
 use gf2_core::{BitMatrix, BitVec};
 
+/// Bit-serial oracle: bit j of x·A is the parity of x_i·A_ij over i.
+fn naive_transpose_product(m: &BitMatrix, x: &BitVec) -> BitVec {
+    let mut y = BitVec::zeros(m.cols());
+    for j in 0..m.cols() {
+        let bit = (0..m.rows()).fold(false, |acc, i| acc ^ (x.get(i) & m.get(i, j)));
+        y.set(j, bit);
+    }
+    y
+}
+
 #[cfg(test)]
 mod matvec_tests {
     use super::*;
@@ -339,6 +349,81 @@ mod matvec_transpose_tests {
         assert_eq!(y1.len(), 3);
         assert_eq!(y2.len(), 5);
     }
+
+    /// Deterministic bit pattern: zero, all-one, alternating, or hashed.
+    fn pattern_bit(pattern: u64, i: usize, j: usize) -> bool {
+        match pattern {
+            0 => false,
+            1 => true,
+            2 => (i + j) % 2 == 1,
+            _ => {
+                let mut h =
+                    (i as u64) << 32 ^ j as u64 ^ pattern.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                h = (h ^ (h >> 31)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                (h ^ (h >> 29)) & 1 == 1
+            }
+        }
+    }
+
+    #[test]
+    fn test_matvec_transpose_into_matches_bit_serial_at_word_boundaries() {
+        // 511..513 columns move the output join across a 512-bit chunk.
+        let sizes = [0usize, 1, 63, 64, 65];
+        let col_sizes = [0usize, 1, 63, 64, 65, 511, 512, 513];
+        for &rows in &sizes {
+            for &cols in &col_sizes {
+                for m_pattern in 0..5u64 {
+                    let mut m = BitMatrix::zeros(rows, cols);
+                    for i in 0..rows {
+                        for j in 0..cols {
+                            m.set(i, j, pattern_bit(m_pattern, i, j));
+                        }
+                    }
+                    for x_pattern in 0..5u64 {
+                        let mut x = BitVec::zeros(rows);
+                        for i in 0..rows {
+                            x.set(i, pattern_bit(x_pattern, i, 1));
+                        }
+                        let expected = naive_transpose_product(&m, &x);
+
+                        let allocated = m.matvec_transpose(&x);
+                        assert_eq!(allocated.words(), expected.words());
+
+                        let mut y = BitVec::ones(cols);
+                        if cols > 0 {
+                            let _ = y.rank(cols - 1);
+                        }
+                        m.matvec_transpose_into(&x, &mut y);
+                        assert_eq!(y.len(), cols);
+                        assert_eq!(
+                            y.words(),
+                            expected.words(),
+                            "{rows}x{cols} m{m_pattern} x{x_pattern}"
+                        );
+                        if cols > 0 {
+                            assert_eq!(y.rank(cols - 1), expected.count_ones());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "output BitVec length must equal cols")]
+    fn test_matvec_transpose_into_wrong_output_size() {
+        let m = BitMatrix::zeros(3, 4);
+        let mut y = BitVec::zeros(5);
+        m.matvec_transpose_into(&BitVec::zeros(3), &mut y);
+    }
+
+    #[test]
+    #[should_panic(expected = "input BitVec length must equal rows")]
+    fn test_matvec_transpose_into_wrong_input_size() {
+        let m = BitMatrix::zeros(3, 4);
+        let mut y = BitVec::zeros(4);
+        m.matvec_transpose_into(&BitVec::zeros(2), &mut y);
+    }
 }
 
 #[cfg(all(test, feature = "rand"))]
@@ -431,6 +516,21 @@ mod property_tests {
             for i in 0..y_dense.len() {
                 prop_assert_eq!(y_dense.get(i), y_sparse.get(i));
             }
+        }
+
+        #[test]
+        fn matvec_transpose_into_matches_bit_serial_random(
+            rows in prop::sample::select(vec![0usize, 1, 63, 64, 65, 130]),
+            cols in prop::sample::select(vec![0usize, 1, 63, 64, 65, 511, 512, 513]),
+            seed in any::<u64>()
+        ) {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let m = BitMatrix::random(rows, cols, &mut rng);
+            let x = BitVec::random_seeded(rows, rng.gen());
+            let expected = naive_transpose_product(&m, &x);
+            let mut y = BitVec::ones(cols);
+            m.matvec_transpose_into(&x, &mut y);
+            prop_assert_eq!(y.words(), expected.words());
         }
 
         #[test]

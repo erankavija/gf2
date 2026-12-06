@@ -1301,7 +1301,9 @@ impl BitMatrix {
 
     /// Compute matrix-vector product with transpose: y = A^T × x over GF(2).
     ///
-    /// For an m×n matrix A and an m-bit `x`, returns the n-bit vector y.
+    /// For an m×n matrix A and an m-bit `x`, returns the n-bit vector y, the
+    /// row vector `x` times A. [`Self::matvec_transpose_into`] writes into a
+    /// caller buffer.
     ///
     /// # Panics
     ///
@@ -1309,34 +1311,49 @@ impl BitMatrix {
     ///
     /// # Complexity
     ///
-    /// O(rows × stride_words) word operations.
+    /// O(weight(x) × stride_words) word operations.
     pub fn matvec_transpose(&self, x: &crate::BitVec) -> crate::BitVec {
-        assert_eq!(x.len(), self.rows, "input BitVec length must equal rows");
-
-        let mut y = crate::BitVec::with_capacity(self.cols);
-
-        for word_idx in 0..self.stride_words {
-            let col_start = word_idx * 64;
-            let col_end = (col_start + 64).min(self.cols);
-            let mut block_result = 0u64;
-
-            for r in 0..self.rows {
-                if !x.get(r) {
-                    continue;
-                }
-
-                let row_offset = r * self.stride_words;
-                let word = self.data[row_offset + word_idx];
-                block_result ^= word;
-            }
-            let num_cols_in_block = col_end - col_start;
-            for bit_idx in 0..num_cols_in_block {
-                let bit = (block_result & (1u64 << bit_idx)) != 0;
-                y.push_bit(bit);
-            }
-        }
-
+        let mut y = crate::BitVec::zeros(self.cols);
+        self.matvec_transpose_into(x, &mut y);
         y
+    }
+
+    /// Overwrites `y` with A^T × x over GF(2), the row vector `x` times A,
+    /// without allocating: the XOR of the rows of A selected by the set bits
+    /// of `x`, as when encoding a message with a generator matrix.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x.len() != self.rows()` or `y.len() != self.cols()`.
+    ///
+    /// # Complexity
+    ///
+    /// O(weight(x) × stride_words) word operations and one packed write per
+    /// 512 output bits.
+    pub fn matvec_transpose_into(&self, x: &crate::BitVec, y: &mut crate::BitVec) {
+        assert_eq!(x.len(), self.rows, "input BitVec length must equal rows");
+        assert_eq!(y.len(), self.cols, "output BitVec length must equal cols");
+
+        // One 64-byte cache line of each selected row per pass over `x`.
+        const CHUNK_WORDS: usize = 8;
+        let stride = self.stride_words;
+        for first in (0..stride).step_by(CHUNK_WORDS) {
+            let width = CHUNK_WORDS.min(stride - first);
+            let mut acc = [0u64; CHUNK_WORDS];
+            for (block, &selected) in x.words().iter().enumerate() {
+                let mut bits = selected;
+                while bits != 0 {
+                    let row = 64 * block + bits.trailing_zeros() as usize;
+                    let start = row * stride + first;
+                    for (a, &w) in acc.iter_mut().zip(&self.data[start..start + width]) {
+                        *a ^= w;
+                    }
+                    bits &= bits - 1;
+                }
+            }
+            let offset = 64 * first;
+            y.write_bits(offset, &acc, (self.cols - offset).min(64 * CHUNK_WORDS));
+        }
     }
 }
 

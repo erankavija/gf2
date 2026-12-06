@@ -226,7 +226,7 @@ impl block::BlockEncoder for LinearBlockCode {
     ///
     /// # Complexity
     ///
-    /// O(k · n / 64) word operations and `n` bit writes.
+    /// O(weight(message) · n / 64) word operations.
     fn encode_into(
         &self,
         message: &Self::Symbols,
@@ -245,19 +245,7 @@ impl block::BlockEncoder for LinearBlockCode {
             });
         }
 
-        for word in 0..self.n.div_ceil(64) {
-            let mut accumulator = 0u64;
-            for row in 0..self.k {
-                if message.get(row) {
-                    accumulator ^= self.g.row_words(row)[word];
-                }
-            }
-
-            let base = word * 64;
-            for offset in 0..(self.n - base).min(64) {
-                codeword.set(base + offset, (accumulator >> offset) & 1 == 1);
-            }
-        }
+        self.g.matvec_transpose_into(message, codeword);
         Ok(())
     }
 }

@@ -302,6 +302,46 @@ fn test_word_boundary_handling() {
 }
 
 #[test]
+fn test_encode_into_matches_bit_serial_product_at_word_boundaries() {
+    use gf2_coding::traits::block::BlockEncoder as _;
+    use gf2_core::BitMatrix;
+
+    let sizes = [0usize, 1, 63, 64, 65];
+    for &k in &sizes {
+        for &n in &sizes {
+            let mut g = BitMatrix::zeros(k, n);
+            for i in 0..k {
+                for j in 0..n {
+                    g.set(i, j, (i * 7 + j * 3) % 5 < 2);
+                }
+            }
+            let code = LinearBlockCode::new_systematic(g.clone(), None);
+            for pattern in 0..3 {
+                let mut message = BitVec::zeros(k);
+                for i in 0..k {
+                    message.set(i, pattern == 1 || (pattern == 2 && i % 3 != 1));
+                }
+                let mut expected = BitVec::zeros(n);
+                for j in 0..n {
+                    let bit = (0..k).fold(false, |acc, i| acc ^ (message.get(i) & g.get(i, j)));
+                    expected.set(j, bit);
+                }
+
+                let mut codeword = BitVec::ones(n);
+                if n > 0 {
+                    let _ = codeword.rank(n - 1);
+                }
+                code.encode_into(&message, &mut codeword).unwrap();
+                assert_eq!(codeword.words(), expected.words(), "k={k} n={n} p{pattern}");
+                if n > 0 {
+                    assert_eq!(codeword.rank(n - 1), expected.count_ones());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn test_batch_encoding() {
     let code = LinearBlockCode::hamming(3);
 
