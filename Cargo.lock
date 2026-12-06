@@ -592,6 +592,7 @@ dependencies = [
  "proptest",
  "rand 0.8.5",
  "rayon",
+ "rustix",
  "serde",
  "serde_json",
  "serial_test",
@@ -1731,6 +1732,7 @@ dependencies = [
 name = "tuning-campaign-support"
 version = "0.1.0"
 dependencies = [
+ "gf2-core",
  "gf2-stats",
  "rustix",
  "serde",

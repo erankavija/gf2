@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+gf2-core = { path = "../../../crates/gf2-core", default-features = false, features = ["test-scratch"], optional = true }
 gf2-stats = { path = "../../../crates/gf2-stats" }
 serde = { workspace = true }
 # `float_roundtrip`: journal records, checkpoint units and receipts are
@@ -17,7 +18,7 @@ rustix = { version = "1.1", features = ["process", "thread"] }
 tempfile = { version = "3", optional = true }
 
 [features]
-test-support = ["dep:tempfile"]
+test-support = ["dep:tempfile", "dep:gf2-core"]
 
 [dev-dependencies]
 tuning-campaign-support = { path = ".", features = ["test-support"] }

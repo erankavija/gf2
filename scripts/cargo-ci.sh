@@ -118,6 +118,9 @@ scratch_fixtures() {
     \( -name 'gf2-*' -o -name 'gf2sim-*' -o -name 'tuning-campaign-support-*' \
        -o -name 'campaign-*' -o -name 'session-publication-*' \
        -o -name 'active-log-repair-*' \) 2>/dev/null
+  if [ -d "$SCRATCH/.gf2-scratch-$(id -u)" ]; then
+    find "$SCRATCH/.gf2-scratch-$(id -u)" -mindepth 2 -maxdepth 2 -type d
+  fi
 }
 
 # The light tier's steps. Every other step runs under `--all` only.

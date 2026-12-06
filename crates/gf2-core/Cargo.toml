@@ -29,6 +29,9 @@ proptest = { workspace = true, optional = true }
 num-bigint = { workspace = true, optional = true }
 tempfile = { version = "3", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process"], optional = true }
+
 [dev-dependencies]
 tuning-campaign-support = { workspace = true }
 # Per-thread counting allocator of the allocation-witness tests.
@@ -73,7 +76,9 @@ tuning-profile = ["dep:serde", "dep:serde_json", "dep:sha2"]
 # Exposes the canonical field axiom test harness (`field::axiom_tests`) to
 # integration tests, benchmarks, and downstream crates. Off by default; gets
 # auto-enabled under `cargo test` via the self-dev-dependency above.
-test-support = ["rand", "dep:proptest", "dep:tempfile", "dep:num-bigint"]
+test-support = ["rand", "dep:proptest", "test-scratch", "dep:num-bigint"]
+# Scratch alone is shared with the tuning tools.
+test-scratch = ["dep:tempfile", "dep:rustix"]
 
 [[example]]
 name = "compare_elimination"
