@@ -5,8 +5,6 @@
 use crate::kernels::ops::{resolve_xor_inplace, XorInplaceFn};
 use crate::matrix::BitMatrix;
 use crate::tuning::M4rmSelectors;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 /// Column-word tile width of the Gray-table builder; each tile keeps its own
 /// running accumulator, which gives independent XOR chains.
@@ -94,11 +92,11 @@ pub enum M4rmTableBand {
     Wide,
 }
 
-/// Test-only observation of the effective M4RM C-update selected by [`multiply`].
+/// Test-only observation of the effective M4RM C-update selected by
+/// [`multiply`].
 ///
-/// The observation is process-wide, so it attributes one multiplication in a
-/// single-threaded process. [`None`](Self::None) means no row-wise
-/// or register-tiled panel update has been selected since
+/// The observation belongs to the calling thread. [`None`](Self::None) means
+/// no row-wise or register-tiled panel update has been selected since
 /// [`reset_m4rm_tiled_effective_observation`].
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,38 +110,33 @@ pub enum M4rmTiledEffectiveObservation {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static M4RM_TILED_EFFECTIVE_OBSERVATION: AtomicU8 = AtomicU8::new(0);
+std::thread_local! {
+    static M4RM_TILED_EFFECTIVE_OBSERVATION: std::cell::Cell<M4rmTiledEffectiveObservation> =
+        const { std::cell::Cell::new(M4rmTiledEffectiveObservation::None) };
+    static M4RM_EFFECTIVE_SCHEDULE_OBSERVATION: std::cell::Cell<M4rmEffectiveScheduleObservation> =
+        const { std::cell::Cell::new(M4rmEffectiveScheduleObservation::None) };
+}
 
 #[cfg(any(test, feature = "test-support"))]
 fn record_m4rm_tiled_effective_observation(observation: M4rmTiledEffectiveObservation) {
-    let encoded = match observation {
-        M4rmTiledEffectiveObservation::None => 0,
-        M4rmTiledEffectiveObservation::RowWise => 1,
-        M4rmTiledEffectiveObservation::RegisterTiled => 2,
-    };
-    M4RM_TILED_EFFECTIVE_OBSERVATION.store(encoded, Ordering::SeqCst);
+    M4RM_TILED_EFFECTIVE_OBSERVATION.with(|cell| cell.set(observation));
 }
 
 /// Resets the test-only effective M4RM C-update observation to `None`.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_m4rm_tiled_effective_observation() {
-    M4RM_TILED_EFFECTIVE_OBSERVATION.store(0, Ordering::SeqCst);
+    M4RM_TILED_EFFECTIVE_OBSERVATION.with(|cell| cell.set(M4rmTiledEffectiveObservation::None));
 }
 
 /// Reads the test-only effective M4RM C-update observation.
 ///
 /// Call this after exactly one [`multiply`] preceded by
-/// [`reset_m4rm_tiled_effective_observation`]. Concurrent multiplications
-/// have no attribution guarantee.
+/// [`reset_m4rm_tiled_effective_observation`]. The observation is local to the
+/// calling thread.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn m4rm_tiled_effective_observation() -> M4rmTiledEffectiveObservation {
-    match M4RM_TILED_EFFECTIVE_OBSERVATION.load(Ordering::SeqCst) {
-        0 => M4rmTiledEffectiveObservation::None,
-        1 => M4rmTiledEffectiveObservation::RowWise,
-        2 => M4rmTiledEffectiveObservation::RegisterTiled,
-        value => panic!("invalid effective M4RM C-update observation {value}"),
-    }
+    M4RM_TILED_EFFECTIVE_OBSERVATION.with(std::cell::Cell::get)
 }
 
 /// One completed production M4RM schedule, including every consumed extent.
@@ -220,44 +213,23 @@ pub enum M4rmEffectiveScheduleObservation {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static M4RM_EFFECTIVE_SCHEDULE_STATE: AtomicU8 = AtomicU8::new(0);
-#[cfg(any(test, feature = "test-support"))]
-static M4RM_EFFECTIVE_SCHEDULE_BAND: AtomicU8 = AtomicU8::new(0);
-#[cfg(any(test, feature = "test-support"))]
-static M4RM_EFFECTIVE_SCHEDULE_TABLE_BYTES: AtomicUsize = AtomicUsize::new(0);
-#[cfg(any(test, feature = "test-support"))]
-static M4RM_EFFECTIVE_SCHEDULE_PANEL_CAP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(any(test, feature = "test-support"))]
-static M4RM_EFFECTIVE_SCHEDULE_PANEL_WIDTH: AtomicUsize = AtomicUsize::new(0);
-#[cfg(any(test, feature = "test-support"))]
-static M4RM_EFFECTIVE_SCHEDULE_TILED_ADMITTED: AtomicU8 = AtomicU8::new(0);
-#[cfg(any(test, feature = "test-support"))]
-static M4RM_EFFECTIVE_SCHEDULE_C_UPDATE: AtomicU8 = AtomicU8::new(0);
-
-#[cfg(any(test, feature = "test-support"))]
 fn record_m4rm_effective_schedule(
     route: M4rmScheduleRoute,
     c_update: M4rmTiledEffectiveObservation,
 ) {
-    let band = match route.table_band {
-        M4rmTableBand::SmallN => 1,
-        M4rmTableBand::Default => 2,
-        M4rmTableBand::Mid => 3,
-        M4rmTableBand::Wide => 4,
-    };
-    let c_update = match c_update {
-        M4rmTiledEffectiveObservation::None => 0,
-        M4rmTiledEffectiveObservation::RowWise => 1,
-        M4rmTiledEffectiveObservation::RegisterTiled => 2,
-    };
-    M4RM_EFFECTIVE_SCHEDULE_BAND.store(band, Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_TABLE_BYTES.store(route.table_bytes.unwrap_or(0), Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_PANEL_CAP.store(route.panel_width_cap, Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_PANEL_WIDTH.store(route.panel_width, Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_TILED_ADMITTED
-        .store(u8::from(route.tiled_stride_admitted), Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_C_UPDATE.store(c_update, Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_STATE.store(1, Ordering::Release);
+    M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.with(|cell| {
+        cell.set(M4rmEffectiveScheduleObservation::Completed(
+            M4rmScheduleExecution {
+                tier: route.tier,
+                table_band: route.table_band,
+                table_bytes: route.table_bytes,
+                panel_width_cap: route.panel_width_cap,
+                panel_width: route.panel_width,
+                tiled_stride_admitted: route.tiled_stride_admitted,
+                c_update,
+            },
+        ));
+    });
 }
 
 /// Resets the test-only completed-schedule observation.
@@ -266,56 +238,21 @@ fn record_m4rm_effective_schedule(
 /// inherit evidence from an earlier call.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_m4rm_effective_schedule_observation() {
-    M4RM_EFFECTIVE_SCHEDULE_STATE.store(0, Ordering::Release);
-    M4RM_EFFECTIVE_SCHEDULE_BAND.store(0, Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_TABLE_BYTES.store(0, Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_PANEL_CAP.store(0, Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_PANEL_WIDTH.store(0, Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_TILED_ADMITTED.store(0, Ordering::Relaxed);
-    M4RM_EFFECTIVE_SCHEDULE_C_UPDATE.store(0, Ordering::Relaxed);
+    M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.with(|cell| {
+        cell.set(M4rmEffectiveScheduleObservation::None);
+    });
     reset_m4rm_tiled_effective_observation();
 }
 
 /// Reads the effective schedule of the most recent completed multiplication.
 ///
 /// Call this after exactly one [`multiply`] following
-/// [`reset_m4rm_effective_schedule_observation`]. Concurrent multiplications
-/// have no attribution guarantee.
+/// [`reset_m4rm_effective_schedule_observation`]. The observation is local to
+/// the calling thread.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn m4rm_effective_schedule_observation() -> M4rmEffectiveScheduleObservation {
-    match M4RM_EFFECTIVE_SCHEDULE_STATE.load(Ordering::Acquire) {
-        0 => return M4rmEffectiveScheduleObservation::None,
-        2 => return M4rmEffectiveScheduleObservation::Parity,
-        _ => {}
-    }
-    let table_band = match M4RM_EFFECTIVE_SCHEDULE_BAND.load(Ordering::Relaxed) {
-        1 => M4rmTableBand::SmallN,
-        2 => M4rmTableBand::Default,
-        3 => M4rmTableBand::Mid,
-        4 => M4rmTableBand::Wide,
-        value => panic!("invalid effective M4RM table-band observation {value}"),
-    };
-    let c_update = match M4RM_EFFECTIVE_SCHEDULE_C_UPDATE.load(Ordering::Relaxed) {
-        0 => M4rmTiledEffectiveObservation::None,
-        1 => M4rmTiledEffectiveObservation::RowWise,
-        2 => M4rmTiledEffectiveObservation::RegisterTiled,
-        value => panic!("invalid effective M4RM C-update observation {value}"),
-    };
-    M4rmEffectiveScheduleObservation::Completed(M4rmScheduleExecution {
-        tier: if table_band == M4rmTableBand::SmallN {
-            M4rmScheduleTier::SmallN
-        } else {
-            M4rmScheduleTier::Wide
-        },
-        table_band,
-        table_bytes: (table_band != M4rmTableBand::SmallN)
-            .then(|| M4RM_EFFECTIVE_SCHEDULE_TABLE_BYTES.load(Ordering::Relaxed)),
-        panel_width_cap: M4RM_EFFECTIVE_SCHEDULE_PANEL_CAP.load(Ordering::Relaxed),
-        panel_width: M4RM_EFFECTIVE_SCHEDULE_PANEL_WIDTH.load(Ordering::Relaxed),
-        tiled_stride_admitted: M4RM_EFFECTIVE_SCHEDULE_TILED_ADMITTED.load(Ordering::Relaxed) != 0,
-        c_update,
-    })
+    M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.with(std::cell::Cell::get)
 }
 
 /// The tier, Gray-code panel width, and register-tiled stride gate selected for
@@ -1030,7 +967,8 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
         #[cfg(all(test, feature = "parallel"))]
         USED_PARALLEL_ROW_STRIPS.set(false);
         #[cfg(any(test, feature = "test-support"))]
-        M4RM_EFFECTIVE_SCHEDULE_STATE.store(2, Ordering::Release);
+        M4RM_EFFECTIVE_SCHEDULE_OBSERVATION
+            .with(|cell| cell.set(M4rmEffectiveScheduleObservation::Parity));
         return result;
     }
 

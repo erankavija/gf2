@@ -28,15 +28,17 @@ pub fn permanent_chunk_len() -> usize {
     crate::tuning::active().permanent().gray_chunk_subsets()
 }
 
-/// Records the `chunk_subsets` value most recently received by
-/// [`permanent_bipedal3_parallel_with_chunk`]. Read through
-/// [`last_effective_chunk`].
 #[cfg(any(test, feature = "test-support"))]
-static LAST_EFFECTIVE_CHUNK: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+std::thread_local! {
+    /// Records the `chunk_subsets` value the calling thread most recently passed
+    /// to [`permanent_bipedal3_parallel_with_chunk`]. Read through
+    /// [`last_effective_chunk`].
+    static LAST_EFFECTIVE_CHUNK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Route-observation hook: returns the `chunk_subsets` value most recently
-/// received by [`permanent_bipedal3_parallel_with_chunk`].
+/// received by the calling thread's [`permanent_bipedal3_parallel_with_chunk`]
+/// call.
 ///
 /// Every valid chunk length produces the same permanent (`# Determinism`
 /// above), so output equality cannot show that the resolved
@@ -45,7 +47,7 @@ static LAST_EFFECTIVE_CHUNK: std::sync::atomic::AtomicUsize =
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_effective_chunk() -> usize {
-    LAST_EFFECTIVE_CHUNK.load(std::sync::atomic::Ordering::SeqCst)
+    LAST_EFFECTIVE_CHUNK.get()
 }
 
 /// Executed chunk lengths and count for one completed parallel permanent walk.
@@ -65,11 +67,13 @@ pub struct PermanentPartitionObservation {
     pub last_chunk_len: u64,
 }
 
-/// Effective production partition published by the last completed non-empty
-/// parallel permanent walk.
 #[cfg(any(test, feature = "test-support"))]
-static LAST_EFFECTIVE_PARTITION: std::sync::Mutex<Option<PermanentPartitionObservation>> =
-    std::sync::Mutex::new(None);
+std::thread_local! {
+    /// Effective production partition published by the calling thread's last
+    /// completed non-empty parallel permanent walk.
+    static LAST_EFFECTIVE_PARTITION: std::cell::Cell<Option<PermanentPartitionObservation>> =
+        const { std::cell::Cell::new(None) };
+}
 
 #[cfg(any(test, feature = "test-support"))]
 fn record_effective_partition(total_subsets: u64, chunk_subsets: usize) {
@@ -80,10 +84,7 @@ fn record_effective_partition(total_subsets: u64, chunk_subsets: usize) {
         chunk_count,
         last_chunk_len: total_subsets - (chunk_count - 1) * requested,
     };
-    *LAST_EFFECTIVE_PARTITION
-        .lock()
-        .expect("parallel permanent partition observation lock is not poisoned") =
-        Some(observation);
+    LAST_EFFECTIVE_PARTITION.set(Some(observation));
 }
 
 /// Clears the test-support observation of the effective permanent partition.
@@ -92,25 +93,20 @@ fn record_effective_partition(total_subsets: u64, chunk_subsets: usize) {
 /// requested-value observation returned by [`last_effective_chunk`].
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_last_effective_partition() {
-    *LAST_EFFECTIVE_PARTITION
-        .lock()
-        .expect("parallel permanent partition observation lock is not poisoned") = None;
+    LAST_EFFECTIVE_PARTITION.set(None);
 }
 
-/// Returns the effective partition from the last completed non-empty walk.
+/// Returns the effective partition from the calling thread's last completed
+/// non-empty walk.
 ///
 /// Call this after exactly one parallel permanent invocation whose call was
 /// preceded by [`reset_last_effective_partition`]. The observation is
 /// published once, after the production reduction completes. An empty `0 x 0`
 /// permanent performs no subset walk and therefore leaves this as `None`.
-/// Concurrent permanent invocations intentionally have no attribution
-/// guarantee.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_effective_partition() -> Option<PermanentPartitionObservation> {
-    *LAST_EFFECTIVE_PARTITION
-        .lock()
-        .expect("parallel permanent partition observation lock is not poisoned")
+    LAST_EFFECTIVE_PARTITION.get()
 }
 
 /// Compute the permanent of an `n × n` matrix over `F_3` using rayon-parallel
@@ -168,7 +164,7 @@ pub fn permanent_bipedal3_parallel_with_chunk(mat: &Bipedal3Matrix, chunk_subset
     );
 
     #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_CHUNK.store(chunk_subsets, std::sync::atomic::Ordering::SeqCst);
+    LAST_EFFECTIVE_CHUNK.set(chunk_subsets);
 
     let result = permanent_blocks(
         n,

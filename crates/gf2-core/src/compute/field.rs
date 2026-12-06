@@ -8,23 +8,21 @@ use crate::tuning;
 
 pub use super::{SOA_PARALLEL_CHUNK_LEN, SOA_PARALLEL_MIN_LEN};
 
-/// Chunk length last used by a parallel batch product; zero when none ran
-/// since [`reset_last_effective_soa_chunk`].
-/// [`crate::tuning::SoaBatchSelectors::parallel_chunk_len`] is at least 1, so
-/// zero is never a recorded value.
 #[cfg(any(test, feature = "test-support"))]
-static LAST_EFFECTIVE_SOA_CHUNK: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+std::thread_local! {
+    /// Chunk length the calling thread's last parallel batch product received.
+    /// `None` means no product ran since [`reset_last_effective_soa_chunk`].
+    static LAST_EFFECTIVE_SOA_CHUNK: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
 
-/// Returns the chunk length the most recent parallel batch product received,
-/// or `None` if none ran since [`reset_last_effective_soa_chunk`].
+/// Returns the chunk length the calling thread's most recent parallel batch
+/// product received, or `None` if none ran since
+/// [`reset_last_effective_soa_chunk`].
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_effective_soa_chunk() -> Option<usize> {
-    match LAST_EFFECTIVE_SOA_CHUNK.load(std::sync::atomic::Ordering::SeqCst) {
-        0 => None,
-        chunk_len => Some(chunk_len),
-    }
+    LAST_EFFECTIVE_SOA_CHUNK.with(std::cell::Cell::get)
 }
 
 /// Runs `f` inside a dedicated rayon pool of `threads` workers, so that
@@ -46,7 +44,7 @@ pub fn run_in_dedicated_parallel_pool<R: Send>(threads: usize, f: impl FnOnce() 
 /// Clears the value [`last_effective_soa_chunk`] reports.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_last_effective_soa_chunk() {
-    LAST_EFFECTIVE_SOA_CHUNK.store(0, std::sync::atomic::Ordering::SeqCst);
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(None));
 }
 
 /// Arm that [`soa_parallel_route`] selects for a batch length.
@@ -104,7 +102,7 @@ where
     );
 
     #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.store(chunk_len, std::sync::atomic::Ordering::SeqCst);
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = lhs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
@@ -140,7 +138,7 @@ where
     C: ExtConfig<BaseField = F>,
 {
     #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.store(chunk_len, std::sync::atomic::Ordering::SeqCst);
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = xs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
@@ -210,7 +208,7 @@ where
     );
 
     #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.store(chunk_len, std::sync::atomic::Ordering::SeqCst);
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = lhs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
@@ -251,7 +249,7 @@ where
     C: ExtConfig<BaseField = F>,
 {
     #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.store(chunk_len, std::sync::atomic::Ordering::SeqCst);
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = xs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
