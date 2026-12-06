@@ -313,7 +313,15 @@ impl std::fmt::Debug for DeEvolution {
             .field("bit_error_probability", &self.bit_error_probability)
             .field("reached_target", &self.reached_target)
             .field("iterations", &self.error_history.len())
+            .field(
+                "variable_types",
+                &self.variable_bit_error_probabilities.len(),
+            )
             .field("edge_types", &self.variable_to_check.len())
+            .field(
+                "population_width",
+                &self.variable_to_check.first().map_or(0, Vec::len),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -333,12 +341,21 @@ pub struct DeThreshold {
 }
 
 /// Grid search result, including every factor's threshold.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DeOptimum {
     /// Smallest passing threshold; equal thresholds prefer the smaller factor.
     pub optimal: DeThreshold,
     /// Thresholds in the declared factor-grid order.
     pub per_factor: Vec<DeThreshold>,
+}
+
+impl std::fmt::Debug for DeOptimum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeOptimum")
+            .field("optimal", &self.optimal)
+            .field("factors", &self.per_factor.len())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone)]
@@ -404,6 +421,7 @@ impl std::fmt::Debug for Ensemble {
         f.debug_struct("Ensemble")
             .field("rate", &self.rate)
             .field("variable_types", &self.variables.len())
+            .field("edge_types", &self.variable_routes.len())
             .finish_non_exhaustive()
     }
 }

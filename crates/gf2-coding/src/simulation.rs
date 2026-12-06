@@ -830,10 +830,18 @@ impl SimulationResult {
 }
 
 /// Per-SNR-point results of a sweep, with CSV and JSON export.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SimulationResults {
     /// One result per SNR point, in the order of [`SimulationConfig::eb_n0_range_db`].
     pub points: Vec<SimulationResult>,
+}
+
+impl std::fmt::Debug for SimulationResults {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SimulationResults")
+            .field("points", &self.points.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SimulationResults {

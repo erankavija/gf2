@@ -258,7 +258,9 @@ fn debug_of_bch_types_is_bounded() {
 
 #[test]
 fn debug_of_ldpc_types_is_bounded() {
-    use gf2_coding::ldpc::density_evolution::{DeConfig, DeEvolution, Ensemble};
+    use gf2_coding::ldpc::density_evolution::{
+        DeConfig, DeEvolution, DeOptimum, DeThreshold, Ensemble,
+    };
     use gf2_coding::ldpc::encoding::{EncodingCache, RuEncodingMatrices};
     use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedDecoder};
     use gf2_coding::ldpc::{
@@ -323,17 +325,38 @@ fn debug_of_ldpc_types_is_bounded() {
     let evolution = DeEvolution {
         bit_error_probability: 0.0,
         variable_bit_error_probabilities: vec![0.0; 4000],
-        error_history: vec![0.1; 4000],
+        error_history: vec![0.1; 3000],
         reached_target: false,
-        variable_to_check: vec![vec![0.0; 1000]; 3],
-        check_to_variable: vec![vec![0.0; 1000]; 3],
+        variable_to_check: vec![vec![0.0; 2500]; 3],
+        check_to_variable: vec![vec![0.0; 2500]; 3],
     };
-    assert_bounded(&evolution, Some(4000));
+    assert_bounded(&evolution, None);
+    let text = format!("{evolution:?}");
+    for field in [
+        "iterations: 3000",
+        "variable_types: 4000",
+        "edge_types: 3",
+        "population_width: 2500",
+    ] {
+        assert!(text.contains(field), "omits {field}: {text}");
+    }
+    let threshold = DeThreshold {
+        factor: 0.5,
+        failing_eb_n0_db: 1.0,
+        passing_eb_n0_db: 1.1,
+    };
+    let optimum = DeOptimum {
+        optimal: threshold,
+        per_factor: vec![threshold; 4000],
+    };
+    assert_bounded(&optimum, Some(4000));
     let degrees: Vec<(usize, f64)> = (2..=60).map(|d| (d, 1.0)).collect();
-    assert_bounded(
-        &Ensemble::degree_distributions(&degrees, &[(80, 1.0)]).unwrap(),
-        Some(59),
-    );
+    let ensemble = Ensemble::degree_distributions(&degrees, &[(80, 1.0)]).unwrap();
+    assert_bounded(&ensemble, None);
+    let text = format!("{ensemble:?}");
+    for field in ["variable_types: 59", "edge_types: 1"] {
+        assert!(text.contains(field), "omits {field}: {text}");
+    }
 }
 
 #[test]
@@ -610,4 +633,16 @@ fn debug_of_erased_product_and_transform_types_is_bounded() {
     };
     assert_bounded(&turbo_result, Some(4000));
     assert_bounded(&CodingTuning::CONSERVATIVE, None);
+}
+
+#[test]
+fn debug_of_simulation_results_is_bounded() {
+    use gf2_coding::simulation::{SimulationResult, SimulationResults};
+
+    let results = SimulationResults {
+        points: (0..4000)
+            .map(|i| SimulationResult::from_coded_counts(f64::from(i) * 0.01, 1000, 1, 10, 1, 0, 0))
+            .collect(),
+    };
+    assert_bounded(&results, Some(4000));
 }
