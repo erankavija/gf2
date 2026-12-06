@@ -8,36 +8,27 @@
 //! literals recorded from the measured core owner `@/issue/63bad95d`.
 
 /// `bit_backend.simd_min_words`.
-#[cfg(any(
-    all(
-        gf2_tuning_baked,
-        any(test, feature = "simd", feature = "test-support")
-    ),
-    all(test, feature = "tuning-profile")
+#[cfg(all(
+    gf2_tuning_baked,
+    any(test, feature = "simd", feature = "test-support")
 ))]
 pub(crate) const SIMD_MIN_WORDS: usize = 4;
 
 /// `bit_matrix.matvec_simd_min_words`. The measured lane sweep retains the
 /// conservative value.
-#[cfg(any(
-    all(gf2_tuning_baked, any(feature = "simd", feature = "test-support")),
-    all(test, feature = "tuning-profile")
-))]
+#[cfg(all(gf2_tuning_baked, any(feature = "simd", feature = "test-support")))]
 pub(crate) const MATVEC_SIMD_MIN_WORDS: usize = 8;
 
 /// `gemm.row_tile`, selected jointly with [`GEMM_COL_TILE`].
-#[cfg(any(gf2_tuning_baked, all(test, feature = "tuning-profile")))]
+#[cfg(gf2_tuning_baked)]
 pub(crate) const GEMM_ROW_TILE: usize = 32;
 
 /// `gemm.col_tile`, selected jointly with [`GEMM_ROW_TILE`].
-#[cfg(any(gf2_tuning_baked, all(test, feature = "tuning-profile")))]
+#[cfg(gf2_tuning_baked)]
 pub(crate) const GEMM_COL_TILE: usize = 64;
 
 /// `field_vec.dot_chunk_len`.
-#[cfg(any(
-    all(gf2_tuning_baked, feature = "simd"),
-    all(test, feature = "tuning-profile")
-))]
+#[cfg(all(gf2_tuning_baked, feature = "simd"))]
 pub(crate) const DOT_CHUNK_LEN: usize = 256;
 
 /// `prime_route.f32_min_prime`, mirroring

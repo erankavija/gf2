@@ -1,6 +1,8 @@
 #![cfg(feature = "tuning-profile")]
 
-use gf2_core::tuning::{CoreTuning, CoreTuningCodec, ProfileRegistryBuilder, SkinnyOutputGemm};
+use gf2_core::tuning::{
+    CoreTuning, CoreTuningCodec, ProfileRegistryBuilder, SkinnyOutputGemm, TuningSection,
+};
 
 const CONSERVATIVE_OWNER: &str = include_str!("../data/tuning-profiles/conservative.json");
 
