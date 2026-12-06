@@ -5,7 +5,7 @@
 use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
 #[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::{MatrixLike, MatrixLikeMut};
@@ -1653,7 +1653,7 @@ impl GemmTileSite {
 ///
 /// The computational kernels are generic over this zero-sized policy so a
 /// calibration timing adapter can instantiate the production body without
-/// candidate-dependent atomic writes. Ordinary entry points use
+/// candidate-dependent observation writes. Ordinary entry points use
 /// [`RecordObservations`]; in builds without test support its methods compile
 /// to no-ops.
 pub(crate) trait ObservationPolicy {
@@ -1851,8 +1851,12 @@ pub fn gemm_tile_observations() -> Vec<GemmTileObservation> {
         .collect()
 }
 
+// Thread-local, so concurrent tests in one process observe only their own
+// dispatches. The dispatcher records on its caller's thread.
 #[cfg(any(test, feature = "test-support"))]
-static LAST_GEMM_AXPY_DISPATCH_ROUTE: AtomicU8 = AtomicU8::new(0);
+std::thread_local! {
+    static LAST_GEMM_AXPY_DISPATCH_ROUTE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(any(test, feature = "test-support"))]
 fn record_gemm_axpy_dispatch_route(route: GemmAxpyRoute) {
@@ -1860,17 +1864,18 @@ fn record_gemm_axpy_dispatch_route(route: GemmAxpyRoute) {
         GemmAxpyRoute::PerCell => 1,
         GemmAxpyRoute::WholeGemm => 2,
     };
-    LAST_GEMM_AXPY_DISPATCH_ROUTE.store(value, Ordering::Relaxed);
+    LAST_GEMM_AXPY_DISPATCH_ROUTE.set(value);
 }
 
-/// Clears the test-support observation of the last effective GEMM AXPY route.
+/// Clears the calling thread's test-support observation of the last
+/// effective GEMM AXPY route.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_last_gemm_axpy_dispatch_route() {
-    LAST_GEMM_AXPY_DISPATCH_ROUTE.store(0, Ordering::Relaxed);
+    LAST_GEMM_AXPY_DISPATCH_ROUTE.set(0);
 }
 
-/// Returns the route that completed the last fused update or panel view
-/// product. [`GemmAxpyRoute::WholeGemm`] includes coefficient panels.
+/// Returns the route that completed the calling thread's last fused update
+/// or panel view product. [`GemmAxpyRoute::WholeGemm`] includes coefficient panels.
 ///
 /// [`GemmAxpyRoute::WholeGemm`] is reported only after the whole-GEMM kernel
 /// returns successfully. A declined whole-GEMM attempt reports
@@ -1878,7 +1883,7 @@ pub fn reset_last_gemm_axpy_dispatch_route() {
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
-    match LAST_GEMM_AXPY_DISPATCH_ROUTE.load(Ordering::Relaxed) {
+    match LAST_GEMM_AXPY_DISPATCH_ROUTE.get() {
         1 => Some(GemmAxpyRoute::PerCell),
         2 => Some(GemmAxpyRoute::WholeGemm),
         _ => None,
