@@ -10,7 +10,7 @@ use crate::modem::{
     ReferenceMapper, ReferenceSoftDemapper,
 };
 use crate::traits::{BlockEncoder, DecoderResult, IterativeSoftDecoder, SoftDecoder};
-use crate::EbN0Db;
+use crate::{EbN0Db, EsN0Db};
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -426,6 +426,27 @@ fn setup_tracing_guard(config: &SimulationConfig) -> Option<tracing::subscriber:
     Some(subscriber.set_default())
 }
 
+/// Opens the `snr_point` span of one SNR point. `es_n0_db` is the channel's
+/// own Es/N0 and the span omits that field for `None`.
+#[cfg(feature = "sim-observability")]
+fn snr_point_span(
+    eb_n0_db: EbN0Db,
+    es_n0_db: Option<EsN0Db>,
+    config: &SimulationConfig,
+) -> tracing::Span {
+    let span = tracing::info_span!(
+        "snr_point",
+        eb_n0_db = eb_n0_db.0,
+        es_n0_db = tracing::field::Empty,
+        frames_target = config.max_frames,
+        errors_target = config.min_errors,
+    );
+    if let Some(es_n0_db) = es_n0_db {
+        span.record("es_n0_db", es_n0_db.0);
+    }
+    span
+}
+
 /// Per-SNR-point `ChaCha20Rng`: seeded with
 /// `base_seed ^ (snr_index as u64).rotate_left(13)` and positioned at
 /// `word_pos`, the stream position a checkpoint recorded (0 for a fresh point).
@@ -459,6 +480,15 @@ pub trait ChannelModel {
     /// each batch down to a multiple of it. Defaults to `1`.
     fn batch_alignment(&self) -> usize {
         1
+    }
+
+    /// The Es/N0 this channel applies at `eb_n0_db` and code rate `rate`, or
+    /// `None` when the channel cannot state one. The runners record it as the
+    /// `es_n0_db` field of their `snr_point` tracing span and omit the field
+    /// for `None`. Defaults to `None`.
+    fn es_n0_db(&self, eb_n0_db: EbN0Db, rate: f64) -> Option<EsN0Db> {
+        let _ = (eb_n0_db, rate);
+        None
     }
 
     /// The [`crate::modem::DemapMethod`] whose LLRs this channel produces.
@@ -532,6 +562,10 @@ impl ChannelModel for BpskAwgnChannel {
     /// BPSK exact log-MAP equals the closed form `2r / sigma^2`.
     fn demap_method(&self) -> DemapMethod {
         DemapMethod::ExactLogMap
+    }
+
+    fn es_n0_db(&self, eb_n0_db: EbN0Db, rate: f64) -> Option<EsN0Db> {
+        Some(eb_n0_db.to_es_n0_db(1, rate))
     }
 }
 
@@ -978,14 +1012,8 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
         }
 
         #[cfg(feature = "sim-observability")]
-        let _snr_guard = tracing::info_span!(
-            "snr_point",
-            eb_n0_db = eb_n0_db.0,
-            es_n0_db = eb_n0_db.0, // Uncoded BPSK has one information bit per symbol.
-            frames_target = config.max_frames,
-            errors_target = config.min_errors,
-        )
-        .entered();
+        let _snr_guard =
+            snr_point_span(eb_n0_db, channel.es_n0_db(eb_n0_db, 1.0), config).entered();
 
         #[cfg(not(feature = "sim-observability"))]
         let _ = snr_idx;
@@ -1831,6 +1859,8 @@ where
     let mut points = Vec::with_capacity(config.eb_n0_points_db.len());
 
     for (point_idx, &eb_n0_db) in config.eb_n0_points_db.iter().enumerate() {
+        #[cfg(not(feature = "sim-observability"))]
+        let _ = point_idx;
         #[cfg(feature = "sim-observability")]
         if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
             stop_at_point_boundary(is_interrupted_at_admission(eb_n0_db));
@@ -1854,17 +1884,12 @@ where
 
         // The per-SNR span gives heartbeat and snr_completed events their SNR fields.
         #[cfg(feature = "sim-observability")]
-        let _snr_span_guard = {
-            let es_n0_db = eb_n0_db.to_es_n0_db(1, k as f64 / n as f64);
-            tracing::info_span!(
-                "snr_point",
-                eb_n0_db = eb_n0_db.0,
-                es_n0_db = es_n0_db.0,
-                frames_target = config.max_frames,
-                errors_target = config.min_errors,
-            )
-            .entered()
-        };
+        let _snr_span_guard = snr_point_span(
+            eb_n0_db,
+            channel.es_n0_db(eb_n0_db, k as f64 / n as f64),
+            config,
+        )
+        .entered();
 
         // Checkpoint and heartbeat resume need a seeded, seekable per-SNR ChaCha20Rng.
         #[cfg(feature = "sim-observability")]
@@ -2332,12 +2357,10 @@ impl SimulationRunner {
                 .then(|| tracing::dispatcher::set_default(&worker_dispatch));
 
             #[cfg(feature = "sim-observability")]
-            let _snr_guard = tracing::info_span!(
-                "snr_point",
-                eb_n0_db = eb_n0_db.0,
-                es_n0_db = eb_n0_db.to_es_n0_db(1, k as f64 / n as f64).0,
-                frames_target = config.max_frames,
-                errors_target = config.min_errors,
+            let _snr_guard = snr_point_span(
+                eb_n0_db,
+                channel.es_n0_db(eb_n0_db, k as f64 / n as f64),
+                config,
             )
             .entered();
 
@@ -4187,6 +4210,114 @@ mod tests {
                     "heartbeat[{i}] missing fields.eb_n0_db"
                 );
             }
+        }
+
+        /// The `es_n0_db` of every `snr_point` span seen in the JSON log's
+        /// `span` objects, one entry per distinct SNR point.
+        fn snr_point_es_n0_db(log: &std::path::Path) -> Vec<(f64, Option<f64>)> {
+            let mut seen: Vec<(f64, Option<f64>)> = Vec::new();
+            for line in std::fs::read_to_string(log).unwrap().lines() {
+                let v: serde_json::Value = serde_json::from_str(line).unwrap();
+                let span = &v["span"];
+                if span["name"] != "snr_point" {
+                    continue;
+                }
+                let entry = (
+                    span["eb_n0_db"].as_f64().unwrap(),
+                    span["es_n0_db"].as_f64(),
+                );
+                if !seen.contains(&entry) {
+                    seen.push(entry);
+                }
+            }
+            seen
+        }
+
+        fn qpsk_adapter() -> crate::modem::ModemChannelAdapter<
+            crate::modem::GrayQamMapper<f32>,
+            crate::modem::ReferenceSoftDemapper<f32>,
+        > {
+            crate::modem::ModemChannelAdapter::new(
+                crate::modem::GrayQamMapper::<f32>::from_preset_order(4),
+                crate::modem::ReferenceSoftDemapper::new(
+                    crate::modem::ModemSpec::<f32>::gray_square_qam(4),
+                ),
+                DemapMethod::ExactLogMap,
+            )
+        }
+
+        /// Es/N0 = Eb/N0 + 10 log10(m R) with m = 2 for QPSK.
+        fn assert_qpsk_es_n0(seen: &[(f64, Option<f64>)], rate: f64) {
+            assert_eq!(seen.len(), 1, "one snr_point span expected: {seen:?}");
+            let (eb, es) = seen[0];
+            let expected = eb + 10.0 * (2.0 * rate).log10();
+            let es = es.expect("snr_point span of a QPSK channel must carry es_n0_db");
+            assert!((es - expected).abs() < 1e-9, "es_n0_db {es} != {expected}");
+        }
+
+        #[test]
+        fn test_snr_point_span_reports_channel_es_n0_uncoded() {
+            let _serial = TRACING_SUBSCRIBER_GUARD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let tmpdir = tempfile::tempdir().unwrap();
+            let tlog = tmpdir.path().join("trace.jsonl");
+            let mut config = SimulationConfig::quick_test();
+            config.eb_n0_points_db = vec![EbN0Db(4.0)];
+            config.min_errors = 1;
+            config.max_frames = 960;
+            config.tracing_log_path = Some(tlog.clone());
+
+            let mut rng = StdRng::seed_from_u64(7);
+            SimulationRunner::run_uncoded_ber_with_channel(&qpsk_adapter(), &config, &mut rng);
+
+            assert_qpsk_es_n0(&snr_point_es_n0_db(&tlog), 1.0);
+        }
+
+        #[test]
+        fn test_snr_point_span_reports_channel_es_n0_coded() {
+            let _serial = TRACING_SUBSCRIBER_GUARD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let tmpdir = tempfile::tempdir().unwrap();
+            let tlog = tmpdir.path().join("trace.jsonl");
+            let mut config = SimulationConfig::quick_test();
+            config.eb_n0_points_db = vec![EbN0Db(4.0)];
+            config.min_errors = 3;
+            config.max_frames = 20;
+            config.tracing_log_path = Some(tlog.clone());
+
+            // MockEncoder: k = 2, n = 4, rate 1/2.
+            let _ = SimulationRunner::run_coded(
+                &MockEncoder,
+                &MockSoftDecoder,
+                &qpsk_adapter(),
+                &config,
+            );
+
+            assert_qpsk_es_n0(&snr_point_es_n0_db(&tlog), 0.5);
+        }
+
+        /// A channel that does not state its Es/N0 leaves the field out.
+        #[test]
+        fn test_snr_point_span_omits_unknown_es_n0() {
+            let _serial = TRACING_SUBSCRIBER_GUARD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let tmpdir = tempfile::tempdir().unwrap();
+            let tlog = tmpdir.path().join("trace.jsonl");
+            let mut config = SimulationConfig::quick_test();
+            config.eb_n0_points_db = vec![EbN0Db(4.0)];
+            config.min_errors = 3;
+            config.max_frames = 20;
+            config.tracing_log_path = Some(tlog.clone());
+
+            let channel = DeterministicChannel {
+                flip_positions: vec![0, 1],
+            };
+            let _ = SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &channel, &config);
+
+            assert_eq!(snr_point_es_n0_db(&tlog), vec![(4.0, None)]);
         }
 
         #[test]

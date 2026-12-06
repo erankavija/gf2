@@ -14,7 +14,7 @@ use super::{BatchMapper, BatchSoftDemapper, DemapInput, DemapMethod, ModemScalar
 use crate::channel::AwgnChannel;
 use crate::llr::Llr;
 use crate::simulation::ChannelModel;
-use crate::EbN0Db;
+use crate::{EbN0Db, EsN0Db};
 use gf2_core::BitVec;
 use rand::Rng;
 
@@ -290,6 +290,10 @@ where
 
     fn demap_method(&self) -> DemapMethod {
         self.method
+    }
+
+    fn es_n0_db(&self, eb_n0_db: EbN0Db, rate: f64) -> Option<EsN0Db> {
+        Some(eb_n0_db.to_es_n0_db(self.mapper.spec().bits_per_symbol() as usize, rate))
     }
 
     fn transmit_and_demodulate<R: Rng>(
