@@ -98,8 +98,8 @@ fn gpu_batch_or_cpu(
 
 /// Product-code component adapter for an extended canonical binary BCH code.
 ///
-/// Product decoding needs a borrowed parity-check matrix, so this adapter
-/// materializes the [`ParityCheckMatrixAccess`] result of [`Extended`] once.
+/// Each [`ParityCheckMatrixAccess`] request materializes the matrix again
+/// through [`Extended`].
 #[derive(Clone)]
 pub struct ExtendedBchComponent {
     code: Extended<BinaryBchCode>,
