@@ -84,6 +84,29 @@ fn assert_decline_leaves_output<const N: usize, Cfg: Gf2mWideConfig<N>>(
 }
 
 support::fresh_tuning_test!(
+    quartic_rows_match_schoolbook_across_partial_table_groups,
+    {
+        install_skinny_output(SkinnyOutputGemm {
+            max_bytes: NonZeroUsize::new(256),
+            ..SkinnyOutputGemm::default()
+        });
+        let residues = |seed, len| {
+            seeded_bytes(seed, len)
+                .into_iter()
+                .map(|byte| byte & 15)
+                .collect::<Vec<_>>()
+        };
+        let (m, k) = (21, 65);
+        let a = residues(0x9eed_0044, m * k);
+        for n in [1, 7, 8, 9] {
+            let shape = (m, k, n);
+            let b = residues(0x9eed_0045, k * n);
+            check_product::<Quartic>(shape, &a, &b);
+            assert_route(shape, SmallDegreeGemmRoute::NewtonJohn);
+            check_product::<Config<4, 0x19>>(shape, &a, &b);
+            assert_route(shape, SmallDegreeGemmRoute::NewtonJohn);
+        }
+    },
     baseline_matches_schoolbook,
     {
         install_skinny_output(SkinnyOutputGemm {
