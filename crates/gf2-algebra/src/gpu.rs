@@ -57,9 +57,33 @@ use gf2_kernels_hip::permanent::{init_permanent_gf7_from_slices, permanent_gf7_b
 /// failed upload.
 #[cfg(feature = "f7")]
 pub fn initialise_permanent_gf7_luts() -> Result<(), i32> {
-    match init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT) {
+    let upload = || init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT);
+    #[cfg(test)]
+    let upload = || upload_seam::next().unwrap_or_else(upload);
+    match upload() {
         0 => Ok(()),
         rc => Err(rc),
+    }
+}
+
+/// Unit-test seam: scripted statuses stand in for the next LUT uploads on the
+/// calling thread.
+#[cfg(all(test, feature = "f7"))]
+mod upload_seam {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SCRIPT: Cell<&'static [i32]> = const { Cell::new(&[]) };
+    }
+
+    pub(super) fn script(statuses: &'static [i32]) {
+        SCRIPT.set(statuses);
+    }
+
+    pub(super) fn next() -> Option<i32> {
+        let (first, rest) = SCRIPT.get().split_first()?;
+        SCRIPT.set(rest);
+        Some(*first)
     }
 }
 
@@ -335,6 +359,16 @@ mod tests {
             code: 700,
             context: "hipDeviceSynchronize",
         })
+    }
+
+    /// A recoverable upload failure (`hipErrorOutOfMemory`) is retried by
+    /// the next call instead of being returned for the life of the process.
+    #[cfg(feature = "f7")]
+    #[test]
+    fn a_failed_lut_upload_is_retried_by_the_next_call() {
+        upload_seam::script(&[2, 0]);
+        assert_eq!(initialise_permanent_gf7_luts(), Err(2));
+        assert_eq!(initialise_permanent_gf7_luts(), Ok(()));
     }
 
     #[test]
