@@ -5,12 +5,9 @@
 //! parity part. The `.cols` file lists the message and parity columns, one line
 //! each.
 //!
-//! The v1 migration reads unversioned `n{n}_k{k}_h{partial}`
-//! pairs when their column file contains the complete identity on its third
-//! line. Lookups use that identity. Unstamped entries and duplicate v1
-//! candidates for the same identity are cache misses. A v2 pair takes
-//! precedence, and saving writes v2 pairs. The v1 reader's removal is tracked
-//! by @/issue/f1a2b794 once maintained directories use v2.
+//!
+//! Files without the `v2_` prefix are ignored, as are entries without a
+//! column file.
 
 use super::{parity_check_fingerprint, PreprocessError, RuEncodingMatrices};
 use crate::{CodeFingerprint, LdpcCode};
@@ -223,8 +220,7 @@ impl EncodingCache {
     }
 
     /// Loads complete entry pairs from `path`. An absent column file is a
-    /// cache miss. Stamped, unambiguous v1 pairs can satisfy lookups by their
-    /// complete identity and are saved in the v2 format.
+    /// cache miss, and so is a file without the `v2_` prefix.
     ///
     /// # Errors
     ///
@@ -233,7 +229,6 @@ impl EncodingCache {
     pub fn from_directory(path: &Path) -> Result<Self, CacheIoError> {
         let entries = std::fs::read_dir(path).map_err(CacheIoError::IoError)?;
         let mut current = HashMap::new();
-        let mut legacy = cache_v1::Candidates::default();
 
         for entry in entries {
             let filepath = entry.map_err(CacheIoError::IoError)?.path();
@@ -259,48 +254,29 @@ impl EncodingCache {
                     format!("invalid cache entry {stem}"),
                 ))
             };
-            let Some((systematic_cols, parity_cols)) = parse_columns(&mut lines, n, k) else {
-                if fingerprint.is_some() {
-                    return Err(invalid());
-                }
-                continue;
-            };
-            let is_v2 = fingerprint.is_some();
-            let fingerprint = if let Some(fingerprint) = fingerprint {
-                if lines.next().is_some() {
-                    return Err(invalid());
-                }
-                fingerprint
-            } else {
-                let Some(fingerprint) = cache_v1::complete_fingerprint(lines) else {
-                    continue;
-                };
-                fingerprint
+            let (Some((systematic_cols, parity_cols)), None) =
+                (parse_columns(&mut lines, n, k), lines.next())
+            else {
+                return Err(invalid());
             };
             let parity_matrix =
                 BitMatrix::load_from_file(&filepath).map_err(CacheIoError::Gf2IoError)?;
             if (parity_matrix.rows(), parity_matrix.cols()) != (k, n - k) {
-                if is_v2 {
-                    return Err(invalid());
-                }
-                continue;
+                return Err(invalid());
             }
             let key = CacheKey { n, k, fingerprint };
-            let matrices = Arc::new(RuEncodingMatrices::from_components(
-                k,
-                n,
-                parity_matrix,
-                systematic_cols,
-                parity_cols,
-            ));
-            if is_v2 {
-                current.insert(key, matrices);
-            } else {
-                legacy.insert(key, matrices);
-            }
+            current.insert(
+                key,
+                Arc::new(RuEncodingMatrices::from_components(
+                    k,
+                    n,
+                    parity_matrix,
+                    systematic_cols,
+                    parity_cols,
+                )),
+            );
         }
 
-        legacy.merge_into(&mut current);
         Ok(Self {
             cache: RwLock::new(current),
         })
@@ -363,18 +339,12 @@ fn parse_columns(
     Some((systematic, parity))
 }
 
-/// The optional fingerprint is present for v2, whose key is in its filename.
-fn parse_filename(stem: &str) -> Option<(usize, usize, Option<CodeFingerprint>)> {
-    if let Some(stem) = stem.strip_prefix(V2_PREFIX) {
-        let (n, k, hash) = split_stem(stem)?;
-        let fingerprint = CodeFingerprint::from_hex(hash)?;
-        if stem == format!("n{n}_k{k}_h{fingerprint:016x}") {
-            return Some((n, k, Some(fingerprint)));
-        }
-        return None;
-    }
-    let (n, k) = cache_v1::dimensions(stem)?;
-    Some((n, k, None))
+/// Parses a v2 stem; other names yield `None`.
+fn parse_filename(stem: &str) -> Option<(usize, usize, CodeFingerprint)> {
+    let stem = stem.strip_prefix(V2_PREFIX)?;
+    let (n, k, hash) = split_stem(stem)?;
+    let fingerprint = CodeFingerprint::from_hex(hash)?;
+    (stem == format!("n{n}_k{k}_h{fingerprint:016x}")).then_some((n, k, fingerprint))
 }
 
 fn split_stem(stem: &str) -> Option<(usize, usize, &str)> {
@@ -382,46 +352,6 @@ fn split_stem(stem: &str) -> Option<(usize, usize, &str)> {
     let (k, hash) = rest.split_once("_h")?;
     let (n, k) = (n.parse().ok()?, k.parse().ok()?);
     (k <= n).then_some((n, k, hash))
-}
-
-// Cache format v1. Retire once maintained cache directories use v2 (@/issue/f1a2b794).
-mod cache_v1 {
-    use super::*;
-
-    pub(super) fn dimensions(stem: &str) -> Option<(usize, usize)> {
-        let (n, k, partial) = split_stem(stem)?;
-        // The historical filename hash varies by toolchain. The third line
-        // of the column file is the complete source identity.
-        (!partial.is_empty()
-            && partial.len() <= 16
-            && partial.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then_some((n, k))
-    }
-
-    pub(super) fn complete_fingerprint(mut lines: std::str::Lines<'_>) -> Option<CodeFingerprint> {
-        let fingerprint = CodeFingerprint::from_hex(lines.next()?.trim())?;
-        lines.next().is_none().then_some(fingerprint)
-    }
-
-    #[derive(Default)]
-    pub(super) struct Candidates(HashMap<CacheKey, Option<Arc<RuEncodingMatrices>>>);
-
-    impl Candidates {
-        pub(super) fn insert(&mut self, key: CacheKey, matrices: Arc<RuEncodingMatrices>) {
-            self.0
-                .entry(key)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(matrices));
-        }
-
-        pub(super) fn merge_into(self, current: &mut HashMap<CacheKey, Arc<RuEncodingMatrices>>) {
-            for (key, matrices) in self.0 {
-                if let Some(matrices) = matrices {
-                    current.entry(key).or_insert(matrices);
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
