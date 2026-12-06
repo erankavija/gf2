@@ -63,13 +63,25 @@ pub(crate) fn small_field_log_tables<F>(
 ///
 /// `V` is the integer representation of field elements; [`Gf2mField`] is the
 /// `u64` case. Elements are created via [`Gf2mField::element`].
-#[derive(Clone, Debug)]
+///
+/// `Debug` reports the degree and defining polynomial without formatting any
+/// precomputed lookup tables.
+#[derive(Clone)]
 pub struct Gf2mField_<V: UintExt = u64> {
     params: Arc<FieldParams_<V>>,
 }
 
 /// Convenience alias: `Gf2mField` is `Gf2mField_<u64>`.
 pub type Gf2mField = Gf2mField_<u64>;
+
+impl<V: UintExt> fmt::Debug for Gf2mField_<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Gf2mField")
+            .field("m", &self.params.m)
+            .field("primitive_poly", &self.params.primitive_poly)
+            .finish()
+    }
+}
 
 impl<V: UintExt> PartialEq for Gf2mField_<V> {
     fn eq(&self, other: &Self) -> bool {
@@ -80,7 +92,6 @@ impl<V: UintExt> PartialEq for Gf2mField_<V> {
 
 impl<V: UintExt> Eq for Gf2mField_<V> {}
 
-#[derive(Debug)]
 struct FieldParams_<V: UintExt = u64> {
     m: usize,
     primitive_poly: V,
@@ -103,6 +114,15 @@ struct FieldParams_<V: UintExt = u64> {
     /// no identity lookup allocates. It stays empty only for a defining
     /// polynomial without its degree-`m` term, whose lookup then panics.
     field_id: OnceLock<FieldId>,
+}
+
+impl<V: UintExt> fmt::Debug for FieldParams_<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FieldParams")
+            .field("m", &self.m)
+            .field("primitive_poly", &self.primitive_poly)
+            .finish()
+    }
 }
 
 impl<V: UintExt> PartialEq for FieldParams_<V> {
@@ -1390,6 +1410,29 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_omits_lookup_tables_and_reports_field_definition() {
+        const DEBUG_LIMIT: usize = 128;
+        let field = Gf2mField::gf256().with_tables();
+        let debug = format!("{field:?}");
+
+        assert!(debug.len() <= DEBUG_LIMIT, "{debug}");
+        assert!(debug.contains("m: 8"), "{debug}");
+        assert!(
+            debug.contains(&format!(
+                "primitive_poly: {:?}",
+                field.primitive_polynomial()
+            )),
+            "{debug}"
+        );
+        assert!(!debug.contains("log_table"), "{debug}");
+        assert!(!debug.contains("exp_table"), "{debug}");
+
+        let element_debug = format!("{:?}", field.element(0x53));
+        assert!(!element_debug.contains("log_table"), "{element_debug}");
+        assert!(!element_debug.contains("exp_table"), "{element_debug}");
+    }
 
     fn two_gf16_fields() -> (Gf2mField, Gf2mField) {
         (Gf2mField::new(4, 0b10011), Gf2mField::new(4, 0b11001))
