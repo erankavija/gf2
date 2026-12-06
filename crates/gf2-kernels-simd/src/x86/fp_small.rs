@@ -359,6 +359,9 @@ pub(crate) unsafe fn fp_small_gemm_row_panel_chunk<const MERGE: bool>(
     let nvec = k / 16;
     let p_u32 = p as u32;
 
+    let mu = _mm256_set1_epi64x(((1u64 << 32) / u64::from(p)) as i64);
+    let modulus = _mm256_set1_epi32(i32::from(p));
+
     // Process 4 output cells per inner sweep, sharing the loaded A
     // chunks across four parallel accumulators.
     let mut j = 0;
@@ -383,25 +386,38 @@ pub(crate) unsafe fn fp_small_gemm_row_panel_chunk<const MERGE: bool>(
             acc2 = _mm256_add_epi32(acc2, _mm256_madd_epi16(av, b2));
             acc3 = _mm256_add_epi32(acc3, _mm256_madd_epi16(av, b3));
         }
-        let sums = [
-            horizontal_sum_u32(acc0),
-            horizontal_sum_u32(acc1),
-            horizontal_sum_u32(acc2),
-            horizontal_sum_u32(acc3),
-        ];
-        let tail_start = nvec * 16;
-        for (jj, &sum) in sums.iter().enumerate() {
-            let mut total = sum as u64;
-            let bt_row = bt.as_ptr().add((j + jj) * stride);
-            for t in tail_start..k {
-                total += (*a.get_unchecked(t) as u64) * (*bt_row.add(t) as u64);
-            }
-            let slot = out.get_unchecked_mut(j + jj);
-            if MERGE {
-                total += u64::from(*slot);
-            }
-            *slot = (total % p_u32 as u64) as u8;
+        let pairs01 = _mm256_hadd_epi32(acc0, acc1);
+        let pairs23 = _mm256_hadd_epi32(acc2, acc3);
+        let halves = _mm256_hadd_epi32(pairs01, pairs23);
+        let mut sums = _mm_add_epi32(
+            _mm256_castsi256_si128(halves),
+            _mm256_extracti128_si256::<1>(halves),
+        );
+        for t in nvec * 16..k {
+            let left = _mm_set1_epi32(i32::from(*a.get_unchecked(t)));
+            let right = _mm_setr_epi32(
+                i32::from(*bt0.add(t)),
+                i32::from(*bt1.add(t)),
+                i32::from(*bt2.add(t)),
+                i32::from(*bt3.add(t)),
+            );
+            sums = _mm_add_epi32(sums, _mm_mullo_epi32(left, right));
         }
+
+        // Each dot x ≤ k(p−1)² < 2³². With μ = floor(2³²/p),
+        // 0 ≤ x/p − xμ/2³² ≤ x/2³² < 1.
+        // The quotient is exact or one low, so one subtraction suffices.
+        let reduced = barrett_reduce_lane32(_mm256_castsi128_si256(sums), mu, modulus);
+        let mut residues = _mm256_castsi256_si128(reduced);
+        let dst = out.as_mut_ptr().add(j);
+        if MERGE {
+            // Merge after reduction: the unreduced chunk may fill a u32.
+            let previous = _mm_cvtepu8_epi32(_mm_loadu_si32(dst.cast()));
+            let sum = _mm_add_epi32(residues, previous);
+            residues = _mm_min_epu32(sum, _mm_sub_epi32(sum, _mm256_castsi256_si128(modulus)));
+        }
+        let words = _mm_packus_epi32(residues, residues);
+        _mm_storeu_si32(dst.cast(), _mm_packus_epi16(words, words));
         j += 4;
     }
     while j < n {

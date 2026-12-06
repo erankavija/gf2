@@ -1080,7 +1080,7 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
                 (m, k, n),
                 out,
                 PrimeGemmRoute::ByteLaneBaseline.lane_width(),
-                |a, b, k, n, p, out| (fns.gemm_row_panel_fn)(a, b, k, n, p, out),
+                fns.gemm_row_panel_fn,
             );
             return true;
         }
