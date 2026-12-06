@@ -1267,8 +1267,9 @@ mod tests {
     }
 
     /// The packed writers agree word for word with a bit-serial oracle on the
-    /// fixture components and on CRC components whose rows are 1, 2, 63 and
-    /// 64 bits wide, so rows and columns start on and across word joins.
+    /// fixture components and on synthetic components with rows 0, 1, 2, 63,
+    /// 64, 65, 66 and 129 bits wide, so rows and columns start on and across
+    /// word joins and span several words.
     #[test]
     fn encode_product_and_matrix_to_flat_match_bit_serial_writer() {
         fn check<C: ProductComponent>(product: &ProductCode<C>) {
@@ -1313,6 +1314,60 @@ mod tests {
         check(&ProductCode::new(crate::drm::DrmCode::drm_32_21()));
         for n in [1, 2, 63, 64] {
             check(&ProductCode::new(CrcCode::new(n, n - 1, 0b11)));
+        }
+
+        /// The identity code when `n == k`, otherwise the single parity
+        /// check code with `n == k + 1`: widths past one word.
+        struct Parity {
+            k: usize,
+            n: usize,
+            h: BitMatrix,
+        }
+        impl CanonicalBlockCode for Parity {
+            type Symbol = Fp<2>;
+            type Symbols = BitVec;
+            fn symbol_zero(&self) -> Fp<2> {
+                Fp::<2>::new(0)
+            }
+            fn k(&self) -> usize {
+                self.k
+            }
+            fn n(&self) -> usize {
+                self.n
+            }
+        }
+        impl BlockEncoder for Parity {
+            fn encode_into(
+                &self,
+                message: &BitVec,
+                codeword: &mut BitVec,
+            ) -> Result<(), crate::CodeError> {
+                assert_eq!(message.len(), self.k);
+                *codeword = message.clone();
+                if self.n > self.k {
+                    codeword.push_bit(message.count_ones() % 2 == 1);
+                }
+                Ok(())
+            }
+        }
+        impl ParityCheckMatrixAccess for Parity {
+            type ParityCheckMatrix = BitMatrix;
+            fn parity_check_matrix_into(
+                &self,
+                out: &mut BitMatrix,
+            ) -> Result<(), crate::CodeError> {
+                out.clone_from(&self.h);
+                Ok(())
+            }
+        }
+        impl ProductComponent for Parity {
+            fn comp_is_even(&self) -> bool {
+                self.n > self.k
+            }
+        }
+        for (k, n) in [(0, 0), (65, 65), (64, 65), (65, 66), (128, 129)] {
+            let h = BitMatrix::ones(n - k, n);
+            check(&ProductCode::new(Parity { k, n, h }));
         }
     }
 
