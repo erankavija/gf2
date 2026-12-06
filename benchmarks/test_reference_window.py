@@ -350,16 +350,16 @@ class ReferencePlan(unittest.TestCase):
                 self.assertIs(parser.parse_args(window.window_arguments(argv)).mode, mode)
 
     def test_dense_list_emits_expired_driver_command_only_when_requested(self):
-        descriptors = [f"{op.value},{field},4096" for field, ops in window.DENSE[Library.NTL].items()
+        descriptors = [f"{op.value},{field},4096" for field, ops in window.DENSE[Library.FLINT].items()
                        for op in ops]
-        command = "ntl_bench --dense-cell charpoly 7 4096 --seed 12648430"
+        command = "flint_bench --dense-cell charpoly 7 4096 --seed 12648430"
         for flags in ([], ["--include-expired"]):
             with self.subTest(flags=flags), patch("sys.stdout", new_callable=StringIO) as output, \
                     patch.object(window, "resolve_image", return_value="image"), \
                     patch.object(window, "resolve_build", return_value=window.default_build()), \
                     patch.object(window, "bounded_read", return_value=descriptors), \
-                    patch.object(sys, "argv", ["reference-window.py", "--dense-list", "--ntl", "ntl_bench",
-                                               "--cell", "ntl:charpoly:7", *flags]):
+                    patch.object(sys, "argv", ["reference-window.py", "--dense-list", "--flint", "flint_bench",
+                                               "--cell", "flint:charpoly:7", *flags]):
                 self.assertEqual(window.main(), 0)
                 self.assertIn("excluded:", output.getvalue().lower())
                 lines = [line for line in output.getvalue().splitlines() if not line.startswith("#")]
@@ -632,8 +632,8 @@ class ReferencePlan(unittest.TestCase):
     def test_expired_dense_reference_cell_records_exclusion_and_times_gf2(self):
         field = window.dense_field(Library.FLINT, 7)
         shape = (window.DENSE_ORDER,) * 3
-        reference = window.Cell(Library.FLINT, Operation.MINPOLY, field, shape, 80, (), window.NATIVE_ROUTE)
-        gf2 = window.Cell(Library.GF2, Operation.MINPOLY, field, shape, 80, (), window.OWNED_ROUTE)
+        reference = window.Cell(Library.FLINT, Operation.CHARPOLY, field, shape, 80, (), window.NATIVE_ROUTE)
+        gf2 = window.Cell(Library.GF2, Operation.CHARPOLY, field, shape, 80, (), window.OWNED_ROUTE)
         counts = Counter()
         with (patch("sys.stdout", new_callable=StringIO) as output,
               patch.object(window, "time_cell", return_value=(Status.OK, 1)) as time):
@@ -645,13 +645,26 @@ class ReferencePlan(unittest.TestCase):
         row = rows["flint"]
         self.assertEqual(row["status"], "excluded")
         self.assertIn("30 s outer budget on fraktaali", row["reason"])
-        self.assertIn("O(n^4)", row["reason"])
-        self.assertIn("nmod_mat_minpoly_with_gens", row["reason"])
+        self.assertIn("O(n^3)", row["reason"])
+        self.assertIn("nmod_mat_charpoly_danilevsky", row["reason"])
         self.assertEqual(row["n"], "4096")
         self.assertEqual(row["wall_ns"], "")
         with patch("sys.stdout", new_callable=StringIO) as output:
             window.print_plan([], [reference], 600, "image")
             self.assertIn(row["reason"], output.getvalue())
+
+    def test_references_timed_at_the_600_s_budget_leave_the_expiry_exclusions(self):
+        # Rows r2 and r3 of @/issue/89934c1b timed these cells within 600 s on 2026-12-04.
+        timed = [(Library.NTL, Operation.CHARPOLY, field) for field in (7, 251, 65521, 2147483647)]
+        timed += [(Library.FLINT, Operation.MINPOLY, field) for field in (7, 65521, 2147483647)]
+        expired = [(Library.FLINT, Operation.CHARPOLY, field) for field in (7, 65521, 2147483647)]
+        expired.append((Library.FLINT, Operation.MINPOLY, 251))
+        shape = (window.DENSE_ORDER,) * 3
+        for library, op, field_id in timed + expired:
+            cell = window.Cell(library, op, window.dense_field(library, field_id), shape, 80, (),
+                               window.NATIVE_ROUTE)
+            with self.subTest(library=library, op=op, field=field_id):
+                self.assertEqual(window.exclusion(cell) is None, (library, op, field_id) in timed)
 
     def test_gf2_dense_qualification_checks_input_and_output_and_blocks_timing(self):
         selection = window.parse_selection("gf2:solve:7")

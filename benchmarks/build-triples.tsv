@@ -1,7 +1,7 @@
 # Triple rows of candidate reference builds (@/issue/3d593744): row, candidate, library, field ID.
 # b1, b2: the judged candidates at each library's largest field. c1, c2: the other candidates on the field their change acts on.
 # d1: the result line, every surviving candidate on each library and field it entered for (@/issue/89934c1b).
-# r2, r3: the fifth column names dense operations at 600 s. dec-02: selects expiry exclusions.
+# r2, r3: the fifth column names dense operations at 600 s. dec-02: selects the named operations under DEC-02.
 # g1: M4RI's fastest evaluated build per GF(2) cell beside the packed solve and PLE (@/issue/b1eabfe3, @/issue/ca69bb6f).
 # f1: the FLINT candidates on the order-4096 GF(2^31-1) fgemm dense cell (@/issue/ad2a128e); inputs under GF2_EXT_ROOT/ad2a128e/triples.
 # Each selected cell also runs default. A default entry supplies a cell with no candidate.

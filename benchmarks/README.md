@@ -364,7 +364,7 @@ Rows `r2` and `r3` of `build-triples.tsv` apply the ruling in
 names the dense operations. The row launcher uses
 `reference-window.py --dense-list --include-expired` to print the
 driver commands for the reference expiry exclusions. A `dec-02:`
-selection uses those exclusions. Each build gets a call with a 600 s
+selection takes the named operations, listed as exclusions or not. Each build gets a call with a 600 s
 budget. When it completes the first call, the runner collects four
 more calls at the same budget. The explicit NTL GF(2^32) selections
 run all five calls at 600 s per call. All calls of a build on a cell
