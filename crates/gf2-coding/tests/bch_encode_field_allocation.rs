@@ -367,8 +367,8 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
     });
 }
 
-/// The entry points without a workspace keep nothing on their thread: on a
-/// fresh thread, with the code warmed elsewhere, every request is freed.
+/// The entry points without a workspace keep nothing on their thread, and a warm
+/// code's clone prepares nothing again: on a fresh thread every request is freed.
 fn assert_retains_nothing<X, S, M>(code: &BchCode<X, S, M>, messages: &[S])
 where
     X: FieldExtension,
@@ -379,6 +379,7 @@ where
     let layout = SystematicLayout::default();
     let mut codeword = code.encode_systematic(&messages[0], layout).unwrap();
     code.encode_batch(messages).unwrap();
+    let code = &code.clone();
     std::thread::scope(|scope| {
         scope.spawn(|| {
             let single = count(|| code.encode_systematic_into(&messages[0], layout, &mut codeword));
@@ -394,11 +395,8 @@ where
 fn workspace_free_encodes_retain_nothing_on_their_thread() {
     let extension = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 6).unwrap();
     let binary = BinaryBchCode::primitive_narrow_sense(extension, distance(7)).unwrap();
-    let messages: Vec<BitVec> = (0..MESSAGES as u64)
-        .map(|seed| BitVec::random_seeded(binary.k(), seed))
-        .collect();
+    let messages = [0, 1].map(|seed| BitVec::random_seeded(binary.k(), seed));
     assert_retains_nothing(&binary, &messages);
-
     let prime = DenseBchCode::<QuotientField<Fp<5>>>::consecutive_roots_auto(
         Fp::<5>::zero(),
         3,

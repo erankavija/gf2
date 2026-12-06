@@ -969,7 +969,7 @@ pub(crate) fn prepared_fold_run(plan: &SystematicPlan<'_, Fp<2>>) -> Option<(usi
 /// [`encode_systematic_family`](Self::encode_systematic_family).
 pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     /// The word this representation's shift register is stored in.
-    type Word: Clone + core::fmt::Debug;
+    type Word: Clone + core::fmt::Debug + 'static;
 
     /// Sizes `registers` for `plan` and writes its generator's low
     /// coefficients into them.
@@ -1583,6 +1583,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     ..
                 } = registers;
                 let (head, run) = split_fold_buffer(fold, words);
+                let run = &mut run[..head[2] as usize];
                 if plan.layout() == SystematicLayout::MessageParityDescending {
                     if head[1] > 0 {
                         packed_reflected_fold_reduce(plan, message, register, head, run);
@@ -1592,7 +1593,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                             generator: &head[FOLD_HEADER_WORDS..],
                             inverse: head[0],
                         };
-                        block_fold.reduce(plan, message, &mut run[..head[2] as usize], register);
+                        block_fold.reduce(plan, message, run, register);
                     }
                     packed_place_parity_run(plan, message, register, codeword);
                 } else {
@@ -1710,6 +1711,11 @@ impl SystematicKernel<Fp<2>> for BitVec {
         let head = (family == EncodeFamily::ClmulFold && redundancy > 0)
             .then(|| plan.preparation.fold_head(plan));
         let staging = head.map_or(0, |head| fold_staging_words(plan, head, messages.len()));
+        // A call-local chunk fold stages whole chunks of at most 256 words (2 KiB).
+        let chunk = head.map_or(0, |head| head[1] as usize);
+        let local = 256usize
+            .checked_div(chunk)
+            .map_or(staging, |n| staging.min(n * chunk));
         let low = plan.preparation.packed_low();
         let descending = plan.layout() == SystematicLayout::MessageParityDescending;
         let tables = (family == EncodeFamily::TableRemainder
@@ -1752,7 +1758,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
             {
                 encode(&mut registers.register, &mut registers.fold[..staging]);
             }
-            _ => with_call_scratch(words + staging, |scratch| {
+            _ => with_call_scratch(words + local, |scratch| {
                 let (register, staging) = scratch.split_at_mut(words);
                 encode(register, staging);
             }),
@@ -2622,15 +2628,15 @@ fn packed_reflected_fold_constants(
 /// padding the top to a whole chunk, and the accumulator reduces once at the
 /// end; without them each block folds into the remainder through
 /// [`gf2_kernels_simd::bch_encode::BchFoldBlocksFn`]. `head` is the fold
-/// header and constants, and the blocks are staged in `staging` and handed to
-/// the kernel a run at a time.
+/// header and constants, and the blocks are staged in `run`, whole chunks
+/// long, and handed to the kernel a run at a time.
 fn packed_fold_reduce(
     plan: &SystematicPlan<'_, Fp<2>>,
     message: &BitVec,
     register: &mut [u64],
     low: &[u64],
     head: &[u64],
-    staging: &mut [u64],
+    run: &mut [u64],
 ) {
     let redundancy = plan.redundancy();
     let fns = encode_kernels(plan);
@@ -2638,7 +2644,6 @@ fn packed_fold_reduce(
     let barrett = head[0];
     let accumulators = head[1] as usize;
     let constants = &head[FOLD_HEADER_WORDS..][..accumulators * low.len()];
-    let run = &mut staging[..head[2] as usize];
     register.fill(0);
     // A zero remainder stays zero through zero blocks, so the fold starts at
     // the block holding the highest nonzero coefficient; a shortened
@@ -2705,7 +2710,7 @@ fn packed_fold_reduce(
 /// $g^*$ multiplies by $x^r$ and reduces. Words below the first nonzero one
 /// leave the accumulator zero, so the chunks start at most $L - 1$ words
 /// below it, those words reading as zero.
-// Out of line: inlined into `packed_encode_prepared`, its staging loop
+// Out of line: inlined into `encode_prevalidated_unchecked`, its staging loop
 // measured about 2% slower on the DVB-T2 normal frame (indication).
 #[inline(never)]
 fn packed_reflected_fold_reduce(
@@ -2713,7 +2718,7 @@ fn packed_reflected_fold_reduce(
     message: &BitVec,
     register: &mut [u64],
     head: &[u64],
-    staging: &mut [u64],
+    run: &mut [u64],
 ) {
     let redundancy = plan.redundancy();
     let words = register.len();
@@ -2722,7 +2727,6 @@ fn packed_reflected_fold_reduce(
     let barrett = head[0];
     let (steps, reflected) = head[FOLD_HEADER_WORDS..].split_at(accumulators * words);
     let (finish, reflected_low) = reflected.split_at(accumulators * words);
-    let run = &mut staging[..head[2] as usize];
     register.fill(0);
     let Some(first) = message.find_first_set() else {
         return;
