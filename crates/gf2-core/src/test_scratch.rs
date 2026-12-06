@@ -128,12 +128,16 @@ impl ScratchPath {
     ///
     /// Panics if the scratch root cannot be created.
     pub fn reserved(prefix: &str) -> Self {
-        let root = scratch(prefix);
+        Self::reserved_with(prefix, keep_scratch())
+    }
+
+    fn reserved_with(prefix: &str, keep: bool) -> Self {
+        let root = scratch_with(prefix, keep);
         let path = root.join("scratch");
         Self {
             path,
             root: Some(root),
-            keep: keep_scratch(),
+            keep,
         }
     }
 
@@ -178,15 +182,12 @@ mod tests {
 
     #[test]
     fn scratch_tree_is_removed_when_the_test_panics() {
-        let handle = scratch("gf2-scratch-panic");
+        let handle = scratch_with("gf2-scratch-panic", false);
         let path = handle.to_path_buf();
-        let previous_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
         let result = std::panic::catch_unwind(move || {
             let _handle = handle;
             panic!("scratch test panic");
         });
-        std::panic::set_hook(previous_hook);
 
         assert!(result.is_err());
         assert!(!path.exists());
@@ -195,7 +196,7 @@ mod tests {
     #[test]
     fn scratch_tree_is_removed_when_the_handle_drops() {
         let path = {
-            let handle = scratch("gf2-scratch-drop");
+            let handle = scratch_with("gf2-scratch-drop", false);
             fs::write(handle.join("occupant"), b"x").unwrap();
             handle.to_path_buf()
         };
@@ -215,17 +216,14 @@ mod tests {
 
     #[test]
     fn a_reserved_scratch_path_is_absent_and_its_tree_is_removed_on_panic() {
-        let handle = ScratchPath::reserved("gf2-scratch-reserved-panic");
+        let handle = ScratchPath::reserved_with("gf2-scratch-reserved-panic", false);
         let path = handle.to_path_buf();
         assert!(!path.exists());
         fs::create_dir(&path).unwrap();
-        let previous_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
         let result = std::panic::catch_unwind(move || {
             let _handle = handle;
             panic!("reserved scratch test panic");
         });
-        std::panic::set_hook(previous_hook);
 
         assert!(result.is_err());
         assert!(!path.exists());
