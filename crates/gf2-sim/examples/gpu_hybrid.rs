@@ -28,7 +28,7 @@ fn main() {
     // Waterfall point for NMS(0.75) max-log at this seed: a mix of errored and
     // clean frames.
     const SEED: u64 = 0x14F5_9C2D_0012_0010;
-    const ES_N0_DB: f32 = 6.4;
+    const ES_N0_DB: gf2_sim::EsN0Db = gf2_sim::EsN0Db(6.4_f32 as f64);
     const FRAMES: u64 = 200;
 
     if device_mem_info().is_err() {
@@ -48,7 +48,7 @@ fn main() {
             ))
             .demap(DemapMethod::MaxLog)
             .channel(Channel::awgn(ES_N0_DB))
-            .esn0_db_points([f64::from(ES_N0_DB)])
+            .es_n0_points_db([ES_N0_DB])
             .target_errors(0)
             .max_frames(FRAMES)
             .seed(SEED)

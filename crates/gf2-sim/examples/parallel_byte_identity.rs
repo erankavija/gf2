@@ -16,7 +16,7 @@ use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::Pipeline;
 
 const SEED: u64 = 0xDE16_0FC5;
-const ES_N0_DB: f32 = 6.0;
+const ES_N0_DB: gf2_sim::EsN0Db = gf2_sim::EsN0Db(6.0);
 const FRAMES: u64 = 24;
 
 fn run_at(parallelism: usize) -> SnrPointResult {
@@ -28,7 +28,7 @@ fn run_at(parallelism: usize) -> SnrPointResult {
         .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(ES_N0_DB))
-        .esn0_db_points([f64::from(ES_N0_DB)])
+        .es_n0_points_db([ES_N0_DB])
         .target_errors(0)
         .max_frames(FRAMES)
         .seed(SEED)

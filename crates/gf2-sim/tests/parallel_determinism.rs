@@ -63,7 +63,7 @@ fn assert_config_byte_identical(
     let sim = DvbT2BicmFrameSim::new(
         rate,
         modulation,
-        es_n0_db,
+        gf2_sim::EsN0Db(es_n0_db),
         DecoderConfig::new(algo, true),
         demap,
     );

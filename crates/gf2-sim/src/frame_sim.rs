@@ -5,12 +5,13 @@
 //! frame's global-index offset, so the outcome is a function of the global
 //! frame index.
 
+use crate::EsN0Db;
 use std::sync::{Arc, Mutex};
 
 use rand::Rng as _;
 
+use crate::EbN0Db;
 use gf2_coding::dvb_t2_bicm_harness::{box_muller_cos, rate_f64, BicmAwgnChannel};
-use gf2_coding::info_theory::{ebn0_to_esn0, esn0_to_ebn0};
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::{DvbT2Modcod, DvbT2Modulation};
 use gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat;
 use gf2_coding::ldpc::dvb_t2::FrameSize;
@@ -43,7 +44,7 @@ pub struct DvbT2BicmFrameSim {
     channel: BicmAwgnChannel,
     bits_per_symbol: usize,
     k: usize,
-    es_n0_db: f64,
+    es_n0_db: EsN0Db,
     /// Per-axis noise standard deviation `sigma = sqrt(sigma_sq)`.
     sigma: f32,
     /// Per-symbol total complex noise variance `N0 = 2 * sigma_sq`.
@@ -77,7 +78,7 @@ impl DvbT2BicmFrameSim {
     pub fn new(
         rate: CodeRate,
         modulation: DvbT2Modulation,
-        es_n0_db: f64,
+        es_n0_db: EsN0Db,
         decoder: DecoderConfig,
         demap: DemapMethod,
     ) -> Self {
@@ -93,7 +94,7 @@ impl DvbT2BicmFrameSim {
         // Both conversions take the unrounded f64 `es_n0_db`, so sigma and N0
         // correspond to the same SNR.
         let sigma = crate::channels::es_n0_db_to_sigma(es_n0_db);
-        let noise_var = crate::channels::es_n0_db_to_n0_f64(es_n0_db);
+        let noise_var = crate::channels::es_n0_db_to_n0(es_n0_db);
 
         let k = codec.k_bch();
         let codec = Arc::new(codec);
@@ -123,14 +124,14 @@ impl DvbT2BicmFrameSim {
     ///
     /// As [`new`](Self::new).
     #[must_use]
-    pub fn from_eb_n0(
+    pub fn from_eb_n0_db(
         rate: CodeRate,
         modulation: DvbT2Modulation,
-        eb_n0_db: f64,
+        eb_n0_db: EbN0Db,
         decoder: DecoderConfig,
         demap: DemapMethod,
     ) -> Self {
-        let es_n0_db = ebn0_to_esn0(eb_n0_db, modulation.bits_per_cell(), rate_f64(rate));
+        let es_n0_db = eb_n0_db.to_es_n0_db(modulation.bits_per_cell(), rate_f64(rate));
         Self::new(rate, modulation, es_n0_db, decoder, demap)
     }
 
@@ -200,14 +201,15 @@ impl DvbT2BicmFrameSim {
     /// The Es/N0 (dB) this simulator runs at.
     #[inline]
     #[must_use]
-    pub fn es_n0_db(&self) -> f64 {
+    pub fn es_n0_db(&self) -> EsN0Db {
         self.es_n0_db
     }
 
     /// The Eb/N0 (dB) equivalent of this simulator's Es/N0 at code rate `rate`.
     #[must_use]
-    pub fn eb_n0_db(&self, rate: CodeRate) -> f64 {
-        esn0_to_ebn0(self.es_n0_db, self.bits_per_symbol, rate_f64(rate))
+    pub fn eb_n0_db(&self, rate: CodeRate) -> EbN0Db {
+        self.es_n0_db
+            .to_eb_n0_db(self.bits_per_symbol, rate_f64(rate))
     }
 
     /// Simulates one frame: random `k`-bit BBFRAME, BCH+LDPC encode,
@@ -346,7 +348,7 @@ mod tests {
         let sim = DvbT2BicmFrameSim::new(
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
-            -5.0,
+            EsN0Db(-5.0),
             DecoderConfig::default(),
             DemapMethod::MaxLog,
         );
@@ -382,12 +384,12 @@ mod tests {
         let sim = DvbT2BicmFrameSim::new(
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
-            6.25,
+            EsN0Db(6.25),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
         );
         assert!(sim.k() > 0);
-        assert!((sim.es_n0_db() - 6.25).abs() < 1e-9);
+        assert!((sim.es_n0_db().0 - 6.25).abs() < 1e-9);
     }
 
     #[test]
@@ -396,7 +398,7 @@ mod tests {
         let sim = DvbT2BicmFrameSim::new(
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
-            9.0,
+            EsN0Db(9.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
         );
@@ -414,10 +416,10 @@ mod tests {
 
     #[test]
     fn test_from_eb_n0_constructs_sim() {
-        let sim = DvbT2BicmFrameSim::from_eb_n0(
+        let sim = DvbT2BicmFrameSim::from_eb_n0_db(
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
-            5.0,
+            EbN0Db(5.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
         );
@@ -425,7 +427,7 @@ mod tests {
         assert!(sim.n_ldpc() > sim.k());
         let roundtrip = sim.eb_n0_db(CodeRate::Rate1_2);
         assert!(
-            (roundtrip - 5.0).abs() < 0.5,
+            (roundtrip.0 - 5.0).abs() < 0.5,
             "eb_n0 roundtrip: {roundtrip}"
         );
     }
@@ -435,7 +437,7 @@ mod tests {
         let sim = DvbT2BicmFrameSim::new(
             CodeRate::Rate2_3,
             DvbT2Modulation::Qam64,
-            7.0,
+            EsN0Db(7.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, false),
             DemapMethod::ExactLogMap,
         );
@@ -452,10 +454,10 @@ mod tests {
             (sim.noise_var() - 2.0 * sim.sigma() * sim.sigma()).abs() < 1e-4,
             "noise_var must equal 2*sigma^2"
         );
-        assert!((sim.es_n0_db() - 7.0).abs() < 1e-9, "es_n0_db roundtrip");
+        assert!((sim.es_n0_db().0 - 7.0).abs() < 1e-9, "es_n0_db roundtrip");
         let eb = sim.eb_n0_db(CodeRate::Rate2_3);
         assert!(
-            eb.is_finite() && eb > 0.0,
+            eb.0.is_finite() && eb > EbN0Db(0.0),
             "eb_n0_db must be finite positive"
         );
     }
@@ -474,7 +476,7 @@ mod tests {
         let sim = DvbT2BicmFrameSim::new(
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
-            9.0,
+            EsN0Db(9.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
         );

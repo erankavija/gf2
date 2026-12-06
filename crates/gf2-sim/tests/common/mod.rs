@@ -178,7 +178,7 @@ pub fn build_dvb_t2_graph_chain_with_decode(
     }
     ids.push(
         chain.add(gf2_sim::stage::erase(gf2_sim::channels::Awgn::new(
-            es_n0_db,
+            gf2_sim::EsN0Db(f64::from(es_n0_db)),
             modulation.bits_per_cell(),
         ))),
     );
@@ -263,7 +263,10 @@ pub fn build_nr_5g_graph_chain_with_decode(
         demap_n0,
         seed,
         parallelism,
-        gf2_sim::erase(gf2_sim::channels::Awgn::new(es_n0_db, q_m)),
+        gf2_sim::erase(gf2_sim::channels::Awgn::new(
+            gf2_sim::EsN0Db(f64::from(es_n0_db)),
+            q_m,
+        )),
         |code| gf2_sim::erase(decode(code)),
     )
 }
@@ -333,7 +336,7 @@ pub fn linear_pipeline(
 fn graph_chain_config(seed: u64, parallelism: std::num::NonZeroUsize) -> gf2_sim::PipelineConfig {
     gf2_sim::PipelineConfig {
         seed,
-        esn0_db_points: Vec::new(),
+        es_n0_points_db: Vec::new(),
         target_errors: 0,
         max_frames: 0,
         heartbeat_every_frames: 0,

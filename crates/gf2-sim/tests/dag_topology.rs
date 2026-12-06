@@ -3,6 +3,7 @@
 //! per-batch `Hybrid` splitting, intermediate-buffer reference counting, and
 //! per-stage tracing spans.
 
+use gf2_sim::EsN0Db;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +25,7 @@ use gf2_sim::{Pipeline, Scheduler, StageError, TopologyExecutor};
 
 /// High enough that the BP decoder terminates early; the channel still adds
 /// noise.
-const ES_N0_DB: f32 = 20.0;
+const ES_N0_DB: EsN0Db = EsN0Db(20.0);
 const SEED: u64 = 0xDE16_0FC5;
 
 fn decoder_config() -> DecoderConfig {
@@ -33,8 +34,8 @@ fn decoder_config() -> DecoderConfig {
 
 /// The preset's demap N0 derivation (f64, rounded once — see
 /// `Channel::demap_noise_var`), recomputed for graph-built chains.
-fn demap_n0(es_n0_db: f32) -> f32 {
-    let es_n0_lin = 10.0_f64.powf(f64::from(es_n0_db) / 10.0);
+fn demap_n0(es_n0_db: EsN0Db) -> f32 {
+    let es_n0_lin = 10.0_f64.powf(es_n0_db.0 / 10.0);
     let sigma_sq = 1.0 / (2.0 * es_n0_lin);
     (2.0 * sigma_sq) as f32
 }
@@ -913,7 +914,7 @@ mod gpu {
             );
             return;
         }
-        let stage = GpuAwgn::new(6.0, 4).with_seek(SEED, 1, 0);
+        let stage = GpuAwgn::new(EsN0Db(6.0), 4).with_seek(SEED, 1, 0);
         let input = SymbolBatch::new(
             vec![vec![0.25_f32; 64], vec![-0.75_f32; 64]],
             vec![vec![1.0_f32; 64], vec![0.5_f32; 64]],
@@ -924,7 +925,7 @@ mod gpu {
 
         let mut chain = Chain::new();
         let gpu = chain.add(erase(stage));
-        let cpu = chain.add(erase(gf2_sim::channels::Awgn::new(6.0, 4)));
+        let cpu = chain.add(erase(gf2_sim::channels::Awgn::new(EsN0Db(6.0), 4)));
         chain.register_fallback(gpu, cpu);
         let pipeline = chain.build().expect("chain builds");
         let sched = gpu_scheduler(1);

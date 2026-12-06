@@ -28,8 +28,8 @@ fn hybrid_pipeline(workers: usize, max_frames: u64, es_n0_db: f32) -> Pipeline {
         // The demap stage runs on the GPU only under MaxLog.
         .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
         .demap(DemapMethod::MaxLog)
-        .channel(Channel::awgn(es_n0_db))
-        .esn0_db_points([f64::from(es_n0_db)])
+        .channel(Channel::awgn(gf2_sim::EsN0Db(f64::from(es_n0_db))))
+        .es_n0_points_db([gf2_sim::EsN0Db(f64::from(es_n0_db))])
         .target_errors(0)
         .max_frames(max_frames)
         .parallelism(NonZeroUsize::new(workers).unwrap())

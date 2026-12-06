@@ -15,9 +15,10 @@ use gf2_sim::channels::{Awgn, Rayleigh, Rician};
 use gf2_sim::checkpoint::WritePhase;
 use gf2_sim::parallel::{FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
-    is_interrupted, kernel_config_hash, run_sweep_checkpointed, CheckpointV2, CheckpointWriter,
+    is_interrupted, kernel_config_hash, run_sweep_checkpointed, CheckpointV3, CheckpointWriter,
     SweepError, WorkerState, SCHEMA_VERSION,
 };
+use gf2_sim::EsN0Db;
 use gf2_sim::PipelineConfig;
 
 /// 128 + SIGINT.
@@ -161,10 +162,12 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn build_config(args: &Args) -> PipelineConfig {
-    let esn0_db_points: Vec<f64> = (0..args.snr_points).map(|i| 3.0 + 0.5 * i as f64).collect();
+    let es_n0_points_db = (0..args.snr_points)
+        .map(|i| EsN0Db(3.0 + 0.5 * i as f64))
+        .collect();
     PipelineConfig {
         seed: args.seed,
-        esn0_db_points,
+        es_n0_points_db,
         target_errors: 0, // run the full frame budget at every point
         max_frames: args.max_frames,
         heartbeat_every_frames: args.heartbeat,
@@ -208,9 +211,9 @@ fn verdict(batch: &SymbolBatch) -> FrameOutcome {
 /// test that the point completed.
 fn point_marker(
     point_delay_ms: u64,
-) -> impl FnMut(usize, f64, &gf2_sim::snr_checkpoint::CheckpointedRun) {
+) -> impl FnMut(usize, EsN0Db, &gf2_sim::snr_checkpoint::CheckpointedRun) {
     use std::io::Write as _;
-    move |idx, _esn0, _run| {
+    move |idx, _es_n0_db, _run| {
         println!("SNR_{idx}_FLUSHED");
         let _ = std::io::stdout().flush();
         if point_delay_ms > 0 {
@@ -251,8 +254,8 @@ fn run(
             writer,
             &hash,
             resume,
-            |_idx, esn0| {
-                let ch = Awgn::new(esn0 as f32, 2);
+            |_idx, es_n0_db| {
+                let ch = Awgn::new(es_n0_db, 2);
                 (
                     || (),
                     move |_g: usize, ctx: &mut WorkerCtx, _s: &mut ()| {
@@ -270,8 +273,8 @@ fn run(
             writer,
             &hash,
             resume,
-            |_idx, esn0| {
-                let ch = Rayleigh::new(esn0 as f32, 2);
+            |_idx, es_n0_db| {
+                let ch = Rayleigh::new(es_n0_db, 2);
                 (
                     || (),
                     move |_g: usize, ctx: &mut WorkerCtx, _s: &mut ()| {
@@ -289,8 +292,8 @@ fn run(
             writer,
             &hash,
             resume,
-            |_idx, esn0| {
-                let ch = Rician::new(esn0 as f32, 2, RICIAN_K);
+            |_idx, es_n0_db| {
+                let ch = Rician::new(es_n0_db, 2, RICIAN_K);
                 (
                     || (),
                     move |_g: usize, ctx: &mut WorkerCtx, _s: &mut ()| {
@@ -314,7 +317,7 @@ fn crash_checkpoint(
     hash: &str,
     frames: u64,
     extra_workers: usize,
-) -> CheckpointV2 {
+) -> CheckpointV3 {
     let mut worker_states = vec![
         WorkerState {
             worker_idx: 0,
@@ -332,10 +335,14 @@ fn crash_checkpoint(
         frames_in_worker: w as u64,
         rng_word_pos: (w as u128) * 4096,
     }));
-    CheckpointV2 {
+    CheckpointV3 {
         schema_version: SCHEMA_VERSION,
         snr_index: 0,
-        esn0_db: config.esn0_db_points.first().copied().unwrap_or(3.0),
+        es_n0_db: config
+            .es_n0_points_db
+            .first()
+            .copied()
+            .unwrap_or(EsN0Db(3.0)),
         config_hash: hash.to_string(),
         frames_target: config.max_frames,
         errors_target: config.target_errors,
@@ -348,7 +355,7 @@ fn crash_checkpoint(
         total_bit_errors: frames,
         completed: false,
         worker_states,
-        drain_committed_at_us_since_epoch: 0,
+        drain_committed_since_epoch_us: 0,
     }
 }
 
@@ -442,7 +449,10 @@ fn main() -> ExitCode {
             ExitCode::from(EXIT_SIGINT)
         }
         Ok(false) => {
-            println!("sweep complete: {} SNR points", config.esn0_db_points.len());
+            println!(
+                "sweep complete: {} SNR points",
+                config.es_n0_points_db.len()
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {

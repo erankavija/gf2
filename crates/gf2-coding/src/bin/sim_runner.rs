@@ -3,6 +3,7 @@
 
 #![deny(unsafe_code)]
 
+use gf2_coding::EbN0Db;
 use serde::Deserialize;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -62,7 +63,7 @@ impl ChannelModel for AnyChannel {
     fn transmit_and_demodulate<R: rand::Rng>(
         &self,
         bits: &gf2_core::BitVec,
-        eb_n0_db: f64,
+        eb_n0_db: EbN0Db,
         rate: f64,
         rng: &mut R,
     ) -> Vec<gf2_coding::llr::Llr> {
@@ -365,7 +366,7 @@ fn build_sim_config(curve: &CurveConfig, output_dir: &str, seed: u64) -> Simulat
     let snr_points = curve.snr.to_points();
     let output_csv = format!("{}/{}.csv", output_dir, curve.name);
     SimulationConfig {
-        eb_n0_range_db: snr_points,
+        eb_n0_points_db: snr_points.into_iter().map(EbN0Db).collect(),
         min_errors: curve.min_errors,
         max_frames: curve.max_frames,
         max_decoder_iterations: 50,
@@ -785,7 +786,7 @@ where
 
         let point_elapsed = point_start.elapsed();
 
-        let remaining = config.eb_n0_range_db.len() - point_idx - 1;
+        let remaining = config.eb_n0_points_db.len() - point_idx - 1;
         let secs = point_elapsed.as_secs();
         let elapsed_str = if secs >= 3600 {
             format!(
@@ -1228,7 +1229,7 @@ max_frames = 1000
         let config: CampaignConfig = toml::from_str(SAMPLE_TOML).unwrap();
         let curve = &config.curve[0];
         let sim = build_sim_config(curve, "/tmp/out", 123);
-        assert_eq!(sim.eb_n0_range_db.len(), 9);
+        assert_eq!(sim.eb_n0_points_db.len(), 9);
         assert_eq!(sim.min_errors, 100);
         assert_eq!(sim.max_frames, 500000);
         assert_eq!(sim.rng_seed, Some(123));
@@ -1403,7 +1404,7 @@ taps = 4
                 .unwrap();
         turbo_cfg.frames_per_worker_chunk = frames_per_worker_chunk;
         let config = SimulationConfig {
-            eb_n0_range_db: vec![0.0, 1.0],
+            eb_n0_points_db: vec![EbN0Db(0.0), EbN0Db(1.0)],
             min_errors: 5,
             max_frames: 4000,
             max_decoder_iterations: 4,
@@ -1437,7 +1438,7 @@ taps = 4
             fn transmit_and_demodulate<R: rand::Rng>(
                 &self,
                 bits: &gf2_core::BitVec,
-                eb_n0_db: f64,
+                eb_n0_db: EbN0Db,
                 rate: f64,
                 rng: &mut R,
             ) -> Vec<gf2_coding::llr::Llr> {
@@ -1452,7 +1453,7 @@ taps = 4
         let probe = |seed, trace| {
             let channel = RngProbeChannel(std::sync::Mutex::new(Vec::new()));
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![0.0];
+            config.eb_n0_points_db = vec![EbN0Db(0.0)];
             config.max_frames = 1;
             config.rng_seed = seed;
             config.tracing_log_path = trace;

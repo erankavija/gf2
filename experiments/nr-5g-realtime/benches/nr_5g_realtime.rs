@@ -73,7 +73,7 @@ mod hip_bench {
         let es_n0_db = env_f64("NR5G_ESN0_DB", -1.4);
         let bler_blocks = env_usize("NR5G_BLER_BLOCKS", 3000);
         let thrput_reps = env_usize("NR5G_THRPUT_REPS", 5);
-        let sigma = es_n0_db_to_sigma_f64(es_n0_db);
+        let sigma = es_n0_db_to_sigma_f64(gf2_sim::EsN0Db(es_n0_db));
 
         println!("# 5G NR LDPC GPU real-time decode-rate sweep (issue 23d3525f)");
         println!("# config: BG1 i_LS=1 Z=384 rate 1/2 QPSK, n={TARGET_N} k={TARGET_K}");

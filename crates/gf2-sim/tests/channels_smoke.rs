@@ -6,6 +6,7 @@
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
 use gf2_sim::parallel::WorkerCtx;
+use gf2_sim::EsN0Db;
 
 const FRAMES: usize = 10_000;
 
@@ -41,9 +42,9 @@ fn one_symbol(i0: f32, q0: f32) -> SymbolBatch {
 
 #[test]
 fn test_awgn_noise_mean_and_variance() {
-    let es_n0_db = 3.0_f32;
+    let es_n0_db = EsN0Db(3.0);
     let ch = Awgn::new(es_n0_db, 4);
-    let sigma_sq = 1.0_f64 / (2.0 * 10.0_f64.powf(es_n0_db as f64 / 10.0));
+    let sigma_sq = 1.0_f64 / (2.0 * 10.0_f64.powf(es_n0_db.0 / 10.0));
 
     let mut ctx = WorkerCtx::new(SEED, 0, 0);
     let mut moments = Moments::new();
@@ -71,7 +72,7 @@ fn test_awgn_noise_mean_and_variance() {
 /// `|h|^2` is `Exponential(1)`, with mean 1 and variance 1.
 #[test]
 fn test_rayleigh_fading_moments() {
-    let ch = Rayleigh::new(40.0, 4);
+    let ch = Rayleigh::new(EsN0Db(40.0), 4);
 
     let mut ctx = WorkerCtx::new(SEED, 0, 0);
     let mut comp = Moments::new();
@@ -121,7 +122,7 @@ fn test_rician_fading_moments() {
     let los_mag = (kf / (kf + 1.0)).sqrt();
     let expected_var = (2.0 * kf + 1.0) / (kf + 1.0).powi(2);
 
-    let ch = Rician::new(40.0, 4, k);
+    let ch = Rician::new(EsN0Db(40.0), 4, k);
 
     let mut ctx = WorkerCtx::new(SEED, 0, 0);
     let mut i_axis = Moments::new();
@@ -172,9 +173,9 @@ fn test_stage_process_dimensions() {
     use gf2_sim::channels::awgn::ChannelScratch;
     use gf2_sim::stage::Stage;
 
-    let awgn = Awgn::new(6.25, 4);
-    let rayleigh = Rayleigh::new(6.25, 4);
-    let rician = Rician::new(6.25, 4, 2.0);
+    let awgn = Awgn::new(EsN0Db(6.25), 4);
+    let rayleigh = Rayleigh::new(EsN0Db(6.25), 4);
+    let rician = Rician::new(EsN0Db(6.25), 4, 2.0);
 
     let v = std::f32::consts::FRAC_1_SQRT_2;
     let input = SymbolBatch::new(vec![vec![v; 64]], vec![vec![v; 64]]);
@@ -195,9 +196,9 @@ fn test_stage_process_dimensions() {
 fn test_all_channels_are_cpu_only() {
     use gf2_sim::stage::{ExecutionClass, Stage};
 
-    let awgn = Awgn::new(6.25, 4);
-    let rayleigh = Rayleigh::new(6.25, 4);
-    let rician = Rician::new(6.25, 4, 2.0);
+    let awgn = Awgn::new(EsN0Db(6.25), 4);
+    let rayleigh = Rayleigh::new(EsN0Db(6.25), 4);
+    let rician = Rician::new(EsN0Db(6.25), 4, 2.0);
 
     assert_eq!(awgn.execution_class(), ExecutionClass::CpuOnly);
     assert_eq!(rayleigh.execution_class(), ExecutionClass::CpuOnly);

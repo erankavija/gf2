@@ -12,6 +12,7 @@
 //! The effective CPU or hybrid route is also hashed, so a change in device
 //! availability is detected before any saved counters are used.
 
+use crate::EsN0Db;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::PipelineConfig;
@@ -21,7 +22,7 @@ use crate::executor::{RunPlan, Scheduler};
 use crate::frame_sim::DvbT2BicmFrameSim;
 use crate::pipeline::Pipeline;
 use crate::snr_checkpoint::{
-    pipeline_hash_for_route, run_snr_point_checkpointed, CheckpointReader, CheckpointV2,
+    pipeline_hash_for_route, run_snr_point_checkpointed, CheckpointReader, CheckpointV3,
     CheckpointWriter, CheckpointedRun, SweepError,
 };
 
@@ -300,9 +301,9 @@ impl Scheduler {
         let writer = CheckpointWriter::new(&dir).map_err(SweepError::Io)?;
         let reader = CheckpointReader::new(dir, expected_hash.clone());
 
-        let mut per_point = Vec::with_capacity(config.esn0_db_points.len());
+        let mut per_point = Vec::with_capacity(config.es_n0_points_db.len());
         let mut interrupted = false;
-        for (snr_idx, &es_n0_db) in config.esn0_db_points.iter().enumerate() {
+        for (snr_idx, &es_n0_db) in config.es_n0_points_db.iter().enumerate() {
             let loaded = if resume {
                 reader.load(snr_idx).map_err(SweepError::Load)?
             } else {
@@ -374,7 +375,7 @@ impl Scheduler {
                 tracing::info!(
                     name: "snr_point_completed",
                     event_type = "snr_point_completed",
-                    es_n0_db = point.es_n0_db,
+                    es_n0_db = point.es_n0_db.0,
                     fer = point.fer,
                     ber,
                     frames = point.frames,
@@ -405,10 +406,10 @@ impl Scheduler {
         template: &DvbT2BicmFrameSim,
         config: &PipelineConfig,
         snr_idx: usize,
-        es_n0_db: f64,
+        es_n0_db: EsN0Db,
         writer: &CheckpointWriter,
         expected_hash: &str,
-        resume: Option<CheckpointV2>,
+        resume: Option<CheckpointV3>,
         frame_observer: &(dyn Fn(usize, usize) + Sync),
     ) -> Result<CheckpointedRun, SweepError> {
         #[cfg(feature = "hip")]
@@ -524,7 +525,7 @@ mod hybrid_checkpoint {
         /// After every round, any unhandled worker error is returned. Otherwise
         /// [`drain_for_checkpoint`](Scheduler::drain_for_checkpoint) runs,
         /// the counters and per-worker `frames_in_worker` are
-        /// latched **after** the drain, and the v2 checkpoint is written
+        /// latched **after** the drain, and the v3 checkpoint is written
         /// atomically.
         #[allow(clippy::too_many_arguments)]
         pub(super) fn run_point_hybrid_checkpointed(
@@ -533,10 +534,10 @@ mod hybrid_checkpoint {
             gpu_stage: &crate::gpu::ldpc_bp::GpuLdpcBp,
             config: &PipelineConfig,
             snr_idx: usize,
-            es_n0_db: f64,
+            es_n0_db: EsN0Db,
             writer: &CheckpointWriter,
             expected_hash: &str,
-            resume: Option<CheckpointV2>,
+            resume: Option<CheckpointV3>,
             frame_observer: &(dyn Fn(usize, usize) + Sync),
         ) -> Result<CheckpointedRun, SweepError> {
             let num_workers = self.parallelism().get();
@@ -869,7 +870,7 @@ mod tests {
         let scratch = gf2_core::test_scratch::scratch("gf2-drain-no-plan");
         let config = PipelineConfig {
             seed: 0,
-            esn0_db_points: vec![5.0],
+            es_n0_points_db: vec![EsN0Db(5.0)],
             target_errors: 0,
             max_frames: 1,
             heartbeat_every_frames: 0,
@@ -914,13 +915,13 @@ mod tests {
             })
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
-            .channel(crate::presets::dvb_t2::Channel::awgn(9.0_f32))
+            .channel(crate::presets::dvb_t2::Channel::awgn(EsN0Db(9.0)))
             .parallelism(NonZeroUsize::new(1).unwrap())
             .seed(42)
             // No .checkpoint_dir() → stays None
             .build()
             .expect("pipeline builds");
-        pipeline.config_mut().esn0_db_points = vec![9.0];
+        pipeline.config_mut().es_n0_points_db = vec![EsN0Db(9.0)];
         pipeline.config_mut().max_frames = 1;
 
         let sched = Scheduler::from_pipeline(&pipeline);
@@ -956,13 +957,13 @@ mod tests {
             })
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
-            .channel(crate::presets::dvb_t2::Channel::awgn(9.0_f32))
+            .channel(crate::presets::dvb_t2::Channel::awgn(EsN0Db(9.0)))
             .parallelism(NonZeroUsize::new(1).unwrap())
             .seed(0)
             .checkpoint_dir(Some(tmp.path().to_path_buf()))
             .build()
             .expect("pipeline builds");
-        pipeline.config_mut().esn0_db_points = vec![];
+        pipeline.config_mut().es_n0_points_db = vec![];
         pipeline.config_mut().max_frames = 1;
 
         let sched = Scheduler::from_pipeline(&pipeline);
@@ -996,13 +997,13 @@ mod tests {
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
             // 9 dB: well above the r1/2 16-QAM waterfall.
-            .channel(crate::presets::dvb_t2::Channel::awgn(9.0_f32))
+            .channel(crate::presets::dvb_t2::Channel::awgn(EsN0Db(9.0)))
             .parallelism(NonZeroUsize::new(1).unwrap())
             .seed(0xDEAD_BEEF_u64)
             .checkpoint_dir(Some(tmp.path().to_path_buf()))
             .build()
             .expect("pipeline builds");
-        pipeline.config_mut().esn0_db_points = vec![9.0];
+        pipeline.config_mut().es_n0_points_db = vec![EsN0Db(9.0)];
         pipeline.config_mut().max_frames = 1;
         pipeline.config_mut().target_errors = 0;
         pipeline.config_mut().heartbeat_every_frames = 0;

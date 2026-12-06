@@ -1173,7 +1173,7 @@ mod tests {
         let sim = DvbT2BicmFrameSim::new(
             rate,
             modulation,
-            12.0,
+            crate::EsN0Db(12.0),
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
         );

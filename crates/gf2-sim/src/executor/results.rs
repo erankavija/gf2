@@ -2,6 +2,7 @@
 //! run.
 
 use crate::parallel::WorkerCounters;
+use crate::EsN0Db;
 
 /// The aggregate result of one SNR point.
 ///
@@ -10,7 +11,7 @@ use crate::parallel::WorkerCounters;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SnrPointResult {
     /// The Es/N0 (dB) this point ran at.
-    pub es_n0_db: f64,
+    pub es_n0_db: EsN0Db,
     /// Frame error rate (`errors / frames`).
     pub fer: f64,
     /// Frames simulated at this point.
@@ -33,7 +34,7 @@ impl SnrPointResult {
     /// Builds a point result from its Es/N0 (dB) and aggregated
     /// [`WorkerCounters`]; the single conversion point for every column.
     #[must_use]
-    pub fn from_counters(es_n0_db: f64, counters: WorkerCounters) -> Self {
+    pub fn from_counters(es_n0_db: EsN0Db, counters: WorkerCounters) -> Self {
         Self {
             es_n0_db,
             fer: counters.fer(),
@@ -51,7 +52,7 @@ impl SnrPointResult {
 /// [`SnrPointResult`] per simulated Es/N0 point, in sweep order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimulationResults {
-    /// One result per SNR point, in `esn0_db_points` order.
+    /// One result per SNR point, in `es_n0_points_db` order.
     pub per_point: Vec<SnrPointResult>,
 }
 
@@ -75,14 +76,14 @@ mod tests {
         c.record_frame(true, 10, 100, 5);
         c.record_frame(false, 2, 100, 0);
         c.record_frame(false, 4, 100, 0);
-        let r = SnrPointResult::from_counters(7.0, c);
+        let r = SnrPointResult::from_counters(EsN0Db(7.0), c);
         assert_eq!(r.frames, 3);
         assert_eq!(r.errors, 1);
         assert_eq!(r.total_bit_errors, 5);
         assert_eq!(r.total_iterations, 16);
         assert!((r.fer - 1.0 / 3.0).abs() < 1e-12);
         assert!((r.mean_iters - 16.0 / 3.0).abs() < 1e-12);
-        assert!((r.es_n0_db - 7.0).abs() < 1e-12);
+        assert!((r.es_n0_db.0 - 7.0).abs() < 1e-12);
     }
 
     #[test]

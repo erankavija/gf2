@@ -17,6 +17,7 @@
 //! The worker count defaults to the host's available parallelism or one
 //! worker if it cannot be determined.
 
+use crate::EsN0Db;
 use std::num::NonZeroUsize;
 
 use gf2_coding::modem::DemapMethod;
@@ -25,10 +26,10 @@ use crate::PipelineConfig;
 
 const DEFAULT_DEMAP: DemapMethod = DemapMethod::MaxLog;
 
-fn default_run_config(es_n0_db: f32) -> PipelineConfig {
+fn default_run_config(es_n0_db: EsN0Db) -> PipelineConfig {
     PipelineConfig {
         seed: 0,
-        esn0_db_points: vec![f64::from(es_n0_db)],
+        es_n0_points_db: vec![es_n0_db],
         // A small preview budget; estimation runs choose their own stopping rule.
         target_errors: 4,
         max_frames: 8,
@@ -55,8 +56,8 @@ macro_rules! run_setters {
 
         /// Replaces the sweep points, in dB Es/N0, in simulation order.
         #[must_use]
-        pub fn esn0_db_points(mut self, points: impl Into<Vec<f64>>) -> Self {
-            self.config_mut().esn0_db_points = points.into();
+        pub fn es_n0_points_db(mut self, points: impl Into<Vec<EsN0Db>>) -> Self {
+            self.config_mut().es_n0_points_db = points.into();
             self
         }
 

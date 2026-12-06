@@ -3,6 +3,7 @@
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::simulation::{BpskAwgnChannel, SimulationConfig, SimulationRunner};
+use gf2_coding::EbN0Db;
 
 fn main() {
     let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
@@ -13,7 +14,7 @@ fn main() {
 
     let channel = BpskAwgnChannel;
     let config = SimulationConfig {
-        eb_n0_range_db: vec![3.0],
+        eb_n0_points_db: vec![EbN0Db(3.0)],
         min_errors: 50,
         max_frames: 50_000,
         max_decoder_iterations: 50,

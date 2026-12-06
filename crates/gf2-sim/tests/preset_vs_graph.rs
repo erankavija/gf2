@@ -37,7 +37,7 @@ fn decoder_config() -> DecoderConfig {
 /// The demapper's per-symbol total complex AWGN `N0 = 2 * sigma^2` for an AWGN
 /// channel at `es_n0_db`.
 fn expected_demap_n0(es_n0_db: f32) -> f32 {
-    es_n0_db_to_n0(es_n0_db)
+    es_n0_db_to_n0(gf2_sim::EsN0Db(f64::from(es_n0_db)))
 }
 
 fn random_bbframe(k: usize, seed: u64) -> BitVec {
@@ -54,7 +54,7 @@ fn build_preset(rate: CodeRate, modulation: DvbT2Modulation, seed: u64) -> Pipel
         .modcod(Modcod::Normal { rate, modulation })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(ES_N0_DB))
+        .channel(Channel::awgn(gf2_sim::EsN0Db(f64::from(ES_N0_DB))))
         .parallelism(WORKERS)
         .seed(seed)
         .build()
@@ -275,7 +275,7 @@ fn test_demap_n0_tracks_channel_es_n0() {
         })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(es_n0_db))
+        .channel(Channel::awgn(gf2_sim::EsN0Db(f64::from(es_n0_db))))
         .build()
         .expect("in-scope MODCOD builds");
 

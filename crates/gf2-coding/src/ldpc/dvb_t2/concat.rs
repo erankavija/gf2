@@ -118,7 +118,7 @@ impl std::error::Error for ConcatError {}
 /// let frame = BitVec::random_seeded(codec.k_bch(), 1);
 /// let codeword = codec.encode(&frame);
 /// let mut rng = StdRng::seed_from_u64(42);
-/// let llrs = BpskAwgnChannel.transmit_and_demodulate(&codeword, 1.5, codec.rate(), &mut rng);
+/// let llrs = BpskAwgnChannel.transmit_and_demodulate(&codeword, gf2_coding::EbN0Db(1.5), codec.rate(), &mut rng);
 /// assert_eq!(codec.decode_soft(&llrs)?, frame);
 /// # Ok(())
 /// # }

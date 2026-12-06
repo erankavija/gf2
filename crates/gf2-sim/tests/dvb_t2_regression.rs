@@ -7,6 +7,7 @@
 
 mod common;
 
+use gf2_sim::EsN0Db;
 use std::num::NonZeroUsize;
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
@@ -59,8 +60,8 @@ fn build_mode_a(
         .modcod(Modcod::Normal { rate, modulation })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(es_n0_db as f32))
-        .esn0_db_points([es_n0_db])
+        .channel(Channel::awgn(EsN0Db(f64::from(es_n0_db as f32))))
+        .es_n0_points_db([EsN0Db(es_n0_db)])
         .target_errors(0)
         .max_frames(frames)
         .seed(SEED)
@@ -79,8 +80,8 @@ fn build_mode_b(
         .modcod(Modcod::Normal { rate, modulation })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(es_n0_db as f32))
-        .esn0_db_points([es_n0_db])
+        .channel(Channel::awgn(EsN0Db(f64::from(es_n0_db as f32))))
+        .es_n0_points_db([EsN0Db(es_n0_db)])
         .target_errors(0)
         .max_frames(frames)
         .seed(SEED)
@@ -100,8 +101,8 @@ fn build_mode_c(
         .modcod(Modcod::Normal { rate, modulation })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(es_n0_db as f32))
-        .esn0_db_points([es_n0_db])
+        .channel(Channel::awgn(EsN0Db(f64::from(es_n0_db as f32))))
+        .es_n0_points_db([EsN0Db(es_n0_db)])
         .target_errors(0)
         .max_frames(frames)
         .seed(SEED)

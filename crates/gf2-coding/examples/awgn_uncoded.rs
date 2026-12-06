@@ -1,14 +1,27 @@
 //! Uncoded BPSK over AWGN: the BER at each Eb/N0 point beside the BI-AWGN
 //! capacity, and the Shannon limits of several coded rates.
 
-use gf2_coding::info_theory::{bi_awgn_capacity, ebn0_to_esn0, shannon_limit};
+use gf2_coding::info_theory::{bi_awgn_capacity, shannon_limit_eb_n0_db};
 use gf2_coding::simulation::{SimulationConfig, SimulationRunner};
+use gf2_coding::EbN0Db;
 
 fn main() {
     println!("=== Uncoded BPSK Transmission over AWGN ===\n");
 
     let config = SimulationConfig {
-        eb_n0_range_db: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+        eb_n0_points_db: vec![
+            EbN0Db(0.0),
+            EbN0Db(1.0),
+            EbN0Db(2.0),
+            EbN0Db(3.0),
+            EbN0Db(4.0),
+            EbN0Db(5.0),
+            EbN0Db(6.0),
+            EbN0Db(7.0),
+            EbN0Db(8.0),
+            EbN0Db(9.0),
+            EbN0Db(10.0),
+        ],
         min_errors: 500,
         max_frames: 1_000_000,
         max_decoder_iterations: 1,
@@ -35,7 +48,7 @@ fn main() {
     println!("├──────────┼─────────────┼────────────────┤");
 
     for result in &results {
-        let capacity = bi_awgn_capacity(ebn0_to_esn0(result.eb_n0_db, 1, code_rate));
+        let capacity = bi_awgn_capacity(result.eb_n0_db.to_es_n0_db(1, code_rate));
 
         println!(
             "│   {:5.1}  │  {:9.6}  │     {:6.4}     │",
@@ -56,7 +69,7 @@ fn main() {
         println!(
             "- Shannon limit for rate {:.3} is {:.2} dB Eb/N0",
             rate,
-            shannon_limit(rate)
+            shannon_limit_eb_n0_db(rate)
         );
     }
     println!("- Coded systems trade rate for operation closer to these limits");

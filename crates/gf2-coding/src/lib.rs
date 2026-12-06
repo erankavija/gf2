@@ -45,6 +45,7 @@ pub use channel::AwgnChannel;
 pub use convolutional::{ConvolutionalDecoder, ConvolutionalEncoder};
 pub use error::{Capability, CodeCapability, CodeError, RepresentationId};
 pub use fingerprint::CodeFingerprint;
+pub use info_theory::{EbN0Db, EsN0Db};
 pub use ldpc::{
     CirculantMatrix, DecoderAlgorithm, DecoderConfig, LdpcCode, LdpcDecoder, QuasiCyclicLdpc,
 };

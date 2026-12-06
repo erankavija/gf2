@@ -29,6 +29,7 @@
 
 #![deny(unsafe_code)]
 
+use gf2_sim::EsN0Db;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -545,7 +546,7 @@ fn write_readme(path: &Path, args: &Args, snr_points: &[f64], total_wall_seconds
 }
 
 /// The preset's channel takes the first sweep point; the sweep itself is
-/// `config.esn0_db_points`.
+/// `config.es_n0_points_db`.
 fn build_configured_pipeline(
     args: &Args,
     esn0_points: &[f64],
@@ -564,8 +565,8 @@ fn build_configured_pipeline(
         .modcod(modcod)
         .decoder(args.decoder)
         .demap(args.demap)
-        .channel(Channel::awgn(channel_es_n0 as f32))
-        .esn0_db_points(esn0_points)
+        .channel(Channel::awgn(EsN0Db(f64::from(channel_es_n0 as f32))))
+        .es_n0_points_db(esn0_points.iter().copied().map(EsN0Db).collect::<Vec<_>>())
         .target_errors(target_errors as u64)
         .max_frames(max_frames as u64)
         .seed(args.seed)
@@ -916,7 +917,7 @@ mod tests {
         let mut c = WorkerCounters::default();
         c.record_frame(true, 10, 100, 5);
         c.record_frame(false, 2, 100, 0);
-        let p = SnrPointResult::from_counters(6.25, c);
+        let p = SnrPointResult::from_counters(EsN0Db(6.25), c);
         let (es, fer, ber, frames, errors, mean_iters, wall) = point_to_csv_row(6.25, &p, 1.5);
         assert_eq!(es, 6.25);
         assert_eq!(frames, 2);
@@ -1008,7 +1009,7 @@ mod tests {
         assert_eq!(cfg.seed, 42);
         assert_eq!(cfg.target_errors, 100);
         assert_eq!(cfg.max_frames, 8);
-        assert_eq!(cfg.esn0_db_points, vec![6.0, 6.5]);
+        assert_eq!(cfg.es_n0_points_db, vec![EsN0Db(6.0), EsN0Db(6.5)]);
         assert_eq!(cfg.checkpoint_dir.as_deref(), Some(ck.as_path()));
         assert_eq!(cfg.heartbeat_every_frames, 1000);
         assert_eq!(cfg.tracing_log_path.as_deref(), Some(tl.as_path()));
@@ -1018,7 +1019,7 @@ mod tests {
     fn point_to_csv_row_zero_bits_is_zero_ber() {
         use gf2_sim::parallel::WorkerCounters;
         let c = WorkerCounters::default();
-        let p = SnrPointResult::from_counters(6.0, c);
+        let p = SnrPointResult::from_counters(EsN0Db(6.0), c);
         let (_, _, ber, _, _, _, _) = point_to_csv_row(6.0, &p, 0.0);
         assert_eq!(ber, 0.0);
     }

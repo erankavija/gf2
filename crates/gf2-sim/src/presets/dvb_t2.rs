@@ -5,6 +5,7 @@
 //! [`demap`](Builder::demap) between them. The resulting [`Builder<Ready>`]
 //! exposes the sweep setters and [`build`](Builder::build).
 
+use crate::EsN0Db;
 use std::marker::PhantomData;
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
@@ -103,14 +104,14 @@ pub enum Channel {
     /// An AWGN channel at the given Es/N0 (dB).
     Awgn {
         /// Channel Es/N0 in dB.
-        es_n0_db: f32,
+        es_n0_db: EsN0Db,
     },
 }
 
 impl Channel {
     /// An AWGN channel at the given Es/N0 (dB).
     #[must_use]
-    pub fn awgn(es_n0_db: f32) -> Self {
+    pub fn awgn(es_n0_db: EsN0Db) -> Self {
         Channel::Awgn { es_n0_db }
     }
 
@@ -150,7 +151,7 @@ impl Channel {
     fn validate(self) -> Result<f32, BuildError> {
         match self {
             Channel::Awgn { es_n0_db } => {
-                if !es_n0_db.is_finite() {
+                if !es_n0_db.0.is_finite() {
                     return Err(BuildError::InvalidChannel {
                         reason: format!("AWGN Es/N0 must be a finite number of dB, got {es_n0_db}"),
                     });
@@ -452,7 +453,7 @@ mod tests {
             })
             .decoder(sp())
             .demap(DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .build()
             .expect("in-scope MODCOD builds");
         assert_eq!(pipeline.stage_count(), 7);
@@ -469,7 +470,7 @@ mod tests {
             })
             .decoder(sp())
             .demap(DemapMethod::MaxLog)
-            .channel(Channel::awgn(8.0))
+            .channel(Channel::awgn(EsN0Db(8.0)))
             .parallelism(NonZeroUsize::new(8).unwrap())
             .seed(0xABCD)
             .checkpoint_dir(Some(dir.clone()))
@@ -492,7 +493,7 @@ mod tests {
             })
             .decoder(sp())
             .demap(DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .build();
         assert!(matches!(result, Err(BuildError::InvalidModcod { .. })));
     }
@@ -511,15 +512,15 @@ mod tests {
 
     #[test]
     fn test_build_rejects_nan_es_n0_without_panicking() {
-        let result = build_with_channel(Channel::awgn(f32::NAN));
+        let result = build_with_channel(Channel::awgn(EsN0Db(f64::NAN)));
         assert!(matches!(result, Err(BuildError::InvalidChannel { .. })));
     }
 
     #[test]
     fn test_build_rejects_infinite_es_n0_without_panicking() {
-        let pos = build_with_channel(Channel::awgn(f32::INFINITY));
+        let pos = build_with_channel(Channel::awgn(EsN0Db(f64::INFINITY)));
         assert!(matches!(pos, Err(BuildError::InvalidChannel { .. })));
-        let neg = build_with_channel(Channel::awgn(f32::NEG_INFINITY));
+        let neg = build_with_channel(Channel::awgn(EsN0Db(f64::NEG_INFINITY)));
         assert!(matches!(neg, Err(BuildError::InvalidChannel { .. })));
     }
 
@@ -527,23 +528,25 @@ mod tests {
     fn test_build_rejects_underflowing_es_n0_without_panicking() {
         // At 1000 dB, N0 = 2*sigma^2 = 10^-100 underflows to 0.0 in f32.
         assert_eq!(
-            Channel::awgn(1000.0).demap_noise_var(),
+            Channel::awgn(EsN0Db(1000.0)).demap_noise_var(),
             0.0,
             "1000 dB must underflow N0 to 0 (test premise)"
         );
-        let result = build_with_channel(Channel::awgn(1000.0));
+        let result = build_with_channel(Channel::awgn(EsN0Db(1000.0)));
         assert!(matches!(result, Err(BuildError::InvalidChannel { .. })));
     }
 
     #[test]
     fn test_build_accepts_normal_es_n0() {
-        let pipeline = build_with_channel(Channel::awgn(6.0)).expect("normal Es/N0 builds");
+        let pipeline = build_with_channel(Channel::awgn(EsN0Db(6.0))).expect("normal Es/N0 builds");
         assert_eq!(pipeline.stage_count(), 7);
     }
 
     #[test]
     fn test_channel_validate_returns_n0_for_valid_es_n0() {
-        let n0 = Channel::awgn(6.0).validate().expect("valid channel");
+        let n0 = Channel::awgn(EsN0Db(6.0))
+            .validate()
+            .expect("valid channel");
         let es_n0_lin = 10.0_f64.powf(6.0 / 10.0);
         let sigma_sq = 1.0 / (2.0 * es_n0_lin);
         assert_eq!(
@@ -552,7 +555,7 @@ mod tests {
             "demapper N0 must be the single-rounded f64 derivation"
         );
         // Close to the doubly-rounded 2*sigma^2 form.
-        let sigma = crate::channels::es_n0_db_to_sigma(6.0);
+        let sigma = crate::channels::es_n0_db_to_sigma(EsN0Db(6.0));
         assert!((n0 - 2.0 * sigma * sigma).abs() < 1e-6);
     }
 
@@ -569,7 +572,7 @@ mod tests {
             })
             .decoder(sp())
             .demap(DemapMethod::MaxLog)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .with_gpu(true)
             .build()
             .expect("in-scope MODCOD builds with GPU offload");
@@ -615,7 +618,7 @@ mod tests {
             })
             .decoder(sp())
             .demap(DemapMethod::MaxLog)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .with_gpu(false)
             .build()
             .expect("in-scope MODCOD builds");

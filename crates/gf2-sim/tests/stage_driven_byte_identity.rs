@@ -37,7 +37,7 @@ fn build_pipeline_seeded(es_n0_db: f32, workers: usize, gpu: bool, seed: u64) ->
         })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(es_n0_db))
+        .channel(Channel::awgn(gf2_sim::EsN0Db(f64::from(es_n0_db))))
         .parallelism(NonZeroUsize::new(workers).unwrap())
         .seed(seed)
         .with_gpu(gpu)
@@ -53,7 +53,7 @@ fn ssot_counters_seeded(es_n0_db: f64, frames: usize, workers: usize, seed: u64)
     let template = DvbT2BicmFrameSim::new(
         CodeRate::Rate1_2,
         DvbT2Modulation::Qam16,
-        es_n0_db,
+        gf2_sim::EsN0Db(es_n0_db),
         decoder_config(),
         DemapMethod::ExactLogMap,
     );

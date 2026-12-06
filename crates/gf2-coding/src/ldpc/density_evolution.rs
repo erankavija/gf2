@@ -17,12 +17,13 @@
 //! use gf2_coding::ldpc::density_evolution::{DeConfig, Ensemble};
 //!
 //! let ensemble = Ensemble::degree_distributions(&[(3, 1.0)], &[(6, 1.0)])?;
-//! let config = DeConfig::dvb_t2(4096, 20, 0.01, [-2.0, 6.0]);
+//! let config = DeConfig::dvb_t2(4096, 20, 0.01, [gf2_coding::EbN0Db(-2.0), gf2_coding::EbN0Db(6.0)]);
 //! let threshold = ensemble.threshold(&config, 0.75)?;
 //! assert!(threshold.passing_eb_n0_db > threshold.failing_eb_n0_db);
 //! # Ok::<(), gf2_coding::ldpc::density_evolution::DeError>(())
 //! ```
 
+use crate::EbN0Db;
 use gf2_core::rng::splitmix64;
 use rand::distributions::{Distribution, Uniform};
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -150,7 +151,7 @@ pub struct DeConfig {
     /// Finite increasing `[lower, upper]` SNR bracket in dB; lower must fail
     /// and upper must reach the target for [`Ensemble::threshold`].
     /// [`Ensemble::optimal_factor`] expands this bracket separately per factor.
-    pub threshold_bracket_db: [f64; 2],
+    pub threshold_bracket_eb_n0_db: [EbN0Db; 2],
     /// Iteration stopping rule.
     pub stopping_rule: DeStoppingRule,
     /// Positive maximum number of flooding iterations.
@@ -168,14 +169,14 @@ impl DeConfig {
         sample_count: usize,
         iteration_cap: usize,
         target_bit_error_probability: f64,
-        threshold_bracket_db: [f64; 2],
+        threshold_bracket_eb_n0_db: [EbN0Db; 2],
     ) -> Self {
         Self {
             seed: 3461,
             sample_count,
             factor_grid: (20..=40).map(|i| f64::from(i) / 40.0).collect(),
             threshold_precision_db: 0.05,
-            threshold_bracket_db,
+            threshold_bracket_eb_n0_db,
             stopping_rule: DeStoppingRule::TargetOrCap,
             iteration_cap,
             target_bit_error_probability,
@@ -187,7 +188,7 @@ impl DeConfig {
         sample_count: usize,
         iteration_cap: usize,
         target_bit_error_probability: f64,
-        threshold_bracket_db: [f64; 2],
+        threshold_bracket_eb_n0_db: [EbN0Db; 2],
     ) -> Self {
         Self {
             threshold_precision_db: 0.1,
@@ -195,13 +196,13 @@ impl DeConfig {
                 sample_count,
                 iteration_cap,
                 target_bit_error_probability,
-                threshold_bracket_db,
+                threshold_bracket_eb_n0_db,
             )
         }
     }
 
     fn validate(&self) -> Result<(), DeError> {
-        let [lower, upper] = self.threshold_bracket_db;
+        let [lower, upper] = self.threshold_bracket_eb_n0_db;
         if self.sample_count == 0 || self.iteration_cap == 0 {
             return Err(DeError::InvalidConfig(
                 "sample count and iteration cap must be positive",
@@ -214,10 +215,10 @@ impl DeConfig {
         }
         if !self.threshold_precision_db.is_finite()
             || self.threshold_precision_db <= 0.0
-            || !lower.is_finite()
-            || !upper.is_finite()
+            || !lower.0.is_finite()
+            || !upper.0.is_finite()
             || lower >= upper
-            || !(upper - lower).is_finite()
+            || !(upper.0 - lower.0).is_finite()
         {
             return Err(DeError::InvalidConfig(
                 "precision must be positive and bracket finite and increasing",
@@ -317,9 +318,9 @@ pub struct DeThreshold {
     /// NMS factor.
     pub factor: f64,
     /// Last failing endpoint in dB.
-    pub failing_eb_n0_db: f64,
+    pub failing_eb_n0_db: EbN0Db,
     /// Last passing endpoint in dB, the threshold estimate.
-    pub passing_eb_n0_db: f64,
+    pub passing_eb_n0_db: EbN0Db,
 }
 
 /// Grid search result, including every factor's threshold.
@@ -555,14 +556,15 @@ impl Ensemble {
         &self,
         config: &DeConfig,
         factor: f64,
-        eb_n0_db: f64,
+        eb_n0_db: EbN0Db,
     ) -> Result<DeEvolution, DeError> {
         config.validate()?;
         if !valid_factor(factor) {
             return Err(DeError::InvalidFactor);
         }
-        let mean = 4.0 * self.rate * 10.0_f64.powf(eb_n0_db / 10.0);
-        if !eb_n0_db.is_finite() || !mean.is_finite() || mean <= 0.0 || !(2.0 * mean).is_finite() {
+        let mean = 4.0 * self.rate * 10.0_f64.powf(eb_n0_db.0 / 10.0);
+        if !eb_n0_db.0.is_finite() || !mean.is_finite() || mean <= 0.0 || !(2.0 * mean).is_finite()
+        {
             return Err(DeError::InvalidConfig(
                 "SNR must yield finite positive channel mean and variance",
             ));
@@ -570,7 +572,7 @@ impl Ensemble {
         let sigma = (2.0 * mean).sqrt();
         let streams = SampleStreams {
             seed: config.seed,
-            snr_bits: eb_n0_db.to_bits(),
+            snr_bits: eb_n0_db.0.to_bits(),
         };
         let index = Uniform::new(0, config.sample_count);
         let mut variable_to_check: Vec<Vec<f64>> = self
@@ -700,9 +702,9 @@ impl Ensemble {
         max_expansions: usize,
     ) -> Result<DeThreshold, DeError> {
         config.validate()?;
-        let [mut lower, mut upper] = config.threshold_bracket_db;
-        let mut lower_reached_target = self.evolve(config, factor, lower)?.reached_target;
-        let mut upper_reached_target = self.evolve(config, factor, upper)?.reached_target;
+        let [mut lower, mut upper] = config.threshold_bracket_eb_n0_db.map(|snr| snr.0);
+        let mut lower_reached_target = self.evolve(config, factor, EbN0Db(lower))?.reached_target;
+        let mut upper_reached_target = self.evolve(config, factor, EbN0Db(upper))?.reached_target;
         for _ in 0..max_expansions {
             if !lower_reached_target && upper_reached_target {
                 break;
@@ -710,11 +712,11 @@ impl Ensemble {
             let width = upper - lower;
             if lower_reached_target {
                 lower -= width;
-                lower_reached_target = self.evolve(config, factor, lower)?.reached_target;
+                lower_reached_target = self.evolve(config, factor, EbN0Db(lower))?.reached_target;
             }
             if !upper_reached_target {
                 upper += width;
-                upper_reached_target = self.evolve(config, factor, upper)?.reached_target;
+                upper_reached_target = self.evolve(config, factor, EbN0Db(upper))?.reached_target;
             }
         }
         if lower_reached_target || !upper_reached_target {
@@ -731,7 +733,7 @@ impl Ensemble {
                     "threshold precision is below floating-point resolution",
                 ));
             }
-            if self.evolve(config, factor, middle)?.reached_target {
+            if self.evolve(config, factor, EbN0Db(middle))?.reached_target {
                 upper = middle;
             } else {
                 lower = middle;
@@ -739,8 +741,8 @@ impl Ensemble {
         }
         Ok(DeThreshold {
             factor,
-            failing_eb_n0_db: lower,
-            passing_eb_n0_db: upper,
+            failing_eb_n0_db: EbN0Db(lower),
+            passing_eb_n0_db: EbN0Db(upper),
         })
     }
 
@@ -762,7 +764,8 @@ impl Ensemble {
             .iter()
             .min_by(|a, b| {
                 a.passing_eb_n0_db
-                    .total_cmp(&b.passing_eb_n0_db)
+                    .0
+                    .total_cmp(&b.passing_eb_n0_db.0)
                     .then(a.factor.total_cmp(&b.factor))
             })
             .unwrap();

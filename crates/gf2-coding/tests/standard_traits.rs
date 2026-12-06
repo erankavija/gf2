@@ -4,6 +4,7 @@ use gf2_coding::ldpc::{
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::traits::BlockEncoder;
+use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -316,7 +317,10 @@ fn debug_of_ldpc_types_is_bounded() {
         Some(2048),
     );
 
-    assert_bounded(&DeConfig::dvb_t2(1024, 8, 0.01, [-4.0, 8.0]), Some(1024));
+    assert_bounded(
+        &DeConfig::dvb_t2(1024, 8, 0.01, [EbN0Db(-4.0), EbN0Db(8.0)]),
+        Some(1024),
+    );
     let evolution = DeEvolution {
         bit_error_probability: 0.0,
         variable_bit_error_probabilities: vec![0.0; 4000],
@@ -337,8 +341,8 @@ fn debug_of_ldpc_types_is_bounded() {
     }
     let threshold = DeThreshold {
         factor: 0.5,
-        failing_eb_n0_db: 1.0,
-        passing_eb_n0_db: 1.1,
+        failing_eb_n0_db: EbN0Db(1.0),
+        passing_eb_n0_db: EbN0Db(1.1),
     };
     let optimum = DeOptimum {
         optimal: threshold,
@@ -645,7 +649,17 @@ fn debug_of_simulation_results_is_bounded() {
 
     let results = SimulationResults {
         points: (0..4000)
-            .map(|i| SimulationResult::from_coded_counts(f64::from(i) * 0.01, 1000, 1, 10, 1, 0, 0))
+            .map(|i| {
+                SimulationResult::from_coded_counts(
+                    EbN0Db(f64::from(i) * 0.01),
+                    1000,
+                    1,
+                    10,
+                    1,
+                    0,
+                    0,
+                )
+            })
             .collect(),
     };
     assert_bounded(&results, Some(4000));

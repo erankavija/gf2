@@ -15,6 +15,7 @@ use gf2_coding::modem::{
     ModemSpec, ReferenceMapper, ReferenceSoftDemapper,
 };
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
+use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, SeedableRng};
 
@@ -130,7 +131,7 @@ fn parity_f64(
     let fast = FastGrayQamDemapper::new(spec.clone());
     let reference = ReferenceSoftDemapper::new(spec.clone());
 
-    let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, rate, eb_n0_db);
+    let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, rate, EbN0Db(eb_n0_db));
     let n0 = 2.0 * sigma_sq;
     let std = sigma_sq.sqrt();
 
@@ -225,7 +226,7 @@ fn test_fast_ref_parity_f32_awgn_all_presets() {
         let fast = FastGrayQamDemapper::new(spec.clone());
         let reference = ReferenceSoftDemapper::new(spec.clone());
 
-        let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, 1.0, 3.0);
+        let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, 1.0, EbN0Db(3.0));
         let n0 = (2.0 * sigma_sq) as f32;
         let std = sigma_sq.sqrt() as f32;
 
@@ -277,7 +278,7 @@ fn test_bpsk_awgn_channel_ber_locked() {
     let tx_bits = bit_stream(0xDEAD_5EED_BEEF_5EEDu64, n_bits);
     let tx_bv = bits_to_bitvec(&tx_bits);
 
-    let llrs = channel.transmit_and_demodulate(&tx_bv, 3.0, 1.0, &mut rng);
+    let llrs = channel.transmit_and_demodulate(&tx_bv, EbN0Db(3.0), 1.0, &mut rng);
     assert_eq!(llrs.len(), n_bits, "LLR stream length must match bits");
 
     let mut errors = 0usize;
@@ -311,7 +312,7 @@ fn test_qpsk_rician_channel_locked() {
 
     {
         let mut rng = StdRng::seed_from_u64(0xFADE_5EED);
-        let llrs = channel.transmit_and_demodulate(&tx_bv, 10.0, 1.0, &mut rng);
+        let llrs = channel.transmit_and_demodulate(&tx_bv, EbN0Db(10.0), 1.0, &mut rng);
         assert_eq!(llrs.len(), n_bits);
         let errors = llrs
             .iter()
@@ -332,7 +333,7 @@ fn test_qpsk_rician_channel_locked() {
         for frame_seed in 0..4u64 {
             let tx = bit_stream(0xD15E_A5ED_u64.wrapping_add(frame_seed), n_bits);
             let tx_bv = bits_to_bitvec(&tx);
-            let llrs = channel.transmit_and_demodulate(&tx_bv, -2.0, 1.0, &mut rng);
+            let llrs = channel.transmit_and_demodulate(&tx_bv, EbN0Db(-2.0), 1.0, &mut rng);
             assert_eq!(llrs.len(), n_bits);
             total_errors += llrs
                 .iter()
@@ -383,8 +384,8 @@ fn test_noise_convention_bpsk_closed_form() {
         }
     }
 
-    let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(1, 1.0, 6.0);
-    let n0_helper = unit_energy_n0_from_eb_n0_db(1, 1.0, 6.0);
+    let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(1, 1.0, EbN0Db(6.0));
+    let n0_helper = unit_energy_n0_from_eb_n0_db(1, 1.0, EbN0Db(6.0));
     assert!((n0_helper - 2.0 * sigma_sq).abs() < 1e-15);
 }
 
@@ -442,8 +443,8 @@ fn test_awgn_channel_helper_matches_unit_energy_helper() {
     for m in [1usize, 2, 4, 6, 8] {
         for &rate in &[0.5_f64, 1.0] {
             for &ebn0 in &[0.0, 3.0, 6.0, 10.0] {
-                let ch = AwgnChannel::from_eb_n0_db(ebn0, rate);
-                let expected = unit_energy_sigma_sq_from_eb_n0_db(1, rate, ebn0);
+                let ch = AwgnChannel::from_eb_n0_db(EbN0Db(ebn0), rate);
+                let expected = unit_energy_sigma_sq_from_eb_n0_db(1, rate, EbN0Db(ebn0));
                 // `AwgnChannel::from_eb_n0_db` is fixed to m = 1; the loop
                 // over `m` exercises the helpers at higher m.
                 assert!(
@@ -452,8 +453,8 @@ fn test_awgn_channel_helper_matches_unit_energy_helper() {
                     ch.variance(),
                     expected
                 );
-                let sigma_sq_m = unit_energy_sigma_sq_from_eb_n0_db(m, rate, ebn0);
-                let n0_m = unit_energy_n0_from_eb_n0_db(m, rate, ebn0);
+                let sigma_sq_m = unit_energy_sigma_sq_from_eb_n0_db(m, rate, EbN0Db(ebn0));
+                let n0_m = unit_energy_n0_from_eb_n0_db(m, rate, EbN0Db(ebn0));
                 assert!(
                     (n0_m - 2.0 * sigma_sq_m).abs() < 1e-15,
                     "N0/sigma^2 helper mismatch m={m} rate={rate}"

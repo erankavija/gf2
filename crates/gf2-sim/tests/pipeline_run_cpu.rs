@@ -17,7 +17,7 @@ mod common;
 use common::{assert_four_columns_byte_identical, snr_point_to_counters};
 
 const SEED: u64 = 0x75C2_2FA8;
-const ES_N0: f64 = 9.0; // well above the r1/2 16-QAM waterfall
+const ES_N0: gf2_sim::EsN0Db = gf2_sim::EsN0Db(9.0); // well above the r1/2 16-QAM waterfall
 
 fn build(workers: usize, frames: u64) -> Pipeline {
     Pipeline::dvb_t2()
@@ -27,8 +27,8 @@ fn build(workers: usize, frames: u64) -> Pipeline {
         })
         .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(ES_N0 as f32))
-        .esn0_db_points([ES_N0])
+        .channel(Channel::awgn(ES_N0))
+        .es_n0_points_db([ES_N0])
         .target_errors(0)
         .max_frames(frames)
         .parallelism(NonZeroUsize::new(workers).unwrap())

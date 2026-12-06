@@ -6,6 +6,7 @@ use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationRunner};
 use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
+use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -52,7 +53,7 @@ fn test_fig3_ebch_product_encode_decode() {
         let codeword = product.encode(&message);
         assert_eq!(codeword.len(), n);
 
-        let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, &mut rng);
+        let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), rate, &mut rng);
         assert_eq!(llrs.len(), n);
 
         let result = turbo.decode(&llrs);
@@ -91,7 +92,7 @@ fn test_fig3_nr5g_ldpc_encode_decode() {
         let codeword = rm_code.encode(&message);
         assert_eq!(codeword.len(), n);
 
-        let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, &mut rng);
+        let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), rate, &mut rng);
         assert_eq!(llrs.len(), n);
 
         decoder.reset();
@@ -112,7 +113,7 @@ fn test_fig3_ldpc_simulation_runner() {
     let channel = BpskAwgnChannel;
 
     let config = SimulationConfig {
-        eb_n0_range_db: vec![3.0],
+        eb_n0_points_db: vec![EbN0Db(3.0)],
         min_errors: 1,
         max_frames: 5,
         max_decoder_iterations: 50,
@@ -126,7 +127,7 @@ fn test_fig3_ldpc_simulation_runner() {
     let results = SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config);
     assert_eq!(results.points.len(), 1);
     let point = &results.points[0];
-    assert!((point.eb_n0_db - 3.0).abs() < 1e-10);
+    assert!((point.eb_n0_db.0 - 3.0).abs() < 1e-10);
     assert!(point.ber.is_finite());
     assert!(point.bler.is_finite());
     assert!(point.num_frames > 0);
@@ -176,7 +177,7 @@ fn test_fig1_drm_product_encode_decode() {
         let codeword = product.encode(&message);
         assert_eq!(codeword.len(), n);
 
-        let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, &mut rng);
+        let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), rate, &mut rng);
         assert_eq!(llrs.len(), n);
 
         let result = turbo.decode(&llrs);
@@ -215,7 +216,7 @@ fn test_fig1_nr5g_ldpc_encode_decode() {
         let codeword = rm_code.encode(&message);
         assert_eq!(codeword.len(), n);
 
-        let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, &mut rng);
+        let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), rate, &mut rng);
         assert_eq!(llrs.len(), n);
 
         decoder.reset();
@@ -234,7 +235,7 @@ fn test_csv_output_format() {
 
     let results = SimulationResults {
         points: vec![gf2_coding::simulation::SimulationResult {
-            eb_n0_db: 2.5,
+            eb_n0_db: EbN0Db(2.5),
             ber: 0.01,
             bler: 0.05,
             avg_iterations: Some(8.3),

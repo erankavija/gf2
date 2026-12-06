@@ -4,6 +4,7 @@
 //! `pipeline_stage` span carrying
 //! `(worker_idx, snr_idx, batch_id, stream_id, stage_name, wall_us)`.
 
+use crate::EsN0Db;
 use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
@@ -1357,7 +1358,7 @@ impl NrPoint {
     pub(super) fn new(
         plan: crate::presets::nr_5g::Nr5gRunPlan,
         original: &Pipeline,
-        es_n0_db: f64,
+        es_n0_db: EsN0Db,
     ) -> Result<Self, StageError> {
         let pipeline = plan
             .point_pipeline(original, es_n0_db)
@@ -1481,7 +1482,7 @@ mod tests {
     fn neutral_config() -> PipelineConfig {
         PipelineConfig {
             seed: 0,
-            esn0_db_points: Vec::new(),
+            es_n0_points_db: Vec::new(),
             target_errors: 0,
             max_frames: 0,
             heartbeat_every_frames: 0,

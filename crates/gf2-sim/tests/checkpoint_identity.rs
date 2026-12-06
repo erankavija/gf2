@@ -59,14 +59,14 @@ impl Link {
             })
             .decoder(self.decoder)
             .demap(self.demap)
-            .channel(Channel::awgn(ES_N0_DB as f32))
+            .channel(Channel::awgn(gf2_sim::EsN0Db(f64::from(ES_N0_DB as f32))))
             .parallelism(NonZeroUsize::new(2).unwrap())
             .seed(0x3305_7520)
             .checkpoint_dir(checkpoint_dir)
             .build()
             .expect("pipeline builds");
         let cfg = pipeline.config_mut();
-        cfg.esn0_db_points = vec![ES_N0_DB];
+        cfg.es_n0_points_db = vec![gf2_sim::EsN0Db(ES_N0_DB)];
         cfg.max_frames = MAX_FRAMES;
         cfg.heartbeat_every_frames = HEARTBEAT;
         pipeline
@@ -297,7 +297,10 @@ fn fallback_schedule_and_legacy_v2_are_checked_before_resume() {
         .load(0)
         .unwrap()
         .unwrap();
-    assert_eq!(saved.schema_version, 2);
+    assert_eq!(
+        saved.schema_version,
+        gf2_sim::snr_checkpoint::SCHEMA_VERSION
+    );
     let assert_refused = |pipeline: &Pipeline, written: &str| {
         let before = checkpoint_bytes(dir.path());
         let expected_hash = scheduler.checkpoint_hash(pipeline);

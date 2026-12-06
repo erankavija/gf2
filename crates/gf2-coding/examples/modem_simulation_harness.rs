@@ -1,6 +1,7 @@
 //! Uncoded BER sweeps through `SimulationRunner`: QPSK over AWGN via `ModemChannelAdapter` and
 //! QPSK over Rician block fading via `QpskRicianChannelModel`.
 
+use gf2_coding::EbN0Db;
 use std::process::ExitCode;
 
 use gf2_coding::fading::{QpskRicianChannelModel, RicianConfig};
@@ -11,7 +12,7 @@ use rand::SeedableRng;
 
 fn run() -> Result<(), String> {
     let config = SimulationConfig {
-        eb_n0_range_db: vec![2.0, 6.0, 10.0],
+        eb_n0_points_db: vec![EbN0Db(2.0), EbN0Db(6.0), EbN0Db(10.0)],
         min_errors: 1,
         max_frames: 4_000,
         max_decoder_iterations: 0,
@@ -59,18 +60,18 @@ fn run() -> Result<(), String> {
         );
     }
 
-    if awgn_results.len() != config.eb_n0_range_db.len() {
+    if awgn_results.len() != config.eb_n0_points_db.len() {
         return Err(format!(
             "AWGN sweep produced {} results, expected {}",
             awgn_results.len(),
-            config.eb_n0_range_db.len(),
+            config.eb_n0_points_db.len(),
         ));
     }
-    if rician_results.len() != config.eb_n0_range_db.len() {
+    if rician_results.len() != config.eb_n0_points_db.len() {
         return Err(format!(
             "Rician sweep produced {} results, expected {}",
             rician_results.len(),
-            config.eb_n0_range_db.len(),
+            config.eb_n0_points_db.len(),
         ));
     }
 

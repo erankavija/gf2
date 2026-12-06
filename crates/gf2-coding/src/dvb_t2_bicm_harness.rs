@@ -3,7 +3,6 @@
 
 #![deny(unsafe_code)]
 
-use crate::info_theory::ebn0_to_esn0;
 use crate::ldpc::dvb_t2::bit_interleaver::{DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation};
 use crate::ldpc::dvb_t2::cell_mapper::DvbT2CellMapper;
 use crate::ldpc::dvb_t2::concat::DvbT2Concat;
@@ -13,6 +12,7 @@ use crate::simulation::ChannelModel;
 use crate::traits::block::BlockCode as CanonicalBlockCode;
 use crate::traits::BlockEncoder;
 use crate::CodeRate;
+use crate::EbN0Db;
 use gf2_core::gfp::Fp;
 use gf2_core::BitVec;
 use rand::Rng;
@@ -128,7 +128,7 @@ impl CanonicalBlockCode for BicmFecEncoder {
 /// [`ChannelModel`] for the DVB-T2 BICM chain over AWGN: bit interleave, cell
 /// demultiplex and map ([`DvbT2CellMapper`]), per-axis AWGN, soft demap and
 /// multiplex, bit deinterleave. Es/N0 follows from `eb_n0_db` and the code
-/// rate through [`ebn0_to_esn0`].
+/// rate through [`EbN0Db::to_es_n0_db`].
 #[derive(Debug)]
 pub struct BicmAwgnChannel {
     /// Interleaves the coded bits before mapping and deinterleaves the LLRs after demapping.
@@ -219,12 +219,12 @@ impl ChannelModel for BicmAwgnChannel {
     fn transmit_and_demodulate<R: Rng>(
         &self,
         bits: &BitVec,
-        eb_n0_db: f64,
+        eb_n0_db: EbN0Db,
         rate: f64,
         rng: &mut R,
     ) -> Vec<Llr> {
-        let es_n0_db = ebn0_to_esn0(eb_n0_db, self.bits_per_symbol, rate);
-        let es_n0_lin = 10.0_f64.powf(es_n0_db / 10.0);
+        let es_n0_db = eb_n0_db.to_es_n0_db(self.bits_per_symbol, rate);
+        let es_n0_lin = 10.0_f64.powf(es_n0_db.0 / 10.0);
         let sigma_sq = 1.0 / (2.0 * es_n0_lin);
         let sigma_f32 = (sigma_sq as f32).sqrt();
         let noise_var_f32 = (2.0 * sigma_sq) as f32; // N0 = 2 * sigma^2

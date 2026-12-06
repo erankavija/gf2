@@ -36,7 +36,7 @@ fn run() -> Result<(), String> {
 
     let eb_n0_db: f64 = 10.0;
     let rate = 1.0_f64; // uncoded
-    let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, rate, eb_n0_db);
+    let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, rate, gf2_coding::EbN0Db(eb_n0_db));
     let channel = AwgnChannel::from_variance(sigma_sq);
 
     let mut rx_i = tx_i.clone();
@@ -48,7 +48,7 @@ fn run() -> Result<(), String> {
         *s = channel.transmit(*s as f64, &mut rng) as f32;
     }
 
-    let n0 = unit_energy_n0_from_eb_n0_db(m, rate, eb_n0_db) as f32;
+    let n0 = unit_energy_n0_from_eb_n0_db(m, rate, gf2_coding::EbN0Db(eb_n0_db)) as f32;
     let noise_var = vec![n0; num_symbols];
     let input = DemapInput::<f32> {
         rx_i: &rx_i,

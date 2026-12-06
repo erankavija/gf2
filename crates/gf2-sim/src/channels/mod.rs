@@ -2,6 +2,7 @@
 //! stage maps a [`SymbolBatch`] to a [`SymbolBatch`], drawing from the RNG of
 //! its [`ChannelScratch`](awgn::ChannelScratch).
 
+use crate::EsN0Db;
 use rand::Rng as _;
 use rand_chacha::ChaCha20Rng;
 
@@ -64,8 +65,8 @@ pub(crate) fn draw_cn01(rng: &mut ChaCha20Rng) -> (f32, f32) {
 /// rounded to `f32` before taking the square root.
 #[inline]
 #[must_use]
-pub(crate) fn es_n0_db_to_sigma(es_n0_db: impl Into<f64>) -> f32 {
-    (es_n0_db_to_sigma_sq(es_n0_db.into()) as f32).sqrt()
+pub(crate) fn es_n0_db_to_sigma(es_n0_db: EsN0Db) -> f32 {
+    (es_n0_db_to_sigma_sq(es_n0_db) as f32).sqrt()
 }
 
 /// Converts Es/N0 in dB to the per-axis AWGN noise standard deviation in
@@ -73,13 +74,13 @@ pub(crate) fn es_n0_db_to_sigma(es_n0_db: impl Into<f64>) -> f32 {
 /// `sigma = sqrt(1 / (2 * 10^(es_n0_db / 10)))` and `N0 = 2 * sigma^2`.
 #[inline]
 #[must_use]
-pub fn es_n0_db_to_sigma_f64(es_n0_db: f64) -> f64 {
+pub fn es_n0_db_to_sigma_f64(es_n0_db: EsN0Db) -> f64 {
     es_n0_db_to_sigma_sq(es_n0_db).sqrt()
 }
 
 #[inline]
-fn es_n0_db_to_sigma_sq(es_n0_db: f64) -> f64 {
-    let es_n0_lin = 10.0_f64.powf(es_n0_db / 10.0);
+fn es_n0_db_to_sigma_sq(es_n0_db: EsN0Db) -> f64 {
+    let es_n0_lin = 10.0_f64.powf(es_n0_db.0 / 10.0);
     1.0 / (2.0 * es_n0_lin)
 }
 
@@ -90,16 +91,7 @@ fn es_n0_db_to_sigma_sq(es_n0_db: f64) -> f64 {
 /// already-rounded `f32` sigma can differ from it by an ULP.
 #[inline]
 #[must_use]
-pub fn es_n0_db_to_n0(es_n0_db: f32) -> f32 {
-    es_n0_db_to_n0_f64(f64::from(es_n0_db))
-}
-
-/// The `f64`-input core of [`es_n0_db_to_n0`], for
-/// [`DvbT2BicmFrameSim`](crate::frame_sim::DvbT2BicmFrameSim), whose Es/N0 is
-/// `f64`.
-#[inline]
-#[must_use]
-pub(crate) fn es_n0_db_to_n0_f64(es_n0_db: f64) -> f32 {
+pub fn es_n0_db_to_n0(es_n0_db: EsN0Db) -> f32 {
     (2.0 * es_n0_db_to_sigma_sq(es_n0_db)) as f32
 }
 
@@ -110,7 +102,7 @@ mod tests {
     #[test]
     fn sigma_f64_known_values() {
         for (db, variance) in [(0.0, 0.5_f64), (10.0, 0.05), (-10.0, 5.0)] {
-            let sigma = es_n0_db_to_sigma_f64(db);
+            let sigma = es_n0_db_to_sigma_f64(EsN0Db(db));
             assert!((sigma - variance.sqrt()).abs() < 1e-12, "Es/N0={db} dB");
         }
     }
@@ -118,7 +110,7 @@ mod tests {
     #[test]
     fn sigma_f64_n0_relation() {
         for db in [-4.3, -1.4, 0.0, 3.7] {
-            let sigma = es_n0_db_to_sigma_f64(db);
+            let sigma = es_n0_db_to_sigma_f64(EsN0Db(db));
             let n0 = 2.0 * sigma * sigma;
             assert!(
                 (n0 - 10.0_f64.powf(-db / 10.0)).abs() < 1e-12,
@@ -130,6 +122,6 @@ mod tests {
     #[test]
     fn sigma_f32_rounds_variance_before_square_root() {
         // Taking the square root in f64 and rounding gives a result one ULP lower.
-        assert_eq!(es_n0_db_to_sigma(-9.875_f32).to_bits(), 0x400d_1049);
+        assert_eq!(es_n0_db_to_sigma(EsN0Db(-9.875)).to_bits(), 0x400d_1049);
     }
 }

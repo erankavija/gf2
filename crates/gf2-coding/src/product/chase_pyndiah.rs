@@ -397,6 +397,7 @@ mod tests {
     use super::*;
     use crate::product::ExtendedBchComponent;
     use crate::traits::BlockEncoder;
+    use crate::EbN0Db;
 
     #[test]
     fn test_config_default() {
@@ -711,7 +712,7 @@ mod tests {
         for frame in 0..num_frames {
             let msg = BitVec::random(k * k, &mut rng);
             let cw = product.encode(&msg);
-            let llrs = channel.transmit_and_demodulate(&cw, 3.0, rate, &mut rng);
+            let llrs = channel.transmit_and_demodulate(&cw, EbN0Db(3.0), rate, &mut rng);
 
             let result = decoder.decode(&llrs);
             let bit_errors = (0..k * k)
