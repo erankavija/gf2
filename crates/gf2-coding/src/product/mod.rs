@@ -1266,12 +1266,14 @@ mod tests {
         product.flat_to_matrix(&flat);
     }
 
-    /// The packed writers agree word for word with a bit-serial oracle on the
-    /// fixture components and on synthetic components with rows 0, 1, 2, 63,
-    /// 64, 65, 66 and 129 bits wide, so rows and columns start on and across
-    /// word joins and span several words.
+    /// The packed conversions and the codeword check agree with a bit-serial
+    /// oracle, word for word, on the fixture components and on synthetic
+    /// components with rows 0, 1, 2, 63, 64, 65, 66 and 129 bits wide, so rows
+    /// and columns start on and across word joins and span several words.
+    /// The check also sees single and multiple flips in the first and last
+    /// words, and corner flips that keep a parity-check product valid.
     #[test]
-    fn encode_product_and_matrix_to_flat_match_bit_serial_writer() {
+    fn packed_product_conversions_match_bit_serial_form() {
         fn check<C: ProductComponent>(product: &ProductCode<C>) {
             let (k, n) = (product.comp_k, product.comp_n);
             let messages = [
@@ -1301,9 +1303,56 @@ mod tests {
                 assert_eq!(flat.len(), n * n);
                 assert_eq!(flat.words(), expected.words(), "n = {n}, k = {k}");
                 assert_eq!(product.matrix_to_flat(&matrix).words(), expected.words());
+                let unflattened = product.flat_to_matrix(&expected);
+                for i in 0..n {
+                    assert_eq!(unflattened.row_words(i), matrix.row_words(i), "n = {n}");
+                }
+                let top_left: Vec<bool> = (0..k * k).map(|i| matrix.get(i / k, i % k)).collect();
+                assert_eq!(
+                    product.extract_message(&matrix).words(),
+                    BitVec::from_bools(&top_left).words()
+                );
+
+                let h = product.component.parity_check_matrix().unwrap();
+                let zero_syndrome =
+                    |bits: Vec<bool>| h.matvec(&BitVec::from_bools(&bits)).count_ones() == 0;
+                let bit_serial_valid = |m: &BitMatrix| {
+                    (0..n).all(|i| zero_syndrome((0..n).map(|j| m.get(i, j)).collect()))
+                        && (0..n).all(|j| zero_syndrome((0..n).map(|i| m.get(i, j)).collect()))
+                };
+                let last = n.saturating_sub(1);
+                let corners = vec![(0, 0), (0, last), (last, 0), (last, last)];
+                let flip_sets = [
+                    vec![],
+                    vec![(last, last)],
+                    vec![(last / 2, last)],
+                    vec![(0, 0), (last, last)],
+                    vec![
+                        (1 % n.max(1), last),
+                        (last, 1 % n.max(1)),
+                        (last / 3, last / 2),
+                    ],
+                    corners,
+                ];
+                for flips in flip_sets.iter().filter(|_| n > 0) {
+                    let mut flipped = matrix.clone();
+                    for &(i, j) in flips {
+                        flipped.set(i, j, !flipped.get(i, j));
+                    }
+                    assert_eq!(
+                        product.is_valid_codeword(&flipped),
+                        bit_serial_valid(&flipped),
+                        "n = {n}, flips {flips:?}"
+                    );
+                }
+                assert!(product.is_valid_codeword(&matrix), "n = {n}");
             }
             let flat = product.matrix_to_flat(&BitMatrix::ones(n, n));
             assert_eq!(flat.words(), BitVec::ones(n * n).words(), "n = {n}");
+            let ones = product.flat_to_matrix(&BitVec::ones(n * n));
+            for i in 0..n {
+                assert_eq!(ones.row_words(i), BitMatrix::ones(n, n).row_words(i));
+            }
         }
 
         check(&ProductCode::new(ExtendedBchComponent::ebch_16_11()));
