@@ -368,19 +368,18 @@ pub(crate) unsafe fn signed_product<const ROWS: usize, const VECS: usize>(
 /// # Safety
 ///
 /// Requires AVX2/FMA, ROWS ≤ 4, a positive group, and complete k-major
-/// padded panels of ROWS and 4·VECS lanes. Each B panel stores both digit
-/// channels consecutively. Packed A contains i32 words and B contains exact
-/// integer digits of magnitude ≤ 2^15, with k·2^46 ≤ i64::MAX.
+/// padded panels of ROWS and 4·VECS lanes. A contains i32 words. Each B
+/// slice stores one integer digit channel with |digit| ≤ 2^15 and k·2^46 ≤ i64::MAX.
 #[target_feature(enable = "avx2,fma")]
 pub(crate) unsafe fn split_product<const ROWS: usize, const VECS: usize, T>(
     a: &[f64],
-    b: &[f64],
+    b: [&[f64]; 2],
     [m, k, n]: [usize; 3],
     group: usize,
     finish: impl Fn(i128) -> T,
     out: &mut [T],
 ) {
-    use crate::fp_medium_f64::SplitI32Gemm;
+    use crate::fp_medium_f64::ExactGemm;
     let cols = 4 * VECS;
     let stride = k * cols;
     let panels = n.div_ceil(cols);
@@ -388,14 +387,14 @@ pub(crate) unsafe fn split_product<const ROWS: usize, const VECS: usize, T>(
         for (i, left) in a.chunks_exact(k * ROWS).enumerate() {
             for j in start..start.saturating_add(group).min(panels) {
                 let mut sums = [[[[0i64; 4]; VECS]; ROWS]; 2];
-                let panel = &b[j * 2 * stride..][..2 * stride];
-                for (sum, right) in sums.iter_mut().zip(panel.chunks_exact(stride)) {
-                    for t in (0..k).step_by(SplitI32Gemm::DEPTH) {
+                for (sum, channel) in sums.iter_mut().zip(b) {
+                    let right = &channel[j * stride..];
+                    for t in (0..k).step_by(ExactGemm::SPLIT_DEPTH) {
                         let mut acc = [[_mm256_setzero_pd(); VECS]; M_R];
                         accumulate::<ROWS, ROWS, VECS>(
                             left,
                             right,
-                            t..(t + SplitI32Gemm::DEPTH).min(k),
+                            t..(t + ExactGemm::SPLIT_DEPTH).min(k),
                             &mut acc,
                         );
                         for (row, dots) in sum.iter_mut().zip(acc) {

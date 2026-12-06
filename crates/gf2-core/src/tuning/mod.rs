@@ -1150,10 +1150,9 @@ pub struct MontgomeryGemm {
     /// Register tile for signed products.
     pub tile: ExactTile,
     /// B micropanels traversed per A micropanel. For an `mr × nr` tile and
-    /// inner dimension `k`, the default fits `k*mr + g*nr*(k+mr)` binary64
-    /// words in L2, using the staged depth for centered chunks. Splitting only
-    /// the right operand packs both full-length channels, costing
-    /// `k*mr + g*nr*(2*k+mr)` words.
+    /// packed depth `h`, the default budgets `h*mr + g*nr*(h+mr)` binary64
+    /// words in L2, with at least one panel. This counts one B digit per
+    /// coefficient. The split kernel traverses both digits in the same group.
     pub panel_group: Option<std::num::NonZeroUsize>,
     /// Signed radix exponent. The default is the largest `s` with
     /// `k * 2^(2s) ≤ 2^53`. The product uses `ceil(bit_length(P−1)/s)` digits.
