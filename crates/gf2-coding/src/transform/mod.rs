@@ -1749,6 +1749,8 @@ impl<C: BlockCode> fmt::Debug for PuncturedEncodeWorkspace<C> {
     }
 }
 
+/// Encodes through the stored RREF generator, so unlike [`Shortened`] and
+/// [`Extended`] it needs no encoder of `C` and reports [`CodeError`].
 impl<C: BlockCode> BatchEncoder for Punctured<C> {
     type EncodeWorkspace = PuncturedEncodeWorkspace<C>;
     type EncodeError = CodeError;
