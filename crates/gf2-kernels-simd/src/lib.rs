@@ -106,15 +106,62 @@ pub type M4rmTile8xNFn = fn(&mut [u64], usize, &[u64], &[usize; 8]);
 /// `valid_rows * stride_words`.
 pub type M4rmGrayBuildFn = fn(&mut [u64], &[u64], usize, usize, usize);
 
-/// Packs four dot-product parities per group into consecutive low bits of a word.
-/// Each group contains one `[u64; 4]` per word of the left row, with the four
-/// transposed columns interleaved in increasing column order.
-/// Runs in time proportional to the number of interleaved words.
+/// `(left, depth, groups, out)`: writes to `out[r]` the parities of left row
+/// `r` against up to 64 transposed columns, bit `c` for column `c`, with zero
+/// bits above the last column.
+///
+/// `left` holds rows of `depth` words, and `groups` is the layout
+/// [`batched_parity_groups`] builds for the same `depth`. Runs in time
+/// proportional to the number of rows times the number of group words.
 ///
 /// # Panics
 ///
-/// Panics for an empty left row, an incomplete group, or more than 64 columns.
-pub type BatchedParityFn = fn(&[u64], &[[u64; 4]]) -> u64;
+/// Panics if `depth` is zero or does not divide the lengths of `left` and
+/// `groups`, if `groups` holds more than 64 columns, or if `out` is shorter
+/// than the number of left rows.
+pub type BatchedParityFn = fn(&[u64], usize, &[[u64; 4]], &mut [u64]);
+
+/// Number of four-column groups in the next column block of the
+/// [`BatchedParityFn`] layout: the largest power of two up to eight that is
+/// at most `groups`.
+pub(crate) fn batched_parity_block(groups: usize) -> usize {
+    1 << groups.min(8).ilog2()
+}
+
+/// Lays out `columns`, consecutive transposed columns of `depth` words each,
+/// for a [`BatchedParityFn`].
+///
+/// The columns, padded with zero columns to a multiple of four, split into
+/// blocks of `b` four-column groups, `b` one of 8, 4, 2 and 1, largest first.
+/// A block holds `depth` runs of `b` groups. Lane `l` of group `g` in run `p`
+/// is word `p` of block column `b * l + g`, the order in which a reduction
+/// tree over the block's group sums emits its parity bits.
+///
+/// # Panics
+///
+/// Panics if `depth` is zero or does not divide `columns.len()`, or if there
+/// are more than 64 columns.
+pub fn batched_parity_groups(columns: &[u64], depth: usize, groups: &mut Vec<[u64; 4]>) {
+    assert!(
+        depth > 0 && columns.len().is_multiple_of(depth),
+        "batched_parity_groups: invalid depth"
+    );
+    let width = columns.len() / depth;
+    assert!(width <= 64, "batched_parity_groups: more than 64 columns");
+    let column = |c: usize, p: usize| if c < width { columns[c * depth + p] } else { 0 };
+    groups.clear();
+    groups.reserve(width.div_ceil(4) * depth);
+    let mut start = 0;
+    while start < width {
+        let block = batched_parity_block((width - start).div_ceil(4));
+        for p in 0..depth {
+            groups.extend(
+                (0..block).map(|g| std::array::from_fn(|l| column(start + block * l + g, p))),
+            );
+        }
+        start += 4 * block;
+    }
+}
 
 /// Set of accelerated logical operations. Each function must have identical
 /// semantics to the scalar implementation (in-place dst modification, slice length min).

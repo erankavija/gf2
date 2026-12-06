@@ -364,7 +364,10 @@ fn binary_route_conformance(route: SkinnyOutputRoute) {
                     .into_iter()
                     .map(move |k| (3, k, n))
             }))
-            .chain([(65, 65, 32), (65, 257, 8), (129, 129, 129)]);
+            .chain([(65, 65, 32), (65, 257, 8), (129, 129, 129)])
+            // Every output width of one and two words reaches each column
+            // block layout of the batched parity kernel.
+            .chain((1..=130).map(|n| (5, 130, n)));
         for (m, k, n) in shapes {
             let residues = |seed, len| {
                 seeded_bytes(seed, len)
