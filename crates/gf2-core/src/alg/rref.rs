@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use crate::bitvec::packed_window;
 use crate::matrix::BitMatrix;
 use crate::BitVec;
 
@@ -235,6 +236,50 @@ fn collect_pivot<const ASCENDING: bool>(
     let Some(src) = find_block_pivot::<ASCENDING>(work, start, row, col, block) else {
         return false;
     };
+    adopt_pivot::<ASCENDING>(work, start, src, col, pivots, record_swap);
+    true
+}
+
+/// [`collect_pivot`] while the stripe's pivots are the columns `lo..col`.
+/// Their rows are an identity there, so one window read of a candidate row
+/// names every pivot row it adds.
+#[inline]
+fn collect_run_pivot(
+    work: &mut BitMatrix,
+    start: usize,
+    lo: usize,
+    col: usize,
+    pivots: &mut Vec<usize>,
+    record_swap: &mut impl FnMut(usize, usize),
+) {
+    let run = !(u64::MAX << (col - lo));
+    let found = (pivots.len()..work.rows()).find(|&row| {
+        let mut pending = packed_window(work.row_words(row), lo) & run;
+        while pending != 0 {
+            let offset = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            work.row_xor_from(row, start + offset, (lo + offset) / 64);
+        }
+        work.get_unchecked(row, col)
+    });
+    if let Some(src) = found {
+        adopt_pivot::<true>(work, start, src, col, pivots, record_swap);
+    }
+}
+
+/// Moves pivot row `src` to the stripe's next row and clears `col` from the
+/// stripe's earlier rows.
+#[inline(always)]
+fn adopt_pivot<const ASCENDING: bool>(
+    work: &mut BitMatrix,
+    start: usize,
+    src: usize,
+    col: usize,
+    pivots: &mut Vec<usize>,
+    record_swap: &mut impl FnMut(usize, usize),
+) {
+    let row = pivots.len();
+    let block = &pivots[start..];
     if src != row {
         work.swap_rows(src, row);
         record_swap(src, row);
@@ -246,7 +291,6 @@ fn collect_pivot<const ASCENDING: bool>(
         }
     }
     pivots.push(col);
-    true
 }
 
 /// Eliminates over the columns `0..cols` in ascending order with `schedule`.
@@ -290,7 +334,11 @@ fn fused_elimination(
         let capacity = bits * schedule.tables(suffix);
         let end = cols.min(lo.saturating_add(capacity));
         while pivots.len() < rows && next < end {
-            collect_pivot::<true>(work, start, next, &mut pivots, &mut record_swap);
+            if pivots.len() - start == next - lo {
+                collect_run_pivot(work, start, lo, next, &mut pivots, &mut record_swap);
+            } else {
+                collect_pivot::<true>(work, start, next, &mut pivots, &mut record_swap);
+            }
             next += 1;
         }
         let stripe = start..pivots.len();
