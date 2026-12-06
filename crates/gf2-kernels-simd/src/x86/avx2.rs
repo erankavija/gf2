@@ -70,9 +70,10 @@ unsafe fn avx2_xor_sources_into<const N: usize>(dst: &mut [u64], sources: &[&[u6
 ///
 /// # Safety
 ///
-/// The host supports AVX2, `dst` is valid for reads and writes of `len`
-/// words that nothing else accesses during the call, and each source is
-/// valid for reads of `len` words.
+/// The host supports AVX2. `dst` and every source are aligned to `u64`;
+/// `dst` is valid for reads and writes of `len` words that nothing else
+/// accesses during the call, and each source is valid for reads of `len`
+/// words.
 #[target_feature(enable = "avx2")]
 #[inline]
 unsafe fn xor_sources_raw<const N: usize>(dst_ptr: *mut u64, src: [*const u64; N], len: usize) {
@@ -1288,7 +1289,8 @@ mod tests {
                     continue;
                 }
                 let suffix = stride - lo / 64;
-                for (bits, groups) in [(1, 1), (4, 3), (8, 8), (10, 6), (3, 8), (64, 0)] {
+                let counts = (1..=8).map(|groups| (8.min(64 / groups), groups));
+                for (bits, groups) in counts.chain([(1, 2), (10, 6), (64, 0)]) {
                     let tables: Vec<u64> = (0..(groups << bits.min(10)) * suffix)
                         .map(|_| next())
                         .collect();
@@ -1314,6 +1316,39 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Two one-bit tables on a one-word row select table rows 1 and 3.
+    #[test]
+    fn xor_table_rows_combines_one_bit_tables() {
+        let fns = crate::contract::require_detected("detect()", crate::detect());
+        for update in [crate::xor_table_rows_scalar, fns.xor_table_rows_fn] {
+            let mut rows = [3];
+            update(&mut rows, 1, 0, u64::MAX, &[0, 4, 0, 8], 1, 2);
+            assert_eq!(rows, [15]);
+        }
+    }
+
+    /// Table sizes whose products wrap, and a table one row short, panic in
+    /// both entry points.
+    #[test]
+    fn xor_table_rows_rejects_unrepresentable_and_short_tables() {
+        let fns = crate::contract::require_detected("detect()", crate::detect());
+        let cases: [(&[u64], usize, usize, usize, usize); 3] = [
+            (&[2], 1, 1 << 63, 2, 2),
+            (&[2], 1, 64, 1, 2),
+            (&[1, 0], 2, 1, 1, 3),
+        ];
+        for update in [crate::xor_table_rows_scalar, fns.xor_table_rows_fn] {
+            for &(rows, stride, bits, groups, table_words) in &cases {
+                let tables = vec![0; table_words];
+                let result = std::panic::catch_unwind(|| {
+                    let mut rows = rows.to_vec();
+                    update(&mut rows, stride, 0, 2, &tables, bits, groups);
+                });
+                assert!(result.is_err(), "{stride} {bits} {groups} {table_words}");
             }
         }
     }

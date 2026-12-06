@@ -13,9 +13,9 @@
 /// # Panics
 ///
 /// Unless `rows` is empty or `groups` is zero, panics if `stride` is zero or
-/// does not divide `rows.len()`, if `lo ≥ 64 · stride`, if `bits` is zero, if
-/// `groups > 8` or `groups · bits > 64`, or if `tables` holds fewer than
-/// `(groups << bits) · s` words.
+/// does not divide `rows.len()`, if `lo ≥ 64 · stride`, if `bits` is zero or
+/// above 63, if `groups > 8` or `groups · bits > 64`, or if `tables` holds
+/// fewer than `(groups << bits) · s` words.
 pub type XorTableRowsFn = fn(&mut [u64], usize, usize, u64, &[u64], usize, usize);
 
 /// Rows ahead of the current one whose window word is prefetched, so that a
@@ -36,25 +36,19 @@ pub(crate) fn checked_suffix(
         return None;
     }
     assert!(
-        stride != 0 && rows.is_multiple_of(stride),
-        "xor_table_rows: {rows} words are not whole rows of {stride}"
-    );
-    assert!(
-        lo / 64 < stride,
-        "xor_table_rows: column {lo} beyond the row"
-    );
-    assert!(
-        bits != 0 && groups <= 8 && groups * bits <= 64,
-        "xor_table_rows: {groups} tables of {bits} bits"
+        stride != 0 && rows.is_multiple_of(stride) && lo / 64 < stride,
+        "xor_table_rows: {rows} words are not rows of {stride} holding column {lo}"
     );
     let suffix = stride - lo / 64;
-    let needed = 1usize
-        .checked_shl(bits as u32)
-        .and_then(|entries| entries.checked_mul(groups))
-        .and_then(|rows| rows.checked_mul(suffix));
+    // `tables / suffix >> bits ≥ groups` is `tables ≥ (groups << bits) · suffix`.
+    let capacity = u32::try_from(bits)
+        .ok()
+        .and_then(|bits| (tables / suffix).checked_shr(bits));
     assert!(
-        needed.is_some_and(|needed| needed <= tables),
-        "xor_table_rows: {tables} table words are too few"
+        groups <= 8
+            && (1..=(64 / groups).min(63)).contains(&bits)
+            && capacity.is_some_and(|capacity| capacity >= groups),
+        "xor_table_rows: {tables} words do not hold {groups} tables of {bits} bits"
     );
     Some(suffix)
 }
