@@ -183,6 +183,8 @@ DENSE_BINARY = {
     Library.M4RIE: dict.fromkeys((0x13, 0x11D, 0x1002D), (Operation.PLUQ, Operation.RREF, Operation.INVERT)),
     Library.NTL: {0x100008299: (Operation.REF, Operation.INVERT, Operation.SOLVE)},
 }
+# FLINT's dense square product cell covers the Mersenne prime only.
+FLINT_DENSE_FGEMM_FIELD = 2**31 - 1
 
 
 @dataclass(frozen=True)
@@ -199,9 +201,11 @@ class ComparisonGrid:
         shared = [p for p, (_, _, libraries) in self.primes.items() if libraries == SHARED_RECT_LIBRARIES]
         return {
             Library.FFLAS: dict.fromkeys(self.primes, FFPACK_DENSE_OPS),
-            Library.FLINT: dict.fromkeys(shared, (
-                Operation.RREF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY, Operation.MINPOLY,
-            )),
+            Library.FLINT: {
+                p: (Operation.RREF, Operation.INVERT, Operation.SOLVE, Operation.CHARPOLY, Operation.MINPOLY,
+                    *((Operation.FGEMM,) if p == FLINT_DENSE_FGEMM_FIELD else ()))
+                for p in shared
+            },
             Library.LINBOX: dict.fromkeys(shared, FFPACK_DENSE_OPS),
             Library.M4RI: DENSE_BINARY[Library.M4RI],
             Library.M4RIE: DENSE_BINARY[Library.M4RIE],
@@ -398,6 +402,11 @@ class Cell:
     seed_b: int | None = None
     benchmark_id: str | None = None
     note: DenseNote | None = None
+
+    @property
+    def rectangle(self):
+        """Rectangle cells carry a second operand seed; dense cells derive theirs."""
+        return self.seed_b is not None
 
     @property
     def fixture_key(self):
@@ -753,7 +762,7 @@ def csv_sample(output, cell):
     native_lib = cell.library.native_name
     native_op = DENSE_CSV_OP.get((cell.library, cell.op), cell.op.value)
     regime = "uniform"
-    if cell.op is Operation.FGEMM:
+    if cell.rectangle:
         regime = "uniform_rect_owned"
         if cell.field.family is FieldFamily.BINARY:
             native_op = "matmul"
@@ -930,7 +939,7 @@ def print_build(image, build=None):
 def print_plan(rectangles, dense, budget, image, build=None, *, include_expired=False):
     print_build(image, build)
     for cell in (*rectangles, *dense):
-        excluded = exclusion(cell) if cell.op is not Operation.FGEMM else None
+        excluded = None if cell.rectangle else exclusion(cell)
         if excluded:
             print(f"# {cell.identity} budget_s={budget} {excluded.status.value}: "
                   f"{excluded.description} denominator={denominator_build(cell)}")
@@ -999,7 +1008,7 @@ def qualify(rust, plan, grids, budget, image):
 
 def dense_oracle(cell):
     if cell.field.family is FieldFamily.PRIME:
-        return Library.FLINT if cell.op is Operation.MINPOLY else Library.FFLAS
+        return Library.FLINT if cell.op in (Operation.MINPOLY, Operation.FGEMM) else Library.FFLAS
     operation = Operation.RREF if cell.op is Operation.PLUQ else cell.op
     return next(library for library in (Library.M4RI, Library.M4RIE, Library.NTL)
                 if operation in dense_operations(library, cell.field))
@@ -1075,7 +1084,7 @@ def qualify_dense(cell, references, probe, budget, image, grid=DEFAULT_GRID):
             if len(actual[1]) != 1 or actual[1][0] != reference_rank:
                 raise ValueError("PLE rank differs from the reference RREF rank")
             return True
-        input_lengths = (n * n, n) if cell.op is Operation.SOLVE else (n * n,)
+        input_lengths = {Operation.SOLVE: (n * n, n), Operation.FGEMM: (n * n, n * n)}.get(cell.op, (n * n,))
         if tuple(map(len, expected[:-1])) != input_lengths or actual[:-1] != expected[:-1]:
             raise ValueError("seeded matrix or right-hand side differs")
         reference, observed = expected[-1], actual[-1]
@@ -1260,7 +1269,7 @@ def print_prime_eligibility():
         field = field_key(p, FieldFamily.PRIME)
         for library in DENSE:
             operations = [Operation.FGEMM] if library in rectangles else []
-            operations.extend(dense_operations(library, field))
+            operations.extend(op for op in dense_operations(library, field) if op not in operations)
             print(f"{p},{library.value},{' '.join(op.value for op in operations) or 'unsupported'}")
 
 

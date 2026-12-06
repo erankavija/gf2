@@ -190,6 +190,22 @@ class Jobs(unittest.TestCase):
             for field, labels in builds.items() for op in ("charpoly", "minpoly")
         })
 
+    def test_fifth_column_fgemm_selects_the_dense_product_and_not_rectangles(self):
+        commands = [
+            "/stage/flint_bench --rect 2147483647 1024 1024 8 1 2 --rect-config auto --warmup 1 --iters 1",
+            "/stage/flint_bench --dense-cell fgemm 2147483647 4096 --seed 80",
+            "/stage/flint_bench --dense-cell rref 2147483647 4096 --seed 80",
+        ]
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()) as output:
+            tmp = Path(tmp)
+            (tmp / "spec.tsv").write_text("x\tcand\tflint\t2147483647\tfgemm\n")
+            (tmp / "dense.txt").write_text("\n".join(commands))
+            triples.jobs(tmp / "spec.tsv", "x", [tmp / "dense.txt"])
+        self.assertEqual(output.getvalue().splitlines(), [
+            "default cand\tflint\tflint/fgemm 2147483647 4096\tflint_bench\t"
+            "--dense-cell fgemm 2147483647 4096 --seed 80\tfive",
+        ])
+
 
 class Calls(unittest.TestCase):
     def run_calls(self, rule, returncodes, *, timeout_diagnostic=False):

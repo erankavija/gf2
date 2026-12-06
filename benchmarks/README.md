@@ -256,6 +256,11 @@ with the reference RREF rank, while the gf2 smoke path checks
 PLE; @/issue/ca69bb6f tracks that implementation.
 The GF(2) arm uses packed inversion and RREF and solves with
 `FieldMatrix<Fp<2>>`.
+The dense `fgemm` cell over GF(2³¹−1) times gf2's `gemm` against FLINT's
+`nmod_mat_mul`, the product of the `auto` rectangle configuration. Both draw
+A from the cell seed and B from the seed XOR `0x1111111111111111`. FLINT
+allocates its output before the timer starts; gf2's `gemm` allocates it
+inside the timed call.
 
 An independent `dense_seed` executable selects the timing seed for
 inversion and solve, once per field and shape. It uses the common
@@ -271,7 +276,7 @@ Before timing, gf2 and a native reference dump their seeded inputs and
 results at reduced order. The launcher compares the residues exactly
 and compares REF results by their canonical row space after checking
 echelon form. FFLAS qualifies prime fields, FLINT qualifies minimal
-polynomials, M4RI and M4RIE qualify their binary fields, and NTL
+polynomials and the dense product, M4RI and M4RIE qualify their binary fields, and NTL
 qualifies GF(2³²). These drivers must be available to qualify the
 corresponding gf2 cells, even when a filter omits their timings.
 The plan and CSV report missing gf2 operations as `unsupported` with a

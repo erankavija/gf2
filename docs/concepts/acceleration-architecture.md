@@ -83,23 +83,27 @@ automatic shape and budget limits or select a route explicitly.
   `Baseline` uses the regular byte product, which uses the scalar byte kernel
   when AVX2 is unavailable. The padding comparison is in `@/issue/e5797469`.
 
-Owned Mersenne31 products, square or rectangular, offer an AVX2 row-major
-kernel after panel selection. It shares each packed right strip across two
-left rows and folds groups of four products inside slabs sized for half of
-private L1 data cache. `SkinnyOutputGemm::slab_bytes` overrides the byte budget
-for one resident slab. By default, `Auto` requires at least two rows, four
-inner coefficients and one full vector of output columns. To keep one fold
-group of right source rows within half of L1 for reuse across strips at short
-depths, it caps the column count at $N = g\lfloor (C_1/2)/(f g s)\rfloor$.
-Here $C_1$ is the private L1 data capacity in bytes, $g$ is the strip width,
-$f$ is the fold group size and $s$ is the size of a source residue in bytes.
-The padded packed right operand must also fit in half of private L2.
-`SkinnyOutputGemm::max_cols` and `SkinnyOutputGemm::max_bytes` override the two
-bounds.
-`ForceSkinny` bypasses the automatic shape and footprint requirements
-and streams slabs when one full strip exceeds that budget. `Baseline`
-selects the transposed AVX2 dot product. Hosts without AVX2 use the scalar product
-(`@/issue/0d6bb452`).
+Owned Mersenne31 products offer an AVX2 row-major kernel after panel
+selection. By default, `Auto` requires at least two left rows, four inner
+coefficients and one eight-column output strip. The kernel shares each
+packed right strip across two rows and folds groups of four products.
+It packs one full-depth strip at a time when the output fits one panel and
+the entire padded right operand fits the L2 budget. Wider or deeper products
+pack column panels in depth slabs, carrying canonical partial sums in the
+destination between slabs (`@/issue/ad2a128e`).
+
+The default panel width is at most $g\lfloor H_1/(f g s)\rfloor$ columns, where
+$g$ is the strip width, $f$ the fold group size and $s$ the source residue
+size in bytes. `SkinnyOutputGemm::slab_bytes` sets $H_1$ for the source rows
+and the kernel slab, defaulting to half of private L1 data cache.
+`max_bytes` budgets the resident packed right block, defaulting to half of
+private L2. A tight budget narrows the panel until one fold group fits.
+The panel width then determines how many depth rows fit. An explicit
+`max_cols` replaces the panel width limit and caps the whole output in
+`Auto`. `ForceSkinny` bypasses the automatic shape limits and can stream a
+single strip at partial-group depths when L2 fits at least one packed row
+and the kernel slab fits in L1. `Baseline` selects the transposed AVX2 dot
+product. Hosts without AVX2 use the scalar product (`@/issue/0d6bb452`).
 
 The `CodingTuning` section carries an `encode` family for BCH batch encoding
 and a `decode` family for LDPC batch decoding, whose canonical selectors

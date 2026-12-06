@@ -140,7 +140,7 @@ fn bench_prime<const P: u64>(c: &mut Criterion, label: &str, rectangular: bool) 
     let sizes: &[usize] = match P {
         11 | 13 | 17 | 19 | 23 | 29 => &[256, 1024],
         257 | 8191 | 32749 | 4_294_967_291 | PRIME_P48 | PRIME_P62 | PRIME_P63 => &[64, 256, 1024],
-        2_147_483_647 => &[64, 256, 1024, 4096, 16, 32, 128],
+        2_147_483_647 => &[64, 256, 1024, 4096, 16, 32, 128, 512, 2048],
         _ => SQUARE_SIZES,
     };
     bench_square(

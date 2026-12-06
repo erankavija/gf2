@@ -696,27 +696,29 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         .map_or(caches.l1d / 2, |bytes| bytes.get());
     let depth_cap = slab_bytes.saturating_sub(output_bytes) / depth_bytes;
     let slab = depth_cap / fold * fold;
-    let max_cols = (caches.l1d / 2) / (fold * strip * size_of::<F>()) * strip;
-    let packed_right_bytes = |k: usize, n: usize| packed_strip_bytes * k * n.div_ceil(strip);
+    let panel_cols = options.max_cols.map_or(
+        slab_bytes / (fold * strip * size_of::<F>()) * strip,
+        |cols| cols.get(),
+    );
+    let budget = options.max_bytes.map_or(caches.l2 / 2, |bytes| bytes.get());
     let avx2 = cfg!(all(feature = "simd", not(verify_lean)))
         && gf2_kernels_simd::mersenne::detect().is_some();
     let blocked = |m: usize, k: usize, n: usize| {
         avx2 && m > 0
             && k > 0
             && n > 0
-            && if k < fold { k <= depth_cap } else { slab > 0 }
+            && depth_cap >= k.min(fold)
             && match options.route {
                 SkinnyOutputRoute::Auto => {
-                    let budget = options.max_bytes.map_or(caches.l2 / 2, |bytes| bytes.get());
-                    let width = options.max_cols.map_or(max_cols, |cols| cols.get());
-                    m >= rows
-                        && k >= fold
-                        && n >= strip
-                        && n <= width
-                        && packed_right_bytes(k, n) <= budget
+                    m >= options.min_rows.map_or(rows, |v| v.get())
+                        && k >= options.min_inner.map_or(fold, |v| v.get())
+                        && n >= options.min_cols.map_or(strip, |v| v.get())
+                        && options.max_cols.is_none_or(|cols| n <= cols.get())
+                        && panel_cols > 0
+                        && budget >= packed_strip_bytes * k.min(fold)
                 }
                 SkinnyOutputRoute::Baseline => false,
-                SkinnyOutputRoute::ForceSkinny => true,
+                SkinnyOutputRoute::ForceSkinny => budget >= packed_strip_bytes,
             }
     };
     #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -830,19 +832,10 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     }
     #[cfg(all(feature = "simd", not(verify_lean)))]
     if options == SkinnyOutputGemm::default() && avx2 {
-        // Keep the minimum shape and the L2 footprint from deciding the edge cases.
-        if max_cols > strip
-            && slab >= fold
-            && packed_right_bytes(fold, max_cols + 1) <= caches.l2 / 2
-        {
+        if panel_cols > strip {
             let a = matrix(rows, fold, 5, &F::zero(), &mixed);
-            for (n, route) in [
-                (max_cols - 1, PrimeGemmRoute::Mersenne31RowMajor),
-                (max_cols, PrimeGemmRoute::Mersenne31RowMajor),
-                (max_cols + 1, PrimeGemmRoute::Mersenne31Dot),
-            ] {
+            for n in [panel_cols - 1, panel_cols, panel_cols + 1] {
                 check(a.clone(), matrix(fold, n, 6, &F::zero(), &mixed));
-                assert_eq!(last_executed_prime_gemm_route(), Some(route), "{n} columns");
             }
         }
 
@@ -858,8 +851,26 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         }
     }
 
-    // Full-size squares that `Auto` admits on a 32 KiB L1d / 512 KiB L2 host.
-    for side in [128, 256] {
+    // With 512-byte budgets the panel holds 16 columns at depth eight.
+    // Cross the width, depth and combined limits, including both fringes.
+    for (m, k, n) in [(3, 4, 19), (3, 19, 8), (17, 17, 17)] {
+        check(
+            matrix(m, k, 13, &F::zero(), &mixed),
+            matrix(k, n, 14, &F::zero(), &mixed),
+        );
+    }
+    // Each pair sums to p. The first eight terms cancel at the slab boundary,
+    // and the ninth supplies the entire result to every live column.
+    let mut b = FieldMatrix::new(9, 19, F::one());
+    for t in (1..8).step_by(2) {
+        b.row_mut(t).fill(F::new(M31 - 1));
+    }
+    check(FieldMatrix::new(3, 9, F::one()), b);
+
+    for side in [128, 256, 512] {
+        if side == 512 && options != SkinnyOutputGemm::default() {
+            continue;
+        }
         check(
             matrix(side, side, 13, &F::zero(), &mixed),
             matrix(side, side, 14, &F::zero(), &mixed),
@@ -2515,6 +2526,37 @@ support::fresh_tuning_test!(
     {
         mersenne31_gemm_boundaries(SkinnyOutputGemm {
             route: SkinnyOutputRoute::Baseline,
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_auto_blocks_panels_and_depth,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            slab_bytes: std::num::NonZeroUsize::new(512),
+            max_bytes: std::num::NonZeroUsize::new(512),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_auto_respects_explicit_width,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            max_cols: std::num::NonZeroUsize::new(16),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_forced_substrip_panels,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            max_cols: std::num::NonZeroUsize::new(3),
+            ..SkinnyOutputGemm::default()
+        });
+    },
+    mersenne31_forced_requires_one_packed_row,
+    {
+        mersenne31_gemm_boundaries(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            max_bytes: std::num::NonZeroUsize::new(31),
             ..SkinnyOutputGemm::default()
         });
     },

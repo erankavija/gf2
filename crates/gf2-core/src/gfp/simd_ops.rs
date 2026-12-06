@@ -182,80 +182,223 @@ fn fpm31_try_mul_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<
     None
 }
 
-/// Keep one fold group of right source rows in half of L1 for reuse across strips at short depths.
-/// The ceiling is `N = g * floor((L1d / 2) / (f * g * size_of::<Fp<M31>>()))`,
-/// with strip width `g` and fold group size `f`.
 #[cfg(all(feature = "simd", not(verify_lean)))]
-fn m31_skinny_output_params(inner: usize, l1d: usize, l2: usize) -> SkinnyOutputParams {
-    let source_group_bytes = M31_GEMM_FOLD_GROUP * M31_GEMM_STRIP * size_of::<Fp<M31>>();
-    SkinnyOutputParams {
-        auto_enabled: true,
-        min_rows: M31_GEMM_ROWS,
-        min_inner: M31_GEMM_FOLD_GROUP,
-        min_cols: M31_GEMM_STRIP,
-        max_cols: (l1d / 2) / source_group_bytes * M31_GEMM_STRIP,
-        cols_per_group: M31_GEMM_STRIP,
-        bytes_per_group: size_of::<u32>() * M31_GEMM_STRIP,
-        resident_depth: inner,
-        padded_output: false,
-        max_bytes: l2 / 2,
-    }
+enum M31GemmTraversal {
+    Strips { slab_depth: usize },
+    Panels { fringe_depth: usize },
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 struct M31GemmPlan {
-    slab_depth: usize,
+    traversal: M31GemmTraversal,
+    panel_cols: usize,
     packed_depth: usize,
+    right_words: usize,
     output_words: usize,
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 fn m31_gemm_plan(shape: (usize, usize, usize)) -> Option<M31GemmPlan> {
-    let (m, k, n) = shape;
-    if m == 0 || k == 0 || n == 0 {
-        return None;
-    }
-    m.checked_mul(k)?;
-    k.checked_mul(n)?;
-    m.checked_mul(n)?;
-    let output_words = m.checked_mul(M31_GEMM_STRIP)?;
     let caches = tuning::host_caches();
-    let params = m31_skinny_output_params(k, caches.l1d, caches.l2);
-    let options = tuning::active().gemm().skinny_output();
-    let depth_budget = options
-        .max_bytes
-        .map_or(params.max_bytes, |bytes| bytes.get())
-        / params.bytes_per_group;
-    if !tuning::admit_skinny_output(shape, options, params) {
-        return None;
+    M31GemmPlan::new(shape, tuning::active().gemm().skinny_output(), caches)
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+impl M31GemmPlan {
+    fn new(
+        shape: (usize, usize, usize),
+        options: tuning::SkinnyOutputGemm,
+        caches: crate::compute::HostCaches,
+    ) -> Option<Self> {
+        use tuning::SkinnyOutputRoute;
+
+        let (m, k, n) = shape;
+        if m == 0 || k == 0 || n == 0 || options.route == SkinnyOutputRoute::Baseline {
+            return None;
+        }
+        m.checked_mul(k)?;
+        k.checked_mul(n)?;
+        m.checked_mul(n)?;
+        let strip = M31_GEMM_STRIP;
+        let fold = M31_GEMM_FOLD_GROUP;
+        let strip_bytes = size_of::<u32>() * strip;
+        let output_words = m.checked_mul(strip)?;
+        let h1 = options.slab_bytes.map_or(caches.l1d / 2, |v| v.get());
+        let params = SkinnyOutputParams {
+            auto_enabled: true,
+            min_rows: M31_GEMM_ROWS,
+            min_inner: fold,
+            min_cols: strip,
+            max_cols: h1 / (fold * strip * size_of::<Fp<M31>>()) * strip,
+            cols_per_group: strip,
+            bytes_per_group: strip_bytes,
+            resident_depth: k,
+            padded_output: false,
+            max_bytes: caches.l2 / 2,
+        };
+        if options.route == SkinnyOutputRoute::Auto && !params.admits_minima(shape, options) {
+            return None;
+        }
+
+        // Reserve room for two output rows and their slab contributions in L1.
+        let output_bytes = 2 * strip_bytes * M31_GEMM_ROWS;
+        let depth_bytes = size_of::<u32>() * (strip + M31_GEMM_ROWS);
+        let l1_depth = (h1.checked_sub(output_bytes)? / depth_bytes).min(M31_GEMM_MAX_DEPTH);
+        let slab_depth = if k < fold {
+            (k <= l1_depth).then_some(k)?
+        } else {
+            k.min(l1_depth / fold * fold)
+        };
+        if slab_depth == 0 {
+            return None;
+        }
+        if params.fits(m, n, options) {
+            return Some(Self {
+                traversal: M31GemmTraversal::Strips { slab_depth },
+                panel_cols: strip,
+                packed_depth: k,
+                right_words: k.checked_mul(strip)?,
+                output_words,
+            });
+        }
+        let width = options.max_cols.map_or(params.max_cols, |v| v.get());
+        if options.route == SkinnyOutputRoute::Auto && options.max_cols.is_some() && n > width {
+            return None;
+        }
+        let h2 = options.max_bytes.map_or(params.max_bytes, |v| v.get());
+        Self::blocked(shape, options.route, width, h2, l1_depth, output_words)
     }
 
-    // Reserve room for two output rows and their slab contributions in L1.
-    let output_bytes = 2 * size_of::<u32>() * M31_GEMM_ROWS * M31_GEMM_STRIP;
-    let depth_bytes = size_of::<u32>() * (M31_GEMM_STRIP + M31_GEMM_ROWS);
-    let slab_bytes = options
-        .slab_bytes
-        .map_or(caches.l1d / 2, |bytes| bytes.get());
-    let depth_cap = slab_bytes.checked_sub(output_bytes)? / depth_bytes;
-    let depth_cap = depth_cap.min(M31_GEMM_MAX_DEPTH);
-    let slab_depth = if k < M31_GEMM_FOLD_GROUP {
-        (k <= depth_cap).then_some(k)?
-    } else {
-        k.min(depth_cap / M31_GEMM_FOLD_GROUP * M31_GEMM_FOLD_GROUP)
-    };
-    if slab_depth == 0 {
-        return None;
-    }
+    #[inline(never)]
+    fn blocked(
+        shape: (usize, usize, usize),
+        route: tuning::SkinnyOutputRoute,
+        width: usize,
+        h2: usize,
+        l1_depth: usize,
+        output_words: usize,
+    ) -> Option<Self> {
+        use std::alloc::Layout;
+        let (m, k, n) = shape;
+        for elements in [m * k, k * n, m * n] {
+            Layout::array::<Fp<M31>>(elements).ok()?;
+        }
+        Layout::array::<u32>(output_words).ok()?;
+        let strip = M31_GEMM_STRIP;
+        let fold = M31_GEMM_FOLD_GROUP;
+        let force = route == tuning::SkinnyOutputRoute::ForceSkinny;
+        let l2_strip_rows = h2 / (size_of::<u32>() * strip);
+        if l2_strip_rows == 0 || (width == 0 && !force) {
+            return None;
+        }
+        let budget_strips = l2_strip_rows / k.min(fold);
+        let panel_strips = n
+            .div_ceil(strip)
+            .min((width / strip).max(1))
+            .min(budget_strips.max(usize::from(force)));
+        if panel_strips == 0 {
+            return None;
+        }
+        let panel_cols = if width > 0 && width < strip {
+            width.min(n)
+        } else {
+            (panel_strips * strip).min(n)
+        };
 
-    // Pack one strip at a time. If a full strip exceeds the L2 budget, pack
-    // each L1 slab separately.
-    let packed_depth = if k <= depth_budget { k } else { slab_depth };
-    packed_depth.checked_mul(M31_GEMM_STRIP)?;
-    Some(M31GemmPlan {
-        slab_depth,
-        packed_depth,
-        output_words,
-    })
+        // Only interior slabs need fold alignment. ForceSkinny can stream
+        // partial groups when L2 fits fewer than one fold of a single strip.
+        let panel_depth = |cols: usize| {
+            let capacity = l1_depth.min(l2_strip_rows / cols.div_ceil(strip));
+            if k <= capacity {
+                k
+            } else if capacity < fold {
+                capacity
+            } else {
+                capacity / fold * fold
+            }
+        };
+        let packed_depth = panel_depth(panel_cols);
+        let fringe_cols = (n - 1) % panel_cols + 1;
+        let fringe_depth = panel_depth(fringe_cols);
+        let packed_words =
+            |cols: usize, depth: usize| cols.div_ceil(strip).checked_mul(strip)?.checked_mul(depth);
+        let right_words =
+            packed_words(panel_cols, packed_depth)?.max(packed_words(fringe_cols, fringe_depth)?);
+        Layout::array::<u32>(right_words).ok()?;
+        Some(Self {
+            traversal: M31GemmTraversal::Panels { fringe_depth },
+            panel_cols,
+            packed_depth,
+            right_words,
+            output_words,
+        })
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline(always)]
+fn m31_pack_strip<const P: u64>(
+    packed: &mut [u32],
+    source: &[Fp<P>],
+    stride: usize,
+    col: usize,
+    live: usize,
+) {
+    let (strips, _) = packed.as_chunks_mut::<M31_GEMM_STRIP>();
+    for (strip, row) in strips.iter_mut().zip(source.chunks_exact(stride)) {
+        let (head, tail) = strip.split_at_mut(live);
+        for (dst, src) in head.iter_mut().zip(&row[col..col + live]) {
+            *dst = src.raw_storage() as u32;
+        }
+        tail.fill(0);
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn m31_scatter_strip<const P: u64>(
+    out: &mut [Fp<P>],
+    acc: &[u32],
+    stride: usize,
+    col: usize,
+    live: usize,
+) {
+    let (strips, _) = acc.as_chunks::<M31_GEMM_STRIP>();
+    for (row, strip) in out.chunks_exact_mut(stride).zip(strips) {
+        for (dst, &value) in row[col..col + live].iter_mut().zip(strip) {
+            *dst = Fp::from_raw_storage(u64::from(value));
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn m31_pack_panel<const P: u64>(
+    packed: &mut [u32],
+    source: &[Fp<P>],
+    stride: usize,
+    col: usize,
+    cols: usize,
+    depth: usize,
+) {
+    let g = M31_GEMM_STRIP;
+    if cols <= g {
+        m31_pack_strip(packed, source, stride, col, cols);
+        return;
+    }
+    // Reuse each group of source rows across neighboring strips.
+    for t in (0..depth).step_by(M31_GEMM_FOLD_GROUP) {
+        let end = (t + M31_GEMM_FOLD_GROUP).min(depth);
+        let rows = &source[t * stride..end * stride];
+        for (j, strip) in packed.chunks_exact_mut(depth * g).enumerate() {
+            let offset = j * g;
+            m31_pack_strip(
+                &mut strip[t * g..end * g],
+                rows,
+                stride,
+                col + offset,
+                (cols - offset).min(g),
+            );
+        }
+    }
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -279,7 +422,6 @@ pub(super) fn fp_m31_try_gemm_row_major<const P: u64>(
     let Some(plan) = m31_gemm_plan(shape) else {
         return false;
     };
-    let packed_words = plan.packed_depth * M31_GEMM_STRIP;
 
     GEMM_M31_A_SCRATCH.with_borrow_mut(|left| {
         GEMM_M31_B_SCRATCH.with_borrow_mut(|right| {
@@ -288,7 +430,7 @@ pub(super) fn fp_m31_try_gemm_row_major<const P: u64>(
                     .try_reserve(a.len().saturating_sub(left.len()))
                     .is_err()
                     || right
-                        .try_reserve(packed_words.saturating_sub(right.len()))
+                        .try_reserve(plan.right_words.saturating_sub(right.len()))
                         .is_err()
                     || acc
                         .try_reserve(plan.output_words.saturating_sub(acc.len()))
@@ -297,38 +439,39 @@ pub(super) fn fp_m31_try_gemm_row_major<const P: u64>(
                     return false;
                 }
                 left.resize(a.len(), 0);
-                right.resize(packed_words, 0);
+                right.resize(plan.right_words, 0);
                 acc.resize(plan.output_words, 0);
                 for (dst, src) in left.iter_mut().zip(a) {
                     *dst = src.raw_storage() as u32;
                 }
-                for col in (0..n).step_by(M31_GEMM_STRIP) {
-                    let live = (n - col).min(M31_GEMM_STRIP);
-                    acc.fill(0);
-                    for inner in (0..k).step_by(plan.packed_depth) {
-                        let depth = (k - inner).min(plan.packed_depth);
-                        let packed = &mut right[..depth * M31_GEMM_STRIP];
-                        let source = &b[inner * n..(inner + depth) * n];
-                        let (strips, _) = packed.as_chunks_mut::<M31_GEMM_STRIP>();
-                        for (strip, row) in strips.iter_mut().zip(source.chunks_exact(n)) {
-                            let (head, tail) = strip.split_at_mut(live);
-                            for (dst, src) in head.iter_mut().zip(&row[col..col + live]) {
-                                *dst = src.raw_storage() as u32;
+                let g = M31_GEMM_STRIP;
+                match plan.traversal {
+                    M31GemmTraversal::Strips { slab_depth } => {
+                        for col in (0..n).step_by(g) {
+                            let live = (n - col).min(g);
+                            acc.fill(0);
+                            m31_pack_strip(right, b, n, col, live);
+                            for (slab, rhs) in right.chunks(slab_depth * g).enumerate() {
+                                (fns.m31_gemm_slab_unchecked_fn)(
+                                    &left[slab * slab_depth..],
+                                    k,
+                                    rhs,
+                                    acc,
+                                );
                             }
-                            tail.fill(0);
-                        }
-                        for (slab, strip) in
-                            packed.chunks(plan.slab_depth * M31_GEMM_STRIP).enumerate()
-                        {
-                            let start = inner + slab * plan.slab_depth;
-                            (fns.m31_gemm_slab_unchecked_fn)(&left[start..], k, strip, acc);
+                            m31_scatter_strip(out, acc, n, col, live);
                         }
                     }
-                    let (strips, _) = acc.as_chunks::<M31_GEMM_STRIP>();
-                    for (row, strip) in out.chunks_exact_mut(n).zip(strips) {
-                        for (dst, &value) in row[col..col + live].iter_mut().zip(strip) {
-                            *dst = Fp::from_raw_storage(u64::from(value));
-                        }
+                    M31GemmTraversal::Panels { fringe_depth } => {
+                        m31_gemm_panels(
+                            &plan,
+                            fringe_depth,
+                            (left, right, acc),
+                            b,
+                            (k, n),
+                            out,
+                            fns,
+                        );
                     }
                 }
                 #[cfg(any(test, feature = "test-support"))]
@@ -337,6 +480,47 @@ pub(super) fn fp_m31_try_gemm_row_major<const P: u64>(
             })
         })
     })
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline(never)]
+fn m31_gemm_panels<const P: u64>(
+    plan: &M31GemmPlan,
+    fringe_depth: usize,
+    scratch: (&[u32], &mut [u32], &mut [u32]),
+    b: &[Fp<P>],
+    (k, n): (usize, usize),
+    out: &mut [Fp<P>],
+    fns: &gf2_kernels_simd::mersenne::MersenneFns,
+) {
+    let (left, right, acc) = scratch;
+    let g = M31_GEMM_STRIP;
+    for panel in (0..n).step_by(plan.panel_cols) {
+        let cols = plan.panel_cols.min(n - panel);
+        let packed_depth = if cols == plan.panel_cols {
+            plan.packed_depth
+        } else {
+            fringe_depth
+        };
+        for inner in (0..k).step_by(packed_depth) {
+            let depth = packed_depth.min(k - inner);
+            let strip_words = depth * g;
+            let packed = &mut right[..cols.div_ceil(g) * strip_words];
+            let source = &b[inner * n..(inner + depth) * n];
+            m31_pack_panel(packed, source, n, panel, cols, depth);
+            for (j, strip) in packed.chunks_exact(strip_words).enumerate() {
+                let col = panel + j * g;
+                let live = (cols - j * g).min(g);
+                if inner == 0 {
+                    acc.fill(0);
+                } else {
+                    m31_pack_strip(acc, out, n, col, live);
+                }
+                (fns.m31_gemm_slab_unchecked_fn)(&left[inner..], k, strip, acc);
+                m31_scatter_strip(out, acc, n, col, live);
+            }
+        }
+    }
 }
 
 /// Whole-GEMM fast path for `Fp<2^31 - 1>` (Mersenne31) using the
@@ -3165,8 +3349,8 @@ mod tests {
         // Direct cells from field_matrix_gemm, fieldmatrix_gemm,
         // field_matrix_fusion, mersenne_gemm_regression and strassen_threshold.
         // Include the latter's classical leaf sizes from the threshold sweep.
-        // All squares are conditional guards under @/issue/0d6bb452. The
-        // second entry is the minimum private L2 when the width permits the cell.
+        // At sufficient width and L2 capacity a direct strip spans the full
+        // inner dimension. Below either bound the same product uses panels.
         let squares = [
             (16, 2 << 10),
             (32, 8 << 10),
@@ -3185,13 +3369,18 @@ mod tests {
         let caches = tuning::host_caches();
         for (shape, min_l2) in cells {
             for l2 in [min_l2 - 1, min_l2, 256 << 10, caches.l2] {
-                let params = m31_skinny_output_params(shape.1, caches.l1d, l2);
-                let expected = l2 >= min_l2 && shape.2 <= params.max_cols;
+                let caches = crate::compute::HostCaches { l2, ..caches };
+                let plan = M31GemmPlan::new(shape, SkinnyOutputGemm::default(), caches).unwrap();
+                let width = (caches.l1d / 2)
+                    / (M31_GEMM_FOLD_GROUP * size_of::<Fp<M31>>() * M31_GEMM_STRIP)
+                    * M31_GEMM_STRIP;
+                let direct = l2 >= min_l2 && shape.2 <= width;
                 assert_eq!(
-                    tuning::admit_skinny_output(shape, SkinnyOutputGemm::default(), params),
-                    expected,
+                    plan.panel_cols == M31_GEMM_STRIP && plan.packed_depth == shape.1,
+                    direct,
                     "shape {shape:?}, private L2 {l2}"
                 );
+                assert!(plan.right_words * size_of::<u32>() <= l2 / 2);
             }
         }
     }
