@@ -205,3 +205,409 @@ fn debug_of_transforms_and_bch_omits_contents_and_names_sizes() {
     assert!(large.contains("1023"), "{large}");
     assert!(format!("{punctured:?}").contains("generator_rows"));
 }
+
+/// Upper bound on the `Debug` text of a type whose fixture holds thousands of
+/// entries; printing the contents would exceed it many times over.
+const DEBUG_BOUND: usize = 1500;
+
+#[track_caller]
+fn assert_bounded(value: &impl std::fmt::Debug, size: Option<usize>) {
+    let text = format!("{value:?}");
+    assert!(text.len() < DEBUG_BOUND, "{} bytes: {text}", text.len());
+    if let Some(size) = size {
+        assert!(text.contains(&size.to_string()), "omits {size}: {text}");
+    }
+}
+
+fn hamming_11() -> (gf2_coding::LinearBlockCode, gf2_core::BitMatrix) {
+    let code = gf2_coding::LinearBlockCode::hamming(11);
+    let parity_check = code.parity_check().unwrap().clone();
+    (code, parity_check)
+}
+
+#[test]
+fn debug_of_bch_types_is_bounded() {
+    use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, DvbT2BchDecoder, FrameSize};
+    use gf2_coding::bch::{
+        BinaryBchDecoder, CachedMatrices, LayoutView, RootSelection, SystematicLayout,
+    };
+    use gf2_coding::traits::block::{BatchEncoder, BlockCode};
+    use gf2_coding::{BinaryBchCode, CodeRate};
+
+    let code = BinaryBchCode::construct(bch_spec(10, 0x409)).unwrap();
+    let n = code.n();
+    let decoder = BinaryBchDecoder::new(&code);
+    assert_bounded(&decoder, Some(n));
+    assert_bounded(&decoder.workspace(), None);
+    let report = decoder.decode(&BitVec::zeros(n)).unwrap();
+    assert_bounded(&report, Some(n));
+    assert_bounded(&code.encode_workspace().unwrap(), None);
+    assert_bounded(&RootSelection::Explicit(code.root().clone()), None);
+    assert_bounded(&CachedMatrices::new(code.clone()), Some(n));
+    assert_bounded(
+        &LayoutView::new(code, SystematicLayout::MessageParityAscending),
+        Some(n),
+    );
+
+    let dvb = dvb_t2_bch_code(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+    let dvb_decoder = DvbT2BchDecoder::new(&dvb);
+    assert_bounded(&dvb_decoder, Some(BlockCode::n(&dvb)));
+    assert_bounded(&dvb_decoder.workspace(), Some(16383));
+    assert_bounded(&dvb.encode_workspace().unwrap(), Some(16383));
+}
+
+#[test]
+fn debug_of_ldpc_types_is_bounded() {
+    use gf2_coding::ldpc::density_evolution::{DeConfig, DeEvolution, Ensemble};
+    use gf2_coding::ldpc::encoding::{EncodingCache, RuEncodingMatrices};
+    use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedDecoder};
+    use gf2_coding::ldpc::{
+        DecodedWord, DecoderAlgorithm, DecoderConfig, EdgeLayout, LdpcBatchDecoder, QcCirculant,
+        QcDecoder,
+    };
+    use gf2_coding::pooled::PooledBatchDecoder;
+    use gf2_coding::traits::block::BatchEncoder;
+    use gf2_coding::CodeRate;
+
+    let nr = LdpcCode::nr_5g(2, 32);
+    let n = nr.n();
+    assert_bounded(
+        &LdpcBatchDecoder::new(
+            nr.clone(),
+            DecoderConfig::default(),
+            20,
+            DecodedWord::Codeword,
+        ),
+        Some(n),
+    );
+    assert_bounded(
+        &QcCirculant::new(0, 0, 5).with_masked_rows((0..4000).collect()),
+        Some(4000),
+    );
+    assert_bounded(&QuasiCyclicLdpc::nr_5g(2, 384), Some(384));
+    assert_bounded(
+        &QcDecoder::new(&nr, DecoderConfig::default()).unwrap(),
+        Some(32),
+    );
+    assert_bounded(
+        &EdgeLayout::from_parity_check(nr.parity_check_matrix()),
+        Some(n),
+    );
+    assert_bounded(&nr.encode_workspace().unwrap(), Some(n));
+    let dvb = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
+    assert_bounded(&dvb.encode_workspace().unwrap(), Some(dvb.m()));
+    let cache = EncodingCache::new();
+    cache.get_or_compute(nr.parity_check_matrix()).unwrap();
+    assert_bounded(&cache, None);
+    let ru = RuEncodingMatrices::preprocess(nr.parity_check_matrix()).unwrap();
+    assert_bounded(&ru, Some(n));
+    assert_bounded(&ru.encode_workspace().unwrap(), Some(n));
+    assert_bounded(
+        &PooledBatchDecoder::new(|| LdpcDecoder::new(nr.clone())),
+        Some(n),
+    );
+
+    let rm = QuasiCyclicLdpc::nr_5g_rate_matched(2, 2048, 1024);
+    assert_bounded(&rm, Some(2048));
+    assert_bounded(&Nr5gRateMatchedDecoder::new(rm.clone()), Some(2048));
+    assert_bounded(
+        &Nr5gRateMatchedBatchDecoder::new(rm, DecoderAlgorithm::MinSum, 20),
+        Some(2048),
+    );
+
+    let config = DeConfig {
+        factor_grid: vec![0.5; 4000],
+        ..DeConfig::dvb_t2(1024, 8, 0.01, [-4.0, 8.0])
+    };
+    assert_bounded(&config, Some(4000));
+    let evolution = DeEvolution {
+        bit_error_probability: 0.0,
+        variable_bit_error_probabilities: vec![0.0; 4000],
+        error_history: vec![0.1; 4000],
+        reached_target: false,
+        variable_to_check: vec![vec![0.0; 1000]; 3],
+        check_to_variable: vec![vec![0.0; 1000]; 3],
+    };
+    assert_bounded(&evolution, Some(4000));
+    let degrees: Vec<(usize, f64)> = (2..=60).map(|d| (d, 1.0)).collect();
+    assert_bounded(
+        &Ensemble::degree_distributions(&degrees, &[(80, 1.0)]).unwrap(),
+        Some(59),
+    );
+}
+
+#[test]
+fn debug_of_dvb_t2_chain_types_is_bounded() {
+    use gf2_coding::ldpc::dvb_t2::concat::{ConcatError, DvbT2Concat, DvbT2ConcatBatchDecoder};
+    use gf2_coding::ldpc::dvb_t2::{
+        DvbT2CellDemux, DvbT2CellMapper, DvbT2Modcod, DvbT2Modulation, FrameSize,
+    };
+    use gf2_coding::CodeRate;
+
+    let modcod = DvbT2Modcod::new(FrameSize::Short, CodeRate::Rate1_2, DvbT2Modulation::Qam64);
+    assert_bounded(&DvbT2CellDemux::new(modcod), Some(16200));
+    assert_bounded(&DvbT2CellMapper::new(modcod), Some(16200));
+    let codec = DvbT2Concat::new(FrameSize::Short, CodeRate::Rate1_2).unwrap();
+    assert_bounded(&codec, Some(16200));
+    assert_bounded(&DvbT2ConcatBatchDecoder::new(&codec), Some(16200));
+    assert_bounded(
+        &ConcatError::LdpcDecodeFailed {
+            bbframe: BitVec::zeros(7032),
+            iterations: 50,
+        },
+        Some(7032),
+    );
+}
+
+#[test]
+fn debug_of_codes_channels_and_grand_is_bounded() {
+    use gf2_coding::bcjr::BcjrDecoder;
+    use gf2_coding::fading::BitInterleaver;
+    use gf2_coding::gldpc::{BchComponentCode, GldpcDecoder, QcGldpcCode};
+    use gf2_coding::grand::{
+        OrbGrand, OrbGrandConfig, OrbGrandResult, ScoredCodeword, SisoResult, SoGrand,
+    };
+    use gf2_coding::llr::ReliabilityPermutation;
+    use gf2_coding::{ConvolutionalDecoder, SyndromeTableDecoder};
+
+    let (code, h) = hamming_11();
+    assert_bounded(&code, Some(2047));
+    assert_bounded(&SyndromeTableDecoder::new(code), Some(2047));
+    assert_bounded(&BcjrDecoder::new(&h), Some(2047));
+    assert_bounded(
+        &ConvolutionalDecoder::new(15, vec![0o54473, 0o77561]),
+        Some(16384),
+    );
+    assert_bounded(&BitInterleaver::new(4000, 7), Some(4000));
+    assert_bounded(
+        &ReliabilityPermutation::from_magnitudes(&vec![1.0f32; 4000]),
+        Some(4000),
+    );
+    assert_bounded(&BchComponentCode::new(1023, 1013, 1), Some(1023));
+    assert_bounded(&QcGldpcCode::lentmaier_1024(), Some(1024));
+    assert_bounded(
+        &GldpcDecoder::new(QcGldpcCode::lentmaier_1024()),
+        Some(1024),
+    );
+
+    assert_bounded(
+        &OrbGrand::new(h.clone(), OrbGrandConfig::default()),
+        Some(2047),
+    );
+    assert_bounded(
+        &SoGrand::new(OrbGrand::new(h, OrbGrandConfig::default())),
+        Some(2047),
+    );
+    let scored = ScoredCodeword {
+        codeword: BitVec::zeros(4000),
+        noise_log_probability: -1.0,
+        noise_weight: 0,
+    };
+    assert_bounded(&scored, Some(4000));
+    let result = OrbGrandResult {
+        hard_decision: BitVec::zeros(4000),
+        codewords: vec![scored; 3],
+        query_count: 0,
+        cumulative_log_probability: 0.0,
+        log_parity_cap: 0.0,
+        even_code: false,
+    };
+    assert_bounded(&result, Some(4000));
+    let siso = SisoResult {
+        app_llrs: vec![Llr::new(1.0); 4000],
+        extrinsic_llrs: vec![Llr::new(1.0); 4000],
+        list_bler_prediction: 0.0,
+        query_count: 0,
+    };
+    assert_bounded(&siso, Some(4000));
+    assert_bounded(
+        &gf2_coding::DecoderResult::new(BitVec::zeros(4000), 1, true, true),
+        Some(4000),
+    );
+}
+
+#[test]
+fn debug_of_modem_types_is_bounded() {
+    use gf2_coding::modem::analysis::Histogram;
+    use gf2_coding::modem::{
+        DemapInput, DemapMethod, FastGrayQamDemapper, GrayQamMapper, ModemChannelAdapter,
+        ModemSpec, ReferenceMapper, ReferenceSoftDemapper, SymbolPoint,
+    };
+    use std::num::NonZeroUsize;
+
+    let spec = || ModemSpec::<f32>::gray_square_qam(256);
+    assert_bounded(
+        &Histogram::new(-20.0, 20.0, NonZeroUsize::new(4096).unwrap()),
+        Some(4096),
+    );
+    assert_bounded(
+        &ModemChannelAdapter::new(
+            GrayQamMapper::from_preset_order(256),
+            FastGrayQamDemapper::new(spec()),
+            DemapMethod::MaxLog,
+        ),
+        Some(256),
+    );
+    assert_bounded(
+        &ModemSpec::<f32>::builder()
+            .bits_per_symbol(12)
+            .points(vec![SymbolPoint::new(0.0f32, 0.0); 4096]),
+        Some(4096),
+    );
+    let v = vec![0.0f32; 4000];
+    let input = DemapInput {
+        rx_i: &v,
+        rx_q: &v,
+        gain_i: None,
+        gain_q: None,
+        noise_var: &v,
+        method: DemapMethod::MaxLog,
+    };
+    assert_bounded(&input, Some(4000));
+    assert_bounded(&FastGrayQamDemapper::new(spec()), Some(256));
+    assert_bounded(&GrayQamMapper::<f32>::from_preset_order(256), Some(256));
+    assert_bounded(&ReferenceSoftDemapper::new(spec()), Some(256));
+    assert_bounded(&ReferenceMapper::new(spec()), Some(256));
+    assert_bounded(&spec().capabilities(), None);
+}
+
+struct RowSpaceSemantics;
+
+impl gf2_coding::osd::OsdSemantics for RowSpaceSemantics {
+    fn reprocessed_columns(&self) -> gf2_coding::osd::ReprocessedColumns {
+        gf2_coding::osd::ReprocessedColumns::Basis
+    }
+
+    fn base_candidate(&self, basis: &gf2_coding::osd::MostReliableBasis) -> BitVec {
+        let elimination = basis.elimination();
+        let mut message = BitVec::zeros(elimination.reduced.rows());
+        for (row, &col) in elimination.selected_cols.iter().enumerate() {
+            message.set(row, basis.reference().get(col));
+        }
+        elimination.reduced.matvec_transpose(&message)
+    }
+
+    fn position_deltas(&self, basis: &gf2_coding::osd::MostReliableBasis) -> Vec<BitVec> {
+        (0..basis.elimination().rank)
+            .map(|row| basis.elimination().reduced.row_as_bitvec(row))
+            .collect()
+    }
+
+    fn accepts(&self, _candidate: &BitVec) -> bool {
+        true
+    }
+}
+
+#[test]
+fn debug_of_osd_types_is_bounded() {
+    use gf2_coding::osd::{
+        BpOsdDecoder, ColumnPreference, GeneratorMatrixOsdDecoder, MostReliableBasis,
+        OsdComplexityPolicy, OsdConfig, PatternControl, PatternEnumerator, PatternSegmentation,
+        SyndromeOsdCorrector,
+    };
+    use gf2_coding::LinearBlockCode;
+    use gf2_core::BitMatrix;
+
+    let (_, h) = hamming_11();
+    let magnitudes: Vec<f32> = (0..2047).map(|i| i as f32).collect();
+    let basis = MostReliableBasis::build(
+        &h,
+        &magnitudes,
+        &BitVec::zeros(2047),
+        None,
+        ColumnPreference::MostReliableFirst,
+    )
+    .unwrap();
+    assert_bounded(&basis, Some(2047));
+    let segmented = basis
+        .reprocess_segmented(&RowSpaceSemantics, OsdConfig::new(1))
+        .unwrap();
+    assert_bounded(&segmented, Some(2047));
+    assert_bounded(segmented.work(), Some(11));
+
+    let mut generator = BitMatrix::zeros(8, 2048);
+    for c in 0..2048 {
+        generator.set(c % 8, c, true);
+    }
+    let wide = LinearBlockCode::new_systematic(generator, None);
+    let osd = GeneratorMatrixOsdDecoder::new(wide, OsdConfig::new(1));
+    assert_bounded(&osd, Some(2048));
+    assert_bounded(&osd.decode(&vec![Llr::new(1.0); 2048]).unwrap(), Some(2048));
+
+    // Order 60 gives 61 weight segments; the cap keeps the run short.
+    let config = OsdConfig::new(60).with_candidate_cap(Some(16));
+    assert_bounded(&PatternEnumerator::new(60, config).unwrap(), Some(60));
+    // An uncapped order-12 run over 12 positions visits all 13 segments.
+    assert_bounded(
+        &PatternEnumerator::new(12, OsdConfig::new(12))
+            .unwrap()
+            .run_segmented(|_, _| PatternControl::Continue),
+        Some(13),
+    );
+    assert_bounded(
+        &PatternSegmentation::new(60, OsdConfig::new(60)).unwrap(),
+        Some(61),
+    );
+    assert_bounded(
+        &OsdComplexityPolicy::new(60, OsdConfig::new(60)).unwrap(),
+        Some(61),
+    );
+
+    let corrector = SyndromeOsdCorrector::new(h, OsdConfig::new(1));
+    assert_bounded(&corrector, Some(2047));
+    let corrected = corrector
+        .correct(&BitVec::zeros(2047), &vec![Llr::new(1.0); 2047])
+        .unwrap();
+    assert_bounded(&corrected, Some(2047));
+    assert_bounded(corrected.outcome(), Some(2047));
+    assert_bounded(corrected.candidate().unwrap(), Some(2047));
+
+    let nr = LdpcCode::nr_5g(2, 32);
+    let mut bp_osd = BpOsdDecoder::new(nr.clone(), OsdConfig::new(1));
+    let result = bp_osd.decode(&vec![Llr::new(4.0); nr.n()], 20).unwrap();
+    assert_bounded(&result, Some(nr.n()));
+    assert_bounded(&bp_osd, Some(nr.n()));
+}
+
+#[test]
+fn debug_of_erased_product_and_transform_types_is_bounded() {
+    use gf2_coding::product::{
+        ExtendedBchComponent, TurboDecoder, TurboDecoderConfig, TurboDecoderResult,
+    };
+    use gf2_coding::traits::{
+        ErasedBlockCode, ErasedBlockEncoder, ErasedGeneratorMatrixAccess, ErasedMatrix,
+        ErasedParityCheckMatrixAccess, ErasedSymbols,
+    };
+    use gf2_coding::transform::Extended;
+    use gf2_coding::tuning::CodingTuning;
+
+    let (code, _) = hamming_11();
+    assert_bounded(&ErasedSymbols::new(&code, BitVec::zeros(2047)), Some(2047));
+    let matrix = ErasedMatrix::new(&code, code.generator().clone());
+    assert_bounded(&matrix, Some(2036));
+    assert_bounded(&matrix, Some(2047));
+    assert_bounded(&ErasedBlockCode::new(code.clone()), Some(2047));
+    assert_bounded(&ErasedBlockEncoder::new(code.clone()), Some(2047));
+    assert_bounded(&ErasedGeneratorMatrixAccess::new(code.clone()), Some(2047));
+    assert_bounded(
+        &ErasedParityCheckMatrixAccess::new(code.clone()),
+        Some(2047),
+    );
+    assert_bounded(&Extended::new(code).unwrap(), Some(2047));
+
+    let component = ExtendedBchComponent::ebch_64_57();
+    assert_bounded(&component, Some(63));
+    assert_bounded(
+        &TurboDecoder::new(component, TurboDecoderConfig::default()),
+        Some(64),
+    );
+    let turbo_result = TurboDecoderResult {
+        decoded_bits: BitVec::zeros(4000),
+        iterations: 1,
+        converged: true,
+        total_queries: 0,
+        queries_per_bit: 0.0,
+    };
+    assert_bounded(&turbo_result, Some(4000));
+    assert_bounded(&CodingTuning::CONSERVATIVE, None);
+}
