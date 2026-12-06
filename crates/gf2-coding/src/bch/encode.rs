@@ -1662,16 +1662,24 @@ impl SystematicKernel<Fp<2>> for BitVec {
     }
 
     /// Sizes the register, lane masks and fold staging, and primes the
-    /// code's fold constants and both layouts' reduction tables.
+    /// code's fold constants for both kernel bundles and both layouts'
+    /// reduction tables.
     fn workspace_registers(plan: &SystematicPlan<'_, Fp<2>>) -> EncodeRegisters<u64> {
         let mut registers = unsized_registers();
         Self::reset_registers(plan, &mut registers);
         let redundancy = plan.redundancy();
         if redundancy > 0 {
             packed_build_lanes(redundancy, &registers.low, &mut registers.lanes);
-            let head = plan.preparation.fold_head(plan);
-            let staging = fold_staging_words(plan, head, usize::MAX);
-            registers.fold.resize(staging, 0);
+            // Clones of the code may run either bundle on one workspace.
+            for kernels in [detected_encode_kernels(), bch_encode::scalar()] {
+                let plan = SystematicPlan {
+                    kernels: PlanKernels(kernels),
+                    ..plan.clone()
+                };
+                let staging =
+                    fold_staging_words(&plan, plan.preparation.fold_head(&plan), usize::MAX);
+                registers.fold.resize(registers.fold.len().max(staging), 0);
+            }
         }
         if Self::family_available(EncodeFamily::TableRemainder, plan) {
             for &layout in LAYOUTS {

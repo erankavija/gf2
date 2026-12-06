@@ -410,3 +410,20 @@ fn workspace_free_encodes_retain_nothing_on_their_thread() {
         &field_messages(&(0..5).map(Fp::<5>::new).collect::<Vec<_>>(), prime.k()),
     );
 }
+
+#[test]
+fn a_workspace_serves_a_clone_held_on_the_other_bundle() {
+    let extension = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 8).unwrap();
+    let code = BinaryBchCode::primitive_narrow_sense(extension, distance(3)).unwrap();
+    let portable = gf2_coding::test_support::force_scalar_encode_kernels(code.clone(), true);
+    let messages: Vec<_> = (0..64)
+        .map(|seed| BitVec::random_seeded(code.k(), seed))
+        .collect();
+    let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
+    for (built, reused) in [(&portable, &code), (&code, &portable)] {
+        let mut workspace = built.encode_workspace().unwrap();
+        let mut encode = || reused.encode_batch_into(&messages, &mut workspace, &mut codewords);
+        encode().unwrap();
+        assert!(count(&mut encode).1.is_zero());
+    }
+}
