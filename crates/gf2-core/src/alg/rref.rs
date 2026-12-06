@@ -257,12 +257,25 @@ pub(super) fn ascending_elimination(
     work: &mut BitMatrix,
     cols: usize,
     schedule: TableSchedule,
-    mut record_swap: impl FnMut(usize, usize),
+    record_swap: impl FnMut(usize, usize),
 ) -> Vec<usize> {
     let bits = schedule.bits();
     if schedule.tables(work.stride_words()) == 1 {
         return blocked_elimination::<true>(work, cols, |i| i, bits, record_swap);
     }
+    fused_elimination(work, cols, schedule, record_swap)
+}
+
+/// The several-table stripes of [`ascending_elimination`], kept out of line
+/// so that its single-table path compiles as it would alone.
+#[inline(never)]
+fn fused_elimination(
+    work: &mut BitMatrix,
+    cols: usize,
+    schedule: TableSchedule,
+    mut record_swap: impl FnMut(usize, usize),
+) -> Vec<usize> {
+    let bits = schedule.bits();
     let rows = work.rows();
     let stride = work.stride_words();
     let xor_table_rows = crate::kernels::ops::resolve_xor_table_rows(stride);
