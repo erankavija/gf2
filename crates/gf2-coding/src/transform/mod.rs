@@ -243,6 +243,149 @@ where
     }
 }
 
+/// Prepared batch scratch for [`Extended`].
+///
+/// Stages a bounded tile of `T` mother codewords, `O(T n_m)` symbols plus
+/// mother scratch; messages reach the mother unstaged. Construct through
+/// [`BatchEncoder::encode_workspace`].
+pub struct ExtendedEncodeWorkspace<C: BatchEncoder> {
+    mother_workspace: C::EncodeWorkspace,
+    codewords: Vec<C::Symbols>,
+}
+
+impl<C: BatchEncoder> fmt::Debug for ExtendedEncodeWorkspace<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtendedEncodeWorkspace")
+            .field("staged_codewords", &self.codewords.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<C: BatchEncoder + BlockEncoder> Extended<C> {
+    fn encode_workspace_with_batch_capacity(
+        &self,
+        capacity: std::num::NonZeroUsize,
+    ) -> Result<ExtendedEncodeWorkspace<C>, C::EncodeError> {
+        let zero = self.symbol_zero();
+        Ok(ExtendedEncodeWorkspace {
+            mother_workspace: self.mother.encode_workspace()?,
+            codewords: (0..capacity.get())
+                .map(|_| C::Symbols::zeroed(self.mother.n(), &zero))
+                .collect(),
+        })
+    }
+
+    fn validate_encode_workspace(
+        &self,
+        workspace: &mut ExtendedEncodeWorkspace<C>,
+    ) -> Result<(), C::EncodeError> {
+        let zero = self.symbol_zero();
+        if workspace.codewords.is_empty() {
+            return Err(batch_workspace_shape(1, self.mother.n(), 0, 0).into());
+        }
+        for staged in &workspace.codewords {
+            if staged.len() != self.mother.n() {
+                return Err(batch_workspace_shape(1, self.mother.n(), 1, staged.len()).into());
+            }
+            validate_symbol_field(&zero, staged)?;
+        }
+        self.mother
+            .encode_batch_into(&[], &mut workspace.mother_workspace, &mut [])
+    }
+}
+
+impl<C: BatchEncoder + BlockEncoder> BatchEncoder for Extended<C> {
+    type EncodeWorkspace = ExtendedEncodeWorkspace<C>;
+    type EncodeError = C::EncodeError;
+
+    /// Prepares the mother's scratch and a staging tile of its preferred
+    /// granularity.
+    fn encode_workspace(&self) -> Result<Self::EncodeWorkspace, Self::EncodeError> {
+        self.encode_workspace_with_batch_capacity(self.encode_batch_granularity())
+    }
+
+    fn encode_batch_granularity(&self) -> std::num::NonZeroUsize {
+        self.mother.encode_batch_granularity()
+    }
+
+    /// Validates the complete batch and scratch before writes, batch-encodes
+    /// each tile with the mother and appends the additive inverse of each
+    /// mother codeword's symbol sum. Outputs may be partial after mother
+    /// execution errors.
+    ///
+    /// # Complexity
+    ///
+    /// One mother batch encode per tile plus `O(n)` copy and summation per
+    /// message. Validation adds `O(batch + T)` shape and first-symbol field
+    /// checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns shape, field or workspace errors before writes and propagates
+    /// mother errors.
+    fn encode_batch_into(
+        &self,
+        messages: &[Self::Symbols],
+        workspace: &mut Self::EncodeWorkspace,
+        codewords: &mut [Self::Symbols],
+    ) -> Result<(), Self::EncodeError> {
+        validate_batch(self, messages, codewords)?;
+        self.validate_encode_workspace(workspace)?;
+        let zero = self.symbol_zero();
+        let mother_n = self.mother.n();
+        let ExtendedEncodeWorkspace {
+            mother_workspace,
+            codewords: staged,
+        } = workspace;
+        let capacity = staged.len();
+        for (inputs, outputs) in messages
+            .chunks(capacity)
+            .zip(codewords.chunks_mut(capacity))
+        {
+            let encoded = &mut staged[..inputs.len()];
+            self.mother
+                .encode_batch_into(inputs, mother_workspace, encoded)?;
+            for (output, mother_codeword) in outputs.iter_mut().zip(encoded.iter()) {
+                output.copy_range(0, mother_codeword, 0, mother_n)?;
+                let mut sum = zero.zero_like();
+                for position in 0..mother_n {
+                    sum += &mother_codeword
+                        .get(position)
+                        .expect("validated mother codeword length");
+                }
+                output.set(mother_n, -sum)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn encode_batch(
+        &self,
+        messages: &[Self::Symbols],
+    ) -> Result<Vec<Self::Symbols>, Self::EncodeError> {
+        encode_batch_tiled(self, messages, |capacity| {
+            self.encode_workspace_with_batch_capacity(capacity)
+        })
+    }
+
+    fn encode_batch_parallel(
+        &self,
+        messages: &[Self::Symbols],
+        workers: std::num::NonZeroUsize,
+    ) -> Result<Vec<Self::Symbols>, Self::EncodeError>
+    where
+        Self: Sync,
+        Self::Symbol: Send + Sync,
+        Self::Symbols: Send + Sync,
+        Self::EncodeWorkspace: Send,
+        Self::EncodeError: Send,
+    {
+        encode_batch_parallel_tiled(self, messages, workers, |capacity| {
+            self.encode_workspace_with_batch_capacity(capacity)
+        })
+    }
+}
+
 impl<C> GeneratorMatrixAccess for Extended<C>
 where
     C: BlockCode + GeneratorMatrixAccess,
@@ -987,10 +1130,8 @@ fn encode_rank<F: FieldIdentity, S: SymbolSequence<F>>(
     for column in 0..output.len() {
         let mut value = zero.zero_like();
         for row in 0..message.len() {
-            value += generator.get(row, column)
-                * message
-                    .get(row)
-                    .expect("validated shortened message length");
+            value +=
+                generator.get(row, column) * message.get(row).expect("validated message length");
         }
         output.set(column, value)?;
     }
@@ -1094,16 +1235,9 @@ impl<C: BatchEncoder + BlockEncoder> BatchEncoder for Shortened<C> {
         &self,
         messages: &[Self::Symbols],
     ) -> Result<Vec<Self::Symbols>, Self::EncodeError> {
-        if messages.is_empty() {
-            return Ok(Vec::new());
-        }
-        let capacity =
-            std::num::NonZeroUsize::new(messages.len().min(self.encode_batch_granularity().get()))
-                .expect("a nonempty batch and nonzero granularity give nonzero capacity");
-        let mut outputs = batch_outputs(self, messages.len());
-        let mut workspace = self.encode_workspace_with_batch_capacity(capacity)?;
-        self.encode_batch_into(messages, &mut workspace, &mut outputs)?;
-        Ok(outputs)
+        encode_batch_tiled(self, messages, |capacity| {
+            self.encode_workspace_with_batch_capacity(capacity)
+        })
     }
 
     fn encode_batch_parallel(
@@ -1118,25 +1252,64 @@ impl<C: BatchEncoder + BlockEncoder> BatchEncoder for Shortened<C> {
         Self::EncodeWorkspace: Send,
         Self::EncodeError: Send,
     {
-        if messages.is_empty() {
-            return Ok(Vec::new());
-        }
-        let partitions = workers.get().min(messages.len());
-        let preferred = self.encode_batch_granularity().get();
-        let mut workspaces: Vec<_> = (0..partitions)
-            .map(|p| {
-                let len = gf2_core::compute::partition_offset(messages.len(), partitions, p + 1)
-                    - gf2_core::compute::partition_offset(messages.len(), partitions, p);
-                self.encode_workspace_with_batch_capacity(
-                    std::num::NonZeroUsize::new(len.min(preferred))
-                        .expect("active partition is nonempty"),
-                )
-            })
-            .collect::<Result<_, _>>()?;
-        let mut outputs = batch_outputs(self, messages.len());
-        self.encode_batch_parallel_into(messages, &mut workspaces, &mut outputs)?;
-        Ok(outputs)
+        encode_batch_parallel_tiled(self, messages, workers, |capacity| {
+            self.encode_workspace_with_batch_capacity(capacity)
+        })
     }
+}
+
+/// Owning batch encode whose workspace stages `min(batch, granularity)`
+/// frames, so a short batch prepares no full tile.
+fn encode_batch_tiled<C: BatchEncoder>(
+    code: &C,
+    messages: &[C::Symbols],
+    prepare: impl Fn(std::num::NonZeroUsize) -> Result<C::EncodeWorkspace, C::EncodeError>,
+) -> Result<Vec<C::Symbols>, C::EncodeError> {
+    if messages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let capacity =
+        std::num::NonZeroUsize::new(messages.len().min(code.encode_batch_granularity().get()))
+            .expect("a nonempty batch and nonzero granularity give nonzero capacity");
+    let mut outputs = batch_outputs(code, messages.len());
+    let mut workspace = prepare(capacity)?;
+    code.encode_batch_into(messages, &mut workspace, &mut outputs)?;
+    Ok(outputs)
+}
+
+/// Owning parallel batch encode whose worker workspaces stage at most their
+/// partition length or the granularity, whichever is smaller.
+fn encode_batch_parallel_tiled<C>(
+    code: &C,
+    messages: &[C::Symbols],
+    workers: std::num::NonZeroUsize,
+    prepare: impl Fn(std::num::NonZeroUsize) -> Result<C::EncodeWorkspace, C::EncodeError>,
+) -> Result<Vec<C::Symbols>, C::EncodeError>
+where
+    C: BatchEncoder + Sync,
+    C::Symbol: Send + Sync,
+    C::Symbols: Send + Sync,
+    C::EncodeWorkspace: Send,
+    C::EncodeError: Send,
+{
+    if messages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let partitions = workers.get().min(messages.len());
+    let preferred = code.encode_batch_granularity().get();
+    let mut workspaces: Vec<_> = (0..partitions)
+        .map(|p| {
+            let len = gf2_core::compute::partition_offset(messages.len(), partitions, p + 1)
+                - gf2_core::compute::partition_offset(messages.len(), partitions, p);
+            prepare(
+                std::num::NonZeroUsize::new(len.min(preferred))
+                    .expect("active partition is nonempty"),
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    let mut outputs = batch_outputs(code, messages.len());
+    code.encode_batch_parallel_into(messages, &mut workspaces, &mut outputs)?;
+    Ok(outputs)
 }
 
 impl<C> GeneratorMatrixAccess for Shortened<C>
@@ -1554,16 +1727,76 @@ where
             });
         }
 
+        encode_rank(&self.generator, &self.symbol_zero(), message, codeword)
+    }
+}
+
+/// Prepared batch scratch for [`Punctured`]: shape and field witnesses only,
+/// since encoding multiplies by the stored RREF generator. Construct through
+/// [`BatchEncoder::encode_workspace`].
+pub struct PuncturedEncodeWorkspace<C: BlockCode> {
+    k: usize,
+    n: usize,
+    zero: C::Symbol,
+}
+
+impl<C: BlockCode> fmt::Debug for PuncturedEncodeWorkspace<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PuncturedEncodeWorkspace")
+            .field("k", &self.k)
+            .field("n", &self.n)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<C: BlockCode> BatchEncoder for Punctured<C> {
+    type EncodeWorkspace = PuncturedEncodeWorkspace<C>;
+    type EncodeError = CodeError;
+
+    fn encode_workspace(&self) -> Result<Self::EncodeWorkspace, CodeError> {
+        Ok(PuncturedEncodeWorkspace {
+            k: self.k(),
+            n: self.n(),
+            zero: self.symbol_zero(),
+        })
+    }
+
+    /// Validates the complete batch and scratch before writes, then
+    /// multiplies each message by the RREF generator.
+    ///
+    /// # Complexity
+    ///
+    /// `O(k n)` field operations per message; validation adds `O(batch)`
+    /// shape and first-symbol field checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns shape, field or workspace errors before writes.
+    fn encode_batch_into(
+        &self,
+        messages: &[Self::Symbols],
+        workspace: &mut Self::EncodeWorkspace,
+        codewords: &mut [Self::Symbols],
+    ) -> Result<(), CodeError> {
+        validate_batch(self, messages, codewords)?;
+        if (workspace.k, workspace.n) != (self.k(), self.n()) {
+            return Err(batch_workspace_shape(
+                self.k(),
+                self.n(),
+                workspace.k,
+                workspace.n,
+            ));
+        }
         let zero = self.symbol_zero();
-        for column in 0..self.n() {
-            let mut value = zero.zero_like();
-            for row in 0..self.k() {
-                let message_symbol = message
-                    .get(row)
-                    .expect("validated punctured message length");
-                value += self.generator.get(row, column) * message_symbol;
+        if !C::Symbol::has_field_id_hint() {
+            let expected = zero.field_id();
+            let found = workspace.zero.field_id();
+            if expected != found {
+                return Err(CodeError::FieldMismatch { expected, found });
             }
-            codeword.set(column, value)?;
+        }
+        for (message, codeword) in messages.iter().zip(codewords) {
+            encode_rank(&self.generator, &zero, message, codeword)?;
         }
         Ok(())
     }
