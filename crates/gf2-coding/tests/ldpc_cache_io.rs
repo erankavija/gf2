@@ -136,10 +136,18 @@ fn unversioned_entries_are_misses() {
     cache.get_or_compute(&h).unwrap();
     cache.save_to_directory(dir.path()).unwrap();
     let files = key.entry_files(dir.path());
+    // The v1 layout: unversioned stem, complete fingerprint on the third line.
+    let name = files.parity.file_stem().unwrap().to_str().unwrap();
+    let fingerprint = name.rsplit_once("_h").unwrap().1;
+    let mut columns = std::fs::read_to_string(&files.columns).unwrap();
+    columns.push_str(fingerprint);
+    columns.push('\n');
     std::fs::rename(&files.parity, dir.path().join("n5_k3_h42.gf2")).unwrap();
-    std::fs::rename(&files.columns, dir.path().join("n5_k3_h42.cols")).unwrap();
+    std::fs::remove_file(&files.columns).unwrap();
+    std::fs::write(dir.path().join("n5_k3_h42.cols"), columns).unwrap();
     let reloaded = EncodingCache::from_directory(dir.path()).unwrap();
     assert_eq!(reloaded.stats().entries, 0);
+    assert!(reloaded.get(&key).is_none());
 }
 
 #[test]
