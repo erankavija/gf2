@@ -4,8 +4,6 @@
 
 use crate::field::{ConstField, FiniteField};
 use std::ops::Index;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Default for the tuning profile's `field_vec.dot_chunk_len` field: the
 /// elements per chunk of the SIMD dot-product walk.
@@ -44,18 +42,21 @@ pub const fn selected_dot_chunk_len() -> usize {
     DOT_CHUNK_LEN_SELECTED
 }
 
-/// Widest chunk any SIMD dot-product walk has filled since the last reset.
 #[cfg(any(test, feature = "test-support"))]
-static MAX_EFFECTIVE_DOT_CHUNK_LEN: AtomicUsize = AtomicUsize::new(0);
+std::thread_local! {
+    /// Widest chunk the calling thread's SIMD dot-product walks have filled
+    /// since the last reset.
+    static MAX_EFFECTIVE_DOT_CHUNK_LEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Clears the test-support observation of the SIMD dot-product walk's chunk.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_max_effective_dot_chunk_len() {
-    MAX_EFFECTIVE_DOT_CHUNK_LEN.store(0, Ordering::Relaxed);
+    MAX_EFFECTIVE_DOT_CHUNK_LEN.with(|cell| cell.set(0));
 }
 
-/// Returns the widest chunk the SIMD dot-product walk has filled since the
-/// last [`reset_max_effective_dot_chunk_len`].
+/// Returns the widest chunk the calling thread's SIMD dot-product walks have
+/// filled since the last [`reset_max_effective_dot_chunk_len`].
 ///
 /// This observation is available in tests and `test-support` builds so the
 /// baked witness can verify that `field_vec.dot_chunk_len()` reaches the walk
@@ -66,7 +67,7 @@ pub fn reset_max_effective_dot_chunk_len() {
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn max_effective_dot_chunk_len() -> usize {
-    MAX_EFFECTIVE_DOT_CHUNK_LEN.load(Ordering::Relaxed)
+    MAX_EFFECTIVE_DOT_CHUNK_LEN.with(std::cell::Cell::get)
 }
 
 /// A dense vector of finite field elements.
@@ -601,7 +602,9 @@ impl FieldVec<Gf2mElement> {
         }
 
         #[cfg(any(test, feature = "test-support"))]
-        MAX_EFFECTIVE_DOT_CHUNK_LEN.fetch_max(widest_executed_chunk, Ordering::Relaxed);
+        MAX_EFFECTIVE_DOT_CHUNK_LEN.with(|cell| {
+            cell.set(cell.get().max(widest_executed_chunk));
+        });
 
         let result = reducer.reduce_with_clmul(acc, clmul_fn);
 

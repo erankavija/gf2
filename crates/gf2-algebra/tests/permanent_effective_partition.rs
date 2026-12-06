@@ -124,3 +124,38 @@ fn completed_parallel_walk_reports_its_effective_partition() {
         })
     );
 }
+
+#[test]
+fn concurrent_walks_report_their_own_effective_partition() {
+    let barrier = std::sync::Barrier::new(2);
+
+    std::thread::scope(|scope| {
+        for (chunk_subsets, expected) in [
+            (
+                3,
+                PermanentPartitionObservation {
+                    maximum_chunk_len: 3,
+                    chunk_count: 11,
+                    last_chunk_len: 1,
+                },
+            ),
+            (
+                7,
+                PermanentPartitionObservation {
+                    maximum_chunk_len: 7,
+                    chunk_count: 5,
+                    last_chunk_len: 3,
+                },
+            ),
+        ] {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                reset_last_effective_partition();
+                let _ = permanent_bipedal3_parallel_with_chunk(&matrix(5), chunk_subsets);
+                barrier.wait();
+                assert_eq!(last_effective_chunk(), chunk_subsets);
+                assert_eq!(last_effective_partition(), Some(expected));
+            });
+        }
+    });
+}

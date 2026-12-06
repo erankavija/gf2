@@ -1,7 +1,7 @@
 //! Scratch-length witness for the baked `field_vec.dot_chunk_len` of the
 //! measured format-2 core owner, compiled only under `--cfg gf2_tuning_baked`.
-//! The observation is a process-wide maximum, so exactly one test per binary
-//! resets and reads it.
+//! The observation is a per-thread maximum that each test resets and reads on
+//! the calling thread.
 #![cfg(all(gf2_tuning_baked, feature = "simd"))]
 
 use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
