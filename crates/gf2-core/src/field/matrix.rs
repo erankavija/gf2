@@ -4860,10 +4860,14 @@ mod tests {
             let mut got = out0.clone();
             reset_last_gemm_axpy_dispatch_route();
             gemm_axpy_into_view(alpha, &a_view, &b_view, beta, got.submat_mut(1.., 2..));
-            // Without SIMD, GF(65521)'s whole-product hook declines to the
-            // scalar per-cell fallback; the other tested fields retain a
-            // whole-product route.
-            let expected_route = if !cfg!(feature = "simd") && P == 65_521 {
+            // Without the runtime-detected f32 kernel, GF(65521)'s
+            // whole-product hook declines to the scalar per-cell fallback;
+            // the other tested fields retain a whole-product route.
+            #[cfg(feature = "simd")]
+            let kernel = crate::simd::maybe_fp_small_f32().is_some();
+            #[cfg(not(feature = "simd"))]
+            let kernel = false;
+            let expected_route = if !kernel && P == 65_521 {
                 GemmAxpyRoute::PerCell
             } else {
                 GemmAxpyRoute::WholeGemm
