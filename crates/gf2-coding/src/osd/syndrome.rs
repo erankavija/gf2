@@ -168,11 +168,24 @@ impl SyndromeOsdCorrector {
 ///
 /// The decision is absent exactly in the two runs [`SyndromeOsdCorrector`]
 /// describes: an inconsistent transform and a zero candidate cap.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SyndromeOsdResult {
     corrected_word: Option<BitVec>,
     syndrome: BitVec,
     outcome: OsdOutcome,
+}
+
+impl std::fmt::Debug for SyndromeOsdResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyndromeOsdResult")
+            .field(
+                "corrected_word_len",
+                &self.corrected_word.as_ref().map(BitVec::len),
+            )
+            .field("syndrome_len", &self.syndrome.len())
+            .field("outcome", &self.outcome)
+            .finish()
+    }
 }
 
 impl SyndromeOsdResult {

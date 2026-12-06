@@ -465,7 +465,7 @@ struct Layer {
 /// absent and enters each update as a saturated positive input with a zero
 /// message, which leaves the check's real messages unchanged. Checks of degree
 /// at most one send only zero messages and appear only in the syndrome.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Schedule {
     n: usize,
     layers: Vec<Layer>,

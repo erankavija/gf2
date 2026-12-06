@@ -119,13 +119,27 @@ impl From<u64> for RootExponent {
 }
 
 /// How a construction obtains the element whose exact order is the length.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum RootSelection<E> {
     /// Derive the reproducible element of exact multiplicative order $n$.
     Canonical,
     /// Validate this supplied element as an element of the splitting field
     /// with exact multiplicative order $n$.
     Explicit(E),
+}
+
+// An extension element can carry its field's tables, so only the field it
+// belongs to is printed.
+impl<E: FieldIdentity> std::fmt::Debug for RootSelection<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Canonical => f.write_str("Canonical"),
+            Self::Explicit(root) => f
+                .debug_struct("Explicit")
+                .field("field_id", &root.field_id())
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Independent inputs for one BCH construction over `X::Base`.

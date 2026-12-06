@@ -45,10 +45,22 @@ impl<C: std::fmt::Debug> std::fmt::Debug for GeneratorMatrixOsdDecoder<C> {
 /// [`super::OsdTermination::CandidateCap`] metadata.  Every other successful
 /// run tests at least the empty pattern and therefore carries decoded bits
 /// and a selected codeword.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct GeneratorMatrixOsdResult {
     decoded_bits: Option<BitVec>,
     outcome: OsdOutcome,
+}
+
+impl std::fmt::Debug for GeneratorMatrixOsdResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratorMatrixOsdResult")
+            .field(
+                "decoded_bits_len",
+                &self.decoded_bits.as_ref().map(BitVec::len),
+            )
+            .field("outcome", &self.outcome)
+            .finish()
+    }
 }
 
 impl<C> GeneratorMatrixOsdDecoder<C>

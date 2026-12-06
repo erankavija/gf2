@@ -27,7 +27,7 @@ use crate::bch::dvb_t2::FrameSize as BchFrameSize;
 pub const DEFAULT_MAX_LDPC_ITERATIONS: usize = 50;
 
 /// Error type returned by [`DvbT2Concat::new`] and [`DvbT2Concat::decode_soft`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ConcatError {
     /// The (frame_size, code_rate) pair is not covered by this implementation.
     Unsupported {
@@ -45,6 +45,29 @@ pub enum ConcatError {
         /// Number of BP iterations performed.
         iterations: usize,
     },
+}
+
+impl std::fmt::Debug for ConcatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported {
+                frame_size,
+                code_rate,
+            } => f
+                .debug_struct("Unsupported")
+                .field("frame_size", frame_size)
+                .field("code_rate", code_rate)
+                .finish(),
+            Self::LdpcDecodeFailed {
+                bbframe,
+                iterations,
+            } => f
+                .debug_struct("LdpcDecodeFailed")
+                .field("bbframe_len", &bbframe.len())
+                .field("iterations", iterations)
+                .finish(),
+        }
+    }
 }
 
 impl std::fmt::Display for ConcatError {

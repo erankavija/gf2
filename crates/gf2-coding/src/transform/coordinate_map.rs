@@ -4,7 +4,7 @@
 use crate::error::CodeError;
 use std::collections::HashSet;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Representation {
     Range { start: usize, length: usize },
     Permutation(Vec<usize>),

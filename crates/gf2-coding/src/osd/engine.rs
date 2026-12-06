@@ -578,12 +578,23 @@ pub trait OsdSemantics {
 }
 
 /// One reprocessed candidate and its rank in the soft order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct OsdCandidate {
     word: BitVec,
     pattern: Vec<usize>,
     metric: f64,
     generation: usize,
+}
+
+impl std::fmt::Debug for OsdCandidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OsdCandidate")
+            .field("word_len", &self.word.len())
+            .field("pattern", &self.pattern)
+            .field("metric", &self.metric)
+            .field("generation", &self.generation)
+            .finish()
+    }
 }
 
 impl OsdCandidate {
@@ -822,7 +833,7 @@ impl OsdSegmentWork {
 /// Aggregate counters have the meanings of their [`OsdWork`] counterparts.  A
 /// discarded pattern contributes to generated and discarded counts, but never
 /// to tested candidates.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct OsdSegmentedWork {
     rank: usize,
     policy: OsdComplexityPolicy,
@@ -834,6 +845,22 @@ pub struct OsdSegmentedWork {
     discarded_patterns: usize,
     eliminations: usize,
     termination: OsdTermination,
+}
+
+impl std::fmt::Debug for OsdSegmentedWork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OsdSegmentedWork")
+            .field("rank", &self.rank)
+            .field("policy", &self.policy)
+            .field("segments", &self.segments)
+            .field("theoretical_candidates", &self.theoretical_candidates)
+            .field("generated_patterns", &self.generated_patterns)
+            .field("tested_candidates", &self.tested_candidates)
+            .field("discarded_patterns", &self.discarded_patterns)
+            .field("eliminations", &self.eliminations)
+            .field("termination", &self.termination)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OsdSegmentedWork {

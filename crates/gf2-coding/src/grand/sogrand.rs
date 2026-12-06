@@ -6,7 +6,7 @@ use super::orbgrand::{log_sum_exp, OrbGrand, OrbGrandResult};
 use crate::llr::Llr;
 
 /// Result of a SISO (Soft-Input Soft-Output) decoding operation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SisoResult {
     /// Per-bit APP LLRs (length n).
     ///
@@ -25,6 +25,17 @@ pub struct SisoResult {
 
     /// Number of noise pattern queries performed by the underlying ORBGRAND.
     pub query_count: usize,
+}
+
+impl std::fmt::Debug for SisoResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SisoResult")
+            .field("app_llrs_len", &self.app_llrs.len())
+            .field("extrinsic_llrs_len", &self.extrinsic_llrs.len())
+            .field("list_bler_prediction", &self.list_bler_prediction)
+            .field("query_count", &self.query_count)
+            .finish()
+    }
 }
 
 /// Soft-Output GRAND (SOGRAND) decoder: an [`OrbGrand`] list decoder plus the

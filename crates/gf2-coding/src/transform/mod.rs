@@ -348,7 +348,7 @@ pub enum ShortenedDerivation {
     RankDerived,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum ShortenedData<F: FiniteField> {
     /// The RREF generator of the derived code.
     RankDerived { generator: FieldMatrix<F> },

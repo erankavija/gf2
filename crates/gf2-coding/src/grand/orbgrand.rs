@@ -121,7 +121,7 @@ pub(crate) fn auto_one_line_intercept(absl_sorted: &[f64]) -> u32 {
 }
 
 /// A codeword found during ORBGRAND decoding, annotated with its noise log-probability.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ScoredCodeword {
     /// The decoded codeword (length n).
     pub codeword: BitVec,
@@ -136,6 +136,16 @@ pub struct ScoredCodeword {
     pub noise_weight: usize,
 }
 
+impl std::fmt::Debug for ScoredCodeword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScoredCodeword")
+            .field("codeword_len", &self.codeword.len())
+            .field("noise_log_probability", &self.noise_log_probability)
+            .field("noise_weight", &self.noise_weight)
+            .finish()
+    }
+}
+
 impl ScoredCodeword {
     /// Returns `p(z | r) = exp(noise_log_probability)`.
     pub fn noise_probability(&self) -> f64 {
@@ -144,7 +154,7 @@ impl ScoredCodeword {
 }
 
 /// Result of an ORBGRAND decoding operation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OrbGrandResult {
     /// Hard-decision vector `y` derived from input LLRs (length n).
     /// Bit `i` is 1 when `LLR_i < 0`, and 0 otherwise.
@@ -178,6 +188,22 @@ pub struct OrbGrandResult {
     /// `OrbGrandConfig::even_code`). Downstream soft-output computations
     /// use this flag to apply the even-code codebook-ratio correction.
     pub even_code: bool,
+}
+
+impl std::fmt::Debug for OrbGrandResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrbGrandResult")
+            .field("hard_decision_len", &self.hard_decision.len())
+            .field("codewords", &self.codewords.len())
+            .field("query_count", &self.query_count)
+            .field(
+                "cumulative_log_probability",
+                &self.cumulative_log_probability,
+            )
+            .field("log_parity_cap", &self.log_parity_cap)
+            .field("even_code", &self.even_code)
+            .finish()
+    }
 }
 
 impl OrbGrandResult {

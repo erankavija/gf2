@@ -46,7 +46,7 @@ impl From<OsdTermination> for BpOsdTermination {
 }
 
 /// The result of one [`BpOsdDecoder::decode`] call.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct BpOsdResult {
     bp_hard_word: BitVec,
     bp_iterations: usize,
@@ -54,6 +54,19 @@ pub struct BpOsdResult {
     osd_result: Option<SyndromeOsdResult>,
     syndrome_check_passed: bool,
     termination: BpOsdTermination,
+}
+
+impl std::fmt::Debug for BpOsdResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BpOsdResult")
+            .field("bp_hard_word_len", &self.bp_hard_word.len())
+            .field("bp_iterations", &self.bp_iterations)
+            .field("stage", &self.stage)
+            .field("osd_result", &self.osd_result)
+            .field("syndrome_check_passed", &self.syndrome_check_passed)
+            .field("termination", &self.termination)
+            .finish()
+    }
 }
 
 impl BpOsdResult {

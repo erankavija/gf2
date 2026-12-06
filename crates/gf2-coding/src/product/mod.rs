@@ -637,7 +637,7 @@ impl Default for TurboDecoderConfig {
 }
 
 /// Result of a turbo decoding operation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TurboDecoderResult {
     /// The decoded message bits (length k^2).
     pub decoded_bits: BitVec,
@@ -654,6 +654,18 @@ pub struct TurboDecoderResult {
     /// Average number of ORBGRAND queries per information bit:
     /// `total_queries / k^2` for component message length k.
     pub queries_per_bit: f64,
+}
+
+impl std::fmt::Debug for TurboDecoderResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurboDecoderResult")
+            .field("decoded_bits_len", &self.decoded_bits.len())
+            .field("iterations", &self.iterations)
+            .field("converged", &self.converged)
+            .field("total_queries", &self.total_queries)
+            .field("queries_per_bit", &self.queries_per_bit)
+            .finish()
+    }
 }
 
 impl From<TurboDecoderResult> for crate::traits::DecoderResult {

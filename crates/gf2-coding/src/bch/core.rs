@@ -203,10 +203,19 @@ pub struct BchDecodeReport {
     error_positions: Vec<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct RecoveredWord {
     codeword: BitVec,
     message: BitVec,
+}
+
+impl std::fmt::Debug for RecoveredWord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveredWord")
+            .field("codeword_len", &self.codeword.len())
+            .field("message_len", &self.message.len())
+            .finish()
+    }
 }
 
 impl BchDecodeReport {

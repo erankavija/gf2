@@ -341,14 +341,14 @@ pub struct DeOptimum {
     pub per_factor: Vec<DeThreshold>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Route {
     cumulative: f64,
     sockets: Vec<EdgeType>,
     channel: ChannelMix,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Routes(Vec<Route>);
 
 impl Routes {
