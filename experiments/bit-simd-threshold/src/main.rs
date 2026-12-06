@@ -14,7 +14,7 @@ use std::time::Instant;
 /// Word counts on both sides of the thresholds under comparison.
 const WORD_COUNTS: [usize; 6] = [3, 4, 5, 6, 7, 8];
 /// Distinct buffers cycled per operand, so a cell does not time one hot line.
-const BANKS: usize = 16;
+const BANKS: usize = 128;
 /// Largest word count the threshold scan covers.
 const SCAN_LIMIT: usize = 4096;
 
@@ -72,45 +72,81 @@ fn buffers(words: usize, salt: u64) -> Vec<Vec<u64>> {
         .collect()
 }
 
-/// Nanoseconds per call of `op` on `words`-word operands over `iterations` calls.
-fn ns_per_call(words: usize, op: Op, iterations: u64) -> f64 {
-    let mut dst = buffers(words, 0x9e37_79b9_7f4a_7c15 ^ words as u64);
-    let src = buffers(words, 0xbf58_476d_1ce4_e5b9 ^ words as u64);
-    let src2 = buffers(words, 0x94d0_49bb_1331_11eb ^ words as u64);
+/// Calls per lap, one per bank: the destination banks are refreshed from the pristine copy
+/// before each lap, outside the timed region, so in-place AND and OR operate on
+/// fresh data rather than converging to a fixed point.
+const LAP: u64 = BANKS as u64;
+/// Seeds of the destination, source and second-source banks, xor-ed with the word count.
+const SEEDS: [u64; 3] = [
+    0x9e37_79b9_7f4a_7c15,
+    0xbf58_476d_1ce4_e5b9,
+    0x94d0_49bb_1331_11eb,
+];
+
+/// Timing and result of one cell.
+struct Cell {
+    /// Nanoseconds per call over the whole laps run.
+    ns_per_call: f64,
+    /// Fold of the returned counts and the final destination words.
+    digest: u64,
+}
+
+/// Runs `op` on `words`-word operands for `iterations` calls, rounded up to whole laps.
+fn run_cell(words: usize, op: Op, iterations: u64) -> Cell {
+    let pristine = buffers(words, SEEDS[0] ^ words as u64);
+    let mut dst = pristine.clone();
+    let src = buffers(words, SEEDS[1] ^ words as u64);
+    let src2 = buffers(words, SEEDS[2] ^ words as u64);
     let xor_sources = ops::resolve_xor_sources(words);
     let bank = |i: u64, offset: usize| (i as usize).wrapping_add(offset) & (BANKS - 1);
+    let laps = iterations.div_ceil(LAP).max(1);
     let mut check = 0u64;
-    let start = Instant::now();
-    for i in 0..iterations {
-        let d = bank(i, 0);
-        match op {
-            Op::Xor => {
-                ops::xor_inplace(black_box(&mut dst[d][..]), black_box(&src[bank(i, 3)][..]))
-            }
-            Op::And => {
-                ops::and_inplace(black_box(&mut dst[d][..]), black_box(&src[bank(i, 3)][..]))
-            }
-            Op::Or => ops::or_inplace(black_box(&mut dst[d][..]), black_box(&src[bank(i, 3)][..])),
-            Op::Not => ops::not_inplace(black_box(&mut dst[d][..])),
-            Op::Popcount => check ^= black_box(ops::popcount(black_box(&dst[d][..]))),
-            Op::AndPopcount => {
-                check ^= black_box(ops::and_popcount(
-                    black_box(&dst[d][..]),
-                    black_box(&src[bank(i, 3)][..]),
-                ));
-            }
-            Op::XorSources => {
-                let sources = [
-                    black_box(&src[bank(i, 3)][..]),
-                    black_box(&src2[bank(i, 7)][..]),
-                ];
-                xor_sources(black_box(&mut dst[d][..]), &sources);
-            }
+    let mut elapsed = 0u128;
+    for _ in 0..laps {
+        for (d, p) in dst.iter_mut().zip(&pristine) {
+            d.copy_from_slice(p);
         }
-        black_box(&dst[d]);
+        let start = Instant::now();
+        for i in 0..LAP {
+            let d = bank(i, 0);
+            match op {
+                Op::Xor => {
+                    ops::xor_inplace(black_box(&mut dst[d][..]), black_box(&src[bank(i, 3)][..]))
+                }
+                Op::And => {
+                    ops::and_inplace(black_box(&mut dst[d][..]), black_box(&src[bank(i, 3)][..]))
+                }
+                Op::Or => {
+                    ops::or_inplace(black_box(&mut dst[d][..]), black_box(&src[bank(i, 3)][..]))
+                }
+                Op::Not => ops::not_inplace(black_box(&mut dst[d][..])),
+                Op::Popcount => check ^= black_box(ops::popcount(black_box(&dst[d][..]))),
+                Op::AndPopcount => {
+                    check ^= black_box(ops::and_popcount(
+                        black_box(&dst[d][..]),
+                        black_box(&src[bank(i, 3)][..]),
+                    ));
+                }
+                Op::XorSources => {
+                    let sources = [
+                        black_box(&src[bank(i, 3)][..]),
+                        black_box(&src2[bank(i, 7)][..]),
+                    ];
+                    xor_sources(black_box(&mut dst[d][..]), &sources);
+                }
+            }
+            black_box(&dst[d]);
+        }
+        elapsed += start.elapsed().as_nanos();
     }
-    black_box(check);
-    start.elapsed().as_nanos() as f64 / iterations as f64
+    let digest = dst
+        .iter()
+        .flatten()
+        .fold(check, |acc, w| acc.rotate_left(1) ^ w);
+    Cell {
+        ns_per_call: elapsed as f64 / (laps * LAP) as f64,
+        digest,
+    }
 }
 
 fn measure(expected: usize, round: usize, iterations: u64) -> ExitCode {
@@ -119,17 +155,29 @@ fn measure(expected: usize, round: usize, iterations: u64) -> ExitCode {
         eprintln!("bit-simd-threshold: build threshold is {threshold:?}, expected {expected}");
         return ExitCode::from(2);
     }
-    println!("arm,round,operation,words,iterations,ns_per_call");
+    if expected == 4 && !WORD_COUNTS.iter().any(|&w| route(w) == "simd") {
+        eprintln!("bit-simd-threshold: arm 4 routes no cell to SIMD");
+        return ExitCode::from(2);
+    }
+    println!("arm,round,operation,words,route,iterations,ns_per_call");
     for words in WORD_COUNTS {
         for op in OPS {
-            let ns = ns_per_call(words, op, iterations);
+            let cell = run_cell(words, op, iterations);
+            black_box(cell.digest);
             println!(
-                "{expected},{round},{},{words},{iterations},{ns:.4}",
-                op.name()
+                "{expected},{round},{},{words},{},{iterations},{:.4}",
+                op.name(),
+                route(words),
+                cell.ns_per_call
             );
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Backend name `select_backend_for_size` resolves for `words`.
+fn route(words: usize) -> &'static str {
+    select_backend_for_size(words).name()
 }
 
 fn main() -> ExitCode {
@@ -142,6 +190,13 @@ fn main() -> ExitCode {
             }
             None => ExitCode::FAILURE,
         },
+        ["seeds"] => {
+            println!(
+                "dst={:#x} src={:#x} src2={:#x} (each xor the word count)",
+                SEEDS[0], SEEDS[1], SEEDS[2]
+            );
+            ExitCode::SUCCESS
+        }
         ["measure", expected, round, iterations] => {
             match (expected.parse(), round.parse(), iterations.parse()) {
                 (Ok(e), Ok(r), Ok(i)) => measure(e, r, i),
@@ -153,7 +208,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: bit-simd-threshold threshold | measure <threshold> <round> <iterations>"
+                "usage: bit-simd-threshold threshold | seeds | measure <threshold> <round> <iterations>"
             );
             ExitCode::from(64)
         }
@@ -170,11 +225,43 @@ mod tests {
     }
 
     #[test]
-    fn every_cell_runs() {
+    fn cells_are_deterministic() {
         for words in WORD_COUNTS {
             for op in OPS {
-                assert!(ns_per_call(words, op, 4) >= 0.0);
+                let a = run_cell(words, op, 2 * LAP).digest;
+                assert_eq!(
+                    a,
+                    run_cell(words, op, 2 * LAP).digest,
+                    "{} {words}",
+                    op.name()
+                );
             }
+        }
+    }
+
+    #[test]
+    fn xor_lap_matches_reference() {
+        for words in WORD_COUNTS {
+            let mut dst = buffers(words, SEEDS[0] ^ words as u64);
+            let src = buffers(words, SEEDS[1] ^ words as u64);
+            for i in 0..LAP as usize {
+                let (d, s) = (i & (BANKS - 1), (i + 3) & (BANKS - 1));
+                for (x, y) in dst[d].iter_mut().zip(&src[s]) {
+                    *x ^= y;
+                }
+            }
+            let expected = dst
+                .iter()
+                .flatten()
+                .fold(0u64, |acc, w| acc.rotate_left(1) ^ w);
+            assert_eq!(run_cell(words, Op::Xor, LAP).digest, expected);
+        }
+    }
+
+    #[test]
+    fn route_follows_the_selector() {
+        for words in WORD_COUNTS {
+            assert_eq!(route(words), select_backend_for_size(words).name());
         }
     }
 }
