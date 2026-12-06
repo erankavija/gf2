@@ -17,6 +17,7 @@ PROOFS_DIR="$REPO_ROOT/proofs"
 # The extracted crates and the scripts this check runs, relative to REPO_ROOT.
 CORE_MANIFEST="crates/gf2-core/Cargo.toml"
 ALGEBRA_MANIFEST="crates/gf2-algebra/Cargo.toml"
+CODING_MANIFEST="crates/gf2-coding/Cargo.toml"
 FIX_DUPES="scripts/fix-aeneas-dupes.py"
 FIX_ALGEBRA="scripts/fix-aeneas-gf2algebra.py"
 LAKE_BUILD="scripts/lake-build-strict.sh"
@@ -26,7 +27,7 @@ if [ "$mode" = inputs ]; then
   # dependencies, as Cargo resolves them; the files through which Cargo
   # configures the workspace; this script and the scripts it runs; and the
   # proofs, which hold the committed extraction and the Lean build.
-  python3 - "$REPO_ROOT" "$CORE_MANIFEST" "$ALGEBRA_MANIFEST" <<'PY'
+  python3 - "$REPO_ROOT" "$CORE_MANIFEST" "$ALGEBRA_MANIFEST" "$CODING_MANIFEST" <<'PY'
 import json
 import os
 import subprocess
@@ -83,10 +84,11 @@ GENERATED_DIR="$(mktemp -d)"
 trap 'rm -rf "$GENERATED_DIR"' EXIT
 LLBC_FILE="$REPO_ROOT/target/charon/gf2_core.llbc"
 LLBC_FILE_ALGEBRA="$REPO_ROOT/target/charon/gf2_algebra.llbc"
+LLBC_FILE_CODING="$REPO_ROOT/target/charon/gf2_coding.llbc"
 
 echo "=== Step 1: Charon extraction (gf2-core) ==="
 mkdir -p "$(dirname "$LLBC_FILE")"
-rm -f "$LLBC_FILE" "$LLBC_FILE_ALGEBRA"
+rm -f "$LLBC_FILE" "$LLBC_FILE_ALGEBRA" "$LLBC_FILE_CODING"
 
 # Extract gf2-core with gfp/ and gfpn/ transparent; everything else opaque or excluded.
 # Using --preset aeneas for Aeneas-compatible output.
@@ -208,6 +210,24 @@ fi
 echo "Charon extraction succeeded: $LLBC_FILE_ALGEBRA"
 
 echo ""
+echo "=== Step 1c: Charon extraction (gf2-coding) ==="
+# Extract the BCH witnessed run for the O-6 minimum-distance proof
+# (@/issue/501cf341). The start set's closure stays inside
+# gf2_coding::bch::spec, core and alloc, so no --opaque list and no
+# verify_lean cfg are needed. --lib keeps Charon off the crate's binaries.
+charon cargo \
+  --preset aeneas \
+  --start-from 'gf2_coding::bch::spec::witness_longest_run' \
+  --dest-file "$LLBC_FILE_CODING" \
+  -- --manifest-path "$REPO_ROOT/$CODING_MANIFEST" --no-default-features --lib
+
+if [ ! -f "$LLBC_FILE_CODING" ]; then
+  echo "ERROR: Charon did not produce $LLBC_FILE_CODING"
+  exit 1
+fi
+echo "Charon extraction succeeded: $LLBC_FILE_CODING"
+
+echo ""
 echo "=== Step 2: Aeneas translation (gf2-core) ==="
 LEAN_DIR="$GENERATED_DIR/Gf2Core"
 mkdir -p "$LEAN_DIR"
@@ -305,14 +325,36 @@ cp "$LEAN_DIR_ALGEBRA/FunsExternal_Template.lean" "$LEAN_DIR_ALGEBRA/FunsExterna
 echo "Post-processing (gf2-algebra) done"
 
 echo ""
+echo "=== Step 2c: Aeneas translation (gf2-coding) ==="
+LEAN_DIR_CODING="$GENERATED_DIR/Gf2Coding"
+mkdir -p "$LEAN_DIR_CODING"
+
+# The extracted function reaches no external declaration, so Aeneas writes no
+# external templates and the translation must succeed outright.
+aeneas \
+  -backend lean \
+  -dest "$LEAN_DIR_CODING" \
+  -split-files \
+  "$LLBC_FILE_CODING"
+
+for f in Types.lean Funs.lean; do
+  if [ ! -f "$LEAN_DIR_CODING/$f" ]; then
+    echo "ERROR: Aeneas did not produce $LEAN_DIR_CODING/$f"
+    exit 1
+  fi
+done
+echo "Aeneas translation (gf2-coding) completed"
+
+echo ""
 if [ "$mode" = regenerate ]; then
-  # Publish only after both translations and post-processing have succeeded.
+  # Publish only after every translation and post-processing have succeeded.
   cp "$LEAN_DIR/"*.lean "$PROOFS_DIR/Gf2Core/"
   cp "$LEAN_DIR_ALGEBRA/"*.lean "$PROOFS_DIR/Gf2Algebra/"
+  cp "$LEAN_DIR_CODING/"*.lean "$PROOFS_DIR/Gf2Coding/"
 else
   stale=()
   modified=()
-  for generated in "$LEAN_DIR/"*.lean "$LEAN_DIR_ALGEBRA/"*.lean; do
+  for generated in "$LEAN_DIR/"*.lean "$LEAN_DIR_ALGEBRA/"*.lean "$LEAN_DIR_CODING/"*.lean; do
     path="proofs/${generated#"$GENERATED_DIR/"}"
     if ! git -C "$REPO_ROOT" show "HEAD:$path" > "$GENERATED_DIR/committed" 2>/dev/null \
        || ! cmp -s "$generated" "$GENERATED_DIR/committed"; then

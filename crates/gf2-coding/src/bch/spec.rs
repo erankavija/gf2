@@ -1922,6 +1922,54 @@ mod tests {
         }
     }
 
+    /// Decides the BCH bound on `code`: for every support `S` of `run` exponents, the residues
+    /// `X^s mod g` for `s ∈ S` are linearly independent, so no nonzero word of weight at most
+    /// `run` is a multiple of the generator and every nonzero codeword has weight at least
+    /// `minimum_distance_lower_bound`.
+    fn assert_no_nonzero_codeword_below_the_bound<X, S, M>(code: &BchCode<X, S, M>)
+    where
+        X: FieldExtension,
+        S: SymbolSequence<X::Base>,
+        M: SymbolMatrix<X::Base>,
+    {
+        let n = code.n();
+        let run = code.distance_bound().consecutive_root_count();
+        assert!(
+            1 <= run && run < n && code.k() >= 1,
+            "the bound must be nontrivial on a code with nonzero words"
+        );
+        let generator = code.generator();
+        let redundancy = generator.degree().expect("the generator is monic");
+        let one = generator.coeff(redundancy);
+        let zero = one.zero_like();
+        let residues: Vec<FieldPoly<X::Base>> = (0..n)
+            .map(|s| FieldPoly::monomial(one.clone(), s).div_rem(generator).1)
+            .collect();
+
+        let mut support: Vec<usize> = (0..run).collect();
+        loop {
+            let mut matrix = FieldMatrix::new(redundancy, run, zero.clone());
+            for (column, &s) in support.iter().enumerate() {
+                for row in 0..redundancy {
+                    matrix.set(row, column, residues[s].coeff_or_zero(row, &zero));
+                }
+            }
+            assert_eq!(
+                matrix.rank(),
+                run,
+                "a nonzero word supported on {support:?} is a multiple of the generator"
+            );
+            // Advance to the next `run`-subset of `0..n` in lexicographic order.
+            let Some(i) = (0..run).rev().find(|&i| support[i] < n - run + i) else {
+                break;
+            };
+            support[i] += 1;
+            for j in i + 1..run {
+                support[j] = support[j - 1] + 1;
+            }
+        }
+    }
+
     #[test]
     fn the_generator_vanishes_at_every_defining_set_root() {
         assert_generator_vanishes_exactly_on_the_defining_set(&binary_narrow_sense(4, 0b10011, 5));
@@ -1939,6 +1987,25 @@ mod tests {
         })
         .expect("a valid GF(9) primitive spec");
         assert_generator_vanishes_exactly_on_the_defining_set(&extension_base);
+    }
+
+    #[test]
+    fn the_witnessed_bound_admits_no_lighter_nonzero_codeword() {
+        assert_no_nonzero_codeword_below_the_bound(&binary_narrow_sense(4, 0b10011, 5));
+
+        let prime_base = DenseBchCode::construct(BchSpec::PrimitiveNarrowSense {
+            extension: gf25(),
+            designed_distance: DesignedDistance::try_from(5).expect("positive"),
+        })
+        .expect("a valid GF(5) primitive spec");
+        assert_no_nonzero_codeword_below_the_bound(&prime_base);
+
+        let extension_base = DenseBchCode::construct(BchSpec::PrimitiveNarrowSense {
+            extension: gf81_over_gf9(),
+            designed_distance: DesignedDistance::try_from(4).expect("positive"),
+        })
+        .expect("a valid GF(9) primitive spec");
+        assert_no_nonzero_codeword_below_the_bound(&extension_base);
     }
 
     #[test]

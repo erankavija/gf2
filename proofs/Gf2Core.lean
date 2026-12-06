@@ -24,3 +24,4 @@ import Gf2Core.Proofs.ProductSumReduction
 import Gf2Core.Proofs.CyclotomicClosure
 import Gf2Core.Proofs.BchGenerator
 import Gf2Core.Proofs.BchSystematicEncoding
+import Gf2Core.Proofs.BchDistanceBound

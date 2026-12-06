@@ -21,6 +21,10 @@ lean_lib Gf2Core where
 lean_lib Gf2Algebra where
   srcDir := "."
 
+@[default_target]
+lean_lib Gf2Coding where
+  srcDir := "."
+
 -- Strict-build wrapper (issue 2e544a34): plain `lake build` is too permissive
 -- because Lean's `warningAsError` is global (catches every warning, including
 -- pre-existing project linter noise that's out of scope). Instead, the
