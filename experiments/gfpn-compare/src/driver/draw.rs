@@ -51,6 +51,14 @@ impl Stratum {
             ])
     }
 
+    fn prime_bounds(self) -> (u64, u64) {
+        if self.prime_bits == 2 {
+            (2, 2)
+        } else {
+            ((1 << (self.prime_bits - 1)) + 1, (1 << self.prime_bits) - 1)
+        }
+    }
+
     fn draw(
         self,
         master: u64,
@@ -110,7 +118,10 @@ fn below(state: &mut u64, bound: u64) -> u64 {
     }
 }
 
-fn candidates(seed: &str) -> Result<Vec<(Stratum, FieldConfig)>> {
+fn candidates(
+    seed: &str,
+    mut include: impl FnMut(Stratum) -> bool,
+) -> Result<Vec<(Stratum, FieldConfig)>> {
     let digest = Sha256Digest::of(seed.as_bytes()).to_string();
     let master = u64::from_str_radix(&digest[..16], 16)?;
     let working: Vec<FieldConfig> = serde_json::from_slice(include_bytes!("../../offgrid.json"))?;
@@ -124,6 +135,7 @@ fn candidates(seed: &str) -> Result<Vec<(Stratum, FieldConfig)>> {
         .collect();
     Stratum::all()
         .enumerate()
+        .filter(|&(_, stratum)| include(stratum))
         .map(|(index, stratum)| {
             let field = stratum.draw(master, index, &excluded)?;
             excluded.insert((field.p, field.degree()));
@@ -145,19 +157,56 @@ fn direct_flint(arm: &ArmConfig) -> bool {
         .any(|args| args[0] == "--repr" && matches!(args[1].as_str(), "nmod" | "fq"))
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum StratumCapability {
     Guaranteed,
-    Unknown,
+    Excluded,
+    Probed,
 }
 
 impl StratumCapability {
-    fn for_arm(arm: &ArmConfig) -> Self {
-        if direct_flint(arm) {
-            Self::Guaranteed
+    fn for_arm(arm: &ArmConfig, stratum: Stratum) -> Self {
+        let mut capability = if arm.rules.is_empty() && !direct_flint(arm) {
+            Self::Probed
         } else {
-            Self::Unknown
+            Self::Guaranteed
+        };
+        for rule in &arm.rules {
+            match Self::for_rule(rule, stratum) {
+                Self::Excluded => return Self::Excluded,
+                Self::Probed => capability = Self::Probed,
+                Self::Guaranteed => {}
+            }
+        }
+        capability
+    }
+
+    fn for_rule(rule: &ArmRule, stratum: Stratum) -> Self {
+        let (min_p, max_p) = stratum.prime_bounds();
+        if matches!(rule, ArmRule::Binomial {}) && min_p != max_p {
+            // Odd primes vary modulo the binomial condition. The tower draw
+            // restricts p to 1 mod 6, which also supplies its degree-6 binomial.
+            let prime_congruence: u64 = if stratum.tower { 6 } else { 2 };
+            return if (stratum.min_degree..=stratum.max_degree)
+                .all(|degree| prime_congruence.is_multiple_of(ArmRule::binomial_congruence(degree)))
+            {
+                Self::Guaranteed
+            } else {
+                Self::Probed
+            };
+        }
+        let (best_p, worst_p) = if matches!(rule, ArmRule::EvaluationPoints {}) {
+            (max_p, min_p)
+        } else {
+            (min_p, max_p)
+        };
+        if rule.exclusion(best_p, stratum.min_degree, None).is_some() {
+            Self::Excluded
+        } else if rule.exclusion(worst_p, stratum.max_degree, None).is_some() {
+            Self::Probed
+        } else {
+            Self::Guaranteed
         }
     }
 }
@@ -180,7 +229,7 @@ impl Probe {
         })
     }
 
-    fn field(&self, field: &FieldConfig) -> Result<Vec<Check>> {
+    fn field(&self, field: &FieldConfig, arms: &[ArmConfig]) -> Result<Vec<Check>> {
         use crate::protocol::write_words;
         let dir = &self.scratch.0;
         let out = dir.join("out");
@@ -203,16 +252,24 @@ impl Probe {
                 "field": { "p": field.p, "degree": field.degree(), "modulus": field.modulus },
                 "operands": [{ "rows": 1, "cols": 1 }],
             });
-            (id, fixture)
+            (operation, id, fixture)
         });
         self.variants
             .iter()
-            .map(|variant| {
-                if let Some(reason) = &variant.unavailable {
+            .zip(arms)
+            .map(|(variant, arm)| {
+                if let Some(reason) = arm
+                    .exclusion(field.p, field.degree(), None)
+                    .or(variant.unavailable.as_deref())
+                {
                     return Ok(Check::ineligible(reason));
                 }
                 let mut ineligible = Vec::new();
-                for (id, fixture) in &cases {
+                for (operation, id, fixture) in &cases {
+                    if let Some(reason) = arm.exclusion(field.p, field.degree(), Some(*operation)) {
+                        ineligible.push(reason.to_owned());
+                        continue;
+                    }
                     fs::write(dir.join("fixture.json"), serde_json::to_vec(fixture)?)?;
                     match verify::invoke_reference(variant, id, dir, &out, &self.cpus) {
                         Ok(Ok(_)) => return Ok(Check::Eligible),
@@ -224,6 +281,7 @@ impl Probe {
                         }
                     }
                 }
+                ineligible.dedup();
                 Ok(Check::ineligible(ineligible.join(" / ")))
             })
             .collect()
@@ -237,53 +295,57 @@ pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
         _ => return Err("draw expects --seed SEED [--list]".into()),
     };
     let bytes = verify::read_arms()?;
-    let arms: Vec<ArmConfig> = serde_json::from_slice(&bytes)?;
-    let guaranteed = arms.iter().any(direct_flint);
-    let probe = (list || !guaranteed)
-        .then(|| Probe::new(&bytes))
-        .transpose()?;
+    run(seed, list, &bytes, out)
+}
+
+pub(super) fn run(seed: &str, list: bool, bytes: &[u8], out: &mut dyn Write) -> Result<()> {
+    let arms: Vec<ArmConfig> = serde_json::from_slice(bytes)?;
+    let mut probe = None;
     let mut fields = Vec::new();
     let mut failures = false;
-    for (stratum, field) in candidates(seed)? {
-        let checks = probe
-            .as_ref()
-            .map(|probe| probe.field(&field))
-            .transpose()?;
+    let include = |stratum| {
+        list || arms
+            .iter()
+            .any(|arm| StratumCapability::for_arm(arm, stratum) != StratumCapability::Excluded)
+    };
+    for (stratum, field) in candidates(seed, include)? {
+        let capabilities: Vec<_> = arms
+            .iter()
+            .map(|arm| StratumCapability::for_arm(arm, stratum))
+            .collect();
+        if !list && capabilities.contains(&StratumCapability::Guaranteed) {
+            fields.push(field);
+            continue;
+        }
+        let probe = match &mut probe {
+            Some(probe) => probe,
+            None => probe.insert(Probe::new(bytes)?),
+        };
+        let checks = probe.field(&field, &arms)?;
         if list {
-            for (arm, outcome) in arms
-                .iter()
-                .zip(checks.as_ref().expect("listing probes arms"))
-            {
+            for ((arm, capability), outcome) in arms.iter().zip(capabilities).zip(checks) {
                 failures |= matches!(outcome, Check::Failed { .. });
                 writeln!(
                     out,
                     "{}",
                     serde_json::json!({
                         "stratum": stratum,
-                        "capability": StratumCapability::for_arm(arm),
+                        "capability": capability,
                         "field": field,
                         "arm": arm.name,
                         "outcome": outcome
                     })
                 )?;
             }
-        } else {
-            if guaranteed
-                || checks
-                    .as_ref()
-                    .is_some_and(|checks| checks.contains(&Check::Eligible))
-            {
-                fields.push(field);
-            } else if checks.is_some_and(|checks| {
-                checks.iter().any(|outcome| {
-                    matches!(outcome, Check::Failed { .. })
-                        || matches!(outcome, Check::Ineligible { reason, .. } if reason == "absent")
-                })
-            }) {
-                return Err(
-                    format!("cannot resolve reference eligibility for {}", field.name()).into(),
-                );
-            }
+        } else if checks.contains(&Check::Eligible) {
+            fields.push(field);
+        } else if checks.iter().any(|outcome| {
+            matches!(outcome, Check::Failed { .. })
+                || matches!(outcome, Check::Ineligible { reason, .. } if reason == "absent")
+        }) {
+            return Err(
+                format!("cannot resolve reference eligibility for {}", field.name()).into(),
+            );
         }
     }
     if !list {
@@ -300,8 +362,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn listing_classifies_binary_strata() -> Result<()> {
+        let names = [
+            "linbox-toomcook-integer-agreed-streaming-sequential-system",
+            "flint-fq-auto-system",
+            "flint-fq_zech-auto-system",
+        ];
+        let scratch = tempfile::tempdir()?;
+        let bytes = include_str!("../../arms.json")
+            .replace("${GF2_EXT_ROOT}", scratch.path().to_str().unwrap());
+        let mut arms: Vec<serde_json::Value> = serde_json::from_str(&bytes)?;
+        arms.retain(|arm| names.iter().any(|name| arm["name"] == *name));
+        let mut output = Vec::new();
+        run(
+            "gfpn-d34-test",
+            true,
+            &serde_json::to_vec(&arms)?,
+            &mut output,
+        )?;
+        let rows: Vec<serde_json::Value> = std::str::from_utf8(&output)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<std::result::Result<_, _>>()?;
+        for min_degree in [9, 65] {
+            let row = |name| {
+                rows.iter()
+                    .find(|row| {
+                        row["stratum"]["prime_bits"] == 2
+                            && row["stratum"]["min_degree"] == min_degree
+                            && row["arm"] == name
+                    })
+                    .unwrap()
+            };
+            assert_eq!(row(names[0])["capability"], "excluded");
+            assert_eq!(
+                row(names[0])["outcome"]["reason"],
+                "Toom-Cook requires 2d-1 distinct prime-field evaluation points"
+            );
+            assert_eq!(row(names[1])["capability"], "guaranteed");
+            assert_eq!(row(names[2])["capability"], "probed");
+            assert_eq!(
+                row(names[2])["outcome"],
+                serde_json::json!({
+                    "status": "ineligible", "reason": "absent"
+                })
+            );
+        }
+        assert!(rows
+            .iter()
+            .any(|row| { row["arm"] == names[0] && row["capability"] == "guaranteed" }));
+        Ok(())
+    }
+
+    #[test]
+    fn draw_skips_strata_excluded_by_all_configured_references() -> Result<()> {
+        let arms = br#"[{
+            "name": "table-reference", "command": ["absent"], "denominator": "native",
+            "rules": [{"rule":"field-tables", "max_order":256, "bytes_per_entry":1, "max_bytes":512}]
+        }]"#;
+        let mut output = Vec::new();
+        run("gfpn-d34-test", false, arms, &mut output)?;
+        assert!(serde_json::from_slice::<Vec<FieldConfig>>(&output)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn held_out_draw_pins_presentations_and_strata() -> Result<()> {
-        let draw = candidates("gfpn-d34-test")?;
+        let draw = candidates("gfpn-d34-test", |_| true)?;
         assert_eq!(draw.len(), 19);
         for (stratum, field) in &draw {
             assert_eq!(field.p.ilog2() + 1, stratum.prime_bits);

@@ -72,6 +72,106 @@ struct ArmConfig {
     denominator: DenominatorKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pairs: Option<Vec<String>>,
+    // Draw and verify only. Timing uses the client's eligibility replies.
+    #[serde(default, skip_serializing)]
+    rules: Vec<ArmRule>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "rule", rename_all = "kebab-case", deny_unknown_fields)]
+enum ArmRule {
+    // ext/ntl_arm.cpp:118, ext/givaro_dense_arm.cpp:10, ext/linbox_toomcook_arm.cpp:186,
+    // ext/linbox_sparse_arm.cpp:100, ext/fflas_sparse_arm.cpp:51, ext/flint_sparse_fallback.c:12.
+    Operations {
+        allowed: Vec<Operation>,
+    },
+    // ext/ntl_arm.cpp:125, ext/givaro_dense_arm.cpp:152, ext/sparse_givaro.h:123,
+    // ext/linbox_toomcook_arm.cpp:117-124.
+    MaxCharacteristic {
+        max: u64,
+    },
+    // ext/givaro_dense_arm.cpp:120-124, ext/sparse_givaro.h:93-98, ext/protocol.h:166-175.
+    FieldTables {
+        max_order: u64,
+        bytes_per_entry: u64,
+        max_bytes: u64,
+    },
+    // ext/linbox_toomcook_arm.cpp:190.
+    EvaluationPoints {},
+    // ext/linbox_toomcook_arm.cpp:20-30 and :188.
+    Binomial {},
+}
+
+impl ArmRule {
+    fn exclusion(
+        &self,
+        p: u64,
+        degree: usize,
+        operation: Option<Operation>,
+    ) -> Option<&'static str> {
+        match self {
+            Self::Operations { allowed }
+                if allowed.is_empty() || operation.is_some_and(|op| !allowed.contains(&op)) =>
+            {
+                Some("operation is outside the configured reference operation set")
+            }
+            Self::MaxCharacteristic { max } if p > *max => {
+                Some("characteristic exceeds the configured reference bound")
+            }
+            Self::FieldTables {
+                max_order,
+                bytes_per_entry,
+                max_bytes,
+            } => {
+                let q = u32::try_from(degree)
+                    .ok()
+                    .and_then(|degree| p.checked_pow(degree));
+                q.is_none_or(|q| {
+                    q > *max_order
+                        || (u128::from(q) + u128::from(p))
+                            .checked_mul(u128::from(*bytes_per_entry))
+                            .is_none_or(|bytes| bytes > u128::from(*max_bytes))
+                })
+                .then_some("field order exceeds the configured GFqDom table limits")
+            }
+            Self::EvaluationPoints {} if degree < 2 || degree as u64 > p.div_ceil(2) => {
+                Some("Toom-Cook requires 2d-1 distinct prime-field evaluation points")
+            }
+            Self::Binomial {} if !(p - 1).is_multiple_of(Self::binomial_congruence(degree)) => {
+                Some("no irreducible binomial of this degree over the prime field")
+            }
+            _ => None,
+        }
+    }
+
+    fn binomial_congruence(degree: usize) -> u64 {
+        let mut modulus = if degree.is_multiple_of(4) { 2 } else { 1 };
+        let mut remaining = degree as u64;
+        let mut divisor = 2;
+        while divisor <= remaining / divisor {
+            if remaining.is_multiple_of(divisor) {
+                modulus *= divisor;
+                while remaining.is_multiple_of(divisor) {
+                    remaining /= divisor;
+                }
+            }
+            divisor += 1;
+        }
+        modulus * remaining
+    }
+}
+
+impl ArmConfig {
+    fn exclusion(
+        &self,
+        p: u64,
+        degree: usize,
+        operation: Option<Operation>,
+    ) -> Option<&'static str> {
+        self.rules
+            .iter()
+            .find_map(|rule| rule.exclusion(p, degree, operation))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

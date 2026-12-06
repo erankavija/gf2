@@ -254,11 +254,16 @@ each degree range per width. It also draws one field from each binary range
 and one byte-prime tower. The existing presentations are excluded. The
 limb-based FLINT arms support the full draw domain, so generating a
 configuration works without an installed reference. Add `--list` after the
-seed to list each reference's capability and sampled-field eligibility per
-stratum. A `guaranteed` capability covers every field in the stratum. The
-listing reports `unknown` when it lacks a stratum-wide guarantee. Sample
-eligibility uses one-core order-one workloads and the same eligibility replies
-as `verify`. Both report missing executables as `ineligible` with reason `absent`.
+seed to list each arm's capability per stratum. `guaranteed` means the arm
+supports at least one operation on every field in the stratum. `excluded`
+means an eligibility rule rules out the entire stratum. `probed` means
+stratum-wide capability needs further evidence. The listing includes
+the drawn field's outcome from the eligibility rules or a one-core order-one
+client check. An ineligible sample describes that field alone. The arm rules
+in `arms.json` supply the same rejection reasons to the listing and `verify`
+before either launches a client. A probe that needs a missing executable
+reports `ineligible` with reason `absent`. The draw skips strata excluded
+by every configured arm.
 
 ```sh
 target/release/gfpn-compare draw --seed "$CLOSURE_PIN" > "$TMPDIR/gfpn-held-out.json"

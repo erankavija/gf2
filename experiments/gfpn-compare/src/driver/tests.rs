@@ -168,6 +168,7 @@ print(json.dumps(reply))
             command: reference.command,
             denominator: reference.denominator,
             pairs,
+            rules: Vec::new(),
         };
         let mut result = variants(
             Path::new("gf2"),
@@ -257,6 +258,39 @@ fn arm_configs_reject_unknown_pairs_by_name() {
         br#"[{"name":"reference","command":["true"],"denominator":"native","pairs":[]}]"#,
     )
     .is_ok());
+}
+
+#[test]
+fn arm_configs_reject_unknown_rules_and_keys() {
+    let config = |rule: serde_json::Value| {
+        serde_json::to_vec(&serde_json::json!([{
+            "name": "reference", "command": ["true"], "denominator": "native", "rules": [rule],
+        }]))
+        .unwrap()
+    };
+    assert!(arm_configs(&config(serde_json::json!({
+        "rule": "max-characteristic", "max": 7,
+    })))
+    .is_ok());
+    for (rule, error) in [
+        (
+            serde_json::json!({ "rule": "min-characteristic", "min": 7 }),
+            "unknown variant",
+        ),
+        (
+            serde_json::json!({ "rule": "max-characteristic", "max": 7, "minimum": 2 }),
+            "unknown field",
+        ),
+        (
+            serde_json::json!({ "rule": "evaluation-points", "minimum": 2 }),
+            "unknown field",
+        ),
+    ] {
+        assert!(arm_configs(&config(rule))
+            .unwrap_err()
+            .to_string()
+            .contains(error));
+    }
 }
 
 #[test]
@@ -1513,6 +1547,7 @@ fn fallback_denominator_and_budget_variants() {
         command: vec!["absent".into()],
         denominator: DenominatorKind::Fallback,
         pairs: None,
+        rules: Vec::new(),
     };
     h.identity.references.insert(
         config.name.clone(),

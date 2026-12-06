@@ -68,17 +68,22 @@ impl crate::grid::FieldTask for CancellationFixture<'_> {
 }
 
 fn reference_check(
+    arm: &ArmConfig,
     variant: &Variant,
     cell: Cell,
     fixture: &Path,
     out: &Path,
-    expected: &Path,
+    expected: Option<&Path>,
     cpus: &str,
 ) -> CheckedArm {
     let mut workers = None;
-    let outcome = if let Some(reason) = &variant.unavailable {
-        Check::ineligible(reason.clone())
-    } else {
+    let field = cell.field.spec();
+    let outcome = if let Some(reason) = arm
+        .exclusion(field.p, field.degree, Some(cell.operation))
+        .or(variant.unavailable.as_deref())
+    {
+        Check::ineligible(reason)
+    } else if let Some(expected) = expected {
         match invoke_reference(variant, &cell.id(), fixture, out, cpus) {
             Ok(Err(reason)) => Check::ineligible(reason),
             Err(error) => Check::Failed {
@@ -88,6 +93,10 @@ fn reference_check(
                 workers = time.workers;
                 Check::from_validation(check::validate(cell, fixture, out, Some(expected)))
             }
+        }
+    } else {
+        Check::Failed {
+            reason: "gf2 failed its check; comparison unavailable".into(),
         }
     };
     CheckedArm {
@@ -275,27 +284,16 @@ pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
             })
             .collect();
         let gf2_ok = matches!(checks[0].outcome, Check::Eligible);
-        for (index, variant) in variants.iter().enumerate() {
-            checks.push(if gf2_ok || variant.unavailable.is_some() {
-                reference_check(
-                    variant,
-                    cell,
-                    &fixture,
-                    &workspace.join(format!("arm-{index}")),
-                    &expected,
-                    &affinity,
-                )
-            } else {
-                CheckedArm {
-                    arm: variant.name.clone(),
-                    workers: None,
-                    routes: None,
-                    check_elapsed: None,
-                    outcome: Check::Failed {
-                        reason: "gf2 failed its check; comparison unavailable".into(),
-                    },
-                }
-            });
+        for (index, (arm, variant)) in arms.iter().zip(&variants).enumerate() {
+            checks.push(reference_check(
+                arm,
+                variant,
+                cell,
+                &fixture,
+                &workspace.join(format!("arm-{index}")),
+                gf2_ok.then_some(expected.as_path()),
+                &affinity,
+            ));
         }
         for check in checks {
             if matches!(check.outcome, Check::Mismatch { .. } | Check::Failed { .. }) {
@@ -428,6 +426,53 @@ mod tests {
     }
 
     #[test]
+    fn verify_precheck_reports_the_listing_reason_before_invocation() -> Result<()> {
+        let bytes = include_bytes!("../../arms.json");
+        let mut arms: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
+        arms.retain(|arm| {
+            arm["name"] == "linbox-toomcook-int64-agreed-streaming-sequential-system"
+        });
+        assert_eq!(arms.len(), 1);
+        let scratch = tempfile::tempdir()?;
+        arms[0]["command"] = serde_json::json!([scratch.path().join("absent")]);
+        let bytes = serde_json::to_vec(&arms)?;
+        let [mut arm] = arm_configs(&bytes)?.try_into().expect("single test arm");
+        arm.command[0] = "/bin/false".into();
+        let variant = reference_variant(&arm);
+        assert_eq!(variant.unavailable, None);
+        let cell = Cell {
+            field: crate::Field::P62D2,
+            operation: Operation::Gemm,
+            rows: 8,
+            cols: 8,
+            regime: Regime::Rank(4),
+        };
+        let checked = reference_check(
+            &arm,
+            &variant,
+            cell,
+            Path::new("unused"),
+            Path::new("unused"),
+            Some(Path::new("unused")),
+            "",
+        );
+        let mut output = Vec::new();
+        draw::run("gfpn-d34-test", true, &bytes, &mut output)?;
+        let rows: Vec<serde_json::Value> = std::str::from_utf8(&output)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<std::result::Result<_, _>>()?;
+        let row = rows
+            .iter()
+            .find(|row| row["stratum"]["prime_bits"] == 62 && row["stratum"]["min_degree"] == 2)
+            .unwrap();
+        assert_eq!(row["capability"], "excluded");
+        assert!(matches!(checked.outcome, Check::Ineligible { .. }));
+        assert_eq!(serde_json::to_value(checked.outcome)?, row["outcome"]);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "bench: reference_check runs each stub under its real 60 s wall deadline; set GF2_BENCH=1"]
     fn check_only_uses_the_same_payload_and_failure_contract() {
         if !matches!(std::env::var("GF2_BENCH"), Ok(ref v) if v != "0") {
@@ -445,12 +490,20 @@ mod tests {
             ("ineligible", "ineligible"),
         ] {
             let variant = h.stub(behavior, behavior, &[1]);
+            let arm = ArmConfig {
+                name: variant.name.clone(),
+                command: variant.command.clone(),
+                denominator: variant.denominator,
+                pairs: None,
+                rules: Vec::new(),
+            };
             let checked = reference_check(
+                &arm,
                 &variant,
                 h.cell,
                 &h.fixture,
                 &h.root.path().join(behavior),
-                &h.template,
+                Some(&h.template),
                 &h.cpus.affinity(Budget::OneCore),
             );
             assert_eq!(
