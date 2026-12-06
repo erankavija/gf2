@@ -22,7 +22,7 @@ use crate::executor::{RunPlan, Scheduler};
 use crate::frame_sim::DvbT2BicmFrameSim;
 use crate::pipeline::Pipeline;
 use crate::snr_checkpoint::{
-    pipeline_hash_for_route, run_snr_point_checkpointed, CheckpointReader, CheckpointV2,
+    pipeline_hash_for_route, run_snr_point_checkpointed, CheckpointReader, CheckpointV3,
     CheckpointWriter, CheckpointedRun, SweepError,
 };
 
@@ -409,7 +409,7 @@ impl Scheduler {
         es_n0_db: EsN0Db,
         writer: &CheckpointWriter,
         expected_hash: &str,
-        resume: Option<CheckpointV2>,
+        resume: Option<CheckpointV3>,
         frame_observer: &(dyn Fn(usize, usize) + Sync),
     ) -> Result<CheckpointedRun, SweepError> {
         #[cfg(feature = "hip")]
@@ -525,7 +525,7 @@ mod hybrid_checkpoint {
         /// After every round, any unhandled worker error is returned. Otherwise
         /// [`drain_for_checkpoint`](Scheduler::drain_for_checkpoint) runs,
         /// the counters and per-worker `frames_in_worker` are
-        /// latched **after** the drain, and the v2 checkpoint is written
+        /// latched **after** the drain, and the v3 checkpoint is written
         /// atomically.
         #[allow(clippy::too_many_arguments)]
         pub(super) fn run_point_hybrid_checkpointed(
@@ -537,7 +537,7 @@ mod hybrid_checkpoint {
             es_n0_db: EsN0Db,
             writer: &CheckpointWriter,
             expected_hash: &str,
-            resume: Option<CheckpointV2>,
+            resume: Option<CheckpointV3>,
             frame_observer: &(dyn Fn(usize, usize) + Sync),
         ) -> Result<CheckpointedRun, SweepError> {
             let num_workers = self.parallelism().get();

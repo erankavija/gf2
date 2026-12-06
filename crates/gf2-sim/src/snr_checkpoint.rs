@@ -33,7 +33,7 @@ use crate::pipeline::Pipeline;
 
 /// The schema version this module reads and writes. A loaded checkpoint with
 /// any other value is rejected.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 impl ConfigHashProvider for PipelineConfig {
     fn config_hash(&self) -> String {
@@ -41,7 +41,7 @@ impl ConfigHashProvider for PipelineConfig {
     }
 }
 
-/// Per-worker resume state recorded in a [`CheckpointV2`], indexed by
+/// Per-worker resume state recorded in a [`CheckpointV3`], indexed by
 /// `worker_idx`.
 ///
 /// `rng_word_pos` is
@@ -70,14 +70,13 @@ pub struct WorkerState {
 /// Written to `<checkpoint_dir>/snr_<NNNN>.json` (zero-padded to 4 digits) by
 /// [`CheckpointWriter`] and loaded by [`CheckpointReader`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CheckpointV2 {
-    /// Schema version. Always [`SCHEMA_VERSION`] (`2`) on write; the reader
+pub struct CheckpointV3 {
+    /// Schema version. Always [`SCHEMA_VERSION`] (`3`) on write; the reader
     /// rejects any other value.
     pub schema_version: u32,
     /// Zero-based SNR-point index this checkpoint belongs to.
     pub snr_index: usize,
     /// The Es/N0 (dB) of this SNR point (diagnostic).
-    #[serde(rename = "esn0_db")]
     pub es_n0_db: EsN0Db,
     /// The `"blake3:<hex>"` identity of the writing run: [`crate::Scheduler::checkpoint_hash`]
     /// for a [`Pipeline`] sweep, the caller's `expected_hash` otherwise.
@@ -107,12 +106,11 @@ pub struct CheckpointV2 {
     pub worker_states: Vec<WorkerState>,
     /// Microseconds-since-epoch at which the drain completed and the counters
     /// were latched (diagnostic).
-    #[serde(rename = "drain_committed_at_us_since_epoch")]
     pub drain_committed_since_epoch_us: u128,
 }
 
-impl CheckpointPayload for CheckpointV2 {
-    const IDENTITY: &'static str = "gf2-sim/snr-checkpoint-v2";
+impl CheckpointPayload for CheckpointV3 {
+    const IDENTITY: &'static str = "gf2-sim/snr-checkpoint-v3";
     const SCHEMA_VERSION: u32 = SCHEMA_VERSION;
 }
 
@@ -395,7 +393,7 @@ impl CheckpointWriter {
     /// # Errors
     ///
     /// Propagates serialization and durability errors from the generic writer.
-    pub fn write(&self, checkpoint: &CheckpointV2) -> std::io::Result<()> {
+    pub fn write(&self, checkpoint: &CheckpointV3) -> std::io::Result<()> {
         self.generic_writer(checkpoint)?.write_payload(checkpoint)
     }
 
@@ -410,7 +408,7 @@ impl CheckpointWriter {
     #[doc(hidden)]
     pub fn write_with_phase_hook(
         &self,
-        checkpoint: &CheckpointV2,
+        checkpoint: &CheckpointV3,
         on_phase: impl FnMut(WritePhase),
     ) -> std::io::Result<()> {
         self.generic_writer(checkpoint)?
@@ -419,8 +417,8 @@ impl CheckpointWriter {
 
     fn generic_writer(
         &self,
-        checkpoint: &CheckpointV2,
-    ) -> std::io::Result<GenericCheckpointWriter<CheckpointV2, String>> {
+        checkpoint: &CheckpointV3,
+    ) -> std::io::Result<GenericCheckpointWriter<CheckpointV3, String>> {
         GenericCheckpointWriter::for_payload(
             checkpoint_path(&self.dir, checkpoint.snr_index),
             checkpoint.config_hash.clone(),
@@ -450,14 +448,14 @@ impl CheckpointReader {
     /// # Returns
     ///
     /// Returns `Ok(None)` when the file is absent and `Ok(Some(_))` only when
-    /// the generic envelope and the payload's retained v2 metadata both match.
+    /// the generic envelope and the payload's retained v3 metadata both match.
     ///
     /// # Errors
     ///
     /// Any present malformed or mismatched checkpoint is returned as
     /// [`BuildError::ConfigHashMismatch`].
-    pub fn load(&self, index: usize) -> Result<Option<CheckpointV2>, FatalError> {
-        let checkpoint = GenericCheckpointReader::<CheckpointV2, _>::for_payload(
+    pub fn load(&self, index: usize) -> Result<Option<CheckpointV3>, FatalError> {
+        let checkpoint = GenericCheckpointReader::<CheckpointV3, _>::for_payload(
             checkpoint_path(&self.dir, index),
             self.expected_hash.clone(),
         )
@@ -484,7 +482,7 @@ impl CheckpointReader {
     fn load_error(&self, error: CheckpointLoadError) -> FatalError {
         let loaded = match error {
             CheckpointLoadError::Io(error) => format!("io-error:{error}"),
-            CheckpointLoadError::Invalid(_) => "schema:not-valid-v2".to_string(),
+            CheckpointLoadError::Invalid(_) => "schema:not-valid-v3".to_string(),
             CheckpointLoadError::SchemaVersionMismatch { loaded, .. } => {
                 format!("schema_version:{loaded}")
             }
@@ -585,7 +583,7 @@ pub struct CheckpointedRun {
 /// The runner decides completion through the config's
 /// [`StopRule`](crate::parallel::StopRule), at the same boundaries as
 /// [`Pipeline::run`] and, without a heartbeat, as
-/// [`run_snr_point`](crate::parallel::run_snr_point). It writes a [`CheckpointV2`] at each configured heartbeat,
+/// [`run_snr_point`](crate::parallel::run_snr_point). It writes a [`CheckpointV3`] at each configured heartbeat,
 /// at completion, and when [`is_interrupted`] stops the run after new progress.
 /// Each checkpoint records the counters and cumulative per-worker frame counts.
 ///
@@ -613,7 +611,7 @@ pub fn run_snr_point_checkpointed<S, M, F, H>(
     es_n0_db: EsN0Db,
     writer: &CheckpointWriter,
     expected_hash: &str,
-    resume: Option<CheckpointV2>,
+    resume: Option<CheckpointV3>,
     make_state: M,
     sim_frame: F,
     on_heartbeat_flush: H,
@@ -643,7 +641,7 @@ pub(crate) fn try_run_snr_point_checkpointed<S, M, F, H, E>(
     es_n0_db: EsN0Db,
     writer: &CheckpointWriter,
     expected_hash: &str,
-    resume: Option<CheckpointV2>,
+    resume: Option<CheckpointV3>,
     make_state: M,
     sim_frame: F,
     on_heartbeat_flush: H,
@@ -919,7 +917,7 @@ impl std::fmt::Display for SweepError {
 impl std::error::Error for SweepError {}
 
 /// Reconstructs the running [`WorkerCounters`] from a loaded checkpoint.
-pub(crate) fn loaded_counters(ck: &CheckpointV2) -> WorkerCounters {
+pub(crate) fn loaded_counters(ck: &CheckpointV3) -> WorkerCounters {
     WorkerCounters {
         frames: ck.frames_completed,
         errors: ck.errors_accumulated,
@@ -930,7 +928,7 @@ pub(crate) fn loaded_counters(ck: &CheckpointV2) -> WorkerCounters {
     }
 }
 
-/// Builds a [`CheckpointV2`] from the running totals and the per-worker
+/// Builds a [`CheckpointV3`] from the running totals and the per-worker
 /// cumulative completed-frame counts.
 ///
 /// `per_worker_frames[w]` is recorded verbatim: under the CPU chunked dispatch
@@ -947,7 +945,7 @@ pub(crate) fn build_checkpoint(
     total: &WorkerCounters,
     per_worker_frames: &[u64],
     completed: bool,
-) -> CheckpointV2 {
+) -> CheckpointV3 {
     let worker_states: Vec<WorkerState> = per_worker_frames
         .iter()
         .enumerate()
@@ -961,7 +959,7 @@ pub(crate) fn build_checkpoint(
         })
         .collect();
 
-    CheckpointV2 {
+    CheckpointV3 {
         schema_version: SCHEMA_VERSION,
         snr_index,
         es_n0_db,
@@ -1091,11 +1089,11 @@ mod tests {
             false,
         );
         let json = serde_json::to_string(&ckpt).unwrap();
-        let back: CheckpointV2 = serde_json::from_str(&json).unwrap();
+        let back: CheckpointV3 = serde_json::from_str(&json).unwrap();
         assert_eq!(ckpt, back);
         assert!(json.contains("\"rng_word_pos\":\""));
-        assert!(json.contains("\"esn0_db\":6.25"));
-        assert!(json.contains("\"drain_committed_at_us_since_epoch\":"));
+        assert!(json.contains("\"es_n0_db\":6.25"));
+        assert!(json.contains("\"drain_committed_since_epoch_us\":"));
         assert_eq!(back.worker_states.len(), 2);
         assert_eq!(back.worker_states[0].frames_in_worker, 8);
         assert_eq!(back.worker_states[1].frames_in_worker, 6);
@@ -1118,18 +1116,18 @@ mod tests {
             &[0],
             false,
         );
-        GenericCheckpointWriter::<CheckpointV2, _>::for_payload(&path, hash.clone())
+        GenericCheckpointWriter::<CheckpointV3, _>::for_payload(&path, hash.clone())
             .unwrap()
             .write_payload(&payload)
             .unwrap();
-        let loaded = GenericCheckpointReader::<CheckpointV2, _>::for_payload(&path, hash)
+        let loaded = GenericCheckpointReader::<CheckpointV3, _>::for_payload(&path, hash)
             .load_payload()
             .unwrap();
         assert_eq!(loaded, Some(payload));
     }
 
     #[test]
-    fn test_reader_rejects_non_v2_schema() {
+    fn test_reader_rejects_other_schema_versions() {
         let dir = tempdir();
         let cfg = test_config(1);
         let h = config_hash(&cfg);
@@ -1247,10 +1245,10 @@ mod tests {
     #[test]
     fn test_reader_rejects_non_v2_shaped_file() {
         let dir = tempdir();
-        let not_v2 = r#"{ "snr_index": 0, "eb_n0_db": 1.99, "frames_completed": 100,
+        let not_v3 = r#"{ "snr_index": 0, "eb_n0_db": 1.99, "frames_completed": 100,
             "rng_word_pos": "13060800", "completed": true,
             "config_hash": "blake3:ef56" }"#;
-        std::fs::write(checkpoint_path(dir.path(), 0), not_v2).unwrap();
+        std::fs::write(checkpoint_path(dir.path(), 0), not_v3).unwrap();
         let reader = CheckpointReader::new(dir.path(), "blake3:ef56".to_string());
         assert!(matches!(
             reader.load(0),
@@ -1315,7 +1313,7 @@ mod tests {
         let reader = CheckpointReader::new(dir.path(), h);
         let loaded = reader
             .load(0)
-            .expect("canonical checkpoint must still be a valid v2 file")
+            .expect("canonical checkpoint must still be a valid v3 file")
             .expect("canonical checkpoint must exist");
         assert_eq!(loaded.frames_completed, 7);
         assert!(!loaded.completed);

@@ -297,7 +297,10 @@ fn fallback_schedule_and_legacy_v2_are_checked_before_resume() {
         .load(0)
         .unwrap()
         .unwrap();
-    assert_eq!(saved.schema_version, 2);
+    assert_eq!(
+        saved.schema_version,
+        gf2_sim::snr_checkpoint::SCHEMA_VERSION
+    );
     let assert_refused = |pipeline: &Pipeline, written: &str| {
         let before = checkpoint_bytes(dir.path());
         let expected_hash = scheduler.checkpoint_hash(pipeline);
