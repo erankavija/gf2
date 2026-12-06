@@ -4845,6 +4845,20 @@ mod tests {
         );
     }
 
+    /// Whether the field's classical SIMD kernel accepts the product
+    /// `a · b`, as `gemm_axpy_into_view` probes it.
+    fn classical_kernel_accepts<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> bool {
+        let (m, k, n) = (a.rows(), a.cols(), b.cols());
+        if !a.get(0, 0).gemm_capability_for(m, k, n).classical
+            || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
+        {
+            return false;
+        }
+        let b_t = b.transpose();
+        let mut out = vec![a.get(0, 0).zero_like(); m * n];
+        F::try_simd_gemm_classical(a.data.as_slice(), b_t.data.as_slice(), m, k, n, &mut out)
+    }
+
     /// Strided whole-GEMM updates with the elimination coefficients
     /// `α = −1, β = 1` and with general coefficients agree with the naive
     /// reference.
@@ -4860,14 +4874,11 @@ mod tests {
             let mut got = out0.clone();
             reset_last_gemm_axpy_dispatch_route();
             gemm_axpy_into_view(alpha, &a_view, &b_view, beta, got.submat_mut(1.., 2..));
-            // Without the runtime-detected f32 kernel, GF(65521)'s
-            // whole-product hook declines to the scalar per-cell fallback;
-            // the other tested fields retain a whole-product route.
-            #[cfg(feature = "simd")]
-            let kernel = crate::simd::maybe_fp_small_f32().is_some();
-            #[cfg(not(feature = "simd"))]
-            let kernel = false;
-            let expected_route = if !kernel && P == 65_521 {
+            // GF(65521)'s whole-product route depends on which of its SIMD
+            // kernels runtime detection finds; the other tested fields
+            // always retain a whole-product route. Probe the kernel the
+            // dispatcher calls.
+            let expected_route = if P == 65_521 && !classical_kernel_accepts(&a_ref, &b_ref) {
                 GemmAxpyRoute::PerCell
             } else {
                 GemmAxpyRoute::WholeGemm
