@@ -1,7 +1,7 @@
 //! Child framing, prepared quality and timing windows.
 
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write};
 use std::time::Duration;
 pub use tuning_campaign_support::arm::{
     ArmRequest, ArmResult, PairPosition, ARM_REQUEST_SCHEMA, ARM_RESULT_SCHEMA,
@@ -59,13 +59,13 @@ pub fn read_request() -> Result<ArmRequest, String> {
     transport::read_guarded_case(sentinel.as_deref(), io::stdin().lock())
 }
 
-/// Writes the one canonical result line and flushes it.
+/// Writes the one canonical result line to `out` and flushes it.
 ///
 /// # Errors
 ///
 /// Returns an error when the result cannot be encoded or written.
-pub fn write_result(result: &ArmResult) -> Result<(), String> {
-    transport::write_result_line(io::stdout().lock(), result).map_err(|e| e.to_string())
+pub fn write_result(result: &ArmResult, out: &mut dyn Write) -> Result<(), String> {
+    transport::write_result_line(out, result).map_err(|e| e.to_string())
 }
 
 /// Wilson score interval at 95% for `successes` out of `trials`.

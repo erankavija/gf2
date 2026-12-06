@@ -645,15 +645,20 @@ impl ArmPolicy for BatchRoute {
 }
 
 /// Runs one steady-state cell of the batch decoder on `route`, writes the arm
-/// result, and writes untimed diagnostic lines to `diagnostics`.
+/// result to `out` and untimed diagnostic lines to `diagnostics`.
 ///
 /// # Errors
 ///
 /// Returns an error when the request, the bundle or the prepared quality is
 /// unusable, when a wave leaves `route`, or when a worker violates its
 /// placement or decodes other than the prepared per-frame error counts.
-pub fn run(arm_name: &str, route: BatchRoute, diagnostics: &mut dyn Write) -> Result<(), String> {
-    run_with_policy(arm_name, route, diagnostics)
+pub fn run(
+    arm_name: &str,
+    route: BatchRoute,
+    out: &mut dyn Write,
+    diagnostics: &mut dyn Write,
+) -> Result<(), String> {
+    run_with_policy(arm_name, route, out, diagnostics)
 }
 
 /// Runs the shared cell lifecycle with arm-specific construction and diagnostics.
@@ -664,6 +669,7 @@ pub fn run(arm_name: &str, route: BatchRoute, diagnostics: &mut dyn Write) -> Re
 pub fn run_with_policy(
     arm_name: &str,
     policy: impl ArmPolicy,
+    out: &mut dyn Write,
     diagnostics: &mut dyn Write,
 ) -> Result<(), String> {
     let request = arm::read_request()?;
@@ -783,7 +789,7 @@ pub fn run_with_policy(
         conversion: Some(cell.conversion),
         quality: Some(quality),
     };
-    arm::write_result(&result)
+    arm::write_result(&result, out)
 }
 
 #[cfg(test)]

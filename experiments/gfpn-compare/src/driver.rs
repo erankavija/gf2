@@ -1338,8 +1338,8 @@ fn reusable<'a>(
     })
 }
 
-fn check_worker(args: &[String]) -> Result<()> {
-    let [id, fixture, out, rest @ ..] = args else {
+fn check_worker(args: &[String], out: &mut dyn Write) -> Result<()> {
+    let [id, fixture, out_dir, rest @ ..] = args else {
         return Err("invalid check arguments".into());
     };
     let cell = find_cell(id).ok_or("unknown check cell")?;
@@ -1351,10 +1351,10 @@ fn check_worker(args: &[String]) -> Result<()> {
     let result = Check::from_validation(check::validate(
         cell,
         Path::new(fixture),
-        Path::new(out),
+        Path::new(out_dir),
         expected,
     ));
-    serde_json::to_writer(std::io::stdout().lock(), &result)?;
+    serde_json::to_writer(out, &result)?;
     Ok(())
 }
 
@@ -1496,7 +1496,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     let started = Instant::now();
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "__check") {
-        return check_worker(&args[1..]);
+        return check_worker(&args[1..], out);
     }
     if args.first().is_some_and(|arg| arg == "minimum") {
         return minimum::main(&args[1..], out);

@@ -87,7 +87,7 @@ fn run() -> Result<(), String> {
         conversion: Some(cell.conversion),
         quality: Some(quality),
     };
-    arm::write_result(&result)
+    arm::write_result(&result, &mut std::io::stdout().lock())
 }
 
 fn main() -> ExitCode {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -51,11 +51,11 @@ fn number(args: &Arguments, key: &str) -> Result<Option<u64>> {
         .transpose()
 }
 
-/// Runs the fixture CLI. `--list` prints workload identifiers; `--list-json`
+/// Runs the fixture CLI, writing to `out`. `--list` writes workload identifiers; `--list-json`
 /// exports the grid, fields, input shapes, output contracts and budgets.
 /// Otherwise requires `--cell ID --out DIR` and writes a seeded fixture.
 /// Returns CLI, certification or IO errors.
-pub fn fixture_main() -> Result<()> {
+pub fn fixture_main(mut out: &mut dyn Write) -> Result<()> {
     let args = arguments(&[
         "--list",
         "--list-json",
@@ -64,8 +64,6 @@ pub fn fixture_main() -> Result<()> {
         "--cell",
         "--out",
     ])?;
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
     if args.contains_key("--list")
         || args.contains_key("--list-json")
         || args.contains_key("--list-markdown")
@@ -112,10 +110,10 @@ pub fn fixture_main() -> Result<()> {
 
 /// Runs the gf2 arm CLI, returning argument, fixture or execution errors.
 /// Requires `--cell ID --fixture DIR --out DIR`; accepts positive `--workers N`
-/// and `--min-sample-ms MS` (default zero). Prints exactly one timing JSON line.
+/// and `--min-sample-ms MS` (default zero). Writes exactly one timing JSON line to `out`.
 /// `--carrier tower` selects the alternative carrier for the degree-six cell.
 /// `--rref-with-transform` times the transform form for a dense RREF cell.
-pub fn gf2_arm_main() -> Result<()> {
+pub fn gf2_arm_main(mut out: &mut dyn Write) -> Result<()> {
     let args = arguments(&[
         "--cell",
         "--fixture",
@@ -148,8 +146,6 @@ pub fn gf2_arm_main() -> Result<()> {
         carrier,
         rref_mode,
     )?;
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
     serde_json::to_writer(&mut out, &timing)?;
     writeln!(out)?;
     Ok(())

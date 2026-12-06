@@ -278,16 +278,17 @@ impl ArmPolicy for TunedProfile {
 }
 
 /// Runs the production decoder arm under [`ENVELOPE`], with QC structure
-/// attached outside timing, writing diagnostic lines to `diagnostics`.
+/// attached outside timing, writing the arm result to `out` and diagnostic
+/// lines to `diagnostics`.
 ///
 /// # Errors
 /// Returns envelope installation or shared arm errors, an error when the
 /// waves of a batch decode on several routes, which the stage probe refuses,
 /// and an error when the NR corpus matrix differs from NR BG1 Z=384 or a
 /// worker decodes other than the route the envelope selects.
-pub fn run(diagnostics: &mut dyn Write) -> Result<(), String> {
+pub fn run(out: &mut dyn Write, diagnostics: &mut dyn Write) -> Result<(), String> {
     let envelope = install_envelope(ENVELOPE)?;
-    run_with_policy(ARM, TunedProfile { arm: ARM, envelope }, diagnostics)
+    run_with_policy(ARM, TunedProfile { arm: ARM, envelope }, out, diagnostics)
 }
 
 /// Runs the candidate arm: the production decoder under
@@ -295,7 +296,7 @@ pub fn run(diagnostics: &mut dyn Write) -> Result<(), String> {
 ///
 /// # Errors
 /// As [`run`].
-pub fn run_candidate(diagnostics: &mut dyn Write) -> Result<(), String> {
+pub fn run_candidate(out: &mut dyn Write, diagnostics: &mut dyn Write) -> Result<(), String> {
     let envelope = install_envelope(CANDIDATE_ENVELOPE)?;
     run_with_policy(
         CANDIDATE_ARM,
@@ -303,6 +304,7 @@ pub fn run_candidate(diagnostics: &mut dyn Write) -> Result<(), String> {
             arm: CANDIDATE_ARM,
             envelope,
         },
+        out,
         diagnostics,
     )
 }
