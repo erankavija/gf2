@@ -31,6 +31,7 @@ fn bench_config() -> SimulationConfig {
         checkpoint_dir: None,
         tracing_log_path: None,
         heartbeat_every_frames: None,
+        interrupt: Default::default(),
     }
 }
 

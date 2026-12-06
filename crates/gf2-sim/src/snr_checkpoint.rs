@@ -8,8 +8,7 @@ use crate::EsN0Db;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -255,6 +254,7 @@ fn hash_run_config(
         tracing_log_path: _,
         diagnostic_dump_dir: _,
         inject_gpu_oom_modulus,
+        interrupt: _,
     } = config;
     let (seed, parallelism) = hybrid.unwrap_or((*seed, *parallelism));
     hasher.update(&seed.to_le_bytes());
@@ -498,55 +498,6 @@ impl CheckpointReader {
     }
 }
 
-/// Process-wide SIGINT interrupt flag, lazily installing the `ctrlc`
-/// handler on first access.
-static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-
-/// Returns the process-wide interrupt flag, installing the `ctrlc` handler on
-/// first call.
-///
-/// A failure to install the handler is ignored; the runner then never
-/// observes a signal.
-fn interrupted_flag() -> &'static Arc<AtomicBool> {
-    INTERRUPTED.get_or_init(|| {
-        let flag = Arc::new(AtomicBool::new(false));
-        let f2 = flag.clone();
-        let _ = ctrlc::set_handler(move || {
-            f2.store(true, Ordering::SeqCst);
-        });
-        flag
-    })
-}
-
-/// Clears the interrupt flag. Call at the start of a campaign so a prior
-/// request does not carry over.
-pub fn clear_interrupt() {
-    interrupted_flag().store(false, Ordering::SeqCst);
-}
-
-/// Returns `true` if SIGINT or [`request_interrupt`] set the flag since the
-/// last [`clear_interrupt`].
-#[must_use]
-pub fn is_interrupted() -> bool {
-    interrupted_flag().load(Ordering::SeqCst)
-}
-
-/// Requests a graceful interrupt, with the effect of SIGINT.
-///
-/// [`run_snr_point_checkpointed`] and [`run_sweep_checkpointed`] observe the
-/// request at the next chunk boundary, after the chunk's checkpoint is
-/// flushed, and return with `interrupted = true`. Pair with
-/// [`clear_interrupt`] before a subsequent run.
-pub fn request_interrupt() {
-    interrupted_flag().store(true, Ordering::SeqCst);
-}
-
-/// Test-only hook to set the interrupt flag without delivering a real signal.
-#[cfg(test)]
-pub(crate) fn set_interrupted_for_test() {
-    request_interrupt();
-}
-
 /// CPU counterpart of
 /// [`Scheduler::drain_for_checkpoint`](crate::Scheduler::drain_for_checkpoint);
 /// a no-op.
@@ -584,7 +535,7 @@ pub struct CheckpointedRun {
 /// [`StopRule`](crate::parallel::StopRule), at the same boundaries as
 /// [`Pipeline::run`] and, without a heartbeat, as
 /// [`run_snr_point`](crate::parallel::run_snr_point). It writes a [`CheckpointV3`] at each configured heartbeat,
-/// at completion, and when [`is_interrupted`] stops the run after new progress.
+/// at completion, and when [`PipelineConfig::interrupt`] stops the run after new progress.
 /// Each checkpoint records the counters and cumulative per-worker frame counts.
 ///
 /// With `resume = Some(ckpt)` the runner continues from
@@ -744,7 +695,7 @@ pub(crate) fn run_checkpointed_chunks<E: From<std::io::Error>>(
             }
             Ok(())
         },
-        is_interrupted,
+        || config.interrupt.load(Ordering::SeqCst),
     )?;
     if run.interrupted && !heartbeat && run.counters.frames > initial.frames {
         flush(&run.counters, worker_frames, false)?;
@@ -807,6 +758,7 @@ pub struct SweepRun {
 ///     strict_gpu: false,
 ///     diagnostic_dump_dir: None,
 ///     inject_gpu_oom_modulus: None,
+///     interrupt: Default::default(),
 /// };
 /// let h = config_hash(&config);
 /// let writer = CheckpointWriter::new("/tmp/sweep").unwrap();
@@ -985,18 +937,6 @@ mod tests {
     use rand::Rng as _;
     use std::num::NonZeroUsize;
 
-    /// Serializes tests that touch the process-wide interrupt flag: `cargo
-    /// test` runs a crate's unit tests multi-threaded in one process.
-    static INTERRUPT_FLAG_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn interrupt_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        let guard = INTERRUPT_FLAG_GUARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        clear_interrupt();
-        guard
-    }
-
     fn test_config(parallelism: usize) -> PipelineConfig {
         PipelineConfig {
             seed: 0xC0FFEE,
@@ -1011,6 +951,7 @@ mod tests {
             strict_gpu: false,
             diagnostic_dump_dir: None,
             inject_gpu_oom_modulus: None,
+            interrupt: Default::default(),
         }
     }
 
@@ -1325,7 +1266,6 @@ mod tests {
 
     #[test]
     fn frame_error_keeps_last_complete_heartbeat() {
-        let _guard = interrupt_test_lock();
         let cfg = test_config(2);
         let hash = config_hash(&cfg);
         let dir = tempdir();
@@ -1357,13 +1297,11 @@ mod tests {
 
     #[test]
     fn test_checkpointed_resume_byte_identical_smoke() {
-        let _guard = interrupt_test_lock();
         let cfg = test_config(2);
         let h = config_hash(&cfg);
 
         let dir_ref = tempdir();
         let w_ref = CheckpointWriter::new(dir_ref.path()).unwrap();
-        clear_interrupt();
         let reference = run_snr_point_checkpointed(
             &cfg,
             0,
@@ -1384,7 +1322,6 @@ mod tests {
             max_frames: 7, // first chunk only
             ..cfg.clone()
         };
-        clear_interrupt();
         let partial = run_snr_point_checkpointed(
             &interrupt_cfg,
             0,
@@ -1424,7 +1361,6 @@ mod tests {
 
     #[test]
     fn test_checkpointed_run_stops_where_the_in_memory_runner_stops() {
-        let _guard = interrupt_test_lock();
         for heartbeat_every_frames in [0, 3] {
             let cfg = PipelineConfig {
                 target_errors: 5,
@@ -1435,7 +1371,6 @@ mod tests {
             let h = config_hash(&cfg);
             let dir = tempdir();
             let writer = CheckpointWriter::new(dir.path()).unwrap();
-            clear_interrupt();
             let checkpointed = run_snr_point_checkpointed(
                 &cfg,
                 0,
@@ -1468,7 +1403,6 @@ mod tests {
 
     #[test]
     fn test_worker_states_record_authoritative_chunked_distribution() {
-        let _guard = interrupt_test_lock();
         // For 14 frames as chunks 0..7 then 7..14 with 2 workers, the per-chunk
         // striding restarts at each chunk's `start`:
         //   chunk 0..7  : worker0 = {0,2,4,6}   = 4, worker1 = {1,3,5}    = 3
@@ -1484,7 +1418,6 @@ mod tests {
         let h = config_hash(&cfg);
         let dir = tempdir();
         let writer = CheckpointWriter::new(dir.path()).unwrap();
-        clear_interrupt();
         let run = run_snr_point_checkpointed(
             &cfg,
             0,
@@ -1554,12 +1487,11 @@ mod tests {
 
     #[test]
     fn test_sigint_before_run_stops_immediately() {
-        let _guard = interrupt_test_lock();
         let cfg = test_config(2);
         let h = config_hash(&cfg);
         let dir = tempdir();
         let writer = CheckpointWriter::new(dir.path()).unwrap();
-        set_interrupted_for_test();
+        cfg.interrupt.store(true, Ordering::SeqCst);
         let run = run_snr_point_checkpointed(
             &cfg,
             0,
@@ -1575,23 +1507,21 @@ mod tests {
         assert!(run.interrupted);
         assert!(!run.completed);
         assert_eq!(run.counters.frames, 0);
-        clear_interrupt();
     }
 
     #[test]
     fn test_sigint_mid_run_flushes_resumable_checkpoint() {
-        let _guard = interrupt_test_lock();
-        clear_interrupt();
         let cfg = test_config(1); // single worker, heartbeat = 7, max = 40
         let h = config_hash(&cfg);
         let dir = tempdir();
         let writer = CheckpointWriter::new(dir.path()).unwrap();
 
         let trip_at = 6usize; // last frame of the first 7-frame chunk (0..7)
+        let interrupt = std::sync::Arc::clone(&cfg.interrupt);
         let frame = move |g: usize, ctx: &mut WorkerCtx, s: &mut ()| {
             let out = synth_frame(g, ctx, s);
             if g == trip_at {
-                set_interrupted_for_test();
+                interrupt.store(true, Ordering::SeqCst);
             }
             out
         };
@@ -1608,7 +1538,6 @@ mod tests {
             |_, _| {},
         )
         .unwrap();
-        clear_interrupt();
 
         assert!(run.interrupted, "the mid-run SIGINT must stop the run");
         assert!(!run.completed);
@@ -1621,6 +1550,63 @@ mod tests {
         assert_eq!(loaded.frames_completed, 7);
         assert!(!loaded.completed);
         assert_eq!(loaded.worker_states[0].frames_in_worker, 7);
+    }
+
+    /// Two concurrent campaigns: interrupting one leaves the other running.
+    /// The second campaign waits at its first heartbeat until the first has
+    /// stopped, so it reads its token after the first token is set.
+    #[test]
+    fn test_concurrent_campaigns_are_interrupted_independently() {
+        let stopped = test_config(1);
+        let running = test_config(1);
+        let h = config_hash(&stopped);
+        let (dir_a, dir_b) = (tempdir(), tempdir());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                let writer = CheckpointWriter::new(dir_a.path()).unwrap();
+                let run = run_snr_point_checkpointed(
+                    &stopped,
+                    0,
+                    EsN0Db(6.25),
+                    &writer,
+                    &h,
+                    None,
+                    || (),
+                    synth_frame,
+                    |_, _| stopped.interrupt.store(true, Ordering::SeqCst),
+                )
+                .unwrap();
+                tx.send(()).unwrap();
+                run
+            });
+            let (running, h, dir_b) = (&running, &h, &dir_b);
+            let b = scope.spawn(move || {
+                let writer = CheckpointWriter::new(dir_b.path()).unwrap();
+                let mut first = true;
+                run_snr_point_checkpointed(
+                    running,
+                    0,
+                    EsN0Db(6.25),
+                    &writer,
+                    h,
+                    None,
+                    || (),
+                    synth_frame,
+                    |_, _| {
+                        if std::mem::take(&mut first) {
+                            rx.recv().unwrap();
+                        }
+                    },
+                )
+                .unwrap()
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert!(a.interrupted && !a.completed);
+        assert_eq!(a.counters.frames, stopped.heartbeat_every_frames);
+        assert!(b.completed && !b.interrupted);
+        assert_eq!(b.counters.frames, running.max_frames);
     }
 
     fn tempdir() -> gf2_core::test_scratch::Scratch {

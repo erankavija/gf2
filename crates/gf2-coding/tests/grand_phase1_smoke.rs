@@ -122,6 +122,7 @@ fn test_fig3_ldpc_simulation_runner() {
         checkpoint_dir: None,
         tracing_log_path: None,
         heartbeat_every_frames: None,
+        interrupt: Default::default(),
     };
 
     let results = SimulationRunner::run_coded_iterative(&encoder, &mut decoder, &channel, &config);

@@ -1493,6 +1493,7 @@ mod tests {
             strict_gpu: false,
             diagnostic_dump_dir: None,
             inject_gpu_oom_modulus: None,
+            interrupt: Default::default(),
         }
     }
 

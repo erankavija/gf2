@@ -5,8 +5,8 @@ use std::num::NonZeroUsize;
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::CodeRate;
 use gf2_sim::presets::{dvb_t2, nr_5g};
-use gf2_sim::snr_checkpoint::{clear_interrupt, request_interrupt};
 use gf2_sim::{Pipeline, Scheduler, SimulationResults};
+use std::sync::atomic::Ordering;
 
 #[path = "../examples/dvb_t2_quickstart.rs"]
 mod dvb_t2_quickstart;
@@ -108,16 +108,17 @@ fn checkpointed_preset_sweep_stops_at_the_same_boundary() -> Result<(), Box<dyn 
     assert!(!checkpointed.interrupted);
     assert_eq!(ordinary, checkpointed.results);
 
+    let interrupt = std::sync::Arc::clone(&pipeline.config().interrupt);
     let partial = Scheduler::from_pipeline(&pipeline).run_sweep_checkpointed(
         &pipeline,
         false,
         &|point, frame| {
             if (point, frame) == (1, 0) {
-                request_interrupt();
+                interrupt.store(true, Ordering::SeqCst);
             }
         },
     );
-    clear_interrupt();
+    interrupt.store(false, Ordering::SeqCst);
     let partial = partial?;
     assert!(partial.interrupted);
     assert_eq!(partial.results.per_point[1].frames, 1);

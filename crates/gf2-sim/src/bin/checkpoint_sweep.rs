@@ -9,14 +9,16 @@
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
 use gf2_sim::checkpoint::WritePhase;
 use gf2_sim::parallel::{FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
-    is_interrupted, kernel_config_hash, run_sweep_checkpointed, CheckpointV3, CheckpointWriter,
-    SweepError, WorkerState, SCHEMA_VERSION,
+    kernel_config_hash, run_sweep_checkpointed, CheckpointV3, CheckpointWriter, SweepError,
+    WorkerState, SCHEMA_VERSION,
 };
 use gf2_sim::EsN0Db;
 use gf2_sim::PipelineConfig;
@@ -178,6 +180,7 @@ fn build_config(args: &Args) -> PipelineConfig {
         strict_gpu: false,
         diagnostic_dump_dir: None,
         inject_gpu_oom_modulus: None,
+        interrupt: Default::default(),
     }
 }
 
@@ -224,7 +227,7 @@ fn point_marker(
 
 /// Per-heartbeat callback: the `HEARTBEAT_<snr>_<frames>` line follows each
 /// within-point checkpoint write.
-fn heartbeat_marker(block_at_first: bool) -> impl FnMut(usize, u64) {
+fn heartbeat_marker(block_at_first: bool, interrupt: &AtomicBool) -> impl FnMut(usize, u64) + '_ {
     use std::io::Write as _;
     let mut first = true;
     move |snr, frames| {
@@ -232,7 +235,7 @@ fn heartbeat_marker(block_at_first: bool) -> impl FnMut(usize, u64) {
         let _ = std::io::stdout().flush();
         if block_at_first && first {
             first = false;
-            while !is_interrupted() {
+            while !interrupt.load(Ordering::SeqCst) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
@@ -266,7 +269,7 @@ fn run(
                 )
             },
             point_marker(delay),
-            heartbeat_marker(args.block_at_first_heartbeat),
+            heartbeat_marker(args.block_at_first_heartbeat, &config.interrupt),
         )?,
         Channel::Rayleigh => run_sweep_checkpointed(
             config,
@@ -285,7 +288,7 @@ fn run(
                 )
             },
             point_marker(delay),
-            heartbeat_marker(args.block_at_first_heartbeat),
+            heartbeat_marker(args.block_at_first_heartbeat, &config.interrupt),
         )?,
         Channel::Rician => run_sweep_checkpointed(
             config,
@@ -304,7 +307,7 @@ fn run(
                 )
             },
             point_marker(delay),
-            heartbeat_marker(args.block_at_first_heartbeat),
+            heartbeat_marker(args.block_at_first_heartbeat, &config.interrupt),
         )?,
     };
     Ok(sweep.interrupted)
@@ -428,6 +431,11 @@ fn main() -> ExitCode {
     };
 
     let config = build_config(&args);
+    let interrupt = Arc::clone(&config.interrupt);
+    if let Err(e) = ctrlc::set_handler(move || interrupt.store(true, Ordering::SeqCst)) {
+        eprintln!("error: cannot install the SIGINT handler: {e}");
+        return ExitCode::FAILURE;
+    }
     let writer = match CheckpointWriter::new(&args.checkpoint_dir) {
         Ok(w) => w,
         Err(e) => {

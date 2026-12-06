@@ -1,7 +1,7 @@
 //! Hybrid CPU+GPU checkpoint/resume parity: a sweep interrupted while GPU
 //! batches are active drains, flushes a checkpoint, and resumes with `fer`,
 //! `frames`, `errors` and `mean_iters` byte-identical to an uninterrupted
-//! hybrid run. The interrupt is `request_interrupt`, raised from the
+//! hybrid run. The interrupt is the pipeline's interrupt token, set from the
 //! `Scheduler::run_sweep_checkpointed` frame observer at a fixed
 //! `(snr_idx, global_frame)`. Every test skips when no HIP device is present.
 
@@ -9,6 +9,8 @@
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
@@ -17,9 +19,7 @@ use gf2_coding::CodeRate;
 
 use gf2_sim::executor::SnrPointResult;
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
-use gf2_sim::snr_checkpoint::{
-    clear_interrupt, pipeline_config_hash, request_interrupt, CheckpointReader,
-};
+use gf2_sim::snr_checkpoint::{pipeline_config_hash, CheckpointReader};
 use gf2_sim::{Pipeline, Scheduler};
 
 mod common;
@@ -27,9 +27,6 @@ use common::assert_four_columns_byte_identical;
 use common::snr_point_to_counters as to_counters;
 
 const SEED: u64 = 0x571C_11C4;
-
-/// Serializes tests that touch the process-wide checkpoint interrupt flag.
-static RESUME_PARITY_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn gpu_present() -> bool {
     gf2_kernels_hip::host::device_mem_info().is_ok()
@@ -157,16 +154,12 @@ fn record_ber(p: &SnrPointResult, label: &str) {
 }
 
 fn assert_hybrid_resume_parity(cfg: ResumeConfig) {
-    let _guard = RESUME_PARITY_GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_interrupt();
-
     let label = cfg.label();
     let dir = tempdir();
 
     let pipeline = cfg.build_pipeline(Some(dir.path().to_path_buf()));
     let scheduler = Scheduler::from_pipeline(&pipeline);
+    let interrupt = Arc::clone(&pipeline.config().interrupt);
     assert!(
         scheduler.gpu_active(),
         "{label}: hybrid resume parity requires an active GPU stream pool"
@@ -175,7 +168,7 @@ fn assert_hybrid_resume_parity(cfg: ResumeConfig) {
     let interrupted = scheduler
         .run_sweep_checkpointed(&pipeline, false, &|snr_idx, g| {
             if snr_idx == trip_snr && g == trip_frame {
-                request_interrupt();
+                interrupt.store(true, Ordering::SeqCst);
             }
         })
         .expect("interrupted hybrid sweep");
@@ -227,7 +220,7 @@ fn assert_hybrid_resume_parity(cfg: ResumeConfig) {
         );
     }
 
-    clear_interrupt();
+    interrupt.store(false, Ordering::SeqCst);
     let resumed = pipeline
         .run_checkpointed(true)
         .expect("resumed hybrid sweep");
@@ -278,10 +271,6 @@ fn hybrid_drain_resume_smoke() {
         eprintln!("skipping hybrid_drain_resume_smoke: no usable GPU");
         return;
     }
-    let _guard = RESUME_PARITY_GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_interrupt();
 
     let smoke = ResumeConfig {
         rate: CodeRate::Rate1_2,
@@ -300,6 +289,7 @@ fn hybrid_drain_resume_smoke() {
     let dir = tempdir();
     let pipeline = smoke.build_pipeline(Some(dir.to_path_buf()));
     let scheduler = Scheduler::from_pipeline(&pipeline);
+    let interrupt = Arc::clone(&pipeline.config().interrupt);
     assert!(
         scheduler.gpu_active(),
         "smoke requires an active GPU stream pool"
@@ -308,7 +298,7 @@ fn hybrid_drain_resume_smoke() {
     let interrupted = scheduler
         .run_sweep_checkpointed(&pipeline, false, &|snr_idx, g| {
             if (snr_idx, g) == smoke.interrupt_at {
-                request_interrupt();
+                interrupt.store(true, Ordering::SeqCst);
             }
         })
         .expect("interrupted hybrid sweep");
@@ -330,7 +320,7 @@ fn hybrid_drain_resume_smoke() {
         );
     }
 
-    clear_interrupt();
+    interrupt.store(false, Ordering::SeqCst);
     let resumed = pipeline.run_checkpointed(true).expect("resumed sweep");
     assert!(!resumed.interrupted);
     assert_eq!(resumed.results.per_point.len(), 2);
@@ -362,10 +352,6 @@ fn hybrid_partial_point_restore() {
         eprintln!("skipping hybrid_partial_point_restore: no usable GPU");
         return;
     }
-    let _guard = RESUME_PARITY_GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_interrupt();
 
     let restore_cfg = ResumeConfig {
         rate: CodeRate::Rate1_2,
@@ -382,6 +368,7 @@ fn hybrid_partial_point_restore() {
     let dir = tempdir();
     let pipeline = restore_cfg.build_pipeline(Some(dir.to_path_buf()));
     let scheduler = Scheduler::from_pipeline(&pipeline);
+    let interrupt = Arc::clone(&pipeline.config().interrupt);
     assert!(
         scheduler.gpu_active(),
         "partial restore test requires an active GPU stream pool"
@@ -391,7 +378,7 @@ fn hybrid_partial_point_restore() {
     let interrupted = scheduler
         .run_sweep_checkpointed(&pipeline, false, &|snr_idx, g| {
             if snr_idx == trip_snr && g == trip_frame {
-                request_interrupt();
+                interrupt.store(true, Ordering::SeqCst);
             }
         })
         .expect("interrupted hybrid sweep");
@@ -419,7 +406,7 @@ fn hybrid_partial_point_restore() {
         );
     }
 
-    clear_interrupt();
+    interrupt.store(false, Ordering::SeqCst);
     let frames_seen = std::sync::atomic::AtomicU64::new(0);
     let resumed_sweep = scheduler
         .run_sweep_checkpointed(&pipeline, true, &|_snr, _g| {
@@ -462,10 +449,6 @@ fn checkpointed_fallback_reproduces_uninterrupted_result_columns() {
         eprintln!("skipping checkpointed fallback parity: no usable GPU");
         return;
     }
-    let _guard = RESUME_PARITY_GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_interrupt();
     let cfg = ResumeConfig {
         rate: CodeRate::Rate1_2,
         modulation: DvbT2Modulation::Qam16,
@@ -487,16 +470,17 @@ fn checkpointed_fallback_reproduces_uninterrupted_result_columns() {
     };
     let pipeline = build(dir.path());
     let scheduler = Scheduler::from_pipeline(&pipeline);
+    let interrupt = Arc::clone(&pipeline.config().interrupt);
     assert!(scheduler.gpu_active());
     let partial = scheduler
         .run_sweep_checkpointed(&pipeline, false, &|snr, g| {
             if (snr, g) == cfg.interrupt_at {
-                request_interrupt();
+                interrupt.store(true, Ordering::SeqCst);
             }
         })
         .expect("injected batch falls back before the first checkpoint");
     assert!(partial.interrupted);
-    clear_interrupt();
+    interrupt.store(false, Ordering::SeqCst);
     let disk = CheckpointReader::new(dir.path(), pipeline_config_hash(&pipeline))
         .load(0)
         .unwrap()

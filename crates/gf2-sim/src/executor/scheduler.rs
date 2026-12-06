@@ -667,6 +667,7 @@ mod hybrid {
                     inject_gpu_oom_modulus: inject_oom_modulus,
                 },
                 tally: None,
+                interrupt: None,
             };
 
             // The uncheckpointed scheduler runs every batch (no SIGINT stop) and

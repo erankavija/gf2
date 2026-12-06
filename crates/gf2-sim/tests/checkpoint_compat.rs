@@ -7,7 +7,8 @@ use gf2_sim::EsN0Db;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 use gf2_coding::ldpc::{
     BatchRoute, DecodedWord, DecoderAlgorithm, DecoderConfig, LaneBackend, LdpcBatchDecoder,
@@ -21,8 +22,8 @@ use gf2_sim::batch::{LlrBatch, SymbolBatch};
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
 use gf2_sim::parallel::{worker_index_partition, FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
-    clear_interrupt, config_hash, request_interrupt, run_snr_point_checkpointed, CheckpointReader,
-    CheckpointV3, CheckpointWriter, CheckpointedRun,
+    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointV3, CheckpointWriter,
+    CheckpointedRun,
 };
 use gf2_sim::stage::Stage;
 use gf2_sim::stages::batch_decode::{BatchDecode, BatchDecodeScratch};
@@ -31,16 +32,6 @@ use gf2_sim::PipelineConfig;
 
 fn tempdir(tag: &str) -> gf2_core::test_scratch::Scratch {
     gf2_core::test_scratch::scratch(&format!("gf2sim-ckcompat-{tag}"))
-}
-
-/// Serialises the in-process runs of this binary: the interrupt flag is
-/// process-wide, so a request one test raises must not reach another's run.
-static INTERRUPT_MUTEX: Mutex<()> = Mutex::new(());
-
-fn interrupt_guard() -> MutexGuard<'static, ()> {
-    INTERRUPT_MUTEX
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
 }
 
 fn checkpoint_payload(bytes: &[u8]) -> serde_json::Result<CheckpointV3> {
@@ -72,6 +63,7 @@ fn cfg(parallelism: usize, max_frames: u64, heartbeat: u64) -> PipelineConfig {
         strict_gpu: false,
         diagnostic_dump_dir: None,
         inject_gpu_oom_modulus: None,
+        interrupt: Default::default(),
     }
 }
 
@@ -136,13 +128,11 @@ fn assert_resume_byte_identical<F>(tag: &str, parallelism: usize, frame: F)
 where
     F: Fn(usize, &mut WorkerCtx, &mut ()) -> FrameOutcome + Sync,
 {
-    let _guard = interrupt_guard();
     let full = cfg(parallelism, 40, 13);
     let h = config_hash(&full);
 
     let dir_ref = tempdir(&format!("{tag}-ref"));
     let w_ref = CheckpointWriter::new(dir_ref.path()).unwrap();
-    clear_interrupt();
     let reference = run_snr_point_checkpointed(
         &full,
         0,
@@ -160,7 +150,6 @@ where
 
     let dir = tempdir(&format!("{tag}-resume"));
     let writer = CheckpointWriter::new(dir.path()).unwrap();
-    clear_interrupt();
     let interrupted = run_snr_point_checkpointed(
         &full,
         0,
@@ -170,10 +159,10 @@ where
         None,
         || (),
         &frame,
-        |_, _| request_interrupt(),
+        |_, _| full.interrupt.store(true, Ordering::SeqCst),
     )
     .unwrap();
-    clear_interrupt();
+    full.interrupt.store(false, Ordering::SeqCst);
     assert!(
         interrupted.interrupted && !interrupted.completed,
         "[{tag}] the run must stop on the interrupt: {interrupted:?}"
@@ -359,8 +348,7 @@ fn batch_decode_frame<'a>(
 }
 
 /// Runs the batch-decoding campaign under `config` and returns the run with
-/// the frame indices of every decoded batch. The caller holds
-/// [`interrupt_guard`].
+/// the frame indices of every decoded batch.
 fn run_batch_campaign(
     case: &(DecodeSelectors, LaneBackend, BatchRoute),
     batch: usize,
@@ -441,18 +429,16 @@ fn assert_batch_decode_resume(batch_size: impl Fn(usize) -> usize) {
                     "[{tag}] route for {frames} frames"
                 );
             }
-            let _guard = interrupt_guard();
             let full = cfg(parallelism, BATCH_FRAMES, BATCH_HEARTBEAT);
 
             let dir = tempdir(&format!("{tag}-resume"));
-            clear_interrupt();
             let mut heartbeats = 0;
             let (interrupted, before) =
                 run_batch_campaign(&case, batch, &full, dir.path(), None, |_, _| {
                     heartbeats += 1;
-                    request_interrupt();
+                    full.interrupt.store(true, Ordering::SeqCst);
                 });
-            clear_interrupt();
+            full.interrupt.store(false, Ordering::SeqCst);
             assert!(
                 interrupted.interrupted && !interrupted.completed,
                 "[{tag}] the run must stop on the interrupt: {interrupted:?}"
@@ -540,9 +526,7 @@ fn test_v2_resume_nonzero_errors_present() {
     let c = cfg(2, 20, 7);
     let h = config_hash(&c);
     let dir = tempdir("nonzero");
-    let _guard = interrupt_guard();
     let w = CheckpointWriter::new(dir.path()).unwrap();
-    clear_interrupt();
     let run = run_snr_point_checkpointed(
         &c,
         0,
@@ -570,8 +554,6 @@ fn test_snr_checkpoint_uses_generic_envelope() {
     let dir = tempdir("generic-envelope");
     let writer = CheckpointWriter::new(dir.path()).unwrap();
     let ch = Awgn::new(EsN0Db(0.0), 1);
-    let _guard = interrupt_guard();
-    clear_interrupt();
     run_snr_point_checkpointed(
         &c,
         0,

@@ -67,7 +67,10 @@ impl Drop for CampaignChild {
     }
 }
 
-fn assert_sigint_drains_admitted_points(curve: &str, parallel: bool, checkpoint: bool, late: bool) {
+/// SIGINT after `ready` rows exist stops the campaign at a point boundary:
+/// every persisted row and checkpoint is a finished point, and the sweep ends
+/// before its last point.
+fn assert_sigint_finishes_points(curve: &str, parallel: bool, checkpoint: bool, ready: usize) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     let frames = if curve == LDPC { 20_000 } else { 12 };
@@ -82,38 +85,23 @@ fn assert_sigint_drains_admitted_points(curve: &str, parallel: bool, checkpoint:
         frames,
     );
     let csv = path.join("results/sample.csv");
-    let admission_log = path.join("admissions");
     let mut child = CampaignChild(
         command(path, parallel)
-            .env("GF2_SIM_POINT_LOG", &admission_log)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
     );
-    let target_admissions = if parallel { 2 } else { 1 };
-    loop {
-        let log = fs::read_to_string(&admission_log).unwrap_or_default();
-        let admissions = log
-            .lines()
-            .filter(|line| line.starts_with("admitted "))
-            .count();
-        let completed = fs::read_to_string(&csv)
-            .map(|contents| contents.lines().skip(1).count())
-            .unwrap_or_default();
-        let ready = if late {
-            completed >= 2
-        } else {
-            admissions >= target_admissions
-        };
-        if ready {
-            break;
-        }
+    let mut completed = 0;
+    while completed < ready {
         assert!(
             child.0.try_wait().unwrap().is_none(),
-            "child exited before SIGINT readiness (admitted {admissions}, completed {completed})"
+            "child exited before SIGINT readiness (completed {completed})"
         );
         sleep(Duration::from_millis(1));
+        completed = fs::read_to_string(&csv)
+            .map(|contents| contents.lines().skip(1).count())
+            .unwrap_or_default();
     }
     assert!(Command::new("kill")
         .arg("-INT")
@@ -121,36 +109,12 @@ fn assert_sigint_drains_admitted_points(curve: &str, parallel: bool, checkpoint:
         .status()
         .unwrap()
         .success());
-
-    // Wait until the handler has recorded SIGINT at the admission gate.
-    while child.0.try_wait().unwrap().is_none()
-        && !fs::read_to_string(&admission_log)
-            .unwrap()
-            .contains("interrupt\n")
-    {
-        sleep(Duration::from_millis(1));
-    }
     let status = child.0.wait().unwrap();
     assert_eq!(
         status.code(),
         Some(1),
-        "parallel={parallel}, checkpoint={checkpoint}, late={late}: {status}"
+        "parallel={parallel}, checkpoint={checkpoint}, ready={ready}: {status}"
     );
-    let log = fs::read_to_string(&admission_log).unwrap();
-    let (before, after) = log
-        .split_once("interrupt\n")
-        .expect("child exited without an interrupt receipt");
-    assert!(after.is_empty(), "admission after SIGINT: {after}");
-    let admitted: BTreeSet<_> = before
-        .lines()
-        .map(|line| line.strip_prefix("admitted ").unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        admitted.len(),
-        before.lines().count(),
-        "duplicate admission"
-    );
-    assert!((1..=POINTS + 1).contains(&admitted.len()));
 
     let csv = fs::read_to_string(&csv).unwrap();
     let mut finished = BTreeSet::new();
@@ -159,10 +123,7 @@ fn assert_sigint_drains_admitted_points(curve: &str, parallel: bool, checkpoint:
         assert_eq!(point.num_frames, frames);
         assert!(finished.insert(format!("{:.6}", point.eb_n0_db)));
     }
-    assert_eq!(finished, admitted);
-    if late {
-        assert!(finished.len() >= 2);
-    }
+    assert!((ready..POINTS).contains(&finished.len()));
     let ck_dir = path.join("checkpoints/sample");
     assert_eq!(ck_dir.exists(), checkpoint);
     if checkpoint {
@@ -190,14 +151,14 @@ fn sigint_finishes_inflight_points() {
         (PRODUCT, true),
     ] {
         for checkpoint in [false, true] {
-            assert_sigint_drains_admitted_points(curve, parallel, checkpoint, false);
+            assert_sigint_finishes_points(curve, parallel, checkpoint, 1);
         }
     }
 }
 
 #[test]
 fn sigint_after_two_sequential_points_finish() {
-    assert_sigint_drains_admitted_points(LDPC, false, false, true);
+    assert_sigint_finishes_points(LDPC, false, false, 2);
 }
 
 #[test]

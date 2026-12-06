@@ -16,13 +16,12 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 #[cfg(feature = "sim-observability")]
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
-
-#[cfg(feature = "sim-observability")]
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "sim-observability")]
 use rand_chacha::ChaCha20Rng;
@@ -32,65 +31,9 @@ use rand_chacha::ChaCha20Rng;
 static JSONL_WRITE_LOCK: Mutex<()> = Mutex::new(());
 use std::time::{Duration, Instant};
 
-/// The `ctrlc` handler sets this flag on SIGINT. SIGTERM ends the process
-/// without requesting a checkpoint.
 #[cfg(feature = "sim-observability")]
-static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-
-#[cfg(feature = "sim-observability")]
-static FINISH_CURRENT_POINTS: AtomicBool = AtomicBool::new(false);
-
-#[cfg(feature = "sim-observability")]
-static POINT_ADMISSION_LOG: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
-
-/// The process-wide interrupt flag; the first call registers the `ctrlc` handler.
-#[cfg(feature = "sim-observability")]
-fn interrupted_flag() -> &'static Arc<AtomicBool> {
-    INTERRUPTED.get_or_init(|| {
-        let flag = Arc::new(AtomicBool::new(false));
-        let f2 = flag.clone();
-        // Ignore errors — if ctrlc::set_handler fails (e.g. in a test that
-        // already registered a handler) we continue without graceful flush.
-        let _ = ctrlc::set_handler(move || {
-            use std::io::Write;
-
-            let mut log = POINT_ADMISSION_LOG.get().map(|log| log.lock().unwrap());
-            if let Some(log) = &mut log {
-                let _ = writeln!(log, "interrupt");
-            }
-            f2.store(true, Ordering::SeqCst);
-        });
-        flag
-    })
-}
-
-/// Independent campaigns clear prior interrupts. The CLI retains SIGINT across its curves.
-#[cfg(feature = "sim-observability")]
-fn clear_interrupt() {
-    if !FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
-        interrupted_flag().store(false, Ordering::SeqCst);
-    }
-}
-
-#[cfg(feature = "sim-observability")]
-fn is_interrupted() -> bool {
-    interrupted_flag().load(Ordering::SeqCst)
-}
-
-#[cfg(feature = "sim-observability")]
-fn is_interrupted_at_admission(eb_n0_db: EbN0Db) -> bool {
-    use std::io::Write;
-
-    let Some(log) = POINT_ADMISSION_LOG.get() else {
-        return is_interrupted();
-    };
-    // The flag check and its log entry share an ordering with the handler.
-    let mut log = log.lock().unwrap();
-    let interrupted = is_interrupted();
-    if !interrupted {
-        let _ = writeln!(log, "admitted {eb_n0_db:.6}");
-    }
-    interrupted
+fn is_interrupted(config: &SimulationConfig) -> bool {
+    config.interrupt.load(Ordering::SeqCst)
 }
 
 #[cfg(feature = "sim-observability")]
@@ -624,6 +567,18 @@ pub struct SimulationConfig {
     /// checkpoint holding the RNG word position, from which an interrupted SNR
     /// point resumes. The uncoded and parallel runners ignore it.
     pub heartbeat_every_frames: Option<usize>,
+
+    /// Caller-owned interrupt request (`sim-observability` feature).
+    ///
+    /// The runners read it at each SNR point boundary: once it is `true`, no
+    /// further point starts and the process exits with status 1 after the
+    /// in-flight points finish. A sequential coded runner with a set
+    /// [`heartbeat_every_frames`](Self::heartbeat_every_frames) also reads it
+    /// between frames; it then writes a within-point checkpoint when
+    /// [`checkpoint_dir`](Self::checkpoint_dir) is set and exits at once.
+    /// The runners never clear it. A binary that handles SIGINT sets it from
+    /// its handler; the library installs no signal handler.
+    pub interrupt: Arc<AtomicBool>,
 }
 
 /// Default [`SimulationConfig::rng_seed`] of [`SimulationConfig::quick_test`].
@@ -660,6 +615,7 @@ impl SimulationConfig {
             checkpoint_dir: None,
             tracing_log_path: None,
             heartbeat_every_frames: None,
+            interrupt: Arc::default(),
         }
     }
 
@@ -675,6 +631,7 @@ impl SimulationConfig {
             checkpoint_dir: None,
             tracing_log_path: None,
             heartbeat_every_frames: None,
+            interrupt: Arc::default(),
         }
     }
 
@@ -937,9 +894,6 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
     #[cfg(feature = "sim-observability")]
     let _campaign_guard = start_campaign(&config_hash, None);
 
-    #[cfg(feature = "sim-observability")]
-    clear_interrupt();
-
     /// A multiple of every common `bits_per_symbol` (1, 2, 3, 4, 5, 6, 8, 10,
     /// 12, 15, 16).
     const UNCODED_MODEM_BATCH_BITS: usize = 960;
@@ -982,6 +936,8 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
 
     let mut results = Vec::with_capacity(config.eb_n0_points_db.len());
     for (snr_idx, &eb_n0_db) in config.eb_n0_points_db.iter().enumerate() {
+        #[cfg(feature = "sim-observability")]
+        stop_at_point_boundary(is_interrupted(config));
         #[cfg(feature = "sim-observability")]
         let ckpt_resume: Option<SnrCheckpoint> = config
             .checkpoint_dir
@@ -1100,7 +1056,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
 
         // Checked after the SNR-boundary checkpoint is on disk.
         #[cfg(feature = "sim-observability")]
-        if is_interrupted() {
+        if is_interrupted(config) {
             tracing::info!(
                 name: "campaign_interrupted",
                 event_type = "campaign_interrupted",
@@ -1130,25 +1086,6 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
 pub struct SimulationRunner;
 
 impl SimulationRunner {
-    /// Installs the process-wide SIGINT policy for a standalone campaign.
-    /// In-flight points finish and the process exits with status 1 at their
-    /// boundary. Call once before the first sweep to cover consecutive curves.
-    /// Library sweeps otherwise retain their within-point checkpoint handling.
-    /// `GF2_SIM_POINT_LOG`, when set, names a file for SNR admissions and SIGINT receipts.
-    #[cfg(feature = "sim-observability")]
-    pub fn finish_points_on_interrupt() {
-        if let Some(path) = std::env::var_os("GF2_SIM_POINT_LOG") {
-            match std::fs::File::create(path) {
-                Ok(file) => {
-                    let _ = POINT_ADMISSION_LOG.set(Mutex::new(file));
-                }
-                Err(e) => tracing::warn!(error = %e, "cannot open SNR admission log"),
-            }
-        }
-        FINISH_CURRENT_POINTS.store(true, Ordering::SeqCst);
-        interrupted_flag();
-    }
-
     /// Runs a coded simulation in configured SNR order. `simulate` receives
     /// the original point index, Eb/N0 and the shared base seed for each
     /// missing result. A stochastic callback derives its randomness from that
@@ -1156,8 +1093,8 @@ impl SimulationRunner {
     /// count-derived rates and decoder averages, as in
     /// [`SimulationResult::from_coded_counts`]. A CSV row is complete at
     /// either stopping limit. Completed checkpoints take precedence over CSV.
-    /// With `sim-observability`, SIGINT finishes the in-flight point and
-    /// exits the process with status 1.
+    /// With `sim-observability`, a set [`SimulationConfig::interrupt`]
+    /// finishes the in-flight point and exits the process with status 1.
     ///
     /// # Panics
     ///
@@ -1179,10 +1116,7 @@ impl SimulationRunner {
             })
         });
         #[cfg(feature = "sim-observability")]
-        let hash = {
-            clear_interrupt();
-            config.checkpoint_hash(Some(base_seed))
-        };
+        let hash = config.checkpoint_hash(Some(base_seed));
         #[cfg(feature = "sim-observability")]
         let _tracing_guard = setup_tracing_guard(config);
         #[cfg(feature = "sim-observability")]
@@ -1191,7 +1125,7 @@ impl SimulationRunner {
         for (index, &db) in config.eb_n0_points_db.iter().enumerate() {
             #[cfg(feature = "sim-observability")]
             {
-                stop_at_point_boundary(is_interrupted_at_admission(db));
+                stop_at_point_boundary(is_interrupted(config));
                 if let Some(saved) = completed_checkpoint(config, &hash, index) {
                     points.push(saved);
                     continue;
@@ -1210,7 +1144,7 @@ impl SimulationRunner {
             points.push(point);
         }
         #[cfg(feature = "sim-observability")]
-        stop_at_point_boundary(is_interrupted());
+        stop_at_point_boundary(is_interrupted(config));
         let results = SimulationResults { points };
         if let Some(path) = &config.output_path {
             results.write_to(path);
@@ -1241,8 +1175,8 @@ impl SimulationRunner {
     /// `config.max_frames` transmitted bits; `max_decoder_iterations` and
     /// `heartbeat_every_frames` are unused. With `sim-observability`, a
     /// checkpoint is written per completed SNR point, completed points are
-    /// skipped on resume, and SIGINT exits the process at the next
-    /// SNR boundary.
+    /// skipped on resume, and a set [`SimulationConfig::interrupt`] exits the
+    /// process at the next SNR boundary.
     ///
     /// Returns one [`SimulationResult`] per entry of `config.eb_n0_points_db`
     /// with `num_bits` and `num_bit_errors` populated; the frame counts stay 0.
@@ -1853,8 +1787,6 @@ where
     });
     let progress_path = config.output_path.as_ref().map(|p| progress_path_for(p));
 
-    #[cfg(feature = "sim-observability")]
-    clear_interrupt();
     let mut rng = StdRng::seed_from_u64(base_seed);
     let mut points = Vec::with_capacity(config.eb_n0_points_db.len());
 
@@ -1862,9 +1794,7 @@ where
         #[cfg(not(feature = "sim-observability"))]
         let _ = point_idx;
         #[cfg(feature = "sim-observability")]
-        if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
-            stop_at_point_boundary(is_interrupted_at_admission(eb_n0_db));
-        }
+        stop_at_point_boundary(is_interrupted(config));
         let cached = existing.get(&format!("{eb_n0_db:.6}"));
 
         // A completed checkpoint takes precedence over CSV-based resume.
@@ -1960,9 +1890,7 @@ where
     }
 
     #[cfg(feature = "sim-observability")]
-    if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
-        stop_at_point_boundary(is_interrupted());
-    }
+    stop_at_point_boundary(is_interrupted(config));
     let results = SimulationResults { points };
     if let Some(ref path) = config.output_path {
         results.write_to(path);
@@ -2021,7 +1949,7 @@ where
     acc.total_bit_errors = resume_bit_errors;
 
     while !acc.should_stop(config.min_errors, config.max_frames) {
-        if is_interrupted() && !FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
+        if config.heartbeat_every_frames.is_some() && is_interrupted(config) {
             if let Some(ref ckpt_dir) = config.checkpoint_dir {
                 let word_pos = rng.get_word_pos();
                 let ckpt = SnrCheckpoint {
@@ -2270,8 +2198,8 @@ impl SimulationRunner {
     /// point and completed points are skipped on resume;
     /// `heartbeat_every_frames` is unused, since the per-worker
     /// [`rand::rngs::StdRng`] has no stream seek
-    /// ([`SimulationRunner::run_coded_iterative`] resumes within a point). On
-    /// SIGINT, workers that have not started skip their point and
+    /// ([`SimulationRunner::run_coded_iterative`] resumes within a point). Once
+    /// [`SimulationConfig::interrupt`] is set, workers that have not started skip their point and
     /// the process exits non-zero once the running ones finish.
     ///
     /// Results are in the order of `config.eb_n0_points_db`.
@@ -2306,8 +2234,6 @@ impl SimulationRunner {
         let _tracing_guard = setup_tracing_guard(config);
         #[cfg(feature = "sim-observability")]
         let _campaign_guard = start_campaign(&config_hash, Some(base_seed));
-        #[cfg(feature = "sim-observability")]
-        clear_interrupt();
 
         // Rayon workers re-enter the current thread-local Dispatch.
         #[cfg(feature = "sim-observability")]
@@ -2347,7 +2273,7 @@ impl SimulationRunner {
             // Workers that have not started skip their point; the flag is
             // checked again after all workers return.
             #[cfg(feature = "sim-observability")]
-            if is_interrupted_at_admission(eb_n0_db) {
+            if is_interrupted(config) {
                 return;
             }
 
@@ -2420,9 +2346,7 @@ impl SimulationRunner {
         }
 
         #[cfg(feature = "sim-observability")]
-        if is_interrupted() {
-            std::process::exit(1);
-        }
+        stop_at_point_boundary(is_interrupted(config));
 
         let points = collector
             .into_inner()

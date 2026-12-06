@@ -21,6 +21,7 @@ fn run() -> Result<(), String> {
         checkpoint_dir: None,
         tracing_log_path: None,
         heartbeat_every_frames: None,
+        interrupt: Default::default(),
     };
 
     let qpsk_spec = ModemSpec::<f32>::gray_square_qam(4);

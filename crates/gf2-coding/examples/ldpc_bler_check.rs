@@ -23,6 +23,7 @@ fn main() {
         checkpoint_dir: None,
         tracing_log_path: None,
         heartbeat_every_frames: None,
+        interrupt: Default::default(),
     };
 
     let nms = SimulationRunner::run_coded_iterative(&rm_code, &mut decoder_nms, &channel, &config);

@@ -25,6 +25,7 @@ fn bpsk_config() -> SimulationConfig {
         checkpoint_dir: None,
         tracing_log_path: None,
         heartbeat_every_frames: None,
+        interrupt: Default::default(),
     }
 }
 
@@ -41,6 +42,7 @@ fn qam16_config() -> SimulationConfig {
         checkpoint_dir: None,
         tracing_log_path: None,
         heartbeat_every_frames: None,
+        interrupt: Default::default(),
     }
 }
 
@@ -316,6 +318,7 @@ fn test_analysis_capture_multi_snr_aggregation_matches_sum_of_single_point_sweep
         checkpoint_dir: None,
         tracing_log_path: None,
         heartbeat_every_frames: None,
+        interrupt: Default::default(),
     };
     const RNG_SEED: u64 = 0xAAAA_5555;
 
