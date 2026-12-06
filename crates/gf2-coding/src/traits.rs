@@ -1,9 +1,7 @@
-//! Traits for error-correcting codes: the canonical block-code surface in
-//! [`block`], generic over the symbol field and its storage; the bit-only
-//! `binary-code-v1` boundary in [`compat::binary_v1`], whose two traits are
-//! re-exported at this module's root; the decoder and streaming traits with
-//! [`DecoderResult`]; and runtime-erased handles ([`ErasedBlockCode`] and its
-//! capability-specific companions) over fully constructed static codes.
+//! Error-correcting code traits. [`block`] defines static capabilities generic
+//! over the symbol field and storage. [`ErasedBlockCode`] and its companion
+//! handles expose fully constructed codes at runtime. Decoder and streaming
+//! traits share [`DecoderResult`].
 
 use crate::error::CodeError;
 pub use crate::error::RepresentationId;
@@ -357,6 +355,42 @@ pub mod block {
         fn symbol_field_id(&self) -> FieldId {
             self.symbol_zero().field_id()
         }
+    }
+
+    pub(crate) fn validate_length(expected: usize, actual: usize) -> Result<(), CodeError> {
+        if actual != expected {
+            return Err(CodeError::BufferLengthMismatch { expected, actual });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_matrix_shape<F: FieldIdentity, M: SymbolMatrix<F>>(
+        out: &M,
+        expected_rows: usize,
+        expected_cols: usize,
+    ) -> Result<(), CodeError> {
+        let (actual_rows, actual_cols) = (out.rows(), out.cols());
+        if (actual_rows, actual_cols) != (expected_rows, expected_cols) {
+            return Err(CodeError::ShapeMismatch {
+                expected_rows,
+                expected_cols,
+                actual_rows,
+                actual_cols,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn copy_binary_matrix(
+        source: &BitMatrix,
+        out: &mut BitMatrix,
+    ) -> Result<(), CodeError> {
+        validate_matrix_shape(out, source.rows(), source.cols())?;
+        for row in 0..source.rows() {
+            out.row_words_mut(row)
+                .copy_from_slice(source.row_words(row));
+        }
+        Ok(())
     }
 
     /// Encodes canonical symbol sequences for a block code.
@@ -794,7 +828,6 @@ pub mod block {
     pub mod conformance {
         use super::*;
         use crate::error::RepresentationId;
-        use crate::traits::compat::binary_v1;
 
         /// Checks owning, reused and parallel batch results against `oracle` at
         /// batch lengths 0, 1, 63, 64 and 65, including changed inputs and atomic
@@ -1067,8 +1100,13 @@ pub mod block {
 
             let wrong_message = C::Symbols::zeroed(code.k() + 1, &code.symbol_zero());
             assert!(code.encode(&wrong_message).is_err());
+            assert!(code.encode_into(&wrong_message, &mut actual).is_err());
+            assert_eq!(actual, expected);
+
             let mut wrong_output = C::Symbols::zeroed(code.n() + 1, &code.symbol_zero());
+            let original = wrong_output.clone();
             assert!(code.encode_into(message, &mut wrong_output).is_err());
+            assert_eq!(wrong_output, original);
         }
 
         /// Asserts that the allocating and caller-buffer generator accessors
@@ -1173,23 +1211,6 @@ pub mod block {
                     );
                 }
             }
-        }
-
-        /// Asserts that the version-1 binary compatibility encoder writes the
-        /// bits the canonical encoder writes, at the same dimensions.
-        ///
-        /// # Panics
-        ///
-        /// Panics when the boundary and the canonical path disagree.
-        pub fn binary_v1_encoder_agrees<C>(code: &C, message: &BitVec)
-        where
-            C: BinaryBlockCode + BlockEncoder,
-        {
-            let canonical = code.encode(message).unwrap();
-            let v1 = binary_v1::BlockEncoder::encode(code, message);
-            assert_eq!(binary_v1::BlockEncoder::k(code), code.k());
-            assert_eq!(binary_v1::BlockEncoder::n(code), code.n());
-            assert_eq!(v1, canonical);
         }
 
         /// Returns the process-local identity of `C`'s symbol representation.
@@ -1942,149 +1963,6 @@ impl ErasedParityCheckMatrixAccess {
     /// Materializes and erases the canonical parity-check matrix.
     pub fn parity_check_matrix(&self) -> Result<ErasedMatrix, CodeError> {
         self.inner.parity_check_matrix_erased()
-    }
-}
-
-/// The versioned binary compatibility boundary.
-pub mod compat {
-    pub mod binary_v1 {
-        //! The `binary-code-v1` compatibility boundary, version
-        //! [`BINARY_CODE_COMPAT_VERSION`]: the two bit-only contracts that
-        //! code families outside the canonical [`crate::traits::block`]
-        //! surface implement directly. A code that implements the canonical
-        //! traits over `Fp<2>`, [`BitVec`], and [`BitMatrix`] reaches this
-        //! boundary through the blanket adapters, the only place a canonical
-        //! [`CodeError`](crate::error::CodeError) becomes version-1 panic
-        //! behavior.
-
-        use gf2_core::{BitMatrix, BitVec};
-
-        /// Version of the binary compatibility boundary.
-        pub const BINARY_CODE_COMPAT_VERSION: u16 = 1;
-
-        /// Version-1 bit-only block encoder contract.
-        ///
-        /// The encoder maps a `k`-bit message to an `n`-bit codeword and
-        /// reports an invalid message length by panicking. The canonical
-        /// replacement is [`crate::traits::block::BlockEncoder`], whose
-        /// `encode` returns a typed error instead.
-        pub trait BlockEncoder {
-            /// Returns the message dimension.
-            fn k(&self) -> usize;
-
-            /// Returns the codeword length.
-            fn n(&self) -> usize;
-
-            /// Encodes a bit message, panicking on invalid input.
-            ///
-            /// # Panics
-            ///
-            /// Panics when `message.len() != k()` or canonical encoding
-            /// reports another error.
-            fn encode(&self, message: &BitVec) -> BitVec;
-        }
-
-        /// Version-1 bit-only generator-matrix contract.
-        ///
-        /// The canonical replacement is
-        /// [`crate::traits::block::GeneratorMatrixAccess`], whose methods
-        /// return typed errors and admit a matrix representation other than
-        /// [`BitMatrix`].
-        pub trait GeneratorMatrixAccess {
-            /// Returns the message dimension.
-            fn k(&self) -> usize;
-
-            /// Returns the codeword length.
-            fn n(&self) -> usize;
-
-            /// Materializes the generator matrix, panicking on failure.
-            ///
-            /// # Panics
-            ///
-            /// Panics when canonical matrix access reports an error.
-            fn generator_matrix(&self) -> BitMatrix;
-
-            /// Reports whether the code exposes a systematic generator.
-            ///
-            /// The default implementation materializes the generator and
-            /// tests whether its first `k` columns form the identity, which
-            /// costs O(k²) bit reads on top of that materialization. An
-            /// implementation that knows the answer overrides it. A code
-            /// that records another message order answers `false` through
-            /// the blanket adapter.
-            ///
-            /// # Panics
-            ///
-            /// Panics when canonical systematicity access reports an error.
-            fn is_systematic(&self) -> bool {
-                let g = self.generator_matrix();
-                if g.rows() != self.k() || g.cols() < self.k() {
-                    return false;
-                }
-
-                for i in 0..self.k() {
-                    for j in 0..self.k() {
-                        if g.get(i, j) != (i == j) {
-                            return false;
-                        }
-                    }
-                }
-                true
-            }
-        }
-    }
-}
-
-/// Source-compatible binary-code-v1 shims.
-pub use compat::binary_v1::{BlockEncoder, GeneratorMatrixAccess};
-
-impl<T> compat::binary_v1::BlockEncoder for T
-where
-    T: block::BinaryBlockCode + block::BlockEncoder,
-{
-    fn k(&self) -> usize {
-        block::BlockCode::k(self)
-    }
-
-    fn n(&self) -> usize {
-        block::BlockCode::n(self)
-    }
-
-    fn encode(&self, message: &BitVec) -> BitVec {
-        match block::BlockEncoder::encode(self, message) {
-            Ok(codeword) => codeword,
-            Err(crate::error::CodeError::BufferLengthMismatch { expected, actual })
-                if expected == self.k() =>
-            {
-                panic!("Message length must be k = {} (got {})", expected, actual)
-            }
-            Err(error) => panic!("canonical binary encoding failed: {error}"),
-        }
-    }
-}
-
-impl<T> compat::binary_v1::GeneratorMatrixAccess for T
-where
-    T: block::BinaryGeneratorMatrixAccess,
-{
-    fn k(&self) -> usize {
-        block::BlockCode::k(self)
-    }
-
-    fn n(&self) -> usize {
-        block::BlockCode::n(self)
-    }
-
-    fn generator_matrix(&self) -> gf2_core::BitMatrix {
-        block::GeneratorMatrixAccess::generator_matrix(self)
-            .unwrap_or_else(|error| panic!("canonical generator access failed: {error}"))
-    }
-
-    fn is_systematic(&self) -> bool {
-        block::GeneratorMatrixAccess::is_systematic(self)
-            .unwrap_or_else(|error| panic!("canonical systematicity access failed: {error}"))
-            && block::GeneratorMatrixAccess::has_canonical_message_order(self)
-                .unwrap_or_else(|error| panic!("canonical message-order access failed: {error}"))
     }
 }
 
@@ -2965,73 +2843,11 @@ mod tests {
 }
 
 #[cfg(test)]
-mod generator_matrix_tests {
-    use super::*;
-    use gf2_core::BitMatrix;
-
-    struct MockLinearCode {
-        k: usize,
-        n: usize,
-        g: BitMatrix,
-    }
-
-    impl GeneratorMatrixAccess for MockLinearCode {
-        fn k(&self) -> usize {
-            self.k
-        }
-        fn n(&self) -> usize {
-            self.n
-        }
-        fn generator_matrix(&self) -> BitMatrix {
-            self.g.clone()
-        }
-    }
-
-    #[test]
-    fn test_generator_matrix_dimensions() {
-        let g = BitMatrix::zeros(4, 7);
-        let code = MockLinearCode { k: 4, n: 7, g };
-        let retrieved = code.generator_matrix();
-        assert_eq!(retrieved.rows(), 4);
-        assert_eq!(retrieved.cols(), 7);
-    }
-
-    #[test]
-    fn test_is_systematic_identity() {
-        let mut g = BitMatrix::zeros(3, 5);
-        for i in 0..3 {
-            g.set(i, i, true);
-        }
-        let code = MockLinearCode { k: 3, n: 5, g };
-        assert!(code.is_systematic());
-    }
-
-    #[test]
-    fn test_is_systematic_non_systematic() {
-        let g = BitMatrix::zeros(3, 5);
-        let code = MockLinearCode { k: 3, n: 5, g };
-        assert!(!code.is_systematic());
-    }
-
-    #[test]
-    fn test_is_systematic_partial_identity() {
-        let mut g = BitMatrix::zeros(3, 5);
-        g.set(0, 0, true);
-        g.set(1, 1, true);
-        let code = MockLinearCode { k: 3, n: 5, g };
-        assert!(!code.is_systematic());
-    }
-}
-
-#[cfg(test)]
 mod block_conformance_tests {
     use super::block;
     use super::block::conformance::{self, RepetitionCode};
     use super::block::BlockCode;
-    use super::compat::binary_v1::BINARY_CODE_COMPAT_VERSION;
-    use super::BlockEncoder as V1BlockEncoder;
     use crate::linear::LinearBlockCode;
-    use crate::traits::GeneratorMatrixAccess as V1GeneratorMatrixAccess;
     use gf2_core::field::matrix::FieldMatrix;
     use gf2_core::field::FieldVec;
     use gf2_core::gfp::Fp;
@@ -3089,11 +2905,6 @@ mod block_conformance_tests {
     }
 
     #[test]
-    fn binary_code_compat_version_is_one() {
-        assert_eq!(BINARY_CODE_COMPAT_VERSION, 1);
-    }
-
-    #[test]
     fn static_dispatch_selects_representation_by_monomorphization() {
         let packed = conformance::symbol_representation_of::<LinearBlockCode>();
         let field = conformance::symbol_representation_of::<RepetitionCode<Fp<2>>>();
@@ -3102,33 +2913,6 @@ mod block_conformance_tests {
             field,
             crate::error::RepresentationId::of::<FieldVec<Fp<2>>>()
         );
-    }
-
-    #[test]
-    fn binary_v1_adapter_is_exercised_by_shared_contract() {
-        let code = LinearBlockCode::hamming(3);
-        let mut message = BitVec::zeros(code.k());
-        for index in [0, 2, 3] {
-            message.set(index, true);
-        }
-        conformance::binary_v1_encoder_agrees(&code, &message);
-    }
-
-    #[test]
-    fn binary_v1_systematicity_requires_canonical_hamming_order() {
-        let code = LinearBlockCode::hamming(3);
-        // Hamming's identity columns are the non-power-of-two columns, not the first k.
-        assert!(!V1GeneratorMatrixAccess::is_systematic(&code));
-    }
-
-    /// Version-1 consumers keep passing codes as trait objects, so the
-    /// boundary's two traits stay object-safe.
-    #[allow(dead_code)]
-    fn _assert_v1_traits_are_object_safe(
-        encoder: &dyn V1BlockEncoder,
-        generator: &dyn V1GeneratorMatrixAccess,
-    ) {
-        let _ = (encoder.k(), encoder.n(), generator.k(), generator.n());
     }
 
     /// The canonical capabilities reach a caller through static bounds, with

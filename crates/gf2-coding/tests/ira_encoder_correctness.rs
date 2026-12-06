@@ -6,7 +6,7 @@
 mod common;
 
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 
@@ -61,7 +61,7 @@ fn test_ira_short_syndrome_zero_all_rates() {
 
         for seed in 0u8..5 {
             let msg = make_message(seed, code.k());
-            let cw = enc.encode(&msg);
+            let cw = enc.encode(&msg).unwrap();
 
             assert_eq!(cw.len(), code.n(), "{rate:?} seed={seed}: codeword length");
 
@@ -91,7 +91,7 @@ fn test_ira_normal_syndrome_zero_all_rates() {
 
         for seed in 0u8..3 {
             let msg = make_message(seed, code.k());
-            let cw = enc.encode(&msg);
+            let cw = enc.encode(&msg).unwrap();
 
             assert_eq!(cw.len(), code.n(), "{rate:?} seed={seed}: codeword length");
 
@@ -124,7 +124,7 @@ fn test_ira_short_rate_1_2_encode_decode_roundtrip() {
     let mut dec = LdpcDecoder::new(code.clone());
 
     let msg = make_message(42, code.k());
-    let cw = enc.encode(&msg);
+    let cw = enc.encode(&msg).unwrap();
 
     let llrs: Vec<Llr> = (0..cw.len())
         .map(|i| {
@@ -161,13 +161,13 @@ fn test_ira_vs_rref_short_rate_1_2() {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
     let ira_enc = LdpcEncoder::new(code.clone());
 
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix())
-        .expect("RREF preprocessing failed");
+    let ru =
+        RuEncodingMatrices::preprocess(code.tanner_matrix()).expect("RREF preprocessing failed");
 
     for seed in 0u8..20 {
         let msg = make_message(seed, code.k());
 
-        let ira_cw = ira_enc.encode(&msg);
+        let ira_cw = ira_enc.encode(&msg).unwrap();
         let ru_cw = ru.encode(&msg);
 
         assert_eq!(
@@ -184,12 +184,12 @@ fn test_ira_vs_rref_short_rate_3_5() {
 
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate3_5);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..20 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Short Rate3/5 seed={seed}: IRA vs RREF mismatch"
         );
@@ -203,12 +203,12 @@ fn test_ira_vs_rref_short_rate_2_3() {
 
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate2_3);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..20 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Short Rate2/3 seed={seed}: IRA vs RREF mismatch"
         );
@@ -222,12 +222,12 @@ fn test_ira_vs_rref_short_rate_3_4() {
 
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate3_4);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..20 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Short Rate3/4 seed={seed}: IRA vs RREF mismatch"
         );
@@ -241,12 +241,12 @@ fn test_ira_vs_rref_short_rate_4_5() {
 
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate4_5);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..20 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Short Rate4/5 seed={seed}: IRA vs RREF mismatch"
         );
@@ -260,12 +260,12 @@ fn test_ira_vs_rref_short_rate_5_6() {
 
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate5_6);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..20 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Short Rate5/6 seed={seed}: IRA vs RREF mismatch"
         );
@@ -284,12 +284,12 @@ fn test_ira_vs_rref_normal_rate_1_2() {
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..5 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Normal Rate1/2 seed={seed}: IRA vs RREF mismatch"
         );
@@ -308,12 +308,12 @@ fn test_ira_vs_rref_normal_rate_3_5() {
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..5 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Normal Rate3/5 seed={seed}: IRA vs RREF mismatch"
         );
@@ -332,12 +332,12 @@ fn test_ira_vs_rref_normal_rate_2_3() {
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate2_3);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..5 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Normal Rate2/3 seed={seed}: IRA vs RREF mismatch"
         );
@@ -356,12 +356,12 @@ fn test_ira_vs_rref_normal_rate_3_4() {
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_4);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..5 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Normal Rate3/4 seed={seed}: IRA vs RREF mismatch"
         );
@@ -380,12 +380,12 @@ fn test_ira_vs_rref_normal_rate_4_5() {
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate4_5);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..5 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Normal Rate4/5 seed={seed}: IRA vs RREF mismatch"
         );
@@ -404,12 +404,12 @@ fn test_ira_vs_rref_normal_rate_5_6() {
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate5_6);
     let ira_enc = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
     for seed in 0u8..5 {
         let msg = make_message(seed, code.k());
         assert_eq!(
-            ira_enc.encode(&msg),
+            ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
             "Normal Rate5/6 seed={seed}: IRA vs RREF mismatch"
         );

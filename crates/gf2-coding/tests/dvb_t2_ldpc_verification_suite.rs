@@ -6,7 +6,8 @@ mod test_vectors;
 use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_coding::CodeRate;
 use rand::Rng;
 use std::path::PathBuf;
@@ -65,7 +66,7 @@ fn test_ldpc_encoding_tp05_to_tp06() {
     for (block_idx, input_block) in tp05.frame(0).iter().enumerate() {
         let expected_output = &tp06.frame(0)[block_idx];
 
-        let encoded = encoder.encode(&input_block.data);
+        let encoded = encoder.encode(&input_block.data).unwrap();
 
         if encoded == expected_output.data {
             successes += 1;
@@ -355,7 +356,7 @@ fn test_ldpc_encoding_sample() {
         for &block_idx in &test_indices {
             let message = &frame_tp05[block_idx];
             let expected_cw = &frame_tp06[block_idx];
-            let encoded = encoder.encode(&message.data);
+            let encoded = encoder.encode(&message.data).unwrap();
 
             assert_eq!(
                 encoded,
@@ -488,7 +489,7 @@ fn test_ldpc_roundtrip() {
     let mut failures = 0;
 
     for (block_idx, message_block) in tp05.frame(0).iter().take(num_test_blocks).enumerate() {
-        let codeword = encoder.encode(&message_block.data);
+        let codeword = encoder.encode(&message_block.data).unwrap();
 
         let mut llrs = Vec::with_capacity(codeword.len());
         for i in 0..codeword.len() {

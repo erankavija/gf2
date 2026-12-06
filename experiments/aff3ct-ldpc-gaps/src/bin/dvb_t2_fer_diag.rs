@@ -42,7 +42,7 @@ use gf2_coding::ldpc::{
     LdpcDecoder, LdpcEncoder,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 use gf2_stats::intervals::{wilson_interval, Z_95};
@@ -469,7 +469,7 @@ fn main() {
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
     let encoder = LdpcEncoder::new(code.clone());
     let degrees = column_degrees(&code);
-    let k = gf2_coding::traits::BlockEncoder::k(&encoder);
+    let k = gf2_coding::traits::block::BlockCode::k(&encoder);
     let rate = encoder.rate();
     let chunks = args.frames.div_ceil(CHUNK);
     for &ebn0 in &args.ebn0 {
@@ -498,7 +498,7 @@ fn main() {
                         for offset in 0..CHUNK {
                             let frame = chunk * CHUNK + offset;
                             let message = BitVec::random(k, &mut rng);
-                            let codeword = encoder.encode(&message);
+                            let codeword = encoder.encode(&message).unwrap();
                             let llrs: Vec<Llr> = (0..codeword.len())
                                 .map(|i| {
                                     let symbol = if codeword.get(i) { -1.0 } else { 1.0 };

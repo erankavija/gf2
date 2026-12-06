@@ -10,7 +10,8 @@ use crate::llr::Llr;
 use crate::modem::{DemapInput, DemapMethod};
 use crate::simulation::ChannelModel;
 use crate::traits::block::BlockCode as CanonicalBlockCode;
-use crate::traits::BlockEncoder;
+use crate::traits::block::BlockEncoder;
+use crate::CodeError;
 use crate::CodeRate;
 use crate::{EbN0Db, EsN0Db};
 use gf2_core::gfp::Fp;
@@ -95,16 +96,8 @@ impl BicmFecEncoder {
 }
 
 impl BlockEncoder for BicmFecEncoder {
-    fn k(&self) -> usize {
-        self.concat.k_bch()
-    }
-
-    fn n(&self) -> usize {
-        self.concat.n_ldpc()
-    }
-
-    fn encode(&self, message: &BitVec) -> BitVec {
-        self.concat.encode(message)
+    fn encode_into(&self, message: &BitVec, codeword: &mut BitVec) -> Result<(), CodeError> {
+        self.concat.encode_into(message, codeword)
     }
 }
 
@@ -117,11 +110,11 @@ impl CanonicalBlockCode for BicmFecEncoder {
     }
 
     fn k(&self) -> usize {
-        BlockEncoder::k(self)
+        self.concat.k_bch()
     }
 
     fn n(&self) -> usize {
-        BlockEncoder::n(self)
+        self.concat.n_ldpc()
     }
 }
 

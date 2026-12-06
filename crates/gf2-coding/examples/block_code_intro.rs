@@ -1,7 +1,7 @@
 //! Parameters, systematic encoding, parity-check validation and syndrome-based
 //! error detection on the Hamming(7,4) code.
 
-use gf2_coding::traits::{BlockEncoder, GeneratorMatrixAccess};
+use gf2_coding::traits::block::{BlockEncoder, GeneratorMatrixAccess};
 use gf2_coding::LinearBlockCode;
 use gf2_core::BitVec;
 
@@ -24,7 +24,7 @@ fn main() {
         code.n()
     );
 
-    let g = code.generator_matrix();
+    let g = code.generator_matrix().unwrap();
     println!("   Generator matrix: {} × {} matrix", g.rows(), g.cols());
 
     println!("\n🔧 Systematic Encoding:");
@@ -50,7 +50,7 @@ fn main() {
     let mut message = BitVec::zeros(4);
     message.set(0, true);
 
-    let codeword = code.encode(&message);
+    let codeword = code.encode(&message).unwrap();
     let projected = code.project_message(&codeword);
     assert_eq!(projected, message, "project_message recovers the message");
     println!("\n   Example with message [1 0 0 0]:");
@@ -134,7 +134,7 @@ fn main() {
 
     println!("\n   Example: Encoding 3 blocks (12 bits total)");
     for (i, msg) in messages.iter().enumerate() {
-        let cw = code.encode(msg);
+        let cw = code.encode(msg).unwrap();
         print!("   Block {}: [", i + 1);
         for j in 0..msg.len() {
             print!("{}", if msg.get(j) { "1" } else { "0" });

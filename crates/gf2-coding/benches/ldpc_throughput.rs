@@ -6,7 +6,8 @@ use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcDecoder, Ldp
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
 use gf2_coding::traits::block::BatchEncoder;
-use gf2_coding::traits::{BatchSoftDecoder, BlockEncoder, DecodeOutcome, IterativeSoftDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
 use gf2_coding::{CodeRate, DecoderConfig};
 use gf2_core::BitVec;
 use std::path::PathBuf;
@@ -28,15 +29,15 @@ fn bench_ldpc_encode_single(c: &mut Criterion) {
         None => LdpcEncoder::new(code.clone()),
     };
 
-    let message = BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
+    let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
 
     let mut group = c.benchmark_group("ldpc_encode_single");
     group.throughput(Throughput::Bytes(
-        gf2_coding::traits::BlockEncoder::k(&encoder) as u64 / 8,
+        gf2_coding::traits::block::BlockCode::k(&encoder) as u64 / 8,
     ));
 
     group.bench_function("dvb_t2_normal_rate_3_5", |b| {
-        b.iter(|| black_box(encoder.encode(black_box(&message))));
+        b.iter(|| black_box(encoder.encode(black_box(&message)).unwrap()));
     });
 
     group.finish();

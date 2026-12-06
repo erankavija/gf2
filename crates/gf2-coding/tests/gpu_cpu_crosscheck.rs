@@ -5,7 +5,7 @@
 use gf2_coding::bcjr::BcjrDecoder;
 use gf2_coding::drm::DrmCode;
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::{BlockEncoder, ParityCheckMatrixAccess};
 use gf2_core::BitVec;
 use gf2_kernels_hip::{extract_h_cols, host::device_mem_info, GpuBcjrBatch};
 
@@ -76,9 +76,9 @@ fn test_gpu_cpu_hamming74_crosscheck() {
 #[test]
 fn test_gpu_cpu_drm32_noiseless_crosscheck() {
     let code = DrmCode::drm_32_21();
-    let h = code.parity_check();
-    let h_cols = extract_h_cols(h);
-    let cpu = BcjrDecoder::new(h);
+    let h = code.parity_check_matrix().unwrap();
+    let h_cols = extract_h_cols(&h);
+    let cpu = BcjrDecoder::new(&h);
     let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16).unwrap();
 
     let mut inputs = Vec::new();
@@ -87,7 +87,7 @@ fn test_gpu_cpu_drm32_noiseless_crosscheck() {
         for i in 0..21 {
             msg.push_bit(((seed >> (i % 8)) & 1) == 1);
         }
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
         let llrs: Vec<f32> = (0..32)
             .map(|j| if cw.get(j) { -8.0 } else { 8.0 })
             .collect();
@@ -130,9 +130,9 @@ fn test_gpu_cpu_drm32_noiseless_crosscheck() {
 #[test]
 fn test_gpu_cpu_drm32_noisy_crosscheck() {
     let code = DrmCode::drm_32_21();
-    let h = code.parity_check();
-    let h_cols = extract_h_cols(h);
-    let cpu = BcjrDecoder::new(h);
+    let h = code.parity_check_matrix().unwrap();
+    let h_cols = extract_h_cols(&h);
+    let cpu = BcjrDecoder::new(&h);
     let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16).unwrap();
 
     let test_vectors: Vec<Vec<f32>> = vec![
@@ -184,9 +184,9 @@ fn test_gpu_cpu_drm32_noisy_crosscheck() {
 #[test]
 fn test_gpu_batch64_matches_serial_cpu() {
     let code = DrmCode::drm_32_21();
-    let h = code.parity_check();
-    let h_cols = extract_h_cols(h);
-    let cpu = BcjrDecoder::new(h);
+    let h = code.parity_check_matrix().unwrap();
+    let h_cols = extract_h_cols(&h);
+    let cpu = BcjrDecoder::new(&h);
     let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 64).unwrap();
 
     let inputs: Vec<Vec<f32>> = (0..64)
@@ -306,9 +306,9 @@ proptest! {
         seed in 0u64..1000,
     ) {
         let code = DrmCode::drm_32_21();
-        let h = code.parity_check();
-        let h_cols = extract_h_cols(h);
-        let cpu = BcjrDecoder::new(h);
+        let h = code.parity_check_matrix().unwrap();
+        let h_cols = extract_h_cols(&h);
+        let cpu = BcjrDecoder::new(&h);
         let gpu = GpuBcjrBatch::new(&h_cols, 32, 21, 16).unwrap();
 
         let inputs: Vec<Vec<f32>> = (0..batch_size)

@@ -1,6 +1,7 @@
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
-use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -26,7 +27,7 @@ fn diag_bler_simulation_mother_code() {
 
         for _ in 0..num_frames {
             let msg = BitVec::random(k, &mut rng);
-            let cw = encoder.encode(&msg);
+            let cw = encoder.encode(&msg).unwrap();
 
             let llrs =
                 channel.transmit_and_demodulate(&cw, gf2_coding::EbN0Db(eb_n0_db), rate, &mut rng);

@@ -2,7 +2,7 @@
 
 use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 
 fn main() {
@@ -11,8 +11,8 @@ fn main() {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate3_5);
     let encoder = LdpcEncoder::with_cache(code.clone(), &cache);
 
-    let msg = gf2_core::BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
-    let cw = encoder.encode(&msg);
+    let msg = gf2_core::BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
+    let cw = encoder.encode(&msg).unwrap();
 
     let is_valid = code.is_valid_codeword(&cw);
 

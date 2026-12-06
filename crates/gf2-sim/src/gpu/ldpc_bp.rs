@@ -37,7 +37,7 @@ mod imp {
     /// Builds the device CSR/CSC [`LdpcGraphLayout`] from the code's canonical
     /// [`EdgeLayout`], widened to the `i32` the kernel consumes.
     fn build_layout(code: &LdpcCode) -> LdpcGraphLayout {
-        let layout = EdgeLayout::from_parity_check(code.parity_check_matrix());
+        let layout = EdgeLayout::from_parity_check(code.tanner_matrix());
         let widen = |values: &[u32]| values.iter().map(|&value| value as i32).collect();
         LdpcGraphLayout {
             n: layout.n(),
@@ -538,7 +538,7 @@ mod imp {
         use super::*;
         use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, LdpcEncoder};
         use gf2_coding::test_support::ldpc_batch_code;
-        use gf2_coding::traits::BlockEncoder;
+        use gf2_coding::traits::block::BlockEncoder;
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
             Arc,
@@ -638,10 +638,12 @@ mod imp {
             let encoder = LdpcEncoder::new(code.clone());
             (0..count)
                 .map(|f| {
-                    let codeword = encoder.encode(&BitVec::random_seeded(
-                        gf2_coding::traits::BlockEncoder::k(&encoder),
-                        f as u64,
-                    ));
+                    let codeword = encoder
+                        .encode(&BitVec::random_seeded(
+                            gf2_coding::traits::block::BlockCode::k(&encoder),
+                            f as u64,
+                        ))
+                        .unwrap();
                     (0..codeword.len())
                         .map(|i| {
                             let sent = if codeword.get(i) { -2.0 } else { 2.0 };

@@ -2,7 +2,7 @@
 
 use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use std::path::Path;
 use std::time::Instant;
@@ -117,8 +117,8 @@ fn use_cache(cache_dir: &Path) {
         println!(
             "  DVB-T2 {} (n={}, k={}): {:?}",
             name,
-            gf2_coding::traits::BlockEncoder::n(&encoder),
-            gf2_coding::traits::BlockEncoder::k(&encoder),
+            gf2_coding::traits::block::BlockCode::n(&encoder),
+            gf2_coding::traits::block::BlockCode::k(&encoder),
             create_time
         );
 
@@ -131,15 +131,15 @@ fn use_cache(cache_dir: &Path) {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
     let encoder = LdpcEncoder::with_cache(code, &cache);
 
-    let message = gf2_core::BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
+    let message = gf2_core::BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
     let encode_start = Instant::now();
-    let _codeword = encoder.encode(&message);
+    let _codeword = encoder.encode(&message).unwrap();
     let encode_time = encode_start.elapsed();
 
     println!(
         "✓ Encoded {} bits → {} bits in {:?}",
-        gf2_coding::traits::BlockEncoder::k(&encoder),
-        gf2_coding::traits::BlockEncoder::n(&encoder),
+        gf2_coding::traits::block::BlockCode::k(&encoder),
+        gf2_coding::traits::block::BlockCode::n(&encoder),
         encode_time
     );
 

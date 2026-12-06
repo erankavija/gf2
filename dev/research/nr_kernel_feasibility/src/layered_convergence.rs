@@ -7,7 +7,7 @@
 //! (Es/N0 = -1.4 dB AWGN, per target/benchmarks/gf2-sim/5g-nr-realtime.md).
 //!
 //! The layered decoder here is a faithful row-layered NMS implemented on the
-//! production mother-code H (`mother_code().parity_check_matrix()`): it reuses
+//! production mother-code H (`mother_code().tanner_matrix()`): it reuses
 //! the exact same Tanner graph and the exact same NMS(0.75) check rule as the
 //! production flooding decoder, differing ONLY in the message schedule (the
 //! lever under study). One "layered iteration" = one full sweep over all
@@ -31,7 +31,8 @@
 
 use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_core::sparse::SpBitMatrixDual;
 use gf2_core::BitVec;
 use rand::{Rng, SeedableRng};
@@ -251,7 +252,7 @@ fn main() {
 
     let rm = QuasiCyclicLdpc::nr_5g_rate_matched(BG, TARGET_N, TARGET_K);
     let mother = rm.mother_code();
-    let h = mother.parity_check_matrix().clone();
+    let h = mother.tanner_matrix().clone();
     let layered = LayeredDecoder::new(&h, NMS_ALPHA);
 
     println!("# Layered vs flooding convergence — BG{BG} i_LS=1 Z={Z} r1/2");
@@ -280,7 +281,7 @@ fn main() {
         );
         for _ in 0..n_sanity {
             let msg = random_msg(&mut rng);
-            let cw = rm.encode(&msg);
+            let cw = rm.encode(&msg).unwrap();
             let chan = awgn_llrs(&cw, sane_sigma, &mut rng);
             let full = rm.prepare_llrs(&to_llr(&chan));
             let (hard, _it, conv) = layered.decode(&to_f32_full(&full), max_iters, &h);
@@ -317,7 +318,7 @@ fn main() {
 
     for _ in 0..blocks {
         let msg = random_msg(&mut rng);
-        let cw = rm.encode(&msg);
+        let cw = rm.encode(&msg).unwrap();
         let chan = awgn_llrs(&cw, sigma, &mut rng);
         let chan_llr = to_llr(&chan);
 

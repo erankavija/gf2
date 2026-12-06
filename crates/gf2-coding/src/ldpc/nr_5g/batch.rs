@@ -41,7 +41,8 @@ use std::num::NonZeroUsize;
 /// use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedBatchDecoder;
 /// use gf2_coding::ldpc::{DecoderAlgorithm, QuasiCyclicLdpc};
 /// use gf2_coding::llr::Llr;
-/// use gf2_coding::traits::{BatchSoftDecoder, BlockEncoder, DecodeOutcome};
+/// use gf2_coding::traits::block::BlockEncoder;
+/// use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 /// use gf2_core::BitVec;
 ///
 /// let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 49);
@@ -51,7 +52,7 @@ use std::num::NonZeroUsize;
 /// let frames: Vec<Vec<Llr>> = messages
 ///     .iter()
 ///     .map(|message| {
-///         let sent = code.encode(message);
+///         let sent = code.encode(message).unwrap();
 ///         (0..sent.len())
 ///             .map(|i| Llr::new(if sent.get(i) { -4.0 } else { 4.0 }))
 ///             .collect()
@@ -281,8 +282,9 @@ mod tests {
     use crate::ldpc::nr_5g::Nr5gRateMatchedDecoder;
     use crate::ldpc::{LaneBackend, QuasiCyclicLdpc};
     use crate::test_support::ldpc_batch_routes as routes;
+    use crate::traits::block::BlockEncoder;
     use crate::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-    use crate::traits::{BlockEncoder, IterativeSoftDecoder};
+    use crate::traits::IterativeSoftDecoder;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
 
@@ -333,7 +335,7 @@ mod tests {
         (0..FRAMES)
             .map(|f| {
                 let message = BitVec::random(case.code.k(), &mut rng);
-                let sent = case.code.encode(&message);
+                let sent = case.code.encode(&message).unwrap();
                 let sigma = case.sigma * SIGMA_LADDER[f % SIGMA_LADDER.len()];
                 let channel = AwgnChannel::from_variance(sigma * sigma);
                 let scale = 2.0 / channel.variance();
@@ -455,7 +457,7 @@ mod tests {
             let frames: Vec<Vec<Llr>> = messages
                 .iter()
                 .map(|message| {
-                    let sent = case.code.encode(message);
+                    let sent = case.code.encode(message).unwrap();
                     (0..sent.len())
                         .map(|i| Llr::new(if sent.get(i) { -10.0 } else { 10.0 }))
                         .collect()

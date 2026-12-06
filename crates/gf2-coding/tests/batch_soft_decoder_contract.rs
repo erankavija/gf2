@@ -15,10 +15,11 @@ use gf2_coding::llr::Llr;
 use gf2_coding::osd::{GeneratorMatrixOsdDecoder, OsdConfig};
 use gf2_coding::test_support::{generic_ebch_16_11, ldpc_batch_code};
 use gf2_coding::traits::block::ParityCheckMatrixAccess;
+use gf2_coding::traits::block::{BinaryBlockCode, BlockCode, BlockEncoder};
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{
-    BatchSoftDecoder, BlockEncoder, DecodeOutcome, DecoderResult, IterativeBatchDecoder,
-    IterativeSoftDecoder, SoftDecoder,
+    BatchSoftDecoder, DecodeOutcome, DecoderResult, IterativeBatchDecoder, IterativeSoftDecoder,
+    SoftDecoder,
 };
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
@@ -27,10 +28,14 @@ use rand::SeedableRng;
 const SEED: u64 = 0x2438_c16f;
 
 /// `count` random codewords of `encoder`.
-fn random_codewords(encoder: &impl BlockEncoder, count: usize) -> Vec<BitVec> {
+fn random_codewords(encoder: &(impl BinaryBlockCode + BlockEncoder), count: usize) -> Vec<BitVec> {
     let mut rng = StdRng::seed_from_u64(SEED);
     (0..count)
-        .map(|_| encoder.encode(&BitVec::random(encoder.k(), &mut rng)))
+        .map(|_| {
+            encoder
+                .encode(&BitVec::random(encoder.k(), &mut rng))
+                .unwrap()
+        })
         .collect()
 }
 
@@ -65,7 +70,7 @@ fn noisy_frames(codewords: &[BitVec], sigmas: &[f64]) -> Vec<Vec<Llr>> {
 }
 
 /// One noisy frame per entry of [`SIGMAS`], each of another codeword.
-fn frame_set(encoder: &impl BlockEncoder) -> Vec<Vec<Llr>> {
+fn frame_set(encoder: &(impl BinaryBlockCode + BlockEncoder)) -> Vec<Vec<Llr>> {
     noisy_frames(&random_codewords(encoder, SIGMAS.len()), &SIGMAS)
 }
 
@@ -164,7 +169,7 @@ fn rate_matched_nr_default_path_satisfies_the_batch_contract() {
 /// of `reference` at `cap`, over the frames of `encoder` at one converging and
 /// one capped noise deviation.
 fn assert_default_outcome_is_the_iterative_result<D: SoftDecoder>(
-    encoder: &impl BlockEncoder,
+    encoder: &(impl BinaryBlockCode + BlockEncoder),
     mut decoder: D,
     mut reference: impl FnMut(&[Llr], usize) -> DecoderResult,
     cap: usize,
@@ -218,7 +223,10 @@ fn rate_matched_nr_decoder_default_path_outcome_is_the_iterative_result() {
     }
     let decoder = || Nr5gRateMatchedDecoder::with_scale(code.clone(), 0.6);
     let mut used = decoder();
-    used.decode_iterative(&noiseless_frame(&code.encode(&BitVec::zeros(code.k()))), 1);
+    used.decode_iterative(
+        &noiseless_frame(&code.encode(&BitVec::zeros(code.k())).unwrap()),
+        1,
+    );
     let frame = frame_set(&code).pop().unwrap();
     assert_eq!(
         used.decode_soft_with_result(&frame),
@@ -290,7 +298,7 @@ fn ldpc_shared_reference_decode_preserves_the_last_mutable_decode() {
 /// Both soft entry points decode the transmitted word on a correctable noisy
 /// frame, agree on every frame, and report successful decoding consistently.
 fn assert_decode_soft_decodes<D: SoftDecoder>(
-    encoder: &impl BlockEncoder,
+    encoder: &(impl BinaryBlockCode + BlockEncoder),
     decoder: impl Fn() -> D,
     hard_output: impl Fn(&[Llr]) -> BitVec,
 ) {
@@ -300,7 +308,7 @@ fn assert_decode_soft_decodes<D: SoftDecoder>(
         .collect();
     let codewords: Vec<_> = messages
         .iter()
-        .map(|message| encoder.encode(message))
+        .map(|message| encoder.encode(message).unwrap())
         .collect();
     let mut corrected = 0;
     for ((frame, codeword), message) in noisy_frames(&codewords, &SIGMAS)

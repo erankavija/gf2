@@ -1,7 +1,8 @@
 //! Block error rate of the 5G NR BG2, Z=13 mother code (no rate matching) under min-sum decoding.
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
-use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -30,7 +31,7 @@ fn main() {
         for _ in 0..num_frames {
             let msg = BitVec::random(k, &mut rng);
             let encoder = LdpcEncoder::new(code.clone());
-            let cw = encoder.encode(&msg);
+            let cw = encoder.encode(&msg).unwrap();
 
             let llrs =
                 channel.transmit_and_demodulate(&cw, gf2_coding::EbN0Db(eb_n0_db), rate, &mut rng);

@@ -261,7 +261,7 @@ fn median(mut values: Vec<f64>) -> f64 {
 }
 
 fn measure(config: &SweepConfig, cell: &Cell, code: &LdpcCode) -> Result<CellResult, String> {
-    let edges = EdgeLayout::from_parity_check(code.parity_check_matrix()).edges();
+    let edges = EdgeLayout::from_parity_check(code.tanner_matrix()).edges();
     let frames_per_repetition = config
         .edge_frames_per_repetition
         .div_ceil(edges)

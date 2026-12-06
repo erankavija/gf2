@@ -139,7 +139,7 @@ fn verify_executed_routes(
         LaneCapability::Present(backend),
         qc,
         context.batch.min(LANES),
-        EdgeLayout::from_parity_check(context.code.parity_check_matrix()).edges(),
+        EdgeLayout::from_parity_check(context.code.tanner_matrix()).edges(),
         NonZeroUsize::new(workers).ok_or("a cell runs on at least one worker")?,
     );
     let selected = matches!(documented, BatchRoute::Qc(_));

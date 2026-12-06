@@ -5,7 +5,8 @@ use gf2_coding::ldpc::{
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
-use gf2_coding::traits::{BatchSoftDecoder, BlockEncoder, DecodeOutcome};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 use gf2_core::BitVec;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,12 +18,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let code = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::new(base, 16));
     let encoder = LdpcEncoder::new(code.clone());
     let messages: Vec<BitVec> = (0..64)
-        .map(|seed| BitVec::random_seeded(gf2_coding::traits::BlockEncoder::k(&encoder), seed))
+        .map(|seed| BitVec::random_seeded(gf2_coding::traits::block::BlockCode::k(&encoder), seed))
         .collect();
     let frames: Vec<Vec<Llr>> = messages
         .iter()
         .map(|message| {
-            let codeword = encoder.encode(message);
+            let codeword = encoder.encode(message).unwrap();
             (0..codeword.len())
                 .map(|i| Llr::new(if codeword.get(i) { -2.0 } else { 2.0 }))
                 .collect()

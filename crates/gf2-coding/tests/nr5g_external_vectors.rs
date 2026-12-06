@@ -15,7 +15,8 @@ use gf2_coding::ldpc::nr_5g::{
 use gf2_coding::ldpc::QcRouteBounds;
 use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, LaneBackend, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::{BatchSoftDecoder, BlockEncoder, DecodeOutcome, IterativeSoftDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use std::path::PathBuf;
@@ -408,7 +409,7 @@ fn check_external_vectors(rm: &Nr5gRateMatchedCode, label: &str) {
 
     for (f, (msg, codeword)) in vectors.messages.iter().zip(&vectors.codewords).enumerate() {
         assert_eq!(
-            &rm.encode(msg),
+            &rm.encode(msg).unwrap(),
             codeword,
             "{label}: encoder output differs from Sionna's codeword of frame {f}"
         );
@@ -432,7 +433,7 @@ fn check_batch_roundtrip(rm: &Nr5gRateMatchedCode, label: &str) {
     let messages: Vec<BitVec> = (0..wave_frames(rm) + 1)
         .map(|f| stepped_message(rm.k(), 3 + f))
         .collect();
-    let codewords: Vec<BitVec> = messages.iter().map(|msg| rm.encode(msg)).collect();
+    let codewords: Vec<BitVec> = messages.iter().map(|msg| rm.encode(msg).unwrap()).collect();
     check_batch_decodes(rm, &codewords, &messages, label);
 }
 
@@ -462,7 +463,7 @@ fn check_rate_tuple(bg: u8, target_n: usize, target_k: usize, expect_z: usize, e
     );
 
     let msg = deterministic_message(target_k);
-    let codeword = rm.encode(&msg);
+    let codeword = rm.encode(&msg).unwrap();
     assert_eq!(codeword.len(), target_n);
     let llrs = noiseless_llrs(&codeword);
     let label = format!("BG{bg} (n={target_n}, k={target_k})");

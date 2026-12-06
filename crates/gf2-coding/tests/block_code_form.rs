@@ -1,5 +1,5 @@
 //! `BlockCode` dimensions and `rate()` for one configuration of each public
-//! gf2-coding type that implements the legacy `traits::BlockEncoder`
+//! gf2-coding type with packed binary block encoding
 //! (@/issue/c4d9932c).
 
 use gf2_coding::bch::encode::{LayoutView, SystematicLayout};
@@ -14,19 +14,38 @@ use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedCode;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder, QuasiCyclicLdpc};
 use gf2_coding::linear::LinearBlockCode;
 use gf2_coding::product::{ExtendedBchComponent, ProductCode};
-use gf2_coding::traits::block::BlockCode;
-use gf2_coding::traits::BlockEncoder as LegacyBlockEncoder;
+use gf2_coding::traits::block::conformance;
+use gf2_coding::traits::block::{
+    BinaryBlockCode, BinaryGeneratorMatrixAccess, BinaryParityCheckMatrixAccess, BlockCode,
+    BlockEncoder,
+};
+use gf2_coding::traits::{ErasedBlockEncoder, ErasedSymbols};
 use gf2_coding::transform::{Extended, Punctured, Shortened};
+use gf2_coding::{CodeCapability, CodeError};
 use gf2_core::field::extension::BinaryPrimeExt;
-use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
 
 fn assert_binary_shape<C>(code: &C, n: usize, k: usize)
 where
-    C: BlockCode<Symbol = Fp<2>, Symbols = BitVec> + LegacyBlockEncoder,
+    C: BinaryBlockCode + BlockEncoder,
 {
     assert_eq!(BlockCode::n(code), n);
     assert_eq!(BlockCode::k(code), k);
+
+    conformance::block_encoder_contract(code, &BitVec::random_seeded(k, 42));
+}
+
+fn assert_binary_matrices<C>(code: &C)
+where
+    C: BinaryGeneratorMatrixAccess + BinaryParityCheckMatrixAccess,
+{
+    conformance::generator_matrix_contract(code);
+    conformance::parity_check_matrix_contract(code);
+    let g = code.generator_matrix().unwrap();
+    let h = code.parity_check_matrix().unwrap();
+    assert_eq!(h.rows(), code.redundancy());
+    assert_eq!(gf2_core::alg::rref::rref(&h, false).rank, h.rows());
+    assert_eq!(&g * &h.transpose(), BitMatrix::zeros(code.k(), h.rows()));
 }
 
 fn small_binary_code() -> LinearBlockCode {
@@ -68,7 +87,18 @@ fn linear_block_code_has_canonical_dimensions_and_rate() {
 #[test]
 fn ldpc_encoder_has_canonical_dimensions_and_rate() {
     let code = LdpcCode::from_edges(1, 3, &[(0, 0), (0, 1)]);
-    let encoder = LdpcEncoder::new(code);
+    assert_binary_matrices(&code);
+    let encoder = LdpcEncoder::new(code.clone());
+    let generator =
+        gf2_coding::traits::block::GeneratorMatrixAccess::generator_matrix(&code).unwrap();
+    for row in 0..code.k() {
+        let mut basis = BitVec::zeros(code.k());
+        basis.set(row, true);
+        assert_eq!(
+            encoder.encode(&basis).unwrap(),
+            generator.row_as_bitvec(row)
+        );
+    }
 
     assert_binary_shape(&encoder, 3, 2);
     assert_eq!(encoder.rate(), 2.0 / 3.0);
@@ -128,6 +158,9 @@ fn qc_gldpc_code_has_canonical_dimensions_and_rate() {
 
     assert_binary_shape(&code, 1024, 646);
     assert_eq!(code.rate(), 646.0 / 1024.0);
+    assert_binary_matrices(&code);
+    let small = QcGldpcCode::lentmaier(7, 4, 1);
+    conformance::generator_rows_encode_basis(&small, &gf2_core::gfp::Fp::new(1));
 }
 
 #[test]
@@ -143,6 +176,8 @@ fn drm_code_has_canonical_dimensions_and_rate() {
     let code = DrmCode::drm_32_21();
 
     assert_binary_shape(&code, 32, 21);
+    assert_binary_matrices(&code);
+    conformance::generator_rows_encode_basis(&code, &gf2_core::gfp::Fp::new(1));
     assert_eq!(code.rate(), 21.0 / 32.0);
 }
 
@@ -151,6 +186,8 @@ fn crc_code_has_canonical_dimensions_and_rate() {
     let code = CrcCode::crc_25_15();
 
     assert_binary_shape(&code, 25, 15);
+    assert_binary_matrices(&code);
+    conformance::generator_rows_encode_basis(&code, &gf2_core::gfp::Fp::new(1));
     assert_eq!(code.rate(), 15.0 / 25.0);
 }
 
@@ -162,4 +199,35 @@ fn bicm_fec_encoder_has_canonical_dimensions_and_rate() {
 
     assert_binary_shape(&code, 16_200, 7_032);
     assert_eq!(code.rate(), 7_032.0 / 16_200.0);
+    conformance::block_encoder_contract(&code.concat, &BitVec::random_seeded(code.k(), 42));
+
+    let message = BitVec::random_seeded(code.k(), 43);
+    let expected = code.encode(&message).unwrap();
+    let input = ErasedSymbols::new(&code, message);
+    let encoder = ErasedBlockEncoder::new(code);
+    let output = encoder.encode(&input).unwrap();
+    let code = encoder.code().downcast_ref::<BicmFecEncoder>().unwrap();
+    assert_eq!(output.downcast_ref(code).unwrap(), &expected);
+}
+
+#[test]
+fn dependent_ldpc_checks_are_available_to_the_decoder() {
+    use gf2_coding::traits::block::ParityCheckMatrixAccess;
+
+    let code = LdpcCode::from_edges(2, 4, &[(0, 0), (0, 2), (1, 0), (1, 2)]);
+    assert_eq!(code.tanner_matrix().rows(), 2);
+    conformance::parity_check_matrix_contract(&code);
+    assert_eq!(
+        code.parity_check_matrix(),
+        Err(CodeError::CapabilityUnavailable {
+            capability: CodeCapability::ParityCheckMatrix,
+        })
+    );
+}
+
+#[test]
+fn overdetermined_ldpc_checks_materialize_an_independent_basis() {
+    let code = LdpcCode::from_edges(3, 2, &[(0, 0), (1, 1), (2, 0), (2, 1)]);
+    assert_eq!(code.tanner_matrix().rows(), 3);
+    assert_binary_matrices(&code);
 }

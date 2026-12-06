@@ -326,6 +326,7 @@ use super::orbgrand::ln_1_plus_exp;
 mod tests {
     use super::*;
     use crate::grand::{OneLineIntercept, OrbGrandConfig, ScoredCodeword};
+    use crate::traits::block::ParityCheckMatrixAccess;
     use gf2_core::BitVec;
 
     fn hamming_7_4_h() -> gf2_core::BitMatrix {
@@ -909,10 +910,10 @@ mod tests {
     #[test]
     fn test_siso_roundtrip_all_messages() {
         use crate::linear::LinearBlockCode;
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
 
         let code = LinearBlockCode::hamming(3);
-        let h = code.parity_check().unwrap().clone();
+        let h = code.parity_check_matrix().unwrap();
         let config = OrbGrandConfig {
             max_queries: 1_000_000,
             list_size: 4,
@@ -928,7 +929,7 @@ mod tests {
             for bit in 0..4 {
                 msg.push_bit((msg_val >> bit) & 1 == 1);
             }
-            let codeword = code.encode(&msg);
+            let codeword = code.encode(&msg).unwrap();
 
             let llrs: Vec<Llr> = (0..7)
                 .map(|i| {
@@ -1061,7 +1062,7 @@ mod fig2_validation {
     use super::*;
     use crate::grand::orbgrand::{OneLineIntercept, OrbGrand, OrbGrandConfig};
     use crate::linear::LinearBlockCode;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::{BlockEncoder, ParityCheckMatrixAccess};
     use gf2_core::BitVec;
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
@@ -1073,7 +1074,7 @@ mod fig2_validation {
         // transmitted codeword on a measurable fraction of frames.
         const MAX_QUERIES: usize = 6;
         let code = LinearBlockCode::hamming(3); // (7,4)
-        let h = code.parity_check().unwrap().clone();
+        let h = code.parity_check_matrix().unwrap();
         let n = code.n();
         let k = code.k();
 
@@ -1100,7 +1101,7 @@ mod fig2_validation {
                     msg.set(i, true);
                 }
             }
-            let codeword = code.encode(&msg);
+            let codeword = code.encode(&msg).unwrap();
 
             let llrs: Vec<Llr> = (0..n)
                 .map(|i| {
@@ -1115,7 +1116,7 @@ mod fig2_validation {
             total_predicted_bler += result.list_bler_prediction;
 
             let orb_result = OrbGrand::new(
-                code.parity_check().unwrap().clone(),
+                code.parity_check_matrix().unwrap(),
                 OrbGrandConfig {
                     max_queries: MAX_QUERIES,
                     list_size: 1,
@@ -1161,7 +1162,6 @@ mod fig2_validation {
     #[test]
     fn test_sogrand_near_64_bit_boundary() {
         use crate::bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
-        use crate::traits::block::ParityCheckMatrixAccess;
         use crate::transform::Extended;
         use gf2_core::field::extension::BinaryPrimeExt;
         use gf2_core::gf2m::Gf2mField;

@@ -13,9 +13,10 @@ use gf2_coding::ldpc::{
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{
-    BatchSoftDecoder, BlockEncoder, DecodeOutcome, IterativeBatchDecoder, IterativeSoftDecoder,
+    BatchSoftDecoder, DecodeOutcome, IterativeBatchDecoder, IterativeSoftDecoder,
 };
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
@@ -49,10 +50,12 @@ fn frames_of(count: usize) -> Vec<Vec<Llr>> {
     (0..count)
         .map(|f| SIGMAS[f % SIGMAS.len()])
         .map(|sigma| {
-            let codeword = encoder.encode(&BitVec::random(
-                gf2_coding::traits::BlockEncoder::k(&encoder),
-                &mut rng,
-            ));
+            let codeword = encoder
+                .encode(&BitVec::random(
+                    gf2_coding::traits::block::BlockCode::k(&encoder),
+                    &mut rng,
+                ))
+                .unwrap();
             let channel = AwgnChannel::from_variance(sigma * sigma);
             let scale = 2.0 / channel.variance();
             (0..codeword.len())

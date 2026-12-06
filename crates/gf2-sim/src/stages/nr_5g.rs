@@ -12,7 +12,7 @@ use gf2_coding::ldpc::nr_5g::interleaver::{deinterleave_llrs, interleave_bits};
 use gf2_coding::ldpc::nr_5g::{Nr5gRateMatchedBatchDecoder, Nr5gRateMatchedCode};
 use gf2_coding::ldpc::DecoderAlgorithm;
 use gf2_coding::modem::DemapMethod;
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::tuning::{self, DecodeSelectors};
 
 use crate::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
@@ -67,7 +67,11 @@ impl Stage<BitPackedBatch, BitPackedBatch> for Nr5gEncode {
         let frames = input
             .frames
             .iter()
-            .map(|msg| self.code.encode(msg))
+            .map(|msg| {
+                self.code
+                    .encode(msg)
+                    .expect("an input frame of length k encodes")
+            })
             .collect();
         Ok(BitPackedBatch::new(frames))
     }
@@ -403,7 +407,9 @@ mod tests {
         };
         (0..count)
             .map(|f| {
-                let sent = code.encode(&BitVec::random_seeded(code.k(), f as u64));
+                let sent = code
+                    .encode(&BitVec::random_seeded(code.k(), f as u64))
+                    .unwrap();
                 let amplitude = NOISE_LADDER[f % NOISE_LADDER.len()];
                 (0..sent.len())
                     .map(|i| {

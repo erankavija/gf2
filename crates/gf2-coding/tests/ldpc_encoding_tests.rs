@@ -52,12 +52,12 @@ fn test_ru_preprocess_simple_ldpc() {
     let encoder = LdpcEncoder::new(code.clone());
 
     assert_eq!(
-        gf2_coding::traits::BlockEncoder::n(&encoder),
+        gf2_coding::traits::block::BlockCode::n(&encoder),
         7,
         "n should be 7"
     );
     assert_eq!(
-        gf2_coding::traits::BlockEncoder::k(&encoder),
+        gf2_coding::traits::block::BlockCode::k(&encoder),
         4,
         "k should be 4 (7-3)"
     );
@@ -66,13 +66,13 @@ fn test_ru_preprocess_simple_ldpc() {
 #[test]
 fn test_ru_encoding_produces_valid_codewords() {
     use gf2_coding::ldpc::LdpcEncoder;
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
 
     let code = simple_ldpc_7_4();
     let encoder = LdpcEncoder::new(code.clone());
 
     for message in all_4_bit_messages() {
-        let codeword = encoder.encode(&message);
+        let codeword = encoder.encode(&message).unwrap();
         assert_eq!(codeword.len(), 7, "Codeword should be 7 bits");
         assert!(
             code.is_valid_codeword(&codeword),
@@ -84,7 +84,7 @@ fn test_ru_encoding_produces_valid_codewords() {
 #[test]
 fn test_ru_encoding_is_systematic() {
     use gf2_coding::ldpc::LdpcEncoder;
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
 
     let code = simple_ldpc_7_4();
     let encoder = LdpcEncoder::new(code);
@@ -95,7 +95,7 @@ fn test_ru_encoding_is_systematic() {
     message.push_bit(false);
     message.push_bit(true);
 
-    let codeword = encoder.encode(&message);
+    let codeword = encoder.encode(&message).unwrap();
 
     for i in 0..4 {
         assert_eq!(
@@ -111,7 +111,7 @@ fn test_ru_encoding_is_systematic() {
 fn test_dvb_t2_preprocessing_all_configs() {
     use gf2_coding::bch::CodeRate;
     use gf2_coding::ldpc::{encoding::EncodingCache, LdpcEncoder};
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
 
     let cache = EncodingCache::new();
 
@@ -130,7 +130,7 @@ fn test_dvb_t2_preprocessing_all_configs() {
         assert!(encoder.is_ira(), "DVB-T2 short should use IRA encoder");
 
         let msg = BitVec::zeros(code_short.k());
-        let cw = encoder.encode(&msg);
+        let cw = encoder.encode(&msg).unwrap();
         assert!(code_short.is_valid_codeword(&cw), "H·c must be zero");
     }
 
@@ -145,7 +145,7 @@ fn test_dvb_t2_preprocessing_all_configs() {
 fn test_ldpc_encoder_creation() {
     use gf2_coding::bch::CodeRate;
     use gf2_coding::ldpc::{encoding::EncodingCache, LdpcEncoder};
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
 
     let cache = EncodingCache::new();
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
@@ -156,7 +156,7 @@ fn test_ldpc_encoder_creation() {
         message.push_bit(rand::random());
     }
 
-    let codeword = encoder.encode(&message);
+    let codeword = encoder.encode(&message).unwrap();
 
     assert_eq!(codeword.len(), code.n(), "Codeword length should match n");
 
@@ -174,7 +174,7 @@ fn test_ldpc_encoder_creation() {
 fn test_dvb_t2_encoded_codewords_valid() {
     use gf2_coding::bch::CodeRate;
     use gf2_coding::ldpc::{encoding::EncodingCache, LdpcEncoder};
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
 
     let cache = EncodingCache::new();
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
@@ -186,7 +186,7 @@ fn test_dvb_t2_encoded_codewords_valid() {
             message.push_bit(rand::random());
         }
 
-        let codeword = encoder.encode(&message);
+        let codeword = encoder.encode(&message).unwrap();
         assert!(
             code.is_valid_codeword(&codeword),
             "Encoded codeword must be valid (H·c = 0)"
@@ -200,7 +200,8 @@ fn test_ldpc_encode_decode_roundtrip_simple() {
     use gf2_coding::bch::CodeRate;
     use gf2_coding::ldpc::{LdpcDecoder, LdpcEncoder};
     use gf2_coding::llr::Llr;
-    use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
+    use gf2_coding::traits::block::BlockEncoder;
+    use gf2_coding::traits::IterativeSoftDecoder;
 
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
     let encoder = LdpcEncoder::new(code.clone());
@@ -211,7 +212,7 @@ fn test_ldpc_encode_decode_roundtrip_simple() {
         message.push_bit(rand::random());
     }
 
-    let codeword = encoder.encode(&message);
+    let codeword = encoder.encode(&message).unwrap();
 
     // L = log(P(0)/P(1)): a set bit maps to a negative LLR.
     let mut llrs = Vec::with_capacity(codeword.len());
@@ -279,7 +280,7 @@ fn message(k: usize, index: usize) -> BitVec {
 }
 
 fn scalar(encoder: &LdpcEncoder) -> impl Fn(&BitVec) -> BitVec + '_ {
-    |message| gf2_coding::traits::BlockEncoder::encode(encoder, message)
+    |message| gf2_coding::traits::block::BlockEncoder::encode(encoder, message).unwrap()
 }
 
 /// Runs the shared contract on the code and its encoder, each rejecting the
@@ -309,8 +310,8 @@ fn ldpc_contract(code: &LdpcCode, other: &LdpcCode) {
 }
 
 fn ru_contract(code: &LdpcCode, other: &LdpcCode) {
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
-    let foreign = RuEncodingMatrices::preprocess(other.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
+    let foreign = RuEncodingMatrices::preprocess(other.tanner_matrix()).unwrap();
     let k = code.k();
     batch_encoder_contract(
         &ru,
@@ -351,20 +352,22 @@ fn batch_contract_on_the_dvb_t2_short_rate_1_2_code() {
 
 #[test]
 fn batch_contract_on_a_non_ira_code_with_prefix_message_columns() {
-    use gf2_coding::traits::GeneratorMatrixAccess;
+    use gf2_coding::traits::block::GeneratorMatrixAccess;
     let (code, other) = (rref_code(20, 70, 1, false), rref_code(20, 70, 2, false));
     assert!(!LdpcEncoder::new(code.clone()).is_ira());
-    assert!(GeneratorMatrixAccess::is_systematic(&code));
+    assert!(code.is_systematic().unwrap());
+    assert!(code.has_canonical_message_order().unwrap());
     ldpc_contract(&code, &other);
     ru_contract(&code, &other);
 }
 
 #[test]
 fn batch_contract_on_non_prefix_systematic_columns() {
-    use gf2_coding::traits::GeneratorMatrixAccess;
+    use gf2_coding::traits::block::GeneratorMatrixAccess;
     let (code, other) = (rref_code(20, 70, 3, true), rref_code(20, 70, 4, true));
-    assert!(!GeneratorMatrixAccess::is_systematic(&code));
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    assert!(code.is_systematic().unwrap());
+    assert!(!code.has_canonical_message_order().unwrap());
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
     assert_ne!(ru.systematic_cols(), (0..code.k()).collect::<Vec<_>>());
     ldpc_contract(&code, &other);
     ru_contract(&code, &other);
@@ -398,7 +401,7 @@ fn preprocessing_errors_surface_as_errors() {
             Some(error)
         );
         assert_eq!(
-            RuEncodingMatrices::preprocess(code.parity_check_matrix()).err(),
+            RuEncodingMatrices::preprocess(code.tanner_matrix()).err(),
             Some(expected)
         );
     }
@@ -485,7 +488,7 @@ impl gf2_core::compute::ComputeBackend for CountingBackend {
 fn rref_batches_dispatch_one_product_on_the_configured_backend() {
     let code = rref_code(16, 48, 7, true);
     let encoder = LdpcEncoder::new(code.clone());
-    let ru = RuEncodingMatrices::preprocess(code.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
     let messages: Vec<_> = (0..9).map(|i| message(code.k(), i)).collect();
     let expected: Vec<_> = messages.iter().map(scalar(&encoder)).collect();
     let backend = Arc::new(CountingBackend {

@@ -99,6 +99,7 @@ impl IraEncoder {
     /// # Panics
     ///
     /// Panics if `info.len() != k`.
+    #[cfg(test)]
     pub fn encode(&self, info: &BitVec) -> BitVec {
         assert_eq!(
             info.len(),
@@ -107,11 +108,24 @@ impl IraEncoder {
             info.len(),
             self.k
         );
-        let mut syndrome = BitVec::zeros(self.m);
-        let mut parity = BitVec::zeros(self.m);
         let mut codeword = BitVec::zeros(self.n);
-        self.encode_with(info, &mut syndrome, &mut parity, &mut codeword);
+        self.encode_scalar_into(info, &mut codeword);
         codeword
+    }
+
+    pub(crate) fn encode_scalar_into(&self, info: &BitVec, codeword: &mut BitVec) {
+        codeword.copy_bits(0, info, 0, self.k);
+        let mut accumulated = false;
+        for (row, variables) in self.check_info_vars.iter().enumerate() {
+            accumulated ^= Self::info_syndrome(info, variables);
+            codeword.set(self.k + row, accumulated);
+        }
+    }
+
+    fn info_syndrome(info: &BitVec, variables: &[usize]) -> bool {
+        variables
+            .iter()
+            .fold(false, |sum, &var| sum ^ info.get(var))
     }
 
     /// Writes the codeword of `info` into `codeword`, using `syndrome` and
@@ -128,11 +142,7 @@ impl IraEncoder {
         codeword: &mut BitVec,
     ) {
         for (p, vars) in self.check_info_vars.iter().enumerate() {
-            let mut acc = false;
-            for &v in vars {
-                acc ^= info.get(v);
-            }
-            syndrome.set(p, acc);
+            syndrome.set(p, Self::info_syndrome(info, vars));
         }
         let mut accumulated = false;
         for p in 0..self.m {
@@ -283,7 +293,7 @@ mod tests {
         use crate::CodeRate;
 
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let h = code.parity_check_matrix();
+        let h = code.tanner_matrix();
         let k = code.k();
         let enc = IraEncoder::new(h, k);
 

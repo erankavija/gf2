@@ -5,7 +5,7 @@ mod test_vectors;
 
 use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use std::path::PathBuf;
 
@@ -55,7 +55,7 @@ fn test_ldpc_encoding_tp05_to_tp06() {
     for (block_idx, input_block) in tp05.frame(0).iter().take(test_blocks).enumerate() {
         let expected_output = &tp06.frame(0)[block_idx];
 
-        let encoded = encoder.encode(&input_block.data);
+        let encoded = encoder.encode(&input_block.data).unwrap();
 
         if encoded == expected_output.data {
             successes += 1;

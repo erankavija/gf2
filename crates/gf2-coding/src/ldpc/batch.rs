@@ -76,7 +76,8 @@ pub enum DecodedWord {
 ///     QcRouteBounds, QuasiCyclicLdpc,
 /// };
 /// use gf2_coding::llr::Llr;
-/// use gf2_coding::traits::{BatchSoftDecoder, BlockEncoder, DecodeOutcome};
+/// use gf2_coding::traits::block::BlockEncoder;
+/// use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 /// use gf2_coding::tuning::DecodeSelectors;
 /// use std::num::NonZeroUsize;
 /// use gf2_core::BitVec;
@@ -91,7 +92,7 @@ pub enum DecodedWord {
 ///
 /// // Eleven frames: one full wave and a final wave of three.
 /// let codewords: Vec<BitVec> = (0..11)
-///     .map(|seed| encoder.encode(&BitVec::random_seeded(gf2_coding::traits::BlockEncoder::k(&encoder), seed)))
+///     .map(|seed| encoder.encode(&BitVec::random_seeded(gf2_coding::traits::block::BlockCode::k(&encoder), seed)).unwrap())
 ///     .collect();
 /// let frames: Vec<Vec<Llr>> = codewords
 ///     .iter()
@@ -629,8 +630,9 @@ mod tests {
         ldpc_batch_code as code, ldpc_batch_frames as frames, ldpc_batch_routes as routes,
         ldpc_lane_backends, LDPC_BATCH_CAP as CAP, LDPC_BATCH_FRAMES as FRAMES,
     };
+    use crate::traits::block::BlockEncoder;
     use crate::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-    use crate::traits::{BlockEncoder, DecoderResult, IterativeSoftDecoder};
+    use crate::traits::{DecoderResult, IterativeSoftDecoder};
     use rand::rngs::StdRng;
     use rand::SeedableRng;
 
@@ -648,8 +650,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(SEED);
         (0..FRAMES)
             .map(|_| {
-                let message = BitVec::random(crate::traits::BlockEncoder::k(&encoder), &mut rng);
-                let codeword = encoder.encode(&message);
+                let message =
+                    BitVec::random(crate::traits::block::BlockCode::k(&encoder), &mut rng);
+                let codeword = encoder.encode(&message).unwrap();
                 let llrs = (0..codeword.len())
                     .map(|i| Llr::new(if codeword.get(i) { -10.0 } else { 10.0 }))
                     .collect();
@@ -970,7 +973,7 @@ mod tests {
 
     #[test]
     fn explicit_selectors_give_the_route_of_each_wave_size() {
-        let edges = EdgeLayout::from_parity_check(code().parity_check_matrix()).edges();
+        let edges = EdgeLayout::from_parity_check(code().tanner_matrix()).edges();
         let decoder = |selectors| {
             batch_decoder(
                 DecoderConfig::default(),
@@ -1025,7 +1028,7 @@ mod tests {
 
     #[test]
     fn workspace_bytes_follow_the_edge_layout() {
-        let layout = EdgeLayout::from_parity_check(code().parity_check_matrix());
+        let layout = EdgeLayout::from_parity_check(code().tanner_matrix());
         let lane_vector = std::mem::size_of::<F32x8>();
         let decoder = batch_decoder(
             DecoderConfig::default(),

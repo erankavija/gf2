@@ -22,7 +22,7 @@ fn plain_ensemble(code: &LdpcCode) -> Ensemble {
             .collect()
     }
 
-    let h = code.parity_check_matrix();
+    let h = code.tanner_matrix();
     let lambda = edge_weights((0..h.cols()).map(|col| h.col_iter(col).len()));
     let rho = edge_weights((0..h.rows()).map(|row| h.row_iter(row).len()));
     Ensemble::degree_distributions(&lambda, &rho).unwrap()

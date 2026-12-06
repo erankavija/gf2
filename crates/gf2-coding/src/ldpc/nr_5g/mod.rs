@@ -188,8 +188,9 @@ pub fn max_payload_for_lifting(base_graph: u8, z: usize) -> usize {
 use super::flooding_profile::{FloodingProfile, NrBaseGraph, NrFloodingProfile};
 use super::{DecoderAlgorithm, DecoderConfig, LdpcCode, LdpcDecoder, QuasiCyclicLdpc};
 use crate::llr::Llr;
-use crate::traits::block::BlockCode as CanonicalBlockCode;
+use crate::traits::block::{validate_length, BlockCode as CanonicalBlockCode, BlockEncoder};
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use crate::CodeError;
 use gf2_core::gfp::Fp;
 use gf2_core::BitVec;
 
@@ -457,7 +458,7 @@ pub const FILLER_LLR: f32 = 15.0;
 ///
 /// ```
 /// use gf2_coding::ldpc::QuasiCyclicLdpc;
-/// use gf2_coding::traits::BlockEncoder;
+/// use gf2_coding::traits::block::BlockEncoder;
 /// use gf2_core::BitVec;
 ///
 /// let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
@@ -465,7 +466,7 @@ pub const FILLER_LLR: f32 = 15.0;
 /// assert_eq!(rm_code.k(), 121);
 ///
 /// let msg = BitVec::zeros(121);
-/// let codeword = rm_code.encode(&msg);
+/// let codeword = rm_code.encode(&msg).unwrap();
 /// assert_eq!(codeword.len(), 256);
 /// ```
 #[derive(Clone)]
@@ -515,22 +516,6 @@ impl Nr5gRateMatchedCode {
     /// this wrapper's rate matching, including filler and punctured positions.
     pub fn mother_code(&self) -> &LdpcCode {
         &self.mother_code
-    }
-
-    /// Encodes a target_k message into a target_n transmitted codeword.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `message.len() != target_k`.
-    fn encode_rate_matched(&self, message: &BitVec) -> BitVec {
-        assert_eq!(
-            message.len(),
-            self.params.target_k,
-            "Message length {} must equal target_k = {}",
-            message.len(),
-            self.params.target_k
-        );
-        self.encoder.encode(message)
     }
 
     /// Constructs the full-length LLR vector from target_n channel LLRs.
@@ -621,17 +606,17 @@ impl Nr5gRateMatchedCode {
     }
 }
 
-impl crate::traits::BlockEncoder for Nr5gRateMatchedCode {
-    fn k(&self) -> usize {
-        Nr5gRateMatchedCode::k(self)
+impl BlockEncoder for Nr5gRateMatchedCode {
+    fn encode(&self, message: &BitVec) -> Result<BitVec, CodeError> {
+        validate_length(self.k(), message.len())?;
+        Ok(self.encoder.encode(message))
     }
 
-    fn n(&self) -> usize {
-        Nr5gRateMatchedCode::n(self)
-    }
-
-    fn encode(&self, message: &BitVec) -> BitVec {
-        self.encode_rate_matched(message)
+    fn encode_into(&self, message: &BitVec, codeword: &mut BitVec) -> Result<(), CodeError> {
+        validate_length(self.n(), codeword.len())?;
+        let encoded = self.encode(message)?;
+        codeword.copy_bits(0, &encoded, 0, self.n());
+        Ok(())
     }
 }
 
@@ -1188,7 +1173,7 @@ mod tests {
     /// codeword whose systematic part is the filler-padded message.
     #[test]
     fn test_encode_is_the_layout_of_the_unique_mother_codeword_for_all_z() {
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
         for bg in [1u8, 2] {
             let (kb, nb) = if bg == 1 {
                 (bg1::BG1_KB, bg1::BG1_COLS)
@@ -1203,7 +1188,7 @@ mod tests {
                 let widest = QuasiCyclicLdpc::nr_5g_rate_matched(bg, systematic + total_parity, k);
                 assert_eq!(widest.params().lifting_factor, z);
                 let message = BitVec::random_seeded(k, (bg as u64) << 32 | z as u64);
-                let wide = widest.encode(&message);
+                let wide = widest.encode(&message).unwrap();
 
                 let full_k = kb * z;
                 let mut mother = BitVec::zeros(nb * z);
@@ -1227,7 +1212,7 @@ mod tests {
                     let mut expected = BitVec::zeros(systematic + parity_kept);
                     expected.copy_bits(0, &wide, 0, systematic + parity_kept);
                     assert_eq!(
-                        code.encode(&message),
+                        code.encode(&message).unwrap(),
                         expected,
                         "BG{bg} Z={z} parity {parity_kept}"
                     );
@@ -1349,10 +1334,10 @@ mod tests {
 
     #[test]
     fn test_rate_matched_bg2_256_121_zero_encode() {
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
         let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
         let msg = BitVec::zeros(121);
-        let cw = rm_code.encode(&msg);
+        let cw = rm_code.encode(&msg).unwrap();
         assert_eq!(cw.len(), 256);
         // All-zero message should produce all-zero codeword (linear code)
         assert_eq!(cw.count_ones(), 0);
@@ -1360,10 +1345,10 @@ mod tests {
 
     #[test]
     fn test_rate_matched_bg1_1024_640_zero_encode() {
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
         let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(1, 1024, 640);
         let msg = BitVec::zeros(640);
-        let cw = rm_code.encode(&msg);
+        let cw = rm_code.encode(&msg).unwrap();
         assert_eq!(cw.len(), 1024);
         assert_eq!(cw.count_ones(), 0);
     }
@@ -1507,7 +1492,7 @@ mod tests {
         label: &str,
     ) {
         use crate::simulation::{BpskAwgnChannel, ChannelModel};
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
         use rand::Rng;
 
         let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(bg, target_n, target_k);
@@ -1532,7 +1517,7 @@ mod tests {
                 }
             }
 
-            let codeword = rm_code.encode(&msg);
+            let codeword = rm_code.encode(&msg).unwrap();
             assert_eq!(codeword.len(), target_n);
 
             let llrs =
@@ -1605,11 +1590,12 @@ mod tests {
 
     #[test]
     fn test_soft_decoder_trait_roundtrip() {
-        use crate::traits::{BlockEncoder, SoftDecoder};
+        use crate::traits::block::BlockEncoder;
+        use crate::traits::SoftDecoder;
 
         let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
         let msg = gf2_core::BitVec::zeros(121);
-        let cw = rm_code.encode(&msg);
+        let cw = rm_code.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..256)
             .map(|i| {
@@ -1632,7 +1618,7 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     use super::*;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
     use proptest::prelude::*;
 
     proptest! {
@@ -1648,7 +1634,7 @@ mod proptests {
             let mut rng = StdRng::seed_from_u64(seed);
             let msg = gf2_core::BitVec::random(target_k, &mut rng);
 
-            let cw = rm_code.encode(&msg);
+            let cw = rm_code.encode(&msg).unwrap();
             prop_assert_eq!(cw.len(), target_n, "codeword length must be target_n");
         }
 

@@ -64,12 +64,12 @@ fn gpu_nr_5g_smoke_byte_identical_to_cpu() {
         .build_decoder(frames_per_batch)
         .expect("build GPU NR decoder on gfx1030");
 
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
     let mut msg = BitVec::with_capacity(121);
     for i in 0..121 {
         msg.push_bit(i % 4 == 1);
     }
-    let cw = code.encode(&msg);
+    let cw = code.encode(&msg).unwrap();
 
     let mut src = AwgnLlrSource::new(0x23D3_525F_0050_0E5E);
     let frames: Vec<Vec<Llr>> = (0..frames_per_batch)
@@ -110,12 +110,12 @@ fn gpu_nr_5g_bg1_z384_r12_byte_identical_to_cpu() {
         .build_decoder(frames_per_snr)
         .expect("build GPU NR decoder on gfx1030");
 
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
     let mut msg = BitVec::with_capacity(target_k);
     for i in 0..target_k {
         msg.push_bit(i % 7 < 3);
     }
-    let cw = code.encode(&msg);
+    let cw = code.encode(&msg).unwrap();
 
     let sigmas = [0.88_f64, 0.78, 0.68];
     for (snr_idx, &sigma) in sigmas.iter().enumerate() {

@@ -87,7 +87,7 @@ fn transactions(addr_words: &[usize]) -> (u64, u64) {
 
 fn main() {
     let rm = QuasiCyclicLdpc::nr_5g_rate_matched(BG, TARGET_N, TARGET_K);
-    let h = rm.mother_code().parity_check_matrix();
+    let h = rm.mother_code().tanner_matrix();
     let m = h.rows();
     let e = h.nnz();
 

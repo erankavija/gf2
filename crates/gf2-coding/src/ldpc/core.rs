@@ -1,19 +1,22 @@
 //! LDPC codes over sparse parity-check matrices: code construction,
 //! belief-propagation decoding and systematic encoding.
 
-use crate::error::CodeError;
+use crate::error::{CodeCapability, CodeError};
 use crate::ldpc::edge_layout::EdgeLayout;
 use crate::ldpc::encoding::{PreprocessError, RuEncodeWorkspace, RuEncodingMatrices};
 use crate::ldpc::flooding_profile::FloodingProfile;
 use crate::ldpc::min_sum::{min_sum_check_row, MinSumRule};
 use crate::llr::Llr;
-use crate::traits::block::{validate_batch, BatchEncoder, BlockCode};
+use crate::traits::block::{
+    copy_binary_matrix, validate_batch, validate_length, validate_matrix_shape, BatchEncoder,
+    BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess,
+};
 pub use crate::traits::DecodeOutcome;
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
 use crate::CodeFingerprint;
 use gf2_core::gfp::Fp;
 use gf2_core::sparse::SpBitMatrixDual;
-use gf2_core::BitVec;
+use gf2_core::{BitMatrix, BitVec};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
@@ -26,7 +29,7 @@ use std::sync::{Arc, OnceLock};
 /// ```
 /// use gf2_coding::ldpc::{LayeredConfig, LayeredDecoder, LdpcCode, LdpcEncoder};
 /// use gf2_coding::llr::Llr;
-/// use gf2_coding::traits::BlockEncoder;
+/// use gf2_coding::traits::block::BlockEncoder;
 /// use gf2_core::BitVec;
 ///
 /// let code = LdpcCode::nr_5g(2, 8);
@@ -34,7 +37,7 @@ use std::sync::{Arc, OnceLock};
 /// let encoder = LdpcEncoder::new(code.clone());
 /// let mut message = BitVec::zeros(code.k());
 /// message.set(0, true);
-/// let sent = encoder.encode(&message);
+/// let sent = encoder.encode(&message).unwrap();
 /// let llrs: Vec<_> = (0..code.n())
 ///     .map(|i| Llr::new(if sent.get(i) { -5.0 } else { 5.0 }))
 ///     .collect();
@@ -56,10 +59,10 @@ pub struct LdpcCode {
     m: usize,
     /// Cached generator matrix (computed lazily)
     #[allow(clippy::type_complexity)]
-    cached_generator: std::sync::Arc<std::sync::Mutex<Option<gf2_core::BitMatrix>>>,
+    cached_generator: Arc<OnceLock<Result<BitMatrix, CodeError>>>,
     /// Cached systematic column positions: the k column indices in the full
     /// codeword that carry message bits.
-    cached_systematic_cols: Arc<OnceLock<Vec<usize>>>,
+    cached_systematic_cols: Arc<OnceLock<Result<Vec<usize>, PreprocessError>>>,
     /// Encoder preparation, built once and shared by clones.
     prepared_encoder: Arc<OnceLock<Result<EncoderImpl, PreprocessError>>>,
     /// Fingerprint of H, computed at construction so workspace checks
@@ -93,7 +96,7 @@ impl LdpcCode {
             flooding_profile: None,
             n,
             m,
-            cached_generator: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            cached_generator: Arc::new(OnceLock::new()),
             cached_systematic_cols: Arc::new(OnceLock::new()),
             prepared_encoder: Arc::new(OnceLock::new()),
         }
@@ -139,8 +142,8 @@ impl LdpcCode {
         syndrome.count_ones() == 0
     }
 
-    /// Returns the parity-check matrix H (m × n).
-    pub fn parity_check_matrix(&self) -> &SpBitMatrixDual {
+    /// Borrows the sparse Tanner-graph checks, including any dependent rows.
+    pub fn tanner_matrix(&self) -> &SpBitMatrixDual {
         &self.h
     }
 
@@ -305,10 +308,29 @@ impl LdpcCode {
     /// The first call costs O(nnz(H) + k) for a dual-diagonal parity part or
     /// O(k + m·n·min(m, n)) for row reduction. Later calls take O(1).
     pub fn systematic_positions(&self) -> &[usize] {
-        self.cached_systematic_cols.get_or_init(|| {
-            crate::ldpc::encoding::message_cols(&self.h)
-                .expect("LDPC parity-check matrix is not full rank")
-        })
+        self.try_systematic_positions()
+            .expect("LDPC parity-check matrix is not full rank")
+    }
+
+    fn try_systematic_positions(&self) -> Result<&[usize], CodeError> {
+        self.cached_systematic_cols
+            .get_or_init(|| crate::ldpc::encoding::message_cols(&self.h))
+            .as_deref()
+            .map_err(|_| CodeError::CapabilityUnavailable {
+                capability: CodeCapability::GeneratorMatrix,
+            })
+    }
+
+    fn cached_generator(&self) -> Result<&BitMatrix, CodeError> {
+        self.cached_generator
+            .get_or_init(|| {
+                self.compute_generator_matrix()
+                    .ok_or(CodeError::CapabilityUnavailable {
+                        capability: CodeCapability::GeneratorMatrix,
+                    })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     fn message_from_codeword(&self, decoded: &BitVec) -> BitVec {
@@ -321,43 +343,66 @@ impl LdpcCode {
     }
 }
 
-impl crate::traits::GeneratorMatrixAccess for LdpcCode {
-    fn k(&self) -> usize {
-        self.k()
+impl GeneratorMatrixAccess for LdpcCode {
+    type GeneratorMatrix = BitMatrix;
+
+    fn generator_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
+        validate_matrix_shape(out, self.k(), self.n)?;
+        copy_binary_matrix(self.cached_generator()?, out)
     }
 
-    fn n(&self) -> usize {
-        self.n
+    /// Materializes the generator in the encoder's message-coordinate order.
+    /// Clones reuse the first successful reduction of the parity-check matrix.
+    fn generator_matrix(&self) -> Result<BitMatrix, CodeError> {
+        self.cached_generator().cloned()
     }
 
-    fn generator_matrix(&self) -> gf2_core::BitMatrix {
-        let mut cache = self.cached_generator.lock().unwrap();
-        if let Some(ref g) = *cache {
-            g.clone()
-        } else {
-            let g = self
-                .compute_generator_matrix()
-                .expect("LDPC parity-check matrix is not full rank");
-            *cache = Some(g.clone());
-            g
-        }
+    fn is_systematic(&self) -> Result<bool, CodeError> {
+        self.try_systematic_positions()?;
+        Ok(true)
     }
 
-    /// Reports whether the message bits sit at codeword positions `0..k`,
-    /// that is, whether the generator's first `k` columns are the identity.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `k > 0` and H is rank deficient.
-    ///
-    /// # Complexity
-    ///
-    /// Calls [`Self::systematic_positions`] and scans at most `k` positions.
-    fn is_systematic(&self) -> bool {
-        self.systematic_positions()
+    fn has_canonical_message_order(&self) -> Result<bool, CodeError> {
+        Ok(self
+            .try_systematic_positions()?
             .iter()
-            .enumerate()
-            .all(|(i, &col)| i == col)
+            .copied()
+            .eq(0..self.k()))
+    }
+}
+
+impl ParityCheckMatrixAccess for LdpcCode {
+    type ParityCheckMatrix = BitMatrix;
+
+    /// Writes a full-rank check matrix in codeword coordinates.
+    ///
+    /// The IRA staircase proves full rank directly. Other codes use
+    /// elimination in O(m · n · min(m, n)) bit operations and return
+    /// an unavailable capability error if the rank disagrees with n - k.
+    fn parity_check_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
+        let rows = self.redundancy();
+        validate_matrix_shape(out, rows, self.n)?;
+        if crate::ldpc::encoding::ira::has_dual_diagonal_parity(&self.h, self.k()) {
+            for row in 0..rows {
+                out.row_words_mut(row).fill(0);
+                for col in self.h.row_iter(row) {
+                    out.set(row, col, true);
+                }
+            }
+        } else {
+            let matrix = self.h.to_dense();
+            let reduced = gf2_core::alg::rref::rref(&matrix, false);
+            if reduced.rank != rows {
+                return Err(CodeError::CapabilityUnavailable {
+                    capability: CodeCapability::ParityCheckMatrix,
+                });
+            }
+            for row in 0..rows {
+                out.row_words_mut(row)
+                    .copy_from_slice(reduced.reduced.row_words(row));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -893,7 +938,7 @@ impl LdpcDecoder {
     /// Creates a new LDPC decoder with the given configuration.
     pub fn with_config(code: LdpcCode, config: DecoderConfig) -> Self {
         let n = code.n();
-        let layout = EdgeLayout::from_parity_check(code.parity_check_matrix());
+        let layout = EdgeLayout::from_parity_check(code.tanner_matrix());
         let edges = layout.edges();
         let max_check_degree = layout.max_check_degree();
 
@@ -1250,7 +1295,7 @@ fn build_encoder(
     code: &LdpcCode,
     cache: Option<&crate::ldpc::encoding::EncodingCache>,
 ) -> Result<EncoderImpl, PreprocessError> {
-    let h = code.parity_check_matrix();
+    let h = code.tanner_matrix();
     let k = code.k();
     let kind = if code.m + k == code.n && crate::ldpc::encoding::ira::has_dual_diagonal_parity(h, k)
     {
@@ -1596,29 +1641,15 @@ impl LdpcEncoder {
     }
 }
 
-impl crate::traits::BlockEncoder for LdpcEncoder {
-    fn k(&self) -> usize {
-        self.code.k()
-    }
-
-    fn n(&self) -> usize {
-        self.code.n()
-    }
-
-    fn encode(&self, message: &BitVec) -> BitVec {
-        let k = crate::traits::BlockEncoder::k(self);
-        assert_eq!(
-            message.len(),
-            k,
-            "Message length {} must equal k = {}",
-            message.len(),
-            k
-        );
-
+impl BlockEncoder for LdpcEncoder {
+    fn encode_into(&self, message: &BitVec, codeword: &mut BitVec) -> Result<(), CodeError> {
+        validate_length(self.k(), message.len())?;
+        validate_length(self.n(), codeword.len())?;
         match &self.impl_.kind {
-            EncoderKind::Ira(ira) => ira.encode(message),
-            EncoderKind::Ru(ru) => ru.encode(message),
+            EncoderKind::Ira(ira) => ira.encode_scalar_into(message, codeword),
+            EncoderKind::Ru(ru) => ru.encode_scalar_into(message, codeword),
         }
+        Ok(())
     }
 }
 
@@ -1631,11 +1662,11 @@ impl BlockCode for LdpcEncoder {
     }
 
     fn k(&self) -> usize {
-        crate::traits::BlockEncoder::k(self)
+        self.code.k()
     }
 
     fn n(&self) -> usize {
-        crate::traits::BlockEncoder::n(self)
+        self.code.n()
     }
 }
 
@@ -1682,7 +1713,7 @@ impl BatchEncoder for LdpcEncoder {
 mod decoder_tests {
     use super::*;
     use crate::test_support::pooled_decode;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
 
     #[test]
     fn test_decoder_creation() {
@@ -1949,7 +1980,10 @@ mod decoder_tests {
 
         let codewords = encoder.encode_batch(&messages).unwrap();
 
-        let expected: Vec<BitVec> = messages.iter().map(|msg| encoder.encode(msg)).collect();
+        let expected: Vec<BitVec> = messages
+            .iter()
+            .map(|msg| encoder.encode(msg).unwrap())
+            .collect();
         assert_eq!(codewords, expected);
     }
 
@@ -1999,7 +2033,7 @@ mod decoder_tests {
         let code = LdpcCode::dvb_t2_normal(crate::CodeRate::Rate3_5);
         let mut expected = vec![Vec::new(); code.m()];
         for var in 0..code.n() {
-            for check in code.parity_check_matrix().col_iter(var) {
+            for check in code.tanner_matrix().col_iter(var) {
                 expected[check].push(var as u32);
             }
         }
@@ -2033,10 +2067,10 @@ mod decoder_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::GeneratorMatrixAccess;
+    use crate::traits::block::GeneratorMatrixAccess;
 
     fn first_k_columns_are_identity(code: &LdpcCode) -> bool {
-        let g = GeneratorMatrixAccess::generator_matrix(code);
+        let g = GeneratorMatrixAccess::generator_matrix(code).unwrap();
         (0..code.k()).all(|i| (0..code.k()).all(|j| g.get(i, j) == (i == j)))
     }
 
@@ -2059,16 +2093,18 @@ mod tests {
     fn test_is_systematic_message_bits_at_leading_positions() {
         // H = [1 1 1]: right-to-left pivoting gives column 2 the parity.
         let code = LdpcCode::from_edges(1, 3, &[(0, 0), (0, 1), (0, 2)]);
-        assert!(GeneratorMatrixAccess::is_systematic(&code));
+        assert!(code.is_systematic().unwrap());
+        assert!(code.has_canonical_message_order().unwrap());
         assert!(first_k_columns_are_identity(&code));
     }
 
     #[test]
-    fn test_is_systematic_false_when_message_bits_are_displaced() {
+    fn test_message_order_is_noncanonical_when_bits_are_displaced() {
         // Column 3 of H carries no parity, so message bit 1 sits at position 3.
         let code = LdpcCode::from_edges(2, 4, &[(0, 0), (0, 1), (1, 1), (1, 2)]);
         assert_eq!(code.systematic_positions(), &[0, 3]);
-        assert!(!GeneratorMatrixAccess::is_systematic(&code));
+        assert!(code.is_systematic().unwrap());
+        assert!(!code.has_canonical_message_order().unwrap());
         assert!(!first_k_columns_are_identity(&code));
     }
 
@@ -2076,7 +2112,8 @@ mod tests {
     fn test_is_systematic_true_for_dual_diagonal_parity() {
         let edges = [(0, 0), (0, 2), (1, 1), (1, 2), (1, 3)];
         let code = LdpcCode::from_edges(2, 4, &edges);
-        assert!(GeneratorMatrixAccess::is_systematic(&code));
+        assert!(code.is_systematic().unwrap());
+        assert!(code.has_canonical_message_order().unwrap());
         assert!(first_k_columns_are_identity(&code));
     }
 
@@ -2130,7 +2167,7 @@ mod tests {
         }
 
         let code = LdpcCode::from_edges(4, 8, &edges);
-        let h = code.parity_check_matrix();
+        let h = code.tanner_matrix();
 
         for col in 0..8 {
             let weight = h.col_iter(col).count();
@@ -2147,7 +2184,7 @@ mod tests {
 #[cfg(test)]
 mod generator_matrix_access_tests {
     use super::*;
-    use crate::traits::GeneratorMatrixAccess;
+    use crate::traits::block::GeneratorMatrixAccess;
 
     #[test]
     fn test_ldpc_generator_matrix_dimensions() {
@@ -2163,7 +2200,7 @@ mod generator_matrix_access_tests {
             (2, 5),
         ];
         let code = LdpcCode::from_edges(3, 7, &edges);
-        let g = code.generator_matrix();
+        let g = code.generator_matrix().unwrap();
         assert_eq!(g.rows(), 4); // k = n - m = 7 - 3
         assert_eq!(g.cols(), 7);
     }
@@ -2172,8 +2209,8 @@ mod generator_matrix_access_tests {
     fn test_ldpc_generator_parity_orthogonality() {
         let edges = vec![(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (1, 3)];
         let code = LdpcCode::from_edges(2, 4, &edges);
-        let g = code.generator_matrix();
-        let h = code.parity_check_matrix().to_dense();
+        let g = code.generator_matrix().unwrap();
+        let h = code.tanner_matrix().to_dense();
 
         let h_t = h.transpose();
         let product = &g * &h_t;
@@ -2199,7 +2236,7 @@ mod generator_matrix_access_tests {
             (2, 5),
         ];
         let code = LdpcCode::from_edges(3, 7, &edges);
-        let g = code.generator_matrix();
+        let g = code.generator_matrix().unwrap();
 
         for i in 0..code.k() {
             let row = g.row_as_bitvec(i);
@@ -2225,8 +2262,8 @@ mod generator_matrix_access_tests {
             (2, 5),
         ];
         let code = LdpcCode::from_edges(3, 7, &edges);
-        let g1 = code.generator_matrix();
-        let g2 = code.generator_matrix();
+        let g1 = code.generator_matrix().unwrap();
+        let g2 = code.generator_matrix().unwrap();
         assert_eq!(g1, g2);
     }
 
@@ -2245,7 +2282,7 @@ mod generator_matrix_access_tests {
             (1, 2), // Second check
         ];
         let code = LdpcCode::from_edges(2, 4, &edges);
-        let g = code.generator_matrix();
+        let g = code.generator_matrix().unwrap();
 
         assert_eq!(g.rows(), 2); // k = 4 - 2 = 2
         assert_eq!(g.cols(), 4);
@@ -2280,12 +2317,12 @@ mod generator_matrix_access_tests {
             (3, 5),
         ];
         let code = LdpcCode::from_edges(4, 6, &edges);
-        let g = code.generator_matrix();
+        let g = code.generator_matrix().unwrap();
 
         assert_eq!(g.rows(), 2); // k = 6 - 4 = 2
         assert_eq!(g.cols(), 6);
 
-        let h = code.parity_check_matrix().to_dense();
+        let h = code.tanner_matrix().to_dense();
         let h_t = h.transpose();
         let product = &g * &h_t;
 
@@ -2498,14 +2535,15 @@ mod algorithm_tests {
     fn test_sum_product_nr5g_256_121_noiseless() {
         use crate::ldpc::nr_5g::Nr5gRateMatchedDecoder;
         use crate::ldpc::QuasiCyclicLdpc;
-        use crate::traits::{BlockEncoder, IterativeSoftDecoder};
+        use crate::traits::block::BlockEncoder;
+        use crate::traits::IterativeSoftDecoder;
 
         let rm_code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121);
         let target_k = rm_code.params().target_k;
         let target_n = rm_code.params().target_n;
 
         let message = BitVec::zeros(target_k);
-        let codeword = rm_code.encode(&message);
+        let codeword = rm_code.encode(&message).unwrap();
         assert_eq!(codeword.len(), target_n);
 
         let channel_llrs: Vec<Llr> = (0..target_n)
@@ -2650,7 +2688,7 @@ mod profiling_helpers {
     #[ignore = "slow: builds the DVB-T2 normal rate 3/5 parity-check matrix and prints its degree histogram"]
     fn measure_check_node_degrees() {
         let code = LdpcCode::dvb_t2_normal(crate::CodeRate::Rate3_5);
-        let h = code.parity_check_matrix();
+        let h = code.tanner_matrix();
 
         let mut degrees = Vec::new();
         for check in 0..code.m() {
@@ -2815,9 +2853,7 @@ mod encoder_preparation_tests {
 
         let original = rref_code();
         let cache = EncodingCache::new();
-        cache
-            .get_or_compute(original.parity_check_matrix())
-            .unwrap();
+        cache.get_or_compute(original.tanner_matrix()).unwrap();
         let dir = gf2_core::test_scratch::scratch("gf2-ldpc-cached-preparation");
         cache.save_to_directory(dir.path()).unwrap();
         let reloaded = EncodingCache::from_directory(dir.path()).unwrap();

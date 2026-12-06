@@ -176,7 +176,7 @@ impl LayeredConfig {
             Some(FloodingProfile::DvbT2 { .. }) => Self::dvb_t2(),
             None => {
                 let config = Self::dvb_t2();
-                let h = code.parity_check_matrix();
+                let h = code.tanner_matrix();
                 let degree = (0..h.cols())
                     .map(|col| h.col_iter(col).len())
                     .max()
@@ -361,7 +361,7 @@ impl std::error::Error for LayerError {}
 
 /// Each check's variables in ascending order.
 fn code_rows(code: &LdpcCode) -> Vec<Vec<usize>> {
-    let h = code.parity_check_matrix();
+    let h = code.tanner_matrix();
     (0..code.m())
         .map(|check| {
             let mut columns: Vec<usize> = h.row_iter(check).collect();

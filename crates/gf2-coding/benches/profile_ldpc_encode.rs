@@ -1,6 +1,6 @@
 use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_core::BitVec;
 use std::path::PathBuf;
 
@@ -13,10 +13,10 @@ fn main() {
 
     let encoder = LdpcEncoder::with_cache(code, &cache);
 
-    let k = gf2_coding::traits::BlockEncoder::k(&encoder);
+    let k = gf2_coding::traits::block::BlockCode::k(&encoder);
     let message = BitVec::zeros(k);
 
     for _ in 0..1000 {
-        let _encoded = encoder.encode(&message);
+        let _encoded = encoder.encode(&message).unwrap();
     }
 }

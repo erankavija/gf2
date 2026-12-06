@@ -81,9 +81,11 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
     /// Panics if the parity-check matrix has more than 32 rows (i.e., n - k > 32),
     /// since syndrome bitmasks are stored as `u32`.
     pub fn new(component: C, config: ChasePyndiahConfig) -> Self {
-        let n = component.comp_n();
-        let k = component.comp_k();
-        let h = component.comp_parity_check();
+        let n = component.n();
+        let k = component.k();
+        let h = component
+            .parity_check_matrix()
+            .expect("component parity matrix");
         let n_checks = h.rows();
         assert!(
             n_checks <= 32,
@@ -282,7 +284,7 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
                     for &bit in candidate.iter().take(k) {
                         msg.push_bit(bit);
                     }
-                    let encoded = self.component.encode(&msg);
+                    let encoded = self.component.encode(&msg).unwrap();
                     candidate = (0..n).map(|j| encoded.get(j)).collect();
                 }
             }
@@ -396,7 +398,7 @@ impl<C: ProductComponent + Clone> ChasePyndiahDecoder<C> {
 mod tests {
     use super::*;
     use crate::product::ExtendedBchComponent;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
     use crate::EbN0Db;
 
     #[test]
@@ -447,7 +449,7 @@ mod tests {
         for i in 0..11 {
             msg.push_bit(i % 3 == 0);
         }
-        let codeword = component.encode(&msg);
+        let codeword = component.encode(&msg).unwrap();
         let candidate: Vec<bool> = (0..16).map(|j| codeword.get(j)).collect();
 
         let syndrome = decoder.compute_syndrome(&candidate);
@@ -519,7 +521,7 @@ mod tests {
             for i in 0..21 {
                 msg.push_bit((i + seed) % 3 == 0);
             }
-            let cw = component.encode(&msg);
+            let cw = component.encode(&msg).unwrap();
             let candidate: Vec<bool> = (0..32).map(|j| cw.get(j)).collect();
             let syndrome = decoder.compute_syndrome(&candidate);
             assert_eq!(
@@ -556,7 +558,7 @@ mod tests {
         for i in 0..21 {
             msg.push_bit(i % 2 == 0);
         }
-        let cw = component.encode(&msg);
+        let cw = component.encode(&msg).unwrap();
 
         let input: Vec<f32> = (0..32)
             .map(|j| if cw.get(j) { -10.0 } else { 10.0 })
@@ -659,7 +661,7 @@ mod tests {
         for i in 0..(k * k) {
             msg.push_bit(i % 3 == 0);
         }
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..n * n)
             .map(|i| {
@@ -711,7 +713,7 @@ mod tests {
 
         for frame in 0..num_frames {
             let msg = BitVec::random(k * k, &mut rng);
-            let cw = product.encode(&msg);
+            let cw = product.encode(&msg).unwrap();
             let llrs = channel.transmit_and_demodulate(&cw, EbN0Db(3.0), rate, &mut rng);
 
             let result = decoder.decode(&llrs);

@@ -12,7 +12,8 @@ use crate::bcjr::BcjrDecoder;
 use crate::grand::{OneLineIntercept, OrbGrand, OrbGrandConfig, SisoResult, SoGrand};
 use crate::llr::Llr;
 use crate::traits::block::{
-    BlockCode as CanonicalBlockCode, BlockEncoder as CanonicalBlockEncoder, ParityCheckMatrixAccess,
+    validate_length, BinaryParityCheckMatrixAccess, BlockCode as CanonicalBlockCode,
+    BlockEncoder as CanonicalBlockEncoder, ParityCheckMatrixAccess,
 };
 use crate::transform::Extended;
 use gf2_core::field::extension::BinaryPrimeExt;
@@ -102,7 +103,6 @@ fn gpu_batch_or_cpu(
 #[derive(Clone)]
 pub struct ExtendedBchComponent {
     code: Extended<BinaryBchCode>,
-    parity_check: BitMatrix,
 }
 
 impl std::fmt::Debug for ExtendedBchComponent {
@@ -126,10 +126,7 @@ impl ExtendedBchComponent {
         .expect("a valid binary BCH construction");
 
         let code = Extended::new(base).expect("an extended BCH code fits in memory");
-        let parity_check =
-            ParityCheckMatrixAccess::parity_check_matrix(&code).expect("BCH parity matrix");
-
-        Self { code, parity_check }
+        Self { code }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -232,75 +229,40 @@ impl SisoEngine {
     }
 }
 
-/// Trait abstracting a component code for use in product code constructions.
-pub trait ProductComponent: crate::traits::BlockEncoder {
-    /// Returns the codeword length of the component code.
-    fn comp_n(&self) -> usize;
+impl ParityCheckMatrixAccess for ExtendedBchComponent {
+    type ParityCheckMatrix = BitMatrix;
 
-    /// Returns the message length of the component code.
-    fn comp_k(&self) -> usize;
+    fn parity_check_matrix_into(&self, out: &mut BitMatrix) -> Result<(), crate::CodeError> {
+        self.code.parity_check_matrix_into(out)
+    }
+}
 
+/// A packed binary component of a product code.
+///
+/// Every component must materialize its parity-check matrix.
+pub trait ProductComponent: CanonicalBlockEncoder + BinaryParityCheckMatrixAccess {
     /// Returns `true` if all codewords have even Hamming weight.
     ///
     /// This flag enables ORBGRAND's even-code optimization, which skips
     /// parity-mismatched noise patterns.
     fn comp_is_even(&self) -> bool;
-
-    /// Returns the (n - k) x n parity-check matrix H.
-    fn comp_parity_check(&self) -> &BitMatrix;
 }
 
 impl ProductComponent for ExtendedBchComponent {
-    fn comp_n(&self) -> usize {
-        CanonicalBlockCode::n(self)
-    }
-
-    fn comp_k(&self) -> usize {
-        CanonicalBlockCode::k(self)
-    }
-
     fn comp_is_even(&self) -> bool {
         true
-    }
-
-    fn comp_parity_check(&self) -> &BitMatrix {
-        &self.parity_check
     }
 }
 
 impl ProductComponent for crate::crc::CrcCode {
-    fn comp_n(&self) -> usize {
-        self.n()
-    }
-
-    fn comp_k(&self) -> usize {
-        self.k()
-    }
-
     fn comp_is_even(&self) -> bool {
         self.is_even()
-    }
-
-    fn comp_parity_check(&self) -> &BitMatrix {
-        self.parity_check()
     }
 }
 
 impl ProductComponent for crate::drm::DrmCode {
-    fn comp_n(&self) -> usize {
-        self.n()
-    }
-
-    fn comp_k(&self) -> usize {
-        self.k()
-    }
-
     fn comp_is_even(&self) -> bool {
         self.is_even()
-    }
-
-    fn comp_parity_check(&self) -> &BitMatrix {
-        self.parity_check()
     }
 }
 
@@ -318,8 +280,8 @@ pub struct ProductCode<C: ProductComponent> {
 impl<C: ProductComponent> ProductCode<C> {
     /// Creates a product code from the given component code.
     pub fn new(component: C) -> Self {
-        let comp_n = component.comp_n();
-        let comp_k = component.comp_k();
+        let comp_n = component.n();
+        let comp_k = component.k();
         Self {
             component,
             comp_n,
@@ -361,47 +323,7 @@ impl<C: ProductComponent> ProductCode<C> {
     /// k row encodings plus n column encodings of the component code, and
     /// O(n^2) bit copies.
     pub fn encode_product(&self, message: &BitVec) -> BitVec {
-        let k = self.comp_k;
-        let n = self.comp_n;
-        assert_eq!(
-            message.len(),
-            k * k,
-            "Message length {} must equal k^2 = {}",
-            message.len(),
-            k * k
-        );
-
-        let mut row_encoded = BitMatrix::zeros(k, n);
-        for i in 0..k {
-            let mut row_msg = BitVec::with_capacity(k);
-            for j in 0..k {
-                row_msg.push_bit(message.get(i * k + j));
-            }
-            let row_cw = self.component.encode(&row_msg);
-            for j in 0..n {
-                row_encoded.set(i, j, row_cw.get(j));
-            }
-        }
-
-        let mut codeword_matrix = BitMatrix::zeros(n, n);
-        for j in 0..n {
-            let mut col = BitVec::with_capacity(k);
-            for i in 0..k {
-                col.push_bit(row_encoded.get(i, j));
-            }
-            let col_cw = self.component.encode(&col);
-            for i in 0..n {
-                codeword_matrix.set(i, j, col_cw.get(i));
-            }
-        }
-
-        let mut result = BitVec::with_capacity(n * n);
-        for i in 0..n {
-            for j in 0..n {
-                result.push_bit(codeword_matrix.get(i, j));
-            }
-        }
-        result
+        self.encode(message).expect("product code encoding failed")
     }
 
     /// Checks whether a given n x n bit matrix is a valid product codeword.
@@ -420,7 +342,10 @@ impl<C: ProductComponent> ProductCode<C> {
         let n = self.comp_n;
         assert_eq!(matrix.rows(), n);
         assert_eq!(matrix.cols(), n);
-        let h = self.component.comp_parity_check();
+        let h = self
+            .component
+            .parity_check_matrix()
+            .expect("component parity matrix");
 
         for i in 0..n {
             let mut row = BitVec::with_capacity(n);
@@ -510,17 +435,32 @@ impl<C: ProductComponent> ProductCode<C> {
     }
 }
 
-impl<C: ProductComponent> crate::traits::BlockEncoder for ProductCode<C> {
-    fn k(&self) -> usize {
-        ProductCode::k(self)
-    }
+impl<C: ProductComponent> CanonicalBlockEncoder for ProductCode<C> {
+    fn encode_into(&self, message: &BitVec, codeword: &mut BitVec) -> Result<(), crate::CodeError> {
+        validate_length(self.k(), message.len())?;
+        validate_length(self.n(), codeword.len())?;
+        let (k, n) = (self.comp_k, self.comp_n);
+        let mut row_encoded = BitMatrix::zeros(k, n);
+        let mut input = BitVec::zeros(k);
+        let mut output = BitVec::zeros(n);
 
-    fn n(&self) -> usize {
-        ProductCode::n(self)
-    }
-
-    fn encode(&self, message: &BitVec) -> BitVec {
-        self.encode_product(message)
+        for row in 0..k {
+            input.copy_bits(0, message, row * k, k);
+            self.component.encode_into(&input, &mut output)?;
+            for col in 0..n {
+                row_encoded.set(row, col, output.get(col));
+            }
+        }
+        for col in 0..n {
+            for row in 0..k {
+                input.set(row, row_encoded.get(row, col));
+            }
+            self.component.encode_into(&input, &mut output)?;
+            for row in 0..n {
+                codeword.set(row * n + col, output.get(row));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -748,23 +688,24 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     }
 
     fn build(component: C, config: TurboDecoderConfig) -> Result<Self, DeviceError> {
+        let h = component
+            .parity_check_matrix()
+            .expect("component parity matrix");
         #[cfg(feature = "hip")]
         if config.use_gpu_bcjr {
-            let h = component.comp_parity_check();
-            let n = component.comp_n();
+            let n = component.n();
             let device = gf2_kernels_hip::GpuBcjrBatch::new(
-                &gf2_kernels_hip::extract_h_cols(h),
+                &gf2_kernels_hip::extract_h_cols(&h),
                 n,
-                component.comp_k(),
+                component.k(),
                 n,
             );
-            let siso = gpu_bcjr_engine(device, h)?;
+            let siso = gpu_bcjr_engine(device, &h)?;
             return Ok(Self::with_engine(component, config, siso));
         }
         let siso = if config.use_bcjr {
-            SisoEngine::Bcjr(BcjrDecoder::new(component.comp_parity_check()))
+            SisoEngine::Bcjr(BcjrDecoder::new(&h))
         } else {
-            let h = component.comp_parity_check().clone();
             let orb_config = OrbGrandConfig {
                 list_size: config.list_size,
                 max_queries: config.max_queries,
@@ -831,8 +772,8 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     }
 
     fn run(&self, channel_llrs: &[Llr]) -> Result<TurboDecoderResult, DeviceError> {
-        let n = self.component.comp_n();
-        let k = self.component.comp_k();
+        let n = self.component.n();
+        let k = self.component.k();
         let n_sq = n * n;
         assert_eq!(
             channel_llrs.len(),
@@ -984,7 +925,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
 
     /// Checks if the hard decision on the given LLR matrix forms a valid product codeword.
     fn check_early_termination(&self, llr_matrix: &[Vec<f32>]) -> bool {
-        let n = self.component.comp_n();
+        let n = self.component.n();
         let mut matrix = BitMatrix::zeros(n, n);
         for (i, row) in llr_matrix.iter().enumerate().take(n) {
             for (j, &val) in row.iter().enumerate().take(n) {
@@ -1000,7 +941,7 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     ///
     /// For a systematic code, the message bits are in the top-left k x k submatrix.
     fn extract_decoded_message(&self, llr_matrix: &[Vec<f32>]) -> BitVec {
-        let k = self.component.comp_k();
+        let k = self.component.k();
         let mut msg = BitVec::with_capacity(k * k);
         for row in llr_matrix.iter().take(k) {
             for &val in row.iter().take(k) {
@@ -1045,7 +986,7 @@ mod tests {
     use super::*;
     use crate::crc::CrcCode;
     use crate::product::ExtendedBchComponent;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
 
     /// Whether some `size` columns of `columns`, starting at `from`, sum with
     /// `partial` to zero.
@@ -1080,7 +1021,7 @@ mod tests {
             ("eBCH(64,57)", ExtendedBchComponent::ebch_64_57(), 4),
         ] {
             assert_eq!(
-                minimum_distance(component.comp_parity_check(), distance),
+                minimum_distance(&component.parity_check_matrix().unwrap(), distance),
                 Some(distance),
                 "{name}"
             );
@@ -1093,8 +1034,8 @@ mod tests {
         let product = ProductCode::new(component);
         assert_eq!(product.n(), 256);
         assert_eq!(product.k(), 121);
-        assert_eq!(product.component().comp_n(), 16);
-        assert_eq!(product.component().comp_k(), 11);
+        assert_eq!(product.component().n(), 16);
+        assert_eq!(product.component().k(), 11);
     }
 
     #[test]
@@ -1111,17 +1052,26 @@ mod tests {
         let product = ProductCode::new(component);
         assert_eq!(product.n(), 625);
         assert_eq!(product.k(), 225);
-        assert_eq!(product.component().comp_n(), 25);
-        assert_eq!(product.component().comp_k(), 15);
+        assert_eq!(product.component().n(), 25);
+        assert_eq!(product.component().k(), 15);
     }
 
     #[test]
     fn test_product_code_block_encoder_trait() {
         let component = ExtendedBchComponent::ebch_16_11();
         let product = ProductCode::new(component);
-        let encoder: &dyn BlockEncoder = &product;
-        assert_eq!(encoder.k(), 121);
-        assert_eq!(encoder.n(), 256);
+        use crate::traits::{ErasedBlockEncoder, ErasedSymbols};
+
+        let message = BitVec::random_seeded(product.k(), 42);
+        let input = ErasedSymbols::new(&product, message.clone());
+        let encoder = ErasedBlockEncoder::new(product.clone());
+        assert_eq!(encoder.code().k(), 121);
+        assert_eq!(encoder.code().n(), 256);
+        let output = encoder.encode(&input).unwrap();
+        assert_eq!(
+            output.downcast_ref(&product).unwrap(),
+            &product.encode(&message).unwrap()
+        );
     }
 
     #[test]
@@ -1129,7 +1079,7 @@ mod tests {
         let component = ExtendedBchComponent::ebch_16_11();
         let product = ProductCode::new(component);
         let msg = BitVec::zeros(product.k());
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         assert_eq!(cw.len(), product.n());
         assert_eq!(cw.count_ones(), 0);
     }
@@ -1143,7 +1093,7 @@ mod tests {
         msg.set(5, true);
         msg.set(10, true);
 
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         assert_eq!(cw.len(), product.n());
 
         let matrix = product.flat_to_matrix(&cw);
@@ -1163,7 +1113,7 @@ mod tests {
             msg.set(i, true);
         }
 
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         let matrix = product.flat_to_matrix(&cw);
         let recovered = product.extract_message(&matrix);
         assert_eq!(
@@ -1177,7 +1127,7 @@ mod tests {
         let component = ExtendedBchComponent::ebch_16_11();
         let product = ProductCode::new(component);
         let msg = BitVec::ones(product.k());
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         let matrix = product.flat_to_matrix(&cw);
         assert!(
             product.is_valid_codeword(&matrix),
@@ -1186,12 +1136,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Message length")]
-    fn test_encode_wrong_message_length_panics() {
+    fn test_encode_rejects_wrong_message_length() {
         let component = ExtendedBchComponent::ebch_16_11();
         let product = ProductCode::new(component);
         let msg = BitVec::zeros(100);
-        product.encode(&msg);
+        assert!(product.encode(&msg).is_err());
     }
 
     #[test]
@@ -1199,7 +1148,7 @@ mod tests {
         let component = ExtendedBchComponent::ebch_16_7();
         let product = ProductCode::new(component);
         let msg = BitVec::zeros(product.k());
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         assert_eq!(cw.len(), product.n());
         assert_eq!(cw.count_ones(), 0);
     }
@@ -1211,7 +1160,7 @@ mod tests {
         let mut msg = BitVec::zeros(product.k());
         msg.set(0, true);
         msg.set(3, true);
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         let matrix = product.flat_to_matrix(&cw);
         assert!(
             product.is_valid_codeword(&matrix),
@@ -1227,7 +1176,7 @@ mod tests {
         for i in (0..product.k()).step_by(2) {
             msg.set(i, true);
         }
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         let matrix = product.flat_to_matrix(&cw);
         let recovered = product.extract_message(&matrix);
         assert_eq!(recovered, msg, "eBCH(16,7) systematic roundtrip must match");
@@ -1238,7 +1187,7 @@ mod tests {
         let component = CrcCode::crc_25_15();
         let product = ProductCode::new(component);
         let msg = BitVec::zeros(product.k());
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         assert_eq!(cw.len(), product.n());
         assert_eq!(cw.count_ones(), 0);
     }
@@ -1251,7 +1200,7 @@ mod tests {
         msg.set(0, true);
         msg.set(7, true);
         msg.set(14, true);
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         let matrix = product.flat_to_matrix(&cw);
         assert!(
             product.is_valid_codeword(&matrix),
@@ -1267,7 +1216,7 @@ mod tests {
         for i in (0..product.k()).step_by(3) {
             msg.set(i, true);
         }
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         let matrix = product.flat_to_matrix(&cw);
         let recovered = product.extract_message(&matrix);
         assert_eq!(recovered, msg, "CRC(25,15) systematic roundtrip must match");
@@ -1408,7 +1357,7 @@ mod tests {
         msg.set(0, true);
         msg.set(1, true);
         msg.set(10, true);
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..cw.len())
             .map(|i| {
@@ -1504,7 +1453,7 @@ mod tests {
         msg.set(0, true);
         msg.set(1, true);
         msg.set(10, true);
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..cw.len())
             .map(|i| {
@@ -1733,7 +1682,7 @@ mod tests {
         let mut msg = BitVec::zeros(product.k());
         msg.set(0, true);
         msg.set(3, true);
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..cw.len())
             .map(|i| {
@@ -1796,7 +1745,7 @@ mod tests {
         msg.set(0, true);
         msg.set(7, true);
         msg.set(14, true);
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..cw.len())
             .map(|i| {
@@ -1828,7 +1777,7 @@ mod tests {
         for i in (0..product.k()).step_by(5) {
             msg.set(i, true);
         }
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..cw.len())
             .map(|i| {
@@ -1876,7 +1825,7 @@ mod proptests {
     use super::*;
     use crate::crc::CrcCode;
     use crate::product::ExtendedBchComponent;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
     use proptest::prelude::*;
 
     proptest! {
@@ -1890,7 +1839,7 @@ mod proptests {
             for bit in msg_bits {
                 msg.push_bit(bit);
             }
-            let cw = product.encode(&msg);
+            let cw = product.encode(&msg).unwrap();
             let matrix = product.flat_to_matrix(&cw);
             prop_assert!(product.is_valid_codeword(&matrix), "Encoded codeword must be valid");
             let extracted = product.extract_message(&matrix);
@@ -1907,7 +1856,7 @@ mod proptests {
             for bit in msg_bits {
                 msg.push_bit(bit);
             }
-            let cw = product.encode(&msg);
+            let cw = product.encode(&msg).unwrap();
             let matrix = product.flat_to_matrix(&cw);
             prop_assert!(product.is_valid_codeword(&matrix), "eBCH(16,7) codeword must be valid");
             let extracted = product.extract_message(&matrix);
@@ -1924,7 +1873,7 @@ mod proptests {
             for bit in msg_bits {
                 msg.push_bit(bit);
             }
-            let cw = product.encode(&msg);
+            let cw = product.encode(&msg).unwrap();
             let matrix = product.flat_to_matrix(&cw);
             prop_assert!(product.is_valid_codeword(&matrix), "CRC(25,15) codeword must be valid");
             let extracted = product.extract_message(&matrix);
@@ -1938,7 +1887,7 @@ mod additional_component_tests {
     use super::*;
     use crate::drm::DrmCode;
     use crate::product::ExtendedBchComponent;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
 
     #[test]
     fn test_product_code_parameters_ebch_32_26() {
@@ -1953,7 +1902,7 @@ mod additional_component_tests {
         let comp = ExtendedBchComponent::ebch_32_26();
         let product = ProductCode::new(comp);
         let msg = BitVec::zeros(26 * 26);
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         assert_eq!(cw.len(), 32 * 32);
         assert_eq!(cw.count_ones(), 0);
     }
@@ -1971,7 +1920,7 @@ mod additional_component_tests {
         let comp = ExtendedBchComponent::ebch_64_57();
         let product = ProductCode::new(comp);
         let msg = BitVec::zeros(57 * 57);
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         assert_eq!(cw.len(), 64 * 64);
         assert_eq!(cw.count_ones(), 0);
     }
@@ -1989,7 +1938,7 @@ mod additional_component_tests {
         let comp = DrmCode::drm_32_21();
         let product = ProductCode::new(comp);
         let msg = BitVec::zeros(21 * 21);
-        let cw = product.encode(&msg);
+        let cw = product.encode(&msg).unwrap();
         assert_eq!(cw.len(), 32 * 32);
         assert_eq!(cw.count_ones(), 0);
     }
@@ -2030,7 +1979,7 @@ mod additional_component_tests {
             for bit in [0, 1, 10, 57, 99] {
                 msg.set(bit, true);
             }
-            let cw = product.encode(&msg);
+            let cw = product.encode(&msg).unwrap();
             (0..cw.len())
                 .map(|i| {
                     let magnitude = 1.0 + (i % 5) as f32 * 0.5;
@@ -2066,7 +2015,7 @@ mod additional_component_tests {
             let expected = cpu.decode(&llrs);
 
             for failure in recoverable_failures() {
-                let siso = gpu_bcjr_engine(Err(failure), component.comp_parity_check())
+                let siso = gpu_bcjr_engine(Err(failure), &component.parity_check_matrix().unwrap())
                     .expect("a recoverable failure selects the CPU path");
                 let decoder =
                     TurboDecoder::with_engine(component.clone(), gpu_config.clone(), siso);
@@ -2085,7 +2034,8 @@ mod additional_component_tests {
             let component = ExtendedBchComponent::ebch_16_11();
             for failure in fatal_failures() {
                 let code = failure.code();
-                let result = gpu_bcjr_engine(Err(failure), component.comp_parity_check());
+                let result =
+                    gpu_bcjr_engine(Err(failure), &component.parity_check_matrix().unwrap());
                 assert!(
                     matches!(&result, Err(error) if error.code() == code),
                     "HIP error {code} stays explicit"
@@ -2106,7 +2056,7 @@ mod additional_component_tests {
         #[test]
         fn a_recoverable_batch_failure_decodes_the_batch_on_the_cpu() {
             let component = ExtendedBchComponent::ebch_16_11();
-            let cpu = BcjrDecoder::new(component.comp_parity_check());
+            let cpu = BcjrDecoder::new(&component.parity_check_matrix().unwrap());
             let inputs = row_inputs();
 
             for failure in recoverable_failures() {
@@ -2126,7 +2076,7 @@ mod additional_component_tests {
         #[test]
         fn a_fatal_batch_failure_is_returned() {
             let component = ExtendedBchComponent::ebch_16_11();
-            let cpu = BcjrDecoder::new(component.comp_parity_check());
+            let cpu = BcjrDecoder::new(&component.parity_check_matrix().unwrap());
             for failure in fatal_failures() {
                 let code = failure.code();
                 let result = gpu_batch_or_cpu(Err(failure), &cpu, &row_inputs());

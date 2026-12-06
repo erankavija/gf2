@@ -1,7 +1,8 @@
 //! Encoding, syndrome and decoding benchmarks for linear block codes.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use gf2_coding::traits::{BlockEncoder, HardDecisionDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::HardDecisionDecoder;
 use gf2_coding::{LinearBlockCode, SyndromeTableDecoder};
 use gf2_core::BitVec;
 
@@ -28,7 +29,7 @@ fn bench_hamming_encode(c: &mut Criterion) {
             &code,
             |b, code| {
                 b.iter(|| {
-                    let codeword = code.encode(black_box(&msg));
+                    let codeword = code.encode(black_box(&msg)).unwrap();
                     black_box(codeword);
                 });
             },
@@ -55,7 +56,7 @@ fn bench_hamming_encode_batch(c: &mut Criterion) {
             |b, code| {
                 b.iter(|| {
                     for msg in &messages {
-                        let codeword = code.encode(black_box(msg));
+                        let codeword = code.encode(black_box(msg)).unwrap();
                         black_box(codeword);
                     }
                 });
@@ -74,7 +75,7 @@ fn bench_syndrome_computation(c: &mut Criterion) {
         let n = code.n();
         let k = code.k();
         let msg = create_message(k, 0);
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
 
         group.throughput(Throughput::Bytes(n as u64 / 8));
         group.bench_with_input(
@@ -125,7 +126,7 @@ fn bench_decode_no_error(c: &mut Criterion) {
         let k = code.k();
 
         let msg = create_message(k, 0);
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
 
         group.throughput(Throughput::Bytes(n as u64 / 8));
         group.bench_with_input(
@@ -153,7 +154,7 @@ fn bench_decode_with_error(c: &mut Criterion) {
         let k = code.k();
 
         let msg = create_message(k, 0);
-        let mut corrupted = code.encode(&msg);
+        let mut corrupted = code.encode(&msg).unwrap();
 
         let error_pos = n / 2;
         corrupted.set(error_pos, !corrupted.get(error_pos));
@@ -186,7 +187,7 @@ fn bench_decode_batch(c: &mut Criterion) {
         let codewords: Vec<BitVec> = (0..batch_size)
             .map(|i| {
                 let msg = create_message(k, i);
-                let mut codeword = code.encode(&msg);
+                let mut codeword = code.encode(&msg).unwrap();
 
                 if i % 2 == 0 {
                     let error_pos = (i * 7) % n;
@@ -232,7 +233,7 @@ fn bench_encode_decode_roundtrip(c: &mut Criterion) {
             &(&code, &decoder),
             |b, (code, decoder)| {
                 b.iter(|| {
-                    let codeword = code.encode(black_box(&msg));
+                    let codeword = code.encode(black_box(&msg)).unwrap();
                     let decoded = decoder.decode(black_box(&codeword));
                     black_box(decoded);
                 });
@@ -252,7 +253,7 @@ fn bench_project_message(c: &mut Criterion) {
         let k = code.k();
 
         let msg = create_message(k, 0);
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
 
         group.throughput(Throughput::Bytes(k as u64 / 8));
         group.bench_with_input(

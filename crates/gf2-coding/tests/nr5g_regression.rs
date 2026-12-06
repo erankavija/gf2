@@ -5,7 +5,8 @@
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
+use gf2_coding::traits::block::{BinaryBlockCode, BlockEncoder};
+use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_core::BitVec;
 
 fn deterministic_message(k: usize, stride: usize) -> BitVec {
@@ -16,8 +17,8 @@ fn deterministic_message(k: usize, stride: usize) -> BitVec {
     msg
 }
 
-fn encode_to_bytes(rm_code: &impl BlockEncoder, msg: &BitVec) -> Vec<u8> {
-    let cw = rm_code.encode(msg);
+fn encode_to_bytes(rm_code: &(impl BinaryBlockCode + BlockEncoder), msg: &BitVec) -> Vec<u8> {
+    let cw = rm_code.encode(msg).unwrap();
     (0..cw.len()).map(|i| cw.get(i) as u8).collect()
 }
 
@@ -31,7 +32,7 @@ fn verify_roundtrip(bg: u8, n: usize, k: usize, stride: usize, expected_cw: &[u8
         "BG{bg} ({n},{k}) stride={stride}: encoder output changed"
     );
 
-    let cw = rm_code.encode(&msg);
+    let cw = rm_code.encode(&msg).unwrap();
     let llrs: Vec<Llr> = (0..n)
         .map(|i| {
             if cw.get(i) {
