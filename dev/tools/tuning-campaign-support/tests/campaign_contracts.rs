@@ -149,7 +149,7 @@ fn digest() -> Sha256Digest {
 fn resume_identity() -> ResumeIdentity {
     let hash = digest().as_str().to_string();
     ResumeIdentity {
-        protocol_digest: hash.clone(),
+        protocol_digest: None,
         source_revision: "a".repeat(40),
         source_sha256: hash.clone(),
         ordered_work_manifest_sha256: hash.clone(),

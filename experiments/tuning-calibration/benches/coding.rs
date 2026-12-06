@@ -395,7 +395,6 @@ struct ChildChannels {
 struct CodingCase {
     schema: String,
     identity: UnitIdentity,
-    protocol_sha256: Sha256Digest,
     field: Field,
     stratum_index: usize,
     stratum: Stratum,
@@ -679,7 +678,6 @@ fn coding_case(
     Ok(CodingCase {
         schema: CASE_SCHEMA.to_owned(),
         identity: cell_identity(&request.campaign_id, field, &stratum, candidate, task)?,
-        protocol_sha256: request.protocol_sha256.clone(),
         field,
         stratum_index,
         code: CODES[stratum.code].name.to_owned(),
@@ -1326,7 +1324,6 @@ fn analyze_results(bundle: &AcceptedResultsBundle) -> Result<AnalysisOutput, Str
                 .is_some()
             || accepted.checkpoint_sha256.as_str().len() != 64
             || accepted.unit.identity.campaign_id != campaign_id
-            || case.protocol_sha256 != first_case.protocol_sha256
             || case.channels != first_case.channels
         {
             return Err("coding accepted-result order or identity is invalid".to_owned());
@@ -1449,10 +1446,7 @@ fn measurement_provenance(request: &EmitOwnerRequest) -> Result<MeasurementProve
     })
 }
 
-fn validate_observed_provenance(
-    request: &EmitOwnerRequest,
-    bundle: &AcceptedResultsBundle,
-) -> Result<(), String> {
+fn validate_observed_provenance(request: &EmitOwnerRequest) -> Result<(), String> {
     let measurement = &request.measurement;
     let assembly = &request.assembly;
     let facts: MeasurementRuntime = measurement
@@ -1463,17 +1457,12 @@ fn validate_observed_provenance(
         .runtime
         .decode()
         .map_err(|error| format!("invalid coding assembly runtime: {error}"))?;
-    let case: CodingCase = bundle.accepted[0]
-        .unit
-        .case
-        .decode()
-        .map_err(|error| error.to_string())?;
     if !measurement.identity.resume_equivalent(&assembly.identity)
         || measurement.process.as_str() != PROCESS
         || assembly.process.as_str() != PROCESS
         || measurement.identity.feature_contract != FEATURE_CONTRACT
         || measurement.identity.thread_contract != THREAD_CONTRACT
-        || measurement.identity.protocol_digest != case.protocol_sha256.as_str()
+        || measurement.identity.protocol_digest.is_some()
         || !measurement
             .identity
             .behavior_sha256
@@ -1575,7 +1564,7 @@ fn emit_owner(request: EmitOwnerRequest) -> Result<(ArtifactIdentity, AnalysisOu
         return Err("coding owner input has the wrong campaign identity".to_owned());
     }
     let analysis = analyze_results(&bundle)?;
-    validate_observed_provenance(&request, &bundle)?;
+    validate_observed_provenance(&request)?;
     let registry = coding_registry()?;
     let section = emitted_section(&analysis.stated()?)?;
     let measurement = measurement_provenance(&request)?;
@@ -1957,7 +1946,6 @@ mod tests {
         let stage = directory.path().to_path_buf();
         let request = ManifestRequest {
             campaign_id: token(LAUNCHER_CAMPAIGN_ID).unwrap(),
-            protocol_sha256: Sha256Digest::new(ZERO_SHA).unwrap(),
             channels: SessionChannels {
                 execution_log: stage.join("execution.log"),
                 checkpoints: stage.join("checkpoints"),
@@ -2220,7 +2208,6 @@ mod tests {
         let stage = env::temp_dir().join("gf2-coding-tuning-probe");
         let request = ManifestRequest {
             campaign_id: token("coding-probe").unwrap(),
-            protocol_sha256: Sha256Digest::new(ZERO_SHA).unwrap(),
             channels: SessionChannels {
                 execution_log: stage.join("execution.log"),
                 checkpoints: stage.join("checkpoints"),
@@ -2381,7 +2368,7 @@ mod tests {
     fn resume_identity() -> ResumeIdentity {
         let executable = sha256(&fs::read(env::current_exe().unwrap()).unwrap());
         ResumeIdentity {
-            protocol_digest: ZERO_SHA.to_owned(),
+            protocol_digest: None,
             source_revision: ZERO_REV.to_owned(),
             source_sha256: ZERO_SHA.to_owned(),
             ordered_work_manifest_sha256: ZERO_SHA.to_owned(),

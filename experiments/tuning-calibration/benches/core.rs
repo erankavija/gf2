@@ -9517,7 +9517,6 @@ mod campaign_owner {
         schema: String,
         protocol: Protocol,
         identity: UnitIdentity,
-        protocol_sha256: Sha256Digest,
         channels: neutral::SessionChannels,
         kind: OwnerCaseKind,
         forced_values: Vec<ForcedValue>,
@@ -9649,7 +9648,6 @@ mod campaign_owner {
                     candidate: token(candidate)?,
                     task,
                 },
-                protocol_sha256: request.protocol_sha256.clone(),
                 channels: request.channels.clone(),
                 kind,
                 forced_values,
@@ -9663,7 +9661,6 @@ mod campaign_owner {
             }
             let request = neutral::ManifestRequest {
                 campaign_id: self.identity.campaign_id.clone(),
-                protocol_sha256: self.protocol_sha256.clone(),
                 channels: self.channels.clone(),
                 processes: Vec::new(),
             };
@@ -10161,7 +10158,6 @@ mod campaign_owner {
             }
             let request = neutral::ManifestRequest {
                 campaign_id: campaign_id.clone(),
-                protocol_sha256: first_case.protocol_sha256.clone(),
                 channels: first_case.channels.clone(),
                 processes: Vec::new(),
             };
@@ -10173,7 +10169,6 @@ mod campaign_owner {
                     || entry.unit.process != first.unit.process
                     || actual.identity != expected.identity
                     || actual.channels != expected.channels
-                    || actual.protocol_sha256 != expected.protocol_sha256
                 {
                     return Err("owner input order/channel/slot mismatch".to_owned());
                 }
@@ -10687,7 +10682,7 @@ mod campaign_owner {
             &request.manifest_sha256,
             true,
         )?;
-        if request.measurement.identity.protocol_digest != input.request.protocol_sha256.as_str() {
+        if request.measurement.identity.protocol_digest.is_some() {
             return Err(mismatch());
         }
         let parent = request
@@ -11013,7 +11008,6 @@ mod campaign_owner {
         fn request_at(stage: PathBuf) -> neutral::ManifestRequest {
             neutral::ManifestRequest {
                 campaign_id: token(LAUNCHER_CAMPAIGN_ID).unwrap(),
-                protocol_sha256: Sha256Digest::of(b"declared protocol"),
                 channels: neutral::SessionChannels {
                     execution_log: stage.join("execution.log"),
                     checkpoints: stage.join("checkpoints"),
@@ -11436,7 +11430,7 @@ mod campaign_owner {
             fs::write(&bundle_path, &bundle_bytes).unwrap();
             let binary = sha256_file(&env::current_exe().unwrap()).unwrap();
             let identity = tuning_campaign_support::journal::ResumeIdentity {
-                protocol_digest: request.protocol_sha256.as_str().to_owned(),
+                protocol_digest: None,
                 source_revision: "0".repeat(40),
                 source_sha256: "0".repeat(64),
                 ordered_work_manifest_sha256: "0".repeat(64),

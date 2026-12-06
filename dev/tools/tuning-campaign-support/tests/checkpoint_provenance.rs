@@ -11,7 +11,7 @@ fn digest(byte: u8) -> String {
 
 fn identity() -> ResumeIdentity {
     ResumeIdentity {
-        protocol_digest: digest(b'1'),
+        protocol_digest: None,
         source_revision: "a".repeat(40),
         source_sha256: digest(b'2'),
         ordered_work_manifest_sha256: digest(b'3'),

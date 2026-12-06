@@ -226,7 +226,7 @@ fn facts(
     let arms = arm_records(plan)?;
     let (settings, settings_deviation) = plan.settings();
     let identity = ResumeIdentity {
-        protocol_digest: protocol.sha256.clone(),
+        protocol_digest: Some(protocol.sha256.clone()),
         source_revision: source.revision.clone(),
         source_sha256: producing.identity_sha256()?,
         ordered_work_manifest_sha256: sha256_hex(&canonical_json(&plan.cells)?),

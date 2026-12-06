@@ -143,8 +143,7 @@ enum HostObservationRole {
     /// Retained data that gates neither admission nor resume.
     Descriptive,
 }
-/// Protocol §7 host admission. The driver requires this exact
-/// declaration.
+/// Host admission. The driver requires this exact declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostAdmissionPolicy {
@@ -286,7 +285,7 @@ struct ImportedOwner {
     envelope: RepositoryArtifact,
 }
 /// The committed declaration of one campaign: its issue, which also forms the
-/// run-ID prefix `gf2-<issue>-`, protocol, producing-input manifest, measured
+/// run-ID prefix `gf2-<issue>-`, producing-input manifest, measured
 /// owners with their cell counts and imported owners. The launcher and driver
 /// locate it with [`locate_campaign_declaration`] and identify the
 /// recorded declaration by its digest.
@@ -295,7 +294,6 @@ struct ImportedOwner {
 struct CampaignDeclaration {
     schema: String,
     issue: String,
-    protocol: String,
     producing_manifest: String,
     measured_owners: Vec<MeasuredOwner>,
     imported_owners: Vec<ImportedOwner>,
@@ -358,7 +356,6 @@ impl CampaignDeclaration {
         if self.schema != DECLARATION_SCHEMA || self.issue != issue {
             return Err(invalid("campaign declaration schema/issue mismatch"));
         }
-        repository_relative(&self.protocol)?;
         repository_relative(&self.producing_manifest)?;
         let measured: Vec<Owner> = self
             .measured_owners
@@ -466,7 +463,6 @@ struct CampaignConfig {
     manifests: Vec<OwnerManifest>,
     processes: Vec<ProcessDescriptor>,
     runtime: CanonicalJson,
-    protocol: ArtifactIdentity,
     receipt: String,
     affinity: CpuAffinity,
     source_tree: String,
@@ -767,17 +763,10 @@ fn verify_config(config: &CampaignConfig) -> io::Result<()> {
     if ordered.as_str() != config.identity.ordered_work_manifest_sha256
         || descriptors.as_str() != config.identity.process_descriptors_sha256
         || executables != config.identity.executable_sha256
-        || config.protocol.sha256.as_str() != config.identity.protocol_digest
     {
         return Err(invalid(
             "campaign immutable identity disagrees with manifests/processes",
         ));
-    }
-    if config.protocol.path != fs::canonicalize(&declaration.protocol)? {
-        return Err(invalid("campaign protocol differs from the declaration"));
-    }
-    if artifact(&config.protocol.path)? != config.protocol {
-        return Err(invalid("protocol changed"));
     }
     if config.host_admission_policy != HostAdmissionPolicy::declared() {
         return Err(invalid(
@@ -1129,7 +1118,6 @@ struct BootstrapInputs {
     receipt: String,
     runtime: CanonicalJson,
     processes: Vec<ProcessDescriptor>,
-    protocol: ArtifactIdentity,
     affinity: CpuAffinity,
     staging: ArtifactIdentity,
     producing_manifest: ArtifactIdentity,
@@ -1208,7 +1196,6 @@ fn bootstrap_inputs(
         receipt,
         runtime,
         processes,
-        protocol: artifact(&repository.join(&declaration.protocol))?,
         affinity,
         staging: artifact(&channels.stage.join("staging-manifest.json"))?,
         producing_manifest: artifact(Path::new(&declaration.producing_manifest))?,
@@ -1327,7 +1314,6 @@ fn prepare(
         receipt,
         runtime,
         processes,
-        protocol,
         affinity,
         producing_manifest,
         build_inputs,
@@ -1344,7 +1330,6 @@ fn prepare(
     } else {
         let mut request = ManifestRequest {
             campaign_id: campaign_id.clone(),
-            protocol_sha256: protocol.sha256.clone(),
             channels: channels.clone(),
             processes: processes.clone(),
         };
@@ -1404,7 +1389,7 @@ fn prepare(
         let lifecycle_behavior =
             ProducingInputs::hashes_at(Path::new("."), &producing.lifecycle_sources)?;
         let identity = ResumeIdentity {
-            protocol_digest: protocol.sha256.as_str().into(),
+            protocol_digest: None,
             source_revision: revision,
             source_sha256: Sha256Digest::of(tree.as_bytes()).as_str().into(),
             ordered_work_manifest_sha256: Sha256Digest::of(&encoded(
@@ -1437,7 +1422,6 @@ fn prepare(
             manifests,
             processes,
             runtime,
-            protocol,
             receipt,
             affinity: affinity.clone(),
             source_tree: tree,
@@ -1699,7 +1683,7 @@ fn make_receipt(
         .filter(|r| r.event == JournalEvent::SessionPrepared)
         .count();
     let artifacts:Vec<_>=bundles.iter().flat_map(|b| b.accepted.iter()).map(|entry|json!({"key":entry.unit.key,"path":config.channels.checkpoints.join("units").join(format!("{}.json",Sha256Digest::of(entry.unit.key.as_str().as_bytes()).as_str())),"sha256":entry.checkpoint_sha256})).collect();
-    let proposed_projection = json!({"schema":"tuning-campaign-receipt-projection-v1","campaign_id":config.campaign_id,"protocol":config.protocol,"identity":config.identity,"runtime":config.runtime,"affinity":config.affinity,"owners":responses,"counts":counts,"attempts":attempts,"orchestration":orchestration,"sessions":sessions,"raw_artifacts":artifacts,"journal_sequence":records.last().map(|record|record.sequence),"raw_keys":bundles.iter().flat_map(|b|b.accepted.iter().map(|r|r.unit.key.clone())).collect::<Vec<_>>()});
+    let proposed_projection = json!({"schema":"tuning-campaign-receipt-projection-v1","campaign_id":config.campaign_id,"identity":config.identity,"runtime":config.runtime,"affinity":config.affinity,"owners":responses,"counts":counts,"attempts":attempts,"orchestration":orchestration,"sessions":sessions,"raw_artifacts":artifacts,"journal_sequence":records.last().map(|record|record.sequence),"raw_keys":bundles.iter().flat_map(|b|b.accepted.iter().map(|r|r.unit.key.clone())).collect::<Vec<_>>()});
     let projection: Value = if stage.join("receipt-projection.json").exists() {
         read_json(&stage.join("receipt-projection.json"))?
     } else {
@@ -1889,11 +1873,10 @@ struct ReceiptFacts {
     declaration: CampaignDeclaration,
     declaration_path: String,
     declaration_sha256: Sha256Digest,
-    protocol_sha256: Sha256Digest,
     source_revision: String,
     affinity: String,
-    /// Owner, owner protocol, behavior token and executable digest.
-    owners: Vec<[String; 4]>,
+    /// Owner, behavior token and executable digest.
+    owners: Vec<[String; 3]>,
     /// Cited stage files: label and stage-relative source.
     cited: Vec<(String, String)>,
     counts: DeclaredCounts,
@@ -1915,7 +1898,6 @@ impl ReceiptFacts {
             declaration: declaration.clone(),
             declaration_path: declaration_path.to_owned(),
             declaration_sha256: Sha256Digest::new(declaration_sha256)?,
-            protocol_sha256: config.protocol.sha256.clone(),
             source_revision: config.identity.source_revision.clone(),
             affinity: format!("{:?}", config.affinity.cpus()),
             owners: config
@@ -1924,7 +1906,6 @@ impl ReceiptFacts {
                 .map(|manifest| {
                     [
                         manifest.owner.as_str().to_owned(),
-                        manifest.owner_protocol.as_str().to_owned(),
                         manifest.behavior_token.as_str().to_owned(),
                         manifest.processes[0].executable_sha256.as_str().to_owned(),
                     ]
@@ -1955,7 +1936,7 @@ fn render_receipt(
     } else {
         "Owner projections preserve every field's extent decision"
     };
-    let mut receipt=format!("# Extent calibration {}\n\n## Campaign identity and protocol\n\nProtocol: `{}`; SHA-256 `{}`. Declaration: `{}`; SHA-256 `{}`. Producing commit: `{}`.\n\n## Section-specific provenance and assembly\n\nThe campaign record, owner responses and composition record listed under cited evidence hold the runtime observations, executable and behavior identities, and strict codec evidence.\n\n## Grids, controls, and seed allocation\n\nThe immutable owner manifests listed under cited evidence contain every acquisition slot and opaque owner case. Each accepted payload contains its full seed, fixture, route and semantic witness.\n\n## Coverage, accounting, and resume history\n\nThe execution journal `{}`, and the checkpoint manifest are authoritative for attempts, accepted results, sessions, lock observations, censored intervals, and orchestration.\n\n## Effective routes and semantic witnesses\n\nEach accepted raw payload resolves through the run raw result index.\n\n## Raw samples and uncertainty\n\nEvery raw key resolves through the receipt projection's raw_artifacts; five timing windows, calls and elapsed nanoseconds remain in each timed record.\n\n## Argmin and threshold decisions\n\n{}:\n\n```json\n{}\n```\n\n## Owner and complete validation\n\nOwner responses record strict owner-only reopen. Composition preserves each complete section wrapper. The driver checks fresh child results and completed bundles before finalization.\n\n## Limitations\n\nMeasured choices are conditional on this host, declared grid, controls, and protocol. Unmeasured leaves remain omissions. Timing intervals are empirical measurements, not Monte Carlo probability estimates.\n\n",facts.campaign_id,facts.declaration.protocol,facts.protocol_sha256.as_str(),facts.declaration_path,facts.declaration_sha256.as_str(),facts.source_revision,"execution.log",decisions_lead,serde_json::to_string_pretty(&receipt_decisions(responses, stage)?).map_err(invalid)?);
+    let mut receipt=format!("# Extent calibration {}\n\n## Campaign identity\n\nDeclaration: `{}`; SHA-256 `{}`. Producing commit: `{}`.\n\n## Section-specific provenance and assembly\n\nThe campaign record, owner responses and composition record listed under cited evidence hold the runtime observations, executable and behavior identities, and strict codec evidence.\n\n## Grids, controls, and seed allocation\n\nThe immutable owner manifests listed under cited evidence contain every acquisition slot and opaque owner case. Each accepted payload contains its full seed, fixture, route and semantic witness.\n\n## Coverage, accounting, and resume history\n\nThe execution journal `{}`, and the checkpoint manifest are authoritative for attempts, accepted results, sessions, lock observations, censored intervals, and orchestration.\n\n## Effective routes and semantic witnesses\n\nEach accepted raw payload resolves through the run raw result index.\n\n## Raw samples and uncertainty\n\nEvery raw key resolves through the receipt projection's raw_artifacts; five timing windows, calls and elapsed nanoseconds remain in each timed record.\n\n## Argmin and threshold decisions\n\n{}:\n\n```json\n{}\n```\n\n## Owner and complete validation\n\nOwner responses record strict owner-only reopen. Composition preserves each complete section wrapper. The driver checks fresh child results and completed bundles before finalization.\n\n## Limitations\n\nMeasured choices are conditional on this host, declared grid and controls. Unmeasured leaves remain omissions. Timing intervals are empirical measurements, not Monte Carlo probability estimates.\n\n",facts.campaign_id,facts.declaration_path,facts.declaration_sha256.as_str(),facts.source_revision,"execution.log",decisions_lead,serde_json::to_string_pretty(&receipt_decisions(responses, stage)?).map_err(invalid)?);
     if !facts.declaration.imported_owners.is_empty() {
         receipt.push_str("## Imported owners\n\n");
         for imported in &facts.declaration.imported_owners {
@@ -1972,9 +1953,9 @@ fn render_receipt(
     receipt.push_str(&cited_rows(stage, &facts.cited)?);
     receipt.push_str("\n## Raw result index\n\n");
     receipt.push_str(&format!("Preparation CPU affinity: `{}`. Held-lock observations are recorded in each session journal and must equal this set.\n\n",facts.affinity));
-    for ([owner, protocol, behavior, executable], response) in facts.owners.iter().zip(responses) {
+    for ([owner, behavior, executable], response) in facts.owners.iter().zip(responses) {
         receipt.push_str(&format!(
-            "Owner `{owner}` uses protocol `{protocol}` and behavior `{behavior}`; executable `{executable}`.\n\n"
+            "Owner `{owner}` uses behavior `{behavior}`; executable `{executable}`.\n\n"
         ));
         if let OwnerResponse::EmitOwner { rng: Some(rng), .. } = response {
             receipt.push_str(&format!(
@@ -3214,8 +3195,6 @@ mod tests {
                         environment: measurement_environment(),
                         working_directory: PathBuf::from("/repository"),
                     }],
-                    protocol: identity("protocol"),
-
                     affinity: CpuAffinity::observe().unwrap(),
                     staging: identity("staging"),
                     producing_manifest: identity(revision),
@@ -3395,7 +3374,7 @@ mod tests {
         };
         let digest = Sha256Digest::of(b"test identity").as_str().to_owned();
         let identity = ResumeIdentity {
-            protocol_digest: digest.clone(),
+            protocol_digest: None,
             source_revision: "a".repeat(40),
             source_sha256: digest.clone(),
             ordered_work_manifest_sha256: digest.clone(),
@@ -3419,8 +3398,6 @@ mod tests {
             manifests: vec![],
             processes: vec![descriptor],
             runtime: CanonicalJson::new("{}").unwrap(),
-            protocol: executable.clone(),
-
             receipt: "test.md".into(),
             affinity: CpuAffinity::observe().unwrap(),
             source_tree: String::new(),

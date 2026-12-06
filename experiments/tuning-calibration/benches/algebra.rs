@@ -3,7 +3,7 @@
 //! evidence as opaque bytes. Only a guarded fresh child installs tuning.
 //! Reporting, validation, analysis, and owner emission never resolve
 //! process-global tuning.
-//! Protocol: "Crate-owned extent calibration: premeasurement protocol", §3, 6,
+//! The campaign's premeasurement protocol is a record of `@/issue/a83583e0`: §3, 6,
 //! 8, 8.1, 10.
 
 use std::collections::BTreeSet;
@@ -107,7 +107,6 @@ struct ChildChannels {
 struct AlgebraCase {
     schema: String,
     identity: UnitIdentity,
-    protocol_sha256: Sha256Digest,
     field: String,
     shape_index: usize,
     dimension: usize,
@@ -322,7 +321,6 @@ fn algebra_case(
     Ok(AlgebraCase {
         schema: CASE_SCHEMA.to_owned(),
         identity: cell_identity(&request.campaign_id, shape_index, candidate, task)?,
-        protocol_sha256: request.protocol_sha256.clone(),
         field: FIELD.to_owned(),
         shape_index,
         dimension: DIMENSIONS[shape_index],
@@ -945,7 +943,6 @@ fn analyze_results(bundle: &AcceptedResultsBundle) -> Result<AnalysisOutput, Str
             || !seen.insert(accepted.unit.key.clone())
             || accepted.checkpoint_sha256.as_str().len() != 64
             || accepted.unit.identity.campaign_id != campaign_id
-            || case.protocol_sha256 != first_case.protocol_sha256
             || case.channels != first_case.channels
         {
             return Err("algebra accepted-result order or identity is invalid".to_owned());
@@ -1047,10 +1044,7 @@ fn measurement_provenance(request: &EmitOwnerRequest) -> Result<MeasurementProve
     })
 }
 
-fn validate_observed_provenance(
-    request: &EmitOwnerRequest,
-    bundle: &AcceptedResultsBundle,
-) -> Result<(), String> {
+fn validate_observed_provenance(request: &EmitOwnerRequest) -> Result<(), String> {
     let measurement = &request.measurement;
     let assembly = &request.assembly;
     let facts: MeasurementRuntime = measurement
@@ -1061,17 +1055,12 @@ fn validate_observed_provenance(
         .runtime
         .decode()
         .map_err(|error| format!("invalid algebra assembly runtime: {error}"))?;
-    let case: AlgebraCase = bundle.accepted[0]
-        .unit
-        .case
-        .decode()
-        .map_err(|error| error.to_string())?;
     if !measurement.identity.resume_equivalent(&assembly.identity)
         || measurement.process.as_str() != PROCESS
         || assembly.process.as_str() != PROCESS
         || measurement.identity.feature_contract != FEATURE_CONTRACT
         || measurement.identity.thread_contract != THREAD_CONTRACT
-        || measurement.identity.protocol_digest != case.protocol_sha256.as_str()
+        || measurement.identity.protocol_digest.is_some()
         || !measurement
             .identity
             .behavior_sha256
@@ -1176,7 +1165,7 @@ fn emit_owner(request: EmitOwnerRequest) -> Result<(ArtifactIdentity, AnalysisOu
         return Err("algebra owner input has the wrong campaign identity".to_owned());
     }
     let analysis = analyze_results(&bundle)?;
-    validate_observed_provenance(&request, &bundle)?;
+    validate_observed_provenance(&request)?;
     let registry = algebra_registry()?;
     let measurement = measurement_provenance(&request)?;
     let assembly = assembly_provenance(&request)?;
@@ -1463,7 +1452,6 @@ mod tests {
             directory,
             ManifestRequest {
                 campaign_id: token(LAUNCHER_CAMPAIGN_ID).unwrap(),
-                protocol_sha256: Sha256Digest::new(ZERO_SHA).unwrap(),
                 channels: SessionChannels {
                     execution_log: stage.join("execution.log"),
                     checkpoints: stage.join("checkpoints"),
@@ -1771,7 +1759,6 @@ mod tests {
         let case = AlgebraCase {
             schema: CASE_SCHEMA.to_owned(),
             identity,
-            protocol_sha256: Sha256Digest::new(ZERO_SHA).unwrap(),
             field: FIELD.to_owned(),
             shape_index: 0,
             dimension: 6,
@@ -1843,7 +1830,6 @@ mod tests {
         let case = AlgebraCase {
             schema: CASE_SCHEMA.to_owned(),
             identity,
-            protocol_sha256: Sha256Digest::new(ZERO_SHA).unwrap(),
             field: FIELD.to_owned(),
             shape_index: 0,
             dimension: 20,
@@ -1902,7 +1888,7 @@ mod tests {
         let mut behavior_sha256 = std::collections::BTreeMap::new();
         behavior_sha256.insert(HARNESS_PATH.to_owned(), ZERO_SHA.to_owned());
         ResumeIdentity {
-            protocol_digest: ZERO_SHA.to_owned(),
+            protocol_digest: None,
             source_revision: ZERO_REV.to_owned(),
             source_sha256: ZERO_SHA.to_owned(),
             ordered_work_manifest_sha256: ZERO_SHA.to_owned(),
@@ -2096,7 +2082,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_emission_refuses_a_changed_executable_or_protocol_by_digest() {
+    fn owner_emission_refuses_a_changed_executable_or_a_protocol_digest() {
         let other = "1".repeat(64);
         let refused = owner_emission("emit-executable", false, |request| {
             for provenance in [&mut request.measurement, &mut request.assembly] {
@@ -2113,7 +2099,7 @@ mod tests {
         );
         let refused = owner_emission("emit-protocol", false, |request| {
             for provenance in [&mut request.measurement, &mut request.assembly] {
-                provenance.identity.protocol_digest = other.clone();
+                provenance.identity.protocol_digest = Some(other.clone());
             }
         })
         .unwrap_err();
