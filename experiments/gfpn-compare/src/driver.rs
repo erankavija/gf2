@@ -8,6 +8,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::io::Errno;
+use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
+
 use experiments_common::{
     ExecutionLog, HostFacts, RepositoryRoot, RngAlgorithm, RngIdentity, RunRecord, Sha256Digest,
 };
@@ -590,7 +593,9 @@ impl std::error::Error for CheckTimeout {}
 /// Runs `command` pinned to `cpus` in its own process group and collects its output.
 ///
 /// At an expired deadline the whole group is killed, so a descendant that keeps the
-/// output pipes open ends with the command.
+/// output pipes open ends with the command. A descendant that leaves the group
+/// (`setsid`, `setpgid`) or that the kernel refuses to signal is caller error: it
+/// is outside this bound, and a refused signal is returned once the output closes.
 fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Output> {
     let off_grid_check = match deadline {
         ChildDeadline::OffGridCheck(_) => true,
@@ -627,38 +632,58 @@ fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Ou
         .stderr(Stdio::piped())
         .spawn()?;
     let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
-    // The watchdog stays armed until the leader is reaped, so a command that closes
-    // its output pipes early still meets its deadline. Reaping happens only after
-    // both pipes reach EOF, so the group id stays valid while any member holds them.
-    let group = format!("-{}", child.id());
+    // The watchdog stays armed until the leader has exited, so a command that closes
+    // its output pipes early still meets its deadline. The leader is reaped only after
+    // the watchdog is disarmed: until then its zombie keeps the group id from reuse.
+    let group = Pid::from_child(&child);
     let (stop, stopped) = mpsc::channel::<()>();
-    let (killed, status, stdout, stderr) = thread::scope(|scope| {
-        let watchdog = scope.spawn(move || {
-            end.is_some_and(|end| {
-                let remaining = end.saturating_duration_since(Instant::now());
-                stopped.recv_timeout(remaining) == Err(RecvTimeoutError::Timeout)
-                    && Command::new("kill")
-                        .args(["-KILL", "--", &group])
-                        .status()
-                        .is_ok_and(|status| status.success())
-            })
+    let (fired, status, stdout, stderr) = thread::scope(|scope| {
+        let watchdog = scope.spawn(move || -> std::io::Result<bool> {
+            let Some(end) = end else {
+                return Ok(false);
+            };
+            let remaining = end.saturating_duration_since(Instant::now());
+            if stopped.recv_timeout(remaining) != Err(RecvTimeoutError::Timeout) {
+                return Ok(false);
+            }
+            // ESRCH: every member has already exited.
+            match kill_process_group(group, Signal::KILL) {
+                Ok(()) | Err(Errno::SRCH) => Ok(true),
+                Err(error) => Err(error.into()),
+            }
         });
         let errors = scope.spawn(move || read_all(stderr.as_mut()));
         let output = read_all(stdout.as_mut());
         let errors = errors.join();
-        let status = child.wait();
+        let exited = loop {
+            match waitid(
+                WaitId::Pid(group),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+            ) {
+                Err(Errno::INTR) => {}
+                exited => break exited,
+            }
+        };
         drop(stop);
-        (watchdog.join(), status, output, errors)
+        let watchdog = watchdog.join();
+        let status = exited
+            .map_err(std::io::Error::from)
+            .and_then(|_| child.wait());
+        (watchdog, status, output, errors)
     });
-    let killed = killed.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let fired = fired.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
     let output = Output {
         status: status?,
         stdout: stdout?,
         stderr: stderr.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
     };
     match deadline {
-        ChildDeadline::OffGridCheck(_) if killed => Err(CheckTimeout::Running.into()),
-        ChildDeadline::Wall(end) if Instant::now() >= end => Err("deadline exceeded".into()),
+        ChildDeadline::OffGridCheck(end) if fired || Instant::now() >= end => {
+            Err(CheckTimeout::Running.into())
+        }
+        ChildDeadline::Wall(end) if fired || Instant::now() >= end => {
+            Err("deadline exceeded".into())
+        }
         #[cfg(test)]
         ChildDeadline::FromStub if matches!(output.status.code(), Some(124 | 137)) => {
             Err("deadline exceeded".into())
