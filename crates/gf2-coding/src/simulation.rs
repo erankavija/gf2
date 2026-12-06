@@ -937,6 +937,8 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
     let mut results = Vec::with_capacity(config.eb_n0_points_db.len());
     for (snr_idx, &eb_n0_db) in config.eb_n0_points_db.iter().enumerate() {
         #[cfg(feature = "sim-observability")]
+        stop_at_point_boundary(is_interrupted(config));
+        #[cfg(feature = "sim-observability")]
         let ckpt_resume: Option<SnrCheckpoint> = config
             .checkpoint_dir
             .as_ref()

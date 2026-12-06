@@ -2,6 +2,7 @@
 //! `sim_checkpoint_helper` is run to completion, then run again, interrupted
 //! and resumed, and the resumed run's `results.csv` must equal the
 //! uninterrupted one byte for byte.
+//! An interrupted sweep exits its process, so every case runs in a child.
 #![cfg(feature = "sim-observability")]
 
 use std::fs;
@@ -149,4 +150,45 @@ fn test_resume_after_interrupt() {
         ref_csv, resume_csv,
         "resumed results.csv must be byte-identical to the reference run"
     );
+}
+
+/// Selects the child half of [`set_token_admits_no_uncoded_point`].
+const UNCODED_CHILD: &str = "GF2_UNCODED_INTERRUPT_CHILD";
+
+/// An uncoded sweep whose token is set before it starts admits no point: the
+/// child exits with status 1 before its channel, which panics, is called.
+#[test]
+fn set_token_admits_no_uncoded_point() {
+    use gf2_coding::simulation::{ChannelModel, SimulationConfig, SimulationRunner};
+    use gf2_coding::{EbN0Db, Llr};
+    use rand::SeedableRng as _;
+
+    struct UnusedChannel;
+    impl ChannelModel for UnusedChannel {
+        fn transmit_and_demodulate<R: rand::Rng>(
+            &self,
+            _: &gf2_core::BitVec,
+            eb_n0_db: EbN0Db,
+            _: f64,
+            _: &mut R,
+        ) -> Vec<Llr> {
+            panic!("admitted the point at {eb_n0_db:?}")
+        }
+    }
+
+    if std::env::var_os(UNCODED_CHILD).is_some() {
+        let config = SimulationConfig::quick_test();
+        config
+            .interrupt
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        SimulationRunner::run_uncoded_ber_with_channel(&UnusedChannel, &config, &mut rng);
+        return;
+    }
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "set_token_admits_no_uncoded_point"])
+        .env(UNCODED_CHILD, "1")
+        .status()
+        .expect("spawn the child test");
+    assert_eq!(status.code(), Some(1), "{status}");
 }
