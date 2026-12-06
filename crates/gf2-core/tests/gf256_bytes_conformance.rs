@@ -4,6 +4,7 @@
 //! products across the cache-block edges.
 
 use gf2_core::gf2m::{Gf256GemmBlocking, Gf2mField};
+use gf2_core::kernels::ops::xor_bytes_inplace;
 use std::num::NonZeroUsize;
 
 fn lcg(state: &mut u64) -> u8 {
@@ -47,14 +48,18 @@ fn axpy_matches_element_arithmetic_at_every_boundary_length() {
 }
 
 #[test]
-fn axpy_matches_element_arithmetic_for_every_constant() {
+fn axpy_and_scale_match_element_arithmetic_for_every_constant() {
     let x: Vec<u8> = (0..=255).collect();
     for field in fields() {
         for c in 0..=255u8 {
             let mut y = vec![0x5a; 256];
             field.gf256_axpy(c, &x, &mut y);
+            let mut scaled = x.clone();
+            field.gf256_scale(c, &mut scaled);
             for (v, &got) in y.iter().enumerate() {
-                assert_eq!(got, 0x5a ^ product(&field, c, v as u8));
+                let p = product(&field, c, v as u8);
+                assert_eq!(got, 0x5a ^ p);
+                assert_eq!(scaled[v], p);
             }
         }
     }
@@ -230,6 +235,20 @@ fn degenerate_products_write_the_empty_or_zero_matrix() {
             assert!(c.iter().all(|&v| v == 0), "{m}x{k}x{n}");
         }
     }
+}
+
+#[test]
+fn xor_accepts_independently_offset_byte_regions() {
+    let src: Vec<_> = (0..66).collect();
+    let mut dst = [0x5a; 65];
+    xor_bytes_inplace(&mut dst, &src[1..]);
+    assert!(dst.iter().zip(&src[1..]).all(|(&y, &x)| y == 0x5a ^ x));
+}
+
+#[test]
+#[should_panic(expected = "need a GF(2^8) field")]
+fn scale_rejects_other_degrees() {
+    Gf2mField::gf65536().gf256_scale(1, &mut []);
 }
 
 #[test]
