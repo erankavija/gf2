@@ -170,6 +170,10 @@ pub struct LogicalFns {
     pub and_fn: fn(&mut [u64], &[u64]),
     pub or_fn: fn(&mut [u64], &[u64]),
     pub xor_fn: fn(&mut [u64], &[u64]),
+    /// XORs every source into `dst` in one pass per eight sources:
+    /// `dst[i] ^= s₀[i] ^ s₁[i] ^ …` over the shortest of `dst` and the
+    /// sources.
+    pub xor_sources_fn: fn(&mut [u64], &[&[u64]]),
     pub m4rm_gray_xor16_fn: fn(&mut [[u64; 8]; 2], &[u64]),
     pub m4rm_gray_build4_fn: M4rmGrayBuildFn,
     pub m4rm_gray_build8_fn: M4rmGrayBuildFn,

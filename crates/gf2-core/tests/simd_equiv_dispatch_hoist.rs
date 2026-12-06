@@ -1,11 +1,12 @@
-//! Equivalence coverage for `resolve_xor_inplace`, the XOR callable that M4RM
-//! hot loops bind once and reuse, against a word loop local to this file. The
-//! resolver answers on every host; [`resolvers`] names what it resolves to.
+//! Equivalence coverage for `resolve_xor_inplace` and `resolve_xor_sources`,
+//! the XOR callables that M4RM and elimination hot loops bind once and reuse,
+//! against word loops local to this file. The resolvers answer on every host;
+//! [`resolvers`] names what they resolve to.
 
 mod simd_equiv;
 
 use gf2_core::kernels::backend::contract::{assert_each, backends, Implementation};
-use gf2_core::kernels::ops::resolve_xor_inplace;
+use gf2_core::kernels::ops::{resolve_xor_inplace, resolve_xor_sources};
 use proptest::prelude::any;
 use proptest::strategy::Strategy;
 use simd_equiv::{assert_simd_matches_scalar, unaligned_slice, WORD_BOUNDARY_LENGTHS};
@@ -106,4 +107,69 @@ fn hoisted_xor_dispatch_unaligned_slices() {
             );
         }
     });
+}
+
+/// Word-boundary row widths, the vector tails of each, and more than one
+/// pass's worth of sources, each source longer than `dst` by its index.
+#[test]
+fn hoisted_xor_sources_dispatch_matches_the_word_loop() {
+    let selected: Vec<String> = backends().into_iter().map(|entry| entry.label).collect();
+    let resolvers = [Implementation::new(
+        format!("resolve_xor_sources over {}", selected.join(", ")),
+        resolve_xor_sources as fn(usize) -> fn(&mut [u64], &[&[u64]]),
+    )];
+    assert_each(&resolvers, |resolve| {
+        let word_lengths = WORD_BOUNDARY_LENGTHS
+            .iter()
+            .map(|bits| bits.div_ceil(64))
+            .chain(7..=20)
+            .chain([31, 32, 33, 63, 64, 65]);
+        for words in word_lengths {
+            for count in 0..=17 {
+                let sources: Vec<Vec<u64>> = (0..count as u64)
+                    .map(|k| {
+                        (0..words as u64 + k)
+                            .map(|i| {
+                                0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(k + 1)
+                                    ^ i.rotate_left(k as u32 + 3)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let views: Vec<&[u64]> = sources.iter().map(Vec::as_slice).collect();
+                let mut expected: Vec<u64> = (0..words as u64)
+                    .map(|i| 0x1357_9bdf_2468_ace0 ^ i.rotate_left(7))
+                    .collect();
+                let mut resolved = expected.clone();
+                for source in &views {
+                    word_loop_xor(&mut expected, source);
+                }
+                resolve(words)(&mut resolved, &views);
+                assert_eq!(expected, resolved, "{words} words, {count} sources");
+            }
+        }
+    });
+}
+
+#[test]
+fn xor_sources_stops_at_the_shortest_slice() {
+    for &bits in WORD_BOUNDARY_LENGTHS {
+        let short_len = bits.div_ceil(64);
+        let short = vec![1u64; short_len];
+        let long = [2u64; 12];
+        for count in [1, 7, 8, 9, 17] {
+            let mut sources = vec![long.as_slice(); count];
+            sources[0] = &[4; 12];
+            sources[count - 1] = &short;
+            for words in [1, 40] {
+                let mut dst = [0u64; 12];
+                resolve_xor_sources(words)(&mut dst, &sources);
+                let mut expected = [0u64; 12];
+                for source in &sources {
+                    word_loop_xor(&mut expected[..short_len], source);
+                }
+                assert_eq!(dst, expected, "{bits} bits, {count} sources, {words} words");
+            }
+        }
+    }
 }

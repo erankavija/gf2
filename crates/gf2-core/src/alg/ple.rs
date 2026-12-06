@@ -9,7 +9,8 @@ use crate::BitMatrix;
 /// `L` is unit lower-trapezoidal. Each of the `rank` rows of `E` has a
 /// leading one strictly to the right of the preceding row's pivot.
 ///
-/// The default uses the same block width as [`super::rref::rref`].
+/// The default block width is the one [`super::rref::rref`] takes for a
+/// square matrix of `n` columns within the L2 cache.
 ///
 /// # Complexity
 ///
@@ -35,7 +36,6 @@ pub fn ple_with_block_size(
     let mut work = matrix.clone();
     let mut lower = BitMatrix::zeros(m, m.min(n));
     let mut rows: Vec<_> = (0..m).collect();
-    let xor = crate::kernels::ops::resolve_xor_inplace(work.stride_words());
     let block_size = block_size.clamp(1, 10);
     let mut pivots = Vec::with_capacity(block_size);
     let mut rank = 0;
@@ -64,7 +64,7 @@ pub fn ple_with_block_size(
             let record = |r, bits| {
                 lower.row_words_mut(r)[start / 64] |= (bits as u64) << shift;
             };
-            eliminate_block_with::<true>(&mut work, start, &pivots, pivots[0] / 64, xor, record);
+            eliminate_block_with::<true>(&mut work, start, &pivots, pivots[0] / 64, record);
         }
     }
 

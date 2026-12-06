@@ -31,19 +31,24 @@ pub struct RrefResult {
 /// # Algorithm
 ///
 /// Both pivot directions use an M4RI-style (`@/citation/AlbrechtBard2026`)
-/// blocked schedule: pivot rows are collected in small blocks, a table
-/// of row combinations is built, and each non-pivot row clears the whole
-/// block with at most one table-row XOR.
+/// blocked schedule: pivot rows are collected in stripes, tables of row
+/// combinations are built, and each non-pivot row clears the stripe with at
+/// most one table-row XOR per table. [`TableSchedule::for_shape`] sizes the
+/// stripes; [`rref_with_schedule`] takes another schedule.
 ///
 /// # Complexity
 ///
 /// O(m² × n / 64) word operations for dense `m × n` matrices.
 pub fn rref(matrix: &BitMatrix, pivot_from_right: bool) -> RrefResult {
-    rref_with_block_size(matrix, pivot_from_right, default_block_size(matrix.cols()))
+    rref_with_schedule(
+        matrix,
+        pivot_from_right,
+        TableSchedule::for_shape(matrix.rows(), matrix.cols()),
+    )
 }
 
-/// Runs [`rref`] with a fixed block size, clamped to `1..=10`; `block_size = 1`
-/// eliminates one pivot per block.
+/// Runs [`rref`] with one table of `block_size` pivots per stripe, clamped to
+/// `1..=10`; `block_size = 1` eliminates one pivot per stripe.
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
 pub fn rref_with_block_size_for_test(
@@ -51,7 +56,7 @@ pub fn rref_with_block_size_for_test(
     pivot_from_right: bool,
     block_size: usize,
 ) -> RrefResult {
-    rref_with_block_size(matrix, pivot_from_right, block_size)
+    rref_with_schedule(matrix, pivot_from_right, TableSchedule::new(block_size, 0))
 }
 
 /// Default block width for packed elimination.
@@ -63,10 +68,83 @@ pub(crate) fn default_block_size(cols: usize) -> usize {
     }
 }
 
-fn rref_with_block_size(
+/// Pivot-stripe schedule of the blocked GF(2) elimination behind [`rref`]
+/// and [`crate::alg::gauss::invert`].
+///
+/// A table holds the combinations of up to `table_bits` pivot rows. Ascending
+/// elimination can fuse several tables, each covering `table_bits` consecutive
+/// columns. A stripe fits in `table_bytes`, one 64-column window and the eight
+/// sources of a multi-source XOR pass. A budget below two tables, and every
+/// other column order, gives one table per stripe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableSchedule {
+    /// Pivots per combination table, clamped to `1..=10`.
+    pub table_bits: usize,
+    /// Byte budget for the tables of one stripe.
+    pub table_bytes: usize,
+}
+
+impl TableSchedule {
+    /// Creates a schedule with `table_bits` pivots per table and a
+    /// `table_bytes` budget per stripe.
+    pub fn new(table_bits: usize, table_bytes: usize) -> Self {
+        Self {
+            table_bits,
+            table_bytes,
+        }
+    }
+
+    /// The default for a `rows × cols` matrix.
+    ///
+    /// A matrix within the detected per-core L2 cache gets one table per
+    /// stripe, of eight pivots above 512 rows and four otherwise, since a
+    /// table of `2^table_bits` rows serves every other row once; each pass
+    /// already reads its rows from L2, so further tables only add per-row work.
+    ///
+    /// A larger matrix gets that L2 capacity for one stripe's tables, which a
+    /// destination row reads in data-dependent order. With `T` tables of `b`
+    /// pivots, each row of the stripe costs `T` table-row reads and one pass
+    /// from beyond L2; counting both alike, `table_bits` is the `b` that
+    /// minimises `(T + 1) / (b · T)` per pivot among those fitting at least
+    /// two full-width tables.
+    pub fn for_shape(rows: usize, cols: usize) -> Self {
+        let l2 = crate::tuning::host_caches().l2;
+        let row_bytes = cols.div_ceil(64).max(1) * 8;
+        let fitting = |bits: usize| {
+            let tables = l2 / (row_bytes << bits);
+            (tables >= 2).then(|| tables.min((64 / bits).min(FUSED_SOURCES)))
+        };
+        let cost = |bits: usize, tables: usize| (tables + 1) as f64 / (bits * tables) as f64;
+        let multi = (1..=10)
+            .filter_map(|bits| fitting(bits).map(|tables| (bits, cost(bits, tables))))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        match multi {
+            Some((bits, _)) if rows.saturating_mul(row_bytes) > l2 => Self::new(bits, l2),
+            _ => Self::new(default_block_size(rows), 0),
+        }
+    }
+
+    fn bits(self) -> usize {
+        self.table_bits.clamp(1, 10)
+    }
+
+    /// Tables per ascending stripe whose table rows hold `suffix_words` words.
+    fn tables(self, suffix_words: usize) -> usize {
+        let table_bytes = (suffix_words.max(1) * 8) << self.bits();
+        (self.table_bytes / table_bytes).clamp(1, (64 / self.bits()).min(FUSED_SOURCES))
+    }
+}
+
+/// Runs [`rref`] with an explicit [`TableSchedule`].
+///
+/// # Complexity
+///
+/// O(m² × n / 64) word operations for dense `m × n` matrices, plus
+/// `2^table_bits` table-row XORs per table.
+pub fn rref_with_schedule(
     matrix: &BitMatrix,
     pivot_from_right: bool,
-    block_size: usize,
+    schedule: TableSchedule,
 ) -> RrefResult {
     let m = matrix.rows();
     let n = matrix.cols();
@@ -84,9 +162,9 @@ fn rref_with_block_size(
     let mut row_perm: Vec<_> = (0..m).collect();
     let swap = |a, b| row_perm.swap(a, b);
     let mut pivot_cols = if pivot_from_right {
-        blocked_elimination::<false>(&mut work, n, |i| n - 1 - i, block_size, swap)
+        blocked_elimination::<false>(&mut work, n, |i| n - 1 - i, schedule.bits(), swap)
     } else {
-        blocked_elimination::<true>(&mut work, n, |i| i, block_size, swap)
+        ascending_elimination(&mut work, n, schedule, swap)
     };
     let rank = pivot_cols.len();
     if pivot_from_right {
@@ -114,7 +192,6 @@ fn blocked_elimination<const ASCENDING: bool>(
     mut record_swap: impl FnMut(usize, usize),
 ) -> Vec<usize> {
     let block_size = block_size.clamp(1, 10);
-    let xor = crate::kernels::ops::resolve_xor_inplace(work.stride_words());
     let mut pivots = Vec::new();
     let mut next = 0;
     while pivots.len() < work.rows() && next < cols {
@@ -123,20 +200,8 @@ fn blocked_elimination<const ASCENDING: bool>(
             let col = column_at(next);
             next += 1;
             let row = pivots.len();
-            let block = &pivots[block_start..];
-            if let Some(src) = find_block_pivot::<ASCENDING>(work, block_start, row, col, block) {
-                if src != row {
-                    work.swap_rows(src, row);
-                    record_swap(src, row);
-                }
-                for (offset, &pivot) in block.iter().enumerate() {
-                    let earlier = block_start + offset;
-                    if work.get_unchecked(earlier, col) {
-                        work.row_xor_from(earlier, row, if ASCENDING { pivot / 64 } else { 0 });
-                    }
-                }
-                pivots.push(col);
-            } else if ASCENDING
+            if !collect_pivot::<ASCENDING>(work, block_start, col, &mut pivots, &mut record_swap)
+                && ASCENDING
                 && row <= work.rows().saturating_mul(3) / 4
                 && !tail_has_nonzero_from(work, row, next)
             {
@@ -150,11 +215,140 @@ fn blocked_elimination<const ASCENDING: bool>(
                 block_start,
                 block,
                 if ASCENDING { first / 64 } else { 0 },
-                xor,
             );
         }
     }
     pivots
+}
+
+/// Extends the identity on the stripe's pivot columns if `col` is independent.
+#[inline]
+fn collect_pivot<const ASCENDING: bool>(
+    work: &mut BitMatrix,
+    start: usize,
+    col: usize,
+    pivots: &mut Vec<usize>,
+    record_swap: &mut impl FnMut(usize, usize),
+) -> bool {
+    let row = pivots.len();
+    let block = &pivots[start..];
+    let Some(src) = find_block_pivot::<ASCENDING>(work, start, row, col, block) else {
+        return false;
+    };
+    if src != row {
+        work.swap_rows(src, row);
+        record_swap(src, row);
+    }
+    for (offset, &pivot) in block.iter().enumerate() {
+        let earlier = start + offset;
+        if work.get_unchecked(earlier, col) {
+            work.row_xor_from(earlier, row, if ASCENDING { pivot / 64 } else { 0 });
+        }
+    }
+    pivots.push(col);
+    true
+}
+
+/// Eliminates over the columns `0..cols` in ascending order with `schedule`.
+///
+/// Reduced stripe rows give identity columns at the pivots. A window of
+/// destination bits therefore indexes all its tables directly.
+pub(super) fn ascending_elimination(
+    work: &mut BitMatrix,
+    cols: usize,
+    schedule: TableSchedule,
+    mut record_swap: impl FnMut(usize, usize),
+) -> Vec<usize> {
+    let bits = schedule.bits();
+    if schedule.tables(work.stride_words()) == 1 {
+        return blocked_elimination::<true>(work, cols, |i| i, bits, record_swap);
+    }
+    let rows = work.rows();
+    let xor_sources = crate::kernels::ops::resolve_xor_sources(work.stride_words());
+    let mut tables = Vec::new();
+    let mut pivots = Vec::new();
+    let mut next = 0;
+    while pivots.len() < rows && next < cols {
+        let start = pivots.len();
+        let lo = next;
+        let first_word = lo / 64;
+        let suffix = work.stride_words() - first_word;
+        let capacity = bits * schedule.tables(suffix);
+        let end = cols.min(lo.saturating_add(capacity));
+        while pivots.len() < rows && next < end {
+            collect_pivot::<true>(work, start, next, &mut pivots, &mut record_swap);
+            next += 1;
+        }
+        let stripe = start..pivots.len();
+        if !stripe.is_empty() {
+            let entries = 1usize << bits;
+            let groups = (next - lo).div_ceil(bits);
+            let mask = entries - 1;
+            tables.resize((groups << bits) * suffix, 0);
+            for table in tables.chunks_exact_mut(entries * suffix) {
+                table[..suffix].fill(0);
+            }
+            let mut pivot_mask = 0;
+            for (row, &col) in stripe.clone().zip(&pivots[stripe.clone()]) {
+                let pos = col - lo;
+                pivot_mask |= 1u64 << pos;
+                let group = pos / bits;
+                let table = &mut tables[group * entries * suffix..][..entries * suffix];
+                extend_table(table, pos % bits, &work.row_words(row)[first_word..]);
+            }
+            let mut sources: [&[u64]; FUSED_SOURCES] = [&[]; FUSED_SOURCES];
+            for row in (0..start).chain(stripe.end..rows) {
+                if let Some(ahead) = work
+                    .row_words(rows.min(row + PREFETCH_ROWS) - 1)
+                    .get(first_word)
+                {
+                    gf2_kernels_simd::prefetch_read_l1(core::ptr::from_ref(ahead).cast());
+                }
+                let mut pattern = window(work.row_words(row), lo) & pivot_mask;
+                if pattern == 0 {
+                    continue;
+                }
+                for (group, slot) in sources[..groups].iter_mut().enumerate() {
+                    let idx = pattern as usize & mask;
+                    *slot = &tables[((group << bits) | idx) * suffix..][..suffix];
+                    pattern >>= bits;
+                }
+                xor_sources(
+                    &mut work.row_words_mut(row)[first_word..],
+                    &sources[..groups],
+                );
+            }
+        }
+        if next - lo > stripe.len()
+            && pivots.len() <= rows.saturating_mul(3) / 4
+            && !tail_has_nonzero_from(work, pivots.len(), next)
+        {
+            next = cols;
+        }
+    }
+    pivots
+}
+
+/// Setting `bit` adds `pivot` to each combination of lower bits.
+#[inline]
+fn extend_table(table: &mut [u64], bit: usize, pivot: &[u64]) {
+    let words = pivot.len();
+    let (lower, upper) = table.split_at_mut((1 << bit) * words);
+    for (prev, dst) in lower.chunks_exact(words).zip(upper.chunks_exact_mut(words)) {
+        for i in 0..words {
+            dst[i] = prev[i] ^ pivot[i];
+        }
+    }
+}
+
+/// The 64 bits of a row starting at column `lo`, zero past the row's end.
+fn window(words: &[u64], lo: usize) -> u64 {
+    let (word, shift) = (lo / 64, lo % 64);
+    let low = words[word] >> shift;
+    match words.get(word + 1) {
+        Some(&high) if shift != 0 => low | high << (64 - shift),
+        _ => low,
+    }
 }
 
 fn tail_has_nonzero_from(work: &BitMatrix, start_row: usize, start_col: usize) -> bool {
@@ -214,6 +408,13 @@ pub(super) fn find_block_pivot_with<const ASCENDING: bool>(
     None
 }
 
+/// Table rows one pass of the multi-source XOR reads.
+const FUSED_SOURCES: usize = 8;
+
+/// How far ahead of its update a row's first word is prefetched, so that a
+/// matrix beyond L2 arrives while earlier rows are updated.
+const PREFETCH_ROWS: usize = 4;
+
 /// Clears the pivot columns from every row outside the pivot stripe.
 #[inline(always)]
 pub(super) fn eliminate_block(
@@ -221,9 +422,8 @@ pub(super) fn eliminate_block(
     start: usize,
     pivots: &[usize],
     first_word: usize,
-    xor: crate::kernels::ops::XorInplaceFn,
 ) {
-    eliminate_block_with::<false>(work, start, pivots, first_word, xor, |_, _| {});
+    eliminate_block_with::<false>(work, start, pivots, first_word, |_, _| {});
 }
 
 /// Forward elimination preserves the echelon stripe and reports each trailing
@@ -233,7 +433,6 @@ pub(super) fn eliminate_block_with<const FORWARD_ONLY: bool>(
     block_row_start: usize,
     block_pivots: &[usize],
     first_word: usize,
-    xor: crate::kernels::ops::XorInplaceFn,
     mut record_multipliers: impl FnMut(usize, usize),
 ) {
     let block_rows = block_pivots.len();
@@ -244,17 +443,11 @@ pub(super) fn eliminate_block_with<const FORWARD_ONLY: bool>(
 
     let table_rows = 1usize << block_rows;
     let mut table = vec![0u64; table_rows * suffix_words];
-    for idx in 1..table_rows {
-        let bit = idx.trailing_zeros() as usize;
-        let prev = idx & !(1usize << bit);
-
-        let (before, after) = table.split_at_mut(idx * suffix_words);
-        let prev_slice = &before[prev * suffix_words..prev * suffix_words + suffix_words];
-        let dst = &mut after[..suffix_words];
-        dst.copy_from_slice(prev_slice);
-        xor(
-            dst,
-            &work.row_words(block_row_start + bit)[first_word..first_word + suffix_words],
+    for bit in 0..block_rows {
+        extend_table(
+            &mut table,
+            bit,
+            &work.row_words(block_row_start + bit)[first_word..],
         );
     }
 
@@ -691,6 +884,92 @@ mod tests {
                                 pivot_cols: pivots,
                                 rank,
                             }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn default_schedule_takes_several_tables_only_beyond_l2() {
+        let l2 = crate::tuning::host_caches().l2;
+        let (cols, row_bytes) = (4096, 512);
+        let rows = l2 / row_bytes;
+        assert_eq!(
+            TableSchedule::for_shape(rows, cols),
+            TableSchedule::new(default_block_size(rows), 0)
+        );
+        let beyond = TableSchedule::for_shape(rows + 1, cols);
+        assert_eq!(beyond.table_bytes, l2);
+        assert!(
+            (2..=FUSED_SOURCES).contains(&beyond.tables(row_bytes / 8)),
+            "{beyond:?}"
+        );
+    }
+
+    /// Missing pivots include both zero columns and copies of earlier columns
+    /// with set bits above the stripe.
+    #[test]
+    fn table_schedules_match_scalar_elimination() {
+        use rand::{rngs::StdRng, Rng, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(0x79e5_4637);
+        for rows in [0, 1, 63, 64, 65, 130] {
+            for cols in [0, 1, 8, 32, 63, 64, 65, 200] {
+                let mut input = BitMatrix::zeros(rows, cols);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let bit = if r % 5 == 4 {
+                            input.get(r - 1, c) ^ input.get(r - 3, c)
+                        } else if c % 11 == 5 {
+                            c % 22 == 5 && input.get(r, c - 1)
+                        } else {
+                            rng.gen()
+                        };
+                        input.set(r, c, bit);
+                    }
+                }
+                let mut a = input.clone();
+                let mut perm: Vec<_> = (0..rows).collect();
+                let mut pivots = Vec::new();
+                for col in 0..cols {
+                    let k = pivots.len();
+                    let Some(src) = (k..rows).find(|&r| a.get(r, col)) else {
+                        continue;
+                    };
+                    a.swap_rows(k, src);
+                    perm.swap(k, src);
+                    for r in 0..rows {
+                        if r != k && a.get(r, col) {
+                            a.row_xor(r, k);
+                        }
+                    }
+                    pivots.push(col);
+                }
+                if cols == 0 {
+                    perm.clear();
+                }
+                let rank = pivots.len();
+                let scalar = RrefResult {
+                    reduced: a,
+                    pivot_cols: pivots,
+                    row_perm: perm,
+                    rank,
+                };
+                let right_baseline = rref_with_schedule(&input, true, TableSchedule::new(1, 0));
+                for table_bits in [1, 4, 8, 10] {
+                    for table_bytes in [0, 1 << 10, 1 << 16, usize::MAX] {
+                        let schedule = TableSchedule::new(table_bits, table_bytes);
+                        let shape = (rows, cols, table_bits, table_bytes);
+                        assert_eq!(
+                            rref_with_schedule(&input, false, schedule),
+                            scalar,
+                            "{shape:?}"
+                        );
+                        assert_eq!(
+                            rref_with_schedule(&input, true, schedule),
+                            right_baseline,
+                            "{shape:?}"
                         );
                     }
                 }

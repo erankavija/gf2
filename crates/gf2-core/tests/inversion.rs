@@ -1,7 +1,8 @@
 //! `BitMatrix` inversion over GF(2).
 
-use gf2_core::alg::gauss::{invert, invert_m4ri, invert_scalar};
+use gf2_core::alg::gauss::{invert, invert_m4ri, invert_scalar, invert_with_schedule};
 use gf2_core::alg::m4rm::multiply;
+use gf2_core::alg::rref::TableSchedule;
 use gf2_core::matrix::BitMatrix;
 use proptest::prelude::*;
 
@@ -229,6 +230,26 @@ fn test_invert_m4ri_bit_exact_with_scalar_on_boundaries() {
             scalar,
             "dispatch at n={n}: must equal scalar (== m4ri)"
         );
+    }
+}
+
+#[test]
+fn table_schedules_invert_like_scalar() {
+    for n in boundary_sizes().into_iter().chain([200]) {
+        for seed in 0..4 {
+            let m = BitMatrix::random_seeded(n, n, seed);
+            let scalar = invert_scalar(&m);
+            for table_bits in [1, 4, 8, 10] {
+                for table_bytes in [0, 1 << 10, 1 << 16, usize::MAX] {
+                    let schedule = TableSchedule::new(table_bits, table_bytes);
+                    assert_eq!(
+                        invert_with_schedule(&m, schedule),
+                        scalar,
+                        "n={n} seed={seed} {schedule:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
