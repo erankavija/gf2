@@ -35,7 +35,7 @@ case "$1" in
         read -r created <"$FIXTURE_TEST_ROOT/created"
         [ "$created" = created ]
         ;;
-      inside) mkdir -p "$TMPDIR/tuning-campaign-support-inside" "$TMPDIR/.gf2-scratch/run-test/nested-fixture" ;;
+      inside) mkdir -p "$TMPDIR/tuning-campaign-support-inside" "$TMPDIR/.gf2-scratch-$(id -u)/run-test/nested-fixture" ;;
     esac
     ;;
   *) exit 99 ;;
@@ -72,7 +72,7 @@ out=$(run_ci inside 2>&1) || rc=$?
 [ "$rc" = 1 ] || fail "inside fixture should fail cargo-ci with exit 1, got $rc"
 grep -Fq '✗ fixture-leak: FAILED' <<<"$out" || fail 'missing failed fixture verdict'
 grep -Eq '/tuning-campaign-support-inside$' <<<"$out" || fail 'inside fixture was not named'
-grep -Fq '/.gf2-scratch/run-test/nested-fixture' <<<"$out" || fail 'nested fixture was not named'
+grep -Fq '/.gf2-scratch-'"$(id -u)"'/run-test/nested-fixture' <<<"$out" || fail 'nested fixture was not named'
 ! grep -Fq 'tuning-campaign-support-outside' <<<"$out" || fail 'outside fixture was named'
 
 echo 'cargo-ci-fixture-leak: ok'

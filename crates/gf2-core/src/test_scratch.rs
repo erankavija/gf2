@@ -232,6 +232,16 @@ mod tests {
     }
 
     #[test]
+    fn scratch_in_survives_a_recreated_parent() {
+        let base = scratch("gf2-scratch-recreated-base");
+        let parent = base.join("parent");
+        drop(super::scratch_in(&parent, "first"));
+        std::fs::remove_dir_all(&parent).unwrap();
+        let second = super::scratch_in(&parent, "second");
+        assert!(second.is_dir());
+    }
+
+    #[test]
     fn scratch_directories_are_distinct() {
         let first = scratch("gf2-scratch-distinct");
         let second = scratch("gf2-scratch-distinct");

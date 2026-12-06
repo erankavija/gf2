@@ -15,7 +15,11 @@ static ROOTS: LazyLock<Mutex<HashMap<PathBuf, Root>>> = LazyLock::new(Mutex::def
 
 pub(super) fn directory(base: &Path, keep: bool) -> io::Result<PathBuf> {
     let canonical_base = base.canonicalize()?;
-    let ns = canonical_base.join(".gf2-scratch");
+    // One namespace per user: another user's lock file is not ours to open.
+    let ns = canonical_base.join(format!(
+        ".gf2-scratch-{}",
+        rustix::process::geteuid().as_raw()
+    ));
     fs::create_dir_all(&ns)?;
     let lock = File::options()
         .write(true)
@@ -29,6 +33,13 @@ pub(super) fn directory(base: &Path, keep: bool) -> io::Result<PathBuf> {
     }
 
     let mut roots = ROOTS.lock().unwrap();
+    // A base recreated since our root was made no longer holds that root.
+    if roots
+        .get(&canonical_base)
+        .is_some_and(|root| !root.path.join("owner.lock").is_file())
+    {
+        roots.remove(&canonical_base);
+    }
     let root = match roots.entry(canonical_base) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {

@@ -70,7 +70,8 @@ fn scratch_sweeps_killed_owners() {
                 }
                 assert_eq!(victim.wait().unwrap().signal(), Some(9));
                 assert!(tree.is_dir());
-                let interrupted = std::env::temp_dir().join(".gf2-scratch/run-interrupted");
+                let namespace = tree.parent().unwrap().parent().unwrap();
+                let interrupted = namespace.join("run-interrupted");
                 fs::create_dir(&interrupted).unwrap();
                 let next = scratch_with("gf2-next", kill_group);
                 assert!(!interrupted.try_exists().unwrap());
