@@ -6,7 +6,7 @@ use gf2_core::field::matrix::{
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf2mElement_, Gf2mField_, Gf2mWide, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf2mElement_, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
 use proptest::prelude::*;
 
 struct BinaryModulus<const DEGREE: usize, const LOW: u64>;
@@ -55,6 +55,8 @@ fn field_laws_and_products_match_scalar() {
     }
 
     check::<Degree4>();
+    check::<Poly11b>();
+    check::<Poly11d>();
     check::<Degree16>();
     check::<Degree32>();
 }
@@ -86,8 +88,11 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
         )
     };
     let classical = cfg!(feature = "simd")
-        && matches!(C::M, 16 | 32)
-        && gf2_kernels_simd::gf2m_gemm::detect().is_some();
+        && match C::M {
+            8 => gf2_kernels_simd::gf256_region::detect().is_some(),
+            16 | 32 => gf2_kernels_simd::gf2m_gemm::detect().is_some(),
+            _ => false,
+        };
 
     for n in [0usize, 1, 63, 64, 65] {
         let a = gf2m_wide_1_matrix_from_seed::<C>(n, n, 0xc0ffee);
@@ -141,6 +146,8 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
 fn matrix_products_and_elimination_match_scalar_across_worker_counts() {
     let check = || {
         check_matrices::<Degree4>();
+        check_matrices::<Poly11b>();
+        check_matrices::<Poly11d>();
         check_matrices::<Degree16>();
         check_matrices::<Degree32>();
     };

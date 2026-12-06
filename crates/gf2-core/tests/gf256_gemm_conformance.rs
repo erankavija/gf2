@@ -957,3 +957,43 @@ fn fused_product_and_batch_solve_preserve_both_byte_field_representations() {
     check_fused_and_solve(POLY_11B, 1, wide_matrix::<Poly11b>);
     check_fused_and_solve(POLY_11D, 1, wide_matrix::<Poly11d>);
 }
+
+#[test]
+fn strided_schur_update_accumulates_only_the_destination_window() {
+    fn check<Cfg: Gf2mWideConfig<1>>() {
+        type W<C> = Gf2mWide<1, C>;
+        let (m, k, n) = (17, 33, 65);
+        let mut seed = 12648430;
+        let mut matrix = |rows, cols| {
+            FieldMatrix::<W<Cfg>>::from_row_major(
+                rows,
+                cols,
+                (0..rows * cols)
+                    .map(|_| W::from_u64(gf2_core::rng::splitmix64(&mut seed) & 255))
+                    .collect(),
+            )
+        };
+        let left = matrix(m + 1, k + 5);
+        let right = matrix(k + 3, n + 4);
+        let a = left.submat(1.., 2..2 + k);
+        let b = right.submat(2..2 + k, 1..1 + n);
+        let mut actual = matrix(m + 2, n + 6);
+        let mut expected = actual.clone();
+        for i in 0..m {
+            for j in 0..n {
+                for p in 0..k {
+                    expected.row_mut(i + 1)[j + 3] += a.get(i, p) * b.get(p, j);
+                }
+            }
+        }
+        assert!(with_gf256_classical_for_test(true, || {
+            W::try_simd_schur_update(&a, &b, &mut actual.submat_mut(1..1 + m, 3..3 + n))
+        }));
+        assert_eq!(actual, expected);
+    }
+    let _guard = DISPATCH_LANE_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    check::<Poly11b>();
+    check::<Poly11d>();
+}

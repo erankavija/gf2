@@ -223,6 +223,41 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
     type Wide = Self;
 
     #[cfg(not(verify_lean))]
+    fn simd_ple_panel_lane() -> Option<crate::field::PlePanelLane> {
+        super::elimination::panel_lane::<Self>()
+    }
+
+    #[cfg(not(verify_lean))]
+    fn try_simd_ple_panel_base(
+        matrix: &mut [Self],
+        parent_cols: usize,
+        m: usize,
+        col_lo: usize,
+        col_hi: usize,
+        perm: &mut [usize],
+        pivot_cols: &mut Vec<usize>,
+    ) -> Option<usize> {
+        Self::simd_ple_panel_lane()?;
+        assert_eq!(perm.len(), m);
+        Some(super::elimination::ple_panel(
+            matrix,
+            parent_cols,
+            col_lo..col_hi,
+            perm,
+            pivot_cols,
+        ))
+    }
+
+    #[cfg(not(verify_lean))]
+    fn try_simd_schur_update(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &crate::field::matrix::MatView<'_, Self>,
+        out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+    ) -> bool {
+        super::elimination::schur(a, b, out)
+    }
+
+    #[cfg(not(verify_lean))]
     fn presentation_coordinates(
         &self,
     ) -> Option<impl crate::field::PresentationCoordinates<Self> + '_> {
