@@ -64,6 +64,17 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("pre=3.33; bchlib=1.80", result.stdout)
         self.assertIn("pre: gf2 faster; bchlib: within spread", result.stdout)
 
+    def test_skipped_pre_cutover_arm_renders_without_a_ratio(self):
+        result = run_summary(
+            ("pre", "gf2 da47ec768", "legacy", [(0, "0", "skipped:W1 only")]),
+            ("current", "gf2", COUNTED, samples(1, 2)),
+            ("external", "bchlib", "fast", samples(2, 3)),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| legacy | - | - | - | skipped:W1 only |", result.stdout)
+        self.assertIn("| bchlib=1.80 |", result.stdout)
+        self.assertNotIn("pre=", result.stdout)
+
     def test_pre_cutover_digest_mismatch_is_reported(self):
         result = run_summary(
             ("pre", "gf2 da47ec768", "legacy", samples(4, digest="999")),

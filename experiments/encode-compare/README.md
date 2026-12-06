@@ -35,9 +35,12 @@ the rows of [`src/cutover/harness.rs`](src/cutover/harness.rs).
 commit of this repository. Each revision is extracted with `git archive` under
 `target/` and builds the `bch_cutover` example of `gf2-coding` from
 [`cutover/main.rs`](cutover/main.rs), the harness and its adapter:
-[`cutover/pre.rs`](cutover/pre.rs) over the legacy `BchEncoder::encode_batch`
-and `BchCode::generator_matrix`, and [`src/cutover/current.rs`](src/cutover/current.rs)
-over the current API. The pre-cutover adapter compiles only against the pre-cutover API. Both
+[`cutover/pre.rs`](cutover/pre.rs) over the legacy `BchEncoder::encode_batch`,
+and [`src/cutover/current.rs`](src/cutover/current.rs) over the current API.
+The pre-cutover adapter compiles only against the pre-cutover API. It times
+W1 only and reports each W2 cell as skipped (@/issue/027ce155); W2's last
+pre-cutover reading, `BchCode::generator_matrix` at `da47ec768`, is the
+2026-12-06 evidence section of @/issue/ae03bcd0. Both adapters
 write the descending `[message | parity]` layout. The current W1 arm times
 `BatchEncoder::encode_batch_into` with a reused workspace and preallocated
 codewords, and `BatchEncoder::encode_batch` with owning outputs. Charter D-7
@@ -59,7 +62,7 @@ on W2. AFF3CT 4.7.0 has no generator-matrix entry point, so the AFF3CT W2 arm
 is harness-composed: it encodes the unit messages in waves and packs each
 codeword into the zeroed packed matrix inside the timed call, the output
 contract gf2's timed `generator_matrix` meets. Each current gf2 row carries a ratio
-and verdict against the pre-cutover arm and each external arm's fastest valid configuration in that
+and verdict against the pre-cutover arm where it is timed and each external arm's fastest valid configuration in that
 cell. The table also reports those external configurations. Timed
 configurations must produce a stable digest over the interleaved rounds and
 match the current gf2 digest when one is available. A row gives the median and range

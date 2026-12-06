@@ -3,8 +3,8 @@
 Usage: summarize.py <rounds.tsv>
 
 Report the median and range of rates in Mb/s. Each current configuration
-has a row with its ratio against the pre-cutover arm and against each
-external arm's fastest valid configuration by median. The verdict compares the two ranges.
+has a row with its ratio against the pre-cutover arm, where it is timed,
+and against each external arm's fastest valid configuration by median. The verdict compares the two ranges.
 
 A timed configuration must yield one digest across rounds. If the current
 configurations with stable digests agree, their digest also validates the

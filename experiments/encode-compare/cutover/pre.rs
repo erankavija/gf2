@@ -2,6 +2,8 @@
 //! `BchCode`/`BchEncoder` surface, whose systematic layout is the descending
 //! `[message | parity]` order the harness digests.
 //!
+//! The arm times W1 only and reports every W2 cell as skipped (@/issue/027ce155).
+//!
 //! `cutover.sh` compiles this file as the `api` module of an example inside an
 //! archive of the pre-cutover revision; it does not build against the current
 //! one, whose legacy surface is removed.
@@ -9,10 +11,9 @@
 use super::harness::{digest, Arm, Cell, Config, ConfigurationLabel, Frame, Prepared, Row, Workload};
 use gf2_coding::bch::dvb_t2::FrameSize;
 use gf2_coding::bch::{BchCode, BchEncoder};
-use gf2_coding::traits::GeneratorMatrixAccess;
 use gf2_coding::CodeRate;
 use gf2_core::gf2m::Gf2mField;
-use gf2_core::{BitMatrix, BitVec};
+use gf2_core::BitVec;
 
 /// The gf2 revision this example builds against, labelled by `revision`.
 pub struct Gf2 {
@@ -66,31 +67,6 @@ impl Config for Encode {
     }
 }
 
-struct Materialize {
-    code: BchCode,
-    matrix: Option<BitMatrix>,
-}
-
-impl Config for Materialize {
-    fn label(&self) -> ConfigurationLabel {
-        "BchCode::generator_matrix".into()
-    }
-
-    fn call(&mut self) {
-        self.matrix = None;
-        self.matrix = Some(self.code.generator_matrix());
-    }
-
-    fn output_digest(&mut self) -> u64 {
-        let matrix = self.matrix.as_ref().expect("a call before the digest");
-        digest(
-            matrix.rows(),
-            matrix.cols(),
-            (0..matrix.rows()).map(|row| matrix.row_words(row)),
-        )
-    }
-}
-
 impl Arm for Gf2 {
     fn role(&self) -> &'static str {
         "pre"
@@ -101,18 +77,20 @@ impl Arm for Gf2 {
     }
 
     fn configs<'a>(&'a self, cell: &Cell, messages: &'a [Vec<u64>]) -> Vec<Prepared<'a>> {
-        let code = build(cell.row);
-        let config: Box<dyn Config> = match cell.workload {
-            Workload::W1 => Box::new(Encode {
-                encoder: BchEncoder::new(code),
-                messages: messages
-                    .iter()
-                    .map(|words| BitVec::from_words(words.clone(), cell.row.k))
-                    .collect(),
-                codewords: Vec::new(),
-            }),
-            Workload::W2 => Box::new(Materialize { code, matrix: None }),
-        };
+        if cell.workload != Workload::W1 {
+            return vec![Err((
+                "BchCode::generator_matrix".into(),
+                "pre-cutover arm times W1 only".to_owned(),
+            ))];
+        }
+        let config: Box<dyn Config> = Box::new(Encode {
+            encoder: BchEncoder::new(build(cell.row)),
+            messages: messages
+                .iter()
+                .map(|words| BitVec::from_words(words.clone(), cell.row.k))
+                .collect(),
+            codewords: Vec::new(),
+        });
         vec![Ok(config)]
     }
 }
