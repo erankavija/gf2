@@ -44,6 +44,10 @@ fn gf256_skinny_output_params(
 /// encodes the extension degree and the defining polynomial as compile-time
 /// constants; see [`Gf2mWideConfig`] for its contract.
 ///
+/// Dense products at degrees 16 and 32 use the panelized SIMD kernel when
+/// available, with a scalar fallback. At eligible fused-update sizes, the
+/// same kernel handles Schur products in blocked elimination.
+///
 /// # Invariants
 ///
 /// Bits at positions `>= Cfg::M` in the top word must be zero. This
@@ -414,20 +418,42 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
     /// of [`BarrettReducerWide::new`] fails to compile at its first product.
     const REDUCER: BarrettReducerWide<N> = BarrettReducerWide::new(Cfg::MODULUS, Cfg::M as u32);
 
+    #[cfg(feature = "simd")]
+    #[inline]
+    fn word_barrett_parameters() -> (u64, u64) {
+        // The one-word kernels take the leading bit of both polynomials explicitly.
+        let leading = 1u64 << Cfg::M;
+        (leading | Self::REDUCER.mu()[0], leading | Cfg::MODULUS[0])
+    }
+
     /// Multiplies two field elements using carry-less multiplication and
     /// Barrett reduction.
     ///
-    /// The unreduced product and the two products inside Barrett reduction all
-    /// run through `clmul_wide_dispatch`; see its rustdoc for the exact
-    /// dispatch predicate. The reducer is a per-`Cfg` constant and every
-    /// scratch buffer lives on the stack, so a product takes no lock and makes
-    /// no heap allocation.
+    /// For one limb and degree below 64, a supported host runs the product and
+    /// reduction in a single carry-less Barrett kernel. Otherwise the products
+    /// use wide carry-less dispatch, with a portable schoolbook fallback.
+    /// The reducer is a per-`Cfg` constant and scratch lives on the stack.
     ///
     /// # Complexity
     ///
-    /// Three `N`-word carry-less products through the canonical dispatch.
+    /// One fused kernel call on the one-word path; otherwise three `N`-word
+    /// carry-less products.
     #[inline]
     pub fn mul_ref(&self, rhs: &Self) -> Self {
+        #[cfg(feature = "simd")]
+        if N == 1 && Cfg::M < 64 {
+            if let Some(product) = crate::simd::maybe_gf2m().and_then(|fns| fns.clmul_barrett_fn) {
+                let (mu, modulus) = Self::word_barrett_parameters();
+                return Self::from_u64(product(
+                    self.words[0],
+                    rhs.words[0],
+                    mu,
+                    modulus,
+                    Cfg::M as u32,
+                ));
+            }
+        }
+
         // `[u64; 2 * N]` is not expressible on stable Rust; two N-word rows
         // flatten to the 2N-word product.
         let mut product = [[0u64; N]; 2];
@@ -800,7 +826,18 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         _k: usize,
         _n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
-        super::byte_table::classical_capability(N == 1 && Cfg::M == 8)
+        use crate::field::panel_gemm::GemmCapability;
+
+        match (N, Cfg::M) {
+            (1, 8) => super::byte_table::classical_capability(true),
+            (1, 16 | 32) if crate::simd::maybe_gf2m_gemm().is_some() => GemmCapability {
+                classical: true,
+                // One product per 128-bit lane in a YMM register.
+                lane_width: 2,
+                ..GemmCapability::PER_CELL
+            },
+            _ => GemmCapability::PER_CELL,
+        }
     }
 
     /// Computes the dense product through the blocked GF(2^8) byte product
@@ -844,9 +881,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         #[cfg(feature = "simd")]
         {
             if let Some(fns) = crate::simd::maybe_gf2m_gemm() {
-                let modulus = (1u64 << Cfg::M) | Cfg::MODULUS[0];
-                let mu = crate::gf2m::barrett::BarrettReducer::new(modulus as u128, Cfg::M as u32)
-                    .mu() as u64;
+                let (mu, modulus) = Self::word_barrett_parameters();
 
                 // Extract A to flat u64 buffer: a_flat[i*k + ki] = A[i,ki].
                 let mut a_flat: Vec<u64> = Vec::with_capacity(m * k);
@@ -886,12 +921,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
 
         // Scalar panelized GEMM: the `simd` feature is off or no kernel is available.
-        if N == 1 && matches!(Cfg::M, 8 | 16 | 32) {
-            Self::scalar_panelized_gemm_fallback_inline(a, b_t, m, k, n, out);
-            return true;
-        }
-
-        false
+        Self::scalar_panelized_gemm_fallback_inline(a, b_t, m, k, n, out);
+        true
     }
 }
 
