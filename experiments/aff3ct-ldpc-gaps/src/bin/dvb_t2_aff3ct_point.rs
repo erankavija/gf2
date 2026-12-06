@@ -1,6 +1,5 @@
-use gf2_stats::intervals::wilson_interval;
+use gf2_stats::intervals::{wilson_interval, Z_95};
 use std::io::{self, Read};
-use tuning_campaign_support::abtest::Z_95;
 
 fn annotate(row: &str) -> Result<String, String> {
     if !row.trim_start().starts_with("||") {
@@ -51,8 +50,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{annotate, annotate_lines};
-    use gf2_stats::intervals::wilson_interval;
-    use tuning_campaign_support::abtest::Z_95;
+    use gf2_stats::intervals::{wilson_interval, Z_95};
 
     #[test]
     fn annotates_aff3ct_counts_with_the_shared_interval() {

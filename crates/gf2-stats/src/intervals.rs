@@ -8,7 +8,7 @@ use crate::numerics::log_gamma;
 // its API and MSRV surface without adding a caller-visible capability.
 
 /// The standard-normal critical value for a two-sided 95% interval.
-pub const Z_95: f64 = 1.959_964;
+pub const Z_95: f64 = 1.959_963_984_540_054;
 
 /// Computes a Wilson score interval for a binomial count.
 ///
