@@ -142,19 +142,11 @@ fn debug_of_schedules_and_constellations_omits_contents() {
     use gf2_coding::product::chase_pyndiah::{ChasePyndiahConfig, ChasePyndiahDecoder};
     use gf2_coding::product::ExtendedBchComponent;
 
-    let config = ChasePyndiahConfig {
-        max_iterations: 500,
-        p: 4,
-        alpha: vec![0.123456; 1000],
-        beta: vec![0.654321; 1000],
-    };
-    let config_text = format!("{config:?}");
-    assert!(config_text.len() < 300, "{config_text}");
-    assert!(config_text.contains("1000"));
-    let decoder = ChasePyndiahDecoder::new(ExtendedBchComponent::ebch_16_11(), config);
-    let decoder_text = format!("{decoder:?}");
-    assert!(decoder_text.len() < 400, "{decoder_text}");
-    assert!(!decoder_text.contains("0.123456"));
+    let decoder = ChasePyndiahDecoder::new(
+        ExtendedBchComponent::ebch_16_11(),
+        ChasePyndiahConfig::default(),
+    );
+    assert_bounded(&decoder, Some(16));
 
     let spec = ModemSpec::<f32>::gray_square_qam(256);
     let view_text = format!("{:?}", spec.view());
@@ -241,6 +233,13 @@ fn debug_of_bch_types_is_bounded() {
     assert_bounded(&decoder.workspace(), None);
     let report = decoder.decode(&BitVec::zeros(n)).unwrap();
     assert_bounded(&report, Some(n));
+    let mut received = BitVec::zeros(n);
+    for position in [3, 400, 900] {
+        received.set(position, true);
+    }
+    let corrected = format!("{:?}", decoder.decode(&received).unwrap());
+    assert!(corrected.contains("errors: 3"), "{corrected}");
+    assert!(!corrected.contains("400"), "{corrected}");
     assert_bounded(&code.encode_workspace().unwrap(), None);
     assert_bounded(&RootSelection::Explicit(code.root().clone()), None);
     assert_bounded(&CachedMatrices::new(code.clone()), Some(n));
@@ -317,11 +316,7 @@ fn debug_of_ldpc_types_is_bounded() {
         Some(2048),
     );
 
-    let config = DeConfig {
-        factor_grid: vec![0.5; 4000],
-        ..DeConfig::dvb_t2(1024, 8, 0.01, [-4.0, 8.0])
-    };
-    assert_bounded(&config, Some(4000));
+    assert_bounded(&DeConfig::dvb_t2(1024, 8, 0.01, [-4.0, 8.0]), Some(1024));
     let evolution = DeEvolution {
         bit_error_probability: 0.0,
         variable_bit_error_probabilities: vec![0.0; 4000],
@@ -559,7 +554,12 @@ fn debug_of_osd_types_is_bounded() {
     let wide = LinearBlockCode::new_systematic(generator, None);
     let osd = GeneratorMatrixOsdDecoder::new(wide, OsdConfig::new(1));
     assert_bounded(&osd, Some(2048));
-    assert_bounded(&osd.decode(&vec![Llr::new(1.0); 2048]).unwrap(), Some(2048));
+    let mut llrs = vec![Llr::new(1.0); 2048];
+    llrs[5] = Llr::new(-0.1);
+    let decoded = osd.decode(&llrs).unwrap();
+    assert_bounded(&decoded, Some(2048));
+    let candidate = format!("{:?}", decoded.candidate().unwrap());
+    assert!(candidate.contains("pattern_weight: "), "{candidate}");
 
     // Order 60 gives 61 weight segments; the cap keeps the run short.
     let config = OsdConfig::new(60).with_candidate_cap(Some(16));

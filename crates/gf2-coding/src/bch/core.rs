@@ -196,11 +196,21 @@ impl<V: UintExt> std::fmt::Debug for BinaryBchDecoder<'_, V> {
 ///
 /// The report carries the [`outcome`](Self::outcome) the fast path would have
 /// returned, plus the words and coordinates behind it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BchDecodeReport {
     outcome: BchDecodeOutcome,
     recovered: Option<RecoveredWord>,
     error_positions: Vec<usize>,
+}
+
+impl std::fmt::Debug for BchDecodeReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BchDecodeReport")
+            .field("outcome", &self.outcome)
+            .field("recovered", &self.recovered)
+            .field("errors", &self.error_positions.len())
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

@@ -7,7 +7,7 @@ use gf2_core::{BitMatrix, BitVec};
 use super::{ProductCode, ProductComponent, TurboDecoderResult};
 
 /// Configuration for the Chase-Pyndiah turbo product code decoder.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ChasePyndiahConfig {
     /// Maximum number of row-column iteration pairs.
     pub max_iterations: usize,
@@ -33,17 +33,6 @@ pub struct ChasePyndiahConfig {
     /// `beta[h] * mean_j |L_j|`.  A schedule shorter than the total number of
     /// half-iterations repeats its last entry.
     pub beta: Vec<f32>,
-}
-
-impl std::fmt::Debug for ChasePyndiahConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChasePyndiahConfig")
-            .field("max_iterations", &self.max_iterations)
-            .field("p", &self.p)
-            .field("alpha_len", &self.alpha.len())
-            .field("beta_len", &self.beta.len())
-            .finish_non_exhaustive()
-    }
 }
 
 impl Default for ChasePyndiahConfig {

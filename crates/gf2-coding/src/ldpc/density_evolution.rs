@@ -136,7 +136,7 @@ pub enum DeStoppingRule {
 ///
 /// There is no implicit configuration. The named constructors supply only the
 /// fixed `de-configuration` values of @/issue/3461a52a; every field is overridable.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DeConfig {
     /// Seed for independent `rand` 0.8 `StdRng` sample-block streams, keyed by
     /// SNR, iteration, edge (or APP variable) type, phase and block index.
@@ -159,24 +159,6 @@ pub struct DeConfig {
     /// weighted APP error divided by the total Gaussian and erased node mass.
     /// Punctured nodes contribute to this population; known nodes do not.
     pub target_bit_error_probability: f64,
-}
-
-impl std::fmt::Debug for DeConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DeConfig")
-            .field("seed", &self.seed)
-            .field("sample_count", &self.sample_count)
-            .field("factors", &self.factor_grid.len())
-            .field("threshold_precision_db", &self.threshold_precision_db)
-            .field("threshold_bracket_db", &self.threshold_bracket_db)
-            .field("stopping_rule", &self.stopping_rule)
-            .field("iteration_cap", &self.iteration_cap)
-            .field(
-                "target_bit_error_probability",
-                &self.target_bit_error_probability,
-            )
-            .finish_non_exhaustive()
-    }
 }
 
 impl DeConfig {

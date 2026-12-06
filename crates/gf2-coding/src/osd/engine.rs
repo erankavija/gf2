@@ -593,7 +593,7 @@ impl std::fmt::Debug for OsdCandidate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OsdCandidate")
             .field("word_len", &self.word.len())
-            .field("pattern", &self.pattern)
+            .field("pattern_weight", &self.pattern.len())
             .field("metric", &self.metric)
             .field("generation", &self.generation)
             .finish()
