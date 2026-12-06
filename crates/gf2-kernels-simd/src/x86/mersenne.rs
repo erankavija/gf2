@@ -62,11 +62,12 @@ unsafe fn reduce_m31_64(p: __m256i) -> __m256i {
 pub(crate) unsafe fn m31_gemm_slab(a: &[u32], stride: usize, b: &[u32], acc: &mut [u32]) {
     let (b, b_tail) = b.as_chunks::<M31_GEMM_STRIP>();
     assert!(b_tail.is_empty(), "m31_gemm_slab: incomplete right strip");
+    let (acc, acc_tail) = acc.as_chunks_mut::<M31_GEMM_STRIP>();
     assert!(
-        acc.len().is_multiple_of(M31_GEMM_STRIP),
+        acc_tail.is_empty(),
         "m31_gemm_slab: incomplete output strip"
     );
-    let rows = acc.len() / M31_GEMM_STRIP;
+    let rows = acc.len();
     let depth = b.len();
     assert!(
         depth <= M31_GEMM_MAX_DEPTH,
@@ -82,98 +83,126 @@ pub(crate) unsafe fn m31_gemm_slab(a: &[u32], stride: usize, b: &[u32], acc: &mu
         .expect("m31_gemm_slab: left extent overflows");
     assert!(a.len() >= extent, "m31_gemm_slab: left extent is too small");
 
-    let (pairs, tail) = acc.as_chunks_mut::<{ M31_GEMM_ROWS * M31_GEMM_STRIP }>();
-    for (pair, output) in pairs.iter_mut().enumerate() {
-        let start = pair * M31_GEMM_ROWS * stride;
-        let left0 = &a[start..start + depth];
-        let left1 = &a[start + stride..start + stride + depth];
-        m31_gemm_pair(left0, left1, b, output);
+    // Two u64 vectors per output row. Reserve half the registers for inputs,
+    // products and folding (16 YMM registers in 64-bit mode, eight in 32-bit).
+    const REGISTERS: usize = if cfg!(target_arch = "x86_64") { 16 } else { 8 };
+    const ROWS: usize = REGISTERS / 2 / 2;
+    let (blocks, tail) = acc.as_chunks_mut::<ROWS>();
+    for (i, output) in blocks.iter_mut().enumerate() {
+        // SAFETY: the checked extent covers all ROWS rows at this offset.
+        unsafe { m31_gemm_block(a.as_ptr().add(i * ROWS * stride), stride, b, output) };
     }
-    if !tail.is_empty() {
-        m31_gemm_last_row(&a[extent - depth..extent], b, tail);
+    let mut row = blocks.len() * ROWS;
+    let (pairs, last) = tail.as_chunks_mut::<M31_GEMM_ROWS>();
+    for output in pairs {
+        // SAFETY: both rows belong to the checked remainder.
+        unsafe { m31_gemm_block(a.as_ptr().add(row * stride), stride, b, output) };
+        row += M31_GEMM_ROWS;
     }
-}
-
-fn m31_gemm_last_row(left: &[u32], right: &[[u32; M31_GEMM_STRIP]], output: &mut [u32]) {
-    for (col, dst) in output.iter_mut().enumerate() {
-        let mut sum = 0u64;
-        for (a, b) in left
-            .chunks(M31_GEMM_FOLD_GROUP)
-            .zip(right.chunks(M31_GEMM_FOLD_GROUP))
-        {
-            let group: u64 = a
-                .iter()
-                .zip(b)
-                .map(|(&a, b)| u64::from(a) * u64::from(b[col]))
-                .sum();
-            sum += (group & M31) + (group >> 31);
-        }
-        for _ in 0..3 {
-            sum = (sum & M31) + (sum >> 31);
-        }
-        sum += u64::from(*dst);
-        *dst = if sum >= M31 { sum - M31 } else { sum } as u32;
+    if let Some(output) = last.first_chunk_mut::<1>() {
+        // SAFETY: one complete output strip remains, with one matching left row.
+        unsafe { m31_gemm_block(a.as_ptr().add(row * stride), stride, b, output) };
     }
 }
 
+/// Adds `ROWS` left rows times one packed right strip to the output.
+/// Inputs and previous sums use canonical M31 residues.
+///
 /// # Safety
 ///
-/// The host supports AVX2. The array types provide one complete vector per
-/// right row and two complete vectors in the output.
+/// AVX2 is available. Each of the `ROWS` left rows beginning at `left`,
+/// spaced `stride` words apart, contains at least `right.len()` initialized
+/// entries within the same allocation.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn m31_gemm_pair(
-    left0: &[u32],
-    left1: &[u32],
+unsafe fn m31_gemm_block<const ROWS: usize>(
+    left: *const u32,
+    stride: usize,
     right: &[[u32; M31_GEMM_STRIP]],
-    output: &mut [u32; M31_GEMM_ROWS * M31_GEMM_STRIP],
+    output: &mut [[u32; M31_GEMM_STRIP]; ROWS],
 ) {
-    let (left0, tail0) = left0.as_chunks::<M31_GEMM_FOLD_GROUP>();
-    let (left1, tail1) = left1.as_chunks::<M31_GEMM_FOLD_GROUP>();
-    let (right, tail_right) = right.as_chunks::<M31_GEMM_FOLD_GROUP>();
+    // SAFETY: each row start lies in the checked left allocation.
+    let rows = core::array::from_fn(|r| unsafe { left.add(r * stride) });
+    let mut sums = [[_mm256_setzero_si256(); 2]; ROWS];
     let mask = _mm256_set1_epi64x(M31 as i64);
-    let zero = _mm256_setzero_si256();
-    let mut sums = [zero; 4];
+    let (groups, tail) = right.as_chunks::<M31_GEMM_FOLD_GROUP>();
+    let mut depth = 0;
+    for [b0, b1, b2, b3] in groups {
+        // SAFETY: these four terms index the strip and every left row.
+        unsafe {
+            m31_gemm_term(&rows, depth, b0, &mut sums);
+            #[cfg(target_arch = "x86_64")]
+            hold_m31_sums_in_registers(&mut sums);
+            m31_gemm_term(&rows, depth + 1, b1, &mut sums);
+            #[cfg(target_arch = "x86_64")]
+            hold_m31_sums_in_registers(&mut sums);
+            m31_gemm_term(&rows, depth + 2, b2, &mut sums);
+            #[cfg(target_arch = "x86_64")]
+            hold_m31_sums_in_registers(&mut sums);
+            m31_gemm_term(&rows, depth + 3, b3, &mut sums);
+        }
+        depth += M31_GEMM_FOLD_GROUP;
+        // A folded carry is below 2^34. Four more maximal products leave
+        // 2^35 - 17 spare units in u64, so the carry fits in the same lane.
+        for row in &mut sums {
+            for sum in row {
+                *sum = fold_m31(*sum, mask);
+            }
+        }
+    }
+    if !tail.is_empty() {
+        for b in tail {
+            // SAFETY: depth indexes this strip and every left row.
+            unsafe { m31_gemm_term(&rows, depth, b, &mut sums) };
+            depth += 1;
+        }
+        for row in &mut sums {
+            for sum in row {
+                *sum = fold_m31(*sum, mask);
+            }
+        }
+    }
 
-    // Four raw products fit in a u64. Each folded group is below 2^34,
-    // so at most 2^30 - 1 groups and one partial group fit in a slab sum.
-    let full_groups = right.len().min(left0.len()).min(left1.len());
-    for group_index in 0..full_groups {
-        let a0 = &left0[group_index];
-        let a1 = &left1[group_index];
-        let b = &right[group_index];
-        let mut group = [zero; 4];
-        for i in 0..M31_GEMM_FOLD_GROUP {
-            m31_gemm_term(a0[i], a1[i], &b[i], &mut group);
-            hold_in_registers(&mut group);
-        }
-        for (sum, group) in sums.iter_mut().zip(group) {
-            *sum = _mm256_add_epi64(*sum, fold_m31(group, mask));
-        }
-    }
-    if !tail_right.is_empty() {
-        let mut group = [zero; 4];
-        for ((&a0, &a1), b) in tail0.iter().zip(tail1).zip(tail_right) {
-            m31_gemm_term(a0, a1, b, &mut group);
-        }
-        for (sum, group) in sums.iter_mut().zip(group) {
-            *sum = _mm256_add_epi64(*sum, fold_m31(group, mask));
-        }
-    }
-
-    for sum in &mut sums {
-        *sum = fold_m31(fold_m31(fold_m31(*sum, mask), mask), mask);
-    }
     let modulus = _mm256_set1_epi32(M31 as i32);
-    let (rows, _) = output.as_chunks_mut::<M31_GEMM_STRIP>();
-    for (row, lanes) in rows.iter_mut().zip(sums.as_chunks::<2>().0) {
-        let packed = _mm256_or_si256(lanes[0], _mm256_slli_epi64(lanes[1], 32));
+    for (row, [even, odd]) in output.iter_mut().zip(sums) {
+        // Two more folds of the carry bring it into [0, M31].
+        let finish = |x| fold_m31(fold_m31(x, mask), mask);
+        let packed = _mm256_or_si256(finish(even), _mm256_slli_epi64(finish(odd), 32));
         let dst = row.as_mut_ptr().cast::<__m256i>();
         // SAFETY: each output chunk is one full vector.
         unsafe {
             let updated = _mm256_add_epi32(_mm256_loadu_si256(dst), packed);
             let reduced = _mm256_min_epu32(updated, _mm256_sub_epi32(updated, modulus));
             _mm256_storeu_si256(dst, reduced);
+        }
+    }
+}
+
+/// Keeps each term's sums opaque to LLVM. Reassociating the four terms
+/// into an addition tree spills the four-row tile's accumulators.
+///
+/// # Safety
+///
+/// The host supports AVX2.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+fn hold_m31_sums_in_registers<const ROWS: usize>(sums: &mut [[__m256i; 2]; ROWS]) {
+    if let Some([[s0, s1], [s2, s3], [s4, s5], [s6, s7]]) = sums.first_chunk_mut::<4>() {
+        // SAFETY: the comment template preserves the named registers and touches no memory.
+        unsafe {
+            core::arch::asm!(
+                "/* {0} {1} {2} {3} {4} {5} {6} {7} */",
+                inout(ymm_reg) * s0,
+                inout(ymm_reg) * s1,
+                inout(ymm_reg) * s2,
+                inout(ymm_reg) * s3,
+                inout(ymm_reg) * s4,
+                inout(ymm_reg) * s5,
+                inout(ymm_reg) * s6,
+                inout(ymm_reg) * s7,
+                options(pure, nomem, nostack, preserves_flags),
+            );
         }
     }
 }
@@ -187,48 +216,27 @@ fn fold_m31(value: __m256i, mask: __m256i) -> __m256i {
     _mm256_add_epi64(_mm256_and_si256(value, mask), _mm256_srli_epi64(value, 31))
 }
 
-/// Emits no instruction, but makes each term's sums opaque to the optimizer.
-/// Without it LLVM reassociates a group's sixteen products into an addition
-/// tree whose live values, beside the four hoisted right rows, exceed the
-/// sixteen ymm registers and spill an accumulator inside the group loop.
-///
 /// # Safety
 ///
-/// The host supports AVX2.
+/// AVX2 is available and `rows[r].add(depth)` addresses an initialized word
+/// for each row. The array type provides a complete vector of right inputs.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn hold_in_registers(sums: &mut [__m256i; 4]) {
-    let [mut s0, mut s1, mut s2, mut s3] = *sums;
-    // SAFETY: the template is a comment; it reads and writes only the four
-    // named registers and touches no memory, stack or flags.
-    unsafe {
-        core::arch::asm!(
-            "/* {0} {1} {2} {3} */",
-            inout(ymm_reg) s0,
-            inout(ymm_reg) s1,
-            inout(ymm_reg) s2,
-            inout(ymm_reg) s3,
-            options(pure, nomem, nostack, preserves_flags),
-        );
-    }
-    *sums = [s0, s1, s2, s3];
-}
-
-/// # Safety
-///
-/// The host supports AVX2. The right row holds exactly one vector.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn m31_gemm_term(a0: u32, a1: u32, b: &[u32; M31_GEMM_STRIP], sums: &mut [__m256i; 4]) {
-    // SAFETY: the right row holds exactly one vector.
-    let even = unsafe { _mm256_loadu_si256(b.as_ptr().cast::<__m256i>()) };
+unsafe fn m31_gemm_term<const ROWS: usize>(
+    rows: &[*const u32; ROWS],
+    depth: usize,
+    b: &[u32; M31_GEMM_STRIP],
+    sums: &mut [[__m256i; 2]; ROWS],
+) {
+    // SAFETY: the right strip contains one full vector.
+    let even = unsafe { _mm256_loadu_si256(b.as_ptr().cast()) };
     let odd = _mm256_srli_epi64(even, 32);
-    let a0 = _mm256_set1_epi32(a0 as i32);
-    let a1 = _mm256_set1_epi32(a1 as i32);
-    sums[0] = _mm256_add_epi64(sums[0], _mm256_mul_epu32(a0, even));
-    sums[1] = _mm256_add_epi64(sums[1], _mm256_mul_epu32(a0, odd));
-    sums[2] = _mm256_add_epi64(sums[2], _mm256_mul_epu32(a1, even));
-    sums[3] = _mm256_add_epi64(sums[3], _mm256_mul_epu32(a1, odd));
+    for (&row, sum) in rows.iter().zip(sums) {
+        // SAFETY: depth lies within each row.
+        let a = _mm256_set1_epi32(unsafe { *row.add(depth) } as i32);
+        sum[0] = _mm256_add_epi64(sum[0], _mm256_mul_epu32(a, even));
+        sum[1] = _mm256_add_epi64(sum[1], _mm256_mul_epu32(a, odd));
+    }
 }
 
 /// Multiplies two 256-bit vectors of eight packed `u32` M31 canonical

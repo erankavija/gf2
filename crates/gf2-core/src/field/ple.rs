@@ -3764,6 +3764,7 @@ mod tests {
         }
 
         carrier_boundaries!(prime, Fp::<7>::zero());
+        carrier_boundaries!(mersenne31, Fp::<MERSENNE_31>::zero());
         carrier_boundaries!(binary, Gf2m8::zero());
         carrier_boundaries!(quadratic, QuadraticExt::<Beta3>::zero());
         carrier_boundaries!(cubic, CubicExt::<Beta3>::zero());

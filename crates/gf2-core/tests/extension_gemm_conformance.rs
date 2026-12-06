@@ -827,6 +827,21 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
                 executed,
                 "A·B + β·C, shape {m}×{k}×{n}, {options:?}"
             );
+
+            if avx2 && m > 0 && k > 0 && n > 0 {
+                let mut out = vec![F::one(); m * n];
+                reset_last_executed_prime_gemm_route();
+                assert!(F::try_simd_gemm_classical(
+                    a.into_row_major().as_slice(),
+                    b.transpose().into_row_major().as_slice(),
+                    m,
+                    k,
+                    n,
+                    &mut out,
+                ));
+                assert_eq!(FieldMatrix::from_row_major(m, n, out.into()), expected);
+                assert_eq!(last_executed_prime_gemm_route(), executed);
+            }
         }
         for i in 0..m {
             for j in 0..n {
@@ -849,14 +864,16 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
             slab + 1,
         ] {
             let minus_one = F::new(M31 - 1);
-            check(
-                FieldMatrix::new(3, k, minus_one),
-                FieldMatrix::new(k, n, minus_one),
-            );
-            check(
-                matrix(3, k, 5, &F::zero(), &mixed),
-                matrix(k, n, 6, &F::zero(), &mixed),
-            );
+            for m in [3, 2 * rows + 1] {
+                check(
+                    FieldMatrix::new(m, k, minus_one),
+                    FieldMatrix::new(k, n, minus_one),
+                );
+                check(
+                    matrix(m, k, 5, &F::zero(), &mixed),
+                    matrix(k, n, 6, &F::zero(), &mixed),
+                );
+            }
         }
         check(
             FieldMatrix::identity(9),

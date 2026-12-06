@@ -624,7 +624,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         out: &mut [Self],
     ) -> bool {
         #[cfg(feature = "simd")]
-        if simd_ops::fp_m31_try_gemm_row_major(a, b, (m, k, n), out) {
+        if simd_ops::fp_m31_try_gemm(a, simd_ops::RightOperand::RowMajor(b), (m, k, n), out) {
             return true;
         }
         simd_ops::fp_small_try_gemm(a, simd_ops::RightOperand::RowMajor(b), (m, k, n), out)
@@ -657,6 +657,10 @@ impl<const P: u64> FiniteField for Fp<P> {
         n: usize,
         out: &mut [Self],
     ) -> bool {
+        #[cfg(feature = "simd")]
+        if simd_ops::fp_m31_try_gemm(a, simd_ops::RightOperand::Transposed(b_t), (m, k, n), out) {
+            return true;
+        }
         if simd_ops::fp_m31_try_gemm_classical::<P>(a, b_t, m, k, n, out) {
             return true;
         }
