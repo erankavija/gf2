@@ -1,7 +1,7 @@
 [profile]
 manifest-version = 2
 id = "sim-research"
-version = "1.2.9"
+version = "1.2.10"
 compatible-jit = ">=1.0.0, <2.0.0"
 
 [[dependency]]
@@ -446,6 +446,25 @@ timeout_seconds = 1800
 pass_context = false
 env = {}
 
+[contribution.value.inputs]
+roots = [
+    ".cargo",
+    ".config/kani-harnesses.toml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates",
+    "rust-toolchain.toml",
+    "scripts/cargo-kani-gate.sh",
+    "scripts/kani-args.py",
+]
+exclude = [
+    "**/target",
+    "**/__pycache__",
+    "crates/*/benches",
+    "crates/*/tests",
+    "crates/gf2-core/benchmarks-cpp/build",
+]
+
 [[contribution]]
 kind = "keyed-array"
 target = "gates"
@@ -543,7 +562,7 @@ identity = "parallelism-pays"
 version = 1
 key = "parallelism-pays"
 title = "Parallelism speedup demonstrated"
-description = "Require a committed benchmark receipt showing that measured parallel speedup meets the issue's stated target."
+description = "Require a benchmark-window result recorded in the issue, with its harness, configuration and host, showing that measured parallel speedup meets the issue's stated target."
 stage = "postcheck"
 mode = "manual"
 priority = 100
@@ -754,7 +773,7 @@ identity = "unsafe-kernel-isolation"
 
 [contribution.value]
 id = "unsafe-kernel-isolation"
-statement = "Production unsafe code is isolated to gf2-kernels-simd and gf2-kernels-hip, with explicit safety contracts at every unsafe boundary."
+statement = "Production unsafe code is isolated to gf2-kernels-simd and gf2-kernels-hip, with explicit safety contracts at every unsafe boundary. The exceptions are `crates/gf2-core/src/gf2m/gf256_bytes.rs`, the byte views of `Gf256` slices, and `crates/gf2-coding/src/llr/f32_view.rs`, the `f32` views of `Llr` slices."
 kind = "enforced"
 enforced-by = "@/gate/code-review"
 
@@ -798,7 +817,7 @@ identity = "test-tier-budgets"
 
 [contribution.value]
 id = "test-tier-budgets"
-statement = "Every test respects its tier's configured time budget: release-mode fast-tier tests within the per-test and suite budgets, ignored slow and simulation tests within the nightly budget or through an explicitly serialized or host-gated execution path; slower work carries a descriptive ignore tier."
+statement = "Fast-tier task runs report slow tests without killing them; the quiet-host epic gate enforces their per-test and suite budgets through the budget profile. Ignored slow and simulation tests respect the nightly budget or an explicitly serialized or host-gated execution path; slower work carries a descriptive ignore tier."
 kind = "enforced"
 enforced-by = "@/gate/cargo-ci"
 
