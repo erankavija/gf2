@@ -8,12 +8,29 @@ This script benchmarks:
 3. Polynomial multiplication
 4. Field element operations
 
+Usage: sage sage_benchmarks.py OUTPUT_JSON
+
 Output is JSON format for automated comparison with Rust benchmarks.
 """
 
+import argparse
 import json
+import random
 import time
-from sage.all import GF, ZZ, PolynomialRing, Matrix, random_matrix
+from sage.all import GF, ZZ, PolynomialRing, Matrix, random_matrix, set_random_seed
+
+BASE_SEED = 42
+
+def seed_case(*identity):
+    """Seed Sage's generators from a case's integer identity alone.
+
+    Returns a Python `Random` on the same seed for draws outside Sage.
+    """
+    seed = BASE_SEED
+    for part in identity:
+        seed = seed * 1_000_003 + part
+    set_random_seed(seed)
+    return random.Random(seed)
 
 def poly_from_int(m, poly_int):
     """Convert integer representation to Sage polynomial over GF(2)."""
@@ -169,6 +186,7 @@ def bench_field_operations():
         }
         
         # Batch multiplication (1000 operations)
+        seed_case(m)
         elements_a = [F.random_element() for _ in range(1000)]
         elements_b = [F.random_element() for _ in range(1000)]
         
@@ -205,7 +223,7 @@ def bench_polynomial_multiplication():
         
         for deg in degrees:
             print(f"    degree {deg}")
-            # Create random polynomials
+            seed_case(m, deg)
             p1 = R.random_element(degree=deg)
             p2 = R.random_element(degree=deg)
             
@@ -247,11 +265,10 @@ def bench_sparse_matrices():
         M = Matrix(GF(2), size, size, sparse=True)
         
         # Fill with random 1s to approximate density
-        import random
-        random.seed(42)
+        rng = seed_case(size, num_entries)
         for _ in range(num_entries):
-            i = random.randint(0, size-1)
-            j = random.randint(0, size-1)
+            i = rng.randint(0, size-1)
+            j = rng.randint(0, size-1)
             M[i, j] = 1
         
         # Create random vector
@@ -288,7 +305,11 @@ def bench_sparse_matrices():
     return results
 
 def main():
-    """Run all benchmarks and output JSON."""
+    """Run all benchmarks and write JSON to the caller's destination."""
+    parser = argparse.ArgumentParser(description="Sage GF(2^m) reference benchmarks")
+    parser.add_argument("output", help="path of the JSON results file to write")
+    output_file = parser.parse_args().output
+
     print("="*60)
     print("Sage GF(2^m) Performance Benchmarks")
     print("="*60)
@@ -312,7 +333,6 @@ def main():
     results["benchmarks"]["sparse_matrices"] = bench_sparse_matrices()
     
     # Output JSON
-    output_file = "/tmp/sage_benchmark_results.json"
     with open(output_file, 'w') as f:
         json.dump(results, f, indent=2)
     

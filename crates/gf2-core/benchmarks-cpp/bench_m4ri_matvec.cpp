@@ -1,4 +1,5 @@
 #include <m4ri/m4ri.h>
+#include <cstdlib>
 #include <chrono>
 #include <iostream>
 #include <iomanip>
@@ -6,8 +7,15 @@
 using namespace std;
 using namespace std::chrono;
 
+// M4RI draws matrix bits from libc random(). Seeding it from the case's
+// dimensions keeps a case's operands independent of the cases before it.
+static void seed_case(int rows, int cols) {
+    srandom(static_cast<unsigned>(rows) * 65537u + static_cast<unsigned>(cols));
+}
+
 // Benchmark matrix-vector multiplication: y = A * x
 void benchmark_matvec(int rows, int cols) {
+    seed_case(rows, cols);
     // Create random matrix A (rows x cols)
     mzd_t *A = mzd_init(rows, cols);
     mzd_randomize(A);
@@ -47,6 +55,7 @@ void benchmark_matvec(int rows, int cols) {
 
 // Benchmark transpose matrix-vector multiplication: y = A^T * x
 void benchmark_matvec_transpose(int rows, int cols) {
+    seed_case(rows, cols);
     // Create random matrix A (rows x cols)
     mzd_t *A = mzd_init(rows, cols);
     mzd_randomize(A);
@@ -90,6 +99,7 @@ void benchmark_matvec_transpose(int rows, int cols) {
 
 // Benchmark at different densities (approximated by random matrices)
 void benchmark_by_density(int size) {
+    seed_case(size, size);
     cout << "\n=== Matrix-Vector at Different Densities (size=" << size << ") ===" << endl;
     
     // For M4RI, we can't directly control density, but we can note that

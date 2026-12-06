@@ -22,6 +22,9 @@ target_link_libraries(bench_m4ri_matrix ${M4RI_LIB} m)
 add_executable(bench_m4ri_gauss bench_m4ri_gauss.cpp)
 target_link_libraries(bench_m4ri_gauss ${M4RI_LIB} m)
 
+add_executable(bench_m4ri_matvec bench_m4ri_matvec.cpp)
+target_link_libraries(bench_m4ri_matvec ${M4RI_LIB} m)
+
 # FLINT benchmarks
 add_executable(bench_flint_poly bench_flint_poly.cpp)
 target_link_libraries(bench_flint_poly ${FLINT_LIB} gmp mpfr)

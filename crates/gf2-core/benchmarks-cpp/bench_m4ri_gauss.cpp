@@ -2,6 +2,7 @@
 // Tests both standard sizes and DVB-T2 LDPC matrix sizes
 
 #include <m4ri/m4ri.h>
+#include <cstdlib>
 #include <chrono>
 #include <iostream>
 #include <iomanip>
@@ -11,6 +12,12 @@
 
 using namespace std;
 using namespace std::chrono;
+
+// M4RI draws matrix bits from libc random(). Seeding it from the case's
+// dimensions keeps a case's operands independent of the cases before it.
+static void seed_case(int rows, int cols) {
+    srandom(static_cast<unsigned>(rows) * 65537u + static_cast<unsigned>(cols));
+}
 
 struct BenchmarkResult {
     int rows;
@@ -25,7 +32,7 @@ BenchmarkResult benchmark_gaussian_elimination(int m, int n, int iterations = 5)
     
     cout << "  Testing " << m << "x" << n << " matrix..." << flush;
     
-    // Create random matrix
+    seed_case(m, n);
     mzd_t *A = mzd_init(m, n);
     mzd_randomize(A);
     

@@ -1,4 +1,5 @@
 #include <m4ri/m4ri.h>
+#include <cstdlib>
 #include <chrono>
 #include <iostream>
 #include <iomanip>
@@ -6,7 +7,14 @@
 using namespace std;
 using namespace std::chrono;
 
+// M4RI draws matrix bits from libc random(). Seeding it from the case's
+// dimensions keeps a case's operands independent of the cases before it.
+static void seed_case(int rows, int cols) {
+    srandom(static_cast<unsigned>(rows) * 65537u + static_cast<unsigned>(cols));
+}
+
 void benchmark_multiplication(int n) {
+    seed_case(n, n);
     // Create random matrices
     mzd_t *A = mzd_init(n, n);
     mzd_t *B = mzd_init(n, n);
@@ -34,6 +42,7 @@ void benchmark_multiplication(int n) {
 }
 
 void benchmark_gaussian_elimination(int n) {
+    seed_case(n, n);
     mzd_t *A = mzd_init(n, n);
     mzd_randomize(A);
     
@@ -58,6 +67,7 @@ void benchmark_gaussian_elimination(int n) {
 }
 
 void benchmark_inversion(int n) {
+    seed_case(n, n);
     // Try a few times to get an invertible matrix
     mzd_t *A = NULL;
     for (int attempt = 0; attempt < 10; attempt++) {

@@ -10,10 +10,17 @@ using namespace NTL;
 using namespace std;
 using namespace std::chrono;
 
+// Seeds NTL's generator from the field degree so a case's operands do not
+// depend on the cases that ran before it.
+static void seed_case(int m) {
+    SetSeed(ZZ(m));
+}
+
 void benchmark_multiplication(int m, int iterations) {
     // Build primitive polynomial
     GF2X modulus = BuildIrred_GF2X(m);
     GF2E::init(modulus);
+    seed_case(m);
     
     // Generate random elements
     GF2E a = random_GF2E();
@@ -42,6 +49,7 @@ void benchmark_multiplication(int m, int iterations) {
 void benchmark_inversion(int m, int iterations) {
     GF2X modulus = BuildIrred_GF2X(m);
     GF2E::init(modulus);
+    seed_case(m);
     
     GF2E a = random_GF2E();
     while (IsZero(a)) a = random_GF2E();
@@ -68,6 +76,7 @@ void benchmark_inversion(int m, int iterations) {
 void benchmark_exponentiation(int m, int iterations) {
     GF2X modulus = BuildIrred_GF2X(m);
     GF2E::init(modulus);
+    seed_case(m);
     
     GF2E a = random_GF2E();
     GF2E result;
