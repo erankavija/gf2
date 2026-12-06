@@ -38,6 +38,13 @@ uint32_t GF2_CAT(GF2_BCH_PREFIX, ecc_bits)(void* handle)
     return ((struct bch_control*)handle)->ecc_bits;
 }
 
+/* Bytes encode clears and writes per message: DIV_ROUND_UP(m*t, 8), more
+ * than ecc_bits needs when the generator degree is below m*t. */
+uint32_t GF2_CAT(GF2_BCH_PREFIX, ecc_bytes)(void* handle)
+{
+    return ((struct bch_control*)handle)->ecc_bytes;
+}
+
 /* Parity of `len` data bytes into `ecc`, which bch_encode accumulates into
  * and is therefore cleared first. */
 void GF2_CAT(GF2_BCH_PREFIX, encode)(void* handle, const uint8_t* data, uint32_t len,

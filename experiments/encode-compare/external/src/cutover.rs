@@ -11,7 +11,7 @@
 
 use super::{from_msb_first, BchlibBuild, BCHLIB_BUILDS};
 use encode_compare::cutover::harness::{
-    self, digest, Arm, Cell, Config, ConfigurationLabel, Prepared, Workload,
+    self, digest, Arm, Cell, Config, ConfigurationLabel, Prepared, Row, Workload,
 };
 use std::ffi::c_void;
 
@@ -58,8 +58,9 @@ impl Config for BchlibConfig {
 
     fn call(&mut self) {
         for (data, ecc) in self.inputs.iter().zip(self.ecc.chunks_mut(self.ecc_bytes)) {
-            // SAFETY: `data` holds the message bytes and `ecc` the control's
-            // ecc_bytes, the lengths `bch_encode` reads and writes.
+            // SAFETY: `data` holds the message bytes `bch_encode` reads and
+            // `ecc` one frame of the control's ecc_bytes, DIV_ROUND_UP(m*t,
+            // 8), the bytes `encode` clears and `bch_encode` writes.
             unsafe {
                 (self.build.encode)(
                     self.handle,
@@ -118,34 +119,43 @@ impl Arm for Bchlib {
             .iter()
             .filter(|build| build.constant.is_none_or(|fixed| fixed == (m, t)))
             .map(|&build| -> Prepared<'a> {
-                let skip = |reason: &str| Err((build.label.into(), reason.to_owned()));
-                if !row.k.is_multiple_of(8) {
-                    return skip("bch_encode takes whole message bytes");
-                }
-                // SAFETY: null signals rejection; a non-null handle is owned
-                // by the configuration.
-                let handle = unsafe { (build.new)(m, t, row.prim as u32) };
-                if handle.is_null() {
-                    return skip("bch_init rejects the field or radius");
-                }
-                // SAFETY: `handle` is a live control of this build.
-                let ecc_bits = unsafe { (build.ecc_bits)(handle) } as usize;
-                let ecc_bytes = ecc_bits.div_ceil(8);
-                let config = BchlibConfig {
-                    build,
-                    handle,
-                    inputs: messages.iter().map(|w| msb_first(w, row.k)).collect(),
-                    ecc: vec![0; ecc_bytes * messages.len()],
-                    ecc_bytes,
-                    k: row.k,
-                    n: row.n,
-                };
-                if ecc_bits != row.n - row.k {
-                    return skip("bchlib derives another generator degree");
-                }
-                Ok(Box::new(config))
+                BchlibConfig::new(build, row, messages)
+                    .map(|config| Box::new(config) as Box<dyn Config>)
+                    .map_err(|reason| (build.label.into(), reason.to_owned()))
             })
             .collect()
+    }
+}
+
+impl BchlibConfig {
+    /// The configuration of `build` for `row`, or the reason it is skipped.
+    fn new(build: BchlibBuild, row: &Row, messages: &[Vec<u64>]) -> Result<Self, &'static str> {
+        if !row.k.is_multiple_of(8) {
+            return Err("bch_encode takes whole message bytes");
+        }
+        // SAFETY: null signals rejection; a non-null handle is owned by the
+        // configuration.
+        let handle = unsafe { (build.new)(row.m as i32, row.t as i32, row.prim as u32) };
+        if handle.is_null() {
+            return Err("bch_init rejects the field or radius");
+        }
+        // SAFETY: `handle` is a live control of this build.
+        let (ecc_bits, ecc_bytes) =
+            unsafe { ((build.ecc_bits)(handle), (build.ecc_bytes)(handle)) };
+        let (ecc_bits, ecc_bytes) = (ecc_bits as usize, ecc_bytes as usize);
+        let config = BchlibConfig {
+            build,
+            handle,
+            inputs: messages.iter().map(|w| msb_first(w, row.k)).collect(),
+            ecc: vec![0; ecc_bytes * messages.len()],
+            ecc_bytes,
+            k: row.k,
+            n: row.n,
+        };
+        if ecc_bits != row.n - row.k {
+            return Err("bchlib derives another generator degree");
+        }
+        Ok(config)
     }
 }
 
@@ -474,5 +484,67 @@ pub fn main() {
     let mut out = std::io::stdout().lock();
     for arm in [&Bchlib as &dyn Arm, &Aff3ct, &m4ri] {
         harness::run_round(arm, round, &mut out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bytes `bch_encode` clears and writes per message: bchlib's
+    /// `ecc_bytes`, DIV_ROUND_UP(m*t, 8) (bch.c `bch_init`).
+    fn bchlib_ecc_bytes(m: usize, t: usize) -> usize {
+        (m * t).div_ceil(8)
+    }
+
+    #[test]
+    fn bchlib_parity_frames_hold_the_bytes_bch_encode_writes() {
+        let mut checked = 0;
+        for row in harness::ROWS.iter() {
+            let messages = harness::messages(row, 3);
+            for build in BCHLIB_BUILDS.iter().filter(|build| {
+                build
+                    .constant
+                    .is_none_or(|c| c == (row.m as i32, row.t as i32))
+            }) {
+                let Ok(config) = BchlibConfig::new(*build, row, &messages) else {
+                    continue;
+                };
+                let expected = bchlib_ecc_bytes(row.m, row.t);
+                assert_eq!(
+                    config.ecc_bytes, expected,
+                    "{} {}: frame stride",
+                    row.name, build.label
+                );
+                assert_eq!(config.ecc.len(), expected * messages.len(), "{}", row.name);
+                checked += 1;
+            }
+        }
+        // B2, T2S and T2N, each in the runtime and its const-parameter build.
+        assert_eq!(checked, 6);
+    }
+
+    #[test]
+    fn bchlib_arm_parity_frame_holds_the_bytes_bch_encode_writes() {
+        let mut checked = 0;
+        for row in harness::ROWS.iter().filter(|row| row.k.is_multiple_of(8)) {
+            let inputs = std::sync::Arc::new(vec![vec![0u8; row.k / 8]]);
+            for build in BCHLIB_BUILDS {
+                let (m, t) = (row.m as i32, row.t as i32);
+                let Some(arm) = crate::BchlibArm::new(build, m, t, row.prim as u32, inputs.clone())
+                else {
+                    continue;
+                };
+                assert_eq!(
+                    arm.ecc.len(),
+                    bchlib_ecc_bytes(row.m, row.t),
+                    "{} {}: parity frame",
+                    row.name,
+                    build.label
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 6);
     }
 }
