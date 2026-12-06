@@ -344,10 +344,6 @@ class DenseAlgorithm(Enum):
         "PLE rank preflight and augmented Newton-John elimination, O(n^3) upper bound at fixed field "
         "(M4RIE 20250128 echelonform.c and newton_john.c, mzed_invert_newton_john)"
     )
-    NTL_HESSENBERG = (
-        "Hessenberg reduction and polynomial recurrence, O(n^3) field operations "
-        "(NTL 11.6.0 mat_poly_lzz_p.cpp, CharPoly)"
-    )
 
 
 @dataclass(frozen=True)
@@ -366,19 +362,19 @@ class Exclusion:
 DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, FieldFamily, int, int], Exclusion]] = {
     library: {} for library in (Library.GF2, *DENSE)
 }
-# Only the November 30 expiries without a December 1 measurement remain excluded.
+# Only the November 30 expiries without a later measurement remain excluded; rows r2 and r3
+# of @/issue/89934c1b timed NTL charpoly and FLINT minpoly within 600 s on December 4.
 # LinBox 1.7.1 blas-matrix-domain.inl delegates charpoly to FFPACK::CharPoly.
 for _library, _op, _fields, _algorithm in (
     (Library.FFLAS, Operation.CHARPOLY, (7, 31), DenseAlgorithm.FFPACK_LU_KRYLOV),
     (Library.FFLAS, Operation.CHARPOLY, (2147483647,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV),
     (Library.FLINT, Operation.CHARPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.FLINT_DANILEVSKY),
-    (Library.FLINT, Operation.MINPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.FLINT_KRYLOV),
+    (Library.FLINT, Operation.MINPOLY, (251,), DenseAlgorithm.FLINT_KRYLOV),
     (Library.LINBOX, Operation.CHARPOLY, (7, 251), DenseAlgorithm.FFPACK_LU_KRYLOV),
     (Library.LINBOX, Operation.CHARPOLY, (2147483647,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV),
     (Library.M4RIE, Operation.PLUQ, (0x1002D,), DenseAlgorithm.M4RIE_PLUQ),
     (Library.M4RIE, Operation.RREF, (0x1002D,), DenseAlgorithm.M4RIE_RREF),
     (Library.M4RIE, Operation.INVERT, (0x1002D,), DenseAlgorithm.M4RIE_INVERT),
-    (Library.NTL, Operation.CHARPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.NTL_HESSENBERG),
 ):
     DENSE_EXCLUSIONS[_library].update({
         (_op, dense_family(_library, field), field, DENSE_ORDER): Exclusion(

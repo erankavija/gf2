@@ -11,8 +11,9 @@ with five driver calls per build in one container, and compares the medians.
 
 SPEC is a TSV of row, build, library and field ID (decimal, as the harness lists it).
 Without a fifth column a row selects every dense cell and both auto rectangles.
-With a fifth column it selects the named dense operations (comma-separated, five calls)
-or their expiry exclusions (prefixed with dec-02:). Each cell includes the pinned build once.
+With a fifth column it selects the named dense operations (comma-separated, five calls),
+or with the prefix dec-02: the named operations under DEC-02, listed as expiry exclusions
+or not. Each cell includes the pinned build once.
 A build label names the image whose ID the IMAGES file (label and
 image ID per line) pins, and the staged driver directory STAGE/LABEL; the pinned build is the
 label 'default'.
@@ -118,7 +119,7 @@ def jobs(path, row, listings):
         rule = CallRule.DEC_02 if token.startswith("dec-02:") else CallRule.FIVE
         operations = set(token.removeprefix("dec-02:").split(","))
         selected = [(cell, driver, args, op) for cell, driver, args, op, expiry in listed
-                    if op in operations and expiry == (rule is CallRule.DEC_02)]
+                    if op in operations and (rule is CallRule.DEC_02 or not expiry)]
         if {item[3] for item in selected} != operations:
             sys.exit(f"build-triples: no full selection for {build} {library}:{token}:{field}")
         for cell, driver, args, _ in selected:

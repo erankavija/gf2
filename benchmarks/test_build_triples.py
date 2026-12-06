@@ -190,6 +190,18 @@ class Jobs(unittest.TestCase):
             for field, labels in builds.items() for op in ("charpoly", "minpoly")
         })
 
+    def test_dec02_selects_a_cell_that_left_the_expiry_exclusions(self):
+        commands = [f"/stage/flint_bench --dense-cell charpoly {field} 4096 --seed 80 # excluded"
+                    for field in (7, 65521, 2147483647)]
+        commands += [f"/stage/flint_bench --dense-cell minpoly {field} 4096 --seed 80"
+                     for field in (7, 65521, 2147483647)]
+        commands.append("/stage/flint_bench --dense-cell rref 7 4096 --seed 80")
+        jobs = self.job_list("r3", commands)
+        self.assertEqual({cell for cell, _ in jobs},
+                         {f"flint/{op} {field}" for op in ("charpoly", "minpoly")
+                          for field in (7, 65521, 2147483647)})
+        self.assertEqual({rule for _, rule in jobs}, {"dec-02"})
+
     def test_fifth_column_fgemm_selects_the_dense_product_and_not_rectangles(self):
         commands = [
             "/stage/flint_bench --rect 2147483647 1024 1024 8 1 2 --rect-config auto --warmup 1 --iters 1",
