@@ -75,7 +75,9 @@ impl ResumeConfig {
             })
             .decoder(self.decoder())
             .demap(self.demap)
-            .channel(Channel::awgn(self.esn0_start as f32))
+            .channel(Channel::awgn(gf2_sim::EsN0Db(f64::from(
+                self.esn0_start as f32,
+            ))))
             .parallelism(NonZeroUsize::new(self.workers).expect("non-zero workers"))
             .seed(SEED)
             .checkpoint_dir(checkpoint_dir)
@@ -83,7 +85,11 @@ impl ResumeConfig {
             .build()
             .expect("in-scope MODCOD builds through the production preset");
         let cfg = pipeline.config_mut();
-        cfg.esn0_db_points = self.esn0_points();
+        cfg.es_n0_points_db = self
+            .esn0_points()
+            .into_iter()
+            .map(gf2_sim::EsN0Db)
+            .collect();
         cfg.max_frames = self.max_frames;
         cfg.heartbeat_every_frames = self.heartbeat;
         cfg.target_errors = 0; // full frame budget at every point (byte-identity)

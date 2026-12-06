@@ -22,6 +22,7 @@
 
 #[cfg(feature = "hip")]
 mod imp {
+    use crate::EsN0Db;
     use gf2_kernels_hip::host::HipStream;
     use gf2_kernels_hip::{AwgnStreamScratch, GpuChaChaAwgn};
 
@@ -60,7 +61,7 @@ mod imp {
     /// [`Awgn`].
     #[derive(Debug, Clone)]
     pub struct GpuAwgn {
-        es_n0_db: f32,
+        es_n0_db: EsN0Db,
         bits_per_symbol: usize,
         sigma: f32,
         seed: u64,
@@ -76,7 +77,7 @@ mod imp {
         ///
         /// Construction touches no device.
         #[must_use]
-        pub fn new(es_n0_db: f32, bits_per_symbol: usize) -> Self {
+        pub fn new(es_n0_db: EsN0Db, bits_per_symbol: usize) -> Self {
             let sigma = crate::channels::es_n0_db_to_sigma(es_n0_db);
             Self {
                 es_n0_db,
@@ -110,7 +111,7 @@ mod imp {
         /// Channel Es/N0 in dB.
         #[inline]
         #[must_use]
-        pub fn es_n0_db(&self) -> f32 {
+        pub fn es_n0_db(&self) -> EsN0Db {
             self.es_n0_db
         }
 
@@ -428,16 +429,16 @@ mod imp {
 
         #[test]
         fn test_new_sigma_matches_cpu_formula() {
-            let gpu = GpuAwgn::new(6.25, 4);
-            let cpu = Awgn::new(6.25, 4);
+            let gpu = GpuAwgn::new(EsN0Db(6.25), 4);
+            let cpu = Awgn::new(EsN0Db(6.25), 4);
             assert_eq!(gpu.sigma(), cpu.sigma(), "GPU/CPU sigma must use the SSOT");
         }
 
         #[test]
         fn test_cpu_fallback_has_same_parameters() {
-            let gpu = GpuAwgn::new(7.5, 6);
+            let gpu = GpuAwgn::new(EsN0Db(7.5), 6);
             let fb = gpu.cpu_fallback().expect("GPU stage has a CPU fallback");
-            assert_eq!(fb.es_n0_db(), 7.5);
+            assert_eq!(fb.es_n0_db(), EsN0Db(7.5));
             assert_eq!(fb.bits_per_symbol(), 6);
             assert_eq!(fb.sigma(), gpu.sigma());
         }
@@ -445,14 +446,16 @@ mod imp {
         #[test]
         fn test_execution_class_is_gpu_only() {
             assert_eq!(
-                GpuAwgn::new(6.0, 4).execution_class(),
+                GpuAwgn::new(EsN0Db(6.0), 4).execution_class(),
                 ExecutionClass::GpuOnly
             );
         }
 
         #[test]
         fn test_with_seek_and_on_device_setters() {
-            let gpu = GpuAwgn::new(6.0, 4).with_seek(99, 3, 2).on_device(0);
+            let gpu = GpuAwgn::new(EsN0Db(6.0), 4)
+                .with_seek(99, 3, 2)
+                .on_device(0);
             assert_eq!(gpu.seed(), 99);
             assert_eq!(gpu.device_id(), 0);
         }
@@ -574,8 +577,8 @@ mod imp {
             let i0: Vec<f32> = (0..num_symbols).map(|k| (k as f32) * 0.01 - 2.0).collect();
             let q0: Vec<f32> = (0..num_symbols).map(|k| 1.0 - (k as f32) * 0.005).collect();
 
-            let cpu = Awgn::new(6.5, 4);
-            let gpu = GpuAwgn::new(6.5, 4).with_seek(seed, snr_idx, 0);
+            let cpu = Awgn::new(EsN0Db(6.5), 4);
+            let gpu = GpuAwgn::new(EsN0Db(6.5), 4).with_seek(seed, snr_idx, 0);
             let gen = gpu.build_generator(num_symbols).expect("build generator");
 
             for frame_idx in 0..n_frames {
@@ -626,7 +629,7 @@ mod imp {
             let input =
                 SymbolBatch::new(vec![i0.clone(), i0.clone()], vec![q0.clone(), q0.clone()]);
 
-            let gpu = GpuAwgn::new(6.5, 4).with_seek(seed, 0, 0);
+            let gpu = GpuAwgn::new(EsN0Db(6.5), 4).with_seek(seed, 0, 0);
 
             let mut scratch = GpuAwgnScratch::default();
             let via_process = gpu.process(&input, &mut scratch).expect("process");
@@ -667,7 +670,7 @@ mod imp {
             let input =
                 SymbolBatch::new(vec![i0.clone(), i0.clone()], vec![q0.clone(), q0.clone()]);
 
-            let gpu = GpuAwgn::new(6.0, 4).with_seek(seed, 1, 0);
+            let gpu = GpuAwgn::new(EsN0Db(6.0), 4).with_seek(seed, 1, 0);
             let gen = gpu.build_generator(num_symbols).expect("generator");
 
             let mut default = input.clone();

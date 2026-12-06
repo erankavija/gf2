@@ -26,6 +26,7 @@ use gf2_sim::batch::SymbolBatch;
 use gf2_sim::gpu::demap::GpuGrayQamDemapper;
 use gf2_sim::gpu::ldpc_bp::GpuLdpcBp;
 use gf2_sim::parallel::WorkerCounters;
+use gf2_sim::EsN0Db;
 use gf2_sim::LlrBatch;
 use rayon::prelude::*;
 
@@ -39,7 +40,7 @@ const FRAMES_PER_CONFIG: usize = 200;
 struct Config {
     rate: CodeRate,
     modulation: DvbT2Modulation,
-    es_n0_db: f64,
+    es_n0_db: EsN0Db,
     seed: u64,
     label: &'static str,
 }
@@ -118,8 +119,8 @@ fn random_bitvec(len_bits: usize, rng: &mut SplitMix64) -> BitVec {
 
 /// Returns `(sigma, N0)` with per-axis `sigma^2 = 1 / (2 * 10^(Es/N0 / 10))` and
 /// `N0 = 2 sigma^2`.
-fn awgn_params(es_n0_db: f64) -> (f32, f32) {
-    let es_n0_lin = 10.0_f64.powf(es_n0_db / 10.0);
+fn awgn_params(es_n0_db: EsN0Db) -> (f32, f32) {
+    let es_n0_lin = 10.0_f64.powf(es_n0_db.0 / 10.0);
     let sigma_sq = 1.0 / (2.0 * es_n0_lin);
     let sigma = (sigma_sq as f32).sqrt();
     let noise_var = (2.0 * sigma_sq) as f32;
@@ -392,7 +393,7 @@ fn config_r12_16qam() -> Config {
     Config {
         rate: CodeRate::Rate1_2,
         modulation: DvbT2Modulation::Qam16,
-        es_n0_db: 6.4,
+        es_n0_db: EsN0Db(6.4),
         seed: 0x14F5_9C2D_0012_0010,
         label: "r1/2 16-QAM",
     }
@@ -402,7 +403,7 @@ fn config_r23_64qam() -> Config {
     Config {
         rate: CodeRate::Rate2_3,
         modulation: DvbT2Modulation::Qam64,
-        es_n0_db: 14.3,
+        es_n0_db: EsN0Db(14.3),
         seed: 0x14F5_9C2D_0023_0040,
         label: "r2/3 64-QAM",
     }
@@ -412,7 +413,7 @@ fn config_r34_16qam() -> Config {
     Config {
         rate: CodeRate::Rate3_4,
         modulation: DvbT2Modulation::Qam16,
-        es_n0_db: 10.2,
+        es_n0_db: EsN0Db(10.2),
         seed: 0x14F5_9C2D_0034_0010,
         label: "r3/4 16-QAM",
     }

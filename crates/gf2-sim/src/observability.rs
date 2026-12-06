@@ -56,7 +56,7 @@ mod tests {
     fn minimal_config(path: Option<std::path::PathBuf>) -> PipelineConfig {
         PipelineConfig {
             seed: 0,
-            esn0_db_points: vec![],
+            es_n0_points_db: vec![],
             target_errors: 0,
             max_frames: 0,
             heartbeat_every_frames: 0,

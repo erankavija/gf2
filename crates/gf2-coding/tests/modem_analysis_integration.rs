@@ -8,6 +8,7 @@ use gf2_coding::modem::{
     ReferenceSoftDemapper,
 };
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationRunner};
+use gf2_coding::EbN0Db;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 
@@ -15,7 +16,7 @@ use rand::SeedableRng;
 /// fast-tier time limit.
 fn bpsk_config() -> SimulationConfig {
     SimulationConfig {
-        eb_n0_range_db: vec![6.0],
+        eb_n0_points_db: vec![EbN0Db(6.0)],
         min_errors: usize::MAX,
         max_frames: 8_000,
         max_decoder_iterations: 0,
@@ -31,7 +32,7 @@ fn bpsk_config() -> SimulationConfig {
 /// is full and each bit position receives the same number of samples.
 fn qam16_config() -> SimulationConfig {
     SimulationConfig {
-        eb_n0_range_db: vec![9.0],
+        eb_n0_points_db: vec![EbN0Db(9.0)],
         min_errors: usize::MAX,
         max_frames: 7_680,
         max_decoder_iterations: 0,
@@ -306,7 +307,7 @@ fn test_analysis_capture_mismatched_bits_per_symbol_panics() {
 fn test_analysis_capture_multi_snr_aggregation_matches_sum_of_single_point_sweeps() {
     let channel = BpskAwgnChannel;
     let make_config = |points: Vec<f64>| SimulationConfig {
-        eb_n0_range_db: points,
+        eb_n0_points_db: points.into_iter().map(EbN0Db).collect(),
         min_errors: usize::MAX,
         max_frames: 4_000,
         max_decoder_iterations: 0,

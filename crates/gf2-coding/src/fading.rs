@@ -1,5 +1,6 @@
 //! Block Rician fading channel and seeded random bit interleaver for coded QPSK.
 
+use crate::EbN0Db;
 use rand::Rng;
 use rand_distr::{Distribution, Normal};
 use std::ops::{Add, Mul};
@@ -706,7 +707,7 @@ impl ChannelModel for QpskRicianChannelModel {
     fn transmit_and_demodulate<R: rand::Rng>(
         &self,
         codeword: &gf2_core::BitVec,
-        eb_n0_db: f64,
+        eb_n0_db: EbN0Db,
         code_rate: f64,
         rng: &mut R,
     ) -> Vec<crate::llr::Llr> {
@@ -804,7 +805,7 @@ mod channel_model_tests {
         let channel = QpskRicianChannelModel::new(generic_rician_config());
         let bits = gf2_core::BitVec::zeros(7);
         let mut rng = rand::thread_rng();
-        channel.transmit_and_demodulate(&bits, 6.0, 0.5, &mut rng);
+        channel.transmit_and_demodulate(&bits, EbN0Db(6.0), 0.5, &mut rng);
     }
 
     #[test]
@@ -818,7 +819,7 @@ mod channel_model_tests {
         let channel = QpskRicianChannelModel::new(generic_rician_config());
 
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![10.0];
+        config.eb_n0_points_db = vec![EbN0Db(10.0)];
         config.max_frames = 20;
         config.min_errors = 1;
         config.rng_seed = Some(1);
@@ -877,8 +878,8 @@ mod modem_framework_calibration_tests {
             (4, 1.0, 0.0, 0.25),
             (4, 1.0, 10.0, 0.025),
         ] {
-            let n0 = unit_energy_n0_from_eb_n0_db(m, rate, eb_n0_db);
-            let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, rate, eb_n0_db);
+            let n0 = unit_energy_n0_from_eb_n0_db(m, rate, EbN0Db(eb_n0_db));
+            let sigma_sq = unit_energy_sigma_sq_from_eb_n0_db(m, rate, EbN0Db(eb_n0_db));
             assert!(
                 (n0 - expected_n0).abs() < 1e-12,
                 "n0(m={m}, rate={rate}, eb_n0_db={eb_n0_db}) = {n0}, expected {expected_n0}"
@@ -898,7 +899,7 @@ mod modem_framework_calibration_tests {
             }
         }
         let mut rng = StdRng::seed_from_u64(0xDEADBEEFCAFE0010);
-        let llrs = channel.transmit_and_demodulate(&codeword, 10.0, 1.0, &mut rng);
+        let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(10.0), 1.0, &mut rng);
         assert_eq!(llrs.len(), n_bits);
         for llr in &llrs {
             assert!(
@@ -927,7 +928,7 @@ mod modem_framework_calibration_tests {
         let channel = QpskRicianChannelModel::new(generic_rician_config());
 
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![12.0];
+        config.eb_n0_points_db = vec![EbN0Db(12.0)];
         config.max_frames = 30;
         config.min_errors = 1;
         config.rng_seed = Some(1);

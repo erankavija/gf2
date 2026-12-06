@@ -4,6 +4,7 @@ use gf2_coding::gldpc::{GldpcDecoder, QcGldpcCode};
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::simulation::{BpskAwgnChannel, SimulationConfig, SimulationRunner};
+use gf2_coding::EbN0Db;
 
 #[test]
 fn test_gldpc_1024_construction() {
@@ -19,7 +20,7 @@ fn test_gldpc_1024_encode_decode_pipeline() {
     let channel = BpskAwgnChannel;
 
     let mut config = SimulationConfig::quick_test();
-    config.eb_n0_range_db = vec![6.0];
+    config.eb_n0_points_db = vec![EbN0Db(6.0)];
     config.max_frames = 3;
     config.min_errors = 1;
 
@@ -35,7 +36,7 @@ fn test_nr5g_ldpc_1024_646_pipeline() {
     let channel = BpskAwgnChannel;
 
     let mut config = SimulationConfig::quick_test();
-    config.eb_n0_range_db = vec![6.0];
+    config.eb_n0_points_db = vec![EbN0Db(6.0)];
     config.max_frames = 3;
     config.min_errors = 1;
 

@@ -6,6 +6,7 @@
 
 #![cfg(feature = "hip")]
 
+use gf2_sim::EsN0Db;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -39,7 +40,7 @@ fn ssot_counters(es_n0_db: f64, frames: usize, workers: usize) -> WorkerCounters
     let template = DvbT2BicmFrameSim::new(
         CodeRate::Rate1_2,
         DvbT2Modulation::Qam16,
-        es_n0_db,
+        EsN0Db(es_n0_db),
         decoder_config(),
         DemapMethod::ExactLogMap,
     );
@@ -129,7 +130,7 @@ fn build_gpu_pipeline_with_oom_injection(
         })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(es_n0_db))
+        .channel(Channel::awgn(EsN0Db(f64::from(es_n0_db))))
         .parallelism(NonZeroUsize::new(workers).unwrap())
         .seed(SEED)
         .with_gpu(true)
@@ -218,8 +219,8 @@ fn run_and_assert_scheduler_oom_fallback(frames: usize, workers: usize, label: &
         })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(es_n0))
-        .esn0_db_points([f64::from(es_n0)])
+        .channel(Channel::awgn(EsN0Db(f64::from(es_n0))))
+        .es_n0_points_db([EsN0Db(f64::from(es_n0))])
         .target_errors(0)
         .max_frames(frames as u64)
         .parallelism(NonZeroUsize::new(workers).unwrap())
@@ -337,7 +338,7 @@ fn test_strict_gpu_config_promotes_oom_to_fatal_via_topology() {
         })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(6.0_f32))
+        .channel(Channel::awgn(EsN0Db(6.0)))
         .parallelism(NonZeroUsize::new(1).unwrap())
         .seed(SEED)
         .with_gpu(true)

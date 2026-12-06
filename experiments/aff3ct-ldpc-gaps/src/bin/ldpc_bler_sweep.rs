@@ -148,7 +148,7 @@ fn main() {
 
     let mut rows: Vec<(f64, f64, f64)> = Vec::with_capacity(cfg.esn0.len());
     for (idx, &esn0_db) in cfg.esn0.iter().enumerate() {
-        let sigma = es_n0_db_to_sigma_f64(esn0_db);
+        let sigma = es_n0_db_to_sigma_f64(gf2_sim::EsN0Db(esn0_db));
         let point_seed = cfg.seed ^ (idx as u64).wrapping_mul(0x1234_5678_9ABC_DEF1);
         let (bler, frames, errors, fps) = run_point(
             &code,

@@ -9,6 +9,7 @@ use gf2_coding::modem::{
     ModemSpec,
 };
 use gf2_coding::simulation::{BpskAwgnChannel, SimulationConfig, SimulationRunner};
+use gf2_coding::EbN0Db;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 
@@ -21,7 +22,7 @@ const BENCH_FRAMES: usize = 200_000;
 /// `max_frames`.
 fn bench_config() -> SimulationConfig {
     SimulationConfig {
-        eb_n0_range_db: vec![6.0],
+        eb_n0_points_db: vec![EbN0Db(6.0)],
         min_errors: usize::MAX,
         max_frames: BENCH_FRAMES,
         max_decoder_iterations: 1,

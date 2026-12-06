@@ -3,6 +3,7 @@
 //! uninterrupted one, and a writer killed mid-flush leaves the canonical
 //! checkpoint complete or absent.
 
+use gf2_sim::EsN0Db;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -60,7 +61,7 @@ fn tempdir_real_fs(tag: &str) -> gf2_core::test_scratch::Scratch {
 fn cfg(parallelism: usize, max_frames: u64, heartbeat: u64) -> PipelineConfig {
     PipelineConfig {
         seed: 0x5F12_E7FF,
-        esn0_db_points: vec![6.25],
+        es_n0_points_db: vec![EsN0Db(6.25)],
         target_errors: 0, // run the full frame budget (no early stop)
         max_frames,
         heartbeat_every_frames: heartbeat,
@@ -142,9 +143,18 @@ where
     let dir_ref = tempdir(&format!("{tag}-ref"));
     let w_ref = CheckpointWriter::new(dir_ref.path()).unwrap();
     clear_interrupt();
-    let reference =
-        run_snr_point_checkpointed(&full, 0, 6.25, &w_ref, &h, None, || (), &frame, |_, _| {})
-            .unwrap();
+    let reference = run_snr_point_checkpointed(
+        &full,
+        0,
+        EsN0Db(6.25),
+        &w_ref,
+        &h,
+        None,
+        || (),
+        &frame,
+        |_, _| {},
+    )
+    .unwrap();
     assert!(reference.completed);
     assert_eq!(reference.counters.frames, 40);
 
@@ -154,7 +164,7 @@ where
     let interrupted = run_snr_point_checkpointed(
         &full,
         0,
-        6.25,
+        EsN0Db(6.25),
         &writer,
         &h,
         None,
@@ -180,7 +190,7 @@ where
     let resumed = run_snr_point_checkpointed(
         &full,
         0,
-        6.25,
+        EsN0Db(6.25),
         &writer,
         &h,
         Some(loaded),
@@ -205,7 +215,7 @@ where
 
 #[test]
 fn test_v2_resume_byte_identical_awgn() {
-    let ch = Awgn::new(3.0, 2); // low Es/N0 ⇒ plenty of sign flips ⇒ nonzero errors
+    let ch = Awgn::new(EsN0Db(3.0), 2); // low Es/N0 ⇒ plenty of sign flips ⇒ nonzero errors
     assert_resume_byte_identical("awgn-p1", 1, awgn_frame(&ch));
     assert_resume_byte_identical("awgn-p2", 2, awgn_frame(&ch));
     assert_resume_byte_identical("awgn-p4", 4, awgn_frame(&ch));
@@ -213,7 +223,7 @@ fn test_v2_resume_byte_identical_awgn() {
 
 #[test]
 fn test_v2_resume_byte_identical_rayleigh() {
-    let ch = Rayleigh::new(6.0, 2);
+    let ch = Rayleigh::new(EsN0Db(6.0), 2);
     assert_resume_byte_identical("rayleigh-p1", 1, rayleigh_frame(&ch));
     assert_resume_byte_identical("rayleigh-p2", 2, rayleigh_frame(&ch));
     assert_resume_byte_identical("rayleigh-p4", 4, rayleigh_frame(&ch));
@@ -221,7 +231,7 @@ fn test_v2_resume_byte_identical_rayleigh() {
 
 #[test]
 fn test_v2_resume_byte_identical_rician() {
-    let ch = Rician::new(6.0, 2, 4.0);
+    let ch = Rician::new(EsN0Db(6.0), 2, 4.0);
     assert_resume_byte_identical("rician-p1", 1, rician_frame(&ch));
     assert_resume_byte_identical("rician-p2", 2, rician_frame(&ch));
     assert_resume_byte_identical("rician-p4", 4, rician_frame(&ch));
@@ -365,7 +375,7 @@ fn run_batch_campaign(
     let run = run_snr_point_checkpointed(
         config,
         0,
-        6.25,
+        EsN0Db(6.25),
         &CheckpointWriter::new(dir).unwrap(),
         &config_hash(config),
         resume,
@@ -526,16 +536,25 @@ fn test_v2_resume_byte_identical_batch_decode_partial_wave_batches() {
 
 #[test]
 fn test_v2_resume_nonzero_errors_present() {
-    let ch = Awgn::new(0.5, 2);
+    let ch = Awgn::new(EsN0Db(0.5), 2);
     let c = cfg(2, 20, 7);
     let h = config_hash(&c);
     let dir = tempdir("nonzero");
     let _guard = interrupt_guard();
     let w = CheckpointWriter::new(dir.path()).unwrap();
     clear_interrupt();
-    let run =
-        run_snr_point_checkpointed(&c, 0, 6.25, &w, &h, None, || (), awgn_frame(&ch), |_, _| {})
-            .unwrap();
+    let run = run_snr_point_checkpointed(
+        &c,
+        0,
+        EsN0Db(6.25),
+        &w,
+        &h,
+        None,
+        || (),
+        awgn_frame(&ch),
+        |_, _| {},
+    )
+    .unwrap();
     assert_eq!(run.counters.frames, 20);
     assert!(
         run.counters.errors > 0,
@@ -550,13 +569,13 @@ fn test_snr_checkpoint_uses_generic_envelope() {
     let h = config_hash(&c);
     let dir = tempdir("generic-envelope");
     let writer = CheckpointWriter::new(dir.path()).unwrap();
-    let ch = Awgn::new(0.0, 1);
+    let ch = Awgn::new(EsN0Db(0.0), 1);
     let _guard = interrupt_guard();
     clear_interrupt();
     run_snr_point_checkpointed(
         &c,
         0,
-        6.25,
+        EsN0Db(6.25),
         &writer,
         &h,
         None,
@@ -575,7 +594,7 @@ fn test_snr_checkpoint_uses_generic_envelope() {
     assert!(stored["payload"].is_object());
 }
 
-/// Zeroes the volatile `drain_committed_at_us_since_epoch` so two runs compare
+/// Zeroes the volatile `drain_committed_since_epoch_us` so two runs compare
 /// equal.
 fn load_all_normalized(dir: &Path) -> Vec<gf2_sim::snr_checkpoint::CheckpointV2> {
     let mut v: Vec<gf2_sim::snr_checkpoint::CheckpointV2> = std::fs::read_dir(dir)
@@ -590,7 +609,7 @@ fn load_all_normalized(dir: &Path) -> Vec<gf2_sim::snr_checkpoint::CheckpointV2>
         .map(|p| {
             let mut c: gf2_sim::snr_checkpoint::CheckpointV2 =
                 checkpoint_payload(&std::fs::read(&p).unwrap()).unwrap();
-            c.drain_committed_at_us_since_epoch = 0;
+            c.drain_committed_since_epoch_us = 0;
             c
         })
         .collect();

@@ -18,6 +18,7 @@ use gf2_sim::presets::nr_5g::{BaseGraph, Channel, Nr5gDecoderConfig, Nr5gRate, N
 use gf2_sim::snr_checkpoint::{clear_interrupt, request_interrupt};
 use gf2_sim::stages::batch_decode::BatchDecodeScratch;
 use gf2_sim::stages::nr_5g::Nr5gDecode;
+use gf2_sim::EsN0Db;
 use gf2_sim::{erase, ExecutionClass, LlrBatch, Stage, StageError, SymbolBatch};
 use gf2_sim::{
     BitPackedBatch, HardDecisionBatch, Pipeline, Scheduler, SnrPointResult, TopologyExecutor,
@@ -29,23 +30,23 @@ use rand_chacha::ChaCha20Rng;
 const SEED: u64 = 413;
 const Z: usize = 2;
 const FRAMES: u64 = 6;
-const POINTS: [f64; 2] = [-8.0, 20.0];
+const POINTS: [EsN0Db; 2] = [EsN0Db(-8.0), EsN0Db(20.0)];
 
-fn pipeline(es_n0_db: f64, workers: usize, dir: Option<PathBuf>) -> Pipeline {
+fn pipeline(es_n0_db: EsN0Db, workers: usize, dir: Option<PathBuf>) -> Pipeline {
     let mut pipeline = Pipeline::nr_5g()
         .base_graph(BaseGraph::Bg2)
         .lifting_size(Z)
         .rate(Nr5gRate::R1_2)
         .decoder(Nr5gDecoderConfig::normalized_min_sum(6))
         .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(es_n0_db as f32))
+        .channel(Channel::awgn(es_n0_db))
         .parallelism(NonZeroUsize::new(workers).unwrap())
         .seed(SEED)
         .checkpoint_dir(dir)
         .build()
         .unwrap();
     let config = pipeline.config_mut();
-    config.esn0_db_points = POINTS.to_vec();
+    config.es_n0_points_db = POINTS.to_vec();
     config.max_frames = FRAMES;
     config.target_errors = FRAMES + 1;
     config.heartbeat_every_frames = 2;
@@ -88,7 +89,7 @@ impl Stage<LlrBatch, HardDecisionBatch> for ObservedDecode {
     }
 }
 
-fn direct_point(point: usize, db: f64) -> SnrPointResult {
+fn direct_point(point: usize, db: EsN0Db) -> SnrPointResult {
     let k = max_payload_for_lifting(2, Z);
     let mut ctx = WorkerCtx::new(SEED, point, 0);
     let mut counters = WorkerCounters::default();
@@ -97,7 +98,7 @@ fn direct_point(point: usize, db: f64) -> SnrPointResult {
         assert!(k < 64);
         let word = ctx.rng_mut().random::<u64>() & ((1 << k) - 1);
         let message = BitVec::from_words(vec![word], k);
-        let channel = PositionedAwgn(Awgn::new(db as f32, 2), ctx.rng_mut().clone());
+        let channel = PositionedAwgn(Awgn::new(db, 2), ctx.rng_mut().clone());
         let iterations = Arc::new(AtomicU64::new(0));
         let graph = common::nr_graph_with_channel_and_decode(
             2,
@@ -105,7 +106,7 @@ fn direct_point(point: usize, db: f64) -> SnrPointResult {
             k,
             2,
             DemapMethod::ExactLogMap,
-            es_n0_db_to_n0(db as f32),
+            es_n0_db_to_n0(db),
             SEED,
             NonZeroUsize::MIN,
             erase(channel),
@@ -134,7 +135,9 @@ fn direct_point(point: usize, db: f64) -> SnrPointResult {
 
 #[test]
 fn nr_sweep_matches_direct_frames_and_resumes_at_a_heartbeat() {
-    let reference = pipeline(0.0, 1, None).run().expect("NR preset sweep");
+    let reference = pipeline(EsN0Db(0.0), 1, None)
+        .run()
+        .expect("NR preset sweep");
     let expected = POINTS
         .into_iter()
         .enumerate()
@@ -143,10 +146,10 @@ fn nr_sweep_matches_direct_frames_and_resumes_at_a_heartbeat() {
     assert_eq!(reference.per_point, expected);
     assert!(expected[0].total_bit_errors > 0);
     assert_eq!(expected[1].total_bit_errors, 0);
-    assert_eq!(pipeline(0.0, 3, None).run().unwrap(), reference);
+    assert_eq!(pipeline(EsN0Db(0.0), 3, None).run().unwrap(), reference);
 
     let dir = gf2_core::test_scratch::scratch("gf2sim-nr-resume");
-    let with_checkpoint = || pipeline(0.0, 3, Some(dir.path().to_path_buf()));
+    let with_checkpoint = || pipeline(EsN0Db(0.0), 3, Some(dir.path().to_path_buf()));
     let interrupted = with_checkpoint();
     clear_interrupt();
     let partial = Scheduler::from_pipeline(&interrupted).run_sweep_checkpointed(

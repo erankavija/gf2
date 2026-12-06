@@ -147,10 +147,10 @@ impl Pipeline {
     ///     .modcod(Modcod::Normal { rate: CodeRate::Rate1_2, modulation: DvbT2Modulation::Qam16 })
     ///     .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
     ///     .demap(DemapMethod::MaxLog)
-    ///     .channel(Channel::awgn(6.0))
+    ///     .channel(Channel::awgn(gf2_sim::EsN0Db(6.0)))
     ///     .parallelism(NonZeroUsize::new(8).unwrap())
     ///     .checkpoint_dir(Some("/tmp/ck".into()))
-    ///     .esn0_db_points([6.0, 6.5])
+    ///     .es_n0_points_db([gf2_sim::EsN0Db(6.0), gf2_sim::EsN0Db(6.5)])
     ///     .target_errors(0)
     ///     .max_frames(200)
     ///     .with_gpu(true)
@@ -225,11 +225,11 @@ mod tests {
             })
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::ExactLogMap)
-            .channel(crate::presets::dvb_t2::Channel::awgn(9.0_f32))
+            .channel(crate::presets::dvb_t2::Channel::awgn(crate::EsN0Db(9.0)))
             .seed(42)
             .build()
             .expect("DVB-T2 r1/2 16-QAM builds");
-        p.config_mut().esn0_db_points = vec![];
+        p.config_mut().es_n0_points_db = vec![];
         p
     }
 

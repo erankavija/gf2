@@ -9,6 +9,7 @@ use gf2_coding::ldpc::nr_5g::{
 };
 use gf2_coding::ldpc::{LdpcCode, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
+use gf2_coding::EbN0Db;
 
 fn nr_profile(code: &LdpcCode) -> NrFloodingProfile {
     let Some(FloodingProfile::Nr5g(profile)) = code.flooding_profile() else {
@@ -18,7 +19,7 @@ fn nr_profile(code: &LdpcCode) -> NrFloodingProfile {
 }
 
 fn config() -> DeConfig {
-    DeConfig::nr(128, 8, 0.05, [-10.0, 12.0])
+    DeConfig::nr(128, 8, 0.05, [EbN0Db(-10.0), EbN0Db(12.0)])
 }
 
 #[test]
@@ -77,7 +78,7 @@ fn rounded_high_rate_profile() -> NrFloodingProfile {
 #[test]
 #[ignore = "slow: full BG2 threshold endpoints for a punctured stopping set"]
 fn high_snr_can_leave_a_rounded_rate_one_profile_unbracketed() {
-    let config = DeConfig::nr(128, 8, 0.05, [-10.0, 40.0]);
+    let config = DeConfig::nr(128, 8, 0.05, [EbN0Db(-10.0), EbN0Db(40.0)]);
     let search = ensemble(rounded_high_rate_profile()).unwrap();
     assert!(matches!(
         search.threshold(&config, 0.75),
@@ -150,10 +151,10 @@ fn nr_populations_match_the_constructor_channel_states() {
         let reference =
             Ensemble::new(k as f64 / n as f64, incidences.len(), variables, checks).unwrap();
         let config = config();
-        let expected = reference.evolve(&config, 0.75, 1.0).unwrap();
+        let expected = reference.evolve(&config, 0.75, EbN0Db(1.0)).unwrap();
         let actual = ensemble(profile)
             .unwrap()
-            .evolve(&config, 0.75, 1.0)
+            .evolve(&config, 0.75, EbN0Db(1.0))
             .unwrap();
         assert!(actual == expected, "BG2 ({n}, {k}) population mismatch");
     }
@@ -194,7 +195,7 @@ fn unpunctured_mother_profiles_have_reproducible_thresholds() {
         assert_eq!(grid.optimal, threshold);
         assert_eq!(grid.per_factor.len(), config.factor_grid.len());
         assert!(
-            threshold.passing_eb_n0_db - threshold.failing_eb_n0_db
+            threshold.passing_eb_n0_db.0 - threshold.failing_eb_n0_db.0
                 <= config.threshold_precision_db
         );
     }

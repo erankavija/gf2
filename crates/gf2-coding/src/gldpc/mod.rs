@@ -1669,7 +1669,7 @@ mod simulation_integration {
 
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![8.0];
+        config.eb_n0_points_db = vec![crate::EbN0Db(8.0)];
         config.max_frames = 5;
         config.min_errors = 1;
 

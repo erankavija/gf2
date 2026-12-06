@@ -5,17 +5,17 @@ use std::path::PathBuf;
 
 use gf2_coding::simulation::SimulationConfig;
 
-use crate::parallel::StopRule;
+use crate::{parallel::StopRule, EsN0Db};
 
 /// Configuration for a [`Pipeline`](crate::Pipeline) run.
 ///
-/// Converts from [`SimulationConfig`] through [`From`].
+/// Use [`Self::from_simulation_config`] to convert an information-bit SNR sweep.
 #[derive(Debug, Clone)]
 pub struct PipelineConfig {
     /// Base RNG seed for the per-worker ChaCha20 streams.
     pub seed: u64,
     /// The Es/N0 points (in dB) to simulate.
-    pub esn0_db_points: Vec<f64>,
+    pub es_n0_points_db: Vec<EsN0Db>,
     /// Frame-error target per SNR point, applied by [`StopRule`]. Zero
     /// disables early stopping.
     pub target_errors: u64,
@@ -86,15 +86,23 @@ impl PipelineConfig {
             .div_ceil(alignment)
             .saturating_mul(alignment)
     }
-}
 
-impl From<&SimulationConfig> for PipelineConfig {
-    /// `rng_seed: None` maps to seed `0`. `eb_n0_range_db` is copied into
-    /// `esn0_db_points` without unit conversion.
-    fn from(c: &SimulationConfig) -> Self {
+    /// Builds a pipeline configuration from an information-bit SNR sweep.
+    ///
+    /// Converts its points with the code rate and coded bits per symbol.
+    /// A missing RNG seed maps to seed zero.
+    pub fn from_simulation_config(
+        c: &SimulationConfig,
+        code_rate: f64,
+        bits_per_symbol: usize,
+    ) -> Self {
         Self {
             seed: c.rng_seed.unwrap_or(0),
-            esn0_db_points: c.eb_n0_range_db.clone(),
+            es_n0_points_db: c
+                .eb_n0_points_db
+                .iter()
+                .map(|&point| point.to_es_n0_db(bits_per_symbol, code_rate))
+                .collect(),
             target_errors: c.min_errors as u64,
             max_frames: c.max_frames as u64,
             heartbeat_every_frames: c.heartbeat_every_frames.unwrap_or(0) as u64,
@@ -112,7 +120,7 @@ impl From<&SimulationConfig> for PipelineConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gf2_coding::simulation::SimulationConfig;
+    use gf2_coding::{simulation::SimulationConfig, EbN0Db};
     use std::num::NonZeroUsize;
     use std::path::PathBuf;
 
@@ -120,7 +128,7 @@ mod tests {
     fn test_from_simulation_config_maps_all_fields() {
         let sc = SimulationConfig {
             rng_seed: Some(42),
-            eb_n0_range_db: vec![3.0, 4.0, 5.0],
+            eb_n0_points_db: vec![EbN0Db(3.0), EbN0Db(4.0), EbN0Db(5.0)],
             min_errors: 50,
             max_frames: 10000,
             max_decoder_iterations: 50,
@@ -129,9 +137,12 @@ mod tests {
             tracing_log_path: Some(PathBuf::from("/tmp/trace.json")),
             output_path: None,
         };
-        let pc = PipelineConfig::from(&sc);
+        let pc = PipelineConfig::from_simulation_config(&sc, 0.5, 4);
         assert_eq!(pc.seed, 42);
-        assert_eq!(pc.esn0_db_points, vec![3.0, 4.0, 5.0]);
+        assert_eq!(pc.es_n0_points_db.len(), 3);
+        for (actual, eb_n0_db) in pc.es_n0_points_db.iter().zip([3.0, 4.0, 5.0]) {
+            assert!((actual.0 - (eb_n0_db + 10.0 * 2.0_f64.log10())).abs() < 1e-12);
+        }
         assert_eq!(pc.target_errors, 50);
         assert_eq!(pc.max_frames, 10000);
         assert_eq!(pc.heartbeat_every_frames, 100);
@@ -148,7 +159,7 @@ mod tests {
     fn test_from_simulation_config_none_seed_defaults_to_zero() {
         let sc = SimulationConfig {
             rng_seed: None,
-            eb_n0_range_db: vec![],
+            eb_n0_points_db: vec![],
             min_errors: 0,
             max_frames: 0,
             max_decoder_iterations: 0,
@@ -157,7 +168,7 @@ mod tests {
             tracing_log_path: None,
             output_path: None,
         };
-        let pc = PipelineConfig::from(&sc);
+        let pc = PipelineConfig::from_simulation_config(&sc, 0.5, 4);
         assert_eq!(pc.seed, 0);
         assert_eq!(pc.heartbeat_every_frames, 0);
     }

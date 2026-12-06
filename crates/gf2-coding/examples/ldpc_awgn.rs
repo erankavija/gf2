@@ -1,10 +1,10 @@
 //! LDPC-coded BPSK over AWGN with iterative min-sum decoding: frame error rate and mean iteration
 //! count of a regular (3,6) code against the uncoded bit error rate and the BI-AWGN capacity.
 
-use gf2_coding::info_theory::{bi_awgn_capacity, ebn0_to_esn0, shannon_limit};
+use gf2_coding::info_theory::{bi_awgn_capacity, shannon_limit_eb_n0_db};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
 use gf2_coding::traits::IterativeSoftDecoder;
-use gf2_coding::{LdpcCode, LdpcDecoder};
+use gf2_coding::{EbN0Db, LdpcCode, LdpcDecoder};
 use gf2_core::BitVec;
 
 fn main() {
@@ -20,7 +20,7 @@ fn main() {
     println!("  Structure:           Regular (3,6)");
     println!();
 
-    let shannon_limit_db = shannon_limit(code.rate());
+    let shannon_limit_db = shannon_limit_eb_n0_db(code.rate());
     println!("Shannon Limit:");
     println!(
         "  Min Eb/N0 for R={:.3}: {:.2} dB",
@@ -46,7 +46,7 @@ fn main() {
         let (fer, avg_iter, uncoded_ber) =
             simulate_ldpc_transmission(&code, num_frames, eb_n0_db, max_iterations);
 
-        let capacity = bi_awgn_capacity(ebn0_to_esn0(eb_n0_db, 1, code.rate()));
+        let capacity = bi_awgn_capacity(EbN0Db(eb_n0_db).to_es_n0_db(1, code.rate()));
 
         println!(
             "│   {:5.1}  │  {:6.4}  │   {:5.1}  │   {:8.6}   │  {:6.4}  │",
@@ -104,7 +104,8 @@ fn simulate_ldpc_transmission(
         // The all-zero word is a codeword of every linear code.
         let codeword = BitVec::zeros(code.n());
 
-        let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, code.rate(), &mut rng);
+        let llrs =
+            channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), code.rate(), &mut rng);
 
         let result = decoder.decode_iterative(&llrs, max_iterations);
         total_iterations += result.iterations;

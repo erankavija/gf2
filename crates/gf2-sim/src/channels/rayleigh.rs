@@ -1,5 +1,6 @@
 //! Rayleigh flat-fading channel stage.
 
+use crate::EsN0Db;
 use rand_chacha::ChaCha20Rng;
 
 use crate::batch::SymbolBatch;
@@ -21,7 +22,7 @@ use crate::stage::{ExecutionClass, Stage};
 #[derive(Debug, Clone)]
 pub struct Rayleigh {
     /// Channel Es/N0 in dB.
-    es_n0_db: f32,
+    es_n0_db: EsN0Db,
     /// Modulation order (bits/symbol).
     bits_per_symbol: usize,
     /// Per-axis AWGN noise standard deviation.
@@ -40,7 +41,7 @@ impl Rayleigh {
     /// Constructs a Rayleigh fading channel stage; `bits_per_symbol` does not
     /// enter the channel model.
     #[must_use]
-    pub fn new(es_n0_db: f32, bits_per_symbol: usize) -> Self {
+    pub fn new(es_n0_db: EsN0Db, bits_per_symbol: usize) -> Self {
         let sigma = crate::channels::es_n0_db_to_sigma(es_n0_db);
         Self {
             es_n0_db,
@@ -52,7 +53,7 @@ impl Rayleigh {
     /// The Es/N0 in dB this channel was constructed with.
     #[inline]
     #[must_use]
-    pub fn es_n0_db(&self) -> f32 {
+    pub fn es_n0_db(&self) -> EsN0Db {
         self.es_n0_db
     }
 
@@ -157,7 +158,7 @@ mod tests {
 
     #[test]
     fn test_rayleigh_sigma_formula() {
-        let ch = Rayleigh::new(0.0, 4);
+        let ch = Rayleigh::new(EsN0Db(0.0), 4);
         let expected = (1.0_f32 / 2.0).sqrt();
         assert!(
             (ch.sigma() - expected).abs() < 1e-6,
@@ -167,7 +168,7 @@ mod tests {
 
     #[test]
     fn test_rayleigh_apply_dimensions_preserved() {
-        let ch = Rayleigh::new(10.0, 4);
+        let ch = Rayleigh::new(EsN0Db(10.0), 4);
         let input = make_batch(2, 50);
         let mut batch = input.clone();
         let mut rng = ChaCha20Rng::seed_from_u64(7);
@@ -178,7 +179,7 @@ mod tests {
 
     #[test]
     fn test_rayleigh_stage_process() {
-        let ch = Rayleigh::new(10.0, 4);
+        let ch = Rayleigh::new(EsN0Db(10.0), 4);
         let input = make_batch(1, 100);
         let mut scratch = ChannelScratch::default();
         let out = ch.process(&input, &mut scratch).unwrap();

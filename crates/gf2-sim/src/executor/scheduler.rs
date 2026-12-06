@@ -16,6 +16,7 @@
 //! `worker_idx` order via
 //! [`WorkerCounters::reduce_in_worker_order`](crate::WorkerCounters::reduce_in_worker_order).
 
+use crate::EsN0Db;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::Mutex;
@@ -280,7 +281,7 @@ impl Scheduler {
     /// the worker pool with double-buffered async CPU/GPU overlap.
     ///
     /// The whole sweep is processed; its extent comes from the pipeline's
-    /// [`PipelineConfig`](crate::PipelineConfig) (`esn0_db_points`,
+    /// [`PipelineConfig`](crate::PipelineConfig) (`es_n0_points_db`,
     /// `target_errors`, `max_frames`, `seed`, `parallelism`, `gpu_enabled`,
     /// `strict_gpu`).
     ///
@@ -332,8 +333,8 @@ impl Scheduler {
         let timeline = Mutex::new(OverlapTimeline::default());
         let run_start = Instant::now();
 
-        let mut per_point = Vec::with_capacity(cfg.esn0_db_points.len());
-        for (snr_idx, &es_n0_db) in cfg.esn0_db_points.iter().enumerate() {
+        let mut per_point = Vec::with_capacity(cfg.es_n0_points_db.len());
+        for (snr_idx, &es_n0_db) in cfg.es_n0_points_db.iter().enumerate() {
             let counters = self.run_one_point(
                 pipeline,
                 plan,
@@ -363,7 +364,7 @@ impl Scheduler {
         pipeline: &Pipeline,
         plan: RunPlan,
         snr_idx: usize,
-        es_n0_db: f64,
+        es_n0_db: EsN0Db,
         timeline: &Mutex<OverlapTimeline>,
         run_start: Instant,
         strict_gpu: bool,

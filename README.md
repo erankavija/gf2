@@ -79,8 +79,8 @@ the imports and uses `Result<(), Box<dyn std::error::Error>>` for error propagat
 ```rust
 let sim = Pipeline::dvb_t2()
     .modcod(Modcod::normal(CodeRate::Rate1_2, DvbT2Modulation::Qam16))
-    .channel(Channel::awgn(8.0))
-    .esn0_db_points([8.0, 9.0])
+    .channel(Channel::awgn(EsN0Db(8.0)))
+    .es_n0_points_db([EsN0Db(8.0), EsN0Db(9.0)])
     .build()?;
 println!("FER at 8 dB = {}", sim.run()?.per_point[0].fer);
 ```

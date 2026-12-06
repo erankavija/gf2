@@ -1,5 +1,6 @@
 //! Rician flat-fading channel stage.
 
+use crate::EsN0Db;
 use rand_chacha::ChaCha20Rng;
 
 use crate::batch::SymbolBatch;
@@ -29,7 +30,7 @@ use crate::stage::{ExecutionClass, Stage};
 #[derive(Debug, Clone)]
 pub struct Rician {
     /// Channel Es/N0 in dB.
-    es_n0_db: f32,
+    es_n0_db: EsN0Db,
     /// Modulation order (bits/symbol).
     bits_per_symbol: usize,
     /// Rician K-factor.
@@ -58,7 +59,7 @@ impl Rician {
     ///
     /// Panics if `k_factor` is negative or not finite.
     #[must_use]
-    pub fn new(es_n0_db: f32, bits_per_symbol: usize, k_factor: f32) -> Self {
+    pub fn new(es_n0_db: EsN0Db, bits_per_symbol: usize, k_factor: f32) -> Self {
         assert!(
             k_factor >= 0.0 && k_factor.is_finite(),
             "k_factor must be non-negative and finite, got {k_factor}"
@@ -79,7 +80,7 @@ impl Rician {
     /// The Es/N0 in dB this channel was constructed with.
     #[inline]
     #[must_use]
-    pub fn es_n0_db(&self) -> f32 {
+    pub fn es_n0_db(&self) -> EsN0Db {
         self.es_n0_db
     }
 
@@ -194,7 +195,7 @@ mod tests {
 
     #[test]
     fn test_rician_sigma_formula() {
-        let ch = Rician::new(0.0, 4, 1.0);
+        let ch = Rician::new(EsN0Db(0.0), 4, 1.0);
         let expected = (1.0_f32 / 2.0).sqrt();
         assert!(
             (ch.sigma() - expected).abs() < 1e-6,
@@ -204,7 +205,7 @@ mod tests {
 
     #[test]
     fn test_rician_k0_is_rayleigh() {
-        let ch = Rician::new(10.0, 4, 0.0);
+        let ch = Rician::new(EsN0Db(10.0), 4, 0.0);
         assert!((ch.los_mag).abs() < 1e-7, "los_mag must be 0 when K=0");
         assert!(
             (ch.scatter - 1.0).abs() < 1e-6,
@@ -214,7 +215,7 @@ mod tests {
 
     #[test]
     fn test_rician_apply_dimensions_preserved() {
-        let ch = Rician::new(10.0, 4, 2.0);
+        let ch = Rician::new(EsN0Db(10.0), 4, 2.0);
         let input = make_batch(2, 50);
         let mut batch = input.clone();
         let mut rng = ChaCha20Rng::seed_from_u64(99);
@@ -225,7 +226,7 @@ mod tests {
 
     #[test]
     fn test_rician_stage_process() {
-        let ch = Rician::new(10.0, 4, 3.0);
+        let ch = Rician::new(EsN0Db(10.0), 4, 3.0);
         let input = make_batch(1, 100);
         let mut scratch = ChannelScratch::default();
         let out = ch.process(&input, &mut scratch).unwrap();
@@ -236,6 +237,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "k_factor must be non-negative")]
     fn test_rician_negative_k_panics() {
-        let _ = Rician::new(10.0, 4, -1.0);
+        let _ = Rician::new(EsN0Db(10.0), 4, -1.0);
     }
 }

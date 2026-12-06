@@ -28,6 +28,7 @@
 //! `k·den/num` is not a `Q_m`-multiple integer the realized rate `k/E` exceeds
 //! the requested one.
 
+use crate::EsN0Db;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -213,14 +214,14 @@ pub enum Channel {
     /// An AWGN channel at the given Es/N0 (dB).
     Awgn {
         /// Channel Es/N0 in dB.
-        es_n0_db: f32,
+        es_n0_db: EsN0Db,
     },
 }
 
 impl Channel {
     /// An AWGN channel at the given Es/N0 (dB).
     #[must_use]
-    pub fn awgn(es_n0_db: f32) -> Self {
+    pub fn awgn(es_n0_db: EsN0Db) -> Self {
         Channel::Awgn { es_n0_db }
     }
 
@@ -252,7 +253,7 @@ impl Channel {
     fn validate(self) -> Result<f32, BuildError> {
         match self {
             Channel::Awgn { es_n0_db } => {
-                if !es_n0_db.is_finite() {
+                if !es_n0_db.0.is_finite() {
                     return Err(BuildError::InvalidChannel {
                         reason: format!("AWGN Es/N0 must be a finite number of dB, got {es_n0_db}"),
                     });
@@ -560,7 +561,7 @@ impl Nr5gRunPlan {
     pub(crate) fn point_pipeline(
         &self,
         original: &Pipeline,
-        es_n0_db: f64,
+        es_n0_db: EsN0Db,
     ) -> Result<Pipeline, BuildError> {
         let encoder = original
             .stages()
@@ -571,7 +572,7 @@ impl Nr5gRunPlan {
             })?;
         self.build_point(
             encoder.shared_code(),
-            Channel::awgn(es_n0_db as f32),
+            Channel::awgn(EsN0Db(f64::from(es_n0_db.0 as f32))),
             original.config().clone(),
         )
     }
@@ -654,8 +655,8 @@ impl Pipeline {
     ///     .base_graph(BaseGraph::Bg2)
     ///     .lifting_size(52)
     ///     .rate(Nr5gRate::R1_3)
-    ///     .channel(Channel::awgn(3.0))
-    ///     .esn0_db_points([2.0, 3.0])
+    ///     .channel(Channel::awgn(gf2_sim::EsN0Db(3.0)))
+    ///     .es_n0_points_db([gf2_sim::EsN0Db(2.0), gf2_sim::EsN0Db(3.0)])
     ///     .max_frames(4)
     ///     .seed(42)
     ///     .build()?;
@@ -691,7 +692,7 @@ mod tests {
     #[test]
     fn test_build_produces_seven_stage_pipeline() {
         let pipeline = small_builder()
-            .channel(Channel::awgn(3.0))
+            .channel(Channel::awgn(EsN0Db(3.0)))
             .build()
             .expect("in-scope tuple builds");
         assert_eq!(pipeline.stage_count(), 7);
@@ -702,7 +703,7 @@ mod tests {
     fn test_build_threads_optional_config() {
         let dir = PathBuf::from("checkpoints");
         let pipeline = small_builder()
-            .channel(Channel::awgn(3.0))
+            .channel(Channel::awgn(EsN0Db(3.0)))
             .parallelism(NonZeroUsize::new(8).unwrap())
             .seed(0xABCD)
             .checkpoint_dir(Some(dir.clone()))
@@ -718,10 +719,13 @@ mod tests {
 
     #[test]
     fn checkpoint_identity_includes_nr_decoder_settings() {
-        let pipeline = small_builder().channel(Channel::awgn(3.0)).build().unwrap();
+        let pipeline = small_builder()
+            .channel(Channel::awgn(EsN0Db(3.0)))
+            .build()
+            .unwrap();
         let other = small_builder()
             .decoder(Nr5gDecoderConfig::normalized_min_sum(1))
-            .channel(Channel::awgn(3.0))
+            .channel(Channel::awgn(EsN0Db(3.0)))
             .build()
             .unwrap();
         assert_ne!(
@@ -738,7 +742,7 @@ mod tests {
             .rate(Nr5gRate::R1_2)
             .decoder(nms25())
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .build();
         match result {
             Err(BuildError::InvalidNr5gParams { reason }) => {
@@ -758,7 +762,7 @@ mod tests {
             .rate(Nr5gRate::R1_2)
             .decoder(nms25())
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .build();
         assert!(matches!(result, Err(BuildError::InvalidNr5gParams { .. })));
     }
@@ -773,7 +777,7 @@ mod tests {
             .rate(Nr5gRate::R1_2)
             .decoder(nms25())
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .build();
         match result {
             Err(BuildError::InvalidNr5gParams { reason }) => {
@@ -796,7 +800,7 @@ mod tests {
             .rate(Nr5gRate::R1_3)
             .decoder(nms25())
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(3.0))
+            .channel(Channel::awgn(EsN0Db(3.0)))
             .build()
             .expect("consistent (i_LS, Z) builds");
         assert_eq!(pipeline.stage_count(), 7);
@@ -810,7 +814,7 @@ mod tests {
             .rate(Nr5gRate::R5_6)
             .decoder(nms25())
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .build();
         match result {
             Err(BuildError::InvalidNr5gParams { reason }) => {
@@ -834,7 +838,7 @@ mod tests {
             .rate(Nr5gRate::R5_6)
             .decoder(nms25())
             .demap(NrModulation::Qam16, DemapMethod::MaxLog)
-            .channel(Channel::awgn(12.0))
+            .channel(Channel::awgn(EsN0Db(12.0)))
             .build()
             .expect("BG1 x 5/6 is in the operating region");
         assert_eq!(pipeline.stage_count(), 7);
@@ -850,7 +854,7 @@ mod tests {
             .rate(Nr5gRate::R5_6)
             .decoder(nms25())
             .demap(NrModulation::Qam16, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(12.0))
+            .channel(Channel::awgn(EsN0Db(12.0)))
             .build()
             .expect("the floor-form E derivation makes every in-scope tuple buildable");
         let encode = pipeline.stages()[0]
@@ -871,7 +875,7 @@ mod tests {
             .rate(Nr5gRate::R1_2)
             .decoder(nms25())
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .build()
             .expect("exact-ratio tuple builds");
         let encode = pipeline.stages()[0]
@@ -891,7 +895,7 @@ mod tests {
             .rate(Nr5gRate::R1_3)
             .decoder(Nr5gDecoderConfig::new(DecoderAlgorithm::SumProduct, 0))
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(3.0))
+            .channel(Channel::awgn(EsN0Db(3.0)))
             .build();
         assert!(matches!(result, Err(BuildError::InvalidNr5gParams { .. })));
     }
@@ -907,7 +911,7 @@ mod tests {
                 25,
             ))
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(3.0))
+            .channel(Channel::awgn(EsN0Db(3.0)))
             .build();
         assert!(matches!(result, Err(BuildError::InvalidNr5gParams { .. })));
 
@@ -920,7 +924,7 @@ mod tests {
                 25,
             ))
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(3.0))
+            .channel(Channel::awgn(EsN0Db(3.0)))
             .build();
         assert!(matches!(result, Err(BuildError::InvalidNr5gParams { .. })));
     }
@@ -933,7 +937,7 @@ mod tests {
             .rate(Nr5gRate::R1_3)
             .decoder(nms25())
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(f32::NAN))
+            .channel(Channel::awgn(EsN0Db(f64::NAN)))
             .build();
         assert!(matches!(result, Err(BuildError::InvalidChannel { .. })));
     }
@@ -946,7 +950,7 @@ mod tests {
             .rate(Nr5gRate::R1_3)
             .decoder(nms25())
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(1000.0))
+            .channel(Channel::awgn(EsN0Db(1000.0)))
             .build();
         assert!(matches!(result, Err(BuildError::InvalidChannel { .. })));
     }
@@ -969,7 +973,7 @@ mod tests {
                 .rate(rate)
                 .decoder(nms25())
                 .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-                .channel(Channel::awgn(6.0))
+                .channel(Channel::awgn(EsN0Db(6.0)))
                 .build()
                 .unwrap_or_else(|e| panic!("BG1 x {} must build: {e:?}", rate.label()));
             assert_eq!(pipeline.stage_count(), 7);
@@ -993,7 +997,7 @@ mod tests {
                         .rate(rate)
                         .decoder(nms25())
                         .demap(modulation, DemapMethod::ExactLogMap)
-                        .channel(Channel::awgn(6.0))
+                        .channel(Channel::awgn(EsN0Db(6.0)))
                         .build()
                         .unwrap_or_else(|e| {
                             panic!(
@@ -1020,7 +1024,7 @@ mod tests {
             .rate(Nr5gRate::R1_2)
             .decoder(nms25())
             .demap(NrModulation::Qam16, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(12.0))
+            .channel(Channel::awgn(EsN0Db(12.0)))
             .seed(7)
             .build()
             .expect("BG1 Z=16 r1/2 16-QAM builds");
@@ -1054,7 +1058,7 @@ mod tests {
     #[test]
     fn test_bg2_small_z_realizes_requested_z() {
         let pipeline = small_builder()
-            .channel(Channel::awgn(3.0))
+            .channel(Channel::awgn(EsN0Db(3.0)))
             .build()
             .expect("BG2 Z=52 builds");
         let encode = pipeline.stages()[0]
@@ -1075,8 +1079,13 @@ mod tests {
 
     #[test]
     fn test_channel_awgn_and_demap_noise_var() {
-        let ch = Channel::awgn(5.0);
-        assert_eq!(ch, Channel::Awgn { es_n0_db: 5.0 });
+        let ch = Channel::awgn(EsN0Db(5.0));
+        assert_eq!(
+            ch,
+            Channel::Awgn {
+                es_n0_db: EsN0Db(5.0)
+            }
+        );
         let n0 = ch.demap_noise_var();
         assert!(
             n0.is_finite() && n0 > 0.0,
@@ -1095,7 +1104,7 @@ mod tests {
                 25,
             ))
             .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-            .channel(Channel::awgn(3.0))
+            .channel(Channel::awgn(EsN0Db(3.0)))
             .build();
         assert!(
             matches!(result, Err(BuildError::InvalidNr5gParams { .. })),

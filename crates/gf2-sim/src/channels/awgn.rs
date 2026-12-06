@@ -1,6 +1,7 @@
 //! AWGN channel stage: additive white Gaussian noise on IQ symbol batches and
 //! on real or complex symbol slices.
 
+use crate::EsN0Db;
 use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 
@@ -39,7 +40,7 @@ impl Default for ChannelScratch {
 #[derive(Debug, Clone)]
 pub struct Awgn {
     /// Channel Es/N0 in dB.
-    es_n0_db: f32,
+    es_n0_db: EsN0Db,
     /// Modulation order (bits/symbol).
     bits_per_symbol: usize,
     /// Per-axis noise standard deviation: `sqrt(1 / (2 * 10^(Es/N0_dB/10)))`.
@@ -58,7 +59,7 @@ impl Awgn {
     /// Constructs an AWGN channel stage; `bits_per_symbol` does not enter the
     /// noise variance.
     #[must_use]
-    pub fn new(es_n0_db: f32, bits_per_symbol: usize) -> Self {
+    pub fn new(es_n0_db: EsN0Db, bits_per_symbol: usize) -> Self {
         let sigma = crate::channels::es_n0_db_to_sigma(es_n0_db);
         Self {
             es_n0_db,
@@ -70,7 +71,7 @@ impl Awgn {
     /// The Es/N0 in dB this channel was constructed with.
     #[inline]
     #[must_use]
-    pub fn es_n0_db(&self) -> f32 {
+    pub fn es_n0_db(&self) -> EsN0Db {
         self.es_n0_db
     }
 
@@ -208,7 +209,7 @@ mod tests {
     #[test]
     fn test_awgn_new_sigma_formula() {
         // sigma = sqrt(1 / (2 * 10^(es_n0_db / 10)))
-        let ch = Awgn::new(0.0, 4);
+        let ch = Awgn::new(EsN0Db(0.0), 4);
         let expected = (1.0_f32 / 2.0).sqrt();
         assert!(
             (ch.sigma() - expected).abs() < 1e-6,
@@ -218,7 +219,7 @@ mod tests {
 
     #[test]
     fn test_awgn_apply_preserves_mean() {
-        let ch = Awgn::new(10.0, 4);
+        let ch = Awgn::new(EsN0Db(10.0), 4);
         let input = make_batch(1, 1000);
         let mut batch = input.clone();
         let mut rng = ChaCha20Rng::seed_from_u64(42);
@@ -232,7 +233,7 @@ mod tests {
 
     #[test]
     fn test_awgn_stage_process_clones_input() {
-        let ch = Awgn::new(10.0, 4);
+        let ch = Awgn::new(EsN0Db(10.0), 4);
         let input = make_batch(2, 100);
         let mut scratch = ChannelScratch::default();
         let out = ch.process(&input, &mut scratch).unwrap();
@@ -254,7 +255,7 @@ mod tests {
 
     #[test]
     fn apply_real_adds_the_in_phase_noise_of_a_one_frame_batch() {
-        let ch = Awgn::new(3.0, 2);
+        let ch = Awgn::new(EsN0Db(3.0), 2);
         for n in LENGTHS {
             let mut batch = make_batch(1, n);
             ch.apply(&mut batch, &mut ChaCha20Rng::seed_from_u64(7));
@@ -272,7 +273,7 @@ mod tests {
 
     #[test]
     fn apply_real_draws_no_quadrature_samples() {
-        let ch = Awgn::new(3.0, 2);
+        let ch = Awgn::new(EsN0Db(3.0), 2);
         for n in LENGTHS {
             let mut x = vec![0.0_f32; n];
             let mut rng = ChaCha20Rng::seed_from_u64(9);
@@ -283,7 +284,7 @@ mod tests {
 
     #[test]
     fn apply_complex_adds_the_noise_of_a_one_frame_batch() {
-        let ch = Awgn::new(3.0, 2);
+        let ch = Awgn::new(EsN0Db(3.0), 2);
         for n in LENGTHS {
             let mut batch = make_batch(1, n);
             let mut rng_b = ChaCha20Rng::seed_from_u64(11);
@@ -305,7 +306,7 @@ mod tests {
 
     #[test]
     fn apply_consumes_frames_consecutively() {
-        let ch = Awgn::new(3.0, 2);
+        let ch = Awgn::new(EsN0Db(3.0), 2);
         let mut batch = make_batch(3, 65);
         let mut rng = ChaCha20Rng::seed_from_u64(5);
         ch.apply(&mut batch, &mut rng);
@@ -321,7 +322,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "differ in length")]
     fn apply_complex_rejects_unequal_lanes() {
-        let ch = Awgn::new(3.0, 2);
+        let ch = Awgn::new(EsN0Db(3.0), 2);
         ch.apply_complex(
             &mut [0.0; 3],
             &mut [0.0; 2],

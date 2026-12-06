@@ -382,7 +382,8 @@ fn simulate_frame(
     let codeword = code
         .encode(&message)
         .expect("a k-bit message encodes under the pinned code");
-    let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, code.rate(), rng);
+    let llrs =
+        channel.transmit_and_demodulate(&codeword, gf2_coding::EbN0Db(eb_n0_db), code.rate(), rng);
     let result = decoder
         .decode(&llrs)
         .expect("pinned eBCH dimensions must match the OSD decoder");

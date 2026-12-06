@@ -1,6 +1,7 @@
 use gf2_coding::ldpc::density_evolution::{
     ChannelMix, CheckType, DeConfig, DeError, DeStoppingRule, EdgeType, Ensemble, VariableType,
 };
+use gf2_coding::EbN0Db;
 
 fn config() -> DeConfig {
     DeConfig {
@@ -8,7 +9,7 @@ fn config() -> DeConfig {
         sample_count: 1024,
         factor_grid: vec![0.75, 1.0],
         threshold_precision_db: 0.1,
-        threshold_bracket_db: [-4.0, 8.0],
+        threshold_bracket_eb_n0_db: [EbN0Db(-4.0), EbN0Db(8.0)],
         stopping_rule: DeStoppingRule::TargetOrCap,
         iteration_cap: 8,
         target_bit_error_probability: 0.01,
@@ -99,8 +100,8 @@ fn zero_weight_variable_has_no_app_samples_or_error_contribution() {
         }],
     )
     .unwrap();
-    let expected = regular().evolve(&config(), 0.75, 1.5).unwrap();
-    let mut actual = ensemble.evolve(&config(), 0.75, 1.5).unwrap();
+    let expected = regular().evolve(&config(), 0.75, EbN0Db(1.5)).unwrap();
+    let mut actual = ensemble.evolve(&config(), 0.75, EbN0Db(1.5)).unwrap();
     assert_eq!(actual.variable_bit_error_probabilities.pop(), Some(0.0));
     assert_eq!(actual, expected);
 }
@@ -110,7 +111,7 @@ fn optimal_factor_expands_brackets_for_extreme_grid_factors() {
     let ensemble = regular();
     let mut config = config();
     let central = ensemble.threshold(&config, 0.75).unwrap();
-    config.threshold_bracket_db = [central.failing_eb_n0_db, central.passing_eb_n0_db];
+    config.threshold_bracket_eb_n0_db = [central.failing_eb_n0_db, central.passing_eb_n0_db];
     config.factor_grid = vec![0.75, 0.1, 1.0];
     assert!(matches!(
         ensemble.threshold(&config, 0.1),
@@ -119,7 +120,7 @@ fn optimal_factor_expands_brackets_for_extreme_grid_factors() {
     let result = ensemble.optimal_factor(&config).unwrap();
     assert_eq!(result.per_factor.len(), 3);
     for threshold in result.per_factor {
-        assert!(threshold.passing_eb_n0_db - threshold.failing_eb_n0_db <= 0.1);
+        assert!(threshold.passing_eb_n0_db.0 - threshold.failing_eb_n0_db.0 <= 0.1);
         assert!(
             !ensemble
                 .evolve(&config, threshold.factor, threshold.failing_eb_n0_db)
@@ -135,12 +136,12 @@ fn optimal_factor_expands_brackets_for_extreme_grid_factors() {
     }
 
     config.factor_grid = vec![0.75];
-    config.threshold_bracket_db = [8.0, 9.0];
+    config.threshold_bracket_eb_n0_db = [EbN0Db(8.0), EbN0Db(9.0)];
     let result = ensemble.optimal_factor(&config).unwrap();
-    assert!(result.optimal.failing_eb_n0_db < 8.0);
+    assert!(result.optimal.failing_eb_n0_db < EbN0Db(8.0));
 
     // Even geometric expansion cannot move this bracket far enough in its limit.
-    config.threshold_bracket_db = [8.0, 8.000_001];
+    config.threshold_bracket_eb_n0_db = [EbN0Db(8.0), EbN0Db(8.000_001)];
     assert!(matches!(
         ensemble.optimal_factor(&config),
         Err(DeError::UnbracketedThreshold { .. })
@@ -159,7 +160,7 @@ fn evolution_is_identical_with_one_and_four_workers() {
             .num_threads(threads)
             .build()
             .unwrap()
-            .install(|| ensemble.evolve(&config, 0.75, 1.5).unwrap())
+            .install(|| ensemble.evolve(&config, 0.75, EbN0Db(1.5)).unwrap())
     };
     assert_eq!(evolve(1), evolve(4));
 }
@@ -169,15 +170,15 @@ fn identical_inputs_give_identical_populations_and_thresholds() {
     let ensemble = regular();
     let config = config();
     assert_eq!(
-        ensemble.evolve(&config, 0.75, 1.5).unwrap(),
-        ensemble.evolve(&config, 0.75, 1.5).unwrap()
+        ensemble.evolve(&config, 0.75, EbN0Db(1.5)).unwrap(),
+        ensemble.evolve(&config, 0.75, EbN0Db(1.5)).unwrap()
     );
     let first = ensemble.optimal_factor(&config).unwrap();
     assert_eq!(first, ensemble.optimal_factor(&config).unwrap());
     assert_eq!(first.per_factor.len(), config.factor_grid.len());
     for threshold in &first.per_factor {
         assert!(first.optimal.passing_eb_n0_db <= threshold.passing_eb_n0_db);
-        assert!(threshold.passing_eb_n0_db - threshold.failing_eb_n0_db <= 0.1);
+        assert!(threshold.passing_eb_n0_db.0 - threshold.failing_eb_n0_db.0 <= 0.1);
         assert!(
             !ensemble
                 .evolve(&config, threshold.factor, threshold.failing_eb_n0_db)
@@ -227,7 +228,9 @@ fn erased_and_known_channel_limits_are_exact() {
         (ChannelMix::ERASED, 0.5, 0.0),
         (ChannelMix::KNOWN, 0.5, f64::INFINITY),
     ] {
-        let result = homogeneous(channel).evolve(&config, 0.75, 0.0).unwrap();
+        let result = homogeneous(channel)
+            .evolve(&config, 0.75, EbN0Db(0.0))
+            .unwrap();
         assert_eq!(result.bit_error_probability, probability);
         if channel == ChannelMix::KNOWN {
             assert_eq!(result.variable_bit_error_probabilities, vec![0.0, 0.5]);
@@ -270,7 +273,7 @@ fn typed_check_recovers_punctured_variable_from_known_neighbor() {
         }],
     )
     .unwrap();
-    let result = ensemble.evolve(&config(), 0.75, 0.0).unwrap();
+    let result = ensemble.evolve(&config(), 0.75, EbN0Db(0.0)).unwrap();
     assert_eq!(result.variable_bit_error_probabilities, vec![0.0, 0.0]);
     assert!(result.check_to_variable[0].iter().all(|&x| x == 0.0));
     assert!(result.check_to_variable[1]
@@ -285,8 +288,8 @@ fn awgn_error_probability_falls_with_eb_n0() {
     config.sample_count = 8192;
     config.stopping_rule = DeStoppingRule::IterationCap;
     let ensemble = regular();
-    let low = ensemble.evolve(&config, 0.75, -2.0).unwrap();
-    let high = ensemble.evolve(&config, 0.75, 4.0).unwrap();
+    let low = ensemble.evolve(&config, 0.75, EbN0Db(-2.0)).unwrap();
+    let high = ensemble.evolve(&config, 0.75, EbN0Db(4.0)).unwrap();
     assert!(low.bit_error_probability > 0.05);
     assert!(high.bit_error_probability < low.bit_error_probability / 10.0);
 }
@@ -306,7 +309,10 @@ fn equal_thresholds_prefer_smallest_factor_regardless_of_grid_order() {
             .collect::<Vec<_>>(),
         config.factor_grid
     );
-    assert!(result.per_factor.iter().all(|t| t.passing_eb_n0_db == 8.0));
+    assert!(result
+        .per_factor
+        .iter()
+        .all(|t| t.passing_eb_n0_db == EbN0Db(8.0)));
 }
 
 #[test]
@@ -335,8 +341,8 @@ fn irregular_edge_distribution_matches_node_weighted_ensemble() {
     )
     .unwrap();
     assert_eq!(
-        distribution.evolve(&config(), 0.75, 1.0).unwrap(),
-        nodes.evolve(&config(), 0.75, 1.0).unwrap()
+        distribution.evolve(&config(), 0.75, EbN0Db(1.0)).unwrap(),
+        nodes.evolve(&config(), 0.75, EbN0Db(1.0)).unwrap()
     );
 }
 
@@ -369,7 +375,7 @@ fn socket_multiplicity_weights_check_messages_and_app_errors() {
     let mut config = config();
     config.sample_count = 16_384;
     config.iteration_cap = 1;
-    let result = ensemble.evolve(&config, 0.75, 0.0).unwrap();
+    let result = ensemble.evolve(&config, 0.75, EbN0Db(0.0)).unwrap();
     let known_fraction = result.check_to_variable[0]
         .iter()
         .filter(|v| v.is_infinite())
@@ -409,8 +415,13 @@ fn gaussian_blocks_differ_across_edge_types() {
     use gf2_coding::ldpc::density_evolution::DE_SAMPLE_BLOCK_SIZE;
 
     let ensemble = degree_one_types(&[(1.0, ChannelMix::GAUSSIAN); 2]).unwrap();
-    let config = DeConfig::nr(14 * DE_SAMPLE_BLOCK_SIZE, 1, 0.1, [-1.0, 1.0]);
-    let result = ensemble.evolve(&config, 0.75, 0.0).unwrap();
+    let config = DeConfig::nr(
+        14 * DE_SAMPLE_BLOCK_SIZE,
+        1,
+        0.1,
+        [EbN0Db(-1.0), EbN0Db(1.0)],
+    );
+    let result = ensemble.evolve(&config, 0.75, EbN0Db(0.0)).unwrap();
     assert!(
         result.variable_to_check[0][13 * DE_SAMPLE_BLOCK_SIZE..]
             != result.variable_to_check[1][..DE_SAMPLE_BLOCK_SIZE]
@@ -425,8 +436,8 @@ fn rare_erased_channel_has_exact_conditional_and_per_type_errors() {
         known: 0.999,
     };
     let ensemble = degree_one_types(&[(1.0, rare)]).unwrap();
-    let config = DeConfig::nr(100, 1, 0.1, [-1.0, 1.0]);
-    let result = ensemble.evolve(&config, 0.75, 0.0).unwrap();
+    let config = DeConfig::nr(100, 1, 0.1, [EbN0Db(-1.0), EbN0Db(1.0)]);
+    let result = ensemble.evolve(&config, 0.75, EbN0Db(0.0)).unwrap();
     assert_eq!(result.bit_error_probability, 0.5);
     assert_eq!(result.variable_bit_error_probabilities, [0.0005]);
     assert!(!result.reached_target);
@@ -434,7 +445,7 @@ fn rare_erased_channel_has_exact_conditional_and_per_type_errors() {
 
 #[test]
 fn conditional_errors_are_weighted_by_non_known_node_mass() {
-    let config = DeConfig::nr(1024, 1, 0.1, [-1.0, 1.0]);
+    let config = DeConfig::nr(1024, 1, 0.1, [EbN0Db(-1.0), EbN0Db(1.0)]);
     let unknown = ChannelMix {
         gaussian: 0.25,
         erased: 0.75,
@@ -442,7 +453,7 @@ fn conditional_errors_are_weighted_by_non_known_node_mass() {
     };
     let reference = degree_one_types(&[(1.0, unknown)])
         .unwrap()
-        .evolve(&config, 0.75, 0.0)
+        .evolve(&config, 0.75, EbN0Db(0.0))
         .unwrap()
         .bit_error_probability;
 
@@ -455,7 +466,7 @@ fn conditional_errors_are_weighted_by_non_known_node_mass() {
     };
     let result = degree_one_types(&[(1.0, rare), (fraction, ChannelMix::ERASED)])
         .unwrap()
-        .evolve(&config, 0.75, 0.0)
+        .evolve(&config, 0.75, EbN0Db(0.0))
         .unwrap();
     assert_eq!(
         result.variable_bit_error_probabilities,
@@ -486,7 +497,7 @@ fn gaussian_channel_has_natural_log_llr_mean_and_variance() {
     let mut config = config();
     config.sample_count = 16_384;
     config.iteration_cap = 1;
-    let result = ensemble.evolve(&config, 0.75, 0.0).unwrap();
+    let result = ensemble.evolve(&config, 0.75, EbN0Db(0.0)).unwrap();
     let llrs = &result.variable_to_check[0];
     let mean = llrs.iter().sum::<f64>() / llrs.len() as f64;
     let variance = llrs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / llrs.len() as f64;
@@ -498,8 +509,8 @@ fn gaussian_channel_has_natural_log_llr_mean_and_variance() {
 
 #[test]
 fn fixed_configuration_declares_grid_and_precisions() {
-    let dvb = DeConfig::dvb_t2(1024, 50, 1e-4, [0.0, 5.0]);
-    let nr = DeConfig::nr(1024, 50, 1e-4, [0.0, 5.0]);
+    let dvb = DeConfig::dvb_t2(1024, 50, 1e-4, [EbN0Db(0.0), EbN0Db(5.0)]);
+    let nr = DeConfig::nr(1024, 50, 1e-4, [EbN0Db(0.0), EbN0Db(5.0)]);
     assert_eq!(dvb.seed, 3461);
     assert_eq!(dvb.factor_grid.first(), Some(&0.5));
     assert_eq!(dvb.factor_grid.last(), Some(&1.0));
@@ -517,16 +528,16 @@ fn rejects_invalid_inputs_and_unbracketed_searches() {
     let mut config = config();
     config.sample_count = 0;
     assert!(matches!(
-        ensemble.evolve(&config, 0.75, 1.0),
+        ensemble.evolve(&config, 0.75, EbN0Db(1.0)),
         Err(DeError::InvalidConfig(_))
     ));
     config.sample_count = 1024;
     assert!(matches!(
-        ensemble.evolve(&config, 0.0, 1.0),
+        ensemble.evolve(&config, 0.0, EbN0Db(1.0)),
         Err(DeError::InvalidFactor)
     ));
-    assert!(ensemble.evolve(&config, 0.75, f64::NAN).is_err());
-    config.threshold_bracket_db = [8.0, 9.0];
+    assert!(ensemble.evolve(&config, 0.75, EbN0Db(f64::NAN)).is_err());
+    config.threshold_bracket_eb_n0_db = [EbN0Db(8.0), EbN0Db(9.0)];
     assert!(matches!(
         ensemble.threshold(&config, 0.75),
         Err(DeError::UnbracketedThreshold { .. })
@@ -552,12 +563,12 @@ fn rejects_invalid_inputs_and_unbracketed_searches() {
 #[test]
 #[ignore = "slow: population DE of regular (3,6), cap 200, against the 1.212 dB discrete-DE estimate"]
 fn regular_3_6_nms_threshold_matches_discrete_de() {
-    let config = DeConfig::dvb_t2(262_144, 200, 1e-4, [1.0, 1.4]);
+    let config = DeConfig::dvb_t2(262_144, 200, 1e-4, [EbN0Db(1.0), EbN0Db(1.4)]);
     let start = std::time::Instant::now();
     let threshold = regular().threshold(&config, 0.75).unwrap();
     eprintln!(
         "regular (3,6) NMS 0.75: {threshold:?}; elapsed {:?}",
         start.elapsed()
     );
-    assert!((threshold.passing_eb_n0_db - 1.212).abs() <= config.threshold_precision_db);
+    assert!((threshold.passing_eb_n0_db.0 - 1.212).abs() <= config.threshold_precision_db);
 }

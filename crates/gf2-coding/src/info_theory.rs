@@ -6,30 +6,61 @@
 //! The channel primitives take the symbol SNR `Es/N0` in dB. For BPSK
 //! (antipodal amplitude `a`, real noise variance `σ² = N0/2`),
 //! `Es/N0 = a²/(2σ²)`. A code of rate `R` mapped onto a constellation with
-//! `m` bits per symbol carries `Es = m·R·Eb`; [`ebn0_to_esn0`] and
-//! [`esn0_to_ebn0`] are the one place that factor is applied. For BPSK
+//! `m` bits per symbol carries `Es = m·R·Eb`. Use [`EbN0Db::to_es_n0_db`]
+//! or [`EsN0Db::to_eb_n0_db`] to apply that factor in dB. For BPSK,
 //! `m = 1`, so `Es/N0 = R·Eb/N0`.
 //!
 //! Capacities and dispersions are in bits per channel use and bits² per
 //! channel use.
 
-/// Converts Es/N0 (dB) to Eb/N0 (dB): `Eb/N0 = Es/N0 − 10·log10(m·R)`.
-///
-/// # Arguments
-///
-/// - `es_n0_db`: Symbol energy per noise power spectral density, in dB.
-/// - `bits_per_symbol`: Coded bits per constellation symbol `m` (1 for
-///   BPSK, 4 for 16-QAM).
-/// - `code_rate`: Code rate `R` as a fraction (0.5 for rate 1/2).
-pub fn esn0_to_ebn0(es_n0_db: f64, bits_per_symbol: usize, code_rate: f64) -> f64 {
-    es_n0_db - 10.0 * (bits_per_symbol as f64 * code_rate).log10()
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Information-bit energy per noise power spectral density, measured in dB.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[repr(transparent)]
+#[serde(transparent)]
+pub struct EbN0Db(pub f64);
+
+/// Symbol energy per noise power spectral density, measured in dB.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[repr(transparent)]
+#[serde(transparent)]
+pub struct EsN0Db(pub f64);
+
+impl EbN0Db {
+    /// Converts to symbol SNR by adding `10·log10(m·R)` dB.
+    ///
+    /// `bits_per_symbol` is the number of coded bits in one symbol, and
+    /// `code_rate` is the information-to-coded bit ratio in `(0, 1]`.
+    pub fn to_es_n0_db(self, bits_per_symbol: usize, code_rate: f64) -> EsN0Db {
+        EsN0Db(self.0 + snr_offset_db(bits_per_symbol, code_rate))
+    }
 }
 
-/// Converts Eb/N0 (dB) to Es/N0 (dB): `Es/N0 = Eb/N0 + 10·log10(m·R)`.
-///
-/// Arguments as for [`esn0_to_ebn0`].
-pub fn ebn0_to_esn0(eb_n0_db: f64, bits_per_symbol: usize, code_rate: f64) -> f64 {
-    eb_n0_db + 10.0 * (bits_per_symbol as f64 * code_rate).log10()
+impl EsN0Db {
+    /// Converts to information-bit SNR by subtracting `10·log10(m·R)` dB.
+    ///
+    /// Uses the same modulation and code parameters as [`EbN0Db::to_es_n0_db`].
+    pub fn to_eb_n0_db(self, bits_per_symbol: usize, code_rate: f64) -> EbN0Db {
+        EbN0Db(self.0 - snr_offset_db(bits_per_symbol, code_rate))
+    }
+}
+
+impl fmt::Display for EbN0Db {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl fmt::Display for EsN0Db {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+fn snr_offset_db(bits_per_symbol: usize, code_rate: f64) -> f64 {
+    10.0 * (bits_per_symbol as f64 * code_rate).log10()
 }
 
 /// Half-width of the standard-normal integration window, in standard
@@ -45,8 +76,8 @@ const NUM_NODES: usize = 2400;
 ///
 /// With `x = +1` sent and `y = a + z`, `z ~ N(0, 1)`, `a = sqrt(2·Es/N0)`,
 /// the information density is `i = 1 − log2(1 + exp(−2a·y))` bits.
-fn bi_awgn_expectation(es_n0_db: f64, f: impl Fn(f64) -> f64) -> f64 {
-    let es_n0 = 10.0_f64.powf(es_n0_db / 10.0);
+fn bi_awgn_expectation(es_n0_db: EsN0Db, f: impl Fn(f64) -> f64) -> f64 {
+    let es_n0 = 10.0_f64.powf(es_n0_db.0 / 10.0);
     let a = (2.0 * es_n0).sqrt();
     let dz = 2.0 * Z_MAX / NUM_NODES as f64;
     let inv_sqrt_2pi = 1.0 / (2.0 * std::f64::consts::PI).sqrt();
@@ -70,12 +101,12 @@ fn bi_awgn_expectation(es_n0_db: f64, f: impl Fn(f64) -> f64) -> f64 {
 /// `C = E[i]` with `i = 1 − log2(1 + exp(−2a·y))`, `y ~ N(a, 1)`,
 /// `a = sqrt(2·Es/N0)`; this is the BI-AWGN capacity of `@/citation/PPV2010` with
 /// channel SNR `P = 2·Es/N0`. To evaluate at a bit SNR, convert with
-/// [`ebn0_to_esn0`] using `bits_per_symbol = 1` and the code rate.
+/// [`EbN0Db::to_es_n0_db`] using `bits_per_symbol = 1` and the code rate.
 ///
 /// # Complexity
 ///
 /// O(N) in the fixed quadrature node count N.
-pub fn bi_awgn_capacity(es_n0_db: f64) -> f64 {
+pub fn bi_awgn_capacity(es_n0_db: EsN0Db) -> f64 {
     bi_awgn_expectation(es_n0_db, |i| i).clamp(0.0, 1.0)
 }
 
@@ -90,16 +121,16 @@ pub fn bi_awgn_capacity(es_n0_db: f64) -> f64 {
 /// # Complexity
 ///
 /// O(N) in the fixed quadrature node count N.
-pub fn bi_awgn_dispersion(es_n0_db: f64) -> f64 {
+pub fn bi_awgn_dispersion(es_n0_db: EsN0Db) -> f64 {
     let mean = bi_awgn_expectation(es_n0_db, |i| i);
     bi_awgn_expectation(es_n0_db, |i| (i - mean) * (i - mean)).max(0.0)
 }
 
 /// Minimum Eb/N0 (dB) for reliable BPSK transmission at code rate `rate`
 /// over AWGN: the Eb/N0 at which
-/// `bi_awgn_capacity(ebn0_to_esn0(Eb/N0, 1, rate)) = rate`.
+/// `bi_awgn_capacity(eb_n0_db.to_es_n0_db(1, rate)) = rate`.
 ///
-/// Returns `f64::INFINITY` for `rate = 1`, since the BI-AWGN capacity stays
+/// Returns `EbN0Db(f64::INFINITY)` for `rate = 1`, since the BI-AWGN capacity stays
 /// below one bit at every finite SNR. As `rate → 0` the limit approaches
 /// `10·log10(ln 2) ≈ −1.59 dB`.
 ///
@@ -110,13 +141,13 @@ pub fn bi_awgn_dispersion(es_n0_db: f64) -> f64 {
 /// # Complexity
 ///
 /// A fixed number of bisection steps, each one capacity evaluation.
-pub fn shannon_limit(rate: f64) -> f64 {
+pub fn shannon_limit_eb_n0_db(rate: f64) -> EbN0Db {
     assert!(
         rate > 0.0 && rate <= 1.0,
         "rate must be in (0, 1], got {rate}"
     );
     if rate == 1.0 {
-        return f64::INFINITY;
+        return EbN0Db(f64::INFINITY);
     }
 
     // Capacity is strictly increasing in Eb/N0 at fixed rate. The lower end
@@ -127,11 +158,11 @@ pub fn shannon_limit(rate: f64) -> f64 {
     let mut high = 40.0_f64;
     for _ in 0..64 {
         let mid = 0.5 * (low + high);
-        if bi_awgn_capacity(ebn0_to_esn0(mid, 1, rate)) < rate {
+        if bi_awgn_capacity(EbN0Db(mid).to_es_n0_db(1, rate)) < rate {
             low = mid;
         } else {
             high = mid;
         }
     }
-    0.5 * (low + high)
+    EbN0Db(0.5 * (low + high))
 }

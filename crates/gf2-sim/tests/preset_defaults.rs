@@ -1,3 +1,4 @@
+use gf2_sim::EsN0Db;
 use std::error::Error;
 use std::num::NonZeroUsize;
 
@@ -40,8 +41,14 @@ fn assert_sweep_stops_at_error_target_or_frame_cap(results: &SimulationResults) 
     let [noisy, clean] = results.per_point.as_slice() else {
         panic!("expected two sweep points");
     };
-    assert_eq!((noisy.es_n0_db, noisy.frames, noisy.errors), (-8.0, 1, 1));
-    assert_eq!((clean.es_n0_db, clean.frames, clean.errors), (20.0, 3, 0));
+    assert_eq!(
+        (noisy.es_n0_db, noisy.frames, noisy.errors),
+        (EsN0Db(-8.0), 1, 1)
+    );
+    assert_eq!(
+        (clean.es_n0_db, clean.frames, clean.errors),
+        (EsN0Db(20.0), 3, 0)
+    );
 }
 
 fn assert_default_workers_are_deterministic(
@@ -67,8 +74,8 @@ fn dvb_t2_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn E
                 CodeRate::Rate1_2,
                 DvbT2Modulation::Qam16,
             ))
-            .channel(dvb_t2::Channel::awgn(6.0))
-            .esn0_db_points([-8.0, 20.0])
+            .channel(dvb_t2::Channel::awgn(EsN0Db(6.0)))
+            .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
             .target_errors(1)
             .max_frames(3)
             .seed(42)
@@ -87,8 +94,8 @@ fn checkpointed_preset_sweep_stops_at_the_same_boundary() -> Result<(), Box<dyn 
             CodeRate::Rate1_2,
             DvbT2Modulation::Qam16,
         ))
-        .channel(dvb_t2::Channel::awgn(6.0))
-        .esn0_db_points([-8.0, 20.0])
+        .channel(dvb_t2::Channel::awgn(EsN0Db(6.0)))
+        .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
         .target_errors(1)
         .max_frames(3)
         .parallelism(NonZeroUsize::MIN)
@@ -127,8 +134,8 @@ fn nr_5g_sweep_with_default_decoder_demap_and_workers() -> Result<(), Box<dyn Er
             .base_graph(nr_5g::BaseGraph::Bg2)
             .lifting_size(2)
             .rate(nr_5g::Nr5gRate::R1_2)
-            .channel(nr_5g::Channel::awgn(6.0))
-            .esn0_db_points([-8.0, 20.0])
+            .channel(nr_5g::Channel::awgn(EsN0Db(6.0)))
+            .es_n0_points_db([EsN0Db(-8.0), EsN0Db(20.0)])
             .target_errors(1)
             .max_frames(3)
             .seed(42)

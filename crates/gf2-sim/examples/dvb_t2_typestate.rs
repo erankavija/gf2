@@ -18,7 +18,7 @@ use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
 fn main() {
     const FRAMES: usize = 8;
     const SEED: u64 = 0xDE16_0FC5;
-    const ES_N0_DB: f32 = 6.0;
+    const ES_N0_DB: gf2_sim::EsN0Db = gf2_sim::EsN0Db(6.0);
 
     let pipeline = Pipeline::dvb_t2()
         .modcod(Modcod::Normal {

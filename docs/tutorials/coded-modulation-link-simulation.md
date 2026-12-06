@@ -19,12 +19,14 @@ compile time ([`dvb_t2_typestate.rs`](../../crates/gf2-sim/examples/dvb_t2_types
 The binary passes its sweep points and stopping rule to the builder.
 
 ```rust
+use gf2_sim::EsN0Db;
+
 let mut pipeline = Pipeline::dvb_t2()
     .modcod(modcod)
     .decoder(args.decoder)
     .demap(args.demap)
-    .channel(Channel::awgn(channel_es_n0 as f32))
-    .esn0_db_points(esn0_points)
+    .channel(Channel::awgn(EsN0Db(channel_es_n0)))
+    .es_n0_points_db(esn0_points.iter().copied().map(EsN0Db).collect::<Vec<_>>())
     .target_errors(target_errors as u64)
     .max_frames(max_frames as u64)
     .seed(args.seed)
@@ -41,7 +43,7 @@ cfg.tracing_log_path = tracing_log_path;
 
 `modcod` is `Modcod::Normal` with the requested rate and modulation. The preset
 uses the host's available parallelism. Each sweep point derives
-its noise level from its own entry of `esn0_db_points`, in dB Es/N0, so the
+its noise level from its own entry of `es_n0_points_db`, in dB Es/N0, so the
 `Channel::awgn` argument does not fix the sweep. `target_errors` and
 `max_frames` are the per-point frame budget. The sweep simulates
 `heartbeat_every_frames` frames per chunk; after each chunk it writes the

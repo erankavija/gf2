@@ -15,7 +15,7 @@ fn main() {
         use gf2_coding::simulation::{
             BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationRunner,
         };
-        use gf2_coding::Llr;
+        use gf2_coding::{EbN0Db, Llr};
         use gf2_core::BitVec;
         use std::path::PathBuf;
         use std::time::Duration;
@@ -29,7 +29,7 @@ fn main() {
             fn transmit_and_demodulate<R: rand::Rng>(
                 &self,
                 bits: &BitVec,
-                eb_n0_db: f64,
+                eb_n0_db: EbN0Db,
                 rate: f64,
                 rng: &mut R,
             ) -> Vec<Llr> {
@@ -63,7 +63,7 @@ fn main() {
         };
 
         let config = SimulationConfig {
-            eb_n0_range_db: vec![0.0], // low SNR -> fast frame errors
+            eb_n0_points_db: vec![EbN0Db(0.0)], // low SNR -> fast frame errors
             min_errors: 10,
             max_frames: 1000,
             max_decoder_iterations: 50,

@@ -10,6 +10,7 @@
 
 mod common;
 
+use gf2_sim::EsN0Db;
 use std::num::NonZeroUsize;
 
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
@@ -55,7 +56,7 @@ fn build_preset(rate: CodeRate, modulation: DvbT2Modulation, es_n0_db: f32) -> P
         .modcod(Modcod::Normal { rate, modulation })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(es_n0_db))
+        .channel(Channel::awgn(EsN0Db(f64::from(es_n0_db))))
         .seed(SEED)
         .parallelism(NonZeroUsize::new(PARALLELISM).expect("24 is non-zero"))
         .build()
@@ -69,7 +70,7 @@ fn build_graph(rate: CodeRate, modulation: DvbT2Modulation, es_n0_db: f32) -> Pi
         decoder_config(),
         DemapMethod::ExactLogMap,
         es_n0_db,
-        es_n0_db_to_n0(es_n0_db),
+        es_n0_db_to_n0(EsN0Db(f64::from(es_n0_db))),
         SEED,
         NonZeroUsize::new(PARALLELISM).expect("24 is non-zero"),
     )
@@ -263,7 +264,7 @@ fn build_nr_preset(point: NrPoint, workers: usize) -> Pipeline {
         .rate(Nr5gRate::R1_2)
         .decoder(Nr5gDecoderConfig::normalized_min_sum(NR_MAX_ITERATIONS))
         .demap(point.modulation, DemapMethod::ExactLogMap)
-        .channel(nr_5g::Channel::awgn(point.es_n0_db))
+        .channel(nr_5g::Channel::awgn(EsN0Db(f64::from(point.es_n0_db))))
         .seed(SEED)
         .parallelism(NonZeroUsize::new(workers).expect("worker count is non-zero"))
         .build()
@@ -281,7 +282,7 @@ fn build_nr_graph(point: NrPoint, workers: usize) -> Pipeline {
         NR_MAX_ITERATIONS,
         DemapMethod::ExactLogMap,
         point.es_n0_db,
-        es_n0_db_to_n0(point.es_n0_db),
+        es_n0_db_to_n0(EsN0Db(f64::from(point.es_n0_db))),
         SEED,
         NonZeroUsize::new(workers).expect("worker count is non-zero"),
     )

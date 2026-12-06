@@ -342,7 +342,7 @@ fn nr_chain_is_worker_and_route_invariant() {
             4,
             DemapMethod::ExactLogMap,
             es_n0_db,
-            es_n0_db_to_n0(es_n0_db),
+            es_n0_db_to_n0(gf2_sim::EsN0Db(f64::from(es_n0_db))),
             SEED,
             workers(count),
             |code| {
@@ -427,7 +427,7 @@ fn assert_sweep_invariant(target: BatchRoute) {
             config,
             DemapMethod::ExactLogMap,
             es_n0_db,
-            es_n0_db_to_n0(es_n0_db),
+            es_n0_db_to_n0(gf2_sim::EsN0Db(f64::from(es_n0_db))),
             SEED,
             workers(count),
             |codec| {

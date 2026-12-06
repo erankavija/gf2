@@ -10,6 +10,7 @@ use crate::modem::{
     ReferenceMapper, ReferenceSoftDemapper,
 };
 use crate::traits::{BlockEncoder, DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use crate::EbN0Db;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -77,7 +78,7 @@ fn is_interrupted() -> bool {
 }
 
 #[cfg(feature = "sim-observability")]
-fn is_interrupted_at_admission(eb_n0_db: f64) -> bool {
+fn is_interrupted_at_admission(eb_n0_db: EbN0Db) -> bool {
     use std::io::Write;
 
     let Some(log) = POINT_ADMISSION_LOG.get() else {
@@ -104,7 +105,7 @@ fn stop_at_point_boundary(interrupted: bool) {
 #[derive(Debug)]
 struct SnrCheckpoint {
     snr_index: usize,
-    eb_n0_db: f64,
+    eb_n0_db: EbN0Db,
     frames_completed: usize,
     errors_accumulated: usize,
     total_iterations: usize,
@@ -125,7 +126,7 @@ struct SnrCheckpoint {
 
 #[cfg(feature = "sim-observability")]
 impl SnrCheckpoint {
-    fn result(&self, eb_n0_db: f64) -> SimulationResult {
+    fn result(&self, eb_n0_db: EbN0Db) -> SimulationResult {
         SimulationResult::from_coded_counts(
             eb_n0_db,
             self.total_bits,
@@ -191,7 +192,7 @@ impl SnrCheckpoint {
 
         Some(Self {
             snr_index: extract(s, "snr_index")?.parse().ok()?,
-            eb_n0_db: extract(s, "eb_n0_db")?.parse().ok()?,
+            eb_n0_db: EbN0Db(extract(s, "eb_n0_db")?.parse().ok()?),
             frames_completed: extract(s, "frames_completed")?.parse().ok()?,
             errors_accumulated: extract(s, "errors_accumulated")?.parse().ok()?,
             total_iterations: extract(s, "total_iterations")?.parse().ok()?,
@@ -214,9 +215,9 @@ impl SnrCheckpoint {
 #[cfg(feature = "sim-observability")]
 fn compute_config_hash(config: &SimulationConfig, seed: Option<u64>) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(&(config.eb_n0_range_db.len() as u64).to_le_bytes());
-    for &v in &config.eb_n0_range_db {
-        hasher.update(&v.to_le_bytes());
+    hasher.update(&(config.eb_n0_points_db.len() as u64).to_le_bytes());
+    for &v in &config.eb_n0_points_db {
+        hasher.update(&v.0.to_le_bytes());
     }
     hasher.update(&(config.min_errors as u64).to_le_bytes());
     hasher.update(&(config.max_frames as u64).to_le_bytes());
@@ -448,7 +449,7 @@ pub trait ChannelModel {
     fn transmit_and_demodulate<R: Rng>(
         &self,
         bits: &BitVec,
-        eb_n0_db: f64,
+        eb_n0_db: EbN0Db,
         rate: f64,
         rng: &mut R,
     ) -> Vec<Llr>;
@@ -499,7 +500,7 @@ impl ChannelModel for BpskAwgnChannel {
     fn transmit_and_demodulate<R: Rng>(
         &self,
         bits: &BitVec,
-        eb_n0_db: f64,
+        eb_n0_db: EbN0Db,
         rate: f64,
         rng: &mut R,
     ) -> Vec<Llr> {
@@ -538,7 +539,7 @@ impl ChannelModel for BpskAwgnChannel {
 #[derive(Debug, Clone)]
 pub struct SimulationConfig {
     /// Range of Eb/N0 values to simulate (in dB).
-    pub eb_n0_range_db: Vec<f64>,
+    pub eb_n0_points_db: Vec<EbN0Db>,
 
     /// Minimum number of block errors to collect before stopping at each SNR point.
     pub min_errors: usize,
@@ -616,7 +617,7 @@ impl SimulationConfig {
     /// The uncoded runners draw from the caller's RNG and ignore the seed.
     pub fn quick_test() -> Self {
         SimulationConfig {
-            eb_n0_range_db: vec![0.0, 3.0, 6.0],
+            eb_n0_points_db: vec![EbN0Db(0.0), EbN0Db(3.0), EbN0Db(6.0)],
             min_errors: 100,
             max_frames: 100_000,
             max_decoder_iterations: 50,
@@ -631,7 +632,7 @@ impl SimulationConfig {
     /// A dense sweep with tight stopping criteria for BER curves.
     pub fn high_precision() -> Self {
         SimulationConfig {
-            eb_n0_range_db: (0..=10).map(|i| i as f64).collect(),
+            eb_n0_points_db: (0..=10).map(|i| EbN0Db(i as f64)).collect(),
             min_errors: 1000,
             max_frames: 10_000_000,
             max_decoder_iterations: 100,
@@ -657,7 +658,7 @@ impl SimulationConfig {
 #[derive(Debug, Clone)]
 pub struct SimulationResult {
     /// Eb/N0 in dB for this operating point.
-    pub eb_n0_db: f64,
+    pub eb_n0_db: EbN0Db,
 
     /// Bit error rate (bit errors / total decoded bits).
     pub ber: f64,
@@ -692,7 +693,7 @@ impl SimulationResult {
     /// coded SNR point. `num_bits` counts message bits. An empty population
     /// has zero error rate and no decoder average.
     pub fn from_coded_counts(
-        eb_n0_db: f64,
+        eb_n0_db: EbN0Db,
         num_bits: usize,
         num_bit_errors: usize,
         num_frames: usize,
@@ -752,7 +753,7 @@ impl SimulationResult {
         if fields.len() < 7 {
             return None;
         }
-        let eb_n0_db = fields[0].parse::<f64>().ok()?;
+        let eb_n0_db = EbN0Db(fields[0].parse().ok()?);
         let ber = fields[1].parse::<f64>().ok()?;
         let bler = fields[2].parse::<f64>().ok()?;
         let num_bits = fields[3].parse::<usize>().ok()?;
@@ -832,7 +833,7 @@ impl SimulationResult {
 /// Per-SNR-point results of a sweep, with CSV and JSON export.
 #[derive(Clone)]
 pub struct SimulationResults {
-    /// One result per SNR point, in the order of [`SimulationConfig::eb_n0_range_db`].
+    /// One result per SNR point, in the order of [`SimulationConfig::eb_n0_points_db`].
     pub points: Vec<SimulationResult>,
 }
 
@@ -945,8 +946,8 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
         None
     };
 
-    let mut results = Vec::with_capacity(config.eb_n0_range_db.len());
-    for (snr_idx, &eb_n0_db) in config.eb_n0_range_db.iter().enumerate() {
+    let mut results = Vec::with_capacity(config.eb_n0_points_db.len());
+    for (snr_idx, &eb_n0_db) in config.eb_n0_points_db.iter().enumerate() {
         #[cfg(feature = "sim-observability")]
         let ckpt_resume: Option<SnrCheckpoint> = config
             .checkpoint_dir
@@ -979,8 +980,8 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
         #[cfg(feature = "sim-observability")]
         let _snr_guard = tracing::info_span!(
             "snr_point",
-            eb_n0_db = eb_n0_db,
-            es_n0_db = eb_n0_db, // uncoded: rate=1, so es_n0_db == eb_n0_db
+            eb_n0_db = eb_n0_db.0,
+            es_n0_db = eb_n0_db.0, // Uncoded BPSK has one information bit per symbol.
             frames_target = config.max_frames,
             errors_target = config.min_errors,
         )
@@ -1040,7 +1041,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
             name: "snr_completed",
             event_type = "snr_completed",
             snr_index = snr_idx,
-            eb_n0_db = eb_n0_db,
+            eb_n0_db = eb_n0_db.0,
             fer = 0.0_f64, // uncoded: no frame errors concept
             ber = ber,
             mean_iters = Option::<f64>::None,
@@ -1076,7 +1077,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
                 name: "campaign_interrupted",
                 event_type = "campaign_interrupted",
                 last_snr_index = snr_idx,
-                last_eb_n0_db = eb_n0_db,
+                last_eb_n0_db = eb_n0_db.0,
             );
             std::process::exit(1);
         }
@@ -1135,7 +1136,7 @@ impl SimulationRunner {
     /// As [`SimulationConfig::checkpoint_dir`], or if the output cannot be written.
     pub fn run_points(
         config: &SimulationConfig,
-        mut simulate: impl FnMut(usize, f64, u64) -> SimulationResult,
+        mut simulate: impl FnMut(usize, EbN0Db, u64) -> SimulationResult,
     ) -> SimulationResults {
         let base_seed = config.base_seed();
         let csv = config.csv_path();
@@ -1158,8 +1159,8 @@ impl SimulationRunner {
         let _tracing_guard = setup_tracing_guard(config);
         #[cfg(feature = "sim-observability")]
         let _campaign_guard = start_campaign(&hash, Some(base_seed));
-        let mut points = Vec::with_capacity(config.eb_n0_range_db.len());
-        for (index, &db) in config.eb_n0_range_db.iter().enumerate() {
+        let mut points = Vec::with_capacity(config.eb_n0_points_db.len());
+        for (index, &db) in config.eb_n0_points_db.iter().enumerate() {
             #[cfg(feature = "sim-observability")]
             {
                 stop_at_point_boundary(is_interrupted_at_admission(db));
@@ -1215,7 +1216,7 @@ impl SimulationRunner {
     /// skipped on resume, and SIGINT exits the process at the next
     /// SNR boundary.
     ///
-    /// Returns one [`SimulationResult`] per entry of `config.eb_n0_range_db`
+    /// Returns one [`SimulationResult`] per entry of `config.eb_n0_points_db`
     /// with `num_bits` and `num_bit_errors` populated; the frame counts stay 0.
     ///
     /// # Panics
@@ -1237,7 +1238,7 @@ impl SimulationRunner {
     /// analysis capture: when `capture` is `Some`, each post-demap
     /// `(llrs, truth_bits)` batch is forwarded to it before errors are counted.
     ///
-    /// One capture accumulates over every entry of `config.eb_n0_range_db`;
+    /// One capture accumulates over every entry of `config.eb_n0_points_db`;
     /// for per-SNR statistics run one SNR point per call with a fresh
     /// [`crate::modem::analysis::PerBitLlrStats`].
     ///
@@ -1259,7 +1260,7 @@ impl SimulationRunner {
     /// use rand::{rngs::StdRng, SeedableRng};
     ///
     /// let mut config = SimulationConfig::quick_test();
-    /// config.eb_n0_range_db = vec![6.0];
+    /// config.eb_n0_points_db = vec![gf2_coding::EbN0Db(6.0)];
     /// config.min_errors = 1;
     /// config.max_frames = 2_000;
     /// let channel = BpskAwgnChannel;
@@ -1349,7 +1350,7 @@ fn point_completed(errors: usize, frames: usize, min_errors: usize, max_frames: 
 
 /// Accumulator for per-SNR-point statistics during simulation.
 struct SnrAccumulator {
-    eb_n0_db: f64,
+    eb_n0_db: EbN0Db,
     total_bit_errors: usize,
     total_bits: usize,
     total_frame_errors: usize,
@@ -1365,7 +1366,7 @@ struct SnrAccumulator {
 }
 
 impl SnrAccumulator {
-    fn new(eb_n0_db: f64, k: usize) -> Self {
+    fn new(eb_n0_db: EbN0Db, k: usize) -> Self {
         let now = Instant::now();
         Self {
             eb_n0_db,
@@ -1626,7 +1627,7 @@ pub fn count_bit_errors(original: &BitVec, decoded: &BitVec) -> usize {
 
 /// Parameters of one SNR point shared by the simulation entry points.
 struct SnrPointContext<'a> {
-    eb_n0_db: f64,
+    eb_n0_db: EbN0Db,
     rate: f64,
     config: &'a SimulationConfig,
     cached: Option<&'a SimulationResult>,
@@ -1827,9 +1828,9 @@ where
     #[cfg(feature = "sim-observability")]
     clear_interrupt();
     let mut rng = StdRng::seed_from_u64(base_seed);
-    let mut points = Vec::with_capacity(config.eb_n0_range_db.len());
+    let mut points = Vec::with_capacity(config.eb_n0_points_db.len());
 
-    for (point_idx, &eb_n0_db) in config.eb_n0_range_db.iter().enumerate() {
+    for (point_idx, &eb_n0_db) in config.eb_n0_points_db.iter().enumerate() {
         #[cfg(feature = "sim-observability")]
         if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
             stop_at_point_boundary(is_interrupted_at_admission(eb_n0_db));
@@ -1854,11 +1855,11 @@ where
         // The per-SNR span gives heartbeat and snr_completed events their SNR fields.
         #[cfg(feature = "sim-observability")]
         let _snr_span_guard = {
-            let es_n0_db = crate::info_theory::ebn0_to_esn0(eb_n0_db, 1, k as f64 / n as f64);
+            let es_n0_db = eb_n0_db.to_es_n0_db(1, k as f64 / n as f64);
             tracing::info_span!(
                 "snr_point",
-                eb_n0_db = eb_n0_db,
-                es_n0_db = es_n0_db,
+                eb_n0_db = eb_n0_db.0,
+                es_n0_db = es_n0_db.0,
                 frames_target = config.max_frames,
                 errors_target = config.min_errors,
             )
@@ -1956,7 +1957,7 @@ fn simulate_single_point_observable<E, C, F>(
     encoder: &E,
     channel: &C,
     rng: &mut ChaCha20Rng,
-    eb_n0_db: f64,
+    eb_n0_db: EbN0Db,
     rate: f64,
     config: &SimulationConfig,
     cached: Option<&SimulationResult>,
@@ -2022,7 +2023,7 @@ where
                         name: "interrupt_checkpoint_flushed",
                         event_type = "interrupt_checkpoint_flushed",
                         snr_index,
-                        eb_n0_db,
+                        eb_n0_db = eb_n0_db.0,
                         frames_completed = acc.total_frames,
                     );
                 }
@@ -2052,7 +2053,7 @@ where
                     name: "heartbeat",
                     event_type = "heartbeat",
                     snr_index = snr_index,
-                    eb_n0_db = eb_n0_db,
+                    eb_n0_db = eb_n0_db.0,
                     frames_completed = acc.total_frames,
                     errors_so_far = acc.total_frame_errors,
                     elapsed_seconds = elapsed_s,
@@ -2117,7 +2118,7 @@ where
         name: "snr_completed",
         event_type = "snr_completed",
         snr_index = snr_index,
-        eb_n0_db = eb_n0_db,
+        eb_n0_db = eb_n0_db.0,
         fer = sim_result.bler,
         ber = sim_result.ber,
         mean_iters = sim_result.avg_iterations,
@@ -2180,7 +2181,7 @@ impl SimulationRunner {
     /// let decoder = GeneratorMatrixOsdDecoder::new(code.clone(), OsdConfig::new(1));
     /// let channel = BpskAwgnChannel;
     /// let mut config = SimulationConfig::quick_test();
-    /// config.eb_n0_range_db = vec![6.0];
+    /// config.eb_n0_points_db = vec![gf2_coding::EbN0Db(6.0)];
     /// config.max_frames = 50;
     /// let results = SimulationRunner::run_coded(&code, &decoder, &channel, &config);
     /// assert_eq!(results.points.len(), 1);
@@ -2248,7 +2249,7 @@ impl SimulationRunner {
     /// SIGINT, workers that have not started skip their point and
     /// the process exits non-zero once the running ones finish.
     ///
-    /// Results are in the order of `config.eb_n0_range_db`.
+    /// Results are in the order of `config.eb_n0_points_db`.
     ///
     /// # Panics
     ///
@@ -2293,7 +2294,7 @@ impl SimulationRunner {
         });
 
         let max_iter = config.max_decoder_iterations;
-        let total_points = config.eb_n0_range_db.len();
+        let total_points = config.eb_n0_points_db.len();
 
         let csv_output = config.csv_path().map(Path::to_owned);
         let progress_path = config.output_path.as_ref().map(|p| progress_path_for(p));
@@ -2301,7 +2302,7 @@ impl SimulationRunner {
 
         let mut collector = ParallelResultCollector::new(total_points, csv_output, progress_path);
         let mut pending_points = Vec::new();
-        for (idx, &db) in config.eb_n0_range_db.iter().enumerate() {
+        for (idx, &db) in config.eb_n0_points_db.iter().enumerate() {
             #[cfg(feature = "sim-observability")]
             if let Some(point) = completed_checkpoint(config, &config_hash, idx) {
                 collector.record_resumed_point(idx, point);
@@ -2317,7 +2318,7 @@ impl SimulationRunner {
         }
         let collector = Mutex::new(collector);
 
-        let simulate_and_record = |(idx, eb_n0_db): (usize, f64)| {
+        let simulate_and_record = |(idx, eb_n0_db): (usize, EbN0Db)| {
             // Workers that have not started skip their point; the flag is
             // checked again after all workers return.
             #[cfg(feature = "sim-observability")]
@@ -2333,8 +2334,8 @@ impl SimulationRunner {
             #[cfg(feature = "sim-observability")]
             let _snr_guard = tracing::info_span!(
                 "snr_point",
-                eb_n0_db = eb_n0_db,
-                es_n0_db = crate::info_theory::ebn0_to_esn0(eb_n0_db, 1, k as f64 / n as f64),
+                eb_n0_db = eb_n0_db.0,
+                es_n0_db = eb_n0_db.to_es_n0_db(1, k as f64 / n as f64).0,
                 frames_target = config.max_frames,
                 errors_target = config.min_errors,
             )
@@ -2369,7 +2370,7 @@ impl SimulationRunner {
                 name: "snr_completed",
                 event_type = "snr_completed",
                 snr_index = idx,
-                eb_n0_db = eb_n0_db,
+                eb_n0_db = eb_n0_db.0,
                 fer = result.bler,
                 ber = result.ber,
                 mean_iters = result.avg_iterations,
@@ -2459,7 +2460,7 @@ mod tests {
     fn test_simulation_config_high_precision() {
         let config = SimulationConfig::high_precision();
         assert_eq!(config.min_errors, 1000);
-        assert_eq!(config.eb_n0_range_db.len(), 11);
+        assert_eq!(config.eb_n0_points_db.len(), 11);
         assert_eq!(config.max_decoder_iterations, 100);
     }
 
@@ -2467,7 +2468,7 @@ mod tests {
     #[ignore = "sim: BER at 10 dB, 10 000 frames"]
     fn test_uncoded_ber_simulation() {
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![10.0];
+        config.eb_n0_points_db = vec![EbN0Db(10.0)];
         config.min_errors = 10;
         config.max_frames = 10_000;
 
@@ -2483,7 +2484,7 @@ mod tests {
     #[ignore = "sim: BER monotonicity, 2 SNR points, 50 errors each"]
     fn test_ber_decreases_with_snr() {
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![0.0, 6.0];
+        config.eb_n0_points_db = vec![EbN0Db(0.0), EbN0Db(6.0)];
         config.min_errors = 50;
 
         let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
@@ -2502,7 +2503,7 @@ mod tests {
     fn test_csv_export() {
         let results = SimulationResults {
             points: vec![SimulationResult {
-                eb_n0_db: 3.0,
+                eb_n0_db: EbN0Db(3.0),
                 ber: 0.01,
                 bler: 0.05,
                 avg_iterations: Some(12.5),
@@ -2524,7 +2525,7 @@ mod tests {
     #[test]
     fn test_json_export_field_values() {
         let result = SimulationResult {
-            eb_n0_db: 3.0,
+            eb_n0_db: EbN0Db(3.0),
             ber: 0.01,
             bler: 0.05,
             avg_iterations: Some(12.5),
@@ -2579,7 +2580,7 @@ mod tests {
         let results = SimulationResults {
             points: vec![
                 SimulationResult {
-                    eb_n0_db: 1.0,
+                    eb_n0_db: EbN0Db(1.0),
                     ber: 0.1,
                     bler: 0.5,
                     avg_iterations: None,
@@ -2590,7 +2591,7 @@ mod tests {
                     num_frame_errors: 5,
                 },
                 SimulationResult {
-                    eb_n0_db: 2.0,
+                    eb_n0_db: EbN0Db(2.0),
                     ber: 0.05,
                     bler: 0.3,
                     avg_iterations: None,
@@ -2619,7 +2620,7 @@ mod tests {
     #[test]
     fn test_simulation_result_complete() {
         let result = SimulationResult {
-            eb_n0_db: 3.0,
+            eb_n0_db: EbN0Db(3.0),
             ber: 0.01,
             bler: 0.05,
             avg_iterations: None,
@@ -2669,7 +2670,7 @@ mod tests {
 
         let results = SimulationResults {
             points: vec![SimulationResult {
-                eb_n0_db: 5.0,
+                eb_n0_db: EbN0Db(5.0),
                 ber: 0.001,
                 bler: 0.01,
                 avg_iterations: Some(8.0),
@@ -2695,7 +2696,7 @@ mod tests {
 
         let results = SimulationResults {
             points: vec![SimulationResult {
-                eb_n0_db: 5.0,
+                eb_n0_db: EbN0Db(5.0),
                 ber: 0.001,
                 bler: 0.01,
                 avg_iterations: None,
@@ -2845,7 +2846,7 @@ mod tests {
     #[test]
     fn coded_sweeps_compare_full_codewords() {
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![0.0, 1.0];
+        config.eb_n0_points_db = vec![EbN0Db(0.0), EbN0Db(1.0)];
         config.max_frames = 5;
         config.min_errors = 5;
         config.rng_seed = Some(42);
@@ -2898,7 +2899,7 @@ mod tests {
             flip_positions: vec![],
         };
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![0.0];
+        config.eb_n0_points_db = vec![EbN0Db(0.0)];
         config.max_frames = 16;
         config.min_errors = 16;
         config.rng_seed = Some(42);
@@ -2914,7 +2915,7 @@ mod tests {
     fn codeword_decoder_checkpoint_resumes_message_counts() {
         let directory = tempfile::tempdir().unwrap();
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![0.0];
+        config.eb_n0_points_db = vec![EbN0Db(0.0)];
         config.max_frames = 4;
         config.min_errors = 4;
         config.rng_seed = Some(42);
@@ -2936,7 +2937,7 @@ mod tests {
         let decoder = MockSoftDecoder;
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![10.0];
+        config.eb_n0_points_db = vec![EbN0Db(10.0)];
         config.min_errors = 5;
         config.max_frames = 1000;
 
@@ -2953,7 +2954,7 @@ mod tests {
         let mut decoder = MockIterativeDecoder { last_iterations: 0 };
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![10.0];
+        config.eb_n0_points_db = vec![EbN0Db(10.0)];
         config.min_errors = 5;
         config.max_frames = 1000;
 
@@ -2970,7 +2971,7 @@ mod tests {
         let encoder = MockEncoder;
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![8.0, 10.0];
+        config.eb_n0_points_db = vec![EbN0Db(8.0), EbN0Db(10.0)];
         config.min_errors = 5;
         config.max_frames = 1000;
         config.rng_seed = Some(42);
@@ -2993,7 +2994,7 @@ mod tests {
         fn transmit_and_demodulate<R: Rng>(
             &self,
             bits: &BitVec,
-            eb_n0_db: f64,
+            eb_n0_db: EbN0Db,
             rate: f64,
             rng: &mut R,
         ) -> Vec<Llr> {
@@ -3010,7 +3011,7 @@ mod tests {
         let probe = |seed| {
             let channel = RngProbeChannel(Mutex::new(Vec::new()));
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![0.0];
+            config.eb_n0_points_db = vec![EbN0Db(0.0)];
             config.max_frames = 1;
             config.rng_seed = seed;
             SimulationRunner::run_coded_iterative_parallel(
@@ -3040,7 +3041,7 @@ mod tests {
         let decoder = MockSoftDecoder;
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![10.0];
+        config.eb_n0_points_db = vec![EbN0Db(10.0)];
         config.min_errors = 5;
         config.max_frames = 500;
         config.output_path = Some(path.clone());
@@ -3062,7 +3063,7 @@ mod tests {
         let mut decoder = MockIterativeDecoder { last_iterations: 0 };
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![10.0];
+        config.eb_n0_points_db = vec![EbN0Db(10.0)];
         config.min_errors = 5;
         config.max_frames = 500;
         config.output_path = Some(path.clone());
@@ -3084,7 +3085,7 @@ mod tests {
         let encoder = MockEncoder;
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![10.0];
+        config.eb_n0_points_db = vec![EbN0Db(10.0)];
         config.min_errors = 5;
         config.max_frames = 500;
         config.output_path = Some(path.clone());
@@ -3111,7 +3112,7 @@ mod tests {
         fn transmit_and_demodulate<R: Rng>(
             &self,
             bits: &BitVec,
-            _eb_n0_db: f64,
+            _eb_n0_db: EbN0Db,
             _rate: f64,
             _rng: &mut R,
         ) -> Vec<Llr> {
@@ -3138,7 +3139,7 @@ mod tests {
             flip_positions: vec![0, 1],
         };
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![5.0]; // value doesn't matter for deterministic channel
+        config.eb_n0_points_db = vec![EbN0Db(5.0)]; // value doesn't matter for deterministic channel
         config.min_errors = 10;
         config.max_frames = 10;
         config.rng_seed = Some(12345);
@@ -3181,7 +3182,7 @@ mod tests {
             flip_positions: vec![],
         };
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![5.0];
+        config.eb_n0_points_db = vec![EbN0Db(5.0)];
         config.min_errors = 10;
         config.max_frames = 20;
         config.rng_seed = Some(42);
@@ -3207,7 +3208,7 @@ mod tests {
             flip_positions: vec![0, 1],
         };
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![5.0];
+        config.eb_n0_points_db = vec![EbN0Db(5.0)];
         config.min_errors = 5;
         config.max_frames = 1000;
         config.rng_seed = Some(1);
@@ -3231,7 +3232,7 @@ mod tests {
         let encoder = MockEncoder;
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![3.0];
+        config.eb_n0_points_db = vec![EbN0Db(3.0)];
         config.min_errors = 20;
         config.max_frames = 2000;
         config.rng_seed = Some(42);
@@ -3283,7 +3284,7 @@ mod tests {
             flip_positions: vec![],
         };
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![5.0];
+        config.eb_n0_points_db = vec![EbN0Db(5.0)];
         config.min_errors = 1;
         config.max_frames = 5;
         config.rng_seed = Some(1);
@@ -3309,13 +3310,13 @@ mod tests {
         let channel = BpskAwgnChannel;
         let bits = BitVec::from_bytes_le(&[0b10110001]);
         let mut rng = StdRng::seed_from_u64(42);
-        let llrs = channel.transmit_and_demodulate(&bits, 10.0, 0.5, &mut rng);
+        let llrs = channel.transmit_and_demodulate(&bits, EbN0Db(10.0), 0.5, &mut rng);
         assert_eq!(llrs.len(), bits.len());
     }
 
     #[test]
     fn test_snr_accumulator_basic() {
-        let mut acc = SnrAccumulator::new(3.0, 10);
+        let mut acc = SnrAccumulator::new(EbN0Db(3.0), 10);
         acc.record_frame(2, 5, None);
         acc.record_frame(0, 3, None);
         acc.record_frame(1, 7, Some(100));
@@ -3380,7 +3381,7 @@ mod tests {
         let mut decoder = MockIterativeDecoder { last_iterations: 0 };
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![8.0, 10.0];
+        config.eb_n0_points_db = vec![EbN0Db(8.0), EbN0Db(10.0)];
         config.min_errors = 5;
         config.max_frames = 1000;
         config.rng_seed = Some(42);
@@ -3403,7 +3404,7 @@ mod tests {
         let path = dir.join("resume.csv");
 
         let pre_result = SimulationResult {
-            eb_n0_db: 8.0,
+            eb_n0_db: EbN0Db(8.0),
             ber: 0.01,
             bler: 0.05,
             avg_iterations: Some(3.0),
@@ -3420,7 +3421,7 @@ mod tests {
         let mut decoder = MockIterativeDecoder { last_iterations: 0 };
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![8.0, 10.0];
+        config.eb_n0_points_db = vec![EbN0Db(8.0), EbN0Db(10.0)];
         config.min_errors = 5; // pre_result has 50 >= 5, so 8.0 dB should be skipped
         config.max_frames = 1000;
         config.rng_seed = Some(42);
@@ -3431,9 +3432,9 @@ mod tests {
 
         assert_eq!(results.points.len(), 2);
         assert_eq!(results.points[0].num_frame_errors, 50);
-        assert!((results.points[0].eb_n0_db - 8.0).abs() < 1e-10);
+        assert!((results.points[0].eb_n0_db.0 - 8.0).abs() < 1e-10);
         assert!(results.points[1].num_frames > 0);
-        assert!((results.points[1].eb_n0_db - 10.0).abs() < 1e-10);
+        assert!((results.points[1].eb_n0_db.0 - 10.0).abs() < 1e-10);
     }
 
     #[test]
@@ -3441,7 +3442,7 @@ mod tests {
         let encoder = MockEncoder;
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![6.0];
+        config.eb_n0_points_db = vec![EbN0Db(6.0)];
         config.min_errors = 5;
         config.max_frames = 500;
         config.rng_seed = Some(42);
@@ -3485,7 +3486,7 @@ mod tests {
     #[test]
     fn test_from_csv_row_roundtrip() {
         let result = SimulationResult {
-            eb_n0_db: 3.5,
+            eb_n0_db: EbN0Db(3.5),
             ber: 0.0123,
             bler: 0.0567,
             avg_iterations: Some(12.5),
@@ -3499,7 +3500,7 @@ mod tests {
         let row = result.to_csv_row();
         let parsed = SimulationResult::from_csv_row(&row).unwrap();
 
-        assert!((parsed.eb_n0_db - result.eb_n0_db).abs() < 1e-10);
+        assert!((parsed.eb_n0_db.0 - result.eb_n0_db.0).abs() < 1e-10);
         assert!((parsed.ber - result.ber).abs() < 1e-10);
         assert!((parsed.bler - result.bler).abs() < 1e-10);
         assert_eq!(parsed.num_bits, result.num_bits);
@@ -3516,7 +3517,7 @@ mod tests {
     #[test]
     fn test_from_csv_row_no_optional_fields() {
         let result = SimulationResult {
-            eb_n0_db: 1.0,
+            eb_n0_db: EbN0Db(1.0),
             ber: 0.1,
             bler: 0.5,
             avg_iterations: None,
@@ -3565,7 +3566,7 @@ mod tests {
             flip_positions: vec![0, 1],
         };
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![5.0];
+        config.eb_n0_points_db = vec![EbN0Db(5.0)];
         config.min_errors = 5;
         config.max_frames = 500;
         config.rng_seed = Some(42);
@@ -3577,12 +3578,12 @@ mod tests {
         let n = encoder.n();
         let rate = k as f64 / n as f64;
         let mut rng = StdRng::seed_from_u64(config.base_seed());
-        let mut acc = SnrAccumulator::new(5.0, k);
+        let mut acc = SnrAccumulator::new(EbN0Db(5.0), k);
 
         while !acc.should_stop(config.min_errors, config.max_frames) {
             let message = BitVec::random(k, &mut rng);
             let codeword = encoder.encode(&message);
-            let llrs = channel.transmit_and_demodulate(&codeword, 5.0, rate, &mut rng);
+            let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(5.0), rate, &mut rng);
             let decoded_bits = {
                 let mut result = BitVec::with_capacity(2);
                 for pair in 0..2 {
@@ -3597,7 +3598,7 @@ mod tests {
 
         acc.write_progress_entry(&jsonl_path);
         let sim_result = acc.into_result();
-        let mut acc2 = SnrAccumulator::new(5.0, k);
+        let mut acc2 = SnrAccumulator::new(EbN0Db(5.0), k);
         acc2.write_point_complete_entry(&jsonl_path, &sim_result);
 
         assert!(jsonl_path.exists(), "JSONL progress file must exist");
@@ -3711,7 +3712,7 @@ mod tests {
         let encoder = MockEncoder;
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![6.0, 8.0, 10.0];
+        config.eb_n0_points_db = vec![EbN0Db(6.0), EbN0Db(8.0), EbN0Db(10.0)];
         config.min_errors = 5;
         config.max_frames = 1000;
         config.rng_seed = Some(77);
@@ -3766,15 +3767,15 @@ mod tests {
         }
 
         assert!(
-            (results.points[0].eb_n0_db - 6.0).abs() < 1e-10,
+            (results.points[0].eb_n0_db.0 - 6.0).abs() < 1e-10,
             "First point must be 6.0 dB"
         );
         assert!(
-            (results.points[1].eb_n0_db - 8.0).abs() < 1e-10,
+            (results.points[1].eb_n0_db.0 - 8.0).abs() < 1e-10,
             "Second point must be 8.0 dB"
         );
         assert!(
-            (results.points[2].eb_n0_db - 10.0).abs() < 1e-10,
+            (results.points[2].eb_n0_db.0 - 10.0).abs() < 1e-10,
             "Third point must be 10.0 dB"
         );
     }
@@ -3782,7 +3783,7 @@ mod tests {
     #[test]
     fn test_run_uncoded_ber_with_channel_matches_legacy_bpsk() {
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![5.0];
+        config.eb_n0_points_db = vec![EbN0Db(5.0)];
         config.min_errors = 4096;
         config.max_frames = 4096;
         config.rng_seed = Some(0xC0FFEE_u64);
@@ -3819,7 +3820,7 @@ mod tests {
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
 
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![3.0];
+        config.eb_n0_points_db = vec![EbN0Db(3.0)];
         config.min_errors = 50;
         config.max_frames = 50_000;
         config.rng_seed = Some(0xA5A5_A5A5_u64);
@@ -3859,7 +3860,7 @@ mod tests {
         );
 
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![3.0];
+        config.eb_n0_points_db = vec![EbN0Db(3.0)];
         config.min_errors = 1;
         config.max_frames = 963; // intentionally not divisible by 2
         config.rng_seed = Some(0xFADE_CAFE_u64);
@@ -3893,7 +3894,7 @@ mod tests {
         );
 
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![3.0];
+        config.eb_n0_points_db = vec![EbN0Db(3.0)];
         config.min_errors = 1; // terminate quickly
         config.max_frames = 963; // intentionally not divisible by 2
         config.rng_seed = Some(0xCAFE_F00D_u64);
@@ -3947,7 +3948,7 @@ mod tests {
         let encoder = MockEncoder;
         let channel = BpskAwgnChannel;
         let mut config = SimulationConfig::quick_test();
-        config.eb_n0_range_db = vec![0.0, 1.0, 2.0, 3.0];
+        config.eb_n0_points_db = vec![EbN0Db(0.0), EbN0Db(1.0), EbN0Db(2.0), EbN0Db(3.0)];
         config.min_errors = 5;
         config.max_frames = 200;
         config.rng_seed = Some(42);
@@ -4011,7 +4012,7 @@ mod tests {
                 flip_positions: vec![0, 1],
             };
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![4.0, 6.0, 8.0];
+            config.eb_n0_points_db = vec![EbN0Db(4.0), EbN0Db(6.0), EbN0Db(8.0)];
             config.min_errors = 5;
             config.max_frames = 50;
             config.rng_seed = Some(777);
@@ -4063,7 +4064,7 @@ mod tests {
                 flip_positions: vec![0, 1],
             };
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![4.0];
+            config.eb_n0_points_db = vec![EbN0Db(4.0)];
             config.min_errors = 3;
             config.max_frames = 20;
             config.rng_seed = Some(42);
@@ -4091,7 +4092,7 @@ mod tests {
                 flip_positions: vec![0, 1],
             };
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![4.0];
+            config.eb_n0_points_db = vec![EbN0Db(4.0)];
             config.min_errors = 3;
             config.max_frames = 20;
             config.rng_seed = Some(42);
@@ -4132,7 +4133,7 @@ mod tests {
                 flip_positions: vec![0, 1], // always 1 frame error per frame
             };
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![5.0];
+            config.eb_n0_points_db = vec![EbN0Db(5.0)];
             config.min_errors = 5; // stops at exactly 5 frames
             config.max_frames = 50;
             config.rng_seed = Some(123);
@@ -4201,7 +4202,7 @@ mod tests {
                 flip_positions: vec![0, 1],
             };
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![4.0, 6.0];
+            config.eb_n0_points_db = vec![EbN0Db(4.0), EbN0Db(6.0)];
             config.min_errors = 3;
             config.max_frames = 20;
             config.rng_seed = Some(55);
@@ -4284,7 +4285,7 @@ mod tests {
         fn test_checkpoint_roundtrip() {
             let ckpt = SnrCheckpoint {
                 snr_index: 7,
-                eb_n0_db: 8.5,
+                eb_n0_db: EbN0Db(8.5),
                 frames_completed: 320_000,
                 errors_accumulated: 47,
                 total_iterations: 894_231,
@@ -4300,7 +4301,7 @@ mod tests {
             let json = ckpt.to_json();
             let parsed = SnrCheckpoint::from_json(&json).expect("round-trip must succeed");
             assert_eq!(parsed.snr_index, ckpt.snr_index);
-            assert!((parsed.eb_n0_db - ckpt.eb_n0_db).abs() < 1e-12);
+            assert!((parsed.eb_n0_db.0 - ckpt.eb_n0_db.0).abs() < 1e-12);
             assert_eq!(parsed.frames_completed, ckpt.frames_completed);
             assert_eq!(parsed.errors_accumulated, ckpt.errors_accumulated);
             assert_eq!(parsed.total_iterations, ckpt.total_iterations);
@@ -4361,7 +4362,7 @@ mod tests {
             for parallel in [false, true] {
                 let dir = tempfile::tempdir().unwrap();
                 let mut cfg = SimulationConfig::quick_test();
-                cfg.eb_n0_range_db = vec![1.0, 2.0];
+                cfg.eb_n0_points_db = vec![EbN0Db(1.0), EbN0Db(2.0)];
                 cfg.max_frames = 3;
                 cfg.rng_seed = None;
                 cfg.tracing_log_path = Some(dir.path().join("trace.jsonl"));
@@ -4405,7 +4406,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut cfg = SimulationConfig::quick_test();
             cfg.checkpoint_dir = Some(dir.path().join("ckpts"));
-            cfg.eb_n0_range_db = vec![0.0];
+            cfg.eb_n0_points_db = vec![EbN0Db(0.0)];
             cfg.max_frames = 1;
             let run = |cfg: &SimulationConfig| {
                 SimulationRunner::run_coded(&MockEncoder, &MockSoftDecoder, &BpskAwgnChannel, cfg)
@@ -4444,7 +4445,7 @@ mod tests {
 
             let channel = BpskAwgnChannel;
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![4.0, 8.0];
+            config.eb_n0_points_db = vec![EbN0Db(4.0), EbN0Db(8.0)];
             config.min_errors = 3;
             config.max_frames = 30;
             config.rng_seed = Some(18);
@@ -4530,7 +4531,7 @@ mod tests {
 
             let channel = BpskAwgnChannel;
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![4.0, 8.0];
+            config.eb_n0_points_db = vec![EbN0Db(4.0), EbN0Db(8.0)];
             config.min_errors = 3;
             config.max_frames = 30;
             config.rng_seed = Some(88);
@@ -4581,7 +4582,7 @@ mod tests {
                 flip_positions: vec![0, 1],
             };
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![4.0, 8.0];
+            config.eb_n0_points_db = vec![EbN0Db(4.0), EbN0Db(8.0)];
             config.min_errors = 3;
             config.max_frames = 20;
             config.rng_seed = Some(42);
@@ -4661,7 +4662,7 @@ mod tests {
                 flip_positions: vec![0, 1],
             };
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![4.0, 8.0];
+            config.eb_n0_points_db = vec![EbN0Db(4.0), EbN0Db(8.0)];
             config.min_errors = 3;
             config.max_frames = 20;
             config.rng_seed = Some(42);
@@ -4704,7 +4705,7 @@ mod tests {
                     let tmpdir = tempfile::tempdir().unwrap();
                     let path = tmpdir.path().join(format!("results.{extension}"));
                     let mut config = SimulationConfig::quick_test();
-                    config.eb_n0_range_db = vec![0.0, 1.0];
+                    config.eb_n0_points_db = vec![EbN0Db(0.0), EbN0Db(1.0)];
                     config.min_errors = 3;
                     config.max_frames = max_frames;
                     config.rng_seed = Some(42);
@@ -4751,7 +4752,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let csv = dir.path().join("results.csv");
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![1.0, 2.0];
+            config.eb_n0_points_db = vec![EbN0Db(1.0), EbN0Db(2.0)];
             config.min_errors = 1;
             config.max_frames = 2;
             config.output_path = Some(csv.clone());
@@ -4807,7 +4808,7 @@ mod tests {
                 flip_positions: vec![0, 1],
             };
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![4.0, 8.0];
+            config.eb_n0_points_db = vec![EbN0Db(4.0), EbN0Db(8.0)];
             config.min_errors = 3;
             config.max_frames = 20;
             config.rng_seed = Some(42);

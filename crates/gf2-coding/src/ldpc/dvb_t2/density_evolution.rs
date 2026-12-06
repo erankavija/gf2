@@ -88,10 +88,11 @@ mod tests {
     use super::*;
     use crate::ldpc::dvb_t2::dvb_t2_matrices::CODE_TABLES;
     use crate::ldpc::{density_evolution::DeConfig, LdpcCode};
+    use crate::EbN0Db;
 
     #[test]
     fn staircase_node_counts_match_the_built_parity_check_matrix() {
-        let config = DeConfig::dvb_t2(64, 2, 1e-4, [0.0, 3.0]);
+        let config = DeConfig::dvb_t2(64, 2, 1e-4, [EbN0Db(0.0), EbN0Db(3.0)]);
         for &(frame_size, rate, table) in CODE_TABLES {
             let code = match frame_size {
                 FrameSize::Normal => LdpcCode::dvb_t2_normal(rate),
@@ -134,8 +135,8 @@ mod tests {
             let expected = compile_ensemble(code.rate(), variables, checks).unwrap();
             let actual = ensemble(frame_size, rate).unwrap();
             assert_eq!(
-                actual.evolve(&config, 0.875, 1.0).unwrap(),
-                expected.evolve(&config, 0.875, 1.0).unwrap(),
+                actual.evolve(&config, 0.875, EbN0Db(1.0)).unwrap(),
+                expected.evolve(&config, 0.875, EbN0Db(1.0)).unwrap(),
                 "{frame_size:?} {rate:?}"
             );
         }
@@ -148,10 +149,10 @@ mod tests {
         let typed = compile_ensemble(1.0 - 2.0 / 3.0, variables, checks).unwrap();
         let plain =
             Ensemble::degree_distributions(&[(2, 4.0), (4, 4.0)], &[(2, 2.0), (6, 6.0)]).unwrap();
-        let config = DeConfig::dvb_t2(256, 4, 1e-4, [0.0, 3.0]);
+        let config = DeConfig::dvb_t2(256, 4, 1e-4, [EbN0Db(0.0), EbN0Db(3.0)]);
         assert_eq!(
-            typed.evolve(&config, 0.875, 1.0).unwrap(),
-            plain.evolve(&config, 0.875, 1.0).unwrap()
+            typed.evolve(&config, 0.875, EbN0Db(1.0)).unwrap(),
+            plain.evolve(&config, 0.875, EbN0Db(1.0)).unwrap()
         );
     }
 }

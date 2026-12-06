@@ -28,7 +28,8 @@ fn diag_bler_simulation_mother_code() {
             let msg = BitVec::random(k, &mut rng);
             let cw = encoder.encode(&msg);
 
-            let llrs = channel.transmit_and_demodulate(&cw, eb_n0_db, rate, &mut rng);
+            let llrs =
+                channel.transmit_and_demodulate(&cw, gf2_coding::EbN0Db(eb_n0_db), rate, &mut rng);
 
             let mut decoder = LdpcDecoder::new(code.clone());
             let result = decoder.decode_iterative(&llrs, 50);

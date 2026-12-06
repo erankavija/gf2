@@ -4,6 +4,7 @@
 //! the uninterrupted run. Each configuration also builds through
 //! [`Pipeline::dvb_t2`](gf2_sim::Pipeline::dvb_t2).
 
+use gf2_sim::EsN0Db;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
@@ -46,7 +47,7 @@ struct DetConfig {
     snr_idx: usize,
     rate: CodeRate,
     modulation: DvbT2Modulation,
-    es_n0_db: f64,
+    es_n0_db: EsN0Db,
     algo: DecoderAlgorithm,
     demap: DemapMethod,
 }
@@ -68,7 +69,7 @@ const CONFIGS: [DetConfig; 3] = [
         snr_idx: 0,
         rate: CodeRate::Rate1_2,
         modulation: DvbT2Modulation::Qam16,
-        es_n0_db: 9.0,
+        es_n0_db: EsN0Db(9.0),
         algo: DecoderAlgorithm::SumProduct,
         demap: DemapMethod::ExactLogMap,
     },
@@ -76,7 +77,7 @@ const CONFIGS: [DetConfig; 3] = [
         snr_idx: 1,
         rate: CodeRate::Rate2_3,
         modulation: DvbT2Modulation::Qam64,
-        es_n0_db: 17.0,
+        es_n0_db: EsN0Db(17.0),
         algo: DecoderAlgorithm::NormalizedMinSum(0.75),
         demap: DemapMethod::ExactLogMap,
     },
@@ -84,7 +85,7 @@ const CONFIGS: [DetConfig; 3] = [
         snr_idx: 2,
         rate: CodeRate::Rate3_4,
         modulation: DvbT2Modulation::Qam16,
-        es_n0_db: 13.0,
+        es_n0_db: EsN0Db(13.0),
         algo: DecoderAlgorithm::MinSum,
         demap: DemapMethod::MaxLog,
     },
@@ -103,7 +104,7 @@ fn seeded_runner_factory(
         })
         .decoder(cfg.decoder())
         .demap(cfg.demap)
-        .channel(Channel::awgn(cfg.es_n0_db as f32))
+        .channel(Channel::awgn(cfg.es_n0_db))
         .parallelism(parallelism)
         .seed(SEED)
         .checkpoint_dir(checkpoint_dir)
@@ -305,11 +306,11 @@ fn checkpoint_config(
     parallelism: NonZeroUsize,
     max_frames: usize,
     dir: &std::path::Path,
-    es_n0_db: f64,
+    es_n0_db: EsN0Db,
 ) -> PipelineConfig {
     PipelineConfig {
         seed: SEED,
-        esn0_db_points: vec![es_n0_db],
+        es_n0_points_db: vec![es_n0_db],
         target_errors: 0, // run every frame; no early stop (byte-identity intact)
         max_frames: max_frames as u64,
         heartbeat_every_frames: INTERRUPT_AT_FRAME as u64,

@@ -587,7 +587,7 @@ fn weakly_disconnected(nodes: &[StageId], edges: &[Edge]) -> Option<Vec<StageId>
 fn default_pipeline_config() -> PipelineConfig {
     PipelineConfig {
         seed: 0,
-        esn0_db_points: Vec::new(),
+        es_n0_points_db: Vec::new(),
         target_errors: 0,
         max_frames: 0,
         heartbeat_every_frames: 0,

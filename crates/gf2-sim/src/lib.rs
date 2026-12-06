@@ -20,8 +20,8 @@
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let pipeline = Pipeline::dvb_t2()
 //!     .modcod(Modcod::normal(CodeRate::Rate1_2, DvbT2Modulation::Qam16))
-//!     .channel(Channel::awgn(6.0))
-//!     .esn0_db_points([6.0, 6.5])
+//!     .channel(Channel::awgn(gf2_sim::EsN0Db(6.0)))
+//!     .es_n0_points_db([gf2_sim::EsN0Db(6.0), gf2_sim::EsN0Db(6.5)])
 //!     .target_errors(4)
 //!     .max_frames(24)
 //!     .seed(0xDE16_0FC5)
@@ -100,3 +100,5 @@ pub use stage::{
     erase, AnyScratch, AnyStage, BatchSize, ErasedStage, ExecutionClass, FallbackKind, Stage,
     TypedBatch,
 };
+
+pub use gf2_coding::{EbN0Db, EsN0Db};

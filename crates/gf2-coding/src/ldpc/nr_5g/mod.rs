@@ -1535,7 +1535,8 @@ mod tests {
             let codeword = rm_code.encode(&msg);
             assert_eq!(codeword.len(), target_n);
 
-            let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, &mut rng);
+            let llrs =
+                channel.transmit_and_demodulate(&codeword, crate::EbN0Db(eb_n0_db), rate, &mut rng);
 
             let result = decoder.decode_iterative(&llrs, 50);
 

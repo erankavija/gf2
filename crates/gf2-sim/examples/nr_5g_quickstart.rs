@@ -5,6 +5,7 @@
 //! Table 5.3.2-1: 384 = 3 * 2^7). Run with
 //! `cargo run -p gf2-sim --example nr_5g_quickstart --release`.
 
+use gf2_sim::EsN0Db;
 use std::num::NonZeroUsize;
 
 use gf2_coding::ldpc::nr_5g::lifting_set_index;
@@ -26,7 +27,7 @@ fn main() {
         .rate(Nr5gRate::R1_2)
         .decoder(Nr5gDecoderConfig::normalized_min_sum(25))
         .demap(NrModulation::Qpsk, DemapMethod::ExactLogMap)
-        .channel(Channel::awgn(6.0))
+        .channel(Channel::awgn(EsN0Db(6.0)))
         .seed(0x5697_4242)
         .build()
         .expect("BG1 / Z = 384 / rate 1/2 / QPSK is an in-scope tuple");

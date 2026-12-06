@@ -4,6 +4,7 @@ use gf2_coding::ldpc::density_evolution::{DeConfig, DeThreshold, Ensemble};
 use gf2_coding::ldpc::dvb_t2::{density_evolution, FrameSize};
 use gf2_coding::ldpc::LdpcCode;
 use gf2_coding::CodeRate;
+use gf2_coding::EbN0Db;
 use std::collections::BTreeMap;
 
 const SAMPLE_COUNT: usize = 65_536;
@@ -28,14 +29,14 @@ fn plain_ensemble(code: &LdpcCode) -> Ensemble {
 }
 
 fn assert_valid_threshold(result: DeThreshold, config: &DeConfig) {
-    assert!(result.failing_eb_n0_db.is_finite() && result.passing_eb_n0_db.is_finite());
+    assert!(result.failing_eb_n0_db.0.is_finite() && result.passing_eb_n0_db.0.is_finite());
     assert!(result.failing_eb_n0_db < result.passing_eb_n0_db);
-    assert!(result.passing_eb_n0_db - result.failing_eb_n0_db <= config.threshold_precision_db);
+    assert!(result.passing_eb_n0_db.0 - result.failing_eb_n0_db.0 <= config.threshold_precision_db);
 }
 
 fn normal_thresholds(cap: usize) {
     let rate = CodeRate::Rate1_2;
-    let config = DeConfig::dvb_t2(SAMPLE_COUNT, cap, TARGET, [0.0, 2.0]);
+    let config = DeConfig::dvb_t2(SAMPLE_COUNT, cap, TARGET, [EbN0Db(0.0), EbN0Db(2.0)]);
     let code = LdpcCode::dvb_t2_normal(rate);
     let models = [
         ("plain", plain_ensemble(&code)),
@@ -65,7 +66,7 @@ fn normal_rate_1_2_cap_200() {
 }
 
 fn short_factor_search(name: &str, ensemble: Ensemble) {
-    let config = DeConfig::dvb_t2(SAMPLE_COUNT, 200, TARGET, [0.0, 4.0]);
+    let config = DeConfig::dvb_t2(SAMPLE_COUNT, 200, TARGET, [EbN0Db(0.0), EbN0Db(4.0)]);
     eprintln!("Short (16200, 7200) {name} {config:?}");
     let result = ensemble.optimal_factor(&config).unwrap();
     eprintln!("{name}: {result:?}");

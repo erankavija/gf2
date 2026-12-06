@@ -4,6 +4,7 @@
 //! chunks through [`crate::parallel::run_snr_point_range`] and checkpoint at
 //! heartbeats, completion and interrupt.
 
+use crate::EsN0Db;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -76,7 +77,8 @@ pub struct CheckpointV2 {
     /// Zero-based SNR-point index this checkpoint belongs to.
     pub snr_index: usize,
     /// The Es/N0 (dB) of this SNR point (diagnostic).
-    pub esn0_db: f64,
+    #[serde(rename = "esn0_db")]
+    pub es_n0_db: EsN0Db,
     /// The `"blake3:<hex>"` identity of the writing run: [`crate::Scheduler::checkpoint_hash`]
     /// for a [`Pipeline`] sweep, the caller's `expected_hash` otherwise.
     pub config_hash: String,
@@ -105,7 +107,8 @@ pub struct CheckpointV2 {
     pub worker_states: Vec<WorkerState>,
     /// Microseconds-since-epoch at which the drain completed and the counters
     /// were latched (diagnostic).
-    pub drain_committed_at_us_since_epoch: u128,
+    #[serde(rename = "drain_committed_at_us_since_epoch")]
+    pub drain_committed_since_epoch_us: u128,
 }
 
 impl CheckpointPayload for CheckpointV2 {
@@ -243,7 +246,7 @@ fn hash_run_config(
 ) {
     let PipelineConfig {
         seed,
-        esn0_db_points,
+        es_n0_points_db,
         target_errors,
         max_frames,
         heartbeat_every_frames,
@@ -257,9 +260,9 @@ fn hash_run_config(
     } = config;
     let (seed, parallelism) = hybrid.unwrap_or((*seed, *parallelism));
     hasher.update(&seed.to_le_bytes());
-    hasher.update(&(esn0_db_points.len() as u64).to_le_bytes());
-    for v in esn0_db_points {
-        hasher.update(&v.to_le_bytes());
+    hasher.update(&(es_n0_points_db.len() as u64).to_le_bytes());
+    for v in es_n0_points_db {
+        hasher.update(&v.0.to_le_bytes());
     }
     hasher.update(&target_errors.to_le_bytes());
     hasher.update(&max_frames.to_le_bytes());
@@ -555,7 +558,7 @@ pub(crate) fn set_interrupted_for_test() {
 #[inline]
 pub fn drain_for_checkpoint() {}
 
-/// Microseconds-since-epoch for the `drain_committed_at_us_since_epoch` stamp.
+/// Microseconds-since-epoch for the `drain_committed_since_epoch_us` stamp.
 fn now_us() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -607,7 +610,7 @@ pub struct CheckpointedRun {
 pub fn run_snr_point_checkpointed<S, M, F, H>(
     config: &PipelineConfig,
     snr_index: usize,
-    esn0_db: f64,
+    es_n0_db: EsN0Db,
     writer: &CheckpointWriter,
     expected_hash: &str,
     resume: Option<CheckpointV2>,
@@ -623,7 +626,7 @@ where
     try_run_snr_point_checkpointed(
         config,
         snr_index,
-        esn0_db,
+        es_n0_db,
         writer,
         expected_hash,
         resume,
@@ -637,7 +640,7 @@ where
 pub(crate) fn try_run_snr_point_checkpointed<S, M, F, H, E>(
     config: &PipelineConfig,
     snr_index: usize,
-    esn0_db: f64,
+    es_n0_db: EsN0Db,
     writer: &CheckpointWriter,
     expected_hash: &str,
     resume: Option<CheckpointV2>,
@@ -680,7 +683,7 @@ where
         config,
         config.checkpoint_chunk_frames(1),
         snr_index,
-        esn0_db,
+        es_n0_db,
         writer,
         expected_hash,
         total,
@@ -708,7 +711,7 @@ pub(crate) fn run_checkpointed_chunks<E: From<std::io::Error>>(
     config: &PipelineConfig,
     chunk: usize,
     snr_index: usize,
-    esn0_db: f64,
+    es_n0_db: EsN0Db,
     writer: &CheckpointWriter,
     expected_hash: &str,
     initial: WorkerCounters,
@@ -720,7 +723,7 @@ pub(crate) fn run_checkpointed_chunks<E: From<std::io::Error>>(
         writer.write(&build_checkpoint(
             config,
             snr_index,
-            esn0_db,
+            es_n0_db,
             expected_hash,
             total,
             worker_frames,
@@ -767,10 +770,10 @@ pub struct SweepRun {
 /// SNR points run serially. For point `idx` the sweep loads `snr_<idx>.json`
 /// from the writer's directory when `resume` is set (a missing file is a
 /// fresh point), obtains `(make_state, sim_frame)` from
-/// `make_point(idx, esn0_db)`, and runs [`run_snr_point_checkpointed`]. An
+/// `make_point(idx, es_n0_db)`, and runs [`run_snr_point_checkpointed`]. An
 /// interrupted point ends the sweep with `interrupted: true`.
 ///
-/// `on_point_complete(snr_idx, esn0_db, &run)` fires once per point that was
+/// `on_point_complete(snr_idx, es_n0_db, &run)` fires once per point that was
 /// not interrupted; `on_heartbeat_flush` is passed to
 /// [`run_snr_point_checkpointed`].
 ///
@@ -795,7 +798,7 @@ pub struct SweepRun {
 ///
 /// let config = PipelineConfig {
 ///     seed: 7,
-///     esn0_db_points: vec![3.0, 3.5, 4.0],
+///     es_n0_points_db: vec![gf2_sim::EsN0Db(3.0), gf2_sim::EsN0Db(3.5), gf2_sim::EsN0Db(4.0)],
 ///     target_errors: 0,
 ///     max_frames: 8,
 ///     heartbeat_every_frames: 4,
@@ -837,26 +840,26 @@ pub fn run_sweep_checkpointed<S, M, F, P, C, H>(
 where
     M: Fn() -> S + Sync,
     F: Fn(usize, &mut WorkerCtx, &mut S) -> FrameOutcome + Sync,
-    P: Fn(usize, f64) -> (M, F),
-    C: FnMut(usize, f64, &CheckpointedRun),
+    P: Fn(usize, EsN0Db) -> (M, F),
+    C: FnMut(usize, EsN0Db, &CheckpointedRun),
     H: FnMut(usize, u64),
 {
     let reader = CheckpointReader::new(writer.dir().to_path_buf(), expected_hash.to_string());
-    let mut per_point = Vec::with_capacity(config.esn0_db_points.len());
+    let mut per_point = Vec::with_capacity(config.es_n0_points_db.len());
     let mut interrupted = false;
 
-    for (idx, &esn0_db) in config.esn0_db_points.iter().enumerate() {
+    for (idx, &es_n0_db) in config.es_n0_points_db.iter().enumerate() {
         let loaded = if resume {
             reader.load(idx).map_err(SweepError::Load)?
         } else {
             None
         };
 
-        let (make_state, sim_frame) = make_point(idx, esn0_db);
+        let (make_state, sim_frame) = make_point(idx, es_n0_db);
         let run = run_snr_point_checkpointed(
             config,
             idx,
-            esn0_db,
+            es_n0_db,
             writer,
             expected_hash,
             loaded,
@@ -868,7 +871,7 @@ where
 
         let was_interrupted = run.interrupted;
         if !was_interrupted {
-            on_point_complete(idx, esn0_db, &run);
+            on_point_complete(idx, es_n0_db, &run);
         }
         per_point.push(run);
         if was_interrupted {
@@ -939,7 +942,7 @@ pub(crate) fn loaded_counters(ck: &CheckpointV2) -> WorkerCounters {
 pub(crate) fn build_checkpoint(
     config: &PipelineConfig,
     snr_index: usize,
-    esn0_db: f64,
+    es_n0_db: EsN0Db,
     expected_hash: &str,
     total: &WorkerCounters,
     per_worker_frames: &[u64],
@@ -961,7 +964,7 @@ pub(crate) fn build_checkpoint(
     CheckpointV2 {
         schema_version: SCHEMA_VERSION,
         snr_index,
-        esn0_db,
+        es_n0_db,
         config_hash: expected_hash.to_string(),
         frames_target: config.max_frames,
         errors_target: config.target_errors,
@@ -974,7 +977,7 @@ pub(crate) fn build_checkpoint(
         total_bit_errors: total.total_bit_errors,
         completed,
         worker_states,
-        drain_committed_at_us_since_epoch: now_us(),
+        drain_committed_since_epoch_us: now_us(),
     }
 }
 
@@ -999,7 +1002,7 @@ mod tests {
     fn test_config(parallelism: usize) -> PipelineConfig {
         PipelineConfig {
             seed: 0xC0FFEE,
-            esn0_db_points: vec![6.25],
+            es_n0_points_db: vec![EsN0Db(6.25)],
             target_errors: 0, // 0 ⇒ run all frames, no early stop
             max_frames: 40,
             heartbeat_every_frames: 7,
@@ -1081,7 +1084,7 @@ mod tests {
         let ckpt = build_checkpoint(
             &cfg,
             0,
-            6.25,
+            EsN0Db(6.25),
             "blake3:abc",
             &total,
             &per_worker_frames,
@@ -1091,6 +1094,8 @@ mod tests {
         let back: CheckpointV2 = serde_json::from_str(&json).unwrap();
         assert_eq!(ckpt, back);
         assert!(json.contains("\"rng_word_pos\":\""));
+        assert!(json.contains("\"esn0_db\":6.25"));
+        assert!(json.contains("\"drain_committed_at_us_since_epoch\":"));
         assert_eq!(back.worker_states.len(), 2);
         assert_eq!(back.worker_states[0].frames_in_worker, 8);
         assert_eq!(back.worker_states[1].frames_in_worker, 6);
@@ -1107,7 +1112,7 @@ mod tests {
         let payload = build_checkpoint(
             &cfg,
             0,
-            6.25,
+            EsN0Db(6.25),
             &hash,
             &WorkerCounters::default(),
             &[0],
@@ -1128,7 +1133,15 @@ mod tests {
         let dir = tempdir();
         let cfg = test_config(1);
         let h = config_hash(&cfg);
-        let mut ckpt = build_checkpoint(&cfg, 0, 6.25, &h, &WorkerCounters::default(), &[0], false);
+        let mut ckpt = build_checkpoint(
+            &cfg,
+            0,
+            EsN0Db(6.25),
+            &h,
+            &WorkerCounters::default(),
+            &[0],
+            false,
+        );
         ckpt.schema_version = 1;
         let writer = CheckpointWriter::new(dir.path()).unwrap();
         writer.write(&ckpt).unwrap();
@@ -1149,7 +1162,7 @@ mod tests {
         let ckpt = build_checkpoint(
             &cfg,
             0,
-            6.25,
+            EsN0Db(6.25),
             "blake3:STALE",
             &WorkerCounters::default(),
             &[0],
@@ -1180,11 +1193,11 @@ mod tests {
             })
             .decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true))
             .demap(DemapMethod::MaxLog)
-            .channel(Channel::awgn(6.0))
+            .channel(Channel::awgn(EsN0Db(6.0)))
             .checkpoint_dir(Some(dir.path().to_path_buf()))
             .build()
             .unwrap();
-        pipeline.config_mut().esn0_db_points = vec![6.0];
+        pipeline.config_mut().es_n0_points_db = vec![EsN0Db(6.0)];
         pipeline.config_mut().max_frames = 1;
         let current = pipeline_config_hash(&pipeline);
 
@@ -1196,7 +1209,7 @@ mod tests {
             let ckpt = build_checkpoint(
                 pipeline.config(),
                 0,
-                6.0,
+                EsN0Db(6.0),
                 &stale,
                 &WorkerCounters::default(),
                 &[0],
@@ -1253,13 +1266,21 @@ mod tests {
         let cfg = test_config(1);
         let h = config_hash(&cfg);
         let writer = CheckpointWriter::new(dir.path()).unwrap();
-        let c1 = build_checkpoint(&cfg, 0, 6.25, &h, &WorkerCounters::default(), &[0], false);
+        let c1 = build_checkpoint(
+            &cfg,
+            0,
+            EsN0Db(6.25),
+            &h,
+            &WorkerCounters::default(),
+            &[0],
+            false,
+        );
         writer.write(&c1).unwrap();
         let total = WorkerCounters {
             frames: 10,
             ..Default::default()
         };
-        let c2 = build_checkpoint(&cfg, 0, 6.25, &h, &total, &[10], true);
+        let c2 = build_checkpoint(&cfg, 0, EsN0Db(6.25), &h, &total, &[10], true);
         writer.write(&c2).unwrap();
         let reader = CheckpointReader::new(dir.path(), h);
         let loaded = reader.load(0).unwrap().unwrap();
@@ -1279,7 +1300,7 @@ mod tests {
             frames: 7,
             ..Default::default()
         };
-        let c_prev = build_checkpoint(&cfg, 0, 6.25, &h, &prev, &[7], false);
+        let c_prev = build_checkpoint(&cfg, 0, EsN0Db(6.25), &h, &prev, &[7], false);
         writer.write(&c_prev).unwrap();
 
         let tmp = dir
@@ -1314,7 +1335,7 @@ mod tests {
         let result = try_run_snr_point_checkpointed(
             &cfg,
             0,
-            6.25,
+            EsN0Db(6.25),
             &writer,
             &hash,
             None,
@@ -1348,7 +1369,7 @@ mod tests {
         let reference = run_snr_point_checkpointed(
             &cfg,
             0,
-            6.25,
+            EsN0Db(6.25),
             &w_ref,
             &h,
             None,
@@ -1369,7 +1390,7 @@ mod tests {
         let partial = run_snr_point_checkpointed(
             &interrupt_cfg,
             0,
-            6.25,
+            EsN0Db(6.25),
             &writer,
             &h,
             None,
@@ -1386,7 +1407,7 @@ mod tests {
         let resumed = run_snr_point_checkpointed(
             &cfg,
             0,
-            6.25,
+            EsN0Db(6.25),
             &writer,
             &h,
             Some(loaded),
@@ -1420,7 +1441,7 @@ mod tests {
             let checkpointed = run_snr_point_checkpointed(
                 &cfg,
                 0,
-                6.25,
+                EsN0Db(6.25),
                 &writer,
                 &h,
                 None,
@@ -1469,7 +1490,7 @@ mod tests {
         let run = run_snr_point_checkpointed(
             &cfg,
             0,
-            6.25,
+            EsN0Db(6.25),
             &writer,
             &h,
             None,
@@ -1513,7 +1534,7 @@ mod tests {
             frames: 14,
             ..Default::default()
         };
-        let ckpt = build_checkpoint(&cfg, snr, 6.25, &h, &total, &per_worker, false);
+        let ckpt = build_checkpoint(&cfg, snr, EsN0Db(6.25), &h, &total, &per_worker, false);
         assert_eq!(ckpt.worker_states.len(), 2);
         assert_eq!(ckpt.worker_states[0].worker_idx, 0);
         assert_eq!(ckpt.worker_states[1].worker_idx, 1);
@@ -1544,7 +1565,7 @@ mod tests {
         let run = run_snr_point_checkpointed(
             &cfg,
             0,
-            6.25,
+            EsN0Db(6.25),
             &writer,
             &h,
             None,
@@ -1577,9 +1598,18 @@ mod tests {
             out
         };
 
-        let run =
-            run_snr_point_checkpointed(&cfg, 0, 6.25, &writer, &h, None, || (), frame, |_, _| {})
-                .unwrap();
+        let run = run_snr_point_checkpointed(
+            &cfg,
+            0,
+            EsN0Db(6.25),
+            &writer,
+            &h,
+            None,
+            || (),
+            frame,
+            |_, _| {},
+        )
+        .unwrap();
         clear_interrupt();
 
         assert!(run.interrupted, "the mid-run SIGINT must stop the run");

@@ -12,10 +12,11 @@ use gf2_sim::gpu::awgn::GpuAwgn;
 use gf2_sim::gpu::demap::GpuGrayQamDemapper;
 use gf2_sim::gpu::ldpc_bp::GpuLdpcBp;
 use gf2_sim::stage::{ExecutionClass, Stage};
+use gf2_sim::EsN0Db;
 
 #[test]
 fn test_gpu_awgn_cpu_fallback_is_some() {
-    let stage = GpuAwgn::new(6.25, 4);
+    let stage = GpuAwgn::new(EsN0Db(6.25), 4);
     let fb = stage
         .cpu_fallback()
         .expect("GpuAwgn must have a CPU fallback");
@@ -38,7 +39,7 @@ fn test_gpu_awgn_cpu_fallback_is_some() {
 
 #[test]
 fn test_gpu_awgn_execution_class_is_gpu_only() {
-    let stage = GpuAwgn::new(6.25, 4);
+    let stage = GpuAwgn::new(EsN0Db(6.25), 4);
     assert_eq!(
         stage.execution_class(),
         ExecutionClass::GpuOnly,
@@ -48,11 +49,13 @@ fn test_gpu_awgn_execution_class_is_gpu_only() {
 
 #[test]
 fn test_gpu_awgn_fallback_survives_seek_and_device_setters() {
-    let stage = GpuAwgn::new(5.0, 6).with_seek(99, 2, 1).on_device(0);
+    let stage = GpuAwgn::new(EsN0Db(5.0), 6)
+        .with_seek(99, 2, 1)
+        .on_device(0);
     let fb = stage
         .cpu_fallback()
         .expect("GpuAwgn with seek must still have a CPU fallback");
-    assert_eq!(fb.es_n0_db(), 5.0);
+    assert_eq!(fb.es_n0_db(), EsN0Db(5.0));
     assert_eq!(fb.bits_per_symbol(), 6);
 }
 

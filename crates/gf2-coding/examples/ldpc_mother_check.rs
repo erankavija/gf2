@@ -32,7 +32,8 @@ fn main() {
             let encoder = LdpcEncoder::new(code.clone());
             let cw = encoder.encode(&msg);
 
-            let llrs = channel.transmit_and_demodulate(&cw, eb_n0_db, rate, &mut rng);
+            let llrs =
+                channel.transmit_and_demodulate(&cw, gf2_coding::EbN0Db(eb_n0_db), rate, &mut rng);
 
             let result = decoder.decode_iterative(&llrs, 50);
             let has_error = (0..k).any(|i| result.decoded_bits.get(i) != msg.get(i));

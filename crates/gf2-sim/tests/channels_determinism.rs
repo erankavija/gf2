@@ -8,6 +8,7 @@
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
 use gf2_sim::parallel::{worker_offset, WorkerCtx, DEBUG_ASSERT_WORD_MARGIN, FRAME_STRIDE};
+use gf2_sim::EsN0Db;
 use proptest::prelude::*;
 use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
@@ -131,9 +132,18 @@ fn assert_runs_bit_identical(baseline: &[SymbolBatch], other: &[SymbolBatch], wo
 
 fn channels(es_n0_db: f32) -> [(&'static str, Channel); 3] {
     [
-        ("AWGN", Channel::Awgn(Awgn::new(es_n0_db, 4))),
-        ("Rayleigh", Channel::Rayleigh(Rayleigh::new(es_n0_db, 4))),
-        ("Rician", Channel::Rician(Rician::new(es_n0_db, 4, 2.0))),
+        (
+            "AWGN",
+            Channel::Awgn(Awgn::new(EsN0Db(f64::from(es_n0_db)), 4)),
+        ),
+        (
+            "Rayleigh",
+            Channel::Rayleigh(Rayleigh::new(EsN0Db(f64::from(es_n0_db)), 4)),
+        ),
+        (
+            "Rician",
+            Channel::Rician(Rician::new(EsN0Db(f64::from(es_n0_db)), 4, 2.0)),
+        ),
     ]
 }
 
@@ -167,7 +177,7 @@ proptest! {
 
 #[test]
 fn test_apply_for_frame_seek_determinism() {
-    let ch = Awgn::new(6.25, 4);
+    let ch = Awgn::new(EsN0Db(6.25), 4);
     let g = 7;
 
     let mut ctx_a = WorkerCtx::new(0xBEEF_CAFE, SNR_IDX, 0);
@@ -198,7 +208,7 @@ fn test_apply_for_frame_seek_determinism() {
 fn test_apply_for_frame_lands_on_worker_offset() {
     // A zero-symbol batch draws nothing, so the post-call word position equals
     // the seek target exactly.
-    let ch = Awgn::new(6.25, 4);
+    let ch = Awgn::new(EsN0Db(6.25), 4);
     let g = 5;
     let seed = 0xBEEF_CAFE;
     let expected = worker_offset(seed, SNR_IDX, 0, g);
@@ -215,7 +225,7 @@ fn test_apply_for_frame_lands_on_worker_offset() {
 
 #[test]
 fn test_distinct_frames_differ() {
-    let ch = Awgn::new(6.25, 4);
+    let ch = Awgn::new(EsN0Db(6.25), 4);
     let seed = 0xBEEF_CAFE;
 
     let mut ctx0 = WorkerCtx::new(seed, SNR_IDX, 0);
@@ -238,7 +248,7 @@ fn test_distinct_frames_differ() {
 
 #[test]
 fn test_rayleigh_draws_sixteen_words_per_symbol() {
-    let ch = Rayleigh::new(6.25, 4);
+    let ch = Rayleigh::new(EsN0Db(6.25), 4);
     let seed = 0xBEEF_CAFE;
     let g = 0;
     let mut ctx = WorkerCtx::new(seed, SNR_IDX, 0);

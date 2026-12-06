@@ -20,7 +20,7 @@ use gf2_sim::{Pipeline, PipelineConfig, Scheduler, TopologyExecutor};
 fn main() {
     const FRAMES: usize = 8;
     const SEED: u64 = 0xDE16_0FC5;
-    const ES_N0_DB: f32 = 6.0;
+    const ES_N0_DB: gf2_sim::EsN0Db = gf2_sim::EsN0Db(6.0);
 
     let rate = CodeRate::Rate1_2;
     let modulation = DvbT2Modulation::Qam16;
@@ -48,7 +48,7 @@ fn main() {
 
     let config = PipelineConfig {
         seed: SEED,
-        esn0_db_points: Vec::new(),
+        es_n0_points_db: Vec::new(),
         target_errors: 0,
         max_frames: 0,
         heartbeat_every_frames: 0,

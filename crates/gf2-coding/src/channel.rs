@@ -2,6 +2,7 @@
 //! `n ~ N(0, sigma^2)`. Modulation, demapping and LLR computation belong to
 //! [`crate::modem`].
 
+use crate::EbN0Db;
 use rand::Rng;
 use rand_distr::{Distribution, Normal};
 
@@ -37,7 +38,7 @@ impl AwgnChannel {
     /// # Panics
     ///
     /// Panics if `rate` is not in `(0, 1]`.
-    pub fn from_eb_n0_db(eb_n0_db: f64, rate: f64) -> Self {
+    pub fn from_eb_n0_db(eb_n0_db: EbN0Db, rate: f64) -> Self {
         let sigma_squared =
             crate::modem::awgn_link::unit_energy_sigma_sq_from_eb_n0_db(1, rate, eb_n0_db);
         Self::from_variance(sigma_squared)
@@ -77,7 +78,7 @@ mod tests {
 
     #[test]
     fn test_awgn_from_eb_n0_db() {
-        let channel = AwgnChannel::from_eb_n0_db(3.0, 1.0);
+        let channel = AwgnChannel::from_eb_n0_db(EbN0Db(3.0), 1.0);
         // For uncoded (rate=1), sigma^2 = 1/(2*10^(Eb/N0_dB/10))
         let expected = 1.0 / (2.0 * 10.0_f64.powf(3.0 / 10.0));
         assert!((channel.variance() - expected).abs() < 1e-10);
@@ -111,7 +112,7 @@ mod tests {
         proptest! {
             #[test]
             fn awgn_variance_correct(eb_n0_db in 0.0f64..20.0f64, rate in 0.1f64..1.0f64) {
-                let channel = AwgnChannel::from_eb_n0_db(eb_n0_db, rate);
+                let channel = AwgnChannel::from_eb_n0_db(EbN0Db(eb_n0_db), rate);
                 let eb_n0_linear = 10.0_f64.powf(eb_n0_db / 10.0);
                 let expected = 1.0 / (2.0 * rate * eb_n0_linear);
                 prop_assert!((channel.variance() - expected).abs() < 1e-10);

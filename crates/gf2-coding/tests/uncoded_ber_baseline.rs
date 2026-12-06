@@ -3,13 +3,15 @@
 
 use gf2_coding::info_theory::bi_awgn_capacity;
 use gf2_coding::simulation::{SimulationConfig, SimulationRunner, QUICK_TEST_SEED};
+use gf2_coding::EbN0Db;
+use gf2_coding::EsN0Db;
 use rand::{rngs::StdRng, SeedableRng};
 
 #[test]
 #[ignore = "sim: uncoded BPSK BER baseline, 100 000 frames"]
 fn test_uncoded_ber_at_high_snr() {
     let mut config = SimulationConfig::quick_test();
-    config.eb_n0_range_db = vec![10.0];
+    config.eb_n0_points_db = vec![EbN0Db(10.0)];
     config.min_errors = 10;
     config.max_frames = 100_000;
 
@@ -28,7 +30,7 @@ fn test_uncoded_ber_at_high_snr() {
 #[ignore = "sim: BER monotonicity, 3 SNR points x 100 000 frames"]
 fn test_uncoded_ber_decreases_monotonically() {
     let mut config = SimulationConfig::quick_test();
-    config.eb_n0_range_db = vec![0.0, 3.0, 6.0];
+    config.eb_n0_points_db = vec![EbN0Db(0.0), EbN0Db(3.0), EbN0Db(6.0)];
     config.min_errors = 100;
     config.max_frames = 100_000;
 
@@ -53,7 +55,7 @@ fn test_uncoded_ber_decreases_monotonically() {
 #[test]
 fn uncoded_bpsk_ber_matches_the_awgn_error_probability() {
     let mut config = SimulationConfig::quick_test();
-    config.eb_n0_range_db = vec![3.0, 6.0];
+    config.eb_n0_points_db = vec![EbN0Db(3.0), EbN0Db(6.0)];
     config.max_frames = 32_768; // In the uncoded runner, each frame is one bit.
     config.min_errors = config.max_frames; // Fixed sample size at each SNR.
     let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
@@ -61,7 +63,7 @@ fn uncoded_bpsk_ber_matches_the_awgn_error_probability() {
         let n = point.num_bits as f64;
         assert_eq!(point.num_bits, config.max_frames);
         // Q(sqrt(2 Eb/N0)) = erfc(sqrt(Eb/N0))/2 for antipodal signaling.
-        let p = 0.5 * libm::erfc(10f64.powf(point.eb_n0_db / 20.0));
+        let p = 0.5 * libm::erfc(10f64.powf(point.eb_n0_db.0 / 20.0));
         let sigma = (p * (1.0 - p) / n).sqrt();
         assert!(
             (point.ber - p).abs() <= 6.0 * sigma,
@@ -77,7 +79,7 @@ fn uncoded_bpsk_ber_matches_the_awgn_error_probability() {
 #[ignore = "sim: BER vs Shannon, 100 000 frames"]
 fn test_ber_far_from_shannon_limit() {
     let mut config = SimulationConfig::quick_test();
-    config.eb_n0_range_db = vec![3.0];
+    config.eb_n0_points_db = vec![EbN0Db(3.0)];
     config.min_errors = 100;
     config.max_frames = 100_000;
 
@@ -86,7 +88,7 @@ fn test_ber_far_from_shannon_limit() {
 
     // Uncoded (rate 1): Es/N0 = Eb/N0 = 3 dB, where capacity is ~0.91 bit,
     // below the transmitted rate 1.0
-    let capacity = bi_awgn_capacity(3.0);
+    let capacity = bi_awgn_capacity(EsN0Db(3.0));
     assert!(
         capacity > 0.9 && capacity < 0.92,
         "Capacity at Es/N0 = 3 dB should be ~0.91, got {}",
@@ -102,7 +104,7 @@ fn test_ber_far_from_shannon_limit() {
 #[test]
 fn test_csv_export_format() {
     let mut config = SimulationConfig::quick_test();
-    config.eb_n0_range_db = vec![3.0];
+    config.eb_n0_points_db = vec![EbN0Db(3.0)];
     config.min_errors = 50;
 
     let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
@@ -129,7 +131,7 @@ mod property_tests {
         #[ignore = "sim: proptest Monte Carlo, 20+ SNR points x 10 000 frames each"]
         fn ber_bounded_by_half(eb_n0_db in -5.0..20.0) {
             let mut config = SimulationConfig::quick_test();
-            config.eb_n0_range_db = vec![eb_n0_db];
+            config.eb_n0_points_db = vec![EbN0Db(eb_n0_db)];
             config.min_errors = 10;
             config.max_frames = 10_000;
 

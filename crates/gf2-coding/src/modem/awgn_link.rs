@@ -14,6 +14,7 @@ use super::{BatchMapper, BatchSoftDemapper, DemapInput, DemapMethod, ModemScalar
 use crate::channel::AwgnChannel;
 use crate::llr::Llr;
 use crate::simulation::ChannelModel;
+use crate::EbN0Db;
 use gf2_core::BitVec;
 use rand::Rng;
 
@@ -25,13 +26,13 @@ use rand::Rng;
 /// # Panics
 ///
 /// Panics if `m == 0` or if `rate` is outside `(0, 1]`.
-pub fn unit_energy_sigma_sq_from_eb_n0_db(m: usize, rate: f64, eb_n0_db: f64) -> f64 {
+pub fn unit_energy_sigma_sq_from_eb_n0_db(m: usize, rate: f64, eb_n0_db: EbN0Db) -> f64 {
     assert!(m > 0, "bits-per-symbol m must be positive");
     assert!(
         rate > 0.0 && rate <= 1.0,
         "code rate must be in (0, 1], got {rate}"
     );
-    let eb_n0_lin = 10.0_f64.powf(eb_n0_db / 10.0);
+    let eb_n0_lin = 10.0_f64.powf(eb_n0_db.0 / 10.0);
     1.0 / (2.0 * (m as f64) * rate * eb_n0_lin)
 }
 
@@ -41,7 +42,7 @@ pub fn unit_energy_sigma_sq_from_eb_n0_db(m: usize, rate: f64, eb_n0_db: f64) ->
 /// # Panics
 ///
 /// Same as [`unit_energy_sigma_sq_from_eb_n0_db`].
-pub fn unit_energy_n0_from_eb_n0_db(m: usize, rate: f64, eb_n0_db: f64) -> f64 {
+pub fn unit_energy_n0_from_eb_n0_db(m: usize, rate: f64, eb_n0_db: EbN0Db) -> f64 {
     2.0 * unit_energy_sigma_sq_from_eb_n0_db(m, rate, eb_n0_db)
 }
 
@@ -294,7 +295,7 @@ where
     fn transmit_and_demodulate<R: Rng>(
         &self,
         bits: &BitVec,
-        eb_n0_db: f64,
+        eb_n0_db: EbN0Db,
         rate: f64,
         rng: &mut R,
     ) -> Vec<Llr> {
@@ -565,7 +566,7 @@ mod legacy_compat_tests {
     #[test]
     fn test_adapter_is_channel_model() {
         fn run<C: ChannelModel>(channel: &C, bits: &BitVec, rng: &mut StdRng) -> Vec<Llr> {
-            channel.transmit_and_demodulate(bits, 3.0, 1.0, rng)
+            channel.transmit_and_demodulate(bits, EbN0Db(3.0), 1.0, rng)
         }
 
         let mapper = GrayQamMapper::<f32>::from_preset_order(2); // BPSK label order = 2
@@ -589,7 +590,7 @@ mod legacy_compat_tests {
 
         let bits = BitVec::from_bytes_le(&[0b1011_0010, 0b0110_1100, 0b1111_0000, 0b0000_1111]);
         let mut rng = StdRng::seed_from_u64(0xBEEF_CAFE);
-        let llrs = adapter.transmit_and_demodulate(&bits, 25.0, 1.0, &mut rng);
+        let llrs = adapter.transmit_and_demodulate(&bits, EbN0Db(25.0), 1.0, &mut rng);
         assert_eq!(llrs.len(), bits.len());
         for (i, llr) in llrs.iter().enumerate() {
             assert_eq!(
@@ -605,7 +606,7 @@ mod legacy_compat_tests {
     fn test_adapter_qpsk_sigma_is_half_of_bpsk_at_same_eb_n0() {
         // sigma^2 = 1 / (2 * m * rate * 10^(Eb/N0 / 10)): at fixed
         // (Eb/N0, rate), QPSK (m=2) has half the sigma^2 of BPSK (m=1).
-        let eb_n0_db = 10.0_f64;
+        let eb_n0_db = EbN0Db(10.0);
         let rate = 0.5_f64;
         // Known answers at Eb/N0 = 10 dB (linear 10), rate 1/2.
         let sigma_sq_bpsk = unit_energy_sigma_sq_from_eb_n0_db(1, rate, eb_n0_db);
@@ -644,7 +645,7 @@ mod legacy_compat_tests {
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
         let bits = BitVec::from_bytes_le(&[0b0000_0001]);
         let mut rng = StdRng::seed_from_u64(0);
-        let _ = adapter.transmit_and_demodulate(&bits, 3.0, 1.5, &mut rng);
+        let _ = adapter.transmit_and_demodulate(&bits, EbN0Db(3.0), 1.5, &mut rng);
     }
 
     #[test]
@@ -655,7 +656,7 @@ mod legacy_compat_tests {
         let adapter = ModemChannelAdapter::new(mapper, demap, DemapMethod::ExactLogMap);
         let bits = BitVec::from_bytes_le(&[0b0000_0001]);
         let mut rng = StdRng::seed_from_u64(0);
-        let _ = adapter.transmit_and_demodulate(&bits, 3.0, 0.0, &mut rng);
+        let _ = adapter.transmit_and_demodulate(&bits, EbN0Db(3.0), 0.0, &mut rng);
     }
 
     #[test]
@@ -666,7 +667,7 @@ mod legacy_compat_tests {
 
         let bits = BitVec::from_bytes_le(&[0b1011_0010, 0b0110_1100]);
         let mut rng = StdRng::seed_from_u64(0xD15EA5E);
-        let llrs = adapter.transmit_and_demodulate(&bits, 20.0, 1.0, &mut rng);
+        let llrs = adapter.transmit_and_demodulate(&bits, EbN0Db(20.0), 1.0, &mut rng);
         for (i, llr) in llrs.iter().enumerate() {
             assert_eq!(
                 llr.hard_decision(),

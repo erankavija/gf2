@@ -3,6 +3,7 @@ use gf2_coding::ldpc::dvb_t2::concat::DvbT2Concat;
 use gf2_coding::ldpc::dvb_t2::FrameSize;
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
 use gf2_coding::traits::block::BlockCode;
+use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -36,7 +37,8 @@ fn awgn_round_trip_uses_codec_rate() {
     let frame = BitVec::random_seeded(codec.k_bch(), 1);
     let codeword = codec.encode(&frame);
     let mut rng = StdRng::seed_from_u64(42);
-    let llrs = BpskAwgnChannel.transmit_and_demodulate(&codeword, 1.5, codec.rate(), &mut rng);
+    let llrs =
+        BpskAwgnChannel.transmit_and_demodulate(&codeword, EbN0Db(1.5), codec.rate(), &mut rng);
 
     assert_eq!(codec.decode_soft(&llrs).expect("decoded frame"), frame);
 }
