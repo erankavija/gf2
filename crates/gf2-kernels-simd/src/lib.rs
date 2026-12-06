@@ -49,11 +49,13 @@ pub mod prefetch;
 #[cfg(test)]
 mod prime_batch_tests;
 pub mod shift_funnel;
+pub mod table_rows;
 pub mod transpose;
 
 pub use clmul_scalar::clmul_u64_scalar;
 pub use m4rm::m4rm_gray_build_scalar;
 pub use prefetch::prefetch_read_l1;
+pub use table_rows::{xor_table_rows_scalar, XorTableRowsFn};
 
 /// Words one Harley-Seal carry-save block of [`LogicalFns::popcnt_csa_fn`]
 /// folds: sixteen 256-bit vectors, 512 bytes.
@@ -174,6 +176,9 @@ pub struct LogicalFns {
     /// `dst[i] ^= s₀[i] ^ s₁[i] ^ …` over the shortest of `dst` and the
     /// sources.
     pub xor_sources_fn: fn(&mut [u64], &[&[u64]]),
+    /// Equal-width table update of [`XorTableRowsFn`] with one load and
+    /// store of each destination vector per row.
+    pub xor_table_rows_fn: XorTableRowsFn,
     pub m4rm_gray_xor16_fn: fn(&mut [[u64; 8]; 2], &[u64]),
     pub m4rm_gray_build4_fn: M4rmGrayBuildFn,
     pub m4rm_gray_build8_fn: M4rmGrayBuildFn,
