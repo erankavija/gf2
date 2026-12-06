@@ -8,7 +8,7 @@ use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
 /// [`FiniteField::simd_ple_panel_lane`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlePanelLane {
-    /// Byte-lane AVX2 panel kernel (`Fp<P>` for `P <= 251`).
+    /// Byte-lane panel arithmetic for small prime fields and GF(2^8).
     Byte,
     /// u16-lane AVX2 panel kernel (`Fp<P>` for `252 <= P < 65536`).
     U16,

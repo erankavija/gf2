@@ -3,6 +3,8 @@
 pub mod barrett;
 pub mod batch;
 mod byte_table;
+#[cfg(not(verify_lean))]
+pub(crate) mod elimination;
 mod field;
 pub mod generation;
 mod gf256;

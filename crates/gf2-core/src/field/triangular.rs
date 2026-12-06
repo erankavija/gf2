@@ -605,6 +605,10 @@ fn trsm_upper_inner<F: FiniteField, O: ObservationPolicy>(
 }
 
 fn trsm_upper_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
+    #[cfg(not(verify_lean))]
+    if crate::gf2m::elimination::triangular::<F, true>(a, b).is_some() {
+        return;
+    }
     let m = a.rows();
     let n = b.cols();
     for i in (0..m).rev() {
@@ -671,6 +675,10 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
 }
 
 pub(super) fn trsm_lower_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
+    #[cfg(not(verify_lean))]
+    if crate::gf2m::elimination::triangular::<F, false>(a, b).is_some() {
+        return;
+    }
     let m = a.rows();
     let n = b.cols();
     for i in 0..m {

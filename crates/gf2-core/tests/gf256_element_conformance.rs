@@ -289,3 +289,66 @@ fn a_byte_buffer_runs_field_vec_and_field_matrix_operations_in_place() {
 fn row_major_storage_must_match_the_shape() {
     let _ = FieldMatrix::<Gf256<Poly11d>>::from_row_major(2, 3, FieldVec::zeros(5));
 }
+
+#[test]
+fn nonleading_pivots_and_panel_row_swaps_preserve_the_factors() {
+    fn check<F: gf2_core::field::FieldIdentity>(zero: F) {
+        use gf2_core::bench_seed::field_matrix_with_rank_from_seed;
+        use gf2_core::gf2m::with_gf256_classical_for_test;
+
+        let mut a = field_matrix_with_rank_from_seed(&zero, 131, 131, 131, 12648430);
+        for i in 0..a.rows() {
+            a.set(i, 0, zero.clone());
+        }
+        // The zero row forces swaps across the panel boundary.
+        a.row_mut(0).fill(zero.clone());
+        a.swap_rows(1, 130);
+        a.swap_rows(2, 129);
+        let run = || (a.ple(), a.rref(), a.inv());
+        let generic = with_gf256_classical_for_test(false, run);
+        assert!(generic.2.is_none());
+        assert_eq!(with_gf256_classical_for_test(true, run), generic);
+    }
+    check(Gf256::<Poly11b>::zero());
+    check(Gf256::<Poly11d>::zero());
+    check(Gf2mWide::<1, Poly11b>::zero());
+    check(Gf2mWide::<1, Poly11d>::zero());
+}
+
+#[test]
+fn triangular_leaves_preserve_strided_rhs_padding() {
+    use gf2_core::bench_seed::field_matrix_from_seed;
+    use gf2_core::field::triangular::{trsm_lower, trsm_upper};
+    use gf2_core::gf2m::with_gf256_classical_for_test;
+
+    fn check<F: gf2_core::field::FieldIdentity>(nonunit: F) {
+        let mut a = field_matrix_from_seed(&nonunit, 11, 12, 123);
+        for i in 0..8 {
+            a.set(
+                i + 1,
+                i + 2,
+                if i % 2 == 0 {
+                    nonunit.clone()
+                } else {
+                    nonunit.one_like()
+                },
+            );
+        }
+        let rhs = field_matrix_from_seed(&nonunit, 10, 136, 456);
+        for solve in [trsm_lower::<F>, trsm_upper::<F>] {
+            let run = || {
+                let mut out = rhs.clone();
+                solve(a.submat(1..9, 2..10), out.submat_mut(1..9, 3..132));
+                out
+            };
+            assert_eq!(
+                with_gf256_classical_for_test(true, run),
+                with_gf256_classical_for_test(false, run)
+            );
+        }
+    }
+    check(Gf256::<Poly11b>::new(57));
+    check(Gf256::<Poly11d>::new(57));
+    check(Gf2mWide::<1, Poly11b>::from_u64(57));
+    check(Gf2mWide::<1, Poly11d>::from_u64(57));
+}
