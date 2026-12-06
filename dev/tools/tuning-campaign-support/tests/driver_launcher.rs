@@ -82,21 +82,33 @@ fn write_declaration(repo: &Path, directory: &str, content: &str) {
     fs::write(repo.join(directory).join(DECLARATION_FILE), content).unwrap();
 }
 
-fn external_test_root() -> tempfile::TempDir {
-    let system_temp = std::env::temp_dir();
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let candidates = [
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
-        manifest_dir.join("target"),
-        manifest_dir,
-    ];
-    let root = candidates
-        .into_iter()
-        .filter(|candidate| candidate.is_dir() && !candidate.starts_with(&system_temp))
-        .find_map(|candidate| tempfile::tempdir_in(candidate).ok())
-        .expect("find a writable parent outside the process temp directory");
-    assert!(!root.path().starts_with(&system_temp));
-    root
+const EXTERNAL_PARENT: &str = "TUNING_CAMPAIGN_SUPPORT_TEST_EXTERNAL_PARENT";
+
+/// Runs `body` with a parent directory outside `temp_dir()`, wherever the
+/// checkout lives: the test re-executes itself with `TMPDIR` set to a fresh
+/// directory and passes it a sibling of that directory as the parent.
+fn with_external_parent(test: &str, body: impl FnOnce(&Path)) {
+    if let Some(parent) = std::env::var_os(EXTERNAL_PARENT) {
+        let parent = PathBuf::from(parent);
+        assert!(!parent.starts_with(std::env::temp_dir()));
+        body(&parent);
+        return;
+    }
+    let child_temp = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .env("TMPDIR", child_temp.path())
+        .env(EXTERNAL_PARENT, external.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
 
 fn stage_markers(name: &str) -> Vec<PathBuf> {
@@ -118,43 +130,46 @@ const STAND_IN_DECLARATION: &str =
 
 #[test]
 fn external_scratch_stage_keeps_its_marker_until_drop() {
-    let root = external_test_root();
-    let parent = tempfile::tempdir_in(root.path()).unwrap();
-    assert!(!parent.path().starts_with(std::env::temp_dir()));
-    let name = parent.path().file_name().unwrap().to_str().unwrap();
+    with_external_parent(
+        "external_scratch_stage_keeps_its_marker_until_drop",
+        |root| {
+            let parent = tempfile::tempdir_in(root).unwrap();
+            let name = parent.path().file_name().unwrap().to_str().unwrap();
 
-    let stage = ScratchPath::create(parent.path(), name);
-    let path = stage.to_path_buf();
-    assert!(path.is_dir());
-    let markers = stage_markers(name);
-    assert_eq!(markers.len(), 1);
-    assert!(markers[0].is_dir());
+            let stage = ScratchPath::create(parent.path(), name);
+            let path = stage.to_path_buf();
+            assert!(path.is_dir());
+            let markers = stage_markers(name);
+            assert_eq!(markers.len(), 1);
+            assert!(markers[0].is_dir());
 
-    drop(stage);
-    assert!(!path.try_exists().unwrap());
-    assert!(stage_markers(name).is_empty());
+            drop(stage);
+            assert!(!path.try_exists().unwrap());
+            assert!(stage_markers(name).is_empty());
+        },
+    );
 }
 
 #[test]
 fn same_named_external_scratch_stages_have_distinct_markers() {
-    let root = external_test_root();
-    let first_parent = tempfile::tempdir_in(root.path()).unwrap();
-    let second_parent = tempfile::tempdir_in(root.path()).unwrap();
-    assert_ne!(first_parent.path(), second_parent.path());
-    assert!(!first_parent.path().starts_with(std::env::temp_dir()));
-    assert!(!second_parent.path().starts_with(std::env::temp_dir()));
+    with_external_parent(
+        "same_named_external_scratch_stages_have_distinct_markers",
+        |root| {
+            let first_parent = tempfile::tempdir_in(root).unwrap();
+            let second_parent = tempfile::tempdir_in(root).unwrap();
+            let name = "same-basename";
+            let first = ScratchPath::create(first_parent.path(), name);
+            let second = ScratchPath::create(second_parent.path(), name);
+            assert!(first.is_dir());
+            assert!(second.is_dir());
+            assert_ne!(first.path(), second.path());
+            assert_eq!(stage_markers(name).len(), 2);
 
-    let name = format!("same-basename-{}", std::process::id());
-    let first = ScratchPath::create(first_parent.path(), &name);
-    let second = ScratchPath::create(second_parent.path(), &name);
-    assert!(first.is_dir());
-    assert!(second.is_dir());
-    assert_ne!(first.path(), second.path());
-    assert_eq!(stage_markers(&name).len(), 2);
-
-    drop(first);
-    drop(second);
-    assert!(stage_markers(&name).is_empty());
+            drop(first);
+            drop(second);
+            assert!(stage_markers(name).is_empty());
+        },
+    );
 }
 
 #[test]
