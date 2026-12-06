@@ -423,11 +423,9 @@ impl<C: ProductComponent> ProductCode<C> {
         let k = self.comp_k;
         assert_eq!(matrix.rows(), n);
         assert_eq!(matrix.cols(), n);
-        let mut msg = BitVec::with_capacity(k * k);
+        let mut msg = BitVec::zeros(k * k);
         for i in 0..k {
-            for j in 0..k {
-                msg.push_bit(matrix.get(i, j));
-            }
+            msg.write_bits(i * k, matrix.row_words(i), k);
         }
         msg
     }
