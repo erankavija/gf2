@@ -55,7 +55,7 @@ pub mod transpose;
 pub use clmul_scalar::clmul_u64_scalar;
 pub use m4rm::m4rm_gray_build_scalar;
 pub use prefetch::prefetch_read_l1;
-pub use table_rows::{xor_table_rows_scalar, XorTableRowsFn};
+pub use table_rows::{xor_sources_scalar, xor_table_rows_scalar, XorTableRowsFn};
 
 /// Words one Harley-Seal carry-save block of [`LogicalFns::popcnt_csa_fn`]
 /// folds: sixteen 256-bit vectors, 512 bytes.
