@@ -615,7 +615,8 @@ impl BitMatrix {
         &self.data[self.row_block_words(row_start, row_count)]
     }
 
-    /// The mutable form of [`Self::row_words_block`].
+    /// Returns the `row_count` rows from `row_start` as one mutable slice in
+    /// row-major (`stride_words`-strided) layout.
     #[inline]
     pub(crate) fn row_words_block_mut(&mut self, row_start: usize, row_count: usize) -> &mut [u64] {
         let words = self.row_block_words(row_start, row_count);
