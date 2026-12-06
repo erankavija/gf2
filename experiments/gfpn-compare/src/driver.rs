@@ -271,6 +271,8 @@ struct Sample {
     total_ns: u64,
     ns_per_call: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    cold_ns: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     workers: Option<usize>,
 }
 
@@ -820,6 +822,7 @@ enum Reply {
         calls: u64,
         total_ns: u64,
         ns_per_call: f64,
+        cold_ns: Option<u64>,
         workers: Option<usize>,
         routes: Option<Routes>,
     },
@@ -829,6 +832,7 @@ struct Measurement {
     calls: u64,
     total_ns: u64,
     ns_per_call: f64,
+    cold_ns: Option<u64>,
     workers: Option<usize>,
     routes: Option<Routes>,
 }
@@ -889,6 +893,7 @@ fn invoke_by_id(
             calls,
             total_ns,
             ns_per_call,
+            cold_ns,
             workers,
             routes,
         } if id == cell
@@ -905,6 +910,7 @@ fn invoke_by_id(
                 calls,
                 total_ns,
                 ns_per_call,
+                cold_ns,
                 workers,
                 routes,
             }))
@@ -1444,6 +1450,7 @@ impl Engine<'_> {
                         calls: time.calls,
                         total_ns: time.total_ns,
                         ns_per_call: time.ns_per_call,
+                        cold_ns: time.cold_ns,
                         workers: time.workers,
                     };
                     self.log.append(&Event::Sample {

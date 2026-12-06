@@ -166,6 +166,30 @@ impl FieldTask for OutputChecks {
             assert_eq!(timing.calls, 1);
             assert_eq!(timing.ns_per_call, timing.total_ns as f64);
             assert_eq!(timing.workers, 1);
+            if cell.field == Field::F7D8
+                && matches!(
+                    cell.operation,
+                    Operation::SparseMatvec | Operation::SparseMatmat
+                )
+            {
+                let report = serde_json::to_value(&timing)?;
+                assert_eq!(report["routes"]["sparse_product"], "packed-convolution");
+                assert_eq!(
+                    report["routes"]["packing_bytes"],
+                    inputs[0].sparse().nnz() * 16
+                );
+                assert_eq!(report["cold_ns"], timing.total_ns as u64);
+            }
+            if cell.field == Field::P62D4
+                && matches!(
+                    cell.operation,
+                    Operation::SparseMatvec | Operation::SparseMatmat
+                )
+            {
+                let report = serde_json::to_value(&timing)?;
+                assert_eq!(report["routes"]["sparse_product"], "native");
+                assert_eq!(report["routes"]["packing_bytes"], 0);
+            }
             if Grid::for_field(cell.field) == Grid::OffGrid {
                 let spec = cell.field.spec();
                 if spec.p == 2 {

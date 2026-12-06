@@ -11,6 +11,22 @@ use crate::field::vec::FieldVec;
 use crate::field::{ConstField, FiniteField};
 use crate::matrix_like::MatrixLike;
 
+#[cfg(not(verify_lean))]
+mod convolution;
+
+/// Packing retained by an immutable CSR matrix for forward dense products.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SparseProductPacking {
+    /// No packed values have been prepared.
+    Native,
+    /// One packed-power exponent per nonzero.
+    PackedPowers,
+    /// Two polynomial halves per nonzero.
+    Convolution,
+    /// Packed convolution for fitting rows and native products for longer rows.
+    MixedConvolution,
+}
+
 /// Row-major sparse matrix over a [`FiniteField`] in Compressed-Sparse-Row
 /// (CSR) form.
 ///
@@ -26,6 +42,8 @@ pub struct SparseFieldMatrix<F: FiniteField> {
     col_idx: Vec<usize>,
     /// Non-zero values, aligned with [`col_idx`]; guaranteed non-zero.
     values: Vec<F>,
+    #[cfg(not(verify_lean))]
+    convolution: std::sync::OnceLock<Option<std::sync::Arc<convolution::Packing>>>,
     log_values: std::sync::OnceLock<Option<std::sync::Arc<log_products::MatrixLogs>>>,
 }
 
@@ -94,6 +112,47 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
             "SparseFieldMatrix: no zero witness available; \
              use F: ConstField or provide at least one non-zero operand"
         );
+    }
+}
+
+// The CSR row is nonempty and the gather maps its columns into one RHS lane.
+#[inline]
+fn native_row_dot<'a, F: FiniteField>(
+    values_row: &[F],
+    cols_row: &[usize],
+    zero: &F,
+    kmax: usize,
+    rhs: impl Fn(usize) -> &'a F,
+) -> F {
+    let n = values_row.len();
+
+    if kmax == usize::MAX {
+        // No overflow is possible (e.g. GF(2^m), `Wide = Self`).
+        let mut acc = values_row[0].mul_product_sum_wide(rhs(cols_row[0]));
+        for i in 1..n {
+            acc += values_row[i].mul_product_sum_wide(rhs(cols_row[i]));
+        }
+        F::reduce_product_sum_wide(&acc)
+    } else if kmax == 0 {
+        // Degenerate: reduce after every multiply.
+        let mut acc = values_row[0].clone() * rhs(cols_row[0]).clone();
+        for i in 1..n {
+            acc += &(values_row[i].clone() * rhs(cols_row[i]).clone());
+        }
+        acc
+    } else {
+        let mut result = zero.zero_like();
+        let mut offset = 0usize;
+        while offset < n {
+            let chunk_size = (n - offset).min(kmax);
+            let mut acc = values_row[offset].mul_product_sum_wide(rhs(cols_row[offset]));
+            for i in 1..chunk_size {
+                acc += values_row[offset + i].mul_product_sum_wide(rhs(cols_row[offset + i]));
+            }
+            result += &F::reduce_product_sum_wide(&acc);
+            offset += chunk_size;
+        }
+        result
     }
 }
 
@@ -914,6 +973,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     pub fn zeros(rows: usize, cols: usize) -> Self {
         Self {
             log_values: Default::default(),
+            #[cfg(not(verify_lean))]
+            convolution: Default::default(),
             rows,
             cols,
             row_ptr: vec![0; rows + 1],
@@ -1068,6 +1129,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
         Self {
             log_values: Default::default(),
+            #[cfg(not(verify_lean))]
+            convolution: Default::default(),
             rows,
             cols,
             row_ptr,
@@ -1102,6 +1165,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
         Self {
             log_values: Default::default(),
+            #[cfg(not(verify_lean))]
+            convolution: Default::default(),
             rows,
             cols,
             row_ptr,
@@ -1202,12 +1267,31 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let values: Vec<F> = (0..n).map(|_| F::one()).collect();
         Self {
             log_values: Default::default(),
+            #[cfg(not(verify_lean))]
+            convolution: Default::default(),
             rows: n,
             cols: n,
             row_ptr,
             col_idx,
             values,
         }
+    }
+
+    /// Returns the cached forward-product representation and its CSR value bytes.
+    /// Inspect after a product with compatible operands to identify its packing.
+    /// Calling this method does not initialize either cache.
+    pub fn product_packing(&self) -> (SparseProductPacking, usize) {
+        if self.log_values.get().is_some_and(Option::is_some) {
+            return (
+                SparseProductPacking::PackedPowers,
+                self.nnz() * size_of::<u16>(),
+            );
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(Some(packing)) = self.convolution.get() {
+            return packing.report();
+        }
+        (SparseProductPacking::Native, 0)
     }
 
     /// Computes `y = A · x` using CSR row iteration.
@@ -1226,6 +1310,17 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// The cache holds one `u16` per stored entry (2·nnz bytes) and shares,
     /// per field of order q, a `u16` log table and a doubled `u64` power
     /// table, about 18q bytes.
+    ///
+    /// After the small-field route, polynomial quotients over a prime base can
+    /// pack two halves with at least two coefficients each. For degree `d`,
+    /// half length `h = ceil(d/2)` and `b = floor(64/h)` bits per digit, a row
+    /// of weight `w` fits when `4 h w (p−1)² < 2ᵇ`. Longer rows use native
+    /// arithmetic. Each fitting row accumulates three widening products per
+    /// entry and folds the polynomial once per output. A shared matrix packs
+    /// once on first use (16 bytes per nonzero). Each call packs its own RHS.
+    /// Parallel builds distribute packed rows across the active Rayon pool.
+    /// Dense operations retain their panel selection. See
+    /// [the override](crate::tuning::ExtensionFieldSelectors::with_sparse_convolution).
     pub fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
         assert_eq!(
             x.len(),
@@ -1239,6 +1334,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
         #[cfg(not(verify_lean))]
         if let Some(product) = self.table_product(x, false) {
+            return product;
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(product) = self.convolution_product(x.as_slice(), 1) {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
@@ -1256,37 +1355,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             }
             let values_row = &self.values[start..end];
             let cols_row = &self.col_idx[start..end];
-            let n = values_row.len();
-
-            let dot: F = if kmax == usize::MAX {
-                // No overflow is possible (e.g. GF(2^m), `Wide = Self`).
-                let mut acc = values_row[0].mul_product_sum_wide(&xs[cols_row[0]]);
-                for i in 1..n {
-                    acc += values_row[i].mul_product_sum_wide(&xs[cols_row[i]]);
-                }
-                F::reduce_product_sum_wide(&acc)
-            } else if kmax == 0 {
-                // Degenerate: reduce after every multiply.
-                let mut acc = values_row[0].clone() * xs[cols_row[0]].clone();
-                for i in 1..n {
-                    acc += &(values_row[i].clone() * xs[cols_row[i]].clone());
-                }
-                acc
-            } else {
-                let mut result = zero.zero_like();
-                let mut offset = 0usize;
-                while offset < n {
-                    let chunk_size = (n - offset).min(kmax);
-                    let mut acc = values_row[offset].mul_product_sum_wide(&xs[cols_row[offset]]);
-                    for i in 1..chunk_size {
-                        acc +=
-                            values_row[offset + i].mul_product_sum_wide(&xs[cols_row[offset + i]]);
-                    }
-                    result += &F::reduce_product_sum_wide(&acc);
-                    offset += chunk_size;
-                }
-                result
-            };
+            let dot = native_row_dot(values_row, cols_row, &zero, kmax, |c| &xs[c]);
             y.set(r, dot);
         }
         y
@@ -1361,6 +1430,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// prime-base quotients may fuse lane reduction with stored-coefficient
     /// construction, controlled by
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matmat_decode).
+    /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         assert_eq!(
             self.cols,
@@ -1376,6 +1446,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         #[cfg(not(verify_lean))]
         if let Some(product) = self.table_matmat(b) {
             return product;
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(product) = self.convolution_product(b.as_data_slice(), out_cols) {
+            return FieldMatrix::from_raw_parts(self.rows, out_cols, product);
         }
         let zero = if let Some(v) = self.values.first() {
             v.zero_like()
@@ -1586,6 +1660,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
         Self {
             log_values: Default::default(),
+            #[cfg(not(verify_lean))]
+            convolution: Default::default(),
             rows: out_rows,
             cols: out_cols,
             row_ptr,
@@ -1631,6 +1707,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if m == 0 || n == 0 {
             return Self {
                 log_values: Default::default(),
+                #[cfg(not(verify_lean))]
+                convolution: Default::default(),
                 rows: m,
                 cols: n,
                 row_ptr: vec![0; m + 1],
@@ -1812,6 +1890,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
         Self {
             log_values: Default::default(),
+            #[cfg(not(verify_lean))]
+            convolution: Default::default(),
             rows: m,
             cols: n,
             row_ptr,
@@ -1954,6 +2034,8 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
         }
         SparseFieldMatrix {
             log_values: Default::default(),
+            #[cfg(not(verify_lean))]
+            convolution: Default::default(),
             rows: self.rows,
             cols: self.cols,
             row_ptr,

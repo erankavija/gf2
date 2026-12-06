@@ -2,7 +2,7 @@
 
 use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::FieldMatrix;
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::{SparseFieldMatrix, SparseProductPacking};
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{
     ConstField, CoordinateLayout, FieldPoly, FiniteField, FiniteFieldExt, PresentationCoordinates,
@@ -353,6 +353,7 @@ fn install_selectors(
     selectors.extension_field = selectors
         .extension_field
         .with_log_table_bytes(table_budget)
+        .with_sparse_convolution(table_budget != 1)
         .with_fixed_sparse_matvec_coordinates(enable_fixed_matvec)
         .with_fixed_sparse_matmat_decode(enable_fixed_matmat_decode)
         .with_sparse_matmul_route(matmul);
@@ -436,6 +437,28 @@ fn comparison_field<F: FieldIdentity>(zero: F) {
 }
 
 support::fresh_tuning_test!(
+    sparse_convolution_when_small_power_tables_decline,
+    {
+        use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        // Unequal halves and a modulus with three nonconstant terms.
+        conformance(ConstQuotient::<5, Gf243>::zero(), true);
+        comparison_field(ConstQuotient::<8, Binary8>::zero());
+    },
+    sparse_products_with_native_convolution_override,
+    {
+        install_selectors(1, true, true, SparseMatmulRoute::Auto);
+        let one = Octic::one();
+        let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, one)]);
+        assert_eq!(a.matvec(&vec![one].into()).as_slice(), &[one]);
+        assert_eq!(a.product_packing(), (SparseProductPacking::Native, 0));
+        conformance(Octic::zero(), false);
+    },
     sparse_products_with_fixed_coordinates,
     {
         sparse_product_routes(usize::MAX, true, true, false, SparseMatmulRoute::Table);
@@ -618,4 +641,133 @@ fn runtime_quotient_handles_an_extension_base_and_unused_foreign_input() {
     let expected = FieldVec::from(vec![one, a]);
     assert_eq!(matrix.matvec(&x), expected);
     assert_eq!(matrix.matvec_transpose(&x), expected);
+}
+
+struct Gf7D8;
+impl ConstQuotientConfig<8> for Gf7D8 {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 8] = {
+        let mut f = [Fp::new(0); 8];
+        f[0] = Fp::new(3);
+        f[1] = Fp::new(1);
+        f
+    };
+}
+type Octic = ConstQuotient<8, Gf7D8>;
+
+#[test]
+fn packed_convolution_sparse_products() {
+    conformance(Octic::zero(), false);
+    // A runtime quotient has the same polynomial semantics and checks operand identities.
+    let small = ConstQuotient::<5, Gf243>::one();
+    let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, small)]);
+    assert_eq!(a.matvec(&vec![small].into()).as_slice(), &[small]);
+    assert_eq!(a.product_packing(), (SparseProductPacking::PackedPowers, 2));
+    let field = Octic::runtime_field().unwrap();
+    let x = field.element(vec![Fp::new(2), Fp::new(3)]).unwrap();
+    let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x.clone())]);
+    assert_eq!(
+        a.matvec(&vec![x.clone()].into()).as_slice(),
+        &[x.clone() * x]
+    );
+    assert_eq!(a.product_packing(), (SparseProductPacking::Convolution, 16));
+    // Substituting −x gives a different irreducible presentation of the same order.
+    let mut modulus = Gf7D8::MODULUS.to_vec();
+    modulus[1] = -modulus[1];
+    modulus.push(Fp::one());
+    let other = QuotientField::new(Fp::zero(), FieldPoly::new(modulus)).unwrap();
+    let x = field.element(vec![Fp::new(1), Fp::new(2)]).unwrap();
+    let a = SparseFieldMatrix::from_triplets(1, 2, [(0, 0, x.clone())]);
+    let unused = other.element(vec![Fp::new(1)]).unwrap();
+    let product = x.clone() * &x;
+    let rhs: FieldVec<_> = vec![x.clone(), unused.clone()].into();
+    assert_eq!(a.matvec(&rhs).as_slice(), std::slice::from_ref(&product));
+    let mut rhs = FieldMatrix::from_rows(vec![
+        vec![x.clone(), x.zero_like()].into(),
+        vec![unused.clone(), unused].into(),
+    ]);
+    assert_eq!(a.matmat(&rhs).row(0), &[product.clone(), x.zero_like()]);
+    rhs.row_mut(0).swap(0, 1);
+    assert_eq!(a.matmat(&rhs).row(0), &[x.zero_like(), product]);
+    let identity = FieldMatrix::<Octic>::identity(64);
+    use gf2_core::field::panel_gemm::{
+        last_panel_observation, reset_panel_observation, PanelRoute,
+    };
+    reset_panel_observation();
+    assert_eq!(
+        gf2_core::field::matrix::gemm(&identity, &identity),
+        identity
+    );
+    assert!(matches!(
+        last_panel_observation(),
+        Some(PanelRoute::Panels { .. })
+    ));
+}
+
+#[test]
+fn sparse_convolution_row_bound_and_concurrent_first_products() {
+    // At base 7 and half length 4 the middle product contributes at most 576 per digit.
+    let chunk = usize::from(u16::MAX) / (4 * 4 * 6 * 6);
+    let largest = Octic::new([Fp::new(6); 8]);
+    let square = largest * largest;
+    for (weights, route) in [
+        ([chunk, 0], SparseProductPacking::Convolution),
+        ([chunk + 1, 0], SparseProductPacking::Native),
+        ([chunk, chunk + 1], SparseProductPacking::MixedConvolution),
+    ] {
+        let cols = chunk + 1;
+        let a = SparseFieldMatrix::from_triplets(
+            2,
+            cols,
+            weights
+                .into_iter()
+                .enumerate()
+                .flat_map(|(r, w)| (0..w).map(move |c| (r, c, largest))),
+        );
+        let expected = weights.map(|w| (0..w).fold(Octic::zero(), |sum, _| sum + square));
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for i in 0..4 {
+                let (a, barrier) = (&a, &barrier);
+                s.spawn(move || {
+                    barrier.wait();
+                    if i % 2 == 0 {
+                        assert_eq!(a.matvec(&vec![largest; cols].into()).as_slice(), &expected);
+                    } else {
+                        let rhs = FieldMatrix::new(cols, 2, largest);
+                        assert_eq!(
+                            a.matmat(&rhs),
+                            FieldMatrix::from_rows(expected.map(|v| vec![v; 2].into()).into())
+                        );
+                    }
+                });
+            }
+        });
+        let mut rhs = FieldMatrix::new(cols, 2, largest);
+        for r in 0..cols {
+            rhs.set(r, 0, Octic::zero());
+        }
+        let changed = a.matmat(&rhs);
+        for (r, value) in expected.into_iter().enumerate() {
+            assert_eq!(changed.row(r), &[Octic::zero(), value]);
+        }
+        let bytes = if route == SparseProductPacking::Native {
+            0
+        } else {
+            16 * a.nnz()
+        };
+        assert_eq!(a.product_packing(), (route, bytes));
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn sparse_convolution_in_local_worker_pools() {
+    for threads in [1, 2, 4] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| conformance(Octic::zero(), false));
+    }
 }

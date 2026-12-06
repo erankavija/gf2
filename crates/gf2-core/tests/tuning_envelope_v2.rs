@@ -724,6 +724,11 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         .as_object_mut()
         .unwrap()
         .remove("fixed_sparse_matmat_decode");
+    assert_eq!(selectors["extension_field"]["sparse_convolution"], 1);
+    canonical["extension_field"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sparse_convolution");
     assert_eq!(selectors["extension_field"]["sparse_matmul_route"], 0);
     canonical["extension_field"]
         .as_object_mut()
@@ -816,6 +821,30 @@ fn extension_field_selectors_round_trip_independently() {
         Err(SectionError::SelectorOutOfRange {
             family: "extension_field",
             field: "fixed_sparse_matmat_decode",
+            value: 2,
+        })
+    ));
+}
+
+#[test]
+fn sparse_convolution_presence_round_trips() {
+    for (fields, enabled) in [
+        (serde_json::json!({}), true),
+        (serde_json::json!({"sparse_convolution": 0}), false),
+        (serde_json::json!({"sparse_convolution": 1}), true),
+    ] {
+        let body: CanonicalValue =
+            serde_json::from_value(serde_json::json!({"extension_field": fields})).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(section.extension_field().sparse_convolution(), enabled);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
+    let body = serde_json::from_str(r#"{"extension_field":{"sparse_convolution":2}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(body),
+        Err(SectionError::SelectorOutOfRange {
+            family: "extension_field",
+            field: "sparse_convolution",
             value: 2,
         })
     ));
