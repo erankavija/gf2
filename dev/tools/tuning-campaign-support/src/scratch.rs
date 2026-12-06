@@ -110,13 +110,10 @@ mod tests {
     fn scratch_tree_is_removed_when_the_test_panics() {
         let handle = scratch("tuning-campaign-support-panic");
         let path = handle.to_path_buf();
-        let previous_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
         let result = std::panic::catch_unwind(move || {
             let _handle = handle;
             panic!("scratch test panic");
         });
-        std::panic::set_hook(previous_hook);
 
         assert!(result.is_err());
         assert!(!path.exists());
@@ -128,13 +125,10 @@ mod tests {
         let expected = parent.join("fixed-name");
         let handle = ScratchPath::create(&parent, "fixed-name");
         assert_eq!(handle.path(), expected);
-        let previous_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
         let result = std::panic::catch_unwind(move || {
             let _handle = handle;
             panic!("named scratch test panic");
         });
-        std::panic::set_hook(previous_hook);
 
         assert!(result.is_err());
         assert!(!expected.exists());
@@ -146,13 +140,10 @@ mod tests {
         let path = handle.to_path_buf();
         assert!(!path.exists());
         fs::create_dir(&path).unwrap();
-        let previous_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
         let result = std::panic::catch_unwind(move || {
             let _handle = handle;
             panic!("reserved scratch test panic");
         });
-        std::panic::set_hook(previous_hook);
 
         assert!(result.is_err());
         assert!(!path.exists());

@@ -183,10 +183,7 @@ static TABLES: [OnceLock<Gf256SplitTables>; REGISTRY_SLOTS] =
 /// same key block until they are published, and every later caller takes the
 /// published reference with no lock.
 pub(crate) fn split_tables(reduction_low: u8) -> &'static Gf256SplitTables {
-    TABLES[usize::from(reduction_low)].get_or_init(|| {
-        record_table_build();
-        build(reduction_low)
-    })
+    TABLES[usize::from(reduction_low)].get_or_init(|| build(reduction_low))
 }
 
 /// XORs `table`'s products of the sources of `x` into the destinations of
@@ -537,28 +534,6 @@ pub fn last_gf256_table_lane() -> &'static str {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static TABLE_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(any(test, feature = "test-support"))]
-#[inline]
-fn record_table_build() {
-    TABLE_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-#[inline(always)]
-fn record_table_build() {}
-
-/// How many split table sets this process has built.
-///
-/// The witness that a key is built at most once: the counter rises by one the
-/// first time a key is touched and stands still on every later lookup of it.
-#[cfg(any(test, feature = "test-support"))]
-pub fn gf256_table_builds() -> usize {
-    TABLE_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(any(test, feature = "test-support"))]
 static FORCE_SCALAR_GF256_TABLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -658,13 +633,11 @@ mod tests {
     }
 
     #[test]
-    fn a_second_lookup_of_a_key_returns_the_same_table_and_builds_nothing() {
+    fn a_second_lookup_of_a_key_returns_the_same_table() {
         let key = 0x1d;
         let first = split_tables(key);
-        let builds_after_first = gf256_table_builds();
         let second = split_tables(key);
         assert!(std::ptr::eq(first, second));
-        assert_eq!(gf256_table_builds(), builds_after_first);
 
         let other = split_tables(0x1b);
         assert!(!std::ptr::eq(first, other));

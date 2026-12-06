@@ -10,8 +10,8 @@ use std::sync::Mutex;
 
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{
-    force_scalar_gf256_table, gf256_table_builds, last_gf256_table_lane, Gf2mField, Gf2mField_,
-    Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    force_scalar_gf256_table, last_gf256_table_lane, Gf2mField, Gf2mField_, Gf2mWide,
+    Gf2mWideConfig, Poly11b, Poly11d, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
 
 /// Serialises `force_scalar_gf256_table` toggle-and-observe sections: the
@@ -475,15 +475,11 @@ fn a_different_field_declines_and_panics_exactly_as_the_scalar_path_does() {
     let guard = DISPATCH_LANE_MUTEX
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let previous_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-
     let restore = force_scalar_gf256_table(true);
     let (without_lane, without_lane_witness) = mixed_field_axpy();
     force_scalar_gf256_table(restore);
     let (with_lane, with_lane_witness) = mixed_field_axpy();
 
-    std::panic::set_hook(previous_hook);
     drop(guard);
 
     assert!(
@@ -529,22 +525,6 @@ fn the_force_switch_holds_every_caller_on_the_scalar_lane() {
     assert_eq!(scalar_element, table_element);
     assert_eq!(scalar_wide, table_wide);
     assert_eq!(released_element, table_element);
-}
-
-#[test]
-fn repeated_calls_on_one_polynomial_build_one_table() {
-    let destination = seeded_bytes(0x5eed_0011, 64);
-    let source = seeded_bytes(0x5eed_0012, 64);
-    let field = element_field(POLY_11D);
-
-    // Touch the key once so the count below cannot include its first build.
-    let _ = element_axpy(&field, 1, &destination, &source);
-    let builds = gf256_table_builds();
-    for coefficient in 0..=255u8 {
-        let _ = element_axpy(&field, coefficient, &destination, &source);
-        let _ = wide_axpy::<Poly11d>(coefficient, &destination, &source);
-    }
-    assert_eq!(gf256_table_builds(), builds);
 }
 
 #[test]

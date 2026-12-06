@@ -36,7 +36,6 @@ pub const INHERITED_ENVIRONMENT: [&str; 4] =
     ["PATH", "HOME", "RAYON_NUM_THREADS", "RUSTUP_TOOLCHAIN"];
 
 const CHILD_KILL_GRACE: Duration = Duration::from_secs(CHILD_KILL_GRACE_SECONDS);
-static ALL_REAPED: AtomicBool = AtomicBool::new(true);
 
 fn invalid(message: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
@@ -321,7 +320,7 @@ pub fn dispatch_arm(
         timeout,
         CHILD_KILL_GRACE,
         || Ok(()),
-        &ALL_REAPED,
+        &AtomicBool::new(true),
         |pid| observer.spawned(pid),
         |chunk| {
             stderr.extend_from_slice(chunk);
