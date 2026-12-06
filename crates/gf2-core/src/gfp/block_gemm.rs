@@ -83,11 +83,6 @@ pub(crate) fn serves<const P: u64>() -> bool {
         && !simd_ops::fp_small_gemm_classical_available::<P>()
 }
 
-thread_local! {
-    static PANEL_SCRATCH: std::cell::RefCell<Vec<u64>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
 #[cfg(test)]
 thread_local! {
     static FORCE_SCALAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -162,18 +157,17 @@ fn integer_product<const P: u64>(
     n: usize,
     out: &mut [Fp<P>],
 ) {
-    PANEL_SCRATCH.with_borrow_mut(|panel| {
-        for j0 in (0..n).step_by(BLOCK_COLS) {
-            let width = BLOCK_COLS.min(n - j0);
-            pack_panel(&b_t[j0 * k..(j0 + width) * k], k, width, panel);
-            match width {
-                BLOCK_COLS => rows::<P, BLOCK_COLS>(a, panel, m, k, n, j0, out),
-                3 => rows::<P, 3>(a, panel, m, k, n, j0, out),
-                2 => rows::<P, 2>(a, panel, m, k, n, j0, out),
-                _ => rows::<P, 1>(a, panel, m, k, n, j0, out),
-            }
+    let mut panel = Vec::with_capacity(k * BLOCK_COLS.min(n));
+    for j0 in (0..n).step_by(BLOCK_COLS) {
+        let width = BLOCK_COLS.min(n - j0);
+        pack_panel(&b_t[j0 * k..(j0 + width) * k], k, width, &mut panel);
+        match width {
+            BLOCK_COLS => rows::<P, BLOCK_COLS>(a, &panel, m, k, n, j0, out),
+            3 => rows::<P, 3>(a, &panel, m, k, n, j0, out),
+            2 => rows::<P, 2>(a, &panel, m, k, n, j0, out),
+            _ => rows::<P, 1>(a, &panel, m, k, n, j0, out),
         }
-    });
+    }
 }
 
 #[cfg(feature = "simd")]
