@@ -448,7 +448,8 @@ of `executable.sha256` and ordered `libraries[].sha256`),
 library paths in path order; if `ldd` is unavailable or the executable is
 static, this list is empty. A missing file has a null digest; its appearance
 invalidates reuse. Executable and library paths do not add identity components.
-A changed driver digest invalidates measurement behavior, while
+Reuse requires an equal driver digest; a changed digest measures afresh
+without by itself invalidating earlier evidence (@/inv/campaign-evidence), and
 snapshot labels, deadlines and Git revisions do not enter equality. There are
 no additional validity tokens or protocol versions.
 
