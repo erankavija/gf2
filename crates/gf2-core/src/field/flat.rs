@@ -17,46 +17,42 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 /// Work and conversion volume at a tower operation's outer boundary.
 #[derive(Clone, Copy)]
-pub struct FlatShape {
-    work: ProductWork,
-    elements: usize,
-}
+pub struct FlatShape(ProductWork);
 
 #[derive(Clone, Copy)]
 enum ProductWork {
     Gemm(usize, usize, usize),
-    Elimination(usize),
-    Sparse(usize),
+    Elimination { products: usize, elements: usize },
+    Sparse { products: usize, elements: usize },
+    SparseElimination { entries: usize, rows: usize },
 }
 
 impl FlatShape {
     pub(super) fn gemm(m: usize, k: usize, n: usize) -> Self {
-        Self {
-            work: ProductWork::Gemm(m, k, n),
-            elements: m
-                .saturating_mul(k)
-                .saturating_add(k.saturating_mul(n))
-                .saturating_add(m.saturating_mul(n)),
-        }
+        Self(ProductWork::Gemm(m, k, n))
     }
 
     pub(super) fn sparse(products: usize, elements: usize) -> Self {
-        Self {
-            work: ProductWork::Sparse(products),
-            elements,
-        }
+        Self(ProductWork::Sparse { products, elements })
     }
 
-    fn conversion_budget<T: PanelCarrier, F: PanelCarrier>(
-        self,
-        tower: &T,
-        flat: &F,
-        small_order: Option<u32>,
-    ) -> usize {
+    pub(super) fn sparse_elimination(entries: usize, rows: usize) -> Self {
+        Self(ProductWork::SparseElimination { entries, rows })
+    }
+
+    fn conversion_budget<T: PanelCarrier, F: PanelCarrier>(self, tower: &T, flat: &F) -> usize {
         let degree = flat.relative_degree();
         let square = degree.saturating_mul(degree);
-        let work = match self.work {
+        let (work, elements) = match self.0 {
             ProductWork::Gemm(m, k, n) => {
+                let elements = m
+                    .saturating_mul(k)
+                    .saturating_add(k.saturating_mul(n))
+                    .saturating_add(m.saturating_mul(n));
+                let volume = m.saturating_mul(k).saturating_mul(n);
+                if volume < elements.saturating_mul(degree) {
+                    return 0;
+                }
                 let PanelRoute::Panels {
                     base_products,
                     concurrent,
@@ -65,10 +61,9 @@ impl FlatShape {
                 else {
                     return 0;
                 };
-                let volume = m.saturating_mul(k).saturating_mul(n);
                 let lanes = F::Base::gemm_capability(m, k, n).lane_width.max(1);
                 let kernel_work = volume.saturating_mul(base_products) / lanes;
-                if let (
+                let work = if let (
                     false,
                     PanelRoute::Panels {
                         relative_degree,
@@ -85,24 +80,38 @@ impl FlatShape {
                     let saved = outer
                         .saturating_mul(base_product_count(inner))
                         .saturating_sub(base_products);
-                    let gather = self.elements.saturating_mul(outer.saturating_mul(inner));
+                    let gather = elements.saturating_mul(outer.saturating_mul(inner));
                     kernel_work.min(gather.saturating_add(volume.saturating_mul(saved) / lanes))
                 } else {
                     kernel_work
-                }
+                };
+                (work, elements)
             }
-            ProductWork::Elimination(products) => products,
-            ProductWork::Sparse(products)
-                if small_order.is_some_and(|q| {
-                    PackedPowers::bytes(q as usize)
-                        <= tuning::active().extension_field().log_table_bytes()
-                }) =>
+            ProductWork::Elimination { products, elements } => (products, elements),
+            ProductWork::SparseElimination { entries, rows } => {
+                // A flat pivot update builds a d-by-d multiplication matrix.
+                let width = entries / rows.max(1);
+                (
+                    entries.saturating_mul(width.saturating_sub(square)),
+                    entries.saturating_mul(2),
+                )
+            }
+            ProductWork::Sparse { products, elements }
+                if flat
+                    .presentation_coordinates()
+                    .and_then(|c| c.small_order())
+                    .is_some_and(|q| {
+                        PackedPowers::bytes(q as usize)
+                            <= tuning::active().extension_field().log_table_bytes()
+                    }) =>
             {
-                products
+                (products, elements)
             }
-            ProductWork::Sparse(products) => products.saturating_mul(square),
+            ProductWork::Sparse { products, elements } => {
+                (products.saturating_mul(square), elements)
+            }
         };
-        work.saturating_sub(square) / self.elements.max(1)
+        work.saturating_sub(square) / elements.max(1)
     }
 }
 
@@ -315,23 +324,53 @@ where
     /// # Panics
     /// Panics if the generator does not span the tower or its minimal polynomial
     /// differs from this carrier's modulus.
+    #[inline(always)]
     pub fn for_tower<T: ConstField + PanelCarrier>(
         shape: FlatShape,
         generator: T,
     ) -> Option<FlatPresentation<T, Self>> {
-        let policy = tuning::active().extension_field().tower_flat_route;
+        static POLICY: LazyLock<TowerFlatRoute> =
+            LazyLock::new(|| tuning::active().extension_field().tower_flat_route);
+        let policy = *POLICY;
+        let square = D.saturating_mul(D);
         if policy == TowerFlatRoute::Native {
             return None;
         }
-        let codec = generator.presentation_coordinates()?;
+        if policy == TowerFlatRoute::Auto {
+            let admitted = match shape.0 {
+                // The product-to-converted-entry ratio is at most the longest side / 3.
+                ProductWork::Gemm(m, k, n) => m.max(k).max(n) >= D.saturating_mul(3),
+                ProductWork::Elimination { products, elements } => {
+                    products / D.max(1) >= elements.saturating_add(D)
+                }
+                // Each of the two operands and the result has d coordinates.
+                ProductWork::Sparse { products, .. } => products >= D.saturating_mul(3),
+                ProductWork::SparseElimination { entries, rows } => {
+                    entries > rows.saturating_mul(square)
+                }
+            };
+            if !admitted {
+                return None;
+            }
+        }
+        Self::prepare(shape, generator, policy)
+    }
+
+    #[inline(never)]
+    fn prepare<T: ConstField + PanelCarrier>(
+        shape: FlatShape,
+        generator: T,
+        policy: TowerFlatRoute,
+    ) -> Option<FlatPresentation<T, Self>> {
         let budget = if policy == TowerFlatRoute::Auto {
-            shape.conversion_budget(&generator, &Self::zero(), codec.small_order())
+            shape.conversion_budget(&generator, &Self::zero())
         } else {
             usize::MAX
         };
         if budget < D {
             return None;
         }
+        let codec = generator.presentation_coordinates()?;
         assert_eq!((codec.characteristic(), codec.degree()), (P, D));
         let basis = Basis::<P, D>::cached(generator, &codec);
         assert_eq!(
@@ -352,10 +391,10 @@ impl<F: FiniteField> FieldMatrix<F> {
         output: usize,
     ) -> Option<FlatPresentation<F, impl FiniteField>> {
         let entries = self.as_data_slice().len();
-        F::flat_presentation(FlatShape {
-            work: ProductWork::Elimination(entries.saturating_mul(self.rows().min(self.cols()))),
+        F::flat_presentation(FlatShape(ProductWork::Elimination {
+            products: entries.saturating_mul(self.rows().min(self.cols())),
             elements: entries.saturating_add(output),
-        })
+        }))
     }
 
     pub(super) fn map_entries<G: FiniteField>(

@@ -1518,6 +1518,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         self.matmat_native(b)
     }
 
+    #[inline(always)]
     fn matmat_native(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         assert_eq!(
             self.cols,
@@ -1550,23 +1551,17 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                  or supply at least one non-zero operand"
             );
         };
-        {
-            let mut out_buf: Vec<F> = vec![zero.clone(); self.rows * out_cols];
-            if F::try_simd_spmm(
-                &self.row_ptr,
-                &self.col_idx,
-                &self.values,
-                b.as_data_slice(),
-                b.rows(),
-                out_cols,
-                &mut out_buf,
-            ) {
-                return FieldMatrix::<F>::from_raw_parts(
-                    self.rows,
-                    out_cols,
-                    FieldVec::from(out_buf),
-                );
-            }
+        let mut out_data: Vec<F> = vec![zero.clone(); self.rows * out_cols];
+        if F::try_simd_spmm(
+            &self.row_ptr,
+            &self.col_idx,
+            &self.values,
+            b.as_data_slice(),
+            b.rows(),
+            out_cols,
+            &mut out_data,
+        ) {
+            return FieldMatrix::<F>::from_raw_parts(self.rows, out_cols, FieldVec::from(out_data));
         }
 
         // Per-row accumulator in `F::Wide`: each output cell is reduced once
@@ -1574,7 +1569,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         // more.
         let kmax = F::max_unreduced_additions().max(1);
         let mut wide_row = vec![zero.to_wide(); out_cols];
-        let mut out_data = Vec::with_capacity(self.rows * out_cols);
+        out_data.clear();
         for bounds in self.row_ptr.windows(2) {
             let range = bounds[0]..bounds[1];
             if range.is_empty() {
@@ -1772,10 +1767,9 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// Worst-case `O(rows · cols · min(rows, cols))` field operations.
     pub fn rref(&self) -> Self {
         #[cfg(not(verify_lean))]
-        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
-            self.nnz().saturating_mul(self.rows.min(self.cols)),
-            self.nnz().saturating_mul(2),
-        )) {
+        if let Some(FlatPresentation(plan)) =
+            F::flat_presentation(FlatShape::sparse_elimination(self.nnz(), self.rows))
+        {
             return self
                 .map_values(|v| plan.enter(v))
                 .rref_native()
@@ -1848,27 +1842,21 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             );
         }
 
-        // `factor` must be non-zero, so no entry becomes zero.
-        fn scale_row<G: FiniteField>(row: &mut [(usize, G)], factor: &G, batch: bool) {
-            let values: Vec<_> = row.iter().map(|(_, v)| v.clone()).collect();
-            let mut scaled = Vec::new();
-            scale_values(&values, factor, &mut scaled, batch);
-            for ((_, out), value) in row.iter_mut().zip(scaled) {
-                *out = value;
-            }
-        }
-
         // Merge a precomputed scaled pivot row, dropping cancellations.
         fn axpy<G: FiniteField>(
             target: &mut Vec<(usize, G)>,
             source: &[(usize, G)],
+            pos: usize,
+            cols: usize,
             products: &[G],
             merged: &mut Vec<(usize, G)>,
         ) {
             merged.clear();
-            merged.reserve(target.len() + source.len());
-            let mut ti = 0usize;
-            let mut si = 0usize;
+            merged.reserve(cols.min(target.len() + source.len() - 1));
+            // The pivot cancels target[pos]; source contains the remaining entries.
+            merged.extend_from_slice(&target[..pos]);
+            let mut ti = pos + 1;
+            let mut si = 0;
             while ti < target.len() && si < source.len() {
                 let tc = target[ti].0;
                 let sc = source[si].0;
@@ -1876,10 +1864,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     merged.push(target[ti].clone());
                     ti += 1;
                 } else if tc > sc {
-                    let neg = -products[si].clone();
-                    if !neg.is_zero() {
-                        merged.push((sc, neg));
-                    }
+                    merged.push((sc, -products[si].clone()));
                     si += 1;
                 } else {
                     let v = target[ti].1.clone() - &products[si];
@@ -1895,10 +1880,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 ti += 1;
             }
             while si < source.len() {
-                let neg = -products[si].clone();
-                if !neg.is_zero() {
-                    merged.push((source[si].0, neg));
-                }
+                merged.push((source[si].0, -products[si].clone()));
                 si += 1;
             }
             std::mem::swap(target, merged);
@@ -1913,14 +1895,18 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let mut merged = Vec::new();
         let mut products = Vec::new();
         let mut pivot_values = Vec::new();
-        let mut eliminate = |pivot: &[(usize, F)], targets: &mut [Vec<(usize, F)>]| {
+        let mut eliminate = |pivot: &[(usize, F)],
+                             targets: &mut [Vec<(usize, F)>],
+                             pivot_values: &mut Vec<F>,
+                             products: &mut Vec<F>| {
             let pc = pivot[0].0;
+            let source = &pivot[1..];
             pivot_values.clear();
-            pivot_values.extend(pivot.iter().map(|(_, v)| v.clone()));
+            pivot_values.extend(source.iter().map(|(_, v)| v.clone()));
             for target in targets {
                 if let Ok(pos) = find_at(target, pc) {
-                    scale_values(&pivot_values, &target[pos].1, &mut products, batch);
-                    axpy(target, pivot, &products, &mut merged);
+                    scale_values(pivot_values, &target[pos].1, products, batch);
+                    axpy(target, source, pos, n, products, &mut merged);
                 }
             }
         };
@@ -1951,21 +1937,27 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     let inv = value
                         .inv()
                         .expect("SparseFieldMatrix::rref: non-zero pivot must invert in a field");
-                    scale_row(pivot, &inv, batch);
+                    pivot_values.clear();
+                    pivot_values.extend(pivot.iter().map(|(_, v)| v.clone()));
+                    scale_values(&pivot_values, &inv, &mut products, batch);
+                    for ((_, out), value) in pivot.iter_mut().zip(products.drain(..)) {
+                        *out = value;
+                    }
                 }
-                eliminate(pivot, unused);
+                eliminate(pivot, unused, &mut pivot_values, &mut products);
                 rank += 1;
             }
             for i in (start..rank).rev() {
                 let (earlier, rest) = rows.split_at_mut(i);
-                eliminate(&rest[0], earlier);
+                eliminate(&rest[0], earlier, &mut pivot_values, &mut products);
             }
         }
         rows[..rank].sort_unstable_by_key(|row| row[0].0);
 
+        let nnz = rows.iter().map(Vec::len).sum();
         let mut row_ptr = Vec::with_capacity(m + 1);
-        let mut col_idx: Vec<usize> = Vec::new();
-        let mut values: Vec<F> = Vec::new();
+        let mut col_idx = Vec::with_capacity(nnz);
+        let mut values = Vec::with_capacity(nnz);
         row_ptr.push(0);
         for row in rows {
             for (c, v) in row {
@@ -2643,11 +2635,13 @@ mod tests {
     #[test]
     fn test_matmul_matches_dense_fp7() {
         let a_dense = dense_random_fp::<7>(5, 7, 0.3, 0x1100);
-        let b_dense = dense_random_fp::<7>(7, 4, 0.4, 0x1101);
         let a = SparseFieldMatrix::from_dense(&a_dense);
-        let b = SparseFieldMatrix::from_dense(&b_dense);
-        let expected: FieldMatrix<F7> = (&a_dense * &b_dense).into();
-        assert_eq!(a.matmul(&b).to_dense(), expected);
+        for cols in [0, 1, 63, 64, 65] {
+            let b_dense = dense_random_fp::<7>(7, cols, 0.4, 0x1101);
+            let b = SparseFieldMatrix::from_dense(&b_dense);
+            let expected: FieldMatrix<F7> = (&a_dense * &b_dense).into();
+            assert_eq!(a.matmul(&b).to_dense(), expected);
+        }
     }
 
     #[test]

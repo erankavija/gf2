@@ -1422,12 +1422,8 @@ impl<F: FiniteField> FieldMatrix<F> {
                 });
                 scale_pivot_rows(&mut x, &mut e, pi, &inv);
             }
-            // Rows below `pi` are already zero in column `pc` by the echelon
-            // form; the zero-factor test skips them.
-            for k in 0..m {
-                if k == pi {
-                    continue;
-                }
+            // Echelon form already has zeros below the pivot.
+            for k in 0..pi {
                 let factor = e.get(k, pc);
                 if factor == zero {
                     continue;

@@ -1,6 +1,8 @@
 //! Transport matrix results between independently declared presentations of a tower.
 
-use gf2_core::bench_seed::{field_matrix_from_seed, field_matrix_with_rank_from_seed};
+use gf2_core::bench_seed::{
+    field_matrix_from_seed, field_matrix_with_rank_from_seed, field_sparse_from_seed,
+};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::{
@@ -218,36 +220,74 @@ fn goldilocks_tower_without_field_identity() {
 mod support;
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, TowerFlatRoute};
 
+macro_rules! expect_route {
+    ($flat:expr, $op:expr) => {{
+        SELECTIONS.set((0, 0));
+        let _value = $op;
+        assert_eq!(
+            SELECTIONS.get(),
+            (1, usize::from($flat)),
+            "{}",
+            stringify!($op)
+        );
+    }};
+}
+
 fn check_entries(n: usize, flat: bool) {
     type T = QuadraticExt<QuadraticOverCubic<31, 3>>;
     let a = FieldMatrix::<T>::identity(n);
     let b = FieldVec::from(vec![T::one(); n]);
     let csr = a.to_sparse();
-    let expected = (1, usize::from(flat));
-    macro_rules! once {
-        ($op:expr) => {{
-            SELECTIONS.set((0, 0));
-            let _value = $op;
-            assert_eq!(SELECTIONS.get(), expected, "{}", stringify!($op));
-        }};
-    }
-    once!(gemm(&a, &a));
-    once!(a.ple());
-    once!(a.rref());
-    once!(a.rref_with_transform());
-    once!(a.inv());
-    once!(a.solve(&b));
-    once!(a.charpoly());
-    once!(a.minpoly());
-    once!(csr.matvec(&b));
-    once!(csr.matmat(&a));
-    once!(csr.matmul(&csr));
-    once!(csr.rref());
+    expect_route!(flat, gemm(&a, &a));
+    expect_route!(flat, a.ple());
+    expect_route!(flat, a.rref());
+    expect_route!(flat, a.rref_with_transform());
+    expect_route!(flat, a.inv());
+    expect_route!(flat, a.solve(&b));
+    expect_route!(flat, a.charpoly());
+    expect_route!(flat, a.minpoly());
+    expect_route!(flat, csr.matvec(&b));
+    expect_route!(flat, csr.matmat(&a));
+    expect_route!(flat, csr.matmul(&csr));
+    expect_route!(flat, csr.rref());
 }
 
 #[test]
 fn structural_tower_dispatch() {
-    check_entries(1, false);
+    for n in [0, 1, 2] {
+        check_entries(n, false);
+    }
+    type Tower = QuadraticExt<QuadraticOverCubic<31, 3>>;
+    let scalar = FieldMatrix::<Tower>::identity(1).to_sparse();
+    expect_route!(false, scalar.matmat(&FieldMatrix::new(1, 16, Tower::one())));
+    for n in [8, 16] {
+        let a = FieldMatrix::<QuadraticExt<QuadraticOverCubic<31, 3>>>::identity(n);
+        expect_route!(false, gemm(&a, &a));
+        expect_route!(false, a.ple());
+        expect_route!(false, a.rref_with_transform());
+        if n == 8 {
+            expect_route!(false, a.rref());
+            expect_route!(false, a.inv());
+            expect_route!(
+                false,
+                a.solve(&FieldVec::from(vec![QuadraticExt::one(); n]))
+            );
+        }
+    }
+    for n in [8, 16, 63, 64, 65] {
+        let csr = field_sparse_from_seed(
+            &QuadraticExt::<QuadraticOverCubic<31, 3>>::zero(),
+            n,
+            n,
+            4,
+            17,
+        );
+        if n == 8 {
+            let rhs = FieldVec::from(vec![QuadraticExt::one(); n]);
+            expect_route!(true, csr.matvec(&rhs));
+        }
+        expect_route!(false, csr.rref());
+    }
     let a = FieldMatrix::<QuadraticExt<QuadraticOverCubic<31, 3>>>::identity(64);
     SELECTIONS.set((0, 0));
     let _ = gemm(&a, &a);
@@ -290,6 +330,7 @@ fn suite(route: TowerFlatRoute) {
         selectors,
     )))
     .unwrap();
+    check_entries(2, route == TowerFlatRoute::Flat);
     check_entries(65, route == TowerFlatRoute::Flat);
     compare_quadratic_over_cubic::<13, 2>();
     compare_quadratic_over_cubic::<31, 3>();

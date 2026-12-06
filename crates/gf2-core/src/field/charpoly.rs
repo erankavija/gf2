@@ -1351,11 +1351,14 @@ fn seeded_projection_vector<F: FiniteField>(state: &mut u64, n: usize, zero: &F)
     let mut v = FieldVec::<F>::zeros_from(n, zero);
     for i in 0..n {
         let count = (splitmix64(state) & 0x3F) as u32;
-        let mut acc = zero.clone();
-        for _ in 0..count {
-            acc += one.clone();
-        }
         if (splitmix64(state) & 1) == 1 {
+            let mut acc = zero.clone();
+            for bit in (0..u32::BITS - count.leading_zeros()).rev() {
+                acc += acc.clone();
+                if count & (1 << bit) != 0 {
+                    acc += &one;
+                }
+            }
             v.set(i, acc);
         }
     }

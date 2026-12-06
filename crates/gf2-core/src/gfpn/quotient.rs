@@ -1293,6 +1293,15 @@ impl<W: AddAssign, const R: usize> Add for ConstQuotientWide<W, R> {
     }
 }
 
+#[inline]
+fn subtract_modulus_term<B: ConstField>(slot: &mut B, carry: B, coefficient: B) {
+    if coefficient.is_one() {
+        *slot = *slot - carry;
+    } else if !coefficient.is_zero() {
+        *slot = *slot - carry * coefficient;
+    }
+}
+
 impl<W: Clone + AddAssign, const R: usize> ConstQuotientWide<W, R> {
     #[inline]
     fn product<B: ConstField<Wide = W>>(
@@ -1335,7 +1344,7 @@ impl<W: Clone + AddAssign, const R: usize> ConstQuotientWide<W, R> {
                     } else {
                         &mut high[offset + j - R]
                     };
-                    *slot = *slot - carry * *coefficient;
+                    subtract_modulus_term(slot, carry, *coefficient);
                 }
             }
         }
@@ -1572,7 +1581,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> ConstQuotient<R, C> {
             accumulator[0] = zero;
             if !carry.is_zero() {
                 for (slot, coefficient) in accumulator.iter_mut().zip(modulus.iter()) {
-                    *slot = *slot - carry * *coefficient;
+                    subtract_modulus_term(slot, carry, *coefficient);
                 }
             }
             let scalar = self.coefficients[index];
