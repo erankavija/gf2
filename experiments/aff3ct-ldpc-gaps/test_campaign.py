@@ -42,7 +42,14 @@ def test_generation_locates_shared_files_by_content_not_directory(tmp_path):
         shutil.copy2(ROOT / path, target)
     subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
     subprocess.run(["git", "add", "-A"], cwd=checkout, check=True)
-    declaration = next((checkout / HERE.relative_to(ROOT) / "families").glob("*.json"))
+    # A synthetic one-cell declaration whose arms install no tuning profile.
+    synthetic = read(HERE / "families/55c3e433-check-variants.json")
+    synthetic["cells"] = synthetic["cells"][:1]
+    catalogue = read(HERE / "arms.json")["arms"]
+    used = (synthetic["cell"]["baseline"], synthetic["cells"][0]["candidate"])
+    assert not any(catalogue[name].get("tuning_profile") for name in used)
+    declaration = tmp_path / "synthetic-family.json"
+    write(declaration, synthetic)
     out = tmp_path / "out"
     result = subprocess.run(
         [sys.executable, str(checkout / HERE.relative_to(ROOT) / "make-family.py"),
