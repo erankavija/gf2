@@ -97,13 +97,6 @@ path = "dev/reference_data/osd_ebch_128_64_fossorier1994_digitization/*.json"
 reason = "provenance records name the retrieved upstream files by their sha256"
 
 [[exception]]
-path = [
-  "dev/tools/tuning-campaign-support/config/a83583e0/premeasurement-protocol.md",
-  "dev/tools/tuning-campaign-support/config/dbd8787d/premeasurement-protocol.md",
-]
-reason = "pre-registered protocols of finished campaigns; the campaign identity pins each by digest, so they keep the paths and commands of their run"
-
-[[exception]]
 path = ".jit/issues/7cc591a0-86e2-4d3c-837b-604cb9dda162.json"
 reason = "its criterion forbids hardcoding the host's /tmp directory and must name that directory as written"
 
