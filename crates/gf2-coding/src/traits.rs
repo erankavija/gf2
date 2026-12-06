@@ -483,6 +483,28 @@ pub mod block {
             codewords: &mut [Self::Symbols],
         ) -> Result<(), Self::EncodeError>;
 
+        /// Encodes one message into the caller's `codeword` using prepared scratch.
+        ///
+        /// This is [`Self::encode_batch_into`] on a batch of one and inherits
+        /// its validation, errors and allocation contract: over an
+        /// allocation-free batch path it is an allocation-free single encode.
+        ///
+        /// # Errors
+        ///
+        /// Those of [`Self::encode_batch_into`].
+        fn encode_with(
+            &self,
+            message: &Self::Symbols,
+            workspace: &mut Self::EncodeWorkspace,
+            codeword: &mut Self::Symbols,
+        ) -> Result<(), Self::EncodeError> {
+            self.encode_batch_into(
+                std::slice::from_ref(message),
+                workspace,
+                std::slice::from_mut(codeword),
+            )
+        }
+
         /// Allocates outputs and worker scratch, then encodes contiguous partitions.
         ///
         /// # Errors
@@ -796,12 +818,13 @@ pub mod block {
         use crate::error::RepresentationId;
         use crate::traits::compat::binary_v1;
 
-        /// Checks owning, reused and parallel batch results against `oracle` at
-        /// batch lengths 0, 1, 63, 64 and 65, including changed inputs and atomic
-        /// shape, field and workspace rejection. `message` supplies a distinct
-        /// valid input per index. `incompatible_workspace` must be rejected even
-        /// on empty calls. Runtime-field carriers supply `foreign_zero` from a
-        /// different field presentation; statically typed fields pass `None`.
+        /// Checks owning, reused, parallel and single-message workspace results
+        /// against `oracle` at batch lengths 0, 1, 63, 64 and 65, including
+        /// changed inputs and atomic shape, field and workspace rejection.
+        /// `message` supplies a distinct valid input per index.
+        /// `incompatible_workspace` must be rejected even on empty calls.
+        /// Runtime-field carriers supply `foreign_zero` from a different field
+        /// presentation; statically typed fields pass `None`.
         ///
         /// # Panics
         ///
@@ -842,6 +865,10 @@ pub mod block {
             let unchanged = outputs.clone();
             assert!(code
                 .encode_batch_into(&valid, &mut incompatible_workspace, &mut outputs)
+                .is_err());
+            assert_eq!(outputs, unchanged);
+            assert!(code
+                .encode_with(&valid[0], &mut incompatible_workspace, &mut outputs[0])
                 .is_err());
             assert_eq!(outputs, unchanged);
             let mut invalid_workers = code
@@ -903,6 +930,12 @@ pub mod block {
                         code.encode_batch_parallel_into(&messages, scratch, &mut outputs)
                             .unwrap();
                         assert_eq!(outputs, expected);
+                    }
+                    for (message, expected) in messages.iter().zip(&expected) {
+                        let mut codeword = C::Symbols::zeroed(code.n(), &code.symbol_zero());
+                        code.encode_with(message, &mut workspace, &mut codeword)
+                            .unwrap();
+                        assert_eq!(&codeword, expected);
                     }
                     assert!(code
                         .encode_batch_parallel_into(&messages, &mut [], &mut outputs)

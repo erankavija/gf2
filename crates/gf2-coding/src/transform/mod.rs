@@ -748,7 +748,9 @@ where
     ///
     /// O(`k · n`) field operations for the rank-derived path.  One mother
     /// encode plus one range copy per run of consecutive kept positions for
-    /// the systematic restriction, in two buffers of the mother's size.
+    /// the systematic restriction, in two buffers of the mother's size that
+    /// each call allocates. [`BatchEncoder::encode_with`] over a prepared
+    /// [`ShortenedEncodeWorkspace`] encodes without them.
     fn encode_into(
         &self,
         message: &Self::Symbols,
