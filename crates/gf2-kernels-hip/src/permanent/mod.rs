@@ -2,8 +2,10 @@
 //! under `hip/permanent/`. Every kernel accepts matrix dimensions
 //! `1 <= n <= 63`.
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::os::raw::c_int;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::host::alloc::Owner;
@@ -177,7 +179,8 @@ extern "C" {
     ///
     /// Returns 0 on success (`hipSuccess`), a non-zero HIP error code otherwise.
     #[allow(dead_code)]
-    // `compute_permanent_gf7` uses the batch entry, which checks `GF7_INIT_RC`.
+    // `compute_permanent_gf7` uses the batch entry, which checks the LUT status
+    // of the launch device.
     fn permanent_bipedal7_hip(matrix_ptr: *const u8, n: c_int, out_ptr: *mut u64) -> c_int;
 
     /// Sums all 65536 bytes of the device `d_MUL_LUT` in a single thread and
@@ -187,16 +190,80 @@ extern "C" {
     fn permanent_bipedal7_hip_lut_checksum(out_ptr: *mut u64) -> c_int;
 }
 
-/// Memoised state of the F_7 LUT init: [`GF7_INIT_UNINIT`] before any init
-/// attempt, `0` (hipSuccess) once the device LUTs are populated, or the HIP
-/// error code of the last failed attempt. The F_7 launch refuses to run and
-/// returns this value unless it is `0`.
-static GF7_INIT_RC: std::sync::atomic::AtomicI32 =
-    std::sync::atomic::AtomicI32::new(GF7_INIT_UNINIT);
-/// Sentinel "not yet initialised" value. Chosen as `i32::MIN` so it is
+/// The F_7 LUTs live in per-device symbols, so their upload status is kept
+/// per device id. An F_7 launch on a device that does not hold them uploads
+/// the LUTs registered by [`init_permanent_gf7_from_slices`] there first, or
+/// refuses with that device's last status when none are registered.
+struct Gf7Luts {
+    source: Option<[&'static [u8; 65536]; 3]>,
+    /// `0` once the device holds the LUTs, else its last failed upload code.
+    status: BTreeMap<i32, c_int>,
+}
+
+static GF7_LUTS: Mutex<Gf7Luts> = Mutex::new(Gf7Luts {
+    source: None,
+    status: BTreeMap::new(),
+});
+
+/// Status of a device with no upload attempt. Chosen as `i32::MIN` so it is
 /// distinguishable from every plausible HIP error code (which are small
 /// non-negative integers, typically `<= 1000`).
 const GF7_INIT_UNINIT: i32 = i32::MIN;
+
+impl Gf7Luts {
+    /// Records the upload outcome `rc` on `device` and returns it; a recorded
+    /// success is never overwritten.
+    fn record(&mut self, device: i32, rc: c_int) -> c_int {
+        let status = self.status.entry(device).or_insert(rc);
+        if *status != 0 {
+            *status = rc;
+        }
+        rc
+    }
+
+    /// `0` when `device` holds the LUTs, after uploading the registered ones
+    /// with `upload` when it does not; otherwise the device's last status.
+    fn ready(&mut self, device: i32, upload: impl FnOnce([&[u8; 65536]; 3]) -> c_int) -> c_int {
+        match (self.status.get(&device).copied(), self.source) {
+            (Some(0), _) => 0,
+            (_, Some(luts)) => self.record(device, upload(luts)),
+            (status, None) => status.unwrap_or(GF7_INIT_UNINIT),
+        }
+    }
+}
+
+fn gf7_luts() -> MutexGuard<'static, Gf7Luts> {
+    GF7_LUTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`Gf7Luts::ready`] on `device`, uploading with `device` selected.
+fn gf7_luts_ready(luts: &mut Gf7Luts, device: i32) -> c_int {
+    luts.ready(device, |[add, sub, mul]| {
+        let previous = match crate::host::alloc::select_device(device) {
+            Ok(previous) => previous,
+            Err(error) => return error.code(),
+        };
+        // SAFETY: the three references are 65 536-byte host LUTs, read by the
+        // synchronous `hipMemcpyToSymbol` uploads.
+        let rc = unsafe { permanent_bipedal7_hip_init(add.as_ptr(), sub.as_ptr(), mul.as_ptr()) };
+        let restored = crate::host::alloc::restore_device(previous);
+        if rc != 0 {
+            rc
+        } else {
+            restored
+        }
+    })
+}
+
+/// The calling thread's current HIP device, or the failed `hipGetDevice` code.
+fn current_device() -> Result<i32, c_int> {
+    let mut device = 0;
+    // SAFETY: HIP writes the current device index to a valid out-pointer.
+    match unsafe { crate::ffi::hip_get_device(&mut device) } {
+        0 => Ok(device),
+        rc => Err(rc),
+    }
+}
 
 /// Computes the F_3 permanent of a single n×n matrix on the GPU and returns
 /// the HIP status code (`0` = `hipSuccess`).
@@ -426,13 +493,15 @@ unsafe fn compute_permanent_gf5_batch_on_stream_with_kernel_start_event(
     }
 }
 
-/// Copies the F_7 ADD, SUB and MUL LUTs to the device and memoises the
-/// outcome; returns the HIP status code (`0` = `hipSuccess`).
+/// Copies the F_7 ADD, SUB and MUL LUTs to the calling thread's current
+/// device and records the outcome for that device; returns the HIP status code
+/// (`0` = `hipSuccess`).
 ///
-/// [`compute_permanent_gf7`] and [`compute_permanent_gf7_batch`] refuse to
-/// launch and return the memoised code until one call has succeeded. The LUTs
-/// are caller-supplied because `gf2-algebra`, which owns them, depends on this
-/// crate through its `hip` feature.
+/// An F_7 launch on a device whose upload has not succeeded refuses and
+/// returns that device's last status. The LUTs are caller-supplied because
+/// `gf2-algebra`, which owns them, depends on this crate through its `hip`
+/// feature; [`init_permanent_gf7_from_slices`] also registers them for upload
+/// to every further launch device.
 ///
 /// # Safety
 ///
@@ -443,30 +512,18 @@ pub unsafe fn init_permanent_gf7(
     host_sub_lut: *const u8,
     host_mul_lut: *const u8,
 ) -> c_int {
+    let device = match current_device() {
+        Ok(device) => device,
+        Err(rc) => return rc,
+    };
     // SAFETY: preconditions forwarded verbatim from the caller (see doc comment).
     let rc = unsafe { permanent_bipedal7_hip_init(host_add_lut, host_sub_lut, host_mul_lut) };
-    memoise_init_outcome(&GF7_INIT_RC, rc);
-    rc
-}
-
-/// Records `rc` into `state`: a recorded success (`0`) is never overwritten,
-/// while the uninitialised sentinel and a failed code are replaced by `rc`.
-fn memoise_init_outcome(state: &std::sync::atomic::AtomicI32, rc: c_int) {
-    use std::sync::atomic::Ordering::SeqCst;
-    loop {
-        let prev = state.load(SeqCst);
-        if prev == 0 {
-            return;
-        }
-        if state.compare_exchange(prev, rc, SeqCst, SeqCst).is_ok() {
-            return;
-        }
-    }
+    gf7_luts().record(device, rc)
 }
 
 /// Computes the F_7 permanent of a single n×n matrix on the GPU and returns
-/// the HIP status code, or the memoised init code when [`init_permanent_gf7`]
-/// has not succeeded.
+/// the HIP status code, or the device's LUT status when the current device
+/// does not hold the F_7 LUTs (see [`init_permanent_gf7`]).
 ///
 /// # Safety
 ///
@@ -486,9 +543,9 @@ pub unsafe fn compute_permanent_gf7(matrix_ptr: *const u8, n: c_int, out_ptr: *m
 }
 
 /// Enqueues F_7 permanents for a batch of `m` n×n matrices in one kernel
-/// launch on the default stream and returns the HIP status code. When
-/// [`init_permanent_gf7`] has not succeeded, nothing is launched and the
-/// memoised init code is returned.
+/// launch on the default stream and returns the HIP status code. When the
+/// current device does not hold the F_7 LUTs (see [`init_permanent_gf7`]),
+/// nothing is launched and the device's LUT status is returned.
 ///
 /// # Safety
 ///
@@ -519,8 +576,9 @@ pub unsafe fn compute_permanent_gf7_batch(
 /// Computes an F_7 permanent batch on a caller-supplied HIP stream.
 ///
 /// Only enqueues the kernel; the caller synchronizes the stream before
-/// reading `out_ptr`. When [`init_permanent_gf7`] has not succeeded, nothing
-/// is enqueued and the memoised init code is returned.
+/// reading `out_ptr`. When the current device does not hold the F_7 LUTs (see
+/// [`init_permanent_gf7`]), nothing is enqueued and the device's LUT status is
+/// returned.
 ///
 /// # Safety
 ///
@@ -535,10 +593,16 @@ pub unsafe fn compute_permanent_gf7_batch_on_stream(
     out_ptr: *mut u64,
     stream: *mut c_void,
 ) -> c_int {
-    // SAFETY: all device-pointer, dimension, stream-lifetime, and initialized
-    // LUT preconditions are forwarded from this unsafe function's contract.
+    // The contract places `stream` in the current device's context.
+    let device = match current_device() {
+        Ok(device) => device,
+        Err(rc) => return rc,
+    };
+    // SAFETY: all device-pointer, dimension, and stream-lifetime preconditions
+    // are forwarded from this unsafe function's contract.
     unsafe {
         compute_permanent_gf7_batch_on_stream_with_kernel_start_event(
+            device,
             matrices_ptr,
             n,
             m,
@@ -549,16 +613,19 @@ pub unsafe fn compute_permanent_gf7_batch_on_stream(
     }
 }
 
-/// Raw F_7 stream launch that optionally records `kernel_start_event` in the
-/// C++ wrapper immediately before submitting the kernel.
+/// Raw F_7 stream launch on `device`, the device of `stream`, that optionally
+/// records `kernel_start_event` in the C++ wrapper immediately before
+/// submitting the kernel.
 ///
 /// # Safety
 ///
-/// The device pointers, initialized F_7 LUTs, and stream must satisfy
-/// [`compute_permanent_gf7_batch_on_stream`]'s contract. When non-null,
-/// `kernel_start_event` must be a live timing-enabled HIP event in the same
-/// context as `stream` and remain alive through this call.
+/// The device pointers and stream must satisfy
+/// [`compute_permanent_gf7_batch_on_stream`]'s contract, with `stream` on
+/// `device`. When non-null, `kernel_start_event` must be a live timing-enabled
+/// HIP event in the same context as `stream` and remain alive through this
+/// call.
 unsafe fn compute_permanent_gf7_batch_on_stream_with_kernel_start_event(
+    device: i32,
     matrices_ptr: *const u8,
     n: c_int,
     m: c_int,
@@ -566,14 +633,15 @@ unsafe fn compute_permanent_gf7_batch_on_stream_with_kernel_start_event(
     stream: *mut c_void,
     kernel_start_event: *mut c_void,
 ) -> c_int {
-    let init_rc = GF7_INIT_RC.load(std::sync::atomic::Ordering::SeqCst);
-    if init_rc != 0 {
-        return init_rc;
+    let lut_rc = gf7_luts_ready(&mut gf7_luts(), device);
+    if lut_rc != 0 {
+        return lut_rc;
     }
 
-    // SAFETY: the caller establishes the device-pointer, stream, and
-    // initialized-LUT preconditions; a non-null marker is a live timing event
-    // in the same HIP context. The C++ wrapper records it before kernel launch.
+    // SAFETY: the caller establishes the device-pointer and stream
+    // preconditions, and `device` holds the LUTs; a non-null marker is a live
+    // timing event in the same HIP context. The C++ wrapper records it before
+    // kernel launch.
     unsafe {
         permanent_bipedal7_hip_batch_on_stream(
             matrices_ptr,
@@ -607,24 +675,25 @@ pub unsafe fn compute_lut_checksum_gpu(out_ptr: *mut u64) -> c_int {
     unsafe { permanent_bipedal7_hip_lut_checksum(out_ptr) }
 }
 
-/// [`init_permanent_gf7`] over typed references to the three 65 536-byte F_7
-/// LUTs; returns the HIP status code (`0` = `hipSuccess`). The call
-/// initialises the HIP runtime implicitly and returns a non-zero code when no
-/// device is usable.
+/// Registers the three 65 536-byte F_7 LUTs for upload to every F_7 launch
+/// device and uploads them to the calling thread's current device unless it
+/// already holds them; returns the HIP status code (`0` = `hipSuccess`).
+///
+/// A failed upload is retried by the next call or launch on that device. The
+/// call initialises the HIP runtime implicitly and returns a non-zero code
+/// when no device is usable.
 pub fn init_permanent_gf7_from_slices(
-    add_lut: &[u8; 65536],
-    sub_lut: &[u8; 65536],
-    mul_lut: &[u8; 65536],
+    add_lut: &'static [u8; 65536],
+    sub_lut: &'static [u8; 65536],
+    mul_lut: &'static [u8; 65536],
 ) -> i32 {
-    // SAFETY: add_lut, sub_lut, mul_lut are valid host references of exactly
-    // 65536 bytes each, borrowed across the synchronous `hipMemcpyToSymbol`
-    // uploads that read them. The uploads need no prior runtime state: they
-    // initialise HIP implicitly and report an unusable device as a status.
-    let rc = unsafe {
-        permanent_bipedal7_hip_init(add_lut.as_ptr(), sub_lut.as_ptr(), mul_lut.as_ptr())
+    let device = match current_device() {
+        Ok(device) => device,
+        Err(rc) => return rc,
     };
-    memoise_init_outcome(&GF7_INIT_RC, rc);
-    rc
+    let mut luts = gf7_luts();
+    luts.source = Some([add_lut, sub_lut, mul_lut]);
+    gf7_luts_ready(&mut luts, device)
 }
 
 /// Prime-specific permanent kernel selected by an instrumented dispatch.
@@ -1479,7 +1548,7 @@ impl InstrumentedPermanentLaunch {
 /// required lengths for `field`, with values in that field; `n` must be in
 /// `1..=63`, `m` must be nonzero, and both allocations must remain valid until
 /// the supplied stream has completed the queued kernel. F_7 also requires the
-/// canonical LUTs to have been initialized through [`init_permanent_gf7`].
+/// canonical LUTs on the stream's device; see [`init_permanent_gf7`].
 pub unsafe fn launch_permanent_batch_instrumented_on_stream(
     field: PermanentField,
     matrices_ptr: *const u8,
@@ -1537,12 +1606,13 @@ pub unsafe fn launch_permanent_batch_instrumented_on_stream(
         }
         PermanentField::F7 => {
             // SAFETY: this function's safety contract guarantees the valid
-            // device ranges, dimensions, stream/allocation lifetimes, and
-            // initialized F_7 LUTs required by the F_7 stream-bearing launch,
-            // plus the live kernel start event used by the raw helper.
+            // device ranges, dimensions, and stream/allocation lifetimes
+            // required by the F_7 stream-bearing launch on the stream's
+            // device, plus the live kernel start event used by the raw helper.
             let submission_started = Instant::now();
             let code = unsafe {
                 compute_permanent_gf7_batch_on_stream_with_kernel_start_event(
+                    event_device,
                     matrices_ptr,
                     n,
                     m,
@@ -1867,7 +1937,8 @@ pub fn permanent_gf5_batch_dispatch(
 /// # Errors
 ///
 /// As for [`permanent_gf3_batch_dispatch`]; the launch also fails with a
-/// [`HipError::Hip`] unless [`init_permanent_gf7`] has succeeded.
+/// [`HipError::Hip`] when device 0 does not hold the F_7 LUTs (see
+/// [`init_permanent_gf7`]).
 ///
 /// # Panics
 ///
@@ -2121,71 +2192,74 @@ mod dispatch_completion_tests {
 }
 
 #[cfg(test)]
-mod init_state_machine_tests {
-    //! Tests of the [`memoise_init_outcome`] state machine without a HIP device.
-    use super::{memoise_init_outcome, GF7_INIT_UNINIT};
-    use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
+mod gf7_lut_memo_tests {
+    //! Tests of the per-device [`Gf7Luts`] memo without a HIP device. Device
+    //! ids are injected and the upload is a closure, so device 1 stands in for
+    //! a second device on a one-device host: a process-wide memo would let a
+    //! launch on device 1 run on LUTs uploaded only to device 0.
+    use super::{Gf7Luts, GF7_INIT_UNINIT};
+    use std::collections::BTreeMap;
 
-    #[test]
-    fn test_memoise_init_failed_init_records_rc() {
-        let state = AtomicI32::new(GF7_INIT_UNINIT);
-        memoise_init_outcome(&state, 7);
-        assert_eq!(state.load(SeqCst), 7);
+    static LUT: [u8; 65536] = [0; 65536];
+
+    fn registered() -> Gf7Luts {
+        Gf7Luts {
+            source: Some([&LUT; 3]),
+            status: BTreeMap::new(),
+        }
     }
 
+    /// A launch on a device without the LUTs uploads them there first, once.
     #[test]
-    fn test_memoise_init_successful_init_records_zero() {
-        let state = AtomicI32::new(GF7_INIT_UNINIT);
-        memoise_init_outcome(&state, 0);
-        assert_eq!(state.load(SeqCst), 0);
-    }
-
-    #[test]
-    fn test_memoise_init_success_overwrites_prior_failure() {
-        let state = AtomicI32::new(GF7_INIT_UNINIT);
-        memoise_init_outcome(&state, 5);
-        assert_eq!(state.load(SeqCst), 5);
-        memoise_init_outcome(&state, 0);
-        assert_eq!(state.load(SeqCst), 0);
-    }
-
-    #[test]
-    fn test_memoise_init_failure_does_not_overwrite_success() {
-        let state = AtomicI32::new(GF7_INIT_UNINIT);
-        memoise_init_outcome(&state, 0);
-        memoise_init_outcome(&state, 9);
+    fn a_launch_on_another_device_uploads_the_luts_there_first() {
+        let mut luts = registered();
+        assert_eq!(luts.ready(0, |_| 0), 0);
+        let mut uploads = 0;
         assert_eq!(
-            state.load(SeqCst),
-            0,
-            "memoise_init_outcome must not overwrite a prior success"
+            luts.ready(1, |_| {
+                uploads += 1;
+                0
+            }),
+            0
+        );
+        assert_eq!(uploads, 1, "device 1 must receive its own upload");
+        assert_eq!(
+            luts.ready(1, |_| unreachable!("device 1 holds the LUTs")),
+            0
+        );
+    }
+
+    /// Without registered LUTs a launch on a device that was never uploaded
+    /// to is refused.
+    #[test]
+    fn a_launch_on_a_device_without_luts_is_refused_when_none_are_registered() {
+        let mut luts = Gf7Luts {
+            source: None,
+            status: BTreeMap::new(),
+        };
+        assert_eq!(luts.record(0, 0), 0);
+        assert_eq!(luts.ready(0, |_| unreachable!()), 0);
+        assert_eq!(luts.ready(1, |_| unreachable!()), GF7_INIT_UNINIT);
+    }
+
+    /// A recoverable upload failure is retried by the next call.
+    #[test]
+    fn a_failed_upload_is_retried_by_the_next_call() {
+        let mut luts = registered();
+        assert_eq!(luts.ready(0, |_| 2), 2);
+        assert_eq!(luts.ready(0, |_| 0), 0);
+        assert_eq!(
+            luts.ready(0, |_| unreachable!("device 0 holds the LUTs")),
+            0
         );
     }
 
     #[test]
-    fn test_memoise_init_repeated_success_idempotent() {
-        let state = AtomicI32::new(GF7_INIT_UNINIT);
-        for _ in 0..16 {
-            memoise_init_outcome(&state, 0);
-        }
-        assert_eq!(state.load(SeqCst), 0);
-    }
-
-    #[test]
-    fn test_memoise_init_concurrent_success_wins() {
-        let state = std::sync::Arc::new(AtomicI32::new(GF7_INIT_UNINIT));
-        let mut threads = Vec::new();
-        for i in 0..16 {
-            let s = std::sync::Arc::clone(&state);
-            let rc = if i % 2 == 0 { 0 } else { 100 + i };
-            threads.push(std::thread::spawn(move || memoise_init_outcome(&s, rc)));
-        }
-        for t in threads {
-            t.join().unwrap();
-        }
-        assert_eq!(
-            state.load(SeqCst),
-            0,
-            "at least one success ran; final state must be 0 (success-wins contract)"
-        );
+    fn a_recorded_success_is_never_overwritten() {
+        let mut luts = registered();
+        assert_eq!(luts.record(0, 5), 5);
+        assert_eq!(luts.record(0, 0), 0);
+        assert_eq!(luts.record(0, 9), 9);
+        assert_eq!(luts.ready(0, |_| unreachable!()), 0);
     }
 }
