@@ -278,6 +278,41 @@ fn table_schedules_reject_singular_like_scalar() {
     }
 }
 
+/// A left-half column copying its predecessor at a stripe or word boundary is
+/// dependent under every schedule, and the matrix before the copy inverts
+/// like scalar.
+#[test]
+fn table_schedules_reject_dependent_boundary_columns() {
+    for n in [65, 129, 257] {
+        for copy in [1, 24, 56, 63, 64, 65, 112, 128] {
+            if copy >= n {
+                continue;
+            }
+            let m = BitMatrix::random_seeded(n, n, (n * copy) as u64);
+            let scalar = invert_scalar(&m);
+            let mut singular = m.clone();
+            for r in 0..n {
+                singular.set(r, copy, m.get(r, copy - 1));
+            }
+            for table_bits in [1, 3, 7, 8, 10] {
+                for table_bytes in [0, usize::MAX] {
+                    let schedule = TableSchedule::new(table_bits, table_bytes);
+                    assert_eq!(
+                        invert_with_schedule(&m, schedule),
+                        scalar,
+                        "n={n} copy={copy} {schedule:?}"
+                    );
+                    assert_eq!(
+                        invert_with_schedule(&singular, schedule),
+                        None,
+                        "n={n} copy={copy} {schedule:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 proptest! {
     #[test]
     fn prop_invert_m4ri_equals_gauss(

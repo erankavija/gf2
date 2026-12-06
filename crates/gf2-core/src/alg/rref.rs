@@ -967,6 +967,57 @@ mod tests {
         }
     }
 
+    /// Copies of the previous column end a stripe's run of consecutive pivots
+    /// at its start, midway and across words 63–65; 3-, 7- and 10-bit tables
+    /// give stripes of 24, 56 and 60 columns that straddle words.
+    #[test]
+    fn fused_stripes_match_single_table_on_dependent_columns() {
+        use rand::{rngs::StdRng, Rng, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(0x79e5_4673);
+        let dependent: [&[usize]; 5] = [
+            &[],
+            &[1, 24],
+            &[55, 56, 60],
+            &[62, 63, 64, 65],
+            &[111, 112, 127, 128, 129],
+        ];
+        for (rows, cols) in [
+            (40, 130),
+            (63, 200),
+            (64, 200),
+            (65, 200),
+            (130, 200),
+            (200, 577),
+        ] {
+            for deficient in [false, true] {
+                for copies in dependent {
+                    let mut input = BitMatrix::zeros(rows, cols);
+                    for r in 0..rows {
+                        for c in 0..cols {
+                            let bit = if deficient && r % 5 == 4 {
+                                input.get(r - 1, c) ^ input.get(r - 3, c)
+                            } else if copies.contains(&c) {
+                                input.get(r, c - 1)
+                            } else {
+                                rng.gen()
+                            };
+                            input.set(r, c, bit);
+                        }
+                    }
+                    for table_bits in [1, 3, 7, 8, 10] {
+                        let single = TableSchedule::new(table_bits, 0);
+                        let fused = TableSchedule::new(table_bits, usize::MAX);
+                        assert_eq!(
+                            rref_with_schedule(&input, false, fused),
+                            rref_with_schedule(&input, false, single),
+                            "{rows}×{cols} deficient={deficient} {copies:?} bits={table_bits}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn shuffled_block_gathers_pivot_bits_in_preference_order() {
         let preference = [3, 5, 4, 6, 0, 1, 2];
