@@ -3,6 +3,7 @@
 use crate::arm::{self, ArmRequest, ConversionCosts, PairPosition, Quality, WindowRecord};
 use crate::pool::{self, process_threads};
 use crate::workload::{median_u64, verify_workers, Threads, Workload};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -29,7 +30,8 @@ pub struct CellRun {
 /// A request with role [`PairPosition::Validation`] runs one untimed dispatch and no
 /// probe, returns no windows, and applies every placement and decision check,
 /// so an arm can be exercised end to end without a timing run. `observe` runs
-/// once per verified worker after the pool has stopped, in both roles.
+/// once per verified worker after the pool has stopped, in both roles. The
+/// placement report and `observe` write their lines to `diagnostics`.
 ///
 /// # Errors
 ///
@@ -41,6 +43,7 @@ pub fn run_cell<S, I, B, D, O>(
     request: &ArmRequest,
     workload: &Workload,
     quality: &Quality,
+    diagnostics: &mut dyn Write,
     setup_start: Instant,
     pack_ns: u64,
     init: I,
@@ -53,7 +56,7 @@ where
     I: Fn(usize) -> Result<S, String> + Sync,
     B: Fn(&mut S) + Sync,
     D: Fn(&S) -> &[u8],
-    O: FnMut(usize, &S) -> Result<(), String>,
+    O: FnMut(usize, &S, &mut dyn Write) -> Result<(), String>,
 {
     let empty = AtomicBool::new(false);
     let validation = request.role == PairPosition::Validation;
@@ -99,10 +102,17 @@ where
     )?;
     let (windows, setup_ns, threads, calls, dispatch_ns) = measured;
     let workers_observed = verify_workers(
-        arm_name, &finished, calls, threads, decisions, workload, quality,
+        arm_name,
+        &finished,
+        calls,
+        threads,
+        decisions,
+        workload,
+        quality,
+        diagnostics,
     )?;
     for done in &finished {
-        observe(done.observation.worker, &done.state)?;
+        observe(done.observation.worker, &done.state, diagnostics)?;
     }
     Ok(CellRun {
         windows,
@@ -133,8 +143,19 @@ pub enum IterationSource {
 ///
 /// The vector describes the final call's prefix, not every repeated invocation.
 /// Call only after the worker pool has stopped.
-pub fn report_iterations(arm: &str, worker: usize, source: IterationSource, iterations: &[u32]) {
-    eprintln!(
+///
+/// # Errors
+///
+/// Returns an error when writing to `diagnostics` fails.
+pub fn report_iterations(
+    arm: &str,
+    worker: usize,
+    source: IterationSource,
+    iterations: &[u32],
+    diagnostics: &mut dyn Write,
+) -> Result<(), String> {
+    writeln!(
+        diagnostics,
         "{}",
         serde_json::json!({
             "kind": "frame-iterations",
@@ -145,5 +166,6 @@ pub fn report_iterations(arm: &str, worker: usize, source: IterationSource, iter
             "first_frame": 0,
             "iterations": iterations,
         })
-    );
+    )
+    .map_err(|error| error.to_string())
 }

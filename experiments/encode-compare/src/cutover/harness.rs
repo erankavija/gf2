@@ -8,7 +8,7 @@
 //! least [`MIN_REP_SECONDS`], it is the reported repetition; otherwise later
 //! calls run for at least that long and supply the reported timing. The smaller
 //! of the first-call time and later-call mean is used only for call-budget
-//! projections. It prints one line per configuration. `cutover.sh` interleaves
+//! projections. It writes one line per configuration. `cutover.sh` interleaves
 //! the rounds of all arms and compares them.
 //!
 //! Codewords and generator matrices are digested in gf2's descending
@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Write;
 use std::str::FromStr;
 use std::time::Instant;
 
@@ -328,15 +329,19 @@ fn budget_seconds() -> f64 {
         .unwrap_or(DEFAULT_CALL_BUDGET_SECONDS)
 }
 
-/// Runs round `round` of every cell of [`cells`] on `arm`, printing one
-/// tab-separated line per configuration:
+/// Runs round `round` of every cell of [`cells`] on `arm`, writing one
+/// tab-separated line per configuration to `out`:
 /// `round role arm config workload row batch work calls seconds digest status`,
 /// where `status` is `timed`, `projected:<seconds>` or `skipped:<reason>`.
 ///
 /// A configuration's projected call is its fastest per-unit time so far on
 /// the row, or without one the arm's fastest on the row, times the cell's
 /// units; one above `CUTOVER_CALL_BUDGET_S` is not run.
-pub fn run_round(arm: &dyn Arm, round: usize) {
+///
+/// # Panics
+///
+/// Panics when writing to `out` fails.
+pub fn run_round(arm: &dyn Arm, round: usize, out: &mut dyn Write) {
     let budget = budget_seconds();
     let largest = BATCHES[BATCHES.len() - 1];
     let mut per_unit: HashMap<(&'static str, ConfigurationLabel), f64> = HashMap::new();
@@ -350,8 +355,9 @@ pub fn run_round(arm: &dyn Arm, round: usize) {
             Workload::W1 => &all[..cell.batch],
             Workload::W2 => &all[..0],
         };
-        let print = |config: &str, calls: u64, seconds: f64, digest: u64, status: &str| {
-            println!(
+        let mut print = |config: &str, calls: u64, seconds: f64, digest: u64, status: &str| {
+            writeln!(
+                out,
                 "{round}\t{}\t{}\t{config}\t{:?}\t{}\t{}\t{}\t{calls}\t{seconds:.6}\t{digest:016x}\t{status}",
                 arm.role(),
                 arm.name(),
@@ -359,7 +365,8 @@ pub fn run_round(arm: &dyn Arm, round: usize) {
                 cell.row.name,
                 cell.batch,
                 cell.work()
-            );
+            )
+            .expect("write a result line");
         };
         for prepared in arm.configs(&cell, batch_messages) {
             let mut config = match prepared {
@@ -417,8 +424,13 @@ pub fn run_round(arm: &dyn Arm, round: usize) {
     }
 }
 
-/// The `main` of an arm binary: `<binary> round <n>` runs round `n`.
-pub fn main(arm: &dyn Arm) {
+/// The `main` of an arm binary: `<binary> round <n>` runs round `n`, writing
+/// its lines to `out`.
+///
+/// # Errors
+///
+/// Returns the usage line when the arguments are not `round <n>`.
+pub fn main(arm: &dyn Arm, out: &mut dyn Write) -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("round") => {
@@ -426,11 +438,9 @@ pub fn main(arm: &dyn Arm) {
                 .get(2)
                 .and_then(|value| value.parse().ok())
                 .expect("usage: round <n>");
-            run_round(arm, round);
+            run_round(arm, round, out);
+            Ok(())
         }
-        _ => {
-            eprintln!("usage: {} round <n>", args[0]);
-            std::process::exit(2);
-        }
+        _ => Err(format!("usage: {} round <n>", args[0])),
     }
 }

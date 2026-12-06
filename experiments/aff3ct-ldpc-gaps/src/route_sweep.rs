@@ -452,7 +452,6 @@ pub fn run(config: &SweepConfig, out_dir: &Path, root: &RepositoryRoot) -> Resul
             .map_err(error)?;
         match measure(config, &cell, code) {
             Ok(result) => {
-                eprintln!("{id}: time over QC {:?}", result.median_time_ratio_to_qc);
                 log.append(
                     JournalEvent::CellComplete,
                     Some(json!(id)),

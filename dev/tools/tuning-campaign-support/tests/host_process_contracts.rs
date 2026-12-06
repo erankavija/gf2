@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs::File;
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,9 +19,7 @@ fn unique_path(label: &str) -> ScratchPath {
 
 #[test]
 fn topology_and_host_observation_report_runtime_facts() {
-    if tuning_campaign_support::test_host::governors_unobservable(
-        "topology_and_host_observation_report_runtime_facts",
-    ) {
+    if support::governors_unobservable("topology_and_host_observation_report_runtime_facts") {
         return;
     }
     let topology = CpuTopology::observe().unwrap();

@@ -151,7 +151,7 @@ impl Drop for Scratch {
     }
 }
 
-pub(super) fn main(args: &[String]) -> Result<()> {
+pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
     let mut order = None;
     let mut selected = None;
     let mut grid = None;
@@ -280,10 +280,11 @@ pub(super) fn main(args: &[String]) -> Result<()> {
             if matches!(check.outcome, Check::Mismatch { .. } | Check::Failed { .. }) {
                 failures += 1;
             }
-            println!(
+            writeln!(
+                out,
                 "{}",
                 serde_json::json!({"source": source, "cell": cell.id(), "check": check})
-            );
+            )?;
         }
     }
     if failures > 0 {

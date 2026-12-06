@@ -396,7 +396,14 @@ run_step tuning-lifecycle-cargo cargo test -p gf2-core --profile ci-test --no-de
 # Add profile I/O to the same host-appropriate feature selection used by the
 # workspace lint. On ordinary hosts FEAT_FLAGS is the explicit non-HIP set, so
 # this reaches both owner codecs without pulling in the excluded ROCm crate.
-run_step clippy cargo clippy --workspace --all-targets $FEAT_FLAGS --features tuning-profile -- -D warnings
+# The `--lib` pass denies output macros in every workspace library target
+# outside `cfg(test)`; binaries, examples, tests and benches keep printing.
+clippy_lint() {
+  cargo clippy --workspace --all-targets $FEAT_FLAGS --features tuning-profile -- -D warnings &&
+    cargo clippy --workspace --lib $FEAT_FLAGS --features tuning-profile -- -D warnings \
+      -D clippy::print_stdout -D clippy::print_stderr -D clippy::dbg_macro
+}
+run_step clippy clippy_lint
 
 # The hosted Test job's benchmark build: default features, release profile.
 run_step bench-build cargo build --workspace --release --benches

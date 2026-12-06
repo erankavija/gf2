@@ -12,6 +12,7 @@ use aff3ct_ldpc_gaps::batch::{
 };
 use aff3ct_ldpc_gaps::fast::{self, FastCell, ITERATION_CAP, NORMALIZATION};
 use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode};
+use std::io::Write;
 use std::num::NonZeroUsize;
 use std::process::ExitCode;
 
@@ -132,7 +133,7 @@ impl<D: FrameDecoder> Worker for FrameWorker<D> {
     }
 }
 
-fn run(args: &[String]) -> Result<(), String> {
+fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let cell = FastCell::parse(args)?;
     let route = Route::parse(&cell.kind, &cell.simd)?;
     if cell.precision != "f32" {
@@ -166,10 +167,15 @@ fn run(args: &[String]) -> Result<(), String> {
         median_call_ns,
         quality_frames,
         frame_errors,
-    );
-    Ok(())
+        out,
+    )
 }
 
 fn main() -> ExitCode {
-    fast::main_with("gf2-fast-bench", run)
+    fast::main_with(
+        "gf2-fast-bench",
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr(),
+        run,
+    )
 }

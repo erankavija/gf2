@@ -78,22 +78,23 @@ pub(super) fn minima(logs: &[PathBuf]) -> Result<Vec<Minimum>> {
     Ok(best.into_values().collect())
 }
 
-/// Prints one tab-separated line per cell and budget: cell, budget, median in
+/// Writes one tab-separated line per cell and budget to `out`: cell, budget, median in
 /// milliseconds, configuration and log.
-pub(super) fn main(args: &[String]) -> Result<()> {
+pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
     if args.is_empty() {
         return Err("usage: gfpn-compare minimum LOG...".into());
     }
     let logs: Vec<PathBuf> = args.iter().map(PathBuf::from).collect();
     for m in minima(&logs)? {
-        println!(
+        writeln!(
+            out,
             "{}\t{}\t{:.6}\t{}\t{}",
             m.cell.id(),
             serde_json::to_value(m.budget)?.as_str().unwrap_or_default(),
             m.median_ns / 1e6,
             m.arm.0,
             m.log.display()
-        );
+        )?;
     }
     Ok(())
 }

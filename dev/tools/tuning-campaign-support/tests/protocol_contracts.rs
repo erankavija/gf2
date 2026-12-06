@@ -1,5 +1,7 @@
 //! Behavioral contracts for current benchmark configuration and fresh runs.
 
+mod support;
+
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -551,7 +553,7 @@ fn git(repo: &Path, args: &[&str]) {
 
 #[test]
 fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
-    if tuning_campaign_support::test_host::governors_unobservable(
+    if support::governors_unobservable(
         "runner_announces_the_log_before_work_and_resumes_without_repeating",
     ) {
         return;
@@ -909,9 +911,7 @@ fn pilot_cell() -> CellDeclaration {
 
 #[test]
 fn a_pilot_without_effect_margins_keeps_its_interval() {
-    if tuning_campaign_support::test_host::governors_unobservable(
-        "a_pilot_without_effect_margins_keeps_its_interval",
-    ) {
+    if support::governors_unobservable("a_pilot_without_effect_margins_keeps_its_interval") {
         return;
     }
     let mut family = fault_family(pilot_cell());
@@ -929,7 +929,7 @@ fn a_pilot_without_effect_margins_keeps_its_interval() {
 
 #[test]
 fn timed_results_that_break_the_declared_execution_contract_refuse() {
-    if tuning_campaign_support::test_host::governors_unobservable(
+    if support::governors_unobservable(
         "timed_results_that_break_the_declared_execution_contract_refuse",
     ) {
         return;
@@ -964,7 +964,7 @@ fn timed_results_that_break_the_declared_execution_contract_refuse() {
 
 #[test]
 fn v1_aggregate_decoder_quality_is_classified_during_finalization() {
-    if tuning_campaign_support::test_host::governors_unobservable(
+    if support::governors_unobservable(
         "v1_aggregate_decoder_quality_is_classified_during_finalization",
     ) {
         return;
@@ -995,9 +995,8 @@ fn v1_aggregate_decoder_quality_is_classified_during_finalization() {
 
 #[test]
 fn v2_timed_decoder_results_require_consistent_frame_quality() {
-    if tuning_campaign_support::test_host::governors_unobservable(
-        "v2_timed_decoder_results_require_consistent_frame_quality",
-    ) {
+    if support::governors_unobservable("v2_timed_decoder_results_require_consistent_frame_quality")
+    {
         return;
     }
     let mut declared = pilot_cell();
@@ -1520,7 +1519,7 @@ fn append(path: &Path, bytes: &[u8]) {
 
 #[test]
 fn resume_and_finalize_read_the_campaigns_frozen_configuration() {
-    if tuning_campaign_support::test_host::governors_unobservable(
+    if support::governors_unobservable(
         "resume_and_finalize_read_the_campaigns_frozen_configuration",
     ) {
         return;
@@ -1554,9 +1553,7 @@ fn resume_and_finalize_read_the_campaigns_frozen_configuration() {
 
 #[test]
 fn resume_refuses_a_changed_executable() {
-    if tuning_campaign_support::test_host::governors_unobservable(
-        "resume_refuses_a_changed_executable",
-    ) {
+    if support::governors_unobservable("resume_refuses_a_changed_executable") {
         return;
     }
     let campaign = TimedCampaign::new("changed-executable", |_| {});
@@ -1569,7 +1566,7 @@ fn resume_refuses_a_changed_executable() {
 
 #[test]
 fn resume_after_the_ledger_lost_the_campaign_refuses_without_appending() {
-    if tuning_campaign_support::test_host::governors_unobservable(
+    if support::governors_unobservable(
         "resume_after_the_ledger_lost_the_campaign_refuses_without_appending",
     ) {
         return;
@@ -1817,7 +1814,7 @@ fn cell_starts(records: &[JournalRecord], key: &str) -> Vec<u64> {
 
 #[test]
 fn runner_restarts_an_interrupted_cell_and_discards_abandoned_samples() {
-    if tuning_campaign_support::test_host::governors_unobservable(
+    if support::governors_unobservable(
         "runner_restarts_an_interrupted_cell_and_discards_abandoned_samples",
     ) {
         return;
@@ -2099,7 +2096,7 @@ mod arm_wire {
 
 #[test]
 fn staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage() {
-    if tuning_campaign_support::test_host::governors_unobservable(
+    if support::governors_unobservable(
         "staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage",
     ) {
         return;

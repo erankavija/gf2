@@ -1,7 +1,7 @@
-//! The host precondition of a kernel test: the implementations the host
-//! provides, named in the output, at least one required.
+//! The host precondition of a kernel test: at least one required
+//! implementation is available.
 
-/// Prints each available candidate and returns their labels.
+/// Returns the labels of available candidates.
 ///
 /// # Panics
 ///
@@ -13,9 +13,6 @@ pub fn require<'a>(candidates: &[(&'a str, bool)]) -> Vec<&'a str> {
         .filter(|(_, present)| *present)
         .map(|(label, _)| *label)
         .collect();
-    for label in &available {
-        println!("implementation: {label}");
-    }
     assert!(
         !available.is_empty(),
         "no implementation was enumerated: this host lacks {}",

@@ -1,15 +1,16 @@
 //! Throughput of one AFF3CT NMS decoder configuration over a recorded bundle.
 //!
 //! `aff3ct-fast-bench BUNDLE CODE KIND SIMD PRECISION WORKERS BATCH CALLS
-//! PINNING` prints one JSON line through [`aff3ct_ldpc_gaps::fast`]. `SIMD` is `none`
+//! PINNING` writes one JSON line to standard output through [`aff3ct_ldpc_gaps::fast`]. `SIMD` is `none`
 //! or `INTER`. The quality pass decodes the bundle's whole native waves untimed.
 
 use aff3ct_ldpc_arm::{Aff3ctWorker, Handle, Selection};
 use aff3ct_ldpc_gaps::fast::{self, FastCell, ITERATION_CAP, NORMALIZATION};
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Mutex;
 
-fn run(args: &[String]) -> Result<(), String> {
+fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let cell = FastCell::parse(args)?;
     let workload = cell.load()?;
     let (n, k) = (workload.manifest.n, workload.manifest.k);
@@ -48,10 +49,15 @@ fn run(args: &[String]) -> Result<(), String> {
         median_call_ns,
         quality_frames,
         frame_errors,
-    );
-    Ok(())
+        out,
+    )
 }
 
 fn main() -> ExitCode {
-    fast::main_with("aff3ct-fast-bench", run)
+    fast::main_with(
+        "aff3ct-fast-bench",
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr(),
+        run,
+    )
 }

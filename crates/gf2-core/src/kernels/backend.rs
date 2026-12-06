@@ -101,7 +101,7 @@ pub fn select_backend_for_size(_size: usize) -> SelectedBackend {
 
 /// The list form of a shared equivalence test: every implementation a build
 /// publishes, the portable reference first, so the test compares at least one
-/// implementation on every host and reports which.
+/// implementation on every host.
 ///
 /// This module's own tests run the [`Backend`] cases over
 /// [`contract::backends`], and the `simd_equiv_*` integration tests of this
@@ -141,8 +141,7 @@ pub mod contract {
         backends
     }
 
-    /// Runs `check` on every implementation, printing each label before its
-    /// run so a failure follows the name of the implementation that failed.
+    /// Runs `check` on every implementation.
     ///
     /// # Panics
     ///
@@ -153,7 +152,6 @@ pub mod contract {
             "no implementation was enumerated"
         );
         for implementation in implementations {
-            println!("implementation: {}", implementation.label);
             check(&implementation.subject);
         }
     }

@@ -540,38 +540,6 @@ impl Gf2mField_ {
             .expect("2^m - 1 factors within the bounded search for every m < 64")
     }
 
-    /// Creates a new GF(2^m) field with database verification.
-    ///
-    /// This constructor checks the provided polynomial against the standard database:
-    /// - If it **matches** a standard polynomial: no warning
-    /// - If it **conflicts** with a standard: prints warning to stderr
-    /// - If **unknown** (not in database): no warning
-    pub fn new_verified(m: usize, primitive_poly: u64) -> Self {
-        use crate::primitive_polys::{PrimitivePolynomialDatabase, VerificationResult};
-
-        match PrimitivePolynomialDatabase::verify(m, primitive_poly) {
-            VerificationResult::Matches => {}
-            VerificationResult::Conflict => {
-                eprintln!("WARNING: Non-standard primitive polynomial for GF(2^{})", m);
-                eprintln!("  Provided: {:#b}", primitive_poly);
-                if let Some(standard) = PrimitivePolynomialDatabase::standard(m) {
-                    eprintln!("  Standard: {:#b}", standard);
-                    let source = match m {
-                        14 | 16 => " (DVB-T2)",
-                        _ => "",
-                    };
-                    eprintln!(
-                        "  Using non-standard polynomial may cause interoperability issues{}",
-                        source
-                    );
-                }
-            }
-            VerificationResult::Unknown => {}
-        }
-
-        Self::new(m, primitive_poly)
-    }
-
     /// Creates the GF(2^8) field of [`Poly11d`](crate::gf2m::Poly11d), with
     /// primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D).
     ///

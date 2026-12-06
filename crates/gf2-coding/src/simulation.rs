@@ -95,7 +95,6 @@ fn is_interrupted_at_admission(eb_n0_db: f64) -> bool {
 #[cfg(feature = "sim-observability")]
 fn stop_at_point_boundary(interrupted: bool) {
     if interrupted {
-        eprintln!("Interrupted at an SNR boundary. Resume by re-running with the same config.");
         std::process::exit(1);
     }
 }
@@ -353,7 +352,7 @@ fn save_completed_point(
             config_hash: config_hash.to_owned(),
         };
         if let Err(e) = write_checkpoint_atomic(&checkpoint_path(ckpt_dir, idx), &ckpt) {
-            eprintln!("[sim-observability] Failed to write completed checkpoint: {e}");
+            tracing::warn!(error = %e, "failed to write completed simulation checkpoint");
         }
     }
 }
@@ -366,13 +365,7 @@ fn completed_checkpoint(
 ) -> Option<SimulationResult> {
     let dir = config.checkpoint_dir.as_deref()?;
     let ckpt = load_checkpoint(&checkpoint_path(dir, index), hash)?;
-    ckpt.completed.then(|| {
-        eprintln!(
-            "[{:.1} dB] CHECKPOINT RESUMED: skipping completed parallel point ({} frame errors / {} frames)",
-            ckpt.eb_n0_db, ckpt.errors_accumulated, ckpt.frames_completed
-        );
-        ckpt.result(ckpt.eb_n0_db)
-    })
+    ckpt.completed.then(|| ckpt.result(ckpt.eb_n0_db))
 }
 
 #[cfg(feature = "sim-observability")]
@@ -418,10 +411,7 @@ fn setup_tracing_guard(config: &SimulationConfig) -> Option<tracing::subscriber:
     {
         Ok(f) => f,
         Err(e) => {
-            eprintln!(
-                "Warning: cannot open tracing log {} — tracing disabled: {e}",
-                path.display()
-            );
+            tracing::warn!(path = %path.display(), error = %e, "cannot open tracing log; tracing disabled");
             return None;
         }
     };
@@ -558,8 +548,8 @@ pub struct SimulationConfig {
     /// Maximum decoder iterations for iterative decoders.
     pub max_decoder_iterations: usize,
 
-    /// Base seed of the coded runners. With `None` they draw one seed, print
-    /// it to stderr and include it in the campaign trace. Supply that seed
+    /// Base seed of the coded runners. With `None` they draw one seed and emit
+    /// it as a tracing event when `sim-observability` is enabled. Supply that seed
     /// to replay the same configuration or resume its CSV rows. Uncoded runners consume the
     /// caller's RNG directly.
     pub rng_seed: Option<u64>,
@@ -655,7 +645,8 @@ impl SimulationConfig {
     fn base_seed(&self) -> u64 {
         self.rng_seed.unwrap_or_else(|| {
             let seed = rand::random();
-            eprintln!("Simulation seed: {seed}");
+            #[cfg(feature = "sim-observability")]
+            tracing::info!(name: "simulation_seed", event_type = "simulation_seed", seed);
             seed
         })
     }
@@ -956,11 +947,6 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
         #[cfg(feature = "sim-observability")]
         if let Some(ref ckpt) = ckpt_resume {
             if ckpt.completed {
-                eprintln!(
-                    "[{:.1} dB] CHECKPOINT RESUMED: skipping completed uncoded point \
-                     ({} bit errors / {} bits)",
-                    eb_n0_db, ckpt.total_bit_errors, ckpt.total_bits
-                );
                 let ber = if ckpt.total_bits > 0 {
                     ckpt.total_bit_errors as f64 / ckpt.total_bits as f64
                 } else {
@@ -1070,7 +1056,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
                 config_hash: config_hash.clone(),
             };
             if let Err(e) = write_checkpoint_atomic(&checkpoint_path(ckpt_dir, snr_idx), &ckpt) {
-                eprintln!("[sim-observability] Failed to write uncoded checkpoint: {e}");
+                tracing::warn!(error = %e, "failed to write uncoded simulation checkpoint");
             }
         }
 
@@ -1082,11 +1068,6 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel, R: Rng>(
                 event_type = "campaign_interrupted",
                 last_snr_index = snr_idx,
                 last_eb_n0_db = eb_n0_db,
-            );
-            eprintln!(
-                "Interrupted after uncoded SNR point {} ({:.1} dB). \
-                 Resume by re-running with the same config.",
-                snr_idx, eb_n0_db
             );
             std::process::exit(1);
         }
@@ -1122,7 +1103,7 @@ impl SimulationRunner {
                 Ok(file) => {
                     let _ = POINT_ADMISSION_LOG.set(Mutex::new(file));
                 }
-                Err(e) => eprintln!("Warning: cannot open SNR admission log: {e}"),
+                Err(e) => tracing::warn!(error = %e, "cannot open SNR admission log"),
             }
         }
         FINISH_CURRENT_POINTS.store(true, Ordering::SeqCst);
@@ -1313,300 +1294,9 @@ impl SimulationRunner {
     }
 }
 
-/// Frames between stderr progress reports.
-const PROGRESS_INTERVAL: usize = 1000;
-
 /// Replaces the extension of `csv_path` with `progress.jsonl`.
 fn progress_path_for(csv_path: &Path) -> PathBuf {
     csv_path.with_extension("progress.jsonl")
-}
-
-/// Formats a `Duration` as a human-readable string (e.g., `4m23s`).
-fn format_duration(d: std::time::Duration) -> String {
-    let secs = d.as_secs();
-    if secs >= 3600 {
-        format!(
-            "{}h{:02}m{:02}s",
-            secs / 3600,
-            (secs % 3600) / 60,
-            secs % 60
-        )
-    } else if secs >= 60 {
-        format!("{}m{:02}s", secs / 60, secs % 60)
-    } else {
-        format!("{secs}s")
-    }
-}
-
-/// Reports progress to stderr with elapsed time and an ETA for the current
-/// SNR point: none at 0 errors, flagged "rough" at 1-5 errors.
-fn report_progress(
-    eb_n0_db: f64,
-    frames: usize,
-    frame_errors: usize,
-    min_errors: usize,
-    max_frames: usize,
-    elapsed: Option<std::time::Duration>,
-) {
-    let elapsed_str = elapsed.map_or_else(String::new, |d| format!(" [{}]", format_duration(d)));
-
-    let eta_str = if let Some(el) = elapsed {
-        if frames == 0 || el.as_secs_f64() == 0.0 {
-            String::new()
-        } else if frame_errors == 0 {
-            let pct = 100.0 * frames as f64 / max_frames as f64;
-            format!(", {frames}/{max_frames} ({pct:.1}%), no errors yet")
-        } else if frame_errors < min_errors {
-            let remaining_errors = min_errors - frame_errors;
-            let error_rate = frame_errors as f64 / frames as f64;
-            let remaining_frames = (remaining_errors as f64 / error_rate).ceil() as usize;
-            let remaining_frames = remaining_frames.min(max_frames.saturating_sub(frames));
-            let frame_rate = frames as f64 / el.as_secs_f64();
-            if frame_rate > 0.0 {
-                let eta_secs = remaining_frames as f64 / frame_rate;
-                let eta_dur = std::time::Duration::from_secs_f64(eta_secs);
-                if frame_errors <= 5 {
-                    format!(
-                        ", ETA ~{} (rough, {} errors)",
-                        format_duration(eta_dur),
-                        frame_errors
-                    )
-                } else {
-                    format!(", ETA ~{}", format_duration(eta_dur))
-                }
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
-    };
-
-    eprintln!(
-        "[{:.1} dB] frames={}, frame_errors={}/{} ({:.1}%){elapsed_str}{eta_str}",
-        eb_n0_db,
-        frames,
-        frame_errors,
-        min_errors,
-        if min_errors > 0 {
-            100.0 * frame_errors as f64 / min_errors as f64
-        } else {
-            0.0
-        },
-    );
-}
-
-/// Data about a completed SNR point for sweep ETA estimation.
-#[derive(Clone, Debug)]
-struct CompletedPointInfo {
-    eb_n0_db: f64,
-    duration: std::time::Duration,
-    num_frames: usize,
-    bler: f64,
-}
-
-/// Estimates the remaining sweep time: BLER at each remaining point from a
-/// log-linear fit over completed points with errors, frames as
-/// `min_errors / bler` capped at `max_frames`, duration from the frame rate of
-/// the nearest completed point. Returns `None` with fewer than 2 such points.
-fn estimate_sweep_eta(
-    completed: &[CompletedPointInfo],
-    remaining_snr_points: &[f64],
-    min_errors: usize,
-    max_frames: usize,
-) -> Option<std::time::Duration> {
-    if remaining_snr_points.is_empty() {
-        return None;
-    }
-
-    let data_points: Vec<(f64, f64)> = completed
-        .iter()
-        .filter(|p| p.bler > 0.0 && p.num_frames > 0)
-        .map(|p| (p.eb_n0_db, p.bler.ln()))
-        .collect();
-
-    if data_points.len() < 2 {
-        return None;
-    }
-
-    // Simple linear regression: ln(BLER) = a * snr + b
-    let n = data_points.len() as f64;
-    let sum_x: f64 = data_points.iter().map(|(x, _)| x).sum();
-    let sum_y: f64 = data_points.iter().map(|(_, y)| y).sum();
-    let sum_xy: f64 = data_points.iter().map(|(x, y)| x * y).sum();
-    let sum_xx: f64 = data_points.iter().map(|(x, _)| x * x).sum();
-
-    let denom = n * sum_xx - sum_x * sum_x;
-    if denom.abs() < 1e-15 {
-        return None;
-    }
-
-    let slope = (n * sum_xy - sum_x * sum_y) / denom;
-    let intercept = (sum_y - slope * sum_x) / n;
-
-    let mut total_eta_secs = 0.0f64;
-    for &snr in remaining_snr_points {
-        let ln_bler_est = slope * snr + intercept;
-        let bler_est = ln_bler_est.exp().clamp(1e-12, 1.0);
-
-        let frames_needed = if min_errors > 0 {
-            ((min_errors as f64 / bler_est).ceil() as usize).min(max_frames)
-        } else {
-            max_frames
-        };
-
-        let nearest = completed
-            .iter()
-            .filter(|p| p.num_frames > 0 && p.duration.as_secs_f64() > 0.0)
-            .min_by(|a, b| {
-                let da = (a.eb_n0_db - snr).abs();
-                let db = (b.eb_n0_db - snr).abs();
-                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-            });
-
-        if let Some(ref_point) = nearest {
-            let frame_rate = ref_point.num_frames as f64 / ref_point.duration.as_secs_f64();
-            if frame_rate > 0.0 {
-                total_eta_secs += frames_needed as f64 / frame_rate;
-            }
-        }
-    }
-
-    if total_eta_secs > 0.0 {
-        Some(std::time::Duration::from_secs_f64(total_eta_secs))
-    } else {
-        None
-    }
-}
-
-/// Reports a completed point to stderr with elapsed time and the sweep ETA.
-fn report_point_complete(
-    eb_n0_db: f64,
-    result: &SimulationResult,
-    point_elapsed: std::time::Duration,
-    remaining_snr_points: &[f64],
-    completed_points: &[CompletedPointInfo],
-    min_errors: usize,
-    max_frames: usize,
-) {
-    let elapsed_str = format_duration(point_elapsed);
-    let remaining = remaining_snr_points.len();
-    let eta_str = if remaining > 0 {
-        match estimate_sweep_eta(
-            completed_points,
-            remaining_snr_points,
-            min_errors,
-            max_frames,
-        ) {
-            Some(eta) => {
-                let mut detail = format!(
-                    " -- ETA ~{} for {} remaining point{}",
-                    format_duration(eta),
-                    remaining,
-                    if remaining == 1 { "" } else { "s" }
-                );
-                if let Some(breakdown) = estimate_per_point_eta(
-                    completed_points,
-                    remaining_snr_points,
-                    min_errors,
-                    max_frames,
-                ) {
-                    detail.push_str(&format!(" ({})", breakdown));
-                }
-                detail
-            }
-            None => format!(
-                " -- {} remaining point{}, ETA unknown",
-                remaining,
-                if remaining == 1 { "" } else { "s" }
-            ),
-        }
-    } else {
-        String::new()
-    };
-
-    eprintln!(
-        "[{:.1} dB] DONE: BLER={:.2e} ({} errors / {} frames) in {}{eta_str}",
-        eb_n0_db, result.bler, result.num_frame_errors, result.num_frames, elapsed_str,
-    );
-}
-
-/// Produces a compact per-point ETA breakdown string, e.g. "3.0dB~12m, 3.5dB~2h, 4.0dB~cap".
-fn estimate_per_point_eta(
-    completed: &[CompletedPointInfo],
-    remaining_snr_points: &[f64],
-    min_errors: usize,
-    max_frames: usize,
-) -> Option<String> {
-    let data_points: Vec<(f64, f64)> = completed
-        .iter()
-        .filter(|p| p.bler > 0.0 && p.num_frames > 0)
-        .map(|p| (p.eb_n0_db, p.bler.ln()))
-        .collect();
-    if data_points.len() < 2 {
-        return None;
-    }
-
-    let n = data_points.len() as f64;
-    let sum_x: f64 = data_points.iter().map(|(x, _)| x).sum();
-    let sum_y: f64 = data_points.iter().map(|(_, y)| y).sum();
-    let sum_xy: f64 = data_points.iter().map(|(x, y)| x * y).sum();
-    let sum_xx: f64 = data_points.iter().map(|(x, _)| x * x).sum();
-    let denom = n * sum_xx - sum_x * sum_x;
-    if denom.abs() < 1e-15 {
-        return None;
-    }
-    let slope = (n * sum_xy - sum_x * sum_y) / denom;
-    let intercept = (sum_y - slope * sum_x) / n;
-
-    let parts: Vec<String> = remaining_snr_points
-        .iter()
-        .take(4)
-        .map(|&snr| {
-            let bler_est = (slope * snr + intercept).exp().clamp(1e-12, 1.0);
-            let frames_needed = if min_errors > 0 {
-                ((min_errors as f64 / bler_est).ceil() as usize).min(max_frames)
-            } else {
-                max_frames
-            };
-            let nearest = completed
-                .iter()
-                .filter(|p| p.num_frames > 0 && p.duration.as_secs_f64() > 0.0)
-                .min_by(|a, b| {
-                    (a.eb_n0_db - snr)
-                        .abs()
-                        .partial_cmp(&(b.eb_n0_db - snr).abs())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-            if let Some(ref_point) = nearest {
-                let frame_rate = ref_point.num_frames as f64 / ref_point.duration.as_secs_f64();
-                if frame_rate > 0.0 {
-                    let secs = frames_needed as f64 / frame_rate;
-                    if frames_needed >= max_frames {
-                        format!("{:.1}dB~cap", snr)
-                    } else {
-                        format!(
-                            "{:.1}dB~{}",
-                            snr,
-                            format_duration(std::time::Duration::from_secs_f64(secs))
-                        )
-                    }
-                } else {
-                    format!("{:.1}dB~?", snr)
-                }
-            } else {
-                format!("{:.1}dB~?", snr)
-            }
-        })
-        .collect();
-
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(", "))
-    }
 }
 
 /// Loads completed results from a CSV file for resuming, keyed by Eb/N0
@@ -1720,10 +1410,6 @@ impl SnrAccumulator {
         )
     }
 
-    fn should_report(&self) -> bool {
-        self.total_frames.is_multiple_of(PROGRESS_INTERVAL) && self.total_frames > 0
-    }
-
     /// Returns `true` if enough wall-clock time has elapsed for a JSONL
     /// progress entry: 10 seconds for the first entry, then 60 seconds.
     fn should_write_progress(&self) -> bool {
@@ -1737,7 +1423,7 @@ impl SnrAccumulator {
     }
 
     /// Appends a JSONL progress entry under [`JSONL_WRITE_LOCK`]; a write
-    /// failure warns on stderr once.
+    /// failure is reported as a tracing warning when observability is enabled.
     fn write_progress_entry(&mut self, path: &Path) {
         use std::io::Write;
 
@@ -1773,10 +1459,14 @@ impl SnrAccumulator {
         drop(_guard);
         if let Err(e) = result {
             if !self.progress_write_warned {
-                eprintln!(
-                    "Warning: failed to write JSONL progress to {}: {e}",
-                    path.display()
+                #[cfg(feature = "sim-observability")]
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "failed to write JSONL simulation progress"
                 );
+                #[cfg(not(feature = "sim-observability"))]
+                let _ = e;
                 self.progress_write_warned = true;
             }
         }
@@ -1787,10 +1477,14 @@ impl SnrAccumulator {
     fn write_point_complete_entry(&mut self, path: &Path, result: &SimulationResult) {
         if let Err(e) = append_point_complete_jsonl(path, result, self.start_time.elapsed()) {
             if !self.progress_write_warned {
-                eprintln!(
-                    "Warning: failed to write JSONL progress to {}: {e}",
-                    path.display()
+                #[cfg(feature = "sim-observability")]
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "failed to write JSONL simulation progress"
                 );
+                #[cfg(not(feature = "sim-observability"))]
+                let _ = e;
                 self.progress_write_warned = true;
             }
         }
@@ -1928,15 +1622,12 @@ struct SnrPointContext<'a> {
     cached: Option<&'a SimulationResult>,
     output_path: Option<&'a Path>,
     progress_path: Option<&'a Path>,
-    remaining_snr_points: &'a [f64],
-    completed_points: &'a [CompletedPointInfo],
-    /// Suppresses completion reporting and CSV/JSONL writes; the parallel
-    /// runner's `ParallelResultCollector` performs them.
+    /// Suppresses CSV/JSONL writes; the parallel runner's collector performs them.
     suppress_completion_side_effects: bool,
 }
 
 /// Simulates one SNR point: the frame loop, stopping rule, CSV-resume check,
-/// progress reporting and CSV/JSONL output. `decode_frame` maps one frame's
+/// and CSV/JSONL output. `decode_frame` maps one frame's
 /// channel LLRs to a [`DecoderResult`].
 fn simulate_single_point<E, C, R, F>(
     encoder: &E,
@@ -1957,10 +1648,6 @@ where
     let k = encoder.k();
 
     if let Some(cached) = ctx.cached {
-        eprintln!(
-            "[{:.1} dB] RESUMED: using existing result ({} errors, {} frames)",
-            eb_n0_db, cached.num_frame_errors, cached.num_frames,
-        );
         return cached.clone();
     }
 
@@ -1973,17 +1660,6 @@ where
 
         let result = decode_frame(&llrs);
         acc.record_decoded_message(&message, result);
-
-        if acc.should_report() {
-            report_progress(
-                eb_n0_db,
-                acc.total_frames,
-                acc.total_frame_errors,
-                config.min_errors,
-                config.max_frames,
-                Some(acc.elapsed()),
-            );
-        }
 
         if let Some(pp) = ctx.progress_path {
             if acc.should_write_progress() {
@@ -2009,24 +1685,13 @@ where
                 sim_result.append_csv_row_to(path);
             }
         }
-
-        report_point_complete(
-            eb_n0_db,
-            &sim_result,
-            point_elapsed,
-            ctx.remaining_snr_points,
-            ctx.completed_points,
-            ctx.config.min_errors,
-            ctx.config.max_frames,
-        );
     }
 
     sim_result
 }
 
 /// Collects results of parallel SNR-point workers; its `Mutex` serializes
-/// result storage, CSV append, the `point_complete` JSONL entry and the stderr
-/// completion report.
+/// result storage, CSV append, and the `point_complete` JSONL entry.
 #[derive(Debug)]
 struct ParallelResultCollector {
     /// Results indexed by SNR point index; `None` until completed.
@@ -2035,10 +1700,6 @@ struct ParallelResultCollector {
     output_path: Option<PathBuf>,
     progress_path: Option<PathBuf>,
     completed_count: usize,
-    completed_points: Vec<CompletedPointInfo>,
-    all_snr_points: Vec<f64>,
-    min_errors: usize,
-    max_frames: usize,
     /// Set to `true` after the first JSONL write failure so we only warn once.
     progress_write_warned: bool,
 }
@@ -2048,19 +1709,12 @@ impl ParallelResultCollector {
         total_points: usize,
         output_path: Option<PathBuf>,
         progress_path: Option<PathBuf>,
-        all_snr_points: Vec<f64>,
-        min_errors: usize,
-        max_frames: usize,
     ) -> Self {
         Self {
             results: vec![None; total_points],
             output_path,
             progress_path,
             completed_count: 0,
-            completed_points: Vec::with_capacity(total_points),
-            all_snr_points,
-            min_errors,
-            max_frames,
             progress_write_warned: false,
         }
     }
@@ -2068,12 +1722,6 @@ impl ParallelResultCollector {
     /// Stores a point restored from a completed checkpoint or CSV row. Its row and log entry
     /// belong to the run that produced it, so no output is written.
     fn record_resumed_point(&mut self, index: usize, result: SimulationResult) {
-        self.completed_points.push(CompletedPointInfo {
-            eb_n0_db: result.eb_n0_db,
-            duration: Duration::ZERO,
-            num_frames: result.num_frames,
-            bler: result.bler,
-        });
         self.results[index] = Some(result);
         self.completed_count += 1;
     }
@@ -2087,20 +1735,6 @@ impl ParallelResultCollector {
     ) {
         self.results[index] = Some(result.clone());
         self.completed_count += 1;
-        self.completed_points.push(CompletedPointInfo {
-            eb_n0_db: result.eb_n0_db,
-            duration: point_elapsed,
-            num_frames: result.num_frames,
-            bler: result.bler,
-        });
-
-        let completed_snrs: Vec<f64> = self.completed_points.iter().map(|p| p.eb_n0_db).collect();
-        let remaining_snr: Vec<f64> = self
-            .all_snr_points
-            .iter()
-            .filter(|snr| !completed_snrs.iter().any(|c| (c - **snr).abs() < 1e-9))
-            .copied()
-            .collect();
 
         if let Some(ref path) = self.output_path {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -2111,16 +1745,6 @@ impl ParallelResultCollector {
         if let Some(pp) = self.progress_path.clone() {
             self.write_point_complete_entry(&pp, &result, point_elapsed);
         }
-
-        report_point_complete(
-            result.eb_n0_db,
-            &result,
-            point_elapsed,
-            &remaining_snr,
-            &self.completed_points,
-            self.min_errors,
-            self.max_frames,
-        );
     }
 
     fn write_point_complete_entry(
@@ -2131,10 +1755,14 @@ impl ParallelResultCollector {
     ) {
         if let Err(e) = append_point_complete_jsonl(path, result, elapsed) {
             if !self.progress_write_warned {
-                eprintln!(
-                    "Warning: failed to write JSONL progress to {}: {e}",
-                    path.display()
+                #[cfg(feature = "sim-observability")]
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "failed to write JSONL simulation progress"
                 );
+                #[cfg(not(feature = "sim-observability"))]
+                let _ = e;
                 self.progress_write_warned = true;
             }
         }
@@ -2190,7 +1818,6 @@ where
     clear_interrupt();
     let mut rng = StdRng::seed_from_u64(base_seed);
     let mut points = Vec::with_capacity(config.eb_n0_range_db.len());
-    let mut completed_points: Vec<CompletedPointInfo> = Vec::new();
 
     for (point_idx, &eb_n0_db) in config.eb_n0_range_db.iter().enumerate() {
         #[cfg(feature = "sim-observability")]
@@ -2198,8 +1825,6 @@ where
             stop_at_point_boundary(is_interrupted_at_admission(eb_n0_db));
         }
         let cached = existing.get(&format!("{eb_n0_db:.6}"));
-        let remaining_snr: Vec<f64> = config.eb_n0_range_db[point_idx + 1..].to_vec();
-        let point_start = Instant::now();
 
         // A completed checkpoint takes precedence over CSV-based resume.
         #[cfg(feature = "sim-observability")]
@@ -2211,20 +1836,7 @@ where
         #[cfg(feature = "sim-observability")]
         if let Some(ref ckpt) = ckpt_resume {
             if ckpt.completed {
-                eprintln!(
-                    "[{:.1} dB] CHECKPOINT RESUMED: skipping completed point \
-                     ({} errors / {} frames)",
-                    eb_n0_db, ckpt.errors_accumulated, ckpt.frames_completed
-                );
-                let sim_result = ckpt.result(eb_n0_db);
-                let point_elapsed = point_start.elapsed();
-                completed_points.push(CompletedPointInfo {
-                    eb_n0_db,
-                    duration: point_elapsed,
-                    num_frames: sim_result.num_frames,
-                    bler: sim_result.bler,
-                });
-                points.push(sim_result);
+                points.push(ckpt.result(eb_n0_db));
                 continue;
             }
         }
@@ -2279,8 +1891,6 @@ where
                 resume_bit_errors,
                 config.output_path.as_deref(),
                 progress_path.as_deref(),
-                &remaining_snr,
-                &completed_points,
                 &mut decode_frame,
             )
         } else {
@@ -2291,8 +1901,6 @@ where
                 cached,
                 output_path: config.output_path.as_deref(),
                 progress_path: progress_path.as_deref(),
-                remaining_snr_points: &remaining_snr,
-                completed_points: &completed_points,
                 suppress_completion_side_effects: false,
             };
             simulate_single_point(encoder, channel, &mut rng, &ctx, &mut decode_frame)
@@ -2307,20 +1915,11 @@ where
                 cached,
                 output_path: config.output_path.as_deref(),
                 progress_path: progress_path.as_deref(),
-                remaining_snr_points: &remaining_snr,
-                completed_points: &completed_points,
                 suppress_completion_side_effects: false,
             };
             simulate_single_point(encoder, channel, &mut rng, &ctx, &mut decode_frame)
         };
 
-        let point_elapsed = point_start.elapsed();
-        completed_points.push(CompletedPointInfo {
-            eb_n0_db,
-            duration: point_elapsed,
-            num_frames: sim_result.num_frames,
-            bler: sim_result.bler,
-        });
         points.push(sim_result);
     }
 
@@ -2361,8 +1960,6 @@ fn simulate_single_point_observable<E, C, F>(
     resume_bit_errors: usize,
     output_path: Option<&Path>,
     progress_path: Option<&Path>,
-    remaining_snr_points: &[f64],
-    completed_points: &[CompletedPointInfo],
     decode_frame: &mut F,
 ) -> SimulationResult
 where
@@ -2375,19 +1972,8 @@ where
     // CSV-based resume applies only when no partial checkpoint exists.
     if let Some(cached) = cached {
         if resume_frames == 0 {
-            eprintln!(
-                "[{:.1} dB] RESUMED: using existing CSV result ({} errors, {} frames)",
-                eb_n0_db, cached.num_frame_errors, cached.num_frames,
-            );
             return cached.clone();
         }
-    }
-
-    if resume_frames > 0 {
-        eprintln!(
-            "[{:.1} dB] RESUMING from checkpoint: {} frames done, {} errors",
-            eb_n0_db, resume_frames, resume_errors
-        );
     }
 
     let mut acc = SnrAccumulator::new(eb_n0_db, k);
@@ -2420,15 +2006,17 @@ where
                 if let Err(e) =
                     write_checkpoint_atomic(&checkpoint_path(ckpt_dir, snr_index), &ckpt)
                 {
-                    eprintln!("Warning: failed to write interrupt checkpoint: {e}");
+                    tracing::warn!(error = %e, "failed to write interrupt checkpoint");
                 } else {
-                    eprintln!(
-                        "[{:.1} dB] Interrupt: checkpoint flushed at {} frames",
-                        eb_n0_db, acc.total_frames
+                    tracing::info!(
+                        name: "interrupt_checkpoint_flushed",
+                        event_type = "interrupt_checkpoint_flushed",
+                        snr_index,
+                        eb_n0_db,
+                        frames_completed = acc.total_frames,
                     );
                 }
             }
-            eprintln!("Interrupted — exiting. Resume by re-running with the same config.");
             std::process::exit(1);
         }
 
@@ -2438,17 +2026,6 @@ where
 
         let result = decode_frame(&llrs);
         acc.record_decoded_message(&message, result);
-
-        if acc.should_report() {
-            report_progress(
-                eb_n0_db,
-                acc.total_frames,
-                acc.total_frame_errors,
-                config.min_errors,
-                config.max_frames,
-                Some(acc.elapsed()),
-            );
-        }
 
         if let Some(pp) = progress_path {
             if acc.should_write_progress() {
@@ -2490,7 +2067,7 @@ where
                     if let Err(e) =
                         write_checkpoint_atomic(&checkpoint_path(ckpt_dir, snr_index), &ckpt)
                     {
-                        eprintln!("Warning: failed to write heartbeat checkpoint: {e}");
+                        tracing::warn!(error = %e, "failed to write heartbeat checkpoint");
                     }
                 }
             }
@@ -2522,7 +2099,7 @@ where
             config_hash: config_hash.to_string(),
         };
         if let Err(e) = write_checkpoint_atomic(&checkpoint_path(ckpt_dir, snr_index), &ckpt) {
-            eprintln!("Warning: failed to write completion checkpoint: {e}");
+            tracing::warn!(error = %e, "failed to write completion checkpoint");
         }
     }
 
@@ -2539,7 +2116,7 @@ where
 
     if let Some(pp) = progress_path {
         if let Err(e) = append_point_complete_jsonl(pp, &sim_result, point_elapsed) {
-            eprintln!("Warning: failed to write JSONL progress: {e}");
+            tracing::warn!(path = %pp.display(), error = %e, "failed to write JSONL simulation progress");
         }
     }
 
@@ -2548,16 +2125,6 @@ where
             sim_result.append_csv_row_to(path);
         }
     }
-
-    report_point_complete(
-        eb_n0_db,
-        &sim_result,
-        point_elapsed,
-        remaining_snr_points,
-        completed_points,
-        config.min_errors,
-        config.max_frames,
-    );
 
     sim_result
 }
@@ -2722,14 +2289,7 @@ impl SimulationRunner {
         let progress_path = config.output_path.as_ref().map(|p| progress_path_for(p));
         let worker_progress_path = progress_path.clone();
 
-        let mut collector = ParallelResultCollector::new(
-            total_points,
-            csv_output,
-            progress_path,
-            config.eb_n0_range_db.clone(),
-            config.min_errors,
-            config.max_frames,
-        );
+        let mut collector = ParallelResultCollector::new(total_points, csv_output, progress_path);
         let mut pending_points = Vec::new();
         for (idx, &db) in config.eb_n0_range_db.iter().enumerate() {
             #[cfg(feature = "sim-observability")]
@@ -2785,8 +2345,6 @@ impl SimulationRunner {
                 // Entries carry eb_n0_db so readers can demultiplex concurrent
                 // SNR points.
                 progress_path: worker_progress_path.as_deref(),
-                remaining_snr_points: &[],
-                completed_points: &[],
                 suppress_completion_side_effects: true,
             };
 
@@ -2829,10 +2387,6 @@ impl SimulationRunner {
 
         #[cfg(feature = "sim-observability")]
         if is_interrupted() {
-            eprintln!(
-                "Interrupted during parallel sweep — exiting. \
-                 Resume by re-running with the same config."
-            );
             std::process::exit(1);
         }
 
@@ -3987,21 +3541,6 @@ mod tests {
         let csv_path = Path::new("/tmp/results.csv");
         let pp = progress_path_for(csv_path);
         assert_eq!(pp, PathBuf::from("/tmp/results.progress.jsonl"));
-    }
-
-    #[test]
-    fn test_format_duration() {
-        assert_eq!(format_duration(std::time::Duration::from_secs(0)), "0s");
-        assert_eq!(format_duration(std::time::Duration::from_secs(59)), "59s");
-        assert_eq!(format_duration(std::time::Duration::from_secs(60)), "1m00s");
-        assert_eq!(
-            format_duration(std::time::Duration::from_secs(125)),
-            "2m05s"
-        );
-        assert_eq!(
-            format_duration(std::time::Duration::from_secs(3661)),
-            "1h01m01s"
-        );
     }
 
     #[test]

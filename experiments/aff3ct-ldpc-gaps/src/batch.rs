@@ -17,6 +17,7 @@ use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use gf2_kernels_simd::ldpc_lanes::LANES;
+use std::io::Write;
 
 /// Flooding NMS with factor `factor` and syndrome stopping when `stopping`.
 #[must_use]
@@ -446,8 +447,9 @@ pub fn probe_stages(
     })
 }
 
-/// Untimed diagnostics an arm writes to standard error, which the runner
-/// journals as a child diagnostic.
+/// Untimed diagnostics an arm writes to its diagnostics stream, which the
+/// arm binary sends to standard error and the runner journals as a child
+/// diagnostic.
 #[derive(Debug, Serialize)]
 struct Diagnostics<'a> {
     kind: &'static str,
@@ -506,17 +508,19 @@ pub trait ArmPolicy: Sync {
         workers: NonZeroUsize,
     ) -> Self::Observation;
 
-    /// Writes untimed diagnostics and returns the result's selected path.
+    /// Writes untimed diagnostics to `diagnostics` and returns the result's
+    /// selected path.
     ///
     /// # Errors
     ///
-    /// Returns an error when a diagnostic probe or serialization fails.
+    /// Returns an error when a diagnostic probe, serialization or write fails.
     fn report(
         &self,
         context: CellContext<'_>,
         observations: Vec<Self::Observation>,
         workspace_bytes: Vec<usize>,
         cell: &mut CellRun,
+        diagnostics: &mut dyn Write,
     ) -> Result<String, String>;
 }
 
@@ -587,6 +591,7 @@ impl ArmPolicy for BatchRoute {
         _: Vec<()>,
         workspace_bytes: Vec<usize>,
         cell: &mut CellRun,
+        diagnostics: &mut dyn Write,
     ) -> Result<String, String> {
         let route = *self;
         let CellContext {
@@ -603,7 +608,7 @@ impl ArmPolicy for BatchRoute {
         cell.conversion.unpack_ns = stages.extract_ns;
 
         let selectors = route_selectors(route);
-        let diagnostics = Diagnostics {
+        let record = Diagnostics {
             kind: "batch-decoder-diagnostics",
             arm: arm_name,
             route: format!("{route:?}"),
@@ -618,10 +623,12 @@ impl ArmPolicy for BatchRoute {
             stage_statistic: "median",
             conversion: cell.conversion,
         };
-        eprintln!(
+        writeln!(
+            diagnostics,
             "{}",
-            serde_json::to_string(&diagnostics).map_err(|e| e.to_string())?
-        );
+            serde_json::to_string(&record).map_err(|e| e.to_string())?
+        )
+        .map_err(|e| e.to_string())?;
 
         Ok(format!(
             "gf2-coding LdpcBatchDecoder f32 flooding normalized min-sum, route {route:?} under \
@@ -637,16 +644,21 @@ impl ArmPolicy for BatchRoute {
     }
 }
 
-/// Runs one steady-state cell of the batch decoder on `route` and writes the
-/// arm result.
+/// Runs one steady-state cell of the batch decoder on `route`, writes the arm
+/// result to `out` and untimed diagnostic lines to `diagnostics`.
 ///
 /// # Errors
 ///
 /// Returns an error when the request, the bundle or the prepared quality is
 /// unusable, when a wave leaves `route`, or when a worker violates its
 /// placement or decodes other than the prepared per-frame error counts.
-pub fn run(arm_name: &str, route: BatchRoute) -> Result<(), String> {
-    run_with_policy(arm_name, route)
+pub fn run(
+    arm_name: &str,
+    route: BatchRoute,
+    out: &mut dyn Write,
+    diagnostics: &mut dyn Write,
+) -> Result<(), String> {
+    run_with_policy(arm_name, route, out, diagnostics)
 }
 
 /// Runs the shared cell lifecycle with arm-specific construction and diagnostics.
@@ -654,7 +666,12 @@ pub fn run(arm_name: &str, route: BatchRoute) -> Result<(), String> {
 /// # Errors
 ///
 /// As [`run`], including errors from `policy`.
-pub fn run_with_policy(arm_name: &str, policy: impl ArmPolicy) -> Result<(), String> {
+pub fn run_with_policy(
+    arm_name: &str,
+    policy: impl ArmPolicy,
+    out: &mut dyn Write,
+    diagnostics: &mut dyn Write,
+) -> Result<(), String> {
     let request = arm::read_request()?;
     let quality = arm::prepared_quality()?
         .ok_or("steady-state cells reuse prepared quality; GF2_LDPC_QUALITY is unset")?;
@@ -711,6 +728,7 @@ pub fn run_with_policy(arm_name: &str, policy: impl ArmPolicy) -> Result<(), Str
         &request,
         &workload,
         &quality,
+        diagnostics,
         setup_start,
         0,
         |worker| {
@@ -726,13 +744,19 @@ pub fn run_with_policy(arm_name: &str, policy: impl ArmPolicy) -> Result<(), Str
             worker.decode_batch_with_workers(llrs, concurrency.expect("nonempty pool"))
         },
         |worker: &BatchWorker| &worker.decisions,
-        |index, worker| {
+        |index, worker, diagnostics| {
             let iterations: Vec<u32> = worker
                 .outcomes
                 .iter()
                 .map(|outcome| outcome.iterations as u32)
                 .collect();
-            report_iterations(arm_name, index, IterationSource::Direct, &iterations);
+            report_iterations(
+                arm_name,
+                index,
+                IterationSource::Direct,
+                &iterations,
+                diagnostics,
+            )?;
             executed_routes[index] = worker.decoder().last_wave_route();
             Ok(())
         },
@@ -751,6 +775,7 @@ pub fn run_with_policy(arm_name: &str, policy: impl ArmPolicy) -> Result<(), Str
         routes,
         workspace_bytes,
         &mut cell,
+        diagnostics,
     )?;
 
     let result = ArmResult {
@@ -764,7 +789,7 @@ pub fn run_with_policy(arm_name: &str, policy: impl ArmPolicy) -> Result<(), Str
         conversion: Some(cell.conversion),
         quality: Some(quality),
     };
-    arm::write_result(&result)
+    arm::write_result(&result, out)
 }
 
 #[cfg(test)]

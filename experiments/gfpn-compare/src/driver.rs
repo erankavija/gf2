@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -1337,8 +1338,8 @@ fn reusable<'a>(
     })
 }
 
-fn check_worker(args: &[String]) -> Result<()> {
-    let [id, fixture, out, rest @ ..] = args else {
+fn check_worker(args: &[String], out: &mut dyn Write) -> Result<()> {
+    let [id, fixture, out_dir, rest @ ..] = args else {
         return Err("invalid check arguments".into());
     };
     let cell = find_cell(id).ok_or("unknown check cell")?;
@@ -1350,10 +1351,10 @@ fn check_worker(args: &[String]) -> Result<()> {
     let result = Check::from_validation(check::validate(
         cell,
         Path::new(fixture),
-        Path::new(out),
+        Path::new(out_dir),
         expected,
     ));
-    serde_json::to_writer(std::io::stdout().lock(), &result)?;
+    serde_json::to_writer(out, &result)?;
     Ok(())
 }
 
@@ -1483,24 +1484,25 @@ impl Request {
     }
 }
 
-/// Runs the paired comparison CLI with deadline-bounded child processes.
+/// Runs the paired comparison CLI with deadline-bounded child processes and
+/// writes its report lines to `out`.
 /// `verify --order N [--arm NAME] [--grid frozen|offgrid]` checks scaled workloads without samples
 /// or log records. Indications use prebuilt sibling binaries; window mode requires
 /// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
 ///
 /// # Errors
 /// Returns argument, IO, deadline or failed-unit errors.
-pub fn compare_main() -> Result<()> {
+pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     let started = Instant::now();
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "__check") {
-        return check_worker(&args[1..]);
+        return check_worker(&args[1..], out);
     }
     if args.first().is_some_and(|arg| arg == "minimum") {
-        return minimum::main(&args[1..]);
+        return minimum::main(&args[1..], out);
     }
     if args.first().is_some_and(|arg| arg == "verify") {
-        return verify::main(&args[1..]);
+        return verify::main(&args[1..], out);
     }
     let Request {
         mode,
@@ -1714,14 +1716,15 @@ pub fn compare_main() -> Result<()> {
                         .transpose()?
                         .map(|json| format!(" routes={json}"))
                         .unwrap_or_default();
-                    println!(
+                    writeln!(
+                        out,
                         "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{reference_status}{failure}",
                         cell.id(),
                         serde_json::to_string(&budget)?,
                         arm.0,
                         completed_rounds(&unit),
                         routes,
-                    );
+                    )?;
                 }
             } else {
                 let round_label = if matches!(mode, Mode::Indication) {
@@ -1729,7 +1732,8 @@ pub fn compare_main() -> Result<()> {
                 } else {
                     String::new()
                 };
-                println!(
+                writeln!(
+                    out,
                     "{label} {} {} ratio={} denominator={:?}{failure}{round_label}",
                     cell.id(),
                     serde_json::to_string(&budget)?,
@@ -1737,17 +1741,18 @@ pub fn compare_main() -> Result<()> {
                         .map(|r| format!("{r:.6}"))
                         .unwrap_or_else(|| "none".into()),
                     unit.denominator_kind,
-                );
+                )?;
                 let transform_arm = ArmName(RrefMode::TRANSFORM_ARM.into());
                 if let Some(transform_ns) = unit.medians_ns.get(&transform_arm) {
                     let reduced_ns = unit.medians_ns[&ArmName(Carrier::Quotient.arm_name().into())];
-                    println!(
+                    writeln!(
+                        out,
                         "{label} {} {} arm={} median_ns={transform_ns:.6} reduced_over_transform={:.6}{round_label}",
                         cell.id(),
                         serde_json::to_string(&budget)?,
                         transform_arm.0,
                         reduced_ns / transform_ns,
-                    );
+                    )?;
                 }
             }
             if unit.failure.is_some() {

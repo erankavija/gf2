@@ -4,9 +4,6 @@
 use gf2_coding::simulation::SimulationResult;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -70,35 +67,12 @@ impl Drop for CampaignChild {
     }
 }
 
-fn stderr_stream() -> (fs::File, Stdio, usize) {
-    let (reader, writer) = UnixStream::pair().unwrap();
-    let mut reader = fs::File::from(OwnedFd::from(reader));
-    writer.set_nonblocking(true).unwrap();
-    let mut probe = fs::File::from(OwnedFd::from(writer.try_clone().unwrap()));
-    let mut buffered = 0;
-    let block = [0; 65536];
-    loop {
-        match probe.write(&block) {
-            Ok(n) => buffered += n,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-            Err(e) => panic!("measuring stderr socket capacity failed: {e}"),
-        }
-    }
-    reader.read_exact(&mut vec![0; buffered]).unwrap();
-    writer.set_nonblocking(false).unwrap();
-    (reader, OwnedFd::from(writer).into(), buffered)
-}
-
 fn assert_sigint_drains_admitted_points(curve: &str, parallel: bool, checkpoint: bool, late: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     let frames = if curve == LDPC { 20_000 } else { 12 };
-    let (stderr, child_stderr, buffered) = stderr_stream();
-    const MIN_DONE_LINE_BYTES: usize = 32;
-    // The remaining DONE lines exceed the stderr buffer even if the test is
-    // descheduled until the child blocks.
-    let steps = 500 + 2 * buffered.div_ceil(MIN_DONE_LINE_BYTES);
-    let stop = 20.0 + steps as f64 * 0.01;
+    const POINTS: usize = 10_000;
+    let stop = 20.0 + POINTS as f64 * 0.01;
     campaign(
         path,
         curve,
@@ -113,31 +87,33 @@ fn assert_sigint_drains_admitted_points(curve: &str, parallel: bool, checkpoint:
         command(path, parallel)
             .env("GF2_SIM_POINT_LOG", &admission_log)
             .stdout(Stdio::null())
-            .stderr(child_stderr)
+            .stderr(Stdio::null())
             .spawn()
             .unwrap(),
     );
-    let mut stderr = BufReader::with_capacity(1024, stderr);
-    let mut line = String::new();
-    let mut completed = 0;
+    let target_admissions = if parallel { 2 } else { 1 };
     loop {
-        line.clear();
-        assert_ne!(
-            stderr.read_line(&mut line).unwrap(),
-            0,
-            "child exited before readiness"
-        );
-        completed += usize::from(line.contains(" DONE:"));
+        let log = fs::read_to_string(&admission_log).unwrap_or_default();
+        let admissions = log
+            .lines()
+            .filter(|line| line.starts_with("admitted "))
+            .count();
+        let completed = fs::read_to_string(&csv)
+            .map(|contents| contents.lines().skip(1).count())
+            .unwrap_or_default();
         let ready = if late {
-            completed == 2
-        } else if curve == LDPC {
-            line.contains("frames=1000,")
+            completed >= 2
         } else {
-            completed == 1
+            admissions >= target_admissions
         };
         if ready {
             break;
         }
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "child exited before SIGINT readiness (admitted {admissions}, completed {completed})"
+        );
+        sleep(Duration::from_millis(1));
     }
     assert!(Command::new("kill")
         .arg("-INT")
@@ -146,7 +122,7 @@ fn assert_sigint_drains_admitted_points(curve: &str, parallel: bool, checkpoint:
         .unwrap()
         .success());
 
-    // Keep stderr backpressure until the handler reaches the admission gate.
+    // Wait until the handler has recorded SIGINT at the admission gate.
     while child.0.try_wait().unwrap().is_none()
         && !fs::read_to_string(&admission_log)
             .unwrap()
@@ -154,13 +130,11 @@ fn assert_sigint_drains_admitted_points(curve: &str, parallel: bool, checkpoint:
     {
         sleep(Duration::from_millis(1));
     }
-    let mut remaining_stderr = String::new();
-    stderr.read_to_string(&mut remaining_stderr).unwrap();
     let status = child.0.wait().unwrap();
     assert_eq!(
         status.code(),
         Some(1),
-        "parallel={parallel}, checkpoint={checkpoint}, late={late}: {status}\n{remaining_stderr}"
+        "parallel={parallel}, checkpoint={checkpoint}, late={late}: {status}"
     );
     let log = fs::read_to_string(&admission_log).unwrap();
     let (before, after) = log
@@ -176,7 +150,7 @@ fn assert_sigint_drains_admitted_points(curve: &str, parallel: bool, checkpoint:
         before.lines().count(),
         "duplicate admission"
     );
-    assert!((1..=steps).contains(&admitted.len()));
+    assert!((1..=POINTS + 1).contains(&admitted.len()));
 
     let csv = fs::read_to_string(&csv).unwrap();
     let mut finished = BTreeSet::new();
@@ -262,6 +236,4 @@ fn parallel_product_resumes_sparse_csv_in_original_seed_order() {
         String::from_utf8_lossy(&resumed.stderr)
     );
     assert_eq!(fs::read_to_string(csv).unwrap(), expected);
-    let log = String::from_utf8_lossy(&resumed.stderr);
-    assert_eq!(log.matches(" DONE:").count(), 3, "{log}");
 }
