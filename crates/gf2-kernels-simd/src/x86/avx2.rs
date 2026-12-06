@@ -1327,22 +1327,24 @@ mod tests {
         }
     }
 
-    /// Table sizes whose products wrap, and a table one row short, panic in
-    /// both entry points.
+    /// Table sizes whose products wrap, a table one row short and an
+    /// incomplete destination row panic in both entry points.
     #[test]
     fn xor_table_rows_rejects_unrepresentable_and_short_tables() {
         let fns = crate::contract::require_detected("detect()", crate::detect());
-        let cases: [(&[u64], usize, usize, usize, usize); 3] = [
-            (&[2], 1, 1 << 63, 2, 2),
-            (&[2], 1, 64, 1, 2),
-            (&[1, 0], 2, 1, 1, 3),
+        // (rows, stride, pivot_mask, bits, groups, table words)
+        let cases = [
+            (&[2][..], 1, 2, 1usize << 63, 2, 2),
+            (&[2], 1, 2, 64, 1, 2),
+            (&[1, 0], 2, 2, 1, 1, 3),
+            (&[1], 2, 1, 1, 1, 4),
         ];
         for update in [crate::xor_table_rows_scalar, fns.xor_table_rows_fn] {
-            for &(rows, stride, bits, groups, table_words) in &cases {
+            for &(rows, stride, mask, bits, groups, table_words) in &cases {
                 let tables = vec![0; table_words];
                 let result = std::panic::catch_unwind(|| {
                     let mut rows = rows.to_vec();
-                    update(&mut rows, stride, 0, 2, &tables, bits, groups);
+                    update(&mut rows, stride, 0, mask, &tables, bits, groups);
                 });
                 assert!(result.is_err(), "{stride} {bits} {groups} {table_words}");
             }
