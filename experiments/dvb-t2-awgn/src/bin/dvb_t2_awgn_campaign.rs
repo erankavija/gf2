@@ -682,9 +682,13 @@ fn run_campaign(args: &Args) -> Result<(), String> {
         if is_calib { 0 } else { args.heartbeat_frames },
         Some(tracing_path.clone()),
     )?;
-    let interrupt = std::sync::Arc::clone(&pipeline.config().interrupt);
-    ctrlc::set_handler(move || interrupt.store(true, Ordering::SeqCst))
-        .map_err(|e| format!("Cannot install the SIGINT handler: {e}"))?;
+    // Only the checkpointed sweep reads the token; a calibration run keeps
+    // the default SIGINT action, which ends it.
+    if checkpoint_dir.is_some() {
+        let interrupt = std::sync::Arc::clone(&pipeline.config().interrupt);
+        ctrlc::set_handler(move || interrupt.store(true, Ordering::SeqCst))
+            .map_err(|e| format!("Cannot install the SIGINT handler: {e}"))?;
+    }
 
     // Process-global, because the frame loops run on rayon workers and helper
     // threads, where a thread-local default would drop their events.

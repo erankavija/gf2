@@ -230,6 +230,48 @@ fn cli_minimal_valid_run_writes_curve_csv() {
     );
 }
 
+/// Calibration reads no interrupt token, so SIGINT keeps its default action
+/// and ends the run.
+#[cfg(unix)]
+#[test]
+fn cli_sigint_ends_calibration() {
+    use std::io::{BufRead as _, BufReader};
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let (_out_dir_scratch, out_dir) = output_dir("cli-calibrate-sigint");
+    let mut child = Command::new(binary_path())
+        .args([
+            "--rate",
+            "1/2",
+            "--modulation",
+            "16qam",
+            "--calibrate",
+            "--calibrate-frames",
+            "1000000000",
+            "--output-dir",
+            &out_dir,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dvb_t2_awgn_campaign --calibrate");
+    // The reader stays open until the child exits, so its writes never fail.
+    let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+    let started = stderr
+        .by_ref()
+        .map(Result::unwrap)
+        .any(|line| line.starts_with("Running via"));
+    assert!(started, "calibration exited before it started");
+    let signal = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("send SIGINT to the calibration run");
+    assert!(signal.success());
+    let status = child.wait().unwrap();
+    drop(stderr);
+    assert_eq!(status.signal(), Some(2), "{status}");
+}
+
 #[test]
 #[ignore = "sim: --calibrate subprocess run for calibration CSV-schema + tracing.jsonl acceptance"]
 fn cli_calibrate_writes_calibration_csv() {
