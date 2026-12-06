@@ -22,10 +22,12 @@ use crate::field::extension::{
     is_prime_u64, BinaryPrimeExt, FieldError, FieldExtension, FieldId, FieldIdentity, ModulusId,
 };
 use crate::field::irreducibility::prove_irreducible;
+use crate::field::runtime_prime::RuntimePrime;
 use crate::field::{FieldPoly, FiniteField};
 use crate::gf2m::{Gf2mField_, UintExt};
 use crate::gfp::Fp;
 use crate::gfpn::QuotientField;
+use crate::primitive_polys::PrimitivePolynomialDatabase;
 
 /// The provenance class of a registry modulus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,6 +105,8 @@ impl ModulusRegistry for EmptyRegistry {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ModulusSelectionError {
+    /// The supplied characteristic is outside the range of a prime field identity.
+    InvalidCharacteristic(FieldError),
     /// The supplied carrier does not describe a valid prime-characteristic
     /// finite field identity.
     InvalidBase {
@@ -215,6 +219,7 @@ impl fmt::Display for BaseValidationError {
 impl fmt::Display for ModulusSelectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidCharacteristic(error) => error.fmt(f),
             Self::InvalidBase { base, reason } => {
                 write!(
                     f,
@@ -265,7 +270,8 @@ impl fmt::Display for ModulusSelectionError {
 impl std::error::Error for ModulusSelectionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::InvalidRegistryEntry { error, .. }
+            Self::InvalidCharacteristic(error)
+            | Self::InvalidRegistryEntry { error, .. }
             | Self::RegistryMaterialization { error, .. }
             | Self::CandidateMaterialization { error, .. }
             | Self::Verification { error, .. }
@@ -357,11 +363,65 @@ pub fn select_modulus<F: FieldIdentity>(
     base: &F,
     degree: usize,
 ) -> Result<FieldPoly<F>, ModulusSelectionError> {
-    select_modulus_with_registry(
-        base,
+    select_modulus_with_registry(base, degree, &PrimitivePolynomialDatabase)
+}
+
+/// Selects a monic modulus of the requested degree over the runtime-selected
+/// prime field GF(`p`), using the registry and search order of [`select_modulus`].
+///
+/// The returned canonical residues are in ascending degree order, ending with one.
+///
+/// # Example
+///
+/// ```
+/// use gf2_core::field::{prove_irreducible_over_prime, select_modulus_for_prime};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let p: u64 = "65521".parse()?;
+/// let modulus = select_modulus_for_prime(p, 2)?;
+/// let certificate = prove_irreducible_over_prime(p, &modulus)?;
+/// assert_eq!(certificate.modulus().degree(), 2);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Returns [`ModulusSelectionError::InvalidCharacteristic`] outside `1 < p <= 2^63`
+/// and [`ModulusSelectionError::InvalidBase`] for a composite `p` in range.
+/// Degree zero and failures in the search return the errors of
+/// [`select_modulus_with_registry`].
+///
+/// # Complexity
+///
+/// Primality validation uses `O(log p)` modular multiplications. For degree `n`
+/// the fallback search visits up to `p^n` candidates, with linear coefficient
+/// work and one irreducibility test per candidate.
+pub fn select_modulus_for_prime(p: u64, degree: usize) -> Result<Vec<u64>, ModulusSelectionError> {
+    if p == 2 {
+        let polynomial = select_modulus(&Fp::<2>::new(0), degree)?;
+        return Ok(polynomial
+            .iter()
+            .map(|coefficient| coefficient.value())
+            .collect());
+    }
+
+    let base_id = FieldId::prime(p).map_err(ModulusSelectionError::InvalidCharacteristic)?;
+    let base = RuntimePrime::new(p, 0).map_err(|_| ModulusSelectionError::InvalidBase {
+        base: base_id.clone(),
+        reason: BaseValidationError::CompositeCharacteristic,
+    })?;
+    let polynomial = select_modulus_for_validated_base(
+        &base,
         degree,
-        &crate::primitive_polys::PrimitivePolynomialDatabase,
-    )
+        &PrimitivePolynomialDatabase,
+        base_id,
+        p.into(),
+    )?;
+    Ok(polynomial
+        .iter()
+        .map(|coefficient| coefficient.value())
+        .collect())
 }
 
 /// Selects a modulus with an explicitly supplied registry adapter.
@@ -388,6 +448,16 @@ pub fn select_modulus_with_registry<F: FieldIdentity, R: ModulusRegistry>(
     registry: &R,
 ) -> Result<FieldPoly<F>, ModulusSelectionError> {
     let (base_id, order) = validate_base(base)?;
+    select_modulus_for_validated_base(base, degree, registry, base_id, order)
+}
+
+fn select_modulus_for_validated_base<F: FieldIdentity, R: ModulusRegistry>(
+    base: &F,
+    degree: usize,
+    registry: &R,
+    base_id: FieldId,
+    order: u128,
+) -> Result<FieldPoly<F>, ModulusSelectionError> {
     if degree == 0 {
         return Err(ModulusSelectionError::NoCandidates {
             base: base_id,
@@ -625,7 +695,7 @@ fn modulus_id<F: FieldIdentity>(
 mod tests {
     use super::*;
     use crate::field::extension::FieldIdentity;
-    use crate::field::irreducibility::prove_irreducible;
+    use crate::field::irreducibility::{prove_irreducible, prove_irreducible_over_prime};
     use crate::field::{ConstField, FieldPoly, FiniteField};
     use crate::gfp::Fp;
     use crate::gfpn::{ExtConfig, QuadraticExt};
@@ -671,6 +741,58 @@ mod tests {
         assert_eq!(selected::<251>(3), [4, 1, 0, 1]);
         assert_eq!(selected::<7>(8), [3, 1, 0, 0, 0, 0, 0, 0, 1]);
         assert_eq!(selected::<4611686018427387847>(3), [2, 0, 0, 1]);
+    }
+
+    #[test]
+    fn runtime_prime_selection_and_proof_agree_with_const_prime_fields() {
+        fn check<const P: u64>(degree: usize) {
+            let base = Fp::<P>::zero();
+            let polynomial = select_modulus(&base, degree).unwrap();
+            let expected: Vec<_> = polynomial
+                .iter()
+                .map(|coefficient| coefficient.value())
+                .collect();
+            let selected = select_modulus_for_prime(P, degree).unwrap();
+            assert_eq!(selected, expected);
+            assert_eq!(
+                prove_irreducible_over_prime(P, &selected).unwrap(),
+                prove_irreducible(&polynomial, &base).unwrap()
+            );
+        }
+
+        check::<7>(3);
+        check::<31>(2);
+        check::<65521>(2);
+        check::<2147483647>(2);
+        check::<7>(1);
+        for degree in [1, 8, 32, 63, 64, 65] {
+            check::<2>(degree);
+        }
+    }
+
+    #[test]
+    fn runtime_prime_selection_rejects_invalid_characteristics_and_degree_zero() {
+        for p in [0, 1, (1 << 63) + 1] {
+            assert_eq!(
+                select_modulus_for_prime(p, 2),
+                Err(ModulusSelectionError::InvalidCharacteristic(
+                    FieldError::CharacteristicOutOfRange { characteristic: p }
+                ))
+            );
+        }
+        for p in [9, 1 << 63] {
+            assert_eq!(
+                select_modulus_for_prime(p, 2),
+                Err(ModulusSelectionError::InvalidBase {
+                    base: FieldId::prime(p).unwrap(),
+                    reason: BaseValidationError::CompositeCharacteristic,
+                })
+            );
+        }
+        assert!(matches!(
+            select_modulus_for_prime(2, 0),
+            Err(ModulusSelectionError::NoCandidates { degree: 0, .. })
+        ));
     }
 
     struct Gf9Config;

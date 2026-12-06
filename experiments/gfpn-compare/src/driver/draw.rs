@@ -3,7 +3,9 @@ use crate::offgrid_config::FieldConfig;
 use crate::offgrid_modulus;
 use crate::Field;
 use gf2_core::bench_seed::{derive_seed, splitmix64};
-use gf2_core::field::{FieldError, RuntimePrime};
+use gf2_core::field::{
+    select_modulus_for_prime, BaseValidationError, FieldError, ModulusSelectionError,
+};
 
 #[derive(Clone, Copy, Serialize)]
 struct Stratum {
@@ -73,15 +75,21 @@ impl Stratum {
             if excluded.contains(&(p, degree)) || (self.tower && p % 6 != 1) {
                 continue;
             }
-            let base = match RuntimePrime::new(p, 0) {
-                Ok(base) => base,
-                Err(FieldError::CompositeCharacteristic { .. }) => continue,
-                Err(error) => return Err(error.into()),
-            };
             let modulus = if self.tower {
-                offgrid_modulus::tower(base)?.ok_or("no binomial for tower draw")?
+                match offgrid_modulus::tower(p) {
+                    Ok(modulus) => modulus.ok_or("no binomial for tower draw")?,
+                    Err(FieldError::CompositeCharacteristic { .. }) => continue,
+                    Err(error) => return Err(error.into()),
+                }
             } else {
-                offgrid_modulus::select(base, degree)?
+                match select_modulus_for_prime(p, degree) {
+                    Ok(modulus) => modulus,
+                    Err(ModulusSelectionError::InvalidBase {
+                        reason: BaseValidationError::CompositeCharacteristic,
+                        ..
+                    }) => continue,
+                    Err(error) => return Err(error.into()),
+                }
             };
             return Ok(FieldConfig {
                 p,
@@ -222,7 +230,7 @@ impl Probe {
     }
 }
 
-pub(super) fn main(args: &[String]) -> Result<()> {
+pub(super) fn main(args: &[String], out: &mut dyn Write) -> Result<()> {
     let (seed, list) = match args {
         [option, seed] if option == "--seed" => (seed, false),
         [option, seed, list] if option == "--seed" && list == "--list" => (seed, true),
@@ -247,7 +255,8 @@ pub(super) fn main(args: &[String]) -> Result<()> {
                 .zip(checks.as_ref().expect("listing probes arms"))
             {
                 failures |= matches!(outcome, Check::Failed { .. });
-                println!(
+                writeln!(
+                    out,
                     "{}",
                     serde_json::json!({
                         "stratum": stratum,
@@ -256,7 +265,7 @@ pub(super) fn main(args: &[String]) -> Result<()> {
                         "arm": arm.name,
                         "outcome": outcome
                     })
-                );
+                )?;
             }
         } else {
             if guaranteed
@@ -278,7 +287,7 @@ pub(super) fn main(args: &[String]) -> Result<()> {
         }
     }
     if !list {
-        println!("{}", serde_json::to_string_pretty(&fields)?);
+        writeln!(out, "{}", serde_json::to_string_pretty(&fields)?)?;
     }
     if failures {
         return Err("one or more field eligibility probes failed".into());

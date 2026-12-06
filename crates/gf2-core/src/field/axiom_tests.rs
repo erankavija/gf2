@@ -723,7 +723,7 @@ pub fn fp_strategy<const P: u64>() -> BoxedStrategy<Fp<P>> {
 
 #[test]
 fn runtime_prime_field_axioms() {
-    use crate::field::RuntimePrime;
+    use super::runtime_prime::RuntimePrime;
 
     for p in [
         2,
@@ -744,7 +744,7 @@ fn runtime_prime_field_axioms() {
 
 #[test]
 fn runtime_prime_modulus_validation() {
-    use crate::field::RuntimePrime;
+    use super::runtime_prime::RuntimePrime;
 
     assert_eq!(
         RuntimePrime::new(1 << 63, 0),

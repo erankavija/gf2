@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::{env, fs};
 
-use gf2_core::field::RuntimePrime;
+use gf2_core::field::select_modulus_for_prime;
 
 #[path = "src/offgrid_config.rs"]
 mod offgrid_config;
@@ -49,11 +49,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if FROZEN_NAMES.contains(&name.as_str()) || !names.insert(name.clone()) {
             return Err(format!("duplicate off-grid field {name}").into());
         }
-        let base = RuntimePrime::new(p, 0)?;
         let selected = if field.tower {
-            offgrid_modulus::tower(base)?.filter(|_| degree == 6)
+            offgrid_modulus::tower(p)?.filter(|_| degree == 6)
         } else {
-            Some(offgrid_modulus::select(base, degree)?)
+            Some(select_modulus_for_prime(p, degree)?)
         };
         if selected.as_ref() != Some(&field.modulus) {
             return Err(

@@ -13,7 +13,7 @@ use super::{FieldError, FieldId, FieldIdentity, FiniteField};
 /// Binary arithmetic panics if the operands have different characteristics.
 /// Division also panics if the divisor is zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RuntimePrime {
+pub(crate) struct RuntimePrime {
     p: u64,
     value: u64,
 }
@@ -33,7 +33,7 @@ impl RuntimePrime {
     /// # Complexity
     ///
     /// Uses O(log p) modular multiplications for deterministic Miller–Rabin.
-    pub fn new(p: u64, value: u64) -> Result<Self, FieldError> {
+    pub(super) fn new(p: u64, value: u64) -> Result<Self, FieldError> {
         FieldId::prime(p)?;
         if !is_prime_u64(p) {
             return Err(FieldError::CompositeCharacteristic { characteristic: p });
@@ -45,8 +45,19 @@ impl RuntimePrime {
     }
 
     /// Returns the canonical residue in `[0, p)`.
-    pub fn value(self) -> u64 {
+    pub(super) fn value(self) -> u64 {
         self.value
+    }
+
+    pub(super) fn with_coordinate(self, index: usize, value: u64) -> Result<Self, FieldError> {
+        if value >= self.p {
+            return Err(FieldError::CoordinateOutOfRange {
+                index,
+                value,
+                characteristic: self.p,
+            });
+        }
+        Ok(self.with_value(value))
     }
 
     fn with_value(self, value: u64) -> Self {
@@ -167,13 +178,6 @@ impl FieldIdentity for RuntimePrime {
                 found: coords.len(),
             });
         };
-        if value >= self.p {
-            return Err(FieldError::CoordinateOutOfRange {
-                index: 0,
-                value,
-                characteristic: self.p,
-            });
-        }
-        Ok(self.with_value(value))
+        self.with_coordinate(0, value)
     }
 }

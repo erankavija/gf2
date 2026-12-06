@@ -8,6 +8,7 @@ use crate::field::extension::{
     Basis, CertificateBasis, ExtensionCertificate, FactorWitness, FieldError, FieldId,
     FieldIdentity, ModulusId,
 };
+use crate::field::runtime_prime::RuntimePrime;
 use crate::field::{FieldPoly, FiniteField};
 
 /// Evidence that a polynomial is irreducible over a named finite field.
@@ -231,6 +232,43 @@ pub fn prove_irreducible<F: FieldIdentity>(
     Ok(certificate(base_id, modulus, IrreducibilityMethod::Rabin))
 }
 
+/// Certifies a monic polynomial over the runtime-selected prime field GF(`p`).
+///
+/// Supply canonical residues in ascending degree order, ending with one.
+///
+/// # Errors
+///
+/// Returns [`FieldError::CharacteristicOutOfRange`] outside `1 < p <= 2^63`
+/// and [`FieldError::CompositeCharacteristic`] for a composite `p` in range.
+/// A list with fewer than two coefficients returns [`FieldError::ModulusDegreeTooSmall`].
+/// A coefficient at or above `p` returns [`FieldError::CoordinateOutOfRange`].
+/// A final residue other than one returns [`FieldError::NonMonicModulus`].
+/// A reducible polynomial returns [`FieldError::ReducibleModulus`] with its factor witness.
+///
+/// # Complexity
+///
+/// Primality validation uses `O(log p)` modular multiplications and coefficient
+/// conversion is linear. For degree `n`, [`prove_irreducible`] uses
+/// `O(n^3 log p)` field operations in the conservative worst case.
+pub fn prove_irreducible_over_prime(
+    p: u64,
+    coefficients: &[u64],
+) -> Result<IrreducibilityCertificate, FieldError> {
+    let base = RuntimePrime::new(p, 0)?;
+    if coefficients.len() < 2 {
+        return Err(FieldError::ModulusDegreeTooSmall { degree: 0 });
+    }
+    let coefficients = coefficients
+        .iter()
+        .enumerate()
+        .map(|(index, &value)| base.with_coordinate(index, value))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !coefficients.last().is_some_and(FiniteField::is_one) {
+        return Err(FieldError::NonMonicModulus);
+    }
+    prove_irreducible(&FieldPoly::new(coefficients), &base)
+}
+
 fn certificate(
     base_id: FieldId,
     modulus: ModulusId,
@@ -392,6 +430,52 @@ mod tests {
             Fp::new(0),
             Fp::new(1),
         ])
+    }
+
+    #[test]
+    fn runtime_prime_proof_rejects_invalid_characteristics() {
+        for p in [0, 1, (1 << 63) + 1] {
+            assert_eq!(
+                prove_irreducible_over_prime(p, &[1, 1]),
+                Err(FieldError::CharacteristicOutOfRange { characteristic: p })
+            );
+        }
+        for p in [9, 1 << 63] {
+            assert_eq!(
+                prove_irreducible_over_prime(p, &[1, 1]),
+                Err(FieldError::CompositeCharacteristic { characteristic: p })
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_prime_proof_rejects_invalid_moduli() {
+        assert_eq!(
+            prove_irreducible_over_prime(7, &[0, 0, 1]),
+            Err(FieldError::ReducibleModulus {
+                witness: FactorWitness::BaseFieldRoot,
+            })
+        );
+        for coefficients in [&[][..], &[1][..]] {
+            assert_eq!(
+                prove_irreducible_over_prime(7, coefficients),
+                Err(FieldError::ModulusDegreeTooSmall { degree: 0 })
+            );
+        }
+        for coefficients in [&[1, 2][..], &[1, 1, 0][..]] {
+            assert_eq!(
+                prove_irreducible_over_prime(7, coefficients),
+                Err(FieldError::NonMonicModulus)
+            );
+        }
+        assert_eq!(
+            prove_irreducible_over_prime(7, &[1, 7, 1]),
+            Err(FieldError::CoordinateOutOfRange {
+                index: 1,
+                value: 7,
+                characteristic: 7,
+            })
+        );
     }
 
     #[test]

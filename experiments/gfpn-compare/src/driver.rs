@@ -1581,7 +1581,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         return verify::main(&args[1..], out);
     }
     if args.first().is_some_and(|arg| arg == "draw") {
-        return draw::main(&args[1..]);
+        return draw::main(&args[1..], out);
     }
     let Request {
         mode,

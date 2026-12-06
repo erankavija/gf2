@@ -43,10 +43,14 @@ pub use extension::{
     FieldExtension, FieldId, FieldIdentity, ModulusId, OrderCertificate, TrivialExt,
     ELEMENT_REPR_VERSION, FIELD_ID_ENCODING_VERSION,
 };
-pub use irreducibility::{prove_irreducible, IrreducibilityCertificate, IrreducibilityMethod};
+pub use irreducibility::{
+    prove_irreducible, prove_irreducible_over_prime, IrreducibilityCertificate,
+    IrreducibilityMethod,
+};
 pub use modulus_select::{
-    select_modulus, select_modulus_id, select_modulus_with_registry, BaseValidationError,
-    EmptyRegistry, ModulusRegistry, ModulusSelectionError, RegistryEntry, RegistryProvenance,
+    select_modulus, select_modulus_for_prime, select_modulus_id, select_modulus_with_registry,
+    BaseValidationError, EmptyRegistry, ModulusRegistry, ModulusSelectionError, RegistryEntry,
+    RegistryProvenance,
 };
 pub use ntt::ntt_inplace;
 pub use ple::Permutation;
@@ -55,7 +59,6 @@ pub use poly_interpolate::{
     formal_derivative, interpolate, interpolate_auto, interpolate_fast, InterpolationError,
     INTERPOLATE_THRESHOLD,
 };
-pub use runtime_prime::RuntimePrime;
 pub use traits::{ConstField, FiniteField, FiniteFieldExt, PlePanelLane};
 pub use two_adic::TwoAdicField;
 pub use vec::{FieldVec, StridedIter};
