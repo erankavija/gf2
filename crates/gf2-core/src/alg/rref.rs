@@ -909,13 +909,14 @@ mod tests {
     }
 
     /// Missing pivots include both zero columns and copies of earlier columns
-    /// with set bits above the stripe.
+    /// with set bits above the stripe. Rows of 577 and 700 columns reach the
+    /// SIMD table update.
     #[test]
     fn table_schedules_match_scalar_elimination() {
         use rand::{rngs::StdRng, Rng, SeedableRng};
         let mut rng = StdRng::seed_from_u64(0x79e5_4637);
         for rows in [0, 1, 63, 64, 65, 130] {
-            for cols in [0, 1, 8, 32, 63, 64, 65, 200] {
+            for cols in [0, 1, 8, 32, 63, 64, 65, 200, 577, 700] {
                 let mut input = BitMatrix::zeros(rows, cols);
                 for r in 0..rows {
                     for c in 0..cols {

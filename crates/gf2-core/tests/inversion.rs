@@ -233,9 +233,10 @@ fn test_invert_m4ri_bit_exact_with_scalar_on_boundaries() {
     }
 }
 
+/// Orders 257 and 300 give `[A | I]` rows that reach the SIMD table update.
 #[test]
 fn table_schedules_invert_like_scalar() {
-    for n in boundary_sizes().into_iter().chain([200]) {
+    for n in boundary_sizes().into_iter().chain([200, 257, 300]) {
         for seed in 0..4 {
             let m = BitMatrix::random_seeded(n, n, seed);
             let scalar = invert_scalar(&m);
@@ -248,6 +249,30 @@ fn table_schedules_invert_like_scalar() {
                         "n={n} seed={seed} {schedule:?}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// A row that sums two others leaves a dependent left-half column for every
+/// stripe schedule to detect.
+#[test]
+fn table_schedules_reject_singular_like_scalar() {
+    for n in [3, 63, 64, 65, 129, 257, 300] {
+        let mut m = BitMatrix::random_seeded(n, n, n as u64);
+        let dependent = n / 2;
+        for c in 0..n {
+            m.set(dependent, c, m.get(0, c) ^ m.get(n - 1, c));
+        }
+        assert_eq!(invert_scalar(&m), None, "n={n}");
+        for table_bits in [1, 4, 8, 10] {
+            for table_bytes in [0, 1 << 10, 1 << 16, usize::MAX] {
+                let schedule = TableSchedule::new(table_bits, table_bytes);
+                assert_eq!(
+                    invert_with_schedule(&m, schedule),
+                    None,
+                    "n={n} {schedule:?}"
+                );
             }
         }
     }
