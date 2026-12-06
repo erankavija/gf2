@@ -663,6 +663,7 @@ dependencies = [
  "experiments-common",
  "gf2-core",
  "rayon",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
