@@ -1,0 +1,10 @@
+[package]
+name = "bit-simd-threshold"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+description = "Routed bit-backend operations around the SIMD threshold, one arm per build"
+
+[dependencies]
+gf2-core = { path = "../../crates/gf2-core", default-features = false, features = ["simd"] }
