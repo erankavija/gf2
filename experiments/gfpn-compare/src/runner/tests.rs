@@ -166,7 +166,7 @@ impl FieldTask for OutputChecks {
             assert_eq!(timing.calls, 1);
             assert_eq!(timing.ns_per_call, timing.total_ns as f64);
             assert_eq!(timing.workers, 1);
-            if cell.field == Field::F7D8
+            if cell.field.spec().name == "7^8"
                 && matches!(
                     cell.operation,
                     Operation::SparseMatvec | Operation::SparseMatmat
