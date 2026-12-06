@@ -1,5 +1,5 @@
 #include <m4ri/m4ri.h>
-#include <cstdlib>
+#include "bench_case.h"
 #include <chrono>
 #include <iostream>
 #include <iomanip>
@@ -7,11 +7,7 @@
 using namespace std;
 using namespace std::chrono;
 
-// M4RI draws matrix bits from libc random(). Seeding it from the case's
-// dimensions keeps a case's operands independent of the cases before it.
-static void seed_case(int rows, int cols) {
-    srandom(static_cast<unsigned>(rows) * 65537u + static_cast<unsigned>(cols));
-}
+static int iterations = 100;
 
 // Benchmark matrix-vector multiplication: y = A * x
 void benchmark_matvec(int rows, int cols) {
@@ -30,8 +26,7 @@ void benchmark_matvec(int rows, int cols) {
     // Warm up
     mzd_mul(y, A, x, 0);
     
-    // Benchmark (100 iterations for better measurement)
-    const int iterations = 100;
+    // Benchmark
     auto start = high_resolution_clock::now();
     for (int i = 0; i < iterations; i++) {
         mzd_mul(y, A, x, 0);
@@ -73,8 +68,7 @@ void benchmark_matvec_transpose(int rows, int cols) {
     // Warm up
     mzd_mul(y, AT, x, 0);
     
-    // Benchmark (100 iterations for better measurement)
-    const int iterations = 100;
+    // Benchmark
     auto start = high_resolution_clock::now();
     for (int i = 0; i < iterations; i++) {
         mzd_mul(y, AT, x, 0);
@@ -116,7 +110,6 @@ void benchmark_by_density(int size) {
     mzd_mul(y, A, x, 0);
     
     // Benchmark
-    const int iterations = 100;
     auto start = high_resolution_clock::now();
     for (int i = 0; i < iterations; i++) {
         mzd_mul(y, A, x, 0);
@@ -138,9 +131,17 @@ void benchmark_by_density(int size) {
     mzd_free(y);
 }
 
-int main() {
+int main(int argc, char* argv[]) {
     cout << "=== M4RI Matrix-Vector Multiplication Benchmarks ===" << endl;
     cout << endl;
+
+    if (smoke_mode(argc, argv)) {
+        iterations = 1;
+        benchmark_matvec(64, 64);
+        benchmark_matvec_transpose(64, 64);
+        benchmark_by_density(64);
+        return 0;
+    }
     
     cout << "=== Square Matrices (matvec) ===" << endl;
     benchmark_matvec(64, 64);

@@ -8,7 +8,9 @@ This script benchmarks:
 3. Polynomial multiplication
 4. Field element operations
 
-Usage: sage sage_benchmarks.py OUTPUT_JSON
+Usage: sage sage_benchmarks.py [--smoke] OUTPUT_JSON
+
+--smoke runs the smallest case of each benchmark once.
 
 Output is JSON format for automated comparison with Rust benchmarks.
 """
@@ -20,6 +22,13 @@ import time
 from sage.all import GF, ZZ, PolynomialRing, Matrix, random_matrix, set_random_seed
 
 BASE_SEED = 42
+
+# Set once from the command line before any benchmark runs.
+SMOKE = False
+
+def cases(case_list):
+    """The benchmark's cases: only the first under --smoke."""
+    return case_list[:1] if SMOKE else case_list
 
 def seed_case(*identity):
     """Seed Sage's generators from a case's integer identity alone.
@@ -52,6 +61,8 @@ def int_from_poly(poly):
 
 def time_operation(func, iterations=100):
     """Time an operation over multiple iterations."""
+    if SMOKE:
+        iterations = 1
     # Warmup
     for _ in range(min(10, iterations // 10)):
         func()
@@ -92,7 +103,7 @@ def bench_primitivity_verification():
     results = {}
     
     print("Benchmarking primitivity verification...")
-    for m, poly_int, is_prim, desc in TEST_POLYNOMIALS:
+    for m, poly_int, is_prim, desc in cases(TEST_POLYNOMIALS):
         print(f"  m={m}: {desc}")
         
         # Create polynomial
@@ -134,7 +145,7 @@ def bench_irreducibility():
     results = {}
     
     print("Benchmarking irreducibility testing...")
-    for m, poly_int, _, desc in TEST_POLYNOMIALS:
+    for m, poly_int, _, desc in cases(TEST_POLYNOMIALS):
         print(f"  m={m}: {desc}")
         
         poly = poly_from_int(m, poly_int)
@@ -164,7 +175,7 @@ def bench_field_operations():
         (16, 0b10000000000101101, "GF(65536)"),
     ]
     
-    for m, poly_int, name in test_fields:
+    for m, poly_int, name in cases(test_fields):
         print(f"  {name}")
         poly = poly_from_int(m, poly_int)
         F = GF(2**m, name='a', modulus=poly)
@@ -215,13 +226,13 @@ def bench_polynomial_multiplication():
         (16, 0b10000000000101101, "GF(65536)", [10, 50, 100, 200]),
     ]
     
-    for m, poly_int, name, degrees in test_configs:
+    for m, poly_int, name, degrees in cases(test_configs):
         print(f"  {name}")
         poly = poly_from_int(m, poly_int)
         F = GF(2**m, name='a', modulus=poly)
         R = PolynomialRing(F, 'x')
         
-        for deg in degrees:
+        for deg in cases(degrees):
             print(f"    degree {deg}")
             seed_case(m, deg)
             p1 = R.random_element(degree=deg)
@@ -256,7 +267,7 @@ def bench_sparse_matrices():
         (500, 0.05, "500x500_5pct"),
     ]
     
-    for size, density, name in test_configs:
+    for size, density, name in cases(test_configs):
         print(f"  {name}")
         
         # Create random sparse matrix over GF(2)
@@ -308,7 +319,11 @@ def main():
     """Run all benchmarks and write JSON to the caller's destination."""
     parser = argparse.ArgumentParser(description="Sage GF(2^m) reference benchmarks")
     parser.add_argument("output", help="path of the JSON results file to write")
-    output_file = parser.parse_args().output
+    parser.add_argument("--smoke", action="store_true", help="run the smallest case of each benchmark once")
+    args = parser.parse_args()
+    global SMOKE
+    SMOKE = args.smoke
+    output_file = args.output
 
     print("="*60)
     print("Sage GF(2^m) Performance Benchmarks")

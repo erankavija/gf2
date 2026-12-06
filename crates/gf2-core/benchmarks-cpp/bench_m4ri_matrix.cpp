@@ -1,17 +1,11 @@
 #include <m4ri/m4ri.h>
-#include <cstdlib>
+#include "bench_case.h"
 #include <chrono>
 #include <iostream>
 #include <iomanip>
 
 using namespace std;
 using namespace std::chrono;
-
-// M4RI draws matrix bits from libc random(). Seeding it from the case's
-// dimensions keeps a case's operands independent of the cases before it.
-static void seed_case(int rows, int cols) {
-    srandom(static_cast<unsigned>(rows) * 65537u + static_cast<unsigned>(cols));
-}
 
 void benchmark_multiplication(int n) {
     seed_case(n, n);
@@ -133,8 +127,10 @@ int main(int argc, char* argv[]) {
     
     // Test different matrix sizes
     int sizes[] = {256, 512, 1024, 2048};
+    bool smoke = smoke_mode(argc, argv);
     
     for (int n : sizes) {
+        if (smoke && n != sizes[0]) break;
         cout << "--- Size: " << n << "x" << n << " ---" << endl;
         benchmark_multiplication(n);
         benchmark_gaussian_elimination(n);
