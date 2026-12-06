@@ -176,8 +176,7 @@ pub struct LogicalFns {
     /// `dst[i] ^= s₀[i] ^ s₁[i] ^ …` over the shortest of `dst` and the
     /// sources.
     pub xor_sources_fn: fn(&mut [u64], &[&[u64]]),
-    /// Equal-width table update of [`XorTableRowsFn`] with one load and
-    /// store of each destination vector per row.
+    /// See [`XorTableRowsFn`].
     pub xor_table_rows_fn: XorTableRowsFn,
     pub m4rm_gray_xor16_fn: fn(&mut [[u64; 8]; 2], &[u64]),
     pub m4rm_gray_build4_fn: M4rmGrayBuildFn,

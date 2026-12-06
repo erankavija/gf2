@@ -66,8 +66,6 @@ unsafe fn avx2_xor_sources_into<const N: usize>(dst: &mut [u64], sources: &[&[u6
     xor_sources_raw(dst.as_mut_ptr(), slices.map(<[u64]>::as_ptr), len);
 }
 
-/// XORs the `len` words at each of `src` into the `len` words at `dst`.
-///
 /// # Safety
 ///
 /// The host supports AVX2. `dst` and every source are aligned to `u64`;
@@ -107,9 +105,6 @@ unsafe fn xor_sources_raw<const N: usize>(dst_ptr: *mut u64, src: [*const u64; N
     }
 }
 
-/// [`crate::XorTableRowsFn`] for `N` tables, with each row's source
-/// addresses formed beside its vector XOR.
-///
 /// # Safety
 ///
 /// The host supports AVX2, `N` is in `1..=8`, and `checked_suffix` returned

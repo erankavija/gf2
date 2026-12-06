@@ -77,11 +77,8 @@ pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
     }
 }
 
-/// Returns the equal-width table update of the fused elimination stripe for
-/// `word_len`-word rows: the detected SIMD `LogicalFns::xor_table_rows_fn`
-/// under the backend selection of [`resolve_xor_inplace`], otherwise
-/// [`gf2_kernels_simd::xor_table_rows_scalar`]. Their contract is
-/// [`gf2_kernels_simd::XorTableRowsFn`].
+/// Returns the [`gf2_kernels_simd::XorTableRowsFn`] for `word_len`-word rows
+/// under the backend selection of [`resolve_xor_inplace`].
 #[inline]
 pub fn resolve_xor_table_rows(word_len: usize) -> gf2_kernels_simd::XorTableRowsFn {
     use crate::kernels::backend::select_backend_for_size;

@@ -107,7 +107,6 @@ pub fn xor_table_rows_scalar(
     }
 }
 
-/// The `bits`-bit field of `pattern` from bit `from`.
 #[inline(always)]
 pub(crate) fn table_index(pattern: u64, from: usize, bits: usize) -> usize {
     (pattern >> from & (u64::MAX >> (64 - bits))) as usize
