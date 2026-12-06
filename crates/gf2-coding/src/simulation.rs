@@ -1859,6 +1859,8 @@ where
     let mut points = Vec::with_capacity(config.eb_n0_points_db.len());
 
     for (point_idx, &eb_n0_db) in config.eb_n0_points_db.iter().enumerate() {
+        #[cfg(not(feature = "sim-observability"))]
+        let _ = point_idx;
         #[cfg(feature = "sim-observability")]
         if FINISH_CURRENT_POINTS.load(Ordering::SeqCst) {
             stop_at_point_boundary(is_interrupted_at_admission(eb_n0_db));
