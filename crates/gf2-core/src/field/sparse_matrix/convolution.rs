@@ -2,7 +2,6 @@
 
 use super::{FieldVec, FiniteField, SparseFieldMatrix, SparseProductPacking};
 use crate::field::{CoordinateLayout, PresentationCoordinates};
-use std::sync::Arc;
 
 type Halves = [u64; 2];
 const WORD_BITS: usize = u64::BITS as usize;
@@ -56,12 +55,12 @@ impl Geometry {
 
 enum Fold {
     Linear { constant: u64, linear: u64 },
-    General(Vec<(usize, u64)>),
+    General(Vec<u64>),
 }
 
 pub(super) struct Packing {
     values: Vec<Halves>,
-    // Nonzero coefficients of x^degree mod f.
+    // Coefficients of x^degree mod f.
     fold: Fold,
     mixed: bool,
 }
@@ -94,14 +93,7 @@ impl Packing {
                 linear: negative(coefficients[1]),
             }
         } else {
-            Fold::General(
-                coefficients
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, &c)| c != 0)
-                    .map(|(i, &c)| (i, negative(c)))
-                    .collect(),
-            )
+            Fold::General(coefficients.iter().copied().map(negative).collect())
         };
         Some(Self {
             values: geometry.pack(codec, &matrix.values)?,
@@ -123,9 +115,6 @@ impl Packing {
 impl<F: FiniteField> SparseFieldMatrix<F> {
     pub(super) fn convolution_product(&self, rhs: &[F], width: usize) -> Option<FieldVec<F>> {
         let witness = self.values.first()?;
-        if matches!(self.convolution.get(), Some(None)) {
-            return None;
-        }
         let codec = witness.presentation_coordinates()?;
         if codec.degree() < 4
             || !matches!(
@@ -150,8 +139,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ) -> Option<FieldVec<F>> {
         let geometry = Geometry::new(codec.characteristic(), codec.degree())?;
         let packing = self
+            .products
+            .get_or_init(Default::default)
             .convolution
-            .get_or_init(|| Packing::build(self, &codec, geometry).map(Arc::new))
+            .get_or_init(|| Packing::build(self, &codec, geometry))
             .as_ref()?;
         let packed_rhs = geometry.pack(&codec, rhs)?;
         let row_ptr = &self.row_ptr;
@@ -199,7 +190,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 .enumerate()
                 .for_each(|(r, out)| {
                     let (cols, values) = row(r);
-                    if !packing.mixed || cols.len() <= geometry.chunk {
+                    if cols.len() <= geometry.chunk {
                         for (lane, digits) in out.chunks_exact_mut(geometry.degree).enumerate() {
                             row_kernel(cols, values, lane, digits);
                         }
@@ -207,7 +198,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 });
             let mut result = Vec::with_capacity(self.rows * width);
             for (r, out) in digits.chunks_exact(row_digits).enumerate() {
-                if packing.mixed && row_ptr[r + 1] - row_ptr[r] > geometry.chunk {
+                if row_ptr[r + 1] - row_ptr[r] > geometry.chunk {
                     result.extend((0..width).map(|lane| native(r, lane)));
                 } else {
                     result.extend(out.chunks_exact(geometry.degree).map(&decode));
@@ -221,7 +212,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         for r in 0..self.rows {
             let (cols, values) = row(r);
             for lane in 0..width {
-                let value = if packing.mixed && cols.len() > geometry.chunk {
+                let value = if cols.len() > geometry.chunk {
                     native(r, lane)
                 } else {
                     row_kernel(cols, values, lane, digits);
@@ -287,8 +278,8 @@ impl Geometry {
             Fold::General(folds) => {
                 for j in (0..self.degree - 1).rev() {
                     let carry = poly[j + self.degree] % self.prime;
-                    for &(k, minus_coefficient) in folds {
-                        poly[j + k] += carry * minus_coefficient;
+                    for (digit, minus_coefficient) in poly[j..].iter_mut().zip(folds) {
+                        *digit += carry * minus_coefficient;
                     }
                 }
                 out.copy_from_slice(&poly[..self.degree]);
@@ -315,7 +306,7 @@ mod tests {
         let half = (0..g.half).fold(0, |v, _| (v << g.bits) | 1);
         let values = vec![[half; 2]; g.chunk];
         let cols = vec![0; g.chunk];
-        let fold = Fold::General(vec![(0, 1), (1, 1), (3, 1), (4, 1)]);
+        let fold = Fold::General(vec![1, 1, 0, 1, 1, 0, 0, 0]);
         let mut out = [u64::MAX; 8];
         g.dot(&cols, &values, &[[half; 2]], 1, &fold, &mut out);
         // (1+x+...+x^7)^2 modulo x^8+x^4+x^3+x+1, in characteristic 2.

@@ -1906,7 +1906,7 @@ impl ExtensionFieldSelectors {
     }
 
     /// Whether forward sparse products may pack polynomial coefficients.
-    pub fn sparse_convolution(&self) -> bool {
+    pub(crate) fn sparse_convolution(&self) -> bool {
         self.sparse_convolution
     }
 

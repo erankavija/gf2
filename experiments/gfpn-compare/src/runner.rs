@@ -8,6 +8,7 @@ use gf2_core::field::modulus_select::SelectExtension;
 use gf2_core::field::panel_gemm::{
     panel_route, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
 };
+use gf2_core::field::sparse_matrix::SparseProductPacking;
 use gf2_core::field::{
     BinaryPrimeExt, ConstField, FieldIdentity, Permutation, PresentationCoordinates,
 };
@@ -35,7 +36,7 @@ pub struct Timing {
     pub ns_per_call: f64,
     /// First forward sparse product, including matrix packing, in nanoseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cold_ns: Option<u128>,
+    pub(crate) cold_ns: Option<u128>,
     /// Worker count applied by the Rayon pool executing the call.
     pub workers: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,18 +50,9 @@ pub(crate) struct Routes {
     #[serde(skip_serializing_if = "Option::is_none")]
     packed_power_table: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    sparse_product: Option<SparseProduct>,
+    sparse_product: Option<SparseProductPacking>,
     #[serde(skip_serializing_if = "Option::is_none")]
     packing_bytes: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum SparseProduct {
-    Native,
-    PackedPowers,
-    PackedConvolution,
-    MixedConvolution,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -109,14 +101,8 @@ impl Routes {
             Operation::SparseMatvec | Operation::SparseMatmat
         )
         .then(|| inputs[0].sparse().product_packing());
-        use gf2_core::field::sparse_matrix::SparseProductPacking;
         Self {
-            sparse_product: packing.map(|(route, _)| match route {
-                SparseProductPacking::Native => SparseProduct::Native,
-                SparseProductPacking::PackedPowers => SparseProduct::PackedPowers,
-                SparseProductPacking::Convolution => SparseProduct::PackedConvolution,
-                SparseProductPacking::MixedConvolution => SparseProduct::MixedConvolution,
-            }),
+            sparse_product: packing.map(|(route, _)| route),
             packing_bytes: packing.map(|(_, bytes)| bytes),
             panel: None,
             packed_power_table,

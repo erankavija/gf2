@@ -836,7 +836,12 @@ fn sparse_convolution_presence_round_trips() {
         let body: CanonicalValue =
             serde_json::from_value(serde_json::json!({"extension_field": fields})).unwrap();
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-        assert_eq!(section.extension_field().sparse_convolution(), enabled);
+        assert_eq!(
+            section.extension_field(),
+            &CoreSelectors::CONSERVATIVE
+                .extension_field
+                .with_sparse_convolution(enabled)
+        );
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
     let body = serde_json::from_str(r#"{"extension_field":{"sparse_convolution":2}}"#).unwrap();
