@@ -76,14 +76,16 @@ python3 experiments/aff3ct-ldpc-gaps/make-family.py \
   target/aff3ct-ldpc-gaps/configuration --configuration
 ```
 
-[plans/](plans/) contains the generated pilot configurations. Their symbolic
-input-root and build references require materialization before dispatch. The NR
-pilot retains its QC-prototype comparisons as configuration; this harness
+Generated plans contain symbolic input-root and build references that require
+materialization before dispatch. The NR pilot retains its QC-prototype
+comparisons as configuration; this harness
 refuses to dispatch that prototype. The tuned arm, `gf2-batch-tuned`, embeds
-the committed coding envelope. The candidate arm, `gf2-batch-qc-candidate`,
-embeds
+the measured coding envelope at
+[tuning-profiles/gf2-c62356d2-20261109t233411z-3067230.json](tuning-profiles/gf2-c62356d2-20261109t233411z-3067230.json).
+The candidate arm, `gf2-batch-qc-candidate`, embeds
 [tuning-profiles/qc-route-candidate.json](tuning-profiles/qc-route-candidate.json),
-the same selectors under an inherited measurement. Both arms attach NR BG1
+which records candidate selectors measured in the c62356d2 campaign. Both
+arms attach NR BG1
 Z=384 structure after an exact parity-check comparison outside timing, refuse
 a cell where a worker decodes off the route `decide_batch_route` gives it
 under the installed selectors, and state each worker's executed route in

@@ -1338,8 +1338,11 @@ fn validate_recovery_record_details(
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResumeIdentity {
-    /// Digest of the premeasurement protocol.
-    pub protocol_digest: String,
+    /// Digest of the A/B runner's pre-registered decision protocol, which
+    /// the runner pins as configuration. The extent campaign carries none:
+    /// its protocol is a record outside the tooling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_digest: Option<String>,
     /// Informational source-control locator.
     #[serde(default)]
     pub source_revision: String,
@@ -2258,7 +2261,9 @@ fn checked_identity(value: String, kind: &str) -> io::Result<String> {
 }
 
 pub(crate) fn validate_resume_identity(identity: &ResumeIdentity) -> io::Result<()> {
-    validate_sha256(&identity.protocol_digest, "protocol digest")?;
+    if let Some(digest) = &identity.protocol_digest {
+        validate_sha256(digest, "protocol digest")?;
+    }
     validate_sha256(&identity.source_sha256, "source digest")?;
     validate_sha256(
         &identity.ordered_work_manifest_sha256,
@@ -2368,7 +2373,7 @@ mod active_repair_tests {
             session_id: Token::new("session").unwrap(),
             channels: SessionChannels::for_stage(stage).unwrap(),
             identity: ResumeIdentity {
-                protocol_digest: hash.clone(),
+                protocol_digest: None,
                 source_revision: "a".repeat(40),
                 source_sha256: hash.clone(),
                 ordered_work_manifest_sha256: hash.clone(),

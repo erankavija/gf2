@@ -1,6 +1,3 @@
-#[cfg(gf2_tuning_baked)]
-#[path = "support/measured_format2.rs"]
-mod measured_format2;
 #[path = "support/core_tuning.rs"]
 mod support;
 
@@ -11,11 +8,12 @@ use gf2_core::{
 
 support::fresh_tuning_test!(install_does_not_govern_bit_backend_selection, {
     let conservative_threshold = CoreTuning::CONSERVATIVE.bit_backend().simd_min_words();
-    let profile = support::prepared_core_json(
-        r#"
-        {"bit_backend": {"simd_min_words": 4}}"#,
-    )
-    .unwrap();
+    #[cfg(not(gf2_tuning_baked))]
+    let installed_threshold = 4;
+    #[cfg(gf2_tuning_baked)]
+    let installed_threshold = conservative_threshold;
+    let profile_json = format!(r#"{{"bit_backend": {{"simd_min_words": {installed_threshold}}}}}"#);
+    let profile = support::prepared_core_json(&profile_json).unwrap();
 
     let profile_words = 7;
     assert!(
@@ -23,15 +21,13 @@ support::fresh_tuning_test!(install_does_not_govern_bit_backend_selection, {
         "{profile_words} words select Scalar under the conservative profile"
     );
     assert_eq!(tuning::install(profile), Ok(()));
-    // The bit-backend threshold is compile-time; installing a runtime profile
-    // with threshold 4 does not move the selected boundary.
+    // The bit-backend threshold is compile-time; the installed value differs
+    // from it in both configurations.
     #[cfg(not(gf2_tuning_baked))]
     let compiled_threshold = conservative_threshold;
     #[cfg(gf2_tuning_baked)]
-    let compiled_threshold =
-        measured_format2::measured_section("bit_backend", &["simd_min_words"], &[])
-            .bit_backend()
-            .simd_min_words();
+    // This is gf2-core's baked `SIMD_MIN_WORDS` value.
+    let compiled_threshold = 4;
     let expected = if profile_words < compiled_threshold {
         "scalar"
     } else {
@@ -42,6 +38,11 @@ support::fresh_tuning_test!(install_does_not_govern_bit_backend_selection, {
         expected,
         "{profile_words} words follow the compile-time threshold {compiled_threshold}"
     );
+    assert_eq!(
+        select_backend_for_size(compiled_threshold - 1).name(),
+        "scalar"
+    );
+    assert_eq!(select_backend_for_size(compiled_threshold).name(), "simd");
     assert_eq!(
         select_backend_for_size(3).name(),
         "scalar",

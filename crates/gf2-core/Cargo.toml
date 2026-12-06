@@ -419,10 +419,6 @@ name = "backend_selection_resolution"
 required-features = ["simd", "tuning-profile"]
 
 [[test]]
-name = "backend_selection_baked"
-required-features = ["simd", "tuning-profile"]
-
-[[test]]
 name = "tuning_profile_matrix_install"
 required-features = ["tuning-profile"]
 
@@ -525,10 +521,6 @@ required-features = ["tuning-profile"]
 
 [[test]]
 name = "tuning_profile_winograd_install_above"
-required-features = ["tuning-profile"]
-
-[[test]]
-name = "gemm_tiles_baked"
 required-features = ["tuning-profile"]
 
 [[test]]

@@ -818,7 +818,6 @@ pub struct AssemblyRuntime {
 #[serde(deny_unknown_fields)]
 pub struct ManifestRequest {
     pub campaign_id: Token,
-    pub protocol_sha256: Sha256Digest,
     pub channels: SessionChannels,
     pub processes: Vec<ProcessDescriptor>,
 }
@@ -4934,7 +4933,7 @@ mod publication_tests {
             session_id: Token::new("session").unwrap(),
             channels: SessionChannels::for_stage(stage).unwrap(),
             identity: ResumeIdentity {
-                protocol_digest: hash.clone(),
+                protocol_digest: None,
                 source_revision: "a".repeat(40),
                 source_sha256: hash.clone(),
                 ordered_work_manifest_sha256: hash.clone(),

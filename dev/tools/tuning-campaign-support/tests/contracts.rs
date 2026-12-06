@@ -827,7 +827,7 @@ fn terminal_journal_lifecycle_fails_closed() {
 
 fn identity(protocol: &str) -> ResumeIdentity {
     ResumeIdentity {
-        protocol_digest: if protocol == "p1" { "11" } else { "22" }.repeat(32),
+        protocol_digest: Some(if protocol == "p1" { "11" } else { "22" }.repeat(32)),
         source_revision: "01".repeat(20),
         source_sha256: "bb".repeat(32),
         ordered_work_manifest_sha256: "dd".repeat(32),
@@ -971,6 +971,38 @@ fn checkpoint_manifest_and_temp_namespace_fail_closed() {
     fs::write(root.join("pending").join("unknown"), b"partial").unwrap();
     assert!(CheckpointStore::resume(&root, "campaign-1", identity("p1")).is_err());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_identity_without_a_protocol_digest_omits_it_and_resumes_only_without_one() {
+    let root = scratch("no-protocol-digest");
+    let unpinned = ResumeIdentity {
+        protocol_digest: None,
+        ..identity("p1")
+    };
+    drop(CheckpointStore::create_new(&root, "campaign-1", unpinned.clone()).unwrap());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("manifest.json")).unwrap()).unwrap();
+    assert!(manifest["identity"].get("protocol_digest").is_none());
+    assert!(CheckpointStore::resume(&root, "campaign-1", identity("p1")).is_err());
+    let resumed = CheckpointStore::resume(&root, "campaign-1", unpinned).unwrap();
+    assert_eq!(resumed.identity().protocol_digest, None);
+    fs::remove_dir_all(root).unwrap();
+
+    let root = scratch("protocol-digest");
+    drop(CheckpointStore::create_new(&root, "campaign-1", identity("p1")).unwrap());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["identity"]["protocol_digest"], "11".repeat(32));
+    fs::remove_dir_all(root).unwrap();
+
+    let root = scratch("bad-protocol-digest");
+    let malformed = ResumeIdentity {
+        protocol_digest: Some("1".repeat(63)),
+        ..identity("p1")
+    };
+    assert!(CheckpointStore::create_new(&root, "campaign-1", malformed).is_err());
+    assert!(!root.exists());
 }
 
 #[test]

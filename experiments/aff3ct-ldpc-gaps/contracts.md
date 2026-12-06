@@ -64,28 +64,6 @@ unavailable. Every other case keeps its existing route, including one worker
 with eight frames. The predicate has no measured threshold, so it is no
 calibrated selector and needs no holdout.
 
-## `adoption-family`
-
-The family is `55c3e433-integrated-adoption`, purpose `decoder-family`, on its
-own ledger. Its stages are one twelve-pair pilot, a freeze by
-[freeze-confirmation.py](freeze-confirmation.py) with resolution from that
-pilot, and one 24-pair confirmation of six cells.
-
-The baseline is a pinned pre-change arm, and the candidate carries the
-nominated variant, the delivered route, or both. Cells are both codes at
-`w1-b1`, `w1-b8` and `p12-b8`, with the tuned envelope on both sides.
-
-The family declares one worthwhile speedup and equivalence 1.1. The worthwhile
-speedup is 1.25 for a candidate carrying QC and 1.1 for a variant alone. The
-freezer refuses margins not above one plus resolution. Losing cells the
-candidate targets carry objective `improvement` and all other cells
-`non-regression`. A candidate requires `improved` in every improvement cell, `improved` or
-`not-worse` in every non-regression cell, and passing conformance suites. The frozen
-complexity budget is `max_new_unsafe_kernels` 1 and `max_added_source_lines`
-1,500 for QC, and 0 and 150 for a variant. A combined candidate sums them. An
-inconclusive or failed result leaves production unchanged, with one attempt per
-candidate. The family declares no holdout.
-
 ## `comparator-family`
 
 `55c3e433-adopted-vs-aff3ct` measures the gap of the named adopted route

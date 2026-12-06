@@ -1,7 +1,6 @@
 {
   "schema": "tuning-campaign-declaration-v1",
   "issue": "a83583e0",
-  "protocol": "dev/tools/tuning-campaign-support/config/a83583e0/premeasurement-protocol.md",
   "producing_manifest": "dev/tools/tuning-campaign-support/config/a83583e0/producing-build-inputs.json",
   "measured_owners": [
     {

@@ -22,15 +22,13 @@ const CANDIDATE_ARM: &str = "gf2-batch-qc-candidate";
 /// The corpus code of the QC route, as a case names it.
 const QC_CORPUS: &str = "nr-bg1-r12";
 
-/// The committed coding owner envelope, embedded so the executable digest
+/// The experiment-owned coding envelope, embedded so the executable digest
 /// pins it.
-pub const ENVELOPE: &str = include_str!(
-    "../../../crates/gf2-coding/data/tuning-profiles/gf2-c62356d2-20261109t233411z-3067230.json"
-);
+pub const ENVELOPE: &str =
+    include_str!("../tuning-profiles/gf2-c62356d2-20261109t233411z-3067230.json");
 
-/// The candidate envelope `55c3e433-integrated-adoption` confirmed: the
-/// selectors of [`ENVELOPE`] under an inherited measurement, embedded so the
-/// executable digest pins it.
+/// Candidate selectors measured in the c62356d2 campaign, embedded so the
+/// executable digest pins their values.
 pub const CANDIDATE_ENVELOPE: &str = include_str!("../tuning-profiles/qc-route-candidate.json");
 
 /// The installed envelope as a plan's `tuning_profile` names it.

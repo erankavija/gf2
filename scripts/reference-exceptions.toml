@@ -69,10 +69,6 @@ reason = "Lake writes it; `subDir` names a directory inside the upstream reposit
 path = "dev/tools/tuning-campaign-support/config/a83583e0/producing-build-inputs.json"
 reason = "input list of finished campaign a83583e0; the campaign validator reads it under the digest the run recorded, so it keeps the files the run built from"
 
-[[exception]]
-path = "dev/tools/tuning-campaign-support/config/dbd8787d/producing-build-inputs.json"
-reason = "input list of finished campaign dbd8787d; the campaign validator reads it under the digest the run recorded, so it keeps the files the run built from"
-
 # Dated session records state the tree at their date; owner ruling 2026-11-12.
 # The entries name the session-record forms in issue document directories: handoffs, session
 # notes, per-session prompt directories, and dispatch and rework prompts.
@@ -102,10 +98,10 @@ reason = "provenance records name the retrieved upstream files by their sha256"
 
 [[exception]]
 path = [
-  "dev/tools/tuning-campaign-support/config/a83583e0/premeasurement-protocol.md",
-  "dev/tools/tuning-campaign-support/config/dbd8787d/premeasurement-protocol.md",
+  ".jit/docs/a83583e0/premeasurement-protocol.md",
+  ".jit/docs/dbd8787d/premeasurement-protocol.md",
 ]
-reason = "pre-registered protocols of finished campaigns; the campaign identity pins each by digest, so they keep the paths and commands of their run"
+reason = "pre-registered protocols of finished campaigns, kept as records; they keep the paths of the tree their run measured"
 
 [[exception]]
 path = ".jit/issues/7cc591a0-86e2-4d3c-837b-604cb9dda162.json"

@@ -68,18 +68,21 @@ section lists the other reporters.
 ### Install a tuning profile
 
 Some selectors, including the word-count thresholds, are compile-time
-constants; building with `RUSTFLAGS="--cfg gf2_tuning_baked"` substitutes the
-committed calibrated values. The others read a process-wide tuning envelope.
+constants. Building with `RUSTFLAGS="--cfg gf2_tuning_baked"` selects the
+compiled literals in `gf2_core::tuning::baked`; the default build uses each
+selector's conservative constant. These boundaries do not read a profile file.
+The other selectors read a process-wide tuning envelope.
 `gf2_core::tuning::install` accepts one envelope, once, before the first
 tuning read; after a read it returns `AlreadyResolved`, and the process keeps
 the conservative defaults. Insert every section the process needs into that
 one envelope.
 
-To install a committed `gf2-core` profile, enable `gf2-core`'s
-`tuning-profile` feature and decode a file from
-`crates/gf2-core/data/tuning-profiles/`. A calibrated profile records the CPU
-model and toolchain it was measured on in its `measurement` object, and
-`from_json` rejects one whose harness schema the codec does not support.
+To install the committed conservative `gf2-core` profile, enable `gf2-core`'s
+`tuning-profile` feature and decode
+`crates/gf2-core/data/tuning-profiles/conservative.json`. A calibrated profile
+records the CPU model and toolchain it was measured on in its `measurement`
+object, and `from_json` rejects one whose harness schema the codec does not
+support.
 
 ```rust
 use gf2_core::tuning::{self, CoreTuning, CoreTuningCodec, ProfileRegistryBuilder};
@@ -230,11 +233,11 @@ the number of `batch_granularity` frame groups in a task of
 The conservative family closes the lane route and opens the QC route, so a
 process that installs no section decodes a code with QC structure on `Qc` and
 every other code frame by frame. Take the bounds from a measurement on the
-target host; the committed coding envelope under
-`crates/gf2-coding/data/tuning-profiles/` records the calibration campaign's
-lane selectors with their provenance. With `gf2-coding`'s `tuning-profile`
-feature enabled, registering `CodingTuning` with `CodingTuningCodec` in the
-profile registry above installs one.
+target host and install a compatible envelope with `gf2-coding`'s
+`tuning-profile` feature by registering `CodingTuning` with
+`CodingTuningCodec` in the profile registry above. The `gf2-batch-tuned`
+experiment arm embeds its measured envelope under
+`experiments/aff3ct-ldpc-gaps/tuning-profiles/`.
 `LdpcBatchDecoder::new` reads the family once at construction;
 `with_selectors` takes one explicitly.
 

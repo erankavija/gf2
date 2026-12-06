@@ -88,9 +88,9 @@ of the coding tuning section
 
 Each frame's word and outcome equal the single-frame decoder's under the
 [numerical contract](ldpc-decoder-numerical-contract.md).
-The committed coding envelope under `crates/gf2-coding/data/tuning-profiles/`
-records the lane selectors of the calibration campaign and states no QC route
-bound.
+The `gf2-batch-tuned` experiment arm embeds its measured coding envelope under
+`experiments/aff3ct-ldpc-gaps/tuning-profiles/`; library defaults remain the
+conservative selectors described above.
 
 ## Cargo features
 

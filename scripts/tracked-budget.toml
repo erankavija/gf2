@@ -107,17 +107,14 @@ reason = "synthetic dataset member the schema-3 verifier requires; pools the see
 [[exception]]
 path = "crates/*/tests/compile_fail/*.stderr"
 reason = "expected compiler diagnostics of the trybuild tests"
-[[exception]]
-path = "crates/*/data/tuning-profiles/*.json"
-reason = "tuning profiles the library and its tests load; the profile format's strict codec requires each section's measurement provenance"
 
 [[exception]]
-path = "dev/reference_data/tuning-profiles/*.json"
-reason = "complete tuning profiles the composer and gf2-algebra envelope tests load"
+path = "experiments/aff3ct-ldpc-gaps/tuning-profiles/gf2-c62356d2-20261109t233411z-3067230.json"
+reason = "measured coding profile the tuned arm installs; owner ruling 2026-11-14 keeps it as gf2's counterpart to the reference's fastest configuration"
 
 [[exception]]
-path = "experiments/*/tuning-profiles/*.json"
-reason = "tuning profiles an experiment arm installs"
+path = "experiments/aff3ct-ldpc-gaps/tuning-profiles/qc-route-candidate.json"
+reason = "candidate selectors measured in the c62356d2 campaign that the candidate arm installs; owner ruling 2026-11-17 keeps it with the tuned arm"
 
 # Frozen protocol addenda of the tuning campaigns state the resolution values
 # their pre-registered decision rules use; tests pin each by digest. Decision

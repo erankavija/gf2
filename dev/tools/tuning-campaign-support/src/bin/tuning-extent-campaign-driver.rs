@@ -143,8 +143,7 @@ enum HostObservationRole {
     /// Retained data that gates neither admission nor resume.
     Descriptive,
 }
-/// Protocol §7 host admission. The driver requires this exact
-/// declaration.
+/// Host admission. The driver requires this exact declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostAdmissionPolicy {
@@ -286,7 +285,7 @@ struct ImportedOwner {
     envelope: RepositoryArtifact,
 }
 /// The committed declaration of one campaign: its issue, which also forms the
-/// run-ID prefix `gf2-<issue>-`, protocol, producing-input manifest, measured
+/// run-ID prefix `gf2-<issue>-`, producing-input manifest, measured
 /// owners with their cell counts and imported owners. The launcher and driver
 /// locate it with [`locate_campaign_declaration`] and identify the
 /// recorded declaration by its digest.
@@ -295,7 +294,6 @@ struct ImportedOwner {
 struct CampaignDeclaration {
     schema: String,
     issue: String,
-    protocol: String,
     producing_manifest: String,
     measured_owners: Vec<MeasuredOwner>,
     imported_owners: Vec<ImportedOwner>,
@@ -358,7 +356,6 @@ impl CampaignDeclaration {
         if self.schema != DECLARATION_SCHEMA || self.issue != issue {
             return Err(invalid("campaign declaration schema/issue mismatch"));
         }
-        repository_relative(&self.protocol)?;
         repository_relative(&self.producing_manifest)?;
         let measured: Vec<Owner> = self
             .measured_owners
@@ -402,12 +399,6 @@ impl CampaignDeclaration {
     }
     fn total_cells(&self) -> u64 {
         self.measured_owners.iter().map(|owner| owner.cells).sum()
-    }
-    #[cfg(test)]
-    fn imported(&self, name: &str) -> Option<&ImportedOwner> {
-        self.imported_owners
-            .iter()
-            .find(|owner| owner.name.as_str() == name)
     }
     /// The declared owners, measured and imported, in composition order.
     fn owners(&self) -> Vec<Owner> {
@@ -472,7 +463,6 @@ struct CampaignConfig {
     manifests: Vec<OwnerManifest>,
     processes: Vec<ProcessDescriptor>,
     runtime: CanonicalJson,
-    protocol: ArtifactIdentity,
     receipt: String,
     affinity: CpuAffinity,
     source_tree: String,
@@ -773,17 +763,10 @@ fn verify_config(config: &CampaignConfig) -> io::Result<()> {
     if ordered.as_str() != config.identity.ordered_work_manifest_sha256
         || descriptors.as_str() != config.identity.process_descriptors_sha256
         || executables != config.identity.executable_sha256
-        || config.protocol.sha256.as_str() != config.identity.protocol_digest
     {
         return Err(invalid(
             "campaign immutable identity disagrees with manifests/processes",
         ));
-    }
-    if config.protocol.path != fs::canonicalize(&declaration.protocol)? {
-        return Err(invalid("campaign protocol differs from the declaration"));
-    }
-    if artifact(&config.protocol.path)? != config.protocol {
-        return Err(invalid("protocol changed"));
     }
     if config.host_admission_policy != HostAdmissionPolicy::declared() {
         return Err(invalid(
@@ -1135,7 +1118,6 @@ struct BootstrapInputs {
     receipt: String,
     runtime: CanonicalJson,
     processes: Vec<ProcessDescriptor>,
-    protocol: ArtifactIdentity,
     affinity: CpuAffinity,
     staging: ArtifactIdentity,
     producing_manifest: ArtifactIdentity,
@@ -1214,7 +1196,6 @@ fn bootstrap_inputs(
         receipt,
         runtime,
         processes,
-        protocol: artifact(&repository.join(&declaration.protocol))?,
         affinity,
         staging: artifact(&channels.stage.join("staging-manifest.json"))?,
         producing_manifest: artifact(Path::new(&declaration.producing_manifest))?,
@@ -1333,7 +1314,6 @@ fn prepare(
         receipt,
         runtime,
         processes,
-        protocol,
         affinity,
         producing_manifest,
         build_inputs,
@@ -1350,7 +1330,6 @@ fn prepare(
     } else {
         let mut request = ManifestRequest {
             campaign_id: campaign_id.clone(),
-            protocol_sha256: protocol.sha256.clone(),
             channels: channels.clone(),
             processes: processes.clone(),
         };
@@ -1410,7 +1389,7 @@ fn prepare(
         let lifecycle_behavior =
             ProducingInputs::hashes_at(Path::new("."), &producing.lifecycle_sources)?;
         let identity = ResumeIdentity {
-            protocol_digest: protocol.sha256.as_str().into(),
+            protocol_digest: None,
             source_revision: revision,
             source_sha256: Sha256Digest::of(tree.as_bytes()).as_str().into(),
             ordered_work_manifest_sha256: Sha256Digest::of(&encoded(
@@ -1443,7 +1422,6 @@ fn prepare(
             manifests,
             processes,
             runtime,
-            protocol,
             receipt,
             affinity: affinity.clone(),
             source_tree: tree,
@@ -1705,7 +1683,7 @@ fn make_receipt(
         .filter(|r| r.event == JournalEvent::SessionPrepared)
         .count();
     let artifacts:Vec<_>=bundles.iter().flat_map(|b| b.accepted.iter()).map(|entry|json!({"key":entry.unit.key,"path":config.channels.checkpoints.join("units").join(format!("{}.json",Sha256Digest::of(entry.unit.key.as_str().as_bytes()).as_str())),"sha256":entry.checkpoint_sha256})).collect();
-    let proposed_projection = json!({"schema":"tuning-campaign-receipt-projection-v1","campaign_id":config.campaign_id,"protocol":config.protocol,"identity":config.identity,"runtime":config.runtime,"affinity":config.affinity,"owners":responses,"counts":counts,"attempts":attempts,"orchestration":orchestration,"sessions":sessions,"raw_artifacts":artifacts,"journal_sequence":records.last().map(|record|record.sequence),"raw_keys":bundles.iter().flat_map(|b|b.accepted.iter().map(|r|r.unit.key.clone())).collect::<Vec<_>>()});
+    let proposed_projection = json!({"schema":"tuning-campaign-receipt-projection-v1","campaign_id":config.campaign_id,"identity":config.identity,"runtime":config.runtime,"affinity":config.affinity,"owners":responses,"counts":counts,"attempts":attempts,"orchestration":orchestration,"sessions":sessions,"raw_artifacts":artifacts,"journal_sequence":records.last().map(|record|record.sequence),"raw_keys":bundles.iter().flat_map(|b|b.accepted.iter().map(|r|r.unit.key.clone())).collect::<Vec<_>>()});
     let projection: Value = if stage.join("receipt-projection.json").exists() {
         read_json(&stage.join("receipt-projection.json"))?
     } else {
@@ -1895,11 +1873,10 @@ struct ReceiptFacts {
     declaration: CampaignDeclaration,
     declaration_path: String,
     declaration_sha256: Sha256Digest,
-    protocol_sha256: Sha256Digest,
     source_revision: String,
     affinity: String,
-    /// Owner, owner protocol, behavior token and executable digest.
-    owners: Vec<[String; 4]>,
+    /// Owner, behavior token and executable digest.
+    owners: Vec<[String; 3]>,
     /// Cited stage files: label and stage-relative source.
     cited: Vec<(String, String)>,
     counts: DeclaredCounts,
@@ -1921,7 +1898,6 @@ impl ReceiptFacts {
             declaration: declaration.clone(),
             declaration_path: declaration_path.to_owned(),
             declaration_sha256: Sha256Digest::new(declaration_sha256)?,
-            protocol_sha256: config.protocol.sha256.clone(),
             source_revision: config.identity.source_revision.clone(),
             affinity: format!("{:?}", config.affinity.cpus()),
             owners: config
@@ -1930,7 +1906,6 @@ impl ReceiptFacts {
                 .map(|manifest| {
                     [
                         manifest.owner.as_str().to_owned(),
-                        manifest.owner_protocol.as_str().to_owned(),
                         manifest.behavior_token.as_str().to_owned(),
                         manifest.processes[0].executable_sha256.as_str().to_owned(),
                     ]
@@ -1961,7 +1936,7 @@ fn render_receipt(
     } else {
         "Owner projections preserve every field's extent decision"
     };
-    let mut receipt=format!("# Extent calibration {}\n\n## Campaign identity and protocol\n\nProtocol: `{}`; SHA-256 `{}`. Declaration: `{}`; SHA-256 `{}`. Producing commit: `{}`.\n\n## Section-specific provenance and assembly\n\nThe campaign record, owner responses and composition record listed under cited evidence hold the runtime observations, executable and behavior identities, and strict codec evidence.\n\n## Grids, controls, and seed allocation\n\nThe immutable owner manifests listed under cited evidence contain every acquisition slot and opaque owner case. Each accepted payload contains its full seed, fixture, route and semantic witness.\n\n## Coverage, accounting, and resume history\n\nThe execution journal `{}`, and the checkpoint manifest are authoritative for attempts, accepted results, sessions, lock observations, censored intervals, and orchestration.\n\n## Effective routes and semantic witnesses\n\nEach accepted raw payload resolves through the run raw result index.\n\n## Raw samples and uncertainty\n\nEvery raw key resolves through the receipt projection's raw_artifacts; five timing windows, calls and elapsed nanoseconds remain in each timed record.\n\n## Argmin and threshold decisions\n\n{}:\n\n```json\n{}\n```\n\n## Owner and complete validation\n\nOwner responses record strict owner-only reopen. Composition preserves each complete section wrapper. The driver checks fresh child results and completed bundles before finalization.\n\n## Limitations\n\nMeasured choices are conditional on this host, declared grid, controls, and protocol. Unmeasured leaves remain omissions. Timing intervals are empirical measurements, not Monte Carlo probability estimates.\n\n",facts.campaign_id,facts.declaration.protocol,facts.protocol_sha256.as_str(),facts.declaration_path,facts.declaration_sha256.as_str(),facts.source_revision,"execution.log",decisions_lead,serde_json::to_string_pretty(&receipt_decisions(responses, stage)?).map_err(invalid)?);
+    let mut receipt=format!("# Extent calibration {}\n\n## Campaign identity\n\nDeclaration: `{}`; SHA-256 `{}`. Producing commit: `{}`.\n\n## Section-specific provenance and assembly\n\nThe campaign record, owner responses and composition record listed under cited evidence hold the runtime observations, executable and behavior identities, and strict codec evidence.\n\n## Grids, controls, and seed allocation\n\nThe immutable owner manifests listed under cited evidence contain every acquisition slot and opaque owner case. Each accepted payload contains its full seed, fixture, route and semantic witness.\n\n## Coverage, accounting, and resume history\n\nThe execution journal `{}`, and the checkpoint manifest are authoritative for attempts, accepted results, sessions, lock observations, censored intervals, and orchestration.\n\n## Effective routes and semantic witnesses\n\nEach accepted raw payload resolves through the run raw result index.\n\n## Raw samples and uncertainty\n\nEvery raw key resolves through the receipt projection's raw_artifacts; five timing windows, calls and elapsed nanoseconds remain in each timed record.\n\n## Argmin and threshold decisions\n\n{}:\n\n```json\n{}\n```\n\n## Owner and complete validation\n\nOwner responses record strict owner-only reopen. Composition preserves each complete section wrapper. The driver checks fresh child results and completed bundles before finalization.\n\n## Limitations\n\nMeasured choices are conditional on this host, declared grid and controls. Unmeasured leaves remain omissions. Timing intervals are empirical measurements, not Monte Carlo probability estimates.\n\n",facts.campaign_id,facts.declaration_path,facts.declaration_sha256.as_str(),facts.source_revision,"execution.log",decisions_lead,serde_json::to_string_pretty(&receipt_decisions(responses, stage)?).map_err(invalid)?);
     if !facts.declaration.imported_owners.is_empty() {
         receipt.push_str("## Imported owners\n\n");
         for imported in &facts.declaration.imported_owners {
@@ -1978,9 +1953,9 @@ fn render_receipt(
     receipt.push_str(&cited_rows(stage, &facts.cited)?);
     receipt.push_str("\n## Raw result index\n\n");
     receipt.push_str(&format!("Preparation CPU affinity: `{}`. Held-lock observations are recorded in each session journal and must equal this set.\n\n",facts.affinity));
-    for ([owner, protocol, behavior, executable], response) in facts.owners.iter().zip(responses) {
+    for ([owner, behavior, executable], response) in facts.owners.iter().zip(responses) {
         receipt.push_str(&format!(
-            "Owner `{owner}` uses protocol `{protocol}` and behavior `{behavior}`; executable `{executable}`.\n\n"
+            "Owner `{owner}` uses behavior `{behavior}`; executable `{executable}`.\n\n"
         ));
         if let OwnerResponse::EmitOwner { rng: Some(rng), .. } = response {
             receipt.push_str(&format!(
@@ -2918,14 +2893,6 @@ mod tests {
         )
         .unwrap()
     }
-    /// The committed declaration of the seam calibration campaign.
-    fn seam_declaration() -> CampaignDeclaration {
-        CampaignDeclaration::for_campaign(
-            &repository_root().unwrap(),
-            "gf2-dbd8787d-19700101t000000z-1",
-        )
-        .unwrap()
-    }
 
     #[test]
     fn staged_process_receives_only_the_declared_measurement_environment() {
@@ -2999,78 +2966,6 @@ mod tests {
             exit.details["start_sequence"].as_u64(),
             Some(start.sequence)
         );
-    }
-
-    #[test]
-    fn incomplete_executable_staging_replays_before_campaign_config_exists() {
-        let stage = scratch("gf2-driver-staging-replay");
-        fs::create_dir(stage.join("build")).unwrap();
-        let source_revision = command_text("git", &["rev-parse", "HEAD"]).unwrap();
-        let source_tree = command_text("git", &["rev-parse", "HEAD^{tree}"]).unwrap();
-        let before_path = stage.join("build/source-before.json");
-        let after_path = stage.join("build/source-after.json");
-        fs::write(
-            &before_path,
-            encoded(&BuildSourceObservation {
-                schema: "tuning-campaign-build-source-v1".into(),
-                phase: "before-build".into(),
-                source_revision: source_revision.clone(),
-                source_tree: source_tree.clone(),
-                porcelain: String::new(),
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        fs::write(
-            &after_path,
-            encoded(&BuildSourceObservation {
-                schema: "tuning-campaign-build-source-v1".into(),
-                phase: "after-build".into(),
-                source_revision,
-                source_tree,
-                porcelain: String::new(),
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        let source = stage.join("built-driver");
-        fs::write(&source, b"unchanged staged executable").unwrap();
-        let source = artifact(&source).unwrap();
-        let staging = StagingManifest {
-            schema: "tuning-campaign-staging-v1".into(),
-            source_before: artifact(&before_path).unwrap(),
-            source_after: artifact(&after_path).unwrap(),
-            executables: ["algebra-producer", "composer", "core-producer", "driver"]
-                .into_iter()
-                .map(|name| (Token::new(name).unwrap(), source.clone()))
-                .collect(),
-        };
-        let input = stage.join("build-input.json");
-        fs::write(&input, encoded(&staging).unwrap()).unwrap();
-        fs::create_dir(stage.join("bin")).unwrap();
-        publish_artifact(
-            &stage,
-            &stage.join("bin/algebra-producer"),
-            &fs::read(&source.path).unwrap(),
-        )
-        .unwrap();
-        stage_executables(&stage, &input, &extent_declaration()).unwrap();
-        assert!(!stage.join("campaign.json").exists());
-        for name in staging.executables.keys() {
-            assert_eq!(
-                artifact(&stage.join("bin").join(name.as_str()))
-                    .unwrap()
-                    .sha256,
-                source.sha256
-            );
-        }
-        stage_executables(&stage, &input, &extent_declaration()).unwrap();
-        assert!(
-            stage_executables(&stage, &input, &seam_declaration()).is_err(),
-            "the seam campaign stages no algebra producer"
-        );
-        fs::write(&source.path, b"changed producer").unwrap();
-        assert!(stage_executables(&stage, &input, &extent_declaration()).is_err());
     }
 
     /// The producing-input manifest of [`recorded_checkout`], selecting
@@ -3300,8 +3195,6 @@ mod tests {
                         environment: measurement_environment(),
                         working_directory: PathBuf::from("/repository"),
                     }],
-                    protocol: identity("protocol"),
-
                     affinity: CpuAffinity::observe().unwrap(),
                     staging: identity("staging"),
                     producing_manifest: identity(revision),
@@ -3481,7 +3374,7 @@ mod tests {
         };
         let digest = Sha256Digest::of(b"test identity").as_str().to_owned();
         let identity = ResumeIdentity {
-            protocol_digest: digest.clone(),
+            protocol_digest: None,
             source_revision: "a".repeat(40),
             source_sha256: digest.clone(),
             ordered_work_manifest_sha256: digest.clone(),
@@ -3505,8 +3398,6 @@ mod tests {
             manifests: vec![],
             processes: vec![descriptor],
             runtime: CanonicalJson::new("{}").unwrap(),
-            protocol: executable.clone(),
-
             receipt: "test.md".into(),
             affinity: CpuAffinity::observe().unwrap(),
             source_tree: String::new(),
@@ -3891,163 +3782,6 @@ mod tests {
     }
 
     #[test]
-    fn campaign_stage_policy_rejects_non_tmp_and_mismatched_paths() {
-        let declaration = seam_declaration();
-        let campaign = format!("gf2-dbd8787d-20261001t000000z-{}", std::process::id());
-        let expected = Path::new("/tmp").join(&campaign);
-        assert!(validate_campaign_stage(&expected, &campaign, &declaration).is_ok());
-        assert!(validate_campaign_stage(Path::new("/tmp/other"), &campaign, &declaration).is_err());
-        assert!(
-            validate_campaign_stage(&expected, "gf2-dbd8787d-20261001-000000-1", &declaration)
-                .is_err()
-        );
-        assert!(validate_campaign_stage(
-            Path::new("/srv/example/gf2-dbd8787d-20261001t000000z-1"),
-            "gf2-dbd8787d-20261001t000000z-1",
-            &declaration
-        )
-        .is_err());
-        let uppercase = format!("gf2-dbd8787d-20261001T000000Z-{}", std::process::id());
-        assert!(validate_campaign_stage(
-            &Path::new("/tmp").join(&uppercase),
-            &uppercase,
-            &declaration
-        )
-        .is_err());
-        let other = format!("gf2-a83583e0-20261001t000000z-{}", std::process::id());
-        assert!(
-            validate_campaign_stage(&Path::new("/tmp").join(&other), &other, &declaration).is_err(),
-            "a run ID of another declaration's issue was accepted"
-        );
-    }
-
-    #[test]
-    fn campaign_stage_policy_accepts_the_launcher_minted_id() {
-        let launcher = fs::read_to_string(
-            repository_root()
-                .unwrap()
-                .join("dev/scripts/tuning-extent-campaign.sh"),
-        )
-        .unwrap();
-        let format = launcher
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("campaign=gf2-$issue-$(date -u ")?
-                    .strip_suffix(")-$$")
-            })
-            .expect("launcher mints its campaign ID from one date format");
-        let stamp = Command::new("date").args(["-u", format]).output().unwrap();
-        assert!(stamp.status.success());
-        let declaration = seam_declaration();
-        let campaign = format!(
-            "{}{}-{}",
-            declaration.prefix(),
-            String::from_utf8(stamp.stdout).unwrap().trim_end(),
-            std::process::id()
-        );
-        let stage = fs::canonicalize("/tmp").unwrap().join(&campaign);
-        validate_campaign_stage(&stage, &campaign, &declaration).unwrap();
-    }
-
-    #[test]
-    fn declarations_select_owners_counts_and_imports() {
-        let root = repository_root().unwrap();
-        let extent = extent_declaration();
-        assert_eq!(extent.prefix(), "gf2-a83583e0-");
-        assert_eq!(extent.total_cells(), 717);
-        assert_eq!(
-            extent.executables(),
-            ["algebra-producer", "composer", "core-producer", "driver"]
-        );
-        assert!(extent.imported_owners.is_empty());
-        let seam = seam_declaration();
-        assert_eq!(seam.prefix(), "gf2-dbd8787d-");
-        assert_eq!(seam.total_cells(), 756);
-        assert_eq!(seam.executables(), ["composer", "core-producer", "driver"]);
-        let imported = seam.imported("algebra").unwrap();
-        section_wrapper(&imported.envelope.read(&root).unwrap(), &imported.section).unwrap();
-        for (mutate, what) in [
-            (
-                (|d: &mut CampaignDeclaration| d.imported_owners.clear())
-                    as fn(&mut CampaignDeclaration),
-                "an uncovered owner",
-            ),
-            (|d| d.issue = "a83583e0".into(), "another issue"),
-            (|d| d.measured_owners[0].cells = 0, "an empty owner"),
-            (
-                |d| d.protocol = "/abs/protocol.md".into(),
-                "an absolute protocol",
-            ),
-            (
-                |d| d.imported_owners[0].section = "gf2-core/selectors".into(),
-                "a foreign imported section",
-            ),
-        ] {
-            let mut changed = seam.clone();
-            mutate(&mut changed);
-            assert!(changed.validate("dbd8787d").is_err(), "accepted {what}");
-        }
-        let mut changed = imported.envelope.clone();
-        changed.sha256 = Sha256Digest::of(b"other");
-        assert!(changed.read(&root).is_err());
-        for invalid_id in ["gf2-DBD8787D-1", "gf2-dbd8787-1", "dbd8787d-1"] {
-            assert!(
-                CampaignDeclaration::issue_of(invalid_id).is_err(),
-                "{invalid_id}"
-            );
-        }
-    }
-
-    #[test]
-    fn producing_input_manifest_rejects_authority_and_path_mutations() {
-        let root = repository_root().unwrap();
-        let recorded = |declaration: &CampaignDeclaration| -> ProducingInputs {
-            serde_json::from_slice(&fs::read(root.join(&declaration.producing_manifest)).unwrap())
-                .unwrap()
-        };
-        for declaration in [extent_declaration(), seam_declaration()] {
-            // A finished campaign's manifest may name a file absent from
-            // today's tree, so it is validated against a tree that holds
-            // exactly the files it lists.
-            let manifest = recorded(&declaration);
-            let tree = scratch("gf2-driver-producing-inputs");
-            for path in &manifest.build_inputs {
-                let file = tree.join(path);
-                fs::create_dir_all(file.parent().unwrap()).unwrap();
-                fs::write(file, b"").unwrap();
-            }
-            manifest.validate_at(&tree).unwrap();
-            let mut changed = manifest.clone();
-            changed.schema = "unknown".into();
-            assert!(changed.validate_at(&tree).is_err());
-
-            let mut changed = manifest.clone();
-            changed.behavior_sources.swap(0, 1);
-            assert!(changed.validate_at(&tree).is_err());
-
-            let mut changed = manifest.clone();
-            changed.lifecycle_sources.push("not/in/behavior.rs".into());
-            changed.lifecycle_sources.sort();
-            assert!(changed.validate_at(&tree).is_err());
-
-            let mut changed = manifest.clone();
-            changed.build_inputs.push("absent/from/tree.rs".into());
-            changed.build_inputs.sort();
-            assert!(changed.validate_at(&tree).is_err());
-
-            let mut changed = manifest;
-            changed.build_inputs[0] = "crates/*/Cargo.toml".into();
-            changed.build_inputs.sort();
-            assert!(changed.validate_at(&tree).is_err());
-        }
-        let seam = seam_declaration();
-        let manifest = recorded(&seam);
-        let lifecycle = ProducingInputs::hashes_at(&root, &manifest.lifecycle_sources).unwrap();
-        assert!(seam.recorded_in(&lifecycle).is_ok());
-    }
-
-    #[test]
     fn timeout_kills_descendant_holding_pipes() {
         let mut command = Command::new("sh");
         command.args(["-c", "sleep 20 & wait"]);
@@ -4105,450 +3839,5 @@ mod tests {
                 ..
             } => all_descendants_reaped,
         });
-    }
-
-    #[test]
-    fn imported_owner_is_staged_reopened_and_journaled() {
-        use std::os::unix::fs::PermissionsExt;
-        let scratch_root = scratch("gf2-driver-import");
-        let root = fs::canonicalize(scratch_root.path()).unwrap();
-        let stage = root.join("stage");
-        fs::create_dir(&stage).unwrap();
-        let declaration = seam_declaration();
-        let imported = declaration.imported("algebra").unwrap().clone();
-        let campaign = Token::new(format!("{}19700101t000000z-1", declaration.prefix())).unwrap();
-        let reference = repository_root().unwrap().join(&imported.envelope.path);
-        let composer_path = root.join("composer");
-        fs::write(
-            &composer_path,
-            format!(
-                "#!/bin/sh\nPATH=/usr/bin:/bin\nset -C\ncase \"$1\" in\n  core-owner) printf '{{}}' > \"$2\" ;;\n  complete) test \"$(sha256sum < \"$3\" | cut -d' ' -f1)\" = {algebra} || exit 5; test -e {root}/reject && exit 3; cat {reference} > \"$4\" ;;\n  *) exit 2 ;;\nesac\n",
-                algebra = imported.envelope.sha256.as_str(),
-                root = root.display(),
-                reference = reference.display(),
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&composer_path, fs::Permissions::from_mode(0o755)).unwrap();
-        let executable = artifact(&composer_path).unwrap();
-        let composer = ProcessDescriptor {
-            id: Token::new("composer").unwrap(),
-            executable: executable.path,
-            executable_sha256: executable.sha256,
-            arguments: vec![],
-            environment: measurement_environment(),
-            working_directory: root.clone(),
-        };
-        let channels = SessionChannels::for_stage(&stage).unwrap();
-        let mut log = ExecutionLog::create_new(&stage, campaign.as_str(), "session-1").unwrap();
-        log.append(JournalEvent::CampaignStart, None, json!({}))
-            .unwrap();
-        let revision = "0".repeat(40);
-        fs::write(root.join("reject"), b"").unwrap();
-        let refused = import_owner(
-            &repository_root().unwrap(),
-            &channels,
-            &campaign,
-            RecordedSource {
-                revision: &revision,
-                dirty: true,
-            },
-            &composer,
-            &imported,
-            &mut log,
-        )
-        .unwrap_err();
-        assert!(
-            refused.to_string().contains("strict owner-only reopen"),
-            "{refused}"
-        );
-        fs::remove_file(root.join("reject")).unwrap();
-        let evidence = import_owner(
-            &repository_root().unwrap(),
-            &channels,
-            &campaign,
-            RecordedSource {
-                revision: &revision,
-                dirty: true,
-            },
-            &composer,
-            &imported,
-            &mut log,
-        )
-        .unwrap();
-        assert_eq!(evidence.staged.path, stage.join("algebra-owner.json"));
-        assert_eq!(evidence.staged.sha256, imported.envelope.sha256);
-        assert_eq!(evidence.source, imported.envelope);
-        let mut drifted = imported.clone();
-        drifted.envelope.sha256 = Sha256Digest::of(b"other");
-        assert!(import_owner(
-            &repository_root().unwrap(),
-            &channels,
-            &campaign,
-            RecordedSource {
-                revision: &revision,
-                dirty: false,
-            },
-            &composer,
-            &drifted,
-            &mut log,
-        )
-        .is_err());
-    }
-
-    /// The issue the coding fixture declaration names.
-    const CODING_ISSUE: &str = "c0d1f1ed";
-
-    /// A declaration that measures the coding owner and imports the core and
-    /// algebra envelopes one committed campaign published.
-    fn coding_declaration() -> CampaignDeclaration {
-        let root = repository_root().unwrap();
-        let algebra = seam_declaration().imported("algebra").unwrap().clone();
-        let run = Path::new(&algebra.envelope.path)
-            .file_stem()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let core_path = format!("crates/gf2-core/data/tuning-profiles/{run}.json");
-        let core = ImportedOwner {
-            owner: Token::new(Owner::Core.crate_name()).unwrap(),
-            name: Owner::Core,
-            section: Owner::Core.section().to_owned(),
-            envelope: RepositoryArtifact {
-                sha256: Sha256Digest::of(&fs::read(root.join(&core_path)).unwrap()),
-                path: core_path,
-            },
-        };
-        let mut declaration = CampaignDeclaration {
-            schema: DECLARATION_SCHEMA.into(),
-            issue: CODING_ISSUE.into(),
-            protocol: "protocol.md".into(),
-            producing_manifest: "producing-build-inputs.json".into(),
-            measured_owners: vec![MeasuredOwner {
-                owner: Token::new(Owner::Coding.crate_name()).unwrap(),
-                name: Owner::Coding,
-                cells: 3,
-            }],
-            imported_owners: vec![core, algebra],
-            sha256: None,
-        };
-        declaration.validate(CODING_ISSUE).unwrap();
-        declaration.sha256 = Some(Sha256Digest::of(&encoded(&declaration).unwrap()));
-        declaration
-    }
-
-    fn stand_in(path: &Path, script: &str) -> ProcessDescriptor {
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-        let executable = artifact(path).unwrap();
-        ProcessDescriptor {
-            id: Token::new("composer").unwrap(),
-            working_directory: executable.path.parent().unwrap().to_owned(),
-            executable: executable.path,
-            executable_sha256: executable.sha256,
-            arguments: vec![],
-            environment: measurement_environment(),
-        }
-    }
-
-    fn journaled(stage: &Path, campaign: &Token, kind: &str) -> usize {
-        ExecutionLog::validate_prefix(
-            &fs::read(stage.join("execution.log")).unwrap(),
-            campaign.as_str(),
-        )
-        .unwrap()
-        .iter()
-        .filter(|record| record.details.get("kind").and_then(Value::as_str) == Some(kind))
-        .count()
-    }
-
-    #[test]
-    fn coding_declaration_measures_one_owner_and_imports_the_required_two() {
-        let root = repository_root().unwrap();
-        let coding = coding_declaration();
-        assert_eq!(coding.prefix(), format!("gf2-{CODING_ISSUE}-"));
-        assert_eq!(coding.total_cells(), 3);
-        assert_eq!(
-            coding.executables(),
-            ["coding-producer", "composer", "driver"]
-        );
-        assert_eq!(
-            coding.processes()[0],
-            (
-                "coding-producer".to_owned(),
-                vec!["--fresh-child".to_owned()]
-            )
-        );
-        let mut reopened: CampaignDeclaration =
-            serde_json::from_slice(&encoded(&coding).unwrap()).unwrap();
-        reopened.sha256 = coding.sha256.clone();
-        assert_eq!(reopened, coding);
-        for imported in &coding.imported_owners {
-            section_wrapper(&imported.envelope.read(&root).unwrap(), &imported.section).unwrap();
-        }
-        for two_owner in [extent_declaration(), seam_declaration()] {
-            assert!(!two_owner.owners().contains(&Owner::Coding));
-        }
-        let measured = |name: Owner| MeasuredOwner {
-            owner: Token::new(name.crate_name()).unwrap(),
-            name,
-            cells: 1,
-        };
-        for (mutate, what) in [
-            (
-                (|d: &mut CampaignDeclaration, _: &dyn Fn(Owner) -> MeasuredOwner| {
-                    d.imported_owners.pop();
-                }) as fn(&mut CampaignDeclaration, &dyn Fn(Owner) -> MeasuredOwner),
-                "an uncovered required owner",
-            ),
-            (
-                |d, _| d.measured_owners.clear(),
-                "a campaign that measures nothing",
-            ),
-            (
-                |d, measured| {
-                    d.imported_owners.remove(0);
-                    d.measured_owners.push(measured(Owner::Core));
-                },
-                "measured owners out of composition order",
-            ),
-            (
-                |d, measured| d.measured_owners.insert(0, measured(Owner::Core)),
-                "an owner both measured and imported",
-            ),
-            (
-                |d, _| d.measured_owners[0].owner = Token::new("gf2-core").unwrap(),
-                "a name under another crate",
-            ),
-            (
-                |d, _| d.imported_owners[0].section = Owner::Coding.section().to_owned(),
-                "a foreign imported section",
-            ),
-        ] {
-            let mut changed = coding.clone();
-            mutate(&mut changed, &measured);
-            assert!(changed.validate(CODING_ISSUE).is_err(), "accepted {what}");
-        }
-        assert!(
-            serde_json::from_str::<MeasuredOwner>(
-                "{\"owner\":\"gf2-sim\",\"name\":\"sim\",\"cells\":1}"
-            )
-            .is_err(),
-            "accepted an owner outside the closed set"
-        );
-    }
-
-    #[test]
-    fn coding_campaign_stages_its_producer_and_no_imported_owner_producer() {
-        let stage = scratch("gf2-driver-coding-staging");
-        fs::create_dir(stage.join("build")).unwrap();
-        let mut observations = Vec::new();
-        for phase in ["before", "after"] {
-            let path = stage.join(format!("build/source-{phase}.json"));
-            fs::write(
-                &path,
-                encoded(&BuildSourceObservation {
-                    schema: "tuning-campaign-build-source-v1".into(),
-                    phase: format!("{phase}-build"),
-                    source_revision: command_text("git", &["rev-parse", "HEAD"]).unwrap(),
-                    source_tree: command_text("git", &["rev-parse", "HEAD^{tree}"]).unwrap(),
-                    porcelain: String::new(),
-                })
-                .unwrap(),
-            )
-            .unwrap();
-            observations.push(artifact(&path).unwrap());
-        }
-        let built = stage.join("built");
-        fs::write(&built, b"staged executable").unwrap();
-        let built = artifact(&built).unwrap();
-        let input = |names: &[&str]| {
-            let path = stage.join(format!("build-input-{}.json", names.len()));
-            let staging = StagingManifest {
-                schema: "tuning-campaign-staging-v1".into(),
-                source_before: observations[0].clone(),
-                source_after: observations[1].clone(),
-                executables: names
-                    .iter()
-                    .map(|name| (Token::new(*name).unwrap(), built.clone()))
-                    .collect(),
-            };
-            fs::write(&path, encoded(&staging).unwrap()).unwrap();
-            path
-        };
-        let coding = coding_declaration();
-        assert!(stage_executables(
-            &stage,
-            &input(&["coding-producer", "composer", "core-producer", "driver"]),
-            &coding
-        )
-        .is_err());
-        stage_executables(
-            &stage,
-            &input(&["coding-producer", "composer", "driver"]),
-            &coding,
-        )
-        .unwrap();
-        for name in coding.executables() {
-            assert_eq!(
-                artifact(&stage.join("bin").join(name)).unwrap().sha256,
-                built.sha256
-            );
-        }
-        let reports: BTreeMap<String, ArtifactIdentity> =
-            ["self-check", "list-grid", "capability-report"]
-                .into_iter()
-                .map(|mode| {
-                    let name = format!("coding-{mode}");
-                    let path = stage.join(format!("{name}.json"));
-                    fs::write(&path, b"{}").unwrap();
-                    (name, artifact(&path).unwrap())
-                })
-                .collect();
-        validate_preflight_identities(&stage, &reports, &coding).unwrap();
-        assert!(validate_preflight_identities(&stage, &reports, &seam_declaration()).is_err());
-    }
-
-    #[test]
-    fn imported_core_and_algebra_are_staged_and_reopened_beside_conservative_probes() {
-        let scratch_root = scratch("gf2-driver-coding-import");
-        let root = fs::canonicalize(scratch_root.path()).unwrap();
-        let stage = root.join("stage");
-        fs::create_dir(&stage).unwrap();
-        let declaration = coding_declaration();
-        let [core, algebra] = ["core", "algebra"].map(|name| declaration.imported(name).unwrap());
-        let campaign = Token::new(format!("{}19700101t000000z-1", declaration.prefix())).unwrap();
-        let probe = Sha256Digest::of(b"{}");
-        // The probe composition carries both imported wrappers.
-        let sections: serde_json::Map<String, Value> = [core, algebra]
-            .into_iter()
-            .map(|imported| {
-                let wrapper = section_wrapper(
-                    &imported.envelope.read(&repository_root().unwrap()).unwrap(),
-                    &imported.section,
-                )
-                .unwrap();
-                (imported.section.clone(), wrapper)
-            })
-            .collect();
-        let reference = root.join("reference.json");
-        fs::write(&reference, encoded(&json!({"sections": sections})).unwrap()).unwrap();
-        let reference_sha256 = Sha256Digest::of(&fs::read(&reference).unwrap());
-        // Accepts a staged import only in its own composition slot, beside a
-        // probe in the other.
-        let composer = stand_in(
-            &root.join("composer"),
-            &format!(
-                "#!/bin/sh\nPATH=/usr/bin:/bin\nset -C\nsum() {{ sha256sum < \"$1\" | cut -d' ' -f1; }}\necho \"$1\" >> {root}/calls\ncase \"$1\" in\n  core-owner|algebra-owner) printf '{{}}' > \"$2\" ;;\n  complete) case \"$(sum \"$2\") $(sum \"$3\")\" in\n    \"{core} {probe}\"|\"{probe} {algebra}\") cat {reference} > \"$4\" ;;\n    *) exit 5 ;;\n  esac ;;\n  *) exit 2 ;;\nesac\n",
-                root = root.display(),
-                core = core.envelope.sha256.as_str(),
-                algebra = algebra.envelope.sha256.as_str(),
-                probe = probe.as_str(),
-                reference = reference.display(),
-            ),
-        );
-        let channels = SessionChannels::for_stage(&stage).unwrap();
-        let mut log = ExecutionLog::create_new(&stage, campaign.as_str(), "session-1").unwrap();
-        log.append(JournalEvent::CampaignStart, None, json!({}))
-            .unwrap();
-        for (imported, other) in [(core, "algebra"), (algebra, "core")] {
-            let evidence = import_owner(
-                &repository_root().unwrap(),
-                &channels,
-                &campaign,
-                RecordedSource {
-                    revision: &"0".repeat(40),
-                    dirty: false,
-                },
-                &composer,
-                imported,
-                &mut log,
-            )
-            .unwrap();
-            assert_eq!(evidence.owner, imported.owner);
-            assert_eq!(evidence.source, imported.envelope);
-            assert_eq!(evidence.staged.path, stage.join(imported.name.envelope()));
-            assert_eq!(evidence.staged.sha256, imported.envelope.sha256);
-            let record: Value = read_json(&evidence.reopen.path).unwrap();
-            assert_eq!(record["staged"]["sha256"], json!(imported.envelope.sha256));
-            assert_eq!(record["probe_complete"]["sha256"], json!(reference_sha256));
-            assert_eq!(record[format!("probe_{other}")]["sha256"], json!(probe));
-            assert!(record
-                .get(format!("probe_{}", imported.name.as_str()))
-                .is_none());
-        }
-        assert_eq!(
-            fs::read_to_string(root.join("calls")).unwrap(),
-            "algebra-owner\ncomplete\ncore-owner\ncomplete\n"
-        );
-        assert_eq!(journaled(&stage, &campaign, "orchestration-start"), 4);
-        assert_eq!(journaled(&stage, &campaign, "orchestration-exit"), 4);
-    }
-
-    #[test]
-    fn coding_composition_joins_three_owner_envelopes_in_composition_order() {
-        let scratch_root = scratch("gf2-driver-coding-composition");
-        let root = fs::canonicalize(scratch_root.path()).unwrap();
-        let stage = root.join("stage");
-        fs::create_dir(&stage).unwrap();
-        let declaration = coding_declaration();
-        let campaign = Token::new(format!("{}19700101t000000z-1", declaration.prefix())).unwrap();
-        let revision = "0".repeat(40);
-        for owner in Owner::ALL {
-            fs::write(stage.join(owner.envelope()), owner.as_str()).unwrap();
-        }
-        let composer = stand_in(
-            &root.join("composer"),
-            &format!(
-                "#!/bin/sh\nPATH=/usr/bin:/bin\nset -C\necho run >> {root}/calls\ntest \"$1\" = complete || exit 2\ntest \"$(cat \"$2\" \"$3\" \"$4\")\" = corealgebracoding || exit 4\ntest \"$6 $8 $9\" = \"{campaign} {revision} true\" || exit 6\nprintf three-owner > \"$5\"\n",
-                root = root.display(),
-                campaign = campaign.as_str(),
-            ),
-        );
-        let mut log = ExecutionLog::create_new(&stage, campaign.as_str(), "session-1").unwrap();
-        log.append(JournalEvent::CampaignStart, None, json!({}))
-            .unwrap();
-        // The second call resumes from the recorded candidate.
-        for _ in 0..2 {
-            compose_complete(
-                &stage,
-                &campaign,
-                RecordedSource {
-                    revision: &revision,
-                    dirty: true,
-                },
-                &composer,
-                &declaration,
-                &mut log,
-            )
-            .unwrap();
-        }
-        assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "run\n");
-        assert_eq!(
-            fs::read(stage.join("complete.json")).unwrap(),
-            b"three-owner"
-        );
-        let composition: Value = read_json(&stage.join("composition.json")).unwrap();
-        assert_eq!(composition["source_dirty"], json!(true));
-        for owner in Owner::ALL {
-            assert_eq!(
-                composition[owner.as_str()],
-                serde_json::to_value(artifact(&stage.join(owner.envelope())).unwrap()).unwrap()
-            );
-        }
-        assert_eq!(
-            composition["output"]["sha256"],
-            json!(Sha256Digest::of(b"three-owner"))
-        );
-        let records = ExecutionLog::validate_prefix(
-            &fs::read(stage.join("execution.log")).unwrap(),
-            campaign.as_str(),
-        )
-        .unwrap();
-        for event in [JournalEvent::Composition, JournalEvent::CompositionReopen] {
-            assert!(records.iter().any(|record| record.event == event));
-        }
     }
 }
