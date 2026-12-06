@@ -346,30 +346,15 @@ impl<C: ProductComponent> ProductCode<C> {
             .component
             .parity_check_matrix()
             .expect("component parity matrix");
-
-        for i in 0..n {
-            let mut row = BitVec::with_capacity(n);
-            for j in 0..n {
-                row.push_bit(matrix.get(i, j));
-            }
-            let syn = h.matvec(&row);
-            if syn.count_ones() > 0 {
-                return false;
-            }
-        }
-
-        for j in 0..n {
-            let mut col = BitVec::with_capacity(n);
-            for i in 0..n {
-                col.push_bit(matrix.get(i, j));
-            }
-            let syn = h.matvec(&col);
-            if syn.count_ones() > 0 {
-                return false;
-            }
-        }
-
-        true
+        let mut line = BitVec::zeros(n);
+        let mut lines_valid = |lines: &BitMatrix| {
+            (0..n).all(|i| {
+                line.write_bits(0, lines.row_words(i), n);
+                h.matvec(&line).count_ones() == 0
+            })
+        };
+        // Columns are the rows of the transpose, built only once rows pass.
+        lines_valid(matrix) && lines_valid(&matrix.transpose())
     }
 
     /// Converts a row-major flat codeword vector to an n x n matrix.
@@ -1269,7 +1254,8 @@ mod tests {
     /// components with rows 0, 1, 2, 63, 64, 65, 66 and 129 bits wide, so rows
     /// and columns start on and across word joins and span several words.
     /// The check also sees single and multiple flips in the first and last
-    /// words, and corner flips that keep a parity-check product valid.
+    /// words, row-preserving flips that break two columns, and corner flips
+    /// that keep a parity-check product valid.
     #[test]
     fn packed_product_conversions_match_bit_serial_form() {
         fn check<C: ProductComponent>(product: &ProductCode<C>) {
@@ -1325,6 +1311,7 @@ mod tests {
                     vec![(last, last)],
                     vec![(last / 2, last)],
                     vec![(0, 0), (last, last)],
+                    vec![(0, 0), (0, last)],
                     vec![
                         (1 % n.max(1), last),
                         (last, 1 % n.max(1)),
