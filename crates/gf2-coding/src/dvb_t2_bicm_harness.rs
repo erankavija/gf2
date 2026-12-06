@@ -12,7 +12,7 @@ use crate::simulation::ChannelModel;
 use crate::traits::block::BlockCode as CanonicalBlockCode;
 use crate::traits::BlockEncoder;
 use crate::CodeRate;
-use crate::EbN0Db;
+use crate::{EbN0Db, EsN0Db};
 use gf2_core::gfp::Fp;
 use gf2_core::BitVec;
 use rand::Rng;
@@ -214,6 +214,10 @@ impl ChannelModel for BicmAwgnChannel {
 
     fn demap_method(&self) -> DemapMethod {
         self.demap
+    }
+
+    fn es_n0_db(&self, eb_n0_db: EbN0Db, rate: f64) -> Option<EsN0Db> {
+        Some(eb_n0_db.to_es_n0_db(self.bits_per_symbol, rate))
     }
 
     fn transmit_and_demodulate<R: Rng>(

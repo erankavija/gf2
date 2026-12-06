@@ -3,7 +3,7 @@
 
 #![deny(unsafe_code)]
 
-use gf2_coding::EbN0Db;
+use gf2_coding::{EbN0Db, EsN0Db};
 use serde::Deserialize;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -57,6 +57,13 @@ impl ChannelModel for AnyChannel {
         match self {
             AnyChannel::Awgn(c) => c.demap_method(),
             AnyChannel::Rician(c) => c.demap_method(),
+        }
+    }
+
+    fn es_n0_db(&self, eb_n0_db: EbN0Db, rate: f64) -> Option<EsN0Db> {
+        match self {
+            AnyChannel::Awgn(c) => c.es_n0_db(eb_n0_db, rate),
+            AnyChannel::Rician(c) => c.es_n0_db(eb_n0_db, rate),
         }
     }
 

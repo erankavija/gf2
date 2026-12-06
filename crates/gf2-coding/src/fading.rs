@@ -1,6 +1,6 @@
 //! Block Rician fading channel and seeded random bit interleaver for coded QPSK.
 
-use crate::EbN0Db;
+use crate::{EbN0Db, EsN0Db};
 use rand::Rng;
 use rand_distr::{Distribution, Normal};
 use std::ops::{Add, Mul};
@@ -702,6 +702,11 @@ impl ChannelModel for QpskRicianChannelModel {
     fn demap_method(&self) -> crate::modem::DemapMethod {
         // Matches the `DemapInput::method` of `transmit_and_demodulate`.
         crate::modem::DemapMethod::ExactLogMap
+    }
+
+    /// Mean Es/N0 of the unit-energy QPSK symbols, before fading.
+    fn es_n0_db(&self, eb_n0_db: EbN0Db, code_rate: f64) -> Option<EsN0Db> {
+        Some(eb_n0_db.to_es_n0_db(2, code_rate))
     }
 
     fn transmit_and_demodulate<R: rand::Rng>(
