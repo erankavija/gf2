@@ -58,6 +58,23 @@ fn gf251_above_the_column_bound_executes_the_reported_cascade() {
 }
 
 #[test]
+fn gf251_rectangles_execute_the_integer_panel_when_it_fits() {
+    let caches = gf2_core::tuning::host_caches();
+    for n in [8, 32] {
+        let expected = if gf2_kernels_simd::fp_small_panel::detect().is_some()
+            && 2 * n <= caches.line
+            && 1024 * n <= caches.l2 / 2
+        {
+            PrimeGemmRoute::U8Panel
+        } else {
+            byte_baseline()
+        };
+        assert_eq!(prime_gemm_route::<251>(1024, 1024, n), expected);
+        assert_eq!(executed_route::<251>(1024, 1024, n), expected);
+    }
+}
+
+#[test]
 fn gf251_below_the_column_bound_executes_the_reported_baseline() {
     let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
     let (m, k, n) = (4, 64, cols - 1);
@@ -100,3 +117,20 @@ fn a_medium_prime_below_the_column_bound_executes_the_reported_baseline() {
     assert_eq!(executed_route::<65521>(m, k, n), reported);
     assert_eq!(reported, PrimeGemmRoute::U16Panel);
 }
+
+#[path = "support/core_tuning.rs"]
+mod support;
+
+support::fresh_tuning_test!(gf251_skinny_baseline_executes_byte_dots, {
+    use gf2_core::tuning::{self, CoreSelectors, SkinnyOutputGemm, SkinnyOutputRoute};
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
+        route: SkinnyOutputRoute::Baseline,
+        ..Default::default()
+    });
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    assert_eq!(executed_route::<251>(8, 64, 8), byte_baseline());
+});

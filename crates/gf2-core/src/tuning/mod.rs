@@ -1184,8 +1184,9 @@ impl Default for MontgomeryGemm {
 /// byte-lane baseline and then defers to the portable product.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Gf251GemmRoute {
-    /// Select the f32 cascade within the baked window when available, and
-    /// otherwise select the byte-lane baseline when available.
+    /// Use the f32 cascade within its baked window, the AVX2 integer panel
+    /// on admitted skinny shapes, and otherwise the byte baseline.
+    /// [`SkinnyOutputRoute::ForceSkinny`] gives the panel first preference.
     #[default]
     Auto = 0,
     /// Use the tabled f32/FMA cascade at any eligible shape (route A).

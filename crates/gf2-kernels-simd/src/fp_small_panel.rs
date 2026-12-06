@@ -4,8 +4,56 @@
 //! `crate::x86::fp_small_panel`, operating on canonical bytes (each element in
 //! `[0, p)`). [`detect`] returns `None` without AVX2.
 
-/// Cache-blocking factor along the k-axis, chosen to fit L1d.
+/// L1d blocking factor used by the byte-lane panel selectors.
 pub const KC: usize = 256;
+
+/// Left rows sharing one packed right load.
+pub const MR: usize = 4;
+/// Output cells in an AVX2 vector of 32-bit accumulators.
+pub const LANES: usize = 8;
+/// Output columns in the full register tile.
+pub const NR: usize = 3 * LANES;
+
+/// Computes a tile from inner pairs. The left operand holds `MR` rows of
+/// successive residue pairs, as [`pack_pairs`] writes them, each row as long
+/// as the inner depth. For each inner pair the right panel holds `groups`
+/// vectors of interleaved byte pairs, one per output lane.
+/// The first `groups * LANES` columns of each returned row contain the sums
+/// modulo `p`. An odd final inner pair needs a zero high term. Discard
+/// unused output rows and columns when the tile is partial.
+/// All residues must be below the odd prime `p` in `3..=251`.
+///
+/// # Panics
+///
+/// Panics for a group count outside `1..=NR/LANES`, operand lengths that
+/// disagree with one depth, or a modulus outside `3..=251`.
+pub type PackedTileFn = fn(&[[u16; 2]], &[[u8; 2 * LANES]], usize, u8) -> [[u8; NR]; MR];
+
+/// Narrows one left row through `word` into the residue pairs of a
+/// [`PackedTileFn`] row, with a zero high term in an odd final pair.
+///
+/// # Panics
+///
+/// Panics unless `dst.len() == row.len().div_ceil(2)`.
+pub fn pack_pairs<T: Copy>(row: &[T], word: impl Fn(T) -> u16, dst: &mut [[u16; 2]]) {
+    assert_eq!(dst.len(), row.len().div_ceil(2), "pack_pairs: dst shape");
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 was detected at runtime.
+        unsafe { crate::x86::fp_small_panel::pack_pairs_avx2(row, word, dst) };
+        return;
+    }
+    narrow(row, word, dst);
+}
+
+#[inline(always)]
+pub(crate) fn narrow<T: Copy>(row: &[T], word: impl Fn(T) -> u16, dst: &mut [[u16; 2]]) {
+    let flat = dst.as_flattened_mut();
+    for (narrow, &wide) in flat.iter_mut().zip(row) {
+        *narrow = word(wide);
+    }
+    flat[row.len()..].fill(0);
+}
 
 /// Whole-GEMM panelized integer kernel signature for `Fp<P>` with
 /// `P <= 251`.
@@ -35,6 +83,8 @@ pub struct SmallPrimePanelFns {
     /// Panelized whole-GEMM kernel for canonical-byte `Fp<P>` operands with
     /// `P ≤ 251`.
     pub batch_gemm_fn: SmallPrimePanelGemmFn,
+    /// Kernel for already packed inner pairs.
+    pub packed_tile_fn: PackedTileFn,
 }
 
 /// Detect and return the best available small-prime panelized integer
@@ -57,10 +107,26 @@ fn detect_x86() -> Option<SmallPrimePanelFns> {
     if is_x86_feature_detected!("avx2") {
         Some(SmallPrimePanelFns {
             batch_gemm_fn: batch_gemm_safe,
+            packed_tile_fn: packed_tile_safe,
         })
     } else {
         None
     }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn packed_tile_safe(a: &[[u16; 2]], b: &[[u8; 2 * LANES]], groups: usize, p: u8) -> [[u8; NR]; MR] {
+    assert!((3..=251).contains(&p));
+    assert!(
+        (1..=NR / LANES).contains(&groups),
+        "fp_small_packed_tile: invalid vector group count"
+    );
+    let depth = a.len() / MR;
+    crate::entry_check::assert_shape("fp_small_packed_tile", "a", a.len(), MR, depth);
+    crate::entry_check::assert_shape("fp_small_packed_tile", "b", b.len(), depth, groups);
+    // SAFETY: detect_x86 installs this function only on AVX2. Each group
+    // has a full 16-byte load and each of the MR rows holds every pair.
+    unsafe { crate::x86::fp_small_panel::packed_tile(a, b, groups, p) }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -155,6 +221,32 @@ mod tests {
                 assert_eq!(got, expected, "p={p} m={m} k={k} n={n}");
             }
         }
+    }
+
+    #[test]
+    fn pack_pairs_narrows_rows_and_zero_pads_odd_lengths() {
+        for len in [0usize, 1, 63, 64, 65] {
+            let row: Vec<u64> = (0..len as u64)
+                .map(|i| (1 << 40) | (i * 97 % 251))
+                .collect();
+            let expected: Vec<u16> = row
+                .iter()
+                .map(|&w| w as u16)
+                .chain((len % 2 == 1).then_some(0))
+                .collect();
+            let mut dispatched = vec![[u16::MAX; 2]; len.div_ceil(2)];
+            pack_pairs(&row, |w| w as u16, &mut dispatched);
+            assert_eq!(dispatched.as_flattened(), expected, "len={len}");
+            let mut scalar = vec![[u16::MAX; 2]; len.div_ceil(2)];
+            narrow(&row, |w| w as u16, &mut scalar);
+            assert_eq!(scalar, dispatched, "len={len}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "pack_pairs: dst shape")]
+    fn pack_pairs_rejects_a_short_destination() {
+        pack_pairs(&[1u64, 2, 3], |w| w as u16, &mut [[0; 2]]);
     }
 
     #[test]

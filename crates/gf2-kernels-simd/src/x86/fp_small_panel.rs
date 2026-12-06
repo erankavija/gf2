@@ -1,7 +1,7 @@
 //! AVX2 pure-integer panelized GEMM kernel for small `Fp<P>` with `P <= 251`,
 //! in the style of `@/citation/GotoGeijn2008` and `@/citation/VanZee2015`. B is
-//! packed into `NR`-wide panels and each `MR`-row block of A into
-//! pair-broadcast words for a `_mm256_madd_epi16` micro-kernel.
+//! packed into `NR`-wide panels and each `MR`-row block of A into rows of
+//! residue pairs, broadcast to a `_mm256_madd_epi16` micro-kernel.
 //!
 //! # Safety
 //!
@@ -13,13 +13,8 @@
 
 use core::arch::x86_64::*;
 
-/// Inner register tile: rows of A.
-pub(crate) const MR: usize = 4;
-
-/// Inner register tile: columns of output (3 × 8-lane i32 sub-tiles).
-pub(crate) const NR: usize = 24;
-
 pub use crate::fp_small_panel::KC;
+use crate::fp_small_panel::{LANES, MR, NR};
 
 /// Pair-steps a u32 accumulator lane absorbs between reductions: a reduced
 /// lane holds at most `p − 1` and each pair-step adds at most `2 · (p − 1)²`,
@@ -27,6 +22,29 @@ pub use crate::fp_small_panel::KC;
 const REDUCE_PAIRS: usize = (u32::MAX as usize - 250) / (2 * 250 * 250);
 
 const _: () = assert!(KC / 2 <= REDUCE_PAIRS);
+
+/// Pack one vector of 16-bit lanes at a time so narrowing uses full AVX2 width.
+///
+/// # Safety
+///
+/// The host supports AVX2.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn pack_pairs_avx2<T: Copy>(
+    row: &[T],
+    word: impl Fn(T) -> u16,
+    dst: &mut [[u16; 2]],
+) {
+    const WORDS: usize = size_of::<__m256i>() / size_of::<u16>();
+    let (blocks, tail) = row.as_chunks::<WORDS>();
+    let (out, rest) = dst.split_at_mut(blocks.len() * (WORDS / 2));
+    for (src, dest) in blocks
+        .iter()
+        .zip(out.as_flattened_mut().as_chunks_mut::<WORDS>().0)
+    {
+        *dest = src.map(&word);
+    }
+    crate::fp_small_panel::narrow(tail, word, rest);
+}
 
 /// Whole-GEMM panelized integer kernel for canonical-byte `Fp<P>`
 /// operands with `P <= 251`.
@@ -198,75 +216,6 @@ pub(crate) unsafe fn fp_small_panel_gemm_chunked(
     }
 }
 
-/// Pack one MR-row block of A into the pair-broadcast u32 format.
-///
-/// `dst` is a `Vec<u32>` of length `MR * (k_padded / 2)`; the layout
-/// matches the inner-kernel access pattern
-/// `a_pack32[(t/2) * MR + i] = (a[i,t+1] << 16) | a[i,t]`.
-///
-/// # Safety
-///
-/// The host supports AVX2. Every access is bounds-checked through references
-/// that carry pointer validity and exclusive access to `dst`, so no length
-/// condition applies.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn pack_a_block<const M_EFF: usize>(
-    a: &[u8],
-    i_blk: usize,
-    k: usize,
-    k_padded: usize,
-    dst: &mut [u32],
-) {
-    debug_assert!(M_EFF <= MR);
-    debug_assert_eq!(dst.len(), MR * (k_padded / 2));
-    // Zero-init: slack pair-positions (t ≥ k) and slack rows
-    // (i ≥ M_EFF) must read as zero in the inner kernel.
-    for slot in dst.iter_mut() {
-        *slot = 0;
-    }
-    let mut t = 0usize;
-    while t < k {
-        let t_pair = t / 2;
-        let dst_base = t_pair * MR;
-        let a_base = i_blk * k + t;
-        // Rows `M_EFF..MR` stay zero.
-        if M_EFF >= 1 {
-            let lo = a[a_base] as u32;
-            let hi = if t + 1 < k { a[a_base + 1] as u32 } else { 0 };
-            dst[dst_base] = lo | (hi << 16);
-        }
-        if M_EFF >= 2 {
-            let lo = a[a_base + k] as u32;
-            let hi = if t + 1 < k {
-                a[a_base + k + 1] as u32
-            } else {
-                0
-            };
-            dst[dst_base + 1] = lo | (hi << 16);
-        }
-        if M_EFF >= 3 {
-            let lo = a[a_base + 2 * k] as u32;
-            let hi = if t + 1 < k {
-                a[a_base + 2 * k + 1] as u32
-            } else {
-                0
-            };
-            dst[dst_base + 2] = lo | (hi << 16);
-        }
-        if M_EFF >= 4 {
-            let lo = a[a_base + 3 * k] as u32;
-            let hi = if t + 1 < k {
-                a[a_base + 3 * k + 1] as u32
-            } else {
-                0
-            };
-            dst[dst_base + 3] = lo | (hi << 16);
-        }
-        t += 2;
-    }
-}
-
 /// Drives all n-panels for one MR-row block of A.
 ///
 /// # Safety
@@ -291,8 +240,14 @@ unsafe fn run_one_m_block<const M_EFF: usize>(
     c: &mut [u8],
 ) {
     // Pack the A block once and reuse across every n-panel.
-    let mut a_pack32: Vec<u32> = vec![0u32; MR * (k_padded / 2)];
-    pack_a_block::<M_EFF>(a, i_blk, k, k_padded, &mut a_pack32);
+    let mut a_pack = vec![[0u16; 2]; MR * (k_padded / 2)];
+    for (row, dst) in a[i_blk * k..]
+        .chunks_exact(k)
+        .zip(a_pack.chunks_exact_mut(k_padded / 2))
+        .take(M_EFF)
+    {
+        crate::fp_small_panel::pack_pairs(row, u16::from, dst);
+    }
 
     for panel_idx in 0..n_panels {
         let j_blk = panel_idx * NR;
@@ -300,7 +255,7 @@ unsafe fn run_one_m_block<const M_EFF: usize>(
         let n_eff = j_end - j_blk;
         let panel_off = panel_idx * panel_bytes;
         run_one_panel::<M_EFF>(
-            &a_pack32,
+            &a_pack,
             b_packed,
             panel_off,
             i_blk,
@@ -318,23 +273,19 @@ unsafe fn run_one_m_block<const M_EFF: usize>(
 
 /// Compute one MR×NR output tile (for one MR-row block × one n-panel).
 ///
-/// Steps through the k-axis in pair-of-rows increments, blocked by
-/// `KC / 2` pair-steps per cache chunk. The 12 u32 SIMD accumulators are
-/// reduced mod p before a chunk that would take them past
-/// `reduce_pairs` pair-steps, and after the last chunk they are reduced
-/// and packed to u8 output bytes.
+/// Accumulates up to `reduce_pairs` inner pairs between Barrett reductions.
 ///
 /// # Safety
 ///
-/// The host supports AVX2. `M_EFF <= MR`, `a_pack32` holds `MR * (k_padded /
-/// 2)` lanes, `b_packed` holds `k_padded * NR` bytes from `panel_off`, `n_eff
+/// The host supports AVX2. `M_EFF <= MR`, `a_pack` holds `MR * (k_padded /
+/// 2)` pairs, `b_packed` holds `k_padded * NR` bytes from `panel_off`, `n_eff
 /// <= NR`, and `c` holds the cells `(i_blk + r) * n + j_blk + j_off` for `r <
 /// M_EFF` and `j_off < n_eff`. The references carry pointer validity and
 /// exclusive access to `c`.
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn run_one_panel<const M_EFF: usize>(
-    a_pack32: &[u32],
+    a_pack: &[[u16; 2]],
     b_packed: &[u8],
     panel_off: usize,
     i_blk: usize,
@@ -347,130 +298,97 @@ unsafe fn run_one_panel<const M_EFF: usize>(
     p_vec32: __m256i,
     c: &mut [u8],
 ) {
-    // 12 u32 SIMD accumulators (one per output sub-tile cell).
-    let mut acc00 = _mm256_setzero_si256();
-    let mut acc01 = _mm256_setzero_si256();
-    let mut acc02 = _mm256_setzero_si256();
-    let mut acc10 = _mm256_setzero_si256();
-    let mut acc11 = _mm256_setzero_si256();
-    let mut acc12 = _mm256_setzero_si256();
-    let mut acc20 = _mm256_setzero_si256();
-    let mut acc21 = _mm256_setzero_si256();
-    let mut acc22 = _mm256_setzero_si256();
-    let mut acc30 = _mm256_setzero_si256();
-    let mut acc31 = _mm256_setzero_si256();
-    let mut acc32 = _mm256_setzero_si256();
-
-    let total_pairs = k_padded / 2;
-    let kc_pairs = KC / 2;
-    let a_pack_base = a_pack32.as_ptr();
-    let b_pack_base = b_packed.as_ptr().add(panel_off);
-
-    // Prefetch distance in t-pairs ahead of the live row. Each t-pair
-    // reads `NR · 2 = 48` bytes from b_pack; 4 t-pairs ahead = 192 B =
-    // 3 cache lines.
-    const PREFETCH_DIST_PAIRS: usize = 4;
-
-    let mut t_pair = 0usize;
-    let mut pairs_since_reduce = 0usize;
-    while t_pair < total_pairs {
-        let chunk_end = (t_pair + kc_pairs).min(total_pairs);
-        if pairs_since_reduce + (chunk_end - t_pair) > reduce_pairs {
-            for acc in [
-                &mut acc00, &mut acc01, &mut acc02, &mut acc10, &mut acc11, &mut acc12, &mut acc20,
-                &mut acc21, &mut acc22, &mut acc30, &mut acc31, &mut acc32,
-            ] {
-                *acc = super::fp_small::barrett_reduce_lane32(*acc, mu_vec, p_vec32);
-            }
-            pairs_since_reduce = 0;
-        }
-        pairs_since_reduce += chunk_end - t_pair;
-        let prefetch_end = chunk_end.saturating_sub(PREFETCH_DIST_PAIRS);
-
-        for tp in t_pair..chunk_end {
-            if tp < prefetch_end {
-                let pf_ptr = b_pack_base.add((tp + PREFETCH_DIST_PAIRS) * NR * 2) as *const i8;
-                _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr);
-            }
-
-            // Load 3 b-pair sub-tiles (each 16 bytes → 16 u16 lanes).
-            // Layout per pair: 48 bytes total starting at offset tp * 48.
-            let b_pair_ptr = b_pack_base.add(tp * NR * 2);
-            let b0 = _mm256_cvtepu8_epi16(_mm_loadu_si128(b_pair_ptr as *const __m128i));
-            let b1 = _mm256_cvtepu8_epi16(_mm_loadu_si128(b_pair_ptr.add(16) as *const __m128i));
-            let b2 = _mm256_cvtepu8_epi16(_mm_loadu_si128(b_pair_ptr.add(32) as *const __m128i));
-
-            // Broadcast each row's pair-of-bytes as 16 u16 lanes.
-            // a_pack32[tp * MR + i] holds (a[i, t+1] as u32) << 16 | a[i, t]
-            // — interpreting as 16 u16 lanes via _mm256_set1_epi32 puts
-            // the pair `[lo, hi]` into u16 lanes [0, 1], repeated 8 times.
-            let a_row_ptr = a_pack_base.add(tp * MR);
-
-            if M_EFF >= 1 {
-                let a0 = _mm256_set1_epi32(*a_row_ptr as i32);
-                acc00 = _mm256_add_epi32(acc00, _mm256_madd_epi16(a0, b0));
-                acc01 = _mm256_add_epi32(acc01, _mm256_madd_epi16(a0, b1));
-                acc02 = _mm256_add_epi32(acc02, _mm256_madd_epi16(a0, b2));
-            }
-            if M_EFF >= 2 {
-                let a1 = _mm256_set1_epi32(*a_row_ptr.add(1) as i32);
-                acc10 = _mm256_add_epi32(acc10, _mm256_madd_epi16(a1, b0));
-                acc11 = _mm256_add_epi32(acc11, _mm256_madd_epi16(a1, b1));
-                acc12 = _mm256_add_epi32(acc12, _mm256_madd_epi16(a1, b2));
-            }
-            if M_EFF >= 3 {
-                let a2 = _mm256_set1_epi32(*a_row_ptr.add(2) as i32);
-                acc20 = _mm256_add_epi32(acc20, _mm256_madd_epi16(a2, b0));
-                acc21 = _mm256_add_epi32(acc21, _mm256_madd_epi16(a2, b1));
-                acc22 = _mm256_add_epi32(acc22, _mm256_madd_epi16(a2, b2));
-            }
-            if M_EFF >= 4 {
-                let a3 = _mm256_set1_epi32(*a_row_ptr.add(3) as i32);
-                acc30 = _mm256_add_epi32(acc30, _mm256_madd_epi16(a3, b0));
-                acc31 = _mm256_add_epi32(acc31, _mm256_madd_epi16(a3, b1));
-                acc32 = _mm256_add_epi32(acc32, _mm256_madd_epi16(a3, b2));
-            }
-        }
-        t_pair = chunk_end;
+    let b = &b_packed[panel_off..][..k_padded * NR];
+    // SAFETY: the AVX2 and packed-panel contracts are inherited from the caller.
+    let tile = unsafe {
+        compute_tile::<M_EFF, 3>(
+            a_pack,
+            b.as_chunks::<{ 2 * LANES }>().0,
+            reduce_pairs,
+            mu_vec,
+            p_vec32,
+        )
+    };
+    for (r, row) in tile[..M_EFF].iter().enumerate() {
+        let start = (i_blk + r) * n + j_blk;
+        c[start..start + n_eff].copy_from_slice(&row[..n_eff]);
     }
+}
 
-    let reduced = [
-        super::fp_small::barrett_reduce_lane32(acc00, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc01, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc02, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc10, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc11, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc12, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc20, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc21, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc22, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc30, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc31, mu_vec, p_vec32),
-        super::fp_small::barrett_reduce_lane32(acc32, mu_vec, p_vec32),
-    ];
-
-    // For each output row in the tile, pack the 3 × 8-i32 sub-tiles
-    // into 24 contiguous u8 bytes and write into `c`. Slack
-    // columns (`j ≥ n_eff`) are not written.
-    for i_off in 0..M_EFF {
-        let row_acc0 = reduced[i_off * 3];
-        let row_acc1 = reduced[i_off * 3 + 1];
-        let row_acc2 = reduced[i_off * 3 + 2];
-        let bytes0 = super::fp_small_f32::pack_i32x8_to_u8(row_acc0);
-        let bytes1 = super::fp_small_f32::pack_i32x8_to_u8(row_acc1);
-        let bytes2 = super::fp_small_f32::pack_i32x8_to_u8(row_acc2);
-        let c_row_base = (i_blk + i_off) * n + j_blk;
-        for j_off in 0..n_eff {
-            let src = if j_off < 8 {
-                bytes0[j_off]
-            } else if j_off < 16 {
-                bytes1[j_off - 8]
-            } else {
-                bytes2[j_off - 16]
-            };
-            *c.get_unchecked_mut(c_row_base + j_off) = src;
+/// # Safety
+///
+/// The host supports AVX2. Each of the `MR` left rows holds one pair per
+/// `groups` right vectors. All residues are below the prime `p` in `3..=251`.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn packed_tile(
+    a: &[[u16; 2]],
+    b: &[[u8; 2 * LANES]],
+    groups: usize,
+    p: u8,
+) -> [[u8; NR]; MR] {
+    let mu = _mm256_set1_epi64x(((1u64 << 32) / u64::from(p)) as i64);
+    let modulus = _mm256_set1_epi32(i32::from(p));
+    // SAFETY: AVX2 is available, both slices hold whole pairs, and the
+    // three instantiations fit the register tile.
+    unsafe {
+        match groups {
+            1 => compute_tile::<MR, 1>(a, b, REDUCE_PAIRS, mu, modulus),
+            2 => compute_tile::<MR, 2>(a, b, REDUCE_PAIRS, mu, modulus),
+            3 => compute_tile::<MR, 3>(a, b, REDUCE_PAIRS, mu, modulus),
+            _ => panic!("fp_small_packed_tile: invalid vector group count"),
         }
     }
+}
+
+/// # Safety
+///
+/// Requires AVX2. `a` holds at least `ROWS` rows of `b.len() / GROUPS` pairs.
+/// For modular correctness the reciprocal and modulus match, input residues
+/// are below the modulus and `reduce_pairs <= REDUCE_PAIRS`.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn compute_tile<const ROWS: usize, const GROUPS: usize>(
+    a: &[[u16; 2]],
+    b: &[[u8; 2 * LANES]],
+    reduce_pairs: usize,
+    mu: __m256i,
+    modulus: __m256i,
+) -> [[u8; NR]; MR] {
+    let mut acc = [[_mm256_setzero_si256(); GROUPS]; ROWS];
+    let b = b.as_chunks::<GROUPS>().0;
+    let depth = b.len();
+    assert!(a.len() >= ROWS * depth, "fp_small_packed_tile: a shape");
+    let rows: [*const [u16; 2]; ROWS] = core::array::from_fn(|r| a[r * depth..].as_ptr());
+    for (chunk, right) in b.chunks(reduce_pairs).enumerate() {
+        for (t, b_pair) in (chunk * reduce_pairs..).zip(right) {
+            let mut vectors = [_mm256_setzero_si256(); GROUPS];
+            for (vector, bytes) in vectors.iter_mut().zip(b_pair) {
+                // SAFETY: each group contains exactly one unaligned 128-bit load.
+                *vector = unsafe { _mm256_cvtepu8_epi16(_mm_loadu_si128(bytes.as_ptr().cast())) };
+            }
+            for (row, &left) in acc.iter_mut().zip(&rows) {
+                // SAFETY: t < depth and each row holds depth pairs, checked above.
+                let word = unsafe { left.add(t).cast::<i32>().read_unaligned() };
+                let broadcast = _mm256_set1_epi32(word);
+                for (sum, &vector) in row.iter_mut().zip(&vectors) {
+                    *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(broadcast, vector));
+                }
+            }
+        }
+        for sum in acc.iter_mut().flatten() {
+            // SAFETY: AVX2 is active, mu and modulus are the Barrett constants.
+            *sum = unsafe { super::fp_small::barrett_reduce_lane32(*sum, mu, modulus) };
+        }
+    }
+
+    let mut tile = [[0; NR]; MR];
+    for (dest, row) in tile.iter_mut().zip(acc) {
+        for (bytes, sum) in dest.as_chunks_mut::<LANES>().0.iter_mut().zip(row) {
+            // SAFETY: the lanes were reduced to byte residues on an AVX2 host.
+            bytes.copy_from_slice(&unsafe { super::fp_small_f32::pack_i32x8_to_u8(sum) });
+        }
+    }
+    tile
 }
 
 #[cfg(test)]
@@ -539,11 +457,11 @@ mod tests {
                 (3, 5, 7),
                 (4, 64, 24),
                 (8, 64, 32),
-                (4, 65, 25),   // odd k → pair tail
-                (4, 255, 24),  // KC-1
-                (4, 256, 24),  // exact KC
-                (4, 257, 24),  // KC+1 → 2 KC chunks
-                (4, 512, 48),  // 2 KC chunks × 2 panels
+                (4, 65, 25), // odd k → pair tail
+                (4, 255, 24),
+                (4, 256, 24),
+                (4, 257, 24),
+                (4, 512, 48),
                 (1, 256, 256), // m=1 partial row
                 (2, 256, 256), // m=2 partial row
                 (3, 256, 256), // m=3 partial row
