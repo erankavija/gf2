@@ -129,6 +129,21 @@ impl ConvolutionalDecoder {
         }
     }
 
+    /// Reserves survivor memory for `symbols` received symbols in total since
+    /// the last reset. [`decode_into`](StreamingDecoder::decode_into) allocates
+    /// nothing while the symbols received since the last reset stay within
+    /// the reservation; [`reset`](StreamingDecoder::reset) keeps the memory.
+    ///
+    /// # Complexity
+    ///
+    /// Memory is `O(symbols / n * 2^(K-1))` survivor entries for `n`
+    /// generators.
+    pub fn reserve(&mut self, symbols: usize) {
+        let entries = symbols / self.generators.len() * self.num_states;
+        self.decisions
+            .reserve(entries.saturating_sub(self.decisions.len()));
+    }
+
     /// Hamming distance between the branch output of `full_state` and the
     /// `n` received symbols starting at `offset`.
     fn branch_metric(&self, full_state: usize, symbols: &BitVec, offset: usize) -> u32 {
@@ -209,8 +224,8 @@ impl StreamingDecoder for ConvolutionalDecoder {
     }
 
     /// Writes the traceback over every symbol received since the last reset.
-    /// Steps grow the survivor memory, which [`reset`](Self::reset) keeps for
-    /// reuse.
+    /// Survivor memory grows past the [`reserve`](ConvolutionalDecoder::reserve)d
+    /// capacity only.
     ///
     /// # Errors
     ///
