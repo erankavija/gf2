@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Run one resumable, at most 14-minute indication on the inherited physical cores."""
+import argparse
+import csv
+import hashlib
+from functools import cache
+import itertools
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+FIELDS = ("7^2", "(2^31-1)^2", "2^8")
+OPS = ("gemm", "ple", "inv")
+ORDERS = (1024, 2048, 4096)
+WORKERS = (1, 2, 4, 6, 12)
+BINARY_BUILDS = ("default", "m4ri-nosse2", "m4ri-l2-256k", "m4ri-l2-1m")
+SEED = 0xC0FFEE
+
+
+def physical_cpus():
+    distinct = {}
+    for cpu in sorted(os.sched_getaffinity(0)):
+        path = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
+        distinct.setdefault(path.read_text().strip(), cpu)
+    return list(distinct.values())
+
+
+@cache
+def executable_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def record(path, value):
+    with path.open("a") as out:
+        print(json.dumps(value), file=out, flush=True)
+
+
+def timed(command, cpus, stop, log, key):
+    """The child inherits only its requested cores. Sample each selected CPU."""
+    w = str(len(cpus))
+    env = dict(os.environ, RAYON_NUM_THREADS=w, OPENBLAS_NUM_THREADS=w,
+               OMP_NUM_THREADS=w, OMP_DYNAMIC="FALSE")
+    mask = ",".join(map(str, cpus))
+    freq = [Path(f"/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq") for i in cpus]
+    with subprocess.Popen(["taskset", "-c", mask, *command], env=env, text=True,
+                          stdout=subprocess.PIPE) as proc:
+        try:
+            while True:
+                record(log, dict(key=key, unix_ns=time.time_ns(), cpus=cpus,
+                                 khz=[int(p.read_text()) for p in freq]))
+                remaining = stop - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                try:
+                    output, _ = proc.communicate(timeout=min(0.1, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                if command[0] == "podman":
+                    cid = Path(command[command.index("--cidfile") + 1])
+                    if cid.is_file() and cid.read_text().strip():
+                        subprocess.run(["podman", "rm", "--force", "--time", "0",
+                                        cid.read_text().strip()], timeout=15, check=False)
+        if proc.returncode:
+            if command[0] == "podman" and time.monotonic() >= stop - 3:
+                raise TimeoutError
+            raise RuntimeError(f"{key} exited {proc.returncode}: {output}")
+        return output
+
+
+def build(name, ext, helper, commands):
+    if name == "gf2":
+        return helper, None
+    if name in commands:
+        return Path(commands[name][0].replace("${GF2_EXT_ROOT}", str(ext))), None
+    _, label, _ = name.split("/")
+    stage = ext / "3d593744"
+    images = dict(line.split() for line in (stage / "images.txt").read_text().splitlines())
+    return stage / "stage" / label / "m4rie_bench", images[label]
+
+
+def m4rie(driver, image, method, op, n, cpus, remaining, directory):
+    args = (["--rect-binary", "285", *[str(n)] * 3, str(SEED), str(SEED + 1),
+             "--rect-config", method, "--warmup", "0", "--iters", "1"] if op == "gemm" else
+            ["--dense-cell", {"ple": "pluq", "inv": "invert"}[op], "285", str(n),
+             "--seed", str(SEED)])
+    mask = ",".join(map(str, cpus))
+    command = ["podman", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+               "--timeout", str(max(1, int(remaining) - 2)), "--cpuset-cpus", mask,
+               "--cidfile", str(Path(directory) / "cid"),
+               "-e", f"OMP_NUM_THREADS={len(cpus)}", "-e", "OMP_DYNAMIC=FALSE",
+               "-v", f"{driver}:/m4rie_bench:ro", "--entrypoint", "/m4rie_bench",
+               image, *args]
+    return command
+
+
+def best_reference(rows, expected, point):
+    names = [name for name in expected[point] if name != "gf2"]
+    if any((*point, name) not in rows for name in names):
+        return None
+    return min((rows[(*point, name)], name) for name in names)
+
+
+def summary(rows, expected, out):
+    with (out / "curves.csv").open("w") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["field", "operation", "order", "workers", "gf2_ms", "gf2_speedup",
+                         "fastest_reference_ms", "reference_speedup", "reference_build",
+                         "one_worker_reference_build", "fixed_reference_ms",
+                         "fixed_reference_speedup", "pending_arms"])
+        for point, names in expected.items():
+            baseline = (*point[:3], 1)
+            gf2 = rows.get((*point, "gf2"))
+            gf2_one = rows.get((*baseline, "gf2"))
+            ref = best_reference(rows, expected, point)
+            ref_one = best_reference(rows, expected, baseline)
+            fixed = rows.get((*point, ref_one[1])) if ref_one else None
+            pending = [name for name in names if (*point, name) not in rows]
+            writer.writerow([*point, gf2 / 1e6 if gf2 else "",
+                             gf2_one / gf2 if gf2 and gf2_one else "",
+                             ref[0] / 1e6 if ref else "",
+                             ref_one[0] / ref[0] if ref and ref_one else "",
+                             ref[1] if ref else "", ref_one[1] if ref_one else "",
+                             fixed / 1e6 if fixed else "",
+                             ref_one[0] / fixed if fixed else "", ",".join(pending)])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--workers", type=int, nargs="+", choices=WORKERS, default=WORKERS)
+    parser.add_argument("--field", choices=FIELDS, nargs="+", default=FIELDS)
+    parser.add_argument("--order", type=int, choices=ORDERS, nargs="+", default=ORDERS)
+    parser.add_argument("--op", choices=OPS, nargs="+", default=OPS)
+    parser.add_argument("--arm", default="all",
+                        help="all, fixed (gf2 and the one-worker winner), gf2, reference or an exact arm")
+    parser.add_argument("--list", action="store_true", help="print the selected cells and arms")
+    args = parser.parse_args()
+    out = args.out.resolve()
+    if out == ROOT or ROOT in out.parents:
+        parser.error("output must be outside the worktree")
+    pool = physical_cpus()
+    arms = json.loads((HERE / "arms.json").read_text())
+    commands = {arm["name"]: arm["command"] for arm in arms}
+    expected = {}
+    for n, field, op, w in itertools.product(ORDERS, FIELDS, OPS, WORKERS):
+        methods = ("auto", "newton-john", "sliced-karatsuba") if op == "gemm" else (op,)
+        names = ([f"m4rie/{label}/{method}" for label in BINARY_BUILDS for method in methods]
+                 if field == "2^8" else
+                 [arm["name"] for arm in arms if f"{op}/{field}" in arm["pairs"]])
+        expected[field, op, n, w] = ["gf2", *names]
+    selected = {point: [name for name in names if args.arm in ("all", "fixed", name) or
+                         (args.arm == "reference" and name != "gf2")]
+                for point, names in expected.items()
+                if all(value in allowed for value, allowed in
+                       zip(point, (args.field, args.op, args.order, args.workers)))}
+    if not any(selected.values()):
+        parser.error("no arms match the selection")
+    if args.list:
+        for point, names in selected.items():
+            if names:
+                if args.arm == "fixed" and point[3] > 1:
+                    names = ["gf2", "fastest-one-worker-reference"]
+                print(*point, *names, sep="\t")
+        return 0
+    if len(pool) < max(args.workers):
+        parser.error("insufficient distinct physical cores in inherited affinity")
+    ext = Path(os.environ["GF2_EXT_ROOT"]).resolve()
+    helper = ROOT / "target/release/examples/scaling-cell"
+    out.mkdir(parents=True, exist_ok=True)
+    journal = out / "timings.jsonl"
+    rows = {}
+    walls = {}
+    for line in journal.read_text().splitlines() if journal.exists() else []:
+        r = json.loads(line)
+        if r["host"] != socket.gethostname() or r["cpus"] != pool[:r["key"][3]]:
+            parser.error("use a separate output directory for another host or affinity")
+        name = r["key"][-1]
+        binary, image = build(name, ext, helper, commands)
+        if executable_digest(binary) != r["sha256"] or image != r["image"]:
+            parser.error(f"{name} build changed, start a new output directory")
+        rows[tuple(r["key"])] = r["ns"]
+        walls[tuple(r["key"])] = r["wall_s"]
+    stop = time.monotonic() + 840
+    completed = 0
+    try:
+        for point, names in selected.items():
+            field, op, n, w = point
+            cpus = pool[:w]
+            fixture = out / "fixtures" / f"{field}-{op}-{n}"
+            if args.arm == "fixed" and w > 1:
+                winner = best_reference(rows, expected, (*point[:3], 1))
+                if winner is None:
+                    parser.error(f"{point[:3]} needs a --workers 1 screen in this directory")
+                names = ["gf2", winner[1]]
+            for name in names:
+                key = (*point, name)
+                if key in rows:
+                    continue
+                remaining = stop - time.monotonic()
+                smaller = walls.get((field, op, n // 2, w, name), 0)
+                if remaining < 5 or (completed and remaining < 8 * smaller):
+                    raise TimeoutError
+                if field != "2^8" and not (fixture / "fixture.json").is_file():
+                    fixture.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(dir=fixture.parent) as temp:
+                        ready = Path(temp) / "fixture"
+                        timed([helper, "fixture", field, op, str(n), ready, ready],
+                              pool[:min(4, len(pool))], stop,
+                              out / "frequency.jsonl", [*point, "fixture"])
+                        ready.rename(fixture)
+                with tempfile.TemporaryDirectory(dir=out) as directory:
+                    binary, image_id = build(name, ext, helper, commands)
+                    if name == "gf2":
+                        command = [helper, "run", field, op, str(n), fixture, directory]
+                    elif field == "2^8":
+                        method = name.split("/")[-1]
+                        command = m4rie(binary, image_id, method, op, n, cpus,
+                                        stop - time.monotonic(), directory)
+                    else:
+                        command = [binary, *commands[name][1:]]
+                        cell = f"{field}/{op}/n{n}" + ("" if op == "gemm" else "-full-rank")
+                        command += ["--cell", cell, "--fixture", fixture, "--out", directory,
+                                    "--workers", str(w), "--min-sample-ms", "0"]
+                    print(*key, flush=True)
+                    wall = time.monotonic()
+                    start_ns = time.time_ns()
+                    output = timed(command, cpus, stop, out / "frequency.jsonl", key)
+                    end_ns = time.time_ns()
+                    if image_id:
+                        row, = csv.reader(output.splitlines())
+                        ns = int(row[8])
+                    else:
+                        data = json.loads(output)
+                        if data["workers"] != w:
+                            raise ValueError(f"{key}: worker count mismatch")
+                        ns = data["ns_per_call"]
+                    if ns <= 0:
+                        raise ValueError(f"{key}: nonpositive timing")
+                    walls[key] = time.monotonic() - wall
+                    record(journal, dict(key=key, ns=ns, wall_s=walls[key],
+                                         start_ns=start_ns, end_ns=end_ns,
+                                         host=socket.gethostname(), cpus=cpus, image=image_id,
+                                         sha256=executable_digest(binary)))
+                    rows[key] = ns
+                    completed += 1
+    except TimeoutError:
+        print("Stretch ended. Resume the same command in the next stretch.", file=sys.stderr)
+        return 3
+    finally:
+        summary(rows, expected, out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
