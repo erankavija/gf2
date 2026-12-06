@@ -26,7 +26,7 @@ pub struct PipelineConfig {
     /// A value of `0` disables periodic checkpoints. The runner still
     /// checkpoints on completion or interrupt.
     pub heartbeat_every_frames: u64,
-    /// Optional directory for v2 per-SNR checkpoint files.
+    /// Optional directory for per-SNR checkpoint files.
     pub checkpoint_dir: Option<PathBuf>,
     /// Optional path for JSON-lines tracing output.
     pub tracing_log_path: Option<PathBuf>,

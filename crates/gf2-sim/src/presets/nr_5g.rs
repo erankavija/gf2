@@ -572,7 +572,7 @@ impl Nr5gRunPlan {
             })?;
         self.build_point(
             encoder.shared_code(),
-            Channel::awgn(EsN0Db(f64::from(es_n0_db.0 as f32))),
+            Channel::awgn(es_n0_db),
             original.config().clone(),
         )
     }
@@ -1075,6 +1075,34 @@ mod tests {
         assert_eq!(NrModulation::Qam16.bits_per_symbol(), 4);
         assert_eq!(NrModulation::Qam64.bits_per_symbol(), 6);
         assert_eq!(NrModulation::Qam256.bits_per_symbol(), 8);
+    }
+
+    #[test]
+    fn point_pipeline_keeps_the_initial_channel_snr() {
+        fn channel_es_n0_db(pipeline: &Pipeline) -> EsN0Db {
+            pipeline
+                .stages()
+                .iter()
+                .find_map(|stage| {
+                    stage
+                        .stage_as_any()?
+                        .downcast_ref::<crate::channels::awgn::Awgn>()
+                })
+                .expect("an NR pipeline has an AWGN stage")
+                .es_n0_db()
+        }
+        // 3.1 has no exact f32 form, so an f32 round trip changes it.
+        let es_n0_db = EsN0Db(3.1);
+        let original = small_builder()
+            .channel(Channel::awgn(es_n0_db))
+            .build()
+            .unwrap();
+        let Some(crate::executor::RunPlan::Nr5g(plan)) = original.run_plan() else {
+            panic!("an NR pipeline carries its run plan");
+        };
+        let point = plan.point_pipeline(&original, es_n0_db).unwrap();
+        assert_eq!(channel_es_n0_db(&original), es_n0_db);
+        assert_eq!(channel_es_n0_db(&point), es_n0_db);
     }
 
     #[test]
