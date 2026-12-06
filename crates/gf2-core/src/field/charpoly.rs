@@ -63,7 +63,8 @@ impl<'a, F: FiniteField> MatvecDriver<'a, F> {
 pub const KG_DISPATCH_MIN_N: usize = usize::MAX;
 
 /// The arm of the [`FieldMatrix::charpoly`] size gate at a given matrix
-/// dimension.
+/// dimension. The gate applies after the full-degree Wiedemann projection
+/// declines.
 ///
 /// [`CharpolyRoute::KellerGehrig`] still passes through the
 /// field-cardinality gate and the Las-Vegas retry loop, both of which
@@ -71,7 +72,7 @@ pub const KG_DISPATCH_MIN_N: usize = usize::MAX;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CharpolyRoute {
     /// `n` is below the active threshold: the dispatcher returns
-    /// [`FieldMatrix::charpoly_cubic`] unconditionally.
+    /// [`FieldMatrix::charpoly_cubic`].
     Cubic,
     /// `n` clears the size gate: the dispatcher proceeds to the
     /// field-cardinality gate and, on success, the Las-Vegas
@@ -734,6 +735,9 @@ fn charpoly_dispatch<F: FiniteField>(a: &FieldMatrix<F>) -> FieldPoly<F> {
         m, n
     );
 
+    if let Some(p) = wiedemann_full_degree_charpoly(a) {
+        return p;
+    }
     let keller_gehrig_min_dim = tuning::active().charpoly().keller_gehrig_min_dim();
     if charpoly_route_resolved(keller_gehrig_min_dim, n) == CharpolyRoute::Cubic {
         return a.charpoly_cubic();
@@ -1079,8 +1083,9 @@ pub const MINPOLY_EARLY_STOP_BITS: usize = 1;
 /// The arm of [`FieldMatrix::minpoly`] at a given field and order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MinpolyArm {
-    /// `2^h > n` for the cardinality hint `h`: scalar Wiedemann with a
-    /// second projection, then the multi-seed path.
+    /// `2^h > n` for the cardinality hint `h`: scalar Wiedemann, with a
+    /// second projection for candidates below degree `n`, then the
+    /// multi-seed path.
     ScalarWiedemann,
     /// The field's extension-field Wiedemann hook when it has one, then
     /// multi-seed Wiedemann and the Krylov cyclic decomposition.
@@ -1128,35 +1133,56 @@ enum KrylovSequence<F: FiniteField> {
     /// The Berlekamp–Massey polynomial of all `2n + 1` terms, a divisor of
     /// the minimal polynomial.
     Full(FieldPoly<F>),
+    /// The sequence stopped at an early offer under [`EarlyStop::Abandon`].
+    Abandoned,
+}
+
+/// What [`krylov_sequence`] does at its first early offer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EarlyStop {
+    /// No offer: the sequence runs to full length.
+    Off,
+    /// Certify the offer with [`annihilates`] and stop when it passes.
+    Certify,
+    /// Stop without a polynomial: the caller wants only a generator of
+    /// degree `n`, which an offer below `n` makes unlikely.
+    Abandon,
 }
 
 /// Runs Berlekamp–Massey on `s_k = ⟨v, A^k · u⟩`, `k ≤ 2n`.
 ///
-/// With `early`, the first time the last [`MinpolyRoute::early_stop_window`]
-/// discrepancies are zero, `2L + δ` terms are in and `0 < L < n`, the
-/// current polynomial `q` goes to [`annihilates`]; when it passes, the
+/// Unless `early` is [`EarlyStop::Off`], the first time the last
+/// [`MinpolyRoute::early_stop_window`] discrepancies are zero, `2L + δ`
+/// terms are in and `0 < L < n`, the current polynomial `q` is offered.
+/// [`EarlyStop::Certify`] sends `q` to [`annihilates`]; when it passes, the
 /// sequence stops. That stop is sound: the sequence's minimal generator `g`
 /// divides `minpoly(A)` and has degree at least the prefix's linear
 /// complexity `L = deg q`, while `q(A) = 0` makes `q` a multiple of
 /// `minpoly(A)`; so `q = minpoly(A)`. A failed offer costs the certificate
-/// and the sequence runs to full length.
+/// and the sequence runs to full length. [`EarlyStop::Abandon`] returns
+/// [`KrylovSequence::Abandoned`] at the offer, and also at `L = 0`, so a
+/// zero projection stops after `δ` terms.
 fn krylov_sequence<F: FiniteField>(
     driver: &MatvecDriver<'_, F>,
     u: FieldVec<F>,
     v: &FieldVec<F>,
-    early: bool,
+    early: EarlyStop,
     mut on_rejected_offer: impl FnMut(FieldPoly<F>),
 ) -> KrylovSequence<F> {
     let n = driver.rows;
     let seq_len = 2 * n + 1;
     let mut bm = BerlekampMassey::new(u.get(0).zero_like());
     let delta = minpoly_route::<F>(n).early_stop_window;
-    let mut offered = !early;
+    let mut offered = early == EarlyStop::Off;
     let mut cur = u;
     for k in 0..seq_len {
         bm.push(v.dot_product(&cur));
         let ell = bm.linear_complexity();
-        if !offered && ell > 0 && ell < n && bm.zero_run >= delta && 2 * ell + delta <= bm.len() {
+        let offer = ell > 0 || early == EarlyStop::Abandon;
+        if !offered && offer && ell < n && bm.zero_run >= delta && 2 * ell + delta <= bm.len() {
+            if early == EarlyStop::Abandon {
+                return KrylovSequence::Abandoned;
+            }
             offered = true;
             let q = bm.annihilator();
             if annihilates(&q, driver, true) {
@@ -1171,13 +1197,64 @@ fn krylov_sequence<F: FiniteField>(
     KrylovSequence::Full(bm.annihilator())
 }
 
+/// Draws a Wiedemann projection vector of length `n` from `state`: each
+/// entry is zero or a small multiple of one, and the vector is non-zero.
+fn seeded_projection_vector<F: FiniteField>(state: &mut u64, n: usize, zero: &F) -> FieldVec<F> {
+    let one = zero.one_like();
+    let mut v = FieldVec::<F>::zeros_from(n, zero);
+    for i in 0..n {
+        let count = (splitmix64(state) & 0x3F) as u32;
+        let mut acc = zero.clone();
+        for _ in 0..count {
+            acc += one.clone();
+        }
+        if (splitmix64(state) & 1) == 1 {
+            v.set(i, acc);
+        }
+    }
+    if v.iter().all(|c| c.is_zero()) {
+        v.set(0, one);
+    }
+    v
+}
+
+/// The characteristic polynomial of `A` over a prime field from one scalar
+/// Wiedemann projection, when that projection's generator has degree `n`;
+/// `None` otherwise, over extension fields, and outside the
+/// [`MinpolyArm::ScalarWiedemann`] gate.
+///
+/// The projection is the first one [`wiedemann_minpoly_attempt`] draws, and
+/// it is abandoned at an early offer below degree `n`. Costs `2n` matrix-
+/// vector products on success, about `2d` when the minimal polynomial of `A`
+/// has degree `d < n`.
+fn wiedemann_full_degree_charpoly<F: FiniteField>(a: &FieldMatrix<F>) -> Option<FieldPoly<F>> {
+    let n = a.rows();
+    if n < 2 || minpoly_route::<F>(n).arm != MinpolyArm::ScalarWiedemann {
+        return None;
+    }
+    let zero: F = a.get(0, 0).zero_like();
+    if zero.extension_degree() != 1 {
+        return None;
+    }
+    let mut state = WIEDEMANN_DEFAULT_SEED;
+    let u = seeded_projection_vector(&mut state, n, &zero);
+    let v = seeded_projection_vector(&mut state, n, &zero);
+    match krylov_sequence(&MatvecDriver::new(a), u, &v, EarlyStop::Abandon, |_| {}) {
+        // A generator of `⟨v, A^k u⟩` divides minpoly(A), which divides
+        // charpoly(A); degree `n` makes all three equal.
+        KrylovSequence::Full(p) if p.degree() == Some(n) => Some(p),
+        _ => None,
+    }
+}
+
 /// One scalar Wiedemann minpoly attempt with the given seed.
 ///
 /// Runs Berlekamp–Massey on `s_k = ⟨v, A^k · u⟩`, `k = 0..=2n`, for
 /// seeded `u`, `v`, through [`krylov_sequence`] with early termination
-/// when `packed`. A full-length candidate is accepted only if it satisfies
-/// the recurrence on a second projection `⟨v', A^k · u'⟩` and passes
-/// [`annihilates`]. Returns `None` on any failure.
+/// when `packed`. When `packed`, a full-length candidate of degree `n` is
+/// accepted at once. Any other full-length candidate is accepted only if it
+/// satisfies the recurrence on a second projection `⟨v', A^k · u'⟩` and
+/// passes [`annihilates`]. Returns `None` on any failure.
 ///
 /// Costs `O(n³)` field operations, plus the certificate when the
 /// candidate has degree `d < n`.
@@ -1192,45 +1269,38 @@ fn wiedemann_minpoly_attempt<F: FiniteField>(
         "n ∈ {{0, 1}} should be short-circuited by the caller"
     );
     let zero: F = a.get(0, 0).zero_like();
-    let one: F = zero.one_like();
 
     let mut state = seed;
-    let gen_vec = |state: &mut u64| -> FieldVec<F> {
-        let mut v = FieldVec::<F>::zeros_from(n, &zero);
-        for i in 0..n {
-            let count = (splitmix64(state) & 0x3F) as u32;
-            let mut acc = zero.clone();
-            for _ in 0..count {
-                acc += one.clone();
-            }
-            if (splitmix64(state) & 1) == 1 {
-                v.set(i, acc);
-            }
-        }
-        if v.iter().all(|c| c.is_zero()) {
-            v.set(0, one.clone());
-        }
-        v
-    };
-    let u = gen_vec(&mut state);
-    let v = gen_vec(&mut state);
+    let u = seeded_projection_vector(&mut state, n, &zero);
+    let v = seeded_projection_vector(&mut state, n, &zero);
 
     let driver = MatvecDriver::with_packing(a, packed);
-    let candidate = match krylov_sequence(&driver, u, &v, packed, |_| {}) {
+    let early = if packed {
+        EarlyStop::Certify
+    } else {
+        EarlyStop::Off
+    };
+    let candidate = match krylov_sequence(&driver, u, &v, early, |_| {}) {
         KrylovSequence::Certified(q) => return Some(q),
         KrylovSequence::Full(p) => p,
+        KrylovSequence::Abandoned => unreachable!("EarlyStop::Abandon is not requested"),
     };
 
     // The minpoly has degree ≤ n.
     if candidate.degree().map(|d| d > n).unwrap_or(true) {
         return None;
     }
+    // A generator of degree n of this projection divides minpoly(A) of
+    // degree ≤ n, so it is minpoly(A); no second projection is needed.
+    if packed && candidate.degree() == Some(n) {
+        return Some(candidate);
+    }
 
     // Recurrence check on a second projection: the true minpoly satisfies
     // `sum_{j=0}^{d} m_j s'_{k+j} == 0` for every window `k`.
     let d = candidate.degree().unwrap_or(0);
-    let u_prime = gen_vec(&mut state);
-    let v_prime = gen_vec(&mut state);
+    let u_prime = seeded_projection_vector(&mut state, n, &zero);
+    let v_prime = seeded_projection_vector(&mut state, n, &zero);
     let seq_len_v = 2 * n + 1;
     let mut seq_v: Vec<F> = Vec::with_capacity(seq_len_v);
     let mut cur_v = u_prime;
@@ -1426,24 +1496,6 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
     let zero: F = a.get(0, 0).zero_like();
     let one: F = zero.one_like();
 
-    let gen_random_vec = |state: &mut u64, n: usize| -> FieldVec<F> {
-        let mut v = FieldVec::<F>::zeros_from(n, &zero);
-        for i in 0..n {
-            let count = (splitmix64(state) & 0x3F) as u32;
-            let mut acc = zero.clone();
-            for _ in 0..count {
-                acc += one.clone();
-            }
-            if (splitmix64(state) & 1) == 1 {
-                v.set(i, acc);
-            }
-        }
-        if v.iter().all(|c| c.is_zero()) {
-            v.set(0, one.clone());
-        }
-        v
-    };
-
     let mut state = seed_base;
     let mut lcm_so_far = FieldPoly::one_like(&zero);
 
@@ -1466,14 +1518,20 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
                 e.set(n / 2, one.clone());
                 e
             }
-            _ => gen_random_vec(&mut state, n),
+            _ => seeded_projection_vector(&mut state, n, &zero),
         };
-        let v = gen_random_vec(&mut state, n);
+        let v = seeded_projection_vector(&mut state, n, &zero);
 
         // BM yields a divisor of the minimal polynomial of A acting on u.
-        let p = match krylov_sequence(driver, u, &v, packed && attempt == 0, |_| {}) {
+        let early = if packed && attempt == 0 {
+            EarlyStop::Certify
+        } else {
+            EarlyStop::Off
+        };
+        let p = match krylov_sequence(driver, u, &v, early, |_| {}) {
             KrylovSequence::Certified(q) => return Some(q),
             KrylovSequence::Full(p) => p,
+            KrylovSequence::Abandoned => unreachable!("EarlyStop::Abandon is not requested"),
         };
         if p.degree().map(|d| d > n).unwrap_or(true) {
             continue;
@@ -1570,8 +1628,9 @@ const CYCLIC_LCM_VERIFY_SEED: u64 = 0xCAFEF00DD15EA5E5;
 /// [`WIEDEMANN_MAX_RETRIES`] attempts when `2^h > n` for the cardinality
 /// hint `h`; the field's extension-field Wiedemann hook when
 /// `2^h ≤ n`; then [`cyclic_lcm_minpoly`]. `packed` selects the field's
-/// packed hooks, early termination and the generator certificate; the
-/// generic route turns all three off.
+/// packed hooks, early termination, the generator certificate and the
+/// degree-`n` acceptance of [`wiedemann_minpoly_attempt`]; the generic
+/// route turns all four off.
 fn minpoly_dispatch<F: FiniteField>(a: &FieldMatrix<F>, packed: bool) -> FieldPoly<F> {
     let n = a.rows();
 
@@ -1603,9 +1662,14 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Returns the characteristic polynomial `det(xI − A)` of `self`:
     /// monic of degree `n`, the constant `1` for the `0×0` matrix.
     ///
-    /// Runs [`charpoly_keller_gehrig`](Self::charpoly_keller_gehrig) when
-    /// [`charpoly_route`] reports [`CharpolyRoute::KellerGehrig`] and the
-    /// field's [`FiniteField::cardinality_log2_hint`] `h` satisfies
+    /// Over a prime field under the scalar-Wiedemann gate of
+    /// [`minpoly_route`], `2^h > n` for the field's
+    /// [`FiniteField::cardinality_log2_hint`] `h`, first runs
+    /// one Wiedemann projection `⟨v, A^k · u⟩`; a generator of degree `n`
+    /// divides the minimal polynomial, so it is the characteristic
+    /// polynomial and is returned. Otherwise runs
+    /// [`charpoly_keller_gehrig`](Self::charpoly_keller_gehrig) when
+    /// [`charpoly_route`] reports [`CharpolyRoute::KellerGehrig`] and
     /// `2^h > 2n²`. Otherwise, and when that path returns `None`, runs
     /// [`charpoly_cubic`](Self::charpoly_cubic).
     ///
@@ -1616,9 +1680,15 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// `O(n³)` field operations on the cubic path; see
+    /// `O(n³)` field operations on the cubic path, `2n` matrix-vector
+    /// products for the Wiedemann projection (about `2d` when it stops at a
+    /// minimal polynomial of degree `d < n`); see
     /// [`charpoly_keller_gehrig`](Self::charpoly_keller_gehrig) for the
-    /// other.
+    /// other. A derogatory input, one whose minimal polynomial has degree
+    /// `d < n`, pays for the projection's `2d` products and then the cubic
+    /// path; this includes every matrix of nullity two or more. For inputs
+    /// known to be derogatory, call [`charpoly_cubic`](Self::charpoly_cubic)
+    /// directly.
     pub fn charpoly(&self) -> FieldPoly<F> {
         charpoly_dispatch(self)
     }
@@ -1737,8 +1807,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// arms are tried in order:
     ///
     /// 1. `2^h > n`: scalar Wiedemann. Berlekamp–Massey on
-    ///    `s_k = ⟨v, A^k · u⟩` for seeded `u, v ∈ F^n`; a candidate is
-    ///    checked against a second projection before verification.
+    ///    `s_k = ⟨v, A^k · u⟩` for seeded `u, v ∈ F^n`; a candidate below
+    ///    degree `n` is checked against a second projection before
+    ///    verification.
     /// 2. `2^h ≤ n`: the field's extension-field Wiedemann hook, when it
     ///    has one.
     /// 3. Multi-seed Wiedemann and the Krylov cyclic decomposition.
@@ -1784,8 +1855,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     /// [`minpoly`](Self::minpoly) without the field's packed hooks, early
-    /// termination or the generator certificate: the reference the packed
-    /// route is tested against.
+    /// termination, the generator certificate or the acceptance of a
+    /// degree-`n` candidate without a second projection: the reference the
+    /// packed route is tested against.
     ///
     /// # Panics
     ///
@@ -1828,11 +1900,18 @@ impl<F: FiniteField> FieldMatrix<F> {
         assert_eq!(u.len(), self.rows(), "minpoly_krylov_offer: u length");
         assert_eq!(v.len(), self.rows(), "minpoly_krylov_offer: v length");
         let mut rejected = None;
-        match krylov_sequence(&MatvecDriver::new(self), u.clone(), v, true, |q| {
-            rejected = Some(q);
-        }) {
+        match krylov_sequence(
+            &MatvecDriver::new(self),
+            u.clone(),
+            v,
+            EarlyStop::Certify,
+            |q| {
+                rejected = Some(q);
+            },
+        ) {
             KrylovSequence::Certified(q) => (Some(q), true),
             KrylovSequence::Full(_) => (rejected, false),
+            KrylovSequence::Abandoned => unreachable!("EarlyStop::Abandon is not requested"),
         }
     }
 
@@ -2026,6 +2105,16 @@ mod tests {
     use proptest::prelude::*;
 
     const MERSENNE_31: u64 = 2_147_483_647;
+
+    #[test]
+    fn abandon_stops_a_zero_projection_early() {
+        let a = random_fp::<MERSENNE_31>(64, 64, 3);
+        let zero = Fp::<MERSENNE_31>::new(0);
+        let u = seeded_projection_vector(&mut 1, 64, &zero);
+        let v = FieldVec::<Fp<MERSENNE_31>>::zeros_from(64, &zero);
+        let seq = krylov_sequence(&MatvecDriver::new(&a), u, &v, EarlyStop::Abandon, |_| {});
+        assert!(matches!(seq, KrylovSequence::Abandoned));
+    }
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
 
@@ -3167,5 +3256,152 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `B ⊕ B` for a random `B` of order `⌊n/2⌋`, plus a trailing `1` on the
+    /// diagonal for odd `n`: derogatory for `n ≥ 2`.
+    fn doubled_block<const P: u64>(n: usize, seed: u64) -> FieldMatrix<Fp<P>> {
+        let h = n / 2;
+        let b = random_fp::<P>(h, h, seed);
+        let mut a = FieldMatrix::<Fp<P>>::zeros(n, n);
+        for r in 0..h {
+            for c in 0..h {
+                a.set(r, c, b.get(r, c));
+                a.set(h + r, h + c, b.get(r, c));
+            }
+        }
+        if n % 2 == 1 {
+            a.set(n - 1, n - 1, Fp::new(1));
+        }
+        a
+    }
+
+    /// Cyclic, derogatory, nilpotent, identity and scalar inputs of order
+    /// `n`, each with whether it is cyclic for `n ≥ 2` and whether the charpoly
+    /// shortcut must be taken (`None`: either way). The seeded projection of
+    /// a Jordan block reaches degree `n` only when its corner coordinates
+    /// are non-zero.
+    #[allow(clippy::type_complexity)]
+    fn wiedemann_shortcut_inputs<const P: u64>(
+        n: usize,
+    ) -> Vec<(&'static str, FieldMatrix<Fp<P>>, bool, Option<bool>)> {
+        let cyclic = n >= 2;
+        let mut scalar = FieldMatrix::<Fp<P>>::identity(n);
+        for i in 0..n {
+            scalar.set(i, i, Fp::new(5));
+        }
+        let mut inputs = vec![
+            (
+                "random",
+                random_fp::<P>(n, n, 0x5EED ^ n as u64),
+                cyclic,
+                Some(cyclic),
+            ),
+            (
+                "nilpotent Jordan block",
+                jordan_block::<P>(n, 0),
+                cyclic,
+                None,
+            ),
+            (
+                "identity",
+                FieldMatrix::<Fp<P>>::identity(n),
+                false,
+                Some(false),
+            ),
+            ("scalar", scalar, false, Some(false)),
+        ];
+        if n >= 2 {
+            let third = n / 3;
+            inputs.push((
+                "doubled block",
+                doubled_block::<P>(n, 0xB10C ^ n as u64),
+                false,
+                Some(false),
+            ));
+            inputs.push((
+                "nilpotent Jordan sum",
+                jordan_direct_sum::<P>(n - third, third, 0),
+                third == 0,
+                None,
+            ));
+            inputs.push((
+                "Jordan sum",
+                jordan_direct_sum::<P>(n - third, third, 3),
+                third == 0,
+                None,
+            ));
+        }
+        inputs
+    }
+
+    /// The full-degree Wiedemann shortcuts of `charpoly` and `minpoly` return
+    /// what the routes without them return, and the charpoly shortcut is
+    /// taken exactly on the cyclic inputs.
+    fn check_wiedemann_shortcut<const P: u64>() {
+        for n in [0usize, 1, 2, 63, 64, 65] {
+            for (name, a, cyclic, shortcut) in wiedemann_shortcut_inputs::<P>(n) {
+                let cp = a.charpoly();
+                assert_eq!(
+                    cp,
+                    a.charpoly_cubic_generic_route(),
+                    "charpoly {name} n={n}"
+                );
+                let taken = wiedemann_full_degree_charpoly(&a);
+                if let Some(p) = &taken {
+                    assert_eq!(p, &cp, "shortcut {name} n={n}");
+                }
+                if let Some(expected) = shortcut {
+                    assert_eq!(taken.is_some(), expected, "shortcut {name} n={n}");
+                }
+                let mp = a.minpoly();
+                assert_eq!(mp, a.minpoly_generic_route(), "minpoly {name} n={n}");
+                if n > 0 {
+                    assert_eq!(mp, ref_minpoly_via_basis_lcm(&a), "minpoly {name} n={n}");
+                }
+                assert_eq!(mp.degree() == Some(n), cyclic || n <= 1, "{name} n={n}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_wiedemann_full_degree_shortcut_matches_existing_routes() {
+        check_wiedemann_shortcut::<65521>();
+        check_wiedemann_shortcut::<MERSENNE_31>();
+        check_wiedemann_shortcut::<4_611_686_018_427_387_847>();
+    }
+
+    /// Below the scalar-Wiedemann gate `2^h > n` and over extension fields
+    /// the charpoly shortcut declines.
+    #[test]
+    fn test_wiedemann_charpoly_shortcut_gates() {
+        let a = random_fp::<7>(16, 16, 1);
+        assert_eq!(minpoly_route::<Fp<7>>(16).arm, MinpolyArm::MultiSeed);
+        assert!(wiedemann_full_degree_charpoly(&a).is_none());
+        assert_eq!(a.charpoly(), a.charpoly_cubic_generic_route());
+        let b = random_gf2m16(16, 16, 2);
+        assert_eq!(minpoly_route::<Gf2m16>(16).arm, MinpolyArm::ScalarWiedemann);
+        assert!(wiedemann_full_degree_charpoly(&b).is_none());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn test_wiedemann_shortcut_worker_count_invariant() {
+        let run = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    [
+                        random_fp::<MERSENNE_31>(65, 65, 0x77),
+                        doubled_block::<MERSENNE_31>(65, 0x78),
+                    ]
+                    .iter()
+                    .map(|a| (a.charpoly(), a.minpoly()))
+                    .collect::<Vec<_>>()
+                })
+        };
+        assert_eq!(run(1), run(4));
     }
 }
