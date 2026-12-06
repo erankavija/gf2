@@ -81,21 +81,32 @@ pub struct ScratchPath {
     path: PathBuf,
     /// Present for [`ScratchPath::reserved`], whose removal it performs.
     root: Option<Scratch>,
+    marker: Option<TempDir>,
     keep: bool,
 }
 
 impl ScratchPath {
-    /// Creates `parent/name`, which must not already exist.
+    /// Creates `parent/name`, which must not already exist. A path outside
+    /// `temp_dir()` has a marker there for the cargo-ci fixture check.
     ///
     /// # Panics
     ///
-    /// Panics if the directory cannot be created.
+    /// Panics if the directory or its required marker cannot be created.
     pub fn create(parent: &Path, name: &str) -> Self {
         let path = parent.join(name);
+        let temp_dir = std::env::temp_dir();
+        let marker = (!path.starts_with(&temp_dir)).then(|| {
+            Builder::new()
+                .prefix(&format!("tuning-campaign-support-stage-{name}"))
+                .rand_bytes(0)
+                .tempdir_in(temp_dir)
+                .expect("create named scratch directory marker")
+        });
         std::fs::create_dir(&path).expect("create named scratch directory");
         Self {
             path,
             root: None,
+            marker,
             keep: keep_scratch(),
         }
     }
@@ -112,6 +123,7 @@ impl ScratchPath {
         Self {
             path,
             root: Some(root),
+            marker: None,
             keep: keep_scratch(),
         }
     }
@@ -144,8 +156,14 @@ impl std::fmt::Debug for ScratchPath {
 
 impl Drop for ScratchPath {
     fn drop(&mut self) {
-        if self.root.is_none() && !self.keep {
-            let _ = std::fs::remove_dir_all(&self.path);
+        if self.root.is_some() {
+            return;
+        }
+        let stage_remains = self.keep
+            || std::fs::remove_dir_all(&self.path)
+                .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound);
+        if let Some(marker) = &mut self.marker {
+            marker.disable_cleanup(stage_remains);
         }
     }
 }

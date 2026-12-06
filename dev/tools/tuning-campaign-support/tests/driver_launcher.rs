@@ -86,6 +86,22 @@ const STAND_IN_DECLARATION: &str =
     "{\"schema\":\"tuning-campaign-declaration-v1\",\"issue\":\"0badbeef\"}";
 
 #[test]
+fn external_scratch_stage_keeps_its_marker_until_drop() {
+    let parent = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let name = parent.path().file_name().unwrap().to_str().unwrap();
+    let marker = std::env::temp_dir().join(format!("tuning-campaign-support-stage-{name}"));
+
+    let stage = ScratchPath::create(parent.path(), name);
+    let path = stage.to_path_buf();
+    assert!(path.is_dir());
+    assert!(marker.is_dir());
+
+    drop(stage);
+    assert!(!path.try_exists().unwrap());
+    assert!(!marker.try_exists().unwrap());
+}
+
+#[test]
 fn byte_identical_declaration_copies_are_one_declaration() {
     let root = scratch("gf2-declaration-copies");
     let repo = checkout(&root);

@@ -83,7 +83,6 @@ ensure_real_cargo
 
 # Each run has private scratch space, cleaned on exit. Campaigns can retain raw
 # step output by supplying a dedicated directory for this invocation.
-SYSTEM_TMPDIR=${TMPDIR:-/tmp}
 # A shared server can outlive its caller; host-wide /tmp survives worker
 # reclaim, which may remove the caller's TMPDIR.
 SCCACHE_SYSTEM_TMPDIR=/tmp
@@ -110,14 +109,9 @@ if [ -z "${CARGO_CI_NO_SCCACHE:-}" ] && [ -z "${RUSTC_WRAPPER:-}" ] &&
   fi
 fi
 
-# Directory-name prefixes the suites give their scratch trees. A run that ends
-# with more of these than it started with leaked a fixture: `/tmp` is a tmpfs
-# here and an exhausted inode table freezes every build and shell on the host.
-#
-# The private scratch root takes the wide pattern set; the shared system temp
-# dir takes only the names a suite can still create there (the campaign stage
-# the launcher resolves as exactly `/tmp/<campaign-id>`, plus the historical
-# fixture names), so an unrelated process on this host cannot trip the check.
+# Test scratch helpers use std::env::temp_dir(), which reads the run's TMPDIR.
+# The directory starts empty, so fixtures still present at the end belong to
+# this run.
 scratch_fixtures() {
   [ -d "$SCRATCH" ] || return 0
   find "$SCRATCH" -mindepth 1 -maxdepth 1 -type d \
@@ -125,24 +119,6 @@ scratch_fixtures() {
        -o -name 'campaign-*' -o -name 'session-publication-*' \
        -o -name 'active-log-repair-*' \) 2>/dev/null
 }
-
-system_fixtures() {
-  [ -d "$SYSTEM_TMPDIR" ] || return 0
-  find "$SYSTEM_TMPDIR" -mindepth 1 -maxdepth 1 -type d \
-    \( -name 'gf2-a83583e0-*' -o -name 'gf2-dbd8787d-*' -o -name 'gf2-f547c394-*' \
-       -o -name 'gf2sim-*' \
-       -o -name 'gf2-coordinator-fixture-*' -o -name 'gf2-driver-*' \
-       -o -name 'tuning-campaign-support-*' -o -name 'gf2-launcher-*' \) 2>/dev/null
-}
-
-fixture_inventory() {
-  {
-    system_fixtures
-    scratch_fixtures
-  } | sort
-}
-
-fixtures_before=$(fixture_inventory)
 
 # The light tier's steps. Every other step runs under `--all` only.
 LIGHT_STEPS=" fmt clippy test-build test "
@@ -310,6 +286,7 @@ run_step gpu-lock-wrapper bash scripts/nextest-gpu-lock.test.sh
 run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
 run_step test-budgets-gate bash scripts/test-budgets-gate.test.sh
 run_step failure-report-self-test bash scripts/cargo-ci-failure.test.sh
+run_step fixture-leak-self-test bash scripts/cargo-ci-fixture-leak.test.sh
 run_step cargo-features-self-test sh scripts/cargo-features.test.sh
 run_step standalone-lockfiles-self-test sh scripts/check-standalone-lockfiles.test.sh
 run_step cargo-target-collision-self-test bash scripts/cargo-target-collision.test.sh
@@ -445,16 +422,14 @@ run_step tuning-algebra-artifacts cargo test -p gf2-algebra --profile ci-test --
 run_step tuning-coding-codec cargo test -p gf2-coding --profile ci-test --features parallel,tuning-profile --test bch_encode_dispatch_profile --test bch_encode_dispatch_allocation
 run_step tuning-composer cargo test --release --manifest-path dev/tools/tuning-profile-compose/Cargo.toml
 
-fixtures_after=$(fixture_inventory)
-before_count=$(printf '%s\n' "$fixtures_before" | grep -c . || true)
-after_count=$(printf '%s\n' "$fixtures_after" | grep -c . || true)
-if [ "$after_count" -gt "$before_count" ]; then
-  summary+="  ✗ fixture-leak: FAILED ($before_count before, $after_count after)"$'\n'
+leaked_fixtures=$(scratch_fixtures | sort)
+if [ -n "$leaked_fixtures" ]; then
+  summary+="  ✗ fixture-leak: FAILED"$'\n'
   echo "--- leaked test fixture directories ---"
-  comm -13 <(printf '%s\n' "$fixtures_before") <(printf '%s\n' "$fixtures_after")
+  printf '%s\n' "$leaked_fixtures"
   failed=1
 else
-  summary+="  ✓ fixture-leak: none ($before_count before, $after_count after)"$'\n'
+  summary+="  ✓ fixture-leak: none"$'\n'
 fi
 
 echo "$summary"
