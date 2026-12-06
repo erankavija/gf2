@@ -94,7 +94,16 @@ pub fn xor_table_rows_scalar(
             let row = (group << bits) | table_index(pattern, group * bits, bits);
             *slot = &tables[row * suffix..][..suffix];
         }
-        xor_sources_scalar(dst, &sources[..groups]);
+        match groups {
+            1 => fused::<1>(dst, &sources),
+            2 => fused::<2>(dst, &sources),
+            3 => fused::<3>(dst, &sources),
+            4 => fused::<4>(dst, &sources),
+            5 => fused::<5>(dst, &sources),
+            6 => fused::<6>(dst, &sources),
+            7 => fused::<7>(dst, &sources),
+            _ => fused::<8>(dst, &sources),
+        }
     }
 }
 
@@ -103,28 +112,10 @@ pub(crate) fn table_index(pattern: u64, from: usize, bits: usize) -> usize {
     (pattern >> from & (u64::MAX >> (64 - bits))) as usize
 }
 
-/// Portable [`crate::LogicalFns::xor_sources_fn`]: `dst[i] ^= s₀[i] ^ s₁[i] ^ …`
-/// over the shortest of `dst` and the sources, with one load and store of
-/// `dst` per eight sources.
-pub fn xor_sources_scalar(dst: &mut [u64], sources: &[&[u64]]) {
-    fn fused<const N: usize>(dst: &mut [u64], sources: &[&[u64]]) {
-        let sources: [&[u64]; N] = core::array::from_fn(|k| &sources[k][..dst.len()]);
-        for (i, word) in dst.iter_mut().enumerate() {
-            *word = sources.iter().fold(*word, |acc, source| acc ^ source[i]);
-        }
-    }
-    let len = sources.iter().fold(dst.len(), |len, s| len.min(s.len()));
-    let dst = &mut dst[..len];
-    for chunk in sources.chunks(8) {
-        match chunk.len() {
-            1 => fused::<1>(dst, chunk),
-            2 => fused::<2>(dst, chunk),
-            3 => fused::<3>(dst, chunk),
-            4 => fused::<4>(dst, chunk),
-            5 => fused::<5>(dst, chunk),
-            6 => fused::<6>(dst, chunk),
-            7 => fused::<7>(dst, chunk),
-            _ => fused::<8>(dst, chunk),
-        }
+#[inline(always)]
+fn fused<const N: usize>(dst: &mut [u64], sources: &[&[u64]; 8]) {
+    let sources: [&[u64]; N] = core::array::from_fn(|k| &sources[k][..dst.len()]);
+    for (i, word) in dst.iter_mut().enumerate() {
+        *word = sources.iter().fold(*word, |acc, source| acc ^ source[i]);
     }
 }

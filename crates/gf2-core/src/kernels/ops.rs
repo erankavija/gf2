@@ -44,16 +44,35 @@ pub fn resolve_xor_inplace(word_len: usize) -> XorInplaceFn {
 /// with one load and store of `dst` per eight sources.
 pub type XorSourcesFn = fn(&mut [u64], &[&[u64]]);
 
+fn scalar_xor_sources(dst: &mut [u64], sources: &[&[u64]]) {
+    fn fused<const N: usize>(dst: &mut [u64], sources: &[&[u64]]) {
+        let sources: [&[u64]; N] = core::array::from_fn(|k| &sources[k][..dst.len()]);
+        for (i, word) in dst.iter_mut().enumerate() {
+            *word = sources.iter().fold(*word, |acc, source| acc ^ source[i]);
+        }
+    }
+    let len = sources.iter().fold(dst.len(), |len, s| len.min(s.len()));
+    let dst = &mut dst[..len];
+    for chunk in sources.chunks(8) {
+        match chunk.len() {
+            1 => fused::<1>(dst, chunk),
+            2 => fused::<2>(dst, chunk),
+            3 => fused::<3>(dst, chunk),
+            4 => fused::<4>(dst, chunk),
+            5 => fused::<5>(dst, chunk),
+            6 => fused::<6>(dst, chunk),
+            7 => fused::<7>(dst, chunk),
+            _ => fused::<8>(dst, chunk),
+        }
+    }
+}
+
 /// Returns the multi-source XOR for `word_len`-word rows: the detected SIMD
 /// `LogicalFns::xor_sources_fn` under the backend selection of
 /// [`resolve_xor_inplace`], otherwise the scalar loop.
 #[inline]
 pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
-    resolve(
-        word_len,
-        |fns| fns.xor_sources_fn,
-        gf2_kernels_simd::xor_sources_scalar,
-    )
+    resolve(word_len, |fns| fns.xor_sources_fn, scalar_xor_sources)
 }
 
 /// Returns the [`gf2_kernels_simd::XorTableRowsFn`] for `word_len`-word rows
