@@ -100,107 +100,46 @@ fn hand_built_code() -> SpBitMatrixDual {
     SpBitMatrixDual::from_coo(2, 5, &[(0, 0), (0, 2), (1, 1), (1, 2), (1, 3)])
 }
 
-// The third-line complete fingerprint recorded by the v1 writer for
-// hand_built_code(). The partial filename hash is independent of it.
-const LEGACY_HAND_BUILT_FINGERPRINT: &str = "28f444b04f3ba23d";
-
-fn write_v1_pair(dir: &Path, partial_hash: &str, fingerprint: Option<&str>) {
-    let stem = dir.join(format!("n5_k3_h{partial_hash}"));
-    let matrices = RuEncodingMatrices::preprocess(&hand_built_code()).unwrap();
-    matrices
-        .parity_part()
-        .save_to_file(stem.with_extension("gf2"))
-        .unwrap();
-    let line = |columns: &[usize]| {
-        columns
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let mut columns = format!(
-        "{}\n{}\n",
-        line(matrices.systematic_cols()),
-        line(matrices.parity_cols())
-    );
-    if let Some(fingerprint) = fingerprint {
-        columns.push_str(fingerprint);
-        columns.push('\n');
-    }
-    std::fs::write(stem.with_extension("cols"), columns).unwrap();
-}
-
+/// Independently built matching matrices share one persisted entry, and a
+/// different matrix of equal size has its own.
 #[test]
-fn complete_legacy_identity_migrates_to_the_current_cache() {
-    let legacy = scratch("gf2-ldpc-v1");
-    write_v1_pair(legacy.path(), "42", Some(LEGACY_HAND_BUILT_FINGERPRINT));
-    let cache = EncodingCache::from_directory(legacy.path()).unwrap();
-
-    let h = hand_built_code();
-    let key = key_of(&h);
-    let migrated = cache
-        .get(&key)
-        .expect("the complete legacy identity matches");
-    let fresh = RuEncodingMatrices::preprocess(&h).unwrap();
-    let message = BitVec::ones(fresh.k());
-    assert_eq!(migrated.encode(&message), fresh.encode(&message));
-
+fn matching_matrices_share_a_persisted_entry_and_equal_sizes_stay_independent() {
+    let dir = scratch("gf2-ldpc-cache-io");
     let other = SpBitMatrixDual::from_coo(2, 5, &[(0, 0), (0, 2), (1, 1), (1, 2), (1, 4)]);
-    assert!(
-        cache.get(&key_of(&other)).is_none(),
-        "same size, different parity checks"
-    );
+    let cache = EncodingCache::new();
+    cache.get_or_compute(&hand_built_code()).unwrap();
+    cache.save_to_directory(dir.path()).unwrap();
 
-    let current = scratch("gf2-ldpc-v2");
-    cache.save_to_directory(current.path()).unwrap();
-    let files = key.entry_files(current.path());
-    assert!(files
-        .parity
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .starts_with("v2_"));
-    assert_entry_files(current.path(), &cache, std::slice::from_ref(&key));
-    let reloaded = EncodingCache::from_directory(current.path()).unwrap();
-    assert_eq!(
-        reloaded.get(&key).unwrap().encode(&message),
-        fresh.encode(&message)
+    let reloaded = EncodingCache::from_directory(dir.path()).unwrap();
+    let first = reloaded.get(&key_of(&hand_built_code())).expect("hit");
+    let second = reloaded.get(&key_of(&hand_built_code())).expect("hit");
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert!(reloaded.get(&key_of(&other)).is_none());
+
+    reloaded.get_or_compute(&other).unwrap();
+    assert_eq!(reloaded.stats().entries, 2);
+    reloaded.save_to_directory(dir.path()).unwrap();
+    let both = EncodingCache::from_directory(dir.path()).unwrap();
+    let (a, b) = (
+        both.get(&key_of(&hand_built_code())).unwrap(),
+        both.get(&key_of(&other)).unwrap(),
     );
+    assert!(!std::sync::Arc::ptr_eq(&a, &b));
 }
 
 #[test]
-fn legacy_entry_without_a_complete_identity_is_a_miss() {
-    for fingerprint in [None, Some("unparseable")] {
-        let legacy = scratch("gf2-ldpc-v1");
-        write_v1_pair(legacy.path(), "42", fingerprint);
-        let cache = EncodingCache::from_directory(legacy.path()).unwrap();
-        assert!(cache.get(&key_of(&hand_built_code())).is_none());
-        assert_eq!(cache.stats().entries, 0);
-    }
-}
-
-#[test]
-fn duplicate_legacy_candidates_are_a_miss_until_a_current_entry_exists() {
-    let legacy = scratch("gf2-ldpc-v1");
-    for partial_hash in ["42", "43"] {
-        write_v1_pair(
-            legacy.path(),
-            partial_hash,
-            Some(LEGACY_HAND_BUILT_FINGERPRINT),
-        );
-    }
+fn unversioned_entries_are_misses() {
+    let dir = scratch("gf2-ldpc-cache-io");
     let h = hand_built_code();
     let key = key_of(&h);
-    let cache = EncodingCache::from_directory(legacy.path()).unwrap();
-    assert!(cache.get(&key).is_none());
-    assert_eq!(cache.stats().entries, 0);
-
+    let cache = EncodingCache::new();
     cache.get_or_compute(&h).unwrap();
-    cache.save_to_directory(legacy.path()).unwrap();
-    let reloaded = EncodingCache::from_directory(legacy.path()).unwrap();
-    assert!(reloaded.get(&key).is_some());
-    assert_eq!(reloaded.stats().entries, 1);
+    cache.save_to_directory(dir.path()).unwrap();
+    let files = key.entry_files(dir.path());
+    std::fs::rename(&files.parity, dir.path().join("n5_k3_h42.gf2")).unwrap();
+    std::fs::rename(&files.columns, dir.path().join("n5_k3_h42.cols")).unwrap();
+    let reloaded = EncodingCache::from_directory(dir.path()).unwrap();
+    assert_eq!(reloaded.stats().entries, 0);
 }
 
 #[test]

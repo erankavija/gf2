@@ -12,7 +12,7 @@ pub use richardson_urbanke::{PreprocessError, RuEncodeWorkspace, RuEncodingMatri
 use gf2_core::sparse::SpBitMatrixDual;
 
 /// Fingerprints the dimensions and every row's columns in O(m + nnz).
-/// This is the complete identity recorded by the v1 cache writer.
+/// This is the complete identity keying the encoding cache.
 pub(crate) fn parity_check_fingerprint(h: &SpBitMatrixDual) -> crate::CodeFingerprint {
     let mut fingerprint = crate::CodeFingerprint::new();
     fingerprint.mix(h.cols() as u64);
