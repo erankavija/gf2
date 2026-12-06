@@ -126,14 +126,22 @@ impl Cell<'_> {
                     dump([*rank as u64]);
                 },
             ),
-            Operation::Ref | Operation::RrefWithTransform => self.measure(
+            // NTL's `gauss` returns the echelon form and rank without a transform.
+            Operation::Ref => self.measure(
                 label,
-                || {
-                    Some(match self.operation {
-                        Operation::Ref => matrix.row_echelon(),
-                        _ => matrix.rref_with_transform(),
-                    })
+                || Some(matrix.echelon_form()),
+                |(echelon, rank)| {
+                    let zero = matrix.get(0, 0).zero_like();
+                    let nonzero = (0..echelon.rows())
+                        .filter(|&row| echelon.row(row).iter().any(|value| *value != zero))
+                        .count();
+                    assert_eq!(nonzero, *rank, "echelon rows differ from the rank");
+                    dump_matrix(echelon, residue);
                 },
+            ),
+            Operation::RrefWithTransform => self.measure(
+                label,
+                || Some(matrix.rref_with_transform()),
                 |(transform, echelon)| {
                     assert!(
                         gemm(transform, &matrix) == *echelon,
