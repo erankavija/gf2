@@ -92,6 +92,21 @@ Position within an epic/story is encoded in dependency edges and labels, not in 
 
 ---
 
+## Issue Documents
+
+An issue's documents (plan, breakdown manifest, design notes, handoffs, findings) live
+in its document directory, `.jit/docs/<short-id>-<slug>/`, which `jit doc dir <id>`
+prints. Every file there belongs to the issue, so a filename names only the document,
+never the issue. Create every issue with a slug (`--slug`, or a batch
+entry's `slug`): a short lowercase kebab-case name for its subject, fixed for the
+issue's lifetime. `jit doc add` links only documents outside that directory.
+
+Permanent documentation lives in the code repository: `README.md`, crate-level rustdoc,
+and `docs/`, where each page other than `docs/index.md` sits in exactly one of
+`tutorials/`, `how-to/`, `concepts/` or `reference/`.
+
+---
+
 ## Strategic Labels
 
 For `epic:*`, `story:*`, `milestone:*`, and other strategic-grouping namespaces, use a
