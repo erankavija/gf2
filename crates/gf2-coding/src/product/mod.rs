@@ -320,8 +320,8 @@ impl<C: ProductComponent> ProductCode<C> {
     ///
     /// # Complexity
     ///
-    /// k row encodings plus n column encodings of the component code, and
-    /// O(n^2) bit copies.
+    /// k row encodings plus n column encodings of the component code, two
+    /// packed transposes, and O(n^2 / 64) word copies.
     pub fn encode_product(&self, message: &BitVec) -> BitVec {
         self.encode(message).expect("product code encoding failed")
     }
@@ -404,11 +404,9 @@ impl<C: ProductComponent> ProductCode<C> {
         let n = self.comp_n;
         assert_eq!(matrix.rows(), n);
         assert_eq!(matrix.cols(), n);
-        let mut result = BitVec::with_capacity(n * n);
+        let mut result = BitVec::zeros(n * n);
         for i in 0..n {
-            for j in 0..n {
-                result.push_bit(matrix.get(i, j));
-            }
+            result.write_bits(i * n, matrix.row_words(i), n);
         }
         result
     }
@@ -447,19 +445,20 @@ impl<C: ProductComponent> CanonicalBlockEncoder for ProductCode<C> {
         for row in 0..k {
             input.copy_bits(0, message, row * k, k);
             self.component.encode_into(&input, &mut output)?;
-            for col in 0..n {
-                row_encoded.set(row, col, output.get(col));
-            }
+            row_encoded
+                .row_words_mut(row)
+                .copy_from_slice(output.words());
         }
+
+        // Row j of each transpose is column j of the row-major matrix.
+        let columns = row_encoded.transpose();
+        let mut encoded = BitMatrix::zeros(n, n);
         for col in 0..n {
-            for row in 0..k {
-                input.set(row, row_encoded.get(row, col));
-            }
+            input.write_bits(0, columns.row_words(col), k);
             self.component.encode_into(&input, &mut output)?;
-            for row in 0..n {
-                codeword.set(row * n + col, output.get(row));
-            }
+            encoded.row_words_mut(col).copy_from_slice(output.words());
         }
+        *codeword = self.matrix_to_flat(&encoded.transpose());
         Ok(())
     }
 }
@@ -1265,6 +1264,56 @@ mod tests {
         let product = ProductCode::new(component);
         let flat = BitVec::zeros(100);
         product.flat_to_matrix(&flat);
+    }
+
+    /// The packed writers agree word for word with a bit-serial oracle on the
+    /// fixture components and on CRC components whose rows are 1, 2, 63 and
+    /// 64 bits wide, so rows and columns start on and across word joins.
+    #[test]
+    fn encode_product_and_matrix_to_flat_match_bit_serial_writer() {
+        fn check<C: ProductComponent>(product: &ProductCode<C>) {
+            let (k, n) = (product.comp_k, product.comp_n);
+            let messages = [
+                BitVec::zeros(k * k),
+                BitVec::ones(k * k),
+                BitVec::from_bools(&(0..k * k).map(|i| i % 2 == 1).collect::<Vec<_>>()),
+                BitVec::random_seeded(k * k, 0x44a5_591b),
+            ];
+            for message in &messages {
+                let mut rows = BitMatrix::zeros(k, n);
+                for i in 0..k {
+                    let row: Vec<bool> = (0..k).map(|j| message.get(i * k + j)).collect();
+                    let row = BitVec::from_bools(&row);
+                    let codeword = product.component.encode(&row).unwrap();
+                    (0..n).for_each(|j| rows.set(i, j, codeword.get(j)));
+                }
+                let mut matrix = BitMatrix::zeros(n, n);
+                for j in 0..n {
+                    let column: Vec<bool> = (0..k).map(|i| rows.get(i, j)).collect();
+                    let column = BitVec::from_bools(&column);
+                    let codeword = product.component.encode(&column).unwrap();
+                    (0..n).for_each(|i| matrix.set(i, j, codeword.get(i)));
+                }
+                let expected: Vec<bool> = (0..n * n).map(|i| matrix.get(i / n, i % n)).collect();
+                let expected = BitVec::from_bools(&expected);
+                let flat = product.encode_product(message);
+                assert_eq!(flat.len(), n * n);
+                assert_eq!(flat.words(), expected.words(), "n = {n}, k = {k}");
+                assert_eq!(product.matrix_to_flat(&matrix).words(), expected.words());
+            }
+            let flat = product.matrix_to_flat(&BitMatrix::ones(n, n));
+            assert_eq!(flat.words(), BitVec::ones(n * n).words(), "n = {n}");
+        }
+
+        check(&ProductCode::new(ExtendedBchComponent::ebch_16_11()));
+        check(&ProductCode::new(ExtendedBchComponent::ebch_16_7()));
+        check(&ProductCode::new(ExtendedBchComponent::ebch_32_26()));
+        check(&ProductCode::new(ExtendedBchComponent::ebch_64_57()));
+        check(&ProductCode::new(CrcCode::crc_25_15()));
+        check(&ProductCode::new(crate::drm::DrmCode::drm_32_21()));
+        for n in [1, 2, 63, 64] {
+            check(&ProductCode::new(CrcCode::new(n, n - 1, 0b11)));
+        }
     }
 
     #[test]
