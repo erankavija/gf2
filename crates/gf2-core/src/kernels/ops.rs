@@ -2,6 +2,20 @@
 //! [`select_backend_for_size`](crate::kernels::select_backend_for_size).
 //! Byte XOR shares the dispatch of [`Gf2mField::gf256_axpy`](crate::gf2m::Gf2mField::gf256_axpy).
 
+/// The kernel-bundle entry `simd` picks when the backend selection for
+/// `word_len` words is SIMD and the bundle is detected, otherwise `scalar`.
+#[inline]
+#[cfg_attr(not(feature = "simd"), allow(unused_variables))]
+fn resolve<F>(word_len: usize, simd: fn(&gf2_kernels_simd::LogicalFns) -> F, scalar: F) -> F {
+    match crate::kernels::backend::select_backend_for_size(word_len) {
+        #[cfg(feature = "simd")]
+        crate::kernels::backend::SelectedBackend::Simd => {
+            crate::simd::maybe_simd().map(simd).unwrap_or(scalar)
+        }
+        crate::kernels::backend::SelectedBackend::Scalar => scalar,
+    }
+}
+
 /// In-place XOR resolved by [`resolve_xor_inplace`] for one word width, so a
 /// loop over rows of that width selects the backend once.
 pub type XorInplaceFn = fn(&mut [u64], &[u64]);
@@ -22,15 +36,7 @@ fn scalar_xor_inplace(dst: &mut [u64], src: &[u64]) {
 /// the kernel bundle is available, otherwise the scalar backend's.
 #[inline]
 pub fn resolve_xor_inplace(word_len: usize) -> XorInplaceFn {
-    use crate::kernels::backend::select_backend_for_size;
-
-    match select_backend_for_size(word_len) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => crate::simd::maybe_simd()
-            .map(|backend| backend.xor_fn)
-            .unwrap_or(scalar_xor_inplace),
-        crate::kernels::backend::SelectedBackend::Scalar => scalar_xor_inplace,
-    }
+    resolve(word_len, |fns| fns.xor_fn, scalar_xor_inplace)
 }
 
 /// Multi-source XOR resolved by [`resolve_xor_sources`]:
@@ -43,31 +49,22 @@ pub type XorSourcesFn = fn(&mut [u64], &[&[u64]]);
 /// [`resolve_xor_inplace`], otherwise the scalar loop.
 #[inline]
 pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
-    use crate::kernels::backend::select_backend_for_size;
-
-    match select_backend_for_size(word_len) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => crate::simd::maybe_simd()
-            .map(|backend| backend.xor_sources_fn)
-            .unwrap_or(gf2_kernels_simd::xor_sources_scalar),
-        crate::kernels::backend::SelectedBackend::Scalar => gf2_kernels_simd::xor_sources_scalar,
-    }
+    resolve(
+        word_len,
+        |fns| fns.xor_sources_fn,
+        gf2_kernels_simd::xor_sources_scalar,
+    )
 }
 
 /// Returns the [`gf2_kernels_simd::XorTableRowsFn`] for `word_len`-word rows
 /// under the backend selection of [`resolve_xor_inplace`].
 #[inline]
 pub fn resolve_xor_table_rows(word_len: usize) -> gf2_kernels_simd::XorTableRowsFn {
-    use crate::kernels::backend::select_backend_for_size;
-    use gf2_kernels_simd::xor_table_rows_scalar;
-
-    match select_backend_for_size(word_len) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => crate::simd::maybe_simd()
-            .map(|backend| backend.xor_table_rows_fn)
-            .unwrap_or(xor_table_rows_scalar),
-        crate::kernels::backend::SelectedBackend::Scalar => xor_table_rows_scalar,
-    }
+    resolve(
+        word_len,
+        |fns| fns.xor_table_rows_fn,
+        gf2_kernels_simd::xor_table_rows_scalar,
+    )
 }
 
 /// Performs bitwise XOR: dst\[i\] ^= src\[i\] for all i.
@@ -253,15 +250,7 @@ fn scalar_and_popcount(lhs: &[u64], rhs: &[u64]) -> u64 {
 /// the kernel bundle is available, otherwise the scalar backend's count.
 #[inline]
 pub fn resolve_popcount(word_len: usize) -> PopcountFn {
-    use crate::kernels::backend::select_backend_for_size;
-
-    match select_backend_for_size(word_len) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => crate::simd::maybe_simd()
-            .map(|backend| backend.popcnt_fn)
-            .unwrap_or(scalar_popcount),
-        crate::kernels::backend::SelectedBackend::Scalar => scalar_popcount,
-    }
+    resolve(word_len, |fns| fns.popcnt_fn, scalar_popcount)
 }
 
 /// Returns the count of `lhs & rhs` for `word_len` words, computed without
@@ -270,15 +259,7 @@ pub fn resolve_popcount(word_len: usize) -> PopcountFn {
 /// count. The count covers the shorter of the two slices.
 #[inline]
 pub fn resolve_and_popcount(word_len: usize) -> AndPopcountFn {
-    use crate::kernels::backend::select_backend_for_size;
-
-    match select_backend_for_size(word_len) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => crate::simd::maybe_simd()
-            .map(|backend| backend.and_popcnt_fn)
-            .unwrap_or(scalar_and_popcount),
-        crate::kernels::backend::SelectedBackend::Scalar => scalar_and_popcount,
-    }
+    resolve(word_len, |fns| fns.and_popcnt_fn, scalar_and_popcount)
 }
 
 /// Counts the number of set bits across all words.
