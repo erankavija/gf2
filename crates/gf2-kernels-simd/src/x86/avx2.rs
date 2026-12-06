@@ -108,7 +108,8 @@ unsafe fn xor_sources_raw<const N: usize>(dst_ptr: *mut u64, src: [*const u64; N
 /// # Safety
 ///
 /// The host supports AVX2, `N` is in `1..=8`, and `checked_suffix` returned
-/// `suffix` for these arguments.
+/// `suffix` for these arguments with `groups = N`, so `tables` holds `N` full
+/// tables of `2^bits` rows of `suffix` words.
 #[target_feature(enable = "avx2")]
 unsafe fn avx2_xor_table_rows<const N: usize>(
     rows: &mut [u64],
