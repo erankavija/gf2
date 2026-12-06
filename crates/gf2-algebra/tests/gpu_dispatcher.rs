@@ -23,12 +23,12 @@ const N: usize = 24;
 const M: usize = 1_000;
 const SEED: u64 = 0xDEAD_BEEF_u64;
 /// Matrices of the n = 24 batch compared with a CPU permanent for F_5 and F_7.
-/// The device still computes all `M`. The F_5 and F_7 scalar CPU permanents
-/// cost orders more than packed F_3, so the full-batch reference exceeds the
-/// 600 s slow-tier budget (`@/issue/370f0d33`). F_5 and F_7 dispatchers keep
-/// full-batch execution and length checks at n = 24 and CPU-checked values for
-/// the first `M_CPU_REF` matrices; the n = 16 smoke tests cover `M_SMOKE`
-/// values each. F_3 compares all `M`.
+/// The device computes all `M`; the F_5 and F_7 scalar CPU permanents at n = 24
+/// cost about a second each, so `M` of them alone exceed the 600 s slow-tier
+/// budget (`@/issue/370f0d33`). Kept coverage at n = 24: full-batch device
+/// execution and length checks, plus CPU-checked values for the first
+/// `M_CPU_REF` matrices. The n = 16 smoke tests CPU-check `M_SMOKE` values each.
+/// F_3 compares all `M`.
 #[cfg(any(feature = "f5", feature = "f7"))]
 const M_CPU_REF: usize = 8;
 
