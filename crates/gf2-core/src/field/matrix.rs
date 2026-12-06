@@ -5418,19 +5418,10 @@ pub(crate) mod tests {
         );
         #[cfg(feature = "simd")]
         {
-            use crate::gfp::simd_ops::{prime_gemm_select, PrimeGemmRoute};
-            let route = prime_gemm_select::<P>(m, k, n);
-            let cascade = route.is_f32_cascade()
-                || route == PrimeGemmRoute::F64Cascade
-                || (route == PrimeGemmRoute::ByteLaneBaseline
-                    && (P < 251
-                        || (P == 251
-                            && m >= 2 * gf2_kernels_simd::fp_small_f32::M_R
-                            && n >= gf2_kernels_simd::fp_small_f32::N_R)));
             let available = crate::simd::maybe_fp_small_f32().is_some();
             assert_eq!(
                 used,
-                available && cascade && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+                available && crate::gfp::simd_ops::schur_route_admits::<P>(m, k, n)
             );
         }
         #[cfg(not(feature = "simd"))]

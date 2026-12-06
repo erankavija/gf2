@@ -861,6 +861,26 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
     }
 }
 
+/// Whether the fused Schur update takes an `m × k` by `k × n` update,
+/// before kernel detection. A byte-lane Schur update can consume row-major
+/// B even when ordinary GEMM prefers its integer dot, and one full column
+/// tile qualifies once two complete row tiles reuse the packed right panel.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(crate) fn schur_route_admits<const P: u64>(m: usize, k: usize, n: usize) -> bool {
+    use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
+    use gf2_kernels_simd::fp_small_f32::{M_R, N_R};
+
+    let min_cols = if m >= 2 * M_R {
+        F32_MIN_COLS.min(N_R)
+    } else {
+        F32_MIN_COLS
+    };
+    let route = prime_gemm_select_with_f32_width::<P>(m, k, n, min_cols);
+    let byte_lane = P < 251 && route == PrimeGemmRoute::ByteLaneBaseline;
+    (byte_lane || route.is_f32_cascade() || route == PrimeGemmRoute::F64Cascade)
+        && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+}
+
 /// Pack the two factors directly into the register kernel's k-major panels.
 /// Multiplying the raw right word by `−R⁻¹` makes every product a negated
 /// Montgomery residue, so the final sum can include the raw destination.
@@ -874,26 +894,13 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     out: &mut crate::field::matrix::MatViewMut<'_, Fp<P>>,
     scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
-    use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
     use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
 
     if !fp_small_enabled::<P>() && !fp_medium_eligible::<P>() {
         return false;
     }
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
-    // A byte-lane Schur update can consume row-major B even when ordinary
-    // GEMM prefers its integer dot. GF(251) has an explicit route selector.
-    let min_cols = if m >= 2 * M_R {
-        F32_MIN_COLS.min(N_R)
-    } else {
-        F32_MIN_COLS
-    };
-    let route = prime_gemm_select_with_f32_width::<P>(m, k, n, min_cols);
-    let byte_lane = P < 251 && route == PrimeGemmRoute::ByteLaneBaseline;
-    if !(byte_lane || route.is_f32_cascade() || route == PrimeGemmRoute::F64Cascade) {
-        return false;
-    }
-    if gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm {
+    if !schur_route_admits::<P>(m, k, n) {
         return false;
     }
     let Some(kernel) = crate::simd::maybe_fp_small_f32() else {
