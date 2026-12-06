@@ -9,7 +9,9 @@
 #![cfg(any(test, feature = "test-support"))]
 
 use crate::bch::dvb_t2::{DvbBchParams, FrameSize};
-use crate::bch::encode::{BchEncodeWorkspace, EncodeRegisters, SystematicKernel, SystematicLayout};
+use crate::bch::encode::{
+    BchEncodeWorkspace, EncodeRegisters, SystematicKernel, SystematicLayout, SystematicPlan,
+};
 use crate::bch::matrix::{CachedMatrices, MatrixFill};
 use crate::bch::spec::{
     BchCode, BchLength, BinaryBchCode, DenseBchCode, DesignedDistance, RootExponent, RootSelection,
@@ -55,21 +57,11 @@ pub fn encode_workspace_shape<W>(workspace: &BchEncodeWorkspace<W>) -> Vec<(usiz
     encode_register_shape(workspace.registers())
 }
 
-/// The accumulator count and the run length in message blocks the
-/// carry-less-multiply fold of `workspace` was prepared with, or `None`
-/// before the fold is prepared.
-pub fn encode_fold_run(workspace: &BchEncodeWorkspace<u64>) -> Option<(usize, usize)> {
-    crate::bch::encode::fold_run_shape(workspace.registers())
-}
-
-/// [`encode_register_shape`] for the scratch registers the calling thread
-/// holds for the register word type `W`, or `None` before this thread has
-/// encoded in that word type.
-///
-/// These are the only buffers an entry point that owns no workspace can
-/// allocate.
-pub fn encode_scratch_shape<W: 'static>() -> Option<Vec<(usize, usize, usize)>> {
-    crate::bch::encode::encode_scratch_shape::<W>()
+/// The accumulator count and the run length in message blocks of the
+/// carry-less-multiply fold `plan`'s code prepares, or `None` for a code
+/// without parity.
+pub fn encode_fold_run(plan: &SystematicPlan<'_, Fp<2>>) -> Option<(usize, usize)> {
+    crate::bch::encode::prepared_fold_run(plan)
 }
 
 /// Writes `code`'s generator matrix by encoding the $k$ message basis

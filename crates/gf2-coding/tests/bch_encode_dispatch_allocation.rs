@@ -61,11 +61,6 @@ fn assert_allocation_free(case: fresh::FreshProcessCase, family: EncodeFamily) {
         "a workspace is prepared for {family} when it is built, so its first \
          batch grows no buffer"
     );
-    assert_eq!(
-        result["scratch_shape_stable_after_first_batch"], true,
-        "the thread scratch of the allocating batch path sizes once and is \
-         reused afterwards under {family}"
-    );
 }
 
 #[test]

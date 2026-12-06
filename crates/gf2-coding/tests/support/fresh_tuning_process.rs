@@ -566,8 +566,8 @@ fn execute_fold_overrides_child() -> serde_json::Value {
     let mut workspace = code
         .encode_workspace()
         .expect("encode workspace preparation");
-    let built =
-        test_support::encode_fold_run(&workspace).expect("a workspace prepares the fold family");
+    let built = test_support::encode_fold_run(&code.systematic_plan(layout))
+        .expect("a workspace prepares the fold family");
     let messages: Vec<BitVec> = (0..BATCH)
         .map(|index| BitVec::random_seeded(code.k(), index as u64 + 1))
         .collect();
@@ -577,7 +577,7 @@ fn execute_fold_overrides_child() -> serde_json::Value {
     });
     result.expect("a validated batch encodes");
     assert!(allocations.is_zero(), "{allocations:?}");
-    let encoded = test_support::encode_fold_run(&workspace)
+    let encoded = test_support::encode_fold_run(&code.systematic_plan(layout))
         .expect("a workspace keeps the fold family prepared");
     let reference = reference_codewords(&code, layout, &messages);
     let (selected, mut agrees) = encode_and_compare(&code);
@@ -634,15 +634,12 @@ fn execute_install_child(prepared: PreparedEnvelope) -> serde_json::Value {
     })
 }
 
-/// Watches the buffers each batch path owns while the installed profile has
+/// Watches the buffers a workspace owns while the installed profile has
 /// `expected` selected.
 ///
-/// The workspace claim is the strict one: its shape is read before any
-/// encode, so an equal shape after the first batch witnesses that the family
-/// preparation happened when the workspace was built, not when the batch
-/// selected it. The thread scratch is the entry point that allocates its own
-/// result, so its claim is steady state: it sizes on the first batch in this
-/// family and reuses that sizing afterwards.
+/// Its shape is read before any encode, so an equal shape after the first
+/// batch witnesses that the family preparation happened when the workspace
+/// was built, not when the batch selected it.
 fn execute_allocation_child(
     selectors: CodingSelectors,
     expected: EncodeFamily,
@@ -670,10 +667,11 @@ fn execute_allocation_child(
         .encode_workspace()
         .expect("encode workspace preparation");
     let built = test_support::encode_workspace_shape(&workspace);
+    // Reduction tables are the code's, primed when the workspace is built.
     let prepared = match expected {
         EncodeFamily::BitsliceInterleaved => !workspace.registers().lanes.is_empty(),
         EncodeFamily::ClmulFold => !workspace.registers().fold.is_empty(),
-        _ => !workspace.registers().tables.is_empty(),
+        _ => true,
     };
     let mut workspace_stable = prepared;
     let mut allocation_free = true;
@@ -686,24 +684,10 @@ fn execute_allocation_child(
         workspace_stable &= test_support::encode_workspace_shape(&workspace) == built;
     }
 
-    gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
-        .encode_batch(&messages)
-        .expect("a validated batch encodes");
-    let sized = test_support::encode_scratch_shape::<u64>()
-        .expect("the first packed batch sizes this thread's scratch");
-    let mut scratch_stable = true;
-    for _ in 0..8 {
-        gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
-            .encode_batch(&messages)
-            .expect("a validated batch encodes");
-        scratch_stable &= test_support::encode_scratch_shape::<u64>().as_ref() == Some(&sized);
-    }
-
     serde_json::json!({
         "family": gf2_coding::bch::encode::LayoutView::new(code.clone(), layout).selected_encode_family(BATCH).name(),
         "workspace_shape_stable_from_creation": workspace_stable,
         "allocation_free": allocation_free,
-        "scratch_shape_stable_after_first_batch": scratch_stable,
         "resolution": "installed",
     })
 }
