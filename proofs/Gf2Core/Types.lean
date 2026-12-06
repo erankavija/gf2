@@ -74,7 +74,7 @@ structure core.ops.arith.AddAssign (Self : Type _) (Rhs : Type _) where
   add_assign : Self → Rhs → Result Self
 
 /-- Trait declaration: [gf2_core::field::traits::FiniteField]
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 26:0-621:1
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 26:0-644:1
     Visibility: public -/
 structure field.traits.FiniteField (Self : Type _) (Self_Characteristic :
   Type _) (Self_Wide : Type _) where
@@ -120,7 +120,7 @@ structure field.traits.FiniteField (Self : Type _) (Self_Characteristic :
   theorem_4_operand_bound : Result Std.U128
 
 /-- Trait declaration: [gf2_core::field::traits::ConstField]
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 627:0-650:1
+    Source: 'crates/gf2-core/src/field/traits.rs', lines 650:0-673:1
     Visibility: public -/
 structure field.traits.ConstField (Self : Type _) (Self_Clause0_Characteristic
   : Type _) (Self_Clause0_Wide : Type _) where
