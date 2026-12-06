@@ -387,10 +387,10 @@ impl<C: ProductComponent> ProductCode<C> {
             n * n
         );
         let mut matrix = BitMatrix::zeros(n, n);
+        let mut row = BitVec::zeros(n);
         for i in 0..n {
-            for j in 0..n {
-                matrix.set(i, j, flat.get(i * n + j));
-            }
+            row.copy_bits(0, flat, i * n, n);
+            matrix.row_words_mut(i).copy_from_slice(row.words());
         }
         matrix
     }
