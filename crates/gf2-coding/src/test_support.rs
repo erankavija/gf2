@@ -122,15 +122,26 @@ where
     crate::bch::matrix::write_parity_check_by_encoding(code, out)
 }
 
-/// Holds every kernel-dispatched encoding family on the portable kernel
-/// bundle, or releases them back to runtime detection, and reports the
-/// previous setting.
+/// Holds every kernel-dispatched encoding family of `code`, and of every
+/// view or shortening built from it, on the portable kernel bundle when
+/// `forced`, or leaves them on runtime detection.
 ///
-/// One switch covers the whole bundle, so forcing it exercises the fallback
+/// The choice covers the whole bundle, so forcing it exercises the fallback
 /// arm of both [`crate::bch::encode::EncodeFamily::BitsliceInterleaved`] and
 /// [`crate::bch::encode::EncodeFamily::ClmulFold`] whatever the host detects.
-pub fn force_scalar_encode_kernels(forced: bool) -> bool {
-    crate::bch::encode::force_scalar_encode_kernels(forced)
+/// Each encode reads it from the code it runs on, so concurrent encodes of
+/// other codes keep their own bundle.
+pub fn force_scalar_encode_kernels<X, S, M>(
+    mut code: BchCode<X, S, M>,
+    forced: bool,
+) -> BchCode<X, S, M>
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    code.scalar_encode_kernels = forced;
+    code
 }
 
 /// Computes the BCH staging tile from chosen cache bytes and the active
@@ -152,7 +163,7 @@ pub fn bch_encode_tile_capacity(
     )
 }
 
-/// The name of the kernel bundle a batch encode would run now,
+/// The name of the kernel bundle runtime detection selects,
 /// `"avx2-pclmul"` or `"scalar"`.
 pub fn selected_encode_kernel() -> &'static str {
     crate::bch::encode::selected_encode_kernels()

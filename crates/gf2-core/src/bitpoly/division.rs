@@ -72,7 +72,7 @@ impl BitPoly {
             .collect();
         let padding = n * 64 - bits;
         if padding != 0 {
-            crate::residual_shift::shift_right(&mut words, 0, padding as u32);
+            crate::residual_shift::shift_right(&mut words, 0, padding as u32, false);
         }
         Self::from_words(words)
     }

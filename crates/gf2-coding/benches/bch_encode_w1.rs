@@ -20,7 +20,9 @@ use criterion::{
     black_box, criterion_group, BenchmarkGroup, BenchmarkId, Criterion, SamplingMode, Throughput,
 };
 use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, FrameSize};
-use gf2_coding::bch::encode::{max_parallel_batch_workers, EncodeFamily, SystematicKernel};
+use gf2_coding::bch::encode::{
+    max_parallel_batch_workers, EncodeFamily, LayoutView, SystematicKernel, SystematicLayout,
+};
 use gf2_coding::bch::matrix::MatrixFill;
 use gf2_coding::bch::spec::BchCode;
 use gf2_coding::test_support::{
@@ -28,7 +30,7 @@ use gf2_coding::test_support::{
     selected_encode_kernel, visit_bch_corpus, BchCorpusRow, BchCorpusVisitor, BCH_CORPUS_SEED,
 };
 use gf2_coding::traits::block::BlockCode;
-use gf2_coding::transform::ShortenedDerivation;
+use gf2_coding::transform::{Shortened, ShortenedDerivation};
 use gf2_coding::CodeRate;
 use gf2_core::field::extension::FieldExtension;
 use gf2_core::field::FieldVec;
@@ -144,7 +146,7 @@ fn encode_cells<C>(
     let (n, k) = (code.n(), code.k());
     let symbols = type_name::<C::Symbols>();
     let family = active_family();
-    let kernel = runs_kernel_bundle(family).then(selected_encode_kernel);
+    let kernel = runs_kernel_bundle(family).then(active_kernel);
     for &batch in &BATCHES {
         let messages = &messages[..batch];
         group.throughput(Throughput::Elements((batch * k) as u64));
@@ -209,7 +211,7 @@ fn parallel_cells<C>(
     }
     let (n, k) = (code.n(), code.k());
     let family = active_family();
-    let kernel = runs_kernel_bundle(family).then(selected_encode_kernel);
+    let kernel = runs_kernel_bundle(family).then(active_kernel);
     let workers = NonZeroUsize::new(PARALLEL_WORKERS).unwrap();
     let mut workspaces = code
         .encode_workspaces(workers)
@@ -266,6 +268,19 @@ fn parallel_cells<C>(
     }
 }
 
+/// Whether this process's codes encode on the portable kernel bundle.
+fn scalar_arm() -> bool {
+    std::env::var("GF2_W1_SCALAR").is_ok_and(|value| value == "true")
+}
+
+fn active_kernel() -> &'static str {
+    if scalar_arm() {
+        "scalar"
+    } else {
+        selected_encode_kernel()
+    }
+}
+
 fn active_family() -> EncodeFamily {
     EncodeFamily::from_name(&std::env::var("GF2_W1_FAMILY").expect("family process"))
         .expect("registered family")
@@ -276,7 +291,7 @@ fn binary_rows(c: &mut Criterion) {
     let mut agreement = Agreement::default();
     let largest = *BATCHES.last().expect("a batch ladder");
     for row in BINARY_ROWS {
-        let code = build(row);
+        let code = force_scalar_encode_kernels(build(row), scalar_arm());
         if !code.encode_family_available(active_family()) {
             continue;
         }
@@ -295,7 +310,15 @@ fn shortened_rows(c: &mut Criterion) {
     let largest = *BATCHES.last().expect("a batch ladder");
     configure(&mut group, true);
     for (row, frame) in [("T2S", FrameSize::Short), ("T2N", FrameSize::Normal)] {
-        let code = dvb_t2_bch_code(frame, CodeRate::Rate1_2).expect("the DVB-T2 rate-1/2 code");
+        let detected = dvb_t2_bch_code(frame, CodeRate::Rate1_2).expect("the DVB-T2 rate-1/2 code");
+        let code = Shortened::shorten_first(
+            LayoutView::new(
+                force_scalar_encode_kernels(detected.mother().code().clone(), scalar_arm()),
+                SystematicLayout::MessageParityDescending,
+            ),
+            detected.mother().k() - detected.k(),
+        )
+        .expect("the DVB-T2 shortening");
         let derivation = code.derivation();
         assert_eq!(derivation, ShortenedDerivation::SystematicRestriction);
         let k = code.k();
@@ -405,7 +428,6 @@ fn main() {
         return;
     }
     bch_family::install_family(active_family());
-    force_scalar_encode_kernels(std::env::var("GF2_W1_SCALAR").is_ok_and(|value| value == "true"));
     benches();
     Criterion::default().configure_from_args().final_summary();
 }

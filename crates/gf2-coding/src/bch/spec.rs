@@ -407,6 +407,10 @@ where
     defining_set: Box<[RootExponent]>,
     distance_bound: BchDistanceBound,
     correction_radius: usize,
+    /// Holds this code's encodes on the portable kernel bundle; set through
+    /// [`crate::test_support::force_scalar_encode_kernels`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) scalar_encode_kernels: bool,
     representation: PhantomData<fn() -> (S, M)>,
 }
 
@@ -1296,6 +1300,8 @@ where
         defining_set,
         distance_bound,
         correction_radius,
+        #[cfg(any(test, feature = "test-support"))]
+        scalar_encode_kernels: false,
         representation: PhantomData,
     })
 }

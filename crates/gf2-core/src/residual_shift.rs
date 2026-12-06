@@ -46,14 +46,19 @@ impl Funnel {
 
 /// The one selection point: both directions and the public reporter resolve
 /// the route here, so a report and an execution cannot disagree.
+/// `scalar_only` holds this call on the portable funnel. Kani cannot model the
+/// `cpuid` inline assembly behind processor-feature detection, so proofs check
+/// the portable funnel.
 #[inline]
-fn select() -> Funnel {
+fn select(scalar_only: bool) -> Funnel {
     #[cfg(feature = "simd")]
-    if kernel_route_enabled() {
+    if !scalar_only && !cfg!(kani) {
         if let Some(fns) = crate::simd::maybe_shift_funnel() {
             return Funnel::Bmi2(fns);
         }
     }
+    #[cfg(not(feature = "simd"))]
+    let _ = scalar_only;
     Funnel::Portable
 }
 
@@ -61,12 +66,11 @@ fn select() -> Funnel {
 ///
 /// [`ResidualShiftRoute::Bmi2Funnel`] needs all of: this crate's `simd` cargo
 /// feature, which is not one of its defaults; the `bmi2` processor feature,
-/// which `gf2_kernels_simd::shift_funnel::detect` tests once per process; and a
-/// clear force switch, which only `test` and `test-support` builds can set.
+/// which `gf2_kernels_simd::shift_funnel::detect` tests once per process.
 /// Anything else is [`ResidualShiftRoute::ScalarFunnel`].
 #[must_use]
 pub fn residual_shift_route() -> ResidualShiftRoute {
-    select().route()
+    select(false).route()
 }
 
 /// Runs the residual left-shift branch over `data`.
@@ -74,16 +78,17 @@ pub fn residual_shift_route() -> ResidualShiftRoute {
 /// Writes `data[word_shift ..]` as the left shift by
 /// `64 * word_shift + bit_shift` bits of the original contents and zeroes
 /// `data[.. word_shift]`. Bits shifted past the top word are lost; the caller
-/// owns the tail mask above its own bit length.
+/// owns the tail mask above its own bit length. `scalar_only` holds the call
+/// on [`ResidualShiftRoute::ScalarFunnel`].
 ///
 /// # Panics
 ///
 /// Panics unless `word_shift < data.len()` and `bit_shift` lies in `1..64`,
 /// which is what the public shifts' `k < len_bits` split and their
 /// word-aligned branch leave for this path.
-pub(crate) fn shift_left(data: &mut [u64], word_shift: usize, bit_shift: u32) {
+pub(crate) fn shift_left(data: &mut [u64], word_shift: usize, bit_shift: u32, scalar_only: bool) {
     assert_residual_arguments(data.len(), word_shift, bit_shift);
-    let funnel = select();
+    let funnel = select(scalar_only);
     record_route(funnel.route());
     match funnel {
         Funnel::Portable => portable_shift_left_funnel(data, word_shift, bit_shift),
@@ -104,9 +109,9 @@ pub(crate) fn shift_left(data: &mut [u64], word_shift: usize, bit_shift: u32) {
 /// # Panics
 ///
 /// As [`shift_left`].
-pub(crate) fn shift_right(data: &mut [u64], word_shift: usize, bit_shift: u32) {
+pub(crate) fn shift_right(data: &mut [u64], word_shift: usize, bit_shift: u32, scalar_only: bool) {
     assert_residual_arguments(data.len(), word_shift, bit_shift);
-    let funnel = select();
+    let funnel = select(scalar_only);
     record_route(funnel.route());
     match funnel {
         Funnel::Portable => portable_shift_right_funnel(data, word_shift, bit_shift),
@@ -185,45 +190,6 @@ pub fn reset_last_residual_shift_route() {
     LAST_ROUTE.with(|cell| cell.set(None));
 }
 
-#[cfg(any(test, feature = "test-support"))]
-static FORCE_SCALAR_RESIDUAL_SHIFT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Holds every residual shift on [`ResidualShiftRoute::ScalarFunnel`], or
-/// releases it back to [`residual_shift_route`], and reports the previous
-/// setting.
-///
-/// This keeps the fallback reachable under test and lets one build drive either
-/// route. The switch is process-wide, so a caller serialises its whole
-/// toggle-execute-observe-restore section, as
-/// `crates/gf2-core/tests/residual_shift_routes.rs` does. Without the `simd`
-/// cargo feature there is no other route and the setting changes nothing.
-#[cfg(any(test, feature = "test-support"))]
-pub fn force_scalar_residual_shift(forced: bool) -> bool {
-    FORCE_SCALAR_RESIDUAL_SHIFT.swap(forced, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Whether [`select`] is free to take the kernel route.
-#[cfg(all(feature = "simd", not(kani), any(test, feature = "test-support")))]
-#[inline]
-fn kernel_route_enabled() -> bool {
-    !FORCE_SCALAR_RESIDUAL_SHIFT.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(all(feature = "simd", not(kani), not(any(test, feature = "test-support"))))]
-#[inline(always)]
-fn kernel_route_enabled() -> bool {
-    true
-}
-
-/// Kani cannot model the `cpuid` inline assembly behind processor-feature
-/// detection, so proofs check the portable funnel.
-#[cfg(all(feature = "simd", kani))]
-#[inline(always)]
-fn kernel_route_enabled() -> bool {
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,7 +215,7 @@ mod tests {
 
     #[test]
     fn the_selected_route_agrees_with_the_portable_funnel() {
-        type Branch = fn(&mut [u64], usize, u32);
+        type Branch = fn(&mut [u64], usize, u32, bool);
         type Reference = fn(&[u64], usize, u32) -> Vec<u64>;
         let branches: [(&str, Branch, Reference); 2] = [
             ("left", shift_left, reference_left),
@@ -263,7 +229,7 @@ mod tests {
                 for (direction, branch, reference) in branches {
                     let expected = reference(&source, word_shift, bit_shift);
                     let mut actual = source.clone();
-                    branch(&mut actual, word_shift, bit_shift);
+                    branch(&mut actual, word_shift, bit_shift, false);
                     assert_eq!(
                         actual, expected,
                         "{direction}: word_shift {word_shift} bit_shift {bit_shift}"
@@ -278,13 +244,13 @@ mod tests {
         reset_last_residual_shift_route();
         assert_eq!(last_residual_shift_route(), None);
         let reported = residual_shift_route();
-        shift_left(&mut [1u64, 2, 3], 1, 5);
+        shift_left(&mut [1u64, 2, 3], 1, 5, false);
         assert_eq!(last_residual_shift_route(), Some(reported));
     }
 
     #[test]
     #[should_panic(expected = "bit_shift")]
     fn a_word_aligned_offset_is_not_this_module_s_to_run() {
-        shift_left(&mut [0u64; 2], 0, 0);
+        shift_left(&mut [0u64; 2], 0, 0, false);
     }
 }
