@@ -9,6 +9,17 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 #[cfg(test)]
 thread_local! { pub(super) static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+// Consumers and thread workspaces own the tables. The map finds a live one for
+// an equal presentation, so equal fields share a table while any owner lives;
+// a table's drop removes its entry.
+static LIVE: OnceLock<Mutex<HashMap<FieldId, Weak<PackedPowers>>>> = OnceLock::new();
+
+/// Runs `inspect` on the registry of live tables.
+#[cfg(test)]
+fn with_registry<R>(inspect: impl FnOnce(&HashMap<FieldId, Weak<PackedPowers>>) -> R) -> R {
+    inspect(&LIVE.get_or_init(Mutex::default).lock().unwrap())
+}
+
 pub(super) struct PackedPowers {
     /// Discrete log by radix code. Zero's entry has two forms: `zero_log()` itself
     /// when it fits `u16` (q ≤ 32,769), so a batch encoder reads every entry as a
@@ -22,6 +33,28 @@ pub(super) struct PackedPowers {
     pub(super) chunk: usize,
     prime: u64,
     reciprocal: u64,
+    id: FieldId,
+}
+
+impl Drop for PackedPowers {
+    fn drop(&mut self) {
+        // A poisoned registry is left as it is: a panic here could abort.
+        let Some(Ok(mut live)) = LIVE.get().map(Mutex::lock) else {
+            return;
+        };
+        // An entry with a strong owner is a newer table for the same field.
+        if live
+            .get(&self.id)
+            .is_some_and(|table| table.strong_count() == 0)
+        {
+            live.remove(&self.id);
+            // Growth leaves at most about twice the length in capacity.
+            // Shrinking past twice that keeps removals amortised O(1).
+            if live.capacity() > 4 * live.len() {
+                live.shrink_to_fit();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -58,10 +91,6 @@ impl PackedPowers {
         witness: &F,
         budget: usize,
     ) -> Option<Arc<Self>> {
-        // Consumers and thread workspaces own the tables. The map finds a live
-        // one for an equal presentation, so equal fields share a table while
-        // any owner lives.
-        static LIVE: OnceLock<Mutex<HashMap<FieldId, Weak<PackedPowers>>>> = OnceLock::new();
         let id = coordinates.field_id();
         let degree = id.degree();
         let q = usize::try_from(id.order()?).ok()?;
@@ -80,7 +109,6 @@ impl PackedPowers {
         if let Some(table) = live.get(&id).and_then(Weak::upgrade) {
             return Some(table);
         }
-        live.retain(|_, table| table.strong_count() > 0);
         let lanes = PackedLanes::new(degree);
         let digits = |code: u16| {
             let mut code = u64::from(code);
@@ -123,6 +151,7 @@ impl PackedPowers {
             reciprocal: (1u64 << 32) / prime,
             // Allow one reduced partial sum from the previous chunk.
             chunk: usize::try_from(lanes.mask / (prime - 1) - 1).unwrap_or(usize::MAX),
+            id: id.clone(),
         };
         let table = Arc::new(table);
         live.insert(id, Arc::downgrade(&table));
@@ -532,6 +561,44 @@ mod tests {
         let released = Arc::downgrade(&first);
         drop((first, second));
         assert!(released.upgrade().is_none());
+    }
+
+    #[test]
+    fn the_registry_releases_dropped_presentations() {
+        use crate::field::panel_gemm::release_thread_scratch;
+        use crate::field::FieldPoly;
+        use crate::gfp::Fp;
+        use crate::gfpn::QuotientField;
+        let mut ids = Vec::new();
+        let mut tables = Vec::new();
+        // Monic quadratics x² + ax + b over GF(31) with a non-square
+        // discriminant, so each is irreducible: several dozen presentations.
+        let squares: Vec<u64> = (0..31).map(|x| x * x % 31).collect();
+        let irreducible = (1..31)
+            .flat_map(|a| (1..31).map(move |b| (a, b)))
+            .filter(|&(a, b)| !squares.contains(&((a * a + 4 * (31 - b)) % 31)));
+        for (a, b) in irreducible.take(48) {
+            let modulus = [b, a, 1].map(Fp::<31>::new).to_vec();
+            let one = QuotientField::new(Fp::new(0), FieldPoly::new(modulus))
+                .unwrap()
+                .indeterminate()
+                .one_like();
+            let codec = coordinates(&one).unwrap();
+            tables.push(with_coordinates!(codec, |codec| codec.tables()).unwrap());
+            ids.push(one.presentation_coordinates().unwrap().field_id());
+        }
+        assert_eq!(ids.len(), 48);
+        drop(tables);
+        release_thread_scratch();
+        with_registry(|live| {
+            assert!(ids.iter().all(|id| !live.contains_key(id)));
+            assert!(
+                live.capacity() <= 4 * live.len(),
+                "{} for {}",
+                live.capacity(),
+                live.len()
+            );
+        });
     }
 
     #[test]
