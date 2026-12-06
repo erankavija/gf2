@@ -6,9 +6,6 @@ use crate::field::matrix::{gemm, FieldMatrix};
 use crate::field::{FieldVec, FiniteField};
 use crate::tuning;
 
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicU8, Ordering};
-
 /// Conservative default for `gemm.winograd_min_dim`, consumed by
 /// [`crate::tuning::CoreTuning::CONSERVATIVE`]: the dimension below which
 /// [`gemm_winograd`] falls back to the classical blocked [`gemm`].
@@ -49,35 +46,6 @@ fn winograd_route_resolved(winograd_min_dim: usize, m: usize, k: usize, n: usize
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-static LAST_WINOGRAD_DISPATCH_ROUTE: AtomicU8 = AtomicU8::new(0);
-
-#[cfg(any(test, feature = "test-support"))]
-fn record_winograd_dispatch_route(route: WinogradRoute) {
-    let value = match route {
-        WinogradRoute::Classical => 1,
-        WinogradRoute::Winograd => 2,
-    };
-    LAST_WINOGRAD_DISPATCH_ROUTE.store(value, Ordering::Relaxed);
-}
-
-/// Clears the test-support observation of the last production Winograd route.
-#[cfg(any(test, feature = "test-support"))]
-pub fn reset_last_winograd_dispatch_route() {
-    LAST_WINOGRAD_DISPATCH_ROUTE.store(0, Ordering::Relaxed);
-}
-
-/// Returns the route consumed by the last [`gemm_winograd`] dispatch.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub fn last_winograd_dispatch_route() -> Option<WinogradRoute> {
-    match LAST_WINOGRAD_DISPATCH_ROUTE.load(Ordering::Relaxed) {
-        1 => Some(WinogradRoute::Classical),
-        2 => Some(WinogradRoute::Winograd),
-        _ => None,
-    }
-}
-
 /// Strassen–Winograd matrix multiplication over an arbitrary
 /// [`FiniteField`]: the `m × n` product of `a` (`m × k`) and `b`
 /// (`k × n`).
@@ -103,13 +71,23 @@ pub fn last_winograd_dispatch_route() -> Option<WinogradRoute> {
 /// classical `O(n³)` at the base case. The scratch held along one
 /// recursion path is `O(n²)`.
 pub fn gemm_winograd<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
-    let winograd_min_dim = tuning::active().gemm().winograd_min_dim();
-    let (m, k) = a.shape();
-    let n = b.cols();
-    let _route = winograd_route_resolved(winograd_min_dim, m, k, n);
-    #[cfg(any(test, feature = "test-support"))]
-    record_winograd_dispatch_route(_route);
-    gemm_winograd_with_threshold(a, b, winograd_min_dim)
+    gemm_winograd_with_threshold(a, b, tuning::active().gemm().winograd_min_dim())
+}
+
+/// [`gemm_winograd`] that also returns the route its top level executed:
+/// [`WinogradRoute::Classical`] when the threshold or the theorem-4 headroom
+/// check sent the product to [`gemm`], [`WinogradRoute::Winograd`] when it
+/// peeled a level.
+///
+/// # Panics
+///
+/// Same as [`gemm_winograd`].
+#[cfg(any(test, feature = "test-support"))]
+pub fn gemm_winograd_observed<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+) -> (FieldMatrix<F>, WinogradRoute) {
+    gemm_winograd_inner(a, b, tuning::active().gemm().winograd_min_dim(), 0)
 }
 
 /// [`gemm_winograd`] with an explicit base-case threshold in place of the
@@ -130,7 +108,7 @@ pub fn gemm_winograd_with_threshold<F: FiniteField>(
     b: &FieldMatrix<F>,
     threshold: usize,
 ) -> FieldMatrix<F> {
-    gemm_winograd_inner(a, b, threshold, 0)
+    gemm_winograd_inner(a, b, threshold, 0).0
 }
 
 pub(super) fn within_winograd_headroom<F: FiniteField>(level: u32, k: usize) -> bool {
@@ -151,14 +129,15 @@ pub(super) fn within_winograd_headroom<F: FiniteField>(level: u32, k: usize) -> 
     true
 }
 
-/// Recursive Winograd kernel. `level` is the recursion depth, 0 at the
-/// public entry points, and feeds the theorem-4 gate.
+/// Recursive Winograd kernel and the route it took at this level. `level` is
+/// the recursion depth, 0 at the public entry points, and feeds the theorem-4
+/// gate.
 fn gemm_winograd_inner<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     threshold: usize,
     level: u32,
-) -> FieldMatrix<F> {
+) -> (FieldMatrix<F>, WinogradRoute) {
     assert_eq!(
         a.cols(),
         b.rows(),
@@ -171,16 +150,13 @@ fn gemm_winograd_inner<F: FiniteField>(
     let n = b.cols();
 
     // `gemm` handles the zero witness of empty shapes.
-    if m == 0 || k == 0 || n == 0 {
-        return gemm(a, b);
-    }
-
-    if winograd_takes_base_case(threshold, m, k, n) {
-        return gemm(a, b);
-    }
-
-    if !within_winograd_headroom::<F>(level, k) {
-        return gemm(a, b);
+    if m == 0
+        || k == 0
+        || n == 0
+        || winograd_takes_base_case(threshold, m, k, n)
+        || !within_winograd_headroom::<F>(level, k)
+    {
+        return (gemm(a, b), WinogradRoute::Classical);
     }
 
     debug_assert!(!a.is_empty() && !b.is_empty());
@@ -196,11 +172,12 @@ fn gemm_winograd_inner<F: FiniteField>(
 
     let c_padded = winograd_step(&a_padded, &b_padded, &zero, threshold, level);
 
-    if (m_even, n_even) == (m, n) {
+    let c = if (m_even, n_even) == (m, n) {
         c_padded
     } else {
         slice_to(&c_padded, m, n)
-    }
+    };
+    (c, WinogradRoute::Winograd)
 }
 
 #[cfg(test)]
@@ -250,13 +227,13 @@ fn winograd_step<F: FiniteField>(
     let t3 = sub_mats(&b22, &b12);
     let t4 = sub_mats(&t2, &b21);
 
-    let m1 = gemm_winograd_inner(&a11, &b11, threshold, level + 1);
-    let m2 = gemm_winograd_inner(&a12, &b21, threshold, level + 1);
-    let m3 = gemm_winograd_inner(&s4, &b22, threshold, level + 1);
-    let m4 = gemm_winograd_inner(&a22, &t4, threshold, level + 1);
-    let m5 = gemm_winograd_inner(&s1, &t1, threshold, level + 1);
-    let m6 = gemm_winograd_inner(&s2, &t2, threshold, level + 1);
-    let m7 = gemm_winograd_inner(&s3, &t3, threshold, level + 1);
+    let m1 = gemm_winograd_inner(&a11, &b11, threshold, level + 1).0;
+    let m2 = gemm_winograd_inner(&a12, &b21, threshold, level + 1).0;
+    let m3 = gemm_winograd_inner(&s4, &b22, threshold, level + 1).0;
+    let m4 = gemm_winograd_inner(&a22, &t4, threshold, level + 1).0;
+    let m5 = gemm_winograd_inner(&s1, &t1, threshold, level + 1).0;
+    let m6 = gemm_winograd_inner(&s2, &t2, threshold, level + 1).0;
+    let m7 = gemm_winograd_inner(&s3, &t3, threshold, level + 1).0;
 
     let c11 = add_mats(&m1, &m2);
     let u2 = add_mats(&m1, &m6);

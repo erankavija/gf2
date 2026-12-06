@@ -4,8 +4,6 @@
 
 use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::{MatrixLike, MatrixLikeMut};
@@ -1688,7 +1686,11 @@ pub(crate) trait ObservationPolicy {
     fn gemm_axpy_route(_route: GemmAxpyRoute) {}
 
     #[inline(always)]
-    fn triangular_route(_base_case_max_dim: usize, _route: usize) {}
+    fn triangular_route(
+        _base_case_max_dim: usize,
+        _route: crate::field::triangular::TriangularRoute,
+    ) {
+    }
 
     #[inline(always)]
     fn trsm_panel_rows(_rows: usize) {}
@@ -1697,7 +1699,7 @@ pub(crate) trait ObservationPolicy {
     fn ple_panel_cols(_cols: usize) {}
 
     #[inline(always)]
-    fn ple_base_route(_scalar_base_max_cols: usize, _route: usize) {}
+    fn ple_base_route(_scalar_base_max_cols: usize, _route: crate::field::ple::PleBaseRoute) {}
 }
 
 /// Observation policy used by ordinary public entry points.
@@ -1722,7 +1724,10 @@ impl ObservationPolicy for RecordObservations {
     }
 
     #[inline(always)]
-    fn triangular_route(base_case_max_dim: usize, route: usize) {
+    fn triangular_route(
+        base_case_max_dim: usize,
+        route: crate::field::triangular::TriangularRoute,
+    ) {
         #[cfg(any(test, feature = "test-support"))]
         crate::field::triangular::record_triangular_route(base_case_max_dim, route);
         #[cfg(not(any(test, feature = "test-support")))]
@@ -1746,7 +1751,7 @@ impl ObservationPolicy for RecordObservations {
     }
 
     #[inline(always)]
-    fn ple_base_route(scalar_base_max_cols: usize, route: usize) {
+    fn ple_base_route(scalar_base_max_cols: usize, route: crate::field::ple::PleBaseRoute) {
         #[cfg(any(test, feature = "test-support"))]
         crate::field::ple::record_ple_base_route(scalar_base_max_cols, route);
         #[cfg(not(any(test, feature = "test-support")))]
@@ -1833,45 +1838,115 @@ pub struct GemmTileObservation {
     pub col_tile: usize,
 }
 
+/// Execution observations of one [`observe_gemm`] call: the tile pair each
+/// production blocked-loop site consumed and the last prime-field GEMM arm
+/// that ran, including base products that ran on pool workers.
 #[cfg(any(test, feature = "test-support"))]
-static OBSERVED_GEMM_ROW_TILES: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
-
-#[cfg(any(test, feature = "test-support"))]
-static OBSERVED_GEMM_COL_TILES: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn record_gemm_tiles(site: GemmTileSite, row_tile: usize, col_tile: usize) {
-    OBSERVED_GEMM_ROW_TILES[site as usize].store(row_tile, Ordering::Relaxed);
-    OBSERVED_GEMM_COL_TILES[site as usize].store(col_tile, Ordering::Relaxed);
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GemmObservation {
+    tiles: [Option<(usize, usize)>; GemmTileSite::ALL.len()],
+    #[cfg(feature = "simd")]
+    pub(crate) prime_route: Option<crate::gfp::simd_ops::PrimeGemmRoute>,
 }
 
-/// Clears all test-support observations of production GEMM tile reads.
 #[cfg(any(test, feature = "test-support"))]
-pub fn reset_gemm_tile_observations() {
-    for site in GemmTileSite::ALL {
-        OBSERVED_GEMM_ROW_TILES[site as usize].store(0, Ordering::Relaxed);
-        OBSERVED_GEMM_COL_TILES[site as usize].store(0, Ordering::Relaxed);
+impl GemmObservation {
+    /// The tile pairs observed at production blocked-loop sites, in
+    /// [`GemmTileSite::ALL`] order; sites the call did not reach are absent.
+    #[must_use]
+    pub fn tiles(&self) -> Vec<GemmTileObservation> {
+        GemmTileSite::ALL
+            .into_iter()
+            .filter_map(|site| {
+                self.tiles[site as usize].map(|(row_tile, col_tile)| GemmTileObservation {
+                    site,
+                    row_tile,
+                    col_tile,
+                })
+            })
+            .collect()
+    }
+
+    /// The arm of the last prime-field GEMM dispatch that ran a kernel, or
+    /// `None` when none did. Products that ran concurrently count in their
+    /// submission order.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn prime_route(&self) -> Option<crate::gfp::simd_ops::PrimeGemmRoute> {
+        self.prime_route
+    }
+
+    /// Folds `later`, observed after `self`, into `self`.
+    fn merge(&mut self, later: Self) {
+        for (slot, tile) in self.tiles.iter_mut().zip(later.tiles) {
+            if tile.is_some() {
+                *slot = tile;
+            }
+        }
+        #[cfg(feature = "simd")]
+        if later.prime_route.is_some() {
+            self.prime_route = later.prime_route;
+        }
     }
 }
 
-/// Returns the tile pairs observed at production blocked-loop sites.
-///
-/// Only sites reached since [`reset_gemm_tile_observations`] are returned.
+// The observations of the calling thread's innermost `observe_gemm` frame.
+// Pool workers return theirs with their products (`parallel_base_products`).
 #[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub fn gemm_tile_observations() -> Vec<GemmTileObservation> {
-    GemmTileSite::ALL
-        .into_iter()
-        .filter_map(|site| {
-            let row_tile = OBSERVED_GEMM_ROW_TILES[site as usize].load(Ordering::Relaxed);
-            let col_tile = OBSERVED_GEMM_COL_TILES[site as usize].load(Ordering::Relaxed);
-            (row_tile != 0 && col_tile != 0).then_some(GemmTileObservation {
-                site,
-                row_tile,
-                col_tile,
-            })
-        })
-        .collect()
+std::thread_local! {
+    static GEMM_OBSERVATION: std::cell::Cell<GemmObservation> =
+        std::cell::Cell::new(GemmObservation::default());
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn record_gemm_observation(record: impl FnOnce(&mut GemmObservation)) {
+    GEMM_OBSERVATION.with(|cell| {
+        let mut observation = cell.get();
+        record(&mut observation);
+        cell.set(observation);
+    });
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn record_gemm_tiles(site: GemmTileSite, row_tile: usize, col_tile: usize) {
+    record_gemm_observation(|observation| {
+        observation.tiles[site as usize] = Some((row_tile, col_tile));
+    });
+}
+
+/// Runs `f` and returns its result with the GEMM executions it observed.
+///
+/// The observation covers exactly the work `f` runs, on the calling thread
+/// and on pool workers running its panel base products; concurrent callers
+/// observe only their own calls. A nested call also reports to the enclosing
+/// one.
+#[cfg(any(test, feature = "test-support"))]
+pub fn observe_gemm<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
+    let (result, observed) = isolate_gemm_observation(f);
+    merge_gemm_observation(observed);
+    (result, observed)
+}
+
+/// Runs `f` in a fresh observation frame and restores the enclosing frame
+/// unchanged, also on unwind. A pool task uses this so that a task it steals
+/// while waiting cannot report into its frame.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn isolate_gemm_observation<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
+    struct Restore(GemmObservation);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GEMM_OBSERVATION.set(self.0);
+        }
+    }
+    let _outer = Restore(GEMM_OBSERVATION.replace(GemmObservation::default()));
+    let result = f();
+    (result, GEMM_OBSERVATION.get())
+}
+
+/// Folds an observation into the calling thread's current frame.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn merge_gemm_observation(later: GemmObservation) {
+    record_gemm_observation(|observation| observation.merge(later));
 }
 
 // Thread-local, so concurrent tests in one process observe only their own

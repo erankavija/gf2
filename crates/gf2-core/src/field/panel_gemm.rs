@@ -38,9 +38,6 @@ use crate::matrix_like::MatrixLike;
 #[cfg(not(verify_lean))]
 use std::sync::Arc;
 
-#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
-use std::sync::Mutex;
-
 /// Whole-product dispatch information returned by [`crate::field::FiniteField::gemm_capability`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GemmCapability {
@@ -985,12 +982,12 @@ fn panel_gemm_with_observations<
     workspace.cell = cell;
     #[cfg(any(test, feature = "test-support"))]
     if record_observations {
-        *LAST_PANEL.lock().unwrap() = Some(PanelRoute::Panels {
+        LAST_PANEL.set(Some(PanelRoute::Panels {
             relative_degree: d,
             base_products,
             algorithm,
             concurrent: batch.is_some(),
-        });
+        }));
     }
 }
 
@@ -2043,22 +2040,36 @@ pub fn parallel_base_products<B: FiniteField + Send + Sync>(
 
     #[cfg(feature = "simd")]
     let multi_wave = (2..pairs.len()).contains(&rayon::current_num_threads());
-    pairs
-        .par_iter()
-        .map(|&(a, b)| {
-            let multiply = || multiply_base(a, b, None, &mut None, record_observations);
-            // Keep nested extension products call-local even when this task
-            // runs on a worker with an idle serial workspace.
-            RETAINED_WORKSPACE.with(|slot| {
-                let _task = slot.try_borrow();
-                #[cfg(feature = "simd")]
-                if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
-                    return with_multi_wave_base_batch(multi_wave, multiply);
-                }
-                multiply()
-            })
+    let product = |&(a, b): &(&FieldMatrix<B>, &FieldMatrix<B>)| {
+        let multiply = || multiply_base(a, b, None, &mut None, record_observations);
+        // Keep nested extension products call-local even when this task
+        // runs on a worker with an idle serial workspace.
+        RETAINED_WORKSPACE.with(|slot| {
+            let _task = slot.try_borrow();
+            #[cfg(feature = "simd")]
+            if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
+                return with_multi_wave_base_batch(multi_wave, multiply);
+            }
+            multiply()
         })
-        .collect()
+    };
+    #[cfg(not(any(test, feature = "test-support")))]
+    return pairs.par_iter().map(product).collect();
+    // Each task returns its observation with its product, and the caller
+    // folds them in pair order after the join.
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let (products, observations): (Vec<_>, Vec<_>) = pairs
+            .par_iter()
+            .map(|pair| crate::field::matrix::isolate_gemm_observation(|| product(pair)))
+            .unzip();
+        if record_observations {
+            observations
+                .into_iter()
+                .for_each(crate::field::matrix::merge_gemm_observation);
+        }
+        products
+    }
 }
 
 #[cfg(not(verify_lean))]
@@ -2120,11 +2131,12 @@ fn sub_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
     }
 }
 
-#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
-static LAST_PANEL: Mutex<Option<PanelRoute>> = Mutex::new(None);
-
+// Both records belong to the calling thread: an observed product writes them
+// after its concurrent base products have joined. A nested product that ran on
+// a pool worker writes that worker's records.
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 std::thread_local! {
+    static LAST_PANEL: std::cell::Cell<Option<PanelRoute>> = const { std::cell::Cell::new(None) };
     static LAST_PANEL_EVALUATION_PARALLEL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
@@ -2146,22 +2158,22 @@ pub fn last_panel_evaluation_parallel() -> Option<bool> {
     LAST_PANEL_EVALUATION_PARALLEL.get()
 }
 
-/// Clears the test-support observation of the last completed
-/// [`panel_gemm`] call and this thread's point evaluation and fold.
+/// Clears this thread's test-support observations of the last completed
+/// [`panel_gemm`] call and its point evaluation and fold.
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 pub fn reset_panel_observation() {
-    *LAST_PANEL.lock().unwrap() = None;
+    LAST_PANEL.set(None);
     LAST_PANEL_EVALUATION_PARALLEL.set(None);
 }
 
-/// The route of the last completed [`panel_gemm`] call since
+/// The route of this thread's last completed [`panel_gemm`] call since
 /// [`reset_panel_observation`], with the base products it actually ran;
 /// `None` when none completed. A tower's outermost call completes last.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 #[cfg(not(verify_lean))]
 pub fn last_panel_observation() -> Option<PanelRoute> {
-    *LAST_PANEL.lock().unwrap()
+    LAST_PANEL.get()
 }
 
 /// The [`FiniteField::try_make_basis_reducer`] body every carrier shares.
@@ -3439,6 +3451,7 @@ mod tests {
 
     #[test]
     fn terminal_karatsuba_batches_are_bounded_and_ordered() {
+        use std::sync::Mutex;
         type Base = Fp<11>;
         static WIDTHS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 

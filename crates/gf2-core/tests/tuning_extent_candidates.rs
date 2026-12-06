@@ -2,10 +2,7 @@
 
 #![cfg(feature = "test-support")]
 
-use gf2_core::field::matrix::{
-    gemm, gemm_tile_observations, reset_gemm_tile_observations, FieldMatrix, GemmTilePair,
-    GemmTileSite,
-};
+use gf2_core::field::matrix::{gemm, observe_gemm, FieldMatrix, GemmTilePair, GemmTileSite};
 use gf2_core::gfp::Fp;
 
 // Canonical Mersenne storage keeps this fixture on the per-cell bodies.
@@ -74,43 +71,43 @@ fn finite_gemm_grid_reaches_all_seven_shared_production_bodies() {
     );
 
     for pair in GemmTilePair::ALL {
-        reset_gemm_tile_observations();
+        let ((), observation) = observe_gemm(|| {
+            assert_eq!((pair.gemm_fn())(&a, &b), product);
 
-        assert_eq!((pair.gemm_fn())(&a, &b), product);
+            let mut into = FieldMatrix::zeros(m, n);
+            (pair.gemm_into_view_fn())(&a, &b, &mut into);
+            assert_eq!(into, product);
 
-        let mut into = FieldMatrix::zeros(m, n);
-        (pair.gemm_into_view_fn())(&a, &b, &mut into);
-        assert_eq!(into, product);
+            let mut axpy_out = c.clone();
+            (pair.gemm_axpy_fn())(alpha, &a, &b, beta, &mut axpy_out);
+            assert_eq!(axpy_out, fused);
 
-        let mut axpy_out = c.clone();
-        (pair.gemm_axpy_fn())(alpha, &a, &b, beta, &mut axpy_out);
-        assert_eq!(axpy_out, fused);
+            let mut diag_out = c.clone();
+            (pair.gemm_diag_fn())(alpha, &a, &b, beta, &mut diag_out);
+            assert_eq!(diag_out, implicit_fused);
 
-        let mut diag_out = c.clone();
-        (pair.gemm_diag_fn())(alpha, &a, &b, beta, &mut diag_out);
-        assert_eq!(diag_out, implicit_fused);
+            let mut expr_beta = FieldMatrix::zeros(m, n);
+            (pair.expr_gemm_beta_fn())(&a, &b, beta, &c, &mut expr_beta);
+            assert_eq!(expr_beta, beta_only);
 
-        let mut expr_beta = FieldMatrix::zeros(m, n);
-        (pair.expr_gemm_beta_fn())(&a, &b, beta, &c, &mut expr_beta);
-        assert_eq!(expr_beta, beta_only);
+            let mut expr_trans = FieldMatrix::zeros(m, n);
+            (pair.expr_gemm_trans_fn())(&a_transposed_storage, &b, &mut expr_trans);
+            assert_eq!(expr_trans, trans_product);
 
-        let mut expr_trans = FieldMatrix::zeros(m, n);
-        (pair.expr_gemm_trans_fn())(&a_transposed_storage, &b, &mut expr_trans);
-        assert_eq!(expr_trans, trans_product);
-
-        let mut expr_trans_beta = FieldMatrix::zeros(m, n);
-        (pair.expr_gemm_trans_beta_fn())(
-            alpha,
-            &a_transposed_storage,
-            &b,
-            beta,
-            &c,
-            &mut expr_trans_beta,
-        );
-        assert_eq!(expr_trans_beta, trans_fused);
+            let mut expr_trans_beta = FieldMatrix::zeros(m, n);
+            (pair.expr_gemm_trans_beta_fn())(
+                alpha,
+                &a_transposed_storage,
+                &b,
+                beta,
+                &c,
+                &mut expr_trans_beta,
+            );
+            assert_eq!(expr_trans_beta, trans_fused);
+        });
 
         let extents = pair.extents();
-        let observations = gemm_tile_observations();
+        let observations = observation.tiles();
         assert_eq!(observations.len(), GemmTileSite::ALL.len());
         for site in GemmTileSite::ALL {
             let observed = observations

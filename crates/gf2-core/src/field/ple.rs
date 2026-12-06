@@ -320,34 +320,43 @@ fn ple_base_direct<F: FiniteField>(
     rank
 }
 
-/// Widest column window handed to the panel kernel since the last
-/// [`reset_max_effective_panel_dispatch_cols`] call. Zero means "none".
-/// Route-observation tests read this to prove the installed per-lane
-/// ceiling bounds every panel dispatch, including the sub-panels the
-/// recursive splitter produces — output equality cannot show that.
+// The PLE records belong to the calling thread, which runs the whole
+// factorization, its panel walk included.
 #[cfg(any(test, feature = "test-support"))]
-static MAX_EFFECTIVE_PANEL_DISPATCH_COLS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+std::thread_local! {
+    /// Widest column window handed to the panel kernel since the last
+    /// [`reset_max_effective_panel_dispatch_cols`] call. Zero means "none".
+    /// Route-observation tests read this to prove the installed per-lane
+    /// ceiling bounds every panel dispatch, including the sub-panels the
+    /// recursive splitter produces — output equality cannot show that.
+    static MAX_EFFECTIVE_PANEL_DISPATCH_COLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    /// Resolved `ple.scalar_base_max_cols()` and top-level route of the last
+    /// factorization.
+    static LAST_EFFECTIVE_PLE_BASE_ROUTE: std::cell::Cell<Option<(usize, PleBaseRoute)>> =
+        const { std::cell::Cell::new(None) };
+}
 
-/// Reads the widest panel-kernel dispatch window since the last reset.
+/// Reads the widest panel-kernel dispatch window of the calling thread's
+/// factorizations since the last reset.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn max_effective_panel_dispatch_cols() -> Option<usize> {
-    match MAX_EFFECTIVE_PANEL_DISPATCH_COLS.load(std::sync::atomic::Ordering::SeqCst) {
+    match MAX_EFFECTIVE_PANEL_DISPATCH_COLS.get() {
         0 => None,
         w => Some(w),
     }
 }
 
-/// Clears [`max_effective_panel_dispatch_cols`].
+/// Clears the calling thread's [`max_effective_panel_dispatch_cols`].
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_max_effective_panel_dispatch_cols() {
-    MAX_EFFECTIVE_PANEL_DISPATCH_COLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    MAX_EFFECTIVE_PANEL_DISPATCH_COLS.set(0);
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn record_ple_panel_cols(cols: usize) {
-    MAX_EFFECTIVE_PANEL_DISPATCH_COLS.fetch_max(cols, std::sync::atomic::Ordering::SeqCst);
+    MAX_EFFECTIVE_PANEL_DISPATCH_COLS.set(MAX_EFFECTIVE_PANEL_DISPATCH_COLS.get().max(cols));
 }
 
 /// Runs the field's `try_simd_ple_panel_base` hook on the column window
@@ -449,7 +458,7 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     );
     O::ple_base_route(
         widths.scalar_base_max_cols,
-        ple_base_route_code(ple_base_route_resolved(widths.scalar_base_max_cols, n)),
+        ple_base_route_resolved(widths.scalar_base_max_cols, n),
     );
     debug_assert_eq!(pivots.len(), rank);
     rank
@@ -501,56 +510,27 @@ fn ple_base_route_resolved(scalar_base_max_cols: usize, win: usize) -> PleBaseRo
     }
 }
 
-#[inline(always)]
-const fn ple_base_route_code(route: PleBaseRoute) -> usize {
-    match route {
-        PleBaseRoute::ScalarBase => 1,
-        PleBaseRoute::BlockRecursive => 2,
-    }
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn record_ple_base_route(scalar_base_max_cols: usize, route: PleBaseRoute) {
+    LAST_EFFECTIVE_PLE_BASE_ROUTE.set(Some((scalar_base_max_cols, route)));
 }
 
-#[cfg(any(test, feature = "test-support"))]
-static LAST_EFFECTIVE_PLE_BASE_MAX_COLS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(any(test, feature = "test-support"))]
-static LAST_EFFECTIVE_PLE_BASE_ROUTE: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn record_ple_base_route(scalar_base_max_cols: usize, route: usize) {
-    LAST_EFFECTIVE_PLE_BASE_MAX_COLS
-        .store(scalar_base_max_cols, std::sync::atomic::Ordering::SeqCst);
-    LAST_EFFECTIVE_PLE_BASE_ROUTE.store(route, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Clears [`last_effective_ple_base_route`].
+/// Clears the calling thread's [`last_effective_ple_base_route`].
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_last_effective_ple_base_route() {
-    LAST_EFFECTIVE_PLE_BASE_ROUTE.store(0, std::sync::atomic::Ordering::SeqCst);
-    LAST_EFFECTIVE_PLE_BASE_MAX_COLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    LAST_EFFECTIVE_PLE_BASE_ROUTE.set(None);
 }
 
 /// Returns the resolved `ple.scalar_base_max_cols()` and the top-level
-/// [`PleBaseRoute`] of the most recent [`FieldMatrix::ple`] decomposition
-/// since the last reset.
+/// [`PleBaseRoute`] of the calling thread's most recent [`FieldMatrix::ple`]
+/// decomposition since the last reset.
 ///
 /// The decomposition publishes once, after the whole column window
 /// completes. [`ple_base_route`] alone publishes nothing.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_effective_ple_base_route() -> Option<(usize, PleBaseRoute)> {
-    let scalar_base_max_cols =
-        LAST_EFFECTIVE_PLE_BASE_MAX_COLS.load(std::sync::atomic::Ordering::SeqCst);
-    if scalar_base_max_cols == 0 {
-        return None;
-    }
-    let route = match LAST_EFFECTIVE_PLE_BASE_ROUTE.load(std::sync::atomic::Ordering::SeqCst) {
-        1 => PleBaseRoute::ScalarBase,
-        2 => PleBaseRoute::BlockRecursive,
-        _ => return None,
-    };
-    Some((scalar_base_max_cols, route))
+    LAST_EFFECTIVE_PLE_BASE_ROUTE.get()
 }
 
 /// The selected arm of the [`FieldMatrix::ple`] panel dispatcher for one

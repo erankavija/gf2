@@ -6,8 +6,8 @@
 mod support;
 
 use gf2_core::field::matrix::{
-    gemm_tile_observations, last_gemm_axpy_dispatch_route, reset_gemm_tile_observations,
-    reset_last_gemm_axpy_dispatch_route, FieldMatrix, GemmAxpyRoute, GemmTileSite,
+    last_gemm_axpy_dispatch_route, observe_gemm, reset_last_gemm_axpy_dispatch_route, FieldMatrix,
+    GemmAxpyRoute, GemmTileSite,
 };
 use gf2_core::field::ple::{
     last_effective_ple_base_route, max_effective_panel_dispatch_cols,
@@ -41,15 +41,13 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
     let a = FieldMatrix::<Fp<251>>::identity(17);
     let b = fixture(17);
 
-    reset_gemm_tile_observations();
     reset_last_gemm_axpy_dispatch_route();
     reset_last_effective_triangular_route();
     reset_last_effective_trsm_panel_rows();
     reset_max_effective_panel_dispatch_cols();
     reset_last_effective_ple_base_route();
-    let recorded = a
-        .solve_batch(&b)
-        .expect("identity coefficient matrix is invertible");
+    let (recorded, observation) = observe_gemm(|| a.solve_batch(&b));
+    let recorded = recorded.expect("identity coefficient matrix is invertible");
 
     assert_eq!(
         last_effective_triangular_route(),
@@ -93,24 +91,23 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
         "the recorded solve's sub-threshold updates must publish their effective fallback route"
     );
     assert!(
-        gemm_tile_observations()
+        observation
+            .tiles()
             .iter()
             .any(|observation| observation.site == GemmTileSite::MatrixGemmAxpyIntoView),
         "the recorded solve must publish the tile consumed by its GEMM updates"
     );
 
-    reset_gemm_tile_observations();
     reset_last_gemm_axpy_dispatch_route();
     reset_last_effective_triangular_route();
     reset_last_effective_trsm_panel_rows();
     reset_max_effective_panel_dispatch_cols();
     reset_last_effective_ple_base_route();
-    let quiet = a
-        .solve_batch_quiet_for_test(&b)
-        .expect("quiet specialization preserves invertibility");
+    let (quiet, observation) = observe_gemm(|| a.solve_batch_quiet_for_test(&b));
+    let quiet = quiet.expect("quiet specialization preserves invertibility");
 
     assert_eq!(quiet, recorded);
-    assert!(gemm_tile_observations().is_empty());
+    assert!(observation.tiles().is_empty());
     assert_eq!(last_gemm_axpy_dispatch_route(), None);
     assert_eq!(last_effective_triangular_route(), None);
     assert_eq!(last_effective_trsm_panel_rows(), None);
@@ -124,14 +121,13 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
         Some((1, PleBaseRoute::BlockRecursive))
     );
     reset_last_effective_ple_base_route();
-    reset_gemm_tile_observations();
     reset_last_gemm_axpy_dispatch_route();
     reset_last_effective_triangular_route();
     reset_max_effective_panel_dispatch_cols();
-    let quiet_ple = b.ple_quiet_for_test();
+    let (quiet_ple, observation) = observe_gemm(|| b.ple_quiet_for_test());
     assert_eq!(quiet_ple, recorded_ple);
     assert_eq!(last_effective_ple_base_route(), None);
-    assert!(gemm_tile_observations().is_empty());
+    assert!(observation.tiles().is_empty());
     assert_eq!(last_gemm_axpy_dispatch_route(), None);
     assert_eq!(last_effective_triangular_route(), None);
     assert_eq!(max_effective_panel_dispatch_cols(), None);
