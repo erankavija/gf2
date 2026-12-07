@@ -2,6 +2,7 @@
 //! reach no allocator given a correctly sized buffer.
 
 use gf2_coding::bch::spec::{BchSpec, BinaryBchCode, DenseBchCode, DesignedDistance};
+use gf2_coding::bch::{LayoutView, SystematicLayout};
 use gf2_coding::traits::block::{
     BlockCode, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix,
 };
@@ -71,6 +72,33 @@ fn caller_buffer_materialization_reaches_no_allocator() {
     assert_eq!(generator, expected_generator);
     assert_eq!(parity, expected_parity);
 
+    let view = LayoutView::new(packed, SystematicLayout::MessageParityDescending);
+    let reversed = |i: usize| {
+        if i < view.k() {
+            view.k() - 1 - i
+        } else {
+            view.n() - 1 - (i - view.k())
+        }
+    };
+    let ((), requests) = count(|| {
+        view.generator_matrix_into(&mut generator).unwrap();
+        view.parity_check_matrix_into(&mut parity).unwrap();
+    });
+    assert!(requests.is_zero());
+    for col in 0..view.n() {
+        for row in 0..view.k() {
+            assert_eq!(
+                generator.get(row, col),
+                expected_generator.get(reversed(row), reversed(col))
+            );
+        }
+        for row in 0..view.redundancy() {
+            assert_eq!(
+                parity.get(row, col),
+                expected_parity.get(view.redundancy() - 1 - row, reversed(col))
+            );
+        }
+    }
     let dense = field_generic_code();
     let expected_generator = dense.generator_matrix().expect("allocating generator");
     let expected_parity = dense

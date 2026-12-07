@@ -132,7 +132,7 @@ pub enum SystematicLayout {
 #[derive(Clone, PartialEq, Eq)]
 pub struct SystematicPlan<'a, F: FiniteField> {
     generator: &'a FieldPoly<F>,
-    preparation: &'a BchEncodePreparation,
+    pub(super) preparation: &'a BchEncodePreparation,
     zero: &'a F,
     length: usize,
     dimension: usize,
@@ -315,6 +315,25 @@ impl<'a, F: FiniteField> SystematicPlan<'a, F> {
             }
             SystematicLayout::MessageParityDescending => self.length - 1 - internal,
         }
+    }
+
+    /// Returns the correspondence $\sigma$ from the declared layout's
+    /// coordinates to the default layout's coordinates that carry the same
+    /// internal coordinate.
+    ///
+    /// The returned map takes a coordinate below $n$. It maps $0$ to $k - 1$
+    /// onto itself, because every layout carries the message there.
+    pub(crate) fn default_correspondence(&self, dimension: usize) -> impl Fn(usize) -> usize + '_ {
+        let declared = SystematicPlan {
+            dimension,
+            length: dimension + self.redundancy(),
+            ..self.clone()
+        };
+        let default = SystematicPlan {
+            layout: SystematicLayout::default(),
+            ..declared.clone()
+        };
+        move |user| default.user_at(declared.internal_at(user))
     }
 
     /// An upper bound on the internal coordinates the user coordinates
@@ -3800,21 +3819,6 @@ where
             layout: self.layout,
             kernels: code_kernels(&self.code),
         }
-    }
-
-    /// Returns the correspondence $\sigma$ from the declared layout's
-    /// coordinates to the default layout's coordinates that carry the same
-    /// internal coordinate.
-    ///
-    /// The returned map takes a coordinate below $n$. It maps $0$ to $k - 1$
-    /// onto itself, because every layout carries the message there.
-    pub(crate) fn default_correspondence(&self) -> impl Fn(usize) -> usize + '_ {
-        let declared = self.plan();
-        let default = SystematicPlan {
-            layout: SystematicLayout::default(),
-            ..declared.clone()
-        };
-        move |user| default.user_at(declared.internal_at(user))
     }
 }
 
