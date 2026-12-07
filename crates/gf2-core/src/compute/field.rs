@@ -2,6 +2,8 @@
 //! Structure-of-Arrays batch is split into chunks and each rayon task runs
 //! the kernels of the single-thread path on one chunk.
 
+#[cfg(feature = "parallel")]
+use crate::field::matrix::exclude_pool_waits;
 use crate::field::ConstField;
 use crate::gfpn::{BatchExtField, ExtConfig, SimdKaratsubaHook};
 use crate::tuning;
@@ -12,7 +14,8 @@ pub use super::{SOA_PARALLEL_CHUNK_LEN, SOA_PARALLEL_MIN_LEN};
 std::thread_local! {
     /// Chunk length the calling thread's last parallel batch product received.
     /// `None` means no product ran since [`reset_last_effective_soa_chunk`].
-    static LAST_EFFECTIVE_SOA_CHUNK: std::cell::Cell<Option<usize>> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_EFFECTIVE_SOA_CHUNK: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -34,11 +37,11 @@ pub fn last_effective_soa_chunk() -> Option<usize> {
 /// Panics if the pool cannot be built.
 #[cfg(feature = "parallel")]
 pub fn run_in_dedicated_parallel_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
-    rayon::ThreadPoolBuilder::new()
+    let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
-        .expect("dedicated pool builds")
-        .install(f)
+        .expect("dedicated pool builds");
+    exclude_pool_waits(|| pool.install(f))
 }
 
 /// Clears the value [`last_effective_soa_chunk`] reports.
@@ -101,28 +104,31 @@ where
         rhs.len()
     );
 
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = lhs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
 
     use rayon::prelude::*;
-    c0.par_chunks_mut(chunk_len)
-        .zip(c1.par_chunks_mut(chunk_len))
-        .enumerate()
-        .for_each(|(chunk_idx, (out_c0, out_c1))| {
-            let start = chunk_idx * chunk_len;
-            let end = start + out_c0.len();
-            quadratic_chunk::<F, C>(
-                &lhs.coeff(0)[start..end],
-                &lhs.coeff(1)[start..end],
-                &rhs.coeff(0)[start..end],
-                &rhs.coeff(1)[start..end],
-                out_c0,
-                out_c1,
-            );
-        });
+    exclude_pool_waits(|| {
+        c0.par_chunks_mut(chunk_len)
+            .zip(c1.par_chunks_mut(chunk_len))
+            .enumerate()
+            .for_each(|(chunk_idx, (out_c0, out_c1))| {
+                let start = chunk_idx * chunk_len;
+                let end = start + out_c0.len();
+                quadratic_chunk::<F, C>(
+                    &lhs.coeff(0)[start..end],
+                    &lhs.coeff(1)[start..end],
+                    &rhs.coeff(0)[start..end],
+                    &rhs.coeff(1)[start..end],
+                    out_c0,
+                    out_c1,
+                );
+            });
+    });
+
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
 
     BatchExtField::new([c0, c1])
 }
@@ -137,28 +143,31 @@ where
     F: ConstField + SimdKaratsubaHook + Send + Sync,
     C: ExtConfig<BaseField = F>,
 {
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = xs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
 
     use rayon::prelude::*;
-    c0.par_chunks_mut(chunk_len)
-        .zip(c1.par_chunks_mut(chunk_len))
-        .enumerate()
-        .for_each(|(chunk_idx, (out_c0, out_c1))| {
-            let start = chunk_idx * chunk_len;
-            let end = start + out_c0.len();
-            quadratic_chunk::<F, C>(
-                &xs.coeff(0)[start..end],
-                &xs.coeff(1)[start..end],
-                &xs.coeff(0)[start..end],
-                &xs.coeff(1)[start..end],
-                out_c0,
-                out_c1,
-            );
-        });
+    exclude_pool_waits(|| {
+        c0.par_chunks_mut(chunk_len)
+            .zip(c1.par_chunks_mut(chunk_len))
+            .enumerate()
+            .for_each(|(chunk_idx, (out_c0, out_c1))| {
+                let start = chunk_idx * chunk_len;
+                let end = start + out_c0.len();
+                quadratic_chunk::<F, C>(
+                    &xs.coeff(0)[start..end],
+                    &xs.coeff(1)[start..end],
+                    &xs.coeff(0)[start..end],
+                    &xs.coeff(1)[start..end],
+                    out_c0,
+                    out_c1,
+                );
+            });
+    });
+
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
 
     BatchExtField::new([c0, c1])
 }
@@ -207,33 +216,36 @@ where
         rhs.len()
     );
 
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = lhs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
     let mut c2 = vec![F::zero(); len];
 
     use rayon::prelude::*;
-    c0.par_chunks_mut(chunk_len)
-        .zip(c1.par_chunks_mut(chunk_len))
-        .zip(c2.par_chunks_mut(chunk_len))
-        .enumerate()
-        .for_each(|(chunk_idx, ((out_c0, out_c1), out_c2))| {
-            let start = chunk_idx * chunk_len;
-            let end = start + out_c0.len();
-            cubic_chunk::<F, C>(
-                &lhs.coeff(0)[start..end],
-                &lhs.coeff(1)[start..end],
-                &lhs.coeff(2)[start..end],
-                &rhs.coeff(0)[start..end],
-                &rhs.coeff(1)[start..end],
-                &rhs.coeff(2)[start..end],
-                out_c0,
-                out_c1,
-                out_c2,
-            );
-        });
+    exclude_pool_waits(|| {
+        c0.par_chunks_mut(chunk_len)
+            .zip(c1.par_chunks_mut(chunk_len))
+            .zip(c2.par_chunks_mut(chunk_len))
+            .enumerate()
+            .for_each(|(chunk_idx, ((out_c0, out_c1), out_c2))| {
+                let start = chunk_idx * chunk_len;
+                let end = start + out_c0.len();
+                cubic_chunk::<F, C>(
+                    &lhs.coeff(0)[start..end],
+                    &lhs.coeff(1)[start..end],
+                    &lhs.coeff(2)[start..end],
+                    &rhs.coeff(0)[start..end],
+                    &rhs.coeff(1)[start..end],
+                    &rhs.coeff(2)[start..end],
+                    out_c0,
+                    out_c1,
+                    out_c2,
+                );
+            });
+    });
+
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
 
     BatchExtField::new([c0, c1, c2])
 }
@@ -248,33 +260,36 @@ where
     F: ConstField + SimdKaratsubaHook + Send + Sync,
     C: ExtConfig<BaseField = F>,
 {
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = xs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
     let mut c2 = vec![F::zero(); len];
 
     use rayon::prelude::*;
-    c0.par_chunks_mut(chunk_len)
-        .zip(c1.par_chunks_mut(chunk_len))
-        .zip(c2.par_chunks_mut(chunk_len))
-        .enumerate()
-        .for_each(|(chunk_idx, ((out_c0, out_c1), out_c2))| {
-            let start = chunk_idx * chunk_len;
-            let end = start + out_c0.len();
-            cubic_chunk::<F, C>(
-                &xs.coeff(0)[start..end],
-                &xs.coeff(1)[start..end],
-                &xs.coeff(2)[start..end],
-                &xs.coeff(0)[start..end],
-                &xs.coeff(1)[start..end],
-                &xs.coeff(2)[start..end],
-                out_c0,
-                out_c1,
-                out_c2,
-            );
-        });
+    exclude_pool_waits(|| {
+        c0.par_chunks_mut(chunk_len)
+            .zip(c1.par_chunks_mut(chunk_len))
+            .zip(c2.par_chunks_mut(chunk_len))
+            .enumerate()
+            .for_each(|(chunk_idx, ((out_c0, out_c1), out_c2))| {
+                let start = chunk_idx * chunk_len;
+                let end = start + out_c0.len();
+                cubic_chunk::<F, C>(
+                    &xs.coeff(0)[start..end],
+                    &xs.coeff(1)[start..end],
+                    &xs.coeff(2)[start..end],
+                    &xs.coeff(0)[start..end],
+                    &xs.coeff(1)[start..end],
+                    &xs.coeff(2)[start..end],
+                    out_c0,
+                    out_c1,
+                    out_c2,
+                );
+            });
+    });
+
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
 
     BatchExtField::new([c0, c1, c2])
 }
@@ -322,5 +337,19 @@ fn cubic_chunk<F, C>(
         out_c0[i] = v0 + C::mul_by_non_residue(x);
         out_c1[i] = y + C::mul_by_non_residue(v2);
         out_c2[i] = z;
+    }
+}
+
+#[cfg(all(test, feature = "parallel"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_pool_wait_preserves_soa_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || LAST_EFFECTIVE_SOA_CHUNK.set(Some(7)),
+            || LAST_EFFECTIVE_SOA_CHUNK.set(Some(11)),
+            last_effective_soa_chunk,
+        );
     }
 }

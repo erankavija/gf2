@@ -41,14 +41,22 @@ pub struct KernelCounts {
 // Thread-local: `bump` fires on the calling thread at the kernel dispatch
 // entry, so a `reset -> op -> kernel_counts` sequence on one thread is exact.
 thread_local! {
-    static KC_GEMM: Cell<u64> = const { Cell::new(0) };
-    static KC_GEMM_BETA: Cell<u64> = const { Cell::new(0) };
-    static KC_GEMM_TA: Cell<u64> = const { Cell::new(0) };
-    static KC_GEMM_TA_BETA: Cell<u64> = const { Cell::new(0) };
-    static KC_AXPY: Cell<u64> = const { Cell::new(0) };
-    static KC_SCALE: Cell<u64> = const { Cell::new(0) };
-    static KC_NEG: Cell<u64> = const { Cell::new(0) };
-    static KC_COPY: Cell<u64> = const { Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static KC_GEMM: Cell<u64> = const { Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static KC_GEMM_BETA: Cell<u64> = const { Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static KC_GEMM_TA: Cell<u64> = const { Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static KC_GEMM_TA_BETA: Cell<u64> = const { Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static KC_AXPY: Cell<u64> = const { Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static KC_SCALE: Cell<u64> = const { Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static KC_NEG: Cell<u64> = const { Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static KC_COPY: Cell<u64> = const { Cell::new(0) };
 }
 
 #[inline(always)]

@@ -111,9 +111,11 @@ pub enum M4rmTiledEffectiveObservation {
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    static M4RM_TILED_EFFECTIVE_OBSERVATION: std::cell::Cell<M4rmTiledEffectiveObservation> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static M4RM_TILED_EFFECTIVE_OBSERVATION: std::cell::Cell<M4rmTiledEffectiveObservation> =
         const { std::cell::Cell::new(M4rmTiledEffectiveObservation::None) };
-    static M4RM_EFFECTIVE_SCHEDULE_OBSERVATION: std::cell::Cell<M4rmEffectiveScheduleObservation> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static M4RM_EFFECTIVE_SCHEDULE_OBSERVATION: std::cell::Cell<M4rmEffectiveScheduleObservation> =
         const { std::cell::Cell::new(M4rmEffectiveScheduleObservation::None) };
 }
 
@@ -857,7 +859,8 @@ enum RowStrips {
 
 #[cfg(all(test, feature = "parallel"))]
 thread_local! {
-    static USED_PARALLEL_ROW_STRIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static USED_PARALLEL_ROW_STRIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(feature = "parallel")]
@@ -985,15 +988,22 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
         #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
         RowStrips::Rayon => true,
     };
-    #[cfg(all(test, feature = "parallel"))]
-    USED_PARALLEL_ROW_STRIPS.set(parallel);
     let result = if parallel {
         multiply_with_k_block::<true>(a, b, panel_width, tiled_min_stride)
     } else {
         multiply_with_k_block::<false>(a, b, panel_width, tiled_min_stride)
     };
+    #[cfg(all(test, feature = "parallel"))]
+    USED_PARALLEL_ROW_STRIPS.set(parallel);
     #[cfg(any(test, feature = "test-support"))]
-    record_m4rm_effective_schedule(route, m4rm_tiled_effective_observation());
+    {
+        let c_update = if panel_width == 1 {
+            M4rmTiledEffectiveObservation::None
+        } else {
+            m4rm_tiled_effective_observation()
+        };
+        record_m4rm_effective_schedule(route, c_update);
+    }
     result
 }
 
@@ -1020,15 +1030,18 @@ fn multiply_with_k_block<const PARALLEL: bool>(
 
     if use_register_tiled_schedule(tiled_min_stride_words, m, stride_words) {
         if let Some(tile8xn) = resolve_m4rm_tile8xn() {
+            let result =
+                multiply_panels::<PARALLEL>(a, b, k_block, stride_words, xor, Some(tile8xn));
             #[cfg(any(test, feature = "test-support"))]
             record_m4rm_tiled_effective_observation(M4rmTiledEffectiveObservation::RegisterTiled);
-            return multiply_panels::<PARALLEL>(a, b, k_block, stride_words, xor, Some(tile8xn));
+            return result;
         }
     }
 
+    let result = multiply_panels::<PARALLEL>(a, b, k_block, stride_words, xor, None);
     #[cfg(any(test, feature = "test-support"))]
     record_m4rm_tiled_effective_observation(M4rmTiledEffectiveObservation::RowWise);
-    multiply_panels::<PARALLEL>(a, b, k_block, stride_words, xor, None)
+    result
 }
 
 /// Multiplies two matrices with an explicit Gray-table byte budget and
@@ -1362,6 +1375,30 @@ fn xor_acc4(acc: &mut [u64; M4RM_TILE_WORDS], src: &[u64]) {
 mod tests {
     use super::*;
     use crate::kernels::ops::xor_inplace;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn library_pool_wait_preserves_m4rm_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || {
+                M4RM_TILED_EFFECTIVE_OBSERVATION.set(M4rmTiledEffectiveObservation::RowWise);
+                M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::Parity);
+                USED_PARALLEL_ROW_STRIPS.set(true);
+            },
+            || {
+                M4RM_TILED_EFFECTIVE_OBSERVATION.set(M4rmTiledEffectiveObservation::RegisterTiled);
+                M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::None);
+                USED_PARALLEL_ROW_STRIPS.set(false);
+            },
+            || {
+                (
+                    M4RM_TILED_EFFECTIVE_OBSERVATION.get(),
+                    M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.get(),
+                    USED_PARALLEL_ROW_STRIPS.get(),
+                )
+            },
+        );
+    }
 
     /// The M4RM selector family of the active profile. No lib test installs a
     /// profile, so every case below runs on the conservative table.

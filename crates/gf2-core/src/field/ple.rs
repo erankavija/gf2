@@ -329,11 +329,13 @@ std::thread_local! {
     /// Route-observation tests read this to prove the installed per-lane
     /// ceiling bounds every panel dispatch, including the sub-panels the
     /// recursive splitter produces — output equality cannot show that.
-    static MAX_EFFECTIVE_PANEL_DISPATCH_COLS: std::cell::Cell<usize> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static MAX_EFFECTIVE_PANEL_DISPATCH_COLS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
     /// Resolved `ple.scalar_base_max_cols()` and top-level route of the last
     /// factorization.
-    static LAST_EFFECTIVE_PLE_BASE_ROUTE: std::cell::Cell<Option<(usize, PleBaseRoute)>> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_EFFECTIVE_PLE_BASE_ROUTE: std::cell::Cell<Option<(usize, PleBaseRoute)>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -1544,6 +1546,27 @@ mod tests {
     use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
     use crate::gfp::Fp;
     use serial_test::serial;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn library_pool_wait_preserves_ple_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || {
+                record_ple_panel_cols(8);
+                record_ple_base_route(4, PleBaseRoute::ScalarBase);
+            },
+            || {
+                record_ple_panel_cols(16);
+                record_ple_base_route(2, PleBaseRoute::BlockRecursive);
+            },
+            || {
+                (
+                    MAX_EFFECTIVE_PANEL_DISPATCH_COLS.get(),
+                    LAST_EFFECTIVE_PLE_BASE_ROUTE.get(),
+                )
+            },
+        );
+    }
 
     const MERSENNE_31: u64 = 2_147_483_647;
 

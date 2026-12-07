@@ -50,9 +50,11 @@ pub(crate) fn trsm_route_resolved(trsm_blocked_min_dim: usize, n: usize) -> Trsm
 // operation records after its inner work, and nothing here runs in parallel.
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    static LAST_EFFECTIVE_TRSM_PANEL_ROWS: std::cell::Cell<Option<usize>> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_EFFECTIVE_TRSM_PANEL_ROWS: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
-    static LAST_EFFECTIVE_TRIANGULAR_ROUTE: std::cell::Cell<Option<(usize, TriangularRoute)>> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_EFFECTIVE_TRIANGULAR_ROUTE: std::cell::Cell<Option<(usize, TriangularRoute)>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -1235,6 +1237,27 @@ mod tests {
     use crate::gf2m::{Gf2mWide, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn library_pool_wait_preserves_triangular_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || {
+                record_trsm_panel_rows(4);
+                record_triangular_route(8, TriangularRoute::BaseCase);
+            },
+            || {
+                record_trsm_panel_rows(8);
+                record_triangular_route(4, TriangularRoute::Recursive);
+            },
+            || {
+                (
+                    LAST_EFFECTIVE_TRSM_PANEL_ROWS.get(),
+                    LAST_EFFECTIVE_TRIANGULAR_ROUTE.get(),
+                )
+            },
+        );
+    }
 
     type TriGf2m8 = Gf2mWide<1, Poly11b>;
 

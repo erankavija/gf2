@@ -109,10 +109,12 @@ impl ComputeBackend for CpuBackend {
             use rayon::prelude::*;
             use std::sync::Arc;
             let matrix = Arc::new(matrix);
-            (0..vectors.len())
-                .into_par_iter()
-                .map(|i| matrix.matvec(&vectors[i]))
-                .collect()
+            crate::field::matrix::exclude_pool_waits(|| {
+                (0..vectors.len())
+                    .into_par_iter()
+                    .map(|i| matrix.matvec(&vectors[i]))
+                    .collect()
+            })
         }
 
         #[cfg(not(feature = "parallel"))]
@@ -138,10 +140,12 @@ impl ComputeBackend for CpuBackend {
             use rayon::prelude::*;
             use std::sync::Arc;
             let matrix = Arc::new(matrix);
-            (0..vectors.len())
-                .into_par_iter()
-                .map(|i| matrix.matvec_transpose(&vectors[i]))
-                .collect()
+            crate::field::matrix::exclude_pool_waits(|| {
+                (0..vectors.len())
+                    .into_par_iter()
+                    .map(|i| matrix.matvec_transpose(&vectors[i]))
+                    .collect()
+            })
         }
 
         #[cfg(not(feature = "parallel"))]

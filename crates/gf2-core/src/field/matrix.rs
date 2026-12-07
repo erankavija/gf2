@@ -1877,6 +1877,7 @@ impl GemmObservation {
     }
 
     /// Folds `later`, observed after `self`, into `self`.
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
     fn merge(&mut self, later: Self) {
         for (slot, tile) in self.tiles.iter_mut().zip(later.tiles) {
             if tile.is_some() {
@@ -1894,6 +1895,7 @@ impl GemmObservation {
 // Pool workers return theirs with their products (`parallel_base_products`).
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
+    // Restored by field::matrix::observation_cells.
     static GEMM_OBSERVATION: std::cell::Cell<GemmObservation> =
         std::cell::Cell::new(GemmObservation::default());
 }
@@ -1928,34 +1930,26 @@ pub fn observe_gemm<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
     isolate_gemm_observation(f)
 }
 
-/// Runs a library parallel region, discarding what the calling thread records
-/// while it waits: tasks it runs then may belong to other callers. The region
-/// returns its own observations explicitly.
-#[cfg(all(feature = "parallel", not(verify_lean)))]
+/// Runs a library parallel region, discarding observations recorded on the
+/// waiting thread, which can run other callers' tasks. The region returns its
+/// own observations explicitly. A pool wait in the caller's observed closure
+/// still counts the tasks it runs.
+#[cfg(feature = "parallel")]
+#[inline]
 pub(crate) fn exclude_pool_waits<R>(region: impl FnOnce() -> R) -> R {
     #[cfg(any(test, feature = "test-support"))]
-    return isolate_gemm_observation(region).0;
+    return observation_cells::discard_observations(region);
     #[cfg(not(any(test, feature = "test-support")))]
     region()
 }
 
-/// Runs `f` in a fresh observation frame and restores the enclosing frame
-/// unchanged, also on unwind. A pool task uses this so that a task it steals
-/// while waiting cannot report into its frame.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn isolate_gemm_observation<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
-    struct Restore(GemmObservation);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            GEMM_OBSERVATION.set(self.0);
-        }
-    }
-    let _outer = Restore(GEMM_OBSERVATION.replace(GemmObservation::default()));
-    let result = f();
-    (result, GEMM_OBSERVATION.get())
-}
+mod observation_cells;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use observation_cells::isolate_gemm_observation;
 
 /// Folds an observation into the calling thread's current frame.
+#[cfg(all(feature = "parallel", not(verify_lean)))]
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn merge_gemm_observation(later: GemmObservation) {
     record_gemm_observation(|observation| observation.merge(later));
@@ -1965,7 +1959,8 @@ pub(crate) fn merge_gemm_observation(later: GemmObservation) {
 // dispatches. The dispatcher records on its caller's thread.
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    static LAST_GEMM_AXPY_DISPATCH_ROUTE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_GEMM_AXPY_DISPATCH_ROUTE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -3381,9 +3376,37 @@ fn resolve_range(bounds: impl RangeBounds<usize>, upper: usize) -> (usize, usize
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
+    use crate::gfp::Fp;
+    use proptest::prelude::*;
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn assert_library_wait_preserves<T: std::fmt::Debug + PartialEq>(
+        seed: impl FnOnce() + Send,
+        sibling: impl FnOnce() + Send,
+        read: impl Fn() -> T + Send,
+    ) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            rayon::join(
+                move || {
+                    seed();
+                    let expected = read();
+                    assert_eq!(
+                        exclude_pool_waits(rayon::yield_now),
+                        Some(rayon::Yield::Executed)
+                    );
+                    assert_eq!(read(), expected);
+                },
+                sibling,
+            );
+        });
+    }
 
     /// One worker: the waiting side's `yield_now` runs the joined sibling,
     /// which records without a frame of its own, on the waiting thread.
@@ -3427,8 +3450,6 @@ mod tests {
             }]
         );
     }
-    use crate::gfp::Fp;
-    use proptest::prelude::*;
 
     type F = Fp<7>;
     fn f(v: u64) -> F {

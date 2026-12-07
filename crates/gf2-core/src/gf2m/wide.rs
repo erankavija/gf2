@@ -1118,7 +1118,8 @@ fn record_clmul_wide_lane(_lane: &'static str) {}
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     /// Lane of the most recent carry-less product on this thread.
-    static LAST_CLMUL_WIDE_LANE: std::cell::Cell<&'static str> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_CLMUL_WIDE_LANE: std::cell::Cell<&'static str> =
         const { std::cell::Cell::new(PORTABLE_LANE) };
 }
 

@@ -2058,7 +2058,7 @@ pub fn parallel_base_products<B: FiniteField + Send + Sync>(
         })
     };
     #[cfg(not(any(test, feature = "test-support")))]
-    return pairs.par_iter().map(product).collect();
+    return crate::field::matrix::exclude_pool_waits(|| pairs.par_iter().map(product).collect());
     // Each task returns its observation with its product, and the caller
     // folds them in pair order after the join; anything else this thread
     // records while it waits belongs to other callers' tasks.
@@ -2144,8 +2144,10 @@ fn sub_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
 // a pool worker writes that worker's records.
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 std::thread_local! {
-    static LAST_PANEL: std::cell::Cell<Option<PanelRoute>> = const { std::cell::Cell::new(None) };
-    static LAST_PANEL_EVALUATION_PARALLEL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_PANEL: std::cell::Cell<Option<PanelRoute>> = const { std::cell::Cell::new(None) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_PANEL_EVALUATION_PARALLEL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(not(verify_lean))]
@@ -3003,6 +3005,22 @@ mod tests {
     use crate::field::FieldPoly;
     use crate::gfp::Fp;
     use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn library_pool_wait_preserves_panel_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || {
+                LAST_PANEL.set(Some(PanelRoute::Generic));
+                LAST_PANEL_EVALUATION_PARALLEL.set(Some(false));
+            },
+            || {
+                LAST_PANEL.set(None);
+                LAST_PANEL_EVALUATION_PARALLEL.set(Some(true));
+            },
+            || (last_panel_observation(), last_panel_evaluation_parallel()),
+        );
+    }
 
     #[test]
     fn a_retained_table_is_charged_its_whole_allocation() {

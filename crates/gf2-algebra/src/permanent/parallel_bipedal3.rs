@@ -30,20 +30,18 @@ pub fn permanent_chunk_len() -> usize {
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    /// Records the `chunk_subsets` value the calling thread most recently passed
-    /// to [`permanent_bipedal3_parallel_with_chunk`]. Read through
+    /// Records the `chunk_subsets` value from the calling thread's last completed
+    /// call to [`permanent_bipedal3_parallel_with_chunk`]. Read through
     /// [`last_effective_chunk`].
     static LAST_EFFECTIVE_CHUNK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Route-observation hook: returns the `chunk_subsets` value most recently
-/// received by the calling thread's [`permanent_bipedal3_parallel_with_chunk`]
-/// call.
+/// Returns the `chunk_subsets` value from the calling thread's last completed
+/// [`permanent_bipedal3_parallel_with_chunk`] call.
 ///
-/// Every valid chunk length produces the same permanent (`# Determinism`
-/// above), so output equality cannot show that the resolved
-/// [`permanent_chunk_len`] reached the callee; this hook exposes the
-/// received value directly.
+/// Every valid chunk length produces the same permanent. This hook exposes
+/// the received value so callers can verify that the resolved
+/// [`permanent_chunk_len`] reached the callee.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_effective_chunk() -> usize {
@@ -145,6 +143,14 @@ pub fn permanent_bipedal3_parallel(mat: &Bipedal3Matrix) -> Fp<3> {
 /// As [`permanent_bipedal3_parallel`], with `ceil((2^n - 1) / chunk_subsets)`
 /// chunk starts.
 pub fn permanent_bipedal3_parallel_with_chunk(mat: &Bipedal3Matrix, chunk_subsets: usize) -> Fp<3> {
+    permanent_with_fold(mat, chunk_subsets, Bipedal3::fold_mul_first_n)
+}
+
+fn permanent_with_fold(
+    mat: &Bipedal3Matrix,
+    chunk_subsets: usize,
+    fold: impl Fn(Bipedal3, usize) -> Fp<3> + Sync,
+) -> Fp<3> {
     let n = mat.cols();
     assert_eq!(
         mat.rows(),
@@ -163,19 +169,14 @@ pub fn permanent_bipedal3_parallel_with_chunk(mat: &Bipedal3Matrix, chunk_subset
         "permanent_bipedal3_parallel_with_chunk: chunk_subsets must be >= 1; got {chunk_subsets}"
     );
 
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_CHUNK.set(chunk_subsets);
-
-    let result = permanent_blocks(
-        n,
-        chunk_subsets,
-        |j| mat.column(j),
-        Bipedal3::fold_mul_first_n,
-    );
+    let result = permanent_blocks(n, chunk_subsets, |j| mat.column(j), fold);
 
     #[cfg(any(test, feature = "test-support"))]
-    if n != 0 {
-        record_effective_partition((1u64 << n) - 1, chunk_subsets);
+    {
+        LAST_EFFECTIVE_CHUNK.set(chunk_subsets);
+        if n != 0 {
+            record_effective_partition((1u64 << n) - 1, chunk_subsets);
+        }
     }
 
     result
@@ -192,6 +193,43 @@ mod tests {
 
     fn to_bipedal3_matrix(row_major: &[Fp<3>], n: usize) -> Bipedal3Matrix {
         Bipedal3Matrix::from_row_major(row_major, n, n)
+    }
+
+    #[test]
+    fn permanent_observations_survive_a_sibling_permanent() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let matrix = Bipedal3Matrix::from_row_major(&[Fp::new(1); 9], 3, 3);
+        let sibling_ran = AtomicBool::new(false);
+        pool.install(|| {
+            rayon::join(
+                || {
+                    permanent_with_fold(&matrix, 3, |product, n| {
+                        while !sibling_ran.load(Relaxed) {
+                            assert_eq!(rayon::yield_now(), Some(rayon::Yield::Executed));
+                        }
+                        product.fold_mul_first_n(n)
+                    });
+                    assert_eq!(last_effective_chunk(), 3);
+                    assert_eq!(
+                        last_effective_partition(),
+                        Some(PermanentPartitionObservation {
+                            maximum_chunk_len: 3,
+                            chunk_count: 3,
+                            last_chunk_len: 1,
+                        }),
+                    );
+                },
+                || {
+                    permanent_bipedal3_parallel_with_chunk(&matrix, 2);
+                    sibling_ran.store(true, Relaxed);
+                },
+            );
+        });
     }
 
     #[test]

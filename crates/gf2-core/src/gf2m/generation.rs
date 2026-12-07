@@ -107,10 +107,12 @@ impl PrimitiveGenerator {
         if let GenerationStrategy::ParallelExhaustive { threads } = self.strategy {
             use rayon::prelude::*;
             return crate::compute::field::run_in_dedicated_parallel_pool(threads, || {
-                (0..high_bit)
-                    .into_par_iter()
-                    .map(|lower_bits| high_bit | lower_bits)
-                    .find_first(keep)
+                crate::field::matrix::exclude_pool_waits(|| {
+                    (0..high_bit)
+                        .into_par_iter()
+                        .map(|lower_bits| high_bit | lower_bits)
+                        .find_first(keep)
+                })
             });
         }
 
@@ -128,11 +130,13 @@ impl PrimitiveGenerator {
         if let GenerationStrategy::ParallelExhaustive { threads } = self.strategy {
             use rayon::prelude::*;
             return crate::compute::field::run_in_dedicated_parallel_pool(threads, || {
-                (0..high_bit)
-                    .into_par_iter()
-                    .map(|lower_bits| high_bit | lower_bits)
-                    .filter(keep)
-                    .collect()
+                crate::field::matrix::exclude_pool_waits(|| {
+                    (0..high_bit)
+                        .into_par_iter()
+                        .map(|lower_bits| high_bit | lower_bits)
+                        .filter(keep)
+                        .collect()
+                })
             });
         }
 

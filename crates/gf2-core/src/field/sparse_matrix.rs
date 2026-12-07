@@ -125,7 +125,7 @@ impl<'a, F: FiniteField> PairProducts<F> for NativePairs<'a, F> {
     }
 }
 
-mod log_products {
+pub(crate) mod log_products {
     use super::*;
     #[cfg(not(verify_lean))]
     use crate::field::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
@@ -136,25 +136,52 @@ mod log_products {
 
     #[cfg(test)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum MatvecCoordinates {
+    pub(crate) enum MatvecCoordinates {
         Fixed,
         General,
     }
 
     #[cfg(test)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum MatmatDecoder {
+    pub(crate) enum MatmatDecoder {
         Fixed,
         General,
     }
 
     #[cfg(test)]
     thread_local! {
-        static MATVEC_COORDINATES: std::cell::Cell<Option<MatvecCoordinates>> =
+        // Restored by field::matrix::observation_cells.
+        pub(crate) static MATVEC_COORDINATES: std::cell::Cell<Option<MatvecCoordinates>> =
             const { std::cell::Cell::new(None) };
-        static MATMAT_DECODER: std::cell::Cell<Option<MatmatDecoder>> =
+        // Restored by field::matrix::observation_cells.
+        pub(crate) static MATMAT_DECODER: std::cell::Cell<Option<MatmatDecoder>> =
             const { std::cell::Cell::new(None) };
-        static MATMUL_TABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        // Restored by field::matrix::observation_cells.
+        pub(crate) static MATMUL_TABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[cfg(all(test, feature = "parallel"))]
+    #[test]
+    fn library_pool_wait_preserves_sparse_matvec_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || {
+                MATVEC_COORDINATES.set(Some(MatvecCoordinates::Fixed));
+                MATMAT_DECODER.set(Some(MatmatDecoder::Fixed));
+                MATMUL_TABLE.set(true);
+            },
+            || {
+                MATVEC_COORDINATES.set(Some(MatvecCoordinates::General));
+                MATMAT_DECODER.set(Some(MatmatDecoder::General));
+                MATMUL_TABLE.set(false);
+            },
+            || {
+                (
+                    MATVEC_COORDINATES.get(),
+                    MATMAT_DECODER.get(),
+                    MATMUL_TABLE.get(),
+                )
+            },
+        );
     }
 
     pub(super) struct MatrixLogs {

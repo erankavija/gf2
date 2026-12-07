@@ -137,10 +137,12 @@ fn partitions_over<O, W, F>(
     match dispatch {
         #[cfg(feature = "parallel")]
         PartitionDispatch::Pool => {
-            rayon::join(
-                || left(left_outputs, left_workspaces),
-                || right(right_outputs, right_workspaces),
-            );
+            crate::field::matrix::exclude_pool_waits(|| {
+                rayon::join(
+                    || left(left_outputs, left_workspaces),
+                    || right(right_outputs, right_workspaces),
+                );
+            });
         }
         _ => {
             left(left_outputs, left_workspaces);

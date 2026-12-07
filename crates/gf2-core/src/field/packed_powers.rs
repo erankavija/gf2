@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 #[cfg(test)]
-thread_local! { pub(super) static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 // Consumers and thread workspaces own the tables. The map finds a live one for
 // an equal presentation, so equal fields share a table while any owner lives;

@@ -46,7 +46,8 @@ pub const fn selected_dot_chunk_len() -> usize {
 std::thread_local! {
     /// Widest chunk the calling thread's SIMD dot-product walks have filled
     /// since the last reset.
-    static MAX_EFFECTIVE_DOT_CHUNK_LEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static MAX_EFFECTIVE_DOT_CHUNK_LEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Clears the test-support observation of the SIMD dot-product walk's chunk.

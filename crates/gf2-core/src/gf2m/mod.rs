@@ -2,7 +2,7 @@
 
 pub mod barrett;
 pub mod batch;
-mod byte_table;
+pub(crate) mod byte_table;
 #[cfg(not(verify_lean))]
 pub(crate) mod elimination;
 mod field;
@@ -12,7 +12,7 @@ mod gf256_bytes;
 /// Monomorphized u64 GF(2^m) multiplication for formal verification via
 /// Charon/Aeneas (`@/citation/AeneasVerif2026`).
 pub mod mul_raw;
-mod newton_john;
+pub(crate) mod newton_john;
 pub mod poly_helpers;
 mod presets;
 mod thread_safety_tests;

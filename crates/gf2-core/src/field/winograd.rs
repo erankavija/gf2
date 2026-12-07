@@ -182,7 +182,8 @@ fn gemm_winograd_inner<F: FiniteField>(
 
 #[cfg(test)]
 std::thread_local! {
-    pub(super) static WINOGRAD_SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static WINOGRAD_SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// One Winograd level: the S/T sums, seven recursive multiplies and the

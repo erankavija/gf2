@@ -487,9 +487,11 @@ fn record_gf256_table_lane(_lane: &'static str) {}
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     /// Lane of the most recent GF(2^8) table dispatch on this thread.
-    static LAST_GF256_TABLE_LANE: std::cell::Cell<&'static str> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_GF256_TABLE_LANE: std::cell::Cell<&'static str> =
         const { std::cell::Cell::new(GF256_SCALAR_LANE) };
-    static LAST_GF256_GEMM_ROUTE: std::cell::Cell<Option<Gf256GemmRoute>> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_GF256_GEMM_ROUTE: std::cell::Cell<Option<Gf256GemmRoute>> =
         const { std::cell::Cell::new(None) };
 }
 
