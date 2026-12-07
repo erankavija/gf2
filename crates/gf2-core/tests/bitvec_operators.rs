@@ -1,0 +1,95 @@
+//! `BitVec` logical operators `^=`, `&=` and `|=` and their named forms
+//! against a bit-serial reference at word-boundary lengths.
+
+use gf2_core::BitVec;
+
+const LENGTHS: [usize; 5] = [0, 1, 63, 64, 65];
+
+/// A length-`len` vector whose bit `i` follows `pattern(i)`.
+fn pattern(len: usize, f: impl Fn(usize) -> bool) -> BitVec {
+    let mut v = BitVec::zeros(len);
+    for i in 0..len {
+        v.set(i, f(i));
+    }
+    v
+}
+
+fn operands(len: usize) -> (BitVec, BitVec) {
+    (
+        pattern(len, |i| (i * 7 + 3) % 5 < 2),
+        pattern(len, |i| (i * 11 + 1) % 3 == 0),
+    )
+}
+
+/// Asserts bit `i` of `v` is `expected(i)` and the padding past `len` is zero.
+fn assert_bits(v: &BitVec, len: usize, expected: impl Fn(usize) -> bool) {
+    assert_eq!(v.len(), len);
+    for i in 0..len {
+        assert_eq!(v.get(i), expected(i), "bit {i} of {len}");
+    }
+    assert_eq!(v.words().len(), len.div_ceil(64));
+    if !len.is_multiple_of(64) {
+        let last = *v.words().last().unwrap();
+        assert_eq!(last >> (len % 64), 0, "tail padding of {len}");
+    }
+}
+
+#[test]
+fn xor_assign_matches_bitwise_reference() {
+    for len in LENGTHS {
+        let (mut a, b) = operands(len);
+        let reference = a.clone();
+        a ^= &b;
+        assert_bits(&a, len, |i| reference.get(i) ^ b.get(i));
+        let mut named = reference.clone();
+        named.bit_xor_into(&b);
+        assert_eq!(named, a);
+    }
+}
+
+#[test]
+fn and_assign_matches_bitwise_reference() {
+    for len in LENGTHS {
+        let (mut a, b) = operands(len);
+        let reference = a.clone();
+        a &= &b;
+        assert_bits(&a, len, |i| reference.get(i) & b.get(i));
+        let mut named = reference.clone();
+        named.bit_and_into(&b);
+        assert_eq!(named, a);
+    }
+}
+
+#[test]
+fn or_assign_matches_bitwise_reference() {
+    for len in LENGTHS {
+        let (mut a, b) = operands(len);
+        let reference = a.clone();
+        a |= &b;
+        assert_bits(&a, len, |i| reference.get(i) | b.get(i));
+        let mut named = reference.clone();
+        named.bit_or_into(&b);
+        assert_eq!(named, a);
+    }
+}
+
+#[test]
+#[should_panic(expected = "BitVec lengths must match")]
+fn xor_assign_panics_on_length_mismatch() {
+    let mut a = BitVec::zeros(64);
+    a ^= &BitVec::zeros(65);
+}
+
+#[test]
+#[should_panic(expected = "BitVec lengths must match")]
+fn and_assign_panics_on_length_mismatch() {
+    let mut a = BitVec::zeros(1);
+    a &= &BitVec::zeros(0);
+}
+
+#[test]
+#[should_panic(expected = "BitVec lengths must match")]
+fn or_assign_panics_on_length_mismatch() {
+    let mut a = BitVec::zeros(63);
+    a |= &BitVec::zeros(64);
+}

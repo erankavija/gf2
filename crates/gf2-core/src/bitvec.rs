@@ -1,7 +1,7 @@
 //! Core BitVec type for bit string manipulation.
 
 use std::fmt;
-use std::ops::RangeBounds;
+use std::ops::{BitAndAssign, BitOrAssign, BitXorAssign, RangeBounds};
 use std::sync::Mutex;
 
 /// Reverses the lowest `num_bits` bits of `x`.
@@ -459,7 +459,7 @@ impl BitVec {
         }
     }
 
-    /// Performs bitwise AND with `other` and stores the result in `self`.
+    /// `a.bit_and_into(&b)` is `a &= &b`: ANDs `other` into `self` in place.
     ///
     /// # Panics
     ///
@@ -469,7 +469,7 @@ impl BitVec {
         crate::kernels::ops::and_inplace(self.words_mut(), &other.data);
     }
 
-    /// Performs bitwise OR with `other` and stores the result in `self`.
+    /// `a.bit_or_into(&b)` is `a |= &b`: ORs `other` into `self` in place.
     ///
     /// # Panics
     ///
@@ -479,7 +479,7 @@ impl BitVec {
         crate::kernels::ops::or_inplace(self.words_mut(), &other.data);
     }
 
-    /// Performs bitwise XOR with `other` and stores the result in `self`.
+    /// `a.bit_xor_into(&b)` is `a ^= &b`: XORs `other` into `self` in place.
     ///
     /// # Panics
     ///
@@ -1256,6 +1256,39 @@ fn polar_transform_words(words: &mut [u64]) {
             }
         }
         stride *= 2;
+    }
+}
+
+impl BitXorAssign<&BitVec> for BitVec {
+    /// XORs `rhs` into `self` in place, as [`BitVec::bit_xor_into`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.len() != rhs.len()`.
+    fn bitxor_assign(&mut self, rhs: &BitVec) {
+        self.bit_xor_into(rhs);
+    }
+}
+
+impl BitAndAssign<&BitVec> for BitVec {
+    /// ANDs `rhs` into `self` in place, as [`BitVec::bit_and_into`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.len() != rhs.len()`.
+    fn bitand_assign(&mut self, rhs: &BitVec) {
+        self.bit_and_into(rhs);
+    }
+}
+
+impl BitOrAssign<&BitVec> for BitVec {
+    /// ORs `rhs` into `self` in place, as [`BitVec::bit_or_into`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.len() != rhs.len()`.
+    fn bitor_assign(&mut self, rhs: &BitVec) {
+        self.bit_or_into(rhs);
     }
 }
 
