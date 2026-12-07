@@ -1,8 +1,10 @@
-//! AVX2 + FMA3 (`_mm256_fmadd_pd`) f64-cascade GEMM kernel for medium `Fp<P>`
-//! with `P ∈ (251, 65536)`. [`detect`] returns the safe function-pointer
-//! wrapper in [`FpMediumF64Fns`], or `None` without AVX2 and FMA3; callers then
-//! fall back to the u16-lane [`crate::fp_medium`] panel kernel or scalar code.
-//! [`ExactGemm`] uses the same accumulator for bounded signed integer products.
+//! AVX2 + FMA3 (`_mm256_fmadd_pd`) exact binary64 kernels: the f64-cascade
+//! GEMM for medium `Fp<P>` with `P ∈ (251, 65536)` and the matrix-vector
+//! product for odd moduli below `2^26`. [`detect`] returns the safe
+//! function-pointer wrappers in [`FpMediumF64Fns`], or `None` without AVX2 and
+//! FMA3; callers then fall back to the u16-lane [`crate::fp_medium`] panel
+//! kernel or scalar code. [`ExactGemm`] uses the same accumulator for bounded
+//! signed integer products.
 
 /// Whole-gemm fast path for canonical-residue `Fp<P>` operands with
 /// `P ∈ (251, 65535]`, dispatched on AVX2 + FMA3 hosts.
@@ -30,7 +32,7 @@ pub const K_CHUNK_CAP: usize = 4096;
 /// per chunk keep every lane below `2^53`, the f64 exact-integer range.
 pub const K_CHUNK_CAP_MAX: usize = 1 << 21;
 
-/// Bundle of medium-prime f64-FMA SIMD batch operations.
+/// Bundle of exact f64-FMA SIMD batch operations.
 ///
 /// Populated at runtime by [`detect`] when both AVX2 and FMA3 are
 /// available. The prime `p` is a runtime argument.
@@ -38,6 +40,18 @@ pub const K_CHUNK_CAP_MAX: usize = 1 << 21;
 pub struct FpMediumF64Fns {
     /// Whole-gemm `Fp<P>` AVX2 + FMA3 f64-cascade kernel for medium primes.
     pub batch_gemm_fn: FpMediumF64GemmFn,
+    /// Matrix-vector product `matvec_fn(rows, x, p, out)`: writes
+    /// `out[i] = (∑_t rows[i*k + t] · x[t]) mod p` in `[0, p)`, with
+    /// `k = x.len()` and `m = out.len()`, for an odd modulus `p` in `3..2^26`.
+    /// Every entry of the row-major `rows` and `x` is an integer of magnitude
+    /// at most `(p - 1) / 2`; another value gives an unspecified residue.
+    /// Lanes accumulate `(2^53 - p) / ((p - 1) / 2)²` products between
+    /// reductions. Work is `O(mk)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless `rows.len() == m * k` and `p` is odd in `3..2^26`.
+    pub matvec_fn: fn(&[i32], &[f64], u32, &mut [u32]),
 }
 
 /// Detect and return the best available medium-prime f64-FMA SIMD
@@ -60,6 +74,7 @@ fn detect_x86() -> Option<FpMediumF64Fns> {
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         Some(FpMediumF64Fns {
             batch_gemm_fn: batch_gemm_safe,
+            matvec_fn: matvec_safe,
         })
     } else {
         None
@@ -85,6 +100,15 @@ fn batch_gemm_safe(
     // at runtime. The assertions above keep the shape products from wrapping
     // in the kernel's own length assertions.
     unsafe { crate::x86::fp_medium_f64::fp_medium_f64_gemm(a, bt, m, k, n, p, k_chunk_cap, c) }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn matvec_safe(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
+    crate::entry_check::assert_shape("exact_matvec", "rows", rows.len(), out.len(), x.len());
+    // SAFETY: `detect_x86` only returns this pointer when AVX2 and FMA3 are
+    // available at runtime. The kernel checks the modulus and, after the
+    // overflow-checked shape assertion above, the row count before any read.
+    unsafe { crate::x86::fp_medium_f64::exact_matvec(rows, x, p, out) }
 }
 
 /// Register tiles for exact signed products on four-lane binary64 vectors.
@@ -361,6 +385,57 @@ mod tests {
                 let expected = scalar_gemm(&a, &bt, m, k, n, p);
                 assert_eq!(got, expected, "p={p} m={m} k={k} n={n}");
             }
+        }
+    }
+
+    /// Moduli at both ends of the matvec range; at `2^26 - 5` lanes reduce
+    /// every seven steps of eight columns, inside the tested depths.
+    const MATVEC_MODULI: [u32; 4] = [3, 65_537, 1_000_003, 67_108_859];
+
+    #[test]
+    fn matvec_matches_integer_reference_across_reduction_depths() {
+        let fns = crate::contract::require_detected("fp_medium_f64::detect()", detect());
+        for p in MATVEC_MODULI {
+            let h = (p as i32 - 1) / 2;
+            let random = |i: usize| {
+                (((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33) % u64::from(p)) as i32 - h
+            };
+            // (row entry, x entry) at index i for each fill.
+            let fill = |name: &str, i: usize| match name {
+                "extreme" => (-h, -h),
+                "alternating" => (if i.is_multiple_of(2) { h } else { -h }, h),
+                _ => (random(i), random(i ^ 0x55)),
+            };
+            for m in [0, 1, 3, 4, 5, 9] {
+                for k in [0, 1, 7, 8, 9, 55, 56, 57, 63, 64, 65, 113, 121] {
+                    for name in ["extreme", "alternating", "random"] {
+                        let rows: Vec<i32> = (0..m * k).map(|i| fill(name, i).0).collect();
+                        let x: Vec<i32> = (0..k).map(|i| fill(name, i).1).collect();
+                        let x_f: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
+                        let mut got = vec![p; m];
+                        (fns.matvec_fn)(&rows, &x_f, p, &mut got);
+                        for (i, &cell) in got.iter().enumerate() {
+                            let total: i128 = (0..k)
+                                .map(|t| i128::from(rows[i * k + t]) * i128::from(x[t]))
+                                .sum();
+                            assert_eq!(
+                                i128::from(cell),
+                                total.rem_euclid(i128::from(p)),
+                                "{name} p={p} m={m} k={k} i={i}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn matvec_rejects_a_modulus_outside_the_exact_range() {
+        let fns = crate::contract::require_detected("fp_medium_f64::detect()", detect());
+        for p in [1, 2, 1 << 26, (1 << 26) + 1] {
+            let result = std::panic::catch_unwind(|| (fns.matvec_fn)(&[1], &[1.0], p, &mut [0]));
+            assert!(result.is_err(), "p={p}");
         }
     }
 

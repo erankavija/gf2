@@ -677,6 +677,40 @@ fn medium_prime_dot_and_prepacked_matvec_match_schoolbook_across_u64_chunks() {
     medium_prime_dot_and_matvec_chunk_boundaries::<65_521>();
 }
 
+/// Word primes reduce their f64 lanes after every `(2^53 - p) / h²` steps of
+/// eight columns, `h = (p - 1) / 2`: seven at `2^26 - 5`, past every order
+/// here at `2^16 + 1`. Packed storage `(p + 1) / 2` and canonical `x`
+/// coordinate `(p + 1) / 2` both centre to `-h`, the largest lane growth.
+#[cfg(feature = "simd")]
+fn word_prime_prepacked_matvec_depth_boundaries<const P: u64>() {
+    let radix = Fp::<P>::new(((1u128 << 64) % u128::from(P)) as u64);
+    let centred_minimum = Fp::<P>::new(P.div_ceil(2));
+    let entry = centred_minimum * radix.inv().unwrap();
+    for k in [0, 1, 55, 56, 57, 63, 64, 65, 112, 113, 4096 + 1] {
+        for m in [1, 4, 5] {
+            let rows = vec![entry; m * k];
+            let x = vec![centred_minimum; k];
+            let Some(packed) = Fp::<P>::try_prepack_matvec(&rows, m, k) else {
+                assert!(gf2_kernels_simd::fp_medium_f64::detect().is_none(), "P={P}");
+                return;
+            };
+            let mut out = [Fp::zero(); 5];
+            packed.matvec(&x, &mut out[..m]);
+            let term = u128::from(entry.value()) * u128::from(centred_minimum.value());
+            let expected = Fp::new((term * k as u128 % u128::from(P)) as u64);
+            assert_eq!(out[..m], [expected; 5][..m], "P={P}, m={m}, k={k}");
+        }
+    }
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn word_prime_prepacked_matvec_matches_schoolbook_across_reduction_depths() {
+    word_prime_prepacked_matvec_depth_boundaries::<65_537>();
+    word_prime_prepacked_matvec_depth_boundaries::<1_000_003>();
+    word_prime_prepacked_matvec_depth_boundaries::<67_108_859>();
+}
+
 struct Fp251NegOne;
 impl ExtConfig for Fp251NegOne {
     type BaseField = Fp<251>;

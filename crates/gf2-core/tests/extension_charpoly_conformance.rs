@@ -8,8 +8,8 @@
 //! with sequential elimination, its `try_make_chain_poly_arith` accepts and
 //! agrees with `FieldPoly` arithmetic, and `charpoly` returns the generic route's
 //! coefficients for random, scalar, companion, nilpotent and zero matrices
-//! and for a direct sum with a repeated block. The fields include bases whose
-//! own packed hook declines (`Fp<65537>`, a 62-bit prime) and nested towers.
+//! and for a direct sum with a repeated block. The fields include a base whose
+//! own packed hook declines (a 62-bit prime) and nested towers.
 
 #![deny(unsafe_code)]
 

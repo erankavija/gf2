@@ -513,6 +513,112 @@ unsafe fn store_and_reduce_tile<const M_EFF: usize>(
     }
 }
 
+/// Rows per register block of [`exact_matvec`].
+const MV_ROWS: usize = 4;
+/// Four-lane vectors per row and step of [`exact_matvec`]: two keep eight
+/// independent FMA chains in a four-row block.
+const MV_VECS: usize = 2;
+/// Columns per step of [`exact_matvec`].
+const MV_STEP: usize = 4 * MV_VECS;
+
+/// Exact matrix-vector product `out[i] = (∑_t rows[i*k + t] · x[t]) mod p`,
+/// with `k = x.len()` and `m = out.len()`, over centred residues of
+/// magnitude at most `h = (p - 1) / 2`.
+///
+/// Each lane gains at most `h²` per step and leaves a reduction below `p`,
+/// so lanes reduce after every `(2^53 - p) / h²` steps. The scalar tail
+/// columns and the final lane sum run in `i64`.
+///
+/// # Safety
+///
+/// Caller must ensure AVX2 and FMA3 are both available at runtime. A value
+/// outside its stated magnitude gives an unspecified residue.
+///
+/// # Panics
+///
+/// Panics unless `rows.len() == m * k` and `p` is odd in `3..2^26`.
+#[target_feature(enable = "avx2,fma")]
+pub unsafe fn exact_matvec(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
+    let (m, k) = (out.len(), x.len());
+    assert!(
+        p % 2 == 1 && (3..1 << 26).contains(&p),
+        "exact_matvec: modulus"
+    );
+    assert_eq!(rows.len(), m * k, "exact_matvec: rows shape");
+    let h = u64::from(p - 1) / 2;
+    let depth = usize::try_from(((1u64 << f64::MANTISSA_DIGITS) - u64::from(p)) / (h * h))
+        .unwrap_or(usize::MAX);
+    let mut r = 0;
+    while r + MV_ROWS <= m {
+        matvec_block::<MV_ROWS>(rows, x, r, depth, p, out);
+        r += MV_ROWS;
+    }
+    while r < m {
+        matvec_block::<1>(rows, x, r, depth, p, out);
+        r += 1;
+    }
+}
+
+/// Rows `r0..r0 + R` of [`exact_matvec`].
+///
+/// # Safety
+///
+/// AVX2 and FMA are available, `depth >= 1`, `rows` holds `out.len() *
+/// x.len()` entries and `r0 + R <= out.len()`.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn matvec_block<const R: usize>(
+    rows: &[i32],
+    x: &[f64],
+    r0: usize,
+    depth: usize,
+    p: u32,
+    out: &mut [u32],
+) {
+    let k = x.len();
+    let steps = k / MV_STEP;
+    let p_f64 = f64::from(p);
+    let p_inv_f64 = 1.0 / p_f64;
+    let base = rows.as_ptr().add(r0 * k);
+    let xp = x.as_ptr();
+    let mut acc = [[_mm256_setzero_pd(); MV_VECS]; R];
+    let mut s = 0;
+    while s < steps {
+        let end = s + depth.min(steps - s);
+        for t in s..end {
+            let col = t * MV_STEP;
+            let xv: [__m256d; MV_VECS] =
+                std::array::from_fn(|j| _mm256_loadu_pd(xp.add(col + 4 * j)));
+            for (i, row) in acc.iter_mut().enumerate() {
+                let rp = base.add(i * k + col);
+                for (j, (v, xj)) in row.iter_mut().zip(xv).enumerate() {
+                    let a = _mm256_cvtepi32_pd(_mm_loadu_si128(rp.add(4 * j).cast()));
+                    *v = _mm256_fmadd_pd(a, xj, *v);
+                }
+            }
+        }
+        if end < steps {
+            for v in acc.iter_mut().flatten() {
+                *v = barrett_reduce_pd(*v, p_f64, p_inv_f64);
+            }
+        }
+        s = end;
+    }
+    for (i, row) in acc.iter().enumerate() {
+        let mut lanes = [0.0f64; MV_STEP];
+        for (j, v) in row.iter().enumerate() {
+            _mm256_storeu_pd(lanes.as_mut_ptr().add(4 * j), *v);
+        }
+        // Every lane is an integer of magnitude at most 2^53.
+        let mut sum: i64 = lanes.iter().map(|&lane| lane as i64).sum();
+        let row = &rows[(r0 + i) * k..(r0 + i + 1) * k];
+        for t in steps * MV_STEP..k {
+            sum += i64::from(row[t]) * x[t] as i64;
+        }
+        out[r0 + i] = sum.rem_euclid(i64::from(p)) as u32;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
