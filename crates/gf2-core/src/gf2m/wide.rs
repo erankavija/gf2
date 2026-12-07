@@ -685,6 +685,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         use crate::tuning::{self, SkinnyOutputRoute};
 
         if N == 1 && matches!(Cfg::M, 2..=7) {
+            if scalar_dispatch::<N, Cfg>() {
+                return false;
+            }
             let (m, k, n) = (a.rows(), a.cols(), b.cols());
             let mut options = tuning::active().gemm().skinny_output();
             if options.route == SkinnyOutputRoute::Baseline
@@ -858,7 +861,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
         match Cfg::M {
             2..=7 => {
-                let accepted = super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
+                let accepted = !scalar_dispatch::<N, Cfg>()
+                    && super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
                 #[cfg(any(test, feature = "test-support"))]
                 super::newton_john::record_route(accepted);
                 return accepted;

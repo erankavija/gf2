@@ -6,7 +6,9 @@ use gf2_core::field::matrix::{
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf2mElement_, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
+use gf2_core::gf2m::{
+    Gf2mElement_, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
+};
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 use proptest::prelude::*;
 
@@ -177,6 +179,63 @@ fn check_small_degree_matrices() {
     check_matrices::<BinaryModulus<5, 0x5>>();
     check_matrices::<BinaryModulus<6, 0x3>>();
     check_matrices::<BinaryModulus<7, 0x3>>();
+}
+
+#[test]
+fn scalar_dispatch_declines_the_small_degree_hooks() {
+    fn check<C: Gf2mWideConfig<1>>() {
+        let n = 32;
+        let word = |index: usize| ((index * 7 + 3) as u64) & ((1 << C::M) - 1);
+        let a = FieldMatrix::<Gf2mWide<1, C>>::from_row_major(
+            n,
+            n,
+            (0..n * n).map(|i| Gf2mWide::from_u64(word(i))).collect(),
+        );
+        let forced_words: Vec<Gf2mWide<1, ScalarDispatch<C>>> =
+            (0..n * n).map(|i| Gf2mWide::from_u64(word(i))).collect();
+        let forced = FieldMatrix::from_row_major(n, n, forced_words.iter().copied().collect());
+        let enabled = tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::Baseline
+            && gemm_axpy_route(n, n, n) == GemmAxpyRoute::WholeGemm;
+        let mut out = a.clone();
+        let used = Gf2mWide::try_simd_schur_update(
+            &a.submat(.., ..),
+            &a.submat(.., ..),
+            &mut out.submat_mut(.., ..),
+        );
+        assert_eq!(used, enabled, "admitted Schur, degree {}", C::M);
+
+        let mut forced_out = forced.clone();
+        assert!(
+            !Gf2mWide::try_simd_schur_update(
+                &forced.submat(.., ..),
+                &forced.submat(.., ..),
+                &mut forced_out.submat_mut(.., ..),
+            ),
+            "forced Schur, degree {}",
+            C::M
+        );
+        assert_eq!(forced_out, forced);
+
+        let mut product = vec![Gf2mWide::zero(); n * n];
+        assert!(
+            !Gf2mWide::<1, ScalarDispatch<C>>::try_simd_gemm_row_major(
+                &forced_words,
+                &forced_words,
+                n,
+                n,
+                n,
+                &mut product,
+            ),
+            "forced GEMM, degree {}",
+            C::M
+        );
+    }
+    check::<BinaryModulus<2, 0x3>>();
+    check::<BinaryModulus<3, 0x3>>();
+    check::<Degree4>();
+    check::<BinaryModulus<5, 0x5>>();
+    check::<BinaryModulus<6, 0x3>>();
+    check::<BinaryModulus<7, 0x3>>();
 }
 
 #[test]
