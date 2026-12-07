@@ -10,7 +10,7 @@ support::fresh_tuning_test!(
         {"bit_backend": {"simd_min_words": 16}, "extension_field": {"log_table_bytes": 2048}}"#;
         let profile = support::prepared_core_json(text).unwrap();
         assert_eq!(tuning::install(profile), Ok(()));
-        assert_eq!(tuning::active().bit_backend().simd_min_words(), 16);
+        assert_eq!(tuning::active().bit_backend().simd_min_words(), Some(16));
         assert!(tuning::active()
             .extension_field()
             .fixed_sparse_matvec_coordinates());

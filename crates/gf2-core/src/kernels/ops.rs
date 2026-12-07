@@ -1,19 +1,22 @@
-//! Slice operations with scalar and SIMD backends. Word operations use
-//! [`select_backend_for_size`](crate::kernels::select_backend_for_size).
+//! Slice operations with scalar and SIMD backends. The word operations route
+//! at the structural thresholds of
+//! [`select_backend_for_size`](crate::kernels::select_backend_for_size); the
+//! `resolve_*` functions route at the installed `bit_backend.simd_min_words`
+//! when a profile sets it.
 //! Byte XOR shares the dispatch of [`Gf2mField::gf256_axpy`](crate::gf2m::Gf2mField::gf256_axpy).
 
-/// The kernel-bundle entry `simd` picks when the backend selection for
-/// `word_len` words is SIMD and the bundle is detected, otherwise `scalar`.
+/// The kernel-bundle entry `simd` picks from the SIMD threshold of the
+/// `resolve_*` functions when the bundle is detected, otherwise `scalar`. The
+/// threshold is the installed `bit_backend.simd_min_words`, or the detected
+/// bundle's vector width without one.
 #[inline]
 #[cfg_attr(not(feature = "simd"), allow(unused_variables))]
 fn resolve<F>(word_len: usize, simd: fn(&gf2_kernels_simd::LogicalFns) -> F, scalar: F) -> F {
-    match crate::kernels::backend::select_backend_for_size(word_len) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => {
-            crate::simd::maybe_simd().map(simd).unwrap_or(scalar)
-        }
-        crate::kernels::backend::SelectedBackend::Scalar => scalar,
+    #[cfg(feature = "simd")]
+    if let Some(backend) = crate::kernels::simd::simd_for(word_len) {
+        return simd(&backend.fns);
     }
+    scalar
 }
 
 /// In-place XOR resolved by [`resolve_xor_inplace`] for one word width, so a
@@ -31,9 +34,10 @@ fn scalar_xor_inplace(dst: &mut [u64], src: &[u64]) {
     crate::kernels::Backend::xor(&crate::kernels::scalar::SCALAR_BACKEND, dst, src);
 }
 
-/// Returns the XOR that [`xor_inplace`] applies to `word_len` words: the
-/// detected SIMD `LogicalFns::xor_fn` when the backend selection is SIMD and
-/// the kernel bundle is available, otherwise the scalar backend's.
+/// Returns the XOR for `word_len`-word rows: the detected SIMD
+/// `LogicalFns::xor_fn` from the SIMD threshold, otherwise the scalar
+/// backend's. The threshold is the installed `bit_backend.simd_min_words`, or
+/// the detected bundle's vector width without one.
 #[inline]
 pub fn resolve_xor_inplace(word_len: usize) -> XorInplaceFn {
     resolve(word_len, |fns| fns.xor_fn, scalar_xor_inplace)
@@ -45,8 +49,8 @@ pub fn resolve_xor_inplace(word_len: usize) -> XorInplaceFn {
 pub type XorSourcesFn = fn(&mut [u64], &[&[u64]]);
 
 /// Returns the multi-source XOR for `word_len`-word rows: the detected SIMD
-/// `LogicalFns::xor_sources_fn` under the backend selection of
-/// [`resolve_xor_inplace`], otherwise the scalar loop.
+/// `LogicalFns::xor_sources_fn` at the threshold of [`resolve_xor_inplace`],
+/// otherwise the scalar loop.
 #[inline]
 pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
     resolve(
@@ -57,7 +61,7 @@ pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
 }
 
 /// Returns the [`gf2_kernels_simd::XorTableRowsFn`] for `word_len`-word rows
-/// under the backend selection of [`resolve_xor_inplace`].
+/// at the threshold of [`resolve_xor_inplace`].
 #[inline]
 pub fn resolve_xor_table_rows(word_len: usize) -> gf2_kernels_simd::XorTableRowsFn {
     resolve(
@@ -68,7 +72,7 @@ pub fn resolve_xor_table_rows(word_len: usize) -> gf2_kernels_simd::XorTableRows
 }
 
 /// Returns the [`gf2_kernels_simd::XorTableRowsIndexedFn`] for
-/// `word_len`-word rows under the backend selection of [`resolve_xor_inplace`].
+/// `word_len`-word rows at the threshold of [`resolve_xor_inplace`].
 #[inline]
 pub fn resolve_xor_table_rows_indexed(word_len: usize) -> gf2_kernels_simd::XorTableRowsIndexedFn {
     resolve(
@@ -91,8 +95,13 @@ pub fn xor_inplace(dst: &mut [u64], src: &[u64]) {
         "xor_inplace: dst and src must have same length"
     );
 
-    let xor = resolve_xor_inplace(dst.len());
-    xor(dst, src);
+    #[cfg(feature = "simd")]
+    if dst.len() >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
+        if let Some(fns) = crate::simd::maybe_simd() {
+            return (fns.xor_fn)(dst, src);
+        }
+    }
+    scalar_xor_inplace(dst, src);
 }
 
 /// XORs each byte of `src` into the corresponding byte of `dst` in linear
@@ -119,21 +128,15 @@ pub fn and_inplace(dst: &mut [u64], src: &[u64]) {
         "and_inplace: dst and src must have same length"
     );
 
-    use crate::kernels::{backend::select_backend_for_size, Backend};
+    use crate::kernels::Backend;
 
-    match select_backend_for_size(dst.len()) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                backend.and(dst, src);
-            } else {
-                crate::kernels::scalar::SCALAR_BACKEND.and(dst, src);
-            }
-        }
-        crate::kernels::backend::SelectedBackend::Scalar => {
-            crate::kernels::scalar::SCALAR_BACKEND.and(dst, src);
+    #[cfg(feature = "simd")]
+    if dst.len() >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
+        if let Some(fns) = crate::simd::maybe_simd() {
+            return (fns.and_fn)(dst, src);
         }
     }
+    crate::kernels::scalar::SCALAR_BACKEND.and(dst, src);
 }
 
 /// Performs bitwise OR: dst\[i\] |= src\[i\] for all i.
@@ -149,41 +152,31 @@ pub fn or_inplace(dst: &mut [u64], src: &[u64]) {
         "or_inplace: dst and src must have same length"
     );
 
-    use crate::kernels::{backend::select_backend_for_size, Backend};
+    use crate::kernels::Backend;
 
-    match select_backend_for_size(dst.len()) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                backend.or(dst, src);
-            } else {
-                crate::kernels::scalar::SCALAR_BACKEND.or(dst, src);
-            }
-        }
-        crate::kernels::backend::SelectedBackend::Scalar => {
-            crate::kernels::scalar::SCALAR_BACKEND.or(dst, src);
+    #[cfg(feature = "simd")]
+    if dst.len() >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
+        if let Some(fns) = crate::simd::maybe_simd() {
+            return (fns.or_fn)(dst, src);
         }
     }
+    crate::kernels::scalar::SCALAR_BACKEND.or(dst, src);
 }
 
-/// Performs bitwise NOT: buf\[i\] = !buf\[i\] for all i.
+/// Performs bitwise NOT: buf\[i\] = !buf\[i\] for all i. It routes to SIMD
+/// at twice the threshold of the other ops, see
+/// [`select_backend_for_size`](crate::kernels::select_backend_for_size).
 #[inline]
 pub fn not_inplace(buf: &mut [u64]) {
-    use crate::kernels::{backend::select_backend_for_size, Backend};
+    use crate::kernels::Backend;
 
-    match select_backend_for_size(buf.len()) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                backend.not(buf);
-            } else {
-                crate::kernels::scalar::SCALAR_BACKEND.not(buf);
-            }
-        }
-        crate::kernels::backend::SelectedBackend::Scalar => {
-            crate::kernels::scalar::SCALAR_BACKEND.not(buf);
+    #[cfg(feature = "simd")]
+    if buf.len() >= 2 * crate::kernels::backend::BIT_OP_VECTOR_WORDS {
+        if let Some(fns) = crate::simd::maybe_simd() {
+            return (fns.not_fn)(buf);
         }
     }
+    crate::kernels::scalar::SCALAR_BACKEND.not(buf);
 }
 
 /// Route [`resolve_popcount`] and [`resolve_and_popcount`] take for a width,
@@ -210,23 +203,16 @@ impl PopcountRoute {
 }
 
 /// Reports the route [`resolve_popcount`] takes for `word_len` words:
-/// [`PopcountRoute::Scalar`] below the compile-time SIMD threshold and on a
-/// host without the kernel bundle.
+/// [`PopcountRoute::Scalar`] below its SIMD threshold and on a host without
+/// the kernel bundle.
 #[must_use]
+#[cfg_attr(not(feature = "simd"), allow(unused_variables))]
 pub fn popcount_route(word_len: usize) -> PopcountRoute {
-    use crate::kernels::backend::select_backend_for_size;
-
-    match select_backend_for_size(word_len) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => {
-            if crate::simd::maybe_simd().is_none() {
-                PopcountRoute::Scalar
-            } else {
-                PopcountRoute::SimdNibbleLut
-            }
-        }
-        crate::kernels::backend::SelectedBackend::Scalar => PopcountRoute::Scalar,
+    #[cfg(feature = "simd")]
+    if crate::kernels::simd::simd_for(word_len).is_some() {
+        return PopcountRoute::SimdNibbleLut;
     }
+    PopcountRoute::Scalar
 }
 
 /// Reports the route [`resolve_and_popcount`] takes for `word_len` words,
@@ -257,17 +243,18 @@ fn scalar_and_popcount(lhs: &[u64], rhs: &[u64]) -> u64 {
 }
 
 /// Returns the population count for `word_len` words: `LogicalFns::popcnt_fn`,
-/// a per-vector `VPSHUFB` nibble lookup, at and above the SIMD threshold when
-/// the kernel bundle is available, otherwise the scalar backend's count.
+/// a per-vector `VPSHUFB` nibble lookup, at and above the threshold of
+/// [`resolve_xor_inplace`] when the kernel bundle is available, otherwise the
+/// scalar backend's count.
 #[inline]
 pub fn resolve_popcount(word_len: usize) -> PopcountFn {
     resolve(word_len, |fns| fns.popcnt_fn, scalar_popcount)
 }
 
 /// Returns the count of `lhs & rhs` for `word_len` words, computed without
-/// materializing the AND: `LogicalFns::and_popcnt_fn` at and above the SIMD
-/// threshold when the kernel bundle is available, otherwise a scalar fused
-/// count. The count covers the shorter of the two slices.
+/// materializing the AND: `LogicalFns::and_popcnt_fn` at and above the
+/// threshold of [`resolve_xor_inplace`] when the kernel bundle is available,
+/// otherwise a scalar fused count. The count covers the shorter of the two slices.
 #[inline]
 pub fn resolve_and_popcount(word_len: usize) -> AndPopcountFn {
     resolve(word_len, |fns| fns.and_popcnt_fn, scalar_and_popcount)
@@ -276,27 +263,27 @@ pub fn resolve_and_popcount(word_len: usize) -> AndPopcountFn {
 /// Counts the number of set bits across all words.
 #[inline]
 pub fn popcount(buf: &[u64]) -> u64 {
-    use crate::kernels::{backend::select_backend_for_size, Backend};
+    use crate::kernels::Backend;
 
-    match select_backend_for_size(buf.len()) {
-        #[cfg(feature = "simd")]
-        crate::kernels::backend::SelectedBackend::Simd => {
-            if let Some(backend) = crate::kernels::simd::maybe_simd() {
-                backend.popcount(buf)
-            } else {
-                crate::kernels::scalar::SCALAR_BACKEND.popcount(buf)
-            }
-        }
-        crate::kernels::backend::SelectedBackend::Scalar => {
-            crate::kernels::scalar::SCALAR_BACKEND.popcount(buf)
+    #[cfg(feature = "simd")]
+    if buf.len() >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
+        if let Some(fns) = crate::simd::maybe_simd() {
+            return (fns.popcnt_fn)(buf);
         }
     }
+    crate::kernels::scalar::SCALAR_BACKEND.popcount(buf)
 }
 
 /// Counts the set bits of `lhs & rhs` over the shorter slice.
 #[inline]
 pub fn and_popcount(lhs: &[u64], rhs: &[u64]) -> u64 {
-    resolve_and_popcount(lhs.len().min(rhs.len()))(lhs, rhs)
+    #[cfg(feature = "simd")]
+    if lhs.len().min(rhs.len()) >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
+        if let Some(fns) = crate::simd::maybe_simd() {
+            return (fns.and_popcnt_fn)(lhs, rhs);
+        }
+    }
+    scalar_and_popcount(lhs, rhs)
 }
 
 #[cfg(test)]
@@ -333,24 +320,6 @@ mod tests {
         let src = vec![0x0F0F0F0F0F0F0F0Fu64];
         xor_inplace(&mut dst, &src);
         assert_eq!(dst, vec![0xF0F0F0F0F0F0F0F0u64]);
-    }
-
-    #[test]
-    fn test_xor_inplace_small_buffer() {
-        // One word below the conservative SIMD boundary.
-        let mut dst = vec![0xFFFFFFFFFFFFFFFFu64; 7];
-        let src = vec![0x0F0F0F0F0F0F0F0Fu64; 7];
-        xor_inplace(&mut dst, &src);
-        assert_eq!(dst, vec![0xF0F0F0F0F0F0F0F0u64; 7]);
-    }
-
-    #[test]
-    fn test_xor_inplace_at_threshold() {
-        // The conservative SIMD boundary.
-        let mut dst = vec![0xFFFFFFFFFFFFFFFFu64; 8];
-        let src = vec![0x0F0F0F0F0F0F0F0Fu64; 8];
-        xor_inplace(&mut dst, &src);
-        assert_eq!(dst, vec![0xF0F0F0F0F0F0F0F0u64; 8]);
     }
 
     #[test]
@@ -449,6 +418,218 @@ mod tests {
         let buf = vec![0u64; 100];
         let count = popcount(&buf);
         assert_eq!(count, 0);
+    }
+
+    /// Equivalence on both sides of the routed thresholds under
+    /// `@/inv/backend-behavioral-equivalence`.
+    mod threshold_equivalence {
+        use super::*;
+        use crate::bench_seed::splitmix64;
+        use crate::kernels::backend::contract::{assert_each, backends};
+        use crate::kernels::scalar::SCALAR_BACKEND;
+        use crate::kernels::Backend;
+        use crate::BitVec;
+
+        type BackendBinary = fn(&dyn Backend, &mut [u64], &[u64]);
+        type BitVecBinary = fn(&mut BitVec, &BitVec);
+        type WordOp = fn(u64, u64) -> u64;
+
+        /// The structural thresholds of every op but NOT and of NOT, which
+        /// the `resolve_*` functions share without an installed profile; the
+        /// AVX2 width in the scalar-only build.
+        fn thresholds() -> (usize, usize) {
+            #[cfg(feature = "simd")]
+            let threshold = crate::kernels::backend::BIT_OP_VECTOR_WORDS;
+            #[cfg(not(feature = "simd"))]
+            let threshold = 4;
+            (threshold, 2 * threshold)
+        }
+
+        /// Word counts one below, at and one above each threshold.
+        fn word_counts() -> Vec<usize> {
+            let (threshold, not_threshold) = thresholds();
+            let mut counts: Vec<usize> = [threshold, not_threshold]
+                .into_iter()
+                .flat_map(|t| [t.saturating_sub(1), t, t + 1])
+                .collect();
+            counts.sort_unstable();
+            counts.dedup();
+            counts
+        }
+
+        /// The word-boundary bit lengths and the bit lengths around each of
+        /// [`word_counts`].
+        fn bit_lengths() -> Vec<usize> {
+            let mut lengths = vec![0, 1, 63, 64, 65];
+            for words in word_counts() {
+                let bits = 64 * words;
+                lengths.extend([bits.saturating_sub(1), bits, bits + 1]);
+            }
+            lengths.sort_unstable();
+            lengths.dedup();
+            lengths
+        }
+
+        fn words(count: usize, seed: u64) -> Vec<u64> {
+            let mut state = seed;
+            (0..count).map(|_| splitmix64(&mut state)).collect()
+        }
+
+        fn scalar_binary(dst: &[u64], src: &[u64], op: BackendBinary) -> Vec<u64> {
+            let mut expected = dst.to_vec();
+            op(&SCALAR_BACKEND, &mut expected, src);
+            expected
+        }
+
+        #[test]
+        fn routed_word_ops_match_the_scalar_backend_across_both_thresholds() {
+            for count in word_counts() {
+                let dst = words(count, 0xA5A5_0001 ^ count as u64);
+                let src = words(count, 0x5A5A_0002 ^ count as u64);
+                let binary: [(&str, XorInplaceFn, BackendBinary); 4] = [
+                    ("xor_inplace", xor_inplace, |b, d, s| b.xor(d, s)),
+                    (
+                        "resolve_xor_inplace",
+                        |d, s| resolve_xor_inplace(d.len())(d, s),
+                        |b, d, s| b.xor(d, s),
+                    ),
+                    ("and_inplace", and_inplace, |b, d, s| b.and(d, s)),
+                    ("or_inplace", or_inplace, |b, d, s| b.or(d, s)),
+                ];
+                for (name, routed, scalar) in binary {
+                    let mut got = dst.clone();
+                    routed(&mut got, &src);
+                    assert_eq!(
+                        got,
+                        scalar_binary(&dst, &src, scalar),
+                        "{name}, {count} words"
+                    );
+                }
+
+                let mut got = dst.clone();
+                not_inplace(&mut got);
+                let mut expected = dst.clone();
+                SCALAR_BACKEND.not(&mut expected);
+                assert_eq!(got, expected, "not_inplace, {count} words");
+
+                let ones = SCALAR_BACKEND.popcount(&dst);
+                assert_eq!(popcount(&dst), ones, "popcount, {count} words");
+                assert_eq!(
+                    resolve_popcount(count)(&dst),
+                    ones,
+                    "resolve_popcount, {count} words"
+                );
+                let and_ones = scalar_and_popcount(&dst, &src);
+                assert_eq!(
+                    and_popcount(&dst, &src),
+                    and_ones,
+                    "and_popcount, {count} words"
+                );
+                assert_eq!(
+                    resolve_and_popcount(count)(&dst, &src),
+                    and_ones,
+                    "resolve_and_popcount, {count} words"
+                );
+            }
+        }
+
+        #[test]
+        fn routed_multi_source_xor_matches_the_fold_across_both_thresholds() {
+            for count in word_counts() {
+                let dst = words(count, 0x0BAD_F00D ^ count as u64);
+                for source_count in 1..=9 {
+                    let owned: Vec<Vec<u64>> = (0..source_count)
+                        .map(|k| words(count, 0x5EED_0000 + 64 * k as u64 + count as u64))
+                        .collect();
+                    let sources: Vec<&[u64]> = owned.iter().map(Vec::as_slice).collect();
+                    let expected: Vec<u64> = (0..count)
+                        .map(|i| sources.iter().fold(dst[i], |acc, source| acc ^ source[i]))
+                        .collect();
+                    let mut got = dst.clone();
+                    resolve_xor_sources(count)(&mut got, &sources);
+                    assert_eq!(got, expected, "{source_count} sources, {count} words");
+                }
+            }
+        }
+
+        #[test]
+        fn every_backend_matches_the_scalar_backend_across_both_thresholds() {
+            assert_each(&backends(), |backend| {
+                for count in word_counts() {
+                    let dst = words(count, 0xC0DE_0003 ^ count as u64);
+                    let src = words(count, 0xC0DE_0004 ^ count as u64);
+                    let ops: [(&str, BackendBinary); 3] = [
+                        ("xor", |b, d, s| b.xor(d, s)),
+                        ("and", |b, d, s| b.and(d, s)),
+                        ("or", |b, d, s| b.or(d, s)),
+                    ];
+                    for (name, op) in ops {
+                        let mut got = dst.clone();
+                        op(*backend, &mut got, &src);
+                        assert_eq!(
+                            got,
+                            scalar_binary(&dst, &src, op),
+                            "{} {name}, {count} words",
+                            backend.name()
+                        );
+                    }
+                    let mut got = dst.clone();
+                    backend.not(&mut got);
+                    let mut expected = dst.clone();
+                    SCALAR_BACKEND.not(&mut expected);
+                    assert_eq!(got, expected, "{} not, {count} words", backend.name());
+                    assert_eq!(
+                        backend.popcount(&dst),
+                        SCALAR_BACKEND.popcount(&dst),
+                        "{} popcount, {count} words",
+                        backend.name()
+                    );
+                }
+            });
+        }
+
+        #[test]
+        fn bitvec_ops_keep_a_zero_tail_across_the_word_boundaries_and_thresholds() {
+            for len in bit_lengths() {
+                let count = len.div_ceil(64);
+                let a = BitVec::from_words(words(count, 0xB17_0005 ^ len as u64), len);
+                let b = BitVec::from_words(words(count, 0xB17_0006 ^ len as u64), len);
+                let tail = |v: &BitVec| match len % 64 {
+                    0 => true,
+                    used => v.words().last().is_none_or(|w| w >> used == 0),
+                };
+                let binary: [(&str, BitVecBinary, WordOp); 3] = [
+                    ("xor", BitVec::bit_xor_into, |x, y| x ^ y),
+                    ("and", BitVec::bit_and_into, |x, y| x & y),
+                    ("or", BitVec::bit_or_into, |x, y| x | y),
+                ];
+                for (name, op, word) in binary {
+                    let mut got = a.clone();
+                    op(&mut got, &b);
+                    let expected: Vec<u64> = a
+                        .words()
+                        .iter()
+                        .zip(b.words())
+                        .map(|(&x, &y)| word(x, y))
+                        .collect();
+                    assert_eq!(got.words(), expected.as_slice(), "{name}, {len} bits");
+                    assert!(tail(&got), "{name} tail, {len} bits");
+                }
+                let mut got = a.clone();
+                got.not_into();
+                let expected = BitVec::from_words(a.words().iter().map(|w| !w).collect(), len);
+                assert_eq!(got.words(), expected.words(), "not, {len} bits");
+                assert!(tail(&got), "not tail, {len} bits");
+                assert_eq!(
+                    a.count_ones(),
+                    a.words()
+                        .iter()
+                        .map(|w| w.count_ones() as usize)
+                        .sum::<usize>(),
+                    "count_ones, {len} bits"
+                );
+            }
+        }
     }
 }
 

@@ -661,8 +661,10 @@ fn core_omission_is_encoding_state_but_not_dispatch_state() {
     )
     .unwrap();
     let explicit_default: CanonicalValue = serde_json::from_str(&format!(
-        "{{\"bit_backend\":{{\"simd_min_words\":{}}}}}",
-        CoreTuning::CONSERVATIVE.bit_backend().simd_min_words()
+        "{{\"bit_matrix\":{{\"matvec_simd_min_words\":{}}}}}",
+        CoreTuning::CONSERVATIVE
+            .bit_matrix()
+            .matvec_simd_min_words()
     ))
     .unwrap();
     let explicit = CoreTuningCodec::decode_body(explicit_default).unwrap();
@@ -679,7 +681,7 @@ fn core_omission_is_encoding_state_but_not_dispatch_state() {
         .unwrap();
     assert_ne!(omitted_json, explicit_json);
     assert!(omitted_json.contains("\"selectors\":{}"));
-    assert!(explicit_json.contains("\"bit_backend\":{\"simd_min_words\":"));
+    assert!(explicit_json.contains("\"bit_matrix\":{\"matvec_simd_min_words\":"));
 
     let reopened = core_registry().from_json(&omitted_json).unwrap();
     assert_eq!(

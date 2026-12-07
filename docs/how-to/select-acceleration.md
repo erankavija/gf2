@@ -67,15 +67,17 @@ section lists the other reporters.
 
 ### Install a tuning profile
 
-Some selectors, including the word-count thresholds, are compile-time
+Some selectors, including the matrix-vector word threshold, are compile-time
 constants. Building with `RUSTFLAGS="--cfg gf2_tuning_baked"` selects the
 compiled literals in `gf2_core::tuning::baked`; the default build uses each
 selector's conservative constant. These boundaries do not read a profile file.
 The other selectors read a process-wide tuning envelope.
 `gf2_core::tuning::install` accepts one envelope, once, before the first
 tuning read; after a read it returns `AlreadyResolved`, and the process keeps
-the conservative defaults. Insert every section the process needs into that
-one envelope.
+the conservative defaults. The first `resolve_*` call of
+`gf2_core::kernels::ops`, and so the first matrix product or M4RI
+elimination, is such a read: it fixes their bit-backend threshold.
+Insert every section the process needs into that one envelope.
 
 To install the committed conservative `gf2-core` profile, enable `gf2-core`'s
 `tuning-profile` feature and decode

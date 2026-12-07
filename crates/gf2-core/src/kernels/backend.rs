@@ -71,28 +71,44 @@ impl SelectedBackend {
     }
 }
 
-/// Conservative-table value for `bit_backend.simd_min_words`.
-pub(crate) const SIMD_MIN_WORDS_DEFAULT: usize = 8;
+/// Conservative-table value for `bit_backend.simd_min_words`: omitted, so the
+/// threshold derives from the vector width.
+pub(crate) const SIMD_MIN_WORDS_DEFAULT: Option<usize> = None;
 
 #[cfg(all(any(test, feature = "simd"), gf2_tuning_baked))]
-const SIMD_MIN_WORDS: usize = crate::tuning::baked::SIMD_MIN_WORDS;
+pub(super) const SIMD_MIN_WORDS: usize = crate::tuning::baked::SIMD_MIN_WORDS;
 
-#[cfg(all(any(test, feature = "simd"), not(gf2_tuning_baked)))]
-const SIMD_MIN_WORDS: usize = SIMD_MIN_WORDS_DEFAULT;
+/// The narrowest vector width in words over the bit-op bundles compiled for
+/// the target, four on x86 where AVX2 is the only bundle.
+#[cfg(all(feature = "simd", not(gf2_tuning_baked)))]
+pub(crate) const BIT_OP_VECTOR_WORDS: usize = gf2_kernels_simd::MIN_VECTOR_WORDS;
 
-/// Selects the backend for a buffer of `size` words: SIMD when the `simd`
-/// feature is enabled and `size` reaches the compile-time threshold, scalar
-/// otherwise.
+#[cfg(all(feature = "simd", gf2_tuning_baked))]
+pub(crate) const BIT_OP_VECTOR_WORDS: usize = SIMD_MIN_WORDS;
+
+/// Selects the backend that the word operations of
+/// [`ops`](crate::kernels::ops) take for a buffer of `size` words: SIMD when
+/// the `simd` feature is enabled, the host has the kernel bundle and `size`
+/// reaches the narrowest vector width in 64-bit words over the bundles
+/// compiled for the target, scalar otherwise.
 ///
-/// The threshold is the conservative table's `bit_backend.simd_min_words`
-/// value, or the baked profile's value in a build with
-/// `RUSTFLAGS="--cfg gf2_tuning_baked"`. The flag is a declared cfg, not a
-/// Cargo feature, so `--all-features` builds keep the conservative threshold.
-/// An installed runtime profile does not change it.
+/// The direct operations route from that width, 4 words on x86 where AVX2 is
+/// the only bundle, except
+/// [`not_inplace`](crate::kernels::ops::not_inplace), which routes from two
+/// widths, 8 words. NOT's scalar loop already compiles to SSE2
+/// vector code, and below two widths it beats the routed AVX2 entry, whose
+/// cost per call has a floor of about 3.9 ns on an AMD Ryzen 9 5900X
+/// (`@/issue/06ed1a14`). The one-width boundary reproduces the calibration of
+/// `@/issue/63bad95d` on that host, which motivates the form. This function
+/// reports the one-width boundary. With no kernel bundle, routing is scalar
+/// at every length. It reads no tuning: an installed
+/// `bit_backend.simd_min_words` reaches only the `resolve_*` functions of
+/// [`ops`](crate::kernels::ops), see
+/// [`BitBackendSelectors::simd_min_words`](crate::tuning::BitBackendSelectors::simd_min_words).
 #[inline]
 pub fn select_backend_for_size(_size: usize) -> SelectedBackend {
     #[cfg(feature = "simd")]
-    if _size >= SIMD_MIN_WORDS {
+    if _size >= BIT_OP_VECTOR_WORDS && crate::simd::maybe_simd().is_some() {
         return SelectedBackend::Simd;
     }
 
@@ -404,37 +420,37 @@ mod tests {
         assert_eq!(backend.leading_zeros(1u64 << 63), 0);
     }
 
+    /// The one-width threshold, or `None` when routing is scalar at every
+    /// length.
+    fn routed_threshold() -> Option<usize> {
+        #[cfg(feature = "simd")]
+        return crate::simd::maybe_simd().map(|_| BIT_OP_VECTOR_WORDS);
+        #[cfg(not(feature = "simd"))]
+        None
+    }
+
     #[test]
     fn test_select_backend_small_size() {
-        let backend = select_backend_for_size(1);
-        assert_eq!(backend.name(), "scalar");
-
-        let backend = select_backend_for_size(SIMD_MIN_WORDS - 1);
-        assert_eq!(backend.name(), "scalar");
+        assert_eq!(select_backend_for_size(1).name(), "scalar");
+        if let Some(threshold) = routed_threshold() {
+            assert_eq!(select_backend_for_size(threshold - 1).name(), "scalar");
+        }
     }
 
     #[test]
-    fn test_select_backend_at_threshold() {
-        let backend = select_backend_for_size(SIMD_MIN_WORDS);
-        #[cfg(feature = "simd")]
-        assert_eq!(backend.name(), "simd");
-        #[cfg(not(feature = "simd"))]
-        assert_eq!(backend.name(), "scalar");
-    }
-
-    #[test]
-    fn test_select_backend_large_size() {
-        let backend = select_backend_for_size(16);
-        #[cfg(feature = "simd")]
-        assert_eq!(backend.name(), "simd");
-        #[cfg(not(feature = "simd"))]
-        assert_eq!(backend.name(), "scalar");
-
-        let backend = select_backend_for_size(1000);
-        #[cfg(feature = "simd")]
-        assert_eq!(backend.name(), "simd");
-        #[cfg(not(feature = "simd"))]
-        assert_eq!(backend.name(), "scalar");
+    fn test_select_backend_at_and_above_threshold() {
+        match routed_threshold() {
+            Some(threshold) => {
+                for words in [threshold, threshold + 1, 16, 1000] {
+                    assert_eq!(select_backend_for_size(words).name(), "simd", "{words}");
+                }
+            }
+            None => {
+                for words in [4, 8, 16, 1000] {
+                    assert_eq!(select_backend_for_size(words).name(), "scalar", "{words}");
+                }
+            }
+        }
     }
 
     #[test]

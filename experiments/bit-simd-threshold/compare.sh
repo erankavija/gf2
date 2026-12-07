@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Routed bit-backend operations at 3 to 8 words, SIMD threshold 4 against the
-# default 8 (@/issue/06ed1a14).
+# Bit-backend operations at 3 to 8 words on the scalar kernels against the
+# SIMD kernels (@/issue/06ed1a14).
 #
-# Arm 8 is the default release build and arm 4 the same build with
-# RUSTFLAGS="--cfg gf2_tuning_baked", the only differing constant being
-# `SIMD_MIN_WORDS`; both enable only the `simd` feature. Each binary reports
-# its threshold through `select_backend_for_size` and the script refuses on a
-# mismatch. The 42 cells (six word counts, six public routed operations and
+# One release build, with only the `simd` feature, runs both arms. Arm scalar
+# runs every cell on the scalar backend and arm simd on the detected SIMD
+# backend, whatever the library's routing selects; the README states how each
+# cell reaches its kernel. The binary's `check <arm>` refuses unless every cell
+# of the arm runs that arm's kernel, and the script refuses on a failed check.
+# The 42 cells (six word counts, six bit operations and
 # `resolve_xor_sources`) run on one pinned core with the arms alternating in
 # ABBA order over BIT_SIMD_ROUNDS rounds (even, default 8), each run
 # BIT_SIMD_ITERATIONS calls per cell (default 20000000, rounded up to whole
@@ -23,10 +24,10 @@
 # Output goes to $BIT_SIMD_OUT (default target/bit-simd-threshold), which
 # resolves outside the tracked tree or to an ignored path. cells.csv there is
 # append-only: a rerun resumes at the first arm and round without rows and
-# refuses a directory whose rows came from other executables, configuration,
+# refuses a directory whose rows came from another executable, configuration,
 # seeds, mode, host or CPU model (the identity column) or hold an incomplete
 # block of rows. A block is appended in one write once complete. summary.md covers every completed round and
-# records harness, configuration, executable digests, fixture seeds, host
+# records harness, configuration, executable digest, fixture seeds, host
 # model and commit.
 set -euo pipefail
 
@@ -76,16 +77,12 @@ if [[ "${1:-}" == --measure ]]; then
     fi
 else
     mkdir -p "$out"
-    for arm in 8 4; do
-        flags=""
-        [[ $arm == 4 ]] && flags="--cfg gf2_tuning_baked"
-        RUSTFLAGS="$flags" CARGO_TARGET_DIR="$out/target-arm$arm" \
-            cargo build --locked --release --quiet -p bit-simd-threshold
-        got=$("$out/target-arm$arm/release/bit-simd-threshold" threshold)
-        if [[ "$got" != "$arm" ]]; then
-            echo "bit-simd-threshold: arm $arm build selects SIMD from $got words" >&2
+    CARGO_TARGET_DIR="$out/target" cargo build --locked --release --quiet -p bit-simd-threshold
+    for arm in scalar simd; do
+        "$out/target/release/bit-simd-threshold" check "$arm" >/dev/null || {
+            echo "bit-simd-threshold: arm $arm does not run its own kernel on every cell" >&2
             exit 1
-        fi
+        }
     done
     if [[ $mode == window ]]; then
         flock="$repo/$(python3 "$repo/$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
@@ -94,14 +91,13 @@ else
     fi
 fi
 
-bin() { echo "$out/target-arm$1/release/bit-simd-threshold"; }
-seeds=$("$(bin 8)" seeds) || { echo "bit-simd-threshold: the seeds subcommand failed" >&2; exit 1; }
+bin="$out/target/release/bit-simd-threshold"
+seeds=$("$bin" seeds) || { echo "bit-simd-threshold: the seeds subcommand failed" >&2; exit 1; }
 [[ -n "$seeds" ]] || { echo "bit-simd-threshold: the seeds subcommand printed nothing" >&2; exit 1; }
-sha8=$(sha256sum "$(bin 8)" | cut -d' ' -f1)
-sha4=$(sha256sum "$(bin 4)" | cut -d' ' -f1)
+sha=$(sha256sum "$bin" | cut -d' ' -f1)
 host=$(hostname)
 model=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')
-identity=$(printf '%s|%s|%s|%s|%s|%s|%s|%s' "$sha8" "$sha4" "$cpu" "$iterations" "$seeds" "$mode" "$host" "$model" |
+identity=$(printf '%s|%s|%s|%s|%s|%s|%s' "$sha" "$cpu" "$iterations" "$seeds" "$mode" "$host" "$model" |
     sha256sum | cut -c1-16)
 
 csv="$out/cells.csv"
@@ -109,7 +105,7 @@ header="arm,round,operation,words,route,calls,ns_per_call,identity"
 if [[ -s "$csv" ]]; then
     [[ "$(head -n1 "$csv")" == "$header" ]] || { echo "bit-simd-threshold: $csv has another format" >&2; exit 1; }
     if tail -n +2 "$csv" | awk -F, -v id="$identity" '$8 != id { bad = 1 } END { exit !bad }'; then
-        echo "bit-simd-threshold: $csv holds rows of another run (executables, cpu, iterations, seeds, mode, host or cpu model differ); use a new BIT_SIMD_OUT" >&2
+        echo "bit-simd-threshold: $csv holds rows of another run (executable, cpu, iterations, seeds, mode, host or cpu model differ); use a new BIT_SIMD_OUT" >&2
         exit 1
     fi
     if [[ -n "$(tail -c1 "$csv")" ]]; then
@@ -125,13 +121,13 @@ else
     echo "$header" >"$csv"
 fi
 for round in $(seq 1 "$rounds"); do
-    if ((round % 2)); then order=(8 4); else order=(4 8); fi
+    if ((round % 2)); then order=(scalar simd); else order=(simd scalar); fi
     for arm in "${order[@]}"; do
         if tail -n +2 "$csv" | awk -F, -v a="$arm" -v r="$round" '$1 == a && $2 == r { found = 1 } END { exit !found }'; then
             continue
         fi
         part=$(mktemp "$out/part.XXXXXX")
-        taskset -c "$cpu" "$(bin "$arm")" measure "$arm" "$round" "$iterations" >"$part"
+        taskset -c "$cpu" "$bin" measure "$arm" "$round" "$iterations" >"$part"
         tail -n +2 "$part" | sed "s/\$/,$identity/" >"$part.rows"
         if [[ "$(wc -l <"$part.rows")" != 42 ]]; then
             echo "bit-simd-threshold: arm $arm round $round produced an incomplete block" >&2
@@ -144,55 +140,55 @@ done
 
 python3 -I - "$csv" "$out/summary.md" "$mode" "$host" \
     "$model" "$cpu" \
-    "$(git -C "$repo" rev-parse --short HEAD)" "$seeds" "$sha8" "$sha4" <<'PY'
+    "$(git -C "$repo" rev-parse --short HEAD)" "$seeds" "$sha" <<'PY'
 import csv, statistics, sys
-path, summary, mode, host, model, cpu, commit, seeds, sha8, sha4 = sys.argv[1:11]
+path, summary, mode, host, model, cpu, commit, seeds, sha = sys.argv[1:10]
 rows = list(csv.DictReader(open(path)))
 if len({r["identity"] for r in rows}) != 1:
     sys.exit("cells.csv mixes runs of different identity")
 cells_per_arm = {}
 for r in rows:
-    cells_per_arm[(int(r["arm"]), int(r["round"]))] = cells_per_arm.get((int(r["arm"]), int(r["round"])), 0) + 1
-done = sorted(rd for rd in {k[1] for k in cells_per_arm} if cells_per_arm.get((4, rd)) == cells_per_arm.get((8, rd)) == 42)
+    cells_per_arm[(r["arm"], int(r["round"]))] = cells_per_arm.get((r["arm"], int(r["round"])), 0) + 1
+done = sorted(rd for rd in {k[1] for k in cells_per_arm} if cells_per_arm.get(("scalar", rd)) == cells_per_arm.get(("simd", rd)) == 42)
 if not done:
     sys.exit("no completed round")
 cells = {}
 for row in rows:
     if int(row["round"]) not in done:
         continue
-    cell = cells.setdefault((row["operation"], int(row["words"])), {4: [], 8: [], "route": {}, "calls": set()})
-    cell[int(row["arm"])].append(float(row["ns_per_call"]))
-    cell["route"][int(row["arm"])] = row["route"]
+    cell = cells.setdefault((row["operation"], int(row["words"])), {"scalar": [], "simd": [], "route": {}, "calls": set()})
+    cell[row["arm"]].append(float(row["ns_per_call"]))
+    cell["route"][row["arm"]] = row["route"]
     cell["calls"].add(int(row["calls"]))
 calls = sorted({c for cell in cells.values() for c in cell["calls"]})
 def fmt(v):
     return f"{statistics.median(v):.3f} [{min(v):.3f}-{max(v):.3f}]"
 lines = [
-    f"# Bit-backend SIMD threshold, 4 against 8 ({mode})",
+    f"# Bit-backend SIMD threshold, scalar against SIMD kernels ({mode})",
     "",
     "- harness: experiments/bit-simd-threshold/compare.sh",
-    "- configuration: release, gf2-core feature simd only; arm 8 default, arm 4 RUSTFLAGS=\"--cfg gf2_tuning_baked\";"
+    "- configuration: release, gf2-core feature simd only; arm scalar runs every cell on the scalar kernels, arm simd on the SIMD kernels;"
     f" {len(done)} completed rounds in ABBA order{'' if len(done) % 2 == 0 else ' (odd count, unbalanced)'},"
     f" {', '.join(map(str, calls))} calls timed per cell and run, destination banks refreshed every lap",
-    f"- executables sha256: arm 8 {sha8}, arm 4 {sha4}",
+    f"- executable sha256: {sha}",
     f"- fixture seeds: {seeds}",
     f"- host: {host}, {model}, core {cpu}",
     f"- commit: {commit}",
     "",
-    "Median [min-max] ns per call over the rounds; ratio is median arm 8 over median arm 4, below 1 where arm 4 is slower.",
+    "Median [min-max] ns per call over the rounds; ratio is median scalar over median SIMD, below 1 where SIMD is slower.",
     "",
-    "| operation | words | kernel 8/4 | arm 8 ns | arm 4 ns | 8/4 |",
+    "| operation | words | kernel scalar/simd | scalar ns | simd ns | scalar/simd |",
     "|---|---:|---|---|---|---:|",
 ]
 slower = []
 for (op, words), arms in sorted(cells.items(), key=lambda kv: (kv[0][0], kv[0][1])):
-    ratio = statistics.median(arms[8]) / statistics.median(arms[4])
-    lines.append(f"| {op} | {words} | {arms['route'][8]}/{arms['route'][4]} | {fmt(arms[8])} | {fmt(arms[4])} | {ratio:.3f} |")
+    ratio = statistics.median(arms["scalar"]) / statistics.median(arms["simd"])
+    lines.append(f"| {op} | {words} | {arms['route']['scalar']}/{arms['route']['simd']} | {fmt(arms['scalar'])} | {fmt(arms['simd'])} | {ratio:.3f} |")
     if ratio < 1:
         slower.append((op, words, ratio))
-if not any(arms["route"][4] != "scalar" for arms in cells.values()):
-    sys.exit("arm 4 runs no SIMD kernel")
-lines += ["", f"Cells where arm 4 is slower ({len(slower)} of {len(cells)}):", ""]
+if not all(arms["route"]["simd"] != "scalar" for arms in cells.values()):
+    sys.exit("arm simd runs a scalar kernel")
+lines += ["", f"Cells where SIMD is slower ({len(slower)} of {len(cells)}):", ""]
 lines += [f"- {op} {words} words: {r:.3f}" for op, words, r in slower] or ["- none"]
 open(summary, "w").write("\n".join(lines) + "\n")
 PY

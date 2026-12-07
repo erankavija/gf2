@@ -2,51 +2,34 @@
 
 use gf2_core::kernels::backend::select_backend_for_size;
 
+/// Whether this build and host route bit ops to the kernel bundle at all.
+fn routes_to_simd() -> bool {
+    #[cfg(feature = "simd")]
+    return gf2_core::kernels::simd::maybe_simd().is_some();
+    #[cfg(not(feature = "simd"))]
+    false
+}
+
 #[test]
 fn test_backend_selection_small_buffers() {
-    assert_eq!(select_backend_for_size(0).name(), "scalar");
-    assert_eq!(select_backend_for_size(1).name(), "scalar");
-    #[cfg(not(gf2_tuning_baked))]
-    assert_eq!(select_backend_for_size(7).name(), "scalar");
-    #[cfg(gf2_tuning_baked)]
-    assert_eq!(select_backend_for_size(3).name(), "scalar");
+    // Every vector width is at least four words.
+    for words in [0, 1, 3] {
+        assert_eq!(select_backend_for_size(words).name(), "scalar", "{words}");
+    }
 }
 
 #[test]
 fn test_backend_selection_threshold() {
-    // 8 words is the conservative threshold; the baked threshold does not
-    // exceed it.
-    let backend = select_backend_for_size(8);
-
-    #[cfg(feature = "simd")]
-    assert_eq!(backend.name(), "simd", "Should select SIMD at threshold");
-
-    #[cfg(not(feature = "simd"))]
-    assert_eq!(
-        backend.name(),
-        "scalar",
-        "Should use scalar when SIMD disabled"
-    );
+    // The threshold is one vector width, four words for AVX2.
+    let expected = if routes_to_simd() { "simd" } else { "scalar" };
+    assert_eq!(select_backend_for_size(4).name(), expected);
 }
 
 #[test]
 fn test_backend_selection_large_buffers() {
-    let backend16 = select_backend_for_size(16);
-    let backend256 = select_backend_for_size(256);
-    let backend1024 = select_backend_for_size(1024);
-
-    #[cfg(feature = "simd")]
-    {
-        assert_eq!(backend16.name(), "simd");
-        assert_eq!(backend256.name(), "simd");
-        assert_eq!(backend1024.name(), "simd");
-    }
-
-    #[cfg(not(feature = "simd"))]
-    {
-        assert_eq!(backend16.name(), "scalar");
-        assert_eq!(backend256.name(), "scalar");
-        assert_eq!(backend1024.name(), "scalar");
+    let expected = if routes_to_simd() { "simd" } else { "scalar" };
+    for words in [16, 256, 1024] {
+        assert_eq!(select_backend_for_size(words).name(), expected, "{words}");
     }
 }
 

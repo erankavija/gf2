@@ -66,13 +66,24 @@ fn witness(entry: &'static str, input: String, route: &str, portable: bool) -> R
     }
 }
 
+/// The structural bit-backend threshold of every op but NOT, or the portable
+/// width of one word in the build without the `simd` feature.
+#[cfg(not(gf2_tuning_baked))]
+fn routed_bit_min() -> usize {
+    #[cfg(feature = "simd")]
+    return crate::kernels::backend::BIT_OP_VECTOR_WORDS;
+    #[cfg(not(feature = "simd"))]
+    1
+}
+
 /// Asserts the established fallback of every kernel route that has a reporter
 /// in every build, and returns what each reporter answered.
 ///
 /// A process without an installed profile resolves the conservative table. A
-/// width below its compile-time threshold, a build without the `simd` cargo
-/// feature and a host without the kernel bundle each take the portable route;
-/// the thresholds are the conservative ones unless the build is baked. The
+/// width below its threshold, a build without the `simd` cargo feature and a
+/// host without the kernel bundle each take the portable route; the bit
+/// backend's threshold derives from the vector width, and the others are the
+/// conservative ones unless the build is baked. The
 /// default block-CSR layout takes the conservative row count, and in a `simd`
 /// build the prime-field cascades receive the conservative chunk caps.
 ///
@@ -93,7 +104,7 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
 
     #[cfg(not(gf2_tuning_baked))]
     let (bit_min, matvec_min) = (
-        active.bit_backend().simd_min_words(),
+        routed_bit_min(),
         active.bit_matrix().matvec_simd_min_words(),
     );
     #[cfg(gf2_tuning_baked)]
@@ -145,7 +156,7 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
         let input = format!("words={words}");
 
         let backend = select_backend_for_size(words).name();
-        let expected = if simd && words >= bit_min {
+        let expected = if logical_kernels && words >= bit_min {
             "simd"
         } else {
             "scalar"

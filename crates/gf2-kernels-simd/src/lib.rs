@@ -172,6 +172,8 @@ pub fn batched_parity_groups(columns: &[u64], depth: usize, groups: &mut Vec<[u6
 /// semantics to the scalar implementation (in-place dst modification, slice length min).
 #[derive(Copy, Clone)]
 pub struct LogicalFns {
+    /// The bundle's vector width in u64 words.
+    pub vector_words: usize,
     pub and_fn: fn(&mut [u64], &[u64]),
     pub or_fn: fn(&mut [u64], &[u64]),
     pub xor_fn: fn(&mut [u64], &[u64]),
@@ -228,6 +230,16 @@ pub struct LogicalFns {
     pub shift_right_words_fn: fn(&mut [u64], usize),
 }
 
+/// The narrowest [`LogicalFns::vector_words`] over the bundles compiled for
+/// the target, or `usize::MAX` where none is compiled.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub const MIN_VECTOR_WORDS: usize = x86::MIN_VECTOR_WORDS;
+
+/// The narrowest [`LogicalFns::vector_words`] over the bundles compiled for
+/// the target, or `usize::MAX` where none is compiled.
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+pub const MIN_VECTOR_WORDS: usize = usize::MAX;
+
 /// Detect and return the best available logical function bundle.
 pub fn detect() -> Option<LogicalFns> {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -236,4 +248,19 @@ pub fn detect() -> Option<LogicalFns> {
     }
     #[allow(unreachable_code)]
     None
+}
+
+#[cfg(test)]
+mod vector_width_tests {
+    #[test]
+    fn min_vector_words_is_the_narrowest_compiled_bundle() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let widths = super::x86::BUNDLES.map(|(_, fns)| fns().vector_words);
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let widths: [usize; 0] = [];
+        assert_eq!(
+            super::MIN_VECTOR_WORDS,
+            widths.into_iter().min().unwrap_or(usize::MAX)
+        );
+    }
 }

@@ -2,50 +2,41 @@
 mod support;
 
 use gf2_core::{
-    kernels::select_backend_for_size,
-    tuning::{self, CoreTuning},
+    kernels::{
+        ops::{popcount_route, PopcountRoute},
+        select_backend_for_size,
+        simd::maybe_simd,
+    },
+    tuning,
 };
 
-support::fresh_tuning_test!(install_does_not_govern_bit_backend_selection, {
-    let conservative_threshold = CoreTuning::CONSERVATIVE.bit_backend().simd_min_words();
-    #[cfg(not(gf2_tuning_baked))]
-    let installed_threshold = 4;
-    #[cfg(gf2_tuning_baked)]
-    let installed_threshold = conservative_threshold;
-    let profile_json = format!(r#"{{"bit_backend": {{"simd_min_words": {installed_threshold}}}}}"#);
-    let profile = support::prepared_core_json(&profile_json).unwrap();
-
-    let profile_words = 7;
-    assert!(
-        profile_words < conservative_threshold,
-        "{profile_words} words select Scalar under the conservative profile"
-    );
-    assert_eq!(tuning::install(profile), Ok(()));
-    // The bit-backend threshold is compile-time; the installed value differs
-    // from it in both configurations.
-    #[cfg(not(gf2_tuning_baked))]
-    let compiled_threshold = conservative_threshold;
-    #[cfg(gf2_tuning_baked)]
-    // This is gf2-core's baked `SIMD_MIN_WORDS` value.
-    let compiled_threshold = 4;
-    let expected = if profile_words < compiled_threshold {
-        "scalar"
-    } else {
-        "simd"
-    };
-    assert_eq!(
-        select_backend_for_size(profile_words).name(),
-        expected,
-        "{profile_words} words follow the compile-time threshold {compiled_threshold}"
-    );
-    assert_eq!(
-        select_backend_for_size(compiled_threshold - 1).name(),
-        "scalar"
-    );
-    assert_eq!(select_backend_for_size(compiled_threshold).name(), "simd");
-    assert_eq!(
-        select_backend_for_size(3).name(),
-        "scalar",
-        "3 words remain scalar below the baked/default threshold"
-    );
-});
+support::fresh_tuning_test!(
+    an_installed_threshold_below_the_vector_width_moves_the_resolved_routes,
+    {
+        let profile = support::prepared_core_json(r#"{"bit_backend": {"simd_min_words": 2}}"#)
+            .expect("test profile is valid");
+        assert_eq!(tuning::install(profile), Ok(()));
+        let bundle = maybe_simd().is_some();
+        for words in 0..=5 {
+            assert_eq!(
+                popcount_route(words),
+                if bundle && words >= 2 {
+                    PopcountRoute::SimdNibbleLut
+                } else {
+                    PopcountRoute::Scalar
+                },
+                "{words} words under an installed threshold of 2"
+            );
+            // The direct word ops keep the one-width boundary, 4 words for AVX2.
+            assert_eq!(
+                select_backend_for_size(words).name(),
+                if bundle && words >= 4 {
+                    "simd"
+                } else {
+                    "scalar"
+                },
+                "{words} words under an installed threshold of 2"
+            );
+        }
+    }
+);
