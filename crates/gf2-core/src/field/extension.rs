@@ -480,6 +480,22 @@ impl std::fmt::Debug for FieldId {
 }
 
 impl FieldId {
+    /// Bytes of the heap allocations this identity holds, shared ones
+    /// included, in time linear in the tower height.
+    #[cfg(not(verify_lean))]
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let FieldIdRepr::Quotient(repr) = &self.0 else {
+            return 0;
+        };
+        // Each `Arc` allocation holds two counters beside its value.
+        let counters = 2 * size_of::<usize>();
+        counters
+            + size_of::<QuotientRepr>()
+            + repr.base.heap_bytes()
+            + counters
+            + size_of_val::<[u64]>(&repr.modulus.coeffs)
+    }
+
     /// Returns the identity of the prime field $\mathbb{F}_p$.
     ///
     /// # Errors
@@ -2800,6 +2816,25 @@ impl<F: FieldIdentity> FieldExtension for TrivialExt<F> {
 mod tests {
     use super::*;
     use crate::gf2m::{Gf2mField, Gf2mWideConfig};
+
+    #[test]
+    fn heap_bytes_count_every_node_of_a_tower() {
+        let counters = 2 * size_of::<usize>();
+        let node = |coeffs: usize| counters + size_of::<QuotientRepr>() + counters + 8 * coeffs;
+        let prime = FieldId::prime(7).unwrap();
+        let quadratic = |base: &FieldId| {
+            let width = base.degree();
+            let mut coeffs = vec![0; 3 * width];
+            coeffs[0] = 4;
+            coeffs[2 * width] = 1;
+            let modulus = ModulusId::new(base, coeffs).unwrap();
+            FieldId::quotient(base.clone(), modulus, Basis::Polynomial).unwrap()
+        };
+        let gf49 = quadratic(&prime);
+        assert_eq!(prime.heap_bytes(), 0);
+        assert_eq!(gf49.heap_bytes(), node(3));
+        assert_eq!(quadratic(&gf49).heap_bytes(), node(3) + node(6));
+    }
 
     #[test]
     fn prime_identity_debug_names_the_characteristic() {

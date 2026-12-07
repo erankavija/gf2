@@ -4,10 +4,21 @@
 use crate::field::ResolvedCoordinates;
 use crate::field::{FieldId, FiniteField, PresentationCoordinates};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 #[cfg(test)]
 thread_local! { pub(super) static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+// Consumers and thread workspaces own the tables. The map finds a live one for
+// an equal presentation, so equal fields share a table while any owner lives;
+// a table's drop removes its entry.
+static LIVE: OnceLock<Mutex<HashMap<FieldId, Weak<PackedPowers>>>> = OnceLock::new();
+
+/// Runs `inspect` on the registry of live tables.
+#[cfg(test)]
+fn with_registry<R>(inspect: impl FnOnce(&HashMap<FieldId, Weak<PackedPowers>>) -> R) -> R {
+    inspect(&LIVE.get_or_init(Mutex::default).lock().unwrap())
+}
 
 pub(super) struct PackedPowers {
     /// Discrete log by radix code. Zero's entry has two forms: `zero_log()` itself
@@ -22,6 +33,28 @@ pub(super) struct PackedPowers {
     pub(super) chunk: usize,
     prime: u64,
     reciprocal: u64,
+    id: FieldId,
+}
+
+impl Drop for PackedPowers {
+    fn drop(&mut self) {
+        // A poisoned registry is left as it is: a panic here could abort.
+        let Some(Ok(mut live)) = LIVE.get().map(Mutex::lock) else {
+            return;
+        };
+        // An entry with a strong owner is a newer table for the same field.
+        if live
+            .get(&self.id)
+            .is_some_and(|table| table.strong_count() == 0)
+        {
+            live.remove(&self.id);
+            // Growth leaves at most about twice the length in capacity.
+            // Shrinking past twice that keeps removals amortised O(1).
+            if live.capacity() > 4 * live.len() {
+                live.shrink_to_fit();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -58,7 +91,6 @@ impl PackedPowers {
         witness: &F,
         budget: usize,
     ) -> Option<Arc<Self>> {
-        static CACHE: OnceLock<Mutex<HashMap<FieldId, Arc<PackedPowers>>>> = OnceLock::new();
         let id = coordinates.field_id();
         let degree = id.degree();
         let q = usize::try_from(id.order()?).ok()?;
@@ -73,56 +105,57 @@ impl PackedPowers {
         #[cfg(test)]
         TABLE_REQUESTS.set(TABLE_REQUESTS.get() + 1);
         let prime = id.characteristic();
-        let mut cache = CACHE.get_or_init(Mutex::default).lock().unwrap();
-        match cache.entry(id) {
-            std::collections::hash_map::Entry::Occupied(slot) => Some(Arc::clone(slot.get())),
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                let lanes = PackedLanes::new(degree);
-                let digits = |code: u16| {
-                    let mut code = u64::from(code);
-                    std::array::from_fn::<_, 16, _>(|_| {
-                        let digit = code % prime;
-                        code /= prime;
-                        digit
-                    })
-                };
-                let (mut logs, exponents) = crate::gf2m::small_field_log_tables(
-                    q,
-                    |code| {
-                        let mut v = witness.zero_like();
-                        coordinates.decode(&mut v, &digits(code)[..degree]);
-                        v
-                    },
-                    |x| {
-                        coordinates
-                            .encode_u16_unchecked(x)
-                            .expect("generator walk stays in one field")
-                    },
-                    |a, b| a * b,
-                )?;
-                // Zero's log is the last power slot, 2·period − 1, when it fits u16.
-                logs[0] = u16::try_from(2 * period - 1).unwrap_or(u16::MAX);
-                let mut powers = Vec::with_capacity(2 * period);
-                powers.extend(exponents.into_iter().map(|code| {
-                    digits(code)[..degree]
-                        .iter()
-                        .rev()
-                        .fold(0, |acc, digit| (acc << lanes.bits) | digit)
-                }));
-                powers.extend_from_within(..period - 1);
-                powers.push(0);
-                let table = Self {
-                    logs,
-                    powers,
-                    lanes,
-                    prime,
-                    reciprocal: (1u64 << 32) / prime,
-                    // Allow one reduced partial sum from the previous chunk.
-                    chunk: usize::try_from(lanes.mask / (prime - 1) - 1).unwrap_or(usize::MAX),
-                };
-                Some(Arc::clone(slot.insert(Arc::new(table))))
-            }
+        let mut live = LIVE.get_or_init(Mutex::default).lock().unwrap();
+        if let Some(table) = live.get(&id).and_then(Weak::upgrade) {
+            return Some(table);
         }
+        let lanes = PackedLanes::new(degree);
+        let digits = |code: u16| {
+            let mut code = u64::from(code);
+            std::array::from_fn::<_, 16, _>(|_| {
+                let digit = code % prime;
+                code /= prime;
+                digit
+            })
+        };
+        let (mut logs, exponents) = crate::gf2m::small_field_log_tables(
+            q,
+            |code| {
+                let mut v = witness.zero_like();
+                coordinates.decode(&mut v, &digits(code)[..degree]);
+                v
+            },
+            |x| {
+                coordinates
+                    .encode_u16_unchecked(x)
+                    .expect("generator walk stays in one field")
+            },
+            |a, b| a * b,
+        )?;
+        // Zero's log is the last power slot, 2·period − 1, when it fits u16.
+        logs[0] = u16::try_from(2 * period - 1).unwrap_or(u16::MAX);
+        let mut powers = Vec::with_capacity(2 * period);
+        powers.extend(exponents.into_iter().map(|code| {
+            digits(code)[..degree]
+                .iter()
+                .rev()
+                .fold(0, |acc, digit| (acc << lanes.bits) | digit)
+        }));
+        powers.extend_from_within(..period - 1);
+        powers.push(0);
+        let table = Self {
+            logs,
+            powers,
+            lanes,
+            prime,
+            reciprocal: (1u64 << 32) / prime,
+            // Allow one reduced partial sum from the previous chunk.
+            chunk: usize::try_from(lanes.mask / (prime - 1) - 1).unwrap_or(usize::MAX),
+            id: id.clone(),
+        };
+        let table = Arc::new(table);
+        live.insert(id, Arc::downgrade(&table));
+        Some(table)
     }
 
     #[inline]
@@ -297,6 +330,20 @@ macro_rules! with_coordinates {
 #[cfg(not(verify_lean))]
 pub(super) use with_coordinates;
 
+#[cfg(not(verify_lean))]
+impl crate::field::panel_gemm::RetainedWorkspace for Option<Arc<PackedPowers>> {
+    fn idle_buffer_bytes(&mut self) -> usize {
+        self.as_ref().map_or(0, |tables| {
+            // The `Arc` allocation holds two counters beside the table.
+            2 * size_of::<usize>()
+                + size_of::<PackedPowers>()
+                + tables.logs.capacity() * size_of::<u16>()
+                + tables.powers.capacity() * size_of::<u64>()
+                + tables.id.heap_bytes()
+        })
+    }
+}
+
 struct Coordinates<'a, F, C> {
     witness: &'a F,
     presentation: C,
@@ -308,11 +355,22 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coor
     }
 
     fn tables(&self) -> Option<Arc<PackedPowers>> {
-        PackedPowers::for_field(
+        let tuning = crate::tuning::active();
+        let tables = PackedPowers::for_field(
             &self.presentation,
             self.witness,
-            crate::tuning::active().extension_field().log_table_bytes(),
-        )
+            tuning.extension_field().log_table_bytes(),
+        )?;
+        // A table no other owner keeps goes to the thread's retained
+        // workspace, so later calls on the field find it live.
+        #[cfg(not(verify_lean))]
+        if Arc::strong_count(&tables) == 1 {
+            crate::field::panel_gemm::with_retained_panels(
+                tuning.gemm().panel_workspace_limit(),
+                |held: &mut Option<Arc<PackedPowers>>| *held = Some(Arc::clone(&tables)),
+            );
+        }
+        Some(tables)
     }
 
     fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32> {
@@ -490,6 +548,83 @@ mod tests {
             };
             assert_eq!(out.row(0), &expected, "dot length {k}");
         }
+    }
+
+    #[test]
+    fn tables_live_with_their_consumers() {
+        use crate::field::FieldPoly;
+        use crate::gfp::Fp;
+        use crate::gfpn::QuotientField;
+        // A presentation no other test builds: x² + x + 7 over GF(11).
+        let modulus = [7, 1, 1].map(Fp::<11>::new).to_vec();
+        let one = QuotientField::new(Fp::new(0), FieldPoly::new(modulus))
+            .unwrap()
+            .indeterminate()
+            .one_like();
+        let codec = one.presentation_coordinates().unwrap();
+        let first = PackedPowers::for_field(&codec, &one, usize::MAX).unwrap();
+        let second = PackedPowers::for_field(&codec, &one, usize::MAX).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        let released = Arc::downgrade(&first);
+        drop((first, second));
+        assert!(released.upgrade().is_none());
+    }
+
+    #[test]
+    fn the_registry_releases_dropped_presentations() {
+        use crate::field::panel_gemm::release_thread_scratch;
+        use crate::field::FieldPoly;
+        use crate::gfp::Fp;
+        use crate::gfpn::QuotientField;
+        let mut ids = Vec::new();
+        let mut tables = Vec::new();
+        // Monic quadratics x² + ax + b over GF(31) with a non-square
+        // discriminant, so each is irreducible: several dozen presentations.
+        let squares: Vec<u64> = (0..31).map(|x| x * x % 31).collect();
+        let irreducible = (1..31)
+            .flat_map(|a| (1..31).map(move |b| (a, b)))
+            .filter(|&(a, b)| !squares.contains(&((a * a + 4 * (31 - b)) % 31)));
+        for (a, b) in irreducible.take(48) {
+            let modulus = [b, a, 1].map(Fp::<31>::new).to_vec();
+            let one = QuotientField::new(Fp::new(0), FieldPoly::new(modulus))
+                .unwrap()
+                .indeterminate()
+                .one_like();
+            let codec = coordinates(&one).unwrap();
+            tables.push(with_coordinates!(codec, |codec| codec.tables()).unwrap());
+            ids.push(one.presentation_coordinates().unwrap().field_id());
+        }
+        assert_eq!(ids.len(), 48);
+        drop(tables);
+        release_thread_scratch();
+        with_registry(|live| {
+            assert!(ids.iter().all(|id| !live.contains_key(id)));
+            assert!(
+                live.capacity() <= 4 * live.len(),
+                "{} for {}",
+                live.capacity(),
+                live.len()
+            );
+        });
+    }
+
+    #[test]
+    fn the_thread_workspace_keeps_the_latest_table() {
+        use crate::field::panel_gemm::release_thread_scratch;
+        use crate::field::FieldPoly;
+        use crate::gfp::Fp;
+        use crate::gfpn::QuotientField;
+        // A presentation no other test builds: x² + 2x + 8 over GF(13).
+        let modulus = [8, 2, 1].map(Fp::<13>::new).to_vec();
+        let one = QuotientField::new(Fp::new(0), FieldPoly::new(modulus))
+            .unwrap()
+            .indeterminate()
+            .one_like();
+        let tables = with_coordinates!(coordinates(&one).unwrap(), |codec| codec.tables());
+        let held = Arc::downgrade(&tables.unwrap());
+        assert!(held.upgrade().is_some());
+        release_thread_scratch();
+        assert!(held.upgrade().is_none());
     }
 
     #[test]

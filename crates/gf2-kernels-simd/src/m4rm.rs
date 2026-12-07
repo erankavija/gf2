@@ -128,8 +128,9 @@ pub mod contract {
                 build: &m4rm_gray_build_scalar,
             })
             .collect();
-        if let Some(fns) = crate::detect() {
-            let fns: &'static crate::LogicalFns = Box::leak(Box::new(fns));
+        static DETECTED: std::sync::OnceLock<Option<crate::LogicalFns>> =
+            std::sync::OnceLock::new();
+        if let Some(fns) = DETECTED.get_or_init(crate::detect) {
             builders.push(Builder {
                 label: "m4rm_gray_build4, stride 4".to_owned(),
                 panic_prefix: "m4rm_gray_build4",
@@ -355,5 +356,16 @@ mod tests {
     #[test]
     fn every_published_builder_answers_the_gray_build_contract() {
         assert_contract(&kernel_builders());
+    }
+
+    #[test]
+    fn calls_share_one_detected_bundle() {
+        for (first, again) in kernel_builders().iter().zip(&kernel_builders()) {
+            assert!(
+                std::ptr::addr_eq(first.build, again.build),
+                "{}",
+                first.label
+            );
+        }
     }
 }
