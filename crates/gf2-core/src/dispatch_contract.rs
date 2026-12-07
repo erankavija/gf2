@@ -15,9 +15,6 @@ use gf2_kernels_simd::transpose::TransposeLane;
 pub struct DispatchBuild {
     /// The `simd` cargo feature, which compiles the kernel dispatch.
     pub simd_feature: bool,
-    /// The `gf2_tuning_baked` configuration, which substitutes the baked
-    /// selector constants for the conservative ones.
-    pub baked_selectors: bool,
 }
 
 /// This build of the crate.
@@ -25,7 +22,6 @@ pub struct DispatchBuild {
 pub fn build() -> DispatchBuild {
     DispatchBuild {
         simd_feature: cfg!(feature = "simd"),
-        baked_selectors: cfg!(gf2_tuning_baked),
     }
 }
 
@@ -66,14 +62,23 @@ fn witness(entry: &'static str, input: String, route: &str, portable: bool) -> R
     }
 }
 
+/// The structural bit-backend threshold of every op but NOT, or the portable
+/// width of one word in the build without the `simd` feature.
+fn routed_bit_min() -> usize {
+    #[cfg(feature = "simd")]
+    return crate::kernels::backend::BIT_OP_VECTOR_WORDS;
+    #[cfg(not(feature = "simd"))]
+    1
+}
+
 /// Asserts the established fallback of every kernel route that has a reporter
 /// in every build, and returns what each reporter answered.
 ///
 /// A process without an installed profile resolves the conservative table. A
-/// width below its compile-time threshold, a build without the `simd` cargo
-/// feature and a host without the kernel bundle each take the portable route;
-/// the thresholds are the conservative ones unless the build is baked. The
-/// default block-CSR layout takes the conservative row count, and in a `simd`
+/// width below its threshold, a build without the `simd` cargo feature and a
+/// host without the kernel bundle each take the portable route; the bit
+/// backend's threshold derives from the vector width, and the others are the
+/// conservative ones. The default block-CSR layout takes the conservative row count, and in a `simd`
 /// build the prime-field cascades receive the conservative chunk caps.
 ///
 /// # Panics
@@ -91,15 +96,9 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
     );
     assert_eq!(active.section, &CoreTuning::CONSERVATIVE);
 
-    #[cfg(not(gf2_tuning_baked))]
     let (bit_min, matvec_min) = (
-        active.bit_backend().simd_min_words(),
+        routed_bit_min(),
         active.bit_matrix().matvec_simd_min_words(),
-    );
-    #[cfg(gf2_tuning_baked)]
-    let (bit_min, matvec_min) = (
-        crate::tuning::baked::SIMD_MIN_WORDS,
-        crate::tuning::baked::MATVEC_SIMD_MIN_WORDS,
     );
 
     let build = build();
@@ -113,12 +112,6 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
             !simd,
         ),
         witness(
-            "build.baked-selectors",
-            String::new(),
-            &build.baked_selectors.to_string(),
-            true,
-        ),
-        witness(
             "tuning.active",
             "gf2-core/selectors".to_owned(),
             "frozen-before-install",
@@ -129,12 +122,12 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
     let mut widths = vec![
         0,
         1,
-        bit_min - 1,
+        bit_min.saturating_sub(1),
         bit_min,
-        bit_min + 1,
-        matvec_min - 1,
+        bit_min.saturating_add(1),
+        matvec_min.saturating_sub(1),
         matvec_min,
-        matvec_min + 1,
+        matvec_min.saturating_add(1),
         63,
         64,
         65,
@@ -145,7 +138,7 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
         let input = format!("words={words}");
 
         let backend = select_backend_for_size(words).name();
-        let expected = if simd && words >= bit_min {
+        let expected = if logical_kernels && words >= bit_min {
             "simd"
         } else {
             "scalar"

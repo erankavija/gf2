@@ -1517,39 +1517,16 @@ impl<F: FiniteField + fmt::Display> fmt::Display for FieldMatrix<F> {
 // `crate::field::expr` and return proxy types, so `&a * &b + &c` fuses into
 // one kernel call at evaluation.
 
-/// Row-tile height for the blocked classical GEMM loops.
-///
-/// This is the compile-time selection site for the tuning-profile field
-/// `gemm.row_tile`. The default build retains the conservative value; a
-/// `gf2_tuning_baked` build uses the committed baked profile value.
-pub(crate) const GEMM_ROW_TILE_DEFAULT: usize = 32;
+/// Row-tile height for the blocked classical GEMM loops: the compile-time
+/// value of the tuning-profile field `gemm.row_tile`, which the conservative
+/// profile names as its default definition.
+pub(crate) const GEMM_ROW_TILE: usize = 32;
 
-#[cfg(not(gf2_tuning_baked))]
-pub(crate) const GEMM_ROW_TILE: usize = GEMM_ROW_TILE_DEFAULT;
+/// Column-tile width for the blocked classical GEMM loops: the compile-time
+/// value of `gemm.col_tile`; see [`GEMM_ROW_TILE`].
+pub(crate) const GEMM_COL_TILE: usize = 64;
 
-#[cfg(gf2_tuning_baked)]
-pub(crate) const GEMM_ROW_TILE: usize = crate::tuning::baked::GEMM_ROW_TILE;
-
-/// Column-tile width for the blocked classical GEMM loops.
-///
-/// This is the compile-time selection site for the tuning-profile field
-/// `gemm.col_tile`; see [`GEMM_ROW_TILE`] for the selection mechanism.
-pub(crate) const GEMM_COL_TILE_DEFAULT: usize = 64;
-
-#[cfg(not(gf2_tuning_baked))]
-pub(crate) const GEMM_COL_TILE: usize = GEMM_COL_TILE_DEFAULT;
-
-#[cfg(gf2_tuning_baked)]
-pub(crate) const GEMM_COL_TILE: usize = crate::tuning::baked::GEMM_COL_TILE;
-
-/// Returns the unconditional conservative GEMM tile pair.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub const fn conservative_gemm_tiles() -> (usize, usize) {
-    (GEMM_ROW_TILE_DEFAULT, GEMM_COL_TILE_DEFAULT)
-}
-
-/// Returns the cfg-selected GEMM tile pair used by ordinary production APIs.
+/// Returns the compile-time GEMM tile pair used by ordinary production APIs.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub const fn selected_gemm_tiles() -> (usize, usize) {
@@ -1767,7 +1744,7 @@ impl ObservationPolicy for QuietObservations {}
 /// One admissible compile-time GEMM tile pair for calibration.
 ///
 /// Each value resolves to a monomorphized production body; installing a
-/// runtime tuning profile does not select one of these baked extents.
+/// runtime tuning profile does not select one of these compiled extents.
 /// Resolver methods are constant-time and do not panic. Returned functions
 /// inherit the shape, field, and complexity contracts of their named GEMM
 /// operations.

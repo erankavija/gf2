@@ -2,39 +2,33 @@
 mod support;
 
 use gf2_core::{
-    kernels::select_backend_for_size,
-    tuning::{self, CoreTuning},
+    kernels::{
+        ops::{popcount_route, PopcountRoute},
+        select_backend_for_size,
+        simd::maybe_simd,
+    },
+    tuning,
 };
 
 support::fresh_tuning_test!(
-    installed_profile_above_default_does_not_move_production_route,
+    an_installed_threshold_above_the_vector_width_moves_the_resolved_routes,
     {
-        let conservative_threshold = CoreTuning::CONSERVATIVE.bit_backend().simd_min_words();
-        let profile = support::prepared_core_json(
-            r#"
-        {"bit_backend": {"simd_min_words": 16}}"#,
-        )
-        .expect("test profile is valid");
-
-        assert!(conservative_threshold < 16);
+        let profile = support::prepared_core_json(r#"{"bit_backend": {"simd_min_words": 16}}"#)
+            .expect("test profile is valid");
         tuning::install(profile).expect("profile has not been resolved");
+        assert_eq!(tuning::active().bit_backend().simd_min_words(), Some(16));
 
-        assert_eq!(
-            tuning::active().bit_backend().simd_min_words(),
-            16,
-            "the installed profile is observable after install returns"
-        );
-
-        assert_eq!(
-            select_backend_for_size(conservative_threshold).name(),
-            "simd",
-            "DEC-G keeps the compile-time default boundary at the conservative value"
-        );
-        assert_eq!(
-            select_backend_for_size(8).name(),
-            "simd",
-            "the installed threshold does not govern bit-backend selection"
-        );
-        assert_eq!(select_backend_for_size(16).name(), "simd");
+        let (route, simd) = if maybe_simd().is_some() {
+            (PopcountRoute::SimdNibbleLut, "simd")
+        } else {
+            (PopcountRoute::Scalar, "scalar")
+        };
+        for words in [4, 8, 15] {
+            assert_eq!(popcount_route(words), PopcountRoute::Scalar, "{words}");
+            // The direct word ops keep the one-width boundary, 4 words for AVX2.
+            assert_eq!(select_backend_for_size(words).name(), simd, "{words}");
+        }
+        assert_eq!(popcount_route(16), route);
+        assert_eq!(popcount_route(17), route);
     }
 );

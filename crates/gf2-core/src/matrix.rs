@@ -6,17 +6,9 @@ use std::ops::{Mul, RangeBounds};
 
 /// Conservative default definition for `bit_matrix.matvec_simd_min_words`.
 ///
-/// The matvec selector uses this value in ordinary builds; the
-/// `gf2_tuning_baked` build configuration substitutes the baked counterpart
-/// at the selection site. The conservative profile names this constant as its
-/// default definition.
+/// The matvec selector compares with this compile-time value. The
+/// conservative profile names this constant as its default definition.
 pub(crate) const MATVEC_SIMD_MIN_WORDS: usize = 8;
-
-#[cfg(all(feature = "simd", gf2_tuning_baked))]
-const MATVEC_SIMD_MIN_WORDS_SELECTED: usize = crate::tuning::baked::MATVEC_SIMD_MIN_WORDS;
-
-#[cfg(all(feature = "simd", not(gf2_tuning_baked)))]
-const MATVEC_SIMD_MIN_WORDS_SELECTED: usize = MATVEC_SIMD_MIN_WORDS;
 
 /// Conservative default definition for `bit_matrix.transpose_macro_tile_blocks`.
 ///
@@ -35,14 +27,15 @@ pub enum MatvecRoute {
 
 /// Reports the word-count arm of [`BitMatrix::matvec`].
 ///
-/// The comparison uses the baked `bit_matrix.matvec_simd_min_words` value.
+/// The comparison uses the compile-time `bit_matrix.matvec_simd_min_words`
+/// value.
 /// Runtime profile installation does not move this boundary; the dispatcher
 /// still falls back to the scalar implementation when SIMD is unavailable.
 #[must_use]
 pub fn matvec_route(stride_words: usize) -> MatvecRoute {
     #[cfg(feature = "simd")]
     {
-        if stride_words >= MATVEC_SIMD_MIN_WORDS_SELECTED {
+        if stride_words >= MATVEC_SIMD_MIN_WORDS {
             return MatvecRoute::Simd;
         }
     }

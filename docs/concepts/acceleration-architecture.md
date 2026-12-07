@@ -48,12 +48,17 @@ operations run vectorized and $\mathrm{GF}(2^m)$ batches run scalar.
 Where a route depends on operand shape, a selector decides whether the
 detected bundle is used:
 
-- **Compile-time word thresholds.**
-  `gf2_core::kernels::select_backend_for_size` and
-  `gf2_core::matrix::matvec_route` compare a word count with a constant. The
-  default build uses the conservative constants; building with
-  `RUSTFLAGS="--cfg gf2_tuning_baked"` selects the compiled literals in
-  `gf2_core::tuning::baked`. A runtime profile does not move these boundaries.
+- **Bit-backend threshold.** The word operations of `gf2_core::kernels::ops`
+  route to the bundle from the narrowest vector width in 64-bit words over
+  the bundles compiled for the target, four on x86 where AVX2 is the only
+  bundle, and NOT from two widths; `gf2_core::kernels::select_backend_for_size`
+  reports the one-width boundary, a compile-time constant. The `resolve_*`
+  functions of `gf2_core::kernels::ops` route from the detected bundle's own
+  width; an installed `bit_backend.simd_min_words` value replaces it for them
+  only, and the first of them reads it once.
+- **Compile-time word thresholds.** `gf2_core::matrix::matvec_route` compares
+  a word count with the conservative constant. A runtime profile does not
+  move this boundary.
 - **Runtime tuning selectors.** Algorithm schedules (M4RM tiers and panel
   widths, PLE, triangular solves, polynomial arithmetic, BCH encode family,
   parallel thresholds, LDPC batch decode route) read the process-wide tuning

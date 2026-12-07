@@ -535,6 +535,16 @@ static PROCESS_TUNING: OnceLock<ProcessTuning> = OnceLock::new();
 
 /// Installs one prepared envelope before any typed access resolves the process.
 ///
+/// Library operations that read tuning resolve it too, and a later install
+/// fails. With the `simd` feature, the `resolve_*` functions of
+/// [`crate::kernels::ops`], every operation that binds its XOR through them
+/// (the matrix products and M4RI elimination), and
+/// `kernels::simd::maybe_simd` read `bit_backend.simd_min_words` on first
+/// use; the direct word operations of [`crate::kernels::ops`] and
+/// [`crate::kernels::select_backend_for_size`] read no tuning. The install
+/// then returns [`AlreadyResolved`] whose `first_resolution.cause` is
+/// [`ResolutionCause::FirstAccess`].
+///
 /// # Errors
 ///
 /// Returns [`AlreadyResolved`] carrying the original installation or access

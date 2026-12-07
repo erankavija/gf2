@@ -533,8 +533,8 @@ fn resolve_repository_path(path: &Path) -> PathBuf {
 }
 
 fn pinned_cells() -> Vec<Cell> {
-    let mut cells = Vec::with_capacity(34);
-    for words in [1, 4, 7, 8, 16, 64] {
+    let mut cells = Vec::with_capacity(35);
+    for words in [1, 3, 4, 7, 8, 16, 64] {
         cells.push(Cell::BitLogical {
             op: BitOp::Xor,
             words,
@@ -1933,7 +1933,7 @@ fn self_check() -> Result<(), Box<dyn std::error::Error>> {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), cells.len(), "pinned cell ids are not unique");
-    assert_eq!(cells.len(), 34);
+    assert_eq!(cells.len(), 35);
     let simd_min = observed_simd_min_words();
     assert_ne!(simd_min, usize::MAX, "SIMD arm is not observable");
     assert!(cells
@@ -2027,7 +2027,7 @@ mod tests {
         let count = ids.len();
         ids.sort();
         ids.dedup();
-        assert_eq!(count, 34);
+        assert_eq!(count, 35);
         assert_eq!(ids.len(), count);
     }
 

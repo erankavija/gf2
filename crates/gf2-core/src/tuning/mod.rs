@@ -19,7 +19,7 @@
 //! };
 //!
 //! let mut selectors = CoreSelectors::CONSERVATIVE.clone();
-//! selectors.bit_backend = BitBackendSelectors::try_new(16).unwrap();
+//! selectors.bit_backend = BitBackendSelectors::try_new(Some(16)).unwrap();
 //! let id = ProfileId::parse("example").unwrap();
 //! let prepared = PreparedEnvelope::compiled(
 //!     id.clone(),
@@ -30,14 +30,12 @@
 //! .build()
 //! .unwrap();
 //! tuning::install(prepared).expect("tuning has not been resolved");
-//! assert_eq!(tuning::active().bit_backend().simd_min_words(), 16);
+//! assert_eq!(tuning::active().bit_backend().simd_min_words(), Some(16));
 //! ```
 
 use std::fmt;
 use std::num::NonZeroUsize;
 
-#[cfg(any(test, gf2_tuning_baked))]
-pub(crate) mod baked;
 mod mechanism;
 pub use mechanism::*;
 
@@ -599,25 +597,39 @@ impl std::error::Error for ProfileError {}
 /// Selector values for the bit-buffer backend family.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BitBackendSelectors {
-    simd_min_words: usize,
+    simd_min_words: Option<usize>,
 }
 
 impl BitBackendSelectors {
-    /// Builds a validated bit-backend selector family.
+    /// Builds a validated bit-backend selector family. `None` derives the
+    /// threshold from the vector width, and a profile encodes it by omission.
     ///
     /// Every `usize` word count is admissible, including zero, because zero
     /// means that the gated route is eligible for every buffer when the
     /// feature is available.
-    pub fn try_new(simd_min_words: usize) -> Result<Self, ProfileError> {
+    pub fn try_new(simd_min_words: Option<usize>) -> Result<Self, ProfileError> {
         Ok(Self { simd_min_words })
     }
 
-    /// Returns the profile's minimum word count for the SIMD backend.
+    /// Returns the caller's override of the SIMD threshold in words of the
+    /// `resolve_*` functions of [`crate::kernels::ops`]: `resolve_xor_inplace`,
+    /// `resolve_xor_sources`, `resolve_xor_table_rows`,
+    /// `resolve_xor_table_rows_indexed`, `resolve_popcount` and
+    /// `resolve_and_popcount`, with the routes `popcount_route` and
+    /// `and_popcount_route` report. It thereby moves the row XORs of the dense
+    /// and sparse matrix products and of M4RI elimination, which bind their
+    /// XOR through these functions.
+    /// `None` keeps the selected bundle's vector width.
     ///
-    /// The bit-backend routing boundary is the compile-time constant of
-    /// [`crate::kernels::select_backend_for_size`], which this field does not
-    /// change.
-    pub fn simd_min_words(&self) -> usize {
+    /// The direct word operations of [`crate::kernels::ops`] (`xor_inplace`,
+    /// `and_inplace`, `or_inplace`, `not_inplace`, `popcount`,
+    /// `and_popcount`), and every caller of them such as the `BitVec`
+    /// operations, route at the compile-time vector width that
+    /// [`crate::kernels::select_backend_for_size`] reports and ignore this
+    /// value.
+    ///
+    /// The first `resolve_*` call reads the installed value once.
+    pub fn simd_min_words(&self) -> Option<usize> {
         self.simd_min_words
     }
 }
@@ -1190,7 +1202,7 @@ impl Default for MontgomeryGemm {
 /// byte-lane baseline and then defers to the portable product.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Gf251GemmRoute {
-    /// Use the f32 cascade within its baked window, the AVX2 integer panel
+    /// Use the f32 cascade within its compile-time window, the AVX2 integer panel
     /// on admitted skinny shapes, and otherwise the byte baseline.
     /// [`SkinnyOutputRoute::ForceSkinny`] gives the panel first preference.
     #[default]
@@ -2035,7 +2047,7 @@ impl CoreSelectors {
     /// The parser-free conservative selector families.
     pub const CONSERVATIVE: Self = Self {
         bit_backend: BitBackendSelectors {
-            simd_min_words: crate::kernels::backend::SIMD_MIN_WORDS_DEFAULT,
+            simd_min_words: None,
         },
         bit_matrix: BitMatrixSelectors {
             matvec_simd_min_words: crate::matrix::MATVEC_SIMD_MIN_WORDS,
@@ -2074,8 +2086,8 @@ impl CoreSelectors {
             panel_u16_lane_max_cols: gf2_kernels_simd::fp_medium_ple::KC_U16,
         },
         gemm: GemmSelectors {
-            row_tile: crate::field::matrix::GEMM_ROW_TILE_DEFAULT,
-            col_tile: crate::field::matrix::GEMM_COL_TILE_DEFAULT,
+            row_tile: crate::field::matrix::GEMM_ROW_TILE,
+            col_tile: crate::field::matrix::GEMM_COL_TILE,
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
             winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
             panel_parallel_min_products: 2,
@@ -2303,10 +2315,11 @@ impl CorePresence {
     const TRANSPOSE_TILE_BYTES: u128 = 1 << 62;
     const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
     const BLOCK_KRYLOV_WIDTH: u128 = 1 << 64;
-    // Omit the structural default from the canonical conservative profile.
+    const SIMD_MIN_WORDS: u128 = 1 << 0;
+    // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
-        fields: Self::FIXED_SPARSE_MATVEC_COORDINATES - 1,
+        fields: (Self::FIXED_SPARSE_MATVEC_COORDINATES - 1) & !Self::SIMD_MIN_WORDS,
     };
     const COMPLETE: Self = Self {
         fields: Self::CONSERVATIVE.fields
@@ -2325,6 +2338,9 @@ impl CorePresence {
         // Preserve canonical bytes for profiles without optional overrides.
         let mut presence = Self::COMPLETE;
         let gemm = &selectors.gemm;
+        if selectors.bit_backend.simd_min_words.is_some() {
+            presence.fields |= Self::SIMD_MIN_WORDS;
+        }
         if gemm.panel_parallel_batch_cap.is_some() {
             presence.fields |= Self::PANEL_PARALLEL_BATCH_CAP;
         }
@@ -2529,15 +2545,9 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 return Err(SectionError::InvalidBody("null sparse family".into()))
             }
         };
-        let bit_backend = BitBackendSelectors::try_new(
-            section_optional(bit_backend.simd_min_words)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .bit_backend
-                    .simd_min_words,
-            ),
-        )
-        .map_err(core_section_error)?;
+        let bit_backend =
+            BitBackendSelectors::try_new(section_optional(bit_backend.simd_min_words)?)
+                .map_err(core_section_error)?;
         let bit_matrix = BitMatrixSelectors::try_new(
             section_optional(bit_matrix.matvec_simd_min_words)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -3024,7 +3034,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
     family!(
         bit_backend,
         1 << 0,
-        [simd_min_words => 1 << 0]
+        [simd_min_words => CorePresence::SIMD_MIN_WORDS]
     );
     family!(
         bit_matrix,
@@ -3188,7 +3198,7 @@ fn encode_core_body(
         "bit_backend",
         1 << 0,
         [
-            "simd_min_words" => 1 << 0 => selectors.bit_backend.simd_min_words,
+            "simd_min_words" => CorePresence::SIMD_MIN_WORDS => selectors.bit_backend.simd_min_words.expect("declared SIMD threshold"),
         ]
     );
     family!(

@@ -38,7 +38,7 @@ fn compiled(name: &str) -> CompiledProfileProvenance {
 
 fn prepared_core(value: usize) -> PreparedEnvelope {
     let mut selectors = CoreSelectors::CONSERVATIVE.clone();
-    selectors.bit_backend = BitBackendSelectors::try_new(value).unwrap();
+    selectors.bit_backend = BitBackendSelectors::try_new(Some(value)).unwrap();
     PreparedEnvelope::compiled(profile_id("process-test"), compiled("process-test"))
         .insert(CoreTuning::from_selectors(selectors))
         .unwrap()
@@ -82,9 +82,10 @@ fn installed_envelope_missing_the_type_defaults_conservatively() {
     let result = fresh_tuning_process(FreshProcessCase::InstallMissing).unwrap();
     assert_eq!(result["resolution"], "defaulted-missing");
     assert_eq!(
-        result["value"],
-        CoreTuning::CONSERVATIVE.bit_backend().simd_min_words()
+        CoreTuning::CONSERVATIVE.bit_backend().simd_min_words(),
+        None
     );
+    assert!(result["value"].is_null());
 }
 
 #[test]

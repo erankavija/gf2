@@ -281,18 +281,22 @@ fn every_fused_route_covers_the_shorter_operand() {
 
 #[test]
 fn automatic_routes_retain_the_established_implementations() {
-    for words in [0, 1, 7] {
-        assert_eq!(popcount_route(words), PopcountRoute::Scalar);
-        assert_eq!(and_popcount_route(words), PopcountRoute::Scalar);
+    // The resolved routes take the detected bundle's vector width as their
+    // threshold; without a bundle, and in a build without the `simd` feature,
+    // every width resolves to scalar.
+    let bundle = gf2_kernels_simd::detect().filter(|_| cfg!(feature = "simd"));
+    let threshold = bundle.map_or(4, |fns| fns.vector_words);
+    for words in [0, 1, threshold - 1] {
+        assert_eq!(popcount_route(words), PopcountRoute::Scalar, "{words}");
+        assert_eq!(and_popcount_route(words), PopcountRoute::Scalar, "{words}");
     }
 
-    // A build without the `simd` feature resolves every width to scalar.
-    let expected = if cfg!(feature = "simd") && gf2_kernels_simd::detect().is_some() {
+    let expected = if bundle.is_some() {
         PopcountRoute::SimdNibbleLut
     } else {
         PopcountRoute::Scalar
     };
-    for words in [8, 255, 256, 257, 1024, 16_384] {
+    for words in [threshold, threshold + 1, 255, 256, 257, 1024, 16_384] {
         assert_eq!(popcount_route(words), expected, "popcount at {words} words");
         assert_eq!(
             and_popcount_route(words),

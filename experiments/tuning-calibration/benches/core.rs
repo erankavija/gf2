@@ -52,7 +52,7 @@ use gf2_core::field::winograd::{
 use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{BatchExtField, ExtConfig};
-use gf2_core::kernels::{Backend, ScalarBackend};
+use gf2_core::kernels::Backend;
 use gf2_core::matrix::{transpose_route, MatvecRoute, TransposeRoute};
 use gf2_core::rng::Lcg;
 use gf2_core::test_scratch::scratch;
@@ -212,36 +212,32 @@ const DEFAULT_REPETITIONS: u64 = tuning_campaign_support::timing::WINDOWS;
 const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis() as u64;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_MEASURED_FIELDS: usize = 20;
+const EXPECTED_MEASURED_FIELDS: usize = 19;
 // Structural panel defaults are omitted from the programmatic selector inventory.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 54;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 53;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 378;
+const EXPECTED_GRID_ARM_CELLS: usize = 360;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_PROBE_CHILDREN: usize = 378;
+const EXPECTED_PROBE_CHILDREN: usize = 360;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_TIMED_CHILDREN: usize = 1_890;
+const EXPECTED_TIMED_CHILDREN: usize = 1_800;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_FRESH_CHILDREN: usize = 2_268;
+const EXPECTED_FRESH_CHILDREN: usize = 2_160;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_RAW_WINDOWS: usize = 9_450;
+const EXPECTED_RAW_WINDOWS: usize = 9_000;
 /// Upper bound on the calibrated call count of one timed window.
 const MAX_CALLS: u64 = tuning_campaign_support::timing::MAX_CALLS;
-/// Fixture bank depth for the bit-backend arms, matching the sibling harness.
+/// Fixture bank depth, matching the sibling harness.
 const BIT_FIXTURES: usize = tuning_campaign_support::timing::FIXTURE_BANKS;
-/// `u64` words per 64-byte cache line on the supported targets.
-const WORDS_PER_LINE: usize = 8;
 const SEED_ROOT: u64 = tuning_campaign_support::seed::EXTENT_SEED_ROOT;
-const SEED_ROLE_BIT_DST: u64 = 0xD000_0000;
-const SEED_ROLE_BIT_SRC: u64 = 0xA000_0000;
 const SEED_ROLE_POLY_LHS: u64 = 0xA;
 const SEED_ROLE_POLY_RHS: u64 = 0xB;
 const SEED_ROLE_DIVIDEND: u64 = 0xD;
@@ -358,10 +354,12 @@ const MERSENNE_31: u64 = 2_147_483_647;
 type M31 = Fp<MERSENNE_31>;
 
 /// The retained threshold selector fields this sweep measures.
+/// `bit_backend.simd_min_words` is not swept: it moves only the `resolve_*`
+/// routes of `gf2_core::kernels::ops`, which the calibration does not time
+/// separately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum CalibratedField {
-    SimdMinWords,
     KaratsubaMinDegree,
     KaratsubaMaxOutLen,
     DivRemFastMinLen,
@@ -384,8 +382,7 @@ enum CalibratedField {
 }
 
 impl CalibratedField {
-    const ALL: [Self; 20] = [
-        Self::SimdMinWords,
+    const ALL: [Self; 19] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
@@ -411,7 +408,6 @@ impl CalibratedField {
     /// or reordering a variant cannot change a fixture.
     fn seed_tag(self) -> u64 {
         match self {
-            Self::SimdMinWords => 0,
             Self::KaratsubaMinDegree => 1,
             Self::KaratsubaMaxOutLen => 2,
             Self::DivRemFastMinLen => 3,
@@ -436,7 +432,6 @@ impl CalibratedField {
 
     fn family(self) -> &'static str {
         match self {
-            Self::SimdMinWords => "bit_backend",
             Self::KaratsubaMinDegree
             | Self::KaratsubaMaxOutLen
             | Self::DivRemFastMinLen
@@ -496,7 +491,6 @@ impl CalibratedField {
     fn conservative_default(self) -> usize {
         let profile = &CoreTuning::CONSERVATIVE;
         match self {
-            Self::SimdMinWords => profile.bit_backend().simd_min_words(),
             Self::KaratsubaMinDegree => profile.polynomial().karatsuba_min_degree(),
             Self::KaratsubaMaxOutLen => profile.polynomial().karatsuba_max_out_len(),
             Self::DivRemFastMinLen => profile.polynomial().div_rem_fast_min_len(),
@@ -521,7 +515,6 @@ impl CalibratedField {
 
     fn conservative_arm(self) -> &'static str {
         match self {
-            Self::SimdMinWords => "scalar",
             Self::KaratsubaMinDegree => "schoolbook",
             Self::KaratsubaMaxOutLen => "karatsuba",
             Self::DivRemFastMinLen => "div_rem",
@@ -546,7 +539,6 @@ impl CalibratedField {
 
     fn asymptotic_arm(self) -> &'static str {
         match self {
-            Self::SimdMinWords => "simd",
             Self::KaratsubaMinDegree => "karatsuba",
             Self::KaratsubaMaxOutLen => "mul_ntt",
             Self::DivRemFastMinLen => "div_rem_fast",
@@ -593,7 +585,6 @@ impl CalibratedField {
     #[allow(dead_code)]
     fn grid_unit(self) -> &'static str {
         match self {
-            Self::SimdMinWords => "buffer words",
             Self::KaratsubaMinDegree => "operand degree",
             Self::KaratsubaMaxOutLen => "product length",
             Self::DivRemFastMinLen => "divisor length",
@@ -637,7 +628,7 @@ impl CalibratedField {
     /// that floor selects.
     fn grid(self) -> Vec<usize> {
         match self {
-            Self::SimdMinWords | Self::DenseInverseM4riMinDim => {
+            Self::DenseInverseM4riMinDim => {
                 vec![1, 2, 4, 7, 8, 9, 16, 32, 64]
             }
             Self::KaratsubaMinDegree => vec![4, 8, 16, 31, 32, 33, 64, 128, 256],
@@ -686,7 +677,6 @@ impl CalibratedField {
 impl fmt::Display for CalibratedField {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::SimdMinWords => "simd_min_words",
             Self::KaratsubaMinDegree => "karatsuba_min_degree",
             Self::KaratsubaMaxOutLen => "karatsuba_max_out_len",
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
@@ -1240,68 +1230,8 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
-/// `BIT_FIXTURES` buffers of `len` words laid out contiguously, each starting
-/// on a 64-byte boundary.
-///
-/// The alignment is fixed because the allocator's address phase differs between
-/// processes; an uncontrolled bank would make the two arms measure the heap.
-struct BitBank {
-    storage: Vec<u64>,
-    offset: usize,
-    stride: usize,
-    len: usize,
-}
-
-impl BitBank {
-    fn new(len: usize, mut word: impl FnMut(usize, usize) -> u64) -> Self {
-        let stride = len.next_multiple_of(WORDS_PER_LINE).max(WORDS_PER_LINE);
-        let mut storage = vec![0_u64; BIT_FIXTURES * stride + WORDS_PER_LINE];
-        let misalignment = (storage.as_ptr() as usize) % (WORDS_PER_LINE * 8);
-        let offset = (WORDS_PER_LINE * 8 - misalignment) % (WORDS_PER_LINE * 8) / 8;
-        for bank in 0..BIT_FIXTURES {
-            for index in 0..len {
-                storage[offset + bank * stride + index] = word(bank, index);
-            }
-        }
-        let bank = Self {
-            storage,
-            offset,
-            stride,
-            len,
-        };
-        assert!(
-            bank.is_line_aligned(),
-            "bit fixture bank did not land on a cache-line boundary"
-        );
-        bank
-    }
-
-    fn is_line_aligned(&self) -> bool {
-        let base = self.storage.as_ptr() as usize + self.offset * 8;
-        base.is_multiple_of(WORDS_PER_LINE * 8) && self.stride.is_multiple_of(WORDS_PER_LINE)
-    }
-
-    fn start(&self, bank: usize) -> usize {
-        self.offset + bank * self.stride
-    }
-
-    fn get(&self, bank: usize) -> &[u64] {
-        let start = self.start(bank);
-        &self.storage[start..start + self.len]
-    }
-
-    fn get_mut(&mut self, bank: usize) -> &mut [u64] {
-        let start = self.start(bank);
-        &mut self.storage[start..start + self.len]
-    }
-}
-
 /// One grid point's operands, built once and shared by both arms.
 enum Fixture {
-    Bit {
-        dst: BitBank,
-        src: BitBank,
-    },
     Mul {
         a: FieldPoly<F>,
         b: FieldPoly<F>,
@@ -1349,22 +1279,6 @@ fn seed_inventory(field: CalibratedField, size: usize) -> SeedInventory {
         seed: seed_for(field, size, role),
     };
     let streams = match field {
-        CalibratedField::SimdMinWords => {
-            let mut streams = Vec::with_capacity(BIT_FIXTURES * 2);
-            for bank in 0..BIT_FIXTURES {
-                streams.push(stream(
-                    format!("dst[{bank}]"),
-                    SEED_ROLE_BIT_DST + bank as u64,
-                ));
-            }
-            for bank in 0..BIT_FIXTURES {
-                streams.push(stream(
-                    format!("src[{bank}]"),
-                    SEED_ROLE_BIT_SRC + bank as u64,
-                ));
-            }
-            streams
-        }
         CalibratedField::KaratsubaMinDegree | CalibratedField::KaratsubaMaxOutLen => vec![
             stream("lhs".to_owned(), SEED_ROLE_POLY_LHS),
             stream("rhs".to_owned(), SEED_ROLE_POLY_RHS),
@@ -1446,18 +1360,6 @@ fn operand_len_for_product(out_len: usize) -> usize {
 
 fn build_fixture(field: CalibratedField, size: usize) -> Fixture {
     match field {
-        CalibratedField::SimdMinWords => {
-            let fill = |role: u64| {
-                let mut rngs: Vec<Lcg> = (0..BIT_FIXTURES)
-                    .map(|bank| Lcg::new(seed_for(field, size, role + bank as u64)))
-                    .collect();
-                BitBank::new(size, move |bank, _| rngs[bank].next_u64())
-            };
-            Fixture::Bit {
-                dst: fill(SEED_ROLE_BIT_DST),
-                src: fill(SEED_ROLE_BIT_SRC),
-            }
-        }
         CalibratedField::KaratsubaMinDegree => Fixture::Mul {
             a: make_poly(size + 1, seed_for(field, size, SEED_ROLE_POLY_LHS)),
             b: make_poly(size + 1, seed_for(field, size, SEED_ROLE_POLY_RHS)),
@@ -1981,8 +1883,7 @@ fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<Follow
 fn expected_operand_digest(field: CalibratedField, size: usize) -> Result<String, String> {
     if matches!(
         field,
-        CalibratedField::SimdMinWords
-            | CalibratedField::KaratsubaMinDegree
+        CalibratedField::KaratsubaMinDegree
             | CalibratedField::KaratsubaMaxOutLen
             | CalibratedField::DivRemFastMinLen
             | CalibratedField::SubproductMinLen
@@ -2186,7 +2087,6 @@ fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String
 
 fn expected_fixture_shape(field: CalibratedField, size: usize) -> Result<String, String> {
     Ok(match field {
-        CalibratedField::SimdMinWords => format!("8 aligned banks x {size} words"),
         CalibratedField::KaratsubaMinDegree => format!("degree {size} x degree {size}"),
         CalibratedField::KaratsubaMaxOutLen => format!("product_len={size}"),
         CalibratedField::DivRemFastMinLen => {
@@ -2199,18 +2099,6 @@ fn expected_fixture_shape(field: CalibratedField, size: usize) -> Result<String,
 
 fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), String> {
     Ok(match spec.field {
-        CalibratedField::SimdMinWords => (
-            "baked_selector_direct_backend".to_owned(),
-            match spec.arm {
-                Arm::Conservative => "scalar_backend".to_owned(),
-                Arm::Asymptotic => format!(
-                    "simd_backend={}",
-                    simd_backend()
-                        .ok_or("no concrete SIMD backend is available")?
-                        .name()
-                ),
-            },
-        ),
         CalibratedField::MatvecSimdMinWords => (
             "baked_selector_direct_lane".to_owned(),
             match spec.arm {
@@ -2346,13 +2234,6 @@ fn direct_operand_digest(fixture: &Fixture) -> String {
     let mut digest = Sha256Hasher::new();
     digest.update(b"gf2-calibration-direct-operands-v3");
     match fixture {
-        Fixture::Bit { dst, src } => {
-            for bank in 0..BIT_FIXTURES {
-                for word in dst.get(bank).iter().chain(src.get(bank)) {
-                    digest.update(word.to_le_bytes());
-                }
-            }
-        }
         Fixture::Mul { a, b } => {
             digest.update(digest_poly(a));
             digest.update(digest_poly(b));
@@ -2369,12 +2250,7 @@ fn direct_operand_digest(fixture: &Fixture) -> String {
     format!("{:x}", digest.finalize())
 }
 
-fn execute_direct(
-    spec: ChildSpec,
-    fixture: &mut Fixture,
-    logical_index: usize,
-) -> Result<OperationObservation, String> {
-    let bank = logical_index & (BIT_FIXTURES - 1);
+fn execute_direct(spec: ChildSpec, fixture: &mut Fixture) -> Result<OperationObservation, String> {
     let mut observation = OperationObservation {
         observed_route: spec.field.arm_name(spec.arm).to_owned(),
         effective_observation: "production_dispatch".to_owned(),
@@ -2384,41 +2260,6 @@ fn execute_direct(
         ..OperationObservation::default()
     };
     let result_digest = match (spec.field, spec.arm, fixture) {
-        (CalibratedField::SimdMinWords, arm, Fixture::Bit { dst, src }) => {
-            if !dst.is_line_aligned() || !src.is_line_aligned() {
-                return Err("the bit-backend fixture banks are not line aligned".to_owned());
-            }
-            let (lhs, rhs) = bank_indices(bank);
-            let backend: &dyn Backend = match arm {
-                Arm::Conservative => &ScalarBackend,
-                Arm::Asymptotic => match simd_backend() {
-                    Some(backend) => backend,
-                    None => {
-                        observation.observed_route = "unavailable_before_dispatch".to_owned();
-                        observation.effective_observation = "unavailable".to_owned();
-                        observation.capability_observation = "simd_backend=none".to_owned();
-                        observation.availability = ChildAvailability::Unavailable {
-                            omission: CapabilityOmission::SimdBackendUnavailable,
-                        };
-                        return Ok(observation);
-                    }
-                },
-            };
-            observation.capability_observation = match arm {
-                Arm::Conservative => "scalar_backend".to_owned(),
-                Arm::Asymptotic => format!("simd_backend={}", backend.name()),
-            };
-            observation.effective_observation = "baked_selector_direct_backend".to_owned();
-            let source = src.get(rhs);
-            backend.xor(dst.get_mut(lhs), source);
-            let words = dst.get(lhs);
-            let mut hash = Sha256Hasher::new();
-            hash.update(b"gf2-calibration-bit-backend-result-v1");
-            for word in words {
-                hash.update(word.to_le_bytes());
-            }
-            format!("{:x}", hash.finalize())
-        }
         (CalibratedField::KaratsubaMinDegree, _, Fixture::Mul { a, b }) => {
             observation.observed_route = match mul_route(spec.size, spec.size) {
                 MulRoute::Schoolbook => "schoolbook",
@@ -3188,15 +3029,6 @@ fn simd_backend() -> Option<&'static dyn Backend> {
 
 use tuning_campaign_support::timing::TimingSample;
 
-/// Destination and source bank indices for call number `index`, offset so a
-/// call never reads and writes the same buffer.
-fn bank_indices(index: usize) -> (usize, usize) {
-    (
-        index & (BIT_FIXTURES - 1),
-        index.wrapping_add(3) & (BIT_FIXTURES - 1),
-    )
-}
-
 /// Calibrates one call count against the target duration, then records
 /// `repetitions` timed windows of exactly that many calls.
 fn execution_windows(
@@ -3451,11 +3283,6 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
     };
     let mut values = Vec::new();
     match spec.field {
-        CalibratedField::SimdMinWords => {
-            selectors.bit_backend =
-                BitBackendSelectors::try_new(spec.size).map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new("bit_backend", "simd_min_words", spec.size));
-        }
         CalibratedField::KaratsubaMinDegree => {
             let value = forced_karatsuba_min_degree(spec.arm, spec.size);
             let p = &selectors.polynomial;
@@ -3939,7 +3766,7 @@ fn run_child_with_context(
     };
     let finish = |fixture: &mut ChildFixture| -> Result<ChildReport, String> {
         let observation = match fixture {
-            ChildFixture::Direct(fixture) => execute_direct(spec, fixture, 0)?,
+            ChildFixture::Direct(fixture) => execute_direct(spec, fixture)?,
             ChildFixture::FollowOn(fixture) => execute_follow_on(spec, fixture, 0)?,
         };
         let expected_route = spec.field.arm_name(spec.arm);
@@ -3980,10 +3807,6 @@ fn run_child_with_context(
         // Polynomial fixtures are single deterministic objects, independent of bank index.
         for bank in 1..BIT_FIXTURES {
             let secondary = match fixture {
-                ChildFixture::Direct(Fixture::Bit { .. }) => {
-                    let mut witness = build_fixture(spec.field, spec.size);
-                    execute_direct(spec, &mut witness, bank)?
-                }
                 ChildFixture::Direct(_) => break,
                 ChildFixture::FollowOn(witness) => execute_follow_on(spec, witness, bank)?,
             };
@@ -4001,29 +3824,7 @@ fn run_child_with_context(
             )?;
         }
         let samples = if let ChildTask::Measure { execution } = spec.task {
-            let samples = match fixture {
-                ChildFixture::Direct(Fixture::Bit { dst, src }) => match spec.arm {
-                    Arm::Conservative => {
-                        execution_windows(protocol, execution, timing_context, |index| {
-                            let (left, right) = bank_indices(index);
-                            let source: &[u64] = black_box(src.get(right));
-                            let destination: &mut [u64] = black_box(dst.get_mut(left));
-                            ScalarBackend.xor(destination, source);
-                            black_box(destination);
-                        })
-                    }
-                    Arm::Asymptotic => {
-                        let backend = gf2_core::kernels::simd::maybe_simd()
-                            .ok_or("the timed concrete SIMD backend is unavailable")?;
-                        execution_windows(protocol, execution, timing_context, |index| {
-                            let (left, right) = bank_indices(index);
-                            let source: &[u64] = black_box(src.get(right));
-                            let destination: &mut [u64] = black_box(dst.get_mut(left));
-                            backend.xor(destination, source);
-                            black_box(destination);
-                        })
-                    }
-                },
+            match fixture {
                 ChildFixture::FollowOn(FollowOnFixture::Gemm(banks)) => {
                     let d = cube_dim(spec.size)?;
                     let mut outputs: Vec<FieldMatrix<Fp251>> = (0..BIT_FIXTURES)
@@ -4049,8 +3850,7 @@ fn run_child_with_context(
                         }
                     })
                 }
-            };
-            samples
+            }
         } else {
             Vec::new()
         };
@@ -4445,10 +4245,8 @@ fn verify_capability_omission(
 ) -> Result<(), String> {
     let valid = match omission {
         CapabilityOmission::SimdBackendUnavailable => {
-            matches!(
-                spec.field,
-                CalibratedField::SimdMinWords | CalibratedField::MatvecSimdMinWords
-            ) && spec.arm == Arm::Asymptotic
+            spec.field == CalibratedField::MatvecSimdMinWords
+                && spec.arm == Arm::Asymptotic
                 && capability == "simd_backend=none"
         }
         CapabilityOmission::SoaPoolWidth { observed } => {
@@ -4601,7 +4399,6 @@ fn run_capability_report(protocol: &Protocol) -> Result<(), String> {
     let controller = env::current_exe()
         .map_err(|error| format!("controller has no executable path: {error}"))?;
     let capability_fields = [
-        CalibratedField::SimdMinWords,
         CalibratedField::MatvecSimdMinWords,
         CalibratedField::SoaParallelMinLen,
         CalibratedField::M4rmTiledMinStrideWords,
@@ -4887,7 +4684,6 @@ fn interpolation_reconciliation_line(
 /// The swept retained threshold values, named one per field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SelectedValues {
-    simd_min_words: usize,
     karatsuba_min_degree: usize,
     karatsuba_max_out_len: usize,
     div_rem_fast_min_len: usize,
@@ -4921,7 +4717,6 @@ impl SelectedValues {
                 .unwrap_or_else(|| field.conservative_default())
         };
         Self {
-            simd_min_words: value_of(CalibratedField::SimdMinWords),
             karatsuba_min_degree: value_of(CalibratedField::KaratsubaMinDegree),
             karatsuba_max_out_len: value_of(CalibratedField::KaratsubaMaxOutLen),
             div_rem_fast_min_len: value_of(CalibratedField::DivRemFastMinLen),
@@ -4958,15 +4753,13 @@ fn build_profile(
     controller_binary_sha256: &Sha256,
     selected: &SelectedValues,
 ) -> Result<ProducedCoreProfile, String> {
-    let simd_min_words: usize = selected.simd_min_words;
     let karatsuba_min_degree: usize = selected.karatsuba_min_degree;
     let karatsuba_max_out_len: usize = selected.karatsuba_max_out_len;
     let div_rem_fast_min_len: usize = selected.div_rem_fast_min_len;
     let subproduct_min_len: usize = selected.subproduct_min_len;
     let interpolate_fast_min_points: usize = selected.interpolate_fast_min_points;
 
-    let bit_backend =
-        BitBackendSelectors::try_new(simd_min_words).map_err(|error| error.to_string())?;
+    let bit_backend = BitBackendSelectors::try_new(None).map_err(|error| error.to_string())?;
     let polynomial = PolynomialSelectors::try_new(
         karatsuba_min_degree,
         karatsuba_max_out_len,
@@ -5633,7 +5426,6 @@ mod tests {
     /// thresholds cannot satisfy the per-field assertions below.
     #[allow(dead_code)]
     const DISTINCT: SelectedValues = SelectedValues {
-        simd_min_words: 11,
         karatsuba_min_degree: 22,
         karatsuba_max_out_len: 33,
         div_rem_fast_min_len: 44,
@@ -5790,10 +5582,13 @@ mod tests {
     }
 
     #[test]
-    fn emitted_profile_carries_the_swept_simd_min_words() {
-        assert_eq!(
-            profile_from(&DISTINCT).bit_backend().simd_min_words(),
-            DISTINCT.simd_min_words
+    fn emitted_profile_leaves_the_bit_backend_threshold_derived() {
+        let profile = profile_from(&DISTINCT);
+        assert_eq!(profile.bit_backend().simd_min_words(), None);
+        assert!(
+            profile.to_json().contains(r#""bit_backend":{}"#),
+            "{}",
+            profile.to_json()
         );
     }
 
@@ -5865,7 +5660,7 @@ mod tests {
     }
 
     #[test]
-    fn omitting_one_field_leaves_the_other_four_stated() {
+    fn omitting_one_field_leaves_the_other_three_stated() {
         let profile = profile_from(&DISTINCT);
         let document = calibrated_document(
             &profile,
@@ -5873,10 +5668,6 @@ mod tests {
         )
         .unwrap();
         let loaded = ProducedCoreProfile::from_json(&document).unwrap();
-        assert_eq!(
-            loaded.bit_backend().simd_min_words(),
-            DISTINCT.simd_min_words
-        );
         assert_eq!(
             loaded.polynomial().karatsuba_max_out_len(),
             DISTINCT.karatsuba_max_out_len
@@ -5922,19 +5713,6 @@ mod tests {
         assert_ne!(
             omitted["assembly"]["content_sha256"],
             complete["assembly"]["content_sha256"]
-        );
-    }
-
-    #[test]
-    fn omitting_the_last_field_of_a_family_leaves_an_empty_object() {
-        let profile = profile_from(&DISTINCT);
-        let document =
-            calibrated_document(&profile, &[CalibratedField::SimdMinWords.schema_field()]).unwrap();
-        assert!(document.contains(r#""bit_backend":{}"#), "{document}");
-        let loaded = ProducedCoreProfile::from_json(&document).unwrap();
-        assert_eq!(
-            loaded.bit_backend().simd_min_words(),
-            CoreTuning::CONSERVATIVE.bit_backend().simd_min_words()
         );
     }
 
@@ -5990,7 +5768,7 @@ mod tests {
                     later_loss: 383,
                 },
             ),
-            concluded(CalibratedField::SimdMinWords, Fallback::NoGridPointWins),
+            concluded(CalibratedField::DivRemFastMinLen, Fallback::NoGridPointWins),
         ];
         assert_eq!(
             uncalibrated_fields(&sweeps),
@@ -6125,9 +5903,9 @@ mod tests {
     fn a_run_short_of_one_field_cannot_publish_the_larger_omission_set() {
         let document = profile_from(&DISTINCT).to_json();
         let mut sweeps = measured_sweeps();
-        sweeps.retain(|sweep| sweep.field != CalibratedField::SimdMinWords);
+        sweeps.retain(|sweep| sweep.field != CalibratedField::MatvecSimdMinWords);
         sweeps.push(concluded(
-            CalibratedField::SimdMinWords,
+            CalibratedField::MatvecSimdMinWords,
             Fallback::NoComparableGridPoint,
         ));
         let omitted = omitted_fields(&document, &sweeps).unwrap();
@@ -6160,14 +5938,14 @@ mod tests {
     #[test]
     fn a_family_scoped_removal_leaves_a_similarly_named_field_of_another_family() {
         let profile = profile_from(&DISTINCT);
-        let document =
-            calibrated_document(&profile, &[CalibratedField::SimdMinWords.schema_field()]).unwrap();
+        let document = calibrated_document(
+            &profile,
+            &[CalibratedField::DenseInverseBlockedMinDim.schema_field()],
+        )
+        .unwrap();
         let stated = schema_fields(&document).unwrap();
-        assert!(!stated.contains(&CalibratedField::SimdMinWords.schema_field()));
-        assert!(stated.contains(&SchemaField {
-            family: "bit_matrix".to_owned(),
-            name: "matvec_simd_min_words".to_owned(),
-        }));
+        assert!(!stated.contains(&CalibratedField::DenseInverseBlockedMinDim.schema_field()));
+        assert!(stated.contains(&CalibratedField::TrsmBlockedMinDim.schema_field()));
     }
 
     #[test]
@@ -6271,11 +6049,6 @@ mod tests {
 
     #[allow(dead_code)]
     const SWEEP_MANIFEST: &[SweepManifestRow] = &[
-        (
-            CalibratedField::SimdMinWords,
-            SweepVariant::Standard,
-            &[1, 2, 4, 7, 8, 9, 16, 32, 64],
-        ),
         (
             CalibratedField::KaratsubaMinDegree,
             SweepVariant::Standard,
@@ -6437,9 +6210,6 @@ mod tests {
             Arm::Asymptotic => spec.size - 1,
         };
         match spec.field {
-            CalibratedField::SimdMinWords => {
-                vec![ForcedValue::new("bit_backend", "simd_min_words", spec.size)]
-            }
             CalibratedField::MatvecSimdMinWords => {
                 vec![ForcedValue::new(
                     "bit_matrix",
@@ -6579,7 +6349,6 @@ mod tests {
     #[test]
     fn direct_selector_forcing_and_codec_are_exact_at_every_grid_arm() {
         assert_forcing_and_codec(&[
-            CalibratedField::SimdMinWords,
             CalibratedField::KaratsubaMinDegree,
             CalibratedField::KaratsubaMaxOutLen,
             CalibratedField::DivRemFastMinLen,
@@ -6970,7 +6739,6 @@ mod tests {
         assert_eq!(
             selected,
             SelectedValues {
-                simd_min_words: CalibratedField::SimdMinWords.conservative_default(),
                 karatsuba_min_degree: CalibratedField::KaratsubaMinDegree.conservative_default(),
                 karatsuba_max_out_len: CalibratedField::KaratsubaMaxOutLen.conservative_default(),
                 div_rem_fast_min_len: CalibratedField::DivRemFastMinLen.conservative_default(),
@@ -7093,15 +6861,9 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 28, 29, 30, 31]
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 28, 29, 30, 31]
         );
         for (field, size, role, expected) in [
-            (
-                CalibratedField::SimdMinWords,
-                1,
-                SEED_ROLE_BIT_DST,
-                0x6bca_b429_7aa0_dfbc,
-            ),
             (
                 CalibratedField::KaratsubaMinDegree,
                 4,
@@ -7475,8 +7237,8 @@ mod tests {
                 "fp251_whole_gemm_available=true",
             ),
             (
-                CalibratedField::SimdMinWords,
-                1,
+                CalibratedField::MatvecSimdMinWords,
+                4,
                 Arm::Asymptotic,
                 "unavailable_before_dispatch",
                 CapabilityOmission::SimdBackendUnavailable,
@@ -7961,7 +7723,6 @@ mod tests {
     }
 
     fresh_pairs! {
-        fresh_pair_simd: SimdMinWords,
         fresh_pair_karatsuba_degree: KaratsubaMinDegree,
         fresh_pair_karatsuba_output: KaratsubaMaxOutLen,
         fresh_pair_division: DivRemFastMinLen,
@@ -8056,7 +7817,7 @@ mod tests {
             .map(|field| expected_operand_digest(field, field.grid()[0]).unwrap());
         assert_eq!(
             digest_tuple(b"retained-fixtures", digests),
-            "03bb93d425c58136c63606361b8fb74752f2ca382b638e5164de4a7fdf2d2ad6"
+            "60b069454264ea54ea3fc302cf4809b5672c9a3f2df0f6b602dada94663d00a0"
         );
     }
 
@@ -8128,8 +7889,8 @@ mod campaign_owner {
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v4";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 774;
-    const CORE_FIELDS: usize = 31;
+    const CORE_CELLS: usize = 756;
+    const CORE_FIELDS: usize = 30;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
     const CORE_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - CORE_FIELDS;

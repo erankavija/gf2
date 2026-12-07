@@ -956,6 +956,9 @@ unsafe fn avx2_batched_parity(left: &[u64], depth: usize, groups: &[[u64; 4]], o
     }
 }
 
+/// Words per `__m256i` register.
+pub(crate) const VECTOR_WORDS: usize = size_of::<__m256i>() / size_of::<u64>();
+
 pub(crate) fn fns() -> LogicalFns {
     fn and_fn(dst: &mut [u64], src: &[u64]) {
         if dst.is_empty() {
@@ -1222,6 +1225,7 @@ pub(crate) fn fns() -> LogicalFns {
     }
 
     LogicalFns {
+        vector_words: VECTOR_WORDS,
         and_fn,
         or_fn,
         xor_fn,

@@ -40,10 +40,20 @@ pub(crate) mod popcount;
 pub(crate) mod shift_funnel;
 pub(crate) mod transpose;
 
+/// A bit-op bundle's host check and constructor.
+type Bundle = (fn() -> bool, fn() -> LogicalFns);
+
+/// The bit-op bundles compiled for the target, widest first; [`detect_x86`]
+/// takes the first the host supports.
+pub(crate) const BUNDLES: [Bundle; 1] = [(crate::cpu_features::has_avx2, avx2::fns)];
+
+/// The narrowest `vector_words` over [`BUNDLES`].
+pub(crate) const MIN_VECTOR_WORDS: usize = avx2::VECTOR_WORDS;
+
 #[allow(dead_code)]
 pub(crate) fn detect_x86() -> Option<LogicalFns> {
-    if crate::cpu_features::has_avx2() {
-        return Some(avx2::fns());
-    }
-    None
+    BUNDLES
+        .iter()
+        .find(|(supported, _)| supported())
+        .map(|(_, fns)| fns())
 }

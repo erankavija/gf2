@@ -11,7 +11,7 @@ set -euo pipefail
 # `--all` runs every step and is the epic-level `cargo-ci-all` gate: the light
 # tier plus the mechanical checks, the feature-matrix checks, the scalar lane,
 # the tuning packages, the benchmark build, the MSRV compile-fail guard, doc,
-# doctest and the baked-tuning build, a superset of the hosted Test job's
+# and doctest, a superset of the hosted Test job's
 # steps. A failed quick check stops it before the compile and test steps.
 #
 # Output is concise: one-line summaries on success, full diagnostics on
@@ -412,11 +412,6 @@ run_step doctest cargo test --doc --workspace --profile ci-test $DOC_FEAT_FLAGS
 # document the remaining features.
 CODING_DOC_FEAT_FLAGS=$("$CARGO_FEATURES" simd,parallel,visualization,bench-csv,sim-observability,tuning-profile,test-support)
 run_step doc-coding env RUSTDOCFLAGS="-D warnings" cargo doc -p gf2-coding --profile ci-test --no-deps $CODING_DOC_FEAT_FLAGS
-
-# The gf2_tuning_baked cfg is not a Cargo feature, so --all-features never
-# builds it. This scoped step checks the remaining baked selection and
-# conservative-profile behavior, including the backend boundary after install.
-run_step baked-core env RUSTFLAGS="--cfg gf2_tuning_baked" cargo test -p gf2-core --profile ci-test --features simd,test-support,tuning-profile --lib --test matrix_selection_baked --test tuning_conservative_cfg --test backend_selection --test backend_selection_profile --test backend_selection_tunable --test tuning_profile_prime_k_chunk_install --test tuning_profile_sparse_block_rows_install
 
 # Format-2 artifacts are opt-in I/O surfaces rather than ordinary feature
 # defaults. Validate each explicit owner and the mechanically composed complete

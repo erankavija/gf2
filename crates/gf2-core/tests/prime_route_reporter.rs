@@ -1,9 +1,9 @@
 //! Route observation for the prime-field GEMM dispatchers in the default
-//! build, where the baked `prime_route` family holds the conservative
+//! build, where the compile-time `prime_route` family holds the conservative
 //! boundaries. Whether a cascade kernel is registered is a host property, so
 //! each boundary test reads the arm at a reference cell above the bound and
 //! asserts against that arm.
-#![cfg(all(feature = "simd", not(gf2_tuning_baked)))]
+#![cfg(feature = "simd")]
 
 use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
 use gf2_core::tuning::CoreTuning;

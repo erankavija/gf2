@@ -1,9 +1,9 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::alg::m4rm::multiply as m4rm_multiply;
 use gf2_core::kernels::scalar::SCALAR_BACKEND;
+use gf2_core::kernels::select_backend_for_size;
 use gf2_core::kernels::Backend;
 use gf2_core::matrix::BitMatrix;
-use gf2_core::tuning::CoreTuning;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -27,10 +27,13 @@ fn random_matrix(rows: usize, cols: usize, seed: u64) -> BitMatrix {
 }
 
 fn row_xor_fallback_inputs() -> (BitMatrix, BitMatrix) {
-    // k = 1 forces a panel width of 1, and the row width exceeds the
-    // conservative profile's SIMD dispatch threshold.
+    // k = 1 forces a panel width of 1, and the row width routes as the
+    // longest buffers do.
     assert_eq!(FALLBACK_INNER, 1);
-    assert!(FALLBACK_COLS.div_ceil(64) >= CoreTuning::CONSERVATIVE.bit_backend().simd_min_words());
+    assert_eq!(
+        select_backend_for_size(FALLBACK_COLS.div_ceil(64)).name(),
+        select_backend_for_size(usize::MAX).name()
+    );
 
     let mut lhs = BitMatrix::zeros(FALLBACK_ROWS, FALLBACK_INNER);
     for row in 0..FALLBACK_ROWS {

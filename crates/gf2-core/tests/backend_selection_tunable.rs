@@ -1,18 +1,23 @@
 #[path = "support/core_tuning.rs"]
 mod support;
 
-use gf2_core::{kernels::select_backend_for_size, tuning::CoreTuning};
+use gf2_core::{
+    kernels::{
+        ops::{popcount_route, PopcountRoute},
+        select_backend_for_size,
+        simd::maybe_simd,
+        Backend,
+    },
+    tuning::{self, CoreTuning},
+};
 
-support::fresh_tuning_test!(installed_section_does_not_move_backend_boundary, {
-    let conservative_threshold = CoreTuning::CONSERVATIVE.bit_backend().simd_min_words();
-    assert_eq!(conservative_threshold, 8);
-
-    #[cfg(not(gf2_tuning_baked))]
-    let installed_threshold = 4;
-    #[cfg(gf2_tuning_baked)]
-    let installed_threshold = conservative_threshold;
-    let profile_json = format!(r#"{{"bit_backend": {{"simd_min_words": {installed_threshold}}}}}"#);
-    let prepared = support::prepared_core_json(&profile_json).expect("test profile is valid");
+support::fresh_tuning_test!(an_omitted_threshold_derives_from_the_vector_width, {
+    assert_eq!(
+        CoreTuning::CONSERVATIVE.bit_backend().simd_min_words(),
+        None
+    );
+    let prepared =
+        support::prepared_core_json(r#"{"bit_backend": {}}"#).expect("test profile is valid");
     assert_eq!(
         prepared
             .section::<CoreTuning>()
@@ -21,36 +26,24 @@ support::fresh_tuning_test!(installed_section_does_not_move_backend_boundary, {
             .section
             .bit_backend()
             .simd_min_words(),
-        installed_threshold
+        None
     );
-    gf2_core::tuning::install(prepared).expect("profile has not been resolved");
+    tuning::install(prepared).expect("profile has not been resolved");
 
-    #[cfg(not(gf2_tuning_baked))]
-    let compiled_threshold = conservative_threshold;
-    #[cfg(gf2_tuning_baked)]
-    // This is gf2-core's baked `SIMD_MIN_WORDS` value.
-    let compiled_threshold = 4;
-    for words in 4..=7 {
-        // The bit-backend boundary is compile-time, so these words follow it
-        // after a section with a lower value is installed.
-        assert!(
-            words < conservative_threshold,
-            "{words} words sits below the conservative threshold of {conservative_threshold}"
-        );
-        let expected = if words < compiled_threshold {
-            "scalar"
-        } else {
-            "simd"
-        };
-        assert_eq!(
-            select_backend_for_size(words).name(),
-            expected,
-            "{words} words follow the compile-time threshold {compiled_threshold}"
-        );
+    match maybe_simd() {
+        // One 256-bit vector holds four words.
+        Some(backend) if backend.name() == "avx2" => {
+            assert_eq!(select_backend_for_size(3).name(), "scalar");
+            assert_eq!(select_backend_for_size(4).name(), "simd");
+            assert_eq!(popcount_route(3), PopcountRoute::Scalar);
+            assert_eq!(popcount_route(4), PopcountRoute::SimdNibbleLut);
+        }
+        Some(backend) => panic!("no vector width is known for {}", backend.name()),
+        None => {
+            for words in [0, 1, 4, 8, 1024] {
+                assert_eq!(select_backend_for_size(words).name(), "scalar");
+                assert_eq!(popcount_route(words), PopcountRoute::Scalar);
+            }
+        }
     }
-    assert_eq!(
-        select_backend_for_size(3).name(),
-        "scalar",
-        "3 words remain below the baked/default threshold"
-    );
 });
