@@ -138,7 +138,7 @@ class FreshExtractionTests(unittest.TestCase):
     def test_source_line_spans_do_not_decide_staleness(self):
         def extraction(span, value):
             return ("/-- [f]:\n"
-                    f"    Source: 'crates/x/src/a.rs', lines {span}; this code is generated "
+                    f"    Source: 'crates/gf2-core/src/lib.rs', lines {span}; this code is generated "
                     f"from a macro invocation at: '/rustc/m.rs', lines {span} -/\n"
                     f"def f := {value}\n")
 
@@ -149,7 +149,7 @@ class FreshExtractionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
                 (root / "proofs/Gf2Coding/Funs.lean").read_text(),
-                "/-- [f]:\n    Source: 'crates/x/src/a.rs'; this code is generated "
+                "/-- [f]:\n    Source: 'crates/gf2-core/src/lib.rs'; this code is generated "
                 "from a macro invocation at: '/rustc/m.rs' -/\ndef f := 1\n",
             )
             commit()
