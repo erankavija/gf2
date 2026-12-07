@@ -1191,8 +1191,43 @@ fn tuning_m4rm_parallel_threshold_round_trips_independently() {
 }
 
 #[test]
+fn tuning_block_krylov_width_round_trips_independently() {
+    let conservative = CoreTuning::CONSERVATIVE.charpoly();
+    for (json, width, kg_min_dim) in [
+        (r#"{"charpoly":{"keller_gehrig_min_dim":2}}"#, 0, 2),
+        (
+            r#"{"charpoly":{"block_krylov_width":0}}"#,
+            0,
+            conservative.keller_gehrig_min_dim(),
+        ),
+        (
+            r#"{"charpoly":{"block_krylov_width":1,"keller_gehrig_min_dim":2}}"#,
+            1,
+            2,
+        ),
+        (
+            r#"{"charpoly":{"block_krylov_width":24},"gemm":{}}"#,
+            24,
+            conservative.keller_gehrig_min_dim(),
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        let charpoly = section.charpoly();
+        assert_eq!(charpoly.block_krylov_width(), width);
+        assert_eq!(charpoly.keller_gehrig_min_dim(), kg_min_dim);
+        assert_eq!(
+            charpoly.minpoly_early_stop_bits(),
+            conservative.minpoly_early_stop_bits()
+        );
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
+}
+
+#[test]
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
+        r#"{"charpoly":{"block_krylov_width":null}}"#,
         r#"{"extension_field":{"fixed_sparse_matvec_coordinates":null}}"#,
         r#"{"extension_field":{"fixed_sparse_matmat_decode":null}}"#,
         r#"{"extension_field":{"sparse_matmul_route":null}}"#,

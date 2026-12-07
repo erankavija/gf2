@@ -9,6 +9,10 @@ use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
 use crate::tuning;
 
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[path = "block_krylov.rs"]
+mod block_krylov;
+
 /// Matrix–vector products against one matrix, through the field's
 /// `try_prepack_matvec` form when it has one, so the matrix is packed
 /// once per driver.
@@ -1051,6 +1055,14 @@ impl<F: FiniteField> BerlekampMassey<F> {
         }
     }
 
+    fn early_offer(&self, n: usize, delta: usize, early: EarlyStop) -> bool {
+        let ell = self.linear_complexity();
+        (ell > 0 || early == EarlyStop::Abandon)
+            && ell < n
+            && self.zero_run >= delta
+            && 2 * ell + delta <= self.len()
+    }
+
     fn linear_complexity(&self) -> usize {
         self.ell
     }
@@ -1177,9 +1189,7 @@ fn krylov_sequence<F: FiniteField>(
     let mut cur = u;
     for k in 0..seq_len {
         bm.push(v.dot_product(&cur));
-        let ell = bm.linear_complexity();
-        let offer = ell > 0 || early == EarlyStop::Abandon;
-        if !offered && offer && ell < n && bm.zero_run >= delta && 2 * ell + delta <= bm.len() {
+        if !offered && bm.early_offer(n, delta, early) {
             if early == EarlyStop::Abandon {
                 return KrylovSequence::Abandoned;
             }
@@ -1218,15 +1228,10 @@ fn seeded_projection_vector<F: FiniteField>(state: &mut u64, n: usize, zero: &F)
     v
 }
 
-/// The characteristic polynomial of `A` over a prime field from one scalar
-/// Wiedemann projection, when that projection's generator has degree `n`;
-/// `None` otherwise, over extension fields, and outside the
-/// [`MinpolyArm::ScalarWiedemann`] gate.
-///
-/// The projection is the first one [`wiedemann_minpoly_attempt`] draws, and
-/// it is abandoned at an early offer below degree `n`. Costs `2n` matrix-
-/// vector products on success, about `2d` when the minimal polynomial of `A`
-/// has degree `d < n`.
+/// A degree-`n` scalar generator divides the characteristic polynomial
+/// and therefore equals it. A packed medium-prime matrix can first supply
+/// that sequence through the companion of a block Krylov basis. Both
+/// projections test for early abandonment while advancing the original matrix.
 fn wiedemann_full_degree_charpoly<F: FiniteField>(a: &FieldMatrix<F>) -> Option<FieldPoly<F>> {
     let n = a.rows();
     if n < 2 || minpoly_route::<F>(n).arm != MinpolyArm::ScalarWiedemann {
@@ -1235,6 +1240,13 @@ fn wiedemann_full_degree_charpoly<F: FiniteField>(a: &FieldMatrix<F>) -> Option<
     let zero: F = a.get(0, 0).zero_like();
     if zero.extension_degree() != 1 {
         return None;
+    }
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    {
+        let k = block_krylov::width(n, tuning::active().charpoly().block_krylov_width());
+        if let Some(p) = block_krylov::full_degree(a, k) {
+            return Some(p);
+        }
     }
     let mut state = WIEDEMANN_DEFAULT_SEED;
     let u = seeded_projection_vector(&mut state, n, &zero);
@@ -1665,9 +1677,18 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Over a prime field under the scalar-Wiedemann gate of
     /// [`minpoly_route`], `2^h > n` for the field's
     /// [`FiniteField::cardinality_log2_hint`] `h`, first runs
-    /// one Wiedemann projection `⟨v, A^k · u⟩`; a generator of degree `n`
-    /// divides the minimal polynomial, so it is the characteristic
-    /// polynomial and is returned. Otherwise runs
+    /// a Wiedemann projection. For medium primes on AVX2/FMA the default
+    /// uses a block Krylov basis when the packed matrix exceeds L2. Its width
+    /// balances matrix packing against companion projections, in whole
+    /// binary64 register tiles when they fit the per-core cache budget.
+    /// [`charpoly.block_krylov_width`](crate::tuning::CharpolySelectors::block_krylov_width)
+    /// controls this width independently of the Keller–Gehrig size gate.
+    /// A spanning basis gives a matrix recurrence for the projected sequence.
+    /// A scalar generator of degree `n` equals the characteristic polynomial.
+    /// If the block projection declines, the scalar projection runs on the
+    /// original matrix.
+    ///
+    /// If neither projection reaches full degree, runs
     /// [`charpoly_keller_gehrig`](Self::charpoly_keller_gehrig) when
     /// [`charpoly_route`] reports [`CharpolyRoute::KellerGehrig`] and
     /// `2^h > 2n²`. Otherwise, and when that path returns `None`, runs
@@ -1680,15 +1701,13 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// `O(n³)` field operations on the cubic path, `2n` matrix-vector
-    /// products for the Wiedemann projection (about `2d` when it stops at a
-    /// minimal polynomial of degree `d < n`); see
-    /// [`charpoly_keller_gehrig`](Self::charpoly_keller_gehrig) for the
-    /// other. A derogatory input, one whose minimal polynomial has degree
-    /// `d < n`, pays for the projection's `2d` products and then the cubic
-    /// path; this includes every matrix of nullity two or more. For inputs
-    /// known to be derogatory, call [`charpoly_cubic`](Self::charpoly_cubic)
-    /// directly.
+    /// The block route takes `ceil(n/k)` matrix-times-block products, one
+    /// order-`n` solve with `k` right-hand sides, and `O(kn²)` operations
+    /// on the companion model. It uses `O(n²)` space. A scalar projection
+    /// costs `2n` matrix-vector products, about `2d` at an early stop at
+    /// degree `d`. The cubic path costs `O(n³)` field operations. For
+    /// known derogatory inputs [`charpoly_cubic`](Self::charpoly_cubic)
+    /// bypasses both projections.
     pub fn charpoly(&self) -> FieldPoly<F> {
         charpoly_dispatch(self)
     }
@@ -3369,6 +3388,29 @@ mod tests {
         check_wiedemann_shortcut::<65521>();
         check_wiedemann_shortcut::<MERSENNE_31>();
         check_wiedemann_shortcut::<4_611_686_018_427_387_847>();
+    }
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn block_krylov_full_degree_matches_cyclic_decomposition() {
+        if crate::simd::maybe_fp_medium_f64().is_none() {
+            return;
+        }
+        for n in [0, 1, 63, 64, 65] {
+            for (name, a, cyclic, _) in wiedemann_shortcut_inputs::<65521>(n) {
+                let expected = a.charpoly_cubic_generic_route();
+                for width in [2, 4, 12] {
+                    let result = block_krylov::full_degree(&a, width);
+                    if let Some(p) = result.as_ref() {
+                        assert!(cyclic, "{name} n={n} k={width}");
+                        assert_eq!(p, &expected, "{name} n={n} k={width}");
+                    }
+                    if name == "random" && n >= 2 {
+                        assert!(result.is_some(), "{name} n={n} k={width}");
+                    }
+                }
+            }
+        }
     }
 
     /// Below the scalar-Wiedemann gate `2^h > n` and over extension fields

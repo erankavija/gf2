@@ -1686,6 +1686,7 @@ impl FieldVecSelectors {
 pub struct CharpolySelectors {
     keller_gehrig_min_dim: usize,
     minpoly_early_stop_bits: usize,
+    block_krylov_width: usize,
 }
 
 impl CharpolySelectors {
@@ -1702,7 +1703,25 @@ impl CharpolySelectors {
         Ok(Self {
             keller_gehrig_min_dim,
             minpoly_early_stop_bits,
+            block_krylov_width: CoreSelectors::CONSERVATIVE.charpoly.block_krylov_width,
         })
+    }
+
+    /// Sets the block Krylov projection width for [`crate::field::matrix::FieldMatrix::charpoly`].
+    /// See [`Self::block_krylov_width`] for the accepted values.
+    #[must_use]
+    pub const fn with_block_krylov_width(mut self, width: usize) -> Self {
+        self.block_krylov_width = width;
+        self
+    }
+
+    /// Returns the configured block Krylov width. The default `0` selects a
+    /// width using the matrix dimension, register tile, and per-core caches.
+    /// `1` selects scalar Wiedemann projection. Larger values request an exact
+    /// width when it is below the matrix dimension and fits the cache budget,
+    /// and use automatic sizing otherwise.
+    pub fn block_krylov_width(&self) -> usize {
+        self.block_krylov_width
     }
 
     /// Returns the minimum dimension for Keller-Gehrig dispatch.
@@ -2077,6 +2096,7 @@ impl CoreSelectors {
         charpoly: CharpolySelectors {
             keller_gehrig_min_dim: crate::field::charpoly::KG_DISPATCH_MIN_N,
             minpoly_early_stop_bits: crate::field::charpoly::MINPOLY_EARLY_STOP_BITS,
+            block_krylov_width: 0,
         },
         polynomial: PolynomialSelectors {
             karatsuba_min_degree: crate::field::poly::KARATSUBA_THRESHOLD,
@@ -2138,13 +2158,13 @@ impl CoreTuning {
     };
 
     /// Builds a programmatic core section from validated selector families.
-    /// Optional overrides are encoded when set; structural panel and
-    /// skinny-output defaults are encoded by omission.
+    /// Optional overrides are encoded when set; structural panel,
+    /// skinny-output, and block Krylov defaults are encoded by omission.
     #[must_use]
     pub const fn from_selectors(selectors: CoreSelectors) -> Self {
         Self {
             #[cfg(feature = "tuning-profile")]
-            presence: CorePresence::programmatic(&selectors.gemm, &selectors.m4rm),
+            presence: CorePresence::programmatic(&selectors),
             selectors,
         }
     }
@@ -2282,6 +2302,7 @@ impl CorePresence {
     const PANEL_WORKSPACE_RETENTION_BYTES: u128 = 1 << 61;
     const TRANSPOSE_TILE_BYTES: u128 = 1 << 62;
     const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
+    const BLOCK_KRYLOV_WIDTH: u128 = 1 << 64;
     // Omit the structural default from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -2300,9 +2321,10 @@ impl CorePresence {
     const PANEL_SIGNED_OWNED_FINISH: u128 = 1 << 55;
     const PANEL_EVALUATION_MIN_OPERAND_BYTES: u128 = 1 << 57;
 
-    const fn programmatic(gemm: &GemmSelectors, m4rm: &M4rmSelectors) -> Self {
+    const fn programmatic(selectors: &CoreSelectors) -> Self {
         // Preserve canonical bytes for profiles without optional overrides.
         let mut presence = Self::COMPLETE;
+        let gemm = &selectors.gemm;
         if gemm.panel_parallel_batch_cap.is_some() {
             presence.fields |= Self::PANEL_PARALLEL_BATCH_CAP;
         }
@@ -2330,8 +2352,13 @@ impl CorePresence {
         if gemm.byte_prime_register_block {
             presence.fields |= Self::BYTE_PRIME_REGISTER_BLOCK;
         }
-        if m4rm.parallel_min_worker_bytes.is_some() {
+        if selectors.m4rm.parallel_min_worker_bytes.is_some() {
             presence.fields |= Self::M4RM_PARALLEL_MIN_WORKER_BYTES;
+        }
+        if selectors.charpoly.block_krylov_width
+            != CoreSelectors::CONSERVATIVE.charpoly.block_krylov_width
+        {
+            presence.fields |= Self::BLOCK_KRYLOV_WIDTH;
         }
         presence
     }
@@ -2770,7 +2797,11 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .minpoly_early_stop_bits,
             ),
         )
-        .map_err(core_section_error)?;
+        .map_err(core_section_error)?
+        .with_block_krylov_width(
+            section_optional(charpoly.block_krylov_width)?
+                .unwrap_or(CoreSelectors::CONSERVATIVE.charpoly.block_krylov_width),
+        );
         let polynomial = PolynomialSelectors::try_new(
             section_optional(polynomial.karatsuba_min_degree)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -3083,7 +3114,11 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
     family!(
         charpoly,
         1 << 9,
-        [keller_gehrig_min_dim => 1 << 28, minpoly_early_stop_bits => 1 << 40]
+        [
+            keller_gehrig_min_dim => 1 << 28,
+            minpoly_early_stop_bits => 1 << 40,
+            block_krylov_width => CorePresence::BLOCK_KRYLOV_WIDTH,
+        ]
     );
     family!(
         polynomial,
@@ -3257,6 +3292,7 @@ fn encode_core_body(
         [
             "keller_gehrig_min_dim" => 1 << 28 => selectors.charpoly.keller_gehrig_min_dim,
             "minpoly_early_stop_bits" => 1 << 40 => selectors.charpoly.minpoly_early_stop_bits,
+            "block_krylov_width" => CorePresence::BLOCK_KRYLOV_WIDTH => selectors.charpoly.block_krylov_width,
         ]
     );
     family!(
@@ -3561,6 +3597,7 @@ struct JsonFieldVec {
 struct JsonCharpoly {
     keller_gehrig_min_dim: Present<usize>,
     minpoly_early_stop_bits: Present<usize>,
+    block_krylov_width: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
