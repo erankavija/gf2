@@ -838,17 +838,19 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
 
             if avx2 && m > 0 && k > 0 && n > 0 {
                 let mut out = vec![F::one(); m * n];
-                reset_last_executed_prime_gemm_route();
-                assert!(F::try_simd_gemm_classical(
-                    a.into_row_major().as_slice(),
-                    b.transpose().into_row_major().as_slice(),
-                    m,
-                    k,
-                    n,
-                    &mut out,
-                ));
+                let (accepted, observed) = observe_gemm(|| {
+                    F::try_simd_gemm_classical(
+                        a.into_row_major().as_slice(),
+                        b.transpose().into_row_major().as_slice(),
+                        m,
+                        k,
+                        n,
+                        &mut out,
+                    )
+                });
+                assert!(accepted);
                 assert_eq!(FieldMatrix::from_row_major(m, n, out.into()), expected);
-                assert_eq!(last_executed_prime_gemm_route(), executed);
+                assert_eq!(observed.prime_route(), executed);
             }
         }
         for i in 0..m {
