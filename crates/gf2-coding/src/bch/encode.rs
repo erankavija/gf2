@@ -120,8 +120,9 @@ pub enum SystematicLayout {
 ///
 /// A plan borrows a constructed code's generator and copies its dimensions
 /// and symbol-field witness, so its parameters are consistent by
-/// construction: $k \le n$ and $\deg g = n - k$. Build one with
-/// [`BchCode::systematic_plan`]. Evaluating the layout mapping through a plan
+/// construction: $k \le n$ and $\deg g = n - k$. It also carries the kernel
+/// bundle resolved for the call, which every batch partition reads. Build one
+/// with [`BchCode::systematic_plan`]. Evaluating the layout mapping through a plan
 /// is arithmetic on `usize`, which is what makes layout selection free at the
 /// call site.
 #[derive(Clone, PartialEq, Eq)]
@@ -133,7 +134,32 @@ pub struct SystematicPlan<'a, F: FiniteField> {
     length: usize,
     dimension: usize,
     layout: SystematicLayout,
+    /// The kernel bundle this plan's encodes run on every worker, resolved
+    /// once when the plan is built.
+    kernels: PlanKernels,
 }
+
+/// A resolved kernel bundle. Its choice is the dispatch identity; its name is
+/// for reporting.
+#[derive(Clone, Copy)]
+struct PlanKernels {
+    fns: BchEncodeFns,
+    choice: EncodeKernelChoice,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EncodeKernelChoice {
+    Portable,
+    Detected,
+}
+
+impl PartialEq for PlanKernels {
+    fn eq(&self, other: &Self) -> bool {
+        self.choice == other.choice
+    }
+}
+
+impl Eq for PlanKernels {}
 
 impl<F: FiniteField> std::fmt::Debug for SystematicPlan<'_, F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -605,7 +631,7 @@ where
         selectors,
         plan.redundancy(),
         batch_len,
-        encode_kernels_accelerated(),
+        encode_kernels_accelerated(plan),
         |family| S::family_available(family, plan),
     );
     (family, selectors)
@@ -1397,6 +1423,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     redundancy,
                     plan.dimension(),
                     selectors.clmul_fold_accumulators(),
+                    encode_kernels(plan).fold_in_flight,
                 );
                 let run_blocks = selectors
                     .clmul_fold_run_blocks()
@@ -1487,7 +1514,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     if fold[1] > 0 {
                         packed_reflected_fold_reduce(plan, message, register, fold);
                     } else {
-                        let fns = encode_kernels();
+                        let fns = encode_kernels(plan);
                         let words = register.len();
                         let (head, tail) = fold.split_at_mut(FOLD_HEADER_WORDS + words + 1);
                         let run = &mut tail[..head[2] as usize];
@@ -2144,26 +2171,29 @@ fn validate_fold_buffer(plan: &SystematicPlan<'_, Fp<2>>, fold: &[u64]) -> Resul
 /// Panics when `redundancy` is zero.
 #[must_use]
 pub fn clmul_fold_accumulators(redundancy: usize, dimension: usize) -> usize {
-    fold_accumulators_for(redundancy, dimension, None)
+    fold_accumulators_for(
+        redundancy,
+        dimension,
+        None,
+        detected_encode_kernels().fold_in_flight,
+    )
 }
 
-/// The chunk fold's accumulator count $L$ at `redundancy`, or `None` above
-/// the [`FOLD_UNROLLED_WORDS`](bch_encode::FOLD_UNROLLED_WORDS) remainder
-/// words it unrolls.
+/// The chunk fold's accumulator count $L$ at `redundancy` for a bundle of
+/// [`fold_in_flight`](bch_encode::BchEncodeFns::fold_in_flight) `in_flight`,
+/// or `None` above the [`FOLD_UNROLLED_WORDS`](bch_encode::FOLD_UNROLLED_WORDS)
+/// remainder words it unrolls.
 ///
 /// # Panics
 ///
 /// Panics when `redundancy` is zero.
-fn fold_chunk_accumulators(redundancy: usize) -> Option<NonZeroUsize> {
+fn fold_chunk_accumulators(redundancy: usize, in_flight: usize) -> Option<NonZeroUsize> {
     assert!(
         redundancy > 0,
         "a fold needs a generator of positive degree"
     );
     if redundancy.div_ceil(64) <= bch_encode::FOLD_UNROLLED_WORDS {
-        NonZeroUsize::new(bch_encode::fold_accumulators(
-            redundancy,
-            encode_kernels().fold_in_flight,
-        ))
+        NonZeroUsize::new(bch_encode::fold_accumulators(redundancy, in_flight))
     } else {
         None
     }
@@ -2173,15 +2203,20 @@ fn fold_chunk_accumulators(redundancy: usize) -> Option<NonZeroUsize> {
 /// `redundancy` and `dimension` under the caller's `requested` count: zero
 /// for a request of zero, a positive request clamped to the admissible
 /// $W + 1$ to [`FOLD_MAX_ACCUMULATORS`](bch_encode::FOLD_MAX_ACCUMULATORS),
-/// [`clmul_fold_accumulators`] without a request, and zero whatever the
-/// request above the widths the chunk fold unrolls. Zero is the fold that
-/// runs one block at a time.
+/// [`clmul_fold_accumulators`] of a bundle of `in_flight` without a request,
+/// and zero whatever the request above the widths the chunk fold unrolls.
+/// Zero is the fold that runs one block at a time.
 ///
 /// # Panics
 ///
 /// Panics when `redundancy` is zero.
-fn fold_accumulators_for(redundancy: usize, dimension: usize, requested: Option<usize>) -> usize {
-    let Some(chunk) = fold_chunk_accumulators(redundancy) else {
+fn fold_accumulators_for(
+    redundancy: usize,
+    dimension: usize,
+    requested: Option<usize>,
+    in_flight: usize,
+) -> usize {
+    let Some(chunk) = fold_chunk_accumulators(redundancy, in_flight) else {
         return 0;
     };
     match requested {
@@ -2394,7 +2429,7 @@ fn packed_fold_reduce(
     fold: &mut [u64],
 ) {
     let redundancy = plan.redundancy();
-    let fns = encode_kernels();
+    let fns = encode_kernels(plan);
     let coefficients = message.words();
     let barrett = fold[0];
     let accumulators = fold[1] as usize;
@@ -2477,7 +2512,7 @@ fn packed_reflected_fold_reduce(
 ) {
     let redundancy = plan.redundancy();
     let words = register.len();
-    let fns = encode_kernels();
+    let fns = encode_kernels(plan);
     let accumulators = fold[1] as usize;
     let capacity = fold[2] as usize;
     let barrett = fold[0];
@@ -2611,7 +2646,7 @@ fn packed_fold_frames(
     if plan.layout() == SystematicLayout::MessageParityDescending {
         // The reflected block fold of [`ReflectedBlockFold::reduce`], a group
         // of frames in lockstep from the group's lowest nonzero block.
-        let fold = encode_kernels().fold_reflected;
+        let fold = encode_kernels(plan).fold_reflected;
         let generator = &head[FOLD_HEADER_WORDS..];
         let inverse = barrett;
         let shift = dimension.next_multiple_of(64) - dimension;
@@ -2649,7 +2684,7 @@ fn packed_fold_frames(
         }
         return;
     }
-    let kernel = encode_kernels().fold_frames;
+    let kernel = encode_kernels(plan).fold_frames;
 
     for (messages, codewords) in messages
         .chunks(capacity)
@@ -2737,59 +2772,76 @@ fn reversed_parity_window(parity: &[u64], redundancy: usize, placed: usize) -> u
     packed_window(parity, redundancy - placed - count).reverse_bits() >> (64 - count)
 }
 
-/// The kernel bundle this process encodes with.
+/// The kernel bundle `code`'s encodes run: the host's detected bundle unless
+/// a test holds the code on the portable one.
 ///
-/// The detection is one process-wide decision rather than a per-batch one:
-/// the host's feature set does not change, and the two bundles compute the
-/// same words, so which one runs is a question of speed alone.
-fn encode_kernels() -> BchEncodeFns {
+/// Detection is one process-wide decision rather than a per-batch one: the
+/// host's feature set does not change, and the two bundles compute the same
+/// words, so which one runs is a question of speed alone.
+fn code_kernels<X, S, M>(code: &BchCode<X, S, M>) -> PlanKernels
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
     #[cfg(any(test, feature = "test-support"))]
-    if force_scalar_encode_kernels_active() {
-        return bch_encode::scalar();
+    if code.scalar_encode_kernels {
+        return PlanKernels {
+            fns: bch_encode::scalar(),
+            choice: EncodeKernelChoice::Portable,
+        };
     }
-    static DETECTED: OnceLock<BchEncodeFns> = OnceLock::new();
-    *DETECTED.get_or_init(|| bch_encode::detect().unwrap_or_else(bch_encode::scalar))
+    let _ = code;
+    detected_encode_plan_kernels()
 }
 
-/// Whether [`encode_kernels`] runs the accelerated bundle.
-fn encode_kernels_accelerated() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if force_scalar_encode_kernels_active() {
-        return false;
-    }
-    static ACCELERATED: OnceLock<bool> = OnceLock::new();
-    *ACCELERATED.get_or_init(|| bch_encode::detect().is_some())
+/// The kernel bundle `plan`'s encodes run.
+fn encode_kernels<F: FiniteField>(plan: &SystematicPlan<'_, F>) -> BchEncodeFns {
+    plan.kernels.fns
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn force_scalar_encode_kernels_active() -> bool {
-    FORCE_SCALAR_ENCODE_KERNELS.load(std::sync::atomic::Ordering::Relaxed)
+fn detected_encode_kernels() -> BchEncodeFns {
+    detected_encode_plan_kernels().fns
 }
 
-#[cfg(any(test, feature = "test-support"))]
-static FORCE_SCALAR_ENCODE_KERNELS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+fn detected_encode_plan_kernels() -> PlanKernels {
+    static DETECTED: OnceLock<PlanKernels> = OnceLock::new();
+    *DETECTED.get_or_init(|| match bch_encode::detect() {
+        Some(fns) => PlanKernels {
+            fns,
+            choice: EncodeKernelChoice::Detected,
+        },
+        None => PlanKernels {
+            fns: bch_encode::scalar(),
+            choice: EncodeKernelChoice::Portable,
+        },
+    })
+}
 
-/// Holds every kernel-dispatched family on the portable bundle, or releases
-/// them back to detection, and reports the previous setting.
+/// Whether `plan`'s encodes run the accelerated bundle.
+fn encode_kernels_accelerated<F: FiniteField>(plan: &SystematicPlan<'_, F>) -> bool {
+    plan.kernels.choice == EncodeKernelChoice::Detected
+}
+
+/// The name of the kernel bundle `code`'s encodes run.
 ///
-/// One switch covers the whole bundle, so it exercises the fallback arm of
-/// [`EncodeFamily::BitsliceInterleaved`] and [`EncodeFamily::ClmulFold`]
-/// alike on a host that has the accelerated one. Every arm computes the same
-/// words, so a concurrent encode that observes the switch writes the same
-/// bytes either way. Exposed to tests through [`crate::test_support`].
+/// Exposed to tests through [`crate::test_support`].
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn force_scalar_encode_kernels(forced: bool) -> bool {
-    FORCE_SCALAR_ENCODE_KERNELS.swap(forced, std::sync::atomic::Ordering::Relaxed)
+pub(crate) fn code_encode_kernels<X, S, M>(code: &BchCode<X, S, M>) -> &'static str
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: SymbolMatrix<X::Base>,
+{
+    code_kernels(code).fns.name
 }
 
-/// The name of the kernel bundle an encode would run now.
+/// The name of the kernel bundle the host's detection selects.
 ///
-/// Exposed to tests through [`crate::test_support`] so a forced-fallback case
-/// can witness which arm it exercised.
+/// Exposed to tests through [`crate::test_support`].
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn selected_encode_kernels() -> &'static str {
-    encode_kernels().name
+    detected_encode_kernels().name
 }
 
 /// Reduces a whole batch in lane groups of
@@ -2815,7 +2867,7 @@ fn packed_bitslice_batch(
     let redundancy = plan.redundancy();
     let dimension = plan.dimension();
     let words = redundancy.div_ceil(64);
-    let fns = encode_kernels();
+    let fns = encode_kernels(plan);
 
     for (group, frames) in messages.chunks(BITSLICE_LANES).enumerate() {
         // Splitting per group is what resets the register between groups.
@@ -2906,6 +2958,7 @@ where
             length: self.n(),
             dimension: self.k(),
             layout,
+            kernels: code_kernels(self),
         }
     }
 
@@ -3045,6 +3098,7 @@ where
                 plan.redundancy(),
                 plan.dimension(),
                 selectors.clmul_fold_accumulators(),
+                encode_kernels(&plan).fold_in_flight,
             ) == 0
         {
             let fold_group = fold_frame_group(&plan, selectors);
@@ -3059,7 +3113,7 @@ where
                 selectors,
                 plan.redundancy(),
                 tile.get(),
-                encode_kernels_accelerated(),
+                encode_kernels_accelerated(&plan),
                 |family| S::family_available(family, &plan),
             ) == EncodeFamily::ClmulFold
             {
@@ -3459,6 +3513,7 @@ where
             length: self.code.n(),
             dimension: self.code.k(),
             layout: self.layout,
+            kernels: code_kernels(&self.code),
         }
     }
 
@@ -3684,6 +3739,7 @@ mod tests {
     use super::*;
     use crate::bch::dvb_t2::{dvb_t2_bch_code, FrameSize};
     use crate::bch::spec::{BchSpec, BinaryBchCode, DenseBchCode, DesignedDistance, RootExponent};
+    use crate::test_support::force_scalar_encode_kernels;
     use crate::traits::block::conformance;
     use crate::CodeRate;
     use gf2_core::field::extension::BinaryPrimeExt;
@@ -3718,6 +3774,27 @@ mod tests {
                 None,
             );
         }
+    }
+
+    #[test]
+    fn plan_kernel_choice_is_identity_independent_of_reported_name() {
+        if bch_encode::detect().is_none() {
+            return;
+        }
+
+        let code = binary_narrow_sense(4, 0b10011, 3);
+        let mut detected_plan = code.systematic_plan(SystematicLayout::MessageParityAscending);
+        let forced_code = force_scalar_encode_kernels(code.clone(), true);
+        let forced_plan = forced_code.systematic_plan(SystematicLayout::MessageParityAscending);
+
+        assert!(encode_kernels_accelerated(&detected_plan));
+        assert!(!encode_kernels_accelerated(&forced_plan));
+
+        detected_plan.kernels.fns.name = forced_plan.kernels.fns.name;
+        assert_eq!(detected_plan.kernels.fns.name, forced_plan.kernels.fns.name);
+        assert_ne!(detected_plan, forced_plan);
+        assert!(encode_kernels_accelerated(&detected_plan));
+        assert!(!encode_kernels_accelerated(&forced_plan));
     }
 
     #[test]
@@ -3788,6 +3865,17 @@ mod tests {
         SystematicLayout::MessageParityAscending,
         SystematicLayout::MessageParityDescending,
     ];
+
+    /// [`fold_accumulators_for`] under `plan`'s kernel bundle.
+    fn plan_accumulators(plan: &SystematicPlan<'_, Fp<2>>, requested: Option<usize>) -> usize {
+        let in_flight = encode_kernels(plan).fold_in_flight;
+        fold_accumulators_for(plan.redundancy(), plan.dimension(), requested, in_flight)
+    }
+
+    /// [`fold_chunk_accumulators`] under `plan`'s kernel bundle.
+    fn plan_chunk(plan: &SystematicPlan<'_, Fp<2>>) -> Option<NonZeroUsize> {
+        fold_chunk_accumulators(plan.redundancy(), encode_kernels(plan).fold_in_flight)
+    }
 
     fn binary_narrow_sense(m: usize, modulus: u64, designed_distance: u64) -> BinaryBchCode {
         let extension =
@@ -4815,6 +4903,7 @@ mod tests {
                         length: dimension + redundancy,
                         dimension,
                         layout,
+                        kernels: detected_encode_plan_kernels(),
                     };
                     let seed = (dimension * 1000 + redundancy) as u64;
                     let message = seeded_bits(dimension, seed);
@@ -4869,10 +4958,10 @@ mod tests {
         for (code, shortened) in &codes {
             for &layout in LAYOUTS {
                 let plan = code.systematic_plan(layout);
-                let accumulators = fold_accumulators_for(plan.redundancy(), plan.dimension(), None);
+                let accumulators = plan_accumulators(&plan, None);
                 assert_eq!(
                     accumulators == 0,
-                    fold_chunk_accumulators(plan.redundancy())
+                    plan_chunk(&plan)
                         .is_none_or(|chunk| plan.dimension().div_ceil(64) < chunk.get())
                 );
                 let mut messages = seeded_bit_batch(code.k(), 3, plan.redundancy() as u64);
@@ -4955,7 +5044,7 @@ mod tests {
         for (code, words) in codes.iter().zip(widths) {
             for &layout in LAYOUTS {
                 let plan = code.systematic_plan(layout);
-                let structural = fold_chunk_accumulators(plan.redundancy())
+                let structural = plan_chunk(&plan)
                     .expect("the chunk fold unrolls this width")
                     .get();
                 assert!(structural > words && structural <= bch_encode::FOLD_MAX_ACCUMULATORS);
@@ -4963,8 +5052,7 @@ mod tests {
                 let expected = bit_serial_batch(code, &messages, layout);
                 let run = clmul_fold_run_blocks(plan.dimension());
                 for count in words + 1..=bch_encode::FOLD_MAX_ACCUMULATORS {
-                    let accumulators =
-                        fold_accumulators_for(plan.redundancy(), plan.dimension(), Some(count));
+                    let accumulators = plan_accumulators(&plan, Some(count));
                     assert_eq!(accumulators, count);
                     let mut registers = BitVec::registers(&plan);
                     {
@@ -5005,18 +5093,12 @@ mod tests {
                 }
                 // Positive counts outside the admissible range clamp onto it,
                 // and zero selects the block fold.
+                assert_eq!(plan_accumulators(&plan, Some(1)), words + 1);
                 assert_eq!(
-                    fold_accumulators_for(plan.redundancy(), plan.dimension(), Some(1)),
-                    words + 1
-                );
-                assert_eq!(
-                    fold_accumulators_for(plan.redundancy(), plan.dimension(), Some(usize::MAX)),
+                    plan_accumulators(&plan, Some(usize::MAX)),
                     bch_encode::FOLD_MAX_ACCUMULATORS
                 );
-                assert_eq!(
-                    fold_accumulators_for(plan.redundancy(), plan.dimension(), Some(0)),
-                    0
-                );
+                assert_eq!(plan_accumulators(&plan, Some(0)), 0);
             }
         }
         // A width the chunk fold does not unroll folds one block at a time
@@ -5027,7 +5109,7 @@ mod tests {
             0
         );
         assert_eq!(
-            fold_accumulators_for(BlockCode::redundancy(&wide), wide.k(), Some(8)),
+            plan_accumulators(&wide.systematic_plan(SystematicLayout::default()), Some(8)),
             0
         );
     }
@@ -5150,13 +5232,24 @@ mod tests {
     #[test]
     fn every_dvb_t2_code_encodes_the_bit_serial_codeword_on_every_bundle() {
         for forced in [false, true] {
-            let restore = force_scalar_encode_kernels(forced);
-            let kernels = selected_encode_kernels();
-            for code in dvb_t2_codes() {
+            for detected in dvb_t2_codes() {
+                let shortened = detected.mother().k() - detected.k();
+                let code = crate::transform::Shortened::shorten_first(
+                    LayoutView::new(
+                        force_scalar_encode_kernels(detected.mother().code().clone(), forced),
+                        SystematicLayout::MessageParityDescending,
+                    ),
+                    shortened,
+                )
+                .expect("the DVB-T2 shortening");
                 let mother = code.mother();
                 let plan = mother.plan();
                 assert_eq!(plan.layout(), SystematicLayout::MessageParityDescending);
-                let shortened = mother.k() - code.k();
+                let kernels = encode_kernels(&plan).name;
+                assert_eq!(
+                    kernels == "scalar",
+                    forced || selected_encode_kernels() == "scalar"
+                );
                 let messages = boundary_messages(code.k(), code.k() as u64);
                 let staged: Vec<BitVec> = messages
                     .iter()
@@ -5171,7 +5264,7 @@ mod tests {
                 let expected = bit_serial_codewords(&plan, &staged);
                 let context = format!("n = {}, k = {}, {kernels} kernels", code.n(), code.k());
 
-                let accumulators = fold_accumulators_for(plan.redundancy(), plan.dimension(), None);
+                let accumulators = plan_accumulators(&plan, None);
                 assert!(accumulators > 0, "{context}");
                 for count in [0, accumulators] {
                     assert_eq!(
@@ -5224,7 +5317,6 @@ mod tests {
                     }
                 }
             }
-            force_scalar_encode_kernels(restore);
         }
     }
 
@@ -5350,7 +5442,14 @@ mod tests {
             rng_state & 1 == 1
         };
         for forced in [false, true] {
-            let restore = force_scalar_encode_kernels(forced);
+            let kernels = if forced {
+                PlanKernels {
+                    fns: bch_encode::scalar(),
+                    choice: EncodeKernelChoice::Portable,
+                }
+            } else {
+                detected_encode_plan_kernels()
+            };
             for redundancy in [
                 1usize, 2, 31, 32, 33, 63, 64, 65, 128, 129, 192, 255, 256, 257, 320,
             ] {
@@ -5362,7 +5461,8 @@ mod tests {
                 let generator = FieldPoly::new(coefficients);
                 let packed_low = packed_low_words(&generator, redundancy);
                 // Above four words only the block fold runs.
-                let chunk = fold_chunk_accumulators(redundancy).map(NonZeroUsize::get);
+                let chunk = fold_chunk_accumulators(redundancy, kernels.fns.fold_in_flight)
+                    .map(NonZeroUsize::get);
                 let mut counts = vec![0];
                 let mut dimensions = vec![1, 31, 32, 33, 63, 64, 65, 127, 128, 129, 1000];
                 if let Some(chunk) = chunk {
@@ -5377,12 +5477,13 @@ mod tests {
                         length: dimension + redundancy,
                         dimension,
                         layout: SystematicLayout::MessageParityDescending,
+                        kernels,
                     };
                     let messages = boundary_messages(dimension, (dimension * redundancy) as u64);
                     let expected = bit_serial_codewords(&plan, &messages);
                     let context = format!(
                         "k = {dimension}, r = {redundancy}, {} kernels",
-                        selected_encode_kernels()
+                        kernels.fns.name
                     );
                     for &count in &counts {
                         assert_eq!(
@@ -5400,7 +5501,6 @@ mod tests {
                     }
                 }
             }
-            force_scalar_encode_kernels(restore);
         }
     }
 
@@ -5462,11 +5562,16 @@ mod tests {
             binary_narrow_sense(7, 0b10000011, 21),
         ];
         for forced in [false, true] {
-            let restore = force_scalar_encode_kernels(forced);
             for code in &codes {
                 for &layout in LAYOUTS {
-                    let plan = code.systematic_plan(layout);
-                    let chunk = fold_chunk_accumulators(plan.redundancy())
+                    let mut plan = code.systematic_plan(layout);
+                    if forced {
+                        plan.kernels = PlanKernels {
+                            fns: bch_encode::scalar(),
+                            choice: EncodeKernelChoice::Portable,
+                        };
+                    }
+                    let chunk = plan_chunk(&plan)
                         .expect("the chunk fold unrolls this width")
                         .get();
                     assert!(plan.dimension().div_ceil(64) < chunk);
@@ -5483,7 +5588,7 @@ mod tests {
                     let context = format!(
                         "n = {}, {layout:?}, {} kernels",
                         code.n(),
-                        selected_encode_kernels()
+                        encode_kernels(&plan).name
                     );
                     assert_eq!(
                         (structural, zero_count, chunk_count),
@@ -5499,7 +5604,6 @@ mod tests {
                     );
                 }
             }
-            force_scalar_encode_kernels(restore);
         }
     }
 
@@ -5509,10 +5613,15 @@ mod tests {
         let multi_block = binary_narrow_sense(9, 0b1000010001, 87);
         assert_eq!(multi_block.k(), 193);
         for forced in [false, true] {
-            let restore = force_scalar_encode_kernels(forced);
             for code in [&short, &multi_block] {
                 for &layout in LAYOUTS {
-                    let plan = code.systematic_plan(layout);
+                    let mut plan = code.systematic_plan(layout);
+                    if forced {
+                        plan.kernels = PlanKernels {
+                            fns: bch_encode::scalar(),
+                            choice: EncodeKernelChoice::Portable,
+                        };
+                    }
                     let messages = seeded_bit_batch(code.k(), 65, 17);
                     let expected = bit_serial_batch(code, &messages, layout);
                     for group in [1, 3, 17, 64, 65] {
@@ -5555,7 +5664,6 @@ mod tests {
                     }
                 }
             }
-            force_scalar_encode_kernels(restore);
         }
         assert_eq!(clmul_fold_frames(63, 64).get(), BITSLICE_LANES);
         assert!(clmul_fold_frames(32768, 32768).get() < BITSLICE_LANES);
@@ -5567,7 +5675,7 @@ mod tests {
         let layout = SystematicLayout::default();
         let plan = code.systematic_plan(layout);
         let registers = BitVec::registers(&plan);
-        let chunk = fold_accumulators_for(plan.redundancy(), plan.dimension(), None).max(1);
+        let chunk = plan_accumulators(&plan, None).max(1);
         assert_eq!(
             registers.fold[2] as usize,
             plan.dimension().div_ceil(64).next_multiple_of(chunk)

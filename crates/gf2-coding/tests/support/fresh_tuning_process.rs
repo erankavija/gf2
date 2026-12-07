@@ -438,6 +438,7 @@ pub fn execute_child(case: FreshProcessCase) -> serde_json::Value {
         FreshProcessCase::TableRemainderAllocation => execute_allocation_child(
             selectors_admitting_the_table_family(),
             EncodeFamily::TableRemainder,
+            false,
         ),
         #[cfg(feature = "tuning-profile")]
         FreshProcessCase::TableRemainderEncoded => {
@@ -446,22 +447,20 @@ pub fn execute_child(case: FreshProcessCase) -> serde_json::Value {
         FreshProcessCase::BitsliceInterleavedAllocation => execute_allocation_child(
             selectors_admitting_the_bitslice_family(),
             EncodeFamily::BitsliceInterleaved,
+            false,
         ),
         #[cfg(feature = "tuning-profile")]
         FreshProcessCase::BitsliceInterleavedEncoded => {
             execute_install_child(encoded_envelope(selectors_admitting_the_bitslice_family()))
         }
         FreshProcessCase::ClmulFoldAllocation(scalar) => {
-            let previous = test_support::force_scalar_encode_kernels(scalar);
             let mut selectors = family_selectors(EncodeFamily::ClmulFold);
             let group_override = scalar.then(|| NonZeroUsize::new(17).unwrap());
             if let Some(group) = group_override {
-                assert_eq!(test_support::selected_encode_kernel(), "scalar");
                 selectors.encode = selectors.encode.with_clmul_fold_frames(group);
             }
-            let result = execute_allocation_child(selectors, EncodeFamily::ClmulFold);
-            check_frame_fold_allocations(group_override);
-            test_support::force_scalar_encode_kernels(previous);
+            let result = execute_allocation_child(selectors, EncodeFamily::ClmulFold, scalar);
+            check_frame_fold_allocations(group_override, scalar);
             result
         }
         #[cfg(feature = "tuning-profile")]
@@ -647,9 +646,13 @@ fn execute_install_child(prepared: PreparedEnvelope) -> serde_json::Value {
 fn execute_allocation_child(
     selectors: CodingSelectors,
     expected: EncodeFamily,
+    scalar: bool,
 ) -> serde_json::Value {
     gf2_core::tuning::install(compiled_envelope(selectors)).unwrap();
-    let code = corpus_row_b3();
+    let code = test_support::force_scalar_encode_kernels(corpus_row_b3(), scalar);
+    if scalar {
+        assert_eq!(test_support::encode_kernel_of(&code), "scalar");
+    }
     let layout = SystematicLayout::default();
     assert_eq!(
         gf2_coding::bch::encode::LayoutView::new(code.clone(), layout)
@@ -714,10 +717,11 @@ pub fn emit_result(value: serde_json::Value) {
 
 fn execute_dvb_batch_child(family: EncodeFamily, scalar: bool) -> serde_json::Value {
     use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, FrameSize};
+    use gf2_coding::bch::encode::LayoutView;
     use gf2_coding::traits::block::{BatchEncoder, BlockCode, BlockEncoder};
+    use gf2_coding::transform::Shortened;
     use gf2_coding::CodeRate;
     gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
-    let previous = test_support::force_scalar_encode_kernels(scalar);
     for frame in [FrameSize::Short, FrameSize::Normal] {
         for rate in [
             CodeRate::Rate1_2,
@@ -727,7 +731,18 @@ fn execute_dvb_batch_child(family: EncodeFamily, scalar: bool) -> serde_json::Va
             CodeRate::Rate4_5,
             CodeRate::Rate5_6,
         ] {
-            let code = dvb_t2_bch_code(frame, rate).unwrap();
+            let detected = dvb_t2_bch_code(frame, rate).unwrap();
+            let code = Shortened::shorten_first(
+                LayoutView::new(
+                    test_support::force_scalar_encode_kernels(
+                        detected.mother().code().clone(),
+                        scalar,
+                    ),
+                    SystematicLayout::MessageParityDescending,
+                ),
+                detected.mother().k() - detected.k(),
+            )
+            .unwrap();
             let mut workspace = code.encode_workspace().unwrap();
             assert_eq!(code.mother().selected_encode_family(65), family);
             for len in [0, 1, 63, 64, 65] {
@@ -771,7 +786,6 @@ fn execute_dvb_batch_child(family: EncodeFamily, scalar: bool) -> serde_json::Va
             }
         }
     }
-    test_support::force_scalar_encode_kernels(previous);
     serde_json::json!({"family": family.name(), "matrix": true})
 }
 
@@ -823,10 +837,11 @@ fn binary_narrow_sense((degree, modulus, distance): (usize, u64, u64)) -> Binary
     .unwrap()
 }
 
-fn check_frame_fold_allocations(group_override: Option<NonZeroUsize>) {
+fn check_frame_fold_allocations(group_override: Option<NonZeroUsize>, scalar: bool) {
     use gf2_coding::bch::encode::LayoutView;
 
-    for code in SHORT_FOLD_ROWS.map(binary_narrow_sense) {
+    for row in SHORT_FOLD_ROWS {
+        let code = test_support::force_scalar_encode_kernels(binary_narrow_sense(row), scalar);
         assert_eq!(clmul_fold_accumulators(code.n() - code.k(), code.k()), 0);
         for layout in [
             SystematicLayout::MessageParityAscending,
@@ -866,7 +881,6 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
     use gf2_coding::bch::encode::LayoutView;
     use gf2_coding::traits::block::BlockEncoder;
     gf2_core::tuning::install(compiled_envelope(family_selectors(family))).unwrap();
-    let previous = test_support::force_scalar_encode_kernels(scalar);
     let shapes = SHORT_FOLD_ROWS.into_iter().chain([
         (3, 0b1011, 3),
         (4, 0b10011, 5),
@@ -899,6 +913,7 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
         );
     }
     for code in codes {
+        let code = test_support::force_scalar_encode_kernels(code, scalar);
         for layout in [
             SystematicLayout::MessageParityAscending,
             SystematicLayout::MessageParityDescending,
@@ -1006,7 +1021,6 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
             }
         }
     }
-    test_support::force_scalar_encode_kernels(previous);
     serde_json::json!({"contract":true})
 }
 

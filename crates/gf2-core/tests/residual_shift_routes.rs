@@ -1,16 +1,15 @@
 //! Behavioural suite shared by both routes of the residual branch of
 //! [`BitVec::shift_left`] and [`BitVec::shift_right`], the branch a non-zero
 //! `k % 64` reaches. One corpus and one bit-addressed zero-fill reference
-//! drive the scalar funnel, held by the force switch of
-//! [`gf2_core::residual_shift`], and the route the library selects once the
-//! switch is released; the lane witness says which route each arm ran.
+//! drive the scalar funnel, held for each call by
+//! [`BitVec::shift_with_residual_choice`], and the route the library selects;
+//! the lane witness says which route each arm ran.
 
 use gf2_core::residual_shift::{
-    force_scalar_residual_shift, last_residual_shift_route, reset_last_residual_shift_route,
-    residual_shift_route, ResidualShiftRoute,
+    last_residual_shift_route, reset_last_residual_shift_route, residual_shift_route,
+    ResidualShiftRoute,
 };
 use gf2_core::BitVec;
-use std::sync::Mutex;
 
 /// Which public method a case drives.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,10 +21,13 @@ enum Direction {
 impl Direction {
     const ALL: [Direction; 2] = [Direction::Left, Direction::Right];
 
-    fn apply(self, bv: &mut BitVec, k: usize) {
-        match self {
-            Direction::Left => bv.shift_left(k),
-            Direction::Right => bv.shift_right(k),
+    /// The public method, or with `scalar_only` the same call held on the
+    /// scalar funnel.
+    fn apply(self, bv: &mut BitVec, k: usize, scalar_only: bool) {
+        match (self, scalar_only) {
+            (Direction::Left, false) => bv.shift_left(k),
+            (Direction::Right, false) => bv.shift_right(k),
+            (_, true) => bv.shift_with_residual_choice(k, self == Direction::Left, true),
         }
     }
 }
@@ -123,9 +125,9 @@ fn assert_zero_tail_padding(bv: &BitVec, label: &str) {
     }
 }
 
-fn assert_case(direction: Direction, bits: &[bool], k: usize, label: &str) {
+fn assert_case(direction: Direction, bits: &[bool], k: usize, scalar_only: bool, label: &str) {
     let mut bv = bitvec_from_bits(bits);
-    direction.apply(&mut bv, k);
+    direction.apply(&mut bv, k, scalar_only);
 
     assert_eq!(bv.len(), bits.len(), "{label}: length changed");
     let expected = reference(direction, bits, k);
@@ -136,31 +138,25 @@ fn assert_case(direction: Direction, bits: &[bool], k: usize, label: &str) {
 }
 
 /// `route` names the route in every failure message.
-fn assert_shift_corpus(route: &str) {
+fn assert_shift_corpus(route: &str, scalar_only: bool) {
     for len in LENGTHS {
         for k in offsets(len) {
             for (pattern, bits) in patterns(len) {
                 for direction in Direction::ALL {
                     let label = format!("{route}: {direction:?} len={len} k={k} pattern={pattern}");
-                    assert_case(direction, &bits, k, &label);
+                    assert_case(direction, &bits, k, scalar_only, &label);
                 }
             }
         }
     }
 }
 
-/// The caller holds [`ROUTE_MUTEX`]: the switch and the witness are
-/// process-wide.
-fn observed_route() -> ResidualShiftRoute {
+fn observed_route(scalar_only: bool) -> ResidualShiftRoute {
     reset_last_residual_shift_route();
     let mut bv = BitVec::ones(200);
-    bv.shift_left(65);
+    Direction::Left.apply(&mut bv, 65, scalar_only);
     last_residual_shift_route().expect("a shift by 65 bits reaches the residual branch")
 }
-
-/// Serialises the toggle-execute-observe-restore section of every test that
-/// touches the process-wide force switch.
-static ROUTE_MUTEX: Mutex<()> = Mutex::new(());
 
 fn host_has_bmi2() -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -175,46 +171,32 @@ fn host_has_bmi2() -> bool {
 
 #[test]
 fn every_route_answers_the_shift_corpus() {
-    let guard = ROUTE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let previously_forced = force_scalar_residual_shift(true);
-
     // Arm A: the fallback, driven as a reachable route rather than assumed.
-    assert_eq!(residual_shift_route(), ResidualShiftRoute::ScalarFunnel);
-    assert_eq!(observed_route(), ResidualShiftRoute::ScalarFunnel);
-    assert_shift_corpus(ResidualShiftRoute::ScalarFunnel.name());
+    assert_eq!(observed_route(true), ResidualShiftRoute::ScalarFunnel);
+    assert_shift_corpus(ResidualShiftRoute::ScalarFunnel.name(), true);
 
-    // Arm B: whatever this build and host select once the switch is clear.
-    force_scalar_residual_shift(false);
-    let released = residual_shift_route();
+    // Arm B: whatever this build and host select.
+    let selected = residual_shift_route();
     assert_eq!(
-        observed_route(),
-        released,
+        observed_route(false),
+        selected,
         "the executed route is the reported one"
     );
-    assert_shift_corpus(released.name());
-
-    force_scalar_residual_shift(previously_forced);
-    drop(guard);
+    assert_shift_corpus(selected.name(), false);
 }
 
 #[test]
 fn the_kernel_route_is_selected_exactly_where_it_is_available() {
-    let guard = ROUTE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let previously_forced = force_scalar_residual_shift(false);
-
     // The gate's verdict against the host's own feature detection and the
     // build's own feature set, so neither route is assumed from either.
     let expected_kernel = cfg!(feature = "simd") && host_has_bmi2();
     assert_eq!(
-        observed_route() == ResidualShiftRoute::Bmi2Funnel,
+        observed_route(false) == ResidualShiftRoute::Bmi2Funnel,
         expected_kernel,
         "simd feature {}, host bmi2 {}",
         cfg!(feature = "simd"),
         host_has_bmi2()
     );
-
-    force_scalar_residual_shift(previously_forced);
-    drop(guard);
 }
 
 #[test]

@@ -435,6 +435,23 @@ impl BitVec {
     /// feature and the `bmi2` processor feature and whose fallback is the
     /// portable funnel.
     pub fn shift_left(&mut self, k: usize) {
+        self.shift_left_routed(k, false);
+    }
+
+    /// [`shift_left`](Self::shift_left) when `left`, otherwise
+    /// [`shift_right`](Self::shift_right), with the residual branch held on
+    /// [`ScalarFunnel`](crate::residual_shift::ResidualShiftRoute::ScalarFunnel)
+    /// for this call when `scalar_only`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shift_with_residual_choice(&mut self, k: usize, left: bool, scalar_only: bool) {
+        if left {
+            self.shift_left_routed(k, scalar_only);
+        } else {
+            self.shift_right_routed(k, scalar_only);
+        }
+    }
+
+    fn shift_left_routed(&mut self, k: usize, scalar_only: bool) {
         if k == 0 || self.len_bits == 0 {
             return;
         }
@@ -461,7 +478,12 @@ impl BitVec {
             let zeroed = word_shift.min(data.len());
             data[..zeroed].fill(0);
         } else {
-            crate::residual_shift::shift_left(self.words_mut(), word_shift, bit_shift as u32);
+            crate::residual_shift::shift_left(
+                self.words_mut(),
+                word_shift,
+                bit_shift as u32,
+                scalar_only,
+            );
         }
 
         self.mask_tail();
@@ -474,6 +496,10 @@ impl BitVec {
     /// The same two branches as [`BitVec::shift_left`], under the same cargo
     /// feature and processor features.
     pub fn shift_right(&mut self, k: usize) {
+        self.shift_right_routed(k, false);
+    }
+
+    fn shift_right_routed(&mut self, k: usize, scalar_only: bool) {
         if k == 0 || self.len_bits == 0 {
             return;
         }
@@ -500,7 +526,12 @@ impl BitVec {
             }
             data[kept..].fill(0);
         } else {
-            crate::residual_shift::shift_right(self.words_mut(), word_shift, bit_shift as u32);
+            crate::residual_shift::shift_right(
+                self.words_mut(),
+                word_shift,
+                bit_shift as u32,
+                scalar_only,
+            );
         }
 
         self.mask_tail();

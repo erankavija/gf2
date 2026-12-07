@@ -3,16 +3,13 @@
 //! checks both production paths against a zero-fill oracle without timing.
 
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
-use gf2_core::residual_shift::{
-    force_scalar_residual_shift, last_residual_shift_route, reset_last_residual_shift_route,
-};
+use gf2_core::residual_shift::{last_residual_shift_route, reset_last_residual_shift_route};
 use gf2_core::BitVec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::time::Duration;
 use tuning_campaign_support::abtest::SplitMix64;
 use tuning_campaign_support::host::CpuAffinity;
@@ -24,16 +21,6 @@ use tuning_campaign_support::transport;
 const ARM_VAR: &str = "GF2_SHIFT_ARM";
 const REQUEST_SCHEMA: &str = "zen3-benchmark-arm-request-v1";
 const RESULT_SCHEMA: &str = "zen3-benchmark-arm-result-v1";
-static ROUTE_MUTEX: Mutex<()> = Mutex::new(());
-
-struct RestoreScalarRoute(bool);
-
-impl Drop for RestoreScalarRoute {
-    fn drop(&mut self) {
-        force_scalar_residual_shift(self.0);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Direction {
@@ -194,10 +181,12 @@ fn fixture(length_bits: usize, seed: u64) -> BitVec {
     BitVec::from_words(words, length_bits)
 }
 
-fn apply_shift(vector: &mut BitVec, direction: Direction, offset: usize) {
-    match direction {
-        Direction::Left => vector.shift_left(offset),
-        Direction::Right => vector.shift_right(offset),
+fn apply_shift(vector: &mut BitVec, direction: Direction, offset: usize, scalar_only: bool) {
+    let left = matches!(direction, Direction::Left);
+    match (left, scalar_only) {
+        (true, false) => vector.shift_left(offset),
+        (false, false) => vector.shift_right(offset),
+        (_, true) => vector.shift_with_residual_choice(offset, left, true),
     }
 }
 
@@ -222,7 +211,7 @@ fn tail_is_zero(vector: &BitVec) -> bool {
 fn verify_one(length: usize, offset: usize, seed: u64, direction: Direction) -> Result<(), String> {
     let mut observed = fixture(length, seed);
     let expected = reference_shift(&observed, direction, offset);
-    apply_shift(&mut observed, direction, offset);
+    apply_shift(&mut observed, direction, offset, false);
     if observed.len() != length {
         return Err(format!(
             "{direction:?} length={length} offset={offset} seed={seed}: length changed"
@@ -342,10 +331,7 @@ fn run_arm(request: ArmRequest, mode: ArmMode) -> Result<ArmOutput, String> {
     let case: ShiftCase = serde_json::from_value(request.case.clone())
         .map_err(|error| format!("shift case does not decode: {error}"))?;
     case.validate()?;
-    let _route_guard = ROUTE_MUTEX
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _restore = RestoreScalarRoute(force_scalar_residual_shift(mode == ArmMode::ResidualScalar));
+    let scalar_only = mode == ArmMode::ResidualScalar;
     let offset = mode.offset(&case);
     let expected = {
         let initial = fixture(case.length_bits, case.seed);
@@ -353,19 +339,19 @@ fn run_arm(request: ArmRequest, mode: ArmMode) -> Result<ArmOutput, String> {
     };
     let mut probe = fixture(case.length_bits, case.seed);
     reset_last_residual_shift_route();
-    apply_shift(&mut probe, case.direction, offset);
+    apply_shift(&mut probe, case.direction, offset, scalar_only);
     if (0..probe.len()).any(|index| probe.get(index) != expected[index]) || !tail_is_zero(&probe) {
         return Err("selected arm failed the independent zero-fill oracle".to_owned());
     }
 
     let mut fixtures = fixture_banks(request.cache_state, &case)?;
     if request.cache_state == CacheState::Warm {
-        apply_shift(&mut fixtures[0], case.direction, offset);
+        apply_shift(&mut fixtures[0], case.direction, offset, scalar_only);
     }
     let bank_count = fixtures.len();
     let mut body = |bank: usize| {
         let vector = black_box(&mut fixtures[bank % bank_count]);
-        apply_shift(vector, case.direction, offset);
+        apply_shift(vector, case.direction, offset, scalar_only);
         black_box(vector.words());
     };
     if request.role == VALIDATION_ROLE {
@@ -470,7 +456,7 @@ fn verify_plan(path: &str) -> Result<(), String> {
             let initial = fixture(case.length_bits, case.seed);
             let expected = reference_shift(&initial, case.direction, offset);
             let mut observed = initial;
-            apply_shift(&mut observed, case.direction, offset);
+            apply_shift(&mut observed, case.direction, offset, false);
             if (0..observed.len()).any(|index| observed.get(index) != expected[index])
                 || !tail_is_zero(&observed)
             {
