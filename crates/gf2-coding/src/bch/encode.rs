@@ -2830,6 +2830,45 @@ impl ReflectedBlockFold<'_> {
             block += take;
         }
     }
+
+    /// [`packed_fold_frames`] of messages of one block, in groups of as many
+    /// frames as `remainders` holds: each block folds whole, unscanned, since
+    /// a zero frame stays zero. Out of line, so the multi-block loop compiles
+    /// without it.
+    #[inline(never)]
+    fn one_block_groups(
+        &self,
+        plan: &SystematicPlan<'_, Fp<2>>,
+        messages: &[BitVec],
+        remainders: &mut [u64],
+        blocks: &mut [u64],
+        assembled: &mut [u64],
+        codewords: &mut [BitVec],
+    ) {
+        let words = self.generator.len() - 1;
+        let shift = plan.dimension().wrapping_neg() % 64;
+        let capacity = remainders.len() / words;
+        for (messages, codewords) in messages
+            .chunks(capacity)
+            .zip(codewords.chunks_mut(capacity))
+        {
+            let frames = messages.len();
+            let remainders = &mut remainders[..frames * words];
+            remainders.fill(0);
+            let blocks = &mut blocks[..frames];
+            for (block, message) in blocks.iter_mut().zip(messages) {
+                *block = message.words()[0] << shift;
+            }
+            (self.fold)(remainders, self.generator, self.inverse, blocks, frames);
+            for ((message, codeword), remainder) in messages
+                .iter()
+                .zip(codewords)
+                .zip(remainders.chunks_exact(words))
+            {
+                packed_place_fold_codeword(plan, message.words(), remainder, assembled, codeword);
+            }
+        }
+    }
 }
 
 /// Block `index` of the reflected message words `coefficients` shifted up
@@ -2909,34 +2948,12 @@ fn packed_fold_frames(
         let shift = dimension.next_multiple_of(64) - dimension;
         let total = (dimension + shift) / 64;
         if total == 1 {
-            // One block folds whole, unscanned: a zero frame stays zero.
-            for (messages, codewords) in messages
-                .chunks(capacity)
-                .zip(codewords.chunks_mut(capacity))
-            {
-                let frames = messages.len();
-                let remainders = &mut remainders[..frames * words];
-                remainders.fill(0);
-                let blocks = &mut blocks[..frames];
-                for (block, message) in blocks.iter_mut().zip(messages) {
-                    *block = message.words()[0] << shift;
-                }
-                fold(remainders, generator, inverse, blocks, frames);
-                for ((message, codeword), remainder) in messages
-                    .iter()
-                    .zip(codewords)
-                    .zip(remainders.chunks_exact(words))
-                {
-                    packed_place_fold_codeword(
-                        plan,
-                        message.words(),
-                        remainder,
-                        assembled,
-                        codeword,
-                    );
-                }
-            }
-            return;
+            let fold = ReflectedBlockFold {
+                fold,
+                generator,
+                inverse,
+            };
+            return fold.one_block_groups(plan, messages, remainders, blocks, assembled, codewords);
         }
         for (messages, codewords) in messages
             .chunks(capacity)
@@ -3196,12 +3213,7 @@ fn packed_place_codeword(
             packed_place_parity_run(plan, message, register, codeword);
         }
         SystematicLayout::MessageParityDescending if dimension <= 64 && redundancy <= 64 => {
-            let window = match redundancy {
-                0 => 0,
-                _ => reversed_parity_window(register, redundancy, 0),
-            };
-            let message = message.words().first().copied().unwrap_or(0);
-            packed_place_word_codeword(plan, message, window, codeword);
+            packed_place_short_codeword(plan, message, register, true, codeword);
         }
         SystematicLayout::MessageParityDescending => {
             codeword.write_bits(0, message.words(), dimension);
@@ -3229,15 +3241,32 @@ fn packed_place_parity_run(
 ) {
     let (dimension, redundancy) = (plan.dimension(), plan.redundancy());
     if dimension <= 64 && redundancy <= 64 {
-        let parity = match redundancy {
-            0 => 0,
-            _ => parity[0] & packed_tail_mask(redundancy),
-        };
-        let message = message.words().first().copied().unwrap_or(0);
-        return packed_place_word_codeword(plan, message, parity, codeword);
+        return packed_place_short_codeword(plan, message, parity, false, codeword);
     }
     codeword.write_bits(0, message.words(), dimension);
     codeword.write_bits(dimension, parity, redundancy);
+}
+
+/// [`packed_place_word_codeword`] of a codeword whose message and parity fit
+/// one word each, from a parity register in user order or, given `reverse`,
+/// in degree order. Out of line, so the long-codeword placements compile
+/// without it.
+#[inline(never)]
+fn packed_place_short_codeword(
+    plan: &SystematicPlan<'_, Fp<2>>,
+    message: &BitVec,
+    parity: &[u64],
+    reverse: bool,
+    codeword: &mut BitVec,
+) {
+    let redundancy = plan.redundancy();
+    let parity = match redundancy {
+        0 => 0,
+        _ if reverse => reversed_parity_window(parity, redundancy, 0),
+        _ => parity[0] & packed_tail_mask(redundancy),
+    };
+    let message = message.words().first().copied().unwrap_or(0);
+    packed_place_word_codeword(plan, message, parity, codeword);
 }
 
 impl<X, S, M> BchCode<X, S, M>

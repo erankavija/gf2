@@ -308,7 +308,32 @@ impl BitVec {
             len_bits.div_ceil(64),
             source.len()
         );
+        if offset == 0 && len_bits == self.len_bits {
+            return self.overwrite(source);
+        }
         self.write_run(offset, len_bits, source, 0);
+    }
+
+    /// Overwrites every bit with the low `self.len()` bits of `source`: whole
+    /// words copied and the tail masked, with no head word or shifted reads;
+    /// up to two words, as a short codeword holds, stored directly. Out of
+    /// line, so the partial writes inline as before.
+    #[inline(never)]
+    fn overwrite(&mut self, source: &[u64]) {
+        let tail = u64::MAX >> (self.len_bits.wrapping_neg() % 64);
+        match self.words_mut().as_mut_slice() {
+            [] => {}
+            [word] => *word = source[0] & tail,
+            [low, high] => {
+                *low = source[0];
+                *high = source[1] & tail;
+            }
+            words => {
+                let last = words.len() - 1;
+                words.copy_from_slice(&source[..=last]);
+                words[last] &= tail;
+            }
+        }
     }
 
     /// Overwrites bits `offset..offset + len_bits` with bits
@@ -349,22 +374,7 @@ impl BitVec {
         if len_bits == 0 {
             return;
         }
-        // Overwriting a whole vector of at most two words, as a short
-        // codeword does, stores each word once with the tail masked.
-        let whole = offset == 0 && source_offset == 0 && len_bits == self.len_bits;
         let data = self.words_mut();
-        if whole && len_bits <= 128 {
-            let tail = u64::MAX >> (len_bits.wrapping_neg() % 64);
-            match data.as_mut_slice() {
-                [word] => *word = source[0] & tail,
-                [low, high] => {
-                    *low = source[0];
-                    *high = source[1] & tail;
-                }
-                _ => unreachable!("one or two words hold 1 to 128 bits"),
-            }
-            return;
-        }
         let mut done = 0;
         let lead = offset % 64;
         if lead != 0 {
