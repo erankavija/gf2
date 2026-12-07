@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 open gf2_algebra
 
 /-- [core::fmt::builders::{core::fmt::builders::DebugStruct<'a, 'b>}::field]:
-    Source: '/rustc/library/core/src/fmt/builders.rs', lines 156:4-156:76
+    Source: '/rustc/library/core/src/fmt/builders.rs'
     Name pattern: [core::fmt::builders::{core::fmt::builders::DebugStruct<'a, 'b>}::field]
     Visibility: public -/
 @[rust_fun
@@ -36,7 +36,7 @@ axiom core.fmt.builders.DebugStruct.field
     (core.fmt.builders.DebugStruct × core.fmt.builders.DebugStruct)))
 
 /-- [core::fmt::builders::{core::fmt::builders::DebugStruct<'a, 'b>}::finish]:
-    Source: '/rustc/library/core/src/fmt/builders.rs', lines 268:4-268:43
+    Source: '/rustc/library/core/src/fmt/builders.rs'
     Name pattern: [core::fmt::builders::{core::fmt::builders::DebugStruct<'a, 'b>}::finish]
     Visibility: public -/
 @[rust_fun
@@ -48,7 +48,7 @@ axiom core.fmt.builders.DebugStruct.finish
     (core.fmt.builders.DebugStruct → core.fmt.builders.DebugStruct))
 
 /-- [core::fmt::{core::fmt::Formatter<'a>}::debug_struct]:
-    Source: '/rustc/library/core/src/fmt/mod.rs', lines 2448:4-2448:76
+    Source: '/rustc/library/core/src/fmt/mod.rs'
     Name pattern: [core::fmt::{core::fmt::Formatter<'a>}::debug_struct]
     Visibility: public -/
 @[rust_fun "core::fmt::{core::fmt::Formatter<'a>}::debug_struct"]
@@ -58,7 +58,7 @@ axiom core.fmt.Formatter.debug_struct
     (core.fmt.builders.DebugStruct → core.fmt.Formatter))
 
 /-- [core::hash::impls::{impl core::hash::Hash for u64}::hash]:
-    Source: '/rustc/library/core/src/hash/mod.rs', lines 813:16-813:56; this code is generated from a macro invocation at: '/rustc/library/core/src/hash/mod.rs', lines 831:4-844:5
+    Source: '/rustc/library/core/src/hash/mod.rs'; this code is generated from a macro invocation at: '/rustc/library/core/src/hash/mod.rs'
     Name pattern: [core::hash::impls::{core::hash::Hash<u64>}::hash]
     Visibility: public -/
 @[rust_fun "core::hash::impls::{core::hash::Hash<u64>}::hash"]
@@ -66,7 +66,7 @@ axiom U64.Insts.CoreHashHash.hash
   {H : Type _} (HasherInst : core.hash.Hasher H) : Std.U64 → H → Result H
 
 /-- [core::iter::traits::iterator::Iterator::all]:
-    Source: '/rustc/library/core/src/iter/traits/iterator.rs', lines 2840:4-2843:64
+    Source: '/rustc/library/core/src/iter/traits/iterator.rs'
     Name pattern: [core::iter::traits::iterator::Iterator::all]
     Visibility: public -/
 @[trait_default, rust_fun "core::iter::traits::iterator::Iterator::all"]
@@ -78,7 +78,7 @@ axiom core.iter.traits.iterator.Iterator.all.default
   Self → F → Result (Bool × Self)
 
 /-- [core::iter::traits::iterator::Iterator::map]:
-    Source: '/rustc/library/core/src/iter/traits/iterator.rs', lines 845:4-848:34
+    Source: '/rustc/library/core/src/iter/traits/iterator.rs'
     Name pattern: [core::iter::traits::iterator::Iterator::map]
     Visibility: public -/
 @[trait_default, rust_fun "core::iter::traits::iterator::Iterator::map"]
@@ -90,7 +90,7 @@ axiom core.iter.traits.iterator.Iterator.map.default
   Self → F → Result (core.iter.adapters.map.Map Self F)
 
 /-- [core::iter::adapters::map::{impl core::iter::traits::iterator::Iterator<B> for core::iter::adapters::map::Map<I, F>}::next]:
-    Source: '/rustc/library/core/src/iter/adapters/map.rs', lines 106:4-106:35
+    Source: '/rustc/library/core/src/iter/adapters/map.rs'
     Name pattern: [core::iter::adapters::map::{core::iter::traits::iterator::Iterator<core::iter::adapters::map::Map<@I, @F>, @B>}::next]
     Visibility: public -/
 @[rust_fun
@@ -104,14 +104,14 @@ axiom core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.next
     (core.iter.adapters.map.Map I F))
 
 /-- [core::num::{u128}::trailing_zeros]:
-    Source: '/rustc/library/core/src/num/uint_macros.rs', lines 177:8-177:48; this code is generated from a macro invocation at: '/rustc/library/core/src/num/mod.rs', lines 1356:4-1382:5
+    Source: '/rustc/library/core/src/num/uint_macros.rs'; this code is generated from a macro invocation at: '/rustc/library/core/src/num/mod.rs'
     Name pattern: [core::num::{u128}::trailing_zeros]
     Visibility: public -/
 @[rust_fun "core::num::{u128}::trailing_zeros"]
 axiom core.num.U128.trailing_zeros : Std.U128 → Result Std.U32
 
 /-- [core::ops::arith::{impl core::ops::arith::Add<u128, u128> for u128}::add]:
-    Source: '/rustc/library/core/src/ops/arith.rs', lines 104:12-104:41; this code is generated from a macro invocation at: '/rustc/library/core/src/ops/arith.rs', lines 113:0-113:82
+    Source: '/rustc/library/core/src/ops/arith.rs'; this code is generated from a macro invocation at: '/rustc/library/core/src/ops/arith.rs'
     Name pattern: [core::ops::arith::{core::ops::arith::Add<u128, u128, u128>}::add]
     Visibility: public -/
 @[rust_fun "core::ops::arith::{core::ops::arith::Add<u128, u128, u128>}::add"]
@@ -119,7 +119,7 @@ axiom U128.Insts.CoreOpsArithAddU128U128.add
   : Std.U128 → Std.U128 → Result Std.U128
 
 /-- [core::ops::arith::{impl core::ops::arith::AddAssign<u128> for u128}::add_assign]:
-    Source: '/rustc/library/core/src/ops/arith.rs', lines 790:12-790:47; this code is generated from a macro invocation at: '/rustc/library/core/src/ops/arith.rs', lines 799:0-799:89
+    Source: '/rustc/library/core/src/ops/arith.rs'; this code is generated from a macro invocation at: '/rustc/library/core/src/ops/arith.rs'
     Name pattern: [core::ops::arith::{core::ops::arith::AddAssign<u128, u128>}::add_assign]
     Visibility: public -/
 @[rust_fun
@@ -128,7 +128,7 @@ axiom U128.Insts.CoreOpsArithAddAssignU128.add_assign
   : Std.U128 → Std.U128 → Result Std.U128
 
 /-- [core::ops::range::{core::ops::range::RangeInclusive<Idx>}::contains]:
-    Source: '/rustc/library/core/src/ops/range.rs', lines 539:4-542:44
+    Source: '/rustc/library/core/src/ops/range.rs'
     Name pattern: [core::ops::range::{core::ops::range::RangeInclusive<@Idx>}::contains]
     Visibility: public -/
 @[rust_fun
@@ -140,7 +140,7 @@ axiom core.ops.range.RangeInclusive.contains
   core.ops.range.RangeInclusive Idx → U → Result Bool
 
 /-- [core::slice::iter::{impl core::iter::traits::iterator::Iterator<&'a T> for core::slice::iter::Iter<'a, T>}::all]:
-    Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 304:12-307:45; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 140:0-148:2
+    Source: '/rustc/library/core/src/slice/iter/macros.rs'; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs'
     Name pattern: [core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::all]
     Visibility: public -/
 @[rust_fun
@@ -151,7 +151,7 @@ axiom core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
   core.slice.iter.Iter T → F → Result (Bool × (core.slice.iter.Iter T))
 
 /-- [alloc::vec::{impl core::iter::traits::collect::IntoIterator<&'a T, core::slice::iter::Iter<'a, T>> for &'a alloc::vec::Vec<T>}::into_iter]:
-    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 4088:4-4088:40
+    Source: '/rustc/library/alloc/src/vec/mod.rs'
     Name pattern: [alloc::vec::{core::iter::traits::collect::IntoIterator<&'a alloc::vec::Vec<@T>, &'a @T, core::slice::iter::Iter<'a, @T>>}::into_iter]
     Visibility: public -/
 @[rust_fun
@@ -161,7 +161,7 @@ axiom SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
   alloc.vec.Vec T → Result (core.slice.iter.Iter T)
 
 /-- [gf2_core::gfp::{impl core::clone::Clone for gf2_core::gfp::Fp<P>}::clone]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:9-61:14
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::clone::Clone<gf2_core::gfp::Fp<@P>>}::clone]
     Visibility: public -/
 @[rust_fun "gf2_core::gfp::{core::clone::Clone<gf2_core::gfp::Fp<@P>>}::clone"]
@@ -169,7 +169,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreCloneClone.clone
   {P : Std.U64} : gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::cmp::PartialEq<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::eq]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:22-61:31
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::cmp::PartialEq<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::eq]
     Visibility: public -/
 @[rust_fun
@@ -178,7 +178,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreCmpPartialEqFp.eq
   {P : Std.U64} : gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result Bool
 
 /-- [gf2_core::gfp::{impl core::cmp::Eq for gf2_core::gfp::Fp<P>}::assert_fields_are_eq]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:33-61:35
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::cmp::Eq<gf2_core::gfp::Fp<@P>>}::assert_fields_are_eq]
     Visibility: public -/
 @[rust_fun
@@ -187,7 +187,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreCmpEq.assert_fields_are_eq
   {P : Std.U64} : gf2_core.gfp.Fp P → Result Unit
 
 /-- [gf2_core::gfp::{impl core::hash::Hash for gf2_core::gfp::Fp<P>}::hash]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 61:37-61:41
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::hash::Hash<gf2_core::gfp::Fp<@P>>}::hash]
     Visibility: public -/
 @[rust_fun "gf2_core::gfp::{core::hash::Hash<gf2_core::gfp::Fp<@P>>}::hash"]
@@ -196,7 +196,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreHashHash.hash
   gf2_core.gfp.Fp P → __H → Result __H
 
 /-- [gf2_core::gfp::{impl core::fmt::Debug for gf2_core::gfp::Fp<P>}::fmt]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 65:4-65:60
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::fmt::Debug<gf2_core::gfp::Fp<@P>>}::fmt]
     Visibility: public -/
 @[rust_fun "gf2_core::gfp::{core::fmt::Debug<gf2_core::gfp::Fp<@P>>}::fmt"]
@@ -206,7 +206,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreFmtDebug.fmt
     core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::new]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 81:4-81:40
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::gfp::Fp<@P>}::new]
     Visibility: public -/
 @[rust_fun "gf2_core::gfp::{gf2_core::gfp::Fp<@P>}::new"]
@@ -214,7 +214,7 @@ axiom gf2_core.gfp.Fp.new
   (P : Std.U64) : Std.U64 → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::value]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 94:4-94:35
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::gfp::Fp<@P>}::value]
     Visibility: public -/
 @[rust_fun "gf2_core::gfp::{gf2_core::gfp::Fp<@P>}::value"]
@@ -222,7 +222,7 @@ axiom gf2_core.gfp.Fp.value
   {P : Std.U64} : gf2_core.gfp.Fp P → Result Std.U64
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Add<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 192:4-192:35
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add]
     Visibility: public -/
 @[rust_fun
@@ -232,7 +232,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddFpFp.add
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Sub<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 206:4-206:35
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::sub]
     Visibility: public -/
 @[rust_fun
@@ -242,7 +242,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithSubFpFp.sub
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Mul<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 220:4-220:35
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::mul]
     Visibility: public -/
 @[rust_fun
@@ -252,7 +252,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::neg]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 237:4-237:24
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Neg<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::neg]
     Visibility: public -/
 @[rust_fun
@@ -261,7 +261,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithNegFp.neg
   {P : Std.U64} : gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Div<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::div]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 260:4-260:35
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::div]
     Visibility: public -/
 @[rust_fun
@@ -271,7 +271,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithDivFpFp.div
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add_assign]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 267:4-267:39
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add_assign]
     Visibility: public -/
 @[rust_fun
@@ -281,7 +281,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignFp.add_assign
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add_assign]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 274:4-274:40
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::add_assign]
     Visibility: public -/
 @[rust_fun
@@ -291,7 +291,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp.add_assign
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 282:4-282:38
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add]
     Visibility: public -/
 @[rust_fun
@@ -301,7 +301,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddShared0FpFp.add
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 298:4-298:38
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::sub]
     Visibility: public -/
 @[rust_fun
@@ -311,7 +311,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithSubShared0FpFp.sub
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 314:4-314:38
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::mul]
     Visibility: public -/
 @[rust_fun
@@ -321,7 +321,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithMulShared0FpFp.mul
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::div]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 330:4-330:38
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::div]
     Visibility: public -/
 @[rust_fun
@@ -331,7 +331,7 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithDivShared0FpFp.div
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::max_unreduced_additions]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 585:4-585:41
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::max_unreduced_additions]
     Visibility: public -/
 @[rust_fun
@@ -341,7 +341,7 @@ axiom
   (P : Std.U64) : Result Std.Usize
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 541:4-541:39
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::reduce_wide]
     Visibility: public -/
 @[rust_fun
@@ -350,7 +350,7 @@ axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
   (P : Std.U64) : Std.U128 → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::mul_to_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 514:4-514:45
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::mul_to_wide]
     Visibility: public -/
 @[rust_fun
@@ -359,7 +359,7 @@ axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
   {P : Std.U64} : gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result Std.U128
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::to_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 509:4-509:29
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::to_wide]
     Visibility: public -/
 @[rust_fun
@@ -368,7 +368,7 @@ axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.to_wide
   {P : Std.U64} : gf2_core.gfp.Fp P → Result Std.U128
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::one_like]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 488:4-488:30
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::one_like]
     Visibility: public -/
 @[rust_fun
@@ -377,7 +377,7 @@ axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.one_like
   {P : Std.U64} : gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::zero_like]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 483:4-483:31
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::zero_like]
     Visibility: public -/
 @[rust_fun
@@ -386,7 +386,7 @@ axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_like
   {P : Std.U64} : gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 458:4-458:33
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::inv]
     Visibility: public -/
 @[rust_fun
@@ -395,7 +395,7 @@ axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
   {P : Std.U64} : gf2_core.gfp.Fp P → Result (Option (gf2_core.gfp.Fp P))
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_one]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 445:4-445:28
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::is_one]
     Visibility: public -/
 @[rust_fun
@@ -404,7 +404,7 @@ axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_one
   {P : Std.U64} : gf2_core.gfp.Fp P → Result Bool
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_zero]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 440:4-440:29
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::is_zero]
     Visibility: public -/
 @[rust_fun
@@ -413,7 +413,7 @@ axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_zero
   {P : Std.U64} : gf2_core.gfp.Fp P → Result Bool
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::extension_degree]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 435:4-435:39
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::extension_degree]
     Visibility: public -/
 @[rust_fun
@@ -423,7 +423,7 @@ axiom
   {P : Std.U64} : gf2_core.gfp.Fp P → Result Std.Usize
 
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::characteristic]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 430:4-430:35
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::characteristic]
     Visibility: public -/
 @[rust_fun
@@ -433,7 +433,7 @@ axiom
   {P : Std.U64} : gf2_core.gfp.Fp P → Result Std.U64
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 56:4-73:5
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 axiom packed.bipedal3.Bipedal3.Insts.CoreFmtDebug.fmt
   :
@@ -441,7 +441,7 @@ axiom packed.bipedal3.Bipedal3.Insts.CoreFmtDebug.fmt
     ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Vec}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 987:4-1006:5
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 axiom packed.bipedal3.Bipedal3Vec.Insts.CoreFmtDebug.fmt
   :
@@ -449,7 +449,7 @@ axiom packed.bipedal3.Bipedal3Vec.Insts.CoreFmtDebug.fmt
     ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 1772:4-1785:5
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 axiom packed.bipedal3.Bipedal3Matrix.Insts.CoreFmtDebug.fmt
   :
@@ -457,7 +457,7 @@ axiom packed.bipedal3.Bipedal3Matrix.Insts.CoreFmtDebug.fmt
     ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 120:4-123:5
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 axiom packed.packed5.Packed5.Insts.CoreFmtDebug.fmt
   :
@@ -465,7 +465,7 @@ axiom packed.packed5.Packed5.Insts.CoreFmtDebug.fmt
     Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Vec}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 380:4-383:5
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 axiom packed.packed5.Packed5Vec.Insts.CoreFmtDebug.fmt
   :
@@ -473,7 +473,7 @@ axiom packed.packed5.Packed5Vec.Insts.CoreFmtDebug.fmt
     ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 569:4-582:5
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 axiom packed.packed5.Packed5Matrix.Insts.CoreFmtDebug.fmt
   :
@@ -481,22 +481,22 @@ axiom packed.packed5.Packed5Matrix.Insts.CoreFmtDebug.fmt
     ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_algebra::packed::packed7::ADD_LUT]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 21:0-21:51
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 axiom packed.packed7.ADD_LUT : Result (Array Std.U8 65536#usize)
 
 /-- [gf2_algebra::packed::packed7::SUB_LUT]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 24:0-24:51
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 axiom packed.packed7.SUB_LUT : Result (Array Std.U8 65536#usize)
 
 /-- [gf2_algebra::packed::packed7::MUL_LUT]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 27:0-27:51
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 axiom packed.packed7.MUL_LUT : Result (Array Std.U8 65536#usize)
 
 /-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Vec}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 334:4-343:5
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 axiom packed.packed7.Packed7Vec.Insts.CoreFmtDebug.fmt
   :
@@ -504,7 +504,7 @@ axiom packed.packed7.Packed7Vec.Insts.CoreFmtDebug.fmt
     ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt]:
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 447:4-460:5
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 axiom packed.packed7.Packed7Matrix.Insts.CoreFmtDebug.fmt
   :

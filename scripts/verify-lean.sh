@@ -345,6 +345,11 @@ for f in Types.lean Funs.lean; do
 done
 echo "Aeneas translation (gf2-coding) completed"
 
+# The extraction cites source files, not lines: drop the `, lines A:B-C:D` spans
+# Aeneas writes into `Source:` docstring lines, so a line shift is no change.
+sed -E -i "/Source: '/s/', lines [0-9]+:[0-9]+-[0-9]+:[0-9]+/'/g" \
+  "$LEAN_DIR/"*.lean "$LEAN_DIR_ALGEBRA/"*.lean "$LEAN_DIR_CODING/"*.lean
+
 echo ""
 if [ "$mode" = regenerate ]; then
   # Publish only after every translation and post-processing have succeeded.

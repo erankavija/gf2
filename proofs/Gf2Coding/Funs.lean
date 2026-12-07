@@ -22,14 +22,14 @@ set_option maxRecDepth 2048
 namespace gf2_coding
 
 /-- [gf2_coding::bch::spec::{gf2_coding::bch::spec::RootExponent}::get]:
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 108:4-110:5
+    Source: 'crates/gf2-coding/src/bch/spec.rs'
     Visibility: public -/
 def bch.spec.RootExponent.get
   (self : bch.spec.RootExponent) : Result Std.U64 := do
   ok self
 
 /-- [gf2_coding::bch::spec::witness_longest_run]: loop body 0:
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 1353:4-1355:5 -/
+    Source: 'crates/gf2-coding/src/bch/spec.rs' -/
 @[rust_loop_body]
 def bch.spec.witness_longest_run_loop0.body
   (iter : core.slice.iter.Iter bch.spec.RootExponent)
@@ -50,7 +50,7 @@ def bch.spec.witness_longest_run_loop0.body
     ok (cont (iter1, present1))
 
 /-- [gf2_coding::bch::spec::witness_longest_run]: loop 0:
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 1353:4-1355:5 -/
+    Source: 'crates/gf2-coding/src/bch/spec.rs' -/
 @[rust_loop]
 def bch.spec.witness_longest_run_loop0
   (iter : core.slice.iter.Iter bch.spec.RootExponent)
@@ -63,7 +63,7 @@ def bch.spec.witness_longest_run_loop0
     (iter, present)
 
 /-- [gf2_coding::bch::spec::witness_longest_run]: loop body 2:
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 1364:8-1366:9 -/
+    Source: 'crates/gf2-coding/src/bch/spec.rs' -/
 @[rust_loop_body]
 def bch.spec.witness_longest_run_loop1_loop0.body
   (length : Std.Usize) (present : alloc.vec.Vec Bool) (start : Std.Usize)
@@ -84,7 +84,7 @@ def bch.spec.witness_longest_run_loop1_loop0.body
   else ok (done run)
 
 /-- [gf2_coding::bch::spec::witness_longest_run]: loop 2:
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 1364:8-1366:9 -/
+    Source: 'crates/gf2-coding/src/bch/spec.rs' -/
 @[rust_loop]
 def bch.spec.witness_longest_run_loop1_loop0
   (length : Std.Usize) (present : alloc.vec.Vec Bool) (start : Std.Usize)
@@ -97,7 +97,7 @@ def bch.spec.witness_longest_run_loop1_loop0
     run
 
 /-- [gf2_coding::bch::spec::witness_longest_run]: loop body 1:
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 1359:4-1371:5 -/
+    Source: 'crates/gf2-coding/src/bch/spec.rs' -/
 @[rust_loop_body]
 def bch.spec.witness_longest_run_loop1.body
   (length : Std.Usize) (present : alloc.vec.Vec Bool)
@@ -133,7 +133,7 @@ def bch.spec.witness_longest_run_loop1.body
     else ok (cont (iter1, best_start, best_run))
 
 /-- [gf2_coding::bch::spec::witness_longest_run]: loop 1:
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 1359:4-1371:5 -/
+    Source: 'crates/gf2-coding/src/bch/spec.rs' -/
 @[rust_loop]
 def bch.spec.witness_longest_run_loop1
   (iter : core.ops.range.Range Std.Usize) (length : Std.Usize)
@@ -148,7 +148,7 @@ def bch.spec.witness_longest_run_loop1
     (iter, best_start, best_run)
 
 /-- [gf2_coding::bch::spec::witness_longest_run]:
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 1336:0-1378:1 -/
+    Source: 'crates/gf2-coding/src/bch/spec.rs' -/
 def bch.spec.witness_longest_run
   (defining_set : Slice bch.spec.RootExponent) (length : Std.Usize) :
   Result bch.spec.BchDistanceBound

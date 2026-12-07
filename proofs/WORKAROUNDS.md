@@ -68,11 +68,19 @@ provides `neg` and has no division method (@/issue/f05ffbe1).
 The coding extraction starts from the private `witness_longest_run` of
 `gf2_coding::bch::spec`, whose closure stays inside that module, `core` and
 `alloc`, so it needs no `--opaque` list, no `verify_lean` cfg and no
-post-processing, and Aeneas writes no external templates for it. `--lib` keeps
+post-processing beyond the shared span normalisation below, and Aeneas writes no external templates for it. `--lib` keeps
 Charon off the crate's binaries, whose crate root does not resolve the
 `gf2_coding::` start path. Charon's `--start-from` does not resolve inherent
 `impl` items, so the `BchDistanceBound` accessors stay outside the extraction
 (@/issue/501cf341).
+
+## Source references
+
+Aeneas writes `Source: '<path>', lines A:B-C:D` into every generated
+docstring and has no option to omit the span. `scripts/verify-lean.sh` strips
+the spans from all three generated directories, keeping the path, so a line
+shift in an extraction input leaves the extraction unchanged. No proof reads
+these lines (@/issue/e20b1d27).
 
 ## Proof API
 

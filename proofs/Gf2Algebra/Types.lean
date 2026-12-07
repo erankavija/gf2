@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 namespace gf2_algebra
 
 /-- Trait declaration: [core::ops::arith::Add]
-    Source: '/rustc/library/core/src/ops/arith.rs', lines 76:0-76:31
+    Source: '/rustc/library/core/src/ops/arith.rs'
     Name pattern: [core::ops::arith::Add]
     Visibility: public -/
 @[rust_trait "core::ops::arith::Add"]
@@ -31,7 +31,7 @@ structure core.ops.arith.Add (Self : Type _) (Rhs : Type _) (Self_Output :
   add : Self → Rhs → Result Self_Output
 
 /-- Trait declaration: [core::ops::arith::Sub]
-    Source: '/rustc/library/core/src/ops/arith.rs', lines 188:0-188:31
+    Source: '/rustc/library/core/src/ops/arith.rs'
     Name pattern: [core::ops::arith::Sub]
     Visibility: public -/
 @[rust_trait "core::ops::arith::Sub"]
@@ -40,7 +40,7 @@ structure core.ops.arith.Sub (Self : Type _) (Rhs : Type _) (Self_Output :
   sub : Self → Rhs → Result Self_Output
 
 /-- Trait declaration: [core::ops::arith::Mul]
-    Source: '/rustc/library/core/src/ops/arith.rs', lines 322:0-322:31
+    Source: '/rustc/library/core/src/ops/arith.rs'
     Name pattern: [core::ops::arith::Mul]
     Visibility: public -/
 @[rust_trait "core::ops::arith::Mul"]
@@ -49,7 +49,7 @@ structure core.ops.arith.Mul (Self : Type _) (Rhs : Type _) (Self_Output :
   mul : Self → Rhs → Result Self_Output
 
 /-- Trait declaration: [core::ops::arith::Div]
-    Source: '/rustc/library/core/src/ops/arith.rs', lines 460:0-460:31
+    Source: '/rustc/library/core/src/ops/arith.rs'
     Name pattern: [core::ops::arith::Div]
     Visibility: public -/
 @[rust_trait "core::ops::arith::Div"]
@@ -58,7 +58,7 @@ structure core.ops.arith.Div (Self : Type _) (Rhs : Type _) (Self_Output :
   div : Self → Rhs → Result Self_Output
 
 /-- Trait declaration: [core::ops::arith::Neg]
-    Source: '/rustc/library/core/src/ops/arith.rs', lines 690:0-690:19
+    Source: '/rustc/library/core/src/ops/arith.rs'
     Name pattern: [core::ops::arith::Neg]
     Visibility: public -/
 @[rust_trait "core::ops::arith::Neg"]
@@ -66,7 +66,7 @@ structure core.ops.arith.Neg (Self : Type _) (Self_Output : Type _) where
   neg : Self → Result Self_Output
 
 /-- Trait declaration: [core::ops::arith::AddAssign]
-    Source: '/rustc/library/core/src/ops/arith.rs', lines 768:0-768:37
+    Source: '/rustc/library/core/src/ops/arith.rs'
     Name pattern: [core::ops::arith::AddAssign]
     Visibility: public -/
 @[rust_trait "core::ops::arith::AddAssign"]
@@ -74,7 +74,7 @@ structure core.ops.arith.AddAssign (Self : Type _) (Rhs : Type _) where
   add_assign : Self → Rhs → Result Self
 
 /-- Trait declaration: [gf2_core::field::traits::FiniteField]
-    Source: 'crates/gf2-core/src/field/traits.rs', lines 26:0-44:33
+    Source: 'crates/gf2-core/src/field/traits.rs'
     Name pattern: [gf2_core::field::traits::FiniteField]
     Visibility: public -/
 @[rust_trait "gf2_core::field::traits::FiniteField"
@@ -118,24 +118,24 @@ structure gf2_core.field.traits.FiniteField (Self : Type _)
   max_unreduced_additions : Result Std.Usize
 
 /-- [gf2_algebra::gray::gray_code_iter::{closure}]
-    Source: 'crates/gf2-algebra/src/gray.rs', lines 57:23-62:5 -/
+    Source: 'crates/gf2-algebra/src/gray.rs' -/
 @[reducible]
 def gray.gray_code_iter.closure := Unit
 
 /-- [gf2_algebra::packed::bipedal3::Bipedal3]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 32:0-35:1
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 structure packed.bipedal3.Bipedal3 where
   mag : Std.U64
   sgn : Std.U64
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}::fmt::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 60:52-70:17 -/
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
 def packed.bipedal3.DebugBipedal3.fmt.closure := packed.bipedal3.Bipedal3
 
 /-- Trait declaration: [gf2_algebra::packed::PackedField]
-    Source: 'crates/gf2-algebra/src/packed/mod.rs', lines 40:0-86:1
+    Source: 'crates/gf2-algebra/src/packed/mod.rs'
     Visibility: public -/
 structure packed.PackedField (Self : Type _) (F : Type _)
   (Self_Clause3_Characteristic : Type _) (Self_Clause3_Wide : Type _) where
@@ -157,7 +157,7 @@ structure packed.PackedField (Self : Type _) (F : Type _)
   all_zero : Self → Result Bool
 
 /-- [gf2_algebra::packed::bipedal3::Bipedal3Vec]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 868:0-872:1
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 structure packed.bipedal3.Bipedal3Vec where
   mag : alloc.vec.Vec Std.U64
@@ -165,12 +165,12 @@ structure packed.bipedal3.Bipedal3Vec where
   len_lanes : Std.Usize
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Vec}::fmt::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 989:17-1001:13 -/
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
 def packed.bipedal3.DebugBipedal3Vec.fmt.closure := packed.bipedal3.Bipedal3Vec
 
 /-- Trait declaration: [gf2_algebra::packed::PackedFieldVec]
-    Source: 'crates/gf2-algebra/src/packed/mod.rs', lines 92:0-144:1
+    Source: 'crates/gf2-algebra/src/packed/mod.rs'
     Visibility: public -/
 structure packed.PackedFieldVec (Self : Type _) (F : Type _) (Self_Element :
   Type _) (Self_Clause3_Characteristic : Type _) (Self_Clause3_Wide : Type _)
@@ -194,14 +194,14 @@ structure packed.PackedFieldVec (Self : Type _) (F : Type _) (Self_Element :
   all_zero : Self → Result Bool
 
 /-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 1143:28-1143:39 -/
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
 def packed.bipedal3.PackedFieldVecBipedal3VecFp3Bipedal3U64U128U64U128.all_zero.closure
   :=
 Unit
 
 /-- [gf2_algebra::packed::bipedal3::Bipedal3Matrix]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 1753:0-1758:1
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'
     Visibility: public -/
 structure packed.bipedal3.Bipedal3Matrix where
   columns : alloc.vec.Vec packed.bipedal3.Bipedal3Vec
@@ -209,33 +209,33 @@ structure packed.bipedal3.Bipedal3Matrix where
   cols : Std.Usize
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 1776:25-1776:59 -/
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def packed.bipedal3.DebugBipedal3Matrix.fmt.closure.closure :=
   packed.bipedal3.Bipedal3Matrix × Std.Usize
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3Matrix}::fmt::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 1774:17-1778:13 -/
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
 def packed.bipedal3.DebugBipedal3Matrix.fmt.closure :=
   packed.bipedal3.Bipedal3Matrix
 
 /-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 1808:57-1808:79 -/
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure :=
   Slice (gf2_core.gfp.Fp 3#u64) × Std.Usize × Std.Usize
 
 /-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 1807:17-1810:13 -/
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def packed.bipedal3.Bipedal3Matrix.from_row_major.closure :=
   Std.Usize × Slice (gf2_core.gfp.Fp 3#u64) × Std.Usize
 
 /-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs', lines 1873:54-1873:80 -/
+    Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def packed.bipedal3.Bipedal3Matrix.row.closure :=
   packed.bipedal3.Bipedal3Matrix × Std.Usize
 
 /-- [gf2_algebra::packed::packed5::Packed5]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 80:0-84:1
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 structure packed.packed5.Packed5 where
   b0 : Std.U64
@@ -243,12 +243,12 @@ structure packed.packed5.Packed5 where
   b2 : Std.U64
 
 /-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5}::fmt::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 121:55-121:79 -/
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
 def packed.packed5.DebugPacked5.fmt.closure := packed.packed5.Packed5
 
 /-- [gf2_algebra::packed::packed5::Packed5Vec]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 315:0-320:1
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 structure packed.packed5.Packed5Vec where
   b0 : alloc.vec.Vec Std.U64
@@ -257,19 +257,19 @@ structure packed.packed5.Packed5Vec where
   len_lanes : Std.Usize
 
 /-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Vec}::fmt::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 381:54-381:77 -/
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
 def packed.packed5.DebugPacked5Vec.fmt.closure := packed.packed5.Packed5Vec
 
 /-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 516:17-519:13 -/
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
 def packed.packed5.PackedFieldVecPacked5VecFp5Packed5U64U128U64U128.all_zero.closure
   :=
 Unit
 
 /-- [gf2_algebra::packed::packed5::Packed5Matrix]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 552:0-557:1
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs'
     Visibility: public -/
 structure packed.packed5.Packed5Matrix where
   columns : alloc.vec.Vec packed.packed5.Packed5Vec
@@ -277,69 +277,69 @@ structure packed.packed5.Packed5Matrix where
   cols : Std.Usize
 
 /-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 573:25-573:59 -/
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 def packed.packed5.DebugPacked5Matrix.fmt.closure.closure :=
   packed.packed5.Packed5Matrix × Std.Usize
 
 /-- [gf2_algebra::packed::packed5::{impl core::fmt::Debug for gf2_algebra::packed::packed5::Packed5Matrix}::fmt::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 571:17-575:13 -/
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
 def packed.packed5.DebugPacked5Matrix.fmt.closure :=
   packed.packed5.Packed5Matrix
 
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 605:57-605:79 -/
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 def packed.packed5.Packed5Matrix.from_row_major.closure.closure :=
   Slice (gf2_core.gfp.Fp 5#u64) × Std.Usize × Std.Usize
 
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 604:17-607:13 -/
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 def packed.packed5.Packed5Matrix.from_row_major.closure :=
   Std.Usize × Slice (gf2_core.gfp.Fp 5#u64) × Std.Usize
 
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 673:51-673:73 -/
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
 def packed.packed5.Packed5Matrix.row.closure := Std.Usize
 
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::transpose::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed5.rs', lines 701:40-701:55 -/
+    Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
 def packed.packed5.Packed5Matrix.transpose.closure :=
   packed.packed5.Packed5Matrix
 
 /-- [gf2_algebra::packed::packed7::Packed7]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 46:0-48:1
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 structure packed.packed7.Packed7 where
   w : Std.U64
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7}::to_array::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 84:29-84:45 -/
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
 def packed.packed7.Packed7.to_array.closure := packed.packed7.Packed7
 
 /-- [gf2_algebra::packed::packed7::Packed7Vec]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 263:0-266:1
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 structure packed.packed7.Packed7Vec where
   words : alloc.vec.Vec Std.U64
   len_lanes : Std.Usize
 
 /-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Vec}::fmt::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 336:17-340:13 -/
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
 def packed.packed7.DebugPacked7Vec.fmt.closure := packed.packed7.Packed7Vec
 
 /-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 421:30-421:41 -/
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
 def packed.packed7.PackedFieldVecPacked7VecFp7Packed7U64U128U64U128.all_zero.closure
   :=
 Unit
 
 /-- [gf2_algebra::packed::packed7::Packed7Matrix]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 429:0-434:1
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs'
     Visibility: public -/
 structure packed.packed7.Packed7Matrix where
   columns : alloc.vec.Vec packed.packed7.Packed7Vec
@@ -347,33 +347,33 @@ structure packed.packed7.Packed7Matrix where
   cols : Std.Usize
 
 /-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 451:25-451:59 -/
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 def packed.packed7.DebugPacked7Matrix.fmt.closure.closure :=
   packed.packed7.Packed7Matrix × Std.Usize
 
 /-- [gf2_algebra::packed::packed7::{impl core::fmt::Debug for gf2_algebra::packed::packed7::Packed7Matrix}::fmt::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 449:17-453:13 -/
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
 def packed.packed7.DebugPacked7Matrix.fmt.closure :=
   packed.packed7.Packed7Matrix
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 483:57-483:79 -/
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 def packed.packed7.Packed7Matrix.from_row_major.closure.closure :=
   Slice (gf2_core.gfp.Fp 7#u64) × Std.Usize × Std.Usize
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 482:17-485:13 -/
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 def packed.packed7.Packed7Matrix.from_row_major.closure :=
   Std.Usize × Slice (gf2_core.gfp.Fp 7#u64) × Std.Usize
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 565:51-565:73 -/
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
 def packed.packed7.Packed7Matrix.row.closure := Std.Usize
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::transpose::{closure}]
-    Source: 'crates/gf2-algebra/src/packed/packed7.rs', lines 578:40-578:55 -/
+    Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
 def packed.packed7.Packed7Matrix.transpose.closure :=
   packed.packed7.Packed7Matrix

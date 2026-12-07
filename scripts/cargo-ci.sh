@@ -280,6 +280,7 @@ run_step reference-check-no-tracker env JIT_DATA_DIR="$RUN_ROOT/no-tracker" pyth
 run_step ci-status-syntax sh -n scripts/ci-status.sh
 run_step tracked-budget-self-test python3 -B scripts/check-tracked-budget.py --self-test
 run_step kani-args-self-test python3 -B scripts/kani-args.test.py
+run_step lean-scripts-self-tests python3 -B -m unittest discover -s scripts/tests -p 'test_*.py'
 run_step tracked-budget python3 -B scripts/check-tracked-budget.py
 run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-test.py
 run_step review-parallel-self-test bash contrib/gates/tests/ai-review-parallel-test.sh
