@@ -42,7 +42,8 @@ pub struct FpMediumF64Fns {
     pub batch_gemm_fn: FpMediumF64GemmFn,
     /// Matrix-vector product `matvec_fn(rows, x, p, out)`: writes
     /// `out[i] = (∑_t rows[i*k + t] · x_t) mod p` in `[0, p)` for an odd
-    /// modulus `p ≥ 3`, with `m = out.len()` and `k = rows.len() / m`. Every
+    /// modulus `p ≥ 3`, with `m = out.len()` and `k = rows.len() / m`
+    /// (`k = 0` when `m = 0`). Every
     /// entry of the row-major `rows` is an integer of magnitude at most
     /// `h = (p - 1) / 2`. `x` is one plane, `x.len() == k` and `x_t = x[t]`
     /// with `|x_t| ≤ h`, for `p < 2^26`; or two signed digit planes,
@@ -54,9 +55,10 @@ pub struct FpMediumF64Fns {
     ///
     /// # Panics
     ///
-    /// Panics unless `p` is odd and at least 3, `rows.len()` is a multiple of
-    /// a nonzero `m`, `x` holds one or two planes of `k`, and a one-plane `x`
-    /// has `p < 2^26`.
+    /// Panics with `exact_matvec: rows shape` unless `rows.len() == m * k`,
+    /// with `exact_matvec: x shape` unless `x.len()` is `k` or `2k`, and
+    /// unless `p` is odd and at least 3 and a one-plane `x` with `k > 0` has
+    /// `p < 2^26`.
     pub matvec_fn: fn(&[i32], &[f64], u32, &mut [u32]),
 }
 
@@ -110,10 +112,15 @@ fn batch_gemm_safe(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn matvec_safe(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
+    use crate::entry_check::{assert_planes, assert_shape};
+    let m = out.len();
+    let k = rows.len().checked_div(m).unwrap_or(0);
+    assert_shape("exact_matvec", "rows", rows.len(), m, k);
+    let planes = assert_planes("exact_matvec", "x", x.len(), 1, k, 1..=2);
     // SAFETY: `detect_x86` only returns this pointer when AVX2 and FMA3 are
-    // available at runtime. The kernel derives `k` from `rows` and checks
-    // the plane count of `x` against it before any read.
-    unsafe { crate::x86::fp_medium_f64::exact_matvec(rows, x, p, out) }
+    // available at runtime, and the checks above give `rows.len() == m * k`
+    // and `x.len() == planes * k`.
+    unsafe { crate::x86::fp_medium_f64::exact_matvec(rows, x, k, planes, p, out) }
 }
 
 /// Register tiles for exact signed products on four-lane binary64 vectors.
@@ -435,6 +442,10 @@ mod tests {
                         0, 1, 7, 8, 9, 55, 56, 57, 63, 64, 65, 113, 121, 511, 512, 513, 1020, 1024,
                         1025,
                     ] {
+                        if m == 0 && k > 0 {
+                            // With no rows, `k` reads as 0.
+                            continue;
+                        }
                         for name in ["extreme", "alternating", "random"] {
                             let rows: Vec<i32> =
                                 (0..m * k).map(|i| fill(name, i).0 as i32).collect();
@@ -478,8 +489,28 @@ mod tests {
         let mut out = [0];
         (fns.matvec_fn)(&[1], &[1.0, 0.0], (1 << 26) + 1, &mut out);
         assert_eq!(out, [1]);
-        let result = std::panic::catch_unwind(|| (fns.matvec_fn)(&[1], &[1.0; 3], 7, &mut [0]));
-        assert!(result.is_err(), "three planes");
+        let message = |rows: &[i32], x: &[f64], out: &mut [u32]| {
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (fns.matvec_fn)(rows, x, 7, out)
+            }))
+            .expect_err("rejected shape");
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default()
+        };
+        // k = 2: lengths 2 and 4 are one and two planes; 1, 3 and 6 are not.
+        for len in [1, 3, 6] {
+            assert_eq!(
+                message(&[1, 1], &vec![1.0; len], &mut [0]),
+                "exact_matvec: x shape"
+            );
+        }
+        assert_eq!(
+            message(&[1, 1, 1], &[1.0], &mut [0, 0]),
+            "exact_matvec: rows shape"
+        );
+        assert_eq!(message(&[], &[1.0], &mut []), "exact_matvec: x shape");
     }
 
     #[test]

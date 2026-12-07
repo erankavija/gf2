@@ -520,10 +520,10 @@ const MV_DIGIT_BITS: u32 = 16;
 
 /// Exact matrix-vector product `out[i] = (∑_t rows[i*k + t] · x_t) mod p`
 /// over centred residues `rows` of magnitude at most `h = (p - 1) / 2`,
-/// with `m = out.len()` and `k = rows.len() / m`.
+/// with `m = out.len()`.
 ///
-/// `x` holds one plane (`x.len() == k`, `x_t = x[t]`, `|x_t| ≤ h`,
-/// `p < 2^26`) or two signed 16-bit digit planes (`x.len() == 2k`,
+/// `x` holds one plane (`planes == 1`, `x_t = x[t]`, `|x_t| ≤ h`,
+/// `p < 2^26`) or two signed 16-bit digit planes (`planes == 2`,
 /// `x_t = x[t] + 2^16 x[k + t]`, each digit of magnitude at most `2^15`).
 /// Each lane gains at most `h · x_max` per step and leaves a reduction below
 /// `p`, so lanes reduce after every `(2^53 - p) / (h · x_max)` steps. The
@@ -532,35 +532,37 @@ const MV_DIGIT_BITS: u32 = 16;
 ///
 /// # Safety
 ///
-/// Caller must ensure AVX2 and FMA3 are both available at runtime. A value
-/// outside its stated magnitude gives an unspecified residue.
+/// Caller must ensure AVX2 and FMA3 are both available at runtime,
+/// `rows.len() == m * k`, `planes` is 1 or 2 and `x.len() == planes * k`.
+/// A value outside its stated magnitude gives an unspecified residue.
 ///
 /// # Panics
 ///
-/// Panics unless `p` is odd and at least 3, `rows.len()` is a multiple of
-/// a nonzero `m`, `x` holds one or two planes of `k`, and a one-plane `x`
-/// has `p < 2^26`.
+/// Panics unless `p` is odd and at least 3 and, for `k > 0`, one plane has
+/// `p < 2^26`.
 #[target_feature(enable = "avx2,fma")]
-pub unsafe fn exact_matvec(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
+pub unsafe fn exact_matvec(
+    rows: &[i32],
+    x: &[f64],
+    k: usize,
+    planes: usize,
+    p: u32,
+    out: &mut [u32],
+) {
     assert!(p % 2 == 1 && p >= 3, "exact_matvec: modulus");
+    debug_assert_eq!(rows.len(), out.len() * k);
+    debug_assert_eq!(x.len(), planes * k);
     let m = out.len();
-    if m == 0 {
-        return;
-    }
-    assert!(rows.len().is_multiple_of(m), "exact_matvec: rows shape");
-    let k = rows.len() / m;
     if k == 0 {
-        assert!(x.is_empty(), "exact_matvec: x planes");
         out.fill(0);
         return;
     }
     let h = u64::from(p - 1) / 2;
-    let (planes, x_max) = if x.len() == k {
+    let x_max = if planes == 1 {
         assert!(p < 1 << 26, "exact_matvec: one plane needs p < 2^26");
-        (1, h)
+        h
     } else {
-        assert_eq!(x.len(), 2 * k, "exact_matvec: x planes");
-        (2, 1 << (MV_DIGIT_BITS - 1))
+        1 << (MV_DIGIT_BITS - 1)
     };
     let depth = usize::try_from(((1u64 << f64::MANTISSA_DIGITS) - u64::from(p)) / (h * x_max))
         .unwrap_or(usize::MAX);

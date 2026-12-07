@@ -82,13 +82,34 @@ pub(crate) fn checked_cells(kernel: &str, operand: &str, rows: usize, cols: usiz
 /// Panics unless `length == rows * cols`, without overflow.
 #[inline]
 pub(crate) fn assert_shape(kernel: &str, operand: &str, length: usize, rows: usize, cols: usize) {
+    assert_planes(kernel, operand, length, rows, cols, 1..=1);
+}
+
+/// Returns the least plane count `d` in `planes` with
+/// `length == d * rows * cols`, without overflow; panics as
+/// [`assert_shape`] when there is none.
+#[inline]
+pub(crate) fn assert_planes(
+    kernel: &str,
+    operand: &str,
+    length: usize,
+    rows: usize,
+    cols: usize,
+    planes: std::ops::RangeInclusive<usize>,
+) -> usize {
     let cells = checked_cells(kernel, operand, rows, cols);
-    assert!(length == cells, "{kernel}: {operand} shape");
+    let fit = planes
+        .into_iter()
+        .find(|&d| cells.checked_mul(d) == Some(length));
+    let Some(d) = fit else {
+        panic!("{kernel}: {operand} shape");
+    };
+    d
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{assert_shape, checked_cells};
+    use super::{assert_planes, assert_shape, checked_cells};
 
     #[test]
     #[should_panic(expected = "kernel: shape of out overflows usize")]
@@ -112,5 +133,18 @@ mod tests {
     #[should_panic(expected = "kernel: out shape")]
     fn shape_rejects_another_length() {
         assert_shape("kernel", "out", 11, 3, 4);
+    }
+
+    #[test]
+    fn planes_return_the_least_fitting_count() {
+        assert_eq!(assert_planes("kernel", "x", 12, 1, 12, 1..=2), 1);
+        assert_eq!(assert_planes("kernel", "x", 24, 1, 12, 1..=2), 2);
+        assert_eq!(assert_planes("kernel", "x", 0, 1, 0, 1..=2), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "kernel: x shape")]
+    fn planes_reject_a_length_outside_the_range() {
+        assert_planes("kernel", "x", 36, 1, 12, 1..=2);
     }
 }

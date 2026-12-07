@@ -2612,6 +2612,10 @@ impl<const P: u64> PackedFpMatrix<P> {
             PackedFpMatrix::Word { data, m, k, fns } => {
                 debug_assert_eq!(x.len(), *k);
                 debug_assert_eq!(out.len(), *m);
+                // The kernel reads `k` from `data.len() / m`.
+                if *m == 0 {
+                    return;
+                }
                 let centred = x.iter().map(|v| fp_word_centred::<P>(v.value()));
                 let x: Vec<f64> = if fp_word_one_plane::<P>() {
                     centred.map(f64::from).collect()
