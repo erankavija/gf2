@@ -367,9 +367,10 @@ mod matvec_transpose_tests {
 
     #[test]
     fn test_matvec_transpose_into_matches_bit_serial_at_word_boundaries() {
-        // 511..513 columns move the output join across a 512-bit chunk.
+        // Columns past 65 give rows of three, four, five and eight or nine
+        // words.
         let sizes = [0usize, 1, 63, 64, 65];
-        let col_sizes = [0usize, 1, 63, 64, 65, 511, 512, 513];
+        let col_sizes = [0usize, 1, 63, 64, 65, 129, 256, 257, 511, 512, 513];
         for &rows in &sizes {
             for &cols in &col_sizes {
                 for m_pattern in 0..5u64 {
@@ -521,7 +522,7 @@ mod property_tests {
         #[test]
         fn matvec_transpose_into_matches_bit_serial_random(
             rows in prop::sample::select(vec![0usize, 1, 63, 64, 65, 130]),
-            cols in prop::sample::select(vec![0usize, 1, 63, 64, 65, 511, 512, 513]),
+            cols in prop::sample::select(vec![0usize, 1, 63, 64, 65, 129, 256, 257, 511, 512, 513]),
             seed in any::<u64>()
         ) {
             let mut rng = StdRng::seed_from_u64(seed);

@@ -1311,8 +1311,7 @@ impl BitMatrix {
     ///
     /// # Complexity
     ///
-    /// O(⌈stride_words/8⌉ × rows/64 + weight(x) × stride_words) word
-    /// operations, as for [`Self::matvec_transpose_into`].
+    /// O(rows/64 + weight(x) × stride_words) word operations.
     pub fn matvec_transpose(&self, x: &crate::BitVec) -> crate::BitVec {
         let mut y = crate::BitVec::zeros(self.cols);
         self.matvec_transpose_into(x, &mut y);
@@ -1329,32 +1328,65 @@ impl BitMatrix {
     ///
     /// # Complexity
     ///
-    /// O(⌈stride_words/8⌉ × rows/64 + weight(x) × stride_words) word
-    /// operations: per 512 output bits, one scan of `x` and one packed write.
+    /// O(rows/64 + weight(x) × stride_words) word operations: one scan of
+    /// `x` and one row XOR per set bit.
     pub fn matvec_transpose_into(&self, x: &crate::BitVec, y: &mut crate::BitVec) {
         assert_eq!(x.len(), self.rows, "input BitVec length must equal rows");
         assert_eq!(y.len(), self.cols, "output BitVec length must equal cols");
 
-        // One 64-byte cache line of each selected row per pass over `x`.
-        const CHUNK_WORDS: usize = 8;
         let stride = self.stride_words;
-        for first in (0..stride).step_by(CHUNK_WORDS) {
-            let width = CHUNK_WORDS.min(stride - first);
-            let mut acc = [0u64; CHUNK_WORDS];
-            for (block, &selected) in x.words().iter().enumerate() {
-                let mut bits = selected;
-                while bits != 0 {
-                    let row = 64 * block + bits.trailing_zeros() as usize;
-                    let start = row * stride + first;
-                    for (a, &w) in acc.iter_mut().zip(&self.data[start..start + width]) {
-                        *a ^= w;
+        let out = y.words_mut();
+        // Rows carry zero tail padding, so `y` keeps its own.
+        out.fill(0);
+        // Rows of one to four words accumulate in registers, which every
+        // supported target holds alongside the loop state. Wider rows XOR
+        // into `out`; their independent words overlap the store-to-load
+        // latency of each word's chain.
+        match stride {
+            1 => self.xor_selected_rows_fixed::<1>(x.words(), out),
+            2 => self.xor_selected_rows_fixed::<2>(x.words(), out),
+            3 => self.xor_selected_rows_fixed::<3>(x.words(), out),
+            4 => self.xor_selected_rows_fixed::<4>(x.words(), out),
+            _ => {
+                for start in Self::selected_row_starts(x.words(), stride) {
+                    for (o, &w) in out.iter_mut().zip(&self.data[start..start + stride]) {
+                        *o ^= w;
                     }
-                    bits &= bits - 1;
                 }
             }
-            let offset = 64 * first;
-            y.write_bits(offset, &acc, (self.cols - offset).min(64 * CHUNK_WORDS));
         }
+    }
+
+    /// [`Self::matvec_transpose_into`] for rows of `W` words, accumulated in
+    /// registers.
+    #[inline]
+    fn xor_selected_rows_fixed<const W: usize>(&self, x_words: &[u64], out: &mut [u64]) {
+        let mut acc = [0u64; W];
+        for start in Self::selected_row_starts(x_words, W) {
+            let row: &[u64; W] = self.data[start..start + W].try_into().unwrap();
+            for (a, &w) in acc.iter_mut().zip(row) {
+                *a ^= w;
+            }
+        }
+        out.copy_from_slice(&acc);
+    }
+
+    /// Word offsets of the rows selected by the set bits of `x_words`.
+    #[inline]
+    fn selected_row_starts(x_words: &[u64], stride: usize) -> impl Iterator<Item = usize> + '_ {
+        x_words
+            .iter()
+            .enumerate()
+            .flat_map(move |(block, &selected)| {
+                let mut bits = selected;
+                core::iter::from_fn(move || {
+                    (bits != 0).then(|| {
+                        let row = 64 * block + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        row * stride
+                    })
+                })
+            })
     }
 }
 
