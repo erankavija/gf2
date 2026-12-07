@@ -1,4 +1,4 @@
-//! `BitVec` logical operators `^=`, `&=` and `|=` and their named forms
+//! `BitVec` logical operators `^=`, `&=`, `|=` and `!` and their named forms
 //! against a bit-serial reference at word-boundary lengths.
 
 use gf2_core::BitVec;
@@ -70,6 +70,31 @@ fn or_assign_matches_bitwise_reference() {
         let mut named = reference.clone();
         named.or_into(&b);
         assert_eq!(named, a);
+    }
+}
+
+#[test]
+fn not_complements_and_keeps_tail_zero() {
+    for len in LENGTHS {
+        let (a, _) = operands(len);
+        let reference = a.clone();
+        let mut v = a;
+        v = !v;
+        assert_bits(&v, len, |i| !reference.get(i));
+        let mut named = reference.clone();
+        named.not_into();
+        assert_eq!(named, v);
+        v = !v;
+        assert_eq!(v, reference);
+    }
+}
+
+#[test]
+fn not_of_zeros_is_ones() {
+    for len in LENGTHS {
+        let v = !BitVec::zeros(len);
+        assert_eq!(v, BitVec::ones(len));
+        assert_bits(&v, len, |_| true);
     }
 }
 
