@@ -1,8 +1,9 @@
 # GF(2) elimination schedule sweep
 
-`elimination-schedule` times square RREF and inversion of one seeded matrix per
-order, at orders 64 to 4096, under the default schedule and under every
-`TableSchedule` width from 1 to 10 with a range of table counts per stripe.
+`elimination-schedule` times square RREF with left-to-right and right-to-left
+pivots and inversion of one seeded matrix per order, at orders 64 to 4096,
+under the default schedule and under every `TableSchedule` width from 1 to 10
+with a range of table counts per stripe.
 For each width the budgets are the smallest that give each distinct table count
 up to the largest whose tables fit the per-core share of L3; to keep a full run
 near 20 minutes only the counts that are powers of two or the largest fitting

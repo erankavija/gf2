@@ -1,5 +1,6 @@
-//! GF(2) elimination table-schedule sweep for @/issue/6b6e0658: square RREF and
-//! inversion at every table width and every distinct count of tables per stripe.
+//! GF(2) elimination table-schedule sweep for @/issue/6b6e0658: square RREF with
+//! left-to-right and right-to-left pivots and inversion at every table width and
+//! every distinct count of tables per stripe.
 
 #![forbid(unsafe_code)]
 
@@ -33,6 +34,8 @@ const SEED: u64 = 0x6b6e_0658;
 enum Shape {
     Rref,
     Invert,
+    /// `rref` with right-to-left pivots; last, so the other inputs keep their seeds.
+    RrefRight,
 }
 
 /// An explicit schedule; `None` in its place is the default `rref` or `invert`.
@@ -84,7 +87,7 @@ enum Event {
 /// budget, and stripes stop growing at the matrix's order.
 fn arms(shape: Shape, order: usize, caches: [usize; 3]) -> Vec<Option<Schedule>> {
     let row_bytes = match shape {
-        Shape::Rref => order / 8,
+        Shape::Rref | Shape::RrefRight => order / 8,
         Shape::Invert => order / 4,
     };
     let mut arms = vec![None];
@@ -149,7 +152,7 @@ fn input(shape: Shape, order: usize) -> BitMatrix {
             }
             matrix
         })
-        .find(|matrix| shape == Shape::Rref || rref(matrix, false).rank == order)
+        .find(|matrix| shape != Shape::Invert || rref(matrix, false).rank == order)
         .expect("a random square matrix is invertible with probability above 1/4")
 }
 
@@ -159,6 +162,8 @@ fn call(shape: Shape, matrix: &BitMatrix, schedule: Option<Schedule>) {
     match (shape, schedule) {
         (Shape::Rref, None) => drop(black_box(rref(matrix, false))),
         (Shape::Rref, Some(s)) => drop(black_box(rref_with_schedule(matrix, false, table(s)))),
+        (Shape::RrefRight, None) => drop(black_box(rref(matrix, true))),
+        (Shape::RrefRight, Some(s)) => drop(black_box(rref_with_schedule(matrix, true, table(s)))),
         (Shape::Invert, None) => drop(black_box(invert(matrix))),
         (Shape::Invert, Some(s)) => drop(black_box(invert_with_schedule(matrix, table(s)))),
     }
@@ -211,7 +216,7 @@ fn parse_args() -> io::Result<(PathBuf, bool)> {
 
 fn default_schedule(shape: Shape, order: usize) -> String {
     let cols = match shape {
-        Shape::Rref => order,
+        Shape::Rref | Shape::RrefRight => order,
         Shape::Invert if invert_route(order) == InvertRoute::Scalar => return "scalar".into(),
         Shape::Invert => 2 * order,
     };
@@ -277,7 +282,7 @@ fn summary(record: &RunRecord, configuration: &Configuration, rounds: &[Event]) 
         configuration.target_ns / 1_000_000,
         identity.seed,
     );
-    for shape in [Shape::Rref, Shape::Invert] {
+    for shape in [Shape::Rref, Shape::RrefRight, Shape::Invert] {
         out += &format!(
             "\n## {shape:?}\n\n| Order | Default schedule | Default | Best | Best arm | Default/best |\n|---:|---|---:|---:|---|---:|\n"
         );
@@ -389,7 +394,7 @@ fn run() -> io::Result<()> {
         })
         .collect();
     for order in ORDERS {
-        for shape in [Shape::Rref, Shape::Invert] {
+        for shape in [Shape::Rref, Shape::RrefRight, Shape::Invert] {
             if (1..=rounds).all(|round| done.contains(&(shape, order, round))) {
                 continue;
             }
