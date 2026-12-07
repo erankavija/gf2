@@ -2823,6 +2823,14 @@ impl<B: FiniteField> CoefficientPanels<B> {
                     .collect()
             })
             .collect();
+        // Packing each alpha once and each column once per call replaces
+        // the fresh scratch `dot_product_slices` fills for every product.
+        let mut alpha_packed: Vec<Vec<u16>> = vec![Vec::new(); d];
+        let packed = alpha
+            .iter()
+            .zip(&mut alpha_packed)
+            .all(|(a, p)| B::try_pack_fp_medium_u16(a, p).is_some());
+        let mut column_u16 = Vec::new();
         let mut convolution = vec![base_zero.clone(); 2 * d - 1];
         let mut product = base_zero.clone();
         for (k, slot) in out[..terms].iter_mut().enumerate() {
@@ -2830,12 +2838,16 @@ impl<B: FiniteField> CoefficientPanels<B> {
                 sum.clone_from(&base_zero);
             }
             for (s, column) in by_degree[k].iter().enumerate() {
+                let column = &column[..terms - k];
+                let column_packed =
+                    packed && B::try_pack_fp_medium_u16(column, &mut column_u16).is_some();
                 for (u, alpha_u) in alpha.iter().enumerate() {
-                    convolution[s + u] += &crate::field::vec::dot_product_slices(
-                        &alpha_u[k..],
-                        &column[..terms - k],
-                        &base_zero,
-                    );
+                    let dot = column_packed
+                        .then(|| B::try_fp_simd_dot_packed_u16(&alpha_packed[u][k..], &column_u16))
+                        .flatten();
+                    convolution[s + u] += &dot.unwrap_or_else(|| {
+                        crate::field::vec::dot_product_slices(&alpha_u[k..], column, &base_zero)
+                    });
                 }
             }
             fold_convolution(&mut convolution, 1, neg_modulus, &mut product);

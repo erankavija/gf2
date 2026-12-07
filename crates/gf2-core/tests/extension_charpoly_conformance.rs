@@ -346,6 +346,14 @@ impl ConstQuotientConfig<2> for Gf49 {
     const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(6)];
 }
 
+/// $x^2 + 17$ over $\mathbb{F}_{65521}$, the comparison grid's
+/// presentation; its base takes the packed medium-prime dot product.
+struct Gf65521Sq;
+impl ConstQuotientConfig<2> for Gf65521Sq {
+    type BaseField = Fp<65521>;
+    const MODULUS: [Fp<65521>; 2] = [Fp::new(17), Fp::new(0)];
+}
+
 /// $x^2 + x + 2$ over $\mathbb{F}_{p_{62}}$, the comparison grid's
 /// presentation.
 struct P62Sq;
@@ -413,6 +421,12 @@ fn const_quotient_grid_fields_match_generic() {
     conformance(
         ConstQuotient::<2, Gf49>::zero(),
         const_quotient(coordinate::<7>),
+        &ORDERS,
+        true,
+    );
+    conformance(
+        ConstQuotient::<2, Gf65521Sq>::zero(),
+        const_quotient(coordinate::<65521>),
         &ORDERS,
         true,
     );
