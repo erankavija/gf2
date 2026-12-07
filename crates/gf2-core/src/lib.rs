@@ -238,7 +238,7 @@ pub(crate) mod simd {
 
     /// Returns the exact AVX2 + FMA3 binary64 kernels, the medium-prime
     /// `Fp<P>` f64-cascade GEMM for `P ∈ (251, 65535]` and the matvec below
-    /// `2^26`, if any.
+    /// `2^32`, if any.
     ///
     /// Returns `None` on hosts without AVX2 + FMA3.
     #[inline]

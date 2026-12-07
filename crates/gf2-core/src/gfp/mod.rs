@@ -767,7 +767,7 @@ impl<const P: u64> FiniteField for Fp<P> {
 
     /// Pre-packs an `m × k` matrix into the AVX2 Montgomery-storage byte
     /// (`P ≤ 251`), storage-`u16` (`252 ≤ P < 65536`) or centred storage-`i32`
-    /// (`65536 ≤ P < 2^26`, exact binary64 FMA) layout used by the matvec
+    /// (`65536 ≤ P < 2^32`, exact binary64 FMA) layout used by the matvec
     /// kernel. Returns `None` when the field is out of range or the SIMD path
     /// is unavailable. The iterative drivers in
     /// [`crate::field::charpoly`] (`cyclic_decomposition`,

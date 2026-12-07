@@ -1585,11 +1585,19 @@ const fn fp_medium_eligible<const P: u64>() -> bool {
     P >= 252 && P < 65536
 }
 
-/// Primes above the u16 lanes whose products `p² < 2^52` are exact in
-/// binary64: the packed matvec's exact f64 route.
+/// Primes above the u16 lanes whose centred residues fit `i32`: the packed
+/// matvec's exact f64 route.
 #[cfg(feature = "simd")]
 const fn fp_word_eligible<const P: u64>() -> bool {
-    P >= 65536 && P < 1 << ((f64::MANTISSA_DIGITS - 1) / 2)
+    P >= 65536 && P < 1 << 32
+}
+
+/// Whether `x` enters the exact f64 matvec as one plane: products of two
+/// centred residues, below `p²/4`, accumulate exactly in binary64 when
+/// `p² < 2^52`. Larger primes split `x` into two signed 16-bit digits.
+#[cfg(feature = "simd")]
+const fn fp_word_one_plane<const P: u64>() -> bool {
+    P < 1 << ((f64::MANTISSA_DIGITS - 1) / 2)
 }
 
 /// The residue `s` of `[0, P)` as the centred integer in `[-(P-1)/2, (P-1)/2]`.
@@ -2436,7 +2444,7 @@ impl MediumBlockProduct {
 
 /// Internal cache that holds a pre-packed copy of an `m × k` `Fp<P>`
 /// matrix in the storage-domain byte (`P ≤ 251`), `u16`
-/// (`252 ≤ P < 65536`) or centred `i32` (`65536 ≤ P < 2^26`) layout used by
+/// (`252 ≤ P < 65536`) or centred `i32` (`65536 ≤ P < 2^32`) layout used by
 /// the AVX2 kernels.
 #[cfg(feature = "simd")]
 pub(crate) enum PackedFpMatrix<const P: u64> {
@@ -2604,10 +2612,20 @@ impl<const P: u64> PackedFpMatrix<P> {
             PackedFpMatrix::Word { data, m, k, fns } => {
                 debug_assert_eq!(x.len(), *k);
                 debug_assert_eq!(out.len(), *m);
-                let x: Vec<f64> = x
-                    .iter()
-                    .map(|v| f64::from(fp_word_centred::<P>(v.value())))
-                    .collect();
+                let centred = x.iter().map(|v| fp_word_centred::<P>(v.value()));
+                let x: Vec<f64> = if fp_word_one_plane::<P>() {
+                    centred.map(f64::from).collect()
+                } else {
+                    // c = low + 2^16 high with |low|, |high| ≤ 2^15.
+                    let digits: Vec<(i64, i64)> = centred
+                        .map(|c| {
+                            let low = i64::from(c as i16);
+                            (low, (i64::from(c) - low) >> 16)
+                        })
+                        .collect();
+                    let lows = digits.iter().map(|d| d.0 as f64);
+                    lows.chain(digits.iter().map(|d| d.1 as f64)).collect()
+                };
                 let mut sums = vec![0u32; *m];
                 (fns.matvec_fn)(data, &x, P as u32, &mut sums);
                 for (result, &sum) in out.iter_mut().zip(&sums) {
@@ -3806,7 +3824,7 @@ mod tests {
                     .collect();
                 let matrix = FieldMatrix::from_raw_parts(m, k, a);
                 let packed = Fp::<P>::try_prepack_matvec(matrix.as_data_slice(), m, k);
-                if P >= 1 << 16 && P < 1 << 26 {
+                if P >= 1 << 16 && P < 1 << 32 {
                     assert_eq!(
                         packed.is_some(),
                         crate::simd::maybe_fp_medium_f64().is_some(),
@@ -3898,6 +3916,8 @@ mod tests {
         check_prepack_matvec::<65537>(BOUNDARY_LENS);
         check_prepack_matvec::<1_000_003>(BOUNDARY_LENS);
         check_prepack_matvec::<67_108_859>(BOUNDARY_LENS);
+        check_prepack_matvec::<2_147_483_647>(BOUNDARY_LENS);
+        check_prepack_matvec::<4_294_967_291>(BOUNDARY_LENS);
     }
 
     #[cfg(feature = "simd")]

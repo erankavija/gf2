@@ -677,16 +677,38 @@ fn medium_prime_dot_and_prepacked_matvec_match_schoolbook_across_u64_chunks() {
     medium_prime_dot_and_matvec_chunk_boundaries::<65_521>();
 }
 
-/// Word primes reduce their f64 lanes after every `(2^53 - p) / h²` steps of
-/// eight columns, `h = (p - 1) / 2`: seven at `2^26 - 5`, past every order
-/// here at `2^16 + 1`. Packed storage `(p + 1) / 2` and canonical `x`
-/// coordinate `(p + 1) / 2` both centre to `-h`, the largest lane growth.
+/// Word primes reduce their f64 lanes after a depth set by `h = (p - 1) / 2`:
+/// every seven steps of eight columns at `2^26 - 5` (one plane of `x`), 255
+/// steps of four at `2^31 - 1` and 127 at `2^32 - 5` (two digit planes), past
+/// every order here at `2^16 + 1`. Packed storage `(p + 1) / 2` and canonical
+/// `x` coordinate `(p + 1) / 2` both centre to `-h`. `montgomery` names the
+/// storage form, which sets the entry whose storage is `(p + 1) / 2`.
 #[cfg(feature = "simd")]
-fn word_prime_prepacked_matvec_depth_boundaries<const P: u64>() {
+fn word_prime_prepacked_matvec_depth_boundaries<const P: u64>(montgomery: bool) {
     let radix = Fp::<P>::new(((1u128 << 64) % u128::from(P)) as u64);
     let centred_minimum = Fp::<P>::new(P.div_ceil(2));
-    let entry = centred_minimum * radix.inv().unwrap();
-    for k in [0, 1, 55, 56, 57, 63, 64, 65, 112, 113, 4096 + 1] {
+    let entry = if montgomery {
+        centred_minimum * radix.inv().unwrap()
+    } else {
+        centred_minimum
+    };
+    for k in [
+        0,
+        1,
+        55,
+        56,
+        57,
+        63,
+        64,
+        65,
+        112,
+        113,
+        508,
+        509,
+        1020,
+        1021,
+        4096 + 1,
+    ] {
         for m in [1, 4, 5] {
             let rows = vec![entry; m * k];
             let x = vec![centred_minimum; k];
@@ -706,9 +728,11 @@ fn word_prime_prepacked_matvec_depth_boundaries<const P: u64>() {
 #[cfg(feature = "simd")]
 #[test]
 fn word_prime_prepacked_matvec_matches_schoolbook_across_reduction_depths() {
-    word_prime_prepacked_matvec_depth_boundaries::<65_537>();
-    word_prime_prepacked_matvec_depth_boundaries::<1_000_003>();
-    word_prime_prepacked_matvec_depth_boundaries::<67_108_859>();
+    word_prime_prepacked_matvec_depth_boundaries::<65_537>(true);
+    word_prime_prepacked_matvec_depth_boundaries::<1_000_003>(true);
+    word_prime_prepacked_matvec_depth_boundaries::<67_108_859>(true);
+    word_prime_prepacked_matvec_depth_boundaries::<2_147_483_647>(false);
+    word_prime_prepacked_matvec_depth_boundaries::<4_294_967_291>(true);
 }
 
 struct Fp251NegOne;

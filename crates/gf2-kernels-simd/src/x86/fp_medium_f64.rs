@@ -515,19 +515,20 @@ unsafe fn store_and_reduce_tile<const M_EFF: usize>(
 
 /// Rows per register block of [`exact_matvec`].
 const MV_ROWS: usize = 4;
-/// Four-lane vectors per row and step of [`exact_matvec`]: two keep eight
-/// independent FMA chains in a four-row block.
-const MV_VECS: usize = 2;
-/// Columns per step of [`exact_matvec`].
-const MV_STEP: usize = 4 * MV_VECS;
+/// Signed digit width of a two-plane `x` in [`exact_matvec`].
+const MV_DIGIT_BITS: u32 = 16;
 
-/// Exact matrix-vector product `out[i] = (∑_t rows[i*k + t] · x[t]) mod p`,
-/// with `k = x.len()` and `m = out.len()`, over centred residues of
-/// magnitude at most `h = (p - 1) / 2`.
+/// Exact matrix-vector product `out[i] = (∑_t rows[i*k + t] · x_t) mod p`
+/// over centred residues `rows` of magnitude at most `h = (p - 1) / 2`,
+/// with `m = out.len()` and `k = rows.len() / m`.
 ///
-/// Each lane gains at most `h²` per step and leaves a reduction below `p`,
-/// so lanes reduce after every `(2^53 - p) / h²` steps. The scalar tail
-/// columns and the final lane sum run in `i64`.
+/// `x` holds one plane (`x.len() == k`, `x_t = x[t]`, `|x_t| ≤ h`,
+/// `p < 2^26`) or two signed 16-bit digit planes (`x.len() == 2k`,
+/// `x_t = x[t] + 2^16 x[k + t]`, each digit of magnitude at most `2^15`).
+/// Each lane gains at most `h · x_max` per step and leaves a reduction below
+/// `p`, so lanes reduce after every `(2^53 - p) / (h · x_max)` steps. The
+/// scalar tail columns, the lane sums and the digit recombination run in
+/// `i64`.
 ///
 /// # Safety
 ///
@@ -536,86 +537,125 @@ const MV_STEP: usize = 4 * MV_VECS;
 ///
 /// # Panics
 ///
-/// Panics unless `rows.len() == m * k` and `p` is odd in `3..2^26`.
+/// Panics unless `p` is odd and at least 3, `rows.len()` is a multiple of
+/// a nonzero `m`, `x` holds one or two planes of `k`, and a one-plane `x`
+/// has `p < 2^26`.
 #[target_feature(enable = "avx2,fma")]
 pub unsafe fn exact_matvec(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
-    let (m, k) = (out.len(), x.len());
-    assert!(
-        p % 2 == 1 && (3..1 << 26).contains(&p),
-        "exact_matvec: modulus"
-    );
-    assert_eq!(rows.len(), m * k, "exact_matvec: rows shape");
+    assert!(p % 2 == 1 && p >= 3, "exact_matvec: modulus");
+    let m = out.len();
+    if m == 0 {
+        return;
+    }
+    assert!(rows.len().is_multiple_of(m), "exact_matvec: rows shape");
+    let k = rows.len() / m;
+    if k == 0 {
+        assert!(x.is_empty(), "exact_matvec: x planes");
+        out.fill(0);
+        return;
+    }
     let h = u64::from(p - 1) / 2;
-    let depth = usize::try_from(((1u64 << f64::MANTISSA_DIGITS) - u64::from(p)) / (h * h))
+    let (planes, x_max) = if x.len() == k {
+        assert!(p < 1 << 26, "exact_matvec: one plane needs p < 2^26");
+        (1, h)
+    } else {
+        assert_eq!(x.len(), 2 * k, "exact_matvec: x planes");
+        (2, 1 << (MV_DIGIT_BITS - 1))
+    };
+    let depth = usize::try_from(((1u64 << f64::MANTISSA_DIGITS) - u64::from(p)) / (h * x_max))
         .unwrap_or(usize::MAX);
     let mut r = 0;
-    while r + MV_ROWS <= m {
-        matvec_block::<MV_ROWS>(rows, x, r, depth, p, out);
-        r += MV_ROWS;
-    }
-    while r < m {
-        matvec_block::<1>(rows, x, r, depth, p, out);
-        r += 1;
+    // Eight accumulators per four-row block: two column vectors of one
+    // plane, or one column vector of each of two planes.
+    if planes == 1 {
+        while r + MV_ROWS <= m {
+            matvec_block::<MV_ROWS, 2, 1>(rows, x, k, r, depth, p, out);
+            r += MV_ROWS;
+        }
+        while r < m {
+            matvec_block::<1, 2, 1>(rows, x, k, r, depth, p, out);
+            r += 1;
+        }
+    } else {
+        while r + MV_ROWS <= m {
+            matvec_block::<MV_ROWS, 1, 2>(rows, x, k, r, depth, p, out);
+            r += MV_ROWS;
+        }
+        while r < m {
+            matvec_block::<1, 1, 2>(rows, x, k, r, depth, p, out);
+            r += 1;
+        }
     }
 }
 
-/// Rows `r0..r0 + R` of [`exact_matvec`].
+/// Rows `r0..r0 + R` of [`exact_matvec`], `V` column vectors per step and
+/// `D` planes of `x`.
 ///
 /// # Safety
 ///
-/// AVX2 and FMA are available, `depth >= 1`, `rows` holds `out.len() *
-/// x.len()` entries and `r0 + R <= out.len()`.
+/// AVX2 and FMA are available, `depth >= 1`, `rows` holds `out.len() * k`
+/// entries, `x` holds `D * k`, and `r0 + R <= out.len()`.
 #[inline]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn matvec_block<const R: usize>(
+unsafe fn matvec_block<const R: usize, const V: usize, const D: usize>(
     rows: &[i32],
     x: &[f64],
+    k: usize,
     r0: usize,
     depth: usize,
     p: u32,
     out: &mut [u32],
 ) {
-    let k = x.len();
-    let steps = k / MV_STEP;
+    let step = 4 * V;
+    let steps = k / step;
     let p_f64 = f64::from(p);
     let p_inv_f64 = 1.0 / p_f64;
     let base = rows.as_ptr().add(r0 * k);
     let xp = x.as_ptr();
-    let mut acc = [[_mm256_setzero_pd(); MV_VECS]; R];
+    let mut acc = [[[_mm256_setzero_pd(); V]; D]; R];
     let mut s = 0;
     while s < steps {
         let end = s + depth.min(steps - s);
         for t in s..end {
-            let col = t * MV_STEP;
-            let xv: [__m256d; MV_VECS] =
-                std::array::from_fn(|j| _mm256_loadu_pd(xp.add(col + 4 * j)));
+            let col = t * step;
+            let xv: [[__m256d; V]; D] = std::array::from_fn(|d| {
+                std::array::from_fn(|v| _mm256_loadu_pd(xp.add(d * k + col + 4 * v)))
+            });
             for (i, row) in acc.iter_mut().enumerate() {
                 let rp = base.add(i * k + col);
-                for (j, (v, xj)) in row.iter_mut().zip(xv).enumerate() {
-                    let a = _mm256_cvtepi32_pd(_mm_loadu_si128(rp.add(4 * j).cast()));
-                    *v = _mm256_fmadd_pd(a, xj, *v);
+                for v in 0..V {
+                    let a = _mm256_cvtepi32_pd(_mm_loadu_si128(rp.add(4 * v).cast()));
+                    for (plane, xd) in row.iter_mut().zip(&xv) {
+                        plane[v] = _mm256_fmadd_pd(a, xd[v], plane[v]);
+                    }
                 }
             }
         }
         if end < steps {
-            for v in acc.iter_mut().flatten() {
-                *v = barrett_reduce_pd(*v, p_f64, p_inv_f64);
+            for lane in acc.iter_mut().flatten().flatten() {
+                *lane = barrett_reduce_pd(*lane, p_f64, p_inv_f64);
             }
         }
         s = end;
     }
-    for (i, row) in acc.iter().enumerate() {
-        let mut lanes = [0.0f64; MV_STEP];
-        for (j, v) in row.iter().enumerate() {
-            _mm256_storeu_pd(lanes.as_mut_ptr().add(4 * j), *v);
-        }
-        // Every lane is an integer of magnitude at most 2^53.
-        let mut sum: i64 = lanes.iter().map(|&lane| lane as i64).sum();
+    let p_i64 = i64::from(p);
+    for (i, row_acc) in acc.iter().enumerate() {
         let row = &rows[(r0 + i) * k..(r0 + i + 1) * k];
-        for t in steps * MV_STEP..k {
-            sum += i64::from(row[t]) * x[t] as i64;
+        let mut residue = 0i64;
+        for (d, plane) in row_acc.iter().enumerate().rev() {
+            let mut lanes = [[0.0f64; 4]; V];
+            for (dst, v) in lanes.iter_mut().zip(plane) {
+                _mm256_storeu_pd(dst.as_mut_ptr(), *v);
+            }
+            // Every lane is an integer of magnitude at most 2^53.
+            let mut sum: i64 = lanes.iter().flatten().map(|&lane| lane as i64).sum();
+            let xd = &x[d * k..(d + 1) * k];
+            for t in steps * step..k {
+                sum += i64::from(row[t]) * xd[t] as i64;
+            }
+            residue = ((residue << MV_DIGIT_BITS) + sum.rem_euclid(p_i64)).rem_euclid(p_i64);
         }
-        out[r0 + i] = sum.rem_euclid(i64::from(p)) as u32;
+        out[r0 + i] = residue as u32;
     }
 }
 

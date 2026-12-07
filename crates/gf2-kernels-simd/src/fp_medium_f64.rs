@@ -1,6 +1,6 @@
 //! AVX2 + FMA3 (`_mm256_fmadd_pd`) exact binary64 kernels: the f64-cascade
 //! GEMM for medium `Fp<P>` with `P ∈ (251, 65536)` and the matrix-vector
-//! product for odd moduli below `2^26`. [`detect`] returns the safe
+//! product for odd moduli below `2^32`. [`detect`] returns the safe
 //! function-pointer wrappers in [`FpMediumF64Fns`], or `None` without AVX2 and
 //! FMA3; callers then fall back to the u16-lane [`crate::fp_medium`] panel
 //! kernel or scalar code. [`ExactGemm`] uses the same accumulator for bounded
@@ -41,16 +41,22 @@ pub struct FpMediumF64Fns {
     /// Whole-gemm `Fp<P>` AVX2 + FMA3 f64-cascade kernel for medium primes.
     pub batch_gemm_fn: FpMediumF64GemmFn,
     /// Matrix-vector product `matvec_fn(rows, x, p, out)`: writes
-    /// `out[i] = (∑_t rows[i*k + t] · x[t]) mod p` in `[0, p)`, with
-    /// `k = x.len()` and `m = out.len()`, for an odd modulus `p` in `3..2^26`.
-    /// Every entry of the row-major `rows` and `x` is an integer of magnitude
-    /// at most `(p - 1) / 2`; another value gives an unspecified residue.
-    /// Lanes accumulate `(2^53 - p) / ((p - 1) / 2)²` products between
-    /// reductions. Work is `O(mk)`.
+    /// `out[i] = (∑_t rows[i*k + t] · x_t) mod p` in `[0, p)` for an odd
+    /// modulus `p ≥ 3`, with `m = out.len()` and `k = rows.len() / m`. Every
+    /// entry of the row-major `rows` is an integer of magnitude at most
+    /// `h = (p - 1) / 2`. `x` is one plane, `x.len() == k` and `x_t = x[t]`
+    /// with `|x_t| ≤ h`, for `p < 2^26`; or two signed digit planes,
+    /// `x.len() == 2k` and `x_t = x[t] + 2^16 · x[k + t]` with every digit of
+    /// magnitude at most `2^15`. Another value gives an unspecified residue.
+    /// Lanes accumulate `(2^53 - p) / (h · x_max)` products between
+    /// reductions, `x_max` the bound of a plane entry. Work is `O(mk)` per
+    /// plane.
     ///
     /// # Panics
     ///
-    /// Panics unless `rows.len() == m * k` and `p` is odd in `3..2^26`.
+    /// Panics unless `p` is odd and at least 3, `rows.len()` is a multiple of
+    /// a nonzero `m`, `x` holds one or two planes of `k`, and a one-plane `x`
+    /// has `p < 2^26`.
     pub matvec_fn: fn(&[i32], &[f64], u32, &mut [u32]),
 }
 
@@ -104,10 +110,9 @@ fn batch_gemm_safe(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn matvec_safe(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
-    crate::entry_check::assert_shape("exact_matvec", "rows", rows.len(), out.len(), x.len());
     // SAFETY: `detect_x86` only returns this pointer when AVX2 and FMA3 are
-    // available at runtime. The kernel checks the modulus and, after the
-    // overflow-checked shape assertion above, the row count before any read.
+    // available at runtime. The kernel derives `k` from `rows` and checks
+    // the plane count of `x` against it before any read.
     unsafe { crate::x86::fp_medium_f64::exact_matvec(rows, x, p, out) }
 }
 
@@ -388,41 +393,74 @@ mod tests {
         }
     }
 
-    /// Moduli at both ends of the matvec range; at `2^26 - 5` lanes reduce
-    /// every seven steps of eight columns, inside the tested depths.
-    const MATVEC_MODULI: [u32; 4] = [3, 65_537, 1_000_003, 67_108_859];
+    /// Moduli at the ends of the one-plane range (`< 2^26`) and the two
+    /// grid primes of the two-plane range. Lanes reduce every seven steps at
+    /// `2^26 - 5` (one plane), 255 at `2^31 - 1` and 127 at `2^32 - 5` (two
+    /// planes, four columns a step), inside the tested depths.
+    const MATVEC_MODULI: [u32; 6] = [
+        3,
+        65_537,
+        1_000_003,
+        67_108_859,
+        2_147_483_647,
+        4_294_967_291,
+    ];
+
+    /// Splits `x` into signed 16-bit digits `x0 + 2^16 x1`, `|xj| ≤ 2^15`.
+    fn digits(x: i64) -> (i64, i64) {
+        let low = (x + (1 << 15)).rem_euclid(1 << 16) - (1 << 15);
+        (low, (x - low) >> 16)
+    }
 
     #[test]
     fn matvec_matches_integer_reference_across_reduction_depths() {
         let fns = crate::contract::require_detected("fp_medium_f64::detect()", detect());
+        let digit = 1i64 << 15;
         for p in MATVEC_MODULI {
-            let h = (p as i32 - 1) / 2;
+            let h = i64::from(p - 1) / 2;
             let random = |i: usize| {
-                (((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33) % u64::from(p)) as i32 - h
+                (((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 25) % u64::from(p)) as i64 - h
             };
-            // (row entry, x entry) at index i for each fill.
-            let fill = |name: &str, i: usize| match name {
-                "extreme" => (-h, -h),
-                "alternating" => (if i.is_multiple_of(2) { h } else { -h }, h),
-                _ => (random(i), random(i ^ 0x55)),
-            };
-            for m in [0, 1, 3, 4, 5, 9] {
-                for k in [0, 1, 7, 8, 9, 55, 56, 57, 63, 64, 65, 113, 121] {
-                    for name in ["extreme", "alternating", "random"] {
-                        let rows: Vec<i32> = (0..m * k).map(|i| fill(name, i).0).collect();
-                        let x: Vec<i32> = (0..k).map(|i| fill(name, i).1).collect();
-                        let x_f: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
-                        let mut got = vec![p; m];
-                        (fns.matvec_fn)(&rows, &x_f, p, &mut got);
-                        for (i, &cell) in got.iter().enumerate() {
-                            let total: i128 = (0..k)
-                                .map(|t| i128::from(rows[i * k + t]) * i128::from(x[t]))
-                                .sum();
-                            assert_eq!(
-                                i128::from(cell),
-                                total.rem_euclid(i128::from(p)),
-                                "{name} p={p} m={m} k={k} i={i}"
-                            );
+            for planes in [1, 2].into_iter().filter(|&d| d == 2 || p < 1 << 26) {
+                // (row entry, x value) at index i for each fill. Two-plane
+                // "extreme" puts both digits at -2^15.
+                let fill = |name: &str, i: usize| match name {
+                    "extreme" if planes == 2 => (-h, -digit - (digit << 16)),
+                    "extreme" => (-h, -h),
+                    "alternating" => (if i.is_multiple_of(2) { h } else { -h }, h),
+                    _ => (random(i), random(i ^ 0x55)),
+                };
+                for m in [0, 1, 3, 4, 5, 9] {
+                    for k in [
+                        0, 1, 7, 8, 9, 55, 56, 57, 63, 64, 65, 113, 121, 511, 512, 513, 1020, 1024,
+                        1025,
+                    ] {
+                        for name in ["extreme", "alternating", "random"] {
+                            let rows: Vec<i32> =
+                                (0..m * k).map(|i| fill(name, i).0 as i32).collect();
+                            let x: Vec<i64> = (0..k).map(|i| fill(name, i).1).collect();
+                            let x_f: Vec<f64> = if planes == 1 {
+                                x.iter().map(|&v| v as f64).collect()
+                            } else {
+                                let split: Vec<_> = x.iter().map(|&v| digits(v)).collect();
+                                split
+                                    .iter()
+                                    .map(|d| d.0 as f64)
+                                    .chain(split.iter().map(|d| d.1 as f64))
+                                    .collect()
+                            };
+                            let mut got = vec![p; m];
+                            (fns.matvec_fn)(&rows, &x_f, p, &mut got);
+                            for (i, &cell) in got.iter().enumerate() {
+                                let total: i128 = (0..k)
+                                    .map(|t| i128::from(rows[i * k + t]) * i128::from(x[t]))
+                                    .sum();
+                                assert_eq!(
+                                    i128::from(cell),
+                                    total.rem_euclid(i128::from(p)),
+                                    "{name} planes={planes} p={p} m={m} k={k} i={i}"
+                                );
+                            }
                         }
                     }
                 }
@@ -431,12 +469,17 @@ mod tests {
     }
 
     #[test]
-    fn matvec_rejects_a_modulus_outside_the_exact_range() {
+    fn matvec_rejects_an_even_modulus_and_one_plane_from_2_26() {
         let fns = crate::contract::require_detected("fp_medium_f64::detect()", detect());
         for p in [1, 2, 1 << 26, (1 << 26) + 1] {
             let result = std::panic::catch_unwind(|| (fns.matvec_fn)(&[1], &[1.0], p, &mut [0]));
             assert!(result.is_err(), "p={p}");
         }
+        let mut out = [0];
+        (fns.matvec_fn)(&[1], &[1.0, 0.0], (1 << 26) + 1, &mut out);
+        assert_eq!(out, [1]);
+        let result = std::panic::catch_unwind(|| (fns.matvec_fn)(&[1], &[1.0; 3], 7, &mut [0]));
+        assert!(result.is_err(), "three planes");
     }
 
     #[test]
