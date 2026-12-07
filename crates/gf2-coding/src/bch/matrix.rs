@@ -28,11 +28,11 @@ use gf2_core::field::extension::{FieldExtension, FieldIdentity};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
-use gf2_core::BitMatrix;
+use gf2_core::{packed_window, BitMatrix};
 
-use crate::bch::encode::LayoutView;
 #[cfg(any(test, feature = "test-support"))]
 use crate::bch::encode::SystematicKernel;
+use crate::bch::encode::{LayoutView, SystematicLayout, SystematicPlan};
 use crate::bch::spec::BchCode;
 use crate::error::CodeError;
 #[cfg(any(test, feature = "test-support"))]
@@ -189,6 +189,33 @@ pub trait MatrixFill<F>: SymbolMatrix<F>
 where
     F: FieldIdentity,
 {
+    /// Writes the systematic generator, or its parity check when `parity_check`
+    /// is true, in the plan's layout. The output width minus the plan's
+    /// redundancy gives the number of consecutive basis degrees starting at zero.
+    /// The default fills in ascending order and permutes the result in place
+    /// for descending order. Packed binary matrices emit their final rows directly.
+    ///
+    /// # Panics
+    ///
+    /// The output must have that many generator rows, or one check row per
+    /// parity coordinate, and its width must be at least the redundancy.
+    fn fill_in_layout(&mut self, plan: &SystematicPlan<'_, F>, parity_check: bool) {
+        let k = self.cols() - plan.redundancy();
+        if parity_check {
+            self.fill_parity_check(plan.generator(), k, plan.symbol_zero());
+        } else {
+            self.fill_generator(plan.generator(), k, plan.symbol_zero());
+        }
+        if plan.layout() != SystematicLayout::default() {
+            let sigma = plan.default_correspondence(k);
+            if parity_check {
+                permute_matrix(self, |row| sigma(k + row) - k, &sigma);
+            } else {
+                permute_matrix(self, &sigma, &sigma);
+            }
+        }
+    }
+
     /// Writes $G = [\,I_k \mid P\,]$.
     ///
     /// The output must have exactly `dimension` rows and $n \ge$ `dimension`
@@ -288,6 +315,85 @@ where
 }
 
 impl MatrixFill<Fp<2>> for BitMatrix {
+    fn fill_in_layout(&mut self, plan: &SystematicPlan<'_, Fp<2>>, parity_check: bool) {
+        let r = plan.redundancy();
+        let n = self.cols();
+        let k = n - r;
+        if parity_check {
+            if plan.layout() == SystematicLayout::MessageParityAscending || r == 0 {
+                self.fill_parity_check(plan.generator(), k, plan.symbol_zero());
+                return;
+            }
+            for row in 0..r {
+                self.row_words_mut(row).fill(0);
+            }
+            let low = plan.preparation.packed_low();
+            // The feedback stream starts at 1 for the lowest basis degree.
+            // Subsequent bits obey the recurrence with taps g[r-1], ..., g[0].
+            // Since g[0] = 1, this stream is also the degree-zero parity row.
+            for col in (0..k).rev() {
+                let mut bit = u32::from(col == k - 1);
+                for start in (0..r).step_by(64) {
+                    let len = (r - start).min(64);
+                    let taps = packed_window(low, r - start - len).reverse_bits() >> (64 - len);
+                    bit ^=
+                        (packed_window(self.row_words(r - 1), col + 1 + start) & taps).count_ones();
+                }
+                self.set(r - 1, col, bit & 1 != 0);
+            }
+            // Each higher parity degree takes the previous degree one basis
+            // step earlier, plus the feedback stream when its tap is set.
+            for row in (0..r - 1).rev() {
+                let degree = r - 1 - row;
+                let mask = 0u64.wrapping_sub((low[degree / 64] >> (degree % 64)) & 1);
+                for word in 0..k.div_ceil(64) {
+                    let shifted = packed_window(self.row_words(row + 1), 64 * word + 1);
+                    self.row_words_mut(row)[word] = shifted ^ (self.row_words(r - 1)[word] & mask);
+                }
+            }
+            for row in 0..r {
+                self.set(row, k + row, true);
+            }
+            return;
+        }
+        if plan.layout() == SystematicLayout::MessageParityAscending || r == 0 {
+            self.fill_generator(plan.generator(), k, plan.symbol_zero());
+            return;
+        }
+        if k == 0 {
+            return;
+        }
+        let first = k / 64;
+        let low = plan.preparation.packed_low();
+        let seed = self.row_words_mut(k - 1);
+        seed[..first].fill(0);
+        // Reverse exactly r coefficients into the final parity columns.
+        for (i, word) in seed.iter_mut().enumerate().skip(first) {
+            let start = (64 * i).max(k);
+            let end = (64 * i + 64).min(n);
+            *word = (packed_window(low, n - end).reverse_bits() >> (64 - (end - start)))
+                << (start % 64);
+        }
+        let stride = self.stride_words();
+        let mask = u64::MAX << (k % 64);
+        for row in (0..k - 1).rev() {
+            let reduce = self.get(row + 1, k);
+            self.row_words_mut(row)[..first].fill(0);
+            let mut carry = 0;
+            for i in (first..stride).rev() {
+                let previous = self.row_words(row + 1)[i];
+                let taps = self.row_words(k - 1)[i];
+                self.row_words_mut(row)[i] =
+                    (previous >> 1 | carry) ^ (if reduce { taps } else { 0 });
+                carry = previous << 63;
+            }
+            self.row_words_mut(row)[first] &= mask;
+        }
+        for row in 0..k {
+            self.set(row, row, true);
+        }
+    }
+
     fn fill_generator(&mut self, generator: &FieldPoly<Fp<2>>, dimension: usize, _zero: &Fp<2>) {
         let length = BitMatrix::cols(self);
         let redundancy = length - dimension;
@@ -630,16 +736,27 @@ where
     ///
     /// # Complexity
     ///
-    /// The default-layout materialization plus one in-place permutation of
-    /// the output, with no second buffer. Each cycle of the layout
-    /// correspondence is walked once per member to find its leader, so a
-    /// correspondence whose cycles have length at most two, as for every
-    /// [`SystematicLayout`](crate::bch::encode::SystematicLayout) variant,
-    /// costs $O(kn)$ cell moves.
+    /// The packed path writes $O(k \lceil n/64 \rceil)$ words.
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
-        write_generator(self.code(), out)?;
-        let sigma = self.default_correspondence();
-        permute_matrix(out, &sigma, &sigma);
+        check_shape(out, self.k(), self.n())?;
+        out.fill_in_layout(&self.plan(), false);
+        Ok(())
+    }
+
+    fn generator_matrix_suffix_into(&self, removed: usize, out: &mut M) -> Result<(), CodeError> {
+        if self.layout() == SystematicLayout::MessageParityAscending {
+            return self.code().generator_matrix_suffix_into(removed, out);
+        }
+        let k = self
+            .k()
+            .checked_sub(removed)
+            .ok_or(CodeError::CoordinateCountMismatch {
+                expected: self.k(),
+                actual: removed,
+            })?;
+        check_shape(out, k, self.n() - removed)?;
+        // Dropping the highest message degrees leaves precisely degrees 0..k.
+        out.fill_in_layout(&self.plan(), false);
         Ok(())
     }
 
@@ -671,13 +788,11 @@ where
     ///
     /// # Complexity
     ///
-    /// That of [`generator_matrix_into`](GeneratorMatrixAccess::generator_matrix_into)
-    /// over the $(n - k) \times n$ output.
+    /// The descending packed recurrence takes $O(k \lceil r/64 \rceil + r \lceil n/64 \rceil)$
+    /// word operations for $r=n-k$.
     fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
-        write_parity_check(self.code(), out)?;
-        let dimension = self.k();
-        let sigma = self.default_correspondence();
-        permute_matrix(out, |row| sigma(dimension + row) - dimension, &sigma);
+        check_shape(out, self.redundancy(), self.n())?;
+        out.fill_in_layout(&self.plan(), true);
         Ok(())
     }
 }
@@ -1327,6 +1442,26 @@ mod tests {
         code.parity_check_matrix_into(&mut parity_buffer)
             .expect("caller parity buffer");
         assert_eq!(parity_buffer, parity);
+
+        let descending = LayoutView::new(code.clone(), SystematicLayout::MessageParityDescending);
+        let plan = descending.plan();
+        let sigma = plan.default_correspondence(code.k());
+        let mut expected = parity.clone();
+        permute_matrix(
+            &mut expected,
+            |row| sigma(code.k() + row) - code.k(),
+            &sigma,
+        );
+        descending
+            .parity_check_matrix_into(&mut parity_buffer)
+            .unwrap();
+        assert_eq!(parity_buffer, expected);
+        let mut expected = generator.clone();
+        permute_matrix(&mut expected, &sigma, &sigma);
+        descending
+            .generator_matrix_into(&mut generator_buffer)
+            .unwrap();
+        assert_eq!(generator_buffer, expected);
 
         let cached = CachedMatrices::new(code.clone());
         assert_eq!(

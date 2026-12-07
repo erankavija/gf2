@@ -77,6 +77,81 @@ pub fn packed_window(words: &[u64], offset: usize) -> u64 {
     low | high
 }
 
+/// Copies a little-endian bit run between word slices, preserving surrounding bits.
+///
+/// # Panics
+///
+/// Panics if either range exceeds the corresponding word slice.
+///
+/// # Complexity
+///
+/// Copies $O(1 + \lceil \mathrm{len}/64 \rceil)$ words.
+#[inline]
+pub fn copy_packed_bits(
+    data: &mut [u64],
+    offset: usize,
+    source: &[u64],
+    source_offset: usize,
+    len_bits: usize,
+) {
+    assert!(offset
+        .checked_add(len_bits)
+        .is_some_and(|end| end.div_ceil(64) <= data.len()));
+    assert!(source_offset
+        .checked_add(len_bits)
+        .is_some_and(|end| end.div_ceil(64) <= source.len()));
+    if len_bits == 0 {
+        return;
+    }
+    write_run(data, offset, len_bits, source, source_offset);
+}
+
+#[inline]
+fn write_run(
+    data: &mut [u64],
+    offset: usize,
+    len_bits: usize,
+    source: &[u64],
+    source_offset: usize,
+) {
+    let mut done = 0;
+    let lead = offset % 64;
+    if lead != 0 {
+        let count = (64 - lead).min(len_bits);
+        let mask = (u64::MAX >> (64 - count)) << lead;
+        let target = &mut data[offset / 64];
+        *target = (*target & !mask) | ((packed_window(source, source_offset) << lead) & mask);
+        done = count;
+    }
+
+    let first = (offset + done) / 64;
+    let whole = (len_bits - done) / 64;
+    let start = source_offset + done;
+    let (word, shift) = (start / 64, start % 64);
+    let body = &mut data[first..first + whole];
+    if shift == 0 {
+        body.copy_from_slice(&source[word..word + whole]);
+    } else {
+        // Every body word but possibly the last has its high part in the
+        // next source word; past the source that part is zero padding.
+        let paired = whole.min(source.len().saturating_sub(word + 1));
+        for (target, pair) in body[..paired].iter_mut().zip(source[word..].windows(2)) {
+            *target = (pair[0] >> shift) | (pair[1] << (64 - shift));
+        }
+        for (index, target) in body.iter_mut().enumerate().skip(paired) {
+            *target = source[word + index] >> shift;
+        }
+    }
+    done += whole * 64;
+
+    let rest = len_bits - done;
+    if rest != 0 {
+        let mask = (1u64 << rest) - 1;
+        let target = &mut data[(offset + done) / 64];
+        *target = (*target & !mask) | (packed_window(source, source_offset + done) & mask);
+    }
+}
+
 impl BitVec {
     /// Creates an empty `BitVec`.
     pub fn new() -> Self {
@@ -371,45 +446,8 @@ impl BitVec {
             .checked_add(len_bits)
             .filter(|&end| end <= self.len_bits)
             .expect("bit range out of bounds");
-        if len_bits == 0 {
-            return;
-        }
-        let data = self.words_mut();
-        let mut done = 0;
-        let lead = offset % 64;
-        if lead != 0 {
-            let count = (64 - lead).min(len_bits);
-            let mask = (u64::MAX >> (64 - count)) << lead;
-            let target = &mut data[offset / 64];
-            *target = (*target & !mask) | ((packed_window(source, source_offset) << lead) & mask);
-            done = count;
-        }
-
-        let first = (offset + done) / 64;
-        let whole = (len_bits - done) / 64;
-        let start = source_offset + done;
-        let (word, shift) = (start / 64, start % 64);
-        let body = &mut data[first..first + whole];
-        if shift == 0 {
-            body.copy_from_slice(&source[word..word + whole]);
-        } else {
-            // Every body word but possibly the last has its high part in the
-            // next source word; past the source that part is zero padding.
-            let paired = whole.min(source.len().saturating_sub(word + 1));
-            for (target, pair) in body[..paired].iter_mut().zip(source[word..].windows(2)) {
-                *target = (pair[0] >> shift) | (pair[1] << (64 - shift));
-            }
-            for (index, target) in body.iter_mut().enumerate().skip(paired) {
-                *target = source[word + index] >> shift;
-            }
-        }
-        done += whole * 64;
-
-        let rest = len_bits - done;
-        if rest != 0 {
-            let mask = (1u64 << rest) - 1;
-            let target = &mut data[(offset + done) / 64];
-            *target = (*target & !mask) | (packed_window(source, source_offset + done) & mask);
+        if len_bits != 0 {
+            write_run(self.words_mut(), offset, len_bits, source, source_offset);
         }
     }
 
