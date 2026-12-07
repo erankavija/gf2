@@ -108,9 +108,18 @@ pub(super) fn ple_panel<F: ByteCarrier>(
         return 0;
     }
     // A tall panel updates all remaining rows with one region operation per column.
-    let mut panel = vec![0; width * m];
+    let region = crate::gf256_region();
+    // Offset adjacent packed columns when their starts repeat an even cache-line stride.
+    let pitch = if F::QUARTIC_REDUCTION.is_some()
+        && m.is_multiple_of(crate::tuning::host_caches().line.max(1).saturating_mul(2))
+    {
+        m + region.gemm_strip
+    } else {
+        m
+    };
+    let mut panel = vec![0; width * pitch];
     for (i, row) in matrix.chunks_exact(stride).take(m).enumerate() {
-        for (column, v) in panel.chunks_exact_mut(m).zip(&row[cols.clone()]) {
+        for (column, v) in panel.chunks_exact_mut(pitch).zip(&row[cols.clone()]) {
             column[i] = v.byte();
         }
     }
@@ -121,33 +130,32 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     } else {
         F::tables()
     };
-    let region = crate::gf256_region();
     let mut rank = 0;
     for col in 0..width {
-        let start = col * m + rank;
-        let Some(offset) = panel[start..(col + 1) * m].iter().position(|&v| v != 0) else {
+        let start = col * pitch + rank;
+        let Some(offset) = panel[start..col * pitch + m].iter().position(|&v| v != 0) else {
             continue;
         };
         if offset != 0 {
             let p = rank + offset;
-            for column in panel.chunks_exact_mut(m) {
+            for column in panel.chunks_exact_mut(pitch) {
                 column.swap(rank, p);
             }
             let (top, bottom) = matrix.split_at_mut(p * stride);
             top[rank * stride..(rank + 1) * stride].swap_with_slice(&mut bottom[..stride]);
             perm.swap(rank, p);
         }
-        let (left, right) = panel.split_at_mut((col + 1) * m);
+        let (left, right) = panel.split_at_mut((col + 1) * pitch);
         let inv = F::element(left[start]).inv().expect("nonzero pivot").byte();
-        let factors = &mut left[start + 1..];
+        let factors = &mut left[start + 1..col * pitch + m];
         (region.scale)(&tables[usize::from(inv)], factors);
-        for column in right.chunks_exact_mut(m) {
+        for column in right.chunks_exact_mut(pitch) {
             let coeff = column[rank];
             if coeff != 0 {
                 (region.mul_add)(
                     &tables[usize::from(coeff)],
                     factors,
-                    &mut column[rank + 1..],
+                    &mut column[rank + 1..m],
                 );
             }
         }
@@ -158,7 +166,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
         }
     }
     for (i, row) in matrix.chunks_exact_mut(stride).take(m).enumerate() {
-        for (dst, column) in row[cols.clone()].iter_mut().zip(panel.chunks_exact(m)) {
+        for (dst, column) in row[cols.clone()].iter_mut().zip(panel.chunks_exact(pitch)) {
             *dst = F::element(column[i]);
         }
     }

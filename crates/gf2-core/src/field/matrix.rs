@@ -232,7 +232,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     /// Reuses the backing allocation for cells drawn from the current input field.
-    fn scratch_cells(&mut self, rows: usize, cols: usize) -> &mut Vec<F> {
+    pub(super) fn scratch_cells(&mut self, rows: usize, cols: usize) -> &mut Vec<F> {
         self.rows = rows;
         self.cols = cols;
         let data = self.data.backing_mut();

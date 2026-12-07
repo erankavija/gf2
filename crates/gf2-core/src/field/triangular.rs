@@ -2,7 +2,8 @@
 //! `trtri` and `trtrm` (`@/citation/DumasPernet2012` §2.1, alg. 2.1–2.4),
 //! each operating in place as a reduction to the GEMM kernels of
 //! [`crate::field::matrix`]. A dimension at or below the active
-//! `triangular.base_case_max_dim()` takes a direct loop. The blocked solves
+//! `triangular.base_case_max_dim()` takes a direct loop. Quartic binary byte solves
+//! size the default leaf from the private caches and byte kernel width. The blocked solves
 //! [`trsm_upper_blocked`] and [`trsm_lower_blocked`] follow
 //! `@/citation/Higham2002` §14.1.
 
@@ -95,10 +96,34 @@ pub enum TriangularRoute {
 /// The comparison uses the active `triangular.base_case_max_dim()` profile
 /// field. Dimensions at or below it take the direct base case; larger
 /// dimensions recurse. The conservative default is
-/// `TRI_BASE_MAX_DIM_DEFAULT`.
+/// `TRI_BASE_MAX_DIM_DEFAULT`. Quartic binary solves with a byte kernel resolve
+/// their default leaf from the matrix shape and host caches at the solve entry.
 #[must_use]
 pub fn triangular_route(m: usize) -> TriangularRoute {
     triangular_route_resolved(tuning::active().triangular().base_case_max_dim(), m)
+}
+
+fn trsm_base_max_dim<F: FiniteField>(a: &MatView<'_, F>, cols: usize) -> usize {
+    let section = tuning::active();
+    let base = section.triangular().base_case_max_dim();
+    if F::cardinality_log2_hint() == Some(4)
+        && a.rows() != 0
+        && a.row_slice(0)[0].extension_degree() == 4
+        && F::simd_ple_panel_lane() == Some(super::PlePanelLane::Byte)
+        && !matches!(
+            section.resolution,
+            tuning::SectionResolution::Installed { .. }
+        )
+    {
+        // Keep the triangle's wide coefficients in L1 and the packed RHS in L2.
+        let caches = tuning::host_caches();
+        let rows = (caches.l1d / size_of::<F>().max(1))
+            .isqrt()
+            .min(caches.l2 / cols.max(1));
+        let lanes = crate::gf256_region().gemm_strip;
+        return base.max(rows / lanes * lanes);
+    }
+    base
 }
 
 fn triangular_route_resolved(base_case_max_dim: usize, m: usize) -> TriangularRoute {
@@ -177,7 +202,7 @@ pub(super) fn trsm_upper_with_policy<F: FiniteField, O: ObservationPolicy>(
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
+    let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_upper_inner::<F, O>(a, b, base_case_max_dim, updates);
     O::triangular_route(base_case_max_dim, route);
@@ -231,7 +256,7 @@ pub(super) fn trsm_lower_with_product<F: FiniteField, O: ObservationPolicy>(
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
+    let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_lower_inner::<F, O>(a, b, base_case_max_dim, product, updates);
     O::triangular_route(base_case_max_dim, route);
@@ -281,7 +306,7 @@ pub(super) fn trsm_upper_blocked_with_policy<F: FiniteField, O: ObservationPolic
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
+    let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_upper_blocked_inner::<F, O>(a, b, block_size, base_case_max_dim, updates);
     O::trsm_panel_rows(block_size);
@@ -327,7 +352,7 @@ pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolic
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
+    let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_lower_blocked_inner::<F, O>(a, b, block_size, base_case_max_dim, updates);
     O::trsm_panel_rows(block_size);
