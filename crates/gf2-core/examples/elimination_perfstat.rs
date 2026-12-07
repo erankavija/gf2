@@ -1,17 +1,19 @@
 //! Perf-stat harness for bit-packed GF(2) elimination.
 //!
-//! `elimination_perfstat rref|invert ORDER CALLS [TABLE_BITS TABLE_BYTES]`
-//! times `CALLS` calls of `alg::rref::rref` (left-to-right pivots) or
-//! `alg::gauss::invert` on one seeded uniform square matrix, or of their
-//! `_with_schedule` forms when a `TableSchedule` is given, after one untimed
-//! warm-up call, and prints the mean and the fastest call time. The inversion
-//! input is the first seed whose matrix is invertible. Subtracting a one-call
-//! run's counters from a long run's and dividing by the call difference gives
-//! per-call counts.
+//! `elimination_perfstat rref|rref-right|invert|solve ORDER CALLS [TABLE_BITS TABLE_BYTES]`
+//! times `CALLS` calls of `alg::rref::rref` (left-to-right or right-to-left
+//! pivots), `alg::gauss::invert` or `alg::gauss::solve` on one seeded uniform
+//! square matrix, or of the `_with_schedule` forms of the first three when a
+//! `TableSchedule` is given, after one untimed warm-up call, and prints the
+//! mean and the fastest call time. The inversion and solve input is the first
+//! seed whose matrix is invertible; solve takes a right-hand side seeded from
+//! it. Subtracting a one-call run's counters from a long run's and dividing by
+//! the call difference gives per-call counts.
 
-use gf2_core::alg::gauss::{invert, invert_with_schedule};
+use gf2_core::alg::gauss::{invert, invert_with_schedule, solve};
 use gf2_core::alg::rref::{rref, rref_with_schedule, TableSchedule};
 use gf2_core::matrix::BitMatrix;
+use gf2_core::BitVec;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -30,29 +32,35 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: elimination_perfstat rref|invert ORDER CALLS [TABLE_BITS TABLE_BYTES]"
+                "usage: elimination_perfstat rref|rref-right|invert|solve ORDER CALLS [TABLE_BITS TABLE_BYTES]"
             );
             std::process::exit(2);
         }
     };
     let n: usize = order.parse().expect("ORDER is a non-negative integer");
     let calls: usize = calls.parse().expect("CALLS is a non-negative integer");
-    let call = |a: &BitMatrix| match (op.as_str(), schedule) {
-        ("rref", None) => drop(black_box(rref(black_box(a), false))),
-        ("rref", Some(s)) => drop(black_box(rref_with_schedule(black_box(a), false, s))),
-        ("invert", None) => drop(black_box(invert(black_box(a)))),
-        ("invert", Some(s)) => drop(black_box(invert_with_schedule(black_box(a), s))),
-        _ => {
-            eprintln!("operation must be rref or invert");
-            std::process::exit(2);
-        }
-    };
     let mut seed = 0xC0FFEE;
     let mut a = BitMatrix::random_seeded(n, n, seed);
-    while op == "invert" && rref(&a, false).rank < n {
+    while (op == "invert" || op == "solve") && rref(&a, false).rank < n {
         seed += 1;
         a = BitMatrix::random_seeded(n, n, seed);
     }
+    let b = BitVec::random_seeded(n, seed);
+    let call = |a: &BitMatrix| match (op.as_str(), schedule) {
+        ("rref", None) => drop(black_box(rref(black_box(a), false))),
+        ("rref", Some(s)) => drop(black_box(rref_with_schedule(black_box(a), false, s))),
+        ("rref-right", None) => drop(black_box(rref(black_box(a), true))),
+        ("rref-right", Some(s)) => drop(black_box(rref_with_schedule(black_box(a), true, s))),
+        ("invert", None) => drop(black_box(invert(black_box(a)))),
+        ("invert", Some(s)) => drop(black_box(invert_with_schedule(black_box(a), s))),
+        ("solve", None) => drop(black_box(solve(black_box(a), black_box(&b)))),
+        _ => {
+            eprintln!(
+                "operation must be rref, rref-right, invert or solve; solve takes no schedule"
+            );
+            std::process::exit(2);
+        }
+    };
     call(&a);
     let mut total = 0.0;
     let mut fastest = f64::INFINITY;
