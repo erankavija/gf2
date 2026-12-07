@@ -20,7 +20,7 @@ set_option maxHeartbeats 1000000
 set_option maxRecDepth 2048
 
 /-- [core::fmt::builders::DebugStruct]
-    Source: '/rustc/library/core/src/fmt/builders.rs', lines 112:0-112:34
+    Source: '/rustc/library/core/src/fmt/builders.rs'
     Name pattern: [core::fmt::builders::DebugStruct]
     Visibility: public -/
 @[rust_type "core::fmt::builders::DebugStruct" (mutRegions := #[0])]

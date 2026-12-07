@@ -21,13 +21,13 @@ set_option maxRecDepth 2048
 namespace gf2_coding
 
 /-- [gf2_coding::bch::spec::RootExponent]
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 104:0-104:29
+    Source: 'crates/gf2-coding/src/bch/spec.rs'
     Visibility: public -/
 @[reducible]
 def bch.spec.RootExponent := Std.U64
 
 /-- [gf2_coding::bch::spec::BchDistanceBound]
-    Source: 'crates/gf2-coding/src/bch/spec.rs', lines 345:0-349:1
+    Source: 'crates/gf2-coding/src/bch/spec.rs'
     Visibility: public -/
 structure bch.spec.BchDistanceBound where
   first_root : Option bch.spec.RootExponent

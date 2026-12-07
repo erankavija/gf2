@@ -20,14 +20,14 @@ set_option maxHeartbeats 1000000
 set_option maxRecDepth 2048
 
 /-- [core::fmt::builders::DebugStruct]
-    Source: '/rustc/library/core/src/fmt/builders.rs', lines 112:0-112:34
+    Source: '/rustc/library/core/src/fmt/builders.rs'
     Name pattern: [core::fmt::builders::DebugStruct]
     Visibility: public -/
 @[rust_type "core::fmt::builders::DebugStruct" (mutRegions := #[0])]
 axiom core.fmt.builders.DebugStruct : Type
 
 /-- [gf2_core::gfp::Fp]
-    Source: 'crates/gf2-core/src/gfp/mod.rs', lines 62:0-62:27
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::Fp]
     Visibility: public -/
 @[rust_type "gf2_core::gfp::Fp"]
