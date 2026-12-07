@@ -1694,7 +1694,8 @@ impl SystematicKernel<Fp<2>> for BitVec {
     }
 
     /// Reads constants and tables from the code's preparation; the block fold
-    /// runs every batch, a single message included, in frame groups.
+    /// runs a batch in frame groups, and a single descending message whose
+    /// blocks and remainder fit one word each straight from its word.
     fn encode_prevalidated_unchecked(
         family: EncodeFamily,
         plan: &SystematicPlan<'_, Fp<2>>,
@@ -1722,6 +1723,14 @@ impl SystematicKernel<Fp<2>> for BitVec {
         let words = redundancy.div_ceil(64);
         let head = (family == EncodeFamily::ClmulFold && redundancy > 0)
             .then(|| plan.preparation.fold_head(plan));
+        let descending = plan.layout() == SystematicLayout::MessageParityDescending;
+        if let (Some(head), [message], [codeword]) = (head, messages, &mut *codewords) {
+            if head[1] == 0 && descending && words == 1 && plan.dimension() <= 64 {
+                let message = message.words().first().copied().unwrap_or(0);
+                let parity = reflected_fold_word(plan, head, message);
+                return packed_place_word_codeword(plan, message, parity, codeword);
+            }
+        }
         let staging = head.map_or(0, |head| fold_staging_words(plan, head, messages.len()));
         // A call-local chunk fold stages whole chunks of at most 256 words (2 KiB).
         let chunk = head.map_or(0, |head| head[1] as usize);
@@ -1729,7 +1738,6 @@ impl SystematicKernel<Fp<2>> for BitVec {
             .checked_div(chunk)
             .map_or(staging, |n| staging.min(n * chunk));
         let low = plan.preparation.packed_low();
-        let descending = plan.layout() == SystematicLayout::MessageParityDescending;
         let tables = (family == EncodeFamily::TableRemainder
             && redundancy >= TABLE_REMAINDER_BLOCK_BITS)
             .then(|| plan.preparation.tables(plan.layout(), redundancy));
@@ -2835,6 +2843,35 @@ fn reflected_block(coefficients: &[u64], index: usize, shift: usize) -> u64 {
     }
 }
 
+/// The parity in user order of a message of at most 64 coordinates held in
+/// `message`, under the descending block fold `head` of a one-word remainder:
+/// the single block of [`ReflectedBlockFold::reduce`], read from the word.
+fn reflected_fold_word(plan: &SystematicPlan<'_, Fp<2>>, head: &[u64], message: u64) -> u64 {
+    let shift = plan.dimension().wrapping_neg() % 64;
+    let mut remainder = [0];
+    let generator = &head[FOLD_HEADER_WORDS..FOLD_HEADER_WORDS + 2];
+    (encode_kernels(plan).fold_reflected)(
+        &mut remainder,
+        generator,
+        head[0],
+        &[message << shift],
+        1,
+    );
+    remainder[0]
+}
+
+/// Writes in one call the codeword of a message of at most 64 coordinates
+/// held in `message` and its parity in user order held in `parity`.
+fn packed_place_word_codeword(
+    plan: &SystematicPlan<'_, Fp<2>>,
+    message: u64,
+    parity: u64,
+    codeword: &mut BitVec,
+) {
+    let both = u128::from(message) | (u128::from(parity) << plan.dimension());
+    codeword.write_bits(0, &[both as u64, (both >> 64) as u64], plan.length());
+}
+
 fn highest_message_degree(plan: &SystematicPlan<'_, Fp<2>>, message: &BitVec) -> Option<usize> {
     match plan.layout() {
         SystematicLayout::MessageParityAscending => message.find_last_set(),
@@ -2963,13 +3000,7 @@ fn packed_place_fold_codeword(
     let dimension = plan.dimension();
     let shift = dimension % 64;
     if let ([message], [parity]) = (message, parity) {
-        let words = if shift == 0 {
-            [*message, *parity]
-        } else {
-            [*message | (parity << shift), parity >> (64 - shift)]
-        };
-        codeword.write_bits(0, &words, plan.length());
-        return;
+        return packed_place_word_codeword(plan, *message, *parity, codeword);
     }
 
     let (prefix, suffix) = assembled.split_at_mut(dimension / 64);
@@ -5685,7 +5716,7 @@ mod tests {
         };
         for (kernels, redundancy) in [detected_encode_plan_kernels(), portable]
             .into_iter()
-            .flat_map(|kernels| [1, 32, 64, 65, 192, 257].map(|r| (kernels, r)))
+            .flat_map(|kernels| [1, 32, 63, 64, 65, 192, 257].map(|r| (kernels, r)))
         {
             let generator = FieldPoly::new(
                 (0..=redundancy)
@@ -5841,6 +5872,45 @@ mod tests {
                         bit_serial_batch(code, &messages, layout),
                         "{context}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_word_codes_batch_the_bit_serial_codeword_at_every_batch_size() {
+        // B1, BCH(15, 5), and B2, BCH(127, 64): message and parity fit one
+        // word each. Singletons, partial groups and the whole batch write
+        // dirty outputs over one workspace that alternates layouts.
+        let codes = [
+            binary_narrow_sense(4, 0b10011, 7),
+            binary_narrow_sense(7, 0b10000011, 21),
+        ];
+        for forced in [false, true] {
+            for code in &codes {
+                let code = force_scalar_encode_kernels(code.clone(), forced);
+                let mut workspace = code.encode_workspace().expect("a workspace");
+                let messages = boundary_messages(code.k(), code.n() as u64);
+                for batch in [1, 5, messages.len()] {
+                    for &layout in LAYOUTS {
+                        let expected = bit_serial_batch(&code, &messages, layout);
+                        let view = LayoutView::new(code.clone(), layout);
+                        let mut codewords = vec![BitVec::ones(code.n()); messages.len()];
+                        for (messages, codewords) in
+                            messages.chunks(batch).zip(codewords.chunks_mut(batch))
+                        {
+                            view.encode_batch_into(messages, &mut workspace, codewords)
+                                .expect("a validated batch");
+                        }
+                        codewords.iter().for_each(assert_zero_tail_padding);
+                        assert_eq!(
+                            codewords,
+                            expected,
+                            "n = {}, batch {batch}, {layout:?}, {} kernels",
+                            code.n(),
+                            code_encode_kernels(&code)
+                        );
+                    }
                 }
             }
         }

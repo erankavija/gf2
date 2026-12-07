@@ -1239,8 +1239,13 @@ pub(crate) fn fold_reflected_over<M, const ACCELERATED: bool>(
         assert!(blocks.is_empty(), "a run without frames must be empty");
         return;
     }
-    assert!(blocks.len().is_multiple_of(frames), "unequal frame runs");
-    let run = blocks.len() / frames;
+    // A single frame, the common singleton call, divides by nothing.
+    let run = if frames == 1 {
+        blocks.len()
+    } else {
+        assert!(blocks.len().is_multiple_of(frames), "unequal frame runs");
+        blocks.len() / frames
+    };
     if run == 0 {
         return;
     }
@@ -1316,9 +1321,9 @@ fn fold_reflected_words<M, const W: usize, const F: usize>(
         }
         *group = state;
     }
-    for (register, frame) in remainder.iter_mut().zip(partial.chunks_exact(run)) {
+    for (index, register) in remainder.iter_mut().enumerate() {
         let mut state = *register;
-        for &block in frame {
+        for &block in &partial[index * run..][..run] {
             fold_reflected_step(mul, &mut state, low, top, inverse, block);
         }
         *register = state;
