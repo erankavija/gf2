@@ -1,0 +1,329 @@
+//! Carry-free Kronecker substitution of two polynomial halves.
+
+use super::{FieldVec, FiniteField, SparseFieldMatrix, SparseProductPacking};
+use crate::field::{CoordinateLayout, PresentationCoordinates};
+
+type Halves = [u64; 2];
+const WORD_BITS: usize = u64::BITS as usize;
+
+#[derive(Clone, Copy)]
+struct Geometry {
+    prime: u64,
+    degree: usize,
+    half: usize,
+    bits: usize,
+    mask: u64,
+    chunk: usize,
+}
+
+impl Geometry {
+    #[inline]
+    fn new(p: u64, degree: usize) -> Option<Self> {
+        // Both half-products must replace a coefficient convolution.
+        if !(4..=WORD_BITS).contains(&degree) {
+            return None;
+        }
+        let half = degree.div_ceil(2);
+        let bits = WORD_BITS / half;
+        let mask = (1u64 << bits) - 1;
+        let per_product = (p - 1).checked_pow(2)?.checked_mul(4 * half as u64)?;
+        let chunk = usize::try_from(mask / per_product).unwrap_or(usize::MAX);
+        (chunk > 0).then_some(Self {
+            prime: p,
+            degree,
+            half,
+            bits,
+            mask,
+            chunk,
+        })
+    }
+
+    #[inline]
+    fn pack<F>(self, codec: &impl PresentationCoordinates<F>, values: &[F]) -> Option<Vec<Halves>> {
+        let mut scratch = [0; WORD_BITS];
+        let digits = &mut scratch[..self.degree];
+        let pack_half = |digits: &[u64]| digits.iter().rev().fold(0, |v, d| (v << self.bits) | d);
+        let mut result = Vec::with_capacity(values.len());
+        for value in values {
+            codec.encode(value, digits)?;
+            let (lo, hi) = digits.split_at(self.half);
+            result.push([pack_half(lo), pack_half(hi)]);
+        }
+        Some(result)
+    }
+}
+
+enum Fold {
+    Linear { constant: u64, linear: u64 },
+    General(Vec<u64>),
+}
+
+pub(super) struct Packing {
+    values: Vec<Halves>,
+    // Coefficients of x^degree mod f.
+    fold: Fold,
+    mixed: bool,
+}
+
+impl Packing {
+    fn build<F: FiniteField>(
+        matrix: &SparseFieldMatrix<F>,
+        codec: &impl PresentationCoordinates<F>,
+        geometry: Geometry,
+    ) -> Option<Self> {
+        let id = codec.field_id();
+        if id.base()?.degree() != 1 {
+            return None;
+        }
+        let mut fits = false;
+        let mut mixed = false;
+        for bounds in matrix.row_ptr.windows(2) {
+            let weight = bounds[1] - bounds[0];
+            fits |= (1..=geometry.chunk).contains(&weight);
+            mixed |= weight > geometry.chunk;
+        }
+        if !fits {
+            return None;
+        }
+        let coefficients = &id.modulus()?.coefficients()[..geometry.degree];
+        let negative = |c| if c == 0 { 0 } else { geometry.prime - c };
+        let fold = if coefficients[2..].iter().all(|&c| c == 0) {
+            Fold::Linear {
+                constant: negative(coefficients[0]),
+                linear: negative(coefficients[1]),
+            }
+        } else {
+            Fold::General(coefficients.iter().copied().map(negative).collect())
+        };
+        Some(Self {
+            values: geometry.pack(codec, &matrix.values)?,
+            fold,
+            mixed,
+        })
+    }
+
+    pub(super) fn report(&self) -> (SparseProductPacking, usize) {
+        let route = if self.mixed {
+            SparseProductPacking::MixedConvolution
+        } else {
+            SparseProductPacking::Convolution
+        };
+        (route, self.values.len() * size_of::<Halves>())
+    }
+}
+
+impl<F: FiniteField> SparseFieldMatrix<F> {
+    pub(super) fn convolution_product(&self, rhs: &[F], width: usize) -> Option<FieldVec<F>> {
+        let witness = self.values.first()?;
+        let codec = witness.presentation_coordinates()?;
+        if codec.degree() < 4
+            || !matches!(
+                codec.layout(),
+                CoordinateLayout::FixedPrimeQuotient | CoordinateLayout::Extension
+            )
+            || !crate::tuning::active()
+                .extension_field()
+                .sparse_convolution()
+        {
+            return None;
+        }
+        crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| self
+            .convolve(codec, rhs, width))
+    }
+
+    fn convolve(
+        &self,
+        codec: impl PresentationCoordinates<F>,
+        rhs: &[F],
+        width: usize,
+    ) -> Option<FieldVec<F>> {
+        let geometry = Geometry::new(codec.characteristic(), codec.degree())?;
+        let packing = self
+            .products
+            .get_or_init(Default::default)
+            .convolution
+            .get_or_init(|| Packing::build(self, &codec, geometry))
+            .as_ref()?;
+        let packed_rhs = geometry.pack(&codec, rhs)?;
+        let row_ptr = &self.row_ptr;
+        let columns = &self.col_idx;
+        let row = |r: usize| {
+            let range = row_ptr[r]..row_ptr[r + 1];
+            (&columns[range.clone()], &packing.values[range])
+        };
+        let row_kernel = |cols: &[usize], values: &[Halves], lane: usize, digits: &mut [u64]| {
+            geometry.dot(
+                cols,
+                values,
+                &packed_rhs[lane..],
+                width,
+                &packing.fold,
+                digits,
+            );
+        };
+        // Scalar products can decode straight into the result without staging
+        // a second output matrix. Parallel workers exchange only digit slices:
+        // FiniteField also supports thread-local field descriptors.
+        let witness = &self.values[0];
+        let decode = |digits: &[u64]| {
+            let mut value = witness.clone();
+            codec.decode_residues(&mut value, |i| digits[i]);
+            value
+        };
+        let native = |r: usize, lane: usize| {
+            let range = row_ptr[r]..row_ptr[r + 1];
+            super::native_row_dot(
+                &self.values[range.clone()],
+                &columns[range],
+                witness,
+                F::max_unreduced_additions(),
+                |col| &rhs[col * width + lane],
+            )
+        };
+        #[cfg(feature = "parallel")]
+        if rayon::current_num_threads() > 1 {
+            use rayon::prelude::*;
+            let row_digits = width * geometry.degree;
+            let mut digits = vec![0; self.rows * row_digits];
+            digits
+                .par_chunks_mut(row_digits)
+                .enumerate()
+                .for_each(|(r, out)| {
+                    let (cols, values) = row(r);
+                    if cols.len() <= geometry.chunk {
+                        for (lane, digits) in out.chunks_exact_mut(geometry.degree).enumerate() {
+                            row_kernel(cols, values, lane, digits);
+                        }
+                    }
+                });
+            let mut result = Vec::with_capacity(self.rows * width);
+            for (r, out) in digits.chunks_exact(row_digits).enumerate() {
+                if row_ptr[r + 1] - row_ptr[r] > geometry.chunk {
+                    result.extend((0..width).map(|lane| native(r, lane)));
+                } else {
+                    result.extend(out.chunks_exact(geometry.degree).map(&decode));
+                }
+            }
+            return Some(result.into());
+        }
+        let mut scratch = [0; WORD_BITS];
+        let digits = &mut scratch[..geometry.degree];
+        let mut result = Vec::with_capacity(self.rows * width);
+        for r in 0..self.rows {
+            let (cols, values) = row(r);
+            for lane in 0..width {
+                let value = if cols.len() > geometry.chunk {
+                    native(r, lane)
+                } else {
+                    row_kernel(cols, values, lane, digits);
+                    decode(digits)
+                };
+                result.push(value);
+            }
+        }
+        Some(result.into())
+    }
+}
+
+impl Geometry {
+    #[inline(always)]
+    fn dot(
+        self,
+        cols: &[usize],
+        values: &[Halves],
+        rhs: &[Halves],
+        width: usize,
+        fold: &Fold,
+        out: &mut [u64],
+    ) {
+        let mut lo = 0u128;
+        let mut mix = 0u128;
+        let mut hi = 0u128;
+        for (&col, &[a, b]) in cols.iter().zip(values) {
+            let [c, d] = rhs[col * width];
+            lo += u128::from(a) * u128::from(c);
+            mix += u128::from(a + b) * u128::from(c + d);
+            hi += u128::from(b) * u128::from(d);
+        }
+        let mid = mix - lo - hi;
+        let shift = self.half * self.bits;
+        let mask = u64::MAX >> (WORD_BITS - shift);
+        // Splice at half-word-polynomial boundaries. The full convolution
+        // coefficients are bounded by the (larger) middle-product bound.
+        let blocks = [
+            lo as u64 & mask,
+            (lo >> shift) as u64 + (mid as u64 & mask),
+            (mid >> shift) as u64 + (hi as u64 & mask),
+            (hi >> shift) as u64,
+        ];
+        let mut poly = [0u64; 2 * WORD_BITS];
+        for (block, coeffs) in blocks.into_iter().zip(poly.chunks_exact_mut(self.half)) {
+            let mut word = block;
+            for digit in coeffs {
+                *digit = word & self.mask;
+                word >>= self.bits;
+            }
+        }
+        match fold {
+            // With a linear remainder all high coefficients fold directly into
+            // the low half. Digits have at most 32 bits and p−1 fits half a digit.
+            Fold::Linear { constant, linear } => {
+                let (low, high) = poly.split_at(self.degree);
+                let mut previous = 0;
+                for ((digit, &lo), &hi) in out.iter_mut().zip(low).zip(high) {
+                    *digit = lo + hi * constant + previous * linear;
+                    previous = hi;
+                }
+            }
+            Fold::General(folds) => {
+                for j in (0..self.degree - 1).rev() {
+                    let carry = poly[j + self.degree] % self.prime;
+                    for (digit, minus_coefficient) in poly[j..].iter_mut().zip(folds) {
+                        *digit += carry * minus_coefficient;
+                    }
+                }
+                out.copy_from_slice(&poly[..self.degree]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_digit_bound_and_reused_output() {
+        let g = Geometry::new(2, 8).unwrap();
+        let per_product = 4 * g.half;
+        assert_eq!((per_product * g.chunk).ilog2() as usize + 1, g.bits);
+        assert_eq!(per_product * (g.chunk + 1), 1 << g.bits);
+        assert!(Geometry::new(65521, 4).is_none());
+        assert!(Geometry::new(u64::MAX, 8).is_none());
+
+        // Reuse a dirty destination at the carry boundary, then with a zero
+        // RHS and an empty row. All eight coordinates must be overwritten.
+        let half = (0..g.half).fold(0, |v, _| (v << g.bits) | 1);
+        let values = vec![[half; 2]; g.chunk];
+        let cols = vec![0; g.chunk];
+        let fold = Fold::General(vec![1, 1, 0, 1, 1, 0, 0, 0]);
+        let mut out = [u64::MAX; 8];
+        g.dot(&cols, &values, &[[half; 2]], 1, &fold, &mut out);
+        // (1+x+...+x^7)^2 modulo x^8+x^4+x^3+x+1, in characteristic 2.
+        let mut expected = 0x5555u16;
+        for i in (8..=14).rev() {
+            if expected & (1 << i) != 0 {
+                expected ^= 0x11b << (i - 8);
+            }
+        }
+        assert_eq!(
+            out.map(|x| x & 1),
+            std::array::from_fn(|i| u64::from((expected >> i) & 1))
+        );
+        g.dot(&cols, &values, &[[0; 2]], 1, &fold, &mut out);
+        assert_eq!(out, [0; 8]);
+        out.fill(u64::MAX);
+        g.dot(&[], &[], &[], 1, &fold, &mut out);
+        assert_eq!(out, [0; 8]);
+    }
+}

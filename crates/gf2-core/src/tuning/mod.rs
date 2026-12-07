@@ -373,6 +373,8 @@ pub enum ProfileField {
     FixedSparseMatvecCoordinates,
     /// The fixed packed-output decoder switch for sparse matmat.
     FixedSparseMatmatDecode,
+    /// The forward sparse polynomial-convolution switch.
+    SparseConvolution,
     /// The product route of sparse-times-sparse matmul.
     SparseMatmulRoute,
     /// The row count per block of the default block-CSR layout.
@@ -437,6 +439,7 @@ impl ProfileField {
             Self::F64KChunkCap => "f64_k_chunk_cap",
             Self::FixedSparseMatvecCoordinates => "fixed_sparse_matvec_coordinates",
             Self::FixedSparseMatmatDecode => "fixed_sparse_matmat_decode",
+            Self::SparseConvolution => "sparse_convolution",
             Self::SparseMatmulRoute => "sparse_matmul_route",
             Self::BlockCsrDefaultRows => "block_csr_default_rows",
             Self::RrefDirectMaxDegree => "rref_direct_max_degree",
@@ -1859,6 +1862,7 @@ pub struct ExtensionFieldSelectors {
     max_panel_base_products: usize,
     fixed_sparse_matvec_coordinates: bool,
     fixed_sparse_matmat_decode: bool,
+    sparse_convolution: bool,
     sparse_matmul_route: SparseMatmulRoute,
 }
 
@@ -1891,6 +1895,19 @@ impl ExtensionFieldSelectors {
     /// the field and table are eligible.
     pub fn fixed_sparse_matmat_decode(&self) -> bool {
         self.fixed_sparse_matmat_decode
+    }
+
+    /// Enables packed polynomial convolution for eligible CSR rows in forward
+    /// matvec and matmat. Small-field power tables take precedence.
+    #[must_use]
+    pub fn with_sparse_convolution(mut self, enabled: bool) -> Self {
+        self.sparse_convolution = enabled;
+        self
+    }
+
+    /// Whether forward sparse products may pack polynomial coefficients.
+    pub(crate) fn sparse_convolution(&self) -> bool {
+        self.sparse_convolution
     }
 
     /// Sets the sparse-times-sparse product route. Every table route also
@@ -2129,6 +2146,7 @@ impl CoreSelectors {
             max_panel_base_products: 3,
             fixed_sparse_matvec_coordinates: true,
             fixed_sparse_matmat_decode: true,
+            sparse_convolution: true,
             sparse_matmul_route: SparseMatmulRoute::Auto,
         },
         sparse: SparseSelectors {
@@ -2316,6 +2334,7 @@ impl CorePresence {
     const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
     const BLOCK_KRYLOV_WIDTH: u128 = 1 << 64;
     const SIMD_MIN_WORDS: u128 = 1 << 0;
+    const SPARSE_CONVOLUTION: u128 = 1 << 65;
     // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
@@ -2325,7 +2344,8 @@ impl CorePresence {
         fields: Self::CONSERVATIVE.fields
             | Self::FIXED_SPARSE_MATVEC_COORDINATES
             | Self::FIXED_SPARSE_MATMAT_DECODE
-            | Self::SPARSE_MATMUL_ROUTE,
+            | Self::SPARSE_MATMUL_ROUTE
+            | Self::SPARSE_CONVOLUTION,
         ..Self::CONSERVATIVE
     };
 
@@ -2911,6 +2931,22 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     )));
                 }
             },
+            sparse_convolution: match section_optional(extension_field.sparse_convolution)? {
+                None => {
+                    CoreSelectors::CONSERVATIVE
+                        .extension_field
+                        .sparse_convolution
+                }
+                Some(0) => false,
+                Some(1) => true,
+                Some(value) => {
+                    return Err(core_section_error(out_of_range(
+                        ProfileFamily::ExtensionField,
+                        ProfileField::SparseConvolution,
+                        value,
+                    )));
+                }
+            },
             sparse_matmul_route: match section_optional(extension_field.sparse_matmul_route)? {
                 None => {
                     CoreSelectors::CONSERVATIVE
@@ -3160,6 +3196,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             max_panel_base_products => 1 << 45,
             fixed_sparse_matvec_coordinates => CorePresence::FIXED_SPARSE_MATVEC_COORDINATES,
             fixed_sparse_matmat_decode => CorePresence::FIXED_SPARSE_MATMAT_DECODE,
+            sparse_convolution => CorePresence::SPARSE_CONVOLUTION,
             sparse_matmul_route => CorePresence::SPARSE_MATMUL_ROUTE,
         ]
     );
@@ -3337,6 +3374,7 @@ fn encode_core_body(
                 => usize::from(selectors.extension_field.fixed_sparse_matvec_coordinates),
             "fixed_sparse_matmat_decode" => CorePresence::FIXED_SPARSE_MATMAT_DECODE
                 => usize::from(selectors.extension_field.fixed_sparse_matmat_decode),
+            "sparse_convolution" => CorePresence::SPARSE_CONVOLUTION => usize::from(selectors.extension_field.sparse_convolution),
             "sparse_matmul_route" => CorePresence::SPARSE_MATMUL_ROUTE
                 => selectors.extension_field.sparse_matmul_route as usize,
         ]
@@ -3640,6 +3678,7 @@ struct JsonExtensionField {
     max_panel_base_products: Present<usize>,
     fixed_sparse_matvec_coordinates: Present<u64>,
     fixed_sparse_matmat_decode: Present<u64>,
+    sparse_convolution: Present<u64>,
     sparse_matmul_route: Present<u64>,
 }
 

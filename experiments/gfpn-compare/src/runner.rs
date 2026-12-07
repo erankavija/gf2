@@ -8,6 +8,7 @@ use gf2_core::field::modulus_select::SelectExtension;
 use gf2_core::field::panel_gemm::{
     panel_route, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
 };
+use gf2_core::field::sparse_matrix::SparseProductPacking;
 use gf2_core::field::{
     BinaryPrimeExt, ConstField, FieldIdentity, Permutation, PresentationCoordinates,
 };
@@ -33,6 +34,9 @@ pub struct Timing {
     pub total_ns: u128,
     /// Arithmetic mean of the measured public calls, in nanoseconds.
     pub ns_per_call: f64,
+    /// First forward sparse product, including matrix packing, in nanoseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cold_ns: Option<u128>,
     /// Worker count applied by the Rayon pool executing the call.
     pub workers: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,6 +49,10 @@ pub(crate) struct Routes {
     panel: Option<Panel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     packed_power_table: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sparse_product: Option<SparseProductPacking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packing_bytes: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,9 +64,9 @@ enum Panel {
 }
 
 impl Routes {
-    fn for_cell<F: ConstField + PanelCarrier>(cell: Cell) -> Self {
+    fn panel<F: ConstField + PanelCarrier + FieldIdentity>(cell: Cell) -> Option<Panel> {
         let witness = F::zero();
-        let panel = (cell.operation == Operation::Gemm).then(|| {
+        (cell.operation == Operation::Gemm).then(|| {
             match panel_route(
                 &witness,
                 cell.rows,
@@ -78,14 +86,24 @@ impl Routes {
                     ..
                 } => Panel::EvaluationInterpolation { base_products },
             }
-        });
+        })
+    }
+
+    fn for_cell<F: FieldIdentity>(cell: Cell, witness: &F, inputs: &[Data<F>]) -> Self {
         // These fields exceed the packed codec's order limit.
         let packed_power_table = (!witness
             .presentation_coordinates()
             .is_some_and(|codec| codec.admits_packed_powers()))
         .then_some(false);
+        let packing = matches!(
+            cell.operation,
+            Operation::SparseMatvec | Operation::SparseMatmat
+        )
+        .then(|| inputs[0].sparse().product_packing());
         Self {
-            panel,
+            sparse_product: packing.map(|(route, _)| route),
+            packing_bytes: packing.map(|(_, bytes)| bytes),
+            panel: None,
             packed_power_table,
         }
     }
@@ -285,8 +303,8 @@ impl FieldTask for Run<'_> {
     fn run_panel<F: ConstField + FieldIdentity + PanelCarrier>(self) -> Result<Timing> {
         let cell = self.cell;
         let mut timing = self.run::<F>()?;
-        if Grid::for_field(cell.field) == Grid::OffGrid {
-            timing.routes = Some(Routes::for_cell::<F>(cell));
+        if let Some(routes) = timing.routes.as_mut() {
+            routes.panel = Routes::panel::<F>(cell);
         }
         Ok(timing)
     }
@@ -298,27 +316,42 @@ impl RuntimeFieldTask for Run<'_> {
         let inputs = load(self.cell, self.fixture, self.order, &witness)?;
         let (output, mut total) = call(self.cell.operation, &inputs, self.rref_mode)?;
         write_output(self.out, output, self.order)?;
+        let forward_sparse = matches!(
+            self.cell.operation,
+            Operation::SparseMatvec | Operation::SparseMatmat
+        );
+        let cold_ns = forward_sparse.then_some(total.as_nanos());
         let mut calls = 1;
+        if forward_sparse && !self.minimum.is_zero() {
+            total = Duration::ZERO;
+            calls = 0;
+        }
         while total < self.minimum {
             let (output, elapsed) = call(self.cell.operation, &inputs, self.rref_mode)?;
             total += elapsed;
             calls += 1;
             drop(output);
         }
+        // Characteristic-2 carriers take no prime-field route.
+        let routes = (self.cell.field.spec().p != 2
+            && (forward_sparse || Grid::for_field(self.cell.field) == Grid::OffGrid))
+            .then(|| Routes::for_cell(self.cell, &witness, &inputs));
         Ok(Timing {
             cell: self.cell.id(),
             workers: rayon::current_num_threads(),
             calls,
+            cold_ns,
             total_ns: total.as_nanos(),
             ns_per_call: total.as_nanos() as f64 / calls as f64,
-            routes: None,
+            routes,
         })
     }
 }
 
 /// Loads one fixture, times the shipped public call, writes its first output,
 /// then repeats until accumulated call time reaches `minimum`. The first call
-/// always runs. Modulus certification and all IO are outside the timed region.
+/// always runs. For forward sparse products with a positive minimum, the
+/// repeated-call mean excludes the separately reported first call. Modulus certification and all IO are outside the timed region.
 /// `workers = None` uses the global Rayon pool; a positive count builds a local
 /// pool used for import and calls. This function does not pin CPUs.
 ///

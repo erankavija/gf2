@@ -119,13 +119,18 @@ with `ConstQuotient::extension()` and fails on a rejected modulus. It builds
 gf2-core with the `parallel` and `test-support` features, so the core-set budget
 runs gf2's parallel paths on the set's workers. The timed
 region is the shipped public operation on pre-imported native operands, with
-default settings. Import, conversions, result projection, output writing,
-worker-pool setup and result destruction are excluded. Dense `rref` times
+default settings. Fixture import, result projection, output writing, worker-pool
+setup and result destruction are excluded. Dense `rref` times
 `A.rref()`, which returns canonical R and rank. The gf2 arm writes both
 outputs. Reference checks compare the canonical R payload, which determines
 the rank.
 The arm calls `gemm`, `ple`, `rref`, `inv`, `solve`, `charpoly`, `minpoly`, or
 the sparse `matvec`, `matmat`, `matmul`, `rref` directly.
+For forward sparse matvec and matmat, `cold_ns` times the first public call,
+including any CSR packing. For positive sample floors, `calls`, `total_ns`
+and `ns_per_call` cover subsequent calls on that matrix. Each call includes
+RHS packing and result decoding. The route report names the sparse product
+and the bytes of packed CSR values.
 
 Outputs consist only of the payload files below, using the fixture encoding;
 there is no output manifest or per-file digest. The driver derives shapes and
@@ -718,8 +723,9 @@ LinBox times `SparseMatrix::apply` for matrix-vector products,
 TPL `applyLeft` for sparse-times-dense products, and
 `MatrixDomain::axpyin` into a zero SparseSeq for sparse-times-sparse products.
 FFLAS times CSR `fspmv` and `fspmm`. Native import and TPL finalization precede
-the timer. Sparse export sorts columns and drops zeros, including rows that
-cancel completely. C++ clients set the OpenMP and OpenBLAS worker pools to the
+the timer. LinBox sparse matmul has a weaker timed output contract because
+export sorts columns and drops zeros after the timer. The gf2 call returns
+canonical CSR within its timer. C++ clients set the OpenMP and OpenBLAS worker pools to the
 requested count, check their agreement and report the applied count; the
 selected public entry point may execute sequentially.
 

@@ -129,6 +129,7 @@ field names.
 | Tile width in destination bytes for matrix transposes and prime-field byte packing | `GemmSelectors::with_transpose_tile_bytes` | `gemm.transpose_tile_bytes` |
 | Base-field Montgomery kernel and packing | `GemmSelectors::with_montgomery` with `MontgomeryGemm` | `gemm.montgomery_route`, `gemm.montgomery_min_operand_bytes`, `gemm.montgomery_tile`, `gemm.montgomery_panel_group`, `gemm.montgomery_digit_width` |
 | Packed log-table capacity and the panel product limit for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes`, `with_max_panel_base_products` | `extension_field.log_table_bytes`, `extension_field.max_panel_base_products` |
+| Packed polynomial convolution for forward sparse matvec and matmat | `ExtensionFieldSelectors::with_sparse_convolution` | `extension_field.sparse_convolution` |
 | Fixed-coordinate encoding for sparse matvec and fixed decoding for sparse matmat | `ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates`, `with_fixed_sparse_matmat_decode` | `extension_field.fixed_sparse_matvec_coordinates`, `extension_field.fixed_sparse_matmat_decode` |
 | Sparse-times-sparse product route | `ExtensionFieldSelectors::with_sparse_matmul_route` | `extension_field.sparse_matmul_route` |
 | Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |

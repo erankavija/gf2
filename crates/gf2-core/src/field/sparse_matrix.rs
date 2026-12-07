@@ -11,6 +11,25 @@ use crate::field::vec::FieldVec;
 use crate::field::{ConstField, FiniteField};
 use crate::matrix_like::MatrixLike;
 
+#[cfg(not(verify_lean))]
+mod convolution;
+
+/// Packing retained by an immutable CSR matrix for forward dense products.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "io", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "io", serde(rename_all = "kebab-case"))]
+pub enum SparseProductPacking {
+    /// No packed values have been prepared.
+    Native,
+    /// One packed-power exponent per nonzero.
+    PackedPowers,
+    /// Two polynomial halves per nonzero.
+    #[cfg_attr(feature = "io", serde(rename = "packed-convolution"))]
+    Convolution,
+    /// Packed convolution for fitting rows and native products for longer rows.
+    MixedConvolution,
+}
+
 /// Row-major sparse matrix over a [`FiniteField`] in Compressed-Sparse-Row
 /// (CSR) form.
 ///
@@ -26,7 +45,14 @@ pub struct SparseFieldMatrix<F: FiniteField> {
     col_idx: Vec<usize>,
     /// Non-zero values, aligned with [`col_idx`]; guaranteed non-zero.
     values: Vec<F>,
-    log_values: std::sync::OnceLock<Option<std::sync::Arc<log_products::MatrixLogs>>>,
+    products: std::sync::OnceLock<std::sync::Arc<MatrixProducts>>,
+}
+
+#[derive(Default)]
+struct MatrixProducts {
+    logs: std::sync::OnceLock<Option<log_products::MatrixLogs>>,
+    #[cfg(not(verify_lean))]
+    convolution: std::sync::OnceLock<Option<convolution::Packing>>,
 }
 
 impl<F: FiniteField> std::fmt::Debug for SparseFieldMatrix<F> {
@@ -94,6 +120,47 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
             "SparseFieldMatrix: no zero witness available; \
              use F: ConstField or provide at least one non-zero operand"
         );
+    }
+}
+
+// The CSR row is nonempty and the gather maps its columns into one RHS lane.
+#[inline(always)]
+fn native_row_dot<'a, F: FiniteField>(
+    values_row: &[F],
+    cols_row: &[usize],
+    zero: &F,
+    kmax: usize,
+    rhs: impl Fn(usize) -> &'a F,
+) -> F {
+    let n = values_row.len();
+
+    if kmax == usize::MAX {
+        // No overflow is possible (e.g. GF(2^m), `Wide = Self`).
+        let mut acc = values_row[0].mul_product_sum_wide(rhs(cols_row[0]));
+        for i in 1..n {
+            acc += values_row[i].mul_product_sum_wide(rhs(cols_row[i]));
+        }
+        F::reduce_product_sum_wide(&acc)
+    } else if kmax == 0 {
+        // Degenerate: reduce after every multiply.
+        let mut acc = values_row[0].clone() * rhs(cols_row[0]).clone();
+        for i in 1..n {
+            acc += &(values_row[i].clone() * rhs(cols_row[i]).clone());
+        }
+        acc
+    } else {
+        let mut result = zero.zero_like();
+        let mut offset = 0usize;
+        while offset < n {
+            let chunk_size = (n - offset).min(kmax);
+            let mut acc = values_row[offset].mul_product_sum_wide(rhs(cols_row[offset]));
+            for i in 1..chunk_size {
+                acc += values_row[offset + i].mul_product_sum_wide(rhs(cols_row[offset + i]));
+            }
+            result += &F::reduce_product_sum_wide(&acc);
+            offset += chunk_size;
+        }
+        result
     }
 }
 
@@ -285,26 +352,26 @@ pub(crate) mod log_products {
     #[cfg(not(verify_lean))]
     impl<F: FiniteField> SparseFieldMatrix<F> {
         fn log_witness(&self) -> Option<&F> {
-            let witness = self.values.first()?;
-            if matches!(self.log_values.get(), Some(None)) {
+            if matches!(self.cached_logs(), Some(None)) {
                 return None;
             }
-            Some(witness)
+            self.values.first()
         }
 
         fn matrix_logs(&self, codec: &impl PowerCoordinates<F>) -> Option<&MatrixLogs> {
-            self.log_values
+            self.products
+                .get_or_init(Default::default)
+                .logs
                 .get_or_init(|| {
                     let tables = codec.tables()?;
-                    // CSR storage contains only nonzero values, whose exponents fit u16.
                     let values = self
                         .values
                         .iter()
                         .map(|v| Some(codec.log(&tables, v)? as u16))
                         .collect::<Option<_>>()?;
-                    Some(Arc::new(MatrixLogs { tables, values }))
+                    Some(MatrixLogs { tables, values })
                 })
-                .as_deref()
+                .as_ref()
         }
 
         fn log_rows<'a>(
@@ -390,7 +457,7 @@ pub(crate) mod log_products {
         /// Whether the visited pairs reach the logs still to encode plus one
         /// decoded period. An operand used twice is encoded once.
         fn matmul_pairs_amortise(&self, other: &Self, period: usize) -> bool {
-            let uncached = |m: &Self| match m.log_values.get() {
+            let uncached = |m: &Self| match m.cached_logs() {
                 Some(_) => 0,
                 None => m.values.len(),
             };
@@ -448,8 +515,8 @@ pub(crate) mod log_products {
                 return None;
             }
             let left = self.matrix_logs(&codec)?;
-            let right = match other.log_values.get() {
-                Some(cached) => cached.as_deref()?,
+            let right = match other.cached_logs() {
+                Some(cached) => cached.as_ref()?,
                 None => {
                     with_coordinates!(coordinates(other.values.first()?)?, |right_codec| other
                         .matrix_logs(&right_codec))?
@@ -534,21 +601,22 @@ pub(crate) mod log_products {
             let mut sums = vec![0; block];
             let mut out = Vec::with_capacity(self.rows * width);
             for (cols, logs) in self.log_rows(matrix) {
-                for start in (0..width).step_by(block) {
+                let mut start = 0;
+                while start < width {
                     let sums = &mut sums[..block.min(width - start)];
                     sums.fill(0);
-                    for (i, (cols, logs)) in cols
-                        .chunks(tables.chunk)
-                        .zip(logs.chunks(tables.chunk))
-                        .enumerate()
-                    {
-                        if i > 0 {
-                            for sum in &mut *sums {
-                                *sum = tables.reduce(*sum);
-                            }
+                    let (mut cols, mut logs) = (cols, logs);
+                    while logs.len() > tables.chunk {
+                        let (c, tail_cols) = cols.split_at(tables.chunk);
+                        let (v, tail_logs) = logs.split_at(tables.chunk);
+                        tables.accumulate_block(sums, c, v, &rhs[start..], width);
+                        for sum in &mut *sums {
+                            *sum = tables.reduce(*sum);
                         }
-                        tables.accumulate_block(sums, cols, logs, &rhs[start..], width);
+                        (cols, logs) = (tail_cols, tail_logs);
                     }
+                    tables.accumulate_block(sums, cols, logs, &rhs[start..], width);
+                    start += sums.len();
                     out.extend(sums.iter().copied().map(&decode));
                 }
             }
@@ -576,8 +644,7 @@ pub(crate) mod log_products {
         let b = FieldMatrix::from_rows(vec![x.clone(); 2]);
         assert_eq!(matrix.matmat(&b), b);
         let logs = matrix
-            .log_values
-            .get()
+            .cached_logs()
             .and_then(Option::as_ref)
             .expect("matmat prepares the CSR logs");
         let block = logs.tables.column_block();
@@ -585,7 +652,7 @@ pub(crate) mod log_products {
         wide.set(1, block, Gf9::zero());
         assert_eq!(matrix.matmat(&wide), wide);
         assert_eq!(matrix.matvec(&x), x);
-        assert!(matrix.log_values.get().is_some_and(Option::is_some));
+        assert!(matrix.cached_logs().is_some_and(Option::is_some));
         assert_eq!(matrix.matvec_transpose(&x), x);
     }
 
@@ -845,7 +912,7 @@ pub(crate) mod log_products {
                 // Warm CSR logs do not bypass the combined footprint.
                 let x = FieldVec::from(vec![ConstGf125::one()]);
                 assert_eq!(a.matvec(&x).len(), 1);
-                assert!(a.log_values.get().is_some_and(Option::is_some));
+                assert!(a.cached_logs().is_some_and(Option::is_some));
                 assert!(!table_taken(&a, &b));
             },
             matmul_auto_amortisation,
@@ -898,7 +965,7 @@ pub(crate) mod log_products {
                 assert_eq!(quotient_routes(1000), [false, false]);
                 let [a, b] = column_times_row(&ConstGf125::one(), 1000);
                 assert!(!table_taken(&a, &b));
-                assert!(a.log_values.get().is_none());
+                assert!(a.cached_logs().is_none());
             }
         );
     }
@@ -913,7 +980,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// O(rows) — only the `row_ptr` array is allocated.
     pub fn zeros(rows: usize, cols: usize) -> Self {
         Self {
-            log_values: Default::default(),
+            products: Default::default(),
             rows,
             cols,
             row_ptr: vec![0; rows + 1],
@@ -1067,7 +1134,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
 
         Self {
-            log_values: Default::default(),
+            products: Default::default(),
             rows,
             cols,
             row_ptr,
@@ -1101,7 +1168,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             row_ptr.push(values.len());
         }
         Self {
-            log_values: Default::default(),
+            products: Default::default(),
             rows,
             cols,
             row_ptr,
@@ -1201,13 +1268,34 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let col_idx: Vec<usize> = (0..n).collect();
         let values: Vec<F> = (0..n).map(|_| F::one()).collect();
         Self {
-            log_values: Default::default(),
+            products: Default::default(),
             rows: n,
             cols: n,
             row_ptr,
             col_idx,
             values,
         }
+    }
+
+    fn cached_logs(&self) -> Option<&Option<log_products::MatrixLogs>> {
+        self.products.get()?.logs.get()
+    }
+
+    /// Returns the cached forward-product representation and its CSR value bytes.
+    /// Inspect after a product with compatible operands to identify its packing.
+    /// Calling this method does not initialize either cache.
+    pub fn product_packing(&self) -> (SparseProductPacking, usize) {
+        if self.cached_logs().is_some_and(Option::is_some) {
+            return (
+                SparseProductPacking::PackedPowers,
+                self.nnz() * size_of::<u16>(),
+            );
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(Some(packing)) = self.products.get().and_then(|p| p.convolution.get()) {
+            return packing.report();
+        }
+        (SparseProductPacking::Native, 0)
     }
 
     /// Computes `y = A · x` using CSR row iteration.
@@ -1226,6 +1314,17 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// The cache holds one `u16` per stored entry (2·nnz bytes) and shares,
     /// per field of order q, a `u16` log table and a doubled `u64` power
     /// table, about 18q bytes.
+    ///
+    /// After the small-field route, polynomial quotients over a prime base can
+    /// pack two halves with at least two coefficients each. For degree `d`,
+    /// half length `h = ceil(d/2)` and `b = floor(64/h)` bits per digit, a row
+    /// of weight `w` fits when `4 h w (p−1)² < 2ᵇ`. Longer rows use native
+    /// arithmetic. Each fitting row accumulates three widening products per
+    /// entry and folds the polynomial once per output. A shared matrix packs
+    /// once on first use (16 bytes per nonzero). Each call packs its own RHS.
+    /// Parallel builds distribute packed rows across the active Rayon pool.
+    /// Dense operations retain their panel selection. See
+    /// [the override](crate::tuning::ExtensionFieldSelectors::with_sparse_convolution).
     pub fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
         assert_eq!(
             x.len(),
@@ -1239,6 +1338,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
         #[cfg(not(verify_lean))]
         if let Some(product) = self.table_product(x, false) {
+            return product;
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(product) = self.convolution_product(x.as_slice(), 1) {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
@@ -1256,37 +1359,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             }
             let values_row = &self.values[start..end];
             let cols_row = &self.col_idx[start..end];
-            let n = values_row.len();
-
-            let dot: F = if kmax == usize::MAX {
-                // No overflow is possible (e.g. GF(2^m), `Wide = Self`).
-                let mut acc = values_row[0].mul_product_sum_wide(&xs[cols_row[0]]);
-                for i in 1..n {
-                    acc += values_row[i].mul_product_sum_wide(&xs[cols_row[i]]);
-                }
-                F::reduce_product_sum_wide(&acc)
-            } else if kmax == 0 {
-                // Degenerate: reduce after every multiply.
-                let mut acc = values_row[0].clone() * xs[cols_row[0]].clone();
-                for i in 1..n {
-                    acc += &(values_row[i].clone() * xs[cols_row[i]].clone());
-                }
-                acc
-            } else {
-                let mut result = zero.zero_like();
-                let mut offset = 0usize;
-                while offset < n {
-                    let chunk_size = (n - offset).min(kmax);
-                    let mut acc = values_row[offset].mul_product_sum_wide(&xs[cols_row[offset]]);
-                    for i in 1..chunk_size {
-                        acc +=
-                            values_row[offset + i].mul_product_sum_wide(&xs[cols_row[offset + i]]);
-                    }
-                    result += &F::reduce_product_sum_wide(&acc);
-                    offset += chunk_size;
-                }
-                result
-            };
+            let dot = native_row_dot(values_row, cols_row, &zero, kmax, |c| &xs[c]);
             y.set(r, dot);
         }
         y
@@ -1361,6 +1434,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// prime-base quotients may fuse lane reduction with stored-coefficient
     /// construction, controlled by
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matmat_decode).
+    /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         assert_eq!(
             self.cols,
@@ -1376,6 +1450,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         #[cfg(not(verify_lean))]
         if let Some(product) = self.table_matmat(b) {
             return product;
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(product) = self.convolution_product(b.as_data_slice(), out_cols) {
+            return FieldMatrix::from_raw_parts(self.rows, out_cols, product);
         }
         let zero = if let Some(v) = self.values.first() {
             v.zero_like()
@@ -1411,58 +1489,36 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         // Per-row accumulator in `F::Wide`: each output cell is reduced once
         // per row, or once per chunk of `kmax` non-zeros when the row has
         // more.
-        let kmax = F::max_unreduced_additions();
-        let zero_wide = zero.to_wide();
-        let mut wide_row: Vec<F::Wide> = vec![zero_wide.clone(); out_cols];
-        let mut out_data: Vec<F> = Vec::with_capacity(self.rows * out_cols);
-
-        for r in 0..self.rows {
-            let start = self.row_ptr[r];
-            let end = self.row_ptr[r + 1];
-            let nnz_r = end - start;
-
-            if nnz_r == 0 {
-                for _ in 0..out_cols {
-                    out_data.push(zero.clone());
-                }
+        let kmax = F::max_unreduced_additions().max(1);
+        let mut wide_row = vec![zero.to_wide(); out_cols];
+        let mut out_data = Vec::with_capacity(self.rows * out_cols);
+        for bounds in self.row_ptr.windows(2) {
+            let range = bounds[0]..bounds[1];
+            if range.is_empty() {
+                out_data.resize(out_data.len() + out_cols, zero.clone());
                 continue;
             }
-
-            if kmax == usize::MAX || nnz_r <= kmax {
-                for w in wide_row.iter_mut() {
-                    *w = zero_wide.clone();
+            let start = out_data.len();
+            for (cols, values) in self.col_idx[range.clone()]
+                .chunks(kmax)
+                .zip(self.values[range].chunks(kmax))
+            {
+                for (w, bkj) in wide_row.iter_mut().zip(b.row(cols[0])) {
+                    *w = values[0].mul_product_sum_wide(bkj);
                 }
-                for k_off in start..end {
-                    let k = self.col_idx[k_off];
-                    let a_rk = &self.values[k_off];
-                    let b_row_k = b.row(k);
-                    for (w, bkj) in wide_row.iter_mut().zip(b_row_k.iter()) {
-                        *w += a_rk.mul_product_sum_wide(bkj);
+                for (&k, a) in cols[1..].iter().zip(&values[1..]) {
+                    for (w, bkj) in wide_row.iter_mut().zip(b.row(k)) {
+                        *w += a.mul_product_sum_wide(bkj);
                     }
                 }
-                out_data.extend(wide_row.iter().map(F::reduce_product_sum_wide));
-            } else {
-                let mut row_out: Vec<F> = vec![zero.clone(); out_cols];
-                let mut offset = start;
-                while offset < end {
-                    let chunk_end = (offset + kmax).min(end);
-                    for w in wide_row.iter_mut() {
-                        *w = zero_wide.clone();
+                let reduced = wide_row.iter().map(F::reduce_product_sum_wide);
+                if start == out_data.len() {
+                    out_data.extend(reduced);
+                } else {
+                    for (cell, sum) in out_data[start..].iter_mut().zip(reduced) {
+                        *cell += sum;
                     }
-                    for k_off in offset..chunk_end {
-                        let k = self.col_idx[k_off];
-                        let a_rk = &self.values[k_off];
-                        let b_row_k = b.row(k);
-                        for (w, bkj) in wide_row.iter_mut().zip(b_row_k.iter()) {
-                            *w += a_rk.mul_product_sum_wide(bkj);
-                        }
-                    }
-                    for (out_cell, w) in row_out.iter_mut().zip(wide_row.iter()) {
-                        *out_cell = out_cell.clone() + F::reduce_product_sum_wide(w);
-                    }
-                    offset = chunk_end;
                 }
-                out_data.extend(row_out);
             }
         }
 
@@ -1534,20 +1590,12 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let mut values: Vec<F> = Vec::new();
         row_ptr.push(0);
 
-        // Scatter buffer (`Option<F>`-style) and a touched-column list.
-        // `marker[c]` records the row-index for which `accum[c]` holds a
-        // partial sum, avoiding clears between rows: any stale value is
-        // ignored unless `marker[c] == r + 1` (using `r + 1` so the
-        // sentinel `0` never collides with row 0).
-        let mut accum: Vec<Option<F>> = (0..out_cols).map(|_| None).collect();
-        let mut marker: Vec<usize> = vec![0usize; out_cols];
-        let mut touched: Vec<usize> = Vec::new();
+        let mut accum: Vec<Option<F>> = vec![None; out_cols];
 
         for r in 0..out_rows {
-            let r_tag = r + 1;
             let a_start = self.row_ptr[r];
             let a_end = self.row_ptr[r + 1];
-            touched.clear();
+            let row_start = col_idx.len();
 
             for (ka, &k) in (a_start..a_end).zip(&self.col_idx[a_start..a_end]) {
                 let a_rk = pairs.left(ka);
@@ -1556,36 +1604,35 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 let b_end = other.row_ptr[k + 1];
                 for (kb, &c) in (b_start..b_end).zip(&other.col_idx[b_start..b_end]) {
                     let prod = pairs.product(&a_rk, kb);
-                    if marker[c] == r_tag {
-                        // Existing partial sum; fold via `Option::take` to
-                        // sidestep `+=` requiring a pre-existing zero on
-                        // runtime-context fields.
-                        let prev = accum[c].take().expect(
-                            "SparseFieldMatrix::matmul: marker set without accumulator value",
-                        );
-                        accum[c] = Some(prev + prod);
+                    let slot = &mut accum[c];
+                    if let Some(value) = slot {
+                        *value += &prod;
                     } else {
-                        marker[c] = r_tag;
-                        accum[c] = Some(prod);
-                        touched.push(c);
+                        *slot = Some(prod);
+                        col_idx.push(c);
                     }
                 }
             }
 
-            touched.sort_unstable();
-            for &c in &touched {
-                if let Some(v) = accum[c].take() {
-                    if !v.is_zero() {
-                        col_idx.push(c);
+            col_idx[row_start..].sort_unstable();
+            col_idx
+                .extract_if(row_start.., |c| {
+                    let v = accum[*c]
+                        .take()
+                        .expect("scattered column has a partial sum");
+                    if v.is_zero() {
+                        true
+                    } else {
                         values.push(v);
+                        false
                     }
-                }
-            }
+                })
+                .for_each(drop);
             row_ptr.push(values.len());
         }
 
         Self {
-            log_values: Default::default(),
+            products: Default::default(),
             rows: out_rows,
             cols: out_cols,
             row_ptr,
@@ -1630,7 +1677,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
         if m == 0 || n == 0 {
             return Self {
-                log_values: Default::default(),
+                products: Default::default(),
                 rows: m,
                 cols: n,
                 row_ptr: vec![0; m + 1],
@@ -1653,7 +1700,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             .collect();
 
         fn find_at<G: FiniteField>(row: &[(usize, G)], col: usize) -> Result<usize, usize> {
-            row.binary_search_by_key(&col, |&(c, _)| c)
+            match row.first() {
+                Some(&(first, _)) if first < col => row.binary_search_by_key(&col, |&(c, _)| c),
+                Some(&(first, _)) if first == col => Ok(0),
+                _ => Err(0),
+            }
         }
 
         fn scale_values<G: FiniteField>(
@@ -1811,7 +1862,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
 
         Self {
-            log_values: Default::default(),
+            products: Default::default(),
             rows: m,
             cols: n,
             row_ptr,
@@ -1953,7 +2004,7 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
             }
         }
         SparseFieldMatrix {
-            log_values: Default::default(),
+            products: Default::default(),
             rows: self.rows,
             cols: self.cols,
             row_ptr,
