@@ -654,7 +654,6 @@ pub(crate) mod log_products {
                 let mut start = 0;
                 while start < width {
                     let sums = &mut sums[..block.min(width - start)];
-                    sums.fill(0);
                     let (mut cols, mut logs) = (cols, logs);
                     while logs.len() > tables.chunk {
                         let (c, tail_cols) = cols.split_at(tables.chunk);
@@ -667,7 +666,7 @@ pub(crate) mod log_products {
                     }
                     tables.accumulate_block(sums, cols, logs, &rhs[start..], width);
                     start += sums.len();
-                    out.extend(sums.iter().copied().map(&decode));
+                    out.extend(sums.iter_mut().map(|sum| decode(std::mem::take(sum))));
                 }
             }
             FieldMatrix::from_raw_parts(self.rows, width, out.into())
@@ -1559,17 +1558,23 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                  or supply at least one non-zero operand"
             );
         };
-        let mut out_data: Vec<F> = vec![zero.clone(); self.rows * out_cols];
-        if F::try_simd_spmm(
-            &self.row_ptr,
-            &self.col_idx,
-            &self.values,
-            b.as_data_slice(),
-            b.rows(),
-            out_cols,
-            &mut out_data,
-        ) {
-            return FieldMatrix::<F>::from_raw_parts(self.rows, out_cols, FieldVec::from(out_data));
+        {
+            let mut out_buf: Vec<F> = vec![zero.clone(); self.rows * out_cols];
+            if F::try_simd_spmm(
+                &self.row_ptr,
+                &self.col_idx,
+                &self.values,
+                b.as_data_slice(),
+                b.rows(),
+                out_cols,
+                &mut out_buf,
+            ) {
+                return FieldMatrix::<F>::from_raw_parts(
+                    self.rows,
+                    out_cols,
+                    FieldVec::from(out_buf),
+                );
+            }
         }
 
         // Per-row accumulator in `F::Wide`: each output cell is reduced once
@@ -1577,7 +1582,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         // more.
         let kmax = F::max_unreduced_additions().max(1);
         let mut wide_row = vec![zero.to_wide(); out_cols];
-        out_data.clear();
+        let mut out_data = Vec::with_capacity(self.rows * out_cols);
         for bounds in self.row_ptr.windows(2) {
             let range = bounds[0]..bounds[1];
             if range.is_empty() {
