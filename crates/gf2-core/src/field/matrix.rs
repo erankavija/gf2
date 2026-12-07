@@ -1916,13 +1916,27 @@ fn record_gemm_tiles(site: GemmTileSite, row_tile: usize, col_tile: usize) {
 
 /// Runs `f` and returns its result with the GEMM executions it observed.
 ///
-/// The observation covers exactly the work `f` runs, on the calling thread
-/// and on pool workers running its panel base products; concurrent callers
-/// observe only their own calls. A nested call reports only to its own
-/// caller: a pool task that runs while this call waits may be unrelated to it.
+/// The observation covers the work `f` runs, on the calling thread and on
+/// pool workers running its panel base products; concurrent callers observe
+/// only their own calls, and a nested call reports only to its own caller.
+/// Collection is per thread: a pool task that this thread runs while the
+/// library waits on its own parallel work is excluded, but one it runs while
+/// `f` itself waits on the pool (`rayon::join`, `scope`, `yield_now`) is
+/// counted as `f`'s.
 #[cfg(any(test, feature = "test-support"))]
 pub fn observe_gemm<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
     isolate_gemm_observation(f)
+}
+
+/// Runs a library parallel region, discarding what the calling thread records
+/// while it waits: tasks it runs then may belong to other callers. The region
+/// returns its own observations explicitly.
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+pub(crate) fn exclude_pool_waits<R>(region: impl FnOnce() -> R) -> R {
+    #[cfg(any(test, feature = "test-support"))]
+    return isolate_gemm_observation(region).0;
+    #[cfg(not(any(test, feature = "test-support")))]
+    region()
 }
 
 /// Runs `f` in a fresh observation frame and restores the enclosing frame
@@ -3370,6 +3384,49 @@ fn resolve_range(bounds: impl RangeBounds<usize>, upper: usize) -> (usize, usize
 mod tests {
     use super::*;
     use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
+
+    /// One worker: the waiting side's `yield_now` runs the joined sibling,
+    /// which records without a frame of its own, on the waiting thread.
+    #[cfg(feature = "parallel")]
+    fn observe_while_sibling_records(
+        wait: fn() -> Option<rayon::Yield>,
+    ) -> (Option<rayon::Yield>, GemmObservation) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            rayon::join(
+                || observe_gemm(wait),
+                || record_gemm_tiles(GemmTileSite::MatrixGemm, 3, 5),
+            )
+            .0
+        })
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_library_pool_wait_excludes_a_sibling_it_runs() {
+        let (yielded, observed) =
+            observe_while_sibling_records(|| exclude_pool_waits(rayon::yield_now));
+        assert_eq!(yielded, Some(rayon::Yield::Executed));
+        assert_eq!(observed, GemmObservation::default());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_pool_wait_in_the_observed_closure_counts_a_sibling_it_runs() {
+        let (yielded, observed) = observe_while_sibling_records(rayon::yield_now);
+        assert_eq!(yielded, Some(rayon::Yield::Executed));
+        assert_eq!(
+            observed.tiles(),
+            [GemmTileObservation {
+                site: GemmTileSite::MatrixGemm,
+                row_tile: 3,
+                col_tile: 5,
+            }]
+        );
+    }
     use crate::gfp::Fp;
     use proptest::prelude::*;
 

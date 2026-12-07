@@ -1729,32 +1729,36 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField + Send + Sync>(
     use rayon::prelude::*;
 
     let plan = workspace.evaluation.as_ref().expect("evaluation plan");
-    workspace
-        .evaluated_a
-        .par_iter_mut()
-        .zip(&mut workspace.evaluated_b)
-        .zip(&plan.evaluation)
-        .for_each(|((a, b), weights)| {
-            let mut scratch = zero.clone();
-            evaluate(a, &workspace.a_panels, weights, zero, &mut scratch);
-            evaluate(b, &workspace.b_panels, weights, zero, &mut scratch);
-        });
+    crate::field::matrix::exclude_pool_waits(|| {
+        workspace
+            .evaluated_a
+            .par_iter_mut()
+            .zip(&mut workspace.evaluated_b)
+            .zip(&plan.evaluation)
+            .for_each(|((a, b), weights)| {
+                let mut scratch = zero.clone();
+                evaluate(a, &workspace.a_panels, weights, zero, &mut scratch);
+                evaluate(b, &workspace.b_panels, weights, zero, &mut scratch);
+            });
+    });
     let values = multiply_evaluated(
         &workspace.evaluated_a,
         &workspace.evaluated_b,
         batch,
         record_observations,
     );
-    workspace
-        .coefficients
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(i, coefficient)| {
-            let mut scratch = zero.clone();
-            for (factor, product) in plan.recombination.row(i).iter().zip(&values) {
-                scaled_add_assign(coefficient, factor, product, &mut scratch);
-            }
-        });
+    crate::field::matrix::exclude_pool_waits(|| {
+        workspace
+            .coefficients
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(i, coefficient)| {
+                let mut scratch = zero.clone();
+                for (factor, product) in plan.recombination.row(i).iter().zip(&values) {
+                    scaled_add_assign(coefficient, factor, product, &mut scratch);
+                }
+            });
+    });
     values.len()
 }
 
@@ -2056,13 +2060,17 @@ pub fn parallel_base_products<B: FiniteField + Send + Sync>(
     #[cfg(not(any(test, feature = "test-support")))]
     return pairs.par_iter().map(product).collect();
     // Each task returns its observation with its product, and the caller
-    // folds them in pair order after the join.
+    // folds them in pair order after the join; anything else this thread
+    // records while it waits belongs to other callers' tasks.
     #[cfg(any(test, feature = "test-support"))]
     {
-        let (products, observations): (Vec<_>, Vec<_>) = pairs
-            .par_iter()
-            .map(|pair| crate::field::matrix::isolate_gemm_observation(|| product(pair)))
-            .unzip();
+        let (products, observations): (Vec<_>, Vec<_>) =
+            crate::field::matrix::exclude_pool_waits(|| {
+                pairs
+                    .par_iter()
+                    .map(|pair| crate::field::matrix::isolate_gemm_observation(|| product(pair)))
+                    .unzip()
+            });
         if record_observations {
             observations
                 .into_iter()
