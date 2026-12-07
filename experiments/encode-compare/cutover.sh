@@ -13,7 +13,9 @@
 # with their own adapter: cutover/pre.rs over the legacy encoder API and
 # src/cutover/current.rs over the current one. All builds use
 # target-cpu=native. Benchmark windows use the host lock; other runs pin
-# CUTOVER_CORES (default 2-5) and report an indication. Rounds rotate the
+# CUTOVER_CORES (default 2-5) and report an indication. `--build` builds
+# every arm, prints the binary digests and exits; `--measure` runs a prior
+# build without building, so a window line starts no compiler. Rounds rotate the
 # pre, current and external arms. Tables, raw rounds and binary digests go
 # under target/encode-compare/cutover/<UTC>/. The script exits 1 when an
 # arm's output differs from the current revision's on a cell.
@@ -65,6 +67,11 @@ if [[ "${1:-}" != --measure ]]; then
     RUSTFLAGS="-C target-cpu=native" CARGO_INCREMENTAL=0 \
         cargo build --locked --release --quiet \
         --manifest-path "$here/external/Cargo.toml"
+    if [[ "${1:-}" == --build ]]; then
+        "$external" --digests "$(arm_binary "$pre")" "$(arm_binary "$current")" \
+            "$GF2_AFF3CT_ROOT/build/lib/libaff3ct-4.7.0.a" "$GF2_M4RI_ROOT/lib/libm4ri.so"
+        exit 0
+    fi
     if [[ $mode == window ]]; then
         exec "$flock" bash "$here/cutover.sh" --measure
     fi
