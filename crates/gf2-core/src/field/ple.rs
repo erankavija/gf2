@@ -1035,7 +1035,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 .map_entries(|v| plan.enter(v))
                 .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
             return Ple {
-                matrix: flat.matrix.map_entries(|v| plan.leave(v)),
+                matrix: plan.leave_matrix(flat.matrix),
                 rows: flat.rows,
                 pivots: flat.pivots,
             };
@@ -1221,7 +1221,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = self.flat_elimination(self.as_data_slice().len()) {
             let (r, rank) = self.map_entries(|v| plan.enter(v)).rref_native();
-            return (r.map_entries(|v| plan.leave(v)), rank);
+            return (plan.leave_matrix(r), rank);
         }
 
         self.rref_native()
@@ -1373,10 +1373,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 .saturating_add(self.as_data_slice().len()),
         ) {
             let (x, r) = self.map_entries(|v| plan.enter(v)).rref_transform_native();
-            return (
-                x.map_entries(|v| plan.leave(v)),
-                r.map_entries(|v| plan.leave(v)),
-            );
+            return (plan.leave_matrix(x), plan.leave_matrix(r));
         }
 
         self.rref_transform_native()

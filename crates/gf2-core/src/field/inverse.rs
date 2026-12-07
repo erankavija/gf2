@@ -122,7 +122,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return self
                 .map_entries(|v| plan.enter(v))
                 .inv_native()
-                .map(|m| m.map_entries(|v| plan.leave(v)));
+                .map(|m| plan.leave_matrix(m));
         }
 
         self.inv_native()
@@ -145,7 +145,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return self
                 .map_entries(|v| plan.enter(v))
                 .solve_with_product(&plan.enter(b.as_slice()).into(), SchurProduct::Fused)
-                .map(|v| plan.leave(v.as_slice()).into());
+                .map(|v| plan.leave(v.into()).into());
         }
 
         self.solve_with_product(b, SchurProduct::Fused)

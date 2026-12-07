@@ -2027,9 +2027,7 @@ pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatr
     if let Some(FlatPresentation(plan)) =
         F::flat_presentation(FlatShape::gemm(a.rows(), a.cols(), b.cols()))
     {
-        let a = a.map_entries(|v| plan.enter(v));
-        let b = b.map_entries(|v| plan.enter(v));
-        return gemm_native(&a, &b).map_entries(|v| plan.leave(v));
+        return plan.gemm(a, b);
     }
 
     gemm_native(a, b)

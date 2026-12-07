@@ -332,10 +332,14 @@ impl<F: FiniteField> FieldVec<F> {
             self.len(),
             rhs.len()
         );
-        if F::try_simd_axpy(self.data.as_mut_slice(), a, rhs.data.as_slice()) {
+        Self::axpy_slices(self.as_mut_slice(), a, rhs.as_slice());
+    }
+
+    pub(super) fn axpy_slices(dst: &mut [F], a: &F, src: &[F]) {
+        if F::try_simd_axpy(dst, a, src) {
             return;
         }
-        for (y, x) in self.data.iter_mut().zip(rhs.data.iter()) {
+        for (y, x) in dst.iter_mut().zip(src) {
             *y += a.clone() * x.clone();
         }
     }

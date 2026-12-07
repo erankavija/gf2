@@ -22,7 +22,7 @@ enum ProductWork {
     Gemm(usize, usize, usize),
     Elimination { products: usize, elements: usize },
     Sparse { products: usize, elements: usize },
-    SparseElimination { entries: usize, rows: usize },
+    SparseElimination { entries: usize, width: usize },
 }
 
 impl FlatShape {
@@ -34,8 +34,16 @@ impl FlatShape {
         Self(ProductWork::Sparse { products, elements })
     }
 
-    pub(super) fn sparse_elimination(entries: usize, rows: usize) -> Self {
-        Self(ProductWork::SparseElimination { entries, rows })
+    pub(super) fn sparse_elimination(entries: usize, rows: usize, cols: usize) -> Self {
+        let width = entries / rows.max(1);
+        // Overlapping pivot rows with more than two terms can grow on substitution.
+        // In a wide matrix their reduced tails can span all the free columns.
+        let width = if width > 2 && entries > cols {
+            width.max(cols.saturating_sub(rows))
+        } else {
+            width
+        };
+        Self(ProductWork::SparseElimination { entries, width })
     }
 
     fn conversion_budget<T: PanelCarrier, F: PanelCarrier>(self, tower: &T, flat: &F) -> usize {
@@ -86,9 +94,8 @@ impl FlatShape {
                 (work, elements)
             }
             ProductWork::Elimination { products, elements } => (products, elements),
-            ProductWork::SparseElimination { entries, rows } => {
+            ProductWork::SparseElimination { entries, width } => {
                 // A flat pivot update builds a d-by-d multiplication matrix.
-                let width = entries / rows.max(1);
                 (
                     entries.saturating_mul(width.saturating_sub(square)),
                     entries.saturating_mul(2),
@@ -122,7 +129,15 @@ pub struct FlatPresentation<T: FiniteField, F: FiniteField>(
 
 pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
     fn enter(&self, values: &[T]) -> Vec<F>;
-    fn leave(&self, values: &[F]) -> Vec<T>;
+    fn leave(&self, values: Vec<F>) -> Vec<T>;
+
+    fn leave_matrix(&self, matrix: FieldMatrix<F>) -> FieldMatrix<T> {
+        let (m, n) = matrix.shape();
+        FieldMatrix::from_row_major(m, n, self.leave(matrix.into_row_major().into()).into())
+    }
+
+    fn gemm(&self, a: &FieldMatrix<T>, b: &FieldMatrix<T>) -> FieldMatrix<T>;
+
     fn csr_product(&self, matrix: &SparseFieldMatrix<T>, rhs: &[F], zero: &F) -> FieldVec<F>;
 }
 
@@ -173,26 +188,21 @@ impl<const P: u64, const D: usize> LinearMap<P, D> {
 
     fn collect<A, B>(
         &self,
-        values: &[A],
-        read: impl Fn(&A) -> [Fp<P>; D],
+        values: impl Iterator<Item = A>,
+        read: impl Fn(A) -> [Fp<P>; D],
         write: impl Fn([Fp<P>; D]) -> B,
     ) -> Vec<B> {
         match self {
             Self::Permutation(order) => values
-                .iter()
                 .map(|v| {
                     let a = read(v);
                     write(order.map(|i| a[i]))
                 })
                 .collect(),
             Self::Packed(cols) => values
-                .iter()
                 .map(|v| write(Self::packed(cols, &read(v))))
                 .collect(),
-            Self::Dense(rows) => values
-                .iter()
-                .map(|v| write(Self::dense(rows, &read(v))))
-                .collect(),
+            Self::Dense(rows) => values.map(|v| write(Self::dense(rows, &read(v)))).collect(),
         }
     }
 
@@ -296,14 +306,14 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
 {
     fn enter(&self, values: &[T]) -> Vec<ConstQuotient<D, C>> {
         self.enter
-            .collect(values, Self::digits(&T::zero()), ConstQuotient::new)
+            .collect(values.iter(), Self::digits(&T::zero()), ConstQuotient::new)
     }
 
-    fn leave(&self, values: &[ConstQuotient<D, C>]) -> Vec<T> {
+    fn leave(&self, values: Vec<ConstQuotient<D, C>>) -> Vec<T> {
         let zero = T::zero();
         let writer = zero.presentation_coordinates().expect("eligible tower");
         self.leave.collect(
-            values,
+            values.into_iter(),
             |v| *v.coefficients(),
             |digits| {
                 let mut tower = T::zero();
@@ -311,6 +321,63 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
                 tower
             },
         )
+    }
+
+    fn gemm(&self, a: &FieldMatrix<T>, b: &FieldMatrix<T>) -> FieldMatrix<T> {
+        let zero = ConstQuotient::<D, C>::zero();
+        let (m, k, n) = (a.rows(), a.cols(), b.cols());
+        if let (LinearMap::Permutation(enter), LinearMap::Permutation(leave)) =
+            (&self.enter, &self.leave)
+        {
+            if let PanelRoute::Panels { algorithm, .. } =
+                panel_route(&zero, m, k, n, PanelThreshold::Structural)
+            {
+                assert_eq!(k, b.rows(), "gemm: inner dimensions must match");
+                let witness = T::zero();
+                let digits = Self::digits(&witness);
+                let writer = witness.presentation_coordinates().expect("eligible tower");
+                let gather = |matrix: &FieldMatrix<T>, panels: &mut [FieldMatrix<Fp<P>>]| {
+                    let mut destinations: [_; D] = std::array::from_fn(|_| &mut [][..]);
+                    for (&coordinate, plane) in enter.iter().zip(panels) {
+                        destinations[coordinate] = plane.as_data_mut_slice();
+                    }
+                    for (i, src) in matrix.as_data_slice().iter().enumerate() {
+                        for (dst, digit) in destinations.iter_mut().zip(digits(src)) {
+                            dst[i] = digit;
+                        }
+                    }
+                };
+                let len = m.checked_mul(n).expect("matrix size overflow");
+                let mut result = Vec::with_capacity(len);
+                Fp::<P>::with_panel_workspace(|workspace| {
+                    workspace.set_algorithm(Some(algorithm));
+                    super::panel_gemm::panel_product(
+                        &zero,
+                        (m, k, n),
+                        workspace,
+                        true,
+                        true,
+                        |left, right| {
+                            gather(a, left);
+                            gather(b, right);
+                        },
+                        |planes, _| {
+                            let planes = leave.map(|i| planes[i].as_data_slice());
+                            result.extend((0..len).map(|i| {
+                                let mut value = T::zero();
+                                writer.decode_prime(&mut value, &planes.map(|p| p[i]));
+                                value
+                            }));
+                        },
+                    );
+                });
+                return FieldMatrix::from_row_major(m, n, result.into());
+            }
+        }
+        self.leave_matrix(super::matrix::gemm_native::<ConstQuotient<D, C>>(
+            &a.map_entries(|v| self.enter(v)),
+            &b.map_entries(|v| self.enter(v)),
+        ))
     }
 
     fn csr_product(
@@ -367,9 +434,7 @@ where
                 }
                 // Each of the two operands and the result has d coordinates.
                 ProductWork::Sparse { products, .. } => products >= D.saturating_mul(3),
-                ProductWork::SparseElimination { entries, rows } => {
-                    entries > rows.saturating_mul(square)
-                }
+                ProductWork::SparseElimination { width, .. } => width > square,
             };
             if !admitted {
                 return None;
@@ -449,9 +514,9 @@ mod tests {
     fn basis_depends_on_presentation_and_generator() {
         let a = basis::<3>(1);
         let digit = [Fp::zero(), Fp::one()];
-        assert_eq!(a.enter.collect(&[digit], |a| *a, |a| a), [digit]);
+        assert_eq!(a.enter.collect([digit].iter(), |a| *a, |a| a), [digit]);
         assert_eq!(
-            basis::<3>(6).enter.collect(&[digit], |a| *a, |a| a),
+            basis::<3>(6).enter.collect([digit].iter(), |a| *a, |a| a),
             [[Fp::zero(), -Fp::one()]]
         );
         assert_ne!(a.modulus, basis::<5>(1).modulus);
@@ -466,7 +531,7 @@ mod tests {
             let digits: [_; D] = std::array::from_fn(|i| Fp::new(P - 1 - i as u64 % P));
             let expected = matrix.matvec(&digits.to_vec().into());
             assert_eq!(
-                map.collect(&[digits], |a| *a, |a| a)[0].as_slice(),
+                map.collect([digits].iter(), |a| *a, |a| a)[0].as_slice(),
                 expected.as_slice()
             );
         }

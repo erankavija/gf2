@@ -372,7 +372,16 @@ pub(crate) mod log_products {
             }
         }
 
-        fn row_sum(&self, mut columns: &[usize], mut values: &[u16], rhs: &[u32]) -> u64 {
+        #[inline]
+        fn row_sum(&self, columns: &[usize], values: &[u16], rhs: &[u32]) -> u64 {
+            if values.len() <= self.chunk {
+                return self.accumulate(0, columns, values, rhs);
+            }
+            self.long_row_sum(columns, values, rhs)
+        }
+
+        #[inline(never)]
+        fn long_row_sum(&self, mut columns: &[usize], mut values: &[u16], rhs: &[u32]) -> u64 {
             let mut sum = 0;
             while values.len() > self.chunk {
                 let (cols, remaining_cols) = columns.split_at(self.chunk);
@@ -1350,14 +1359,14 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     #[cfg(not(verify_lean))]
     fn into_mapped_values<G: FiniteField>(
         self,
-        map: impl FnOnce(&[F]) -> Vec<G>,
+        map: impl FnOnce(Vec<F>) -> Vec<G>,
     ) -> SparseFieldMatrix<G> {
         SparseFieldMatrix {
             rows: self.rows,
             cols: self.cols,
             row_ptr: self.row_ptr,
             col_idx: self.col_idx,
-            values: map(&self.values),
+            values: map(self.values),
             products: Default::default(),
         }
     }
@@ -1404,9 +1413,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         )) {
             let x = plan.enter(x.as_slice());
             let zero = zero_witness(x.as_slice());
-            return plan
-                .leave(plan.csr_product(self, &x, &zero).as_slice())
-                .into();
+            return plan.leave(plan.csr_product(self, &x, &zero).into()).into();
         }
 
         if self.rows == 0 {
@@ -1509,10 +1516,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 .saturating_add(b.rows().saturating_add(self.rows).saturating_mul(b.cols())),
         )) {
             let b = b.map_entries(|v| plan.enter(v));
-            return self
-                .map_values(|v| plan.enter(v))
-                .matmat_native(&b)
-                .map_entries(|v| plan.leave(v));
+            return plan.leave_matrix(self.map_values(|v| plan.enter(v)).matmat_native(&b));
         }
 
         self.matmat_native(b)
@@ -1640,7 +1644,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
             self.nnz().saturating_mul(other.nnz()) / other.rows.max(1),
-            self.nnz().saturating_add(other.nnz()),
+            // Pairs per possible destination estimate scatter reuse. Sparse
+            // products with little reuse pay for a mapped result per pair.
+            self.nnz()
+                .saturating_add(other.nnz())
+                .saturating_add(self.rows.saturating_mul(other.cols)),
         )) {
             let b = other.map_values(|v| plan.enter(v));
             return self
@@ -1767,9 +1775,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// Worst-case `O(rows · cols · min(rows, cols))` field operations.
     pub fn rref(&self) -> Self {
         #[cfg(not(verify_lean))]
-        if let Some(FlatPresentation(plan)) =
-            F::flat_presentation(FlatShape::sparse_elimination(self.nnz(), self.rows))
-        {
+        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse_elimination(
+            self.nnz(),
+            self.rows,
+            self.cols,
+        )) {
             return self
                 .map_values(|v| plan.enter(v))
                 .rref_native()

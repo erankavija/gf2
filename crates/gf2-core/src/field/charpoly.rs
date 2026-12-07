@@ -750,26 +750,26 @@ fn reduce<F: FiniteField>(
     basis: &[FieldVec<F>],
     pivot_row_of_col: &[usize],
 ) -> (FieldVec<F>, Vec<F>) {
-    reduce_with_pivot_inverses(v, basis, pivot_row_of_col, None)
+    reduce_with_pivot_inverses(v.as_slice(), basis, pivot_row_of_col, None)
 }
 
 /// [`reduce`] with the inverses of the pivot values supplied, one per
 /// column, when the caller caches them; `None` inverts each pivot it uses.
 pub(crate) fn reduce_with_pivot_inverses<F: FiniteField>(
-    v: &FieldVec<F>,
+    v: &[F],
     basis: &[FieldVec<F>],
     pivot_row_of_col: &[usize],
     pivot_inverses: Option<&[F]>,
 ) -> (FieldVec<F>, Vec<F>) {
     let n = v.len();
     let zero: F = if n > 0 {
-        v.get(0).zero_like()
+        v[0].zero_like()
     } else if let Some(z) = F::zero_hint() {
         z
     } else {
         return (FieldVec::<F>::new(), Vec::new());
     };
-    let mut residual = v.clone();
+    let mut residual = FieldVec::from(v.to_vec());
     let mut coeffs: Vec<F> = vec![zero.clone(); basis.len()];
     for (j, col) in basis.iter().enumerate() {
         let r = pivot_row_of_col[j];
@@ -788,7 +788,16 @@ pub(crate) fn reduce_with_pivot_inverses<F: FiniteField>(
             }
         };
         let neg_factor = zero.clone() - factor.clone();
-        residual.axpy(&neg_factor, col);
+        // The designated pivot can follow another nonzero entry.
+        let first = col.as_slice()[..r]
+            .iter()
+            .position(|x| !x.is_zero())
+            .unwrap_or(r);
+        FieldVec::axpy_slices(
+            &mut residual.as_mut_slice()[first..],
+            &neg_factor,
+            &col.as_slice()[first..],
+        );
         coeffs[j] = factor;
     }
     (residual, coeffs)
@@ -1846,7 +1855,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = self.flat_elimination(self.cols().saturating_add(1)) {
             let a = self.map_entries(|v| plan.enter(v));
-            return FieldPoly::new(plan.leave(charpoly_dispatch(&a).coefficients()));
+            return FieldPoly::new(plan.leave(charpoly_dispatch(&a).into_coefficients()));
         }
 
         charpoly_dispatch(self)
@@ -1999,7 +2008,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = self.flat_elimination(self.cols().saturating_add(1)) {
             let a = self.map_entries(|v| plan.enter(v));
-            return FieldPoly::new(plan.leave(a.minpoly_native().coefficients()));
+            return FieldPoly::new(plan.leave(a.minpoly_native().into_coefficients()));
         }
 
         self.minpoly_native()

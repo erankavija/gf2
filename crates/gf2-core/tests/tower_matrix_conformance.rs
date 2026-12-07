@@ -3,7 +3,8 @@
 use gf2_core::bench_seed::{
     field_matrix_from_seed, field_matrix_with_rank_from_seed, field_sparse_from_seed,
 };
-use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix};
+use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::{
     ConstField, FieldIdentity, FieldPoly, FieldVec, FiniteField, FlatPresentation, FlatShape,
@@ -288,9 +289,21 @@ fn structural_tower_dispatch() {
         }
         expect_route!(false, csr.rref());
     }
-    let a = FieldMatrix::<QuadraticExt<QuadraticOverCubic<31, 3>>>::identity(64);
+    for (n, flat) in [(8, true), (16, true), (256, false)] {
+        let csr = field_sparse_from_seed(&Tower::zero(), n, n, 4, 17);
+        expect_route!(flat, csr.matmul(&csr));
+    }
+    let thin = field_sparse_from_seed(&Tower::zero(), 32, 512, 4, 17);
+    expect_route!(false, thin.rref());
+    for width in [4, 16] {
+        let csr = field_sparse_from_seed(&Tower::zero(), 256, 512, width, 17);
+        expect_route!(true, csr.rref());
+    }
+    let a = field_matrix_from_seed(&Tower::zero(), 63, 64, 17);
+    let b = field_matrix_from_seed(&Tower::zero(), 64, 65, 41);
+    let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
     SELECTIONS.set((0, 0));
-    let _ = gemm(&a, &a);
+    assert_eq!(gemm(&a, &b), expected);
     assert_eq!(SELECTIONS.get(), (1, 1));
 }
 

@@ -170,8 +170,8 @@ impl<F: FiniteField> FieldPoly<F> {
     }
 
     #[cfg(not(verify_lean))]
-    pub(super) fn coefficients(&self) -> &[F] {
-        &self.coeffs
+    pub(super) fn into_coefficients(self) -> Vec<F> {
+        self.coeffs
     }
 
     /// Returns an iterator over the coefficients in ascending-degree
