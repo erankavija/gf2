@@ -411,6 +411,29 @@ mod matvec_transpose_tests {
     }
 
     #[test]
+    fn test_matvec_transpose_masks_dirty_row_padding() {
+        // One-word (register) and multiword rows, padding set through the
+        // public row access.
+        for (rows, cols) in [(1usize, 1usize), (3, 65), (5, 129), (2, 257)] {
+            let mut m = BitMatrix::zeros(rows, cols);
+            for r in 0..rows {
+                m.row_words_mut(r).fill(u64::MAX);
+            }
+            let x = BitVec::ones(rows);
+            let expected = naive_transpose_product(&m, &x);
+
+            let allocated = m.matvec_transpose(&x);
+            assert_eq!(allocated.words(), expected.words(), "{rows}x{cols}");
+            assert_eq!(allocated.count_ones(), expected.count_ones());
+
+            let mut y = BitVec::zeros(cols);
+            m.matvec_transpose_into(&x, &mut y);
+            assert_eq!(y.words(), expected.words(), "{rows}x{cols}");
+            assert_eq!(y.count_ones(), expected.count_ones());
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "output BitVec length must equal cols")]
     fn test_matvec_transpose_into_wrong_output_size() {
         let m = BitMatrix::zeros(3, 4);

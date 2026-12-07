@@ -994,7 +994,7 @@ impl BitVec {
 
     /// Masks out padding bits in the last word to maintain the invariant.
     #[inline]
-    fn mask_tail(&mut self) {
+    pub(crate) fn mask_tail(&mut self) {
         if self.len_bits == 0 {
             return;
         }

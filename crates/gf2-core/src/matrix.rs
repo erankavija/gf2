@@ -1311,7 +1311,7 @@ impl BitMatrix {
     ///
     /// # Complexity
     ///
-    /// O(rows/64 + weight(x) × stride_words) word operations.
+    /// O(rows/64 + stride_words + weight(x) × stride_words) word operations.
     pub fn matvec_transpose(&self, x: &crate::BitVec) -> crate::BitVec {
         let mut y = crate::BitVec::zeros(self.cols);
         self.matvec_transpose_into(x, &mut y);
@@ -1328,15 +1328,14 @@ impl BitMatrix {
     ///
     /// # Complexity
     ///
-    /// O(rows/64 + weight(x) × stride_words) word operations: one scan of
-    /// `x` and one row XOR per set bit.
+    /// O(rows/64 + stride_words + weight(x) × stride_words) word operations:
+    /// one scan of `x`, one clear of `y` and one row XOR per set bit.
     pub fn matvec_transpose_into(&self, x: &crate::BitVec, y: &mut crate::BitVec) {
         assert_eq!(x.len(), self.rows, "input BitVec length must equal rows");
         assert_eq!(y.len(), self.cols, "output BitVec length must equal cols");
 
         let stride = self.stride_words;
         let out = y.words_mut();
-        // Rows carry zero tail padding, so `y` keeps its own.
         out.fill(0);
         // Rows of one to four words accumulate in registers, which every
         // supported target holds alongside the loop state. Wider rows XOR
@@ -1355,6 +1354,8 @@ impl BitMatrix {
                 }
             }
         }
+        // `row_words_mut` lets callers set row padding bits.
+        y.mask_tail();
     }
 
     /// [`Self::matvec_transpose_into`] for rows of `W` words, accumulated in
