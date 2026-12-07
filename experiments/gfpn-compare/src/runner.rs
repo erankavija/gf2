@@ -332,7 +332,9 @@ impl RuntimeFieldTask for Run<'_> {
             calls += 1;
             drop(output);
         }
-        let routes = (forward_sparse || Grid::for_field(self.cell.field) == Grid::OffGrid)
+        // Characteristic-2 carriers take no prime-field route.
+        let routes = (self.cell.field.spec().p != 2
+            && (forward_sparse || Grid::for_field(self.cell.field) == Grid::OffGrid))
             .then(|| Routes::for_cell(self.cell, &witness, &inputs));
         Ok(Timing {
             cell: self.cell.id(),
