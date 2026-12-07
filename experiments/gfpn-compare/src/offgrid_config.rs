@@ -15,6 +15,11 @@ impl FieldConfig {
     }
 
     pub(crate) fn name(&self) -> String {
-        format!("{}^{}", self.p, self.degree())
+        let degree = self.degree();
+        if degree == 1 {
+            self.p.to_string()
+        } else {
+            format!("{}^{degree}", self.p)
+        }
     }
 }
