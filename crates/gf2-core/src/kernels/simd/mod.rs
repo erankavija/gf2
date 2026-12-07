@@ -62,13 +62,11 @@ struct Routing {
 }
 
 impl Routing {
-    /// The backend, present wherever the threshold is below `usize::MAX`,
-    /// which no slice length reaches.
+    /// The backend a `resolve_*` function binds for `words` words: none below
+    /// the threshold or without a detected backend.
     #[inline]
-    fn backend(&self) -> &SimdBackend {
-        self.backend
-            .as_ref()
-            .expect("a finite threshold has a backend")
+    fn bind(&self, words: usize) -> Option<&SimdBackend> {
+        self.backend.as_ref().filter(|_| words >= self.min_words)
     }
 }
 
@@ -101,12 +99,7 @@ pub fn maybe_simd() -> Option<&'static SimdBackend> {
 /// The backend that a `resolve_*` function binds for `words` words.
 #[inline]
 pub(crate) fn simd_for(words: usize) -> Option<&'static SimdBackend> {
-    let routing = &*SIMD_BACKEND;
-    if words >= routing.min_words {
-        Some(routing.backend())
-    } else {
-        None
-    }
+    SIMD_BACKEND.bind(words)
 }
 
 // The GF(2^m) accessors below expose `crate::simd`, which is `pub(crate)` and
@@ -139,6 +132,17 @@ mod tests {
             assert!(!backend.name().is_empty());
         } else {
             println!("SIMD backend not available on this CPU");
+        }
+    }
+
+    #[test]
+    fn an_absent_backend_binds_the_scalar_route_at_every_length() {
+        let routing = Routing {
+            min_words: usize::MAX,
+            backend: None,
+        };
+        for words in [0, 1, 4, usize::MAX] {
+            assert!(routing.bind(words).is_none(), "{words}");
         }
     }
 

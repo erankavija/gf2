@@ -305,19 +305,20 @@ fn xor_table_rows_indexed_rejects_invalid_ranges_before_updating() {
     });
 }
 
-/// Eight-word rows resolve to the detected kernel when the backend selection
-/// is SIMD, otherwise to the portable update.
+/// Eight-word rows resolve to the detected kernel when the resolved route is
+/// SIMD, otherwise to the portable update.
 #[test]
 fn resolve_xor_table_rows_selects_the_detected_kernel() {
-    let selection = gf2_core::kernels::backend::select_backend_for_size(8);
-    let expected = match (selection.name(), gf2_kernels_simd::detect()) {
-        ("simd", Some(fns)) => fns.xor_table_rows_fn,
+    use gf2_core::kernels::ops::{popcount_route, PopcountRoute};
+    let simd = popcount_route(8) != PopcountRoute::Scalar;
+    let expected = match (simd, gf2_kernels_simd::detect()) {
+        (true, Some(fns)) => fns.xor_table_rows_fn,
         _ => gf2_kernels_simd::xor_table_rows_scalar,
     };
     assert!(std::ptr::fn_addr_eq(resolve_xor_table_rows(8), expected));
 
-    let expected = match (selection.name(), gf2_kernels_simd::detect()) {
-        ("simd", Some(fns)) => fns.xor_table_rows_indexed_fn,
+    let expected = match (simd, gf2_kernels_simd::detect()) {
+        (true, Some(fns)) => fns.xor_table_rows_indexed_fn,
         _ => gf2_kernels_simd::xor_table_rows_indexed_scalar,
     };
     assert!(std::ptr::fn_addr_eq(

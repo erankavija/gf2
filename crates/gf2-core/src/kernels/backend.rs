@@ -76,6 +76,17 @@ impl SelectedBackend {
 #[cfg(feature = "simd")]
 pub(crate) const BIT_OP_VECTOR_WORDS: usize = gf2_kernels_simd::MIN_VECTOR_WORDS;
 
+/// The threshold of [`not_inplace`](crate::kernels::ops::not_inplace): two
+/// vector widths, saturating at `usize::MAX` where no bundle is compiled.
+#[cfg(feature = "simd")]
+pub(crate) const NOT_MIN_WORDS: usize = not_min_words(BIT_OP_VECTOR_WORDS);
+
+/// Two vector widths of `vector_words` words, saturating.
+#[cfg(any(test, feature = "simd"))]
+const fn not_min_words(vector_words: usize) -> usize {
+    vector_words.saturating_mul(2)
+}
+
 /// Selects the backend that the word operations of
 /// [`ops`](crate::kernels::ops) take for a buffer of `size` words: SIMD when
 /// the `simd` feature is enabled, the host has the kernel bundle and `size`
@@ -417,6 +428,14 @@ mod tests {
         return crate::simd::maybe_simd().map(|_| BIT_OP_VECTOR_WORDS);
         #[cfg(not(feature = "simd"))]
         None
+    }
+
+    #[test]
+    fn not_takes_two_widths_and_saturates_without_a_bundle() {
+        assert_eq!(not_min_words(4), 8);
+        assert_eq!(not_min_words(usize::MAX), usize::MAX);
+        #[cfg(feature = "simd")]
+        assert_eq!(NOT_MIN_WORDS, not_min_words(BIT_OP_VECTOR_WORDS));
     }
 
     #[test]

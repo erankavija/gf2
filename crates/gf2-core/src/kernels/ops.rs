@@ -171,7 +171,7 @@ pub fn not_inplace(buf: &mut [u64]) {
     use crate::kernels::Backend;
 
     #[cfg(feature = "simd")]
-    if buf.len() >= 2 * crate::kernels::backend::BIT_OP_VECTOR_WORDS {
+    if buf.len() >= crate::kernels::backend::NOT_MIN_WORDS {
         if let Some(fns) = crate::simd::maybe_simd() {
             return (fns.not_fn)(buf);
         }
@@ -436,13 +436,16 @@ mod tests {
 
         /// The structural thresholds of every op but NOT and of NOT, which
         /// the `resolve_*` functions share without an installed profile; the
-        /// AVX2 width in the scalar-only build.
+        /// AVX2 width where routing is scalar at every length.
         fn thresholds() -> (usize, usize) {
             #[cfg(feature = "simd")]
-            let threshold = crate::kernels::backend::BIT_OP_VECTOR_WORDS;
-            #[cfg(not(feature = "simd"))]
-            let threshold = 4;
-            (threshold, 2 * threshold)
+            if crate::simd::maybe_simd().is_some() {
+                return (
+                    crate::kernels::backend::BIT_OP_VECTOR_WORDS,
+                    crate::kernels::backend::NOT_MIN_WORDS,
+                );
+            }
+            (4, 8)
         }
 
         /// Word counts one below, at and one above each threshold.
