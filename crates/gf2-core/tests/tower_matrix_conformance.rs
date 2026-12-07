@@ -289,9 +289,9 @@ fn structural_tower_dispatch() {
         }
         expect_route!(false, csr.rref());
     }
-    for (n, flat) in [(8, true), (16, true), (256, false)] {
+    for n in [8, 16, 256] {
         let csr = field_sparse_from_seed(&Tower::zero(), n, n, 4, 17);
-        expect_route!(flat, csr.matmul(&csr));
+        expect_route!(true, csr.matmul(&csr));
     }
     let thin = field_sparse_from_seed(&Tower::zero(), 32, 512, 4, 17);
     expect_route!(false, thin.rref());

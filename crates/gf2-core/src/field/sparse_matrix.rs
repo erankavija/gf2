@@ -1642,13 +1642,13 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_sparse_matmul_route).
     pub fn matmul(&self, other: &Self) -> Self {
         #[cfg(not(verify_lean))]
+        let pairs = self.nnz().saturating_mul(other.nnz()) / other.rows.max(1);
         if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
-            self.nnz().saturating_mul(other.nnz()) / other.rows.max(1),
-            // Pairs per possible destination estimate scatter reuse. Sparse
-            // products with little reuse pay for a mapped result per pair.
+            pairs,
+            // The result holds at most one entry per visited pair.
             self.nnz()
                 .saturating_add(other.nnz())
-                .saturating_add(self.rows.saturating_mul(other.cols)),
+                .saturating_add(pairs.min(self.rows.saturating_mul(other.cols))),
         )) {
             let b = other.map_values(|v| plan.enter(v));
             return self
