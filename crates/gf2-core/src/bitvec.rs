@@ -567,7 +567,7 @@ impl BitVec {
     /// built narrow and reloaded wide, which stalls store forwarding on every
     /// writer.
     #[inline]
-    fn words_mut(&mut self) -> &mut Vec<u64> {
+    pub(crate) fn words_mut(&mut self) -> &mut Vec<u64> {
         let index = self.rank_select_index.get_mut().unwrap();
         if index.is_some() {
             *index = None;
@@ -994,7 +994,7 @@ impl BitVec {
 
     /// Masks out padding bits in the last word to maintain the invariant.
     #[inline]
-    fn mask_tail(&mut self) {
+    pub(crate) fn mask_tail(&mut self) {
         if self.len_bits == 0 {
             return;
         }

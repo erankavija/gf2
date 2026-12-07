@@ -98,6 +98,8 @@ pub struct RuEncodingMatrices {
     /// Parity bit positions (length r)
     /// For standard systematic codes: [k, k+1, ..., n-1]
     parity_cols: Vec<usize>,
+    /// Starts of both coordinate runs when each map is contiguous and in bounds.
+    contiguous_cols: Option<(usize, usize)>,
     /// Whether this is a systematic code
     is_systematic: bool,
     /// Content fingerprint over the dimensions, `P` and both column maps.
@@ -315,6 +317,17 @@ impl RuEncodingMatrices {
         for &col in systematic_cols.iter().chain(&parity_cols) {
             fingerprint.mix(col as u64);
         }
+        let systematic_start = systematic_cols.first().copied().unwrap_or(0);
+        let parity_start = parity_cols.first().copied().unwrap_or(0);
+        let contiguous_cols = (systematic_start.checked_add(k).is_some_and(|end| end <= n)
+            && parity_start.checked_add(n - k).is_some_and(|end| end <= n)
+            && systematic_cols
+                .windows(2)
+                .all(|pair| pair[0].checked_add(1) == Some(pair[1]))
+            && parity_cols
+                .windows(2)
+                .all(|pair| pair[0].checked_add(1) == Some(pair[1])))
+        .then_some((systematic_start, parity_start));
         Self {
             k,
             n,
@@ -322,6 +335,7 @@ impl RuEncodingMatrices {
             parity_matrix,
             systematic_cols,
             parity_cols,
+            contiguous_cols,
             is_systematic: true,
             fingerprint,
         }
@@ -329,11 +343,16 @@ impl RuEncodingMatrices {
 
     /// Writes the message and `parity` at their column maps of `codeword`.
     fn scatter(&self, message: &BitVec, parity: &BitVec, codeword: &mut BitVec) {
-        for (i, &col) in self.systematic_cols.iter().enumerate() {
-            codeword.set(col, message.get(i));
-        }
-        for (j, &col) in self.parity_cols.iter().enumerate() {
-            codeword.set(col, parity.get(j));
+        if let Some((systematic_start, parity_start)) = self.contiguous_cols {
+            codeword.copy_bits(systematic_start, message, 0, self.k);
+            codeword.copy_bits(parity_start, parity, 0, self.r);
+        } else {
+            for (i, &col) in self.systematic_cols.iter().enumerate() {
+                codeword.set(col, message.get(i));
+            }
+            for (j, &col) in self.parity_cols.iter().enumerate() {
+                codeword.set(col, parity.get(j));
+            }
         }
     }
 
@@ -629,5 +648,94 @@ mod tests {
         }
 
         let _codeword = matrices.encode(&message);
+    }
+
+    #[test]
+    fn scatter_matches_bitwise_writer_for_contiguous_and_permuted_maps() {
+        for n in [0, 1, 63, 64, 65] {
+            let k = n / 2;
+            let r = n - k;
+            let map_sets = [
+                ((0..k).collect::<Vec<_>>(), (k..n).collect::<Vec<_>>()),
+                (
+                    (0..k).rev().collect::<Vec<_>>(),
+                    (k..n).rev().collect::<Vec<_>>(),
+                ),
+            ];
+
+            for (systematic_cols, parity_cols) in map_sets {
+                let matrices = RuEncodingMatrices::from_components(
+                    k,
+                    n,
+                    BitMatrix::zeros(k, r),
+                    systematic_cols.clone(),
+                    parity_cols.clone(),
+                );
+
+                for pattern in 0..4 {
+                    let mut message = BitVec::zeros(k);
+                    let mut parity = BitVec::zeros(r);
+                    for i in 0..k {
+                        let bit = match pattern {
+                            0 => false,
+                            1 => true,
+                            2 => i % 2 == 0,
+                            _ => (i.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 61) & 1 != 0,
+                        };
+                        message.set(i, bit);
+                    }
+                    for i in 0..r {
+                        let bit = match pattern {
+                            0 => false,
+                            1 => true,
+                            2 => i % 2 == 0,
+                            _ => (i.wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 61) & 1 != 0,
+                        };
+                        parity.set(i, bit);
+                    }
+
+                    let mut expected = BitVec::ones(n);
+                    let mut actual = expected.clone();
+                    if n != 0 {
+                        actual.rank(n - 1);
+                    }
+                    for (i, &col) in systematic_cols.iter().enumerate() {
+                        expected.set(col, message.get(i));
+                    }
+                    for (i, &col) in parity_cols.iter().enumerate() {
+                        expected.set(col, parity.get(i));
+                    }
+
+                    matrices.scatter(&message, &parity, &mut actual);
+                    assert_eq!(actual.words(), expected.words(), "n={n}, pattern={pattern}");
+                    assert_eq!(actual, expected, "n={n}, pattern={pattern}");
+                    if n % 64 != 0 && n != 0 {
+                        assert_eq!(
+                            actual.words().last().copied().unwrap() >> (n % 64),
+                            0,
+                            "tail padding for n={n}, pattern={pattern}"
+                        );
+                    }
+                    for i in 0..n {
+                        assert_eq!(actual.rank(i), expected.rank(i), "rank n={n}, i={i}");
+                    }
+                    for i in 0..actual.count_ones() {
+                        assert_eq!(actual.select(i), expected.select(i), "select n={n}, i={i}");
+                    }
+                    assert_eq!(actual.select(actual.count_ones()), None);
+                }
+            }
+        }
+
+        let overlap = RuEncodingMatrices::from_components(
+            2,
+            4,
+            BitMatrix::zeros(2, 2),
+            vec![0, 1],
+            vec![1, 2],
+        );
+        let mut output = BitVec::ones(4);
+        overlap.scatter(&BitVec::ones(2), &BitVec::zeros(2), &mut output);
+        assert_eq!(output.words(), &[0b1001]);
     }
 }

@@ -1301,7 +1301,9 @@ impl BitMatrix {
 
     /// Compute matrix-vector product with transpose: y = A^T × x over GF(2).
     ///
-    /// For an m×n matrix A and an m-bit `x`, returns the n-bit vector y.
+    /// For an m×n matrix A and an m-bit `x`, returns the n-bit vector y, the
+    /// row vector `x` times A. [`Self::matvec_transpose_into`] writes into a
+    /// caller buffer.
     ///
     /// # Panics
     ///
@@ -1309,34 +1311,83 @@ impl BitMatrix {
     ///
     /// # Complexity
     ///
-    /// O(rows × stride_words) word operations.
+    /// O(rows/64 + stride_words + weight(x) × stride_words) word operations.
     pub fn matvec_transpose(&self, x: &crate::BitVec) -> crate::BitVec {
+        let mut y = crate::BitVec::zeros(self.cols);
+        self.matvec_transpose_into(x, &mut y);
+        y
+    }
+
+    /// Overwrites `y` with A^T × x over GF(2), the row vector `x` times A,
+    /// without allocating: the XOR of the rows of A selected by the set bits
+    /// of `x`, as when encoding a message with a generator matrix.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x.len() != self.rows()` or `y.len() != self.cols()`.
+    ///
+    /// # Complexity
+    ///
+    /// O(rows/64 + stride_words + weight(x) × stride_words) word operations:
+    /// one scan of `x`, one clear of `y` and one row XOR per set bit.
+    pub fn matvec_transpose_into(&self, x: &crate::BitVec, y: &mut crate::BitVec) {
         assert_eq!(x.len(), self.rows, "input BitVec length must equal rows");
+        assert_eq!(y.len(), self.cols, "output BitVec length must equal cols");
 
-        let mut y = crate::BitVec::with_capacity(self.cols);
-
-        for word_idx in 0..self.stride_words {
-            let col_start = word_idx * 64;
-            let col_end = (col_start + 64).min(self.cols);
-            let mut block_result = 0u64;
-
-            for r in 0..self.rows {
-                if !x.get(r) {
-                    continue;
+        let stride = self.stride_words;
+        let out = y.words_mut();
+        out.fill(0);
+        // Rows of one to four words accumulate in registers, which every
+        // supported target holds alongside the loop state. Wider rows XOR
+        // into `out`; their independent words overlap the store-to-load
+        // latency of each word's chain.
+        match stride {
+            1 => self.xor_selected_rows_fixed::<1>(x.words(), out),
+            2 => self.xor_selected_rows_fixed::<2>(x.words(), out),
+            3 => self.xor_selected_rows_fixed::<3>(x.words(), out),
+            4 => self.xor_selected_rows_fixed::<4>(x.words(), out),
+            _ => {
+                for start in Self::selected_row_starts(x.words(), stride) {
+                    for (o, &w) in out.iter_mut().zip(&self.data[start..start + stride]) {
+                        *o ^= w;
+                    }
                 }
-
-                let row_offset = r * self.stride_words;
-                let word = self.data[row_offset + word_idx];
-                block_result ^= word;
-            }
-            let num_cols_in_block = col_end - col_start;
-            for bit_idx in 0..num_cols_in_block {
-                let bit = (block_result & (1u64 << bit_idx)) != 0;
-                y.push_bit(bit);
             }
         }
+        // `row_words_mut` lets callers set row padding bits.
+        y.mask_tail();
+    }
 
-        y
+    /// [`Self::matvec_transpose_into`] for rows of `W` words, accumulated in
+    /// registers.
+    #[inline]
+    fn xor_selected_rows_fixed<const W: usize>(&self, x_words: &[u64], out: &mut [u64]) {
+        let mut acc = [0u64; W];
+        for start in Self::selected_row_starts(x_words, W) {
+            let row: &[u64; W] = self.data[start..start + W].try_into().unwrap();
+            for (a, &w) in acc.iter_mut().zip(row) {
+                *a ^= w;
+            }
+        }
+        out.copy_from_slice(&acc);
+    }
+
+    /// Word offsets of the rows selected by the set bits of `x_words`.
+    #[inline]
+    fn selected_row_starts(x_words: &[u64], stride: usize) -> impl Iterator<Item = usize> + '_ {
+        x_words
+            .iter()
+            .enumerate()
+            .flat_map(move |(block, &selected)| {
+                let mut bits = selected;
+                core::iter::from_fn(move || {
+                    (bits != 0).then(|| {
+                        let row = 64 * block + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        row * stride
+                    })
+                })
+            })
     }
 }
 

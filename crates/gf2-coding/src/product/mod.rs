@@ -320,8 +320,8 @@ impl<C: ProductComponent> ProductCode<C> {
     ///
     /// # Complexity
     ///
-    /// k row encodings plus n column encodings of the component code, and
-    /// O(n^2) bit copies.
+    /// k row encodings plus n column encodings of the component code, two
+    /// packed transposes, and O(n^2 / 64) word copies.
     pub fn encode_product(&self, message: &BitVec) -> BitVec {
         self.encode(message).expect("product code encoding failed")
     }
@@ -346,30 +346,15 @@ impl<C: ProductComponent> ProductCode<C> {
             .component
             .parity_check_matrix()
             .expect("component parity matrix");
-
-        for i in 0..n {
-            let mut row = BitVec::with_capacity(n);
-            for j in 0..n {
-                row.push_bit(matrix.get(i, j));
-            }
-            let syn = h.matvec(&row);
-            if syn.count_ones() > 0 {
-                return false;
-            }
-        }
-
-        for j in 0..n {
-            let mut col = BitVec::with_capacity(n);
-            for i in 0..n {
-                col.push_bit(matrix.get(i, j));
-            }
-            let syn = h.matvec(&col);
-            if syn.count_ones() > 0 {
-                return false;
-            }
-        }
-
-        true
+        let mut line = BitVec::zeros(n);
+        let mut lines_valid = |lines: &BitMatrix| {
+            (0..n).all(|i| {
+                line.write_bits(0, lines.row_words(i), n);
+                h.matvec(&line).count_ones() == 0
+            })
+        };
+        // Columns are the rows of the transpose, built only once rows pass.
+        lines_valid(matrix) && lines_valid(&matrix.transpose())
     }
 
     /// Converts a row-major flat codeword vector to an n x n matrix.
@@ -387,10 +372,10 @@ impl<C: ProductComponent> ProductCode<C> {
             n * n
         );
         let mut matrix = BitMatrix::zeros(n, n);
+        let mut row = BitVec::zeros(n);
         for i in 0..n {
-            for j in 0..n {
-                matrix.set(i, j, flat.get(i * n + j));
-            }
+            row.copy_bits(0, flat, i * n, n);
+            matrix.row_words_mut(i).copy_from_slice(row.words());
         }
         matrix
     }
@@ -404,11 +389,9 @@ impl<C: ProductComponent> ProductCode<C> {
         let n = self.comp_n;
         assert_eq!(matrix.rows(), n);
         assert_eq!(matrix.cols(), n);
-        let mut result = BitVec::with_capacity(n * n);
+        let mut result = BitVec::zeros(n * n);
         for i in 0..n {
-            for j in 0..n {
-                result.push_bit(matrix.get(i, j));
-            }
+            result.write_bits(i * n, matrix.row_words(i), n);
         }
         result
     }
@@ -425,11 +408,9 @@ impl<C: ProductComponent> ProductCode<C> {
         let k = self.comp_k;
         assert_eq!(matrix.rows(), n);
         assert_eq!(matrix.cols(), n);
-        let mut msg = BitVec::with_capacity(k * k);
+        let mut msg = BitVec::zeros(k * k);
         for i in 0..k {
-            for j in 0..k {
-                msg.push_bit(matrix.get(i, j));
-            }
+            msg.write_bits(i * k, matrix.row_words(i), k);
         }
         msg
     }
@@ -447,18 +428,22 @@ impl<C: ProductComponent> CanonicalBlockEncoder for ProductCode<C> {
         for row in 0..k {
             input.copy_bits(0, message, row * k, k);
             self.component.encode_into(&input, &mut output)?;
-            for col in 0..n {
-                row_encoded.set(row, col, output.get(col));
-            }
+            row_encoded
+                .row_words_mut(row)
+                .copy_from_slice(output.words());
         }
+
+        // Row j of each transpose is column j of the row-major matrix.
+        let columns = row_encoded.transpose();
+        let mut encoded = BitMatrix::zeros(n, n);
         for col in 0..n {
-            for row in 0..k {
-                input.set(row, row_encoded.get(row, col));
-            }
+            input.write_bits(0, columns.row_words(col), k);
             self.component.encode_into(&input, &mut output)?;
-            for row in 0..n {
-                codeword.set(row * n + col, output.get(row));
-            }
+            encoded.row_words_mut(col).copy_from_slice(output.words());
+        }
+        let rows = encoded.transpose();
+        for row in 0..n {
+            codeword.write_bits(row * n, rows.row_words(row), n);
         }
         Ok(())
     }
@@ -1265,6 +1250,162 @@ mod tests {
         let product = ProductCode::new(component);
         let flat = BitVec::zeros(100);
         product.flat_to_matrix(&flat);
+    }
+
+    /// The packed conversions and the codeword check agree with a bit-serial
+    /// oracle, word for word, on the fixture components and on synthetic
+    /// components with rows 0, 1, 2, 63, 64, 65, 66 and 129 bits wide, so rows
+    /// and columns start on and across word joins and span several words.
+    /// The check also sees single and multiple flips in the first and last
+    /// words, row-preserving flips that break two columns, and corner flips
+    /// that keep a parity-check product valid.
+    #[test]
+    fn packed_product_conversions_match_bit_serial_form() {
+        fn check<C: ProductComponent>(product: &ProductCode<C>) {
+            let (k, n) = (product.comp_k, product.comp_n);
+            let messages = [
+                BitVec::zeros(k * k),
+                BitVec::ones(k * k),
+                BitVec::from_bools(&(0..k * k).map(|i| i % 2 == 1).collect::<Vec<_>>()),
+                BitVec::random_seeded(k * k, 0x44a5_591b),
+            ];
+            for message in &messages {
+                let mut rows = BitMatrix::zeros(k, n);
+                for i in 0..k {
+                    let row: Vec<bool> = (0..k).map(|j| message.get(i * k + j)).collect();
+                    let row = BitVec::from_bools(&row);
+                    let codeword = product.component.encode(&row).unwrap();
+                    (0..n).for_each(|j| rows.set(i, j, codeword.get(j)));
+                }
+                let mut matrix = BitMatrix::zeros(n, n);
+                for j in 0..n {
+                    let column: Vec<bool> = (0..k).map(|i| rows.get(i, j)).collect();
+                    let column = BitVec::from_bools(&column);
+                    let codeword = product.component.encode(&column).unwrap();
+                    (0..n).for_each(|i| matrix.set(i, j, codeword.get(i)));
+                }
+                let expected: Vec<bool> = (0..n * n).map(|i| matrix.get(i / n, i % n)).collect();
+                let expected = BitVec::from_bools(&expected);
+                let flat = product.encode_product(message);
+                assert_eq!(flat.len(), n * n);
+                assert_eq!(flat.words(), expected.words(), "n = {n}, k = {k}");
+                assert_eq!(product.matrix_to_flat(&matrix).words(), expected.words());
+                let unflattened = product.flat_to_matrix(&expected);
+                for i in 0..n {
+                    assert_eq!(unflattened.row_words(i), matrix.row_words(i), "n = {n}");
+                }
+                let top_left: Vec<bool> = (0..k * k).map(|i| matrix.get(i / k, i % k)).collect();
+                assert_eq!(
+                    product.extract_message(&matrix).words(),
+                    BitVec::from_bools(&top_left).words()
+                );
+
+                let h = product.component.parity_check_matrix().unwrap();
+                let zero_syndrome =
+                    |bits: Vec<bool>| h.matvec(&BitVec::from_bools(&bits)).count_ones() == 0;
+                let bit_serial_valid = |m: &BitMatrix| {
+                    (0..n).all(|i| zero_syndrome((0..n).map(|j| m.get(i, j)).collect()))
+                        && (0..n).all(|j| zero_syndrome((0..n).map(|i| m.get(i, j)).collect()))
+                };
+                let last = n.saturating_sub(1);
+                let corners = vec![(0, 0), (0, last), (last, 0), (last, last)];
+                let flip_sets = [
+                    vec![],
+                    vec![(last, last)],
+                    vec![(last / 2, last)],
+                    vec![(0, 0), (last, last)],
+                    vec![(0, 0), (0, last)],
+                    vec![
+                        (1 % n.max(1), last),
+                        (last, 1 % n.max(1)),
+                        (last / 3, last / 2),
+                    ],
+                    corners,
+                ];
+                for flips in flip_sets.iter().filter(|_| n > 0) {
+                    let mut flipped = matrix.clone();
+                    for &(i, j) in flips {
+                        flipped.set(i, j, !flipped.get(i, j));
+                    }
+                    assert_eq!(
+                        product.is_valid_codeword(&flipped),
+                        bit_serial_valid(&flipped),
+                        "n = {n}, flips {flips:?}"
+                    );
+                }
+                assert!(product.is_valid_codeword(&matrix), "n = {n}");
+            }
+            let flat = product.matrix_to_flat(&BitMatrix::ones(n, n));
+            assert_eq!(flat.words(), BitVec::ones(n * n).words(), "n = {n}");
+            let ones = product.flat_to_matrix(&BitVec::ones(n * n));
+            for i in 0..n {
+                assert_eq!(ones.row_words(i), BitMatrix::ones(n, n).row_words(i));
+            }
+        }
+
+        check(&ProductCode::new(ExtendedBchComponent::ebch_16_11()));
+        check(&ProductCode::new(ExtendedBchComponent::ebch_16_7()));
+        check(&ProductCode::new(ExtendedBchComponent::ebch_32_26()));
+        check(&ProductCode::new(ExtendedBchComponent::ebch_64_57()));
+        check(&ProductCode::new(CrcCode::crc_25_15()));
+        check(&ProductCode::new(crate::drm::DrmCode::drm_32_21()));
+        for n in [1, 2, 63, 64] {
+            check(&ProductCode::new(CrcCode::new(n, n - 1, 0b11)));
+        }
+
+        /// The identity code when `n == k`, otherwise the single parity
+        /// check code with `n == k + 1`: widths past one word.
+        struct Parity {
+            k: usize,
+            n: usize,
+            h: BitMatrix,
+        }
+        impl CanonicalBlockCode for Parity {
+            type Symbol = Fp<2>;
+            type Symbols = BitVec;
+            fn symbol_zero(&self) -> Fp<2> {
+                Fp::<2>::new(0)
+            }
+            fn k(&self) -> usize {
+                self.k
+            }
+            fn n(&self) -> usize {
+                self.n
+            }
+        }
+        impl BlockEncoder for Parity {
+            fn encode_into(
+                &self,
+                message: &BitVec,
+                codeword: &mut BitVec,
+            ) -> Result<(), crate::CodeError> {
+                assert_eq!(message.len(), self.k);
+                *codeword = message.clone();
+                if self.n > self.k {
+                    codeword.push_bit(message.count_ones() % 2 == 1);
+                }
+                Ok(())
+            }
+        }
+        impl ParityCheckMatrixAccess for Parity {
+            type ParityCheckMatrix = BitMatrix;
+            fn parity_check_matrix_into(
+                &self,
+                out: &mut BitMatrix,
+            ) -> Result<(), crate::CodeError> {
+                out.clone_from(&self.h);
+                Ok(())
+            }
+        }
+        impl ProductComponent for Parity {
+            fn comp_is_even(&self) -> bool {
+                self.n > self.k
+            }
+        }
+        for (k, n) in [(0, 0), (65, 65), (64, 65), (65, 66), (128, 129)] {
+            let h = BitMatrix::ones(n - k, n);
+            check(&ProductCode::new(Parity { k, n, h }));
+        }
     }
 
     #[test]

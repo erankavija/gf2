@@ -521,18 +521,8 @@ impl BlockEncoder for QcGldpcCode {
     fn encode_into(&self, message: &BitVec, codeword: &mut BitVec) -> Result<(), CodeError> {
         validate_length(self.k, message.len())?;
         validate_length(self.n, codeword.len())?;
-        let generator = self.cached_generator();
-        codeword.clear();
-        codeword.resize(self.n, false);
-        for row in 0..self.k {
-            if message.get(row) {
-                for col in 0..self.n {
-                    if generator.get(row, col) {
-                        codeword.set(col, !codeword.get(col));
-                    }
-                }
-            }
-        }
+        self.cached_generator()
+            .matvec_transpose_into(message, codeword);
         Ok(())
     }
 }
@@ -1001,6 +991,83 @@ mod tests {
         assert!(code.code_k() > 0);
         assert!(code.code_k() < code.code_n());
         assert_eq!(code.num_check_nodes(), 14);
+    }
+
+    #[test]
+    fn test_encode_matches_bit_serial_generator_product() {
+        let code = QcGldpcCode::lentmaier_1024();
+        let k = code.code_k();
+        let g = code.cached_generator();
+        let mut messages = vec![BitVec::zeros(k), BitVec::ones(k)];
+        for bit in [0, 1, 63, 64, 65, k - 1] {
+            let mut message = BitVec::zeros(k);
+            message.set(bit, true);
+            messages.push(message);
+        }
+        let mut alternating = BitVec::zeros(k);
+        (0..k).step_by(2).for_each(|i| alternating.set(i, true));
+        messages.push(alternating);
+        messages.push(BitVec::random_seeded(k, 0x44a5_591b));
+
+        for message in &messages {
+            let mut expected = BitVec::zeros(code.code_n());
+            for j in 0..code.code_n() {
+                expected.set(
+                    j,
+                    (0..k).fold(false, |acc, i| acc ^ (message.get(i) & g.get(i, j))),
+                );
+            }
+            let codeword = BlockEncoder::encode(&code, message).unwrap();
+            assert_eq!(codeword.words(), expected.words());
+            assert!(code.is_valid_codeword(&codeword));
+        }
+    }
+
+    /// Per-column bit-serial reference encoder, the test oracle.
+    fn bit_serial_encode(code: &QcGldpcCode, message: &BitVec) -> BitVec {
+        let g = code.cached_generator();
+        let mut codeword = BitVec::zeros(code.n);
+        for i in 0..code.k {
+            if message.get(i) {
+                for j in 0..code.n {
+                    if g.get(i, j) {
+                        codeword.set(j, !codeword.get(j));
+                    }
+                }
+            }
+        }
+        codeword
+    }
+
+    #[test]
+    fn test_encode_matches_bit_serial_oracle_on_every_row() {
+        // n = 49, n = 64 (one full word) and n = 1024 with k = 646, whose
+        // message crosses bits 63/64/65 and ends mid-word.
+        let codes = [
+            QcGldpcCode::lentmaier(7, 4, 1),
+            QcGldpcCode::from_component(extended_bch_component(7, 4, 1)),
+            QcGldpcCode::lentmaier_1024(),
+        ];
+        for code in &codes {
+            let (n, k) = (code.code_n(), code.code_k());
+            let mut messages: Vec<BitVec> = (0..k)
+                .map(|bit| {
+                    let mut message = BitVec::zeros(k);
+                    message.set(bit, true);
+                    message
+                })
+                .collect();
+            messages.extend((0..8).map(|seed| BitVec::random_seeded(k, 0x44a5_591b ^ seed)));
+            for message in &messages {
+                let codeword = BlockEncoder::encode(code, message).unwrap();
+                assert_eq!(codeword.len(), n);
+                assert_eq!(
+                    codeword.words(),
+                    bit_serial_encode(code, message).words(),
+                    "n={n} k={k}"
+                );
+            }
+        }
     }
 
     #[test]
