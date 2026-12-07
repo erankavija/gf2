@@ -365,6 +365,26 @@ class ReferencePlan(unittest.TestCase):
                 lines = [line for line in output.getvalue().splitlines() if not line.startswith("#")]
                 self.assertEqual(lines, [f"{command} # excluded"] if flags else [])
 
+    def test_long_reference_expiry_is_listed_with_its_denominator(self):
+        descriptors = [f"{op.value},{field},4096" for field, ops in window.DENSE[Library.FLINT].items()
+                       for op in ops]
+        command = "flint_bench --dense-cell charpoly 1000003 4096 --seed 12648430"
+        for flags in ([], ["--include-expired"]):
+            with self.subTest(flags=flags), patch("sys.stdout", new_callable=StringIO) as output, \
+                    patch.object(window, "resolve_image", return_value="image"), \
+                    patch.object(window, "resolve_build", return_value=window.default_build()), \
+                    patch.object(window, "bounded_read", return_value=descriptors), \
+                    patch.object(sys, "argv", ["reference-window.py", "--dense-list", "--flint", "flint_bench",
+                                                "--cell", "flint:charpoly:1000003", *flags]):
+                self.assertEqual(window.main(), 0)
+                text = output.getvalue()
+                self.assertIn("excluded:", text)
+                self.assertIn("reached the 600 s outer budget on fraktaali in the window of 2026-12-07; "
+                              "see @/issue/100ac24f", text)
+                self.assertIn("denominator=none", text)
+                lines = [line for line in text.splitlines() if not line.startswith("#")]
+                self.assertEqual(lines, [f"{command} # excluded"] if flags else [])
+
     def test_staged_dense_list_checks_only_the_staged_shared_primes(self):
         manifest = [f"{op},7,4096" for op in ("rref", "invert", "solve", "charpoly", "minpoly")]
         without_charpoly = [line for line in manifest if not line.startswith("charpoly")]

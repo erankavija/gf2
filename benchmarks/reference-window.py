@@ -46,6 +46,9 @@ class DenseNote(Enum):
         "PLE without the column permutation applied; Q would cost no field arithmetic"
     )
     REFERENCE_DENSE_EXPIRY = "reached the 30 s outer budget on fraktaali; see @/issue/720f5f74"
+    REFERENCE_DENSE_600S_EXPIRY = (
+        "reached the 600 s outer budget on fraktaali in the window of 2026-12-07; see @/issue/100ac24f"
+    )
 
 
 class Library(Enum):
@@ -362,23 +365,26 @@ class Exclusion:
 DENSE_EXCLUSIONS: dict[Library, dict[tuple[Operation, FieldFamily, int, int], Exclusion]] = {
     library: {} for library in (Library.GF2, *DENSE)
 }
-# Only the November 30 expiries without a later measurement remain excluded; rows r2 and r3
-# of @/issue/89934c1b timed NTL charpoly and FLINT minpoly within 600 s on December 4.
+# Rows r2 and r3 of @/issue/89934c1b timed NTL charpoly and FLINT minpoly within 600 s on December 4.
+# The 2026-12-07 window adds four order-4096 reference expiries at 600 s (@/issue/100ac24f).
 # LinBox 1.7.1 blas-matrix-domain.inl delegates charpoly to FFPACK::CharPoly.
-for _library, _op, _fields, _algorithm in (
-    (Library.FFLAS, Operation.CHARPOLY, (7, 31), DenseAlgorithm.FFPACK_LU_KRYLOV),
-    (Library.FFLAS, Operation.CHARPOLY, (2147483647,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV),
-    (Library.FLINT, Operation.CHARPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.FLINT_DANILEVSKY),
-    (Library.FLINT, Operation.MINPOLY, (251,), DenseAlgorithm.FLINT_KRYLOV),
-    (Library.LINBOX, Operation.CHARPOLY, (7, 251), DenseAlgorithm.FFPACK_LU_KRYLOV),
-    (Library.LINBOX, Operation.CHARPOLY, (2147483647,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV),
-    (Library.M4RIE, Operation.PLUQ, (0x1002D,), DenseAlgorithm.M4RIE_PLUQ),
-    (Library.M4RIE, Operation.RREF, (0x1002D,), DenseAlgorithm.M4RIE_RREF),
-    (Library.M4RIE, Operation.INVERT, (0x1002D,), DenseAlgorithm.M4RIE_INVERT),
+for _library, _op, _fields, _algorithm, _note in (
+    (Library.FFLAS, Operation.CHARPOLY, (7, 31), DenseAlgorithm.FFPACK_LU_KRYLOV, DenseNote.REFERENCE_DENSE_EXPIRY),
+    (Library.FFLAS, Operation.CHARPOLY, (2147483647,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV, DenseNote.REFERENCE_DENSE_EXPIRY),
+    (Library.FLINT, Operation.CHARPOLY, (7, 251, 65521, 2147483647), DenseAlgorithm.FLINT_DANILEVSKY, DenseNote.REFERENCE_DENSE_EXPIRY),
+    (Library.FLINT, Operation.MINPOLY, (251,), DenseAlgorithm.FLINT_KRYLOV, DenseNote.REFERENCE_DENSE_EXPIRY),
+    (Library.LINBOX, Operation.CHARPOLY, (7, 251), DenseAlgorithm.FFPACK_LU_KRYLOV, DenseNote.REFERENCE_DENSE_EXPIRY),
+    (Library.LINBOX, Operation.CHARPOLY, (2147483647,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV, DenseNote.REFERENCE_DENSE_EXPIRY),
+    (Library.M4RIE, Operation.PLUQ, (0x1002D,), DenseAlgorithm.M4RIE_PLUQ, DenseNote.REFERENCE_DENSE_EXPIRY),
+    (Library.M4RIE, Operation.RREF, (0x1002D,), DenseAlgorithm.M4RIE_RREF, DenseNote.REFERENCE_DENSE_EXPIRY),
+    (Library.M4RIE, Operation.INVERT, (0x1002D,), DenseAlgorithm.M4RIE_INVERT, DenseNote.REFERENCE_DENSE_EXPIRY),
+    (Library.FLINT, Operation.CHARPOLY, (1000003, 4294967291), DenseAlgorithm.FLINT_DANILEVSKY, DenseNote.REFERENCE_DENSE_600S_EXPIRY),
+    (Library.FFLAS, Operation.CHARPOLY, (4294967291,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV, DenseNote.REFERENCE_DENSE_600S_EXPIRY),
+    (Library.LINBOX, Operation.CHARPOLY, (4294967291,), DenseAlgorithm.FFPACK_BLOCK_KRYLOV, DenseNote.REFERENCE_DENSE_600S_EXPIRY),
 ):
     DENSE_EXCLUSIONS[_library].update({
         (_op, dense_family(_library, field), field, DENSE_ORDER): Exclusion(
-            Status.EXCLUDED, DenseNote.REFERENCE_DENSE_EXPIRY, _algorithm
+            Status.EXCLUDED, _note, _algorithm
         )
         for field in _fields
     })
@@ -952,7 +958,9 @@ def exclusion(cell):
 
 
 def reference_expiry(excluded):
-    return excluded.status is Status.EXCLUDED and excluded.reason is DenseNote.REFERENCE_DENSE_EXPIRY
+    return excluded.status is Status.EXCLUDED and excluded.reason in {
+        DenseNote.REFERENCE_DENSE_EXPIRY, DenseNote.REFERENCE_DENSE_600S_EXPIRY,
+    }
 
 
 def qualify(rust, plan, grids, budget, image):
