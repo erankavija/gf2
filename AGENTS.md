@@ -14,9 +14,10 @@ results. Optimization never relaxes mathematical or standards conformance.
 ## Supported toolchain and commands
 
 - `rust-toolchain.toml` names the toolchain of every cargo command: run cargo with no `+toolchain` override. The MSRV is `rust-version` in the crate manifests.
-- Run the task-level CI contract with `./scripts/cargo-ci.sh`: fmt, clippy over
-  all targets, the workspace test build and the fast test tier. It is the
-  `cargo-ci` gate of every task and landing.
+- Run the task-level CI contract with `./scripts/cargo-ci.sh`: fmt, the
+  repository reference check, clippy over all targets, the workspace test
+  build and the fast test tier. It is the `cargo-ci` gate of every task and
+  landing.
 - `./scripts/cargo-ci.sh --all` runs every step and is the epic-level
   `cargo-ci-all` gate. A change to an area only its steps check (docs, a
   feature matrix, the scalar lane, tuning inventories, MSRV snapshots, script

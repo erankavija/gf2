@@ -4,8 +4,9 @@ set -euo pipefail
 # Cargo CI gate wrapper for jit, in two tiers that share one step list.
 #
 # The light tier is the default and is the `cargo-ci` gate of every task and
-# landing: fmt, clippy over all targets, the workspace test build and the
-# workspace fast test tier. A failed fmt stops the run before the compile.
+# landing: fmt, the repository reference check, clippy over all targets, the
+# workspace test build and the workspace fast test tier. A failed fmt or
+# reference check stops the run before the compile.
 #
 # `--all` runs every step and is the epic-level `cargo-ci-all` gate: the light
 # tier plus the mechanical checks, the feature-matrix checks, the scalar lane,
@@ -124,7 +125,7 @@ scratch_fixtures() {
 }
 
 # The light tier's steps. Every other step runs under `--all` only.
-LIGHT_STEPS=" fmt clippy test-build test "
+LIGHT_STEPS=" fmt reference-check clippy test-build test "
 CARGO_CI_ALL=0
 for arg in "$@"; do
   case "$arg" in
