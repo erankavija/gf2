@@ -525,8 +525,9 @@ fn rank_after_write_bits_sees_the_written_bits_at_the_word_boundaries() {
             // The query builds the index the write must then discard.
             check_queries(&bv, &reference).expect("queries before the write");
             let run = len - offset;
-            let source = BitVec::ones(run);
-            bv.write_bits(offset, source.words(), run);
+            // Ones past the run, which the write must leave out of the padding.
+            let source = vec![u64::MAX; run.div_ceil(64) + 1];
+            bv.write_bits(offset, &source, run);
             reference[offset..].fill(true);
             check_queries(&bv, &reference)
                 .unwrap_or_else(|error| panic!("length {len}, offset {offset}: {error}"));

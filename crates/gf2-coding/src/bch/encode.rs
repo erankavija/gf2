@@ -2908,6 +2908,36 @@ fn packed_fold_frames(
         let inverse = barrett;
         let shift = dimension.next_multiple_of(64) - dimension;
         let total = (dimension + shift) / 64;
+        if total == 1 {
+            // One block folds whole, unscanned: a zero frame stays zero.
+            for (messages, codewords) in messages
+                .chunks(capacity)
+                .zip(codewords.chunks_mut(capacity))
+            {
+                let frames = messages.len();
+                let remainders = &mut remainders[..frames * words];
+                remainders.fill(0);
+                let blocks = &mut blocks[..frames];
+                for (block, message) in blocks.iter_mut().zip(messages) {
+                    *block = message.words()[0] << shift;
+                }
+                fold(remainders, generator, inverse, blocks, frames);
+                for ((message, codeword), remainder) in messages
+                    .iter()
+                    .zip(codewords)
+                    .zip(remainders.chunks_exact(words))
+                {
+                    packed_place_fold_codeword(
+                        plan,
+                        message.words(),
+                        remainder,
+                        assembled,
+                        codeword,
+                    );
+                }
+            }
+            return;
+        }
         for (messages, codewords) in messages
             .chunks(capacity)
             .zip(codewords.chunks_mut(capacity))
@@ -3147,7 +3177,8 @@ fn packed_bitslice_batch(
 
 /// Writes the systematic codeword of `message` from the reduced `register`:
 /// the message as one packed run at coordinate 0 and the parity as packed
-/// runs from coordinate $k$.
+/// runs from coordinate $k$, or in one call when message and parity fit one
+/// word each.
 ///
 /// The message occupies the first $k$ user coordinates under every declared
 /// layout, and the layout decides which parity degree each remaining
@@ -3163,6 +3194,14 @@ fn packed_place_codeword(
     match plan.layout() {
         SystematicLayout::MessageParityAscending => {
             packed_place_parity_run(plan, message, register, codeword);
+        }
+        SystematicLayout::MessageParityDescending if dimension <= 64 && redundancy <= 64 => {
+            let window = match redundancy {
+                0 => 0,
+                _ => reversed_parity_window(register, redundancy, 0),
+            };
+            let message = message.words().first().copied().unwrap_or(0);
+            packed_place_word_codeword(plan, message, window, codeword);
         }
         SystematicLayout::MessageParityDescending => {
             codeword.write_bits(0, message.words(), dimension);
@@ -3180,15 +3219,25 @@ fn packed_place_codeword(
 }
 
 /// Writes the systematic codeword of `message` from `parity` held in user
-/// order: bit $j$ of `parity` lands at user coordinate $k + j$.
+/// order: bit $j$ of `parity` lands at user coordinate $k + j$. A codeword
+/// whose message and parity fit one word each is written in one call.
 fn packed_place_parity_run(
     plan: &SystematicPlan<'_, Fp<2>>,
     message: &BitVec,
     parity: &[u64],
     codeword: &mut BitVec,
 ) {
-    codeword.write_bits(0, message.words(), plan.dimension());
-    codeword.write_bits(plan.dimension(), parity, plan.redundancy());
+    let (dimension, redundancy) = (plan.dimension(), plan.redundancy());
+    if dimension <= 64 && redundancy <= 64 {
+        let parity = match redundancy {
+            0 => 0,
+            _ => parity[0] & packed_tail_mask(redundancy),
+        };
+        let message = message.words().first().copied().unwrap_or(0);
+        return packed_place_word_codeword(plan, message, parity, codeword);
+    }
+    codeword.write_bits(0, message.words(), dimension);
+    codeword.write_bits(dimension, parity, redundancy);
 }
 
 impl<X, S, M> BchCode<X, S, M>

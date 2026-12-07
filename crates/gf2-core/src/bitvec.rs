@@ -349,7 +349,22 @@ impl BitVec {
         if len_bits == 0 {
             return;
         }
+        // Overwriting a whole vector of at most two words, as a short
+        // codeword does, stores each word once with the tail masked.
+        let whole = offset == 0 && source_offset == 0 && len_bits == self.len_bits;
         let data = self.words_mut();
+        if whole && len_bits <= 128 {
+            let tail = u64::MAX >> (len_bits.wrapping_neg() % 64);
+            match data.as_mut_slice() {
+                [word] => *word = source[0] & tail,
+                [low, high] => {
+                    *low = source[0];
+                    *high = source[1] & tail;
+                }
+                _ => unreachable!("one or two words hold 1 to 128 bits"),
+            }
+            return;
+        }
         let mut done = 0;
         let lead = offset % 64;
         if lead != 0 {
