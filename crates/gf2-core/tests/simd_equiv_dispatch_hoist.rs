@@ -1,7 +1,6 @@
-//! Equivalence coverage for `resolve_xor_inplace`, `resolve_xor_sources` and
-//! `resolve_xor_table_rows`, the XOR callables that M4RM and elimination hot
-//! loops bind once and reuse,
-//! against word loops local to this file. The resolvers answer on every host;
+//! Equivalence coverage for the `resolve_xor_*` callables in
+//! `gf2_core::kernels::ops`, which the M4RM, elimination and Newton–John hot
+//! loops bind once and reuse, against word loops local to this file. The resolvers answer on every host;
 //! [`resolvers`] names what they resolve to.
 
 mod simd_equiv;
@@ -9,7 +8,7 @@ mod simd_equiv;
 use gf2_core::kernels::backend::contract::{assert_each, backends, Implementation};
 use gf2_core::kernels::ops::{
     resolve_xor_inplace, resolve_xor_sources, resolve_xor_table_rows,
-    resolve_xor_table_rows_indexed,
+    resolve_xor_table_rows_accumulate, resolve_xor_table_rows_indexed,
 };
 use proptest::prelude::any;
 use proptest::strategy::Strategy;
@@ -305,6 +304,91 @@ fn xor_table_rows_indexed_rejects_invalid_ranges_before_updating() {
     });
 }
 
+fn accumulate_updates() -> Vec<Implementation<gf2_kernels_simd::XorTableRowsAccumulateFn>> {
+    let mut updates = vec![Implementation::new(
+        "portable",
+        gf2_kernels_simd::xor_table_rows_accumulate_scalar
+            as gf2_kernels_simd::XorTableRowsAccumulateFn,
+    )];
+    if let Some(fns) = gf2_kernels_simd::detect() {
+        updates.push(Implementation::new(
+            "detected",
+            fns.xor_table_rows_accumulate_fn,
+        ));
+    }
+    updates
+}
+
+#[test]
+fn xor_table_rows_accumulate_matches_the_word_definition() {
+    assert_each(&accumulate_updates(), |update| {
+        for words in [1, 2, 4, 8, 16, 3] {
+            for depth in 1..=8 {
+                for degree in 2..=7 {
+                    let order = 1 << degree;
+                    let tables: Vec<u64> = (0..depth * order * words)
+                        .map(|i| (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                        .collect();
+                    for count in [0, 1, 63, 64, 65] {
+                        let indices: Vec<u8> =
+                            (0..count * depth).map(|i| (i * 37 + 255) as u8).collect();
+                        let mut actual: Vec<u64> = (0..count * words)
+                            .map(|i| 0x1357_9bdf_2468_ace0 ^ i as u64)
+                            .collect();
+                        let mut expected = actual.clone();
+                        for p in 0..depth {
+                            for r in 0..count {
+                                let entry = usize::from(indices[r * depth + p]) % order;
+                                for w in 0..words {
+                                    expected[r * words + w] ^=
+                                        tables[(p * order + entry) * words + w];
+                                }
+                            }
+                        }
+                        update(&mut actual, words, &indices, depth, &tables, order);
+                        assert_eq!(
+                            actual, expected,
+                            "{words} words, depth {depth}, order {order}, {count} rows"
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn xor_table_rows_accumulate_rejects_invalid_shapes_before_updating() {
+    assert_each(&accumulate_updates(), |update| {
+        for (words, indices, depth, table_words, order) in [
+            (0, 2, 1, 8, 4),
+            (3, 1, 1, 12, 4),
+            (2, 0, 0, 0, 4),
+            (2, 2, 1, 0, 0),
+            (2, 2, 1, 6, 3),
+            (2, 3, 2, 16, 4),
+            (2, 5, 2, 16, 4),
+            (2, 4, 2, 15, 4),
+            (2, 0, usize::MAX / 2 + 1, 0, 4),
+        ] {
+            let input = [1, 2, 3, 4];
+            let mut actual = input;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                update(
+                    &mut actual,
+                    words,
+                    &vec![0; indices],
+                    depth,
+                    &vec![1; table_words],
+                    order,
+                );
+            }));
+            assert!(result.is_err());
+            assert_eq!(actual, input);
+        }
+    });
+}
+
 /// Eight-word rows resolve to the detected kernel when the resolved route is
 /// SIMD, otherwise to the portable update.
 #[test]
@@ -323,6 +407,15 @@ fn resolve_xor_table_rows_selects_the_detected_kernel() {
     };
     assert!(std::ptr::fn_addr_eq(
         resolve_xor_table_rows_indexed(8),
+        expected
+    ));
+
+    let expected = match (simd, gf2_kernels_simd::detect()) {
+        (true, Some(fns)) => fns.xor_table_rows_accumulate_fn,
+        _ => gf2_kernels_simd::xor_table_rows_accumulate_scalar,
+    };
+    assert!(std::ptr::fn_addr_eq(
+        resolve_xor_table_rows_accumulate(8),
         expected
     ));
 }

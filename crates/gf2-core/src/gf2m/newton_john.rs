@@ -6,6 +6,7 @@ use super::byte_table::GemmShape;
 use super::{Gf2mWide, Gf2mWideConfig};
 use crate::compute::HostCaches;
 use crate::field::matrix::{MatView, MatViewMut};
+use crate::kernels::ops::resolve_xor_table_rows_accumulate;
 use crate::tuning::{self, SkinnyOutputGemm, SkinnyOutputParams, SkinnyOutputRoute};
 
 const WORD_BYTES: usize = size_of::<u64>();
@@ -277,79 +278,6 @@ impl Plan {
     }
 }
 
-#[inline(always)]
-fn accumulate_row<const W: usize>(
-    left: &[u8],
-    row: &mut [u64; W],
-    entries: &[[u64; W]],
-    order: usize,
-) {
-    let mut sums = *row;
-    for (p, &index) in left.iter().enumerate() {
-        let product = &entries[p * order + (usize::from(index) & (order - 1))];
-        for (sum, &value) in sums.iter_mut().zip(product) {
-            *sum ^= value;
-        }
-    }
-    *row = sums;
-}
-
-#[inline(always)]
-fn accumulate_words<const W: usize>(
-    coefficients: &[u8],
-    tables: &[u64],
-    order: usize,
-    depth: usize,
-    out: &mut [u64],
-) {
-    let (entries, _) = tables.as_chunks::<W>();
-    let (rows, _) = out.as_chunks_mut::<W>();
-    // A complete word of byte coefficients gives the compiler a fixed trip count.
-    const D: usize = size_of::<u64>();
-    if depth == D {
-        let entries = &entries[..D * order];
-        for (left, row) in coefficients.as_chunks::<D>().0.iter().zip(rows) {
-            accumulate_row(left, row, entries, order);
-        }
-    } else {
-        let entries = &entries[..depth * order];
-        for (left, row) in coefficients.chunks_exact(depth).zip(rows) {
-            accumulate_row(left, row, entries, order);
-        }
-    }
-}
-
-fn accumulate<const N: usize, Cfg: Gf2mWideConfig<N>>(
-    coefficients: &[u8],
-    tables: &[u64],
-    words: usize,
-    depth: usize,
-    out: &mut [u64],
-) {
-    let order = 1 << Cfg::M;
-    // Keep a complete power-of-two tile in registers across coefficient lookups.
-    match words {
-        1 => accumulate_words::<1>(coefficients, tables, order, depth, out),
-        2 => accumulate_words::<2>(coefficients, tables, order, depth, out),
-        4 => accumulate_words::<4>(coefficients, tables, order, depth, out),
-        8 => accumulate_words::<8>(coefficients, tables, order, depth, out),
-        16 => accumulate_words::<16>(coefficients, tables, order, depth, out),
-        _ => {
-            for (left, row) in coefficients
-                .chunks_exact(depth)
-                .zip(out.chunks_exact_mut(words))
-            {
-                for (&index, table) in left.iter().zip(tables.chunks_exact(order * words)) {
-                    let start = usize::from(index) * words;
-                    for (sum, &value) in row.iter_mut().zip(&table[start..start + words]) {
-                        *sum ^= value;
-                    }
-                }
-            }
-        }
-    }
-}
-
 pub(super) fn try_gemm<const N: usize, Cfg: Gf2mWideConfig<N>>(
     a: &[Gf2mWide<N, Cfg>],
     b: &[Gf2mWide<N, Cfg>],
@@ -426,6 +354,7 @@ impl Workspace {
             self.sums.clear();
             self.sums.resize(m * words, 0);
             let table_stride = packing.order * words;
+            let accumulate = resolve_xor_table_rows_accumulate(words);
 
             for depth in (0..k).step_by(plan.group_depth) {
                 let end = depth + plan.group_depth.min(k - depth);
@@ -434,12 +363,13 @@ impl Workspace {
                     Packing::table(&b.row_slice(p)[col..col + cols], table, words);
                 }
 
-                accumulate::<N, Cfg>(
-                    &self.coefficients[depth * m..end * m],
-                    tables,
-                    words,
-                    end - depth,
+                accumulate(
                     &mut self.sums,
+                    words,
+                    &self.coefficients[depth * m..end * m],
+                    end - depth,
+                    tables,
+                    packing.order,
                 );
             }
             for (i, packed) in self.sums.chunks_exact(words).enumerate() {

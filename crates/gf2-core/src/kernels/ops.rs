@@ -82,6 +82,19 @@ pub fn resolve_xor_table_rows_indexed(word_len: usize) -> gf2_kernels_simd::XorT
     )
 }
 
+/// Returns the [`gf2_kernels_simd::XorTableRowsAccumulateFn`] for
+/// `word_len`-word rows at the threshold of [`resolve_xor_inplace`].
+#[inline]
+pub fn resolve_xor_table_rows_accumulate(
+    word_len: usize,
+) -> gf2_kernels_simd::XorTableRowsAccumulateFn {
+    resolve(
+        word_len,
+        |fns| fns.xor_table_rows_accumulate_fn,
+        gf2_kernels_simd::xor_table_rows_accumulate_scalar,
+    )
+}
+
 /// Performs bitwise XOR: dst\[i\] ^= src\[i\] for all i.
 ///
 /// # Panics

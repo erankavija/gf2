@@ -1,4 +1,4 @@
-//! Equal-width table update of the fused GF(2) elimination stripe.
+//! Equal-width table-row XORs for elimination and packed matrix products.
 
 /// `(rows, stride, lo, pivot_mask, tables, bits, groups)`: clears a window of
 /// pivot columns from each `stride`-word row of `rows` with `groups` tables of
@@ -220,6 +220,134 @@ fn xor_indexed_narrow<const N: usize>(
             let src = &table[key];
             for i in 0..N {
                 dst[i] ^= src[i];
+            }
+        }
+    }
+}
+
+/// `(rows, words, indices, depth, tables, order)` XORs one entry from each
+/// of `depth` tables into each `words`-wide row. For row `r`, table `p`
+/// contributes entry `indices[r · depth + p] & (order − 1)`. Each table
+/// holds `order` consecutive entries of `words` words.
+///
+/// # Panics
+///
+/// Panics if `words` or `depth` is zero, `order` is not a power of two,
+/// `rows` contains a partial row, `indices` does not hold exactly `depth`
+/// bytes per row, or `tables` has fewer than `depth · order · words` words.
+/// All checks precede any update.
+pub type XorTableRowsAccumulateFn = fn(&mut [u64], usize, &[u8], usize, &[u64], usize);
+
+pub(crate) fn check_accumulate_shape(
+    row_words: usize,
+    words: usize,
+    index_count: usize,
+    depth: usize,
+    table_words: usize,
+    order: usize,
+) {
+    assert!(
+        words != 0 && row_words.is_multiple_of(words),
+        "xor_table_rows_accumulate: {row_words} words are not complete rows of {words}"
+    );
+    assert!(
+        depth != 0 && (row_words / words).checked_mul(depth) == Some(index_count),
+        "xor_table_rows_accumulate: expected {depth} indices per row"
+    );
+    assert!(
+        order.is_power_of_two()
+            && depth.checked_mul(order).and_then(|n| n.checked_mul(words))
+                .is_some_and(|required| table_words >= required),
+        "xor_table_rows_accumulate: expected {depth} tables of power-of-two order {order} and width {words}"
+    );
+}
+
+/// Portable [`XorTableRowsAccumulateFn`].
+///
+/// # Panics
+///
+/// As [`XorTableRowsAccumulateFn`].
+pub fn xor_table_rows_accumulate_scalar(
+    rows: &mut [u64],
+    words: usize,
+    indices: &[u8],
+    depth: usize,
+    tables: &[u64],
+    order: usize,
+) {
+    check_accumulate_shape(rows.len(), words, indices.len(), depth, tables.len(), order);
+    accumulate(rows, words, indices, depth, tables, order);
+}
+
+#[inline(always)]
+fn accumulate_row<const W: usize>(
+    left: &[u8],
+    row: &mut [u64; W],
+    entries: &[[u64; W]],
+    order: usize,
+) {
+    let mut sums = *row;
+    for (p, &index) in left.iter().enumerate() {
+        let product = &entries[p * order + (usize::from(index) & (order - 1))];
+        for (sum, &value) in sums.iter_mut().zip(product) {
+            *sum ^= value;
+        }
+    }
+    *row = sums;
+}
+
+#[inline(always)]
+fn accumulate_words<const W: usize>(
+    coefficients: &[u8],
+    tables: &[u64],
+    order: usize,
+    depth: usize,
+    out: &mut [u64],
+) {
+    let (entries, _) = tables.as_chunks::<W>();
+    let (rows, _) = out.as_chunks_mut::<W>();
+    // A complete word of byte coefficients gives the compiler a fixed trip count.
+    const D: usize = size_of::<u64>();
+    if depth == D {
+        let entries = &entries[..D * order];
+        for (left, row) in coefficients.as_chunks::<D>().0.iter().zip(rows) {
+            accumulate_row(left, row, entries, order);
+        }
+    } else {
+        let entries = &entries[..depth * order];
+        for (left, row) in coefficients.chunks_exact(depth).zip(rows) {
+            accumulate_row(left, row, entries, order);
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn accumulate(
+    rows: &mut [u64],
+    words: usize,
+    indices: &[u8],
+    depth: usize,
+    tables: &[u64],
+    order: usize,
+) {
+    // Keep a complete power-of-two tile in registers across coefficient lookups.
+    match words {
+        1 => accumulate_words::<1>(indices, tables, order, depth, rows),
+        2 => accumulate_words::<2>(indices, tables, order, depth, rows),
+        4 => accumulate_words::<4>(indices, tables, order, depth, rows),
+        8 => accumulate_words::<8>(indices, tables, order, depth, rows),
+        16 => accumulate_words::<16>(indices, tables, order, depth, rows),
+        _ => {
+            for (left, row) in indices
+                .chunks_exact(depth)
+                .zip(rows.chunks_exact_mut(words))
+            {
+                for (&index, table) in left.iter().zip(tables.chunks_exact(order * words)) {
+                    let start = (usize::from(index) & (order - 1)) * words;
+                    for (sum, &value) in row.iter_mut().zip(&table[start..start + words]) {
+                        *sum ^= value;
+                    }
+                }
             }
         }
     }
