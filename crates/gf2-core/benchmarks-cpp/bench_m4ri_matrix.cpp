@@ -1,4 +1,5 @@
 #include <m4ri/m4ri.h>
+#include "bench_case.h"
 #include <chrono>
 #include <iostream>
 #include <iomanip>
@@ -7,6 +8,7 @@ using namespace std;
 using namespace std::chrono;
 
 void benchmark_multiplication(int n) {
+    seed_case(n, n);
     // Create random matrices
     mzd_t *A = mzd_init(n, n);
     mzd_t *B = mzd_init(n, n);
@@ -34,6 +36,7 @@ void benchmark_multiplication(int n) {
 }
 
 void benchmark_gaussian_elimination(int n) {
+    seed_case(n, n);
     mzd_t *A = mzd_init(n, n);
     mzd_randomize(A);
     
@@ -58,6 +61,7 @@ void benchmark_gaussian_elimination(int n) {
 }
 
 void benchmark_inversion(int n) {
+    seed_case(n, n);
     // Try a few times to get an invertible matrix
     mzd_t *A = NULL;
     for (int attempt = 0; attempt < 10; attempt++) {
@@ -123,8 +127,10 @@ int main(int argc, char* argv[]) {
     
     // Test different matrix sizes
     int sizes[] = {256, 512, 1024, 2048};
+    bool smoke = smoke_mode(argc, argv);
     
     for (int n : sizes) {
+        if (smoke && n != sizes[0]) break;
         cout << "--- Size: " << n << "x" << n << " ---" << endl;
         benchmark_multiplication(n);
         benchmark_gaussian_elimination(n);

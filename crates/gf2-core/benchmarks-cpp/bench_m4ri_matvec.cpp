@@ -1,4 +1,5 @@
 #include <m4ri/m4ri.h>
+#include "bench_case.h"
 #include <chrono>
 #include <iostream>
 #include <iomanip>
@@ -6,8 +7,11 @@
 using namespace std;
 using namespace std::chrono;
 
+static int iterations = 100;
+
 // Benchmark matrix-vector multiplication: y = A * x
 void benchmark_matvec(int rows, int cols) {
+    seed_case(rows, cols);
     // Create random matrix A (rows x cols)
     mzd_t *A = mzd_init(rows, cols);
     mzd_randomize(A);
@@ -22,8 +26,7 @@ void benchmark_matvec(int rows, int cols) {
     // Warm up
     mzd_mul(y, A, x, 0);
     
-    // Benchmark (100 iterations for better measurement)
-    const int iterations = 100;
+    // Benchmark
     auto start = high_resolution_clock::now();
     for (int i = 0; i < iterations; i++) {
         mzd_mul(y, A, x, 0);
@@ -47,6 +50,7 @@ void benchmark_matvec(int rows, int cols) {
 
 // Benchmark transpose matrix-vector multiplication: y = A^T * x
 void benchmark_matvec_transpose(int rows, int cols) {
+    seed_case(rows, cols);
     // Create random matrix A (rows x cols)
     mzd_t *A = mzd_init(rows, cols);
     mzd_randomize(A);
@@ -64,8 +68,7 @@ void benchmark_matvec_transpose(int rows, int cols) {
     // Warm up
     mzd_mul(y, AT, x, 0);
     
-    // Benchmark (100 iterations for better measurement)
-    const int iterations = 100;
+    // Benchmark
     auto start = high_resolution_clock::now();
     for (int i = 0; i < iterations; i++) {
         mzd_mul(y, AT, x, 0);
@@ -90,6 +93,7 @@ void benchmark_matvec_transpose(int rows, int cols) {
 
 // Benchmark at different densities (approximated by random matrices)
 void benchmark_by_density(int size) {
+    seed_case(size, size);
     cout << "\n=== Matrix-Vector at Different Densities (size=" << size << ") ===" << endl;
     
     // For M4RI, we can't directly control density, but we can note that
@@ -106,7 +110,6 @@ void benchmark_by_density(int size) {
     mzd_mul(y, A, x, 0);
     
     // Benchmark
-    const int iterations = 100;
     auto start = high_resolution_clock::now();
     for (int i = 0; i < iterations; i++) {
         mzd_mul(y, A, x, 0);
@@ -128,9 +131,17 @@ void benchmark_by_density(int size) {
     mzd_free(y);
 }
 
-int main() {
+int main(int argc, char* argv[]) {
     cout << "=== M4RI Matrix-Vector Multiplication Benchmarks ===" << endl;
     cout << endl;
+
+    if (smoke_mode(argc, argv)) {
+        iterations = 1;
+        benchmark_matvec(64, 64);
+        benchmark_matvec_transpose(64, 64);
+        benchmark_by_density(64);
+        return 0;
+    }
     
     cout << "=== Square Matrices (matvec) ===" << endl;
     benchmark_matvec(64, 64);

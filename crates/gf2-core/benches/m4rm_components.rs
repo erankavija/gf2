@@ -82,8 +82,9 @@ fn bench_table_lookup(c: &mut Criterion) {
     let stride_words = 1024_usize.div_ceil(64);
     let table_size = 256; // k_block = 8
 
+    let mut rng = StdRng::seed_from_u64(44);
     let table: Vec<Vec<u64>> = (0..table_size)
-        .map(|_| (0..stride_words).map(|_| rand::random()).collect())
+        .map(|_| (0..stride_words).map(|_| rng.gen()).collect())
         .collect();
 
     let mut result_row = vec![0u64; stride_words];

@@ -2,6 +2,7 @@
 // Tests both standard sizes and DVB-T2 LDPC matrix sizes
 
 #include <m4ri/m4ri.h>
+#include "bench_case.h"
 #include <chrono>
 #include <iostream>
 #include <iomanip>
@@ -25,7 +26,7 @@ BenchmarkResult benchmark_gaussian_elimination(int m, int n, int iterations = 5)
     
     cout << "  Testing " << m << "x" << n << " matrix..." << flush;
     
-    // Create random matrix
+    seed_case(m, n);
     mzd_t *A = mzd_init(m, n);
     mzd_randomize(A);
     
@@ -90,6 +91,11 @@ int main(int argc, char* argv[]) {
     cout << endl;
     
     vector<BenchmarkResult> results;
+    if (smoke_mode(argc, argv)) {
+        results.push_back(benchmark_gaussian_elimination(100, 200, 1));
+        print_summary_table(results);
+        return 0;
+    }
     
     // Standard benchmark sizes (square matrices)
     cout << "--- Standard Sizes (Square Matrices) ---" << endl;

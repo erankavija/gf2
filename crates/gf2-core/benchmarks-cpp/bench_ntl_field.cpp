@@ -5,15 +5,21 @@
 #include <chrono>
 #include <iostream>
 #include <iomanip>
+#include "bench_case.h"
 
 using namespace NTL;
 using namespace std;
 using namespace std::chrono;
 
+static void seed_ntl_case(int m) {
+    SetSeed(ZZ(case_seed(m, 0)));
+}
+
 void benchmark_multiplication(int m, int iterations) {
     // Build primitive polynomial
     GF2X modulus = BuildIrred_GF2X(m);
     GF2E::init(modulus);
+    seed_ntl_case(m);
     
     // Generate random elements
     GF2E a = random_GF2E();
@@ -42,6 +48,7 @@ void benchmark_multiplication(int m, int iterations) {
 void benchmark_inversion(int m, int iterations) {
     GF2X modulus = BuildIrred_GF2X(m);
     GF2E::init(modulus);
+    seed_ntl_case(m);
     
     GF2E a = random_GF2E();
     while (IsZero(a)) a = random_GF2E();
@@ -68,6 +75,7 @@ void benchmark_inversion(int m, int iterations) {
 void benchmark_exponentiation(int m, int iterations) {
     GF2X modulus = BuildIrred_GF2X(m);
     GF2E::init(modulus);
+    seed_ntl_case(m);
     
     GF2E a = random_GF2E();
     GF2E result;
@@ -99,14 +107,17 @@ int main(int argc, char* argv[]) {
     
     // Test different field sizes
     int field_sizes[] = {4, 8, 16, 32, 64};
+    bool smoke = smoke_mode(argc, argv);
     
     for (int m : field_sizes) {
+        if (smoke && m != field_sizes[0]) break;
         cout << "--- m = " << m << " ---" << endl;
         
         // Adjust iterations based on field size
         int mult_iters = (m <= 16) ? 1000000 : (m <= 32) ? 100000 : 10000;
         int inv_iters = (m <= 16) ? 10000 : (m <= 32) ? 1000 : 100;
         int exp_iters = (m <= 16) ? 10000 : (m <= 32) ? 1000 : 100;
+        if (smoke) mult_iters = inv_iters = exp_iters = 1;
         
         benchmark_multiplication(m, mult_iters);
         benchmark_inversion(m, inv_iters);
