@@ -1,24 +1,14 @@
 //! Production-dispatch witness: runs the public `gemm` entry point, reads
 //! back the arm the dispatcher recorded at its kernel-invocation site, and
 //! compares it with the route `prime_gemm_route` reports for the same cell.
-//! The recorded arm is process-wide, so each test resets it immediately
-//! before the GEMM it observes.
 #![cfg(all(feature = "simd", not(gf2_tuning_baked)))]
 
 use gf2_core::bench_seed::fp_matrix_from_seed;
-use gf2_core::field::{matrix::gemm, FiniteField};
-use gf2_core::gfp::simd_ops::{
-    last_executed_prime_gemm_route, prime_gemm_route, reset_last_executed_prime_gemm_route,
-    PrimeGemmRoute,
-};
+use gf2_core::field::matrix::{gemm, observe_gemm};
+use gf2_core::field::FiniteField;
+use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::CoreTuning;
-use std::sync::Mutex;
-
-/// Serialises the process-wide executed-arm observation across the test
-/// threads this binary runs, so one test's GEMM cannot land between another's
-/// reset and read.
-static OBSERVATION_MUTEX: Mutex<()> = Mutex::new(());
 
 fn byte_baseline() -> PrimeGemmRoute {
     if gf2_kernels_simd::fp_small::detect().is_some() {
@@ -32,13 +22,8 @@ fn executed_route<const Q: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute 
     let a = fp_matrix_from_seed::<Q>(m, k, 0x5eed_0001);
     let b = fp_matrix_from_seed::<Q>(k, n, 0x5eed_0002);
 
-    let guard = OBSERVATION_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    reset_last_executed_prime_gemm_route();
-    let _product = gemm(&a, &b);
-    let executed = last_executed_prime_gemm_route();
-    drop(guard);
-
-    executed.expect(
+    let (_product, observation) = observe_gemm(|| gemm(&a, &b));
+    observation.prime_route().expect(
         "the public gemm entry point did not reach a prime-field GEMM dispatcher for this shape",
     )
 }

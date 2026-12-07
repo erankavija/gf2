@@ -14,9 +14,6 @@ use crate::field::matrix::{
 use crate::field::FiniteField;
 use crate::tuning;
 
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 /// Conservative default for the triangular profile's
 /// `trsm_blocked_min_dim` and `trsm_panel_rows` fields.
 pub const TRSM_BLOCKED_PANEL_SIZE: usize = 64;
@@ -49,26 +46,34 @@ pub(crate) fn trsm_route_resolved(trsm_blocked_min_dim: usize, n: usize) -> Trsm
     }
 }
 
+// The triangular records belong to the calling thread: every public
+// operation records after its inner work, and nothing here runs in parallel.
 #[cfg(any(test, feature = "test-support"))]
-static LAST_EFFECTIVE_TRSM_PANEL_ROWS: AtomicUsize = AtomicUsize::new(0);
-
-/// Clears the test-support observation of the last blocked TRSM panel width.
-#[cfg(any(test, feature = "test-support"))]
-pub fn reset_last_effective_trsm_panel_rows() {
-    LAST_EFFECTIVE_TRSM_PANEL_ROWS.store(0, Ordering::Relaxed);
+std::thread_local! {
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_EFFECTIVE_TRSM_PANEL_ROWS: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_EFFECTIVE_TRIANGULAR_ROUTE: std::cell::Cell<Option<(usize, TriangularRoute)>> =
+        const { std::cell::Cell::new(None) };
 }
 
-/// Returns the panel width observed at the last blocked TRSM callee entry.
+/// Clears the calling thread's test-support observation of the last blocked
+/// TRSM panel width.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_last_effective_trsm_panel_rows() {
+    LAST_EFFECTIVE_TRSM_PANEL_ROWS.set(None);
+}
+
+/// Returns the panel width the calling thread's last blocked TRSM observed at
+/// its callee entry.
 ///
 /// Route tests use it to verify that `triangular.trsm_panel_rows()` reaches
 /// the blocked callees, which an equal result does not show.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_effective_trsm_panel_rows() -> Option<usize> {
-    match LAST_EFFECTIVE_TRSM_PANEL_ROWS.load(Ordering::Relaxed) {
-        0 => None,
-        rows => Some(rows),
-    }
+    LAST_EFFECTIVE_TRSM_PANEL_ROWS.get()
 }
 
 /// Conservative default for `triangular.base_case_max_dim()`: the largest
@@ -104,56 +109,33 @@ fn triangular_route_resolved(base_case_max_dim: usize, m: usize) -> TriangularRo
     }
 }
 
-#[inline(always)]
-const fn triangular_route_code(route: TriangularRoute) -> usize {
-    match route {
-        TriangularRoute::BaseCase => 1,
-        TriangularRoute::Recursive => 2,
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
-static LAST_EFFECTIVE_TRIANGULAR_BASE_MAX_DIM: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(any(test, feature = "test-support"))]
-static LAST_EFFECTIVE_TRIANGULAR_ROUTE: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn record_triangular_route(base_case_max_dim: usize, route: usize) {
-    LAST_EFFECTIVE_TRIANGULAR_BASE_MAX_DIM.store(base_case_max_dim, Ordering::Relaxed);
-    LAST_EFFECTIVE_TRIANGULAR_ROUTE.store(route, Ordering::Relaxed);
+pub(crate) fn record_triangular_route(base_case_max_dim: usize, route: TriangularRoute) {
+    LAST_EFFECTIVE_TRIANGULAR_ROUTE.set(Some((base_case_max_dim, route)));
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn record_trsm_panel_rows(rows: usize) {
-    LAST_EFFECTIVE_TRSM_PANEL_ROWS.store(rows, Ordering::Relaxed);
+    LAST_EFFECTIVE_TRSM_PANEL_ROWS.set(Some(rows));
 }
 
-/// Clears the test-support observation of the last public triangular route.
+/// Clears the calling thread's test-support observation of the last public
+/// triangular route.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_last_effective_triangular_route() {
-    LAST_EFFECTIVE_TRIANGULAR_ROUTE.store(0, Ordering::Relaxed);
-    LAST_EFFECTIVE_TRIANGULAR_BASE_MAX_DIM.store(0, Ordering::Relaxed);
+    LAST_EFFECTIVE_TRIANGULAR_ROUTE.set(None);
 }
 
 /// Returns the resolved base-case threshold and top-level route observed by
-/// the most recent public triangular operation after the last reset.
+/// the calling thread's most recent public triangular operation after the
+/// last reset.
 ///
 /// Route reporters remain pure. Each public operation publishes once at its
 /// outer boundary, so recursive splits do not add candidate-dependent writes.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_effective_triangular_route() -> Option<(usize, TriangularRoute)> {
-    let base_case_max_dim = LAST_EFFECTIVE_TRIANGULAR_BASE_MAX_DIM.load(Ordering::Relaxed);
-    if base_case_max_dim == 0 {
-        return None;
-    }
-    let route = match LAST_EFFECTIVE_TRIANGULAR_ROUTE.load(Ordering::Relaxed) {
-        1 => TriangularRoute::BaseCase,
-        2 => TriangularRoute::Recursive,
-        _ => return None,
-    };
-    Some((base_case_max_dim, route))
+    LAST_EFFECTIVE_TRIANGULAR_ROUTE.get()
 }
 
 /// Solves the upper-triangular system `A · X = B` in place, overwriting `b`
@@ -198,7 +180,7 @@ pub(super) fn trsm_upper_with_policy<F: FiniteField, O: ObservationPolicy>(
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_upper_inner::<F, O>(a, b, base_case_max_dim, updates);
-    O::triangular_route(base_case_max_dim, triangular_route_code(route));
+    O::triangular_route(base_case_max_dim, route);
 }
 
 /// Solves the lower-triangular system `A · X = B` in place, overwriting `b`
@@ -252,7 +234,7 @@ pub(super) fn trsm_lower_with_product<F: FiniteField, O: ObservationPolicy>(
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_lower_inner::<F, O>(a, b, base_case_max_dim, product, updates);
-    O::triangular_route(base_case_max_dim, triangular_route_code(route));
+    O::triangular_route(base_case_max_dim, route);
 }
 
 /// [`trsm_upper`] as a row-panel blocked solve (`@/citation/Higham2002`
@@ -303,7 +285,7 @@ pub(super) fn trsm_upper_blocked_with_policy<F: FiniteField, O: ObservationPolic
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_upper_blocked_inner::<F, O>(a, b, block_size, base_case_max_dim, updates);
     O::trsm_panel_rows(block_size);
-    O::triangular_route(base_case_max_dim, triangular_route_code(route));
+    O::triangular_route(base_case_max_dim, route);
 }
 
 /// [`trsm_lower`] as a row-panel blocked solve (`@/citation/Higham2002`
@@ -349,7 +331,7 @@ pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolic
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_lower_blocked_inner::<F, O>(a, b, block_size, base_case_max_dim, updates);
     O::trsm_panel_rows(block_size);
-    O::triangular_route(base_case_max_dim, triangular_route_code(route));
+    O::triangular_route(base_case_max_dim, route);
 }
 
 /// Multiplies `B ← A · B` in place for upper-triangular `A`
@@ -384,7 +366,7 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trmm_upper_inner(a, b, base_case_max_dim, None);
-    RecordObservations::triangular_route(base_case_max_dim, triangular_route_code(route));
+    RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
 /// Multiplies `B ← A · B` in place for lower-triangular `A`
@@ -419,7 +401,7 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trmm_lower_inner(a, b, base_case_max_dim);
-    RecordObservations::triangular_route(base_case_max_dim, triangular_route_code(route));
+    RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
 /// Inverts an upper-triangular matrix in place
@@ -453,7 +435,7 @@ pub(super) fn trtri_upper_with_scratch<F: FiniteField>(
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trtri_upper_inner(a, base_case_max_dim, scratch, updates);
-    RecordObservations::triangular_route(base_case_max_dim, triangular_route_code(route));
+    RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
 /// Inverts a lower-triangular matrix in place
@@ -487,7 +469,7 @@ pub(super) fn trtri_lower_with_scratch<F: FiniteField>(
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trtri_lower_inner(a, base_case_max_dim, scratch, updates);
-    RecordObservations::triangular_route(base_case_max_dim, triangular_route_code(route));
+    RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
 /// In-place product `U · L` of an upper-triangular `U` with a unit
@@ -568,7 +550,7 @@ pub(super) fn trtrm_with_workspace<F: FiniteField>(
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, l.rows());
     trtrm_inner(l, u, base_case_max_dim, updates);
-    RecordObservations::triangular_route(base_case_max_dim, triangular_route_code(route));
+    RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
 fn trsm_upper_inner<F: FiniteField, O: ObservationPolicy>(
@@ -1255,6 +1237,27 @@ mod tests {
     use crate::gf2m::{Gf2mWide, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn library_pool_wait_preserves_triangular_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || {
+                record_trsm_panel_rows(4);
+                record_triangular_route(8, TriangularRoute::BaseCase);
+            },
+            || {
+                record_trsm_panel_rows(8);
+                record_triangular_route(4, TriangularRoute::Recursive);
+            },
+            || {
+                (
+                    LAST_EFFECTIVE_TRSM_PANEL_ROWS.get(),
+                    LAST_EFFECTIVE_TRIANGULAR_ROUTE.get(),
+                )
+            },
+        );
+    }
 
     type TriGf2m8 = Gf2mWide<1, Poly11b>;
 

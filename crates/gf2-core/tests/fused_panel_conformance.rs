@@ -793,9 +793,7 @@ fn forced_generic_scalar_pairs_match_panels() {
     check(|s| field.element(vec![Fp::new(s), Fp::new(s + 1)]).unwrap());
 }
 
-use gf2_core::field::matrix::{
-    gemm_axpy_route, gemm_tile_observations, reset_gemm_tile_observations, GemmTileSite,
-};
+use gf2_core::field::matrix::{gemm_axpy_route, observe_gemm, GemmTileSite};
 use gf2_core::matrix_like::MatrixLike;
 
 // The read surface deliberately cannot materialise a transpose. Counting its
@@ -919,24 +917,28 @@ fn legacy_routes<F: FiniteField>(zero: F) {
             };
             assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
             assert_eq!(last_panel_observation(), None);
-            reset_gemm_tile_observations();
-            gemm_into_view_with_panel_threshold(&a, &a, out.submat_mut(.., ..), threshold);
-            assert!(gemm_tile_observations()
+            let ((), observation) = observe_gemm(|| {
+                gemm_into_view_with_panel_threshold(&a, &a, out.submat_mut(.., ..), threshold);
+            });
+            assert!(observation
+                .tiles()
                 .iter()
                 .any(|o| o.site == GemmTileSite::MatrixGemmIntoView));
             assert_eq!(last_panel_observation(), None);
-            reset_gemm_tile_observations();
-            gemm_axpy_into_view_diag_with_panel_threshold(
-                UnitDiag::Implicit,
-                zero.one_like(),
-                &a,
-                UnitDiag::Implicit,
-                &a,
-                zero.clone(),
-                out.submat_mut(.., ..),
-                threshold,
-            );
-            assert!(gemm_tile_observations()
+            let ((), observation) = observe_gemm(|| {
+                gemm_axpy_into_view_diag_with_panel_threshold(
+                    UnitDiag::Implicit,
+                    zero.one_like(),
+                    &a,
+                    UnitDiag::Implicit,
+                    &a,
+                    zero.clone(),
+                    out.submat_mut(.., ..),
+                    threshold,
+                );
+            });
+            assert!(observation
+                .tiles()
                 .iter()
                 .any(|o| o.site == GemmTileSite::MatrixGemmAxpyIntoViewDiag));
             assert_eq!(last_panel_observation(), None);
@@ -1012,11 +1014,11 @@ fn fused_panel_quiet_extension_solve_does_not_publish_observations() {
     );
     reset_panel_observation();
     reset_last_gemm_axpy_dispatch_route();
-    reset_gemm_tile_observations();
-    assert_eq!(a.solve_batch_quiet_for_test(&b), Some(b));
+    let (quiet, observation) = observe_gemm(|| a.solve_batch_quiet_for_test(&b));
+    assert_eq!(quiet, Some(b));
     assert_eq!(last_panel_observation(), None);
     assert_eq!(last_gemm_axpy_dispatch_route(), None);
-    assert!(gemm_tile_observations().is_empty());
+    assert!(observation.tiles().is_empty());
 }
 
 struct TowerCubic;

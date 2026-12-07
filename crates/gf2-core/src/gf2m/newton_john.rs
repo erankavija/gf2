@@ -411,7 +411,7 @@ impl Workspace {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-mod observation {
+pub(crate) mod observation {
     use std::cell::Cell;
 
     /// Outcome of the one-word small-degree row-major product hook.
@@ -424,7 +424,8 @@ mod observation {
     }
 
     thread_local! {
-        static LAST: Cell<Option<SmallDegreeGemmRoute>> = const { Cell::new(None) };
+        // Restored by field::matrix::observation_cells.
+        pub(crate) static LAST: Cell<Option<SmallDegreeGemmRoute>> = const { Cell::new(None) };
     }
 
     pub(in crate::gf2m) fn record(accepted: bool) {

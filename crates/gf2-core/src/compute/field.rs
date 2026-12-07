@@ -2,6 +2,8 @@
 //! Structure-of-Arrays batch is split into chunks and each rayon task runs
 //! the kernels of the single-thread path on one chunk.
 
+#[cfg(feature = "parallel")]
+use crate::field::matrix::{exclude_pool_waits, isolate_observations, map_pool_tasks};
 use crate::field::ConstField;
 use crate::gfpn::{BatchExtField, ExtConfig, SimdKaratsubaHook};
 use crate::tuning;
@@ -12,7 +14,8 @@ pub use super::{SOA_PARALLEL_CHUNK_LEN, SOA_PARALLEL_MIN_LEN};
 std::thread_local! {
     /// Chunk length the calling thread's last parallel batch product received.
     /// `None` means no product ran since [`reset_last_effective_soa_chunk`].
-    static LAST_EFFECTIVE_SOA_CHUNK: std::cell::Cell<Option<usize>> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_EFFECTIVE_SOA_CHUNK: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -34,11 +37,14 @@ pub fn last_effective_soa_chunk() -> Option<usize> {
 /// Panics if the pool cannot be built.
 #[cfg(feature = "parallel")]
 pub fn run_in_dedicated_parallel_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
-    rayon::ThreadPoolBuilder::new()
+    let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
-        .expect("dedicated pool builds")
-        .install(f)
+        .expect("dedicated pool builds");
+    // `f` runs on a pool worker; its records come back to the caller.
+    let (result, merge) = exclude_pool_waits(|| pool.install(|| isolate_observations(f)));
+    merge();
+    result
 }
 
 /// Clears the value [`last_effective_soa_chunk`] reports.
@@ -101,28 +107,30 @@ where
         rhs.len()
     );
 
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = lhs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
 
     use rayon::prelude::*;
-    c0.par_chunks_mut(chunk_len)
+    let chunks = c0
+        .par_chunks_mut(chunk_len)
         .zip(c1.par_chunks_mut(chunk_len))
-        .enumerate()
-        .for_each(|(chunk_idx, (out_c0, out_c1))| {
-            let start = chunk_idx * chunk_len;
-            let end = start + out_c0.len();
-            quadratic_chunk::<F, C>(
-                &lhs.coeff(0)[start..end],
-                &lhs.coeff(1)[start..end],
-                &rhs.coeff(0)[start..end],
-                &rhs.coeff(1)[start..end],
-                out_c0,
-                out_c1,
-            );
-        });
+        .enumerate();
+    map_pool_tasks(chunks, |(chunk_idx, (out_c0, out_c1))| {
+        let start = chunk_idx * chunk_len;
+        let end = start + out_c0.len();
+        quadratic_chunk::<F, C>(
+            &lhs.coeff(0)[start..end],
+            &lhs.coeff(1)[start..end],
+            &rhs.coeff(0)[start..end],
+            &rhs.coeff(1)[start..end],
+            out_c0,
+            out_c1,
+        );
+    });
+
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
 
     BatchExtField::new([c0, c1])
 }
@@ -137,30 +145,7 @@ where
     F: ConstField + SimdKaratsubaHook + Send + Sync,
     C: ExtConfig<BaseField = F>,
 {
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
-    let len = xs.len();
-    let mut c0 = vec![F::zero(); len];
-    let mut c1 = vec![F::zero(); len];
-
-    use rayon::prelude::*;
-    c0.par_chunks_mut(chunk_len)
-        .zip(c1.par_chunks_mut(chunk_len))
-        .enumerate()
-        .for_each(|(chunk_idx, (out_c0, out_c1))| {
-            let start = chunk_idx * chunk_len;
-            let end = start + out_c0.len();
-            quadratic_chunk::<F, C>(
-                &xs.coeff(0)[start..end],
-                &xs.coeff(1)[start..end],
-                &xs.coeff(0)[start..end],
-                &xs.coeff(1)[start..end],
-                out_c0,
-                out_c1,
-            );
-        });
-
-    BatchExtField::new([c0, c1])
+    batch_mul_quadratic_parallel::<F, C>(xs, xs, chunk_len)
 }
 
 #[cfg(feature = "parallel")]
@@ -207,33 +192,35 @@ where
         rhs.len()
     );
 
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
     let len = lhs.len();
     let mut c0 = vec![F::zero(); len];
     let mut c1 = vec![F::zero(); len];
     let mut c2 = vec![F::zero(); len];
 
     use rayon::prelude::*;
-    c0.par_chunks_mut(chunk_len)
+    let chunks = c0
+        .par_chunks_mut(chunk_len)
         .zip(c1.par_chunks_mut(chunk_len))
         .zip(c2.par_chunks_mut(chunk_len))
-        .enumerate()
-        .for_each(|(chunk_idx, ((out_c0, out_c1), out_c2))| {
-            let start = chunk_idx * chunk_len;
-            let end = start + out_c0.len();
-            cubic_chunk::<F, C>(
-                &lhs.coeff(0)[start..end],
-                &lhs.coeff(1)[start..end],
-                &lhs.coeff(2)[start..end],
-                &rhs.coeff(0)[start..end],
-                &rhs.coeff(1)[start..end],
-                &rhs.coeff(2)[start..end],
-                out_c0,
-                out_c1,
-                out_c2,
-            );
-        });
+        .enumerate();
+    map_pool_tasks(chunks, |(chunk_idx, ((out_c0, out_c1), out_c2))| {
+        let start = chunk_idx * chunk_len;
+        let end = start + out_c0.len();
+        cubic_chunk::<F, C>(
+            &lhs.coeff(0)[start..end],
+            &lhs.coeff(1)[start..end],
+            &lhs.coeff(2)[start..end],
+            &rhs.coeff(0)[start..end],
+            &rhs.coeff(1)[start..end],
+            &rhs.coeff(2)[start..end],
+            out_c0,
+            out_c1,
+            out_c2,
+        );
+    });
+
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
 
     BatchExtField::new([c0, c1, c2])
 }
@@ -248,35 +235,7 @@ where
     F: ConstField + SimdKaratsubaHook + Send + Sync,
     C: ExtConfig<BaseField = F>,
 {
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
-    let len = xs.len();
-    let mut c0 = vec![F::zero(); len];
-    let mut c1 = vec![F::zero(); len];
-    let mut c2 = vec![F::zero(); len];
-
-    use rayon::prelude::*;
-    c0.par_chunks_mut(chunk_len)
-        .zip(c1.par_chunks_mut(chunk_len))
-        .zip(c2.par_chunks_mut(chunk_len))
-        .enumerate()
-        .for_each(|(chunk_idx, ((out_c0, out_c1), out_c2))| {
-            let start = chunk_idx * chunk_len;
-            let end = start + out_c0.len();
-            cubic_chunk::<F, C>(
-                &xs.coeff(0)[start..end],
-                &xs.coeff(1)[start..end],
-                &xs.coeff(2)[start..end],
-                &xs.coeff(0)[start..end],
-                &xs.coeff(1)[start..end],
-                &xs.coeff(2)[start..end],
-                out_c0,
-                out_c1,
-                out_c2,
-            );
-        });
-
-    BatchExtField::new([c0, c1, c2])
+    batch_mul_cubic_parallel::<F, C>(xs, xs, chunk_len)
 }
 
 #[cfg(feature = "parallel")]
@@ -322,5 +281,76 @@ fn cubic_chunk<F, C>(
         out_c0[i] = v0 + C::mul_by_non_residue(x);
         out_c1[i] = y + C::mul_by_non_residue(v2);
         out_c2[i] = z;
+    }
+}
+
+#[cfg(all(test, feature = "parallel"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_soa_chunks_return_their_kernel_counts() {
+        use crate::field::expr::{kernel_counts, reset_kernel_counts};
+        use crate::field::matrix::FieldMatrix;
+        use crate::gfp::Fp;
+
+        // M31 uses the scalar Karatsuba combine, including the config's hook.
+        type F = Fp<2_147_483_647>;
+        struct Config;
+        impl ExtConfig for Config {
+            type BaseField = F;
+            const NON_RESIDUE: F = F::new(7);
+            fn mul_by_non_residue(x: F) -> F {
+                let a = FieldMatrix::new(1, 1, x);
+                let b = FieldMatrix::new(1, 1, Self::NON_RESIDUE);
+                let product: FieldMatrix<F> = (&a * &b).into();
+                product.get(0, 0)
+            }
+        }
+
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        fn count_gemms<R>(product: impl FnOnce() -> R) -> u64 {
+            reset_kernel_counts();
+            product();
+            kernel_counts().gemm
+        }
+        let counts = pool.install(|| {
+            let quadratic = BatchExtField::new(std::array::from_fn(|_| vec![F::new(1); 5]));
+            let cubic = BatchExtField::new(std::array::from_fn(|_| vec![F::new(1); 5]));
+            [
+                count_gemms(|| {
+                    batch_mul_quadratic_parallel::<F, Config>(&quadratic, &quadratic, 2)
+                }),
+                count_gemms(|| batch_mul_cubic_parallel::<F, Config>(&cubic, &cubic, 2)),
+                count_gemms(|| batch_square_quadratic_parallel::<F, Config>(&quadratic, 2)),
+                count_gemms(|| batch_square_cubic_parallel::<F, Config>(&cubic, 2)),
+            ]
+        });
+        assert_eq!(counts, [5, 10, 5, 10]);
+    }
+
+    #[test]
+    fn library_pool_wait_preserves_soa_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || LAST_EFFECTIVE_SOA_CHUNK.set(Some(7)),
+            || LAST_EFFECTIVE_SOA_CHUNK.set(Some(11)),
+            last_effective_soa_chunk,
+        );
+    }
+
+    #[test]
+    fn a_dedicated_pool_returns_its_closures_kernel_counts() {
+        use crate::field::expr::{kernel_counts, reset_kernel_counts};
+        use crate::field::matrix::FieldMatrix;
+        use crate::gfp::Fp;
+        reset_kernel_counts();
+        run_in_dedicated_parallel_pool(2, || {
+            let a = FieldMatrix::<Fp<7>>::identity(3);
+            let _: FieldMatrix<Fp<7>> = (&a * &a + &a).into();
+        });
+        assert_eq!(kernel_counts().gemm_with_beta, 1);
     }
 }

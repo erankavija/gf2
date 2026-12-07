@@ -7,10 +7,7 @@
 mod support;
 
 use gf2_core::field::matrix::{gemm, FieldMatrix};
-use gf2_core::field::winograd::{
-    gemm_winograd, last_winograd_dispatch_route, reset_last_winograd_dispatch_route,
-    winograd_route, WinogradRoute,
-};
+use gf2_core::field::winograd::{gemm_winograd_observed, winograd_route, WinogradRoute};
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::{self, CoreTuning};
 
@@ -37,11 +34,11 @@ support::fresh_tuning_test!(
         let a = FieldMatrix::<Fp<7>>::identity(128);
         let b = FieldMatrix::<Fp<7>>::identity(128);
         let expected = gemm(&a, &b);
-        reset_last_winograd_dispatch_route();
-        assert_eq!(gemm_winograd(&a, &b), expected);
+        let (product, route) = gemm_winograd_observed(&a, &b);
+        assert_eq!(product, expected);
         assert_eq!(
-            last_winograd_dispatch_route(),
-            Some(WinogradRoute::Classical),
+            route,
+            WinogradRoute::Classical,
             "the production dispatcher must consume the installed threshold"
         );
     }

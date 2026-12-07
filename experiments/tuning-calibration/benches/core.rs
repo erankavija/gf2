@@ -47,8 +47,7 @@ use gf2_core::field::triangular::{
 };
 use gf2_core::field::triangular::{trsm_route, TrsmRoute};
 use gf2_core::field::winograd::{
-    gemm_winograd, last_winograd_dispatch_route, reset_last_winograd_dispatch_route,
-    winograd_route, WinogradRoute,
+    gemm_winograd, gemm_winograd_observed, winograd_route, WinogradRoute,
 };
 use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
@@ -2756,10 +2755,10 @@ fn execute_follow_on(
                     return Err("TRSM failed A*X=B".to_owned());
                 }
                 campaign_owner::reset_solve_observations();
-                let quiet = a
-                    .solve_batch_quiet_for_test(b)
-                    .ok_or("quiet TRSM fixture became singular")?;
-                if quiet != result || !campaign_owner::quiet_solve_observations_empty() {
+                let (quiet, gemm) =
+                    gf2_core::field::matrix::observe_gemm(|| a.solve_batch_quiet_for_test(b));
+                let quiet = quiet.ok_or("quiet TRSM fixture became singular")?;
+                if quiet != result || !campaign_owner::quiet_solve_observations_empty(&gemm) {
                     return Err(
                         "quiet TRSM changed semantics or published subtree observations".to_owned(),
                     );
@@ -2936,11 +2935,10 @@ fn execute_follow_on(
             }
             .to_owned();
             let (lhs, rhs) = (&banks[bank].0, &banks[paired_bank(bank)].1);
-            reset_last_winograd_dispatch_route();
-            gf2_core::field::matrix::reset_gemm_tile_observations();
-            let result = gemm_winograd(lhs, rhs);
-            let dispatch = last_winograd_dispatch_route();
-            let tiles = gf2_core::field::matrix::gemm_tile_observations();
+            let ((result, dispatch), gemm) =
+                gf2_core::field::matrix::observe_gemm(|| gemm_winograd_observed(lhs, rhs));
+            let dispatch = Some(dispatch);
+            let tiles = gemm.tiles();
             if result != scalar_field_matmul(lhs, rhs) {
                 return Err("Winograd result differs from the scalar product".to_owned());
             }
@@ -2986,10 +2984,10 @@ fn execute_follow_on(
                 return Err("Mersenne-31 solve failed A*X=B".to_owned());
             }
             campaign_owner::reset_solve_observations();
-            let quiet = a
-                .solve_batch_quiet_for_test(b)
-                .ok_or("quiet Mersenne-31 solve fixture became singular")?;
-            if quiet != result || !campaign_owner::quiet_solve_observations_empty() {
+            let (quiet, gemm) =
+                gf2_core::field::matrix::observe_gemm(|| a.solve_batch_quiet_for_test(b));
+            let quiet = quiet.ok_or("quiet Mersenne-31 solve fixture became singular")?;
+            if quiet != result || !campaign_owner::quiet_solve_observations_empty(&gemm) {
                 return Err(
                     "quiet solve changed semantics or published subtree observations".to_owned(),
                 );
@@ -3029,12 +3027,13 @@ fn execute_follow_on(
                 return Err("Mersenne-31 PLE failed P*(L*E)=A or full-rank contract".to_owned());
             }
             campaign_owner::reset_solve_observations();
-            let quiet = banks[bank].ple_quiet_for_test();
+            let (quiet, gemm) =
+                gf2_core::field::matrix::observe_gemm(|| banks[bank].ple_quiet_for_test());
             if quiet.0 != p
                 || quiet.1 != l
                 || quiet.2 != e
                 || quiet.3 != rank
-                || !campaign_owner::quiet_solve_observations_empty()
+                || !campaign_owner::quiet_solve_observations_empty(&gemm)
             {
                 return Err(
                     "quiet PLE changed semantics or published subtree observations".to_owned(),
@@ -9051,15 +9050,16 @@ mod campaign_owner {
     }
 
     pub(super) fn reset_solve_observations() {
-        gf2_core::field::matrix::reset_gemm_tile_observations();
         reset_last_gemm_axpy_dispatch_route();
         gf2_core::field::triangular::reset_last_effective_triangular_route();
         reset_last_effective_trsm_panel_rows();
         reset_max_effective_panel_dispatch_cols();
         reset_last_effective_ple_base_route();
     }
-    pub(super) fn quiet_solve_observations_empty() -> bool {
-        gf2_core::field::matrix::gemm_tile_observations().is_empty()
+    pub(super) fn quiet_solve_observations_empty(
+        gemm: &gf2_core::field::matrix::GemmObservation,
+    ) -> bool {
+        gemm.tiles().is_empty()
             && last_gemm_axpy_dispatch_route().is_none()
             && gf2_core::field::triangular::last_effective_triangular_route().is_none()
             && last_effective_trsm_panel_rows().is_none()
@@ -9270,11 +9270,11 @@ mod campaign_owner {
                         return Err("TRSM failed A*X=B".to_owned());
                     }
                     reset_solve_observations();
-                    let quiet = banks[bank]
-                        .a
-                        .solve_batch_quiet_for_test(&banks[rhs].rhs)
-                        .ok_or("quiet TRSM became singular")?;
-                    if quiet != result || !quiet_solve_observations_empty() {
+                    let (quiet, gemm) = gf2_core::field::matrix::observe_gemm(|| {
+                        banks[bank].a.solve_batch_quiet_for_test(&banks[rhs].rhs)
+                    });
+                    let quiet = quiet.ok_or("quiet TRSM became singular")?;
+                    if quiet != result || !quiet_solve_observations_empty(&gemm) {
                         return Err(
                             "quiet TRSM differs in semantics or publishes observations".to_owned()
                         );
@@ -9287,11 +9287,12 @@ mod campaign_owner {
                     )
                 }
                 ExtentFixture::Gemm(banks) => {
-                    gf2_core::field::matrix::reset_gemm_tile_observations();
-                    let result = bound_gemm
-                        .expect("bound GEMM")
-                        .call(&banks[bank], &banks[rhs]);
-                    let observations = gf2_core::field::matrix::gemm_tile_observations();
+                    let (result, gemm) = gf2_core::field::matrix::observe_gemm(|| {
+                        bound_gemm
+                            .expect("bound GEMM")
+                            .call(&banks[bank], &banks[rhs])
+                    });
+                    let observations = gemm.tiles();
                     let (row, col) = cell.pair().extents();
                     let site = cell.site.unwrap();
                     let expected = gf2_core::field::matrix::GemmTileObservation {

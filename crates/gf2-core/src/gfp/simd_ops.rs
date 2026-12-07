@@ -840,9 +840,6 @@ const fn select_f32_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
     P >= F32_MIN_PRIME_SELECTED && P <= 251 && n >= F32_MIN_COLS_SELECTED
 }
 
-#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 #[derive(Clone, Copy)]
 pub(super) enum RightOperand<'a, T> {
     RowMajor(&'a [T]),
@@ -2022,63 +2019,16 @@ pub fn prime_gemm_k_chunk_cap(route: PrimeGemmRoute) -> Option<usize> {
     }
 }
 
-/// Records the arm a dispatcher executed, for the production-dispatch witness.
-///
-/// The dispatchers store their arm at its kernel-invocation site, so a test
-/// can compare the executed arm against [`prime_gemm_route`]'s report for the
-/// same cell rather than trusting that the two agree.
-#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
-static LAST_EXECUTED_PRIME_GEMM_ROUTE: AtomicUsize = AtomicUsize::new(usize::MAX);
-
-/// Records `route` as the arm the running dispatcher chose.
+/// Records `route` as the arm the running dispatcher chose, at its
+/// kernel-invocation site, so a test can compare the executed arm of
+/// [`crate::field::matrix::observe_gemm`] against [`prime_gemm_route`]'s
+/// report for the same cell rather than trusting that the two agree.
 #[cfg(all(feature = "simd", any(test, feature = "test-support")))]
 #[inline]
 pub(super) fn record_executed_prime_gemm_route(route: PrimeGemmRoute) {
-    let encoded = match route {
-        PrimeGemmRoute::F32CascadeTabled => 0,
-        PrimeGemmRoute::F32CascadeDirect => 1,
-        PrimeGemmRoute::F64Cascade => 2,
-        PrimeGemmRoute::U8Panel => 3,
-        PrimeGemmRoute::ByteLaneBaseline => 4,
-        PrimeGemmRoute::U16Panel => 5,
-        PrimeGemmRoute::Deferred => 6,
-        PrimeGemmRoute::ScalarByte => 9,
-        PrimeGemmRoute::Digits(d) => 9 + d,
-        PrimeGemmRoute::Mersenne31RowMajor => 7,
-        PrimeGemmRoute::Mersenne31Dot => 8,
-    };
-    LAST_EXECUTED_PRIME_GEMM_ROUTE.store(encoded, Ordering::Relaxed);
-}
-
-/// Clears the test-support observation of the last executed GEMM arm.
-#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
-pub fn reset_last_executed_prime_gemm_route() {
-    LAST_EXECUTED_PRIME_GEMM_ROUTE.store(usize::MAX, Ordering::Relaxed);
-}
-
-/// Returns the arm the last prime-field GEMM dispatch executed, or `None` when
-/// no dispatch has run since the last reset.
-///
-/// This observation is available in tests and `test-support` builds so the
-/// production-dispatch witness can assert that the executed arm is the one
-/// [`prime_gemm_route`] reports.
-#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
-#[must_use]
-pub fn last_executed_prime_gemm_route() -> Option<PrimeGemmRoute> {
-    match LAST_EXECUTED_PRIME_GEMM_ROUTE.load(Ordering::Relaxed) {
-        0 => Some(PrimeGemmRoute::F32CascadeTabled),
-        1 => Some(PrimeGemmRoute::F32CascadeDirect),
-        2 => Some(PrimeGemmRoute::F64Cascade),
-        3 => Some(PrimeGemmRoute::U8Panel),
-        4 => Some(PrimeGemmRoute::ByteLaneBaseline),
-        5 => Some(PrimeGemmRoute::U16Panel),
-        6 => Some(PrimeGemmRoute::Deferred),
-        9 => Some(PrimeGemmRoute::ScalarByte),
-        7 => Some(PrimeGemmRoute::Mersenne31RowMajor),
-        8 => Some(PrimeGemmRoute::Mersenne31Dot),
-        usize::MAX => None,
-        encoded => Some(PrimeGemmRoute::Digits(encoded - 9)),
-    }
+    crate::field::matrix::record_gemm_observation(|observation| {
+        observation.prime_route = Some(route);
+    });
 }
 
 /// GEMM helper: whole-GEMM path for medium-prime `Fp<P>` with

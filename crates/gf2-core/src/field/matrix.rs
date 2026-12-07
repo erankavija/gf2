@@ -4,8 +4,6 @@
 
 use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::{MatrixLike, MatrixLikeMut};
@@ -1688,7 +1686,11 @@ pub(crate) trait ObservationPolicy {
     fn gemm_axpy_route(_route: GemmAxpyRoute) {}
 
     #[inline(always)]
-    fn triangular_route(_base_case_max_dim: usize, _route: usize) {}
+    fn triangular_route(
+        _base_case_max_dim: usize,
+        _route: crate::field::triangular::TriangularRoute,
+    ) {
+    }
 
     #[inline(always)]
     fn trsm_panel_rows(_rows: usize) {}
@@ -1697,7 +1699,7 @@ pub(crate) trait ObservationPolicy {
     fn ple_panel_cols(_cols: usize) {}
 
     #[inline(always)]
-    fn ple_base_route(_scalar_base_max_cols: usize, _route: usize) {}
+    fn ple_base_route(_scalar_base_max_cols: usize, _route: crate::field::ple::PleBaseRoute) {}
 }
 
 /// Observation policy used by ordinary public entry points.
@@ -1722,7 +1724,10 @@ impl ObservationPolicy for RecordObservations {
     }
 
     #[inline(always)]
-    fn triangular_route(base_case_max_dim: usize, route: usize) {
+    fn triangular_route(
+        base_case_max_dim: usize,
+        route: crate::field::triangular::TriangularRoute,
+    ) {
         #[cfg(any(test, feature = "test-support"))]
         crate::field::triangular::record_triangular_route(base_case_max_dim, route);
         #[cfg(not(any(test, feature = "test-support")))]
@@ -1746,7 +1751,7 @@ impl ObservationPolicy for RecordObservations {
     }
 
     #[inline(always)]
-    fn ple_base_route(scalar_base_max_cols: usize, route: usize) {
+    fn ple_base_route(scalar_base_max_cols: usize, route: crate::field::ple::PleBaseRoute) {
         #[cfg(any(test, feature = "test-support"))]
         crate::field::ple::record_ple_base_route(scalar_base_max_cols, route);
         #[cfg(not(any(test, feature = "test-support")))]
@@ -1833,52 +1838,140 @@ pub struct GemmTileObservation {
     pub col_tile: usize,
 }
 
+/// Execution observations of one [`observe_gemm`] call: the tile pair each
+/// production blocked-loop site consumed and the last prime-field GEMM arm
+/// that ran, including base products that ran on pool workers.
 #[cfg(any(test, feature = "test-support"))]
-static OBSERVED_GEMM_ROW_TILES: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
-
-#[cfg(any(test, feature = "test-support"))]
-static OBSERVED_GEMM_COL_TILES: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn record_gemm_tiles(site: GemmTileSite, row_tile: usize, col_tile: usize) {
-    OBSERVED_GEMM_ROW_TILES[site as usize].store(row_tile, Ordering::Relaxed);
-    OBSERVED_GEMM_COL_TILES[site as usize].store(col_tile, Ordering::Relaxed);
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GemmObservation {
+    tiles: [Option<(usize, usize)>; GemmTileSite::ALL.len()],
+    #[cfg(feature = "simd")]
+    pub(crate) prime_route: Option<crate::gfp::simd_ops::PrimeGemmRoute>,
 }
 
-/// Clears all test-support observations of production GEMM tile reads.
 #[cfg(any(test, feature = "test-support"))]
-pub fn reset_gemm_tile_observations() {
-    for site in GemmTileSite::ALL {
-        OBSERVED_GEMM_ROW_TILES[site as usize].store(0, Ordering::Relaxed);
-        OBSERVED_GEMM_COL_TILES[site as usize].store(0, Ordering::Relaxed);
+impl GemmObservation {
+    /// The tile pairs observed at production blocked-loop sites, in
+    /// [`GemmTileSite::ALL`] order; sites the call did not reach are absent.
+    #[must_use]
+    pub fn tiles(&self) -> Vec<GemmTileObservation> {
+        GemmTileSite::ALL
+            .into_iter()
+            .filter_map(|site| {
+                self.tiles[site as usize].map(|(row_tile, col_tile)| GemmTileObservation {
+                    site,
+                    row_tile,
+                    col_tile,
+                })
+            })
+            .collect()
+    }
+
+    /// The arm of the last prime-field GEMM dispatch that ran a kernel, or
+    /// `None` when none did. Products that ran concurrently count in their
+    /// submission order.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn prime_route(&self) -> Option<crate::gfp::simd_ops::PrimeGemmRoute> {
+        self.prime_route
+    }
+
+    /// Folds `later`, observed after `self`, into `self`.
+    #[cfg(feature = "parallel")]
+    fn merge(&mut self, later: Self) {
+        for (slot, tile) in self.tiles.iter_mut().zip(later.tiles) {
+            if tile.is_some() {
+                *slot = tile;
+            }
+        }
+        #[cfg(feature = "simd")]
+        if later.prime_route.is_some() {
+            self.prime_route = later.prime_route;
+        }
     }
 }
 
-/// Returns the tile pairs observed at production blocked-loop sites.
-///
-/// Only sites reached since [`reset_gemm_tile_observations`] are returned.
+// The observations of the calling thread's innermost `observe_gemm` frame.
+// Pool workers return theirs with their products (`parallel_base_products`).
 #[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub fn gemm_tile_observations() -> Vec<GemmTileObservation> {
-    GemmTileSite::ALL
-        .into_iter()
-        .filter_map(|site| {
-            let row_tile = OBSERVED_GEMM_ROW_TILES[site as usize].load(Ordering::Relaxed);
-            let col_tile = OBSERVED_GEMM_COL_TILES[site as usize].load(Ordering::Relaxed);
-            (row_tile != 0 && col_tile != 0).then_some(GemmTileObservation {
-                site,
-                row_tile,
-                col_tile,
-            })
-        })
-        .collect()
+std::thread_local! {
+    // Restored by field::matrix::observation_cells.
+    static GEMM_OBSERVATION: std::cell::Cell<GemmObservation> =
+        std::cell::Cell::new(GemmObservation::default());
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn record_gemm_observation(record: impl FnOnce(&mut GemmObservation)) {
+    GEMM_OBSERVATION.with(|cell| {
+        let mut observation = cell.get();
+        record(&mut observation);
+        cell.set(observation);
+    });
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn record_gemm_tiles(site: GemmTileSite, row_tile: usize, col_tile: usize) {
+    record_gemm_observation(|observation| {
+        observation.tiles[site as usize] = Some((row_tile, col_tile));
+    });
+}
+
+/// Runs `f` and returns its result with the GEMM executions it observed.
+///
+/// The observation covers the work `f` runs, on the calling thread and on
+/// pool workers running its panel base products; concurrent callers observe
+/// only their own calls, and a nested call reports only to its own caller.
+/// Collection is per thread: a pool task that this thread runs while the
+/// library waits on its own parallel work is excluded, but one it runs while
+/// `f` itself waits on the pool (`rayon::join`, `scope`, `yield_now`) is
+/// counted as `f`'s.
+#[cfg(any(test, feature = "test-support"))]
+pub fn observe_gemm<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
+    observation_cells::isolate_gemm_observation(f)
+}
+
+/// Runs a library parallel region, discarding observations recorded on the
+/// waiting thread, which can run other callers' tasks. The region returns its
+/// own observations explicitly. A pool wait in the caller's observed closure
+/// still counts the tasks it runs.
+#[cfg(feature = "parallel")]
+#[inline]
+pub(crate) fn exclude_pool_waits<R>(region: impl FnOnce() -> R) -> R {
+    observation_cells::isolate_observations(region).0
+}
+
+/// Returns the task results and folds their observations on the caller in index order.
+#[cfg(feature = "parallel")]
+pub(crate) fn map_pool_tasks<I: rayon::iter::IndexedParallelIterator, R: Send>(
+    tasks: I,
+    run: impl Fn(I::Item) -> R + Sync,
+) -> Vec<R> {
+    use rayon::prelude::*;
+
+    let mut results = Vec::new();
+    let mut merges = Vec::new();
+    exclude_pool_waits(|| {
+        tasks
+            .map(|task| isolate_observations(|| run(task)))
+            .unzip_into_vecs(&mut results, &mut merges);
+    });
+    for merge in merges {
+        merge();
+    }
+    results
+}
+
+#[cfg(any(test, feature = "test-support", feature = "parallel"))]
+mod observation_cells;
+#[cfg(feature = "parallel")]
+pub(crate) use observation_cells::isolate_observations;
 
 // Thread-local, so concurrent tests in one process observe only their own
 // dispatches. The dispatcher records on its caller's thread.
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    static LAST_GEMM_AXPY_DISPATCH_ROUTE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_GEMM_AXPY_DISPATCH_ROUTE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -3294,11 +3387,214 @@ fn resolve_range(bounds: impl RangeBounds<usize>, upper: usize) -> (usize, usize
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn assert_library_wait_preserves<T: std::fmt::Debug + PartialEq>(
+        seed: impl FnOnce() + Send,
+        sibling: impl FnOnce() + Send,
+        read: impl Fn() -> T + Send,
+    ) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            rayon::join(
+                move || {
+                    seed();
+                    let expected = read();
+                    assert_eq!(
+                        exclude_pool_waits(rayon::yield_now),
+                        Some(rayon::Yield::Executed)
+                    );
+                    assert_eq!(read(), expected);
+                },
+                sibling,
+            );
+        });
+    }
+
+    /// One worker: the waiting side's `yield_now` runs the joined sibling,
+    /// which records without a frame of its own, on the waiting thread.
+    #[cfg(feature = "parallel")]
+    fn observe_while_sibling_records(
+        wait: fn() -> Option<rayon::Yield>,
+    ) -> (Option<rayon::Yield>, GemmObservation) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            rayon::join(
+                || observe_gemm(wait),
+                || record_gemm_tiles(GemmTileSite::MatrixGemm, 3, 5),
+            )
+            .0
+        })
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn pool_partitions_return_their_callbacks_gemm_observations() {
+        use crate::compute::partition::{for_each_partition, PartitionDispatch};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        for partitions in [1, 2, 3] {
+            let mut outputs = vec![0u8; 65];
+            let mut workspaces = vec![(); partitions];
+            let ((), observed) = pool.install(|| {
+                observe_gemm(|| {
+                    for_each_partition(
+                        PartitionDispatch::Pool,
+                        &mut outputs,
+                        &mut workspaces,
+                        |_, _, _| record_gemm_tiles(GemmTileSite::MatrixGemm, 3, 5),
+                    );
+                })
+            });
+            assert_eq!(
+                observed.tiles(),
+                [GemmTileObservation {
+                    site: GemmTileSite::MatrixGemm,
+                    row_tile: 3,
+                    col_tile: 5,
+                }],
+                "{partitions} partitions"
+            );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn pool_partitions_return_their_callbacks_kernel_counts() {
+        use crate::compute::partition::{for_each_partition, PartitionDispatch};
+        use crate::field::expr::{kernel_counts, reset_kernel_counts};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        for partitions in [1, 2, 3] {
+            let mut outputs = vec![0u8; 65];
+            let mut workspaces = vec![(); partitions];
+            let counts = pool.install(|| {
+                reset_kernel_counts();
+                for_each_partition(
+                    PartitionDispatch::Pool,
+                    &mut outputs,
+                    &mut workspaces,
+                    |_, _, _| {
+                        let a = FieldMatrix::<Fp<7>>::identity(3);
+                        let _: FieldMatrix<Fp<7>> = (&a * &a + &a).into();
+                    },
+                );
+                kernel_counts()
+            });
+            assert_eq!(
+                counts.gemm_with_beta, partitions as u64,
+                "{partitions} partitions"
+            );
+        }
+    }
+
+    /// Partition `p` of 65 items writes a value that falls with `p`: the last
+    /// record comes from the last partition, the maximum from the first.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn pool_partitions_merge_last_and_max_records_in_partition_order() {
+        use crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
+        use crate::compute::partition::{for_each_partition, PartitionDispatch};
+        use crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        for partitions in [1, 2, 3] {
+            let mut outputs = vec![0u8; 65];
+            let mut workspaces = vec![(); partitions];
+            let last_start =
+                crate::compute::partition::partition_offset(65, partitions, partitions - 1);
+            let observed = pool.install(|| {
+                LAST_EFFECTIVE_SOA_CHUNK.set(Some(999));
+                MAX_EFFECTIVE_DOT_CHUNK_LEN.set(1);
+                for_each_partition(
+                    PartitionDispatch::Pool,
+                    &mut outputs,
+                    &mut workspaces,
+                    |_, items, _| {
+                        LAST_EFFECTIVE_SOA_CHUNK.set(Some(100 - items.start));
+                        MAX_EFFECTIVE_DOT_CHUNK_LEN
+                            .set(MAX_EFFECTIVE_DOT_CHUNK_LEN.get().max(100 - items.start));
+                    },
+                );
+                (
+                    LAST_EFFECTIVE_SOA_CHUNK.get(),
+                    MAX_EFFECTIVE_DOT_CHUNK_LEN.get(),
+                )
+            });
+            assert_eq!(
+                observed,
+                (Some(100 - last_start), 100),
+                "{partitions} partitions"
+            );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_library_pool_wait_excludes_a_sibling_it_runs() {
+        let (yielded, observed) =
+            observe_while_sibling_records(|| exclude_pool_waits(rayon::yield_now));
+        assert_eq!(yielded, Some(rayon::Yield::Executed));
+        assert_eq!(observed, GemmObservation::default());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_library_pool_wait_excludes_a_siblings_kernel_counts() {
+        use crate::field::expr::{kernel_counts, reset_kernel_counts};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let (yielded, counts) = pool.install(|| {
+            rayon::join(
+                || {
+                    reset_kernel_counts();
+                    let yielded = exclude_pool_waits(rayon::yield_now);
+                    (yielded, kernel_counts())
+                },
+                || {
+                    let a = FieldMatrix::<Fp<7>>::identity(3);
+                    let _: FieldMatrix<Fp<7>> = (&a * &a + &a).into();
+                },
+            )
+            .0
+        });
+        assert_eq!(yielded, Some(rayon::Yield::Executed));
+        assert_eq!(counts.gemm_with_beta, 0);
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_pool_wait_in_the_observed_closure_counts_a_sibling_it_runs() {
+        let (yielded, observed) = observe_while_sibling_records(rayon::yield_now);
+        assert_eq!(yielded, Some(rayon::Yield::Executed));
+        assert_eq!(
+            observed.tiles(),
+            [GemmTileObservation {
+                site: GemmTileSite::MatrixGemm,
+                row_tile: 3,
+                col_tile: 5,
+            }]
+        );
+    }
 
     type F = Fp<7>;
     fn f(v: u64) -> F {

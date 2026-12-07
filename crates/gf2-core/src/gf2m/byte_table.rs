@@ -477,7 +477,7 @@ pub(crate) fn gf256_table_dispatch(
 #[cfg(any(test, feature = "test-support"))]
 #[inline]
 fn record_gf256_table_lane(lane: &'static str) {
-    LAST_GF256_TABLE_LANE.with(|cell| cell.set(lane));
+    LAST_GF256_TABLE_LANE.with(|cell| cell.set(Some(lane)));
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
@@ -487,9 +487,11 @@ fn record_gf256_table_lane(_lane: &'static str) {}
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     /// Lane of the most recent GF(2^8) table dispatch on this thread.
-    static LAST_GF256_TABLE_LANE: std::cell::Cell<&'static str> =
-        const { std::cell::Cell::new(GF256_SCALAR_LANE) };
-    static LAST_GF256_GEMM_ROUTE: std::cell::Cell<Option<Gf256GemmRoute>> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_GF256_TABLE_LANE: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_GF256_GEMM_ROUTE: std::cell::Cell<Option<Gf256GemmRoute>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -519,7 +521,9 @@ pub fn take_last_gf256_gemm_route() -> Option<Gf256GemmRoute> {
 /// [`GF256_SCALAR_LANE`].
 #[cfg(any(test, feature = "test-support"))]
 pub fn last_gf256_table_lane() -> &'static str {
-    LAST_GF256_TABLE_LANE.with(std::cell::Cell::get)
+    LAST_GF256_TABLE_LANE
+        .with(std::cell::Cell::get)
+        .unwrap_or(GF256_SCALAR_LANE)
 }
 
 #[cfg(any(test, feature = "test-support"))]

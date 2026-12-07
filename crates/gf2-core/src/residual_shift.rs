@@ -167,7 +167,8 @@ fn record_route(_route: ResidualShiftRoute) {}
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     /// Route of the most recent residual shift on this thread.
-    static LAST_ROUTE: std::cell::Cell<Option<ResidualShiftRoute>> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_ROUTE: std::cell::Cell<Option<ResidualShiftRoute>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -193,6 +194,16 @@ pub fn reset_last_residual_shift_route() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn library_pool_wait_preserves_residual_shift_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || LAST_ROUTE.set(Some(ResidualShiftRoute::ScalarFunnel)),
+            || LAST_ROUTE.set(Some(ResidualShiftRoute::Bmi2Funnel)),
+            || LAST_ROUTE.get(),
+        );
+    }
 
     /// The left branch as written, over a whole buffer, so the module's own
     /// cases do not depend on `BitVec`.

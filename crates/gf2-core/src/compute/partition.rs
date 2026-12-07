@@ -137,10 +137,17 @@ fn partitions_over<O, W, F>(
     match dispatch {
         #[cfg(feature = "parallel")]
         PartitionDispatch::Pool => {
-            rayon::join(
-                || left(left_outputs, left_workspaces),
-                || right(right_outputs, right_workspaces),
-            );
+            use crate::field::matrix::{exclude_pool_waits, isolate_observations};
+            // Each half returns the observations of its own callbacks,
+            // folded in partition order after the join.
+            let (merge_left, merge_right) = exclude_pool_waits(|| {
+                rayon::join(
+                    || isolate_observations(|| left(left_outputs, left_workspaces)).1,
+                    || isolate_observations(|| right(right_outputs, right_workspaces)).1,
+                )
+            });
+            merge_left();
+            merge_right();
         }
         _ => {
             left(left_outputs, left_workspaces);

@@ -84,7 +84,8 @@ pub enum TransposeEffectiveObservation {
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    static TRANSPOSE_EFFECTIVE_OBSERVATION: std::cell::Cell<TransposeEffectiveObservation> =
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static TRANSPOSE_EFFECTIVE_OBSERVATION: std::cell::Cell<TransposeEffectiveObservation> =
         const { std::cell::Cell::new(TransposeEffectiveObservation::None) };
 }
 
@@ -272,12 +273,14 @@ impl BitMatrix {
             let strips = rayon::current_num_threads();
             let rows = self.rows.div_ceil(strips).next_multiple_of(tile_rows);
             let words = rows.min(self.rows) * self.stride_words;
-            self.data
-                .par_chunks_mut(words)
-                .enumerate()
-                .for_each(|(strip, output)| {
-                    update(strip * rows, output);
-                });
+            crate::field::matrix::exclude_pool_waits(|| {
+                self.data
+                    .par_chunks_mut(words)
+                    .enumerate()
+                    .for_each(|(strip, output)| {
+                        update(strip * rows, output);
+                    });
+            });
             return;
         }
         #[cfg(not(feature = "parallel"))]
@@ -1523,6 +1526,20 @@ impl BitMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn library_pool_wait_preserves_transpose_observations() {
+        crate::field::matrix::tests::assert_library_wait_preserves(
+            || TRANSPOSE_EFFECTIVE_OBSERVATION.set(TransposeEffectiveObservation::Simple),
+            || {
+                TRANSPOSE_EFFECTIVE_OBSERVATION.set(TransposeEffectiveObservation::MacroTiled {
+                    macro_tile_blocks: 8,
+                })
+            },
+            || TRANSPOSE_EFFECTIVE_OBSERVATION.get(),
+        );
+    }
 
     #[test]
     fn test_zeros() {
