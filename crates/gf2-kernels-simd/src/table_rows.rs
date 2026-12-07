@@ -198,15 +198,14 @@ pub fn xor_table_rows_indexed_scalar(
             for (row, &key) in rows.chunks_exact_mut(stride).zip(indices) {
                 if key != 0 {
                     let entry = &table[key * suffix..][..suffix];
-                    for (dst, &src) in row[first_word..].iter_mut().zip(entry) {
-                        *dst ^= src;
-                    }
+                    xor_source_chunk(&mut row[first_word..], &[entry]);
                 }
             }
         }
     }
 }
 
+/// Suffixes of at most four words, at a width the compiler unrolls.
 #[inline]
 fn xor_indexed_narrow<const N: usize>(
     rows: &mut [u64],
