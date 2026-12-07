@@ -137,12 +137,27 @@ fn partitions_over<O, W, F>(
     match dispatch {
         #[cfg(feature = "parallel")]
         PartitionDispatch::Pool => {
+            #[cfg(not(all(any(test, feature = "test-support"), not(verify_lean))))]
             crate::field::matrix::exclude_pool_waits(|| {
                 rayon::join(
                     || left(left_outputs, left_workspaces),
                     || right(right_outputs, right_workspaces),
                 );
             });
+            // Each half returns the GEMM observations of its own callbacks,
+            // folded in partition order after the join.
+            #[cfg(all(any(test, feature = "test-support"), not(verify_lean)))]
+            {
+                use crate::field::matrix::{isolate_gemm_observation, merge_gemm_observation};
+                let (left_seen, right_seen) = crate::field::matrix::exclude_pool_waits(|| {
+                    rayon::join(
+                        || isolate_gemm_observation(|| left(left_outputs, left_workspaces)).1,
+                        || isolate_gemm_observation(|| right(right_outputs, right_workspaces)).1,
+                    )
+                });
+                merge_gemm_observation(left_seen);
+                merge_gemm_observation(right_seen);
+            }
         }
         _ => {
             left(left_outputs, left_workspaces);

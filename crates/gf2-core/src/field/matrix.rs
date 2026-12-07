@@ -3429,6 +3429,39 @@ pub(crate) mod tests {
 
     #[cfg(feature = "parallel")]
     #[test]
+    fn pool_partitions_return_their_callbacks_gemm_observations() {
+        use crate::compute::partition::{for_each_partition, PartitionDispatch};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        for partitions in [1, 2, 3] {
+            let mut outputs = vec![0u8; 65];
+            let mut workspaces = vec![(); partitions];
+            let ((), observed) = pool.install(|| {
+                observe_gemm(|| {
+                    for_each_partition(
+                        PartitionDispatch::Pool,
+                        &mut outputs,
+                        &mut workspaces,
+                        |_, _, _| record_gemm_tiles(GemmTileSite::MatrixGemm, 3, 5),
+                    );
+                })
+            });
+            assert_eq!(
+                observed.tiles(),
+                [GemmTileObservation {
+                    site: GemmTileSite::MatrixGemm,
+                    row_tile: 3,
+                    col_tile: 5,
+                }],
+                "{partitions} partitions"
+            );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
     fn a_library_pool_wait_excludes_a_sibling_it_runs() {
         let (yielded, observed) =
             observe_while_sibling_records(|| exclude_pool_waits(rayon::yield_now));
