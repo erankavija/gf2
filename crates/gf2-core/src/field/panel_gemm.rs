@@ -486,7 +486,7 @@ impl<B: FiniteField> PanelBuffers<B> {
             x.clone()
         };
         if let Some(y) = y {
-            add_assign(&mut out, y);
+            out += y;
         }
         out
     }
@@ -1605,9 +1605,9 @@ fn scaled_add_assign<B: FiniteField>(
         return;
     }
     if factor.is_one() {
-        add_assign(dst, src);
+        *dst += src;
     } else if (-factor.clone()).is_one() {
-        sub_assign(dst, src);
+        *dst -= src;
     } else {
         for (x, y) in dst.as_data_mut_slice().iter_mut().zip(src.as_data_slice()) {
             x.mul_add_assign(factor, y, scratch);
@@ -1812,8 +1812,8 @@ fn karatsuba<B: FiniteField>(
             let [p0, mut p1, p2] =
                 terminal_products(a, b, pairs, batch, buffers, record_observations);
             *products += pairs.len();
-            sub_assign(&mut p1, &p0);
-            sub_assign(&mut p1, &p2);
+            p1 -= &p0;
+            p1 -= &p2;
             vec![p0, p1, p2]
         }
         3 => {
@@ -1821,13 +1821,13 @@ fn karatsuba<B: FiniteField>(
             let [p0, p1, p2, mut p01, mut p02, mut p12] =
                 terminal_products(a, b, pairs, batch, buffers, record_observations);
             *products += pairs.len();
-            sub_assign(&mut p01, &p0);
-            sub_assign(&mut p01, &p1);
-            sub_assign(&mut p02, &p0);
-            sub_assign(&mut p02, &p2);
-            add_assign(&mut p02, &p1);
-            sub_assign(&mut p12, &p1);
-            sub_assign(&mut p12, &p2);
+            p01 -= &p0;
+            p01 -= &p1;
+            p02 -= &p0;
+            p02 -= &p2;
+            p02 += &p1;
+            p12 -= &p1;
+            p12 -= &p2;
             buffers.free.push(p1);
             vec![p0, p01, p02, p12, p2]
         }
@@ -1850,23 +1850,23 @@ fn karatsuba<B: FiniteField>(
             buffers.free.extend(a_mid);
             buffers.free.extend(b_mid);
             for (i, term) in mid.iter_mut().enumerate() {
-                sub_assign(term, &low[i]);
+                *term -= &low[i];
                 if let Some(high_term) = high.get(i) {
-                    sub_assign(term, high_term);
+                    *term -= high_term;
                 }
             }
             let mut out = low;
             out.reserve_exact(1 + high.len());
             let mut middle = mid.into_iter();
             for (target, term) in out[h..].iter_mut().zip(middle.by_ref()) {
-                add_assign(target, &term);
+                *target += &term;
                 buffers.free.push(term);
             }
             // The middle product owns slot 2h - 1, between low and high.
             out.push(middle.next().expect("middle plane between low and high"));
             out.extend(high);
             for (target, term) in out[2 * h..].iter_mut().zip(middle) {
-                add_assign(target, &term);
+                *target += &term;
                 buffers.free.push(term);
             }
             out
@@ -1998,8 +1998,8 @@ fn fold_signed<B: FiniteField>(
         for &(i, sign) in signed {
             let target = &mut low[high - d + i];
             match sign {
-                Sign::Plus => add_assign(target, &top[0]),
-                Sign::Minus => sub_assign(target, &top[0]),
+                Sign::Plus => *target += &top[0],
+                Sign::Minus => *target -= &top[0],
             }
         }
     }
@@ -2136,20 +2136,6 @@ fn multiply_base<B: FiniteField>(
         );
     }
     out
-}
-
-#[cfg(not(verify_lean))]
-fn add_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
-    for (x, y) in dst.as_data_mut_slice().iter_mut().zip(src.as_data_slice()) {
-        *x += y;
-    }
-}
-
-#[cfg(not(verify_lean))]
-fn sub_assign<B: FiniteField>(dst: &mut FieldMatrix<B>, src: &FieldMatrix<B>) {
-    for (x, y) in dst.as_data_mut_slice().iter_mut().zip(src.as_data_slice()) {
-        *x = x.clone() - y;
-    }
 }
 
 // Both records belong to the calling thread: an observed product writes them
@@ -3465,7 +3451,7 @@ mod tests {
             for (s, a_s) in a.iter().enumerate() {
                 for (t, b_t) in b.iter().enumerate() {
                     if s + t == h {
-                        add_assign(&mut schoolbook, &naive_product(a_s, b_t));
+                        schoolbook += &naive_product(a_s, b_t);
                     }
                 }
             }

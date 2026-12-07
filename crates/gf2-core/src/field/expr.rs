@@ -4,7 +4,7 @@
 //! subexpression to a [`FieldMatrix<F>`] evaluates it and ends the fusion.
 
 use std::cell::Cell;
-use std::ops::{Add, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::field::matrix::GemmTilePair;
@@ -1608,6 +1608,79 @@ impl<'a, 'b, F: FiniteField> Mul<Scale<F, &'b FieldMatrix<F>>> for &'a FieldMatr
     fn mul(self, rhs: Scale<F, &'b FieldMatrix<F>>) -> Self::Output {
         let p = Product::new::<F>(self, rhs.1);
         Scale(rhs.0, p)
+    }
+}
+
+impl<F: FiniteField> Mul<&FieldVec<F>> for &FieldMatrix<F> {
+    type Output = FieldVec<F>;
+
+    /// Matrix-vector product `A · x`, evaluated by [`FieldMatrix::matvec`].
+    ///
+    /// # Panics
+    ///
+    /// As [`FieldMatrix::matvec`]: if `x.len() != self.cols()`, or for a
+    /// matrix with rows and no columns over a field without a zero witness.
+    fn mul(self, x: &FieldVec<F>) -> FieldVec<F> {
+        self.matvec(x)
+    }
+}
+
+// Slice parameters let the vectorized loop assume `dst` and `src` do not
+// overlap; through the matrix references it checks overlap at run time.
+#[inline]
+fn add_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
+    for (x, y) in dst.iter_mut().zip(src) {
+        *x += y;
+    }
+}
+
+#[inline]
+fn sub_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
+    for (x, y) in dst.iter_mut().zip(src) {
+        *x = x.clone() - y;
+    }
+}
+
+impl<F: FiniteField> AddAssign<&FieldMatrix<F>> for FieldMatrix<F> {
+    /// Adds `rhs` entry-wise in place, without allocating.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.shape() != rhs.shape()`.
+    fn add_assign(&mut self, rhs: &FieldMatrix<F>) {
+        assert!(
+            self.shape() == rhs.shape(),
+            "FieldMatrix += : shape mismatch ({:?} vs {:?})",
+            self.shape(),
+            rhs.shape()
+        );
+        add_slices(self.as_data_mut_slice(), rhs.as_data_slice());
+    }
+}
+
+impl<F: FiniteField> SubAssign<&FieldMatrix<F>> for FieldMatrix<F> {
+    /// Subtracts `rhs` entry-wise in place, without allocating.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.shape() != rhs.shape()`.
+    fn sub_assign(&mut self, rhs: &FieldMatrix<F>) {
+        assert!(
+            self.shape() == rhs.shape(),
+            "FieldMatrix -= : shape mismatch ({:?} vs {:?})",
+            self.shape(),
+            rhs.shape()
+        );
+        sub_slices(self.as_data_mut_slice(), rhs.as_data_slice());
+    }
+}
+
+impl<F: FiniteField> MulAssign<F> for FieldMatrix<F> {
+    /// Multiplies every entry by `factor` in place, without allocating.
+    fn mul_assign(&mut self, factor: F) {
+        for x in self.as_data_mut_slice() {
+            *x = x.clone() * &factor;
+        }
     }
 }
 
