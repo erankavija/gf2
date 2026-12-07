@@ -1937,13 +1937,10 @@ pub fn observe_gemm<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
 #[cfg(feature = "parallel")]
 #[inline]
 pub(crate) fn exclude_pool_waits<R>(region: impl FnOnce() -> R) -> R {
-    #[cfg(any(test, feature = "test-support"))]
-    return observation_cells::discard_observations(region);
-    #[cfg(not(any(test, feature = "test-support")))]
-    region()
+    observation_cells::discard_observations(region)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support", feature = "parallel"))]
 mod observation_cells;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use observation_cells::isolate_gemm_observation;
@@ -3467,6 +3464,32 @@ pub(crate) mod tests {
             observe_while_sibling_records(|| exclude_pool_waits(rayon::yield_now));
         assert_eq!(yielded, Some(rayon::Yield::Executed));
         assert_eq!(observed, GemmObservation::default());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_library_pool_wait_excludes_a_siblings_kernel_counts() {
+        use crate::field::expr::{kernel_counts, reset_kernel_counts};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let (yielded, counts) = pool.install(|| {
+            rayon::join(
+                || {
+                    reset_kernel_counts();
+                    let yielded = exclude_pool_waits(rayon::yield_now);
+                    (yielded, kernel_counts())
+                },
+                || {
+                    let a = FieldMatrix::<Fp<7>>::identity(3);
+                    let _: FieldMatrix<Fp<7>> = (&a * &a + &a).into();
+                },
+            )
+            .0
+        });
+        assert_eq!(yielded, Some(rayon::Yield::Executed));
+        assert_eq!(counts.gemm_with_beta, 0);
     }
 
     #[cfg(feature = "parallel")]
