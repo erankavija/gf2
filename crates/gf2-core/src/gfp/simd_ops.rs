@@ -792,6 +792,12 @@ fn fp_small_try_dot_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Fp<P
 /// preferred over Candidate C (AVX2 16-bit Barrett). With the default
 /// column threshold [`F32_MIN_COLS`], it admits only the cell
 /// `P == 251 && n >= 512`.
+///
+/// [`select_f32_path`] compares `P` with this compile-time value rather than
+/// one resolved through `crate::tuning::active()`, because the predicate is a
+/// `const fn` over a const-generic prime and the whole comparison folds at
+/// monomorphisation. Installing a runtime profile does not move this boundary,
+/// nor [`F32_MIN_COLS`] or [`F64_MIN_COLS`].
 pub(crate) const N_THRESH_PRIME: u64 = 251;
 
 /// Conservative default for the tuning profile's `prime_route.f32_min_cols`
@@ -799,45 +805,18 @@ pub(crate) const N_THRESH_PRIME: u64 = 251;
 /// prefers the f32-FMA cascade.
 pub(crate) const F32_MIN_COLS: usize = 512;
 
-/// The `prime_route.f32_min_prime` value [`select_f32_path`] compares `P`
-/// against.
-///
-/// The field is baked rather than resolved through `crate::tuning::active()`
-/// because the predicate is a `const fn` over a const-generic prime, so the
-/// whole comparison folds at monomorphisation. The default build resolves it
-/// to [`N_THRESH_PRIME`]; `RUSTFLAGS="--cfg gf2_tuning_baked"` resolves it to
-/// `crate::tuning::baked::N_THRESH_PRIME`. Installing a runtime profile does
-/// not move this boundary.
-#[cfg(all(feature = "simd", gf2_tuning_baked))]
-const F32_MIN_PRIME_SELECTED: u64 = crate::tuning::baked::N_THRESH_PRIME;
-
-/// The `prime_route.f32_min_prime` value [`select_f32_path`] compares `P`
-/// against; see the baked arm for the mechanism.
-#[cfg(all(feature = "simd", not(gf2_tuning_baked)))]
-const F32_MIN_PRIME_SELECTED: u64 = N_THRESH_PRIME;
-
-/// The `prime_route.f32_min_cols` value [`select_f32_path`] compares `n`
-/// against; the mechanism is [`F32_MIN_PRIME_SELECTED`]'s.
-#[cfg(all(feature = "simd", gf2_tuning_baked))]
-const F32_MIN_COLS_SELECTED: usize = crate::tuning::baked::F32_MIN_COLS;
-
-/// The `prime_route.f32_min_cols` value [`select_f32_path`] compares `n`
-/// against; the mechanism is [`F32_MIN_PRIME_SELECTED`]'s.
-#[cfg(all(feature = "simd", not(gf2_tuning_baked)))]
-const F32_MIN_COLS_SELECTED: usize = F32_MIN_COLS;
-
 /// Per-(P, m, k, n) automatic f32 cascade selector.
 ///
 /// Returns `true` when the f32 cascade is the default arm for this
 /// (prime, size) cell. The two bounds come from the tuning profile's
 /// `prime_route.f32_min_prime` and `prime_route.f32_min_cols` fields through
-/// [`F32_MIN_PRIME_SELECTED`] and [`F32_MIN_COLS_SELECTED`]; at their
+/// [`N_THRESH_PRIME`] and [`F32_MIN_COLS`]; at their
 /// conservative defaults (251 and 512) only the cell `P == 251 && n >= 512`
 /// qualifies.
 #[cfg(feature = "simd")]
 #[inline]
 const fn select_f32_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
-    P >= F32_MIN_PRIME_SELECTED && P <= 251 && n >= F32_MIN_COLS_SELECTED
+    P >= N_THRESH_PRIME && P <= 251 && n >= F32_MIN_COLS
 }
 
 #[derive(Clone, Copy)]
@@ -1762,25 +1741,15 @@ pub(crate) fn fp_medium_try_dot_packed<const P: u64>(
 /// prefers the f64-FMA cascade.
 pub(crate) const F64_MIN_COLS: usize = 512;
 
-/// The `prime_route.f64_min_cols` value [`select_f64_path`] compares `n`
-/// against; the mechanism is [`F32_MIN_PRIME_SELECTED`]'s.
-#[cfg(all(feature = "simd", gf2_tuning_baked))]
-const F64_MIN_COLS_SELECTED: usize = crate::tuning::baked::F64_MIN_COLS;
-
-/// The `prime_route.f64_min_cols` value [`select_f64_path`] compares `n`
-/// against; the mechanism is [`F32_MIN_PRIME_SELECTED`]'s.
-#[cfg(all(feature = "simd", not(gf2_tuning_baked)))]
-const F64_MIN_COLS_SELECTED: usize = F64_MIN_COLS;
-
 /// Per-(P, m, k, n) f64-cascade selector for medium primes.
 ///
 /// Returns `true` when the f64-FMA cascade is the default arm for this
 /// size: `n` reaches the tuning profile's `prime_route.f64_min_cols` field,
-/// read through [`F64_MIN_COLS_SELECTED`].
+/// [`F64_MIN_COLS`].
 #[cfg(feature = "simd")]
 #[inline]
 const fn select_f64_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
-    P > 251 && P < 65536 && n >= F64_MIN_COLS_SELECTED
+    P > 251 && P < 65536 && n >= F64_MIN_COLS
 }
 
 /// The arm the prime-field GEMM dispatchers run for one cell.
@@ -1884,7 +1853,7 @@ fn scalar_byte_gemm_route() -> PrimeGemmRoute {
 ///
 /// For GF(251), resolve the installed [`Gf251GemmRoute`] preference after the
 /// nonempty shape check. The automatic f32 and f64 cascade windows use the
-/// baked `prime_route` bounds. An unavailable kernel falls through to the
+/// compile-time `prime_route` bounds. An unavailable kernel falls through to the
 /// corresponding integer baseline. Byte primes without a vector byte kernel
 /// follow [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
 #[cfg(feature = "simd")]
@@ -1956,7 +1925,7 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
 /// | Other Montgomery primes above 65536 | `Digits(D)` on admitted shapes, otherwise the portable integer block (deferred) |
 ///
 /// `GoldilocksFp` has its own canonical carrier. The small and medium windows
-/// use baked bounds. For the Montgomery route, `D = ceil(bit_length(P−1)/s)`
+/// use compile-time bounds. For the Montgomery route, `D = ceil(bit_length(P−1)/s)`
 /// and `k · 2^(2s) ≤ 2^53`. One through four digits take one, three, six
 /// and ten exact products. AVX2/FMA, a full register tile and the private
 /// L2 footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).

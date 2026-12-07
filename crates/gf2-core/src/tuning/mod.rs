@@ -36,8 +36,6 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 
-#[cfg(any(test, gf2_tuning_baked))]
-pub(crate) mod baked;
 mod mechanism;
 pub use mechanism::*;
 
@@ -1204,7 +1202,7 @@ impl Default for MontgomeryGemm {
 /// byte-lane baseline and then defers to the portable product.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Gf251GemmRoute {
-    /// Use the f32 cascade within its baked window, the AVX2 integer panel
+    /// Use the f32 cascade within its compile-time window, the AVX2 integer panel
     /// on admitted skinny shapes, and otherwise the byte baseline.
     /// [`SkinnyOutputRoute::ForceSkinny`] gives the panel first preference.
     #[default]
@@ -2049,7 +2047,7 @@ impl CoreSelectors {
     /// The parser-free conservative selector families.
     pub const CONSERVATIVE: Self = Self {
         bit_backend: BitBackendSelectors {
-            simd_min_words: crate::kernels::backend::SIMD_MIN_WORDS_DEFAULT,
+            simd_min_words: None,
         },
         bit_matrix: BitMatrixSelectors {
             matvec_simd_min_words: crate::matrix::MATVEC_SIMD_MIN_WORDS,
@@ -2088,8 +2086,8 @@ impl CoreSelectors {
             panel_u16_lane_max_cols: gf2_kernels_simd::fp_medium_ple::KC_U16,
         },
         gemm: GemmSelectors {
-            row_tile: crate::field::matrix::GEMM_ROW_TILE_DEFAULT,
-            col_tile: crate::field::matrix::GEMM_COL_TILE_DEFAULT,
+            row_tile: crate::field::matrix::GEMM_ROW_TILE,
+            col_tile: crate::field::matrix::GEMM_COL_TILE,
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
             winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
             panel_parallel_min_products: 2,

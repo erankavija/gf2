@@ -71,20 +71,10 @@ impl SelectedBackend {
     }
 }
 
-/// Conservative-table value for `bit_backend.simd_min_words`: omitted, so the
-/// threshold derives from the vector width.
-pub(crate) const SIMD_MIN_WORDS_DEFAULT: Option<usize> = None;
-
-#[cfg(all(any(test, feature = "simd"), gf2_tuning_baked))]
-pub(super) const SIMD_MIN_WORDS: usize = crate::tuning::baked::SIMD_MIN_WORDS;
-
 /// The narrowest vector width in words over the bit-op bundles compiled for
 /// the target, four on x86 where AVX2 is the only bundle.
-#[cfg(all(feature = "simd", not(gf2_tuning_baked)))]
+#[cfg(feature = "simd")]
 pub(crate) const BIT_OP_VECTOR_WORDS: usize = gf2_kernels_simd::MIN_VECTOR_WORDS;
-
-#[cfg(all(feature = "simd", gf2_tuning_baked))]
-pub(crate) const BIT_OP_VECTOR_WORDS: usize = SIMD_MIN_WORDS;
 
 /// Selects the backend that the word operations of
 /// [`ops`](crate::kernels::ops) take for a buffer of `size` words: SIMD when

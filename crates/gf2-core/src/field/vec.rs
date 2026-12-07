@@ -12,34 +12,17 @@ use std::ops::Index;
 /// at 256 elements, so it is a compile-time constant.
 pub(crate) const DOT_CHUNK_LEN: usize = 256;
 
-/// The `field_vec.dot_chunk_len` value `simd_dot_product` uses as its
-/// stack-buffer length and walk step.
-///
-/// Baked because only a compile-time constant can size a stack array. The
-/// default build resolves it to [`DOT_CHUNK_LEN`];
-/// `RUSTFLAGS="--cfg gf2_tuning_baked"` resolves it to
-/// `crate::tuning::baked::DOT_CHUNK_LEN`. Installing a runtime profile does
-/// not move this length.
-#[cfg(all(feature = "simd", gf2_tuning_baked))]
-const DOT_CHUNK_LEN_SELECTED: usize = crate::tuning::baked::DOT_CHUNK_LEN;
-
-/// The `field_vec.dot_chunk_len` value `simd_dot_product` uses as its
-/// stack-buffer length and walk step; see the baked arm for the mechanism.
-#[cfg(all(feature = "simd", not(gf2_tuning_baked)))]
-const DOT_CHUNK_LEN_SELECTED: usize = DOT_CHUNK_LEN;
-
-#[cfg(not(feature = "simd"))]
-const DOT_CHUNK_LEN_SELECTED: usize = DOT_CHUNK_LEN;
-
-/// Returns the compile-time dot-product chunk selected by this build.
+/// Returns the compile-time dot-product chunk, [`DOT_CHUNK_LEN`], that
+/// `simd_dot_product` uses as its stack-buffer length and walk step.
+/// Installing a runtime profile does not move this length.
 ///
 /// Calibration evidence uses this test-support seam to distinguish the
-/// ordinary or baked compiled constant from an installed tuning candidate.
+/// compiled constant from an installed tuning candidate.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[must_use]
 pub const fn selected_dot_chunk_len() -> usize {
-    DOT_CHUNK_LEN_SELECTED
+    DOT_CHUNK_LEN
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -60,7 +43,7 @@ pub fn reset_max_effective_dot_chunk_len() {
 /// filled since the last [`reset_max_effective_dot_chunk_len`].
 ///
 /// This observation is available in tests and `test-support` builds so the
-/// baked witness can verify that `field_vec.dot_chunk_len()` reaches the walk
+/// calibration witness can verify that `field_vec.dot_chunk_len()` reaches the walk
 /// rather than merely producing an equal result. A walk over `n` elements
 /// fills chunks of `min(step, n - offset)` elements, so the widest chunk of a
 /// walk with `n` above the step is the step itself. It stays `0` when the
@@ -536,7 +519,7 @@ impl FieldVec<Gf2mElement> {
     ///
     /// Panics if the vectors have different lengths or are empty.
     pub fn simd_dot_product(&self, rhs: &Self) -> Gf2mElement {
-        self.simd_dot_product_chunked::<DOT_CHUNK_LEN_SELECTED>(rhs)
+        self.simd_dot_product_chunked::<DOT_CHUNK_LEN>(rhs)
     }
 
     fn simd_dot_product_chunked<const CHUNK: usize>(&self, rhs: &Self) -> Gf2mElement {

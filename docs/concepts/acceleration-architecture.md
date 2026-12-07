@@ -57,9 +57,7 @@ detected bundle is used:
   width; an installed `bit_backend.simd_min_words` value replaces it for them
   only, and the first of them reads it once.
 - **Compile-time word thresholds.** `gf2_core::matrix::matvec_route` compares
-  a word count with a constant. The default build uses the conservative
-  constant; building with `RUSTFLAGS="--cfg gf2_tuning_baked"` selects the
-  compiled literals in `gf2_core::tuning::baked`. A runtime profile does not
+  a word count with the conservative constant. A runtime profile does not
   move this boundary.
 - **Runtime tuning selectors.** Algorithm schedules (M4RM tiers and panel
   widths, PLE, triangular solves, polynomial arithmetic, BCH encode family,

@@ -15,9 +15,6 @@ use gf2_kernels_simd::transpose::TransposeLane;
 pub struct DispatchBuild {
     /// The `simd` cargo feature, which compiles the kernel dispatch.
     pub simd_feature: bool,
-    /// The `gf2_tuning_baked` configuration, which substitutes the baked
-    /// selector constants for the conservative ones.
-    pub baked_selectors: bool,
 }
 
 /// This build of the crate.
@@ -25,7 +22,6 @@ pub struct DispatchBuild {
 pub fn build() -> DispatchBuild {
     DispatchBuild {
         simd_feature: cfg!(feature = "simd"),
-        baked_selectors: cfg!(gf2_tuning_baked),
     }
 }
 
@@ -68,7 +64,6 @@ fn witness(entry: &'static str, input: String, route: &str, portable: bool) -> R
 
 /// The structural bit-backend threshold of every op but NOT, or the portable
 /// width of one word in the build without the `simd` feature.
-#[cfg(not(gf2_tuning_baked))]
 fn routed_bit_min() -> usize {
     #[cfg(feature = "simd")]
     return crate::kernels::backend::BIT_OP_VECTOR_WORDS;
@@ -83,8 +78,7 @@ fn routed_bit_min() -> usize {
 /// width below its threshold, a build without the `simd` cargo feature and a
 /// host without the kernel bundle each take the portable route; the bit
 /// backend's threshold derives from the vector width, and the others are the
-/// conservative ones unless the build is baked. The
-/// default block-CSR layout takes the conservative row count, and in a `simd`
+/// conservative ones. The default block-CSR layout takes the conservative row count, and in a `simd`
 /// build the prime-field cascades receive the conservative chunk caps.
 ///
 /// # Panics
@@ -102,15 +96,9 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
     );
     assert_eq!(active.section, &CoreTuning::CONSERVATIVE);
 
-    #[cfg(not(gf2_tuning_baked))]
     let (bit_min, matvec_min) = (
         routed_bit_min(),
         active.bit_matrix().matvec_simd_min_words(),
-    );
-    #[cfg(gf2_tuning_baked)]
-    let (bit_min, matvec_min) = (
-        crate::tuning::baked::SIMD_MIN_WORDS,
-        crate::tuning::baked::MATVEC_SIMD_MIN_WORDS,
     );
 
     let build = build();
@@ -122,12 +110,6 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
             String::new(),
             &simd.to_string(),
             !simd,
-        ),
-        witness(
-            "build.baked-selectors",
-            String::new(),
-            &build.baked_selectors.to_string(),
-            true,
         ),
         witness(
             "tuning.active",

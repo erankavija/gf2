@@ -1,5 +1,5 @@
 //! GF(251) route reporting with structural and installed GEMM preferences.
-#![cfg(all(feature = "simd", not(gf2_tuning_baked)))]
+#![cfg(feature = "simd")]
 
 use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
 use gf2_core::tuning::{CoreTuning, Gf251GemmRoute};

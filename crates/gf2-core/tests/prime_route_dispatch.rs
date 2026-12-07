@@ -1,7 +1,7 @@
 //! Production-dispatch witness: runs the public `gemm` entry point, reads
 //! back the arm the dispatcher recorded at its kernel-invocation site, and
 //! compares it with the route `prime_gemm_route` reports for the same cell.
-#![cfg(all(feature = "simd", not(gf2_tuning_baked)))]
+#![cfg(feature = "simd")]
 
 use gf2_core::bench_seed::fp_matrix_from_seed;
 use gf2_core::field::matrix::{gemm, observe_gemm};

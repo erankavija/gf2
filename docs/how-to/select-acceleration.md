@@ -68,9 +68,8 @@ section lists the other reporters.
 ### Install a tuning profile
 
 Some selectors, including the matrix-vector word threshold, are compile-time
-constants. Building with `RUSTFLAGS="--cfg gf2_tuning_baked"` selects the
-compiled literals in `gf2_core::tuning::baked`; the default build uses each
-selector's conservative constant. These boundaries do not read a profile file.
+constants at their conservative values. These boundaries do not read a profile
+file.
 The other selectors read a process-wide tuning envelope.
 `gf2_core::tuning::install` accepts one envelope, once, before the first
 tuning read; after a read it returns `AlreadyResolved`, and the process keeps

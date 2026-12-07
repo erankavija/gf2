@@ -21,16 +21,9 @@ impl SimdBackend {
 
 /// The SIMD threshold in words of the `resolve_*` functions: the installed
 /// `bit_backend.simd_min_words` value, otherwise the selected bundle's vector
-/// width, which the baked build replaces with its compiled threshold.
+/// width.
 fn resolve_threshold(simd_min_words: Option<usize>, fns: &gf2_kernels_simd::LogicalFns) -> usize {
-    #[cfg(not(gf2_tuning_baked))]
-    let vector_words = fns.vector_words;
-    #[cfg(gf2_tuning_baked)]
-    let vector_words = {
-        let _ = fns;
-        crate::kernels::backend::BIT_OP_VECTOR_WORDS
-    };
-    simd_min_words.unwrap_or(vector_words)
+    simd_min_words.unwrap_or(fns.vector_words)
 }
 
 impl Backend for SimdBackend {
@@ -156,7 +149,6 @@ mod tests {
         };
         assert_eq!(resolve_threshold(Some(16), &simd.fns), 16);
         assert_eq!(resolve_threshold(Some(0), &simd.fns), 0);
-        #[cfg(not(gf2_tuning_baked))]
         assert_eq!(resolve_threshold(None, &simd.fns), simd.fns.vector_words);
     }
 
