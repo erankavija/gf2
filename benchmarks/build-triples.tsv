@@ -4,6 +4,7 @@
 # r2, r3: the fifth column names dense operations at 600 s. dec-02: selects the named operations under DEC-02.
 # g1: M4RI's fastest evaluated build per GF(2) cell beside the packed solve and PLE (@/issue/b1eabfe3, @/issue/ca69bb6f).
 # f1: the FLINT candidates on the order-4096 GF(2^31-1) fgemm dense cell (@/issue/ad2a128e); inputs under GF2_EXT_ROOT/ad2a128e/triples.
+# r4: the pinned build on the expiry exclusions that leave two cells of @/issue/100ac24f undetermined, at 600 s under DEC-02.
 # Each selected cell also runs default. A default entry supplies a cell with no candidate.
 b1	flint36	flint	2147483647
 b1	flint-lto	flint	2147483647
@@ -61,3 +62,6 @@ g1	m4ri-nosse2	m4ri	2	solve
 g1	m4ri-l2-256k	m4ri	2	pluq
 f1	flint36	flint	2147483647	fgemm
 f1	flint-lto	flint	2147483647	fgemm
+r4	default	fflas	2147483647	dec-02:charpoly
+r4	default	linbox	2147483647	dec-02:charpoly
+r4	default	m4rie	65581	dec-02:invert
