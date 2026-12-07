@@ -6,7 +6,7 @@ use gf2_coding::bch::{LayoutView, SystematicLayout};
 use gf2_coding::traits::block::{
     BlockCode, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix,
 };
-use gf2_coding::transform::Shortened;
+use gf2_coding::transform::{Punctured, Shortened};
 use gf2_core::field::extension::BinaryPrimeExt;
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{ConstField, FieldPoly};
@@ -117,6 +117,22 @@ fn caller_buffer_materialization_reaches_no_allocator() {
                 );
             }
         }
+    }
+
+    let punctured = Punctured::new(view.clone(), [view.n() - 1]).unwrap();
+    let shortened = Shortened::new(view.clone(), [view.n() - 1]).unwrap();
+    // The derived storage alone fits below even one unpacked generator.
+    let (_, mother_clone) = count(|| view.clone());
+    let (_, punctured_clone) = count(|| punctured.clone());
+    let (_, shortened_clone) = count(|| shortened.clone());
+    for (k, n, bytes) in [
+        (punctured.k(), punctured.n(), punctured_clone.bytes),
+        (shortened.k(), shortened.n(), shortened_clone.bytes),
+    ] {
+        assert!(
+            bytes < mother_clone.bytes + (k * n * size_of::<Fp<2>>()) as u64,
+            "cloning the packed wrapper requested {bytes} bytes"
+        );
     }
 
     let dense = field_generic_code();

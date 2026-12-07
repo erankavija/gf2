@@ -15,7 +15,7 @@ use crate::traits::block::{
 };
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{FieldIdentity, FieldVec, FiniteField};
-use gf2_core::BitMatrix;
+use gf2_core::{BitMatrix, BitVec};
 use std::any::{Any, TypeId};
 use std::fmt;
 
@@ -504,7 +504,7 @@ pub enum ShortenedDerivation {
 #[derive(Clone)]
 enum ShortenedData<F: FiniteField> {
     /// The RREF generator of the derived code.
-    RankDerived { generator: FieldMatrix<F> },
+    RankDerived { generator: DerivedLinearData<F> },
     /// The mother message positions the derived code keeps, in ascending
     /// order.  Entry `i` is the mother position carrying derived message
     /// symbol `i`.
@@ -899,7 +899,8 @@ where
     ///
     /// # Complexity
     ///
-    /// O(`k · n`) field operations for the rank-derived path.  One mother
+    /// O(`k · n`) field operations for a dense rank-derived generator, or
+    /// O(`k · ceil(n / 64)`) word operations for a packed binary one.  One mother
     /// encode plus one range copy per run of consecutive kept positions for
     /// the systematic restriction, in two buffers of the mother's size that
     /// each call allocates. [`BatchEncoder::encode_with`] over a prepared
@@ -1134,16 +1135,25 @@ fn batch_workspace_shape(k: usize, n: usize, actual_k: usize, actual_n: usize) -
 }
 
 fn encode_rank<F: FieldIdentity, S: SymbolSequence<F>>(
-    generator: &FieldMatrix<F>,
+    generator: &DerivedLinearData<F>,
     zero: &F,
     message: &S,
     output: &mut S,
 ) -> Result<(), CodeError> {
+    if let DerivedLinearData::Packed(matrix) = generator {
+        if let (Some(message), Some(word)) = (
+            (message as &dyn Any).downcast_ref::<BitVec>(),
+            (output as &mut dyn Any).downcast_mut::<BitVec>(),
+        ) {
+            matrix.matvec_transpose_into(message, word);
+            return Ok(());
+        }
+    }
     for column in 0..output.len() {
         let mut value = zero.zero_like();
         for row in 0..message.len() {
-            value +=
-                generator.get(row, column) * message.get(row).expect("validated message length");
+            value += generator.get(row, column, zero)
+                * message.get(row).expect("validated message length");
         }
         output.set(column, value)?;
     }
@@ -1354,12 +1364,7 @@ where
 
         match &self.data {
             ShortenedData::RankDerived { generator } => {
-                for row in 0..self.k() {
-                    for column in 0..self.n() {
-                        let value = generator.get(row, column);
-                        out.set(row, column, value)?;
-                    }
-                }
+                generator.generator_matrix_into(out, &self.symbol_zero())?;
             }
             ShortenedData::SystematicRestriction {
                 kept_message_positions,
@@ -1511,7 +1516,7 @@ where
     mother: C,
     map: CoordinateMap,
     removed: Box<[usize]>,
-    generator: FieldMatrix<C::Symbol>,
+    generator: DerivedLinearData<C::Symbol>,
     information_set: Box<[usize]>,
 }
 
@@ -1541,8 +1546,8 @@ where
             .field("mother", &self.mother)
             .field("map", &self.map)
             .field("removed", &self.removed.len())
-            .field("generator_rows", &self.generator.rows())
-            .field("generator_cols", &self.generator.cols())
+            .field("generator_rows", &self.information_set.len())
+            .field("generator_cols", &self.map.derived_len())
             .field("information_set", &self.information_set.len())
             .finish_non_exhaustive()
     }
@@ -1696,11 +1701,11 @@ where
     }
 
     fn k(&self) -> usize {
-        self.generator.rows()
+        self.information_set.len()
     }
 
     fn n(&self) -> usize {
-        self.generator.cols()
+        self.map.derived_len()
     }
 }
 
@@ -1723,7 +1728,7 @@ where
     ///
     /// # Complexity
     ///
-    /// O(`k · n`) field operations.
+    /// O(`k · n`) dense field operations or O(`k · ceil(n / 64)`) packed word operations.
     fn encode_into(
         &self,
         message: &Self::Symbols,
@@ -1783,7 +1788,8 @@ impl<C: BlockCode> BatchEncoder for Punctured<C> {
     ///
     /// # Complexity
     ///
-    /// `O(k n)` field operations per message; validation adds `O(batch)`
+    /// `O(k n)` dense field operations or `O(k ceil(n / 64))` packed word
+    /// operations per message. Validation adds `O(batch)`
     /// shape and first-symbol field checks.
     ///
     /// # Errors
@@ -1835,13 +1841,8 @@ where
             });
         }
 
-        for row in 0..self.k() {
-            for column in 0..self.n() {
-                let value = self.generator.get(row, column);
-                out.set(row, column, value)?;
-            }
-        }
-        Ok(())
+        self.generator
+            .generator_matrix_into(out, &self.symbol_zero())
     }
 
     fn is_systematic(&self) -> Result<bool, CodeError> {
@@ -1956,17 +1957,16 @@ where
     let mother_generator = mother.generator_matrix()?;
     let zero = mother.symbol_zero();
     let generator = materialize_generator(&mother_generator, &zero);
-    let data = derive_shortened_data(&generator, &removed, &kept, &zero);
+    let (generator, information_set) =
+        derive_shortened_data::<_, C::GeneratorMatrix>(&generator, &removed, &kept, &zero);
 
     Ok(Shortened {
         mother,
         map,
         local_map,
         removed: removed.into_boxed_slice(),
-        information_set: data.information_set,
-        data: ShortenedData::RankDerived {
-            generator: data.generator,
-        },
+        information_set,
+        data: ShortenedData::RankDerived { generator },
     })
 }
 
@@ -1995,14 +1995,15 @@ where
     let mother_generator = mother.generator_matrix()?;
     let zero = mother.symbol_zero();
     let generator = materialize_generator(&mother_generator, &zero);
-    let data = derive_punctured_data(&generator, &kept, &zero);
+    let (generator, information_set) =
+        derive_punctured_data::<_, C::GeneratorMatrix>(&generator, &kept, &zero);
 
     Ok(Punctured {
         mother,
         map,
         removed: removed.into_boxed_slice(),
-        generator: data.generator,
-        information_set: data.information_set,
+        generator,
+        information_set,
     })
 }
 
@@ -2056,9 +2057,48 @@ where
     Ok(((mother.k() - count)..mother.k()).collect())
 }
 
-struct DerivedLinearData<F: FiniteField> {
-    generator: FieldMatrix<F>,
-    information_set: Box<[usize]>,
+#[derive(Clone)]
+enum DerivedLinearData<F: FiniteField> {
+    Packed(BitMatrix),
+    Dense(FieldMatrix<F>),
+}
+
+impl<F: FieldIdentity> DerivedLinearData<F> {
+    fn get(&self, row: usize, col: usize, zero: &F) -> F {
+        match self {
+            Self::Packed(matrix) => {
+                if matrix.get(row, col) {
+                    zero.one_like()
+                } else {
+                    zero.clone()
+                }
+            }
+            Self::Dense(matrix) => matrix.get(row, col),
+        }
+    }
+
+    fn generator_matrix_into<M: SymbolMatrix<F>>(
+        &self,
+        out: &mut M,
+        zero: &F,
+    ) -> Result<(), CodeError> {
+        let source: &dyn Any = match self {
+            Self::Packed(matrix) => matrix,
+            Self::Dense(matrix) => matrix,
+        };
+        if let Some(matrix) = source.downcast_ref::<M>() {
+            for row in 0..out.rows() {
+                out.copy_row_range(row, 0, matrix, row, 0, out.cols())?;
+            }
+        } else {
+            for row in 0..out.rows() {
+                for col in 0..out.cols() {
+                    out.set(row, col, self.get(row, col, zero))?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn materialize_generator<F, M>(matrix: &M, zero: &F) -> FieldMatrix<F>
@@ -2078,14 +2118,14 @@ where
     generator
 }
 
-fn derive_shortened_data<F>(
+fn derive_shortened_data<F, M: SymbolMatrix<F>>(
     mother_generator: &FieldMatrix<F>,
     removed: &[usize],
     kept: &[usize],
     zero: &F,
-) -> DerivedLinearData<F>
+) -> (DerivedLinearData<F>, Box<[usize]>)
 where
-    F: FiniteField,
+    F: FieldIdentity,
 {
     let message_dimension = mother_generator.rows();
     let mut constraints = FieldMatrix::new(removed.len(), message_dimension, zero.clone());
@@ -2117,16 +2157,16 @@ where
         }
     }
 
-    reduce_to_rref_basis(candidate, zero)
+    reduce_to_rref_basis::<_, M>(candidate, zero)
 }
 
-fn derive_punctured_data<F>(
+fn derive_punctured_data<F, M: SymbolMatrix<F>>(
     mother_generator: &FieldMatrix<F>,
     kept: &[usize],
     zero: &F,
-) -> DerivedLinearData<F>
+) -> (DerivedLinearData<F>, Box<[usize]>)
 where
-    F: FiniteField,
+    F: FieldIdentity,
 {
     let mut candidate = FieldMatrix::new(mother_generator.rows(), kept.len(), zero.clone());
     for row in 0..mother_generator.rows() {
@@ -2139,12 +2179,12 @@ where
         }
     }
 
-    reduce_to_rref_basis(candidate, zero)
+    reduce_to_rref_basis::<_, M>(candidate, zero)
 }
 
 /// Writes the dual basis of an RREF generator into a caller-shaped matrix.
 fn write_rref_dual<F, M>(
-    generator: &FieldMatrix<F>,
+    generator: &DerivedLinearData<F>,
     information_set: &[usize],
     zero: &F,
     out: &mut M,
@@ -2158,18 +2198,18 @@ where
     let mut row = 0;
     let mut pivot_cursor = 0;
 
-    for free_column in 0..generator.cols() {
+    for free_column in 0..out.cols() {
         if information_set.get(pivot_cursor) == Some(&free_column) {
             pivot_cursor += 1;
             continue;
         }
 
         let mut row_pivot_cursor = 0;
-        for column in 0..generator.cols() {
+        for column in 0..out.cols() {
             let value = if column == free_column {
                 one.clone()
             } else if information_set.get(row_pivot_cursor) == Some(&column) {
-                let value = -generator.get(row_pivot_cursor, free_column);
+                let value = -generator.get(row_pivot_cursor, free_column, &zero);
                 row_pivot_cursor += 1;
                 value
             } else {
@@ -2196,44 +2236,48 @@ where
         .collect()
 }
 
-fn reduce_to_rref_basis<F>(candidate: FieldMatrix<F>, zero: &F) -> DerivedLinearData<F>
+fn reduce_to_rref_basis<F, M: SymbolMatrix<F>>(
+    candidate: FieldMatrix<F>,
+    zero: &F,
+) -> (DerivedLinearData<F>, Box<[usize]>)
 where
-    F: FiniteField,
+    F: FieldIdentity,
 {
-    if candidate.rows() == 0 || candidate.cols() == 0 {
-        // A candidate with no rows has nothing to reduce; one with no
-        // columns (full-coordinate shortening, including rank-deficient
-        // mothers with a nonempty nullspace) has rank zero regardless of
-        // its row count. Both yield the zero-dimensional boundary data.
-        return DerivedLinearData {
-            generator: FieldMatrix::new(0, candidate.cols(), zero.clone()),
-            information_set: Box::new([]),
-        };
-    }
-
-    let (rref, rank) = candidate.rref();
-    let rref_zero = rref.get(0, 0).zero_like();
+    let (rref, rank) = if candidate.rows() == 0 || candidate.cols() == 0 {
+        (candidate, 0)
+    } else {
+        candidate.rref()
+    };
     let mut pivot_columns = Vec::with_capacity(rank);
     let mut start = 0;
     for row in 0..rank {
         let pivot = (start..rref.cols())
-            .find(|&column| rref.get(row, column) != rref_zero)
+            .find(|&column| !rref.get(row, column).is_zero())
             .expect("RREF pivot row must have a leading entry");
         pivot_columns.push(pivot);
         start = pivot + 1;
     }
 
-    let mut generator = FieldMatrix::new(rank, rref.cols(), zero.clone());
-    for row in 0..rank {
-        for column in 0..rref.cols() {
-            generator.set(row, column, rref.get(row, column));
+    let generator = if TypeId::of::<M>() == TypeId::of::<BitMatrix>()
+        && TypeId::of::<F>() == TypeId::of::<gf2_core::gfp::Fp<2>>()
+    {
+        let mut packed = BitMatrix::zeros(rank, rref.cols());
+        for row in 0..rank {
+            for (col, value) in rref.row(row).iter().enumerate() {
+                if value.is_one() {
+                    packed.set(row, col, true);
+                }
+            }
         }
-    }
-
-    DerivedLinearData {
-        generator,
-        information_set: pivot_columns.into_boxed_slice(),
-    }
+        DerivedLinearData::Packed(packed)
+    } else {
+        let mut dense = FieldMatrix::new(rank, rref.cols(), zero.clone());
+        for row in 0..rank {
+            dense.row_mut(row).clone_from_slice(rref.row(row));
+        }
+        DerivedLinearData::Dense(dense)
+    };
+    (generator, pivot_columns.into_boxed_slice())
 }
 
 #[cfg(test)]
