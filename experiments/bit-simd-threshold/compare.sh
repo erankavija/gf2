@@ -23,8 +23,9 @@
 # Output goes to $BIT_SIMD_OUT (default target/bit-simd-threshold), which
 # resolves outside the tracked tree or to an ignored path. cells.csv there is
 # append-only: a rerun resumes at the first arm and round without rows and
-# refuses a directory whose rows came from other executables, configuration
-# or seeds (the identity column). summary.md covers every completed round and
+# refuses a directory whose rows came from other executables, configuration,
+# seeds, mode, host or CPU model (the identity column) or hold an incomplete
+# block of rows. A block is appended in one write once complete. summary.md covers every completed round and
 # records harness, configuration, executable digests, fixture seeds, host
 # model and commit.
 set -euo pipefail
@@ -98,14 +99,26 @@ seeds=$("$(bin 8)" seeds) || { echo "bit-simd-threshold: the seeds subcommand fa
 [[ -n "$seeds" ]] || { echo "bit-simd-threshold: the seeds subcommand printed nothing" >&2; exit 1; }
 sha8=$(sha256sum "$(bin 8)" | cut -d' ' -f1)
 sha4=$(sha256sum "$(bin 4)" | cut -d' ' -f1)
-identity=$(printf '%s %s %s %s %s' "$sha8" "$sha4" "$cpu" "$iterations" "$seeds" | sha256sum | cut -c1-16)
+host=$(hostname)
+model=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')
+identity=$(printf '%s|%s|%s|%s|%s|%s|%s|%s' "$sha8" "$sha4" "$cpu" "$iterations" "$seeds" "$mode" "$host" "$model" |
+    sha256sum | cut -c1-16)
 
 csv="$out/cells.csv"
 header="arm,round,operation,words,route,calls,ns_per_call,identity"
 if [[ -s "$csv" ]]; then
     [[ "$(head -n1 "$csv")" == "$header" ]] || { echo "bit-simd-threshold: $csv has another format" >&2; exit 1; }
     if tail -n +2 "$csv" | awk -F, -v id="$identity" '$8 != id { bad = 1 } END { exit !bad }'; then
-        echo "bit-simd-threshold: $csv holds rows of another run (executables, cpu, iterations or seeds differ); use a new BIT_SIMD_OUT" >&2
+        echo "bit-simd-threshold: $csv holds rows of another run (executables, cpu, iterations, seeds, mode, host or cpu model differ); use a new BIT_SIMD_OUT" >&2
+        exit 1
+    fi
+    if [[ -n "$(tail -c1 "$csv")" ]]; then
+        echo "bit-simd-threshold: $csv ends in a partial row" >&2
+        exit 1
+    fi
+    incomplete=$(tail -n +2 "$csv" | awk -F, '{ n[$1 "," $2]++ } END { for (k in n) if (n[k] != 42) printf "arm,round %s has %d of 42 rows; ", k, n[k] }')
+    if [[ -n "$incomplete" ]]; then
+        echo "bit-simd-threshold: $csv holds an incomplete block: $incomplete" >&2
         exit 1
     fi
 else
@@ -119,13 +132,18 @@ for round in $(seq 1 "$rounds"); do
         fi
         part=$(mktemp "$out/part.XXXXXX")
         taskset -c "$cpu" "$(bin "$arm")" measure "$arm" "$round" "$iterations" >"$part"
-        tail -n +2 "$part" | sed "s/\$/,$identity/" >>"$csv"
-        rm -f "$part"
+        tail -n +2 "$part" | sed "s/\$/,$identity/" >"$part.rows"
+        if [[ "$(wc -l <"$part.rows")" != 42 ]]; then
+            echo "bit-simd-threshold: arm $arm round $round produced an incomplete block" >&2
+            exit 1
+        fi
+        cat "$part.rows" >>"$csv"
+        rm -f "$part" "$part.rows"
     done
 done
 
-python3 -I - "$csv" "$out/summary.md" "$mode" "$(hostname)" \
-    "$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')" "$cpu" \
+python3 -I - "$csv" "$out/summary.md" "$mode" "$host" \
+    "$model" "$cpu" \
     "$(git -C "$repo" rev-parse --short HEAD)" "$seeds" "$sha8" "$sha4" <<'PY'
 import csv, statistics, sys
 path, summary, mode, host, model, cpu, commit, seeds, sha8, sha4 = sys.argv[1:11]
