@@ -441,7 +441,10 @@ impl<C: ProductComponent> CanonicalBlockEncoder for ProductCode<C> {
             self.component.encode_into(&input, &mut output)?;
             encoded.row_words_mut(col).copy_from_slice(output.words());
         }
-        *codeword = self.matrix_to_flat(&encoded.transpose());
+        let rows = encoded.transpose();
+        for row in 0..n {
+            codeword.write_bits(row * n, rows.row_words(row), n);
+        }
         Ok(())
     }
 }
