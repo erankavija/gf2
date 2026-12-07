@@ -63,8 +63,18 @@ unsafe fn avx2_xor_into(dst: &mut [u64], src: &[u64]) {
 unsafe fn avx2_xor_sources_into<const N: usize>(dst: &mut [u64], sources: &[&[u64]]) {
     let slices: [&[u64]; N] = core::array::from_fn(|k| *sources.get_unchecked(k));
     let len = slices.iter().fold(dst.len(), |len, s| len.min(s.len()));
-    let dst_ptr = dst.as_mut_ptr();
-    let src = slices.map(<[u64]>::as_ptr);
+    xor_sources_raw(dst.as_mut_ptr(), slices.map(<[u64]>::as_ptr), len);
+}
+
+/// # Safety
+///
+/// The host supports AVX2. `dst` and every source are aligned to `u64`, and
+/// all their `len` words are initialized; `dst` is valid for reads and writes
+/// of `len` words that nothing else accesses during the call, and each source
+/// is valid for reads of `len` words.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn xor_sources_raw<const N: usize>(dst_ptr: *mut u64, src: [*const u64; N], len: usize) {
     let mut i = 0usize;
     while i + 8 <= len {
         let mut lo = loadu(dst_ptr.add(i).cast());
@@ -92,6 +102,68 @@ unsafe fn avx2_xor_sources_into<const N: usize>(dst: &mut [u64], sources: &[&[u6
         }
         *dst_ptr.add(i) = acc;
         i += 1;
+    }
+}
+
+/// # Safety
+///
+/// The host supports AVX2, `N` is in `1..=8`, and `checked_suffix` returned
+/// `suffix` for these arguments with `groups = N`, so `tables` holds `N` full
+/// tables of `2^bits` rows of `suffix` words.
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_xor_table_rows<const N: usize>(
+    rows: &mut [u64],
+    stride: usize,
+    lo: usize,
+    pivot_mask: u64,
+    tables: &[u64],
+    bits: usize,
+    suffix: usize,
+) {
+    use crate::table_rows::{table_index, window, PREFETCH_ROWS};
+    let (first, shift) = (lo / 64, lo % 64);
+    let count = rows.len() / stride;
+    let base = rows.as_mut_ptr().add(first);
+    let tables = tables.as_ptr();
+    for row in 0..count {
+        let ahead = row.saturating_add(PREFETCH_ROWS).min(count - 1);
+        crate::prefetch_read_l1(base.add(ahead * stride).cast());
+        let dst = base.add(row * stride);
+        let pattern = window(core::slice::from_raw_parts(dst, suffix.min(2)), shift) & pivot_mask;
+        if pattern == 0 {
+            continue;
+        }
+        let src = core::array::from_fn(|group| {
+            let entry = (group << bits) | table_index(pattern, group * bits, bits);
+            tables.add(entry * suffix)
+        });
+        xor_sources_raw::<N>(dst, src, suffix);
+    }
+}
+
+/// # Safety
+///
+/// The host supports AVX2, `rows` holds `indices.len()` rows of `stride`
+/// words, `suffix = stride - first`, and `tables` holds a `suffix`-word row
+/// for every index, as `checked_indexed_suffix` establishes.
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_xor_table_rows_indexed(
+    rows: &mut [u64],
+    stride: usize,
+    first: usize,
+    tables: &[u64],
+    suffix: usize,
+    indices: &[usize],
+) {
+    let base = rows.as_mut_ptr().add(first);
+    for (row, &key) in indices.iter().enumerate() {
+        if key != 0 {
+            xor_sources_raw::<1>(
+                base.add(row * stride),
+                [tables.as_ptr().add(key * suffix)],
+                suffix,
+            );
+        }
     }
 }
 
@@ -928,6 +1000,40 @@ pub(crate) fn fns() -> LogicalFns {
             }
         }
     }
+    fn xor_table_rows_fn(
+        rows: &mut [u64],
+        stride: usize,
+        lo: usize,
+        pivot_mask: u64,
+        tables: &[u64],
+        bits: usize,
+        groups: usize,
+    ) {
+        let Some(suffix) =
+            crate::table_rows::checked_suffix(rows.len(), stride, lo, tables.len(), bits, groups)
+        else {
+            return;
+        };
+        macro_rules! with_tables {
+            ($n:literal) => {
+                avx2_xor_table_rows::<$n>(rows, stride, lo, pivot_mask, tables, bits, suffix)
+            };
+        }
+        // SAFETY: the bundle requires AVX2, and `checked_suffix` validated the
+        // arguments and bounded `groups` to the arms below.
+        unsafe {
+            match groups {
+                1 => with_tables!(1),
+                2 => with_tables!(2),
+                3 => with_tables!(3),
+                4 => with_tables!(4),
+                5 => with_tables!(5),
+                6 => with_tables!(6),
+                7 => with_tables!(7),
+                _ => with_tables!(8),
+            }
+        }
+    }
     fn m4rm_gray_xor16_fn(acc: &mut [[u64; 8]; 2], src: &[u64]) {
         assert!(
             src.len() >= 16,
@@ -1092,11 +1198,36 @@ pub(crate) fn fns() -> LogicalFns {
         // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
         unsafe { avx2_shift_right_words(buf, word_shift) }
     }
+    fn xor_table_rows_indexed_fn(
+        rows: &mut [u64],
+        stride: usize,
+        first_word: usize,
+        indices: &[usize],
+        table: &[u64],
+    ) {
+        let Some(suffix) = crate::table_rows::checked_indexed_suffix(
+            rows.len(),
+            stride,
+            first_word,
+            indices,
+            table.len(),
+        ) else {
+            return;
+        };
+        // SAFETY: the bundle requires AVX2, and the checks above establish a
+        // complete destination and table suffix for each index.
+        unsafe {
+            avx2_xor_table_rows_indexed(rows, stride, first_word, table, suffix, indices);
+        }
+    }
+
     LogicalFns {
         and_fn,
         or_fn,
         xor_fn,
         xor_sources_fn,
+        xor_table_rows_fn,
+        xor_table_rows_indexed_fn,
         m4rm_gray_xor16_fn,
         m4rm_gray_build4_fn,
         m4rm_gray_build8_fn,
@@ -1187,6 +1318,123 @@ mod tests {
             }
         }
     }
+    /// Windows inside one word and across two, at the last word, with
+    /// masked dependent columns, every table count and vector tail.
+    #[test]
+    fn xor_table_rows_matches_the_scalar_update() {
+        let fns = crate::contract::require_detected("detect()", crate::detect());
+        let mut state = 0x79e5_4637_u64;
+        let mut next = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (state ^ state >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z ^ z >> 27
+        };
+        for stride in [1, 2, 3, 7, 8, 9, 12, 17] {
+            for lo in [0, 1, 32, 63, 64, 65, 120, 64 * stride - 1] {
+                if lo >= 64 * stride {
+                    continue;
+                }
+                let suffix = stride - lo / 64;
+                let counts = (1..=8).map(|groups| (8.min(64 / groups), groups));
+                for (bits, groups) in counts.chain([(1, 2), (10, 6), (64, 0)]) {
+                    let tables: Vec<u64> = (0..(groups << bits.min(10)) * suffix)
+                        .map(|_| next())
+                        .collect();
+                    for mask in [u64::MAX, next(), 0b1011 << 2, 0] {
+                        for count in [0, 1, 5, 6] {
+                            let mut expected: Vec<u64> =
+                                (0..count * stride).map(|_| next()).collect();
+                            let mut simd = expected.clone();
+                            let args = (stride, lo, mask, &tables[..], bits, groups);
+                            crate::xor_table_rows_scalar(
+                                &mut expected,
+                                args.0,
+                                args.1,
+                                args.2,
+                                args.3,
+                                args.4,
+                                args.5,
+                            );
+                            (fns.xor_table_rows_fn)(
+                                &mut simd, args.0, args.1, args.2, args.3, args.4, args.5,
+                            );
+                            assert_eq!(expected, simd, "{stride} {lo} {bits} {groups} {mask:x}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two one-bit tables on a one-word row select table rows 1 and 3.
+    #[test]
+    fn xor_table_rows_combines_one_bit_tables() {
+        let fns = crate::contract::require_detected("detect()", crate::detect());
+        for update in [crate::xor_table_rows_scalar, fns.xor_table_rows_fn] {
+            let mut rows = [3];
+            update(&mut rows, 1, 0, u64::MAX, &[0, 4, 0, 8], 1, 2);
+            assert_eq!(rows, [15]);
+        }
+    }
+
+    /// Table sizes whose products wrap, a table one row short and an
+    /// incomplete destination row panic in both entry points.
+    #[test]
+    fn xor_table_rows_rejects_unrepresentable_and_short_tables() {
+        let fns = crate::contract::require_detected("detect()", crate::detect());
+        // (rows, stride, pivot_mask, bits, groups, table words)
+        let cases = [
+            (&[2][..], 1, 2, 1usize << 63, 2, 2),
+            (&[2], 1, 2, 64, 1, 2),
+            (&[1, 0], 2, 2, 1, 1, 3),
+            (&[1], 2, 1, 1, 1, 4),
+        ];
+        for update in [crate::xor_table_rows_scalar, fns.xor_table_rows_fn] {
+            for &(rows, stride, mask, bits, groups, table_words) in &cases {
+                let tables = vec![0; table_words];
+                let result = std::panic::catch_unwind(|| {
+                    let mut rows = rows.to_vec();
+                    update(&mut rows, stride, 0, mask, &tables, bits, groups);
+                });
+                assert!(result.is_err(), "{stride} {bits} {groups} {table_words}");
+            }
+        }
+    }
+
+    /// The portable update against a word loop that reads each bit alone.
+    #[test]
+    fn xor_table_rows_scalar_matches_the_bit_definition() {
+        let (stride, bits, groups): (usize, usize, usize) = (3, 4, 5);
+        for lo in [0, 5, 44, 63, 64, 100, 191] {
+            let suffix = stride - lo / 64;
+            let tables: Vec<u64> = (0..((groups << bits) * suffix) as u64)
+                .map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                .collect();
+            let rows: Vec<u64> = (0..4 * stride as u64)
+                .map(|i| (i + 1).wrapping_mul(0xbf58_476d_1ce4_e5b9))
+                .collect();
+            let mask = 0xffff_0fff_u64 ^ 1 << 9;
+            let mut expected = rows.clone();
+            for row in expected.chunks_exact_mut(stride) {
+                let bit = |c: usize| c < 64 * stride && row[c / 64] >> (c % 64) & 1 == 1;
+                let pattern = (0..64).fold(0u64, |p, k| p | u64::from(bit(lo + k)) << k) & mask;
+                if pattern == 0 {
+                    continue;
+                }
+                for g in 0..groups {
+                    let idx = (pattern >> (g * bits)) as usize & ((1 << bits) - 1);
+                    let entry = &tables[((g << bits) | idx) * suffix..][..suffix];
+                    for (word, t) in row[lo / 64..].iter_mut().zip(entry) {
+                        *word ^= t;
+                    }
+                }
+            }
+            let mut actual = rows.clone();
+            crate::xor_table_rows_scalar(&mut actual, stride, lo, mask, &tables, bits, groups);
+            assert_eq!(expected, actual, "lo {lo}");
+        }
+    }
+
     #[test]
     fn test_m4rm_table_rows_cover_accepts_valid_tile() {
         let idx = [0, 1, 2, 3, 4, 5, 6, 7];

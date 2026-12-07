@@ -1,12 +1,16 @@
-//! Equivalence coverage for `resolve_xor_inplace` and `resolve_xor_sources`,
-//! the XOR callables that M4RM and elimination hot loops bind once and reuse,
+//! Equivalence coverage for `resolve_xor_inplace`, `resolve_xor_sources` and
+//! `resolve_xor_table_rows`, the XOR callables that M4RM and elimination hot
+//! loops bind once and reuse,
 //! against word loops local to this file. The resolvers answer on every host;
 //! [`resolvers`] names what they resolve to.
 
 mod simd_equiv;
 
 use gf2_core::kernels::backend::contract::{assert_each, backends, Implementation};
-use gf2_core::kernels::ops::{resolve_xor_inplace, resolve_xor_sources};
+use gf2_core::kernels::ops::{
+    resolve_xor_inplace, resolve_xor_sources, resolve_xor_table_rows,
+    resolve_xor_table_rows_indexed,
+};
 use proptest::prelude::any;
 use proptest::strategy::Strategy;
 use simd_equiv::{assert_simd_matches_scalar, unaligned_slice, WORD_BOUNDARY_LENGTHS};
@@ -172,4 +176,152 @@ fn xor_sources_stops_at_the_shortest_slice() {
             }
         }
     }
+}
+
+/// Word-boundary row widths with windows inside one word, across two and in
+/// the last word, against the portable update.
+#[test]
+fn hoisted_xor_table_rows_dispatch_matches_the_scalar_update() {
+    let selected: Vec<String> = backends().into_iter().map(|entry| entry.label).collect();
+    let resolvers = [Implementation::new(
+        format!("resolve_xor_table_rows over {}", selected.join(", ")),
+        resolve_xor_table_rows as fn(usize) -> gf2_kernels_simd::XorTableRowsFn,
+    )];
+    assert_each(&resolvers, |resolve| {
+        let strides = WORD_BOUNDARY_LENGTHS
+            .iter()
+            .map(|bits| bits.div_ceil(64).max(1))
+            .chain([7, 8, 9, 16, 17, 64, 65]);
+        for stride in strides {
+            for lo in [0, 1, 63, 64, 65, 64 * stride - 1] {
+                if lo >= 64 * stride {
+                    continue;
+                }
+                let suffix = stride - lo / 64;
+                for (bits, groups) in [(1, 1), (4, 8), (8, 8), (10, 6)] {
+                    let tables: Vec<u64> = (0..((groups << bits) * suffix) as u64)
+                        .map(|i| 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(i + 1))
+                        .collect();
+                    let mut expected: Vec<u64> = (0..5 * stride as u64)
+                        .map(|i| 0x1357_9bdf_2468_ace0 ^ i.rotate_left(7))
+                        .collect();
+                    let mut resolved = expected.clone();
+                    let mask = 0xf0f0_ffff_ffff_fff7;
+                    gf2_kernels_simd::xor_table_rows_scalar(
+                        &mut expected,
+                        stride,
+                        lo,
+                        mask,
+                        &tables,
+                        bits,
+                        groups,
+                    );
+                    resolve(stride)(&mut resolved, stride, lo, mask, &tables, bits, groups);
+                    assert_eq!(
+                        expected, resolved,
+                        "{stride} words, lo {lo}, {bits}x{groups}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+fn indexed_updates() -> Vec<Implementation<gf2_kernels_simd::XorTableRowsIndexedFn>> {
+    let mut updates = vec![Implementation::new(
+        "portable",
+        gf2_kernels_simd::xor_table_rows_indexed_scalar as gf2_kernels_simd::XorTableRowsIndexedFn,
+    )];
+    if let Some(fns) = gf2_kernels_simd::detect() {
+        updates.push(Implementation::new(
+            "detected",
+            fns.xor_table_rows_indexed_fn,
+        ));
+    }
+    updates
+}
+
+/// Precomputed indices for short and long suffixes, including zero and the
+/// last complete table row.
+#[test]
+fn xor_table_rows_indexed_match_the_word_definition() {
+    assert_each(&indexed_updates(), |update| {
+        let strides = WORD_BOUNDARY_LENGTHS
+            .iter()
+            .map(|bits| bits.div_ceil(64).max(1))
+            .chain(3..=9)
+            .chain([17]);
+        for stride in strides {
+            for first_word in [0, stride / 2, stride - 1] {
+                let suffix = stride - first_word;
+                for entries in [2, 3, 4, 8, 16, 32, 64, 128, 256] {
+                    let tables: Vec<u64> =
+                        (0..(entries * suffix) as u64).map(|i| 11 * i + 1).collect();
+                    let spread: Vec<usize> = (0..9).map(|r| (r * 37 + 1) % entries).collect();
+                    for indices in [&[][..], &[entries - 1], &[0, entries - 1, 1, 0], &spread] {
+                        let input: Vec<u64> = (0..(indices.len() * stride) as u64).collect();
+                        let mut expected = input.clone();
+                        let rows = expected.chunks_exact_mut(stride).zip(indices);
+                        for (row, &key) in rows.filter(|(_, key)| **key != 0) {
+                            for i in 0..suffix {
+                                row[first_word + i] ^= tables[key * suffix + i];
+                            }
+                        }
+                        let mut actual = input;
+                        update(&mut actual, stride, first_word, indices, &tables);
+                        let case = (stride, first_word, entries);
+                        assert_eq!(actual, expected, "{case:?}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn xor_table_rows_indexed_rejects_invalid_ranges_before_updating() {
+    assert_each(&indexed_updates(), |update| {
+        let cases = [
+            (2, 1, &[1, 4][..], 4),
+            (2, 0, &[1, usize::MAX], 8),
+            (2, 0, &[1, 2], 5),
+            (2, 1, &[1], 4),
+            (2, 1, &[1, 1, 1], 4),
+            (2, 2, &[1, 1], 4),
+            (0, 0, &[1, 1], 4),
+            (3, 0, &[1, 1], 6),
+        ];
+        for (stride, first_word, indices, table_words) in cases {
+            let input = [1, 2, 3, 4];
+            let mut actual = input;
+            let table = vec![u64::MAX; table_words];
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                update(&mut actual, stride, first_word, indices, &table);
+            }));
+            let case = (stride, first_word, indices, table_words);
+            assert!(result.is_err(), "{case:?}");
+            assert_eq!(actual, input, "{case:?}");
+        }
+    });
+}
+
+/// Eight-word rows resolve to the detected kernel when the backend selection
+/// is SIMD, otherwise to the portable update.
+#[test]
+fn resolve_xor_table_rows_selects_the_detected_kernel() {
+    let selection = gf2_core::kernels::backend::select_backend_for_size(8);
+    let expected = match (selection.name(), gf2_kernels_simd::detect()) {
+        ("simd", Some(fns)) => fns.xor_table_rows_fn,
+        _ => gf2_kernels_simd::xor_table_rows_scalar,
+    };
+    assert!(std::ptr::fn_addr_eq(resolve_xor_table_rows(8), expected));
+
+    let expected = match (selection.name(), gf2_kernels_simd::detect()) {
+        ("simd", Some(fns)) => fns.xor_table_rows_indexed_fn,
+        _ => gf2_kernels_simd::xor_table_rows_indexed_scalar,
+    };
+    assert!(std::ptr::fn_addr_eq(
+        resolve_xor_table_rows_indexed(8),
+        expected
+    ));
 }

@@ -612,6 +612,20 @@ impl BitMatrix {
     #[cfg(feature = "simd")]
     #[inline]
     pub(crate) fn row_words_block(&self, row_start: usize, row_count: usize) -> &[u64] {
+        &self.data[self.row_block_words(row_start, row_count)]
+    }
+
+    /// Returns the `row_count` rows from `row_start` as one mutable slice in
+    /// row-major (`stride_words`-strided) layout.
+    #[inline]
+    pub(crate) fn row_words_block_mut(&mut self, row_start: usize, row_count: usize) -> &mut [u64] {
+        let words = self.row_block_words(row_start, row_count);
+        &mut self.data[words]
+    }
+
+    /// Word range of `row_count` rows from `row_start`, checked against the
+    /// row count so that a zero-word stride still bounds the rows.
+    fn row_block_words(&self, row_start: usize, row_count: usize) -> core::ops::Range<usize> {
         assert!(
             row_start <= self.rows && row_count <= self.rows - row_start,
             "row block {}..{} out of bounds (rows={})",
@@ -619,8 +633,7 @@ impl BitMatrix {
             row_start + row_count,
             self.rows
         );
-        let start = row_start * self.stride_words;
-        &self.data[start..start + row_count * self.stride_words]
+        row_start * self.stride_words..(row_start + row_count) * self.stride_words
     }
 
     /// Extracts a row as a BitVec.
@@ -837,34 +850,6 @@ impl BitMatrix {
             {
                 *d ^= s;
             }
-        }
-    }
-
-    /// XORs a precomputed row slice into row `dst`, starting at `start_word`.
-    pub(crate) fn row_xor_slice_from(&mut self, dst: usize, start_word: usize, src: &[u64]) {
-        debug_assert!(dst < self.rows, "dst row {} out of bounds", dst);
-        debug_assert!(
-            start_word <= self.stride_words,
-            "start_word {} out of bounds for stride {}",
-            start_word,
-            self.stride_words
-        );
-        debug_assert_eq!(
-            src.len(),
-            self.stride_words - start_word,
-            "row_xor_slice_from source length must match suffix length"
-        );
-
-        if src.is_empty() {
-            return;
-        }
-
-        let start_dst = dst * self.stride_words + start_word;
-        for (d, &s) in self.data[start_dst..start_dst + src.len()]
-            .iter_mut()
-            .zip(src)
-        {
-            *d ^= s;
         }
     }
 
