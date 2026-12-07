@@ -7,6 +7,6 @@ against the default 8 (@/issue/06ed1a14). [`compare.sh`](compare.sh) builds
 the two arms, checks each arm's threshold through
 `select_backend_for_size`, and times the 42 cells on one pinned core with the
 arms alternating over eight rounds in ABBA order. Inside a benchmark window it runs under
-`ccx1-bench-flock.sh`; `--dry-run` is a two-round harness check. It writes
-`cells.csv` and `summary.md`, with harness, configuration, fixture seeds, host, per-cell routes and commit,
+`dev/scripts/ccx1-bench-flock.sh`; `--dry-run` is a two-round harness check. It writes
+a CSV of cells and a Markdown summary, with harness, configuration, fixture seeds, host, per-cell routes and commit,
 outside the tracked tree.
