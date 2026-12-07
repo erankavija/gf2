@@ -9,7 +9,8 @@ use gf2_coding::bch::spec::{
 };
 use gf2_coding::test_support::{bch_corpus_element, RankDerivedMother, BCH_CORPUS_SEED};
 use gf2_coding::traits::block::{
-    BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolSequence,
+    BatchEncoder, BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess,
+    SymbolSequence,
 };
 use gf2_coding::transform::{Shortened, ShortenedDerivation};
 use gf2_coding::LinearBlockCode;
@@ -410,5 +411,60 @@ fn the_shortened_dvb_t2_matrices_are_systematic_and_orthogonal() {
             }
             assert!(!sum, "row {row} against check {parity}");
         }
+    }
+}
+
+/// Asserts that the owning batch equals the workspace batch at one frame,
+/// one granularity tile and one frame past it.
+fn assert_owning_batch_matches_workspace_batch<C>(shortened: &Shortened<C>, context: &str)
+where
+    C: BatchEncoder<Symbol = Fp<2>, Symbols = BitVec> + BlockEncoder + GeneratorMatrixAccess,
+    C::EncodeError: std::fmt::Debug,
+{
+    assert_eq!(
+        shortened.derivation(),
+        ShortenedDerivation::SystematicRestriction,
+        "{context}"
+    );
+    let tile = shortened.encode_batch_granularity().get();
+    let mut rng = StdRng::seed_from_u64(BCH_CORPUS_SEED);
+    let messages: Vec<BitVec> = (0..=tile)
+        .map(|_| seeded_message(&mut rng, shortened.k(), &Fp::<2>::zero()))
+        .collect();
+    let mut workspace = shortened.encode_workspace().expect("a workspace");
+    for batch in [1, tile, tile + 1] {
+        let messages = &messages[..batch];
+        let mut expected = vec![BitVec::ones(shortened.n()); batch];
+        shortened
+            .encode_batch_into(messages, &mut workspace, &mut expected)
+            .expect("a workspace batch");
+        let owned = shortened.encode_batch(messages).expect("an owning batch");
+        assert_eq!(owned, expected, "{context}, batch {batch}");
+    }
+}
+
+#[test]
+fn owning_shortened_batches_match_workspace_batches_at_packed_boundaries() {
+    for (degree, designed_distance) in [(7usize, 21u64), (8, 9)] {
+        let mother = binary_mother(degree, designed_distance);
+        for &boundary in PACKED_WORD_BOUNDARIES.iter().filter(|&&b| b <= mother.k()) {
+            let shortened = Shortened::shorten_first(mother.clone(), mother.k() - boundary)
+                .expect("a shortening below the mother dimension");
+            let context = format!("n = {}, k = {boundary}", mother.n());
+            assert_owning_batch_matches_workspace_batch(&shortened, &context);
+        }
+        // Removed positions spread over the message split the kept ones into
+        // several runs, and a restriction of a restriction nests the map.
+        let spread = Shortened::new(mother.clone(), (0..mother.k()).step_by(3))
+            .expect("message positions of the mother");
+        assert_owning_batch_matches_workspace_batch(
+            &spread,
+            &format!("n = {}, spread", mother.n()),
+        );
+        let nested = Shortened::new(spread, [1, 2]).expect("message positions of the restriction");
+        assert_owning_batch_matches_workspace_batch(
+            &nested,
+            &format!("n = {}, nested", mother.n()),
+        );
     }
 }

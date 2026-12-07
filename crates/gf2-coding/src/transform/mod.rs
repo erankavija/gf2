@@ -544,6 +544,32 @@ fn copy_runs(mother_positions: &[usize]) -> Box<[CopyRun]> {
     runs.into_boxed_slice()
 }
 
+/// Writes the derived symbols of `derived` at their mother positions in
+/// `mother`.
+fn scatter_runs<F: FieldIdentity, S: SymbolSequence<F>>(
+    runs: &[CopyRun],
+    mother: &mut S,
+    derived: &S,
+) -> Result<(), CodeError> {
+    for run in runs {
+        mother.copy_range(run.mother, derived, run.derived, run.len)?;
+    }
+    Ok(())
+}
+
+/// Reads the derived symbols of `derived` from their mother positions in
+/// `mother`.
+fn gather_runs<F: FieldIdentity, S: SymbolSequence<F>>(
+    runs: &[CopyRun],
+    derived: &mut S,
+    mother: &S,
+) -> Result<(), CodeError> {
+    for run in runs {
+        derived.copy_range(run.derived, mother, run.mother, run.len)?;
+    }
+    Ok(())
+}
+
 /// A linear code obtained by shortening a mother code on a coordinate set.
 ///
 /// For a mother generator matrix `G` and a selected set `S`, the shortened
@@ -936,15 +962,11 @@ where
                 ..
             } => {
                 let mut mother_message = Self::Symbols::zeroed(self.mother.k(), &zero);
-                for run in message_runs.iter() {
-                    mother_message.copy_range(run.mother, message, run.derived, run.len)?;
-                }
+                scatter_runs(message_runs, &mut mother_message, message)?;
                 let mut mother_codeword = Self::Symbols::zeroed(self.mother.n(), &zero);
                 self.mother
                     .encode_into(&mother_message, &mut mother_codeword)?;
-                for run in codeword_runs.iter() {
-                    codeword.copy_range(run.derived, &mother_codeword, run.mother, run.len)?;
-                }
+                gather_runs(codeword_runs, codeword, &mother_codeword)?;
             }
         }
         Ok(())
@@ -1226,9 +1248,7 @@ impl<C: BatchEncoder + BlockEncoder> BatchEncoder for Shortened<C> {
                 {
                     let active = inputs.len();
                     for (input, message) in inputs.iter().zip(staged.iter_mut()) {
-                        for run in message_runs.iter() {
-                            message.copy_range(run.mother, input, run.derived, run.len)?;
-                        }
+                        scatter_runs(message_runs, message, input)?;
                     }
                     let result = self.mother.encode_batch_into(
                         &staged[..active],
@@ -1242,9 +1262,7 @@ impl<C: BatchEncoder + BlockEncoder> BatchEncoder for Shortened<C> {
                     }
                     result?;
                     for (output, mother_output) in outputs.iter_mut().zip(encoded.iter()) {
-                        for run in codeword_runs.iter() {
-                            output.copy_range(run.derived, mother_output, run.mother, run.len)?;
-                        }
+                        gather_runs(codeword_runs, output, mother_output)?;
                     }
                 }
             }
@@ -1253,10 +1271,43 @@ impl<C: BatchEncoder + BlockEncoder> BatchEncoder for Shortened<C> {
         Ok(())
     }
 
+    /// A systematic restriction's batch of at most one mother tile, the
+    /// [granularity](BatchEncoder::encode_batch_granularity), encodes as one
+    /// mother [`BatchEncoder::encode_batch`] over zero-extended messages and
+    /// prepares no workspace. Longer batches and rank-derived codes encode
+    /// through a workspace staging at most one tile.
+    ///
+    /// # Errors
+    ///
+    /// Returns shape or field errors before any encode and propagates mother
+    /// errors.
     fn encode_batch(
         &self,
         messages: &[Self::Symbols],
     ) -> Result<Vec<Self::Symbols>, Self::EncodeError> {
+        if let ShortenedData::SystematicRestriction {
+            message_runs,
+            codeword_runs,
+            ..
+        } = &self.data
+        {
+            if messages.len() <= self.encode_batch_granularity().get() {
+                let mut outputs = batch_outputs(self, messages.len());
+                validate_batch(self, messages, &outputs)?;
+                let zero = self.symbol_zero();
+                let mut extended = Vec::with_capacity(messages.len());
+                for message in messages {
+                    let mut mother_message = C::Symbols::zeroed(self.mother.k(), &zero);
+                    scatter_runs(message_runs, &mut mother_message, message)?;
+                    extended.push(mother_message);
+                }
+                let encoded = self.mother.encode_batch(&extended)?;
+                for (output, mother_output) in outputs.iter_mut().zip(&encoded) {
+                    gather_runs(codeword_runs, output, mother_output)?;
+                }
+                return Ok(outputs);
+            }
+        }
         encode_batch_tiled(self, messages, |capacity| {
             self.encode_workspace_with_batch_capacity(capacity)
         })
@@ -2298,6 +2349,7 @@ mod tests {
 
     thread_local! {
         static MOTHER_BATCH_MESSAGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static MOTHER_OWNING_BATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     #[derive(Clone, Debug)]
@@ -2428,6 +2480,71 @@ mod tests {
             }
             Ok(())
         }
+
+        fn encode_batch(
+            &self,
+            messages: &[Self::Symbols],
+        ) -> Result<Vec<Self::Symbols>, CodeError> {
+            MOTHER_OWNING_BATCHES.with(|count| count.set(count.get() + 1));
+            let mut outputs = crate::traits::block::batch_outputs(self, messages.len());
+            self.encode_batch_into(messages, &mut false, &mut outputs)?;
+            Ok(outputs)
+        }
+    }
+
+    #[test]
+    fn a_single_tile_systematic_restriction_encodes_through_the_mothers_owning_batch() {
+        use crate::traits::block::BatchEncoder;
+        let mother = nonbinary_systematic_mother();
+        let restriction = Shortened::new(mother.clone(), [0]).unwrap();
+        let wide = DenseTestCode {
+            generator: fp5_matrix(3, 5, &[1, 0, 0, 2, 3, 0, 1, 0, 1, 4, 0, 0, 1, 3, 1]),
+            zero: Fp::<5>::new(0),
+        };
+        let nested = Shortened::new(Shortened::new(wide, [0]).unwrap(), [0]).unwrap();
+        let rank = Shortened::new(mother.clone(), [2]).unwrap();
+        assert_eq!(
+            restriction.derivation(),
+            ShortenedDerivation::SystematicRestriction
+        );
+        assert_eq!(
+            nested.derivation(),
+            ShortenedDerivation::SystematicRestriction
+        );
+        assert_eq!(rank.derivation(), ShortenedDerivation::RankDerived);
+        let messages = |len: usize, k: usize| -> Vec<FieldVec<Fp<5>>> {
+            (0..len)
+                .map(|i| FieldVec::from(vec![Fp::<5>::new(i as u64 % 4 + 1); k]))
+                .collect()
+        };
+        // The mother's granularity, 3, bounds one tile.
+        for (len, owning) in [(1, 1), (3, 1), (4, 0)] {
+            let batch = messages(len, restriction.k());
+            MOTHER_OWNING_BATCHES.set(0);
+            let outputs = restriction.encode_batch(&batch).unwrap();
+            assert_eq!(MOTHER_OWNING_BATCHES.get(), owning, "batch {len}");
+            let expected: Vec<_> = batch
+                .iter()
+                .map(|m| restriction.encode(m).unwrap())
+                .collect();
+            assert_eq!(outputs, expected, "batch {len}");
+            MOTHER_OWNING_BATCHES.set(0);
+            let batch = messages(len, nested.k());
+            let expected: Vec<_> = batch.iter().map(|m| nested.encode(m).unwrap()).collect();
+            assert_eq!(
+                nested.encode_batch(&batch).unwrap(),
+                expected,
+                "batch {len}"
+            );
+            assert_eq!(MOTHER_OWNING_BATCHES.get(), owning, "nested batch {len}");
+        }
+        MOTHER_OWNING_BATCHES.set(0);
+        let batch = messages(2, rank.k());
+        let expected: Vec<_> = batch.iter().map(|m| rank.encode(m).unwrap()).collect();
+        assert_eq!(rank.encode_batch(&batch).unwrap(), expected);
+        let malformed = messages(2, restriction.k() + 1);
+        assert!(restriction.encode_batch(&malformed).is_err());
+        assert_eq!(MOTHER_OWNING_BATCHES.get(), 0);
     }
 
     #[test]

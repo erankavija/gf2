@@ -3507,6 +3507,10 @@ where
         .0
     }
 
+    // Inlined with both owning entries into their callers: a shortened code's
+    // owning batch is a second call site, which otherwise keeps the chain out
+    // of line for direct callers at about 35 instructions a call.
+    #[inline(always)]
     fn encode_owned_in_layout(
         &self,
         messages: &[S],
@@ -3903,6 +3907,7 @@ where
         self.encode_batch_in_layout(messages, SystematicLayout::default(), workspace, codewords)
     }
 
+    #[inline(always)]
     fn encode_batch(&self, messages: &[S]) -> Result<Vec<S>, BchError> {
         self.encode_owned_in_layout(messages, SystematicLayout::default())
     }
@@ -3964,6 +3969,7 @@ where
             .encode_batch_in_layout(messages, self.layout, workspace, codewords)
     }
 
+    #[inline(always)]
     fn encode_batch(&self, messages: &[S]) -> Result<Vec<S>, BchError> {
         self.code.encode_owned_in_layout(messages, self.layout)
     }
